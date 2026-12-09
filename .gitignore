@@ -1,0 +1,42 @@
+# Rust
+target/
+
+# Flutter і Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+*.iml
+.idea/
+
+# Android
+local.properties
+.gradle/
+.cxx/
+.externalNativeBuild/
+captures/
+**/android/app/release/
+**/android/app/debug/
+
+# Секрети: api_id і api_hash Telegram, ключі підпису, токени (CLAUDE.md, «Секрети»)
+.env
+.env.*
+.secrets/
+*.jks
+*.keystore
+key.properties
+*.pfx
+*.p12
+
+# Локальне для Claude Code і graphify
+.claude/settings.local.json
+.claude/worktrees/
+graphify-out/
+
+# Дампи й записи живої перевірки безпеки можуть містити відкритий текст
+*.core
+core.[0-9]*
+/core
+*.dmp
+*.hprof
