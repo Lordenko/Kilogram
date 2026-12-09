@@ -72,10 +72,10 @@
 
 ## Середовище
 
-- Хост — Arch Linux, Hyprland 0.56.2 (конфіг на Lua), масштаб монітора 1. Rust 1.98 з пакета Arch, без `rustup`: для цілей Android він знадобиться (фаза 4). Ще не встановлено: Flutter, `cargo-ndk`, `cargo-deny`, `cargo-audit`, `cargo-vet`, `cargo-fuzz`, fcitx5, `tpm2-tools`. TPM є (`/dev/tpmrm0`), користувач не в групі `tss`.
+- Хост — Arch Linux, Hyprland 0.56.2 (конфіг на Lua), масштаб монітора 1. Flutter 3.50.2 — у `~/.local/share/flutter`, посилання `flutter` і `dart` у `~/.local/bin`, телеметрію вимкнено; оновлення — `flutter upgrade`. `cargo-vet` — у `~/.local/bin` (`cargo install --root ~/.local`). Rust — `rustup` з пакета Arch (самооновлення вимкнене, оновлює pacman): stable за замовчуванням, nightly з профілем minimal — для `cargo-fuzz`; цілі Android — `rustup target add` у фазі 4. `cargo-deny`, `cargo-audit`, `cargo-fuzz` — пакети Arch. Ще не встановлено: `cargo-ndk`, fcitx5, `tpm2-tools`. TPM є (`/dev/tpmrm0`), користувач не в групі `tss`.
 - Перевірки кроку 4: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `cargo audit`; у `app/` — `dart format --output=none --set-exit-if-changed .`, `flutter analyze`, `flutter test`; `python3 scripts/check-agent-docs.py`. Перелік тримає `.claude/agents/verifier.md`.
 - Міст: змінив API `kg-bridge` — `flutter_rust_bridge_codegen generate`; згенероване комітиться разом зі зміною.
-- Linux: застосунок — нативний Wayland, без XWayland (`hyprctl clients` → `xwayland: 0`); IME — fcitx5. Android: SDK у `~/Android/Sdk`, `adb`; NDK і емулятор — фаза 4. Windows 11 — окремий ПК (рішення власника); тут лише CI.
+- Linux: застосунок — нативний Wayland, без XWayland (`hyprctl clients` → `xwayland: 0`); IME — fcitx5. Android: `adb` — з пакета `android-tools`; `ANDROID_HOME` указує на `~/Android/Sdk`, але SDK там немає — SDK, NDK і емулятор ставимо у фазі 4. Windows 11 — окремий ПК (рішення власника); тут лише CI.
 - Сесію Claude Code запускай із кореня: заборони `.claude/settings.json` (force push, push у `main`, публікація, читання секретів) діють лише звідти.
 
 ## Секрети
