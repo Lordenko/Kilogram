@@ -1,0 +1,34 @@
+{
+    "permissions": {
+        "deny": [
+            "Bash(git push --force*)",
+            "Bash(git push -f*)",
+            "Bash(git push * --force*)",
+            "Bash(git push * -f*)",
+            "Bash(git push * +*)",
+            "Bash(git push * main)",
+            "Bash(git push * main *)",
+            "Bash(git push * *:main)",
+            "Bash(git push * *:refs/heads/main*)",
+            "Bash(cargo publish*)",
+            "Bash(cargo +* publish*)",
+            "Bash(cargo * publish*)",
+            "Bash(flutter pub publish*)",
+            "Bash(dart pub publish*)",
+            "Read(./.env)",
+            "Read(./.env.*)",
+            "Read(**/.env)",
+            "Read(**/.env.*)",
+            "Read(./.secrets/**)",
+            "Read(**/*.jks)",
+            "Read(**/*.keystore)",
+            "Read(**/key.properties)",
+            "Read(**/*.pfx)",
+            "Read(**/*.p12)",
+            "Bash(cat .secrets*)",
+            "Bash(cat ./.secrets*)",
+            "Bash(cat .env*)",
+            "Bash(cat */key.properties)"
+        ]
+    }
+}
