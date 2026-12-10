@@ -10,9 +10,11 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Lordenko/Kilogram"
 publish = false
 
-# Крейт вмикає їх рядком `[lints] workspace = true`. `forbid(unsafe_code)` тут немає:
-# його ставить кожен крейт атрибутом, бо крейти зі списку CLAUDE.md («Стиль») мають unsafe.
+# Крейт вмикає їх рядком `[lints] workspace = true` (це перевіряє scripts/check-agent-docs.py).
+# `unsafe_code` тут лише deny: крейт поза списком CLAUDE.md («Стиль») посилює його атрибутом
+# `#![forbid(unsafe_code)]`, а крейт зі списку дозволяє `#[allow(unsafe_code)]` на своєму модулі.
 [workspace.lints.rust]
+unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
@@ -32,7 +34,8 @@ undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 
 [profile.release]
-# Ядро з ключами не продовжує роботу в непевному стані; core dump вимкнено (інваріант 3).
+# Ядро з ключами не продовжує роботу в непевному стані. Core dump після abort вимикає не цей
+# профіль, а перші рядки main: RLIMIT_CORE = 0 і PR_SET_DUMPABLE(0) (kg-platform-linux, інваріант 3).
 panic = "abort"
 overflow-checks = true
 lto = true

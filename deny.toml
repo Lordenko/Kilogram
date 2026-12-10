@@ -14,7 +14,8 @@ all-features = true
 # Порожньо: виняток — лише з поясненням у AUDIT.md і посиланням звідти.
 ignore = []
 yanked = "deny"
-unmaintained = "workspace"
+# Покинутий крейт будь-де в дереві, а не лише прямий: виняток — через ignore з AUDIT.md.
+unmaintained = "all"
 
 [licenses]
 # Сумісні з GPL-3.0-or-later (ARCHITECTURE.md §1.2, «Ліцензія»). «GPL-2.0 only» сюди не додавати:
