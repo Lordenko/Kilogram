@@ -22,7 +22,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Інструменти ланцюга постачання; зміна версії — нова заливка кешу ~/.cargo/bin.
+  # Інструменти ланцюга постачання, закріплені версією; збираються в кожному прогоні.
   CARGO_DENY_VERSION: 0.22.3
   CARGO_AUDIT_VERSION: 0.23.0
   CARGO_VET_VERSION: 0.10.4
@@ -118,32 +118,15 @@ jobs:
           persist-credentials: false
       - name: toolchain
         run: rustup toolchain install && rustc -V
-      - name: restore tools
-        id: tools
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/cargo-deny
-            ~/.cargo/bin/cargo-audit
-            ~/.cargo/bin/cargo-vet
-          key: tools-linux-deny${{ env.CARGO_DENY_VERSION }}-audit${{ env.CARGO_AUDIT_VERSION }}-vet${{ env.CARGO_VET_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}
       - name: install tools
-        if: steps.tools.outputs.cache-hit != 'true'
+        # Збираються щоразу, без кешу: закешований бінарник перевірки, підмінений через кеш
+        # main, тихо брехав би (AUDIT.md W4). Джоб іде паралельно з linux, тож PR не довшає.
         # --locked — лок-файл, опублікований з інструментом. У cargo-audit 0.23.0 він тягне
         # вразливі залежності (rustsec/rustsec#1787): у цьому джобі секретів немає (AUDIT.md D20).
         run: |
           cargo install --locked --version "$CARGO_DENY_VERSION" cargo-deny
           cargo install --locked --version "$CARGO_AUDIT_VERSION" cargo-audit
           cargo install --locked --version "$CARGO_VET_VERSION" cargo-vet
-      - name: save tools
-        if: github.ref == 'refs/heads/main' && steps.tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/cargo-deny
-            ~/.cargo/bin/cargo-audit
-            ~/.cargo/bin/cargo-vet
-          key: tools-linux-deny${{ env.CARGO_DENY_VERSION }}-audit${{ env.CARGO_AUDIT_VERSION }}-vet${{ env.CARGO_VET_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}
       - run: cargo deny --locked check
       - run: cargo audit
       # imports.lock — знімок чужих аудитів; нові тягне лише окремий PR, а не CI.
