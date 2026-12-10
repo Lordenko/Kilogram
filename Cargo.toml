@@ -10,6 +10,13 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Lordenko/Kilogram"
 publish = false
 
+# Версії — лише тут; крейт бере залежність рядком `<ім'я>.workspace = true`. Нова — з вердиктом
+# dep-auditor (інваріант 11), закріплена `=`: оновлення — окрема дія з новим вердиктом і cargo vet.
+[workspace.dependencies]
+# cargo vet: довіра до rust-lang-owner (supply-chain/audits.toml) покриває 0.2.189, аудит дельти
+# до 0.2.190 — bytecode-alliance; 0.2.191 опубліковано з CI, і аудиту дельти до неї немає.
+libc = { version = "=0.2.190", default-features = false }
+
 # Крейт вмикає їх рядком `[lints] workspace = true` (це перевіряє scripts/check-agent-docs.py).
 # `unsafe_code` тут лише deny: крейт поза списком CLAUDE.md («Стиль») посилює його атрибутом
 # `#![forbid(unsafe_code)]`, а крейт зі списку дозволяє `#[allow(unsafe_code)]` на своєму модулі.
