@@ -80,24 +80,33 @@ impl std::error::Error for HardwareKeyError {}
 /// Один `K_hw` служить усім слотам заголовка, тож ротувати його не можна, поки є слоти,
 /// яких основний профіль не знає: прихованих без їхніх паролів не переобгорнути
 /// (`AUDIT.md` S5).
+///
+/// Реалізація не тримає копій `p` чи перцю і не має `Debug` чи `Clone` на полях із
+/// секретами (дескриптор TPM з auth value, розгорнутий `s_hw` на Windows): `p` — уже
+/// похідне пароля (інваріант 3).
 pub trait HardwareKey {
-    /// Вид ключа; пишеться в префікс заголовка при створенні сховища.
+    /// Вид ключа. Сховище звіряє його з видом у префіксі заголовка, і розбіжність —
+    /// помилка, а не спроба без перцю.
     fn kind(&self) -> PepperKind;
 
-    /// Пише в `out` перець для `p` і повертає `Ok(true)`. Якщо апаратного ключа немає,
-    /// повертає `Ok(false)` і `out` не чіпає: тоді `H_hw` порожній.
+    /// Пише в `out` перець для `p`. Викликають лише для сховища, вид якого не
+    /// [`PepperKind::None`]: «перцю немає» — властивість сховища, записана при створенні,
+    /// а не відповідь заліза. Тому збій — лише `Err`, і розблокування на ньому
+    /// зупиняється; тихо дати «без перцю» реалізація не може (`AUDIT.md` S10).
     fn pepper(
         &self,
         p: &[u8; PASSWORD_HASH_LEN],
         out: &mut [u8; PEPPER_LEN],
-    ) -> Result<bool, HardwareKeyError>;
+    ) -> Result<(), HardwareKeyError>;
 
-    /// Знищує `K_hw`. Стирання починається саме з цього (інваріант 5).
+    /// Знищує `K_hw`: стирання починається саме з цього (інваріант 5). Збій тут не
+    /// зупиняє стирання слотів і файлів — викликач іде далі й лише повідомляє про нього.
     fn destroy(&self) -> Result<(), HardwareKeyError>;
 }
 
 /// Пристрій без апаратного ключа: Linux без TPM чи без доступу до нього
-/// (`ARCHITECTURE.md` §1.5). Перцю немає, стирати нічого.
+/// (`ARCHITECTURE.md` §1.5). Перцю немає, тож [`HardwareKey::pepper`] — завжди
+/// `Unavailable`; стирати нічого.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoHardwareKey;
 
@@ -110,8 +119,8 @@ impl HardwareKey for NoHardwareKey {
         &self,
         _p: &[u8; PASSWORD_HASH_LEN],
         _out: &mut [u8; PEPPER_LEN],
-    ) -> Result<bool, HardwareKeyError> {
-        Ok(false)
+    ) -> Result<(), HardwareKeyError> {
+        Err(HardwareKeyError::Unavailable)
     }
 
     fn destroy(&self) -> Result<(), HardwareKeyError> {
@@ -152,11 +161,16 @@ mod tests {
     }
 
     #[test]
-    fn no_hardware_key_leaves_pepper_empty() {
+    fn no_hardware_key_never_produces_a_pepper() {
+        // «Без перцю» не може прийти як успіх: інакше сховище з перцем тихо
+        // розблокувалося б без нього (AUDIT.md S10).
         let key = NoHardwareKey;
         let mut out = [0xA5; PEPPER_LEN];
         assert_eq!(key.kind(), PepperKind::None);
-        assert_eq!(key.pepper(&[7; PASSWORD_HASH_LEN], &mut out), Ok(false));
+        assert_eq!(
+            key.pepper(&[7; PASSWORD_HASH_LEN], &mut out),
+            Err(HardwareKeyError::Unavailable)
+        );
         assert_eq!(out, [0xA5; PEPPER_LEN]);
         assert_eq!(key.destroy(), Ok(()));
     }
