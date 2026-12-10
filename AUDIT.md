@@ -201,7 +201,7 @@ GTK3-ембедер — цілий масштаб і стеля 60 Гц. Сте�
 - Actions: дозволені лише дії GitHub (`allowed_actions: selected`, без «verified» і шаблонів) і лише за SHA (`sha_pinning_required`) — правило 1 зони CI тепер тримає й GitHub, а не лише рев'ю;
 - для PR із форків — схвалення прогонів для всіх зовнішніх авторів (`approval_policy: all_external_contributors`).
 
-Перевірено: `GET` захисту гілки, `actions/permissions`, `actions/permissions/selected-actions` і `actions/permissions/fork-pr-contributor-approval` повертають ці значення. **Межа** (рев'ю PR #4): на `pull_request` GitHub виконує workflow з самого PR, тож для PR, що змінює `.github/`, `rust-toolchain.toml`, `.cargo/`, `deny.toml`, `supply-chain/` чи `scripts/check-agent-docs.py`, зелений `ci-ok` нічого не доводить — такий PR власник перевіряє очима (D22).
+Перевірено: `GET` захисту гілки, `actions/permissions`, `actions/permissions/selected-actions` і `actions/permissions/fork-pr-contributor-approval` повертають ці значення. **Межа** (рев'ю PR #4): на `pull_request` GitHub виконує workflow з самого PR, тож для PR, що змінює `.github/`, `rust-toolchain.toml`, `.cargo/`, `deny.toml`, `supply-chain/` чи `scripts/check-agent-docs.py`, зелений `ci-ok` нічого не доводить — такий PR перевіряє очима той, хто зливає (D22).
 
 ### D20 · `cargo-audit` у CI тягне вразливі залежності
 
@@ -213,4 +213,4 @@ GTK3-ембедер — цілий масштаб і стеля 60 Гц. Сте�
 
 ### D22 · Обов'язковий check, якого PR не змінить
 
-`ci-ok` приходить із workflow самого PR, тож PR, що змінює CI, інструменти чи їхні конфіги, може сам собі його «пройти» (D19, «Межа»). Захист — окремий workflow на `pull_request_target` (береться з `main`, без checkout коду PR, лише перелік файлів через API), який падає, якщо PR зачіпає ці шляхи без мітки, що її ставить лише власник. Відкладено: поки PR пишуть власник і сесія, а прогони зовнішніх авторів потребують схвалення, такі PR і так проходять очима власника; guard додав би `pull_request_target` — найчутливіший тригер — і ручну мітку на кожен PR з CI. Повернутись, коли з'являться зовнішні автори. Знайдено рев'ю PR #4 (`security-auditor`, `/code-review high`).
+`ci-ok` приходить із workflow самого PR, тож PR, що змінює CI, інструменти чи їхні конфіги, може сам собі його «пройти» (D19, «Межа»). Захист — окремий workflow на `pull_request_target` (береться з `main`, без checkout коду PR, лише перелік файлів через API), який падає, якщо PR зачіпає ці шляхи без мітки, що її ставить лише власник. Відкладено: поки PR пишуть власник і сесія, а прогони зовнішніх авторів потребують схвалення, діф CI перед злиттям і так читає той, хто зливає (з 10/12/2026 це може бути сесія, `PIPELINE.md`, «Злиття»); guard додав би `pull_request_target` — найчутливіший тригер — і ручну мітку на кожен PR з CI. Повернутись, коли з'являться зовнішні автори. Знайдено рев'ю PR #4 (`security-auditor`, `/code-review high`).
