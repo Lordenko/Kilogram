@@ -39,3 +39,12 @@ impl Entropy for FixedEntropy {
         Ok(())
     }
 }
+
+/// Ентропія, якої ОС не дала.
+pub(crate) struct BrokenEntropy;
+
+impl Entropy for BrokenEntropy {
+    fn fill(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
+        Err(CryptoError::Entropy)
+    }
+}

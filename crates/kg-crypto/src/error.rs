@@ -25,6 +25,14 @@ pub enum CryptoError {
     WrongLength,
     /// Не той порядок викликів: чанк поза файлом чи запис після останнього.
     OutOfOrder,
+    /// Версія формату, якої цей код не знає: файл від новішої версії чи пошкоджений.
+    UnsupportedVersion,
+    /// Перець не відповідає виду з префікса заголовка (`AUDIT.md` S10).
+    PepperMismatch,
+    /// Жоден слот заголовка не відкрився: пароль не той.
+    NoMatchingSlot,
+    /// У `keyring.bin` немає місця.
+    KeyringFull,
 }
 
 impl fmt::Display for CryptoError {
@@ -40,6 +48,10 @@ impl fmt::Display for CryptoError {
             Self::TooLarge => "data is larger than the format allows",
             Self::WrongLength => "buffer has the wrong length",
             Self::OutOfOrder => "call out of order",
+            Self::UnsupportedVersion => "unsupported format version",
+            Self::PepperMismatch => "hardware pepper does not match the header",
+            Self::NoMatchingSlot => "no slot opened",
+            Self::KeyringFull => "keyring is full",
         })
     }
 }

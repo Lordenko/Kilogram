@@ -16,12 +16,11 @@
 use core::fmt;
 use core::ops::Range;
 
-use chacha20poly1305::aead::{AeadInOut, KeyInit};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce, Tag};
-use zeroize::{Zeroize, Zeroizing};
+use chacha20poly1305::aead::AeadInOut;
+use chacha20poly1305::{ChaCha20Poly1305, Nonce, Tag};
 
+use crate::aead::{wiped_on_error, with_chacha};
 use crate::hkdf::hkdf_sha256;
-use crate::stack::{CALL_WIPE, wipe_stack};
 use crate::{CryptoError, Entropy, KEY_LEN, label, padme};
 
 /// Сіль на початку файла.
@@ -48,32 +47,16 @@ pub(crate) fn media_key(
     salt: &[u8; MEDIA_SALT_LEN],
     out: &mut [u8; KEY_LEN],
 ) -> Result<(), CryptoError> {
-    hkdf_sha256(salt, fk, label::MEDIA, out)
+    hkdf_sha256(salt, &[fk], &[label::MEDIA], out)
 }
 
-/// Шифр чанків файла на час одного виклику `f`: ключ виводиться в буфер, що стирається, шифр
-/// стирає свою копію в `Drop` (фіча `zeroize`), а кадри шифру з ключовим потоком накриває
-/// стирання стека.
+/// Шифр чанків файла на час одного виклику `f` (правило 7).
 fn with_cipher<T>(
     fk: &[u8; KEY_LEN],
     salt: &[u8; MEDIA_SALT_LEN],
     f: impl FnOnce(&ChaCha20Poly1305) -> Result<T, CryptoError>,
 ) -> Result<T, CryptoError> {
-    let result = cipher_call(fk, salt, f);
-    wipe_stack::<CALL_WIPE>();
-    result
-}
-
-#[inline(never)]
-fn cipher_call<T>(
-    fk: &[u8; KEY_LEN],
-    salt: &[u8; MEDIA_SALT_LEN],
-    f: impl FnOnce(&ChaCha20Poly1305) -> Result<T, CryptoError>,
-) -> Result<T, CryptoError> {
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    media_key(fk, salt, &mut key)?;
-    let cipher = ChaCha20Poly1305::new(<&Key>::from(&*key));
-    f(&cipher)
+    with_chacha(|key| media_key(fk, salt, key), f)
 }
 
 /// Розкладка файла з даними довжини L: скільки чанків, де кожен лежить і які байти даних несе.
@@ -452,19 +435,6 @@ fn open_into(
     })
 }
 
-/// Будь-яка помилка стирає `work` цілком: ранні виходи інакше лишали б у ньому відкритий текст
-/// попереднього чанка, а викликач, що вірить документації, його не стирає (інваріант 3).
-fn wiped_on_error<T>(
-    work: &mut [u8; SEALED_CHUNK_LEN],
-    f: impl FnOnce(&mut [u8; SEALED_CHUNK_LEN]) -> Result<T, CryptoError>,
-) -> Result<T, CryptoError> {
-    let result = f(work);
-    if result.is_err() {
-        work.zeroize();
-    }
-    result
-}
-
 fn chunk_nonce(i: u32, last: bool) -> Nonce {
     let [a, b, c, d] = i.to_be_bytes();
     Nonce::from([0, 0, 0, 0, 0, 0, 0, a, b, c, d, u8::from(last)])
@@ -477,6 +447,7 @@ fn chunk_nonce(i: u32, last: bool) -> Nonce {
     clippy::cast_possible_truncation
 )]
 mod tests {
+    use chacha20poly1305::aead::KeyInit;
     use sha2::{Digest, Sha256};
 
     use super::*;
