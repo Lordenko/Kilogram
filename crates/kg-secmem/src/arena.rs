@@ -17,9 +17,11 @@ pub const MAX_CAPACITY: usize = 1024 * 1024;
 
 /// Арена заблокованої пам'яті для ключів.
 ///
-/// Створюйте одну на процес і рано: на Linux створення запускає дочірній процес-пробу
-/// (`fork`). Клон — ще одна ручка на ту саму арену, а не копія пам'яті. Арена живе, поки
-/// живе хоч один її секрет, і перед звільненням стирає всі сторінки.
+/// Створюйте одну на процес: після загартування процесу (`RLIMIT_CORE = 0`,
+/// `PR_SET_DUMPABLE(0)`) і до запуску дочірніх процесів та сторонніх бібліотек — на Linux
+/// створення робить `fork` для проби (`AUDIT.md` S11). Клон — ще одна ручка на ту саму арену,
+/// а не копія пам'яті. Арена живе, поки живе хоч один її секрет, і перед звільненням стирає
+/// всі сторінки.
 #[derive(Clone)]
 pub struct Arena {
     inner: Arc<Inner>,
@@ -27,6 +29,8 @@ pub struct Arena {
 
 struct Inner {
     region: Region,
+    /// Чому не `memfd_secret`, якщо [`Arena::new`] перейшла на запасний шлях.
+    secretmem_error: Option<SecMemError>,
     granules: usize,
     /// Біт на гранулу: 1 — зайнята. Самі адреси секретів не секрет, тож це звичайна купа.
     used: Mutex<Vec<u64>>,
@@ -35,16 +39,31 @@ struct Inner {
 impl Arena {
     /// Арена щонайменше на `capacity` байтів: `memfd_secret`, а якщо не вийшло — `mlock`.
     /// Без жодного з них — помилка: ключ поза заблокованою пам'яттю не створюється.
+    ///
+    /// На `mlock` переходить за будь-якої помилки `memfd_secret`: і запасний шлях тримає
+    /// інваріант 3, а відмова означала б, що користувач не розблокує Kilogram зовсім. Причину
+    /// віддає [`Arena::secretmem_error`] — для статусу в налаштуваннях.
     pub fn new(capacity: usize) -> Result<Self, SecMemError> {
         #[cfg(target_os = "linux")]
-        if let Ok(arena) = Self::with_backing(capacity, Backing::SecretMem) {
-            return Ok(arena);
-        }
-        Self::with_backing(capacity, Backing::Locked)
+        let secretmem_error = match Self::build(capacity, Backing::SecretMem, None) {
+            Ok(arena) => return Ok(arena),
+            Err(error) => error,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let secretmem_error = SecMemError::Unsupported;
+        Self::build(capacity, Backing::Locked, Some(secretmem_error))
     }
 
     /// Арена з конкретним підкріпленням, без запасного шляху.
     pub fn with_backing(capacity: usize, backing: Backing) -> Result<Self, SecMemError> {
+        Self::build(capacity, backing, None)
+    }
+
+    fn build(
+        capacity: usize,
+        backing: Backing,
+        secretmem_error: Option<SecMemError>,
+    ) -> Result<Self, SecMemError> {
         if capacity > MAX_CAPACITY {
             return Err(SecMemError::TooLarge);
         }
@@ -54,6 +73,7 @@ impl Arena {
         Ok(Self {
             inner: Arc::new(Inner {
                 region,
+                secretmem_error,
                 granules,
                 used: Mutex::new(vec![0; granules.div_ceil(64)]),
             }),
@@ -63,6 +83,23 @@ impl Arena {
     /// Чим підкріплена арена — для статусу в налаштуваннях.
     pub fn backing(&self) -> Backing {
         self.inner.region.backing()
+    }
+
+    /// Чому арена не на `memfd_secret`, якщо [`Arena::new`] перейшла на `mlock`; інакше `None`.
+    pub fn secretmem_error(&self) -> Option<SecMemError> {
+        self.inner.secretmem_error
+    }
+
+    /// Скільки байтів арени зайнято секретами. Після блокування має бути нуль: так перевірка
+    /// «після блокування ключів немає» бачить секрет, який хтось забув звільнити.
+    pub fn in_use(&self) -> usize {
+        let used = self
+            .inner
+            .used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let granules: u32 = used.iter().map(|word| word.count_ones()).sum();
+        usize::try_from(granules).map_or(usize::MAX, |granules| granules * GRANULE)
     }
 
     /// Місткість у байтах: запит, округлений до сторінок.
@@ -260,13 +297,12 @@ impl SecretBuf {
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod tests {
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
-    use std::process::{Command, ExitStatus, Stdio};
+    use std::os::unix::process::ExitStatusExt;
 
     use super::*;
+    use crate::testutil::{child_mode, forbid_core_dump, run_child, wait};
 
     const BOTH: [Backing; 2] = [Backing::SecretMem, Backing::Locked];
-    const CHILD: &str = "KG_SECMEM_CHILD";
 
     impl Arena {
         fn peek(&self, offset: usize, len: usize) -> Vec<u8> {
@@ -316,15 +352,40 @@ mod tests {
         assert!(!implements!(SecretBuf: Clone));
     }
 
+    /// Ядро без `memfd_secret` (`ENOSYS`) — не поломка Kilogram: такі тести його пропускають.
+    fn secretmem_missing() -> bool {
+        let missing = Arena::with_backing(page(), Backing::SecretMem).err()
+            == Some(SecMemError::Os {
+                call: "memfd_secret",
+                errno: libc::ENOSYS,
+            });
+        if missing {
+            eprintln!("memfd_secret немає в цьому ядрі: перевіряю лише mlock");
+        }
+        missing
+    }
+
+    fn backings() -> Vec<Backing> {
+        if secretmem_missing() {
+            vec![Backing::Locked]
+        } else {
+            BOTH.to_vec()
+        }
+    }
+
     #[test]
     fn new_prefers_secretmem() {
+        if secretmem_missing() {
+            return;
+        }
         let arena = Arena::new(DEFAULT_CAPACITY).unwrap();
         assert_eq!(arena.backing(), Backing::SecretMem);
+        assert_eq!(arena.secretmem_error(), None);
     }
 
     #[test]
     fn both_backings_give_zeroed_page_rounded_arena() {
-        for backing in BOTH {
+        for backing in backings() {
             let arena = Arena::with_backing(1000, backing).unwrap();
             assert_eq!(arena.backing(), backing);
             assert_eq!(arena.capacity(), page());
@@ -342,7 +403,7 @@ mod tests {
 
     #[test]
     fn secrets_do_not_overlap() {
-        for backing in BOTH {
+        for backing in backings() {
             let arena = Arena::with_backing(page(), backing).unwrap();
             let mut key = arena.array::<32>().unwrap();
             let mut auth = arena.array::<256>().unwrap();
@@ -355,7 +416,7 @@ mod tests {
 
     #[test]
     fn drop_wipes_the_secret_and_frees_its_place() {
-        for backing in BOTH {
+        for backing in backings() {
             let arena = Arena::with_backing(page(), backing).unwrap();
             let mut key = arena.array::<GRANULE>().unwrap();
             key.expose_mut().fill(0xAA);
@@ -389,6 +450,19 @@ mod tests {
     }
 
     #[test]
+    fn in_use_counts_live_secrets_only() {
+        let arena = Arena::with_backing(page(), Backing::Locked).unwrap();
+        assert_eq!(arena.in_use(), 0);
+        let key = arena.array::<32>().unwrap();
+        let password = arena.buf(100).unwrap();
+        assert_eq!(arena.in_use(), 3 * GRANULE);
+        drop(key);
+        assert_eq!(arena.in_use(), 2 * GRANULE);
+        drop(password);
+        assert_eq!(arena.in_use(), 0);
+    }
+
+    #[test]
     fn secret_keeps_its_arena_alive() {
         let key = {
             let arena = Arena::with_backing(page(), Backing::Locked).unwrap();
@@ -418,26 +492,9 @@ mod tests {
         assert!(arena.peek(offset, 10).iter().all(|&b| b == 0));
     }
 
-    fn wait(pid: libc::pid_t) -> ExitStatus {
-        let mut status = 0;
-        // SAFETY: чекаємо на власного нащадка; status — на стеку.
-        let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
-        assert_eq!(rc, pid);
-        ExitStatus::from_raw(status)
-    }
-
-    fn forbid_core_dump() {
-        let none = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: setrlimit async-signal-safe; аргумент — дійсна структура на стеку.
-        unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
-    }
-
     #[test]
     fn child_after_fork_does_not_get_the_arena() {
-        for backing in BOTH {
+        for backing in backings() {
             let arena = Arena::with_backing(page(), backing).unwrap();
             let mut key = arena.array::<32>().unwrap();
             key.expose_mut().fill(0x5A);
@@ -455,35 +512,6 @@ mod tests {
             assert_eq!(wait(pid).signal(), Some(libc::SIGSEGV), "{backing:?}");
             assert!(key.expose().iter().all(|&b| b == 0x5A));
         }
-    }
-
-    /// Запускає цей самий тестовий бінар лише з тестом `test` у режимі `mode`.
-    fn run_child(test: &str, mode: &str, memlock: Option<libc::rlim_t>) -> ExitStatus {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args(["--exact", test, "--test-threads=1", "--quiet"])
-            .env(CHILD, mode)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let pre_exec = move || {
-            forbid_core_dump();
-            if let Some(limit) = memlock {
-                let memlock = libc::rlimit {
-                    rlim_cur: limit,
-                    rlim_max: limit,
-                };
-                // SAFETY: setrlimit async-signal-safe; аргумент — дійсна структура на стеку.
-                unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &memlock) };
-            }
-            Ok(())
-        };
-        // SAFETY: між fork і exec замикання робить лише async-signal-safe setrlimit.
-        unsafe { command.pre_exec(pre_exec) };
-        command.status().unwrap()
-    }
-
-    fn child_mode() -> Option<String> {
-        std::env::var(CHILD).ok()
     }
 
     #[test]
@@ -527,13 +555,40 @@ mod tests {
             Err(SecMemError::Os { call: "mlock", .. })
         ));
         // Мала влазить хоч би в запасний шлях. Який саме — не перевіряємо: бюджет memfd_secret
-        // спільний з іншими процесами користувача.
-        assert!(Arena::new(page()).is_ok());
+        // спільний з іншими процесами користувача. Але причину запасного шляху видно.
+        let arena = Arena::new(page()).unwrap();
+        assert_eq!(
+            arena.secretmem_error().is_some(),
+            arena.backing() == Backing::Locked
+        );
     }
 
     #[test]
     fn exhausted_memlock_budget_is_an_error_not_a_crash() {
+        if secretmem_missing() {
+            return;
+        }
         let status = run_child("arena::tests::memlock_child", "memlock", Some(16 * 1024));
+        assert!(status.success(), "{status:?}");
+    }
+
+    #[test]
+    fn sigchld_child() {
+        if child_mode().as_deref() != Some("sigchld") {
+            return;
+        }
+        // SAFETY: SIG_IGN для SIGCHLD — дія без обробника; процес-нащадок тестового бінаря.
+        unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+        let arena = Arena::new(page()).unwrap();
+        assert_eq!(arena.backing(), Backing::SecretMem);
+    }
+
+    #[test]
+    fn ignored_sigchld_does_not_push_the_arena_to_mlock() {
+        if secretmem_missing() {
+            return;
+        }
+        let status = run_child("arena::tests::sigchld_child", "sigchld", None);
         assert!(status.success(), "{status:?}");
     }
 }

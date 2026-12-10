@@ -17,6 +17,10 @@ mod alloc;
 mod arena;
 #[allow(unsafe_code)]
 mod sys;
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod testutil;
 #[allow(unsafe_code)]
 mod wipe;
 
@@ -53,6 +57,9 @@ pub enum SecMemError {
     /// Сторінки `memfd_secret` не вдалося зайняти: бюджет `RLIMIT_MEMLOCK` вичерпано
     /// (`AUDIT.md` S11).
     SecretMemBudget,
+    /// Проба `memfd_secret` завершилась не через бюджет: нащадок не зміг заборонити собі дамп,
+    /// загинув від іншого сигналу чи його статус забрав хтось інший.
+    ProbeFailed,
     /// Системний виклик повернув помилку.
     Os {
         /// Назва виклику.
@@ -72,6 +79,7 @@ impl fmt::Display for SecMemError {
             Self::SecretMemBudget => {
                 f.write_str("бюджет RLIMIT_MEMLOCK для memfd_secret вичерпано")
             }
+            Self::ProbeFailed => f.write_str("проба memfd_secret завершилась не через бюджет"),
             Self::Os { call, errno } => write!(f, "{call}: errno {errno}"),
         }
     }
