@@ -6,7 +6,9 @@
 - поля `.claude/agents/*.md` і те, що кожен агент є в пайплайні;
 - кожен `paths` у правилах щось знаходить (глоб без збігів мовчки вимикає правило);
 - відносні посилання в markdown ведуть у наявні файли;
-- номери `AUDIT.md`, на які посилається код, існують.
+- номери `AUDIT.md`, на які посилається код, існують;
+- кожен крейт у `crates/` вмикає лінти workspace і, якщо його немає в списку `unsafe`, має
+  `#![forbid(unsafe_code)]` (`CLAUDE.md`, «Стиль»; інваріант 11).
 
 Запуск із будь-якого каталогу репозиторію; не нуль на виході — є що виправити.
 Порожній `.claude/rules/` — не помилка: правила зон з'являються разом із крейтами.
@@ -45,6 +47,13 @@ AUDIT_PREFIXES = 'SCUXPWD'
 AUDIT_ID = rf'[{AUDIT_PREFIXES}]\d+'
 AUDIT_DEFINED = re.compile(rf'^(?:#{{2,4}} |\| \*\*)({AUDIT_ID})\b', re.M)
 AUDIT_REFERENCE = re.compile(rf'AUDIT\.md((?:[ ,]+{AUDIT_ID})+)')
+# Крейти, яким `CLAUDE.md` («Стиль») дозволяє `unsafe`. Змінити список — ризиковий клас:
+# правиться тут і в `CLAUDE.md` разом.
+UNSAFE_ALLOWED_CRATES = {
+    'kg-secmem', 'kg-platform-linux', 'kg-platform-android', 'kg-platform-windows',
+    'kg-plugin', 'kg-bridge',
+}
+WORKSPACE_LINTS = re.compile(r'^\[lints\]\s*\nworkspace\s*=\s*true\s*$', re.M)
 CODE_SUFFIXES = {'.rs', '.dart', '.kt', '.kts', '.java', '.toml', '.yml', '.yaml', '.wit', '.sh', '.py'}
 
 problems = []
@@ -221,6 +230,23 @@ def check_audit_references(files):
                         problems.append(f'{name}:{number}: посилання на AUDIT.md {item}, якого там немає')
 
 
+def check_crates():
+    # Крейт без `[lints] workspace = true` мовчки вимикає всі лінти, а без атрибута — ще й
+    # заборону unsafe: ні clippy, ні компілятор про це не скажуть.
+    for manifest in sorted((ROOT / 'crates').glob('*/Cargo.toml')):
+        crate = manifest.parent.name
+        if not WORKSPACE_LINTS.search(manifest.read_text()):
+            problems.append(f'{rel(manifest)}: немає `[lints]` з `workspace = true`')
+        if crate in UNSAFE_ALLOWED_CRATES:
+            continue
+        roots = [r for r in (manifest.parent / 'src/lib.rs', manifest.parent / 'src/main.rs') if r.exists()]
+        if not roots:
+            problems.append(f'{rel(manifest)}: немає src/lib.rs чи src/main.rs')
+        for root in roots:
+            if '#![forbid(unsafe_code)]' not in root.read_text():
+                problems.append(f'{rel(root)}: немає `#![forbid(unsafe_code)]`, а крейта немає в списку `unsafe`')
+
+
 def main():
     claude_text = (ROOT / 'CLAUDE.md').read_text()
     pipeline = ROOT / 'PIPELINE.md'
@@ -234,6 +260,7 @@ def main():
     files = git_files()
     check_links([f for f in files if f.endswith('.md')])
     check_audit_references(files)
+    check_crates()
 
     for problem in problems:
         print(problem)

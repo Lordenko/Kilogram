@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Lordenko/Kilogram"
+publish = false
+
+# Крейт вмикає їх рядком `[lints] workspace = true` (це перевіряє scripts/check-agent-docs.py).
+# `unsafe_code` тут лише deny: крейт поза списком CLAUDE.md («Стиль») посилює його атрибутом
+# `#![forbid(unsafe_code)]`, а крейт зі списку дозволяє `#[allow(unsafe_code)]` на своєму модулі.
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Паніка на даних — помилка, а не аварія (CLAUDE.md, «Стиль»); у тестах дозволено clippy.toml.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+# Інваріант 8: вивід лише через журнал, що не пише вмісту, а не println! з будь-якого місця.
+print_stdout = "deny"
+print_stderr = "deny"
+# `mem::forget` пропускає Drop, а з ним — zeroize секрету (інваріант 3).
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[profile.release]
+# Ядро з ключами не продовжує роботу в непевному стані. Core dump після abort вимикає не цей
+# профіль, а перші рядки main: RLIMIT_CORE = 0 і PR_SET_DUMPABLE(0) (kg-platform-linux, інваріант 3).
+panic = "abort"
+overflow-checks = true
+lto = true
+codegen-units = 1
+strip = true

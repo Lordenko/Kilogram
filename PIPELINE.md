@@ -107,7 +107,7 @@ gh api repos/<власник>/<репозиторій>/pulls/<n>/reviews --metho
 
 GitHub Actions; workflow з'являється в PR 1 фази 1 (`ARCHITECTURE.md` §12.1).
 
-- Джоби: Linux — `cargo fmt --check`, `clippy -D warnings`, тести, `cargo-deny`, `cargo-audit`, `cargo vet --locked`, короткий фазинг (60 с на ціль), `flutter analyze`, `flutter test`, `scripts/check-agent-docs.py`; Android — крос-збірка через `cargo ndk` (на Linux-раннері); Windows — збірка й тести.
+- Джоби: Linux — `cargo fmt --check`, `clippy -D warnings`, тести, `cargo-deny`, `cargo-audit`, `cargo vet --locked`, короткий фазинг (60 с на ціль), `flutter analyze`, `flutter test`, `scripts/check-agent-docs.py`; Android — крос-збірка на Linux-раннері з NDK образу, лінкер — змінними, без `cargo ndk`; Windows — збірка й тести.
 - **Коли що** (рішення власника 10/12/2026): Linux — на кожен PR у `main`; Windows і Android — після злиття в `main` і щоночі; там же — нічний фазинг (15 хв на ціль) і `cargo audit`.
 - **Гігієна:** дії — за SHA коміту; `permissions: contents: read`; `concurrency` скасовує застарілі прогони; Flutter SDK — пряме завантаження з перевіркою sha256, а не дія третьої сторони.
 - **Ціну тригера рахуй до того, як його додати** (урок OHANAKANU: подвійні тригери вичерпали квоту, і CI не стартував зовсім). Репозиторій публічний (рішення власника), тож хвилини стандартних раннерів безкоштовні, але паралельних джобів мало, і зайвий тригер затримує всі PR: прогін на трьох платформах зі збіркою SQLCipher і рушія дзвінків — десятки хвилин. Кеш `target/` — обов'язково.

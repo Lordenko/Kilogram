@@ -1,0 +1,232 @@
+# CI Kilogram (PIPELINE.md, «CI»; рішення власника 10/12/2026 — ARCHITECTURE.md §1.4):
+# Linux — на кожен PR у main; Windows і Android — після злиття в main, щоночі й вручну.
+# Дії — лише з actions/* і лише за SHA коміту (вердикт dep-auditor 10/12/2026).
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Інструменти ланцюга постачання; зміна версії — нова заливка кешу ~/.cargo/bin.
+  CARGO_DENY_VERSION: 0.22.3
+  CARGO_AUDIT_VERSION: 0.23.0
+  CARGO_VET_VERSION: 0.10.4
+
+jobs:
+  # Зміна лише в документації важких джобів не запускає. Фільтр — умовою джоба, а не
+  # paths-ignore у тригері: пропущений тригером обов'язковий check висить «Pending» (AUDIT.md W2).
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        # Сумнів — на користь перевірки: збій API, порожній чи обрізаний перелік дають code=true.
+        run: |
+          code=true
+          if [ "$EVENT" = pull_request ] &&
+            names=$(gh api "repos/$REPO/pulls/$PR/files" --paginate \
+              --jq '.[] | (.filename, (.previous_filename // empty)) | @json'); then
+            # Рядок на ім'я в JSON-лапках: перенесення рядка в імені файла не розріже його на два.
+            # API віддає до 3000 файлів; на межі перелік може бути неповним.
+            count=$(printf '%s\n' "$names" | grep -c . || true)
+            # Документація — лише markdown у корені, у docs/ і в .claude/, та LICENSE. Markdown
+            # у crates/ може бути кодом (include_str!, doctest), тож він — код.
+            if [ "$count" -gt 0 ] && [ "$count" -lt 3000 ] &&
+              ! printf '%s\n' "$names" |
+                grep -qvE '^"([^/]+\.md|docs/.*|\.claude/.*\.md|LICENSE)"$'; then
+              code=false
+            fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check-agent-docs.py
+
+  linux:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        # Версію й компоненти бере з rust-toolchain.toml.
+        run: rustup toolchain install && rustc -V && cargo clippy -V
+      - name: restore cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      # Кеш пише лише main: кеш гілки PR іншим PR недоступний, а ліміт — 10 GB на репозиторій.
+      - name: save cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+
+  # Інваріант 11: ліцензії, advisories, джерела й аудити кожної залежності.
+  supply-chain:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: rustup toolchain install && rustc -V
+      - name: restore tools
+        id: tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deny
+            ~/.cargo/bin/cargo-audit
+            ~/.cargo/bin/cargo-vet
+          key: tools-linux-deny${{ env.CARGO_DENY_VERSION }}-audit${{ env.CARGO_AUDIT_VERSION }}-vet${{ env.CARGO_VET_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}
+      - name: install tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        # --locked — лок-файл, опублікований з інструментом. У cargo-audit 0.23.0 він тягне
+        # вразливі залежності (rustsec/rustsec#1787): у цьому джобі секретів немає (AUDIT.md D20).
+        run: |
+          cargo install --locked --version "$CARGO_DENY_VERSION" cargo-deny
+          cargo install --locked --version "$CARGO_AUDIT_VERSION" cargo-audit
+          cargo install --locked --version "$CARGO_VET_VERSION" cargo-vet
+      - name: save tools
+        if: github.ref == 'refs/heads/main' && steps.tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deny
+            ~/.cargo/bin/cargo-audit
+            ~/.cargo/bin/cargo-vet
+          key: tools-linux-deny${{ env.CARGO_DENY_VERSION }}-audit${{ env.CARGO_AUDIT_VERSION }}-vet${{ env.CARGO_VET_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}
+      - run: cargo deny --locked check
+      - run: cargo audit
+      # imports.lock — знімок чужих аудитів; нові тягне лише окремий PR, а не CI.
+      - run: cargo vet --locked
+
+  windows:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: rustup toolchain install && rustc -V
+      - name: restore cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # Код під cfg(windows) clippy на Linux не бачить, а там житиме unsafe kg-platform-windows.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: save cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+
+  # Крос-збірка без cargo-ndk: NDK з образу раннера й лінкер змінними (вердикт dep-auditor).
+  android:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Версія NDK закріплена, а не LATEST; рівень API 31 — тимчасовий, minSdk вирішує фаза 4.
+      NDK_VERSION: 27.3.13750724
+      ANDROID_API: "31"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: |
+          rustup toolchain install
+          rustup component add clippy
+          rustup target add aarch64-linux-android
+          rustc -V
+      - name: ndk
+        run: |
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$ndk/aarch64-linux-android$ANDROID_API-clang"
+          {
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ndk/aarch64-linux-android$ANDROID_API-clang"
+            echo "CC_aarch64_linux_android=$ndk/aarch64-linux-android$ANDROID_API-clang"
+            echo "AR_aarch64_linux_android=$ndk/llvm-ar"
+          } >> "$GITHUB_ENV"
+      # Код під cfg(target_os = "android") clippy на Linux не бачить (unsafe kg-platform-android).
+      - run: cargo clippy --workspace --all-targets --locked --target aarch64-linux-android -- -D warnings
+      - run: cargo build --workspace --locked --target aarch64-linux-android
+
+  # Єдиний check, який варто робити обов'язковим (AUDIT.md D19): пропущений джоб GitHub
+  # рахує успіхом, тож саме тут упалий чи скасований джоб стає червоним.
+  ci-ok:
+    if: ${{ always() }}
+    needs: [changes, docs, linux, supply-chain]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) exit 1 ;;
+            esac
+          done

@@ -1,0 +1,6 @@
+# Заборони з [workspace.lints.clippy] у Cargo.toml не діють у тестах: там паніка — це провал тесту.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true

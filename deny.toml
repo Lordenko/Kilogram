@@ -1,0 +1,50 @@
+# cargo-deny: ліцензії, advisories, заборонені крейти, джерела (інваріант 11, SECURITY.md).
+# Нова залежність проходить ще й dep-auditor; цей файл — механічна страховка в CI.
+
+[graph]
+# Залежності під конкретну платформу перевіряються, лише якщо ціль тут названа.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-linux-android",
+    "x86_64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+# Порожньо: виняток — лише з поясненням у AUDIT.md і посиланням звідти.
+ignore = []
+yanked = "deny"
+# Покинутий крейт будь-де в дереві, а не лише прямий: виняток — через ignore з AUDIT.md.
+unmaintained = "all"
+
+[licenses]
+# Сумісні з GPL-3.0-or-later (ARCHITECTURE.md §1.2, «Ліцензія»). «GPL-2.0 only» сюди не додавати:
+# він з GPL-3.0 несумісний.
+allow = [
+    "GPL-3.0-or-later",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "MPL-2.0",
+]
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Шляхові залежності всередині workspace не публікуються (publish = false), тож без версії — нормально.
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

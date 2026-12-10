@@ -1,0 +1,6 @@
+# Закріплена версія: новий stable приносить нові лінти clippy, і CI падав би без змін у коді.
+# Оновлення — окремий PR зі зміною цього рядка. Фазинг іде на nightly: `cargo +nightly fuzz`.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
