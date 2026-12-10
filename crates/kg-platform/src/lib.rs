@@ -1,0 +1,163 @@
+//! Трейти платформного шару Kilogram: що ядро чекає від ОС, без жодної ОС усередині.
+//! Реалізації — у `kg-platform-linux`, `kg-platform-android` і `kg-platform-windows`
+//! (`ARCHITECTURE.md` §3, §11).
+
+#![forbid(unsafe_code)]
+
+use std::fmt;
+
+/// Довжина перцю `H_hw`: HMAC-SHA256.
+pub const PEPPER_LEN: usize = 32;
+
+/// Довжина `P` — результату Argon2id, з якого залізо рахує перець.
+pub const PASSWORD_HASH_LEN: usize = 32;
+
+/// Звідки апаратний перець `H_hw` (`ARCHITECTURE.md` §4).
+///
+/// Код виду лежить у відкритому префіксі заголовка v1 (`ARCHITECTURE.md` §4.1) і
+/// фіксується при створенні сховища (`AUDIT.md` S5). Тому числа не змінюються ніколи:
+/// новий вид отримує новий код, а старий код не перевикористовується.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PepperKind {
+    /// Апаратного ключа немає: `H_hw` порожній, параметри Argon2id вищі.
+    None,
+    /// TPM 2.0 на Linux; доступ дає група `tss`.
+    Tpm2,
+    /// Android Keystore: StrongBox, інакше TEE.
+    AndroidKeystore,
+    /// Windows: TPM через Platform Crypto Provider.
+    WindowsPcp,
+}
+
+impl PepperKind {
+    /// Код для префікса заголовка.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Tpm2 => 1,
+            Self::AndroidKeystore => 2,
+            Self::WindowsPcp => 3,
+        }
+    }
+
+    /// Вид за кодом із префікса. Невідомий код — `None` у сенсі `Option`: заголовок
+    /// від новішої версії чи пошкоджений, і вгадувати тут не можна.
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::None),
+            1 => Some(Self::Tpm2),
+            2 => Some(Self::AndroidKeystore),
+            3 => Some(Self::WindowsPcp),
+            _ => None,
+        }
+    }
+}
+
+/// Помилка апаратного ключа. Подробиць від ОС тут немає навмисно: помилка може
+/// потрапити в журнал, а журнал не повинен описувати пристрій (інваріант 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HardwareKeyError {
+    /// Ключа немає або до нього немає доступу (наприклад, користувач не в групі `tss`).
+    Unavailable,
+    /// Залізо відмовило в операції.
+    Failed,
+}
+
+impl fmt::Display for HardwareKeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unavailable => "hardware key unavailable",
+            Self::Failed => "hardware key operation failed",
+        })
+    }
+}
+
+impl std::error::Error for HardwareKeyError {}
+
+/// Апаратний ключ `K_hw`: перець `H_hw = HMAC(K_hw, P)` рахує залізо, і `K_hw`
+/// назовні не виходить ніколи (`ARCHITECTURE.md` §4, інваріант 2).
+///
+/// Один `K_hw` служить усім слотам заголовка, тож ротувати його не можна, поки є слоти,
+/// яких основний профіль не знає: прихованих без їхніх паролів не переобгорнути
+/// (`AUDIT.md` S5).
+pub trait HardwareKey {
+    /// Вид ключа; пишеться в префікс заголовка при створенні сховища.
+    fn kind(&self) -> PepperKind;
+
+    /// Пише в `out` перець для `p` і повертає `Ok(true)`. Якщо апаратного ключа немає,
+    /// повертає `Ok(false)` і `out` не чіпає: тоді `H_hw` порожній.
+    fn pepper(
+        &self,
+        p: &[u8; PASSWORD_HASH_LEN],
+        out: &mut [u8; PEPPER_LEN],
+    ) -> Result<bool, HardwareKeyError>;
+
+    /// Знищує `K_hw`. Стирання починається саме з цього (інваріант 5).
+    fn destroy(&self) -> Result<(), HardwareKeyError>;
+}
+
+/// Пристрій без апаратного ключа: Linux без TPM чи без доступу до нього
+/// (`ARCHITECTURE.md` §1.5). Перцю немає, стирати нічого.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoHardwareKey;
+
+impl HardwareKey for NoHardwareKey {
+    fn kind(&self) -> PepperKind {
+        PepperKind::None
+    }
+
+    fn pepper(
+        &self,
+        _p: &[u8; PASSWORD_HASH_LEN],
+        _out: &mut [u8; PEPPER_LEN],
+    ) -> Result<bool, HardwareKeyError> {
+        Ok(false)
+    }
+
+    fn destroy(&self) -> Result<(), HardwareKeyError> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [PepperKind; 4] = [
+        PepperKind::None,
+        PepperKind::Tpm2,
+        PepperKind::AndroidKeystore,
+        PepperKind::WindowsPcp,
+    ];
+
+    #[test]
+    fn codes_are_frozen() {
+        // Коди лежать у заголовках на пристроях: зміна числа робить сховище нечитабельним.
+        let codes: Vec<u8> = ALL.iter().map(|k| k.code()).collect();
+        assert_eq!(codes, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn code_round_trips() {
+        for kind in ALL {
+            assert_eq!(PepperKind::from_code(kind.code()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn unknown_code_is_rejected() {
+        for code in 4..=u8::MAX {
+            assert_eq!(PepperKind::from_code(code), None);
+        }
+    }
+
+    #[test]
+    fn no_hardware_key_leaves_pepper_empty() {
+        let key = NoHardwareKey;
+        let mut out = [0xA5; PEPPER_LEN];
+        assert_eq!(key.kind(), PepperKind::None);
+        assert_eq!(key.pepper(&[7; PASSWORD_HASH_LEN], &mut out), Ok(false));
+        assert_eq!(out, [0xA5; PEPPER_LEN]);
+        assert_eq!(key.destroy(), Ok(()));
+    }
+}
