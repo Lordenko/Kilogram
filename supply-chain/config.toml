@@ -18,3 +18,13 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
+
+[[exemptions.r-efi]]
+version = "7.2.0"
+criteria = "safe-to-deploy"
+notes = "Лише target_os = uefi (через getrandom): на наших трьох цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26"
+
+[[exemptions.typenum]]
+version = "1.20.1"
+criteria = "safe-to-deploy"
+notes = "Лише типи на рівні компіляції: forbid(unsafe_code), без build.rs і залежностей; дельта 1.16.0→1.20.1 є в bytecode-alliance, бази 1.15.0 немає. Борг AUDIT.md D26"

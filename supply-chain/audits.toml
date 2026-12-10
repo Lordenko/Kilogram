@@ -3,8 +3,183 @@
 
 [audits]
 
+[[trusted.aead]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/traits"
+start = "2026-06-08"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.argon2]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/password-hashes"
+start = "2026-08-27"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.base64ct]]
+criteria = "safe-to-deploy"
+user-id = 267 # Tony Arcieri (tarcieri)
+start = "2021-01-21"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.blake2]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/hashes"
+start = "2026-04-15"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.block-buffer]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/utils"
+start = "2026-02-24"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.chacha20poly1305]]
+criteria = "safe-to-deploy"
+user-id = 267 # Tony Arcieri (tarcieri)
+start = "2019-08-30"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.cipher]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/traits"
+start = "2026-02-04"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.cmov]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/utils"
+start = "2026-04-02"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.crossbeam-deque]]
+criteria = "safe-to-deploy"
+user-id = 33035 # Taiki Endo (taiki-e)
+start = "2020-10-12"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.crossbeam-epoch]]
+criteria = "safe-to-deploy"
+user-id = 33035 # Taiki Endo (taiki-e)
+start = "2020-10-12"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.crossbeam-utils]]
+criteria = "safe-to-deploy"
+user-id = 33035 # Taiki Endo (taiki-e)
+start = "2020-10-12"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.crypto-common]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/traits"
+start = "2026-02-04"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.ctutils]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/utils"
+start = "2026-04-02"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.digest]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/traits"
+start = "2026-02-12"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.either]]
+criteria = "safe-to-deploy"
+user-id = 539 # Josh Stone (cuviper)
+start = "2019-04-02"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.getrandom]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:rust-random/getrandom"
+start = "2025-12-27"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.hkdf]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/KDFs"
+start = "2026-03-30"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.hmac]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/MACs"
+start = "2026-03-20"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.hybrid-array]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/hybrid-array"
+start = "2026-03-08"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.inout]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/utils"
+start = "2026-10-14"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
 [[trusted.libc]]
 criteria = "safe-to-deploy"
 user-id = 55123 # rust-lang-owner
 start = "2024-08-15"
 end = "2027-02-10"
+
+[[trusted.poly1305]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/universal-hashes"
+start = "2026-05-10"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.rayon]]
+criteria = "safe-to-deploy"
+user-id = 539 # Josh Stone (cuviper)
+start = "2019-06-13"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.rayon-core]]
+criteria = "safe-to-deploy"
+user-id = 539 # Josh Stone (cuviper)
+start = "2019-06-13"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.sha2]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/hashes"
+start = "2026-03-25"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.universal-hash]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/traits"
+start = "2026-02-27"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"

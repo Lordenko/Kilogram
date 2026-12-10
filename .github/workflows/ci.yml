@@ -132,6 +132,42 @@ jobs:
       # imports.lock — знімок чужих аудитів; нові тягне лише окремий PR, а не CI.
       - run: cargo vet --locked
 
+  # Фазинг розбору недовірених даних (інваріант 10, ARCHITECTURE.md §1.5): 60 с на ціль у кожному
+  # PR; нічні довгі прогони з корпусом — PR 13 фази 1. fuzz/ — окремий workspace на nightly.
+  fuzz:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Nightly закріплено датою: новий nightly ламав би фазинг без змін у коді.
+      FUZZ_TOOLCHAIN: nightly-2026-12-09
+      CARGO_FUZZ_VERSION: 0.13.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal && rustc "+$FUZZ_TOOLCHAIN" -V
+      - name: install cargo-fuzz
+        # Щоразу, без кешу, як інструменти ланцюга постачання (AUDIT.md W4).
+        run: cargo "+$FUZZ_TOOLCHAIN" install --locked --version "$CARGO_FUZZ_VERSION" cargo-fuzz
+      # У cargo fuzz немає --locked: застарілий fuzz/Cargo.lock ловить цей крок.
+      - run: cargo "+$FUZZ_TOOLCHAIN" fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: run
+        # Вхід, що впав, — у лог шістнадцятковим дампом: без upload-artifact.
+        run: |
+          for target in $(cargo "+$FUZZ_TOOLCHAIN" fuzz list --fuzz-dir fuzz); do
+            if ! cargo "+$FUZZ_TOOLCHAIN" fuzz run --fuzz-dir fuzz "$target" -- \
+              -max_total_time=60 -rss_limit_mb=2048; then
+              for crash in fuzz/artifacts/"$target"/*; do
+                echo "$crash"
+                od -A x -t x1z "$crash" | head -n 64
+              done
+              exit 1
+            fi
+          done
+
   windows:
     if: github.event_name != 'pull_request'
     runs-on: windows-2025
@@ -199,7 +235,7 @@ jobs:
   # рахує успіхом, тож саме тут упалий чи скасований джоб стає червоним.
   ci-ok:
     if: ${{ always() }}
-    needs: [changes, docs, linux, supply-chain]
+    needs: [changes, docs, linux, supply-chain, fuzz]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

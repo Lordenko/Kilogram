@@ -17,6 +17,24 @@ publish = false
 # до 0.2.190 — bytecode-alliance; 0.2.191 опубліковано з CI, і аудиту дельти до неї немає.
 libc = { version = "=0.2.190", default-features = false }
 
+# Криптографія RustCrypto (kg-crypto, PR 3a фази 1; вердикт dep-auditor 10/12/2026). cargo vet —
+# довіра публікаторам на рік (supply-chain/audits.toml, рішення власника 10/12/2026). Фічі
+# `zeroize` стирають ключі й стан хешів у Drop; `getrandom`, `alloc` і `password-hash` вимкнені:
+# ентропія — лише через getrandom нижче, пам'ять Argon2id виділяє й стирає сам kg-crypto.
+argon2 = { version = "=0.6.0", default-features = false, features = ["zeroize", "parallel"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
+getrandom = { version = "=0.4.4", default-features = false }
+hkdf = { version = "=0.13.0", default-features = false }
+# Лише щоб увімкнути `zeroize` у poly1305 (chacha20poly1305/zeroize його не вмикає): стирає
+# одноразовий ключ MAC зі стану.
+poly1305 = { version = "=0.9.1", default-features = false, features = ["zeroize"] }
+# Пул потоків Argon2id — локальний на виклик і зупиняється після нього; глобальний пул rayon
+# у ядрі не використовуємо: його потоки живуть до кінця процесу зі слідами пароля на стеках.
+rayon = { version = "=1.12.0", default-features = false }
+sha2 = { version = "=0.11.3", default-features = false, features = ["zeroize"] }
+# 1.9.1, а не 1.9.2: 1.9.1 аудитовано (mozilla), у 1.9.2 нові шляхи стирання без аудиту.
+zeroize = { version = "=1.9.1", default-features = false }
+
 # Крейт вмикає їх рядком `[lints] workspace = true` (це перевіряє scripts/check-agent-docs.py).
 # `unsafe_code` тут лише deny: крейт поза списком CLAUDE.md («Стиль») посилює його атрибутом
 # `#![forbid(unsafe_code)]`, а крейт зі списку дозволяє `#[allow(unsafe_code)]` на своєму модулі.
@@ -39,6 +57,13 @@ print_stderr = "deny"
 mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+
+# Argon2id у debug-тестах ішов би секундами: оптимізуємо лише його й BLAKE2b, решту — ні.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 # Ядро з ключами не продовжує роботу в непевному стані. Core dump після abort вимикає не цей

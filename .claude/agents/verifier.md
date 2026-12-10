@@ -15,8 +15,9 @@ effort: low
 3. `cargo test --workspace`
 4. `cargo deny check`, `cargo audit` і `cargo vet --locked`
 5. зачеплено `app/` — `dart format --output=none --set-exit-if-changed app` (а також `flutter analyze` і `flutter test` з `app/`)
-6. збірка під цілі, названі в завданні (Android — з NDK і лінкером у змінних, як у CI; NDK на хості з'явиться у фазі 4; Windows — лише в CI)
-7. завжди — `python3 scripts/check-agent-docs.py`
+6. зачеплено `fuzz/` чи крейт, який він фазить, — `cargo +nightly fuzz run --fuzz-dir fuzz <ціль> -- -max_total_time=60` для кожної цілі з `cargo +nightly fuzz list --fuzz-dir fuzz`
+7. збірка під цілі, названі в завданні (Android — з NDK і лінкером у змінних, як у CI; NDK на хості з'явиться у фазі 4; Windows — лише в CI)
+8. завжди — `python3 scripts/check-agent-docs.py`
 
 Не міняй стан: жодних правок файлів, `cargo fmt` без `--check`, `--fix`, `cargo update`, оновлення знімків тестів, `flutter pub upgrade`.
 
