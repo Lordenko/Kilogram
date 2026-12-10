@@ -15,7 +15,7 @@
 | `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin, runner Windows) | Dart |
 | `docs/research/` | Дослідження фази 0: ядро, UI, безпека, форки, плагіни | — |
 
-- Фаза 1 (з 10/12/2026) — фундамент безпеки на Linux; порядок PR — `ARCHITECTURE.md` §12.1. Межі крейтів — робоча пропозиція, фаза 1 уточнює їх по ходу. Порядок платформ: Linux → Android → Windows 11; план фаз — `ARCHITECTURE.md` §12.
+- Фаза 1 (з 10/12/2026) — фундамент безпеки на Linux, порядок PR — `ARCHITECTURE.md` §12.1; межі крейтів уточнюються по ходу. Порядок платформ: Linux → Android → Windows 11; план фаз — §12.
 - Процеси (`ARCHITECTURE.md` §2): ядро (ключі, мережа, сховище); UI (Flutter, вбивається при блокуванні); рушій дзвінків; хост плагінів. У UI через міст і IPC ідуть лише DTO показу й ID текстур.
 
 ## Інваріанти безпеки
@@ -72,8 +72,8 @@
 
 ## Середовище
 
-- Хост — Arch Linux, Hyprland 0.56.2 (конфіг на Lua), масштаб монітора 1. Flutter 3.50.2 — у `~/.local/share/flutter`, посилання `flutter` і `dart` у `~/.local/bin`, телеметрію вимкнено; оновлення — `flutter upgrade`. `cargo-vet` — у `~/.local/bin` (`cargo install --root ~/.local`). Rust — `rustup` з пакета Arch (самооновлення вимкнене, оновлює pacman): stable за замовчуванням, nightly з профілем minimal — для `cargo-fuzz`; цілі Android — `rustup target add` у фазі 4. `cargo-deny`, `cargo-audit`, `cargo-fuzz` — пакети Arch. Ще не встановлено: `cargo-ndk`, `flutter_rust_bridge_codegen`, fcitx5, `tpm2-tools`. TPM є (`/dev/tpmrm0`), користувач не в групі `tss`.
-- Перевірки кроку 4: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `cargo audit`; у `app/` — `dart format --output=none --set-exit-if-changed .`, `flutter analyze`, `flutter test`; `python3 scripts/check-agent-docs.py`. Перелік тримає `.claude/agents/verifier.md`.
+- Хост — Arch Linux, Hyprland 0.56.2 (конфіг на Lua), масштаб монітора 1. Flutter 3.50.2 — у `~/.local/share/flutter`, посилання `flutter` і `dart` у `~/.local/bin`, телеметрію вимкнено; оновлення — `flutter upgrade`. `cargo-vet` — у `~/.local/bin` (`cargo install --root ~/.local`). Rust — `rustup` з пакета Arch (самооновлення вимкнене): версію закріплює `rust-toolchain.toml`, nightly minimal — для `cargo-fuzz`; цілі Android — фаза 4. `cargo-deny`, `cargo-audit`, `cargo-fuzz` — пакети Arch. Ще не встановлено: `cargo-ndk`, `flutter_rust_bridge_codegen`, fcitx5, `tpm2-tools`. TPM є (`/dev/tpmrm0`), користувач не в групі `tss`.
+- Перевірки кроку 4: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `cargo audit`, `cargo vet --locked`; у `app/` — `dart format --output=none --set-exit-if-changed .`, `flutter analyze`, `flutter test`; `python3 scripts/check-agent-docs.py`. Перелік тримає `.claude/agents/verifier.md`.
 - Міст: змінив API `kg-bridge` — `flutter_rust_bridge_codegen generate`; згенероване комітиться разом зі зміною.
 - Linux: застосунок — нативний Wayland, без XWayland (`hyprctl clients` → `xwayland: 0`); IME — fcitx5. Android: `adb` — з пакета `android-tools`; `ANDROID_HOME` указує на `~/Android/Sdk`, але SDK там немає — SDK, NDK і емулятор ставимо у фазі 4. Windows 11 — окремий ПК (рішення власника); тут лише CI.
 - Сесію Claude Code запускай із кореня: заборони `.claude/settings.json` (force push, push у `main`, публікація, читання секретів) діють лише звідти.
@@ -92,16 +92,19 @@
 
 - Ролі: `CLAUDE.md` — як працювати, не зламавши; `ARCHITECTURE.md` — як влаштовано і **чому саме так** (рішення власника — з датою `DD/MM/YYYY` і поміткою); `SECURITY.md` — що гарантуємо і чого ні; `AUDIT.md` — знахідки й борг. Вони не дублюють одне одного.
 - Оновлюй **у тому ж коміті, що й код**, а не «потім»: розсинхрон документації дорожчий за її відсутність, бо їй вірять.
-- Правила зон — `.claude/rules/<зона>/*.md` з полем `paths`: файл вантажиться сам, коли агент читає чи править файл зони. Тут — лише зміст, рядок на правило; абзаців не додавай, номери не міняй. Файл правил з'являється разом із кодом, який його `paths` знаходить: глоб без збігів мовчки вимикає правило.
+- Правила зон — `.claude/rules/<зона>/*.md` з полем `paths`: файл вантажиться сам, коли агент читає чи править файл зони. Тут — лише зміст, рядок на правило, номери стабільні. Глоб `paths` без збігів мовчки вимикає правило, тож файл з'являється разом із кодом.
 - Виправив баг → нова знахідка в `AUDIT.md` (новий номер свого префікса), а якщо клас проблеми може повторитись — ще й правило. Відклав роботу → пункт боргу з поясненням, *чому* відклав. Змінив архітектуру → `ARCHITECTURE.md`, цифри звіряй із кодом.
 - Номер, на який посилається коментар у коді (`// AUDIT.md S3`), мусить існувати в `AUDIT.md`. Перевірка — `python3 scripts/check-agent-docs.py`.
 
 ## Правила зон
 
-Поки порожньо: файли правил з'являються разом із крейтами. Формат рядка: `| № | правило | `зона/файл` |`.
-
 | № | Правило | Файл |
 |---|---|---|
+| 1 | Дії — за SHA; не з `actions/*` — через `dep-auditor` | `ci/workflows` |
+| 2 | Права — `contents: read`, ширше лише в джобі; checkout без токена | `ci/workflows` |
+| 3 | Код PR не бачить секретів; без `pull_request_target` | `ci/workflows` |
+| 4 | Недовірене — у `run` лише через `env` | `ci/workflows` |
+| 5 | Фільтр шляхів — умовою джоба; кеш пише лише `main` | `ci/workflows` |
 
 ## Пастки
 

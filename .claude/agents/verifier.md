@@ -13,7 +13,7 @@ effort: low
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test --workspace`
-4. `cargo deny check` і `cargo audit`
+4. `cargo deny check`, `cargo audit` і `cargo vet --locked`
 5. зачеплено `app/` — `dart format --output=none --set-exit-if-changed app` (а також `flutter analyze` і `flutter test` з `app/`)
 6. збірка під цілі, названі в завданні (Android — через `cargo ndk`, Windows — лише в CI)
 7. завжди — `python3 scripts/check-agent-docs.py`
