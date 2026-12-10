@@ -150,20 +150,22 @@ pub fn read_prefix(header: &[u8; HEADER_LEN]) -> Result<HeaderPrefix, CryptoErro
     HeaderPrefix::decode(header.first_chunk().ok_or(CryptoError::Malformed)?)
 }
 
-/// KEK із хешу пароля P (Argon2id) і перцю H_hw. Перець є тоді й лише тоді, коли префікс каже,
-/// що він є: реалізація, що сприйняла б збій заліза за «перцю немає», мовчки послабила б
-/// інваріант 2 (`AUDIT.md` S10).
+/// KEK заголовка `header` із хешу пароля P (Argon2id) і перцю H_hw. Сіль і вид перцю береться з
+/// префікса самого заголовка — того, що піде в AAD слотів: KEK, виведений з іншого префікса, тут
+/// не вийде. Перець є тоді й лише тоді, коли префікс каже, що він є: реалізація, що сприйняла б
+/// збій заліза за «перцю немає», мовчки послабила б інваріант 2 (`AUDIT.md` S10).
 ///
 /// # Errors
-/// [`CryptoError::PepperMismatch`] — перець не відповідає виду з префікса. Після помилки `kek`
-/// обнулено.
+/// Як [`read_prefix`]; [`CryptoError::PepperMismatch`] — перець не відповідає виду з префікса.
+/// Після помилки `kek` обнулено.
 pub fn derive_kek(
-    prefix: &HeaderPrefix,
+    header: &[u8; HEADER_LEN],
     password_hash: &[u8; KEY_LEN],
     pepper: Option<&[u8; KEY_LEN]>,
     kek: &mut [u8; KEY_LEN],
 ) -> Result<(), CryptoError> {
     wiped_on_error(kek, |kek| {
+        let prefix = read_prefix(header)?;
         let ikm: [&[u8]; 2] = match (prefix.pepper, pepper) {
             (PepperKind::None, None) => [password_hash, &[]],
             (PepperKind::None, Some(_)) | (_, None) => return Err(CryptoError::PepperMismatch),
@@ -174,8 +176,16 @@ pub fn derive_kek(
 }
 
 /// Номер слота, 0..16. Слоти 0–7 — основний профіль і його примуси, 8–15 — ланцюжок прихованих.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// `Debug` номера не показує: у лозі він видав би, що відкрито примус чи прихований профіль
+/// (інваріанти 6 і 8).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SlotIndex(u8);
+
+impl fmt::Debug for SlotIndex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SlotIndex(..)")
+    }
+}
 
 impl SlotIndex {
     /// Слот `i`, якщо він є.
@@ -230,9 +240,16 @@ impl SlotIndex {
     }
 }
 
-/// Множина слотів: біт i — слот i.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// Множина слотів: біт i — слот i. `Debug` бітів не показує — з тієї ж причини, що й у
+/// [`SlotIndex`].
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct SlotMask(u16);
+
+impl fmt::Debug for SlotMask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SlotMask(..)")
+    }
+}
 
 impl SlotMask {
     /// Порожня.
@@ -275,7 +292,8 @@ impl SlotMask {
 pub struct SlotMatch {
     /// Найменший слот, що відкрився; його запис — у `record_out`.
     pub first: SlotIndex,
-    /// Усі слоти, що відкрились.
+    /// Усі слоти, що відкрились: лише для перевірки нового пароля в ядрі. Слоти поза
+    /// `known_slots` відкритого профілю з ядра не виходять — ні в UI, ні через міст.
     pub all: SlotMask,
 }
 
@@ -338,13 +356,20 @@ pub fn seal_slot(
 /// Заповнює слот `i` випадковими байтами — так виглядає вільний слот.
 ///
 /// # Errors
-/// [`CryptoError::Entropy`].
+/// [`CryptoError::Entropy`]. Після помилки слот не змінено — ні частково, ні повністю: старий
+/// запис ще відкривається, тож такий заголовок не записують на диск.
 pub fn randomize_slot(
     header: &mut [u8; HEADER_LEN],
     i: SlotIndex,
     rng: &mut dyn Entropy,
 ) -> Result<(), CryptoError> {
-    rng.fill(header.get_mut(i.range()).ok_or(CryptoError::Malformed)?)
+    let mut fresh = [0u8; SLOT_LEN];
+    rng.fill(&mut fresh)?;
+    header
+        .get_mut(i.range())
+        .ok_or(CryptoError::Malformed)?
+        .copy_from_slice(&fresh);
+    Ok(())
 }
 
 /// Пробує KEK на всіх 16 слотах — завжди на всіх, без раннього виходу. Запис першого слота, що
@@ -363,17 +388,21 @@ pub fn open_slots(
         let mut first = None;
         let mut all = SlotMask::EMPTY;
         let mut failure = None;
-        // Один буфер на всі спроби, у цьому кадрі: запис, повернений за значенням, лишив би копію
-        // MK у покинутому кадрі стека, бо `Zeroizing` стирає лише місце, де його знищено.
+        // До першого збігу спроби йдуть прямо в `record_out` (арена викликача): після невдалої там
+        // лише шифротекст, а на помилці його стирає `wiped_on_error`. Стек не заблокований і може
+        // піти в swap, тож копія запису лягає сюди лише тоді, коли один KEK відкрив два слоти. І
+        // ніколи не за значенням: `Zeroizing` стирає лише місце, де його знищено (`AUDIT.md` S18).
         let mut scratch = Zeroizing::new([0u8; RECORD_LEN]);
         for i in SlotIndex::all() {
-            match open_slot(header, i, kek, &mut scratch) {
+            let target = if first.is_none() {
+                &mut *record_out
+            } else {
+                &mut *scratch
+            };
+            match open_slot(header, i, kek, target) {
                 Ok(()) => {
                     all = all.with(i);
-                    if first.is_none() {
-                        record_out.copy_from_slice(scratch.as_slice());
-                        first = Some(i);
-                    }
+                    first = first.or(Some(i));
                 }
                 Err(CryptoError::Unauthentic) => {}
                 Err(other) => failure = failure.or(Some(other)),
@@ -704,14 +733,25 @@ mod tests {
         assert!(!shown.contains("107"), "salt byte 'k' leaked: {shown}");
     }
 
+    fn bare_header(pepper: PepperKind) -> Box<[u8; HEADER_LEN]> {
+        let mut header = Box::new([0u8; HEADER_LEN]);
+        new_header(
+            &prefix(pepper),
+            &mut FixedEntropy::new(&[0x5a]),
+            &mut header,
+        )
+        .unwrap();
+        header
+    }
+
     #[test]
     fn kek_matches_the_vectors_and_checks_the_pepper() {
         let p: [u8; 32] = arr(P);
         let mut kek = [0u8; 32];
-        derive_kek(&prefix(PepperKind::None), &p, None, &mut kek).unwrap();
+        derive_kek(&bare_header(PepperKind::None), &p, None, &mut kek).unwrap();
         assert_eq!(kek.as_slice(), hex(KEK));
         let pepper = seq::<32>(0xa0);
-        derive_kek(&prefix(PepperKind::Tpm2), &p, Some(&pepper), &mut kek).unwrap();
+        derive_kek(&bare_header(PepperKind::Tpm2), &p, Some(&pepper), &mut kek).unwrap();
         assert_eq!(
             kek.as_slice(),
             hex("45a64e92b2e93aa11a484e63e68fc40e8ca7e5ef5988d256fd40c22aff16e5c1")
@@ -720,11 +760,20 @@ mod tests {
         for (kind, pepper) in [(PepperKind::None, Some(&pepper)), (PepperKind::Tpm2, None)] {
             kek.fill(0xaa);
             assert_eq!(
-                derive_kek(&prefix(kind), &p, pepper, &mut kek),
+                derive_kek(&bare_header(kind), &p, pepper, &mut kek),
                 Err(CryptoError::PepperMismatch)
             );
             assert_eq!(kek, [0; 32]);
         }
+        // Префікс береться із самого заголовка: зіпсований — помилка, а KEK — нулі.
+        let mut broken = bare_header(PepperKind::None);
+        broken[0] = 9;
+        kek.fill(0xaa);
+        assert_eq!(
+            derive_kek(&broken, &p, None, &mut kek),
+            Err(CryptoError::UnsupportedVersion)
+        );
+        assert_eq!(kek, [0; 32]);
     }
 
     #[test]
@@ -777,7 +826,13 @@ mod tests {
         // Той самий запис під префіксом із перцем TPM і KEK із перцем: вид перцю — в AAD.
         let p: [u8; 32] = arr(P);
         let mut kek_hw = [0u8; 32];
-        derive_kek(&prefix(PepperKind::Tpm2), &p, Some(&seq(0xa0)), &mut kek_hw).unwrap();
+        derive_kek(
+            &bare_header(PepperKind::Tpm2),
+            &p,
+            Some(&seq(0xa0)),
+            &mut kek_hw,
+        )
+        .unwrap();
         let mut header = Box::new([0u8; HEADER_LEN]);
         new_header(
             &prefix(PepperKind::Tpm2),
@@ -1068,6 +1123,47 @@ mod tests {
             Err(CryptoError::Entropy)
         );
         assert!(out.iter().all(|b| *b == 0));
+    }
+
+    /// Ентропія, що встигла записати байти й тоді відмовила.
+    struct FailsMidway;
+
+    impl Entropy for FailsMidway {
+        fn fill(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
+            out.fill(0x77);
+            Err(CryptoError::Entropy)
+        }
+    }
+
+    #[test]
+    fn failed_randomize_leaves_the_slot_whole() {
+        let kek: [u8; 32] = arr(KEK);
+        let mut rng = FixedEntropy::new(&seq::<256>(0));
+        let mut header = header_with(&mut rng);
+        seal_slot(
+            &mut header,
+            slot(4),
+            &kek,
+            &profile(1 << 4, &seq(1), &seq(2)),
+            &mut rng,
+        )
+        .unwrap();
+        let before = header.clone();
+        assert_eq!(
+            randomize_slot(&mut header, slot(4), &mut FailsMidway),
+            Err(CryptoError::Entropy)
+        );
+        assert_eq!(header, before);
+    }
+
+    #[test]
+    fn debug_hides_slot_numbers() {
+        let found = SlotMatch {
+            first: slot(9),
+            all: SlotMask::EMPTY.with(slot(9)),
+        };
+        let shown = format!("{found:?}");
+        assert!(!shown.contains('9') && !shown.contains("512"), "{shown}");
     }
 
     #[test]

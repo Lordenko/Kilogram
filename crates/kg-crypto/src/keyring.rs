@@ -13,7 +13,7 @@ use core::ops::Range;
 
 use chacha20poly1305::aead::AeadInOut;
 use chacha20poly1305::{Tag, XNonce};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 use crate::aead::{wiped_on_error, with_xchacha};
 use crate::header::{Reader, Writer, zeros};
@@ -46,9 +46,10 @@ impl KeyKind {
     pub const DB: Self = Self(1);
     /// `K_media` — ключ, яким загорнуто FK медіа.
     pub const MEDIA: Self = Self(2);
-    /// `K_auth` акаунта; id — акаунт.
+    /// `K_auth` акаунта; id — локальний номер акаунта, який дає `kg-vault`, і ніколи не ID
+    /// Telegram: той не влазить в u32 і відкрито пов'язав би файл з акаунтом.
     pub const AUTH: Self = Self(3);
-    /// `sk_inbox` скриньки акаунта; id — акаунт.
+    /// `sk_inbox` скриньки акаунта; id — як у [`KeyKind::AUTH`].
     pub const INBOX: Self = Self(4);
     /// `K_prefs` — налаштування.
     pub const PREFS: Self = Self(5);
@@ -85,26 +86,32 @@ pub fn seal_keyring(
     rng: &mut dyn Entropy,
     out: &mut [u8; KEYRING_LEN],
 ) -> Result<(), CryptoError> {
+    // Шифрування на місці, в `out` (арена викликача): копія відкритого тіла на незаблокованому
+    // стеку могла б піти в swap. На помилці `out` стирає `wiped_on_error`.
     wiped_on_error(out, |out| {
         check_body(body)?;
-        let mut nonce = [0u8; NONCE_LEN];
-        rng.fill(&mut nonce)?;
-        // Нулі, потім копія: `Zeroizing::new(*body)` міг би лишити тимчасову копію тіла на стеку.
-        let mut sealed = Zeroizing::new([0u8; KEYRING_BODY_LEN]);
+        let (nonce, rest) = out
+            .split_first_chunk_mut::<NONCE_LEN>()
+            .ok_or(CryptoError::Malformed)?;
+        let (sealed, tag_out) = rest
+            .split_first_chunk_mut::<KEYRING_BODY_LEN>()
+            .ok_or(CryptoError::Malformed)?;
+        let tag_out: &mut [u8; TAG_LEN] = tag_out.try_into().map_err(|_| CryptoError::Malformed)?;
+        rng.fill(nonce)?;
         sealed.copy_from_slice(body);
         let tag = with_xchacha(
             |key| keyring_key(mk, key),
             |cipher| {
                 cipher
-                    .encrypt_inout_detached(&XNonce::from(nonce), &[], sealed.as_mut_slice().into())
+                    .encrypt_inout_detached(
+                        &XNonce::from(*nonce),
+                        &[],
+                        sealed.as_mut_slice().into(),
+                    )
                     .map_err(|_| CryptoError::TooLarge)
             },
         )?;
-        let tag: [u8; TAG_LEN] = tag.into();
-        let mut w = Writer(out);
-        w.put(&nonce);
-        w.put(&sealed);
-        w.put(&tag);
+        tag_out.copy_from_slice(&tag);
         Ok(())
     })
 }
@@ -322,6 +329,7 @@ fn entry_key(entry: &Entry) -> (u16, u32) {
 )]
 mod tests {
     use sha2::{Digest, Sha256};
+    use zeroize::Zeroizing;
 
     use super::*;
     use crate::testutil::{BrokenEntropy, FixedEntropy, hex};
