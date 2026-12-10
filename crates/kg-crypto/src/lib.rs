@@ -3,8 +3,10 @@
 //!
 //! Крейт не зберігає секретів. Ключі приходять і йдуть буферами викликача (`&[u8; 32]`,
 //! `&mut [u8; 32]`), а той тримає їх в арені `kg-secmem` (інваріант 3). Тимчасові копії тут
-//! стираються: робоча пам'ять Argon2id — у `Drop`, шифри й хеші — фічею `zeroize` залежностей.
-//! Залишки на стеках потоків не стираються: це відкритий `AUDIT.md` S8.
+//! стираються: робоча пам'ять Argon2id — у `Drop`; стан шифрів і хешів — фічею `zeroize`
+//! залежностей; PRK, T(i) і блоки ключа HMAC — власним HKDF (`hkdf.rs`), бо крейти `hmac` і
+//! `hkdf` їх не стирають. Кадри бібліотек на стеку накриває стирання стека після кожного
+//! виклику — оцінка, а не гарантія (`AUDIT.md` S8).
 //!
 //! Крейт розбирає недовірені байти: медіафайли, у PR 3b — заголовок і keyring. Тому індексація,
 //! арифметика без перевірки й звужувальні `as` тут заборонені лінтом (`AUDIT.md` D21,
@@ -20,9 +22,11 @@
 
 mod entropy;
 mod error;
+mod hkdf;
 mod kdf;
 mod media;
 mod padme;
+mod stack;
 #[cfg(test)]
 mod testutil;
 
@@ -34,8 +38,8 @@ pub use kdf::{
     calibrate_with, derive_password_hash,
 };
 pub use media::{
-    CHUNK_LEN, MAX_MEDIA_LEN, MEDIA_SALT_LEN, MediaLayout, MediaWriter, SEALED_CHUNK_LEN, TAG_LEN,
-    derive_media_key, first_sealed_len, open_chunk, open_media,
+    CHUNK_LEN, MAX_MEDIA_LEN, MEDIA_SALT_LEN, MediaLayout, MediaReader, MediaWriter,
+    SEALED_CHUNK_LEN, TAG_LEN, first_sealed_len, open_media,
 };
 pub use padme::padme;
 

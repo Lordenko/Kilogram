@@ -2,25 +2,26 @@
 //! буфером, а розкладка завжди сама з собою узгоджена.
 #![no_main]
 
-use kg_crypto::{
-    KEY_LEN, MediaLayout, SEALED_CHUNK_LEN, first_sealed_len, open_chunk, open_media,
-};
+use kg_crypto::{KEY_LEN, MEDIA_SALT_LEN, MediaLayout, SEALED_CHUNK_LEN, first_sealed_len, open_media};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|input: (u64, u64, u32, &[u8])| {
     let (file_len, data_len, chunk, bytes) = input;
-    let key = [7u8; KEY_LEN];
+    let fk = [7u8; KEY_LEN];
+    let salt = [9u8; MEDIA_SALT_LEN];
     let mut work = Box::new([0u8; SEALED_CHUNK_LEN]);
 
     if let Ok(first) = first_sealed_len(file_len) {
         assert!((17..=SEALED_CHUNK_LEN).contains(&first));
     }
-    // Чужий тег не підробиш: відкриття довільних байтів успішним бути не може.
-    assert!(open_media(&key, file_len, bytes, &mut work).is_err());
+    // Чужий тег не підробиш: відкриття довільних байтів успішним бути не може, а `work`, у якому
+    // перед тим лежав «відкритий текст», після будь-якої помилки — нулі.
+    work.fill(0xAA);
+    assert!(open_media(&fk, &salt, file_len, bytes, &mut work).is_err());
     assert!(work.iter().all(|b| *b == 0));
 
+    // Читача без справжнього чанка 0 не отримати, тож тут лише розкладка.
     if let Ok(layout) = MediaLayout::for_len(data_len) {
-        assert!(open_chunk(&key, &layout, chunk, bytes, &mut work).is_err());
         let count = layout.chunk_count();
         assert!(count >= 1);
         assert_eq!(first_sealed_len(layout.file_len()), Ok(layout.sealed_len(0).unwrap()));

@@ -5,11 +5,10 @@ use core::time::Duration;
 use std::time::Instant;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
-use hkdf::Hkdf;
 use rayon::{ThreadPool, ThreadPoolBuilder};
-use sha2::Sha256;
 use zeroize::Zeroize;
 
+use crate::stack::wipe_stack;
 use crate::{CryptoError, KEY_LEN};
 
 /// Найдовший пароль, який приймаємо, у байтах UTF-8 після нормалізації (її робить `kg-vault`).
@@ -91,8 +90,8 @@ impl Argon2Params {
 /// може віддати її ліниво: тоді нестачу помітить не цей виклик, а OOM-killer.
 ///
 /// # Errors
-/// [`CryptoError::PasswordTooLong`], [`CryptoError::OutOfMemory`] — не вистачило пам'яті чи
-/// потоків. Після помилки `out` обнулено.
+/// [`CryptoError::PasswordTooLong`], [`CryptoError::OutOfMemory`], [`CryptoError::Threads`].
+/// Після помилки `out` обнулено.
 pub fn derive_password_hash(
     password: &[u8],
     salt: &[u8; SALT_LEN],
@@ -177,16 +176,9 @@ fn kdf_pool(lanes: u32) -> Result<ThreadPool, CryptoError> {
         .num_threads(threads)
         .thread_name(|i| format!("kg-kdf-{i}"))
         .stack_size(KDF_STACK)
-        .exit_handler(|_| wipe_stack())
+        .exit_handler(|_| wipe_stack::<STACK_WIPE>())
         .build()
-        .map_err(|_| CryptoError::OutOfMemory)
-}
-
-#[inline(never)]
-fn wipe_stack() {
-    let mut area = [0u8; STACK_WIPE];
-    area.zeroize();
-    std::hint::black_box(&area);
+        .map_err(|_| CryptoError::Threads)
 }
 
 /// Ціль калібрування Argon2id під пристрій.
@@ -277,14 +269,30 @@ pub fn calibrate_with(
 fn fit_passes(
     target: &CalibrationTarget,
     m_kib: u32,
-    one: Duration,
+    first: Duration,
     measure: &mut dyn FnMut(&Argon2Params) -> Result<Duration, CryptoError>,
 ) -> Result<Argon2Params, CryptoError> {
     let single = Argon2Params::new(m_kib, 1, target.lanes)?;
-    if one >= target.time {
+    if first >= target.time {
         return Ok(single);
     }
-    let two = measure(&Argon2Params::new(m_kib, 2, target.lanes)?)?;
+    // Один прохід на цій пам'яті щойно вдався: нестача пам'яті на наступних вимірах (тиск інших
+    // процесів) — не причина відмовити у сховищі, а лише в точнішій оцінці.
+    let mut again = |params: &Argon2Params| match measure(params) {
+        Ok(time) => Ok(Some(time)),
+        Err(CryptoError::OutOfMemory) => Ok(None),
+        Err(other) => Err(other),
+    };
+    // Перший вимір на свіжій пам'яті платить за перші дотики до сторінок і витіснення кешу: на
+    // зайнятому ПК — удвічі довше (1,9 с проти 0,9 с на 1 GiB). Без повтору цей шум виглядав би
+    // як сталі витрати чи «два проходи не довші за один» і з'їдав би проходи.
+    let Some(repeat) = again(&single)? else {
+        return Ok(single);
+    };
+    let one = first.min(repeat);
+    let Some(two) = again(&Argon2Params::new(m_kib, 2, target.lanes)?)? else {
+        return Ok(single);
+    };
     // Шум, з яким два проходи не довші за один, — консервативно: весь час одного — це прохід.
     let per_pass = if two > one {
         two.saturating_sub(one)
@@ -304,18 +312,6 @@ fn fit_passes(
         .min(u128::from(MAX_T))
         .max(1);
     Argon2Params::new(m_kib, u32::try_from(passes).unwrap_or(1), target.lanes)
-}
-
-/// HKDF-SHA256 (RFC 5869): Extract із сіллю, потім Expand у `out`.
-pub(crate) fn hkdf_sha256(
-    salt: &[u8],
-    ikm: &[u8],
-    info: &[u8],
-    out: &mut [u8],
-) -> Result<(), CryptoError> {
-    Hkdf::<Sha256>::new(Some(salt), ikm)
-        .expand(info, out)
-        .map_err(|_| CryptoError::TooLarge)
 }
 
 #[cfg(test)]
@@ -473,45 +469,6 @@ mod tests {
         }
     }
 
-    // RFC 5869, додаток A: A.1 — звичайний, A.2 — довгі входи, A.3 — порожні сіль і info.
-    #[test]
-    fn hkdf_matches_rfc5869() {
-        let ikm22 = [0x0b; 22];
-        let salt: Vec<u8> = (0x00..=0x0c).collect();
-        let info: Vec<u8> = (0xf0..=0xf9).collect();
-        let mut okm = [0u8; 42];
-        hkdf_sha256(&salt, &ikm22, &info, &mut okm).unwrap();
-        assert_eq!(
-            okm.as_slice(),
-            hex(
-                "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
-            )
-        );
-
-        let ikm: Vec<u8> = (0x00..=0x4f).collect();
-        let salt: Vec<u8> = (0x60..=0xaf).collect();
-        let info: Vec<u8> = (0xb0..=0xff).collect();
-        let mut okm = [0u8; 82];
-        hkdf_sha256(&salt, &ikm, &info, &mut okm).unwrap();
-        assert_eq!(
-            okm.as_slice(),
-            hex(concat!(
-                "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c",
-                "59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71",
-                "cc30c58179ec3e87c14c01d5c1f3434f1d87"
-            ))
-        );
-
-        let mut okm = [0u8; 42];
-        hkdf_sha256(&[], &ikm22, &[], &mut okm).unwrap();
-        assert_eq!(
-            okm.as_slice(),
-            hex(
-                "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
-            )
-        );
-    }
-
     /// Модель часу: сталі витрати й проходи, обидва пропорційні пам'яті.
     fn model(
         fixed_per_gib: Duration,
@@ -593,7 +550,30 @@ mod tests {
             MAX_M_KIB,
         );
         assert_eq!(params, Argon2Params::new(MAX_M_KIB, 4, 4).unwrap());
-        assert_eq!(calls, 2);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn calibration_ignores_a_cold_first_measurement() {
+        // Перший вимір на свіжій пам'яті вдвічі довший (живий замір на зайнятому ПК: 1,9 с проти
+        // 0,9 с). Без повтору модель побачила б «два проходи не довші за один» і дала б t = 1.
+        let mut inner = model(
+            Duration::from_millis(300),
+            Duration::from_millis(400),
+            MAX_M_KIB,
+        );
+        let mut calls = 0;
+        let params = calibrate_with(&DESKTOP_TARGET, &mut |p| {
+            calls += 1;
+            let time = inner(p)?;
+            Ok(if calls == 1 {
+                time * 2 + Duration::from_millis(500)
+            } else {
+                time
+            })
+        })
+        .unwrap();
+        assert_eq!(params, Argon2Params::new(MAX_M_KIB, 4, 4).unwrap());
     }
 
     #[test]
@@ -603,10 +583,28 @@ mod tests {
             calibrate_with(&DESKTOP_TARGET, &mut oom),
             Err(CryptoError::OutOfMemory)
         );
-        let mut broken = |_: &Argon2Params| Err(CryptoError::Entropy);
+        // Без потоків пам'ять не зменшують: помилка одразу, а не після п'яти вимірів.
+        let mut calls = 0;
+        let mut no_threads = |_: &Argon2Params| {
+            calls += 1;
+            Err(CryptoError::Threads)
+        };
         assert_eq!(
-            calibrate_with(&DESKTOP_TARGET, &mut broken),
-            Err(CryptoError::Entropy)
+            calibrate_with(&DESKTOP_TARGET, &mut no_threads),
+            Err(CryptoError::Threads)
+        );
+        assert_eq!(calls, 1);
+        // Другий вимір без пам'яті — лишається перевірений один прохід.
+        let mut second_fails = |p: &Argon2Params| {
+            if p.t() == 2 {
+                Err(CryptoError::OutOfMemory)
+            } else {
+                Ok(Duration::from_millis(500))
+            }
+        };
+        assert_eq!(
+            calibrate_with(&DESKTOP_TARGET, &mut second_fails),
+            Ok(Argon2Params::new(MAX_M_KIB, 1, 4).unwrap())
         );
         let mut never = |_: &Argon2Params| -> Result<Duration, CryptoError> { unreachable!() };
         for bad in [

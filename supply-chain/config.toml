@@ -20,7 +20,7 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
 [[exemptions.r-efi]]
-version = "7.2.0"
+version = "6.0.0"
 criteria = "safe-to-deploy"
 notes = "Лише target_os = uefi (через getrandom): на наших трьох цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26"
 

@@ -7,8 +7,10 @@ use core::fmt;
 pub enum CryptoError {
     /// Параметри Argon2id поза межами формату — заголовок підроблено чи пошкоджено.
     ParamsOutOfBounds,
-    /// Не вистачило пам'яті чи потоків на Argon2id.
+    /// Не вистачило пам'яті на Argon2id.
     OutOfMemory,
+    /// ОС не дала потоків для доріжок Argon2id (`RLIMIT_NPROC`, пісочниця).
+    Threads,
     /// Пароль довший за [`crate::MAX_PASSWORD_LEN`].
     PasswordTooLong,
     /// ОС не дала випадкових байтів.
@@ -29,7 +31,8 @@ impl fmt::Display for CryptoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::ParamsOutOfBounds => "argon2id parameters are out of bounds",
-            Self::OutOfMemory => "not enough memory or threads for argon2id",
+            Self::OutOfMemory => "not enough memory for argon2id",
+            Self::Threads => "the os gave no threads for argon2id",
             Self::PasswordTooLong => "password is too long",
             Self::Entropy => "the os gave no random bytes",
             Self::Malformed => "data does not match the format",
