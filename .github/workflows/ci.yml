@@ -44,18 +44,24 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+        # Сумнів — на користь перевірки: збій API, порожній чи обрізаний перелік дають code=true.
         run: |
-          if [ "$EVENT" != pull_request ]; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          code=true
+          if [ "$EVENT" = pull_request ] &&
+            names=$(gh api "repos/$REPO/pulls/$PR/files" --paginate \
+              --jq '.[] | (.filename, (.previous_filename // empty)) | @json'); then
+            # Рядок на ім'я в JSON-лапках: перенесення рядка в імені файла не розріже його на два.
+            # API віддає до 3000 файлів; на межі перелік може бути неповним.
+            count=$(printf '%s\n' "$names" | grep -c . || true)
+            # Документація — лише markdown у корені, у docs/ і в .claude/, та LICENSE. Markdown
+            # у crates/ може бути кодом (include_str!, doctest), тож він — код.
+            if [ "$count" -gt 0 ] && [ "$count" -lt 3000 ] &&
+              ! printf '%s\n' "$names" |
+                grep -qvE '^"([^/]+\.md|docs/.*|\.claude/.*\.md|LICENSE)"$'; then
+              code=false
+            fi
           fi
-          files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename')
-          # Порожній перелік теж дає true: сумнів — на користь перевірки.
-          if printf '%s\n' "$files" | grep -qvE '(\.md$|^docs/|^LICENSE$)'; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=false" >> "$GITHUB_OUTPUT"
-          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
   docs:
     runs-on: ubuntu-24.04
@@ -68,7 +74,7 @@ jobs:
 
   linux:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -103,7 +109,7 @@ jobs:
   # Інваріант 11: ліцензії, advisories, джерела й аудити кожної залежності.
   supply-chain:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -161,6 +167,8 @@ jobs:
             ~/.cargo/git
             target
           key: rust-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # Код під cfg(windows) clippy на Linux не бачить, а там житиме unsafe kg-platform-windows.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: save cache
         if: github.ref == 'refs/heads/main'
@@ -188,6 +196,7 @@ jobs:
       - name: toolchain
         run: |
           rustup toolchain install
+          rustup component add clippy
           rustup target add aarch64-linux-android
           rustc -V
       - name: ndk
@@ -199,4 +208,25 @@ jobs:
             echo "CC_aarch64_linux_android=$ndk/aarch64-linux-android$ANDROID_API-clang"
             echo "AR_aarch64_linux_android=$ndk/llvm-ar"
           } >> "$GITHUB_ENV"
+      # Код під cfg(target_os = "android") clippy на Linux не бачить (unsafe kg-platform-android).
+      - run: cargo clippy --workspace --all-targets --locked --target aarch64-linux-android -- -D warnings
       - run: cargo build --workspace --locked --target aarch64-linux-android
+
+  # Єдиний check, який варто робити обов'язковим (AUDIT.md D19): пропущений джоб GitHub
+  # рахує успіхом, тож саме тут упалий чи скасований джоб стає червоним.
+  ci-ok:
+    if: ${{ always() }}
+    needs: [changes, docs, linux, supply-chain]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) exit 1 ;;
+            esac
+          done

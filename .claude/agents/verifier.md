@@ -15,7 +15,7 @@ effort: low
 3. `cargo test --workspace`
 4. `cargo deny check`, `cargo audit` і `cargo vet --locked`
 5. зачеплено `app/` — `dart format --output=none --set-exit-if-changed app` (а також `flutter analyze` і `flutter test` з `app/`)
-6. збірка під цілі, названі в завданні (Android — через `cargo ndk`, Windows — лише в CI)
+6. збірка під цілі, названі в завданні (Android — з NDK і лінкером у змінних, як у CI; NDK на хості з'явиться у фазі 4; Windows — лише в CI)
 7. завжди — `python3 scripts/check-agent-docs.py`
 
 Не міняй стан: жодних правок файлів, `cargo fmt` без `--check`, `--fix`, `cargo update`, оновлення знімків тестів, `flutter pub upgrade`.
