@@ -61,14 +61,15 @@ impl HmacSha256 {
 }
 
 /// HKDF-SHA256 (RFC 5869): Extract із сіллю, потім Expand у `out`. Порожня сіль — те саме, що
-/// 32 нульові байти (§2.2).
+/// 32 нульові байти (§2.2). `ikm` і `info` — частини, що йдуть підряд: `P ‖ H_hw` не треба
+/// склеювати в ще один буфер із секретом.
 ///
 /// # Errors
 /// [`CryptoError::TooLarge`] — `out` довший за 255 блоків.
 pub(crate) fn hkdf_sha256(
     salt: &[u8],
-    ikm: &[u8],
-    info: &[u8],
+    ikm: &[&[u8]],
+    info: &[&[u8]],
     out: &mut [u8],
 ) -> Result<(), CryptoError> {
     let result = extract_expand(salt, ikm, info, out);
@@ -76,25 +77,52 @@ pub(crate) fn hkdf_sha256(
     result
 }
 
+/// HKDF-Expand (RFC 5869 §2.3) з готового PRK — ключа, уже рівномірного: KEK для ключів слотів,
+/// MK для ключа `keyring.bin` (§3.3: Extract тут нічого не додає).
+///
+/// # Errors
+/// [`CryptoError::TooLarge`] — `out` довший за 255 блоків.
+pub(crate) fn hkdf_expand_sha256(
+    prk: &[u8; HASH],
+    info: &[&[u8]],
+    out: &mut [u8],
+) -> Result<(), CryptoError> {
+    let result = expand(prk, info, out);
+    wipe_stack::<CALL_WIPE>();
+    result
+}
+
 #[inline(never)]
-fn extract_expand(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), CryptoError> {
+fn extract_expand(
+    salt: &[u8],
+    ikm: &[&[u8]],
+    info: &[&[u8]],
+    out: &mut [u8],
+) -> Result<(), CryptoError> {
     if out.len() > MAX_OKM {
         return Err(CryptoError::TooLarge);
     }
     let mut prk = Zeroizing::new([0u8; HASH]);
     let mut extract = HmacSha256::new(salt);
-    extract.update(ikm);
+    ikm.iter().for_each(|part| extract.update(part));
     extract.finalize_into(&mut prk);
+    expand(&prk, info, out)
+}
 
+#[inline(never)]
+fn expand(prk: &[u8; HASH], info: &[&[u8]], out: &mut [u8]) -> Result<(), CryptoError> {
+    if out.len() > MAX_OKM {
+        return Err(CryptoError::TooLarge);
+    }
     // T(0) порожній; T(i) = HMAC(PRK, T(i−1) ‖ info ‖ i).
     let mut block = Zeroizing::new([0u8; HASH]);
     let mut previous: &[u8] = &[];
     for (chunk, counter) in out.chunks_mut(HASH).zip(1..=u8::MAX) {
-        let mut expand = HmacSha256::new(&*prk);
-        expand.update(previous);
-        expand.update(info);
-        expand.update(&[counter]);
-        expand.finalize_into(&mut block);
+        let mut mac = HmacSha256::new(prk);
+        mac.update(previous);
+        info.iter().for_each(|part| mac.update(part));
+        mac.update(&[counter]);
+        mac.finalize_into(&mut block);
         chunk.copy_from_slice(block.get(..chunk.len()).ok_or(CryptoError::TooLarge)?);
         previous = &*block;
     }
@@ -162,7 +190,7 @@ mod tests {
         let salt: Vec<u8> = (0x00..=0x0c).collect();
         let info: Vec<u8> = (0xf0..=0xf9).collect();
         let mut okm = [0u8; 42];
-        hkdf_sha256(&salt, &ikm22, &info, &mut okm).unwrap();
+        hkdf_sha256(&salt, &[&ikm22], &[&info], &mut okm).unwrap();
         assert_eq!(
             okm.as_slice(),
             hex(
@@ -174,7 +202,7 @@ mod tests {
         let salt: Vec<u8> = (0x60..=0xaf).collect();
         let info: Vec<u8> = (0xb0..=0xff).collect();
         let mut okm = [0u8; 82];
-        hkdf_sha256(&salt, &ikm, &info, &mut okm).unwrap();
+        hkdf_sha256(&salt, &[&ikm], &[&info], &mut okm).unwrap();
         assert_eq!(
             okm.as_slice(),
             hex(concat!(
@@ -185,7 +213,7 @@ mod tests {
         );
 
         let mut okm = [0u8; 42];
-        hkdf_sha256(&[], &ikm22, &[], &mut okm).unwrap();
+        hkdf_sha256(&[], &[&ikm22], &[], &mut okm).unwrap();
         assert_eq!(
             okm.as_slice(),
             hex(
@@ -194,18 +222,52 @@ mod tests {
         );
     }
 
+    // RFC 5869 A.1, лише Expand: PRK зі стандарту дає той самий OKM. Частини ikm і info — те саме,
+    // що склеєні.
+    #[test]
+    fn expand_and_parts_match_rfc5869() {
+        let prk: [u8; HASH] =
+            hex("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")
+                .try_into()
+                .unwrap();
+        let info: Vec<u8> = (0xf0..=0xf9).collect();
+        let mut okm = [0u8; 42];
+        hkdf_expand_sha256(&prk, &[&info[..3], &info[3..]], &mut okm).unwrap();
+        assert_eq!(
+            okm.as_slice(),
+            hex(
+                "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+            )
+        );
+        let salt: Vec<u8> = (0x00..=0x0c).collect();
+        let mut split = [0u8; 42];
+        hkdf_sha256(
+            &salt,
+            &[&[0x0b; 10], &[], &[0x0b; 12]],
+            &[&info],
+            &mut split,
+        )
+        .unwrap();
+        assert_eq!(split, okm);
+        let mut too_long = vec![0u8; MAX_OKM + 1];
+        assert_eq!(
+            hkdf_expand_sha256(&prk, &[], &mut too_long),
+            Err(CryptoError::TooLarge)
+        );
+    }
+
     #[test]
     fn hkdf_length_limit() {
         let mut most = vec![0u8; MAX_OKM];
-        assert_eq!(hkdf_sha256(&[1], &[2], &[3], &mut most), Ok(()));
+        assert_eq!(hkdf_sha256(&[1], &[&[2]], &[&[3]], &mut most), Ok(()));
         // Останній блок — T(255): лічильник не переповнюється.
         assert!(most[MAX_OKM - HASH..].iter().any(|b| *b != 0));
         let mut too_long = vec![0u8; MAX_OKM + 1];
         assert_eq!(
-            hkdf_sha256(&[1], &[2], &[3], &mut too_long),
+            hkdf_sha256(&[1], &[&[2]], &[&[3]], &mut too_long),
             Err(CryptoError::TooLarge)
         );
         let mut empty = [0u8; 0];
-        assert_eq!(hkdf_sha256(&[1], &[2], &[3], &mut empty), Ok(()));
+        assert_eq!(hkdf_sha256(&[1], &[&[2]], &[&[3]], &mut empty), Ok(()));
     }
 }

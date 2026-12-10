@@ -30,3 +30,31 @@ path = "fuzz_targets/media_roundtrip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "header_prefix"
+path = "fuzz_targets/header_prefix.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slot_record"
+path = "fuzz_targets/slot_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keyring_body"
+path = "fuzz_targets/keyring_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "header_open"
+path = "fuzz_targets/header_open.rs"
+test = false
+doc = false
+bench = false

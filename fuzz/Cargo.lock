@@ -239,6 +239,7 @@ dependencies = [
  "blake2",
  "chacha20poly1305",
  "getrandom",
+ "kg-platform",
  "poly1305",
  "rayon",
  "sha2",
@@ -252,6 +253,10 @@ dependencies = [
  "kg-crypto",
  "libfuzzer-sys",
 ]
+
+[[package]]
+name = "kg-platform"
+version = "0.1.0"
 
 [[package]]
 name = "libc"

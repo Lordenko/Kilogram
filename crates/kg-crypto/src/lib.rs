@@ -1,5 +1,6 @@
-//! Криптографія Kilogram (ARCHITECTURE.md §4–5): Argon2id, HKDF-SHA256, ChaCha20-Poly1305,
-//! доповнення Padmé і формат медіафайла v1. Заголовок зі слотами й `keyring.bin` — PR 3b.
+//! Криптографія Kilogram (ARCHITECTURE.md §4–5): Argon2id, HKDF-SHA256, ChaCha20-Poly1305 і
+//! XChaCha20-Poly1305, доповнення Padmé, формат медіафайла v1, заголовок сховища v1 зі слотами
+//! й `keyring.bin`.
 //!
 //! Крейт не зберігає секретів. Ключі приходять і йдуть буферами викликача (`&[u8; 32]`,
 //! `&mut [u8; 32]`), а той тримає їх в арені `kg-secmem` (інваріант 3). Тимчасові копії тут
@@ -8,7 +9,7 @@
 //! `hkdf` їх не стирають. Кадри бібліотек на стеку накриває стирання стека після кожного
 //! виклику — оцінка, а не гарантія (`AUDIT.md` S8).
 //!
-//! Крейт розбирає недовірені байти: медіафайли, у PR 3b — заголовок і keyring. Тому індексація,
+//! Крейт розбирає недовірені байти: медіафайли, заголовок сховища й `keyring.bin`. Тому індексація,
 //! арифметика без перевірки й звужувальні `as` тут заборонені лінтом (`AUDIT.md` D21,
 //! інваріант 10): розбір іде через `get`, `split_*_checked` і `checked_*`.
 #![forbid(unsafe_code)]
@@ -20,10 +21,13 @@
     clippy::cast_sign_loss
 )]
 
+mod aead;
 mod entropy;
 mod error;
+mod header;
 mod hkdf;
 mod kdf;
+mod keyring;
 mod media;
 mod padme;
 mod stack;
@@ -32,10 +36,20 @@ mod testutil;
 
 pub use entropy::{Entropy, OsEntropy};
 pub use error::CryptoError;
+pub use header::{
+    DuressRecord, HEADER_LEN, HeaderPrefix, PREFIX_LEN, ProfileRecord, RECORD_LEN, ReserveProfile,
+    SLOT_COUNT, SLOT_LEN, SlotIndex, SlotMask, SlotMatch, SlotRecord, TAIL_LEN, derive_kek,
+    new_header, open_slots, parse_record, randomize_slot, read_prefix, seal_slot,
+    write_duress_record, write_profile_record,
+};
 pub use kdf::{
     ANDROID_TARGET, Argon2Params, CalibrationTarget, DESKTOP_TARGET, MAX_M_KIB, MAX_P,
     MAX_PASSWORD_LEN, MAX_T, MAX_WORK, MIN_M_KIB, MIN_M_KIB_ONE_PASS, SALT_LEN, calibrate,
     calibrate_with, derive_password_hash,
+};
+pub use keyring::{
+    KEYRING_BODY_LEN, KEYRING_CAPACITY, KEYRING_LEN, KeyKind, KeyringBody, open_keyring,
+    seal_keyring,
 };
 pub use media::{
     CHUNK_LEN, MAX_MEDIA_LEN, MEDIA_SALT_LEN, MediaLayout, MediaReader, MediaWriter,
@@ -51,4 +65,10 @@ pub const KEY_LEN: usize = 32;
 pub mod label {
     /// Ключ чанків медіафайла v1 (ARCHITECTURE.md §5).
     pub const MEDIA: &[u8] = b"kg/media/v1";
+    /// KEK із хешу пароля й перцю (ARCHITECTURE.md §4.1).
+    pub const KEK: &[u8] = b"kg/kek/v1";
+    /// Ключ слота заголовка; за міткою — номер слота, один байт.
+    pub const SLOT: &[u8] = b"kg/slot/v1";
+    /// Ключ `keyring.bin` з MK.
+    pub const KEYRING: &[u8] = b"kg/keyring/v1";
 }
