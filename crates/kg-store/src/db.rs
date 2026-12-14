@@ -130,7 +130,9 @@ impl Database {
         }
     }
 
+    // Лише для тестів `db::tests`, а вони — лише Unix (див. нижче).
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }
