@@ -16,7 +16,9 @@ pub enum InstallStatus {
     /// Хоч один компонент шляху належить не root чи відкритий на запис іншим: бінарник
     /// може підмінити звичайний користувач (збірка розробника, `~/.local/bin`, `/tmp`).
     NotProtected,
-    /// Перевірити не вдалося (наприклад, бінарник уже видалено з диска).
+    /// Перевірити не вдалося: бінарник уже видалено з диска чи процес у просторі імен
+    /// користувачів (distrobox, toolbox, rootless podman), де файли користувача хоста видно
+    /// як root (`AUDIT.md` P6).
     Unknown,
 }
 
@@ -37,6 +39,10 @@ pub fn path_install_status(path: &Path) -> InstallStatus {
     if !path.is_absolute() {
         return InstallStatus::Unknown;
     }
+    match fs::read_to_string("/proc/self/uid_map") {
+        Ok(map) if is_identity_map(&map) => {}
+        _ => return InstallStatus::Unknown,
+    }
     for component in path.ancestors() {
         // symlink_metadata: посилання в шляху — це ще одне місце, яке можна переписати.
         let Ok(meta) = fs::symlink_metadata(component) else {
@@ -47,6 +53,15 @@ pub fn path_install_status(path: &Path) -> InstallStatus {
         }
     }
     InstallStatus::Protected
+}
+
+/// Початковий простір імен: один рядок «0 0 4294967295» — uid усередині й ззовні збігаються.
+fn is_identity_map(map: &str) -> bool {
+    let mut lines = map.lines();
+    let first = lines
+        .next()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>());
+    first.as_deref() == Some(&["0", "0", "4294967295"][..]) && lines.next().is_none()
 }
 
 #[cfg(test)]
@@ -70,6 +85,16 @@ mod tests {
             path_install_status(&std::env::temp_dir()),
             InstallStatus::NotProtected
         );
+    }
+
+    #[test]
+    fn only_the_initial_user_namespace_counts() {
+        assert!(is_identity_map("         0          0 4294967295\n"));
+        // rootless-контейнер: root усередині — це користувач 1000 ззовні.
+        assert!(!is_identity_map(
+            "         0       1000          1\n         1     100000      65536\n"
+        ));
+        assert!(!is_identity_map(""));
     }
 
     #[test]

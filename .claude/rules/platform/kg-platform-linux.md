@@ -5,13 +5,13 @@ paths:
 
 # `kg-platform-linux`
 
-Чому так — `AUDIT.md` P2, P4; `ARCHITECTURE.md` §1.5–1.6; інваріанти 12 і 17.
+Чому так — `AUDIT.md` P2, P4, P7, D30; `ARCHITECTURE.md` §1.5–1.6; інваріанти 12 і 17.
 
 ## Правила
 
 ### 8. Між `fork` і `execve` — лише прямі syscalls
 
-Замикання `pre_exec` (`spawn.rs`, `child_setup`) виконується в копії багатопотокового процесу: алокатор, `Mutex` чи стан інших потоків там можуть бути посеред зміни, і перший `malloc` зависне назавжди. Тут — лише виклики `rustix` (прямі syscalls), `libc` для того, чого в `rustix` немає, і `io::Error` з коду `errno`: без `format!`, `Vec`, `String`, журналу й `Drop` з алокацією. Захоплене — лише `Copy`. Дескриптори — `CLOEXEC`, а не `close`: службовий pipe `std::process` має дожити до `execve`.
+Замикання `pre_exec` (`spawn.rs`, `child_setup`) виконується в копії багатопотокового процесу: алокатор, `Mutex` чи стан інших потоків там можуть бути посеред зміни, і перший `malloc` зависне назавжди. Тут — лише виклики `rustix` (прямі syscalls), `libc` для того, чого в `rustix` немає, і `io::Error` з коду `errno`: без `format!`, `Vec`, `String`, журналу й `Drop` з алокацією. Захоплене — лише `Copy`. Дескриптори — `CLOEXEC`, а не `close`: службовий pipe `std::process` має дожити до `execve`. Ядро не ставить `SIGCHLD` у `SIG_IGN` чи `SA_NOCLDWAIT` і не кличе `waitpid(-1)`: на тому, що pid не перевикористано до `pidfd_open`, тримається `Child`.
 
 ## Пастки
 

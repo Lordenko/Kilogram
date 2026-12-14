@@ -22,6 +22,14 @@ const DIR_NAME: &str = "kilogram";
 /// Права каталогу: лише власник.
 const DIR_MODE: u32 = 0o700;
 
+/// Файл-замок одного екземпляра. Окремий файл, а не `flock` на самому каталозі: на NFS
+/// `flock` емулюється POSIX-блокуванням, а виключне вимагає дескриптора, відкритого на
+/// запис, — каталог так не відкрити (`AUDIT.md` P5).
+const LOCK_NAME: &str = ".lock";
+
+/// Права файла-замка: лише власник.
+const LOCK_MODE: u32 = 0o600;
+
 /// Чому каталог даних не відкрито. Шляху тут немає навмисно: у ньому ім'я користувача
 /// (інваріант 8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +37,7 @@ const DIR_MODE: u32 = 0o700;
 pub enum DataDirError {
     /// Немає ні абсолютного `XDG_DATA_HOME`, ні абсолютного `HOME`.
     NoHome,
-    /// На місці каталогу — symlink чи не каталог.
+    /// На місці каталогу чи файла-замка — symlink чи об'єкт не того типу.
     NotADirectory,
     /// Каталог належить іншому користувачу: хтось підготував його заздалегідь.
     WrongOwner,
@@ -43,7 +51,9 @@ impl fmt::Display for DataDirError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoHome => f.write_str("no absolute XDG_DATA_HOME or HOME"),
-            Self::NotADirectory => f.write_str("data directory is a symlink or not a directory"),
+            Self::NotADirectory => {
+                f.write_str("data directory or its lock is a symlink or of a wrong type")
+            }
             Self::WrongOwner => f.write_str("data directory belongs to another user"),
             Self::AlreadyRunning => f.write_str("another instance holds the data directory"),
             Self::Os(code) => write!(f, "cannot open the data directory (errno {code})"),
@@ -60,12 +70,13 @@ impl From<Errno> for DataDirError {
 }
 
 /// Відкритий і заблокований каталог даних. Поки значення живе, інший екземпляр той самий
-/// каталог не відкриє: `flock` тримається на дескрипторі й знімається, коли той закривається
-/// (зокрема, коли процес гине). Дескриптор — `CLOEXEC`, тож дочірні процеси ні каталогу,
-/// ні блокування не успадковують.
+/// каталог не відкриє: `flock` на файлі-замку тримається на дескрипторі й знімається, коли
+/// той закривається (зокрема, коли процес гине). Дескриптори — `CLOEXEC`, тож дочірні
+/// процеси ні каталогу, ні блокування не успадковують.
 #[derive(Debug)]
 pub struct DataDir {
     fd: OwnedFd,
+    _lock: OwnedFd,
 }
 
 impl DataDir {
@@ -122,11 +133,24 @@ impl DataDir {
             fchmod(&fd, Mode::from_raw_mode(DIR_MODE))?;
         }
 
-        flock(&fd, FlockOperation::NonBlockingLockExclusive).map_err(|e| match e {
+        let lock = openat(
+            &fd,
+            LOCK_NAME,
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(LOCK_MODE),
+        )
+        .map_err(|e| match e {
+            Errno::LOOP | Errno::ISDIR => DataDirError::NotADirectory,
+            e => e.into(),
+        })?;
+        if FileType::from_raw_mode(fstat(&lock)?.st_mode) != FileType::RegularFile {
+            return Err(DataDirError::NotADirectory);
+        }
+        flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(|e| match e {
             Errno::WOULDBLOCK => DataDirError::AlreadyRunning,
             e => e.into(),
         })?;
-        Ok(Self { fd })
+        Ok(Self { fd, _lock: lock })
     }
 }
 
@@ -188,6 +212,23 @@ mod tests {
         assert!(meta.is_dir());
         assert_eq!(meta.mode() & 0o7777, DIR_MODE);
         assert_eq!(fs::metadata(&base).unwrap().mode() & 0o777, DIR_MODE);
+        let lock = fs::symlink_metadata(base.join(DIR_NAME).join(LOCK_NAME)).unwrap();
+        assert!(lock.is_file());
+        assert_eq!(lock.mode() & 0o777, LOCK_MODE);
+    }
+
+    #[test]
+    fn rejects_symlink_in_place_of_lock_file() {
+        let s = Scratch::new();
+        let dir = s.0.join(DIR_NAME);
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(s.0.join("target"), dir.join(LOCK_NAME)).unwrap();
+        assert_eq!(
+            DataDir::open_in(&s.0).unwrap_err(),
+            DataDirError::NotADirectory
+        );
+        assert!(!s.0.join("target").exists());
     }
 
     #[test]

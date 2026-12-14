@@ -104,6 +104,10 @@ pub enum SpawnError {
     RelativeProgram,
     /// Дескриптор IPC — 0, 1 чи 2: його перекрили б stdin, stdout чи stderr.
     IpcFdIsStdio,
+    /// Програма з setuid, setgid чи file capabilities: `execve` такої скидає
+    /// `PR_SET_PDEATHSIG`, а сигнал від ядра їй може не дійти — UI пережив би ядро
+    /// (`AUDIT.md` P7).
+    PrivilegedProgram,
     /// Помилка ОС; код `errno`. `ESRCH` — ядро-батько змінилось до `execve`.
     Os(i32),
 }
@@ -114,6 +118,9 @@ impl fmt::Display for SpawnError {
             Self::NotMainThread => f.write_str("child processes start only from the main thread"),
             Self::RelativeProgram => f.write_str("child program path is not absolute"),
             Self::IpcFdIsStdio => f.write_str("ipc descriptor collides with stdio"),
+            Self::PrivilegedProgram => {
+                f.write_str("child program is setuid, setgid or has file capabilities")
+            }
             Self::Os(code) => write!(f, "cannot start the child process (errno {code})"),
         }
     }
@@ -133,13 +140,23 @@ impl From<Errno> for SpawnError {
     }
 }
 
-/// Що й як запустити.
-#[derive(Debug)]
+/// Що й як запустити. `Debug` — ручний, без шляху, аргументів і значень середовища: у них
+/// ім'я користувача й адреса шини (інваріант 8).
 pub struct ChildCommand {
     program: PathBuf,
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
     output: Output,
+}
+
+impl fmt::Debug for ChildCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChildCommand")
+            .field("args", &self.args.len())
+            .field("env", &self.env.len())
+            .field("output", &self.output)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ChildCommand {
@@ -187,6 +204,9 @@ impl ChildCommand {
         if !self.program.is_absolute() {
             return Err(SpawnError::RelativeProgram);
         }
+        if privileged(&self.program)? {
+            return Err(SpawnError::PrivilegedProgram);
+        }
         let ipc_fd = ipc.as_raw_fd();
         let ipc_num = u32::try_from(ipc_fd).map_err(|_| SpawnError::IpcFdIsStdio)?;
         if ipc_num <= 2 {
@@ -208,7 +228,7 @@ impl ChildCommand {
         // багатопотоковому батьку дозволені лише async-signal-safe виклики. Тут лише прямі
         // syscalls (`rustix` на linux_raw, `fcntl`, `close_range`) і `io::Error` з коду
         // `errno` — без алокацій, блокувань і доступу до стану інших потоків. Захоплене —
-        // два числа (`Copy`).
+        // три значення `Copy`: pid батька й номер дескриптора двома типами.
         unsafe {
             cmd.pre_exec(move || child_setup(parent, ipc_fd, ipc_num));
         }
@@ -216,6 +236,8 @@ impl ChildCommand {
         drop(ipc);
 
         // pid не перевикористається, поки процес не зібрано `wait`: pidfd вказує саме на нього.
+        // Припущення: ядро не ставить `SIGCHLD` у `SIG_IGN` чи `SA_NOCLDWAIT` і не кличе
+        // `waitpid(-1)` — інакше дочірній зібрали б без нас (правило 8 зони).
         let pid = Pid::from_child(&inner);
         match pidfd_open(pid, PidfdFlags::empty()) {
             Ok(pidfd) => Ok(Child {
@@ -230,6 +252,21 @@ impl ChildCommand {
                 Err(e.into())
             }
         }
+    }
+}
+
+/// Чи дає `execve` цієї програми нові права. Перевірка до `fork`, за шляхом, як і сам
+/// `execve`; від підміни файла між перевіркою й запуском захищає інваріант 12, а не вона.
+fn privileged(program: &std::path::Path) -> Result<bool, SpawnError> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(program)?;
+    if meta.mode() & 0o6000 != 0 {
+        return Ok(true);
+    }
+    match rustix::fs::getxattr_query(program, "security.capability") {
+        Ok(_) => Ok(true),
+        Err(Errno::NODATA | Errno::NOTSUP) => Ok(false),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -387,6 +424,26 @@ mod tests {
             Some(OsStr::new("unix:path=/run/user/1000/bus"))
         );
         assert_eq!(get(&env, "NO_AT_BRIDGE"), None);
+    }
+
+    #[test]
+    fn debug_hides_paths_and_environment() {
+        let cmd = ChildCommand::new("/home/someone/kilogram-ui")
+            .arg("--user=someone")
+            .env(vars(&[("HOME", "/home/someone")]));
+        let shown = format!("{cmd:?}");
+        assert!(!shown.contains("someone"), "{shown}");
+    }
+
+    #[test]
+    fn setuid_binary_is_privileged() {
+        // passwd — setuid root і на Arch, і в образі CI (ubuntu-24.04).
+        assert!(privileged(std::path::Path::new("/usr/bin/passwd")).unwrap());
+    }
+
+    #[test]
+    fn regular_binary_is_not_privileged() {
+        assert!(!privileged(std::path::Path::new("/bin/sh")).unwrap());
     }
 
     #[test]

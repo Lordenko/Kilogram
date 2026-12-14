@@ -35,7 +35,7 @@
 | PR 2 фази 1 (10/12/2026) — `kg-secmem` і спайк `memfd_secret` | `S11`–`S13`, `D23`, `D24`; доповнено `S8` | ✅ `S11`–`S13`; `D23`, `D24` відкрито |
 | PR 3a фази 1 (10/12/2026) — `kg-crypto`: примітиви, медіа, фазинг | `S14`–`S17`, `W5`, `D25`–`D28`; доповнено `S8`, `D21` | ✅ `S14`–`S17`, `W5`; `D21` — частково; `D25`–`D28` відкрито |
 | PR 3b фази 1 (10/12/2026) — `kg-crypto`: заголовок v1 і `keyring.bin` | `S18`–`S20`; доповнено `D21` | ✅ `S18`, `S20`; ℹ️ `S19`; `D21` — частково |
-| PR 4a фази 1 (14/12/2026) — `kg-platform-linux` без logind | `P2`–`P4`, `D29`; доповнено `D26` | ✅ `P4`; ℹ️ `P2`, `P3`; `D29` відкрито |
+| PR 4a фази 1 (14/12/2026) — `kg-platform-linux` без logind | `P2`–`P7`, `D29`–`D31`; доповнено `D26` | ✅ `P4`–`P7`; ℹ️ `P2`, `P3`; `D29`–`D31` відкрито |
 
 ## Знахідки
 
@@ -171,6 +171,18 @@
 
 **Де:** `crates/kg-platform-linux/src/spawn.rs`, `ui_environment`; знайдено в PR 4a. **Що:** рішення про AT-SPI казало «без `DBUS_SESSION_BUS_ADDRESS` для UI», але GLib без змінної бере `unix:path=$XDG_RUNTIME_DIR/bus`, а `XDG_RUNTIME_DIR` UI потрібен для сокета Wayland. Перевірено на хості: `env -i XDG_RUNTIME_DIR=… gdbus call --session …` проходить. **Як закрито:** без опції «Зчитувач екрана» UI отримує `DBUS_SESSION_BUS_ADDRESS=disabled:` — GLib відповідає «Unknown or unsupported transport» і шини не відкриває; разом із `NO_AT_BRIDGE=1`. **Чим перевірено:** той самий `gdbus` із мертвою адресою — помилка підключення; `ui_environment_keeps_only_the_allow_list`. **Слабкі місця:** бібліотека, що сама шукає сокет шини за відомим шляхом, оминула б змінну — живцем для UI не перевірено (D29).
 
+### P5 ✅ · `flock` на каталозі даних не працює на NFS
+
+**Де:** `crates/kg-platform-linux/src/datadir.rs`, `DataDir::open_in`; знайдено рев'ю PR 4a (`/code-review high`). **Що:** перша версія брала виключний `flock` на дескрипторі самого каталогу. На NFS Linux емулює `flock` POSIX-блокуванням, а NFSv4 на запис-блокування без `FMODE_WRITE` дає `EBADF`; каталог на запис не відкрити, тож із домашнім каталогом на NFS ядро не стартувало б ніколи. **Як закрито:** блокування — на файлі-замку `.lock` усередині каталогу: `openat` з `O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC`, права `0600`, `fstat` — звичайний файл. **Чим перевірено:** тести `creates_private_directory` (права замка), `rejects_symlink_in_place_of_lock_file`, `second_instance_is_refused_until_first_is_dropped`; на NFS живцем — ні.
+
+### P6 ✅ · `install_status` у просторі імен користувачів казав «захищено»
+
+**Де:** `crates/kg-platform-linux/src/install.rs`; знайдено рев'ю PR 4a (`security-auditor`). **Що:** у rootless-контейнері (distrobox, toolbox, podman; на Arch непривілейовані простори імен користувачів увімкнені) файли користувача хоста видно як `uid 0`, тож бінарник у `~/.local/share/containers` проходив перевірку «root і без запису для інших», а шкідник на хості міг його підмінити. **Як закрито:** перевірка вірить власнику файлів лише в початковому просторі імен (`/proc/self/uid_map` — один рядок `0 0 4294967295`), інакше — `Unknown`. **Чим перевірено:** `only_the_initial_user_namespace_counts`.
+
+### P7 ✅ · Програма з setuid чи file capabilities скидає `PR_SET_PDEATHSIG`
+
+**Де:** `crates/kg-platform-linux/src/spawn.rs`, `ChildCommand::spawn`; знайдено рев'ю PR 4a (`security-auditor`). **Що:** `execve` бінарника з setuid, setgid чи file capabilities скидає `PDEATHSIG`, а `pidfd_send_signal` від ядра такому процесу може дати `EPERM`, і `Drop` проковтнув би помилку: UI пережив би ядро (інваріант 17). **Як закрито:** до `fork` — `stat` програми й `security.capability`; знайдено — `SpawnError::PrivilegedProgram`. **Чим перевірено:** `setuid_binary_is_privileged` (`/usr/bin/passwd`), `regular_binary_is_not_privileged`; гілку capabilities — лише читанням коду (`setcap` потребує root).
+
 ## Борг
 
 Не дефекти, а робота, яку свідомо не зробили. Пріоритет — за співвідношенням «ціна помилки / вартість роботи».
@@ -301,4 +313,16 @@ GTK3-ембедер — цілий масштаб і стеля 60 Гц. Сте�
 
 ### D29 · Середовище UI-процесу на Linux живцем не перевірено
 
-`ui_environment` (PR 4a) відрізає UI від сесійної шини й AT-SPI і лишає білий список змінних. Не перевірено на запущеному Flutter: що fcitx5 працює через `text-input` Wayland без змінних методу вводу, що GTK без шини не зависає на тайм-аутах, що портали (вибір файла, тема) без шини поводяться передбачувано, і що опція «Зчитувач екрана» справді вмикає Orca. Відкладено, бо UI ще немає: перевірити в PR 9 (`app/`) і PR 11 (перша канарка), а портали — у фазі 3 разом з екранами.
+`ui_environment` (PR 4a) відрізає UI від сесійної шини й AT-SPI і лишає білий список змінних. Не перевірено на запущеному Flutter: що fcitx5 працює через `text-input` Wayland без змінних методу вводу, що GTK без шини не зависає на тайм-аутах, що портали (вибір файла, тема) без шини поводяться передбачувано, і що опція «Зчитувач екрана» справді вмикає Orca. Ще одне: UI успадковує `HOME`, а з мертвою шиною вибір файла йде через вбудований `GtkFileChooserDialog`, який, імовірно, пише вибрані шляхи в `~/.local/share/recently-used.xbel` (інваріанти 1 і 18; знайдено рев'ю PR 4a, `security-auditor`). Варіанти — `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` і `XDG_STATE_HOME` UI на приватний каталог `0700` у `$XDG_RUNTIME_DIR` або `gtk-recent-files-enabled = FALSE` у runner. Відкладено, бо UI ще немає: перевірити в PR 9 (`app/`) і PR 11 (перша канарка), а портали — у фазі 3 разом з екранами.
+
+### D30 · Контракт runner UI і перевірки ядра після запуску
+
+Рев'ю PR 4a (`security-auditor`) знайшло, що безпека запуску UI тримається ще й на runner і ядрі, яких поки немає. Для PR 9 (runner) і PR 10 (ядро):
+- **Дескриптор IPC.** У UI він приходить без `CLOEXEC`, а номер — у `KG_IPC_FD`: runner першим ділом ставить `FD_CLOEXEC` і прибирає змінну, інакше браузер чи обробник посилання, запущений з UI, успадкує сокет до ядра.
+- **Вікно `dumpable`.** Після `execve` UI знову `dumpable`, поки runner не викличе `PR_SET_DUMPABLE(0)`; при `kernel.yama.ptrace_scope = 0` процес користувача встигне `PTRACE_SEIZE` і лишиться трасувальником. Runner ставить `prctl` якомога раніше й звіряє `TracerPid: 0`; пакет ставить бінарник UI з правами `0711` (`execve` нечитабельного файла дає non-dumpable одразу). На хості `ptrace_scope = 1` атаку закриває.
+- **Бандл UI.** `install_status` ядро кличе й для `lib/` і `data/` бандла: `libapp.so` — це код UI.
+- **Порядок блокування.** `Drop` для `Child` чекає на збір; процес у стані D зупинив би головний потік, тож ядро спершу стирає ключі, а потім збирає UI (або збирає через `poll` на pidfd).
+
+### D31 · Каталог даних: база шляху й SQLCipher
+
+`DataDir` (PR 4a) не перевіряє власника й права самого `XDG_DATA_HOME`: у каталозі, куди пише інший користувач, той міг би перейменувати `kilogram` і підкласти свій. Обіцянку «лише дескриптор і `*at`» зламає SQLCipher, що відкриває базу, `-wal` і `-journal` за шляхом. Відкладено до PR 5–6, де сховище вперше пише файли: тоді вимагати для бази власника euid чи root без запису для чужих і відкривати базу через `/proc/self/fd/<fd>/…` або власну VFS. Знайдено рев'ю PR 4a (`security-auditor`).
