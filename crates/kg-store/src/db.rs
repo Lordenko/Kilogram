@@ -18,7 +18,7 @@ const RAW_KEY_LEN: usize = 67;
 /// Відкрита база. Ключ живе в пам'яті SQLCipher, поки база відкрита: при блокуванні —
 /// [`Self::close_for_lock`].
 pub struct Database {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl fmt::Debug for Database {
@@ -164,7 +164,7 @@ fn write_raw_key(key: &[u8; 32], out: &mut [u8; RAW_KEY_LEN]) {
 
 /// Прагми бази (ARCHITECTURE.md §5). Тимчасове — у пам'яті вже збіркою (`TEMP_STORE=3`), а
 /// прагма — другий пасок.
-fn configure(conn: &Connection) -> Result<(), StoreError> {
+pub(crate) fn configure(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(
         "PRAGMA cipher_log_level = NONE;
          PRAGMA temp_store = MEMORY;
@@ -188,4 +188,4 @@ fn configure(conn: &Connection) -> Result<(), StoreError> {
 #[cfg(test)]
 #[cfg(unix)]
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
-mod tests;
+pub(crate) mod tests;

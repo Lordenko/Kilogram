@@ -1,6 +1,6 @@
 //! Криптографія Kilogram (ARCHITECTURE.md §4–5): Argon2id, HKDF-SHA256, ChaCha20-Poly1305 і
-//! XChaCha20-Poly1305, доповнення Padmé, формат медіафайла v1, заголовок сховища v1 зі слотами
-//! й `keyring.bin`.
+//! XChaCha20-Poly1305, доповнення Padmé, формат медіафайла v1, заголовок сховища v1 зі слотами,
+//! `keyring.bin` і значення просторів імен v1.
 //!
 //! Крейт не зберігає секретів. Ключі приходять і йдуть буферами викликача (`&[u8; 32]`,
 //! `&mut [u8; 32]`), а той тримає їх в арені `kg-secmem` (інваріант 3). Тимчасові копії тут
@@ -9,7 +9,7 @@
 //! `hkdf` їх не стирають. Кадри бібліотек на стеку накриває стирання стека після кожного
 //! виклику — оцінка, а не гарантія (`AUDIT.md` S8).
 //!
-//! Крейт розбирає недовірені байти: медіафайли, заголовок сховища й `keyring.bin`. Тому індексація,
+//! Крейт розбирає недовірені байти: медіафайли, заголовок сховища, `keyring.bin` і блоби просторів імен. Тому індексація,
 //! арифметика без перевірки й звужувальні `as` тут заборонені лінтом (`AUDIT.md` D21,
 //! інваріант 10): розбір іде через `get`, `split_*_checked` і `checked_*`.
 #![forbid(unsafe_code)]
@@ -29,6 +29,7 @@ mod hkdf;
 mod kdf;
 mod keyring;
 mod media;
+mod ns;
 mod padme;
 mod stack;
 #[cfg(test)]
@@ -55,6 +56,10 @@ pub use media::{
     CHUNK_LEN, MAX_MEDIA_LEN, MEDIA_SALT_LEN, MediaLayout, MediaReader, MediaWriter,
     SEALED_CHUNK_LEN, TAG_LEN, first_sealed_len, open_media,
 };
+pub use ns::{
+    NS_MAX_NAME_LEN, NS_MAX_SEALED_LEN, NS_MAX_VALUE_LEN, NS_NAME_TAG_LEN, Namespace, NsEntry,
+    ns_name_tag, ns_plain_len, ns_sealed_len, open_ns_value, parse_ns_plain, seal_ns_value,
+};
 pub use padme::padme;
 
 /// Довжина симетричних ключів і хешу пароля.
@@ -71,4 +76,9 @@ pub mod label {
     pub const SLOT: &[u8] = b"kg/slot/v1";
     /// Ключ `keyring.bin` з MK.
     pub const KEYRING: &[u8] = b"kg/keyring/v1";
+    /// Ключ запечатування значень простору імен з ключа простору; за міткою — вид u16 LE і id
+    /// u32 LE.
+    pub const NS_SEAL: &[u8] = b"kg/ns-seal/v1";
+    /// Ключ `name_tag` простору імен; за міткою — вид і id, як у [`NS_SEAL`].
+    pub const NS_TAG: &[u8] = b"kg/ns-tag/v1";
 }

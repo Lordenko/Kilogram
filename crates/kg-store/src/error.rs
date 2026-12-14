@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use kg_crypto::CryptoError;
 use kg_secmem::SecMemError;
 
 /// Яка перевірка збірки SQLCipher не пройшла ([`crate::check_build`]).
@@ -54,6 +55,8 @@ pub enum StoreError {
     Other,
     /// Немає місця для ключа в заблокованій пам'яті.
     SecMem(SecMemError),
+    /// Значення простору імен: задовге, чи блоб не відкрився цим ключем у цьому просторі.
+    Crypto(CryptoError),
 }
 
 impl fmt::Display for StoreError {
@@ -70,6 +73,7 @@ impl fmt::Display for StoreError {
             Self::Sqlite { extended } => write!(f, "sqlite error {extended}"),
             Self::Other => f.write_str("storage error"),
             Self::SecMem(e) => e.fmt(f),
+            Self::Crypto(e) => write!(f, "namespace value: {e}"),
         }
     }
 }

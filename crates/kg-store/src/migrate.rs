@@ -13,8 +13,13 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-/// Міграції бази ядра. Порожньо до PR 5b (простори імен).
-pub(crate) const MIGRATIONS: &[Migration] = &[];
+/// Міграції бази ядра; крок `n` переводить на версію `n + 1`.
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    // 1 — простори імен (PR 5b).
+    Migration {
+        sql: crate::ns::MIGRATION_1,
+    },
+];
 
 /// Доводить схему до `list.len()`.
 pub(crate) fn migrate(conn: &mut Connection, list: &[Migration]) -> Result<(), StoreError> {
@@ -46,7 +51,10 @@ mod tests {
 
     /// SHA-256 тексту кожного злитого кроку. Новий крок — новий рядок тут; змінений текст
     /// старого кроку — провал.
-    const FROZEN: &[&str] = &[];
+    const FROZEN: &[&str] = &[
+        // 1 — простори імен, PR 5b.
+        "992c669539d3c5f6c329318a6a848971848f8172815d0995614655da46782d3b",
+    ];
 
     #[test]
     fn frozen_migrations() {

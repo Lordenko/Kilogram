@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+kg-crypto = { path = "../kg-crypto" }
 kg-secmem = { path = "../kg-secmem" }
 rusqlite.workspace = true
 
