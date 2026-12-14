@@ -19,10 +19,45 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
+[[exemptions.libsqlite3-sys]]
+version = "0.40.0"
+criteria = "safe-to-deploy"
+notes = "kg-store (PR 5a): прив'язки й build.rs, що збирає sqlcipher-src через cc; build.rs прочитано dep-auditor 14/12/2026 (нічого не завантажує, Command не кличе). Борг AUDIT.md D34"
+
+[[exemptions.openssl-sys]]
+version = "0.9.118"
+criteria = "safe-to-deploy"
+notes = "kg-store (PR 5a): прив'язки OpenSSL, з vendored збирає openssl-src; публікатор alex не в довірених імпортів. Борг AUDIT.md D34"
+
 [[exemptions.r-efi]]
 version = "6.0.0"
 criteria = "safe-to-deploy"
 notes = "Лише target_os = uefi (через getrandom): на наших трьох цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26"
+
+[[exemptions.rsqlite-vfs]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "Лише wasm (через sqlite-wasm-rs): на наших трьох цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26, D34"
+
+[[exemptions.rusqlite]]
+version = "0.43.0"
+criteria = "safe-to-deploy"
+notes = "kg-store (PR 5a): обгортка FFI над SQLite без фіч за замовчуванням; вердикт dep-auditor 14/12/2026. Борг AUDIT.md D34"
+
+[[exemptions.smallvec]]
+version = "1.16.6"
+criteria = "safe-to-deploy"
+notes = "Через rusqlite; імпорти аудитують 1.15.x, дельта до 1.16.6 — 9 файлів, не прочитана. Борг AUDIT.md D34"
+
+[[exemptions.sqlcipher-src]]
+version = "420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2"
+criteria = "safe-to-deploy"
+notes = "kg-store (PR 5a): C-амальгамація SQLCipher 4.20.0, один сторонній публікатор, не Zetetic; звірка з тегом v4.20.0 — борг AUDIT.md D34"
+
+[[exemptions.sqlite-wasm-rs]]
+version = "0.6.3"
+criteria = "safe-to-deploy"
+notes = "Лише wasm (через rusqlite): на наших трьох цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26, D34"
 
 [[exemptions.typenum]]
 version = "1.20.1"

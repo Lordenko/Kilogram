@@ -1,0 +1,34 @@
+//! Сховище ядра Kilogram (ARCHITECTURE.md §3, §5): база SQLCipher і її міграції.
+//!
+//! - [`Database::create`] і [`Database::open`] створюють і відкривають базу ключем `K_db` з арени `kg-secmem`: сирий ключ без KDF,
+//!   прагми з `ARCHITECTURE.md` §5, без `-shm` і тимчасових файлів; [`Database::close_for_lock`]
+//!   зливає й прибирає `-wal` і закриває базу (інваріанти 1, 3).
+//! - [`check_build`] звіряє, з чим зібрано SQLCipher: прапорці `LIBSQLITE3_FLAGS` діють лише зі
+//!   збіркою через `.cargo/config.toml`, тож без них база не відкривається зовсім, а не
+//!   працює тихо з прапорцями за замовчуванням (`AUDIT.md` S21).
+//!
+//! Помилки не несуть рядків: текст SQL і повідомлення SQLite не виходять за крейт (інваріант 8).
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
+mod build;
+mod db;
+mod error;
+mod migrate;
+
+pub use build::{CIPHER_VERSION, OPENSSL_VERSION, check_build};
+pub use db::{CloseError, Database};
+pub use error::{BuildCheck, StoreError};
+pub use migrate::Migration;
+
+// Тести — з тим самим алокатором, що й ядро: звільнене стирається, і канарка в пам'яті
+// (`db::tests::memory_canary`) бачить те, що лишилось би в ядрі.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: kg_secmem::ZeroizingAlloc = kg_secmem::ZeroizingAlloc::system();

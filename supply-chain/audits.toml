@@ -38,6 +38,13 @@ start = "2026-02-24"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
 
+[[trusted.cc]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:rust-lang/cc-rs"
+start = "2025-09-01"
+end = "2027-12-14"
+notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
+
 [[trusted.chacha20poly1305]]
 criteria = "safe-to-deploy"
 user-id = 267 # Tony Arcieri (tarcieri)
@@ -108,6 +115,13 @@ start = "2019-04-02"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
 
+[[trusted.find-msvc-tools]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:rust-lang/cc-rs"
+start = "2025-09-05"
+end = "2027-12-14"
+notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
+
 [[trusted.getrandom]]
 criteria = "safe-to-deploy"
 trusted-publisher = "github:rust-random/getrandom"
@@ -142,12 +156,26 @@ start = "2021-06-12"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: kg-platform-linux, вердикт dep-auditor 10/12/2026 (AUDIT.md D26); імпорти isrg, mozilla і bytecode-alliance довіряють тому ж публікатору"
 
+[[trusted.openssl-src]]
+criteria = "safe-to-deploy"
+user-id = 1 # Alex Crichton (alexcrichton)
+start = "2019-02-25"
+end = "2027-12-14"
+notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
+
 [[trusted.poly1305]]
 criteria = "safe-to-deploy"
 trusted-publisher = "github:RustCrypto/universal-hashes"
 start = "2026-05-10"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.proc-macro2]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-04-23"
+end = "2027-12-14"
+notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
 
 [[trusted.rayon]]
 criteria = "safe-to-deploy"
@@ -176,6 +204,34 @@ trusted-publisher = "github:RustCrypto/hashes"
 start = "2026-03-25"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.syn]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-03-01"
+end = "2027-12-14"
+notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
+
+[[trusted.thiserror]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-10-09"
+end = "2027-12-14"
+notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
+
+[[trusted.thiserror-impl]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-10-09"
+end = "2027-12-14"
+notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
+
+[[trusted.unicode-ident]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2021-10-02"
+end = "2027-12-14"
+notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
 
 [[trusted.universal-hash]]
 criteria = "safe-to-deploy"

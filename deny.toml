@@ -36,6 +36,12 @@ allow = [
 confidence-threshold = 0.93
 unused-allowed-license = "allow"
 
+# SQLite — публічне надбання з «благословенням» (blessing), частини SQLCipher — WTFPL; обидві
+# вільні й сумісні з GPL-3.0-or-later, але дозволяються лише цьому крейту (kg-store, PR 5a).
+[[licenses.exceptions]]
+crate = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
