@@ -92,6 +92,21 @@ pub(crate) fn hkdf_expand_sha256(
     result
 }
 
+/// HMAC-SHA256 (RFC 2104) над частинами `data`, що йдуть підряд. Ключ — лише окремо виведений
+/// для HMAC: ключ, що слугує PRK для HKDF, ніколи не буває ключем HMAC над даними викликача —
+/// T(1) = HMAC(PRK, info ‖ 0x01), і дані виду `info ‖ 0x01` дали б виведений ключ.
+pub(crate) fn hmac_sha256(key: &[u8; HASH], data: &[&[u8]], out: &mut [u8; HASH]) {
+    hmac_call(key, data, out);
+    wipe_stack::<CALL_WIPE>();
+}
+
+#[inline(never)]
+fn hmac_call(key: &[u8; HASH], data: &[&[u8]], out: &mut [u8; HASH]) {
+    let mut mac = HmacSha256::new(key);
+    data.iter().for_each(|part| mac.update(part));
+    mac.finalize_into(out);
+}
+
 #[inline(never)]
 fn extract_expand(
     salt: &[u8],

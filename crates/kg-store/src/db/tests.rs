@@ -10,21 +10,21 @@ use rusqlite::{Connection, params};
 use super::*;
 
 /// Каталог тесту; прибирається з `Drop`.
-struct Dir(PathBuf);
+pub(crate) struct Dir(pub(crate) PathBuf);
 
 impl Dir {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let p = std::env::temp_dir().join(format!("kg-store-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir(&p).unwrap();
         Self(p)
     }
 
-    fn db(&self) -> PathBuf {
+    pub(crate) fn db(&self) -> PathBuf {
         self.0.join("db")
     }
 
-    fn side(&self, suffix: &str) -> PathBuf {
+    pub(crate) fn side(&self, suffix: &str) -> PathBuf {
         self.0.join(format!("db{suffix}"))
     }
 }
@@ -35,11 +35,11 @@ impl Drop for Dir {
     }
 }
 
-fn arena() -> Arena {
+pub(crate) fn arena() -> Arena {
     Arena::new(kg_secmem::DEFAULT_CAPACITY).unwrap()
 }
 
-fn key(arena: &Arena, byte: u8) -> SecretArray<32> {
+pub(crate) fn key(arena: &Arena, byte: u8) -> SecretArray<32> {
     let mut k = arena.array::<32>().unwrap();
     k.expose_mut().fill(byte);
     k
@@ -50,7 +50,7 @@ fn hex(byte: u8) -> String {
 }
 
 /// Унікальна канарка: щоб збіг не прийшов з іншого тесту чи запуску.
-fn canary(tag: &str) -> String {
+pub(crate) fn canary(tag: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -58,11 +58,11 @@ fn canary(tag: &str) -> String {
     format!("KG-CANARY-{tag}-{nanos:x}-{:x}", std::process::id())
 }
 
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
-fn file_has(path: &Path, needle: &str) -> bool {
+pub(crate) fn file_has(path: &Path, needle: &str) -> bool {
     fs::read(path).is_ok_and(|b| contains(&b, needle.as_bytes()))
 }
 
@@ -144,7 +144,11 @@ fn raw_key_skips_the_kdf() {
     ))
     .unwrap();
     let n: i64 = c
-        .query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 't'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(n, 1);
 }
@@ -263,8 +267,6 @@ fn secure_delete_wipes_deleted_rows() {
 #[cfg(target_os = "linux")]
 #[test]
 fn memory_canary_after_lock() {
-    use std::io::{Read, Seek, SeekFrom};
-
     const MASK: u8 = 0x5a;
     let dir = Dir::new("memory");
     let arena = arena();
@@ -285,6 +287,14 @@ fn memory_canary_after_lock() {
         db.close_for_lock().unwrap();
         secret.bytes().map(|b| b ^ MASK).collect()
     };
+    let hits = memory_hits(&masked, MASK);
+    assert!(hits.is_empty(), "canary still in memory: {hits:#?}");
+}
+
+/// Ділянки пам'яті процесу, де є `masked ^ mask`. Шаблон — під XOR, щоб сам пошук не дав збігу.
+#[cfg(target_os = "linux")]
+pub(crate) fn memory_hits(masked: &[u8], mask: u8) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
 
     let maps = fs::read_to_string("/proc/self/maps").unwrap();
     let mut mem = fs::File::open("/proc/self/mem").unwrap();
@@ -315,15 +325,22 @@ fn memory_canary_after_lock() {
             }
             // Перекриття шматків не потрібне: канарка шукається у межах шматка, а межі 1 MiB
             // вирівняні, тож пропуск на межі можливий, але рідкісний — його ловить повтор.
-            if buf
+            if let Some(pos) = buf
                 .windows(masked.len())
-                .any(|w| w.iter().zip(&masked).all(|(x, m)| x ^ MASK == *m))
+                .position(|w| w.iter().zip(masked).all(|(x, m)| x ^ mask == *m))
             {
-                hits.push(line.to_owned());
+                // Адреса збігу й відстань під поточним кадром: чи це власний стек потоку і чи
+                // його мало накрити стирання стека `kg-crypto`.
+                let here = std::ptr::from_ref(&at) as u64;
+                let hit = at + pos as u64;
+                hits.push(format!(
+                    "{line} hit {hit:#x}, {} B below this frame",
+                    i128::from(here) - i128::from(hit)
+                ));
             }
             at += len as u64;
         }
     }
     chunk.fill(0);
-    assert!(hits.is_empty(), "canary still in memory: {hits:#?}");
+    hits
 }

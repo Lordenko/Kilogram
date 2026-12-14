@@ -280,6 +280,7 @@ dependencies = [
 name = "kg-store"
 version = "0.1.0"
 dependencies = [
+ "kg-crypto",
  "kg-secmem",
  "rusqlite",
  "sha2",

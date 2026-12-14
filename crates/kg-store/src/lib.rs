@@ -1,4 +1,4 @@
-//! Сховище ядра Kilogram (ARCHITECTURE.md §3, §5): база SQLCipher і її міграції.
+//! Сховище ядра Kilogram (ARCHITECTURE.md §3, §5): база SQLCipher, її міграції й простори імен.
 //!
 //! - [`Database::create`] і [`Database::open`] створюють і відкривають базу ключем `K_db` з арени `kg-secmem`: сирий ключ без KDF,
 //!   прагми з `ARCHITECTURE.md` §5, без `-shm` і тимчасових файлів; [`Database::close_for_lock`]
@@ -6,6 +6,9 @@
 //! - [`check_build`] звіряє, з чим зібрано SQLCipher: прапорці `LIBSQLITE3_FLAGS` діють лише зі
 //!   збіркою через `.cargo/config.toml`, тож без них база не відкривається зовсім, а не
 //!   працює тихо з прапорцями за замовчуванням (`AUDIT.md` S21).
+//!
+//! - [`Database::namespace`] — простір імен (налаштування, дизайни, плагін) ключем із keyring:
+//!   рядок на ім'я, ім'я — лише тегом, значення — блобом `kg-crypto` (`AUDIT.md` S28).
 //!
 //! Помилки не несуть рядків: текст SQL і повідомлення SQLite не виходять за крейт (інваріант 8).
 #![forbid(unsafe_code)]
@@ -21,11 +24,13 @@ mod build;
 mod db;
 mod error;
 mod migrate;
+mod ns;
 
 pub use build::{CIPHER_VERSION, OPENSSL_VERSION, check_build};
 pub use db::{CloseError, Database};
 pub use error::{BuildCheck, StoreError};
 pub use migrate::Migration;
+pub use ns::{NsStore, NsUsage, NsValue};
 
 // Тести — з тим самим алокатором, що й ядро: звільнене стирається, і канарка в пам'яті
 // (`db::tests::memory_canary`) бачить те, що лишилось би в ядрі.
