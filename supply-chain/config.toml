@@ -37,7 +37,7 @@ notes = "Лише target_os = uefi (через getrandom): на наших тр�
 [[exemptions.rsqlite-vfs]]
 version = "0.2.0"
 criteria = "safe-to-deploy"
-notes = "Лише wasm (через sqlite-wasm-rs): на наших трьох цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26"
+notes = "Лише wasm (через sqlite-wasm-rs): на наших трьох цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26, D34"
 
 [[exemptions.rusqlite]]
 version = "0.43.0"
@@ -57,7 +57,7 @@ notes = "kg-store (PR 5a): C-амальгамація SQLCipher 4.20.0, один
 [[exemptions.sqlite-wasm-rs]]
 version = "0.6.3"
 criteria = "safe-to-deploy"
-notes = "Лише wasm (через rusqlite): на наших трьох цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26"
+notes = "Лише wasm (через rusqlite): на наших трьох цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26, D34"
 
 [[exemptions.typenum]]
 version = "1.20.1"

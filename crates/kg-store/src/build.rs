@@ -26,7 +26,9 @@ const REQUIRED: &[&str] = &[
     "DEFAULT_LOOKASIDE=0,0",
     "DQS=0",
 ];
-const FORBIDDEN: &[&str] = &["ENABLE_LOAD_EXTENSION", "USE_URI"];
+// `DEBUG` і `MEMDEBUG` видно в `compile_options`; `CODEC_DEBUG*` SQLCipher (сторінки відкритим
+// текстом у stdout) — ні: його відсутність тримає лише `.cargo/config.toml` (`AUDIT.md` S21).
+const FORBIDDEN: &[&str] = &["ENABLE_LOAD_EXTENSION", "USE_URI", "DEBUG", "MEMDEBUG"];
 
 /// Сирий ключ пробного з'єднання: `cipher_provider` відповідає лише на ключованій базі. Не
 /// секрет — база в пам'яті й порожня.

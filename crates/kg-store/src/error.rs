@@ -37,6 +37,10 @@ pub enum StoreError {
         /// Номер версії, до якої мігрували.
         step: u32,
     },
+    /// Файла бази немає ([`crate::Database::open`]).
+    Missing,
+    /// Файл на місці нової бази вже є ([`crate::Database::create`]).
+    Exists,
     /// Відповідь SQLite не та, що чекали (журнал, контрольна точка).
     Unexpected,
     /// База не закрилась: ключ лишився в пам'яті SQLCipher.
@@ -59,6 +63,8 @@ impl fmt::Display for StoreError {
             Self::Unauthentic => f.write_str("wrong key or not a database"),
             Self::NewerSchema => f.write_str("database schema is newer than this build"),
             Self::Migration { step } => write!(f, "migration to version {step} failed"),
+            Self::Missing => f.write_str("database file is missing"),
+            Self::Exists => f.write_str("database file already exists"),
             Self::Unexpected => f.write_str("unexpected sqlite response"),
             Self::NotClosed => f.write_str("database did not close"),
             Self::Sqlite { extended } => write!(f, "sqlite error {extended}"),

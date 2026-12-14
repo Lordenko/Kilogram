@@ -27,15 +27,47 @@ impl fmt::Debug for Database {
     }
 }
 
+/// База не закрилась ([`Database::close_for_lock`]).
+pub struct CloseError {
+    /// Чому.
+    pub error: StoreError,
+    /// База, якщо лишилась відкритою (`StoreError::NotClosed`): ключ ще в пам'яті SQLCipher, і
+    /// викликач вирішує — повторити чи перейти в суворий режим. `None` — закрита, але
+    /// контрольна точка не дійшла до кінця.
+    pub db: Option<Database>,
+}
+
+impl fmt::Debug for CloseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CloseError")
+            .field("error", &self.error)
+            .field("still_open", &self.db.is_some())
+            .finish()
+    }
+}
+
 impl Database {
-    /// Відкриває чи створює базу за `path` ключем `k_db` і доводить схему до останньої
-    /// міграції.
+    /// Створює нову базу за `path`. Файл на цьому місці — [`StoreError::Exists`]: стара база
+    /// не перезаписується й не підміняється новою.
+    pub fn create(path: &Path, k_db: &SecretArray<32>, arena: &Arena) -> Result<Self, StoreError> {
+        if path.symlink_metadata().is_ok() {
+            return Err(StoreError::Exists);
+        }
+        Self::open_with(path, k_db, arena, MIGRATIONS, true)
+    }
+
+    /// Відкриває наявну базу ключем `k_db` і доводить схему до останньої міграції. Немає
+    /// файла — [`StoreError::Missing`], а не нова порожня база: видалення чи перейменування
+    /// бази не має виглядати як перший запуск.
     ///
     /// Порядок важливий: перевірка збірки (і `cipher_memory_security`) — до ключа;
     /// `locking_mode = EXCLUSIVE` — до першого читання, інакше WAL-база при повторному
     /// відкритті створила б `-shm`, а його SQLCipher не шифрує.
     pub fn open(path: &Path, k_db: &SecretArray<32>, arena: &Arena) -> Result<Self, StoreError> {
-        Self::open_with(path, k_db, arena, MIGRATIONS)
+        if path.symlink_metadata().is_err() {
+            return Err(StoreError::Missing);
+        }
+        Self::open_with(path, k_db, arena, MIGRATIONS, false)
     }
 
     pub(crate) fn open_with(
@@ -43,15 +75,19 @@ impl Database {
         k_db: &SecretArray<32>,
         arena: &Arena,
         migrations: &[Migration],
+        create: bool,
     ) -> Result<Self, StoreError> {
         check_build()?;
         // Без `SQLITE_OPEN_URI` (він є в `OpenFlags::default()`): ім'я файла не розбирається як
-        // URI з `?vfs=` чи `?nolock=`. `NOFOLLOW` — symlink на місці бази дає відмову.
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
+        // URI з `?vfs=` чи `?nolock=`. `NOFOLLOW` на Unix відмовляє, якщо symlink — будь-який
+        // компонент шляху (SQLite розгортає шлях сам); на Windows його немає (`AUDIT.md` D31).
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW
             | OpenFlags::SQLITE_OPEN_EXRESCODE;
+        if create {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
         let mut conn = Connection::open_with_flags(path, flags)?;
         set_key(&conn, k_db, arena)?;
         let mode: String = conn.query_row("PRAGMA locking_mode = EXCLUSIVE", [], |r| r.get(0))?;
@@ -68,18 +104,30 @@ impl Database {
     }
 
     /// Блокування: зливає WAL у базу, обрізає `-wal` до нуля й закриває базу — ключ іде з
-    /// пам'яті SQLCipher. `Err` — база не закрилась, і ядро переходить у суворий режим.
-    pub fn close_for_lock(self) -> Result<(), StoreError> {
-        let (busy, log): (i64, i64) =
-            self.conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?;
-        let closed = self.conn.close().map_err(|_| StoreError::NotClosed);
-        if busy != 0 || log != 0 {
-            return Err(StoreError::Unexpected);
+    /// пам'яті SQLCipher. Закриття пробується завжди, навіть якщо контрольна точка не вдалась;
+    /// не закрилась — [`StoreError::NotClosed`] разом із базою, а не тихий витік дескриптора з
+    /// ключем усередині.
+    pub fn close_for_lock(self) -> Result<(), CloseError> {
+        let checkpoint = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map_err(StoreError::from)
+            .and_then(|(busy, log)| {
+                if busy == 0 && log == 0 {
+                    Ok(())
+                } else {
+                    Err(StoreError::Unexpected)
+                }
+            });
+        match self.conn.close() {
+            Err((conn, _)) => Err(CloseError {
+                error: StoreError::NotClosed,
+                db: Some(Self { conn }),
+            }),
+            Ok(()) => checkpoint.map_err(|error| CloseError { error, db: None }),
         }
-        closed
     }
 
     #[cfg(test)]

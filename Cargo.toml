@@ -23,8 +23,9 @@ rustix = { version = "=1.1.6", default-features = false, features = ["std", "pro
 
 # SQLCipher для kg-store (ARCHITECTURE.md §1.1, §5; вердикт dep-auditor 14/12/2026). Без фіч за
 # замовчуванням: `cache` (hashlink, hashbrown) і wasm не потрібні. SQLCipher 4.20.0 і OpenSSL 3.6.3
-# збираються з C тут же; прапорці збірки — у .cargo/config.toml, а `kg_store::build_info` відмовляє
-# відкривати базу, якщо їх немає. 0.44.0 — молодша за 14 днів (правило 6).
+# збираються з C тут же; прапорці збірки — у .cargo/config.toml, а `kg_store::check_build` відмовляє
+# відкривати базу, якщо їх немає. 0.44.0 — молодша за 14 днів (правило 6), як і свіжі `cc` та
+# `find-msvc-tools`: у Cargo.lock вони свідомо на 1.12.0 і 0.1.16 (`cargo update --precise`).
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
 
 # Криптографія RustCrypto (kg-crypto, PR 3a фази 1; вердикт dep-auditor 10/12/2026). cargo vet —

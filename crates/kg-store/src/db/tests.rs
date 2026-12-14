@@ -81,7 +81,7 @@ fn raw_key_record_is_exact() {
 fn reopen_and_wrong_key() {
     let dir = Dir::new("reopen");
     let arena = arena();
-    let db = Database::open(&dir.db(), &key(&arena, 7), &arena).unwrap();
+    let db = Database::create(&dir.db(), &key(&arena, 7), &arena).unwrap();
     db.conn()
         .execute_batch("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('one');")
         .unwrap();
@@ -104,10 +104,35 @@ fn reopen_and_wrong_key() {
 }
 
 #[test]
+fn missing_file_is_not_created_and_existing_is_not_replaced() {
+    let dir = Dir::new("missing");
+    let arena = arena();
+    assert_eq!(
+        Database::open(&dir.db(), &key(&arena, 1), &arena).unwrap_err(),
+        StoreError::Missing
+    );
+    assert!(!dir.db().exists());
+    Database::create(&dir.db(), &key(&arena, 1), &arena)
+        .unwrap()
+        .close_for_lock()
+        .unwrap();
+    assert_eq!(
+        Database::create(&dir.db(), &key(&arena, 2), &arena).unwrap_err(),
+        StoreError::Exists
+    );
+    // Нова база після створення не лишає `-journal` (перемикання на WAL в `EXCLUSIVE`).
+    assert!(!dir.side("-journal").exists());
+    Database::open(&dir.db(), &key(&arena, 1), &arena)
+        .unwrap()
+        .close_for_lock()
+        .unwrap();
+}
+
+#[test]
 fn raw_key_skips_the_kdf() {
     let dir = Dir::new("rawkey");
     let arena = arena();
-    let db = Database::open(&dir.db(), &key(&arena, 0x3c), &arena).unwrap();
+    let db = Database::create(&dir.db(), &key(&arena, 0x3c), &arena).unwrap();
     db.conn().execute_batch("CREATE TABLE t (v)").unwrap();
     db.close_for_lock().unwrap();
     // Сирий ключ PBKDF2 не проходить, тож число ітерацій не важить. Якби запис `x'…'` пішов як
@@ -143,6 +168,10 @@ fn symlink_in_place_of_the_database_is_refused() {
     std::os::unix::fs::symlink(&target, dir.db()).unwrap();
     let arena = arena();
     assert!(Database::open(&dir.db(), &key(&arena, 1), &arena).is_err());
+    assert_eq!(
+        Database::create(&dir.db(), &key(&arena, 1), &arena).unwrap_err(),
+        StoreError::Exists
+    );
     assert!(!target.exists());
 }
 
@@ -151,7 +180,7 @@ fn file_canary_and_side_files() {
     let dir = Dir::new("files");
     let arena = arena();
     let secret = canary("file");
-    let db = Database::open(&dir.db(), &key(&arena, 9), &arena).unwrap();
+    let db = Database::create(&dir.db(), &key(&arena, 9), &arena).unwrap();
     db.conn()
         .execute_batch("CREATE TABLE m (v TEXT); CREATE INDEX m_v ON m (v);")
         .unwrap();
@@ -164,6 +193,14 @@ fn file_canary_and_side_files() {
         assert!(!file_has(&f, &secret), "{}", f.display());
     }
     assert!(!dir.side("-shm").exists());
+    // Права — лише власнику (`SQLITE_DEFAULT_FILE_PERMISSIONS=0600`), а не 0644 мінус umask.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for f in [dir.db(), dir.side("-wal")] {
+            let mode = fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", f.display());
+        }
+    }
     db.close_for_lock().unwrap();
     for s in ["-wal", "-shm", "-journal"] {
         assert!(!dir.side(s).exists(), "{s} left after lock");
@@ -233,7 +270,7 @@ fn memory_canary_after_lock() {
     let arena = arena();
     let masked: Vec<u8> = {
         let secret = canary("mem");
-        let db = Database::open(&dir.db(), &key(&arena, 0x42), &arena).unwrap();
+        let db = Database::create(&dir.db(), &key(&arena, 0x42), &arena).unwrap();
         db.conn()
             .execute_batch("CREATE TABLE m (v TEXT); CREATE INDEX m_v ON m (v);")
             .unwrap();

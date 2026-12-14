@@ -1,6 +1,6 @@
 //! Сховище ядра Kilogram (ARCHITECTURE.md §3, §5): база SQLCipher і її міграції.
 //!
-//! - [`Database::open`] відкриває базу ключем `K_db` з арени `kg-secmem`: сирий ключ без KDF,
+//! - [`Database::create`] і [`Database::open`] створюють і відкривають базу ключем `K_db` з арени `kg-secmem`: сирий ключ без KDF,
 //!   прагми з `ARCHITECTURE.md` §5, без `-shm` і тимчасових файлів; [`Database::close_for_lock`]
 //!   зливає й прибирає `-wal` і закриває базу (інваріанти 1, 3).
 //! - [`check_build`] звіряє, з чим зібрано SQLCipher: прапорці `LIBSQLITE3_FLAGS` діють лише зі
@@ -23,7 +23,7 @@ mod error;
 mod migrate;
 
 pub use build::{CIPHER_VERSION, OPENSSL_VERSION, check_build};
-pub use db::Database;
+pub use db::{CloseError, Database};
 pub use error::{BuildCheck, StoreError};
 pub use migrate::Migration;
 
