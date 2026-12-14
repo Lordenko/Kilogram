@@ -8,6 +8,8 @@
 //! - [`ipc_pair`] і [`ChildCommand`] — канал до UI-процесу й запуск UI: білий список
 //!   змінних середовища, лише один успадкований дескриптор, смерть разом із ядром
 //!   (інваріант 17).
+//! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
+//!   клієнт D-Bus ([`dbus`]).
 //! - [`hardware_key`] — апаратного ключа на Linux поки немає (`AUDIT.md` D17).
 //!
 //! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулі запуску: `pre_exec` і два
@@ -18,12 +20,18 @@
 
 #[cfg(target_os = "linux")]
 mod datadir;
+/// Кодек і з'єднання D-Bus. Публічний, щоб ціль фазингу `dbus_message` бачила розбір;
+/// ядру потрібен лише [`LogindMonitor`].
+#[cfg(target_os = "linux")]
+pub mod dbus;
 #[cfg(target_os = "linux")]
 mod harden;
 #[cfg(target_os = "linux")]
 mod install;
 #[cfg(target_os = "linux")]
 mod ipc;
+#[cfg(target_os = "linux")]
+mod logind;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod spawn;
@@ -36,6 +44,8 @@ pub use harden::{HardenError, harden_process};
 pub use install::{InstallStatus, install_status, path_install_status};
 #[cfg(target_os = "linux")]
 pub use ipc::ipc_pair;
+#[cfg(target_os = "linux")]
+pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
 #[cfg(target_os = "linux")]
 pub use spawn::{
     Child, ChildCommand, IPC_FD_ENV, Output, SpawnError, UI_ENV_ALLOWED, ui_environment,
