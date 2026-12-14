@@ -7,10 +7,11 @@
 //! ключ із keyring (`kg-vault`), потім [`Database::erase_namespace`] (інваріант 5).
 
 use std::fmt;
+use std::marker::PhantomData;
 
 use kg_crypto::{
-    CryptoError, Entropy, KEY_LEN, KeyKind, NS_NAME_TAG_LEN, Namespace, NsEntry, ns_plain_len,
-    ns_sealed_len, open_ns_value, seal_ns_value,
+    CryptoError, Entropy, KEY_LEN, KeyKind, KeyringBody, NS_NAME_TAG_LEN, Namespace, NsEntry,
+    ns_plain_len, ns_sealed_len, open_ns_value, seal_ns_value,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -18,13 +19,14 @@ use crate::db::Database;
 use crate::error::StoreError;
 
 /// Міграція 1: таблиця просторів. `WITHOUT ROWID` — без монотонного rowid, що видав би порядок
-/// вставок; `STRICT` — типи колонок перевіряє SQLite.
+/// вставок; `STRICT` — типи колонок перевіряє SQLite; довжина блоба — у межах формату
+/// (`kg_crypto::NS_MAX_SEALED_LEN`), щоб зіпсований рядок не змусив читати сотні МБ.
 pub(crate) const MIGRATION_1: &str = "\
 CREATE TABLE ns_kv (
     kind INTEGER NOT NULL CHECK (kind BETWEEN 1 AND 65535),
     id INTEGER NOT NULL CHECK (id BETWEEN 0 AND 4294967295),
     name_tag BLOB NOT NULL CHECK (length(name_tag) = 32),
-    sealed BLOB NOT NULL,
+    sealed BLOB NOT NULL CHECK (length(sealed) BETWEEN 105 AND 67625),
     PRIMARY KEY (kind, id, name_tag)
 ) STRICT, WITHOUT ROWID;";
 
@@ -45,13 +47,16 @@ impl fmt::Debug for NsStore<'_> {
     }
 }
 
-/// Розшифроване ім'я й значення. Буфер стирається в `Drop`; ні `Clone`, ні `Debug`.
-pub struct NsValue {
+/// Розшифроване ім'я й значення. Буфер стирається в `Drop`; ні `Clone`, ні `Debug`. Позичає
+/// базу: поки значення живе, [`Database::close_for_lock`] не скомпілюється — відкритий текст не
+/// переживе блокування в кеші ядра.
+pub struct NsValue<'a> {
     buf: Vec<u8>,
     entry: NsEntry,
+    db: PhantomData<&'a Database>,
 }
 
-impl NsValue {
+impl NsValue<'_> {
     /// Ім'я.
     #[must_use]
     pub fn name(&self) -> &[u8] {
@@ -65,7 +70,7 @@ impl NsValue {
     }
 }
 
-impl Drop for NsValue {
+impl Drop for NsValue<'_> {
     fn drop(&mut self) {
         kg_secmem::wipe(&mut self.buf);
     }
@@ -81,10 +86,21 @@ pub struct NsUsage {
 }
 
 impl Database {
-    /// Простір `ns` із ключем `key` — записом keyring цього простору (`KeyringBody::get`).
-    #[must_use]
-    pub fn namespace<'a>(&'a self, ns: Namespace, key: &'a [u8; KEY_LEN]) -> NsStore<'a> {
-        NsStore { db: self, ns, key }
+    /// Простір `ns` із його ключем з keyring: ключ береться тут за (вид, id) простору, тож чужий
+    /// ключ — бази, акаунта чи іншого простору — сюди не потрапить, і видалення ключа простору
+    /// справді стирає його дані.
+    ///
+    /// # Errors
+    /// [`StoreError::NoNamespaceKey`] — у keyring немає ключа цього простору.
+    pub fn namespace<'a>(
+        &'a self,
+        ns: Namespace,
+        keys: &'a KeyringBody<'_>,
+    ) -> Result<NsStore<'a>, StoreError> {
+        let key = keys
+            .get(ns.kind(), ns.id())
+            .ok_or(StoreError::NoNamespaceKey)?;
+        Ok(NsStore { db: self, ns, key })
     }
 
     /// Стирає всі рядки простору й зливає WAL, щоб старі сторінки не лишились у `-wal`. Ключ —
@@ -122,13 +138,13 @@ impl Database {
     }
 }
 
-impl NsStore<'_> {
+impl<'a> NsStore<'a> {
     /// Значення імені `name`; `None` — немає.
     ///
     /// # Errors
     /// [`StoreError::Crypto`] — ім'я задовге, або блоб не відкрився цим ключем у цьому просторі
     /// (інший ключ, підміна рядка); помилка SQLite.
-    pub fn get(&self, name: &[u8]) -> Result<Option<NsValue>, StoreError> {
+    pub fn get(&self, name: &[u8]) -> Result<Option<NsValue<'a>>, StoreError> {
         let tag = self.tag(name)?;
         let sealed: Option<Vec<u8>> = self
             .db
@@ -185,7 +201,7 @@ impl NsStore<'_> {
     ///
     /// # Errors
     /// Як [`NsStore::get`]: будь-який рядок, що не відкрився, — помилка всього переліку.
-    pub fn entries(&self) -> Result<Vec<NsValue>, StoreError> {
+    pub fn entries(&self) -> Result<Vec<NsValue<'a>>, StoreError> {
         let mut s = self
             .db
             .conn
@@ -228,10 +244,14 @@ impl NsStore<'_> {
         Ok(tag)
     }
 
-    fn open(&self, tag: &[u8; NS_NAME_TAG_LEN], sealed: &[u8]) -> Result<NsValue, StoreError> {
+    fn open(&self, tag: &[u8; NS_NAME_TAG_LEN], sealed: &[u8]) -> Result<NsValue<'a>, StoreError> {
         let mut buf = vec![0u8; ns_plain_len(sealed.len())?];
         let entry = open_ns_value(self.key, self.ns, tag, sealed, &mut buf)?;
-        Ok(NsValue { buf, entry })
+        Ok(NsValue {
+            buf,
+            entry,
+            db: PhantomData,
+        })
     }
 }
 
