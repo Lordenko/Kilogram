@@ -17,6 +17,10 @@ publish = false
 # до 0.2.190 — bytecode-alliance; 0.2.191 опубліковано з CI, і аудиту дельти до неї немає.
 libc = { version = "=0.2.190", default-features = false }
 
+# Syscalls для kg-platform-linux (ARCHITECTURE.md §1.5; вердикт dep-auditor 10/12/2026): усі шість
+# фіч потрібні, за замовчуванням вимкнено. Довіра в cargo vet — публікатору (AUDIT.md D26).
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "process", "net", "fs", "event", "thread"] }
+
 # Криптографія RustCrypto (kg-crypto, PR 3a фази 1; вердикт dep-auditor 10/12/2026). cargo vet —
 # довіра публікаторам на рік (supply-chain/audits.toml, рішення власника 10/12/2026), тож версії —
 # старші за 14 днів (правило 6, AUDIT.md W5). Фічі `zeroize` стирають ключі й стан хешів у Drop,

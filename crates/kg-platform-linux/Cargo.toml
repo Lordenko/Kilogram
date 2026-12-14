@@ -1,0 +1,27 @@
+[package]
+name = "kg-platform-linux"
+description = "Платформний шар Kilogram для Linux: загартування процесу, каталог даних, запуск UI (ARCHITECTURE.md §3)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kg-platform = { path = "../kg-platform" }
+
+# Syscalls — rustix (ARCHITECTURE.md §1.5); libc — лише заради close_range із CLOSE_RANGE_CLOEXEC,
+# якого в rustix немає (вердикт dep-auditor 10/12/2026).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+rustix.workspace = true
+
+# Запуск дочірнього процесу дозволено лише з головного потоку (PR_SET_PDEATHSIG прив'язаний до
+# потоку), а libtest ганяє тести в інших: ці тести — без libtest, із власним main.
+[[test]]
+name = "spawn"
+harness = false
