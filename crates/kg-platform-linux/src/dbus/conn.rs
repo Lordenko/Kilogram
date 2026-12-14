@@ -1,5 +1,9 @@
 //! З'єднання з шиною D-Bus через сокет Unix: автентифікація `EXTERNAL`, передача
 //! дескрипторів (`SCM_RIGHTS`), кадри повідомлень. Лише клієнт, лише те, що потрібно logind.
+//!
+//! Адресно писати нам може будь-хто на шині, тож повідомлення, яке ми не розбираємо (більше
+//! за [`MAX_MESSAGE`], не за форматом тіла), пропускається разом зі своїми дескрипторами, а
+//! з'єднання живе далі: інакше чужий процес рвав би його знову й знову (`AUDIT.md` P8).
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -11,19 +15,28 @@ use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
 use rustix::net::{
-    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
-    SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, recvmsg,
-    sendmsg, socket_with,
+    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
+    SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType,
+    connect, recvmsg, sendmsg, socket_with,
 };
 
-use super::wire::{Kind, MAX_MESSAGE, Message, Value, WireError, frame_len};
+use super::wire::{
+    Kind, MAX_MESSAGE, Message, Value, WireError, field, frame_len, header_fds, header_len,
+};
 
-/// Найбільше дескрипторів, які ми приймаємо з одним читанням. Решту ядро обріже
-/// (`MSG_CTRUNC`), і з'єднання стане невалідним — це помилка, а не тихі втрати.
-const MAX_FDS: usize = 8;
+/// Ім'я й відправник відповідей самої шини.
+pub const BUS_NAME: &str = "org.freedesktop.DBus";
+
+/// Дескрипторів в одному `SCM_RIGHTS` — до `SCM_MAX_FD` ядра (253): менший буфер дав би
+/// `MSG_CTRUNC` на чужому повідомленні з багатьма дескрипторами, і потік розсинхронізувався б.
+const MAX_FDS: usize = 253;
 
 /// Найдовший рядок автентифікації: відповідь `OK <guid>` — 35 байтів.
 const MAX_AUTH_LINE: usize = 512;
+
+/// Найбільше повідомлень, що чекають у черзі, поки йде виклик. Більше — помилка, а не
+/// необмежена пам'ять.
+const MAX_PENDING: usize = 256;
 
 /// Помилка з'єднання. Без вмісту повідомлень і шляхів (інваріант 8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,12 +50,16 @@ pub enum BusError {
     Timeout,
     /// Шина відмовила в автентифікації чи передачі дескрипторів.
     Auth,
-    /// Порушено формат повідомлення.
+    /// Порушено формат потоку: кадр не розділити.
     Wire(WireError),
     /// Виклик повернув помилку D-Bus.
     Call,
+    /// Виклик повернув `org.freedesktop.DBus.Error.NameHasNoOwner`.
+    NoOwner,
     /// Відповідь не того вигляду, що чекали.
     Unexpected,
+    /// Черга повідомлень переповнена.
+    Overflow,
 }
 
 impl fmt::Display for BusError {
@@ -54,7 +71,9 @@ impl fmt::Display for BusError {
             Self::Auth => f.write_str("d-bus authentication failed"),
             Self::Wire(e) => e.fmt(f),
             Self::Call => f.write_str("d-bus call returned an error"),
+            Self::NoOwner => f.write_str("d-bus name has no owner"),
             Self::Unexpected => f.write_str("unexpected d-bus reply"),
+            Self::Overflow => f.write_str("d-bus message queue overflow"),
         }
     }
 }
@@ -80,6 +99,15 @@ pub struct Received {
     pub fds: Vec<OwnedFd>,
 }
 
+/// Що дав буфер читання.
+enum Next {
+    Message(Received),
+    /// Кадр пропущено (більший за ліміт чи тіло не за форматом) — читати далі.
+    Skipped,
+    /// Даних ще мало.
+    More,
+}
+
 /// Клієнтське з'єднання з шиною.
 #[derive(Debug)]
 pub struct Connection {
@@ -87,6 +115,8 @@ pub struct Connection {
     rbuf: Vec<u8>,
     rfds: VecDeque<OwnedFd>,
     pending: VecDeque<Received>,
+    /// Скільки байтів пропущеного кадру ще не прочитано.
+    skip: usize,
     serial: u32,
     unique_name: String,
 }
@@ -101,25 +131,27 @@ impl Connection {
             SocketFlags::CLOEXEC,
             None,
         )?;
-        connect(&fd, &SocketAddrUnix::new(path)?)?;
+        let addr = SocketAddrUnix::new(path)?;
+        loop {
+            match connect(&fd, &addr) {
+                Err(Errno::INTR) => {}
+                r => break r?,
+            }
+        }
         let mut conn = Self {
             fd,
             rbuf: Vec::new(),
             rfds: VecDeque::new(),
             pending: VecDeque::new(),
+            skip: 0,
             serial: 0,
             unique_name: String::new(),
         };
         let deadline = Instant::now() + timeout;
         conn.authenticate(deadline)?;
         let reply = conn.call(
-            Message::method_call(
-                "org.freedesktop.DBus",
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-                "Hello",
-                vec![],
-            ),
+            Message::method_call(BUS_NAME, "/org/freedesktop/DBus", BUS_NAME, "Hello", vec![]),
+            BUS_NAME,
             timeout,
         )?;
         match reply.message.body.as_slice() {
@@ -132,6 +164,32 @@ impl Connection {
     /// Унікальне ім'я цього з'єднання на шині (`:1.42`).
     pub fn unique_name(&self) -> &str {
         &self.unique_name
+    }
+
+    /// uid процесу, що слухає сокет шини (`SO_PEERCRED`): для системної шини — root.
+    pub fn peer_uid(&self) -> Result<u32, BusError> {
+        Ok(rustix::net::sockopt::socket_peercred(&self.fd)?
+            .uid
+            .as_raw())
+    }
+
+    /// Чи лишились у буфері прочитані, але не оброблені дані: тоді дескриптор може не стати
+    /// читабельним, а [`Self::receive`] однаково є що віддати.
+    /// Неповний кадр — ні: його решту принесе читабельний дескриптор.
+    pub fn has_buffered(&self) -> bool {
+        if !self.pending.is_empty() || (self.skip > 0 && !self.rbuf.is_empty()) {
+            return true;
+        }
+        match frame_len(&self.rbuf) {
+            // Помилку `receive` поверне одразу.
+            Err(_) => true,
+            Ok(None) => false,
+            Ok(Some(total)) if total > MAX_MESSAGE => {
+                matches!(header_len(&self.rbuf), Ok(Some(h)) if self.rbuf.len() >= h)
+                    || header_len(&self.rbuf).is_err()
+            }
+            Ok(Some(total)) => self.rbuf.len() >= total,
+        }
     }
 
     fn authenticate(&mut self, deadline: Instant) -> Result<(), BusError> {
@@ -169,28 +227,53 @@ impl Connection {
         msg.serial = self.serial;
         if !fds.is_empty() {
             let n = u32::try_from(fds.len()).map_err(|_| BusError::Unexpected)?;
-            msg.fields
-                .push((super::wire::field::UNIX_FDS, Value::U32(n)));
+            msg.fields.push((field::UNIX_FDS, Value::U32(n)));
         }
         let bytes = msg.encode()?;
         self.write_all(&bytes, fds)?;
         Ok(self.serial)
     }
 
-    /// Виклик методу з очікуванням відповіді. Інші повідомлення, що прийдуть тим часом,
-    /// лишаються в черзі для [`Self::receive`].
-    pub fn call(&mut self, msg: Message, timeout: Duration) -> Result<Received, BusError> {
+    /// Виклик методу з очікуванням відповіді від `from` — унікального імені того, кого
+    /// викликаємо, чи [`BUS_NAME`]. Відповіддю вважається лише `method_return` чи `error` з
+    /// нашим `serial` і від `from`: serial передбачуваний, і сигнал чужого процесу з
+    /// підставленим `REPLY_SERIAL` за відповідь не пройде. Інші повідомлення лишаються в черзі
+    /// для [`Self::receive`].
+    pub fn call(
+        &mut self,
+        msg: Message,
+        from: &str,
+        timeout: Duration,
+    ) -> Result<Received, BusError> {
         let serial = self.send(msg, &[])?;
         let deadline = Instant::now() + timeout;
         loop {
-            while let Some(r) = self.next_message()? {
-                if r.message.reply_serial() == Some(serial) {
-                    return match r.message.kind {
-                        Kind::MethodReturn => Ok(r),
-                        _ => Err(BusError::Call),
-                    };
+            loop {
+                match self.next()? {
+                    Next::Message(r) => {
+                        let m = &r.message;
+                        let reply = matches!(m.kind, Kind::MethodReturn | Kind::Error)
+                            && m.reply_serial() == Some(serial)
+                            && m.sender() == Some(from);
+                        if reply {
+                            return match m.kind {
+                                Kind::MethodReturn => Ok(r),
+                                _ if m.error_name()
+                                    == Some("org.freedesktop.DBus.Error.NameHasNoOwner") =>
+                                {
+                                    Err(BusError::NoOwner)
+                                }
+                                _ => Err(BusError::Call),
+                            };
+                        }
+                        if self.pending.len() >= MAX_PENDING {
+                            return Err(BusError::Overflow);
+                        }
+                        self.pending.push_back(r);
+                    }
+                    Next::Skipped => {}
+                    Next::More => break,
                 }
-                self.pending.push_back(r);
             }
             self.fill(Some(deadline))?;
         }
@@ -202,49 +285,100 @@ impl Connection {
             return Ok(Some(r));
         }
         loop {
-            if let Some(r) = self.next_message()? {
-                return Ok(Some(r));
-            }
-            match self.fill(None) {
-                Ok(()) => {}
-                Err(BusError::Os(code)) if code == Errno::AGAIN.raw_os_error() => return Ok(None),
-                Err(e) => return Err(e),
+            match self.next()? {
+                Next::Message(r) => return Ok(Some(r)),
+                Next::Skipped => {}
+                Next::More => match self.fill(None) {
+                    Ok(()) => {}
+                    Err(BusError::Os(code)) if code == Errno::AGAIN.raw_os_error() => {
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(e),
+                },
             }
         }
     }
 
-    /// Розбирає повне повідомлення з буфера, якщо воно вже там.
-    fn next_message(&mut self) -> Result<Option<Received>, BusError> {
-        let Some(len) = frame_len(&self.rbuf)? else {
-            return Ok(None);
-        };
-        if self.rbuf.len() < len {
-            return Ok(None);
+    /// Бере з буфера читання наступний кадр.
+    fn next(&mut self) -> Result<Next, BusError> {
+        if self.skip > 0 {
+            let n = self.skip.min(self.rbuf.len());
+            self.rbuf.drain(..n);
+            self.skip = self.skip.saturating_sub(n);
+            return Ok(if self.skip > 0 {
+                Next::More
+            } else {
+                Next::Skipped
+            });
         }
-        let message = Message::decode(self.rbuf.get(..len).ok_or(BusError::Unexpected)?)?;
-        self.rbuf.drain(..len);
-        let n = usize::try_from(message.unix_fds()).map_err(|_| BusError::Unexpected)?;
+        let Some(total) = frame_len(&self.rbuf)? else {
+            return Ok(Next::More);
+        };
+        if total > MAX_MESSAGE {
+            // Більший за ліміт кадр не розбираємо: беремо лише заголовок, щоб закрити його
+            // дескриптори, а тіло пропускаємо, не буферизуючи.
+            let header = header_len(&self.rbuf)?.ok_or(BusError::Unexpected)?;
+            if header > MAX_MESSAGE {
+                return Err(BusError::Wire(WireError::TooLarge));
+            }
+            if self.rbuf.len() < header {
+                return Ok(Next::More);
+            }
+            self.drop_fds(header_fds(&self.rbuf)?)?;
+            self.skip = total;
+            return self.next();
+        }
+        if self.rbuf.len() < total {
+            return Ok(Next::More);
+        }
+        let frame = self.rbuf.get(..total).ok_or(BusError::Unexpected)?;
+        let decoded = Message::decode(frame);
+        let declared = match &decoded {
+            Ok(m) => m.unix_fds(),
+            // Тіло не за форматом (шина пропустила те, чого ми не приймаємо) — кадр
+            // пропускаємо. Не розібрався й заголовок — межі кадрів більше не знати.
+            Err(_) => header_fds(frame)?,
+        };
+        self.rbuf.drain(..total);
+        let n = usize::try_from(declared).map_err(|_| BusError::Unexpected)?;
         if n > self.rfds.len() {
             return Err(BusError::Unexpected);
         }
-        let fds = self.rfds.drain(..n).collect();
-        Ok(Some(Received { message, fds }))
+        let fds: Vec<OwnedFd> = self.rfds.drain(..n).collect();
+        match decoded {
+            Ok(message) => Ok(Next::Message(Received { message, fds })),
+            Err(_) => Ok(Next::Skipped),
+        }
+    }
+
+    fn drop_fds(&mut self, n: u32) -> Result<(), BusError> {
+        let n = usize::try_from(n).map_err(|_| BusError::Unexpected)?;
+        if n > self.rfds.len() {
+            return Err(BusError::Unexpected);
+        }
+        self.rfds.drain(..n);
+        Ok(())
     }
 
     /// Читає з сокета. `deadline` — блокувальне читання з `poll` до строку; `None` — без
     /// очікування (`EAGAIN`, якщо даних немає).
     fn fill(&mut self, deadline: Option<Instant>) -> Result<(), BusError> {
         if let Some(deadline) = deadline {
-            let left = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or(BusError::Timeout)?;
-            let ts = rustix::event::Timespec::try_from(left).map_err(|_| BusError::Timeout)?;
-            let mut pfd = [rustix::event::PollFd::new(
-                &self.fd,
-                rustix::event::PollFlags::IN,
-            )];
-            if rustix::event::poll(&mut pfd, Some(&ts))? == 0 {
-                return Err(BusError::Timeout);
+            loop {
+                let left = deadline
+                    .checked_duration_since(Instant::now())
+                    .ok_or(BusError::Timeout)?;
+                let ts = rustix::event::Timespec::try_from(left).map_err(|_| BusError::Timeout)?;
+                let mut pfd = [rustix::event::PollFd::new(
+                    &self.fd,
+                    rustix::event::PollFlags::IN,
+                )];
+                match rustix::event::poll(&mut pfd, Some(&ts)) {
+                    Ok(0) => return Err(BusError::Timeout),
+                    Ok(_) => break,
+                    Err(Errno::INTR) => {}
+                    Err(e) => return Err(e.into()),
+                }
             }
         }
         if self.rbuf.len() > MAX_MESSAGE.saturating_mul(2) {
@@ -253,13 +387,18 @@ impl Connection {
         let mut chunk = [0u8; 4096];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
         let mut control = RecvAncillaryBuffer::new(&mut space);
-        let msg = recvmsg(
-            &self.fd,
-            &mut [IoSliceMut::new(&mut chunk)],
-            &mut control,
-            RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC,
-        )?;
-        if msg.flags.contains(rustix::net::ReturnFlags::CTRUNC) {
+        let msg = loop {
+            match recvmsg(
+                &self.fd,
+                &mut [IoSliceMut::new(&mut chunk)],
+                &mut control,
+                RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC,
+            ) {
+                Err(Errno::INTR) => {}
+                r => break r?,
+            }
+        };
+        if msg.flags.contains(ReturnFlags::CTRUNC) {
             return Err(BusError::Unexpected);
         }
         for m in control.drain() {

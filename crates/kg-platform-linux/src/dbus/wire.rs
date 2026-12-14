@@ -16,13 +16,23 @@
 
 use std::fmt;
 
-/// Найбільше повідомлення, яке ми приймаємо. Специфікація дозволяє 128 MiB, але logind шле
-/// сотні байтів, а більший ліміт лише дав би комусь на шині змусити ядро виділити пам'ять.
-pub const MAX_MESSAGE: usize = 1 << 20;
+/// Найбільше повідомлення, яке ми розбираємо. logind шле сотні байтів; більше — з'єднання
+/// пропускає, не розбираючи (`conn`), а не рветься: інакше будь-хто на шині міг би рвати
+/// його знову й знову (`AUDIT.md` P8).
+pub const MAX_MESSAGE: usize = 64 << 10;
 
-/// Глибина вкладення контейнерів і варіантів разом: специфікація дає по 32 масиви й 32
-/// структури; варіанти рахуємо туди ж, щоб стек розбору був обмежений.
+/// Найбільше повідомлення за специфікацією (128 MiB). Більша довжина в заголовку — не
+/// повідомлення D-Bus, а розсинхронізований потік.
+pub const MAX_WIRE: usize = 1 << 27;
+
+/// Глибина вкладення контейнерів (масиви, структури, записи словника, варіанти) — як у
+/// специфікації: 64 разом. Лист глибини не додає.
 const MAX_DEPTH: usize = 64;
+
+/// Бюджет розбору — вузлів на байт входу. Кожне значення коштує вузол, а масив — ще й вузли
+/// свого типу елемента: так порожній масив із довгим типом не роздує 4 байти дроту в
+/// кілобайти купи (`AUDIT.md` P8).
+const BUDGET_PER_BYTE: usize = 4;
 
 /// Найдовший підпис за специфікацією.
 const MAX_SIGNATURE: usize = 255;
@@ -39,7 +49,7 @@ const FIXED_HEADER: usize = 16;
 pub enum WireError {
     /// Байтів менше, ніж каже довжина, чи забагато після повідомлення.
     Truncated,
-    /// Повідомлення більше за [`MAX_MESSAGE`].
+    /// Повідомлення більше за [`MAX_MESSAGE`] чи розбір виходить за бюджет.
     TooLarge,
     /// Порушено формат: підпис, вирівнювання, рядок, поле заголовка.
     Malformed,
@@ -75,6 +85,16 @@ pub enum Type {
 }
 
 impl Type {
+    /// Вузлів у типі — ціна копії типу в бюджеті розбору.
+    fn nodes(&self) -> usize {
+        match self {
+            Self::Basic(_) | Self::Variant => 1,
+            Self::Array(t) => t.nodes().saturating_add(1),
+            Self::Struct(ts) => ts.iter().fold(1usize, |n, t| n.saturating_add(t.nodes())),
+            Self::DictEntry(k, v) => k.nodes().saturating_add(v.nodes()).saturating_add(1),
+        }
+    }
+
     fn align(&self) -> usize {
         match self {
             Self::Basic(b'y' | b'g') | Self::Variant => 1,
@@ -262,24 +282,37 @@ pub mod field {
     pub const UNIX_FDS: u8 = 9;
 }
 
-/// Вид повідомлення.
+/// Вид повідомлення. Невідомий вид специфікація велить пропускати, а не рвати з'єднання:
+/// він розбирається як [`Kind::Other`], і логіка його ігнорує.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    MethodCall = 1,
-    MethodReturn = 2,
-    Error = 3,
-    Signal = 4,
+    MethodCall,
+    MethodReturn,
+    Error,
+    Signal,
+    Other(u8),
 }
 
 impl Kind {
     fn from_code(c: u8) -> Result<Self> {
         Ok(match c {
+            0 => return Err(WireError::Malformed),
             1 => Self::MethodCall,
             2 => Self::MethodReturn,
             3 => Self::Error,
             4 => Self::Signal,
-            _ => return Err(WireError::Malformed),
+            c => Self::Other(c),
         })
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::MethodCall => 1,
+            Self::MethodReturn => 2,
+            Self::Error => 3,
+            Self::Signal => 4,
+            Self::Other(c) => c,
+        }
     }
 }
 
@@ -419,7 +452,7 @@ impl Message {
         let mut w = Writer::new(self.big_endian);
         w.buf
             .extend_from_slice(&[if self.big_endian { b'B' } else { b'l' }]);
-        w.buf.push(self.kind as u8);
+        w.buf.push(self.kind.code());
         w.buf.push(self.flags);
         w.buf.push(1);
         w.u32(u32::try_from(body.len()).map_err(|_| WireError::TooLarge)?);
@@ -442,22 +475,73 @@ impl Message {
         Ok(w.buf)
     }
 
-    /// Розбирає рівно одне повідомлення.
+    /// Розбирає рівно одне повідомлення, не більше за [`MAX_MESSAGE`].
     pub fn decode(buf: &[u8]) -> Result<Self> {
+        if buf.len() > MAX_MESSAGE {
+            return Err(WireError::TooLarge);
+        }
         let total = frame_len(buf)?.ok_or(WireError::Truncated)?;
         if total != buf.len() {
             return Err(WireError::Truncated);
         }
+        let h = Header::decode(buf)?;
+        if buf.len().checked_sub(h.body_start) != Some(h.body_len) {
+            return Err(WireError::Truncated);
+        }
+        let sig = h
+            .fields
+            .iter()
+            .find_map(|(c, v)| match (c, v) {
+                (&field::SIGNATURE, Value::Signature(s)) => Some(s.as_str()),
+                _ => None,
+            })
+            .unwrap_or("");
+        let types = parse_signature(sig)?;
+        // Тіло вирівнюється від свого початку: він кратний 8, тож це те саме, що від початку
+        // повідомлення.
+        let mut b = Reader::new(
+            buf.get(h.body_start..).ok_or(WireError::Truncated)?,
+            h.big_endian,
+        );
+        let mut body = Vec::with_capacity(types.len());
+        for t in &types {
+            body.push(b.value(t, 0)?);
+        }
+        if b.pos != b.buf.len() {
+            return Err(WireError::Malformed);
+        }
+        Ok(Self {
+            big_endian: h.big_endian,
+            kind: h.kind,
+            flags: h.flags,
+            serial: h.serial,
+            fields: h.fields,
+            body,
+        })
+    }
+}
+
+/// Заголовок без тіла: його досить, щоб знати, скільки дескрипторів іде з повідомленням,
+/// яке ми не розбиратимемо.
+struct Header {
+    big_endian: bool,
+    kind: Kind,
+    flags: u8,
+    serial: u32,
+    body_len: usize,
+    fields: Vec<(u8, Value)>,
+    body_start: usize,
+}
+
+impl Header {
+    fn decode(buf: &[u8]) -> Result<Self> {
         let big_endian = match buf.first() {
             Some(b'l') => false,
             Some(b'B') => true,
             _ => return Err(WireError::Malformed),
         };
-        let mut r = Reader {
-            buf,
-            pos: 1,
-            be: big_endian,
-        };
+        let mut r = Reader::new(buf, big_endian);
+        r.pos = 1;
         let kind = Kind::from_code(r.byte()?)?;
         let flags = r.byte()?;
         if r.byte()? != 1 {
@@ -486,47 +570,63 @@ impl Message {
         }
         check_header(kind, serial, &fields)?;
         r.align(8)?;
-
-        let body_start = r.pos;
-        if buf.len().checked_sub(body_start) != Some(body_len) {
-            return Err(WireError::Truncated);
-        }
-        let sig = fields
-            .iter()
-            .find_map(|(c, v)| match (c, v) {
-                (&field::SIGNATURE, Value::Signature(s)) => Some(s.as_str()),
-                _ => None,
-            })
-            .unwrap_or("");
-        let types = parse_signature(sig)?;
-        // Тіло вирівнюється від свого початку: він кратний 8, тож це те саме, що від початку
-        // повідомлення.
-        let mut b = Reader {
-            buf: buf.get(body_start..).ok_or(WireError::Truncated)?,
-            pos: 0,
-            be: big_endian,
-        };
-        let mut body = Vec::with_capacity(types.len());
-        for t in &types {
-            body.push(b.value(t, 0)?);
-        }
-        if b.pos != b.buf.len() {
-            return Err(WireError::Malformed);
-        }
         Ok(Self {
             big_endian,
             kind,
             flags,
             serial,
+            body_len,
             fields,
-            body,
+            body_start: r.pos,
         })
     }
 }
 
+/// Довжина заголовка (фіксована частина, поля, вирівнювання) повідомлення, що починається з
+/// `buf`: `None` — ще не видно фіксованої частини.
+pub fn header_len(buf: &[u8]) -> Result<Option<usize>> {
+    let Some((_, fields)) = lengths(buf)? else {
+        return Ok(None);
+    };
+    FIXED_HEADER
+        .checked_add(fields)
+        .and_then(|h| h.checked_next_multiple_of(8))
+        .map(Some)
+        .ok_or(WireError::TooLarge)
+}
+
+/// Скільки дескрипторів оголошує заголовок. `buf` — щонайменше [`header_len`] байтів.
+/// Для повідомлення, яке ми пропускаємо, не розбираючи: його дескриптори треба закрити, а
+/// не віддати наступному.
+pub fn header_fds(buf: &[u8]) -> Result<u32> {
+    let len = header_len(buf)?.ok_or(WireError::Truncated)?;
+    let h = Header::decode(buf.get(..len).ok_or(WireError::Truncated)?)?;
+    Ok(h.fields
+        .iter()
+        .find_map(|(c, v)| match (c, v) {
+            (&field::UNIX_FDS, Value::U32(n)) => Some(*n),
+            _ => None,
+        })
+        .unwrap_or(0))
+}
+
 /// Скільки байтів займає повідомлення, що починається з `buf`: `None` — ще не видно
-/// фіксованої частини заголовка.
+/// фіксованої частини заголовка. Може бути більше за [`MAX_MESSAGE`] — таке з'єднання
+/// пропускає; більше за [`MAX_WIRE`] — помилка.
 pub fn frame_len(buf: &[u8]) -> Result<Option<usize>> {
+    let Some((body, _)) = lengths(buf)? else {
+        return Ok(None);
+    };
+    let header = header_len(buf)?.ok_or(WireError::Truncated)?;
+    let total = header.checked_add(body).ok_or(WireError::TooLarge)?;
+    if total > MAX_WIRE {
+        return Err(WireError::TooLarge);
+    }
+    Ok(Some(total))
+}
+
+/// Довжини тіла й масиву полів із фіксованої частини заголовка.
+fn lengths(buf: &[u8]) -> Result<Option<(usize, usize)>> {
     let Some(fixed) = buf.get(..FIXED_HEADER) else {
         return Ok(None);
     };
@@ -549,19 +649,10 @@ pub fn frame_len(buf: &[u8]) -> Result<Option<usize>> {
     };
     let body = word(4)?;
     let fields = word(12)?;
-    if body > MAX_MESSAGE || fields > MAX_MESSAGE {
+    if body > MAX_WIRE || fields > MAX_WIRE {
         return Err(WireError::TooLarge);
     }
-    // 16 + поля, вирівняні до 8, + тіло; усе менше за 3 MiB, тож без переповнення.
-    let header = FIXED_HEADER
-        .checked_add(fields)
-        .and_then(|h| h.checked_next_multiple_of(8))
-        .ok_or(WireError::TooLarge)?;
-    let total = header.checked_add(body).ok_or(WireError::TooLarge)?;
-    if total > MAX_MESSAGE {
-        return Err(WireError::TooLarge);
-    }
-    Ok(Some(total))
+    Ok(Some((body, fields)))
 }
 
 /// Поля заголовка: відомі — свого типу й без повторів, обов'язкові для виду — на місці.
@@ -599,6 +690,7 @@ fn check_header(kind: Kind, serial: u32, fields: &[(u8, Value)]) -> Result<()> {
         Kind::MethodReturn => &[field::REPLY_SERIAL],
         Kind::Error => &[field::ERROR_NAME, field::REPLY_SERIAL],
         Kind::Signal => &[field::PATH, field::INTERFACE, field::MEMBER],
+        Kind::Other(_) => &[],
     };
     if required.iter().all(|c| has(*c)) {
         Ok(())
@@ -623,9 +715,33 @@ struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
     be: bool,
+    budget: usize,
+}
+
+/// Наступний рівень вкладення контейнера.
+fn deeper(depth: usize) -> Result<usize> {
+    let depth = depth.checked_add(1).ok_or(WireError::Malformed)?;
+    if depth > MAX_DEPTH {
+        return Err(WireError::Malformed);
+    }
+    Ok(depth)
 }
 
 impl<'a> Reader<'a> {
+    fn new(buf: &'a [u8], be: bool) -> Self {
+        Self {
+            buf,
+            pos: 0,
+            be,
+            budget: buf.len().saturating_mul(BUDGET_PER_BYTE).saturating_add(64),
+        }
+    }
+
+    fn spend(&mut self, n: usize) -> Result<()> {
+        self.budget = self.budget.checked_sub(n).ok_or(WireError::TooLarge)?;
+        Ok(())
+    }
+
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self.pos.checked_add(n).ok_or(WireError::Truncated)?;
         let s = self.buf.get(self.pos..end).ok_or(WireError::Truncated)?;
@@ -693,10 +809,7 @@ impl<'a> Reader<'a> {
     }
 
     fn value(&mut self, ty: &Type, depth: usize) -> Result<Value> {
-        let depth = depth.checked_add(1).ok_or(WireError::Malformed)?;
-        if depth > MAX_DEPTH {
-            return Err(WireError::Malformed);
-        }
+        self.spend(1)?;
         Ok(match ty {
             Type::Basic(b'y') => Value::Byte(self.byte()?),
             Type::Basic(b'b') => match self.u32()? {
@@ -732,6 +845,8 @@ impl<'a> Reader<'a> {
             }
             Type::Basic(_) => return Err(WireError::Malformed),
             Type::Array(elem) => {
+                let depth = deeper(depth)?;
+                self.spend(elem.nodes())?;
                 let len = usize::try_from(self.u32()?).map_err(|_| WireError::TooLarge)?;
                 if len > MAX_ARRAY {
                     return Err(WireError::TooLarge);
@@ -751,6 +866,7 @@ impl<'a> Reader<'a> {
                 Value::Array((**elem).clone(), items)
             }
             Type::Struct(fields) => {
+                let depth = deeper(depth)?;
                 self.align(8)?;
                 let mut vs = Vec::with_capacity(fields.len());
                 for f in fields {
@@ -759,12 +875,14 @@ impl<'a> Reader<'a> {
                 Value::Struct(vs)
             }
             Type::DictEntry(k, v) => {
+                let depth = deeper(depth)?;
                 self.align(8)?;
                 let key = self.value(k, depth)?;
                 let value = self.value(v, depth)?;
                 Value::DictEntry(Box::new(key), Box::new(value))
             }
             Type::Variant => {
+                let depth = deeper(depth)?;
                 let len = usize::from(self.byte()?);
                 let sig = self.text(len)?;
                 let mut types = parse_signature(&sig)?;
@@ -846,10 +964,15 @@ impl Writer {
     }
 
     fn value(&mut self, v: &Value, depth: usize) -> Result<()> {
-        let depth = depth.checked_add(1).ok_or(WireError::Malformed)?;
-        if depth > MAX_DEPTH || self.buf.len() > MAX_MESSAGE {
+        if self.buf.len() > MAX_MESSAGE {
             return Err(WireError::TooLarge);
         }
+        let depth = match v {
+            Value::Array(..) | Value::Struct(_) | Value::DictEntry(..) | Value::Variant(_) => {
+                deeper(depth)?
+            }
+            _ => depth,
+        };
         match v {
             Value::Byte(b) => self.buf.push(*b),
             Value::Bool(b) => self.u32(u32::from(*b)),
@@ -1030,7 +1153,80 @@ mod tests {
         head[0] = b'l';
         head[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(frame_len(&head), Err(WireError::TooLarge));
+        // Більше за MAX_MESSAGE, але в межах специфікації: довжину видно, розбору немає.
+        let body = u32::try_from(MAX_MESSAGE).unwrap();
+        head[4..8].copy_from_slice(&body.to_le_bytes());
+        assert_eq!(frame_len(&head), Ok(Some(16 + MAX_MESSAGE)));
+        assert_eq!(
+            Message::decode(&vec![b'l'; MAX_MESSAGE + 1]),
+            Err(WireError::TooLarge)
+        );
         assert_eq!(frame_len(&head[..15]), Ok(None));
+    }
+
+    /// Сигнал із тілом — масивом `n` порожніх масивів структур із `width` байтів.
+    fn empty_arrays(width: usize, n: usize) -> Vec<u8> {
+        let st = Type::Struct(vec![Type::Basic(b'y'); width]);
+        let inner = Value::Array(st.clone(), vec![]);
+        let outer = Value::Array(Type::Array(Box::new(st)), vec![inner; n]);
+        let mut m = Message::signal("/a", "b.c", "D", vec![outer]);
+        m.serial = 1;
+        m.encode().unwrap()
+    }
+
+    #[test]
+    fn empty_arrays_with_a_long_type_run_out_of_budget() {
+        // Кожен порожній внутрішній масив — 8 байтів дроту, але тип на ~240 вузлів: без
+        // бюджету це кілобайти купи на кожні 8 байтів.
+        assert_eq!(
+            Message::decode(&empty_arrays(240, 1000)).unwrap_err(),
+            WireError::TooLarge
+        );
+        // Той самий вигляд із коротким типом — у межах бюджету.
+        assert!(Message::decode(&empty_arrays(1, 1000)).is_ok());
+    }
+
+    #[test]
+    fn nesting_limit_is_64_containers() {
+        let nest = |n: usize| {
+            let mut v = Value::Byte(1);
+            for _ in 0..n {
+                v = Value::Variant(Box::new(v));
+            }
+            v
+        };
+        let mut m = Message::signal("/a", "b.c", "D", vec![nest(64)]);
+        m.serial = 1;
+        let bytes = m.encode().unwrap();
+        assert_eq!(Message::decode(&bytes).unwrap().encode().unwrap(), bytes);
+        let mut m = Message::signal("/a", "b.c", "D", vec![nest(65)]);
+        m.serial = 1;
+        assert_eq!(m.encode().unwrap_err(), WireError::Malformed);
+    }
+
+    #[test]
+    fn unknown_message_kind_is_kept_not_refused() {
+        let mut m = Message::signal("/a", "b.c", "D", vec![]);
+        m.serial = 1;
+        let mut bytes = m.encode().unwrap();
+        bytes[1] = 9;
+        let d = Message::decode(&bytes).unwrap();
+        assert_eq!(d.kind, Kind::Other(9));
+        assert_eq!(d.encode().unwrap(), bytes);
+        bytes[1] = 0;
+        assert_eq!(Message::decode(&bytes).unwrap_err(), WireError::Malformed);
+    }
+
+    #[test]
+    fn header_helpers_see_fds_without_the_body() {
+        let mut m = Message::signal("/a", "b.c", "D", vec![Value::Fd(0)]);
+        m.serial = 1;
+        m.fields.push((field::UNIX_FDS, Value::U32(3)));
+        let bytes = m.encode().unwrap();
+        let h = header_len(&bytes).unwrap().unwrap();
+        assert!(h < bytes.len() && h.is_multiple_of(8));
+        assert_eq!(header_fds(&bytes[..h]).unwrap(), 3);
+        assert_eq!(frame_len(&bytes).unwrap(), Some(bytes.len()));
     }
 
     #[test]

@@ -98,6 +98,7 @@ mod logind {
                             "RequestName",
                             vec![Value::Str(LOGIND.into()), Value::U32(4)],
                         ),
+                        "org.freedesktop.DBus",
                         STEP,
                     )
                     .unwrap();
@@ -225,6 +226,7 @@ mod logind {
                     "ListNames",
                     vec![],
                 ),
+                "org.freedesktop.DBus",
                 STEP,
             )
             .unwrap();
@@ -244,8 +246,52 @@ mod logind {
                 intruder.send(forged, &[]).unwrap();
             }
         }
-        thread::sleep(Duration::from_millis(200));
-        assert!(m.poll().unwrap().is_empty());
+        // Чого монітор не розбирає, те він пропускає, а не рветься (AUDIT.md P8): кадр
+        // більший за ліміт, багато дескрипторів, потік сміття більший за MAX_PER_POLL.
+        let monitor_name = names
+            .iter()
+            .filter_map(|n| match n {
+                Value::Str(n) if n.starts_with(':') && *n != own => Some(n.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for name in &monitor_name {
+            let big = format!("string:{}", "A".repeat(100 << 10));
+            let status = Command::new("dbus-send")
+                .arg(format!("--bus=unix:path={}", bus.socket.display()))
+                .args(["--type=signal", &format!("--dest={name}")])
+                .args(["/org/example/Big", "org.example.Big.Junk", &big])
+                .status()
+                .expect("dbus-send is required for these tests");
+            assert!(status.success());
+            let (a, b) = kg_platform_linux::ipc_pair().unwrap();
+            let fds: Vec<_> = (0..12)
+                .map(|i| if i % 2 == 0 { a.as_fd() } else { b.as_fd() })
+                .collect();
+            let mut many = Message::signal(
+                "/org/example/Fds",
+                "org.example.Fds",
+                "Junk",
+                (0..12).map(Value::Fd).collect(),
+            );
+            many.fields
+                .push((field::DESTINATION, Value::Str(name.clone())));
+            intruder.send(many, &fds).unwrap();
+            for _ in 0..200 {
+                let mut junk = lock_signal();
+                junk.fields
+                    .push((field::DESTINATION, Value::Str(name.clone())));
+                intruder.send(junk, &[]).unwrap();
+            }
+        }
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline {
+            wait_readable(m.as_fd(), Duration::from_millis(20));
+            while m.has_buffered() {
+                assert_eq!(m.poll().unwrap(), None);
+            }
+            assert_eq!(m.poll().unwrap(), None);
+        }
 
         logind.emit(lock_signal());
         poll_until(&mut m, |t, _| t.contains(&LockTrigger::SessionLocked));
@@ -271,9 +317,40 @@ mod logind {
             assert!(Instant::now() < deadline, "owner change not reported");
             wait_readable(m.as_fd(), Duration::from_millis(20));
             match m.poll() {
-                Ok(t) => assert!(t.is_empty(), "{t:?}"),
+                Ok(t) => assert_eq!(t, None),
                 Err(e) => {
                     assert_eq!(e, LogindError::OwnerChanged);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn session_removed_stops_the_monitor() {
+        let bus = Bus::start("removed");
+        let logind = FakeLogind::start(&bus.socket);
+        let mut m = LogindMonitor::connect_at(&bus.socket).unwrap();
+        poll_until(&mut m, |_, m| m.has_sleep_delay());
+        let removed = |path: &str| {
+            Message::signal(
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                "SessionRemoved",
+                vec![Value::Str("x".into()), Value::Path(path.into())],
+            )
+        };
+        // Чужа сесія — не наша справа.
+        logind.emit(removed("/org/freedesktop/login1/session/_32"));
+        logind.emit(removed(SESSION));
+        let deadline = Instant::now() + STEP;
+        loop {
+            assert!(Instant::now() < deadline, "session end not reported");
+            wait_readable(m.as_fd(), Duration::from_millis(20));
+            match m.poll() {
+                Ok(t) => assert_eq!(t, None),
+                Err(e) => {
+                    assert_eq!(e, LogindError::SessionEnded);
                     break;
                 }
             }
