@@ -1,0 +1,124 @@
+//! Міграції схеми: номер версії — `PRAGMA user_version`, кожен крок — у своїй транзакції
+//! (ARCHITECTURE.md §1.5). Список лише дописується: злитий крок не змінюється ніколи, бо бази
+//! користувачів уже пройшли його — це стереже тест `frozen_migrations`.
+
+use rusqlite::Connection;
+
+use crate::error::StoreError;
+
+/// Крок міграції: SQL, що переводить схему з версії `n` на `n + 1`.
+#[derive(Clone, Copy, Debug)]
+pub struct Migration {
+    /// SQL кроку; лише сталий текст із коду, без значень користувача.
+    pub sql: &'static str,
+}
+
+/// Міграції бази ядра. Порожньо до PR 5b (простори імен).
+pub(crate) const MIGRATIONS: &[Migration] = &[];
+
+/// Доводить схему до `list.len()`.
+pub(crate) fn migrate(conn: &mut Connection, list: &[Migration]) -> Result<(), StoreError> {
+    let current: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let current = usize::try_from(current).map_err(|_| StoreError::NewerSchema)?;
+    if current > list.len() {
+        return Err(StoreError::NewerSchema);
+    }
+    for (index, m) in list.iter().enumerate().skip(current) {
+        let step = index
+            .checked_add(1)
+            .and_then(|s| u32::try_from(s).ok())
+            .ok_or(StoreError::Other)?;
+        let fail = |_| StoreError::Migration { step };
+        let tx = conn.transaction().map_err(fail)?;
+        tx.execute_batch(m.sql).map_err(fail)?;
+        tx.pragma_update(None, "user_version", step).map_err(fail)?;
+        tx.commit().map_err(fail)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+mod tests {
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+
+    /// SHA-256 тексту кожного злитого кроку. Новий крок — новий рядок тут; змінений текст
+    /// старого кроку — провал.
+    const FROZEN: &[&str] = &[];
+
+    #[test]
+    fn frozen_migrations() {
+        let hashes: Vec<String> = MIGRATIONS
+            .iter()
+            .map(|m| {
+                Sha256::digest(m.sql.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(hashes, FROZEN);
+    }
+
+    const STEPS: &[Migration] = &[
+        Migration {
+            sql: "CREATE TABLE a (x INTEGER)",
+        },
+        Migration {
+            sql: "CREATE TABLE b (y INTEGER)",
+        },
+        Migration {
+            sql: "ALTER TABLE a ADD COLUMN z INTEGER",
+        },
+    ];
+
+    fn version(c: &Connection) -> u32 {
+        c.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn migrates_from_every_version() {
+        for start in 0..=STEPS.len() {
+            let mut c = Connection::open_in_memory().unwrap();
+            migrate(&mut c, &STEPS[..start]).unwrap();
+            assert_eq!(version(&c), u32::try_from(start).unwrap());
+            migrate(&mut c, STEPS).unwrap();
+            assert_eq!(version(&c), 3);
+            c.execute("INSERT INTO a (x, z) VALUES (1, 2)", []).unwrap();
+        }
+    }
+
+    #[test]
+    fn failed_step_rolls_back() {
+        let mut c = Connection::open_in_memory().unwrap();
+        let broken = [
+            STEPS[0],
+            Migration {
+                sql: "CREATE TABLE c (q INTEGER); CREATE TABLE a (dup INTEGER)",
+            },
+        ];
+        assert_eq!(
+            migrate(&mut c, &broken),
+            Err(StoreError::Migration { step: 2 })
+        );
+        assert_eq!(version(&c), 1);
+        let c_exists: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'c'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(c_exists, 0);
+    }
+
+    #[test]
+    fn newer_schema_is_refused() {
+        let mut c = Connection::open_in_memory().unwrap();
+        migrate(&mut c, STEPS).unwrap();
+        assert_eq!(migrate(&mut c, &STEPS[..2]), Err(StoreError::NewerSchema));
+    }
+}

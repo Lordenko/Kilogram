@@ -1,0 +1,19 @@
+[package]
+name = "kg-store"
+description = "Сховище ядра Kilogram: SQLCipher, міграції (ARCHITECTURE.md §3, §5)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kg-secmem = { path = "../kg-secmem" }
+rusqlite.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true

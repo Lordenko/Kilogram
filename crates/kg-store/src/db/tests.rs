@@ -1,0 +1,292 @@
+//! Бази у тимчасовому каталозі: ключ, файли поруч, канарки на диску й у пам'яті.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kg_secmem::Arena;
+use rusqlite::{Connection, params};
+
+use super::*;
+
+/// Каталог тесту; прибирається з `Drop`.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("kg-store-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+
+    fn db(&self) -> PathBuf {
+        self.0.join("db")
+    }
+
+    fn side(&self, suffix: &str) -> PathBuf {
+        self.0.join(format!("db{suffix}"))
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn arena() -> Arena {
+    Arena::new(kg_secmem::DEFAULT_CAPACITY).unwrap()
+}
+
+fn key(arena: &Arena, byte: u8) -> SecretArray<32> {
+    let mut k = arena.array::<32>().unwrap();
+    k.expose_mut().fill(byte);
+    k
+}
+
+fn hex(byte: u8) -> String {
+    format!("{byte:02x}").repeat(32)
+}
+
+/// Унікальна канарка: щоб збіг не прийшов з іншого тесту чи запуску.
+fn canary(tag: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("KG-CANARY-{tag}-{nanos:x}-{:x}", std::process::id())
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn file_has(path: &Path, needle: &str) -> bool {
+    fs::read(path).is_ok_and(|b| contains(&b, needle.as_bytes()))
+}
+
+#[test]
+fn raw_key_record_is_exact() {
+    let mut out = [0u8; RAW_KEY_LEN];
+    let mut k = [0u8; 32];
+    k[0] = 0xab;
+    k[31] = 0x01;
+    write_raw_key(&k, &mut out);
+    let expect = format!("x'ab{}01'", "00".repeat(30));
+    assert_eq!(&out[..], expect.as_bytes());
+}
+
+#[test]
+fn reopen_and_wrong_key() {
+    let dir = Dir::new("reopen");
+    let arena = arena();
+    let db = Database::open(&dir.db(), &key(&arena, 7), &arena).unwrap();
+    db.conn()
+        .execute_batch("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('one');")
+        .unwrap();
+    db.close_for_lock().unwrap();
+
+    let db = Database::open(&dir.db(), &key(&arena, 7), &arena).unwrap();
+    let v: String = db
+        .conn()
+        .query_row("SELECT v FROM t", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, "one");
+    db.close_for_lock().unwrap();
+
+    let err = Database::open(&dir.db(), &key(&arena, 8), &arena).unwrap_err();
+    assert_eq!(err, StoreError::Unauthentic);
+    // Помилка не несе ключа (інваріант 8).
+    for text in [format!("{err}"), format!("{err:?}")] {
+        assert!(!text.contains(&hex(8)) && !text.contains(&hex(7)), "{text}");
+    }
+}
+
+#[test]
+fn raw_key_skips_the_kdf() {
+    let dir = Dir::new("rawkey");
+    let arena = arena();
+    let db = Database::open(&dir.db(), &key(&arena, 0x3c), &arena).unwrap();
+    db.conn().execute_batch("CREATE TABLE t (v)").unwrap();
+    db.close_for_lock().unwrap();
+    // Сирий ключ PBKDF2 не проходить, тож число ітерацій не важить. Якби запис `x'…'` пішов як
+    // пароль, ключ із `kdf_iter = 1` був би іншим і база не відкрилась би.
+    let c = Connection::open(dir.db()).unwrap();
+    c.execute_batch(&format!(
+        "PRAGMA key = \"x'{}'\"; PRAGMA kdf_iter = 1;",
+        hex(0x3c)
+    ))
+    .unwrap();
+    let n: i64 = c
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn not_a_database_is_unauthentic() {
+    let dir = Dir::new("garbage");
+    fs::write(dir.db(), vec![0x55; 8192]).unwrap();
+    let arena = arena();
+    assert_eq!(
+        Database::open(&dir.db(), &key(&arena, 1), &arena).unwrap_err(),
+        StoreError::Unauthentic
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_in_place_of_the_database_is_refused() {
+    let dir = Dir::new("symlink");
+    let target = dir.0.join("elsewhere");
+    std::os::unix::fs::symlink(&target, dir.db()).unwrap();
+    let arena = arena();
+    assert!(Database::open(&dir.db(), &key(&arena, 1), &arena).is_err());
+    assert!(!target.exists());
+}
+
+#[test]
+fn file_canary_and_side_files() {
+    let dir = Dir::new("files");
+    let arena = arena();
+    let secret = canary("file");
+    let db = Database::open(&dir.db(), &key(&arena, 9), &arena).unwrap();
+    db.conn()
+        .execute_batch("CREATE TABLE m (v TEXT); CREATE INDEX m_v ON m (v);")
+        .unwrap();
+    db.conn()
+        .execute("INSERT INTO m VALUES (?1)", params![secret])
+        .unwrap();
+    // Поки база відкрита: текст ні в базі, ні в `-wal`; `-shm` немає — wal-index у купі.
+    assert!(dir.side("-wal").exists());
+    for f in [dir.db(), dir.side("-wal")] {
+        assert!(!file_has(&f, &secret), "{}", f.display());
+    }
+    assert!(!dir.side("-shm").exists());
+    db.close_for_lock().unwrap();
+    for s in ["-wal", "-shm", "-journal"] {
+        assert!(!dir.side(s).exists(), "{s} left after lock");
+    }
+    assert!(!file_has(&dir.db(), &secret));
+
+    // Повторне відкриття WAL-бази теж без `-shm`.
+    let db = Database::open(&dir.db(), &key(&arena, 9), &arena).unwrap();
+    let n: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM m WHERE v = ?1",
+            params![secret],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    assert!(!dir.side("-shm").exists());
+    db.close_for_lock().unwrap();
+    assert!(!dir.side("-wal").exists());
+}
+
+/// `secure_delete` на шифрованій базі не побачити, тож — та сама конфігурація без ключа:
+/// стерте видаленням не лишається у файлі. Без прагми — лишається (контроль).
+#[test]
+fn secure_delete_wipes_deleted_rows() {
+    for secure in [true, false] {
+        let dir = Dir::new(if secure { "sdel-on" } else { "sdel-off" });
+        let secret = canary("sdel");
+        let c = Connection::open(dir.db()).unwrap();
+        c.query_row("PRAGMA locking_mode = EXCLUSIVE", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap();
+        configure(&c).unwrap();
+        if !secure {
+            c.execute_batch("PRAGMA secure_delete = OFF").unwrap();
+        }
+        c.execute_batch("CREATE TABLE m (v TEXT)").unwrap();
+        c.execute("INSERT INTO m VALUES (?1)", params![secret])
+            .unwrap();
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        assert!(file_has(&dir.db(), &secret), "control: plaintext db");
+        c.execute("DELETE FROM m", []).unwrap();
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        c.close().unwrap();
+        assert_eq!(
+            file_has(&dir.db(), &secret),
+            !secure,
+            "secure_delete={secure}"
+        );
+    }
+}
+
+/// Канарка в пам'яті процесу після закриття бази: SQLCipher стирає звільнене
+/// (`cipher_memory_security`), Rust — `ZeroizingAlloc` (lib.rs). Пам'ять читаємо з
+/// `/proc/self/mem`; шаблон тримаємо під XOR, щоб сам пошук не дав збігу.
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_canary_after_lock() {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const MASK: u8 = 0x5a;
+    let dir = Dir::new("memory");
+    let arena = arena();
+    let masked: Vec<u8> = {
+        let secret = canary("mem");
+        let db = Database::open(&dir.db(), &key(&arena, 0x42), &arena).unwrap();
+        db.conn()
+            .execute_batch("CREATE TABLE m (v TEXT); CREATE INDEX m_v ON m (v);")
+            .unwrap();
+        db.conn()
+            .execute("INSERT INTO m VALUES (?1)", params![secret])
+            .unwrap();
+        let back: String = db
+            .conn()
+            .query_row("SELECT v FROM m", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(back, secret);
+        db.close_for_lock().unwrap();
+        secret.bytes().map(|b| b ^ MASK).collect()
+    };
+
+    let maps = fs::read_to_string("/proc/self/maps").unwrap();
+    let mut mem = fs::File::open("/proc/self/mem").unwrap();
+    let mut hits = Vec::new();
+    let mut chunk = vec![0u8; 1 << 20];
+    for line in maps.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(range), Some(perms)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let name = parts.nth(3).unwrap_or("");
+        if !perms.starts_with('r') || name.starts_with("[v") {
+            continue;
+        }
+        let Some((a, b)) = range.split_once('-') else {
+            continue;
+        };
+        let (a, b) = (
+            u64::from_str_radix(a, 16).unwrap(),
+            u64::from_str_radix(b, 16).unwrap(),
+        );
+        let mut at = a;
+        while at < b {
+            let len = usize::try_from((b - at).min(chunk.len() as u64)).unwrap();
+            let buf = &mut chunk[..len];
+            if mem.seek(SeekFrom::Start(at)).is_err() || mem.read_exact(buf).is_err() {
+                break;
+            }
+            // Перекриття шматків не потрібне: канарка шукається у межах шматка, а межі 1 MiB
+            // вирівняні, тож пропуск на межі можливий, але рідкісний — його ловить повтор.
+            if buf
+                .windows(masked.len())
+                .any(|w| w.iter().zip(&masked).all(|(x, m)| x ^ MASK == *m))
+            {
+                hits.push(line.to_owned());
+            }
+            at += len as u64;
+        }
+    }
+    chunk.fill(0);
+    assert!(hits.is_empty(), "canary still in memory: {hits:#?}");
+}
