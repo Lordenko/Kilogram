@@ -1,0 +1,58 @@
+//! Платформний шар Kilogram для Linux (`ARCHITECTURE.md` §3, §11).
+//!
+//! - [`harden_process`] — перші рядки `main` ядра: без core dump і без чужого `ptrace`
+//!   (інваріант 3).
+//! - [`DataDir`] — каталог даних XDG: `0700`, власник — ми, без symlink, один екземпляр.
+//! - [`install_status`] — чи може користувач без прав адміністратора підмінити бінарники
+//!   (інваріант 12; рішення власника 10/12/2026 — статус-попередження, а не відмова).
+//! - [`ipc_pair`] і [`ChildCommand`] — канал до UI-процесу й запуск UI: білий список
+//!   змінних середовища, лише один успадкований дескриптор, смерть разом із ядром
+//!   (інваріант 17).
+//! - [`hardware_key`] — апаратного ключа на Linux поки немає (`AUDIT.md` D17).
+//!
+//! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулі запуску: `pre_exec` і два
+//! виклики `libc`, яких немає в `rustix`. Кожен блок — з `// SAFETY:`, по одній операції.
+//! Решта модулів — на безпечному API `rustix`.
+//!
+//! Поза Linux крейт порожній: workspace збирається й на Windows.
+
+#[cfg(target_os = "linux")]
+mod datadir;
+#[cfg(target_os = "linux")]
+mod harden;
+#[cfg(target_os = "linux")]
+mod install;
+#[cfg(target_os = "linux")]
+mod ipc;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod spawn;
+
+#[cfg(target_os = "linux")]
+pub use datadir::{DataDir, DataDirError};
+#[cfg(target_os = "linux")]
+pub use harden::{HardenError, harden_process};
+#[cfg(target_os = "linux")]
+pub use install::{InstallStatus, install_status, path_install_status};
+#[cfg(target_os = "linux")]
+pub use ipc::ipc_pair;
+#[cfg(target_os = "linux")]
+pub use spawn::{
+    Child, ChildCommand, IPC_FD_ENV, Output, SpawnError, UI_ENV_ALLOWED, ui_environment,
+};
+
+use kg_platform::NoHardwareKey;
+
+/// Апаратний ключ на цьому пристрої. TPM на Linux у фазі 1 — лише трейт (`ARCHITECTURE.md`
+/// §1.5): перець TPM — до першого релізу (`AUDIT.md` D17), тож поки — завжди
+/// [`NoHardwareKey`], і сховище створюється з вищими параметрами Argon2id.
+pub fn hardware_key() -> NoHardwareKey {
+    NoHardwareKey
+}
+
+/// Код помилки ОС без подробиць: номер `errno` у журналі не описує ні пристрою, ні
+/// користувача, а шлях описав би (інваріант 8).
+#[cfg(target_os = "linux")]
+fn os_code(e: rustix::io::Errno) -> i32 {
+    e.raw_os_error()
+}

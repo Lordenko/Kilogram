@@ -1,0 +1,400 @@
+//! Запуск дочірнього процесу ядра — UI, а згодом рушія дзвінків і хоста плагінів
+//! (`ARCHITECTURE.md` §2, §1.5; інваріант 17).
+//!
+//! Що отримує дочірній процес:
+//! - лише змінні середовища, які передав викликач (для UI — [`ui_environment`]), і `KG_IPC_FD`;
+//! - лише stdin/stdout/stderr і свій кінець [`crate::ipc_pair`]: решта дескрипторів ядра —
+//!   `CLOEXEC` ще до `execve`, навіть ті, які бібліотеки відкрили без нього;
+//! - `PR_SET_PDEATHSIG(SIGKILL)`: UI не переживає ядро. Прапорець переживає `execve`
+//!   (крім setuid-бінарників), тож ставить його ядро між `fork` і `execve`, а не runner.
+//!
+//! `PR_SET_PDEATHSIG` прив'язаний не до процесу, а до *потоку*, що створив дочірній: потік
+//! завершився — дочірній отримує сигнал, хоч ядро й живе. Тому запуск — лише з головного
+//! потоку, що живе до кінця процесу ([`SpawnError::NotMainThread`]).
+
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::io;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{self, Command, ExitStatus, Stdio};
+
+use rustix::io::Errno;
+use rustix::process::{
+    Pid, PidfdFlags, Signal, getpid, getppid, pidfd_open, pidfd_send_signal,
+    set_parent_process_death_signal,
+};
+
+/// Змінна, з якої дочірній процес дізнається номер свого дескриптора IPC.
+pub const IPC_FD_ENV: &str = "KG_IPC_FD";
+
+/// Змінні, які UI-процес отримує з середовища ядра як є. Решти UI не бачить: ні `LD_*`, ні
+/// `PATH` (бінарники запускаються за абсолютним шляхом, інваріант 12), ні `DISPLAY` (лише
+/// нативний Wayland, без XWayland), ні змінних методу вводу на D-Bus — fcitx5 приходить через
+/// протокол Wayland `text-input`.
+pub const UI_ENV_ALLOWED: &[&str] = &[
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_DIRS",
+    "HOME",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "LC_COLLATE",
+    "LC_MONETARY",
+    "TZ",
+    "XCURSOR_THEME",
+    "XCURSOR_SIZE",
+];
+
+/// Середовище UI-процесу з середовища ядра (рішення власника 10/12/2026 про AT-SPI).
+///
+/// - Без зчитувача екрана — `NO_AT_BRIDGE=1` і мертва адреса сесійної шини: міст AT-SPI
+///   віддавав би текст екрана будь-якому процесу на шині. Самого відсутнього
+///   `DBUS_SESSION_BUS_ADDRESS` мало: GLib тоді бере `$XDG_RUNTIME_DIR/bus`.
+/// - Зі зчитувачем (опція з попередженням) — справжня адреса шини, якщо вона є, і без
+///   `NO_AT_BRIDGE`.
+///
+/// `GDK_BACKEND=wayland` — завжди: GTK не відкотиться на XWayland.
+pub fn ui_environment(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    screen_reader: bool,
+) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = Vec::new();
+    for (key, value) in vars {
+        let keep = UI_ENV_ALLOWED.iter().any(|k| OsStr::new(k) == key)
+            || (screen_reader && key == "DBUS_SESSION_BUS_ADDRESS");
+        if keep {
+            env.push((key, value));
+        }
+    }
+    env.push(("GDK_BACKEND".into(), "wayland".into()));
+    if !screen_reader {
+        env.push(("NO_AT_BRIDGE".into(), "1".into()));
+        env.push(("DBUS_SESSION_BUS_ADDRESS".into(), "disabled:".into()));
+    }
+    env
+}
+
+/// Куди дочірній процес пише stdout і stderr. stdin — завжди `/dev/null`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Output {
+    /// `/dev/null`: логи бібліотек у релізі вимкнені (інваріант 8).
+    #[default]
+    Null,
+    /// Успадкувати від ядра — лише режим розробки.
+    Inherit,
+}
+
+/// Чому дочірній процес не запущено.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpawnError {
+    /// Виклик не з головного потоку: `PR_SET_PDEATHSIG` убив би дочірній разом із потоком.
+    NotMainThread,
+    /// Шлях до програми відносний: пошук за `PATH` дав би підмінити бінарник (інваріант 12).
+    RelativeProgram,
+    /// Дескриптор IPC — 0, 1 чи 2: його перекрили б stdin, stdout чи stderr.
+    IpcFdIsStdio,
+    /// Помилка ОС; код `errno`. `ESRCH` — ядро-батько змінилось до `execve`.
+    Os(i32),
+}
+
+impl fmt::Display for SpawnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotMainThread => f.write_str("child processes start only from the main thread"),
+            Self::RelativeProgram => f.write_str("child program path is not absolute"),
+            Self::IpcFdIsStdio => f.write_str("ipc descriptor collides with stdio"),
+            Self::Os(code) => write!(f, "cannot start the child process (errno {code})"),
+        }
+    }
+}
+
+impl std::error::Error for SpawnError {}
+
+impl From<io::Error> for SpawnError {
+    fn from(e: io::Error) -> Self {
+        Self::Os(e.raw_os_error().unwrap_or(0))
+    }
+}
+
+impl From<Errno> for SpawnError {
+    fn from(e: Errno) -> Self {
+        Self::Os(crate::os_code(e))
+    }
+}
+
+/// Що й як запустити.
+#[derive(Debug)]
+pub struct ChildCommand {
+    program: PathBuf,
+    args: Vec<OsString>,
+    env: Vec<(OsString, OsString)>,
+    output: Output,
+}
+
+impl ChildCommand {
+    /// Програма за абсолютним шляхом; без змінних середовища, поки їх не задано [`Self::env`].
+    pub fn new(program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            output: Output::Null,
+        }
+    }
+
+    /// Додає аргумент.
+    #[must_use]
+    pub fn arg(mut self, arg: impl Into<OsString>) -> Self {
+        self.args.push(arg.into());
+        self
+    }
+
+    /// Повне середовище дочірнього процесу, крім `KG_IPC_FD`; для UI — [`ui_environment`].
+    #[must_use]
+    pub fn env(mut self, env: Vec<(OsString, OsString)>) -> Self {
+        self.env = env;
+        self
+    }
+
+    /// Куди йдуть stdout і stderr.
+    #[must_use]
+    pub fn output(mut self, output: Output) -> Self {
+        self.output = output;
+        self
+    }
+
+    /// Запускає процес, віддаючи йому `ipc` — дочірній кінець [`crate::ipc_pair`]. Копія ядра
+    /// закривається одразу після запуску: інакше ядро не побачило б EOF, коли дочірній гине.
+    ///
+    /// Номер дескриптора в дочірньому той самий, що в ядрі, і приходить у `KG_IPC_FD`. Його не
+    /// переносять `dup2` на фіксований номер: на тому номері між `fork` і `execve` може
+    /// лежати службовий pipe `std::process`, яким він повідомляє про збій `execve`.
+    pub fn spawn(self, ipc: OwnedFd) -> Result<Child, SpawnError> {
+        if rustix::thread::gettid() != getpid() {
+            return Err(SpawnError::NotMainThread);
+        }
+        if !self.program.is_absolute() {
+            return Err(SpawnError::RelativeProgram);
+        }
+        let ipc_fd = ipc.as_raw_fd();
+        let ipc_num = u32::try_from(ipc_fd).map_err(|_| SpawnError::IpcFdIsStdio)?;
+        if ipc_num <= 2 {
+            return Err(SpawnError::IpcFdIsStdio);
+        }
+        let parent = getpid();
+
+        let mut cmd = Command::new(&self.program);
+        cmd.args(&self.args)
+            .env_clear()
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .env(IPC_FD_ENV, ipc_num.to_string())
+            .stdin(Stdio::null());
+        match self.output {
+            Output::Null => cmd.stdout(Stdio::null()).stderr(Stdio::null()),
+            Output::Inherit => cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit()),
+        };
+        // SAFETY: замикання виконується в дочірньому процесі між `fork` і `execve`, де в
+        // багатопотоковому батьку дозволені лише async-signal-safe виклики. Тут лише прямі
+        // syscalls (`rustix` на linux_raw, `fcntl`, `close_range`) і `io::Error` з коду
+        // `errno` — без алокацій, блокувань і доступу до стану інших потоків. Захоплене —
+        // два числа (`Copy`).
+        unsafe {
+            cmd.pre_exec(move || child_setup(parent, ipc_fd, ipc_num));
+        }
+        let inner = cmd.spawn()?;
+        drop(ipc);
+
+        // pid не перевикористається, поки процес не зібрано `wait`: pidfd вказує саме на нього.
+        let pid = Pid::from_child(&inner);
+        match pidfd_open(pid, PidfdFlags::empty()) {
+            Ok(pidfd) => Ok(Child {
+                inner,
+                pidfd,
+                reaped: false,
+            }),
+            Err(e) => {
+                let mut inner = inner;
+                let _ = inner.kill();
+                let _ = inner.wait();
+                Err(e.into())
+            }
+        }
+    }
+}
+
+/// Дочірній бік: між `fork` і `execve`. Лише async-signal-safe виклики (див. `spawn`).
+fn child_setup(parent: Pid, ipc_fd: i32, ipc_num: u32) -> io::Result<()> {
+    set_parent_process_death_signal(Some(Signal::KILL))?;
+    // Батько міг загинути до `prctl`: тоді сигналу вже не буде, а новий батько — init чи
+    // subreaper. Перевірка після `prctl` закриває цю гонку.
+    if getppid() != Some(parent) {
+        return Err(io::Error::from_raw_os_error(libc::ESRCH));
+    }
+    // SAFETY: `fcntl(F_SETFD)` на номері, який батько тримав відкритим під час `fork`, тож у
+    // дочірньому він відкритий; виклик лише міняє прапорці дескриптора й пам'яті не чіпає.
+    if unsafe { libc::fcntl(ipc_fd, libc::F_SETFD, 0) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    if ipc_num > 3 {
+        cloexec_range(3, ipc_num - 1)?;
+    }
+    cloexec_range(ipc_num.saturating_add(1), u32::MAX)
+}
+
+/// Позначає `CLOEXEC` усі дескриптори в `[first, last]`. Не закриває: службовий pipe
+/// `std::process` має дожити до `execve`. Без `CLOSE_RANGE_CLOEXEC` (ядро до 5.11) — помилка,
+/// а не тихий запуск із успадкованими дескрипторами.
+fn cloexec_range(first: u32, last: u32) -> io::Result<()> {
+    let flags = libc::c_int::try_from(libc::CLOSE_RANGE_CLOEXEC)
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: `close_range` із `CLOSE_RANGE_CLOEXEC` лише ставить прапорець дескрипторам
+    // діапазону й нічого не закриває, тож чужі `OwnedFd` у процесі лишаються дійсними.
+    if unsafe { libc::close_range(first, last, flags) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Запущений дочірній процес. Сигнали йдуть через pidfd, а не за pid: pid, який уже зібрано
+/// й перевикористано, не вб'є чужого процесу.
+///
+/// `Drop` убиває процес і збирає його: UI з показаним текстом не повинен пережити свій
+/// дескриптор (інваріант 17).
+#[derive(Debug)]
+pub struct Child {
+    inner: process::Child,
+    pidfd: OwnedFd,
+    reaped: bool,
+}
+
+impl Child {
+    /// pidfd процесу: стає читабельним, коли процес завершився, — для `poll` у циклі ядра.
+    pub fn pidfd(&self) -> BorrowedFd<'_> {
+        self.pidfd.as_fd()
+    }
+
+    /// pid процесу — лише для журналу розробника й тестів; сигнали — через [`Self::pidfd`].
+    pub fn id(&self) -> u32 {
+        self.inner.id()
+    }
+
+    /// `SIGKILL` і збір. Процес, що вже завершився, — не помилка.
+    pub fn kill(&mut self) -> io::Result<ExitStatus> {
+        match pidfd_send_signal(&self.pidfd, Signal::KILL) {
+            Ok(()) | Err(Errno::SRCH) => {}
+            Err(e) => return Err(e.into()),
+        }
+        self.wait()
+    }
+
+    /// Чекає на завершення.
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        let status = self.inner.wait()?;
+        self.reaped = true;
+        Ok(status)
+    }
+
+    /// Статус, якщо процес уже завершився.
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let status = self.inner.try_wait()?;
+        if status.is_some() {
+            self.reaped = true;
+        }
+        Ok(status)
+    }
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = self.kill();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars(list: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        list.iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect()
+    }
+
+    fn get<'a>(env: &'a [(OsString, OsString)], key: &str) -> Option<&'a OsStr> {
+        env.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_os_str())
+    }
+
+    #[test]
+    fn ui_environment_keeps_only_the_allow_list() {
+        let src = vars(&[
+            ("WAYLAND_DISPLAY", "wayland-1"),
+            ("LANG", "uk_UA.UTF-8"),
+            ("LD_PRELOAD", "/tmp/evil.so"),
+            ("PATH", "/usr/bin"),
+            ("DISPLAY", ":0"),
+            ("GTK_IM_MODULE", "fcitx"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+            ("KG_IPC_FD", "9"),
+        ]);
+        let env = ui_environment(src, false);
+        assert_eq!(get(&env, "WAYLAND_DISPLAY"), Some(OsStr::new("wayland-1")));
+        assert_eq!(get(&env, "LANG"), Some(OsStr::new("uk_UA.UTF-8")));
+        for gone in [
+            "LD_PRELOAD",
+            "PATH",
+            "DISPLAY",
+            "GTK_IM_MODULE",
+            "KG_IPC_FD",
+        ] {
+            assert_eq!(get(&env, gone), None, "{gone}");
+        }
+        assert_eq!(get(&env, "GDK_BACKEND"), Some(OsStr::new("wayland")));
+        assert_eq!(get(&env, "NO_AT_BRIDGE"), Some(OsStr::new("1")));
+        // Справжня адреса шини не пройшла, а мертва закриває запасний $XDG_RUNTIME_DIR/bus.
+        assert_eq!(
+            get(&env, "DBUS_SESSION_BUS_ADDRESS"),
+            Some(OsStr::new("disabled:"))
+        );
+        assert_eq!(
+            env.iter()
+                .filter(|(k, _)| k == "DBUS_SESSION_BUS_ADDRESS")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn screen_reader_gets_the_real_bus_and_the_bridge() {
+        let src = vars(&[("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")]);
+        let env = ui_environment(src, true);
+        assert_eq!(
+            get(&env, "DBUS_SESSION_BUS_ADDRESS"),
+            Some(OsStr::new("unix:path=/run/user/1000/bus"))
+        );
+        assert_eq!(get(&env, "NO_AT_BRIDGE"), None);
+    }
+
+    #[test]
+    fn spawn_refuses_off_main_thread() {
+        // Тести libtest ідуть не в головному потоці — саме той випадок, від якого захищає
+        // перевірка. Решта перевірок запуску — у tests/spawn.rs без libtest.
+        let (_core, ui) = crate::ipc_pair().unwrap();
+        let err = ChildCommand::new("/bin/true").spawn(ui).unwrap_err();
+        assert_eq!(err, SpawnError::NotMainThread);
+    }
+}

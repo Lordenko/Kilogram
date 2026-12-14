@@ -135,6 +135,13 @@ user-id = 55123 # rust-lang-owner
 start = "2024-08-15"
 end = "2027-02-10"
 
+[[trusted.linux-raw-sys]]
+criteria = "safe-to-deploy"
+user-id = 6825 # Dan Gohman (sunfishcode)
+start = "2021-06-12"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: kg-platform-linux, вердикт dep-auditor 10/12/2026 (AUDIT.md D26); імпорти isrg, mozilla і bytecode-alliance довіряють тому ж публікатору"
+
 [[trusted.poly1305]]
 criteria = "safe-to-deploy"
 trusted-publisher = "github:RustCrypto/universal-hashes"
@@ -155,6 +162,13 @@ user-id = 539 # Josh Stone (cuviper)
 start = "2019-06-13"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.rustix]]
+criteria = "safe-to-deploy"
+user-id = 6825 # Dan Gohman (sunfishcode)
+start = "2021-10-29"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: kg-platform-linux, вердикт dep-auditor 10/12/2026 (AUDIT.md D26); імпорти isrg, mozilla і bytecode-alliance довіряють тому ж публікатору"
 
 [[trusted.sha2]]
 criteria = "safe-to-deploy"

@@ -1,0 +1,83 @@
+//! Загартування процесу ядра: без core dump і без `ptrace` від процесів того самого
+//! користувача (інваріант 3).
+
+use std::fmt;
+
+use rustix::process::{
+    DumpableBehavior, Resource, Rlimit, dumpable_behavior, getrlimit, set_dumpable_behavior,
+    setrlimit,
+};
+
+/// Чому загартування не вдалося. Ядро з ключами без нього не стартує: дамп після `abort`
+/// чи `ptrace` сусіднього процесу дали б ключі на диск чи чужому коду.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HardenError {
+    /// `setrlimit(RLIMIT_CORE)` відмовив; код `errno`.
+    CoreLimit(i32),
+    /// `prctl(PR_SET_DUMPABLE)` відмовив; код `errno`.
+    Dumpable(i32),
+    /// Виклики пройшли, але перечитане значення інше: щось у процесі (бібліотека, LSM)
+    /// скасувало заборону.
+    NotApplied,
+}
+
+impl fmt::Display for HardenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CoreLimit(code) => write!(f, "cannot disable core dumps (errno {code})"),
+            Self::Dumpable(code) => write!(f, "cannot clear the dumpable flag (errno {code})"),
+            Self::NotApplied => f.write_str("process hardening did not take effect"),
+        }
+    }
+}
+
+impl std::error::Error for HardenError {}
+
+/// Забороняє core dump і `ptrace` від інших процесів користувача. Кликати першим рядком
+/// `main` ядра, до будь-якого ключа й до інших потоків.
+///
+/// Два засоби, бо кожен закриває не все (`AUDIT.md` S13):
+/// - `RLIMIT_CORE` = 0/0 — без дампа у файл; жорстка межа 0 не дає підняти її назад
+///   навіть коду в процесі. Але `core_pattern` з `|` (systemd-coredump) межі не зважає.
+/// - `PR_SET_DUMPABLE(0)` — без дампа й через `core_pattern` з `|`; `/proc/<pid>/mem` і
+///   `ptrace` лише для `CAP_SYS_PTRACE`. Але `execve` скидає прапорець, тож UI-процес
+///   ставить його сам (`ARCHITECTURE.md` §1.5).
+///
+/// Обидва значення перечитуються: повернути `Ok` можна, лише якщо вони справді діють.
+/// Повторний виклик безпечний.
+pub fn harden_process() -> Result<(), HardenError> {
+    let zero = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    setrlimit(Resource::Core, zero).map_err(|e| HardenError::CoreLimit(crate::os_code(e)))?;
+    set_dumpable_behavior(DumpableBehavior::NotDumpable)
+        .map_err(|e| HardenError::Dumpable(crate::os_code(e)))?;
+
+    let limit = getrlimit(Resource::Core);
+    let dumpable = dumpable_behavior().map_err(|e| HardenError::Dumpable(crate::os_code(e)))?;
+    if limit.current != Some(0)
+        || limit.maximum != Some(0)
+        || dumpable != DumpableBehavior::NotDumpable
+    {
+        return Err(HardenError::NotApplied);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hardening_takes_effect_and_is_idempotent() {
+        // Тест міняє власний процес тестів: core dump і ptrace стануть недоступні решті
+        // тестів цього бінаря — їм вони й не потрібні.
+        harden_process().unwrap();
+        harden_process().unwrap();
+        let limit = getrlimit(Resource::Core);
+        assert_eq!((limit.current, limit.maximum), (Some(0), Some(0)));
+        assert_eq!(dumpable_behavior().unwrap(), DumpableBehavior::NotDumpable);
+    }
+}

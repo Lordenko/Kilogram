@@ -107,11 +107,13 @@
 | 5 | Фільтр шляхів — умовою джоба; кеш пише лише `main` | `ci/workflows` |
 | 6 | Залежність — старша за 14 днів | `deps/cargo` |
 | 7 | Ключі, стек і `work` у `kg-crypto` — під стиранням | `crypto/kg-crypto` |
+| 8 | У `pre_exec` — лише syscalls | `platform/kg-platform-linux` |
 
 ## Пастки
 
 | № | Пастка і що робити | Файл |
 |---|---|---|
+| 1 | Дочірній процес — з головного потоку | `platform/kg-platform-linux` |
 
 ## Великі задачі
 
