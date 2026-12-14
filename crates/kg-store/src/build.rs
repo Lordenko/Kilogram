@@ -66,7 +66,7 @@ fn probe() -> Result<(), BuildCheck> {
         return Err(BuildCheck::Provider);
     }
     let options = compile_options(&conn).map_err(|_| BuildCheck::CompileOptions)?;
-    let has = |o: &str| options.iter().any(|x| x == o);
+    let has = |o: &str| has_option(&options, o);
     if !REQUIRED.iter().all(|o| has(o)) || FORBIDDEN.iter().any(|o| has(o)) {
         return Err(BuildCheck::CompileOptions);
     }
@@ -82,6 +82,20 @@ fn probe() -> Result<(), BuildCheck> {
 
 fn pragma<T: rusqlite::types::FromSql>(conn: &Connection, name: &str) -> rusqlite::Result<T> {
     conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+}
+
+/// MSVC (традиційний препроцесор) передає `0,0` з `/D` у `CTIMEOPT_VAL2_(opt1, opt2)` SQLite
+/// одним аргументом, тож рядок виходить `DEFAULT_LOOKASIDE=0,0,`; саме значення в ініціалізаторі
+/// `sqlite3Config` те саме — `0,0`. Інших розбіжностей між GCC, Clang і MSVC немає (CI 14/12/2026).
+fn has_option(options: &[String], o: &str) -> bool {
+    options.iter().any(|x| {
+        let x = if x == "DEFAULT_LOOKASIDE=0,0," {
+            "DEFAULT_LOOKASIDE=0,0"
+        } else {
+            x.as_str()
+        };
+        x == o
+    })
 }
 
 fn compile_options(conn: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -100,7 +114,7 @@ mod tests {
     fn compile_options_are_as_configured() {
         let conn = Connection::open_in_memory().unwrap();
         let options = compile_options(&conn).unwrap();
-        let has = |o: &str| options.iter().any(|x| x == o);
+        let has = |o: &str| has_option(&options, o);
         let missing: Vec<_> = REQUIRED.iter().filter(|o| !has(o)).collect();
         let forbidden: Vec<_> = FORBIDDEN.iter().filter(|o| has(o)).collect();
         assert!(
