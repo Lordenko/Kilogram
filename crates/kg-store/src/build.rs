@@ -94,6 +94,21 @@ fn compile_options(conn: &Connection) -> rusqlite::Result<Vec<String>> {
 mod tests {
     use super::*;
 
+    // Окремо від `this_build_passes`: `BuildCheck` навмисно без подробиць, а тут видно, якого
+    // саме прапорця бракує на платформі (компілятори по-різному розбирають `-D`/`-U`).
+    #[test]
+    fn compile_options_are_as_configured() {
+        let conn = Connection::open_in_memory().unwrap();
+        let options = compile_options(&conn).unwrap();
+        let has = |o: &str| options.iter().any(|x| x == o);
+        let missing: Vec<_> = REQUIRED.iter().filter(|o| !has(o)).collect();
+        let forbidden: Vec<_> = FORBIDDEN.iter().filter(|o| has(o)).collect();
+        assert!(
+            missing.is_empty() && forbidden.is_empty(),
+            "missing {missing:?}, forbidden {forbidden:?}, options {options:?}"
+        );
+    }
+
     #[test]
     fn this_build_passes() {
         assert_eq!(check_build(), Ok(()));
