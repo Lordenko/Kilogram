@@ -226,6 +226,8 @@ jobs:
             echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ndk/aarch64-linux-android$ANDROID_API-clang"
             echo "CC_aarch64_linux_android=$ndk/aarch64-linux-android$ANDROID_API-clang"
             echo "AR_aarch64_linux_android=$ndk/llvm-ar"
+            # openssl-src (SQLCipher) кличе ranlib за триплетом, а в NDK є лише llvm-ranlib.
+            echo "RANLIB_aarch64_linux_android=$ndk/llvm-ranlib"
           } >> "$GITHUB_ENV"
       # Код під cfg(target_os = "android") clippy на Linux не бачить (unsafe kg-platform-android).
       - run: cargo clippy --workspace --all-targets --locked --target aarch64-linux-android -- -D warnings
