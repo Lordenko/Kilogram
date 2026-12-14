@@ -325,11 +325,18 @@ pub(crate) fn memory_hits(masked: &[u8], mask: u8) -> Vec<String> {
             }
             // Перекриття шматків не потрібне: канарка шукається у межах шматка, а межі 1 MiB
             // вирівняні, тож пропуск на межі можливий, але рідкісний — його ловить повтор.
-            if buf
+            if let Some(pos) = buf
                 .windows(masked.len())
-                .any(|w| w.iter().zip(masked).all(|(x, m)| x ^ mask == *m))
+                .position(|w| w.iter().zip(masked).all(|(x, m)| x ^ mask == *m))
             {
-                hits.push(line.to_owned());
+                // Адреса збігу й відстань під поточним кадром: чи це власний стек потоку і чи
+                // його мало накрити стирання стека `kg-crypto`.
+                let here = std::ptr::from_ref(&at) as u64;
+                let hit = at + pos as u64;
+                hits.push(format!(
+                    "{line} hit {hit:#x}, {} B below this frame",
+                    i128::from(here) - i128::from(hit)
+                ));
             }
             at += len as u64;
         }
