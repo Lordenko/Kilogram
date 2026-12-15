@@ -841,3 +841,70 @@ fn impossible_manifest_is_damage() {
         }
     }
 }
+
+/// Копії подвійного запису не переживають ні скорочення бази, ні очищення журналу.
+#[test]
+fn copies_go_with_what_they_copied() {
+    let arena = arena();
+    let (disk, mut c, id) = fresh(7, &arena);
+    let left = |disk: &Disk| readable(&disk.image(), 7, &mk(1), &arena).len();
+    for round in 0..2 {
+        for p in 0..5u32 {
+            c.write_at(id, Object::Database, bytes(p), &page(round))
+                .unwrap();
+        }
+        c.sync(id, Object::Database).unwrap();
+    }
+    assert_eq!(left(&disk), 5 + 5 + 1);
+    c.truncate(id, Object::Database, bytes(2)).unwrap();
+    assert_eq!(left(&disk), 2);
+    c.write_at(id, Object::Wal, 0, &page(7)).unwrap();
+    c.write_at(id, Object::Database, 0, &page(8)).unwrap();
+    c.sync(id, Object::Database).unwrap();
+    c.truncate(id, Object::Wal, 0).unwrap();
+    assert_eq!(left(&disk), 2);
+}
+
+/// Рядок «видаляється» (він у журналі) стійкий раніше, ніж шум замість його блоків.
+#[test]
+fn free_settles_the_journal_first() {
+    let arena = arena();
+    let (disk, mut c, id) = fresh(7, &arena);
+    let media = c.alloc(3, 3).unwrap();
+    c.write_pages(id, &media, 0, &[page(1); 3]).unwrap();
+    c.write_at(id, Object::Wal, 0, &page(5)).unwrap();
+    let from = disk.0.borrow().log.len();
+    c.free(&media).unwrap();
+    let wal = c.volume(id).unwrap().sb.objects[1].extents[0].start;
+    let wal = c.io.places.number(wal).unwrap();
+    let state = disk.0.borrow();
+    let mut steps = state.log[from..].iter();
+    assert!(matches!(steps.next(), Some(disk::Step::Write(n, _)) if *n == wal));
+    assert!(matches!(steps.next(), Some(disk::Step::Sync)));
+    assert_eq!(steps.count(), 3 + 1);
+}
+
+/// Після нечистого закриття ділянка копій затирається, хоч жодна й не відкрилась: обірвану
+/// ключ розшифрував би без перевірки тегу.
+#[test]
+fn torn_copies_are_wiped_after_an_unclean_close() {
+    let arena = arena();
+    for unclean in [false, true] {
+        let (disk, mut c, id) = fresh(7, &arena);
+        if unclean {
+            c.write_at(id, Object::Wal, 0, &page(1)).unwrap();
+            c.sync(id, Object::Wal).unwrap();
+        }
+        let copies = c.volume(id).unwrap().sb.objects[2].extents.clone();
+        let copies: Vec<u64> = pages(&copies, 0, u32::MAX)
+            .map(|i| c.io.places.number(i).unwrap())
+            .collect();
+        drop(c);
+        let before = disk.image();
+        again(&disk, 7, &arena);
+        let after = disk.image();
+        for n in copies {
+            assert_eq!(before.block(n) != after.block(n), unclean);
+        }
+    }
+}
