@@ -3,8 +3,8 @@
 use kg_crypto::{KEYRING_BODY_LEN, MIN_GROUPS, OsEntropy};
 
 use super::*;
-use crate::container::tests::disk::{Crashes, Disk, Fate, Image, Rng};
-use crate::container::tests::{lane, readable_mk};
+use crate::container::tests::disk::{Crashes, Disk, Fate, Image, Rng, Step};
+use crate::container::tests::{lane, readable, readable_mk};
 use crate::db::tests::{canary, contains, key};
 use crate::{Container, Session, VolumeId};
 
@@ -153,8 +153,20 @@ fn opening_alone_writes_nothing() {
     let id = s.open_volume(&mk(1), &mut [0; KEYRING_BODY_LEN]).unwrap();
     let opening = s.open_database(id, &key(&arena, 7), &arena).unwrap();
     assert_eq!(format!("{opening:?} {s:?}"), "Opening(..) Session(..)");
+    assert!(!opening.is_new());
     drop(opening);
     s.close().unwrap();
+    assert_eq!(disk.writes(), writes);
+
+    // І з непорожнім журналом теж: закриття не зливає його саме.
+    let (_s, db) = reopen(&disk, &arena);
+    db.conn().execute_batch("CREATE TABLE t (v)").unwrap();
+    let disk = Disk::of(disk.image());
+    let s = session(&disk, &arena);
+    // Сам том після обриву пише: затирає копії подвійного запису.
+    let id = s.open_volume(&mk(1), &mut [0; KEYRING_BODY_LEN]).unwrap();
+    let writes = disk.writes();
+    drop(s.open_database(id, &key(&arena, 7), &arena).unwrap());
     assert_eq!(disk.writes(), writes);
 }
 
@@ -190,6 +202,7 @@ fn media_round_trip() {
     assert_eq!(format!("{:?}", ids[0]), "MediaId(..)");
     lock(s, db);
     let (s, db) = reopen(&disk, &arena);
+    let free = s.free_blocks();
     for (id, f) in ids.iter().zip(&files) {
         assert!(download(&db, *id, &arena).unwrap() == *f);
     }
@@ -199,10 +212,11 @@ fn media_round_trip() {
         assert_eq!(download(&db, *id, &arena).unwrap_err(), StoreError::NoMedia);
     }
     assert_eq!(rows(&db), 0);
-    // Місце повернулось: стільки ж влазить знову.
-    for f in &files {
-        upload(&db, f, &arena).unwrap();
-    }
+    let sizes = files.iter().map(|f| {
+        let w = MediaWriter::new(f.len() as u64, &mut OsEntropy).unwrap();
+        w.layout().file_len().div_ceil(4096) as u32
+    });
+    assert_eq!(s.free_blocks(), free + sizes.sum::<u32>());
     lock(s, db);
 }
 
@@ -243,6 +257,14 @@ fn keys_do_not_move_between_rows() {
     let (_s, _, db) = create(&disk, &arena);
     let a = upload(&db, &bytes(1, 9000), &arena).unwrap();
     let b = upload(&db, &bytes(2, 9000), &arena).unwrap();
+    // Чанка немає — у буфері викликача нулі.
+    let mut own = body(1);
+    let own = KeyringBody::parse(&mut own).unwrap();
+    let mut work = Box::new([1; SEALED_CHUNK_LEN]);
+    let mut file = db.media(a, &own, &arena).unwrap();
+    assert!(file.read_chunk(9, &mut work).is_err());
+    assert!(work.iter().all(|b| *b == 0));
+    drop(file);
     // Інший K_media не відкриває.
     let mut keys = body(2);
     let keys = KeyringBody::parse(&mut keys).unwrap();
@@ -297,6 +319,116 @@ fn canary_never_reaches_the_disk() {
     for page in readable_mk(&disk.image(), LANE, &mk(1), &arena) {
         assert!(!contains(&page, secret.as_bytes()));
     }
+}
+
+/// Останній блок медіа стійкий раніше, ніж рядок каже «готове».
+#[test]
+fn blocks_settle_before_the_row_is_ready() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, db) = create(&disk, &arena);
+    let mut keys = body(1);
+    let keys = KeyringBody::parse(&mut keys).unwrap();
+    let mut up = db
+        .create_media(3000, &keys, &mut OsEntropy, &arena)
+        .unwrap();
+    up.write(&[7; 3000]).unwrap();
+    assert!(!up.tail.is_empty());
+    let from = disk.0.lock().unwrap().log.len();
+    up.finish().unwrap();
+    let state = disk.0.lock().unwrap();
+    assert!(matches!(state.log[from], Step::Write(..)));
+    // Окремо блоки, окремо рядок.
+    let syncs = state.log[from..].iter();
+    assert_eq!(syncs.filter(|s| matches!(s, Step::Sync)).count(), 2);
+}
+
+/// Блоки видаленого медіа не відкриваються й ключем профілю.
+#[test]
+fn deleted_media_is_noise() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, db) = create(&disk, &arena);
+    let id = upload(&db, &bytes(1, 200_000), &arena).unwrap();
+    let blocks: Vec<u32> = db
+        .media_extents()
+        .unwrap()
+        .iter()
+        .flat_map(|e| e.start..e.start + e.len)
+        .collect();
+    let left = || {
+        let readable = readable(&disk.image(), LANE, &mk(1), &arena);
+        blocks.iter().filter(|b| readable.contains(b)).count()
+    };
+    assert!(blocks.len() > 48 && left() == blocks.len());
+    db.delete_media(id).unwrap();
+    assert_eq!(left(), 0);
+}
+
+/// Одна база — одне з'єднання; закрита відкривається знову в тій самій сесії.
+#[test]
+fn one_connection_per_volume() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (s, id, db) = create(&disk, &arena);
+    let data = bytes(1, 50_000);
+    let media = upload(&db, &data, &arena).unwrap();
+    let k = key(&arena, 7);
+    assert_eq!(
+        s.open_database(id, &k, &arena).unwrap_err(),
+        StoreError::AlreadyOpen
+    );
+    db.close_for_lock().unwrap();
+    // Невдале відкриття місця не тримає.
+    assert_eq!(
+        s.open_database(id, &key(&arena, 8), &arena).unwrap_err(),
+        StoreError::Unauthentic
+    );
+    drop(s.open_database(id, &k, &arena).unwrap());
+    let db = s.open_database(id, &k, &arena).unwrap().finish().unwrap();
+    assert!(download(&db, media, &arena).unwrap() == data);
+    upload(&db, &data, &arena).unwrap();
+    lock(s, db);
+}
+
+/// Смуга повна: SQLite відкочує транзакцію, а база й контейнер працюють далі.
+#[test]
+fn full_lane_is_survivable() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (s, _, db) = create(&disk, &arena);
+    db.conn().execute_batch("CREATE TABLE t (v BLOB)").unwrap();
+    let mut kept = 0i64;
+    let error = loop {
+        match db
+            .conn()
+            .execute("INSERT INTO t VALUES (zeroblob(1000000))", [])
+        {
+            Ok(_) => kept += 1,
+            Err(e) => break StoreError::from(e),
+        }
+    };
+    let full = StoreError::Sqlite {
+        extended: rusqlite::ffi::SQLITE_FULL,
+    };
+    assert_eq!(error, full);
+    assert!(kept > 5, "{kept}");
+    drop((db, s));
+    let (s, db) = reopen(&disk, &arena);
+    let count = || -> i64 {
+        db.conn()
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count(), kept);
+    // Частинами: `secure_delete` веде кожну звільнену сторінку через журнал, а росту йому нема.
+    for n in 1..=kept {
+        db.conn()
+            .execute("DELETE FROM t WHERE rowid = ?1", params![n])
+            .unwrap();
+    }
+    db.check_integrity().unwrap();
+    lock(s, db);
 }
 
 /// Збій живлення під справжньою SQLite: закомічене ціле, медіа — готові або без сліду.
@@ -363,6 +495,17 @@ fn power_loss_under_sqlite() {
             })
             .unwrap();
         assert_eq!(ready, rows(&db));
+        let ids = db
+            .conn()
+            .prepare("SELECT id FROM media")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<i64>, _>>()
+            .unwrap();
+        for id in ids {
+            download(&db, MediaId::from_raw(id), &arena).unwrap();
+        }
         if at >= kept_at {
             assert!(download(&db, kept_id, &arena).unwrap() == kept);
         }
@@ -377,6 +520,31 @@ fn power_loss_under_sqlite() {
             })
             .unwrap();
         assert!(count == max && count >= floor, "{count} {max} < {floor}");
+        // Другий збій, посеред першого ж запису після відновлення: підтверджене лишається.
+        if at % 11 == 0 {
+            drop((db, _s));
+            let again = broken.image();
+            broken.0.lock().unwrap().log.clear();
+            let (s, db) = reopen(&broken, &arena);
+            db.conn()
+                .execute("INSERT INTO t VALUES (?1, x'00')", params![count + 1])
+                .unwrap();
+            drop((db, s));
+            let log = broken.0.lock().unwrap().log.clone();
+            let mut second = Crashes::new(again, log);
+            loop {
+                let disk = Disk::of(second.crash(Fate::LastTorn));
+                let (_s, db) = reopen(&disk, &arena);
+                let now: i64 = db
+                    .conn()
+                    .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+                    .unwrap();
+                assert!(now >= count, "at {at}: {now} rows of {count}");
+                if !second.advance() {
+                    break;
+                }
+            }
+        }
     }
 }
 

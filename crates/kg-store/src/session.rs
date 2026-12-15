@@ -34,8 +34,18 @@ impl<D> fmt::Debug for Session<D> {
     }
 }
 
-/// `None` — закрита: бази, що пережили [`Session::close`], отримують помилку, а не ключі.
-struct Shared<D>(Mutex<Option<Container<D>>>);
+struct Shared<D>(Mutex<State<D>>);
+
+struct State<D> {
+    /// `None` — закрита: бази, що пережили [`Session::close`], отримують помилку, а не ключі.
+    container: Option<Container<D>>,
+    /// Томи, чию базу зараз відкрито. Замків у VFS немає, тож друге з'єднання зі своїм індексом
+    /// журналу мовчки зіпсувало б базу.
+    open: Vec<VolumeId>,
+    /// Томи, чиї медіа вже оголошено. Далі карту веде сама сесія: повторне оголошення після
+    /// закриття бази зіткнулося б саме з собою.
+    claimed: Vec<VolumeId>,
+}
 
 impl<D: Device> Shared<D> {
     fn with<T>(
@@ -45,7 +55,7 @@ impl<D: Device> Shared<D> {
         // Отруєний м'ютекс — паніка посеред операції: стан невідомий, як і після збою запису.
         let closed = StoreError::Container(ContainerError::Poisoned);
         let mut guard = self.0.lock().map_err(|_| closed)?;
-        f(guard.as_mut().ok_or(closed)?)
+        f(guard.container.as_mut().ok_or(closed)?)
     }
 }
 
@@ -54,7 +64,11 @@ impl<D: Device + Send + 'static> Session<D> {
     #[must_use]
     pub fn new(container: Container<D>) -> Self {
         Self {
-            shared: Arc::new(Shared(Mutex::new(Some(container)))),
+            shared: Arc::new(Shared(Mutex::new(State {
+                container: Some(container),
+                open: Vec::new(),
+                claimed: Vec::new(),
+            }))),
         }
     }
 
@@ -129,7 +143,8 @@ impl<D: Device + Send + 'static> Session<D> {
     /// профілю цього й досить — [`Opening`] можна просто кинути.
     ///
     /// # Errors
-    /// [`StoreError::Unauthentic`], [`StoreError::NewerSchema`], [`StoreError::Build`];
+    /// [`StoreError::AlreadyOpen`] — попередню ще не закрито; [`StoreError::Unauthentic`],
+    /// [`StoreError::NewerSchema`], [`StoreError::Build`];
     /// [`ContainerError::Overlap`] — рядки медіа не складаються.
     pub fn open_database(
         &self,
@@ -137,12 +152,14 @@ impl<D: Device + Send + 'static> Session<D> {
         k_db: &SecretArray<32>,
         arena: &Arena,
     ) -> Result<Opening, StoreError> {
-        let space = Arc::new(Volume {
-            shared: Arc::clone(&self.shared),
-            id,
-        });
+        let space = Arc::new(Volume::new(&self.shared, id)?);
         let mount = Mount::new(space.clone()).map_err(|_| StoreError::Vfs)?;
         db::open_mounted(mount, space, k_db, arena)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn free_blocks(&self) -> u32 {
+        self.shared.with(|c| Ok(c.free_blocks())).unwrap_or(0)
     }
 
     /// Закриває контейнер і стирає ключі томів — і тоді, коли повертає помилку. Бази мусять
@@ -153,10 +170,10 @@ impl<D: Device + Send + 'static> Session<D> {
     pub fn close(self) -> Result<(), StoreError> {
         let closed = StoreError::Container(ContainerError::Poisoned);
         let container = match self.shared.0.lock() {
-            Ok(mut guard) => guard.take(),
+            Ok(mut guard) => guard.container.take(),
             Err(broken) => {
                 // Незаписане вже не врятувати, а ключі стерти треба.
-                drop(broken.into_inner().take());
+                drop(broken.into_inner().container.take());
                 return Err(closed);
             }
         };
@@ -168,6 +185,7 @@ impl<D: Device + Send + 'static> Session<D> {
 pub(crate) trait MediaSpace: Send + Sync {
     /// Сторінок у базовому журналі.
     fn wal_base(&self) -> Result<u32, StoreError>;
+    /// Оголошує медіа тома; удруге за сесію — нічого не робить.
     fn claim(&self, extents: &[Extent]) -> Result<(), StoreError>;
     fn alloc(&self, blocks: u32, max_extents: usize) -> Result<Vec<Extent>, StoreError>;
     fn write(&self, extents: &[Extent], first: u32, data: &[Page]) -> Result<(), StoreError>;
@@ -183,12 +201,48 @@ struct Volume<D> {
     id: VolumeId,
 }
 
+impl<D> Volume<D> {
+    /// Позначає базу тома відкритою — до `Drop`, тобто доки живе хоч одне з'єднання з нею.
+    fn new(shared: &Arc<Shared<D>>, id: VolumeId) -> Result<Self, StoreError> {
+        let mut state = shared.0.lock().map_err(|_| ContainerError::Poisoned)?;
+        if state.open.contains(&id) {
+            return Err(StoreError::AlreadyOpen);
+        }
+        state.open.push(id);
+        drop(state);
+        Ok(Self {
+            shared: Arc::clone(shared),
+            id,
+        })
+    }
+}
+
+impl<D> Drop for Volume<D> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.shared.0.lock() {
+            state.open.retain(|id| *id != self.id);
+        }
+    }
+}
+
 impl<D: Device + Send> MediaSpace for Volume<D> {
     fn wal_base(&self) -> Result<u32, StoreError> {
         self.shared.with(|c| Ok(c.wal_base()))
     }
     fn claim(&self, extents: &[Extent]) -> Result<(), StoreError> {
-        self.shared.with(|c| c.claim(extents))
+        let closed = StoreError::Container(ContainerError::Poisoned);
+        let mut guard = self.shared.0.lock().map_err(|_| closed)?;
+        let state = &mut *guard;
+        if state.claimed.contains(&self.id) {
+            return Ok(());
+        }
+        let container = state.container.as_mut().ok_or(closed)?;
+        // Без медіа й оголошувати нічого: дозвіл на розміщення лишається, яким був.
+        if !extents.is_empty() {
+            container.claim(extents)?;
+        }
+        state.claimed.push(self.id);
+        Ok(())
     }
     fn alloc(&self, blocks: u32, max_extents: usize) -> Result<Vec<Extent>, StoreError> {
         self.shared.with(|c| c.alloc(blocks, max_extents))

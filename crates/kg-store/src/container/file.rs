@@ -1,14 +1,21 @@
 //! Пристрій-файл. Лише `std`: файл відкриває платформа (на Linux — `kg-platform-linux`, через
 //! дескриптор каталогу), а сюди він приходить уже перевіреним.
 
+use std::fmt;
 use std::fs::File;
 use std::io;
 
 use super::{Device, DeviceError, DeviceOp};
 
 /// Контейнер у файлі.
-#[derive(Debug)]
 pub struct FileDevice(File);
+
+// `Debug` у `File` друкує шлях, а в ньому — ім'я користувача (інваріант 8).
+impl fmt::Debug for FileDevice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FileDevice(..)")
+    }
+}
 
 impl FileDevice {
     /// Файл мусить бути відкритий на читання й запис, без дозапису (`O_APPEND`).

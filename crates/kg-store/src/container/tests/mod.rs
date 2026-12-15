@@ -91,7 +91,7 @@ fn whose(number: u64) -> (Lane, u32) {
 }
 
 /// Блоки смуги, які відкриваються ключем `mk` як дані.
-fn readable(image: &Image, k: u8, mk: &[u8; 32], arena: &Arena) -> BTreeSet<u32> {
+pub(crate) fn readable(image: &Image, k: u8, mk: &[u8; 32], arena: &Arena) -> BTreeSet<u32> {
     let mut places = Places::new(&SEED, lane(k), arena, 8).unwrap();
     (0..lane(k).blocks(MIN_GROUPS) as u32)
         .filter(|i| {

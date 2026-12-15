@@ -16,8 +16,7 @@
 //!
 //! Помилки — коди: тексту звідси не виходить (інваріант 8).
 
-#![allow(unsafe_code)]
-
+#[allow(unsafe_code)]
 mod shim;
 #[cfg(test)]
 mod tests;

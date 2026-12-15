@@ -87,6 +87,8 @@ pub enum StoreError {
     /// Криптографія: значення простору імен задовге чи не відкрилось цим ключем у цьому
     /// просторі; ОС не дала випадкових байтів.
     Crypto(CryptoError),
+    /// Базу цього тома вже відкрито.
+    AlreadyOpen,
     /// База відкрилась, але її вміст пошкоджено.
     Corrupt,
     /// SQLite не прийняла VFS контейнера.
@@ -113,6 +115,7 @@ impl fmt::Display for StoreError {
             Self::SecMem(e) => e.fmt(f),
             Self::NoNamespaceKey => f.write_str("no key for the namespace"),
             Self::Crypto(e) => write!(f, "cryptography: {e}"),
+            Self::AlreadyOpen => f.write_str("database is already open"),
             Self::Corrupt => f.write_str("database is corrupt"),
             Self::Vfs => f.write_str("sqlite refused the container vfs"),
             Self::NoMedia => f.write_str("no such media"),

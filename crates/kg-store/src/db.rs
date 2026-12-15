@@ -55,6 +55,7 @@ impl fmt::Debug for CloseError {
 /// ще не було. Кинута — просто закривається.
 pub struct Opening {
     db: Database,
+    new: bool,
 }
 
 impl fmt::Debug for Opening {
@@ -64,6 +65,14 @@ impl fmt::Debug for Opening {
 }
 
 impl Opening {
+    /// Чи том іще без бази: щойно створений або створення обірвалось. Для тома, який уже
+    /// працював, це ознака підміненого чи відкоченого файла — вирішує викликач (`AUDIT.md`
+    /// S26).
+    #[must_use]
+    pub const fn is_new(&self) -> bool {
+        self.new
+    }
+
     /// Доводить базу до роботи: прагми, міграції, доробка обірваних медіа. Кликати після
     /// [`Session::allow_alloc`](crate::Session::allow_alloc): тут уже пишуть.
     ///
@@ -72,6 +81,9 @@ impl Opening {
     pub fn finish(self) -> Result<Database, StoreError> {
         let mut db = self.db;
         use_wal(&db.conn)?;
+        if db.space.is_some() && !self.new {
+            settle_wal(&db.conn)?;
+        }
         if let Some(space) = &db.space {
             // Контрольна точка — щонайпізніше на половині базового журналу: тоді він не росте, а
             // місця їй досить.
@@ -116,6 +128,7 @@ pub(crate) fn open_mounted(
         _mount: Some(mount),
     };
     unlock(&db.conn, k_db, arena)?;
+    let mut media = Vec::new();
     if empty {
         // Перша сторінка пишеться ще не через WAL, а файла `-journal` VFS не дає.
         let mode: String = db
@@ -132,10 +145,11 @@ pub(crate) fn open_mounted(
             return Err(StoreError::NewerSchema);
         }
         if version >= crate::media::SINCE {
-            db.space()?.claim(&db.media_extents()?)?;
+            media = db.media_extents()?;
         }
     }
-    Ok(Opening { db })
+    db.space()?.claim(&media)?;
+    Ok(Opening { db, new: empty })
 }
 
 fn flags(create: bool) -> OpenFlags {
@@ -275,6 +289,26 @@ fn protect(conn: &Connection) -> Result<(), StoreError> {
         Ok(())
     } else {
         Err(StoreError::Unexpected)
+    }
+}
+
+/// Зливає журнал, відновлений після збою, до першого запису в нього (`AUDIT.md` S34). Хвіст
+/// доповнення останньої транзакції міг не дійти до диска, і тоді наступна дописувала б у
+/// сторінку, де лежить кінець уже підтвердженої: обрив посеред запису забрав би обидві.
+/// Контрольна точка в журнал не пише.
+fn settle_wal(conn: &Connection) -> Result<(), StoreError> {
+    let done = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })
+        .map_err(StoreError::from);
+    match done {
+        Ok((0, 0)) => Ok(()),
+        // Місце під сторінки журналу зайнято наперед (`AUDIT.md` S35), тож сюди не дійде; а якби
+        // дійшло — краще база з ризиком другого збою, ніж жодної.
+        Err(StoreError::Sqlite { extended }) if extended == rusqlite::ffi::SQLITE_FULL => Ok(()),
+        Ok(_) => Err(StoreError::Unexpected),
+        Err(e) => Err(e),
     }
 }
 

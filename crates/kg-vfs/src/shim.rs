@@ -271,7 +271,8 @@ unsafe extern "C" fn file_size(
     ffi::SQLITE_OK
 }
 
-/// Замки не потрібні: том відкриває одне з'єднання (`EXCLUSIVE`), а процес — один (`.lock`).
+/// Замки не потрібні: процес один (`.lock`), а друге з'єднання з тим самим томом не дає
+/// викликач — `kg-store`, `Session::open_database`.
 unsafe extern "C" fn lock(_file: *mut ffi::sqlite3_file, _level: c_int) -> c_int {
     ffi::SQLITE_OK
 }
@@ -358,47 +359,42 @@ unsafe extern "C" fn full_pathname(
     ffi::SQLITE_OK
 }
 
-/// Типова VFS: сон, час і насіння генератора SQLite — її.
+/// Типова VFS: сон, час і насіння генератора SQLite — її. Лише сирий вказівник: SQLite міняє в
+/// структурах `pNext`, тож посилання на них обіцяло б зайве.
 ///
 /// # Safety
-/// `vfs` — структура з [`register`].
-unsafe fn host<'a>(
-    vfs: *mut ffi::sqlite3_vfs,
-) -> Option<(&'a ffi::sqlite3_vfs, *mut ffi::sqlite3_vfs)> {
-    // SAFETY: структура живе вічно.
-    let vfs = unsafe { vfs.as_ref() }?;
-    let host = vfs.pAppData.cast::<ffi::sqlite3_vfs>();
-    // SAFETY: типова VFS статична; SQLite змінює в ній лише pNext, якого тут не читають.
-    let methods = unsafe { host.as_ref() }?;
-    Some((methods, host))
+/// `vfs` — структура з [`register`]: вона живе вічно, а `pAppData` після реєстрації не
+/// змінюється і вказує на статичну VFS, знайдену `sqlite3_vfs_find`.
+unsafe fn host(vfs: *mut ffi::sqlite3_vfs) -> *mut ffi::sqlite3_vfs {
+    // SAFETY: за умовою функції.
+    unsafe { (*vfs).pAppData }.cast()
 }
 
 unsafe extern "C" fn randomness(vfs: *mut ffi::sqlite3_vfs, len: c_int, out: *mut c_char) -> c_int {
-    // SAFETY: vfs — наша.
-    let Some((host, own)) = (unsafe { host(vfs) }) else {
-        return 0;
-    };
+    // SAFETY: SQLite передає нашу структуру.
+    let host = unsafe { host(vfs) };
+    // SAFETY: статична VFS; методи в ній незмінні.
+    let method = unsafe { (*host).xRandomness };
     // SAFETY: її метод, її структура, а буфер — як дала SQLite.
-    host.xRandomness.map_or(0, |f| unsafe { f(own, len, out) })
+    method.map_or(0, |f| unsafe { f(host, len, out) })
 }
 
 unsafe extern "C" fn sleep(vfs: *mut ffi::sqlite3_vfs, microseconds: c_int) -> c_int {
-    // SAFETY: vfs — наша.
-    let Some((host, own)) = (unsafe { host(vfs) }) else {
-        return 0;
-    };
+    // SAFETY: SQLite передає нашу структуру.
+    let host = unsafe { host(vfs) };
+    // SAFETY: статична VFS; методи в ній незмінні.
+    let method = unsafe { (*host).xSleep };
     // SAFETY: її метод, її структура.
-    host.xSleep.map_or(0, |f| unsafe { f(own, microseconds) })
+    method.map_or(0, |f| unsafe { f(host, microseconds) })
 }
 
 unsafe extern "C" fn current_time(vfs: *mut ffi::sqlite3_vfs, out: *mut f64) -> c_int {
-    // SAFETY: vfs — наша.
-    let Some((host, own)) = (unsafe { host(vfs) }) else {
-        return ffi::SQLITE_ERROR;
-    };
+    // SAFETY: SQLite передає нашу структуру.
+    let host = unsafe { host(vfs) };
+    // SAFETY: статична VFS; методи в ній незмінні.
+    let method = unsafe { (*host).xCurrentTime };
     // SAFETY: її метод, її структура, а місце для f64 дала SQLite.
-    host.xCurrentTime
-        .map_or(ffi::SQLITE_ERROR, |f| unsafe { f(own, out) })
+    method.map_or(ffi::SQLITE_ERROR, |f| unsafe { f(host, out) })
 }
 
 unsafe extern "C" fn get_last_error(

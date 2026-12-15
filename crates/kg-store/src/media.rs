@@ -51,6 +51,8 @@ const EXTENT_LEN: usize = 8;
 const PAGE: usize = 4096;
 /// Відкритий текст загорнутого FK: 6 + 8 + 32 Б, доповнені Padmé до підлоги простору імен.
 const KEY_PLAIN: usize = 64;
+/// Загорнутий FK; стільки ж вимагає `CHECK`.
+const SEALED_KEY: usize = 105;
 /// Сторінок, яких торкається один запечатаний чанк.
 const CHUNK_PAGES: usize = SEALED_CHUNK_LEN.div_ceil(PAGE) + 1;
 
@@ -104,7 +106,11 @@ impl Database {
         rng.fill(&mut id)?;
         let id = (i64::from_le_bytes(id) & i64::MAX).max(1);
         let mut tag = [0u8; NS_NAME_TAG_LEN];
-        let mut key = vec![0u8; ns_sealed_len(id.to_le_bytes().len(), 32)?];
+        // В арені: FK шифрується на місці, тож мить лежить тут відкрито (інваріант 3).
+        let mut key = arena.array::<SEALED_KEY>()?;
+        if ns_sealed_len(id.to_le_bytes().len(), 32)? != SEALED_KEY {
+            return Err(StoreError::Unexpected);
+        }
         seal_ns_value(
             k_media,
             Namespace::MEDIA_KEYS,
@@ -112,7 +118,7 @@ impl Database {
             fk.expose(),
             rng,
             &mut tag,
-            &mut key,
+            key.expose_mut(),
         )?;
         let extents = space.alloc(pages, MAX_EXTENTS)?;
         let row = self
@@ -123,13 +129,17 @@ impl Database {
             )
             .and_then(|mut s| {
                 let size = i64::try_from(size).unwrap_or(i64::MAX);
-                s.execute(params![id, WRITING, size, key, encode(&extents)])
+                s.execute(params![
+                    id,
+                    WRITING,
+                    size,
+                    key.expose().as_slice(),
+                    encode(&extents)
+                ])
             });
-        if let Err(e) = row {
-            // У блоках іще старий шум: лише повернути в карту.
-            let _ = space.release(&extents);
-            return Err(e.into());
-        }
+        // Не вийшло — блоки зайняті до наступного відкриття: кадр коміту міг лишитись у журналі
+        // й після відкоту, і тоді відновлений рядок претендував би на них (`AUDIT.md` S33).
+        row?;
         let mut upload = MediaUpload {
             db: self,
             id: MediaId(id),
@@ -359,7 +369,8 @@ impl Drop for MediaUpload<'_> {
     fn drop(&mut self) {
         if !self.done {
             // Не вийшло — рядок «пишеться» лишився, і стирання доробить наступне відкриття.
-            let _ = self.db.erase_marked(self.id);
+            // Позначка потрібна й тут: `finish` міг не дізнатись, що «готове» вже в журналі.
+            let _ = self.db.delete_media(self.id);
         }
     }
 }

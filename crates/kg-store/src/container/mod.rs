@@ -729,6 +729,11 @@ impl<D: Device> Container<D> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn free_blocks(&self) -> u32 {
+        self.map.free_blocks()
+    }
+
     /// Скільки сторінок має базовий журнал: від цього залежить частота контрольних точок.
     pub(crate) fn wal_base(&self) -> u32 {
         wal_base(self.map.blocks())
