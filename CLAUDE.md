@@ -76,12 +76,12 @@
 - Перевірки кроку 4: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `cargo audit`, `cargo vet --locked`; у `app/` — `dart format --output=none --set-exit-if-changed .`, `flutter analyze`, `flutter test`; `python3 scripts/check-agent-docs.py`. Перелік тримає `.claude/agents/verifier.md`.
 - Міст: змінив API `kg-bridge` — `flutter_rust_bridge_codegen generate`; згенероване комітиться разом зі зміною.
 - Linux: застосунок — нативний Wayland, без XWayland (`hyprctl clients` → `xwayland: 0`); IME — fcitx5. Android: `adb` — з пакета `android-tools`; `ANDROID_HOME` указує на `~/Android/Sdk`, але SDK там немає — SDK, NDK і емулятор ставимо у фазі 4. Windows 11 — окремий ПК; тут лише CI.
-- Сесію Claude Code запускай із кореня: заборони `.claude/settings.json` (force push, push у `main`, публікація, читання секретів) діють лише звідти.
+- Сесію запускай із кореня: заборони `.claude/settings.json` (force push, push у `main`, публікація, секрети) діють звідти.
 
 ## Секрети
 
 - `api_id` і `api_hash` Telegram — у `.secrets/telegram.env` (поза git); у CI — секрети `KILOGRAM_API_ID`, `KILOGRAM_API_HASH`; у збірку потрапляють змінними середовища під час компіляції. Ключі підпису (Android `*.jks` і `key.properties`, Windows `*.pfx`), токен бота технічного чату — так само поза git.
-- Не читай і не виводь їх: заборони в `.claude/settings.json` — страховка, а не межа. У чат, коміти, логи й звіти вони не потрапляють ніколи.
+- Не читай і не виводь їх: заборони в settings — страховка, а не межа. У чат, коміти, логи й звіти вони не потрапляють ніколи.
 
 ## graphify
 
@@ -110,6 +110,7 @@
 | 8 | У `pre_exec` — лише syscalls | `platform/kg-platform-linux` |
 | 9 | Ключ бази — `key()`, помилки без тексту | `store/kg-store` |
 | 10 | Звільнений блок — шум до коміту; збій запису — отруєння | `store/kg-store` |
+| 11 | Лічильник — до Argon2id, заголовок — останнім, відмова — без подробиць | `vault/kg-vault` |
 
 ## Пастки
 
@@ -119,7 +120,7 @@
 
 ## Великі задачі
 
-- Перш ніж братися за велику чи складну задачу — спершу запитай власника про реалізацію, а код пиши після відповідей.
+- Велика чи складна задача — спершу питання власнику, код — після відповідей.
 - Велика — нова фіча (крім невеликої в одному крейті), зміна в кількох крейтах чи на межі Rust↔Dart, формат сховища, криптографія, API плагінів чи формат дизайну, нова платформа, рефакторинг на багато файлів, або коли задачу можна зробити кількома суттєво різними способами.
 - Варіанти готує `architect`, власника питає основна сесія, і лише про те, що з коду не вирішити. Рекомендований варіант — позначений.
 - Дрібний фікс чи задача з однозначною реалізацією — без питань, одразу роби.
@@ -146,7 +147,7 @@
 
 ## Стиль
 
-- Rust: `cargo fmt` з `rustfmt.toml` обов'язковий. `cargo clippy --workspace --all-targets -- -D warnings`. `unwrap` і `expect` поза тестами заборонені лінтом. Помилки — `thiserror` у бібліотеках.
+- Rust: `cargo fmt` з `rustfmt.toml` обов'язковий. `unwrap` і `expect` поза тестами заборонені лінтом. Помилки — власні enum без тексту ОС і бібліотек, `Display` вручну.
 - `#![forbid(unsafe_code)]` у кожному крейті, крім списку: `kg-secmem`, `kg-vfs`, `kg-platform-linux`, `kg-platform-android`, `kg-platform-windows`, `kg-plugin` (лише `Module::deserialize` власного кешу), `kg-bridge` (згенерований код FRB); форки в `third_party/` — за upstream, аудит наш. Змінити список — ризиковий клас. Кожен `unsafe` — з коментарем `// SAFETY:`, що каже, чому інваріант тримається.
 - Dart: `dart format`, `flutter analyze` без попереджень, суворий `analysis_options.yaml`. У Dart — лише UI; логіка й дані — у Rust.
 - Коментарі українською, про *чому*, а не *що*. Дата, яку бачить людина, — `DD/MM/YYYY`; машинні формати — ISO 8601.

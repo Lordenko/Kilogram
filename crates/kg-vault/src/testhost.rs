@@ -1,0 +1,367 @@
+//! Платформа в пам'яті зі збоєм живлення на будь-якому кроці: файли й контейнер — один журнал, тож
+//! видно саме порядок між ними. Обірвані записи всередині контейнера перевіряє `kg-store`.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use kg_crypto::{Argon2Params, BLOCK_LEN, CryptoError, Entropy, HEADER_LEN};
+use kg_platform::{
+    BootTime, HardwareKey, HardwareKeyError, PASSWORD_HASH_LEN, PEPPER_LEN, PepperKind,
+};
+use kg_secmem::Arena;
+use kg_store::{Device, DeviceError, DeviceOp, StoreError};
+
+use crate::{Host, HostError, NewPassword, Password, SmallFile, Vault, VaultError};
+
+type Block = [u8; BLOCK_LEN];
+
+pub(crate) struct Rng(pub(crate) u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+impl Entropy for Rng {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
+        for chunk in out.chunks_mut(8) {
+            let bytes = self.next().to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+/// Блоки, яких не писали, — шум від номера: гігабайт не зберігається.
+#[derive(Clone, Default)]
+pub(crate) struct Image {
+    blocks: HashMap<u64, Arc<Block>>,
+    pub(crate) len: u64,
+}
+
+impl Image {
+    fn block(&self, number: u64) -> Arc<Block> {
+        self.blocks.get(&number).cloned().unwrap_or_else(|| {
+            let mut block = [0; BLOCK_LEN];
+            Rng(!number).fill(&mut block).unwrap();
+            Arc::new(block)
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct World {
+    pub(crate) header: Option<Vec<u8>>,
+    pub(crate) attempts: Option<Vec<u8>>,
+    pub(crate) container: Option<Image>,
+    /// Несинхронізовані записи: номер і що там було.
+    pending: Vec<(u64, Option<Arc<Block>>)>,
+    pub(crate) steps: usize,
+    /// Крок, на якому зникає живлення; далі не вдається нічого.
+    pub(crate) fail_at: Option<usize>,
+    pub(crate) time: BootTime,
+    pub(crate) pepper: PepperKind,
+    pub(crate) hardware_fails: bool,
+    pub(crate) attempts_unreadable: bool,
+    seed: u64,
+}
+
+impl World {
+    fn tick(&mut self) -> bool {
+        let alive = self.fail_at.is_none_or(|at| self.steps < at);
+        self.steps += 1;
+        alive
+    }
+
+    /// Живлення повернулось. `keep` — усе несинхронізоване дійшло; інакше — ніщо.
+    pub(crate) fn reboot(&mut self, keep: bool) {
+        let pending = std::mem::take(&mut self.pending);
+        if let Some(image) = self.container.as_mut().filter(|_| !keep) {
+            for (number, old) in pending.into_iter().rev() {
+                match old {
+                    Some(old) => image.blocks.insert(number, old),
+                    None => image.blocks.remove(&number),
+                };
+            }
+        }
+        self.fail_at = None;
+        self.time.boot[0] += 1;
+        self.time.millis = 1000;
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TestHost(Arc<Mutex<World>>);
+
+impl TestHost {
+    pub(crate) fn new(seed: u64) -> Self {
+        Self::of(World {
+            header: None,
+            attempts: None,
+            container: None,
+            pending: Vec::new(),
+            steps: 0,
+            fail_at: None,
+            time: BootTime {
+                boot: [1; 16],
+                millis: 1000,
+            },
+            pepper: PepperKind::None,
+            hardware_fails: false,
+            attempts_unreadable: false,
+            seed,
+        })
+    }
+
+    pub(crate) fn of(world: World) -> Self {
+        Self(Arc::new(Mutex::new(world)))
+    }
+
+    pub(crate) fn world(&self) -> MutexGuard<'_, World> {
+        self.0.lock().unwrap()
+    }
+
+    pub(crate) fn pass(&self, seconds: u64) {
+        self.world().time.millis += seconds * 1000;
+    }
+
+    fn file(world: &mut World, file: SmallFile) -> &mut Option<Vec<u8>> {
+        match file {
+            SmallFile::Header => &mut world.header,
+            SmallFile::Attempts => &mut world.attempts,
+        }
+    }
+}
+
+const DEAD: HostError = HostError::Os(5);
+
+impl HardwareKey for TestHost {
+    fn kind(&self) -> PepperKind {
+        self.world().pepper
+    }
+
+    fn pepper(
+        &self,
+        p: &[u8; PASSWORD_HASH_LEN],
+        out: &mut [u8; PEPPER_LEN],
+    ) -> Result<(), HardwareKeyError> {
+        if self.world().hardware_fails {
+            return Err(HardwareKeyError::Failed);
+        }
+        *out = p.map(|b| b ^ 0x5c);
+        Ok(())
+    }
+
+    fn destroy(&self) -> Result<(), HardwareKeyError> {
+        Ok(())
+    }
+}
+
+impl Host for TestHost {
+    type Device = Disk;
+
+    fn hardware_key(&self) -> &dyn HardwareKey {
+        self
+    }
+
+    fn boot_time(&self) -> Option<BootTime> {
+        Some(self.world().time)
+    }
+
+    fn entropy(&self) -> Box<dyn Entropy + Send> {
+        let mut world = self.world();
+        world.seed += 1;
+        Box::new(Rng(world.seed << 20))
+    }
+
+    fn read_small(&self, file: SmallFile, out: &mut [u8]) -> Result<bool, HostError> {
+        let mut world = self.world();
+        if file == SmallFile::Attempts && world.attempts_unreadable {
+            return Err(DEAD);
+        }
+        let Some(bytes) = Self::file(&mut world, file) else {
+            return Ok(false);
+        };
+        if bytes.len() != out.len() {
+            return Err(HostError::WrongLength);
+        }
+        out.copy_from_slice(bytes);
+        Ok(true)
+    }
+
+    fn replace_header(&self, bytes: &[u8; HEADER_LEN]) -> Result<bool, HostError> {
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(DEAD);
+        }
+        world.header = Some(bytes.to_vec());
+        Ok(true)
+    }
+
+    fn replace_attempts(&self, bytes: &[u8]) -> Result<(), HostError> {
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(DEAD);
+        }
+        world.attempts = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    fn create_container(
+        &self,
+        fill: &mut dyn FnMut(&mut Disk) -> Result<(), StoreError>,
+    ) -> Result<(), VaultError> {
+        if self.world().container.is_some() {
+            return Err(HostError::Exists.into());
+        }
+        // Справжнє наповнення — гігабайт шуму, і його перевіряють `kg-store` і `tests/linux.rs`.
+        let _ = fill;
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(DEAD.into());
+        }
+        world.container = Some(Image {
+            len: kg_crypto::container_len(kg_crypto::MIN_GROUPS).unwrap(),
+            ..Image::default()
+        });
+        Ok(())
+    }
+
+    fn open_container(&self) -> Result<Option<Disk>, HostError> {
+        let exists = self.world().container.is_some();
+        Ok(exists.then(|| Disk(Arc::clone(&self.0))))
+    }
+
+    fn remove_container(&self) -> Result<(), HostError> {
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(DEAD);
+        }
+        world.container = None;
+        world.pending.clear();
+        Ok(())
+    }
+}
+
+pub(crate) struct Disk(Arc<Mutex<World>>);
+
+impl Disk {
+    fn world(&self) -> MutexGuard<'_, World> {
+        self.0.lock().unwrap()
+    }
+}
+
+const fn dead(op: DeviceOp) -> DeviceError {
+    DeviceError { op, code: 5 }
+}
+
+impl Device for Disk {
+    fn size(&self) -> Result<u64, DeviceError> {
+        let world = self.world();
+        let image = world.container.as_ref().ok_or(dead(DeviceOp::Size))?;
+        Ok(image.len)
+    }
+
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<(), DeviceError> {
+        let world = self.world();
+        let image = world.container.as_ref().ok_or(dead(DeviceOp::Read))?;
+        out.copy_from_slice(&*image.block(offset / BLOCK_LEN as u64));
+        Ok(())
+    }
+
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), DeviceError> {
+        let mut world = self.world();
+        let (blocks, rest) = data.as_chunks::<BLOCK_LEN>();
+        assert!(rest.is_empty());
+        for (number, block) in (offset / BLOCK_LEN as u64..).zip(blocks) {
+            if !world.tick() {
+                return Err(dead(DeviceOp::Write));
+            }
+            let image = world.container.as_mut().ok_or(dead(DeviceOp::Write))?;
+            let old = image.blocks.insert(number, Arc::new(*block));
+            world.pending.push((number, old));
+        }
+        Ok(())
+    }
+
+    fn sync(&mut self) -> Result<(), DeviceError> {
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(dead(DeviceOp::Sync));
+        }
+        world.pending.clear();
+        Ok(())
+    }
+
+    fn set_len(&mut self, len: u64) -> Result<(), DeviceError> {
+        let _ = len;
+        Err(dead(DeviceOp::SetLen))
+    }
+}
+
+pub(crate) fn arena() -> Arena {
+    Arena::new(crate::ARENA_CAPACITY).unwrap()
+}
+
+pub(crate) fn vault(host: &TestHost) -> Vault<TestHost> {
+    Vault::new(host.clone(), arena())
+}
+
+/// Найлегші параметри, які приймає формат.
+pub(crate) fn params() -> Argon2Params {
+    Argon2Params::new(kg_crypto::MIN_M_KIB, 2, 1).unwrap()
+}
+
+pub(crate) fn password(input: &str) -> Password {
+    Password::new(&arena(), input).unwrap()
+}
+
+pub(crate) fn new_password(input: &str) -> NewPassword {
+    NewPassword::new(&arena(), input, PepperKind::None).unwrap()
+}
+
+/// Чи є в пам'яті процесу `masked ^ mask`. Шаблон — під XOR, щоб сам пошук не дав збігу.
+#[cfg(target_os = "linux")]
+pub(crate) fn memory_hits(masked: &[u8], mask: u8) -> Vec<String> {
+    use std::os::unix::fs::FileExt;
+
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    let mem = std::fs::File::open("/proc/self/mem").unwrap();
+    let mut chunk = vec![0u8; 1 << 20];
+    let mut hits = Vec::new();
+    for line in maps.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(range), Some(perms)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if !perms.starts_with("rw") {
+            continue;
+        }
+        let (from, to) = range.split_once('-').unwrap();
+        let hex = |s| u64::from_str_radix(s, 16).unwrap();
+        let (mut at, to) = (hex(from), hex(to));
+        while at < to {
+            let len = usize::try_from((to - at).min(chunk.len() as u64)).unwrap();
+            let buf = &mut chunk[..len];
+            if mem.read_exact_at(buf, at).is_err() {
+                break;
+            }
+            let found = buf
+                .windows(masked.len())
+                .any(|w| w.iter().zip(masked).all(|(x, m)| x ^ mask == *m));
+            if found {
+                hits.push(line.to_owned());
+            }
+            // Буфер читає й сам себе: без стирання його вміст дав би збіг.
+            buf.fill(0);
+            at += len as u64;
+        }
+    }
+    hits
+}

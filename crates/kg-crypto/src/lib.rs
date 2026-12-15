@@ -1,6 +1,7 @@
 //! Криптографія Kilogram (ARCHITECTURE.md §4–5): Argon2id, HKDF-SHA256, ChaCha20-Poly1305 і
 //! XChaCha20-Poly1305, доповнення Padmé, формат медіафайла v1, заголовок сховища v1 зі слотами,
-//! `keyring.bin`, значення просторів імен v1 і контейнер v1 (блоки, смуги, суперблок).
+//! `keyring.bin`, лічильник спроб v1, значення просторів імен v1 і контейнер v1 (блоки, смуги,
+//! суперблок).
 //!
 //! Крейт не зберігає секретів. Ключі приходять і йдуть буферами викликача (`&[u8; 32]`,
 //! `&mut [u8; 32]`), а той тримає їх в арені `kg-secmem` (інваріант 3). Тимчасові копії тут
@@ -23,6 +24,7 @@
 )]
 
 mod aead;
+mod attempts;
 mod container;
 mod entropy;
 mod error;
@@ -37,6 +39,7 @@ mod stack;
 #[cfg(test)]
 mod testutil;
 
+pub use attempts::{ATTEMPTS_LEN, Attempts};
 pub use container::{
     AnchorCopy, Anchors, BLOCK_LEN, BLOCK_PAYLOAD_LEN, BlockClass, DW_MAX_ENTRIES, DW_NONCE_LEN,
     DwEntry, DwManifest, Extent, GROUP_BLOCKS, GROUP_LEN, GROUPS_PER_GIB, Lane, MAX_GROUPS,
@@ -71,6 +74,7 @@ pub use ns::{
     ns_name_tag, ns_plain_len, ns_sealed_len, open_ns_value, parse_ns_plain, seal_ns_value,
 };
 pub use padme::padme;
+pub use stack::wipe_call_stack;
 
 /// Довжина симетричних ключів і хешу пароля.
 pub const KEY_LEN: usize = 32;

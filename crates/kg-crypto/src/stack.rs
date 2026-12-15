@@ -24,3 +24,10 @@ pub(crate) fn wipe_stack<const N: usize>() {
     area.zeroize();
     std::hint::black_box(&area);
 }
+
+/// Стирає 32 КіБ стека під кадром викликача — для чужого коду, що бачив секрет поза цим крейтом:
+/// `kg-vault` нормалізує пароль бібліотекою Unicode. Правила ті самі, що й у `wipe_stack`.
+#[inline(never)]
+pub fn wipe_call_stack() {
+    wipe_stack::<CALL_WIPE>();
+}

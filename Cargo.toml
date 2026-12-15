@@ -50,6 +50,10 @@ sha2 = { version = "=0.11.1", default-features = false, features = ["zeroize"] }
 # 1.9.1, а не 1.9.2: 1.9.1 аудитовано (mozilla), у 1.9.2 нові шляхи стирання без аудиту.
 zeroize = { version = "=1.9.1", default-features = false }
 
+# Таблиці NFC для пароля (kg-vault; вердикт dep-auditor 15/12/2026). Лише функції `char::*`, а не
+# ітератор `.nfc()`: він лишає копії пароля на стеку й у купі. Wildcard-аудит mozilla — до 23/04/2027.
+unicode-normalization = { version = "=0.1.26", default-features = false }
+
 # Крейт вмикає їх рядком `[lints] workspace = true` (це перевіряє scripts/check-agent-docs.py).
 # `unsafe_code` тут лише deny: крейт поза списком CLAUDE.md («Стиль») посилює його атрибутом
 # `#![forbid(unsafe_code)]`, а крейт зі списку дозволяє `#[allow(unsafe_code)]` на своєму модулі.
@@ -83,6 +87,10 @@ opt-level = 3
 # Тести контейнера відкривають його тисячі разів (збій живлення на кожному записі). Перевірки
 # переповнення й debug_assert лишаються: змінюється лише opt-level.
 [profile.dev.package.kg-crypto]
+opt-level = 2
+
+# Тест канарки проходить усю пам'ять процесу побайтово.
+[profile.dev.package.kg-vault]
 opt-level = 2
 
 [profile.dev.package.chacha20]

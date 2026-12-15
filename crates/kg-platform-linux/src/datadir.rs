@@ -9,15 +9,16 @@ use std::fs::DirBuilder;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustix::fs::{
-    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, Stat, fchmod, flock, fstat, fsync,
-    mkdirat, openat, renameat, unlinkat,
+    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat, fchmod, flock, fstat,
+    fsync, mkdirat, openat, renameat, renameat_with, statat, unlinkat,
 };
 use rustix::io::{Errno, read, write};
 use rustix::process::geteuid;
 
-use crate::container::CONTAINER_TEMPORARY;
+use crate::container::{CONTAINER_TEMPORARY, Overwrite, no_cow, overwrite};
 
 /// Ім'я каталогу в `XDG_DATA_HOME`. Без «Telegram» у назві (п. 2.2 умов API).
 const DIR_NAME: &str = "kilogram";
@@ -132,6 +133,11 @@ pub struct DataDir {
     pub(crate) fd: OwnedFd,
     ancestors: Ancestors,
     _lock: OwnedFd,
+    /// `fsync` каталогу не вдався. Наступний у Linux може вдатись і без запису (помилку віддають
+    /// один раз), тож чи дійшов до диска обмін імен, уже не дізнатись, і затирати старе не можна.
+    doubt: AtomicBool,
+    /// Якийсь із попередніх заголовків лишився незатертим.
+    left: AtomicBool,
 }
 
 impl DataDir {
@@ -206,16 +212,20 @@ impl DataDir {
             Errno::WOULDBLOCK => DataDirError::AlreadyRunning,
             e => e.into(),
         })?;
-        // Недописане попереднім запуском: обірваний `replace` лишає тимчасовий файл.
-        for file in [SmallFile::Header, SmallFile::Attempts] {
-            remove(&fd, file.temporary())?;
-        }
-        remove(&fd, CONTAINER_TEMPORARY)?;
-        Ok(Self {
+        let dir = Self {
             fd,
             ancestors,
             _lock: lock,
-        })
+            doubt: AtomicBool::new(false),
+            left: AtomicBool::new(false),
+        };
+        // Слід обірваної заміни. Під тимчасовим ім'ям може лежати й попередній заголовок — його
+        // слоти ще відкриваються старим паролем, — тож спершу затерти.
+        for file in [SmallFile::Header, SmallFile::Attempts] {
+            dir.wipe_and_remove(file)?;
+        }
+        remove(&dir.fd, CONTAINER_TEMPORARY)?;
+        Ok(dir)
     }
 
     /// Хто ще може писати в каталоги вище — для статусу в налаштуваннях.
@@ -257,52 +267,188 @@ impl DataDir {
         Ok(true)
     }
 
-    /// Замінює файл цілком: тимчасовий файл → `fsync` → `rename` → `fsync` каталогу. Після збою
-    /// на місці або старий вміст, або новий. Стара копія на флеші лишається: від неї захищає
-    /// лише апаратне стирання (інваріант 5).
+    /// Замінює файл цілком: тимчасовий файл → `fsync` → обмін іменами → `fsync` каталогу. Після
+    /// збою на місці або старий вміст, або новий.
+    ///
+    /// Старий заголовок затирається нулями й видаляється: його слоти відкриваються попереднім
+    /// паролем, а після стирання — паролями стертих профілів (інваріант 5). Обмін іменами, а не
+    /// `rename` поверх: старий файл лишається під тимчасовим ім'ям, і якщо затерти завадив збій,
+    /// це доробить наступний запуск. Залишку у флеші, знімках і журналі ФС це не торкається — від
+    /// нього захищає лише апаратне стирання.
+    ///
+    /// Лічильник спроб, якщо замінити не вдалося (немає місця на новий файл), пишеться поверх
+    /// наявного: інакше повний диск дарував би вільні спроби після кожного перезапуску.
     ///
     /// # Errors
     /// [`DataDirError::Os`]. Помилка останнього `fsync` означає, що новий вміст уже видно, але
     /// живлення він може не пережити: викликач повторює запис.
-    pub fn replace_small(&self, file: SmallFile, bytes: &[u8]) -> Result<(), DataDirError> {
-        remove(&self.fd, file.temporary())?;
-        let result = self.write_and_rename(file, bytes);
+    pub fn replace_small(&self, file: SmallFile, bytes: &[u8]) -> Result<Replaced, DataDirError> {
+        let result = self
+            .wipe_and_remove(file)
+            .and_then(|()| self.write_and_swap(file, bytes));
         if result.is_err() {
-            // Після rename тимчасового вже немає; до нього — прибрати. Помилка вище важливіша.
-            let _ = remove(&self.fd, file.temporary());
+            // Недописаний новий. Помилка вище важливіша.
+            let _ = self.wipe_and_remove(file);
+            if file == SmallFile::Attempts && self.write_over(file, bytes) {
+                return Ok(Replaced::OldWiped);
+            }
         }
         result
     }
 
-    fn write_and_rename(&self, file: SmallFile, bytes: &[u8]) -> Result<(), DataDirError> {
+    fn write_and_swap(&self, file: SmallFile, bytes: &[u8]) -> Result<Replaced, DataDirError> {
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mode = Mode::from_raw_mode(LOCK_MODE);
-        let fd = openat(&self.fd, file.temporary(), flags, mode)?;
-        let mut rest = bytes;
-        while !rest.is_empty() {
-            match write(&fd, rest) {
-                Ok(0) => return Err(DataDirError::Os(0)),
-                Ok(n) => rest = rest.get(n..).ok_or(DataDirError::WrongLength)?,
-                Err(Errno::INTR) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+        let (dir, name, temporary) = (&self.fd, file.name(), file.temporary());
+        let fd = openat(dir, temporary, flags, mode)?;
+        no_cow(&fd);
+        write_all(&fd, bytes)?;
         fsync(&fd)?;
-        renameat(&self.fd, file.temporary(), &self.fd, file.name())?;
-        fsync(&self.fd)?;
-        Ok(())
+        if file == SmallFile::Attempts {
+            // Старий лічильник нічого не відкриває.
+            renameat(dir, temporary, dir, name)?;
+            self.sync()?;
+            return Ok(Replaced::OldWiped);
+        }
+        match renameat_with(dir, temporary, dir, name, RenameFlags::EXCHANGE) {
+            Ok(()) => self.wipe_and_remove(file)?,
+            // Міняти нема з чим — файла ще не було.
+            Err(Errno::NOENT) => {
+                renameat(dir, temporary, dir, name)?;
+                self.sync()?;
+            }
+            // NFS, частина FUSE й старі ZFS обміну не знають: старий — через дескриптор.
+            Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => self.swap_without_exchange(file)?,
+            Err(e) => return Err(e.into()),
+        }
+        Ok(self.replaced())
     }
 
-    /// Видаляє файл, якщо він є, і фіксує це на диску.
+    /// Запасний шлях: збій між `rename` і затиранням лишає старий вміст у вільних блоках.
+    fn swap_without_exchange(&self, file: SmallFile) -> Result<(), DataDirError> {
+        let old = open_to_wipe(&self.fd, file.name());
+        renameat(&self.fd, file.temporary(), &self.fd, file.name())?;
+        let synced = self.sync();
+        self.wipe(file, old);
+        synced
+    }
+
+    /// Пише поверх наявного файла тієї самої довжини. Обірваний запис не розбереться, і це для
+    /// лічильника — затримка, а не вільні спроби.
+    fn write_over(&self, file: SmallFile, bytes: &[u8]) -> bool {
+        let same = |fd: &OwnedFd| {
+            fstat(fd).is_ok_and(|s| usize::try_from(s.st_size).is_ok_and(|n| n == bytes.len()))
+        };
+        open_to_wipe(&self.fd, file.name())
+            .filter(same)
+            .is_some_and(|fd| write_all(&fd, bytes).is_ok() && fsync(&fd).is_ok())
+    }
+
+    /// Затирає й видаляє файл, якщо він є, і фіксує це на диску. Спершу — під тимчасове ім'я:
+    /// після збою посередині файла вже немає, а рештки затре наступний запуск.
     ///
     /// # Errors
     /// [`DataDirError::Os`].
-    pub fn remove_small(&self, file: SmallFile) -> Result<(), DataDirError> {
-        remove(&self.fd, file.name())?;
-        fsync(&self.fd)?;
-        Ok(())
+    pub fn remove_small(&self, file: SmallFile) -> Result<Replaced, DataDirError> {
+        self.wipe_and_remove(file)?;
+        match renameat(&self.fd, file.name(), &self.fd, file.temporary()) {
+            Ok(()) => self.wipe_and_remove(file)?,
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(self.replaced())
     }
+
+    /// Затирає тимчасовий файл нулями й видаляє його. Немає файла — нічого й робити.
+    ///
+    /// Каталог синхронізується **до** затирання, і без цього воно не починається: обмін іменами
+    /// міг статись, але ще не дійти до диска. Тоді після збою живлення ім'я `header` вказувало б
+    /// на затертий файл, а іншого заголовка немає. Тому після невдалого `fsync` файл лише
+    /// видаляється.
+    fn wipe_and_remove(&self, file: SmallFile) -> Result<(), DataDirError> {
+        let (dir, name) = (&self.fd, file.temporary());
+        if matches!(
+            statat(dir, name, AtFlags::SYMLINK_NOFOLLOW),
+            Err(Errno::NOENT)
+        ) {
+            return Ok(());
+        }
+        let synced = self.sync();
+        self.wipe(file, open_to_wipe(dir, name));
+        remove(dir, name)?;
+        synced?;
+        self.sync()
+    }
+
+    fn wipe(&self, file: SmallFile, old: Option<OwnedFd>) {
+        let wiped = !self.doubt.load(Ordering::Relaxed) && old.is_some_and(|old| wipe(&old));
+        if !wiped && file == SmallFile::Header {
+            self.left.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn sync(&self) -> Result<(), DataDirError> {
+        fsync(&self.fd).map_err(|e| {
+            self.doubt.store(true, Ordering::Relaxed);
+            e.into()
+        })
+    }
+
+    fn replaced(&self) -> Replaced {
+        if self.left.load(Ordering::Relaxed) {
+            Replaced::OldLeft
+        } else {
+            Replaced::OldWiped
+        }
+    }
+}
+
+/// Що сталося зі старими заголовками — не лише з останнім: розблокування переписує заголовок, і
+/// незатерта копія з чинним тоді паролем пережила б його зміну. Діє, доки живе [`DataDir`]: про
+/// копії з минулих запусків не дізнатись.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Replaced {
+    /// Усі затерті на місці або їх не було.
+    OldWiped,
+    /// Якийсь затерти не вдалося, чи файлова система пише нулі в нове місце: він лишився у
+    /// вільних блоках.
+    OldLeft,
+}
+
+/// Більше не буває: найбільший малий файл — заголовок, 4 КіБ. Підкладений під тимчасове ім'я
+/// великий файл не затримає запуск.
+const WIPE_MAX: usize = 4096;
+
+/// Звичайний файл на запис; посилання, FIFO чи каталог — `None`.
+fn open_to_wipe(dir: &OwnedFd, name: &str) -> Option<OwnedFd> {
+    let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let fd = openat(dir, name, flags, Mode::empty()).ok()?;
+    let stat = fstat(&fd).ok()?;
+    (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile).then_some(fd)
+}
+
+/// Нулі поверх вмісту, на місці, і `fsync`. `false` — чи то збій, чи то файлова система кладе їх
+/// в інше місце.
+fn wipe(fd: &OwnedFd) -> bool {
+    let len = fstat(fd).map_or(0, |stat| usize::try_from(stat.st_size).unwrap_or(0));
+    let zeros = [0u8; WIPE_MAX];
+    let done = write_all(fd, zeros.get(..len.min(WIPE_MAX)).unwrap_or(&zeros));
+    let reached = done.is_ok() && fsync(fd).is_ok() && len <= WIPE_MAX;
+    reached && overwrite(fd) == Ok(Overwrite::InPlace)
+}
+
+fn write_all(fd: &OwnedFd, mut rest: &[u8]) -> Result<(), DataDirError> {
+    while !rest.is_empty() {
+        match write(fd, rest) {
+            Ok(0) => return Err(DataDirError::Os(0)),
+            Ok(n) => rest = rest.get(n..).ok_or(DataDirError::WrongLength)?,
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn remove(dir: &OwnedFd, name: &str) -> Result<(), DataDirError> {
@@ -547,12 +693,12 @@ pub(crate) mod tests {
         let path = s.0.join(DIR_NAME);
         let mut out = [0u8; 4096];
         assert_eq!(dir.read_small(SmallFile::Header, &mut out), Ok(false));
-        dir.replace_small(SmallFile::Header, &[1; 4096]).unwrap();
+        let _ = dir.replace_small(SmallFile::Header, &[1; 4096]).unwrap();
         let first = fs::metadata(path.join("header")).unwrap();
         assert_eq!(first.mode() & 0o777, 0o600);
         // Залишок обірваного запису не заважає.
         fs::write(path.join(".header.new"), b"torn").unwrap();
-        dir.replace_small(SmallFile::Header, &[2; 4096]).unwrap();
+        let _ = dir.replace_small(SmallFile::Header, &[2; 4096]).unwrap();
         assert_eq!(dir.read_small(SmallFile::Header, &mut out), Ok(true));
         assert_eq!(out, [2; 4096]);
         assert!(!path.join(".header.new").exists());
@@ -560,9 +706,90 @@ pub(crate) mod tests {
             dir.read_small(SmallFile::Header, &mut [0; 4095]),
             Err(DataDirError::WrongLength)
         );
-        dir.remove_small(SmallFile::Header).unwrap();
-        dir.remove_small(SmallFile::Header).unwrap();
+        let _ = dir.remove_small(SmallFile::Header).unwrap();
+        let _ = dir.remove_small(SmallFile::Header).unwrap();
         assert_eq!(dir.read_small(SmallFile::Header, &mut out), Ok(false));
+    }
+
+    /// Друге ім'я показує, що сталося з блоками файла після заміни.
+    #[test]
+    fn replaced_and_removed_headers_are_wiped() {
+        let s = Scratch::new();
+        let dir = DataDir::open_in(&s.0).unwrap();
+        let path = s.0.join(DIR_NAME);
+        let header = path.join("header");
+        let keep = |name: &str| {
+            let kept = s.0.join(name);
+            fs::hard_link(&header, &kept).unwrap();
+            kept
+        };
+        let replace = |byte| dir.replace_small(SmallFile::Header, &[byte; 4096]);
+        assert_eq!(replace(1), Ok(Replaced::OldWiped));
+        let first = keep("first");
+        assert_eq!(replace(2), Ok(Replaced::OldWiped));
+        assert_eq!(fs::read(&first).unwrap(), [0; 4096]);
+        assert_eq!(fs::read(&header).unwrap(), [2; 4096]);
+
+        // Файлова система без обміну іменами.
+        let second = keep("second");
+        fs::write(path.join(".header.new"), [3; 4096]).unwrap();
+        dir.swap_without_exchange(SmallFile::Header).unwrap();
+        assert_eq!(fs::read(&second).unwrap(), [0; 4096]);
+        assert_eq!(fs::read(&header).unwrap(), [3; 4096]);
+
+        let third = keep("third");
+        assert_eq!(dir.remove_small(SmallFile::Header), Ok(Replaced::OldWiped));
+        assert_eq!(fs::read(&third).unwrap(), [0; 4096]);
+        assert!(!header.exists() && !path.join(".header.new").exists());
+    }
+
+    /// Після невдалого `fsync` каталогу старий заголовок може бути єдиним на диску.
+    #[test]
+    fn nothing_is_wiped_once_the_directory_is_in_doubt() {
+        let s = Scratch::new();
+        let dir = DataDir::open_in(&s.0).unwrap();
+        let header = s.0.join(DIR_NAME).join("header");
+        let replace = |byte| dir.replace_small(SmallFile::Header, &[byte; 4096]);
+        assert_eq!(replace(1), Ok(Replaced::OldWiped));
+        let old = s.0.join("old");
+        fs::hard_link(&header, &old).unwrap();
+        dir.doubt.store(true, Ordering::Relaxed);
+        assert_eq!(replace(2), Ok(Replaced::OldLeft));
+        assert_eq!(fs::read(&old).unwrap(), [1; 4096]);
+        // Про незатертий пам'ятає й наступна заміна, хоч своє вона затерла.
+        dir.doubt.store(false, Ordering::Relaxed);
+        assert_eq!(replace(3), Ok(Replaced::OldLeft));
+    }
+
+    /// Новий файл не створити — лічильник пишеться поверх наявного.
+    #[test]
+    fn attempts_are_written_over_when_they_cannot_be_replaced() {
+        let s = Scratch::new();
+        let dir = DataDir::open_in(&s.0).unwrap();
+        let path = s.0.join(DIR_NAME);
+        fs::create_dir(path.join(".attempts.new")).unwrap();
+        let replace = |bytes: &[u8]| dir.replace_small(SmallFile::Attempts, bytes);
+        assert!(replace(&[1; 64]).is_err());
+        fs::write(path.join("attempts"), [1; 64]).unwrap();
+        assert!(replace(&[2; 64]).is_ok());
+        assert_eq!(fs::read(path.join("attempts")).unwrap(), [2; 64]);
+        assert!(replace(&[3; 65]).is_err());
+    }
+
+    /// Процес загинув між обміном імен і затиранням: старий заголовок — під тимчасовим ім'ям.
+    #[test]
+    fn interrupted_replacement_is_finished_on_open() {
+        let s = Scratch::new();
+        drop(DataDir::open_in(&s.0).unwrap());
+        let path = s.0.join(DIR_NAME);
+        let old = s.0.join("old");
+        fs::write(&old, [1; 4096]).unwrap();
+        fs::hard_link(&old, path.join(".header.new")).unwrap();
+        fs::write(path.join("header"), [2; 4096]).unwrap();
+        let _dir = DataDir::open_in(&s.0).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), [0; 4096]);
+        assert_eq!(fs::read(path.join("header")).unwrap(), [2; 4096]);
+        assert!(!path.join(".header.new").exists());
     }
 
     #[test]
@@ -588,7 +815,11 @@ pub(crate) mod tests {
             dir.read_small(SmallFile::Header, &mut [0; 16]),
             Err(DataDirError::NotADirectory)
         );
-        dir.replace_small(SmallFile::Header, &[9; 16]).unwrap();
+        // Посилання затерти не можна — лише прибрати.
+        assert_eq!(
+            dir.replace_small(SmallFile::Header, &[9; 16]),
+            Ok(Replaced::OldLeft)
+        );
         assert_eq!(fs::read(&target).unwrap(), [7; 16]);
         assert!(fs::symlink_metadata(path.join("header")).unwrap().is_file());
     }
