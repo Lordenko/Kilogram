@@ -80,3 +80,10 @@ path = "fuzz_targets/ns_roundtrip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "superblock"
+path = "fuzz_targets/superblock.rs"
+test = false
+doc = false
+bench = false

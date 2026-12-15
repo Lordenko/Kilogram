@@ -100,8 +100,10 @@ pub(crate) fn hmac_sha256(key: &[u8; HASH], data: &[&[u8]], out: &mut [u8; HASH]
     wipe_stack::<CALL_WIPE>();
 }
 
+/// HMAC без стирання стека — для циклу з багатьох викликів під одним ключем (потік перестановок
+/// контейнера). Викликач стирає стек сам, один раз після циклу.
 #[inline(never)]
-fn hmac_call(key: &[u8; HASH], data: &[&[u8]], out: &mut [u8; HASH]) {
+pub(crate) fn hmac_call(key: &[u8; HASH], data: &[&[u8]], out: &mut [u8; HASH]) {
     let mut mac = HmacSha256::new(key);
     data.iter().for_each(|part| mac.update(part));
     mac.finalize_into(out);
