@@ -8,7 +8,7 @@ use argon2::{Algorithm, Argon2, Block, Params, Version};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use zeroize::Zeroize;
 
-use crate::stack::wipe_stack;
+use crate::stack::{WORD, wipe_stack};
 use crate::{CryptoError, KEY_LEN};
 
 /// Найдовший пароль, який приймаємо, у байтах UTF-8 після нормалізації (її робить `kg-vault`).
@@ -167,7 +167,7 @@ const KDF_STACK: usize = 256 * 1024;
 /// Скільки стека потік пулу стирає перед виходом. Кадри argon2 лежали глибше за точку, з якої
 /// rayon кличе `exit_handler`, тож масив такого розміру їх накриває — оцінка, не вимір
 /// (`AUDIT.md` S8: стеки загалом не стираються).
-const STACK_WIPE: usize = 64 * 1024;
+const STACK_WIPE: usize = 64 * 1024 / WORD;
 
 fn kdf_pool(lanes: u32) -> Result<ThreadPool, CryptoError> {
     let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
