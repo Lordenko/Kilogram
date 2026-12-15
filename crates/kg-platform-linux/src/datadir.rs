@@ -11,10 +11,13 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{
-    CWD, FileType, FlockOperation, Mode, OFlags, fchmod, flock, fstat, mkdirat, openat,
+    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, Stat, fchmod, flock, fstat, fsync,
+    mkdirat, openat, renameat, unlinkat,
 };
-use rustix::io::Errno;
+use rustix::io::{Errno, read, write};
 use rustix::process::geteuid;
+
+use crate::container::CONTAINER_TEMPORARY;
 
 /// Ім'я каталогу в `XDG_DATA_HOME`. Без «Telegram» у назві (п. 2.2 умов API).
 const DIR_NAME: &str = "kilogram";
@@ -30,6 +33,46 @@ const LOCK_NAME: &str = ".lock";
 /// Права файла-замка: лише власник.
 const LOCK_MODE: u32 = 0o600;
 
+/// Межа підйому до `/`: глибшого шляху `PATH_MAX` не дає.
+const MAX_DEPTH: usize = 4096;
+
+/// Файли каталогу, які переписуються цілком і атомарно (`ARCHITECTURE.md` §5). Імена однакові
+/// в кожного встановлення (інваріант 18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmallFile {
+    /// Заголовок сховища зі слотами.
+    Header,
+    /// Лічильник спроб.
+    Attempts,
+}
+
+impl SmallFile {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Header => "header",
+            Self::Attempts => "attempts",
+        }
+    }
+
+    const fn temporary(self) -> &'static str {
+        match self {
+            Self::Header => ".header.new",
+            Self::Attempts => ".attempts.new",
+        }
+    }
+}
+
+/// Хто ще може писати в каталоги над каталогом даних.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ancestors {
+    /// Лише власник і root.
+    Private,
+    /// Якийсь предок записуваний групою (чи через ACL: її маска — це біти групи). Попередження
+    /// в налаштуваннях, а не відмова: особисту групу надійно не розпізнати (рішення власника
+    /// 14/12/2026, `AUDIT.md` D31).
+    GroupWritable,
+}
+
 /// Чому каталог даних не відкрито. Шляху тут немає навмисно: у ньому ім'я користувача
 /// (інваріант 8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,8 +84,14 @@ pub enum DataDirError {
     NotADirectory,
     /// Каталог належить іншому користувачу: хтось підготував його заздалегідь.
     WrongOwner,
+    /// У каталог над каталогом даних пише будь-хто: його можна підмінити (`AUDIT.md` D31).
+    WritableByOthers,
     /// Каталог уже тримає інший екземпляр ядра.
     AlreadyRunning,
+    /// Файл не тієї довжини.
+    WrongLength,
+    /// Контейнер уже є: новий поверх нього не стає.
+    Exists,
     /// Інша помилка ОС; код `errno`.
     Os(i32),
 }
@@ -55,7 +104,12 @@ impl fmt::Display for DataDirError {
                 f.write_str("data directory or its lock is a symlink or of a wrong type")
             }
             Self::WrongOwner => f.write_str("data directory belongs to another user"),
+            Self::WritableByOthers => {
+                f.write_str("a parent of the data directory is world-writable")
+            }
             Self::AlreadyRunning => f.write_str("another instance holds the data directory"),
+            Self::WrongLength => f.write_str("a file in the data directory has the wrong length"),
+            Self::Exists => f.write_str("a container already exists"),
             Self::Os(code) => write!(f, "cannot open the data directory (errno {code})"),
         }
     }
@@ -75,7 +129,8 @@ impl From<Errno> for DataDirError {
 /// процеси ні каталогу, ні блокування не успадковують.
 #[derive(Debug)]
 pub struct DataDir {
-    fd: OwnedFd,
+    pub(crate) fd: OwnedFd,
+    ancestors: Ancestors,
     _lock: OwnedFd,
 }
 
@@ -105,6 +160,7 @@ impl DataDir {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
+        let ancestors = check_ancestors(&base)?;
 
         match mkdirat(&base, DIR_NAME, Mode::from_raw_mode(DIR_MODE)) {
             Ok(()) | Err(Errno::EXIST) => {}
@@ -150,7 +206,154 @@ impl DataDir {
             Errno::WOULDBLOCK => DataDirError::AlreadyRunning,
             e => e.into(),
         })?;
-        Ok(Self { fd, _lock: lock })
+        // Недописане попереднім запуском: обірваний `replace` лишає тимчасовий файл.
+        for file in [SmallFile::Header, SmallFile::Attempts] {
+            remove(&fd, file.temporary())?;
+        }
+        remove(&fd, CONTAINER_TEMPORARY)?;
+        Ok(Self {
+            fd,
+            ancestors,
+            _lock: lock,
+        })
+    }
+
+    /// Хто ще може писати в каталоги вище — для статусу в налаштуваннях.
+    #[must_use]
+    pub const fn ancestors(&self) -> Ancestors {
+        self.ancestors
+    }
+
+    /// Читає файл у `out`; `false` — файла немає.
+    ///
+    /// # Errors
+    /// [`DataDirError::WrongLength`] — файл не тієї довжини, що `out`;
+    /// [`DataDirError::NotADirectory`] — на його місці symlink чи не звичайний файл.
+    pub fn read_small(&self, file: SmallFile, out: &mut [u8]) -> Result<bool, DataDirError> {
+        // NONBLOCK: підкладений FIFO не повісить відкриття; на звичайний файл не впливає.
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let fd = match openat(&self.fd, file.name(), flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(false),
+            Err(Errno::LOOP) => return Err(DataDirError::NotADirectory),
+            Err(e) => return Err(e.into()),
+        };
+        let stat = fstat(&fd)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+            return Err(DataDirError::NotADirectory);
+        }
+        if u64::try_from(stat.st_size).ok() != u64::try_from(out.len()).ok() {
+            return Err(DataDirError::WrongLength);
+        }
+        let mut rest = out;
+        while !rest.is_empty() {
+            match read(&fd, &mut *rest) {
+                Ok(0) => return Err(DataDirError::WrongLength),
+                Ok(n) => rest = rest.get_mut(n..).ok_or(DataDirError::WrongLength)?,
+                Err(Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(true)
+    }
+
+    /// Замінює файл цілком: тимчасовий файл → `fsync` → `rename` → `fsync` каталогу. Після збою
+    /// на місці або старий вміст, або новий. Стара копія на флеші лишається: від неї захищає
+    /// лише апаратне стирання (інваріант 5).
+    ///
+    /// # Errors
+    /// [`DataDirError::Os`]. Помилка останнього `fsync` означає, що новий вміст уже видно, але
+    /// живлення він може не пережити: викликач повторює запис.
+    pub fn replace_small(&self, file: SmallFile, bytes: &[u8]) -> Result<(), DataDirError> {
+        remove(&self.fd, file.temporary())?;
+        let result = self.write_and_rename(file, bytes);
+        if result.is_err() {
+            // Після rename тимчасового вже немає; до нього — прибрати. Помилка вище важливіша.
+            let _ = remove(&self.fd, file.temporary());
+        }
+        result
+    }
+
+    fn write_and_rename(&self, file: SmallFile, bytes: &[u8]) -> Result<(), DataDirError> {
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mode = Mode::from_raw_mode(LOCK_MODE);
+        let fd = openat(&self.fd, file.temporary(), flags, mode)?;
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            match write(&fd, rest) {
+                Ok(0) => return Err(DataDirError::Os(0)),
+                Ok(n) => rest = rest.get(n..).ok_or(DataDirError::WrongLength)?,
+                Err(Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        fsync(&fd)?;
+        renameat(&self.fd, file.temporary(), &self.fd, file.name())?;
+        fsync(&self.fd)?;
+        Ok(())
+    }
+
+    /// Видаляє файл, якщо він є, і фіксує це на диску.
+    ///
+    /// # Errors
+    /// [`DataDirError::Os`].
+    pub fn remove_small(&self, file: SmallFile) -> Result<(), DataDirError> {
+        remove(&self.fd, file.name())?;
+        fsync(&self.fd)?;
+        Ok(())
+    }
+}
+
+pub(crate) fn remove(dir: &OwnedFd, name: &str) -> Result<(), DataDirError> {
+    match unlinkat(dir, name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Піднімається від `base` до `/` через `..` відкритих дескрипторів: це справжні предки, хоч
+/// через які symlink прийшов шлях. Хто пише в предка, може перейменувати в ньому наш каталог і
+/// підкласти свій, а власник предка сам дасть собі права, тож власник — лише root чи ми. У
+/// «липкому» каталозі (`/tmp`) чужого не перейменувати.
+fn check_ancestors(base: &OwnedFd) -> Result<Ancestors, DataDirError> {
+    let mut result = Ancestors::Private;
+    let mut stat = fstat(base)?;
+    let mut current: Option<OwnedFd> = None;
+    for _ in 0..MAX_DEPTH {
+        if judge(&stat, geteuid().as_raw())? == Ancestors::GroupWritable {
+            result = Ancestors::GroupWritable;
+        }
+        let parent = openat(
+            current.as_ref().unwrap_or(base),
+            "..",
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let above = fstat(&parent)?;
+        // `..` кореня — сам корінь.
+        if (above.st_dev, above.st_ino) == (stat.st_dev, stat.st_ino) {
+            return Ok(result);
+        }
+        stat = above;
+        current = Some(parent);
+    }
+    Err(Errno::LOOP.into())
+}
+
+fn judge(stat: &Stat, euid: u32) -> Result<Ancestors, DataDirError> {
+    if stat.st_uid != 0 && stat.st_uid != euid {
+        return Err(DataDirError::WrongOwner);
+    }
+    let mode = Mode::from_raw_mode(stat.st_mode);
+    if mode.contains(Mode::SVTX) {
+        Ok(Ancestors::Private)
+    } else if mode.contains(Mode::WOTH) {
+        Err(DataDirError::WritableByOthers)
+    } else if mode.contains(Mode::WGRP) {
+        Ok(Ancestors::GroupWritable)
+    } else {
+        Ok(Ancestors::Private)
     }
 }
 
@@ -174,7 +377,7 @@ fn data_home(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Option<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -182,10 +385,10 @@ mod tests {
     use super::*;
 
     /// Тимчасовий каталог без зовнішніх крейтів; прибирається в `Drop`.
-    struct Scratch(PathBuf);
+    pub(crate) struct Scratch(pub(crate) PathBuf);
 
     impl Scratch {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static N: AtomicUsize = AtomicUsize::new(0);
             let p = std::env::temp_dir().join(format!(
                 "kg-datadir-{}-{}",
@@ -273,6 +476,121 @@ mod tests {
         );
         drop(first);
         DataDir::open_in(&s.0).unwrap();
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn ancestors_writable_by_others_are_refused_or_reported() {
+        let s = Scratch::new();
+        chmod(&s.0, 0o755);
+        let middle = s.0.join("middle");
+        let base = middle.join("share");
+        assert_eq!(
+            DataDir::open_in(&base).unwrap().ancestors(),
+            Ancestors::Private
+        );
+        for dir in [&middle, &base] {
+            chmod(dir, 0o777);
+            assert_eq!(
+                DataDir::open_in(&base).unwrap_err(),
+                DataDirError::WritableByOthers
+            );
+            // «Липкий» біт забороняє чужим перейменовувати наше.
+            chmod(dir, 0o1777);
+            assert_eq!(
+                DataDir::open_in(&base).unwrap().ancestors(),
+                Ancestors::Private
+            );
+            chmod(dir, 0o770);
+            assert_eq!(
+                DataDir::open_in(&base).unwrap().ancestors(),
+                Ancestors::GroupWritable
+            );
+            chmod(dir, 0o700);
+        }
+    }
+
+    #[test]
+    fn ancestors_are_physical_even_through_a_symlink() {
+        let s = Scratch::new();
+        chmod(&s.0, 0o755);
+        let open = s.0.join("open");
+        fs::create_dir_all(open.join("share")).unwrap();
+        chmod(&open, 0o777);
+        chmod(&open.join("share"), 0o700);
+        symlink(open.join("share"), s.0.join("link")).unwrap();
+        assert_eq!(
+            DataDir::open_in(&s.0.join("link")).unwrap_err(),
+            DataDirError::WritableByOthers
+        );
+    }
+
+    #[test]
+    fn foreign_owner_is_refused() {
+        let s = Scratch::new();
+        let stat = rustix::fs::stat(&s.0).unwrap();
+        let me = geteuid().as_raw();
+        assert!(judge(&stat, me).is_ok());
+        // Той самий каталог очима іншого користувача.
+        if me != 0 {
+            assert_eq!(judge(&stat, me + 1), Err(DataDirError::WrongOwner));
+        }
+    }
+
+    #[test]
+    fn small_files_are_replaced_whole() {
+        let s = Scratch::new();
+        let dir = DataDir::open_in(&s.0).unwrap();
+        let path = s.0.join(DIR_NAME);
+        let mut out = [0u8; 4096];
+        assert_eq!(dir.read_small(SmallFile::Header, &mut out), Ok(false));
+        dir.replace_small(SmallFile::Header, &[1; 4096]).unwrap();
+        let first = fs::metadata(path.join("header")).unwrap();
+        assert_eq!(first.mode() & 0o777, 0o600);
+        // Залишок обірваного запису не заважає.
+        fs::write(path.join(".header.new"), b"torn").unwrap();
+        dir.replace_small(SmallFile::Header, &[2; 4096]).unwrap();
+        assert_eq!(dir.read_small(SmallFile::Header, &mut out), Ok(true));
+        assert_eq!(out, [2; 4096]);
+        assert!(!path.join(".header.new").exists());
+        assert_eq!(
+            dir.read_small(SmallFile::Header, &mut [0; 4095]),
+            Err(DataDirError::WrongLength)
+        );
+        dir.remove_small(SmallFile::Header).unwrap();
+        dir.remove_small(SmallFile::Header).unwrap();
+        assert_eq!(dir.read_small(SmallFile::Header, &mut out), Ok(false));
+    }
+
+    #[test]
+    fn torn_temporary_is_removed_on_open() {
+        let s = Scratch::new();
+        drop(DataDir::open_in(&s.0).unwrap());
+        let torn = s.0.join(DIR_NAME).join(".attempts.new");
+        fs::write(&torn, b"torn").unwrap();
+        let _dir = DataDir::open_in(&s.0).unwrap();
+        assert!(!torn.exists());
+    }
+
+    #[test]
+    fn symlinks_in_place_of_small_files_are_not_followed() {
+        let s = Scratch::new();
+        let dir = DataDir::open_in(&s.0).unwrap();
+        let path = s.0.join(DIR_NAME);
+        let target = s.0.join("target");
+        fs::write(&target, [7; 16]).unwrap();
+        symlink(&target, path.join("header")).unwrap();
+        symlink(&target, path.join(".header.new")).unwrap();
+        assert_eq!(
+            dir.read_small(SmallFile::Header, &mut [0; 16]),
+            Err(DataDirError::NotADirectory)
+        );
+        dir.replace_small(SmallFile::Header, &[9; 16]).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), [7; 16]);
+        assert!(fs::symlink_metadata(path.join("header")).unwrap().is_file());
     }
 
     #[test]
