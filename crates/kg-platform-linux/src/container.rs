@@ -1,11 +1,13 @@
 //! Файл контейнера в каталозі даних (`ARCHITECTURE.md` §5). Що в ньому — справа `kg-store`; тут
 //! лише ім'я, права й те, чи файлова система перезаписує блоки на місці.
 
+use std::fmt;
 use std::fs::File;
+use std::os::fd::OwnedFd;
 
 use rustix::fs::{
-    FileType, IFlags, Mode, OFlags, RenameFlags, fstat, fstatfs, fstatvfs, fsync, ioctl_getflags,
-    ioctl_setflags, openat, renameat_with,
+    AtFlags, FileType, IFlags, Mode, OFlags, RenameFlags, fstat, fstatfs, fstatvfs, fsync,
+    ioctl_getflags, ioctl_setflags, openat, renameat, renameat_with, statat,
 };
 use rustix::io::Errno;
 
@@ -34,7 +36,8 @@ const COPY_ON_WRITE: [u32; 4] = [
 /// зникає затерте, — для статусу в налаштуваннях (рішення власника 15/12/2026).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overwrite {
-    /// Пише на місці, доки файла немає у знімку файлової системи.
+    /// Пише на місці, доки файла немає у знімку файлової системи. Не видно звідси: ext4 з
+    /// `data=journal` (вміст іде ще й у журнал) і копії XFS через `cp --reflink`.
     InPlace,
     /// Пише в нове місце: старі шифротексти лишаються у вільному просторі.
     Copies,
@@ -44,11 +47,17 @@ pub enum Overwrite {
 
 /// Порожній файл майбутнього контейнера під тимчасовим ім'ям. Кинутий без
 /// [`publish`](Self::publish) — видаляється.
-#[derive(Debug)]
 pub struct NewContainer<'a> {
     dir: &'a DataDir,
     file: File,
     published: bool,
+}
+
+// `Debug` у `File` друкує шлях, а в ньому — ім'я користувача (інваріант 8).
+impl fmt::Debug for NewContainer<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NewContainer(..)")
+    }
 }
 
 impl DataDir {
@@ -148,17 +157,19 @@ impl NewContainer<'_> {
         fsync(&self.file)?;
         let file = self.file.try_clone();
         let file = file.map_err(|e| DataDirError::Os(e.raw_os_error().unwrap_or(0)))?;
-        renameat_with(
+        match renameat_with(
             dir,
             CONTAINER_TEMPORARY,
             dir,
             CONTAINER,
             RenameFlags::NOREPLACE,
-        )
-        .map_err(|e| match e {
-            Errno::EXIST => DataDirError::Exists,
-            e => e.into(),
-        })?;
+        ) {
+            Ok(()) => {}
+            Err(Errno::EXIST) => return Err(DataDirError::Exists),
+            // NFS, частина FUSE й старі ZFS прапорця не знають.
+            Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => rename_if_absent(dir)?,
+            Err(e) => return Err(e.into()),
+        }
         self.published = true;
         fsync(dir)?;
         Ok(file)
@@ -170,6 +181,15 @@ impl Drop for NewContainer<'_> {
         if !self.published {
             let _ = remove(&self.dir.fd, CONTAINER_TEMPORARY);
         }
+    }
+}
+
+/// Перевірка й перейменування окремо: між ними нікого, бо каталог — під замком `.lock`.
+fn rename_if_absent(dir: &OwnedFd) -> Result<(), DataDirError> {
+    match statat(dir, CONTAINER, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Err(DataDirError::Exists),
+        Err(Errno::NOENT) => Ok(renameat(dir, CONTAINER_TEMPORARY, dir, CONTAINER)?),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -229,6 +249,20 @@ mod tests {
         assert_eq!(new.publish().unwrap_err(), DataDirError::Exists);
         assert_eq!(fs::read(path.join(CONTAINER)).unwrap(), b"other");
         assert!(!path.join(CONTAINER_TEMPORARY).exists());
+    }
+
+    #[test]
+    fn publishing_without_noreplace_keeps_the_existing_file() {
+        let s = Scratch::new();
+        let dir = DataDir::open_in(&s.0).unwrap();
+        let path = s.0.join("kilogram").join(CONTAINER);
+        let new = dir.new_container().unwrap();
+        assert_eq!(format!("{new:?}"), "NewContainer(..)");
+        fs::write(&path, b"other").unwrap();
+        assert_eq!(rename_if_absent(&dir.fd), Err(DataDirError::Exists));
+        fs::remove_file(&path).unwrap();
+        rename_if_absent(&dir.fd).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"");
     }
 
     #[test]
