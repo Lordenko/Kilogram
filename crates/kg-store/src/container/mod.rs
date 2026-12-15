@@ -495,6 +495,32 @@ impl<D: Device> Container<D> {
         })
     }
 
+    /// Затирає шумом якорі чужого тома цієї смуги — основного, коли спрацював примус. Ключа від
+    /// нього тут немає, а без суперблока й `keyring.bin` решта його блоків не читається нічим.
+    /// Повторювати можна, але лише до першого розміщення: потім там може бути вже своє.
+    ///
+    /// # Errors
+    /// [`ContainerError::OutOfRange`] — якорі іншої смуги чи блок належить відкритому тому;
+    /// [`ContainerError::AlreadyAllocating`] — розміщення вже дозволено; [`StoreError::Device`].
+    pub fn erase_foreign_anchors(&mut self, anchors: &Anchors) -> Result<(), StoreError> {
+        self.check()?;
+        if self.may_alloc {
+            return Err(ContainerError::AlreadyAllocating.into());
+        }
+        let spots = anchors.all();
+        let foreign = anchors.lane() == self.lane
+            && spots
+                .iter()
+                .all(|i| self.map.is_free(Extent { start: *i, len: 1 }) == Some(true));
+        if !foreign {
+            return Err(ContainerError::OutOfRange.into());
+        }
+        self.guarded(|c| {
+            c.io.noise(spots.into_iter())?;
+            c.io.sync()
+        })
+    }
+
     /// Оголошує зайнятими екстенти медіа з рядків бази — усіх, і тих, що пишуться чи
     /// видаляються. Як і [`open_volume`](Self::open_volume), забирає дозвіл
     /// [`allow_alloc`](Self::allow_alloc): зайняте, про яке дізнались після нього, вже могли

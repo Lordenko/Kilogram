@@ -276,6 +276,32 @@ fn anchors_stay_in_the_smallest_container() {
     }
 }
 
+/// Байти в keyring резервного профілю заморожено: за ними примус знаходить, що стирати.
+#[test]
+fn anchor_record_is_canonical() {
+    let lane = Lane::MAIN;
+    let a = anchors(&[7; KEY_LEN], lane).unwrap();
+    let bytes = a.encode();
+    for (chunk, index) in bytes.chunks(4).zip(a.all()) {
+        assert_eq!(chunk, index.to_le_bytes());
+    }
+    assert_eq!(bytes[16..], [0; 16]);
+    assert!(Anchors::decode(&bytes, lane).is_ok_and(|b| b == a));
+    let n = lane.per_group() * MIN_GROUPS;
+    let mut far = bytes;
+    far[..4].copy_from_slice(&n.to_le_bytes());
+    let mut twice = bytes;
+    twice.copy_within(..4, 12);
+    let mut tail = bytes;
+    tail[31] = 1;
+    for bad in [far, twice, tail] {
+        assert_eq!(
+            Anchors::decode(&bad, lane).err(),
+            Some(CryptoError::Malformed)
+        );
+    }
+}
+
 #[test]
 fn anchors_within_checks_ranges() {
     let a = anchors(&seq::<32>(0x40), lane(7)).unwrap(); // [798, 456, 493, 934]

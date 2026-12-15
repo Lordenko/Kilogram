@@ -216,6 +216,72 @@ fn volumes_of_one_lane_share_it() {
     assert_eq!(read(&mut c, reserve, Object::Database, 0), page(20));
 }
 
+/// Примус: резервний, що не знає MK основного, стирає його якорі за номерами — і лише його.
+#[test]
+fn foreign_anchors_are_erased_before_allocation() {
+    let arena = arena();
+    let (disk, mut c, _main) = fresh(0, &arena);
+    let other = (2..).find(|b| c.anchors_fit(&mk(*b)).unwrap()).unwrap();
+    let reserve = c.create_volume(&mk(other), &body(2)).unwrap();
+    c.write_at(reserve, Object::Database, 0, &page(20)).unwrap();
+    let main_anchors = anchors(&mk(1), lane(0)).unwrap();
+    let late = container_error(c.erase_foreign_anchors(&main_anchors));
+    assert_eq!(late, ContainerError::AlreadyAllocating);
+    c.close().unwrap();
+
+    let mut out = [0; KEYRING_BODY_LEN];
+    let mut c = open(&disk, 0, &arena);
+    c.open_volume(&mk(other), &mut out).unwrap();
+    for wrong in [
+        anchors(&mk(other), lane(0)).unwrap(),
+        anchors(&mk(1), lane(1)).unwrap(),
+    ] {
+        let error = container_error(c.erase_foreign_anchors(&wrong));
+        assert_eq!(error, ContainerError::OutOfRange);
+    }
+    // Двічі — як після збою посередині.
+    c.erase_foreign_anchors(&main_anchors).unwrap();
+    c.erase_foreign_anchors(&main_anchors).unwrap();
+    c.close().unwrap();
+
+    let mut c = open(&disk, 0, &arena);
+    let gone = container_error(c.open_volume(&mk(1), &mut out));
+    assert_eq!(gone, ContainerError::NoVolume);
+    let reserve = c.open_volume(&mk(other), &mut out).unwrap();
+    assert_eq!(read(&mut c, reserve, Object::Database, 0), page(20));
+}
+
+/// Прихований створюється, доки основний відкрито: дві смуги — два контейнери на одному файлі.
+#[test]
+fn two_lanes_work_at_the_same_time() {
+    let arena = arena();
+    let (disk, mut a, main) = fresh(0, &arena);
+    let mut b = open(&disk, 1, &arena);
+    b.allow_alloc();
+    let hidden = b.create_volume(&mk(2), &body(2)).unwrap();
+    for n in 0..40u32 {
+        let offset = u64::from(n) * 4096;
+        a.write_at(main, Object::Database, offset, &page(1000 + u64::from(n)))
+            .unwrap();
+        b.write_at(hidden, Object::Database, offset, &page(2000 + u64::from(n)))
+            .unwrap();
+        a.sync(main, Object::Database).unwrap();
+        b.sync(hidden, Object::Database).unwrap();
+    }
+    b.close().unwrap();
+    a.close().unwrap();
+    for (k, key, tag) in [(0, 1, 1000), (1, 2, 2000)] {
+        let mut c = open(&disk, k, &arena);
+        let id = c.open_volume(&mk(key), &mut [0; KEYRING_BODY_LEN]).unwrap();
+        for n in 0..40u32 {
+            assert_eq!(
+                read(&mut c, id, Object::Database, n),
+                page(tag + u64::from(n))
+            );
+        }
+    }
+}
+
 #[test]
 fn lanes_never_touch_each_other() {
     let arena = arena();

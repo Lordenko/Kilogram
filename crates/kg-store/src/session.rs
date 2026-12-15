@@ -13,7 +13,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use kg_crypto::{Extent, KEYRING_BODY_LEN};
+use kg_crypto::{Anchors, Extent, KEYRING_BODY_LEN};
 use kg_secmem::{Arena, SecretArray};
 use kg_vfs::{Backend, Fault, File, Mount};
 
@@ -118,6 +118,14 @@ impl<D: Device + Send + 'static> Session<D> {
         body: &[u8; KEYRING_BODY_LEN],
     ) -> Result<(), StoreError> {
         self.shared.with(|c| c.set_keyring(id, body))
+    }
+
+    /// [`Container::erase_foreign_anchors`].
+    ///
+    /// # Errors
+    /// Як там.
+    pub fn erase_foreign_anchors(&self, anchors: &Anchors) -> Result<(), StoreError> {
+        self.shared.with(|c| c.erase_foreign_anchors(anchors))
     }
 
     /// [`Container::allow_alloc`]: оголошено медіа всіх профілів смуги.
