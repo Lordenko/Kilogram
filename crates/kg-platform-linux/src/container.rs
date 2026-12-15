@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::fs::File;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 
 use rustix::fs::{
     AtFlags, FileType, IFlags, Mode, OFlags, RenameFlags, fstat, fstatfs, fstatvfs, fsync,
@@ -81,11 +81,7 @@ impl DataDir {
             file: File::from(fd),
             published: false,
         };
-        if magic(&new.file)? == BTRFS
-            && let Ok(flags) = ioctl_getflags(&new.file)
-        {
-            let _ = ioctl_setflags(&new.file, flags | IFlags::NOCOW);
-        }
+        no_cow(&new.file);
         Ok(new)
     }
 
@@ -193,7 +189,17 @@ fn rename_if_absent(dir: &OwnedFd) -> Result<(), DataDirError> {
     }
 }
 
-fn magic(file: &File) -> Result<u32, DataDirError> {
+/// На btrfs просить перезаписувати файл на місці. Діє лише на порожній файл; не вийшло — не
+/// помилка: затирання там просто нічого не дасть.
+pub(crate) fn no_cow(file: &impl AsFd) {
+    if magic(file).is_ok_and(|magic| magic == BTRFS)
+        && let Ok(flags) = ioctl_getflags(file)
+    {
+        let _ = ioctl_setflags(file, flags | IFlags::NOCOW);
+    }
+}
+
+fn magic(file: &impl AsFd) -> Result<u32, DataDirError> {
     // Магія — 32 біти, хоч поле й ширше та зі знаком на частині архітектур.
     let [a, b, c, d, ..] = fstatfs(file)?.f_type.to_le_bytes();
     Ok(u32::from_le_bytes([a, b, c, d]))

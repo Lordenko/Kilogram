@@ -3,7 +3,8 @@
 //! - [`harden_process`] — перші рядки `main` ядра: без core dump і без чужого `ptrace`
 //!   (інваріант 3).
 //! - [`DataDir`] — каталог даних XDG: `0700`, власник — ми, без symlink, один екземпляр; його
-//!   файли — атомарна заміна малих і контейнер ([`NewContainer`], [`Overwrite`]).
+//!   файли — атомарна заміна малих із затиранням старого заголовка ([`Replaced`]) і контейнер
+//!   ([`NewContainer`], [`Overwrite`]).
 //! - [`install_status`] — чи може користувач без прав адміністратора підмінити бінарники
 //!   (інваріант 12; рішення власника 10/12/2026 — статус-попередження, а не відмова).
 //! - [`ipc_pair`] і [`ChildCommand`] — канал до UI-процесу й запуск UI: білий список
@@ -42,7 +43,7 @@ mod spawn;
 #[cfg(target_os = "linux")]
 pub use container::{NewContainer, Overwrite};
 #[cfg(target_os = "linux")]
-pub use datadir::{Ancestors, DataDir, DataDirError, SmallFile};
+pub use datadir::{Ancestors, DataDir, DataDirError, Replaced, SmallFile};
 #[cfg(target_os = "linux")]
 pub use harden::{HardenError, harden_process};
 #[cfg(target_os = "linux")]
