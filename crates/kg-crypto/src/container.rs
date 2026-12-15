@@ -7,8 +7,9 @@
 //!   блок — випадкові байти й від чужого не відрізняється: він просто не відкривається.
 //! - **Група** — 256 блоків. Ранги групи поділені між смугами: 0–127 — регіон основного
 //!   профілю (слоти 0–7), далі прихований глибини k — 64, 32, … 1, 1 (`Lane`). Яке місце в групі
-//!   має ранг, каже перестановка групи з `cont_seed` — одного на встановлення: без нього з двох
-//!   образів диска не видно, яка смуга писала.
+//!   має ранг, каже перестановка групи з `cont_seed` — одного на встановлення. Вона ховає лише,
+//!   котрий блок групи чий; два образи диска видають смуги й так — щільністю змін на групу й
+//!   копіями суперблока, що переписуються щокоміту: гарантія формату — один знімок.
 //! - **Якорі** — суперблок і `keyring.bin` профілю, по дві копії, на місцях у його смузі з MK.
 //!   Вони лежать у перших [`MIN_GROUPS`] групах: ріст дописує групи в кінець і їх не зсуває.
 //! - **Суперблок** — таблиця об'єктів профілю (база, WAL, подвійний запис) з екстентами в
@@ -195,7 +196,8 @@ pub fn container_groups(file_len: u64) -> Result<u32, CryptoError> {
 }
 
 /// Перестановки груп `first_group`, `first_group + 1`, … у `out`: `out[n][r]` — місце рангу `r`
-/// у групі `first_group + n`.
+/// у групі `first_group + n`. Вихід — секрет рівня `cont_seed`: він каже, чий кожен блок, тож
+/// викликач тримає його під стиранням і не кешує там, звідки він піде у swap.
 ///
 /// K_perm = HKDF-Expand(`cont_seed`, `kg/cont-lanes/v1`); потік групи g —
 /// HMAC-SHA256(K_perm, g u64 LE ‖ t u32 LE) для t = 0, 1, …; перестановка — Дюрстенфельд від
@@ -296,7 +298,8 @@ fn shuffle(
 }
 
 /// Де блок `i` смуги: (група, ранг). Місце в групі — `перестановка[ранг]`, номер блока —
-/// [`block_number`].
+/// [`block_number`]. Ранг однозначно називає смугу, тобто глибину прихованого профілю: у лог
+/// його не писати (`AUDIT.md` S20).
 ///
 /// # Errors
 /// [`CryptoError::TooLarge`] — група за [`MAX_GROUPS`].
@@ -363,9 +366,11 @@ pub enum AnchorCopy {
     B,
 }
 
-/// Якорі профілю — індекси в його смузі: дві копії суперблока й дві `keyring.bin`.
+/// Якорі профілю — індекси в його смузі: дві копії суперблока й дві `keyring.bin`. Пам'ятають
+/// смугу: суперблок іншої смуги з ними не розбереться.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Anchors {
+    lane: Lane,
     superblocks: [u32; 2],
     keyrings: [u32; 2],
 }
@@ -378,6 +383,12 @@ impl fmt::Debug for Anchors {
 }
 
 impl Anchors {
+    /// Смуга, для якої їх виведено.
+    #[must_use]
+    pub const fn lane(&self) -> Lane {
+        self.lane
+    }
+
     /// Копія суперблока.
     #[must_use]
     pub const fn superblock(&self, copy: AnchorCopy) -> u32 {
@@ -447,6 +458,7 @@ pub fn anchors(mk: &[u8; KEY_LEN], lane: Lane) -> Result<Anchors, CryptoError> {
             if count == found.len() {
                 let [sa, sb, ka, kb] = found;
                 return Ok(Anchors {
+                    lane,
                     superblocks: [sa, sb],
                     keyrings: [ka, kb],
                 });
@@ -469,7 +481,9 @@ pub enum BlockClass {
 }
 
 impl BlockClass {
-    /// Код у `info`. 4 зарезервовано під inbox (фаза 2): його пишуть, коли MK уже стерто.
+    /// Код у `info`. 4 зарезервовано під inbox (фаза 2): його пишуть, коли MK уже стерто, тож
+    /// ключ класу 4 буде не з MK, а місця — пораховані до блокування; що з цього лишиться в
+    /// пам'яті при блокуванні, вирішить фаза 2 разом із переліком онлайн-режиму `SECURITY.md`.
     const fn code(self) -> u8 {
         match self {
             Self::Data => 1,
@@ -671,7 +685,7 @@ impl Superblock {
         if version != SB_VERSION {
             return Err(CryptoError::UnsupportedVersion);
         }
-        if lane_byte != lane.get() {
+        if lane_byte != lane.get() || anchors.lane() != lane {
             return Err(CryptoError::Malformed);
         }
         let keyring = match keyring {
@@ -869,31 +883,34 @@ fn check_extents(pool: &[Extent], capacity: u64, anchors: &Anchors) -> Result<()
     }
 }
 
-/// Діюча з двох копій суперблока: та, що відкрилась і розібралась; обидві — з більшим `seq`.
+/// Діюча з двох копій суперблока — результатів відкриття й розбору кожної. Обидві розібрались —
+/// більший `seq`. На другу копію відкат лише тоді, коли перша не відкрилась
+/// ([`CryptoError::Unauthentic`]: обірваний запис, ще не записана копія): копія, що відкрилась
+/// під ключем профілю, але не розбирається, — від новішої версії чи від бага, і відкат на старішу
+/// дав би записати поверх неї.
 ///
 /// # Errors
-/// [`CryptoError::Malformed`] — у обох рівний `seq`: так формат не пише;
-/// [`CryptoError::UnsupportedVersion`] — жодна не розібралась, і хоч одна — від новішої версії;
-/// [`CryptoError::Unauthentic`] — жодна не розібралась.
+/// [`CryptoError::UnsupportedVersion`] — хоч одна копія від новішої версії; інша помилка
+/// відкритої копії — вона ж; [`CryptoError::Malformed`] — у обох рівний `seq`: так формат не
+/// пише; [`CryptoError::Unauthentic`] — жодна не відкрилась.
 pub fn choose_superblock(
     a: Result<Superblock, CryptoError>,
     b: Result<Superblock, CryptoError>,
 ) -> Result<(Superblock, AnchorCopy), CryptoError> {
+    let unsupported =
+        |r: &Result<Superblock, CryptoError>| matches!(r, Err(CryptoError::UnsupportedVersion));
+    if unsupported(&a) || unsupported(&b) {
+        return Err(CryptoError::UnsupportedVersion);
+    }
     match (a, b) {
         (Ok(a), Ok(b)) => match a.seq.cmp(&b.seq) {
             core::cmp::Ordering::Greater => Ok((a, AnchorCopy::A)),
             core::cmp::Ordering::Less => Ok((b, AnchorCopy::B)),
             core::cmp::Ordering::Equal => Err(CryptoError::Malformed),
         },
-        (Ok(a), Err(_)) => Ok((a, AnchorCopy::A)),
-        (Err(_), Ok(b)) => Ok((b, AnchorCopy::B)),
-        (Err(a), Err(b)) => {
-            if a == CryptoError::UnsupportedVersion || b == CryptoError::UnsupportedVersion {
-                Err(CryptoError::UnsupportedVersion)
-            } else {
-                Err(CryptoError::Unauthentic)
-            }
-        }
+        (Ok(a), Err(CryptoError::Unauthentic)) => Ok((a, AnchorCopy::A)),
+        (Err(CryptoError::Unauthentic), Ok(b)) => Ok((b, AnchorCopy::B)),
+        (Err(CryptoError::Unauthentic), Err(e)) | (Err(e), _) | (_, Err(e)) => Err(e),
     }
 }
 

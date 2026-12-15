@@ -5,7 +5,7 @@
 use kg_crypto::{BLOCK_PAYLOAD_LEN, Lane, MIN_GROUPS, Superblock, anchors};
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|input: (u8, u8, &[u8])| {
+fuzz_target!(|input: (u16, u8, &[u8])| {
     let (tier, mk_byte, bytes) = input;
     let mut payload = [0u8; BLOCK_PAYLOAD_LEN];
     let n = bytes.len().min(BLOCK_PAYLOAD_LEN);
@@ -14,7 +14,8 @@ fuzz_target!(|input: (u8, u8, &[u8])| {
     let Some(lane) = Lane::new(payload[1] % Lane::COUNT) else {
         return;
     };
-    let groups = MIN_GROUPS * (1 + u32::from(tier % 32));
+    // Усі розміри до MAX_GROUPS: межі смуги 0 на 2^27 блоків теж.
+    let groups = MIN_GROUPS * (1 + u32::from(tier % 1024));
     let Ok(anchors) = anchors(&[mk_byte; 32], lane) else {
         return;
     };

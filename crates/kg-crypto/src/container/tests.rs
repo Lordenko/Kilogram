@@ -662,6 +662,18 @@ fn superblock_refuses_anything_else() {
         .encode(2048, &a, &mut payload)
         .unwrap();
     assert_eq!(Superblock::parse(&payload, lane(1), 2048, &a), Err(m));
+    // Якорі іншої смуги, навіть з тим самим байтом смуги в суперблоці.
+    let foreign = anchors(&seq::<32>(0x40), lane(1)).unwrap();
+    assert_eq!(foreign.lane(), lane(1));
+    assert_eq!(
+        Superblock::parse(&payload, Lane::MAIN, 2048, &foreign),
+        Err(m)
+    );
+    let mut out = [0u8; BLOCK_PAYLOAD_LEN];
+    assert_eq!(
+        reference_superblock().encode(2048, &foreign, &mut out),
+        Err(m)
+    );
     assert_eq!(Superblock::parse(&payload, Lane::MAIN, 1024, &a), Err(m));
     assert!(Superblock::parse(&payload, Lane::MAIN, 4096, &a).is_ok()); // контейнер виріс
 }
@@ -698,27 +710,22 @@ fn the_newer_superblock_wins() {
         pick(Ok(newer.clone()), Ok(older.clone())),
         Ok((8, AnchorCopy::A))
     );
-    assert_eq!(
-        pick(Ok(older.clone()), Err(CryptoError::Unauthentic)),
-        Ok((7, AnchorCopy::A))
+    let (u, mf, v) = (
+        CryptoError::Unauthentic,
+        CryptoError::Malformed,
+        CryptoError::UnsupportedVersion,
     );
-    assert_eq!(
-        pick(Err(CryptoError::Malformed), Ok(older.clone())),
-        Ok((7, AnchorCopy::B))
-    );
-    assert_eq!(
-        pick(Ok(older.clone()), Ok(older)),
-        Err(CryptoError::Malformed)
-    );
-    assert_eq!(
-        pick(Err(CryptoError::Malformed), Err(CryptoError::Unauthentic)),
-        Err(CryptoError::Unauthentic)
-    );
-    assert_eq!(
-        pick(
-            Err(CryptoError::Unauthentic),
-            Err(CryptoError::UnsupportedVersion)
-        ),
-        Err(CryptoError::UnsupportedVersion)
-    );
+    assert_eq!(pick(Ok(older.clone()), Err(u)), Ok((7, AnchorCopy::A)));
+    assert_eq!(pick(Err(u), Ok(older.clone())), Ok((7, AnchorCopy::B)));
+    assert_eq!(pick(Ok(older.clone()), Ok(older.clone())), Err(mf));
+    // Відкрита, але не розібрана копія — не привід відкотитись на другу.
+    assert_eq!(pick(Err(mf), Ok(older.clone())), Err(mf));
+    assert_eq!(pick(Ok(older.clone()), Err(mf)), Err(mf));
+    assert_eq!(pick(Ok(older.clone()), Err(v)), Err(v));
+    assert_eq!(pick(Err(v), Ok(older)), Err(v));
+    assert_eq!(pick(Err(u), Err(u)), Err(u));
+    assert_eq!(pick(Err(mf), Err(u)), Err(mf));
+    assert_eq!(pick(Err(u), Err(mf)), Err(mf));
+    assert_eq!(pick(Err(u), Err(v)), Err(v));
+    assert_eq!(pick(Err(mf), Err(v)), Err(v));
 }
