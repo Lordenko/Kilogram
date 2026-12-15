@@ -87,3 +87,10 @@ path = "fuzz_targets/superblock.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dw_manifest"
+path = "fuzz_targets/dw_manifest.rs"
+test = false
+doc = false
+bench = false

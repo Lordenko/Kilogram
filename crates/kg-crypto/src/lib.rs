@@ -38,11 +38,12 @@ mod stack;
 mod testutil;
 
 pub use container::{
-    AnchorCopy, Anchors, BLOCK_LEN, BLOCK_PAYLOAD_LEN, BlockClass, Extent, GROUP_BLOCKS, GROUP_LEN,
-    GROUPS_PER_GIB, Lane, MAX_GROUPS, MIN_GROUPS, PAYLOAD_START, SB_MAX_EXTENTS, SB_MAX_OBJECTS,
-    SbObject, Superblock, anchors, block_number, choose_superblock, container_groups,
-    container_len, lane_locate, lane_of_block, lane_permutations, object_kind, open_blocks,
-    seal_blocks,
+    AnchorCopy, Anchors, BLOCK_LEN, BLOCK_PAYLOAD_LEN, BlockClass, DW_MAX_ENTRIES, DW_NONCE_LEN,
+    DwEntry, DwManifest, Extent, GROUP_BLOCKS, GROUP_LEN, GROUPS_PER_GIB, Lane, MAX_GROUPS,
+    MIN_GROUPS, PAYLOAD_START, SB_MAX_EXTENTS, SB_MAX_OBJECTS, SbObject, Superblock, anchors,
+    block_number, choose_superblock, container_groups, container_groups_floor, container_len,
+    lane_locate, lane_of_block, lane_permutations, noise_blocks, object_kind, open_blocks,
+    open_blocks_each, seal_blocks,
 };
 pub use entropy::{Entropy, OsEntropy};
 pub use error::CryptoError;

@@ -73,11 +73,25 @@ mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 
-# Argon2id у debug-тестах ішов би секундами: оптимізуємо лише його й BLAKE2b, решту — ні.
+# Argon2id у debug-тестах ішов би секундами: оптимізуємо його й BLAKE2b.
 [profile.dev.package.argon2]
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+# Тести контейнера відкривають його тисячі разів (збій живлення на кожному записі). Перевірки
+# переповнення й debug_assert лишаються: змінюється лише opt-level.
+[profile.dev.package.kg-crypto]
+opt-level = 2
+
+[profile.dev.package.chacha20]
+opt-level = 3
+
+[profile.dev.package.poly1305]
+opt-level = 3
+
+[profile.dev.package.sha2]
 opt-level = 3
 
 [profile.release]
