@@ -729,3 +729,151 @@ fn the_newer_superblock_wins() {
     assert_eq!(pick(Err(u), Err(v)), Err(v));
     assert_eq!(pick(Err(mf), Err(v)), Err(v));
 }
+
+#[test]
+fn partial_growth_rounds_down_to_whole_gib() {
+    let gib = 1_084_227_584u64;
+    assert_eq!(container_groups_floor(gib), Ok(1024));
+    assert_eq!(container_groups_floor(2 * gib - 1), Ok(1024));
+    assert_eq!(container_groups_floor(13 * gib + 4136), Ok(13 * 1024));
+    for bad in [0, gib - 1, 1025 * gib, u64::MAX] {
+        assert_eq!(container_groups_floor(bad), Err(CryptoError::Malformed));
+    }
+}
+
+#[test]
+fn opening_each_block_survives_a_torn_one() {
+    let mk = seq::<32>(0x40);
+    let numbers = [5u64, 6, 7];
+    let mut blocks = vec![[0u8; BLOCK_LEN]; 3];
+    for block in &mut blocks {
+        block[PAYLOAD_START..PAYLOAD_START + BLOCK_PAYLOAD_LEN].fill(0x77);
+    }
+    let mut rng = FixedEntropy::new(&seq::<64>(0));
+    seal_blocks(&mk, BlockClass::Data, &numbers, &mut blocks, &mut rng).unwrap();
+    blocks[1][2000] ^= 1;
+    let mut opened = [true; 3];
+    open_blocks_each(&mk, BlockClass::Data, &numbers, &mut blocks, &mut opened).unwrap();
+    assert_eq!(opened, [true, false, true]);
+    for (block, expected) in blocks.iter().zip([0x77, 0, 0x77]) {
+        let payload = &block[PAYLOAD_START..PAYLOAD_START + BLOCK_PAYLOAD_LEN];
+        assert!(payload.iter().all(|b| *b == expected));
+    }
+    let mut short = [true; 2];
+    assert_eq!(
+        open_blocks_each(&mk, BlockClass::Data, &numbers, &mut blocks, &mut short),
+        Err(CryptoError::WrongLength)
+    );
+    assert_eq!(short, [false; 2]);
+    assert!(blocks.iter().flatten().all(|b| *b == 0));
+}
+
+#[test]
+fn noise_differs_every_time_and_opens_as_nothing() {
+    let mut a = vec![[0x11u8; BLOCK_LEN]; 2];
+    noise_blocks(&mut a, &mut crate::OsEntropy).unwrap();
+    let mut b = a.clone();
+    noise_blocks(&mut b, &mut crate::OsEntropy).unwrap();
+    assert_ne!(a[0], a[1]);
+    assert_ne!(a, b);
+    refused(&seq::<32>(0x40), BlockClass::Data, 0, &a[0]);
+    assert_eq!(
+        noise_blocks(&mut a, &mut BrokenEntropy),
+        Err(CryptoError::Entropy)
+    );
+    assert!(a.iter().flatten().all(|x| *x == 0));
+}
+
+fn manifest() -> DwManifest {
+    DwManifest {
+        seq: 7,
+        entries: vec![
+            DwEntry {
+                home: 100,
+                nonce: seq(0x80),
+            },
+            DwEntry {
+                home: 101,
+                nonce: seq(0x90),
+            },
+            DwEntry {
+                home: 5000,
+                nonce: seq(0xa0),
+            },
+        ],
+    }
+}
+
+#[test]
+fn manifest_matches_the_reference() {
+    let mut out = [0xeeu8; BLOCK_PAYLOAD_LEN];
+    manifest().encode(&mut out).unwrap();
+    assert_eq!(
+        &out[..16],
+        hex("01000300000000000700000000000000").as_slice()
+    );
+    assert_eq!(
+        &out[64..112],
+        hex("64000000808182838485868788898a8b65000000909192939495969798999a9b88130000a0a1a2a3a4a5a6a7a8a9aaab").as_slice()
+    );
+    assert_eq!(
+        sha(&out),
+        "9fedc9cb96d0a55aa957f5f9c24d91995c77053e5b862e61ccd69d798d081691"
+    );
+    assert_eq!(DwManifest::parse(&out), Ok(manifest()));
+    assert_eq!(format!("{:?}", manifest()), "DwManifest(..)");
+    let mut full = DwManifest {
+        seq: u64::MAX,
+        entries: (0..252u32)
+            .map(|i| DwEntry {
+                home: 2 * i,
+                nonce: core::array::from_fn(|j| (i as usize + j) as u8),
+            })
+            .collect(),
+    };
+    full.encode(&mut out).unwrap();
+    assert_eq!(
+        sha(&out),
+        "a569e1d8c0e84b34ff764dc8948f00c5adeec091b6611735cb26d173eb81cb53"
+    );
+    full.entries.push(DwEntry {
+        home: 9999,
+        nonce: [0; 12],
+    });
+    assert_eq!(full.encode(&mut out), Err(CryptoError::TooLarge));
+    assert!(out.iter().all(|b| *b == 0));
+}
+
+#[test]
+fn manifest_refuses_anything_else() {
+    let mutated = |f: &dyn Fn(&mut [u8; BLOCK_PAYLOAD_LEN])| {
+        let mut out = [0u8; BLOCK_PAYLOAD_LEN];
+        manifest().encode(&mut out).unwrap();
+        f(&mut out);
+        DwManifest::parse(&out)
+    };
+    let m = CryptoError::Malformed;
+    assert_eq!(mutated(&|p| p[0] = 2), Err(CryptoError::UnsupportedVersion));
+    for at in [1, 4, 7, 16, 63, 64 + 3 * 16, 4095] {
+        assert_eq!(mutated(&|p| p[at] = 1), Err(m), "byte {at}");
+    }
+    assert_eq!(mutated(&|p| p[2] = 0), Err(m));
+    assert_eq!(mutated(&|p| p[2] = 2), Err(m)); // третій запис не нулі
+    assert_eq!(mutated(&|p| p[2] = 253), Err(m));
+    assert_eq!(mutated(&|p| p[8] = 0), Err(m)); // seq 0
+    assert_eq!(mutated(&|p| p[64] = 101), Err(m)); // рівні home
+    assert_eq!(mutated(&|p| p[64] = 102), Err(m)); // не за зростанням
+    let mut out = [1u8; BLOCK_PAYLOAD_LEN];
+    for bad in [
+        DwManifest {
+            seq: 1,
+            entries: vec![],
+        },
+        DwManifest {
+            seq: 0,
+            ..manifest()
+        },
+    ] {
+        assert_eq!(bad.encode(&mut out), Err(m));
+    }
+}

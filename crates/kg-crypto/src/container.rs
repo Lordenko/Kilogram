@@ -12,6 +12,8 @@
 //!   копіями суперблока, що переписуються щокоміту: гарантія формату — один знімок.
 //! - **Якорі** — суперблок і `keyring.bin` профілю, по дві копії, на місцях у його смузі з MK.
 //!   Вони лежать у перших [`MIN_GROUPS`] групах: ріст дописує групи в кінець і їх не зсуває.
+//! - **Подвійний запис** — маніфест ([`DwManifest`]) і копії сторінок бази, які переписуються на
+//!   місці: обірваний запис відновлюється з копії.
 //! - **Суперблок** — таблиця об'єктів профілю (база, WAL, подвійний запис) з екстентами в
 //!   індексах смуги, канонічна: розібране кодується в ті самі байти.
 
@@ -189,6 +191,24 @@ pub fn container_groups(file_len: u64) -> Result<u32, CryptoError> {
     }
     let groups = file_len
         .checked_div(GROUP_LEN)
+        .and_then(|g| u32::try_from(g).ok())
+        .ok_or(CryptoError::Malformed)?;
+    check_groups(groups)?;
+    Ok(groups)
+}
+
+/// Скільки груп контейнера вже готові у файлі довжини `file_len`: ціле число ГіБ донизу. Ріст
+/// дописує по ГіБ, і обірваний лишає хвіст, який не рахується (`ARCHITECTURE.md` §5).
+///
+/// # Errors
+/// [`CryptoError::Malformed`] — менше за [`MIN_GROUPS`] чи більше за [`MAX_GROUPS`].
+pub fn container_groups_floor(file_len: u64) -> Result<u32, CryptoError> {
+    let gib = u64::from(GROUPS_PER_GIB)
+        .checked_mul(GROUP_LEN)
+        .ok_or(CryptoError::Malformed)?;
+    let groups = file_len
+        .checked_div(gib)
+        .and_then(|n| n.checked_mul(u64::from(GROUPS_PER_GIB)))
         .and_then(|g| u32::try_from(g).ok())
         .ok_or(CryptoError::Malformed)?;
     check_groups(groups)?;
@@ -594,6 +614,215 @@ pub fn open_blocks(
         blocks.as_flattened_mut().zeroize();
     }
     result
+}
+
+/// Як [`open_blocks`], але невідкритий блок не валить пакета: його корисні байти стають нулями,
+/// а `opened[n]` — `false`. Для журналу й подвійного запису, де обірваний блок — норма.
+///
+/// # Errors
+/// [`CryptoError::WrongLength`] — довжини трьох зрізів різні. Після помилки всі блоки обнулено.
+pub fn open_blocks_each(
+    mk: &[u8; KEY_LEN],
+    class: BlockClass,
+    numbers: &[u64],
+    blocks: &mut [[u8; BLOCK_LEN]],
+    opened: &mut [bool],
+) -> Result<(), CryptoError> {
+    opened.fill(false);
+    let result = if numbers.len() == blocks.len() && opened.len() == blocks.len() {
+        with_xchacha(
+            |key| block_key(mk, class, key),
+            |cipher| {
+                for ((block, number), ok) in blocks.iter_mut().zip(numbers).zip(opened.iter_mut()) {
+                    let (nonce, payload, tag) = split_block(block)?;
+                    *ok = cipher
+                        .decrypt_inout_detached(
+                            &XNonce::from(*nonce),
+                            &number.to_le_bytes(),
+                            (&mut *payload).into(),
+                            &Tag::from(*tag),
+                        )
+                        .is_ok();
+                    if !*ok {
+                        payload.zeroize();
+                    }
+                }
+                Ok(())
+            },
+        )
+    } else {
+        Err(CryptoError::WrongLength)
+    };
+    if result.is_err() {
+        blocks.as_flattened_mut().zeroize();
+        opened.fill(false);
+    }
+    result
+}
+
+/// Шум для вільних блоків: нулі, запечатані випадковим ключем, який тут же стирається. Від
+/// справжнього блока не відрізняється нічим, навіть походженням байтів.
+///
+/// # Errors
+/// [`CryptoError::Entropy`]. Після помилки блоки обнулено: писати їх не можна.
+pub fn noise_blocks(
+    blocks: &mut [[u8; BLOCK_LEN]],
+    rng: &mut dyn Entropy,
+) -> Result<(), CryptoError> {
+    blocks.as_flattened_mut().zeroize();
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    rng.fill(key.as_mut_slice())?;
+    let result = with_xchacha(
+        |out| {
+            out.copy_from_slice(key.as_slice());
+            Ok(())
+        },
+        |cipher| {
+            for block in blocks.iter_mut() {
+                let (nonce, payload, tag_slot) = split_block(block)?;
+                rng.fill(nonce)?;
+                let tag = cipher
+                    .encrypt_inout_detached(&XNonce::from(*nonce), &[], payload.into())
+                    .map_err(|_| CryptoError::TooLarge)?;
+                tag_slot.copy_from_slice(&tag);
+            }
+            Ok(())
+        },
+    );
+    if result.is_err() {
+        blocks.as_flattened_mut().zeroize();
+    }
+    result
+}
+
+/// Найбільше копій в одному пакеті подвійного запису.
+pub const DW_MAX_ENTRIES: usize = 252;
+/// Скільки байтів nonce копії тримає маніфест.
+pub const DW_NONCE_LEN: usize = 12;
+
+const DW_VERSION: u8 = 1;
+const DW_HEAD_LEN: usize = 64;
+const DW_ENTRY_LEN: usize = 16;
+const _: () = assert!(DW_HEAD_LEN + DW_MAX_ENTRIES * DW_ENTRY_LEN == BLOCK_PAYLOAD_LEN);
+
+/// Копія в пакеті подвійного запису.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DwEntry {
+    /// Індекс у смузі, куди сторінка лягає.
+    pub home: u32,
+    /// Початок nonce блока копії: стара копія на тому ж місці теж відкривається ключем профілю,
+    /// а nonce впізнає саме цей запис.
+    pub nonce: [u8; DW_NONCE_LEN],
+}
+
+/// Маніфест подвійного запису v1 — корисні 4096 Б сторінки 0 об'єкта
+/// [`object_kind::DOUBLEWRITE`] (клас [`BlockClass::Data`]); копія запису i — сторінка i + 1.
+///
+/// | Зміщення | Поле |
+/// |---|---|
+/// | 0 | версія `0x01` |
+/// | 1 | нуль |
+/// | 2 | записів n, u16, 1…252 |
+/// | 4 | 4 нулі |
+/// | 8 | `seq` суперблока, чинного під час пакета, u64 ≥ 1 |
+/// | 16 | 48 нулів |
+/// | 64 | 252 записи по 16 Б: `home` u32 ‖ 12 Б nonce; строго за зростанням `home`; за n — нулі |
+#[derive(Clone, PartialEq, Eq)]
+pub struct DwManifest {
+    /// `seq` чинного суперблока: пакет старішого вже завершено.
+    pub seq: u64,
+    /// Копії, строго за зростанням `home`.
+    pub entries: Vec<DwEntry>,
+}
+
+// Які сторінки змінювались — метадані (інваріант 8).
+impl fmt::Debug for DwEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DwEntry(..)")
+    }
+}
+
+impl fmt::Debug for DwManifest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DwManifest(..)")
+    }
+}
+
+impl DwManifest {
+    /// Розбирає маніфест. Канонічний: розібране [`encode`](Self::encode) дає ті самі байти.
+    ///
+    /// # Errors
+    /// [`CryptoError::UnsupportedVersion`]; [`CryptoError::Malformed`] — порушення таблиці вище.
+    pub fn parse(payload: &[u8; BLOCK_PAYLOAD_LEN]) -> Result<Self, CryptoError> {
+        let mut r = Reader(payload);
+        let &[version, zero] = r.take::<2>()?;
+        if version != DW_VERSION {
+            return Err(CryptoError::UnsupportedVersion);
+        }
+        let count = usize::from(u16::from_le_bytes(*r.take::<2>()?));
+        zeros(r.take::<4>()?)?;
+        let seq = u64::from_le_bytes(*r.take::<8>()?);
+        zeros(r.take::<48>()?)?;
+        if zero != 0 || seq == 0 || !(1..=DW_MAX_ENTRIES).contains(&count) {
+            return Err(CryptoError::Malformed);
+        }
+        let mut entries: Vec<DwEntry> = Vec::with_capacity(count);
+        for n in 0..DW_MAX_ENTRIES {
+            let record = r.take::<DW_ENTRY_LEN>()?;
+            if n >= count {
+                zeros(record)?;
+                continue;
+            }
+            let mut f = Reader(record);
+            let home = f.u32()?;
+            let nonce = *f.take::<DW_NONCE_LEN>()?;
+            f.end()?;
+            if entries.last().is_some_and(|last| last.home >= home) {
+                return Err(CryptoError::Malformed);
+            }
+            entries.push(DwEntry { home, nonce });
+        }
+        r.end()?;
+        Ok(Self { seq, entries })
+    }
+
+    /// Кодує маніфест у `out` і звіряє його тим самим [`parse`](Self::parse).
+    ///
+    /// # Errors
+    /// [`CryptoError::TooLarge`] — більше за [`DW_MAX_ENTRIES`] записів;
+    /// [`CryptoError::Malformed`] — порушення форми. Після помилки `out` обнулено.
+    pub fn encode(&self, out: &mut [u8; BLOCK_PAYLOAD_LEN]) -> Result<(), CryptoError> {
+        out.fill(0);
+        let result = self.write(out).and_then(|()| {
+            if Self::parse(out)? == *self {
+                Ok(())
+            } else {
+                Err(CryptoError::Malformed)
+            }
+        });
+        if result.is_err() {
+            out.fill(0);
+        }
+        result
+    }
+
+    fn write(&self, out: &mut [u8; BLOCK_PAYLOAD_LEN]) -> Result<(), CryptoError> {
+        let count = u16::try_from(self.entries.len())
+            .ok()
+            .filter(|n| usize::from(*n) <= DW_MAX_ENTRIES)
+            .ok_or(CryptoError::TooLarge)?;
+        let mut w = Writer(out);
+        w.put(&[DW_VERSION, 0]);
+        w.put(&count.to_le_bytes());
+        w.put(&[0u8; 4]);
+        w.put(&self.seq.to_le_bytes());
+        w.put(&[0u8; 48]);
+        for entry in &self.entries {
+            w.put(&entry.home.to_le_bytes());
+            w.put(&entry.nonce);
+        }
+        Ok(())
+    }
 }
 
 /// Екстент: блоки смуги [`start`, `start + len`).
