@@ -7,7 +7,7 @@ use kg_crypto::{
 };
 
 use super::places::Places;
-use super::{Device, PAGE, Page, crypto, to_usize};
+use super::{Device, PAGE, Page, crypto};
 use crate::{ContainerError, StoreError};
 
 /// Блоків за один виклик шифру: ключ і стирання стека — раз на пакет.
@@ -179,13 +179,16 @@ fn offset(number: u64) -> Result<u64, ContainerError> {
         .ok_or(ContainerError::OutOfRange)
 }
 
-/// Індекси смуги, на яких лежать сторінки [`from`, `to`) об'єкта з такими екстентами.
+/// Індекси смуги, на яких лежать сторінки [`from`, `to`) об'єкта з такими екстентами. Чужі
+/// екстенти пропускаються цілком: медіа читають з будь-якого місця.
 pub(super) fn pages(extents: &[Extent], from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
-    extents
-        .iter()
-        .flat_map(|e| e.start..e.start.saturating_add(e.len))
-        .skip(to_usize(from))
-        .take(to_usize(to.saturating_sub(from)))
+    let mut base = 0u32;
+    extents.iter().flat_map(move |e| {
+        let first = from.saturating_sub(base).min(e.len);
+        let last = to.saturating_sub(base).min(e.len);
+        base = base.saturating_add(e.len);
+        e.start.saturating_add(first)..e.start.saturating_add(last.max(first))
+    })
 }
 
 /// Скільки сторінок в екстентах.

@@ -50,7 +50,7 @@ AUDIT_REFERENCE = re.compile(rf'AUDIT\.md((?:[ ,]+{AUDIT_ID})+)')
 # Крейти, яким `CLAUDE.md` («Стиль») дозволяє `unsafe`. Змінити список — ризиковий клас:
 # правиться тут і в `CLAUDE.md` разом.
 UNSAFE_ALLOWED_CRATES = {
-    'kg-secmem', 'kg-platform-linux', 'kg-platform-android', 'kg-platform-windows',
+    'kg-secmem', 'kg-vfs', 'kg-platform-linux', 'kg-platform-android', 'kg-platform-windows',
     'kg-plugin', 'kg-bridge',
 }
 WORKSPACE_LINTS = re.compile(r'^\[lints\]\s*\nworkspace\s*=\s*true\s*$', re.M)

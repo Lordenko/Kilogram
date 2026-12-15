@@ -2,7 +2,8 @@
 //!
 //! - [`harden_process`] — перші рядки `main` ядра: без core dump і без чужого `ptrace`
 //!   (інваріант 3).
-//! - [`DataDir`] — каталог даних XDG: `0700`, власник — ми, без symlink, один екземпляр.
+//! - [`DataDir`] — каталог даних XDG: `0700`, власник — ми, без symlink, один екземпляр; його
+//!   файли — атомарна заміна малих і контейнер ([`NewContainer`], [`Overwrite`]).
 //! - [`install_status`] — чи може користувач без прав адміністратора підмінити бінарники
 //!   (інваріант 12; рішення власника 10/12/2026 — статус-попередження, а не відмова).
 //! - [`ipc_pair`] і [`ChildCommand`] — канал до UI-процесу й запуск UI: білий список
@@ -18,6 +19,8 @@
 //!
 //! Поза Linux крейт порожній: workspace збирається й на Windows.
 
+#[cfg(target_os = "linux")]
+mod container;
 #[cfg(target_os = "linux")]
 mod datadir;
 /// Кодек і з'єднання D-Bus. Публічний, щоб ціль фазингу `dbus_message` бачила розбір;
@@ -37,7 +40,9 @@ mod logind;
 mod spawn;
 
 #[cfg(target_os = "linux")]
-pub use datadir::{DataDir, DataDirError};
+pub use container::{NewContainer, Overwrite};
+#[cfg(target_os = "linux")]
+pub use datadir::{Ancestors, DataDir, DataDirError, SmallFile};
 #[cfg(target_os = "linux")]
 pub use harden::{HardenError, harden_process};
 #[cfg(target_os = "linux")]

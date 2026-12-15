@@ -97,8 +97,9 @@ impl Database {
         ns: Namespace,
         keys: &'a KeyringBody<'_>,
     ) -> Result<NsStore<'a>, StoreError> {
-        let key = keys
-            .get(ns.kind(), ns.id())
+        // `Namespace::MEDIA_KEYS` — не простір `ns_kv`: рядки під `K_media` тут не з'являються.
+        let key = Namespace::new(ns.kind(), ns.id())
+            .and_then(|ns| keys.get(ns.kind(), ns.id()))
             .ok_or(StoreError::NoNamespaceKey)?;
         Ok(NsStore { db: self, ns, key })
     }

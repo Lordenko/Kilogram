@@ -20,6 +20,12 @@ kg-platform = { path = "../kg-platform" }
 libc.workspace = true
 rustix.workspace = true
 
+# Жива перевірка сховища на справжньому файлі — `tests/container.rs`.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+kg-crypto = { path = "../kg-crypto" }
+kg-secmem = { path = "../kg-secmem" }
+kg-store = { path = "../kg-store" }
+
 # Запуск дочірнього процесу дозволено лише з головного потоку (PR_SET_PDEATHSIG прив'язаний до
 # потоку), а libtest ганяє тести в інших: ці тести — без libtest, із власним main.
 [[test]]

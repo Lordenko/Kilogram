@@ -10,7 +10,7 @@
 
 | Каталог | Що | Мова |
 |---|---|---|
-| `crates/kg-*` | Ядро: `secmem`, `crypto`, `store`, `vault`, `platform` і `platform-{linux,android,windows}`, `core`, `ipc`, `media`, `calls`, `theme`, `plugin`, `bridge` — `ARCHITECTURE.md` §3 | Rust |
+| `crates/kg-*` | Ядро: `secmem`, `crypto`, `vfs`, `store`, `vault`, `platform` і `platform-{linux,android,windows}`, `core`, `ipc`, `media`, `calls`, `theme`, `plugin`, `bridge` — `ARCHITECTURE.md` §3 | Rust |
 | `third_party/` | Наші форки: `grammers` (MTProto, назавжди), `tgcalls` з WebRTC | Rust, C++ |
 | `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin, runner Windows) | Dart |
 | `docs/research/` | Дослідження фази 0: ядро, UI, безпека, форки, плагіни | — |
@@ -41,7 +41,7 @@
 | 15 | Одноразові медіа — лише пам'ять і `Texture`: ні на диск, ні збереження, ні пересилання |
 | 16 | Секретні чати: ключі під MK; стерте таймером не відновлюється — ключ епохи з апаратним стиранням (Linux без TPM — ні, з попередженням) |
 | 17 | Межа процесів: ключі лише в ядрі; UI-процес бачить лише показуване й при блокуванні вбивається |
-| 18 | Мінімум метаданих: випадкові імена файлів, Padmé, фіксовані розміри, ID ніде відкрито |
+| 18 | Мінімум метаданих: один контейнер фіксованого розміру, час зміни не прив'язаний до профілю, Padmé, ID ніде відкрито |
 
 ## Пайплайн задачі
 
@@ -75,7 +75,7 @@
 - Хост — Arch Linux, Hyprland 0.56.2 (конфіг на Lua), масштаб монітора 1. Flutter 3.50.2 — у `~/.local/share/flutter`, посилання `flutter` і `dart` у `~/.local/bin`, телеметрію вимкнено. `cargo-vet` — у `~/.local/bin` (`cargo install --root ~/.local`). Rust — `rustup` з пакета Arch (самооновлення вимкнене): версію закріплює `rust-toolchain.toml`, nightly minimal — для `cargo-fuzz`. `cargo-deny`, `cargo-audit`, `cargo-fuzz` — пакети Arch. Ще не встановлено: `cargo-ndk`, `flutter_rust_bridge_codegen`, fcitx5, `tpm2-tools`. TPM є (`/dev/tpmrm0`), користувач не в групі `tss`.
 - Перевірки кроку 4: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `cargo audit`, `cargo vet --locked`; у `app/` — `dart format --output=none --set-exit-if-changed .`, `flutter analyze`, `flutter test`; `python3 scripts/check-agent-docs.py`. Перелік тримає `.claude/agents/verifier.md`.
 - Міст: змінив API `kg-bridge` — `flutter_rust_bridge_codegen generate`; згенероване комітиться разом зі зміною.
-- Linux: застосунок — нативний Wayland, без XWayland (`hyprctl clients` → `xwayland: 0`); IME — fcitx5. Android: `adb` — з пакета `android-tools`; `ANDROID_HOME` указує на `~/Android/Sdk`, але SDK там немає — SDK, NDK і емулятор ставимо у фазі 4. Windows 11 — окремий ПК (рішення власника); тут лише CI.
+- Linux: застосунок — нативний Wayland, без XWayland (`hyprctl clients` → `xwayland: 0`); IME — fcitx5. Android: `adb` — з пакета `android-tools`; `ANDROID_HOME` указує на `~/Android/Sdk`, але SDK там немає — SDK, NDK і емулятор ставимо у фазі 4. Windows 11 — окремий ПК; тут лише CI.
 - Сесію Claude Code запускай із кореня: заборони `.claude/settings.json` (force push, push у `main`, публікація, читання секретів) діють лише звідти.
 
 ## Секрети
@@ -91,7 +91,7 @@
 ## Документація
 
 - Ролі файлів — на початку; вони не дублюють одне одного. Рішення власника в `ARCHITECTURE.md` — з датою `DD/MM/YYYY` і поміткою.
-- Оновлюй **у тому ж коміті, що й код**: розсинхрон дорожчий за відсутність, бо документації вірять.
+- Оновлюй **у тому ж коміті, що й код**: розсинхрон дорожчий за відсутність.
 - Правила зон — `.claude/rules/<зона>/*.md` з полем `paths`: файл вантажиться сам, коли агент читає чи править файл зони. Тут — рядок на правило, номери стабільні. Глоб `paths` без збігів мовчки вимикає правило, тож файл з'являється разом із кодом.
 - Виправив баг → нова знахідка в `AUDIT.md` (новий номер свого префікса), а якщо клас проблеми може повторитись — ще й правило. Відклав роботу → пункт боргу з поясненням, *чому* відклав. Змінив архітектуру → `ARCHITECTURE.md`, цифри звіряй із кодом.
 - Номер, на який посилається коментар у коді (`// AUDIT.md S3`), мусить існувати в `AUDIT.md`. Перевірка — `python3 scripts/check-agent-docs.py`.
@@ -147,7 +147,7 @@
 ## Стиль
 
 - Rust: `cargo fmt` з `rustfmt.toml` обов'язковий. `cargo clippy --workspace --all-targets -- -D warnings`. `unwrap` і `expect` поза тестами заборонені лінтом. Помилки — `thiserror` у бібліотеках.
-- `#![forbid(unsafe_code)]` у кожному крейті, крім списку: `kg-secmem`, `kg-platform-linux`, `kg-platform-android`, `kg-platform-windows`, `kg-plugin` (лише `Module::deserialize` власного кешу), `kg-bridge` (згенерований код FRB); форки в `third_party/` — за upstream, аудит наш. Змінити список — ризиковий клас. Кожен `unsafe` — з коментарем `// SAFETY:`, що каже, чому інваріант тримається.
+- `#![forbid(unsafe_code)]` у кожному крейті, крім списку: `kg-secmem`, `kg-vfs`, `kg-platform-linux`, `kg-platform-android`, `kg-platform-windows`, `kg-plugin` (лише `Module::deserialize` власного кешу), `kg-bridge` (згенерований код FRB); форки в `third_party/` — за upstream, аудит наш. Змінити список — ризиковий клас. Кожен `unsafe` — з коментарем `// SAFETY:`, що каже, чому інваріант тримається.
 - Dart: `dart format`, `flutter analyze` без попереджень, суворий `analysis_options.yaml`. У Dart — лише UI; логіка й дані — у Rust.
 - Коментарі українською, про *чому*, а не *що*. Дата, яку бачить людина, — `DD/MM/YYYY`; машинні формати — ISO 8601.
 - Нове зауваження лінта виправ, а не придушуй.

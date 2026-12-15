@@ -30,7 +30,7 @@ impl FreeMap {
         self.used.resize(to_usize(self.blocks.div_ceil(8)), 0);
     }
 
-    fn is_used(&self, block: u32) -> bool {
+    pub(super) fn is_used(&self, block: u32) -> bool {
         let byte = self.used.get(to_usize(block >> 3)).copied();
         block >= self.blocks || byte.is_none_or(|b| b & mask(block) != 0)
     }
@@ -46,12 +46,6 @@ impl FreeMap {
     pub(super) fn is_free(&self, e: Extent) -> Option<bool> {
         let end = self.end(e)?;
         Some((e.start..end).all(|b| !self.is_used(b)))
-    }
-
-    /// Чи весь екстент зайнятий; `None` — поза смугою.
-    pub(super) fn is_taken(&self, e: Extent) -> Option<bool> {
-        let end = self.end(e)?;
-        Some((e.start..end).all(|b| self.is_used(b)))
     }
 
     /// Займає всі екстенти або жодного.

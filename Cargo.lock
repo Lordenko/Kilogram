@@ -264,7 +264,10 @@ version = "0.1.0"
 name = "kg-platform-linux"
 version = "0.1.0"
 dependencies = [
+ "kg-crypto",
  "kg-platform",
+ "kg-secmem",
+ "kg-store",
  "libc",
  "rustix",
 ]
@@ -282,8 +285,16 @@ version = "0.1.0"
 dependencies = [
  "kg-crypto",
  "kg-secmem",
+ "kg-vfs",
  "rusqlite",
  "sha2",
+]
+
+[[package]]
+name = "kg-vfs"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
 ]
 
 [[package]]

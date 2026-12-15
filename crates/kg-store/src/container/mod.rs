@@ -16,13 +16,14 @@
 //! Звільнену купу стирає `ZeroizingAlloc` ядра.
 
 mod device;
+mod file;
 mod io;
 mod map;
 mod object;
 mod places;
 #[cfg(test)]
 #[cfg(unix)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -36,6 +37,7 @@ use kg_crypto::{
 use kg_secmem::{Arena, SecretArray};
 
 pub use device::{Device, DeviceError, DeviceOp};
+pub use file::FileDevice;
 
 use self::io::{Io, capacity, pages};
 use self::map::FreeMap;
@@ -93,6 +95,15 @@ struct Volume {
 }
 
 impl Volume {
+    /// Чи це блок якоря чи об'єкта суперблока.
+    fn owns(&self, index: u32) -> bool {
+        let own = self.sb.objects.iter().flat_map(|o| &o.extents);
+        self.anchors.within(index, 1)
+            || own
+                .into_iter()
+                .any(|e| e.start <= index && index < e.start.saturating_add(e.len))
+    }
+
     fn object(&self, kind: u16) -> Result<&SbObject, ContainerError> {
         find(&self.sb, kind)
     }
@@ -545,9 +556,10 @@ impl<D: Device> Container<D> {
         first: u32,
         data: &[Page],
     ) -> Result<(), StoreError> {
-        self.check_media(extents)?;
+        self.check()?;
+        let indexes = media_pages(extents, first, data.len())?;
+        self.check_media(&indexes)?;
         self.guarded(|c| {
-            let indexes = media_pages(extents, first, data.len())?;
             let list: Vec<(u32, &Page)> = indexes.into_iter().zip(data).collect();
             let (io, volume) = c.parts(id)?;
             io.write(volume.mk.expose(), BlockClass::Data, &list, |_| {})
@@ -566,8 +578,9 @@ impl<D: Device> Container<D> {
         first: u32,
         out: &mut [Page],
     ) -> Result<(), StoreError> {
-        let result = self.check_media(extents).and_then(|()| {
+        let result = self.check().and_then(|()| {
             let indexes = media_pages(extents, first, out.len())?;
+            self.check_media(&indexes)?;
             let (io, volume) = self.parts(id)?;
             io.read(volume.mk.expose(), BlockClass::Data, &indexes, |n, page| {
                 let (_, page) = page.ok_or(ContainerError::Damaged)?;
@@ -598,22 +611,35 @@ impl<D: Device> Container<D> {
         self.io.sync_if_needed()
     }
 
-    /// Затирає екстенти медіа шумом і звільняє. Порядок для викликача: рядок бази «видаляється»
-    /// (екстенти ще оголошені) → `free` → видалити рядок. Збій посередині тоді лишає рядок, за
-    /// яким `free` повторюють після відкриття, а не читабельну сироту (інваріант 1).
+    /// Затирає екстенти медіа шумом, але не звільняє. Порядок для викликача: рядок бази
+    /// «видаляється» (екстенти ще оголошені) → `erase` → видалити рядок → [`release`](Self::release).
+    /// Збій посередині тоді лишає рядок, за яким `erase` повторюють після відкриття, а не
+    /// читабельну сироту (інваріант 1).
     ///
     /// # Errors
     /// Як [`write_pages`](Self::write_pages).
-    pub fn free(&mut self, extents: &[Extent]) -> Result<(), StoreError> {
-        self.check_media(extents)?;
+    pub fn erase(&mut self, extents: &[Extent]) -> Result<(), StoreError> {
+        self.check()?;
+        self.check_media(&all_pages(extents)?)?;
         self.guarded(|c| {
             // Рядок «видаляється» — на диск раніше за шум.
             c.settle()?;
             c.io.noise(pages(extents, 0, u32::MAX))?;
-            c.io.sync()?;
-            extents.iter().for_each(|e| c.map.release(*e));
-            Ok(())
+            c.io.sync()
         })
+    }
+
+    /// Звільняє екстенти, яких уже не оголошує жоден стійкий рядок. Раніше — не можна: блоки
+    /// міг би зайняти журнал самого видалення, і після збою рядок претендував би на чуже
+    /// (`AUDIT.md` S33).
+    ///
+    /// # Errors
+    /// Як [`write_pages`](Self::write_pages).
+    pub fn release(&mut self, extents: &[Extent]) -> Result<(), StoreError> {
+        self.check()?;
+        self.check_media(&all_pages(extents)?)?;
+        extents.iter().for_each(|e| self.map.release(*e));
+        Ok(())
     }
 
     /// Дописує незаписане й закриває. Ключі стираються завжди, і після помилки теж.
@@ -688,23 +714,31 @@ impl<D: Device> Container<D> {
         result
     }
 
-    /// Екстенти медіа: у смузі, зайняті й не належать суперблоку чи якорю жодного тома.
-    fn check_media(&self, extents: &[Extent]) -> Result<(), StoreError> {
-        self.check()?;
-        let foreign = |e: &Extent| {
-            self.volumes.iter().any(|v| {
-                let own = v.sb.objects.iter().flat_map(|o| &o.extents);
-                v.anchors.within(e.start, e.len) || own.into_iter().any(|o| overlap(o, e))
-            })
-        };
-        let fine = extents
-            .iter()
-            .all(|e| self.map.is_taken(*e) == Some(true) && !foreign(e));
+    /// Чи всі блоки — медіа: у смузі, зайняті й не належать суперблоку чи якорю жодного тома.
+    fn check_media(&self, indexes: &[u32]) -> Result<(), StoreError> {
+        let fine = !indexes.is_empty()
+            && indexes.iter().all(|index| {
+                self.map.is_used(*index)
+                    && *index < self.map.blocks()
+                    && !self.volumes.iter().any(|v| v.owns(*index))
+            });
         if fine {
             Ok(())
         } else {
             Err(ContainerError::OutOfRange.into())
         }
+    }
+
+    // Лише для тестів, а вони — лише Unix (`AUDIT.md` D23).
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(crate) fn free_blocks(&self) -> u32 {
+        self.map.free_blocks()
+    }
+
+    /// Скільки сторінок має базовий журнал: від цього залежить частота контрольних точок.
+    pub(crate) fn wal_base(&self) -> u32 {
+        wal_base(self.map.blocks())
     }
 
     fn volume(&self, id: VolumeId) -> Result<&Volume, ContainerError> {
@@ -778,15 +812,16 @@ fn anchor_extents(anchors: &Anchors) -> [Extent; 4] {
     anchors.all().map(|start| Extent { start, len: 1 })
 }
 
-const fn overlap(a: &Extent, b: &Extent) -> bool {
-    a.start < b.start.saturating_add(b.len) && b.start < a.start.saturating_add(a.len)
-}
-
 const fn other(copy: AnchorCopy) -> AnchorCopy {
     match copy {
         AnchorCopy::A => AnchorCopy::B,
         AnchorCopy::B => AnchorCopy::A,
     }
+}
+
+/// Індекси всіх сторінок екстентів.
+fn all_pages(extents: &[Extent]) -> Result<Vec<u32>, ContainerError> {
+    media_pages(extents, 0, to_usize(capacity(extents)))
 }
 
 /// Індекси рівно `n` сторінок від `first`, або помилка.
@@ -824,7 +859,7 @@ fn whole_pages(len: u64) -> Option<u32> {
     u32::try_from(pages).ok().filter(|p| bytes(*p) == len)
 }
 
-fn to_usize(n: u32) -> usize {
+pub(crate) fn to_usize(n: u32) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 

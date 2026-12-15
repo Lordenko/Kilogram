@@ -1,13 +1,59 @@
 //! Бази у тимчасовому каталозі: ключ, файли поруч, канарки на диску й у пам'яті.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kg_secmem::Arena;
 use rusqlite::{Connection, params};
 
 use super::*;
+use crate::migrate::Migration;
+
+/// Усі прагми разом.
+pub(crate) fn configure(conn: &Connection) -> Result<(), StoreError> {
+    protect(conn)?;
+    use_wal(conn)
+}
+
+/// База у звичайному файлі. У застосунку такої немає — бази живуть у контейнері, — а тут на
+/// диску видно, що саме пише SQLCipher з нашими прагмами.
+impl Database {
+    pub(crate) fn create(
+        path: &Path,
+        k_db: &SecretArray<32>,
+        arena: &Arena,
+    ) -> Result<Self, StoreError> {
+        Self::open_with(path, k_db, arena, MIGRATIONS, true)
+    }
+
+    pub(crate) fn open(
+        path: &Path,
+        k_db: &SecretArray<32>,
+        arena: &Arena,
+    ) -> Result<Self, StoreError> {
+        Self::open_with(path, k_db, arena, MIGRATIONS, false)
+    }
+
+    pub(crate) fn open_with(
+        path: &Path,
+        k_db: &SecretArray<32>,
+        arena: &Arena,
+        migrations: &[Migration],
+        create: bool,
+    ) -> Result<Self, StoreError> {
+        check_build()?;
+        let mut conn = Connection::open_with_flags(path, flags(create))?;
+        unlock(&conn, k_db, arena)?;
+        configure(&conn)?;
+        migrate(&mut conn, migrations)?;
+        Ok(Self {
+            conn,
+            space: None,
+            _mount: None,
+        })
+    }
+}
 
 /// Каталог тесту; прибирається з `Drop`.
 pub(crate) struct Dir(pub(crate) PathBuf);
@@ -104,31 +150,6 @@ fn reopen_and_wrong_key() {
 }
 
 #[test]
-fn missing_file_is_not_created_and_existing_is_not_replaced() {
-    let dir = Dir::new("missing");
-    let arena = arena();
-    assert_eq!(
-        Database::open(&dir.db(), &key(&arena, 1), &arena).unwrap_err(),
-        StoreError::Missing
-    );
-    assert!(!dir.db().exists());
-    Database::create(&dir.db(), &key(&arena, 1), &arena)
-        .unwrap()
-        .close_for_lock()
-        .unwrap();
-    assert_eq!(
-        Database::create(&dir.db(), &key(&arena, 2), &arena).unwrap_err(),
-        StoreError::Exists
-    );
-    // Нова база після створення не лишає `-journal` (перемикання на WAL в `EXCLUSIVE`).
-    assert!(!dir.side("-journal").exists());
-    Database::open(&dir.db(), &key(&arena, 1), &arena)
-        .unwrap()
-        .close_for_lock()
-        .unwrap();
-}
-
-#[test]
 fn raw_key_skips_the_kdf() {
     let dir = Dir::new("rawkey");
     let arena = arena();
@@ -162,21 +183,6 @@ fn not_a_database_is_unauthentic() {
         Database::open(&dir.db(), &key(&arena, 1), &arena).unwrap_err(),
         StoreError::Unauthentic
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn symlink_in_place_of_the_database_is_refused() {
-    let dir = Dir::new("symlink");
-    let target = dir.0.join("elsewhere");
-    std::os::unix::fs::symlink(&target, dir.db()).unwrap();
-    let arena = arena();
-    assert!(Database::open(&dir.db(), &key(&arena, 1), &arena).is_err());
-    assert_eq!(
-        Database::create(&dir.db(), &key(&arena, 1), &arena).unwrap_err(),
-        StoreError::Exists
-    );
-    assert!(!target.exists());
 }
 
 #[test]

@@ -54,6 +54,13 @@ pub struct Namespace {
 }
 
 impl Namespace {
+    /// Загорнуті ключі файлів медіа під `K_media`: ім'я — id медіа, значення — FK. Це не
+    /// простір `ns_kv`, тож [`new`](Self::new) його не дає.
+    pub const MEDIA_KEYS: Self = Self {
+        kind: KeyKind::MEDIA,
+        id: 0,
+    };
+
     /// Простір виду `kind` з id `id`; `None` — вид не простору.
     #[must_use]
     pub const fn new(kind: KeyKind, id: u32) -> Option<Self> {

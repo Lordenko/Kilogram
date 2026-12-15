@@ -69,10 +69,6 @@ pub enum StoreError {
         /// Номер версії, до якої мігрували.
         step: u32,
     },
-    /// Файла бази немає ([`crate::Database::open`]).
-    Missing,
-    /// Файл на місці нової бази вже є ([`crate::Database::create`]).
-    Exists,
     /// Відповідь SQLite не та, що чекали (журнал, контрольна точка).
     Unexpected,
     /// База не закрилась: ключ лишився в пам'яті SQLCipher.
@@ -91,6 +87,14 @@ pub enum StoreError {
     /// Криптографія: значення простору імен задовге чи не відкрилось цим ключем у цьому
     /// просторі; ОС не дала випадкових байтів.
     Crypto(CryptoError),
+    /// Базу цього тома вже відкрито.
+    AlreadyOpen,
+    /// База відкрилась, але її вміст пошкоджено.
+    Corrupt,
+    /// SQLite не прийняла VFS контейнера.
+    Vfs,
+    /// Такого медіа немає.
+    NoMedia,
     /// Контейнер.
     Container(ContainerError),
     /// Пристрій під контейнером.
@@ -104,8 +108,6 @@ impl fmt::Display for StoreError {
             Self::Unauthentic => f.write_str("wrong key or not a database"),
             Self::NewerSchema => f.write_str("database schema is newer than this build"),
             Self::Migration { step } => write!(f, "migration to version {step} failed"),
-            Self::Missing => f.write_str("database file is missing"),
-            Self::Exists => f.write_str("database file already exists"),
             Self::Unexpected => f.write_str("unexpected sqlite response"),
             Self::NotClosed => f.write_str("database did not close"),
             Self::Sqlite { extended } => write!(f, "sqlite error {extended}"),
@@ -113,6 +115,10 @@ impl fmt::Display for StoreError {
             Self::SecMem(e) => e.fmt(f),
             Self::NoNamespaceKey => f.write_str("no key for the namespace"),
             Self::Crypto(e) => write!(f, "cryptography: {e}"),
+            Self::AlreadyOpen => f.write_str("database is already open"),
+            Self::Corrupt => f.write_str("database is corrupt"),
+            Self::Vfs => f.write_str("sqlite refused the container vfs"),
+            Self::NoMedia => f.write_str("no such media"),
             Self::Container(e) => write!(f, "container: {e:?}"),
             Self::Device(e) => write!(f, "container device: {:?} failed ({})", e.op, e.code),
         }

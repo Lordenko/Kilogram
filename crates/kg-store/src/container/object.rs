@@ -24,6 +24,13 @@ use super::{
 };
 use crate::{ContainerError, StoreError};
 
+/// Формат журналу SQLite (sqlite.org/fileformat2.html#walformat): заголовок файла, далі кадри —
+/// заголовок кадру, що починається номером сторінки бази (u32 BE), і сама сторінка. SQLCipher
+/// заголовків не змінює (`AUDIT.md` S27).
+const WAL_HEADER: u64 = 32;
+const FRAME_HEADER: usize = 24;
+const FRAME: u64 = (FRAME_HEADER + PAGE) as u64;
+
 /// Скільки незаписаних сторінок журналу тримати.
 const WAL_QUEUE: usize = 32;
 
@@ -216,6 +223,15 @@ impl<D: Device> Container<D> {
             .ok_or(ContainerError::OutOfRange)?;
         let need =
             u32::try_from(end.div_ceil(PAGE as u64)).map_err(|_| ContainerError::OutOfRange)?;
+        if let Some(page) = frame_page(offset, data) {
+            // Місце для сторінки — у базі вже зараз. Якби його забрав журнал, контрольна точка не
+            // змогла б перенести сторінку, журнал — очиститись, і повна смуга назавжди лишила б
+            // базу без запису, навіть без видалення (`AUDIT.md` S35).
+            let database = self.volume(id)?.object(object_kind::DATABASE)?;
+            if page > capacity(&database.extents) {
+                self.extend_object(id, object_kind::DATABASE, page)?;
+            }
+        }
         let wal = self.volume(id)?.object(object_kind::WAL)?;
         if need > capacity(&wal.extents) {
             self.extend_object(id, object_kind::WAL, need)?;
@@ -578,6 +594,17 @@ fn split_extents(extents: &[Extent], keep: u32) -> (Vec<Extent>, Vec<Extent>) {
         }
     }
     (kept, cut)
+}
+
+/// Номер сторінки бази (від 1), якщо це заголовок кадру. SQLite пише його окремо від сторінки;
+/// розрізає навпіл лише в доповненні транзакції, а воно повторює вже враховану сторінку.
+fn frame_page(offset: u64, data: &[u8]) -> Option<u32> {
+    let frames = offset.checked_sub(WAL_HEADER)?;
+    if data.len() != FRAME_HEADER || !frames.is_multiple_of(FRAME) {
+        return None;
+    }
+    data.first_chunk::<4>()
+        .map(|page| u32::from_be_bytes(*page))
 }
 
 fn split(offset: u64) -> Result<(u32, usize), ContainerError> {
