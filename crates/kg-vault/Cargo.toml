@@ -1,0 +1,23 @@
+[package]
+name = "kg-vault"
+description = "Сховище ключів Kilogram: пароль, профілі, спроби, блокування (ARCHITECTURE.md §3, §4)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kg-crypto = { path = "../kg-crypto" }
+kg-platform = { path = "../kg-platform" }
+kg-secmem = { path = "../kg-secmem" }
+kg-store = { path = "../kg-store" }
+unicode-normalization.workspace = true
+
+# Файли сховища на Linux — `src/linux.rs`; на інших платформах крейт — лише логіка.
+[target.'cfg(target_os = "linux")'.dependencies]
+kg-platform-linux = { path = "../kg-platform-linux" }

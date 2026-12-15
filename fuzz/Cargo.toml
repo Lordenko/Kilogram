@@ -94,3 +94,10 @@ path = "fuzz_targets/dw_manifest.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "attempts"
+path = "fuzz_targets/attempts.rs"
+test = false
+doc = false
+bench = false
