@@ -59,6 +59,8 @@ pub enum VaultError {
     },
     /// Новий пароль уже відкриває профіль, про який відкритий знає.
     PasswordInUse,
+    /// Профіль цього сховища ще відкритий: друге відкриття зіпсувало б контейнер.
+    AlreadyOpen,
     /// Пароль не підходить за формою.
     Password(PasswordError),
     /// Записане новішою версією застосунку.
@@ -111,6 +113,7 @@ impl fmt::Display for VaultError {
             Self::Exists => f.write_str("a vault already exists"),
             Self::Wait(_) => f.write_str("too many attempts"),
             Self::WrongPassword { .. } => f.write_str("wrong password"),
+            Self::AlreadyOpen => f.write_str("a profile is still open"),
             Self::PasswordInUse => f.write_str("the password is already in use"),
             Self::Password(e) => e.fmt(f),
             Self::Newer => f.write_str("the vault was written by a newer version"),

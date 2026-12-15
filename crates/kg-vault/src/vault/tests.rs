@@ -4,7 +4,7 @@ use kg_crypto::{KEY_LEN, Namespace, randomize_slot};
 use kg_store::{ContainerError, StoreError};
 
 use super::*;
-use crate::testhost::{Disk, Rng, TestHost, World, arena, new_password, params, password, vault};
+use crate::testhost::{Disk, Rng, TestHost, World, new_password, params, password, vault};
 
 const MAIN: &str = "основний пароль";
 const OTHER: &str = "зовсім інший пароль";
@@ -132,9 +132,15 @@ fn new_password_equal_to_an_unknown_slot_is_not_refused() {
     let open = create(&host);
     plant(&host, 8, OTHER, &profile(&[0, 8], 7));
     let mut v = vault(&host);
-    // Чужий пароль — не «поточний», хоч щось він і відкриває.
-    let foreign = v.change_password(&open, &password(OTHER), &new_password("третій пароль"));
-    assert_eq!(foreign.unwrap_err(), WRONG);
+    // Чужий пароль — не «поточний», хоч щось він і відкриває: і відповідь, і лічильник — як від
+    // пароля, що не відкриває нічого.
+    let mut counted = Vec::new();
+    for current in [OTHER, "пароль ні від чого"] {
+        let result = v.change_password(&open, &password(current), &new_password("третій пароль"));
+        assert_eq!(result.unwrap_err(), WRONG);
+        counted.push(host.world().attempts.as_ref().unwrap()[4]);
+    }
+    assert_eq!(counted, [1, 2]);
     v.change_password(&open, &password(MAIN), &new_password(OTHER))
         .unwrap();
     open.lock().unwrap();
@@ -255,6 +261,79 @@ fn hardware_pepper_is_required_and_its_failure_is_not_an_attempt() {
     let gone = VaultError::HardwareKey(HardwareKeyError::Unavailable);
     assert_eq!(unlock(&mut v, MAIN).unwrap_err(), gone);
     assert_eq!(v.wait(), Duration::ZERO);
+}
+
+/// Друга сесія на тому самому контейнері затерла б блоки першої.
+#[test]
+fn only_one_profile_is_open_at_a_time() {
+    let host = TestHost::new(13);
+    let mut v = vault(&host);
+    let open = v
+        .create(&new_password(MAIN), params(), 1, &mut |_| ())
+        .unwrap();
+    assert_eq!(unlock(&mut v, MAIN).unwrap_err(), VaultError::AlreadyOpen);
+    open.lock().unwrap();
+    let open = unlock(&mut v, MAIN).unwrap();
+    assert_eq!(unlock(&mut v, MAIN).unwrap_err(), VaultError::AlreadyOpen);
+    drop(open);
+    unlock(&mut v, MAIN).unwrap().lock().unwrap();
+}
+
+/// Вид перцю, який назвав викликач, сховище звіряє зі своїм.
+#[test]
+fn short_password_needs_this_vaults_pepper() {
+    let host = TestHost::new(14);
+    let short = NewPassword::new(&crate::testhost::arena(), "пароль", PepperKind::Tpm2).unwrap();
+    let too_short = VaultError::Password(crate::PasswordError::TooShort { min: 10 });
+    let mut v = vault(&host);
+    let result = v.create(&short, params(), 1, &mut |_| ());
+    assert_eq!(result.unwrap_err(), too_short);
+    let open = create(&host);
+    let result = v.change_password(&open, &password(MAIN), &short);
+    assert_eq!(result.unwrap_err(), too_short);
+}
+
+#[test]
+fn new_vault_does_not_inherit_erasure() {
+    let host = TestHost::new(15);
+    let open = create(&host);
+    vault(&host).set_erase_after(&open, Some(5)).unwrap();
+    drop(open);
+    host.world().header = None;
+    create(&host).lock().unwrap();
+    let v = vault(&host);
+    assert_eq!((v.erase_after(), v.erase_after_lost()), (None, false));
+}
+
+/// «Стерти після N» не зникає мовчки: збій читання файла не затирає, а зіпсований — видно.
+#[test]
+fn lost_erasure_setting_is_reported() {
+    let host = TestHost::new(16);
+    let open = create(&host);
+    vault(&host).set_erase_after(&open, Some(5)).unwrap();
+    open.lock().unwrap();
+    let file = host.world().attempts.clone();
+
+    host.world().attempts_unreadable = true;
+    let mut v = vault(&host);
+    assert!(v.erase_after_lost());
+    host.pass(30);
+    assert_eq!(unlock(&mut v, OTHER).unwrap_err(), WRONG);
+    assert_eq!(host.world().attempts, file);
+    host.world().attempts_unreadable = false;
+    host.pass(900);
+    // Невдача, порахована без файла, не зникла, а чотири умовні стирання не наблизили.
+    assert_eq!(unlock(&mut v, OTHER).unwrap_err(), WRONG);
+    assert_eq!(host.world().attempts.as_ref().unwrap()[4], 2);
+    assert_eq!((v.erase_after(), v.erase_after_lost()), (Some(5), false));
+
+    host.world().attempts = Some(vec![9; ATTEMPTS_LEN]);
+    let mut v = vault(&host);
+    host.pass(30);
+    let open = unlock(&mut v, MAIN).unwrap();
+    assert!(v.erase_after_lost());
+    v.set_erase_after(&open, Some(5)).unwrap();
+    assert!(!v.erase_after_lost());
 }
 
 /// Контейнер без бази поруч із заголовком — підміна: нова база замість старої не з'явиться.
@@ -439,7 +518,7 @@ fn memory_canary_after_lock() {
     };
     let masked = |text: &str| -> Vec<u8> { text.bytes().map(|b| b ^ MASK).collect() };
     let host = TestHost::new(30);
-    let keep = arena();
+    let keep = crate::testhost::arena();
     let patterns = {
         let typed = secret("password");
         let value = secret("value");

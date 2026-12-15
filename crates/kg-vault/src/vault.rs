@@ -1,6 +1,7 @@
 //! Створення сховища, перевірка пароля, відкриття профілю, зміна пароля.
 
 use std::fmt;
+use std::sync::{Arc, Weak};
 
 use kg_crypto::{
     ATTEMPTS_LEN, Argon2Params, CryptoError, Entropy, GROUPS_PER_GIB, HEADER_LEN, HeaderPrefix,
@@ -47,6 +48,10 @@ pub struct Vault<H> {
     arena: Arena,
     rng: Box<dyn Entropy + Send>,
     throttle: Throttle,
+    /// `attempts` є, але не прочитався: поверх нього не пишемо, щоб не стерти N.
+    unread: bool,
+    /// Живе, доки відкрито профіль.
+    open: Weak<()>,
 }
 
 impl<H> fmt::Debug for Vault<H> {
@@ -80,19 +85,18 @@ impl<H: Host> Vault<H> {
     /// бази.
     #[must_use]
     pub fn new(host: H, arena: Arena) -> Self {
-        let mut file = [0; ATTEMPTS_LEN];
-        let found = host.read_small(SmallFile::Attempts, &mut file) == Ok(true);
-        // Заголовок, що не читається, теж заголовок.
-        let exists = host.read_small(SmallFile::Header, &mut [0; HEADER_LEN]) != Ok(false);
-        let throttle = Throttle::new(found.then_some(&file), exists, host.boot_time());
         let rng = host.entropy();
+        let (throttle, unread) = load_attempts(&host);
         let vault = Self {
             host,
             arena,
             rng,
             throttle,
+            unread,
+            open: Weak::new(),
         };
-        if exists && found && vault.throttle.encode() != file {
+        // Після перезавантаження затримка починається від цієї миті, а не від наступного запуску.
+        if vault.throttle.has_failures() && !vault.throttle.lost() {
             vault.save_attempts();
         }
         vault
@@ -131,6 +135,7 @@ impl<H: Host> Vault<H> {
         gib: u32,
         progress: &mut dyn FnMut(u32),
     ) -> Result<Unlocked<H::Device>, VaultError> {
+        self.must_be_closed()?;
         if self.exists()? {
             return Err(VaultError::Exists);
         }
@@ -140,6 +145,7 @@ impl<H: Host> Vault<H> {
             .ok_or(VaultError::Size)?;
         // Пароль — першим: не вистачить пам'яті чи заліза — гігабайти ще не писались.
         let pepper = self.host.hardware_key().kind();
+        password.fits(pepper)?;
         let prefix = HeaderPrefix::generate(pepper, params, &mut *self.rng)?;
         let mut header = [0; HEADER_LEN];
         new_header(&prefix, &mut *self.rng, &mut header)?;
@@ -193,8 +199,9 @@ impl<H: Host> Vault<H> {
             &mut *self.rng,
         )?;
         // Лічильник — до заголовка: поруч із ним відсутній файл означав би затримку.
-        self.throttle.succeeded();
+        self.throttle.reset();
         self.host.replace_attempts(&self.throttle.encode())?;
+        self.unread = false;
         self.host.replace_header(&header)?;
         Ok(unlocked)
     }
@@ -209,16 +216,26 @@ impl<H: Host> Vault<H> {
     /// спробою не рахується.
     pub fn check(&mut self, password: &Password) -> Result<Checked, VaultError> {
         let header = self.header()?;
-        self.check_in(&header, password)
+        let checked = self.attempt(&header, password)?;
+        self.attempt_succeeded();
+        Ok(checked)
     }
 
-    fn check_in(
+    /// Спроба лишається порахованою як невдала: чи вдала вона, вирішує викликач.
+    fn attempt(
         &mut self,
         header: &[u8; HEADER_LEN],
         password: &Password,
     ) -> Result<Checked, VaultError> {
         read_prefix(header)?;
         let mut record = self.arena.array::<RECORD_LEN>()?;
+        if self.unread {
+            let (mut throttle, unread) = load_attempts(&self.host);
+            if !unread {
+                throttle.add_failures_of(&self.throttle);
+                (self.throttle, self.unread) = (throttle, false);
+            }
+        }
         self.throttle
             .begin(self.host.boot_time())
             .map_err(VaultError::Wait)?;
@@ -227,14 +244,10 @@ impl<H: Host> Vault<H> {
             .kek(header, password)
             .and_then(|kek| Ok(open_slots(header, kek.expose(), record.expose_mut())?));
         match found {
-            Ok(found) => {
-                self.throttle.succeeded();
-                self.save_attempts();
-                Ok(Checked {
-                    slot: found.first,
-                    record,
-                })
-            }
+            Ok(found) => Ok(Checked {
+                slot: found.first,
+                record,
+            }),
             Err(VaultError::Crypto(CryptoError::NoMatchingSlot)) => {
                 Err(VaultError::WrongPassword {
                     erase: self.throttle.erase_due(),
@@ -254,6 +267,7 @@ impl<H: Host> Vault<H> {
     /// [`VaultError::RolledBack`] — база порожня, хоч профіль уже працював; [`VaultError::Damaged`];
     /// [`VaultError::Newer`]; помилки файлів і бази.
     pub fn open(&mut self, checked: Checked) -> Result<Unlocked<H::Device>, VaultError> {
+        self.must_be_closed()?;
         let Checked { slot, record } = checked;
         let mut mk = self.arena.array::<32>()?;
         let (session, known_slots) = match parse_record(record.expose())? {
@@ -303,14 +317,20 @@ impl<H: Host> Vault<H> {
         new: &NewPassword,
     ) -> Result<PasswordChanged, VaultError> {
         let mut header = self.header()?;
-        let checked = self.check_in(&header, current)?;
+        new.fits(read_prefix(&header)?.pepper())?;
+        let checked = self.attempt(&header, current)?;
         let ours = match parse_record(checked.record.expose())? {
             SlotRecord::Profile(p) => checked.slot == unlocked.slot && p.mk == unlocked.mk.expose(),
             SlotRecord::Duress(_) => false,
         };
         if !ours {
-            return Err(VaultError::WrongPassword { erase: false });
+            // Точно як від пароля, що не відкриває нічого: інакше відповідь чи лічильник видали
+            // б, що є ще один профіль.
+            return Err(VaultError::WrongPassword {
+                erase: self.throttle.erase_due(),
+            });
         }
+        self.attempt_succeeded();
         let kek = self.kek(&header, new.get())?;
         let mut scratch = self.arena.array::<RECORD_LEN>()?;
         match open_slots(&header, kek.expose(), scratch.expose_mut()) {
@@ -333,6 +353,9 @@ impl<H: Host> Vault<H> {
             checked.record.expose(),
             &mut *self.rng,
         )?;
+        // Лічильник — поруч із заголовком, як і при розблокуванні: різниця їхнього часу не
+        // каже, що тут був ще один Argon2id.
+        self.save_attempts();
         let old_wiped = self.host.replace_header(&header)?;
         Ok(PasswordChanged { old_wiped })
     }
@@ -347,6 +370,13 @@ impl<H: Host> Vault<H> {
     #[must_use]
     pub fn erase_after(&self) -> Option<u32> {
         Some(self.throttle.erase_after()).filter(|n| *n != 0)
+    }
+
+    /// Чи могло зникнути налаштування «стерти після N»: файл лічильника видалено, зіпсовано чи
+    /// не прочитано. UI каже про це після входу, а не до: інакше це підказка нападнику.
+    #[must_use]
+    pub const fn erase_after_lost(&self) -> bool {
+        self.unread || self.throttle.lost()
     }
 
     /// Вмикає чи вимикає стирання після `after` невдач. Лише з відкритого профілю.
@@ -364,7 +394,9 @@ impl<H: Host> Vault<H> {
             return Err(VaultError::Size);
         }
         let saved = self.host.replace_attempts(&self.throttle.encode());
-        if saved.is_err() {
+        if saved.is_ok() {
+            self.unread = false;
+        } else {
             self.throttle.set_erase_after(previous);
         }
         Ok(saved?)
@@ -382,7 +414,23 @@ impl<H: Host> Vault<H> {
 
     /// Не записався — рахуємо в пам'яті: повний диск не привід не пустити власника.
     fn save_attempts(&self) {
-        let _ = self.host.replace_attempts(&self.throttle.encode());
+        if !self.unread {
+            let _ = self.host.replace_attempts(&self.throttle.encode());
+        }
+    }
+
+    fn attempt_succeeded(&mut self) {
+        self.throttle.succeeded();
+        self.save_attempts();
+    }
+
+    /// Дві сесії на одному контейнері мають окремі карти вільного й затерли б блоки одна одної.
+    fn must_be_closed(&self) -> Result<(), VaultError> {
+        if self.open.strong_count() == 0 {
+            Ok(())
+        } else {
+            Err(VaultError::AlreadyOpen)
+        }
     }
 
     /// KEK пароля для цього заголовка: Argon2id, перець заліза, HKDF.
@@ -444,7 +492,7 @@ impl<H: Host> Vault<H> {
 
     /// Від відкритого тома — до робочої бази.
     fn open_profile(
-        &self,
+        &mut self,
         session: Session<H::Device>,
         mut parts: Parts,
     ) -> Result<Unlocked<H::Device>, VaultError> {
@@ -459,6 +507,8 @@ impl<H: Host> Vault<H> {
         }
         session.allow_alloc()?;
         let db = opening.finish()?;
+        let alive = Arc::new(());
+        self.open = Arc::downgrade(&alive);
         Ok(Unlocked {
             db,
             session,
@@ -468,8 +518,20 @@ impl<H: Host> Vault<H> {
             slot: parts.slot,
             known_slots: parts.known_slots,
             arena: self.arena.clone(),
+            alive,
         })
     }
+}
+
+/// Лічильник із диска; `true` — файл є, але цього разу не прочитався.
+fn load_attempts<H: Host>(host: &H) -> (Throttle, bool) {
+    let mut file = [0; ATTEMPTS_LEN];
+    let found = host.read_small(SmallFile::Attempts, &mut file);
+    // Заголовок, що не читається, теж заголовок.
+    let exists = host.read_small(SmallFile::Header, &mut [0; HEADER_LEN]) != Ok(false);
+    let file = (found == Ok(true)).then_some(&file);
+    let throttle = Throttle::new(file, exists, host.boot_time());
+    (throttle, matches!(found, Err(HostError::Os(_))))
 }
 
 /// Профіль до відкриття бази.

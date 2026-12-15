@@ -1,6 +1,7 @@
 //! Відкритий профіль.
 
 use std::fmt;
+use std::sync::Arc;
 
 use kg_crypto::{Entropy, KEYRING_BODY_LEN, KeyKind, KeyringBody, Namespace, SlotIndex, SlotMask};
 use kg_secmem::{Arena, SecretArray};
@@ -20,6 +21,8 @@ pub struct Unlocked<D> {
     pub(crate) slot: SlotIndex,
     pub(crate) known_slots: SlotMask,
     pub(crate) arena: Arena,
+    /// Доки живе, сховище не відкриє другого профілю. Останнє: контейнер уже закрито.
+    pub(crate) alive: Arc<()>,
 }
 
 // Який профіль відкрито, у журналі не назвати (`AUDIT.md` S20).
@@ -143,6 +146,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
             slot,
             known_slots,
             arena,
+            alive,
         } = self;
         let database = match db.close_for_lock() {
             Ok(()) => Ok(()),
@@ -159,6 +163,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
                             slot,
                             known_slots,
                             arena,
+                            alive,
                         })),
                     });
                 }
@@ -166,6 +171,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
             },
         };
         let container = session.close();
+        drop(alive);
         database.and(container).map_err(|e| LockError {
             error: e.into(),
             still_open: None,

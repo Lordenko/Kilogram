@@ -35,6 +35,9 @@ pub(crate) struct Throttle {
     now: Attempts,
     /// Стан до спроби, що триває.
     before: Attempts,
+    /// Файла поруч із заголовком не було чи він не розібрався: N стирання, якщо його вмикали,
+    /// втрачено.
+    lost: bool,
     /// Запасний годинник, коли системного немає.
     origin: Instant,
 }
@@ -57,11 +60,39 @@ impl Throttle {
         let mut throttle = Self {
             now,
             before: now,
+            lost: vault_exists && valid.is_none(),
             origin: Instant::now(),
         };
         throttle.rebase(throttle.clock(time));
         throttle.before = throttle.now;
         throttle
+    }
+
+    /// Лічильник нового сховища: і без «стерти після N» від попереднього.
+    pub(crate) fn reset(&mut self) {
+        self.now = Attempts::default();
+        self.before = self.now;
+        self.lost = false;
+    }
+
+    /// Файл нарешті прочитався: додає невдачі, пораховані без нього в `blind`. Чотири умовні, з
+    /// яких той починав, не рахуються: вони наблизили б стирання, якого ніхто не заслужив.
+    pub(crate) fn add_failures_of(&mut self, blind: &Self) {
+        let real = blind.now.failures.saturating_sub(FREE);
+        if real != 0 {
+            self.now.failures = self.now.failures.saturating_add(real);
+            self.now.boot = blind.now.boot;
+            self.now.millis = blind.now.millis;
+            self.before = self.now;
+        }
+    }
+
+    pub(crate) const fn has_failures(&self) -> bool {
+        self.now.failures != 0
+    }
+
+    pub(crate) const fn lost(&self) -> bool {
+        self.lost
     }
 
     pub(crate) fn encode(&self) -> [u8; ATTEMPTS_LEN] {
@@ -137,6 +168,7 @@ impl Throttle {
         if fits {
             self.now.erase_after = after;
             self.before.erase_after = after;
+            self.lost = false;
         }
         fits
     }

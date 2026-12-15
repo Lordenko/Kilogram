@@ -68,6 +68,7 @@ pub(crate) struct World {
     pub(crate) time: BootTime,
     pub(crate) pepper: PepperKind,
     pub(crate) hardware_fails: bool,
+    pub(crate) attempts_unreadable: bool,
     seed: u64,
 }
 
@@ -113,6 +114,7 @@ impl TestHost {
             },
             pepper: PepperKind::None,
             hardware_fails: false,
+            attempts_unreadable: false,
             seed,
         })
     }
@@ -180,6 +182,9 @@ impl Host for TestHost {
 
     fn read_small(&self, file: SmallFile, out: &mut [u8]) -> Result<bool, HostError> {
         let mut world = self.world();
+        if file == SmallFile::Attempts && world.attempts_unreadable {
+            return Err(DEAD);
+        }
         let Some(bytes) = Self::file(&mut world, file) else {
             return Ok(false);
         };

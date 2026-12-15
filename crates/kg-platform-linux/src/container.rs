@@ -120,10 +120,7 @@ impl DataDir {
     /// # Errors
     /// [`DataDirError::Os`].
     pub fn container_overwrite(file: &File) -> Result<Overwrite, DataDirError> {
-        let magic = magic(file)?;
-        let nocow =
-            magic == BTRFS && ioctl_getflags(file).is_ok_and(|flags| flags.contains(IFlags::NOCOW));
-        Ok(judge(magic, nocow))
+        overwrite(file)
     }
 
     /// Скільки байтів вільно для нас у файловій системі каталогу: від цього залежить розмір
@@ -203,6 +200,13 @@ fn magic(file: &impl AsFd) -> Result<u32, DataDirError> {
     // Магія — 32 біти, хоч поле й ширше та зі знаком на частині архітектур.
     let [a, b, c, d, ..] = fstatfs(file)?.f_type.to_le_bytes();
     Ok(u32::from_le_bytes([a, b, c, d]))
+}
+
+pub(crate) fn overwrite(file: &impl AsFd) -> Result<Overwrite, DataDirError> {
+    let magic = magic(file)?;
+    let nocow =
+        magic == BTRFS && ioctl_getflags(file).is_ok_and(|flags| flags.contains(IFlags::NOCOW));
+    Ok(judge(magic, nocow))
 }
 
 fn judge(magic: u32, nocow: bool) -> Overwrite {

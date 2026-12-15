@@ -35,7 +35,10 @@ const SCALARS_LEN: usize = 4 * MAX_SCALARS;
 pub struct Password(SecretBuf);
 
 /// Пароль, що пройшов вимоги до нового.
-pub struct NewPassword(Password);
+pub struct NewPassword {
+    password: Password,
+    chars: usize,
+}
 
 impl fmt::Debug for Password {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -75,18 +78,26 @@ impl NewPassword {
         let result = normalize(arena, input, true);
         wipe_call_stack();
         let (password, chars) = result?;
+        let new = Self { password, chars };
+        new.fits(pepper)?;
+        Ok(new)
+    }
+
+    /// Чи досить довгий для сховища з перцем `pepper`. Сховище питає ще раз: вид перцю, який
+    /// назвав викликач, міг бути не його.
+    pub(crate) const fn fits(&self, pepper: PepperKind) -> Result<(), PasswordError> {
         let min = match pepper {
             PepperKind::None => MIN_CHARS_WITHOUT_PEPPER,
             _ => MIN_CHARS,
         };
-        if chars < min {
+        if self.chars < min {
             return Err(PasswordError::TooShort { min });
         }
-        Ok(Self(password))
+        Ok(())
     }
 
     pub(crate) const fn get(&self) -> &Password {
-        &self.0
+        &self.password
     }
 }
 
