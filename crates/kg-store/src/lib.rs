@@ -9,6 +9,8 @@
 //!
 //! - [`Database::namespace`] — простір імен (налаштування, дизайни, плагін) ключем із keyring:
 //!   рядок на ім'я, ім'я — лише тегом, значення — блобом `kg-crypto` (`AUDIT.md` S28).
+//! - [`Container`] — рушій контейнера (`ARCHITECTURE.md` §5): бази, журнали й медіа всіх профілів
+//!   в одному файлі фіксованого розміру. База перейде на нього в PR 6c.
 //!
 //! Помилки не несуть рядків: текст SQL і повідомлення SQLite не виходять за крейт (інваріант 8).
 #![forbid(unsafe_code)]
@@ -21,14 +23,16 @@
 )]
 
 mod build;
+mod container;
 mod db;
 mod error;
 mod migrate;
 mod ns;
 
 pub use build::{CIPHER_VERSION, OPENSSL_VERSION, check_build};
+pub use container::{Container, Device, DeviceError, DeviceOp, Object, VolumeId};
 pub use db::{CloseError, Database};
-pub use error::{BuildCheck, StoreError};
+pub use error::{BuildCheck, ContainerError, StoreError};
 pub use migrate::Migration;
 pub use ns::{NsStore, NsUsage, NsValue};
 

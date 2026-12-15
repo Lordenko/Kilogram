@@ -5,6 +5,8 @@ use std::fmt;
 use kg_crypto::CryptoError;
 use kg_secmem::SecMemError;
 
+use crate::container::DeviceError;
+
 /// Яка перевірка збірки SQLCipher не пройшла ([`crate::check_build`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -21,6 +23,35 @@ pub enum BuildCheck {
     MemorySecurity,
     /// Журнал SQLCipher не вирізано зі збірки (`SQLCIPHER_OMIT_LOG`).
     Log,
+}
+
+/// Помилка контейнера ([`crate::Container`]). Ні смуги, ні номерів блоків тут немає: смуга —
+/// це глибина прихованого профілю (`AUDIT.md` S20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContainerError {
+    /// Файл чи розмір не тієї форми: менше за 1 ГіБ, не ціле число ГіБ.
+    Geometry,
+    /// Цим ключем у цій смузі не відкрився жоден суперблок.
+    NoVolume,
+    /// Формат від новішої версії застосунку.
+    Newer,
+    /// Дані відкрились, але не складаються: пошкодження чи баг, а не обірваний запис.
+    Damaged,
+    /// Місця якорів нового профілю зайняті: йому потрібен інший MK.
+    AnchorsTaken,
+    /// Ділянка вже належить іншому об'єкту.
+    Overlap,
+    /// У смузі немає місця.
+    NoSpace,
+    /// Місце є, але надто подрібнене для суперблока.
+    ExtentLimit,
+    /// Зайняте в смузі ще не оголошено повністю ([`crate::Container::allow_alloc`]).
+    NotReady,
+    /// Зсув, довжина чи номер тому поза межами.
+    OutOfRange,
+    /// Попередній запис не дійшов до диска: контейнер треба закрити й відкрити знову.
+    Poisoned,
 }
 
 /// Помилка сховища.
@@ -57,8 +88,13 @@ pub enum StoreError {
     SecMem(SecMemError),
     /// У keyring немає ключа простору імен.
     NoNamespaceKey,
-    /// Значення простору імен: задовге, чи блоб не відкрився цим ключем у цьому просторі.
+    /// Криптографія: значення простору імен задовге чи не відкрилось цим ключем у цьому
+    /// просторі; ОС не дала випадкових байтів.
     Crypto(CryptoError),
+    /// Контейнер.
+    Container(ContainerError),
+    /// Пристрій під контейнером.
+    Device(DeviceError),
 }
 
 impl fmt::Display for StoreError {
@@ -76,12 +112,26 @@ impl fmt::Display for StoreError {
             Self::Other => f.write_str("storage error"),
             Self::SecMem(e) => e.fmt(f),
             Self::NoNamespaceKey => f.write_str("no key for the namespace"),
-            Self::Crypto(e) => write!(f, "namespace value: {e}"),
+            Self::Crypto(e) => write!(f, "cryptography: {e}"),
+            Self::Container(e) => write!(f, "container: {e:?}"),
+            Self::Device(e) => write!(f, "container device: {:?} failed ({})", e.op, e.code),
         }
     }
 }
 
 impl std::error::Error for StoreError {}
+
+impl From<ContainerError> for StoreError {
+    fn from(e: ContainerError) -> Self {
+        Self::Container(e)
+    }
+}
+
+impl From<DeviceError> for StoreError {
+    fn from(e: DeviceError) -> Self {
+        Self::Device(e)
+    }
+}
 
 impl From<SecMemError> for StoreError {
     fn from(e: SecMemError) -> Self {
