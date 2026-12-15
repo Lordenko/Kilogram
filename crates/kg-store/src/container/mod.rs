@@ -729,7 +729,9 @@ impl<D: Device> Container<D> {
         }
     }
 
+    // Лише для тестів, а вони — лише Unix (`AUDIT.md` D23).
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn free_blocks(&self) -> u32 {
         self.map.free_blocks()
     }

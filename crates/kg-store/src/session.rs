@@ -157,7 +157,9 @@ impl<D: Device + Send + 'static> Session<D> {
         db::open_mounted(mount, space, k_db, arena)
     }
 
+    // Лише для тестів, а вони — лише Unix (`AUDIT.md` D23).
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn free_blocks(&self) -> u32 {
         self.shared.with(|c| Ok(c.free_blocks())).unwrap_or(0)
     }
