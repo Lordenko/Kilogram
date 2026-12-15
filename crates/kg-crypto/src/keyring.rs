@@ -57,8 +57,8 @@ impl KeyKind {
     pub const PLUGIN: Self = Self(6);
     /// MK резервного профілю.
     pub const RESERVE_MK: Self = Self(7);
-    /// `name_seed` резервного профілю.
-    pub const RESERVE_NAME_SEED: Self = Self(8);
+    /// `cont_seed` резервного профілю (до PR 6a — `name_seed`; код той самий).
+    pub const RESERVE_CONT_SEED: Self = Self(8);
     /// Простір дизайнів.
     pub const DESIGNS: Self = Self(9);
 
@@ -554,7 +554,7 @@ mod tests {
             KeyKind::PREFS,
             KeyKind::PLUGIN,
             KeyKind::RESERVE_MK,
-            KeyKind::RESERVE_NAME_SEED,
+            KeyKind::RESERVE_CONT_SEED,
             KeyKind::DESIGNS,
         ]
         .map(KeyKind::code);

@@ -477,14 +477,15 @@ pub enum SlotRecord<'a> {
     Duress(DuressRecord<'a>),
 }
 
-/// Профіль: його MK, звідки імена його файлів, і які слоти він знає.
+/// Профіль: його MK, насіння контейнера і які слоти він знає.
 pub struct ProfileRecord<'a> {
     /// Слоти, які профіль знає: свій і своїх примусів (основний) чи предків (прихований).
     pub known_slots: SlotMask,
     /// Майстер-ключ профілю.
     pub mk: &'a [u8; KEY_LEN],
-    /// Звідки імена файлів профілю (`ARCHITECTURE.md` §5).
-    pub name_seed: &'a [u8; KEY_LEN],
+    /// Насіння контейнера (`ARCHITECTURE.md` §5): одне на встановлення, однакове в усіх
+    /// профілях — з нього карта смуг. До PR 6a поле звалось `name_seed`; байти ті самі.
+    pub cont_seed: &'a [u8; KEY_LEN],
 }
 
 /// Примус: що зробити й, можливо, резервний профіль. MK основного профілю тут немає ніколи
@@ -500,8 +501,8 @@ pub struct DuressRecord<'a> {
 pub struct ReserveProfile<'a> {
     /// Майстер-ключ резервного профілю.
     pub mk: &'a [u8; KEY_LEN],
-    /// Звідки імена його файлів.
-    pub name_seed: &'a [u8; KEY_LEN],
+    /// Насіння контейнера — те саме, що в усіх профілях встановлення.
+    pub cont_seed: &'a [u8; KEY_LEN],
 }
 
 /// Розбирає запис слота. Канонічний: усе невикористане — нулі.
@@ -517,7 +518,7 @@ pub fn parse_record(record: &[u8; RECORD_LEN]) -> Result<SlotRecord<'_>, CryptoE
     }
     let word = r.u32()?;
     let mk = r.take::<KEY_LEN>()?;
-    let name_seed = r.take::<KEY_LEN>()?;
+    let cont_seed = r.take::<KEY_LEN>()?;
     zeros(r.take::<64>()?)?;
     r.end()?;
     match kind {
@@ -528,17 +529,17 @@ pub fn parse_record(record: &[u8; RECORD_LEN]) -> Result<SlotRecord<'_>, CryptoE
             Ok(SlotRecord::Profile(ProfileRecord {
                 known_slots: SlotMask(u16::from_le_bytes([a, b])),
                 mk,
-                name_seed,
+                cont_seed,
             }))
         }
         KIND_DURESS => {
             let reserve = match (a, b) {
                 (0, 0) => {
                     zeros(mk)?;
-                    zeros(name_seed)?;
+                    zeros(cont_seed)?;
                     None
                 }
-                (1, 0) => Some(ReserveProfile { mk, name_seed }),
+                (1, 0) => Some(ReserveProfile { mk, cont_seed }),
                 _ => return Err(CryptoError::Malformed),
             };
             Ok(SlotRecord::Duress(DuressRecord {
@@ -554,7 +555,7 @@ pub fn parse_record(record: &[u8; RECORD_LEN]) -> Result<SlotRecord<'_>, CryptoE
 pub fn write_profile_record(
     known_slots: SlotMask,
     mk: &[u8; KEY_LEN],
-    name_seed: &[u8; KEY_LEN],
+    cont_seed: &[u8; KEY_LEN],
     out: &mut [u8; RECORD_LEN],
 ) {
     out.zeroize();
@@ -563,7 +564,7 @@ pub fn write_profile_record(
     w.put(&[KIND_PROFILE, RECORD_VERSION, a, b]);
     w.put(&[0; 4]);
     w.put(mk);
-    w.put(name_seed);
+    w.put(cont_seed);
 }
 
 /// Записує запис примусу в `out`.
@@ -578,7 +579,7 @@ pub fn write_duress_record(
     w.put(&actions.to_le_bytes());
     if let Some(reserve) = reserve {
         w.put(reserve.mk);
-        w.put(reserve.name_seed);
+        w.put(reserve.cont_seed);
     }
 }
 
@@ -863,7 +864,7 @@ mod tests {
         let mut duress = [0u8; RECORD_LEN];
         let reserve = ReserveProfile {
             mk: &seq(0xc0),
-            name_seed: &seq(0xe0),
+            cont_seed: &seq(0xe0),
         };
         write_duress_record(5, Some(reserve), &mut duress);
         seal_slot(
@@ -886,7 +887,7 @@ mod tests {
         let mut record = [0u8; RECORD_LEN];
         let reserve = ReserveProfile {
             mk: &seq(0xc0),
-            name_seed: &seq(0xe0),
+            cont_seed: &seq(0xe0),
         };
         write_duress_record(5, Some(reserve), &mut record);
         assert_eq!(
@@ -913,14 +914,14 @@ mod tests {
             panic!("profile")
         };
         assert_eq!(parsed.known_slots, SlotMask::from_bits(0x8101));
-        assert_eq!((parsed.mk, parsed.name_seed), (&mk, &seed));
+        assert_eq!((parsed.mk, parsed.cont_seed), (&mk, &seed));
 
         let mut record = [0u8; RECORD_LEN];
         write_duress_record(
             u32::MAX,
             Some(ReserveProfile {
                 mk: &mk,
-                name_seed: &seed,
+                cont_seed: &seed,
             }),
             &mut record,
         );
@@ -929,7 +930,7 @@ mod tests {
         };
         assert_eq!(parsed.actions, u32::MAX);
         let reserve = parsed.reserve.unwrap();
-        assert_eq!((reserve.mk, reserve.name_seed), (&mk, &seed));
+        assert_eq!((reserve.mk, reserve.cont_seed), (&mk, &seed));
 
         write_duress_record(7, None, &mut record);
         let Ok(SlotRecord::Duress(parsed)) = parse_record(&record) else {

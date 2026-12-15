@@ -1,6 +1,6 @@
 //! Криптографія Kilogram (ARCHITECTURE.md §4–5): Argon2id, HKDF-SHA256, ChaCha20-Poly1305 і
 //! XChaCha20-Poly1305, доповнення Padmé, формат медіафайла v1, заголовок сховища v1 зі слотами,
-//! `keyring.bin` і значення просторів імен v1.
+//! `keyring.bin`, значення просторів імен v1 і контейнер v1 (блоки, смуги, суперблок).
 //!
 //! Крейт не зберігає секретів. Ключі приходять і йдуть буферами викликача (`&[u8; 32]`,
 //! `&mut [u8; 32]`), а той тримає їх в арені `kg-secmem` (інваріант 3). Тимчасові копії тут
@@ -9,9 +9,10 @@
 //! `hkdf` їх не стирають. Кадри бібліотек на стеку накриває стирання стека після кожного
 //! виклику — оцінка, а не гарантія (`AUDIT.md` S8).
 //!
-//! Крейт розбирає недовірені байти: медіафайли, заголовок сховища, `keyring.bin` і блоби просторів імен. Тому індексація,
-//! арифметика без перевірки й звужувальні `as` тут заборонені лінтом (`AUDIT.md` D21,
-//! інваріант 10): розбір іде через `get`, `split_*_checked` і `checked_*`.
+//! Крейт розбирає недовірені байти: медіафайли, заголовок сховища, `keyring.bin`, блоби просторів
+//! імен і суперблоки контейнера. Тому індексація, арифметика без перевірки й звужувальні `as` тут
+//! заборонені лінтом (`AUDIT.md` D21, інваріант 10): розбір іде через `get`, `split_*_checked` і
+//! `checked_*`.
 #![forbid(unsafe_code)]
 #![deny(
     clippy::indexing_slicing,
@@ -22,6 +23,7 @@
 )]
 
 mod aead;
+mod container;
 mod entropy;
 mod error;
 mod header;
@@ -35,6 +37,13 @@ mod stack;
 #[cfg(test)]
 mod testutil;
 
+pub use container::{
+    AnchorCopy, Anchors, BLOCK_LEN, BLOCK_PAYLOAD_LEN, BlockClass, Extent, GROUP_BLOCKS, GROUP_LEN,
+    GROUPS_PER_GIB, Lane, MAX_GROUPS, MIN_GROUPS, PAYLOAD_START, SB_MAX_EXTENTS, SB_MAX_OBJECTS,
+    SbObject, Superblock, anchors, block_number, choose_superblock, container_groups,
+    container_len, lane_locate, lane_of_block, lane_permutations, object_kind, open_blocks,
+    seal_blocks,
+};
 pub use entropy::{Entropy, OsEntropy};
 pub use error::CryptoError;
 pub use header::{
@@ -81,4 +90,10 @@ pub mod label {
     pub const NS_SEAL: &[u8] = b"kg/ns-seal/v1";
     /// Ключ `name_tag` простору імен; за міткою — вид і id, як у [`NS_SEAL`].
     pub const NS_TAG: &[u8] = b"kg/ns-tag/v1";
+    /// Ключ потоку перестановок смуг контейнера з `cont_seed`.
+    pub const CONT_LANES: &[u8] = b"kg/cont-lanes/v1";
+    /// Якорі профілю в контейнері з MK; за міткою — смуга, один байт.
+    pub const CONT_ANCHOR: &[u8] = b"kg/cont-anchor/v1";
+    /// Ключ блоків контейнера з MK; за міткою — клас блока, один байт.
+    pub const CONT_BLOCK: &[u8] = b"kg/cont-block/v1";
 }
