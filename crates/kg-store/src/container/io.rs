@@ -90,18 +90,10 @@ impl<D: Device> Io<D> {
             for (block, number) in blocks.iter_mut().zip(&numbers) {
                 self.dev.read_at(offset(*number)?, block)?;
             }
-            let mut opened = [false; BATCH];
-            let opened = opened
-                .get_mut(..batch.len())
-                .ok_or(ContainerError::Damaged)?;
-            open_blocks_each(mk, class, &numbers, blocks, opened).map_err(crypto)?;
-            for (block, opened) in blocks.iter_mut().zip(opened.iter()) {
-                let nonce = *block.first_chunk().ok_or(ContainerError::Damaged)?;
-                each(n, opened.then_some((nonce, &*payload_mut(block)?)))?;
-                n = n.saturating_add(1);
-            }
-            // Тут може лежати медіа: розшифроване не чекає наступного пакета.
+            // Відкрите стирається й тоді, коли `each` відмовив: тут може бути медіа.
+            let result = open_batch(mk, class, &numbers, blocks, &mut n, &mut each);
             kg_secmem::wipe(blocks.as_flattened_mut());
+            result?;
         }
         Ok(())
     }
@@ -144,6 +136,27 @@ impl<D: Device> Io<D> {
         }
         Ok(())
     }
+}
+
+fn open_batch(
+    mk: &[u8; 32],
+    class: BlockClass,
+    numbers: &[u64],
+    blocks: &mut [[u8; BLOCK_LEN]],
+    n: &mut usize,
+    each: &mut impl FnMut(usize, Option<(NonceHead, &Page)>) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let mut opened = [false; BATCH];
+    let opened = opened
+        .get_mut(..blocks.len())
+        .ok_or(ContainerError::Damaged)?;
+    open_blocks_each(mk, class, numbers, blocks, opened).map_err(crypto)?;
+    for (block, opened) in blocks.iter_mut().zip(opened.iter()) {
+        let nonce = *block.first_chunk().ok_or(ContainerError::Damaged)?;
+        each(*n, opened.then_some((nonce, &*payload_mut(block)?)))?;
+        *n = n.saturating_add(1);
+    }
+    Ok(())
 }
 
 fn take(

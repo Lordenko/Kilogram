@@ -11,8 +11,9 @@
 //! - **Запис чи `sync` не вдався — отруєння:** далі лише [`Container::close`]. Що саме дійшло,
 //!   невідомо, а повторний `fsync` у Linux неправдиво вдається.
 //!
-//! У купі — лише шифротекст SQLCipher і розкладка смуги (метадані); ключі й місця блоків — в
-//! арені. Звільнену купу стирає `ZeroizingAlloc` ядра.
+//! Ключі, насіння карти й перестановки — в арені. У купі — сторінки в роботі (шифротекст
+//! SQLCipher і медіа під ключем файла), екстенти й номери блоків поточного пакета: метадані.
+//! Звільнену купу стирає `ZeroizingAlloc` ядра.
 
 mod device;
 mod io;
@@ -60,8 +61,15 @@ pub enum Object {
 }
 
 /// Том профілю, відкритий у [`Container`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct VolumeId(usize);
+
+// Другий том у смузі — це резервний профіль, тобто налаштований примус (`AUDIT.md` S20).
+impl fmt::Debug for VolumeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VolumeId(..)")
+    }
+}
 
 struct Volume {
     mk: SecretArray<32>,
@@ -80,6 +88,8 @@ struct Volume {
     wal_used: u32,
     /// Те саме для подвійного запису.
     doublewrite_used: u32,
+    /// За довжиною бази можуть лежати сторінки обірваної контрольної точки.
+    slack: bool,
 }
 
 impl Volume {
@@ -295,6 +305,7 @@ impl<D: Device> Container<D> {
             wal_len: 0,
             wal_used: 0,
             doublewrite_used: 0,
+            slack: false,
         };
         self.volumes.push(volume);
         let id = VolumeId(self.volumes.len().saturating_sub(1));
@@ -320,6 +331,7 @@ impl<D: Device> Container<D> {
         mk: &[u8; 32],
         body: &mut [u8; KEYRING_BODY_LEN],
     ) -> Result<VolumeId, StoreError> {
+        self.may_alloc = false;
         let result = self.guarded(|c| c.load_volume(mk, body));
         if result.is_err() {
             kg_secmem::wipe(body);
@@ -360,6 +372,7 @@ impl<D: Device> Container<D> {
                     // Розмір не нуль — журнал писали й не прибрали: кадри можуть бути будь-де.
                     wal_len: bytes(wal),
                     wal_used: wal,
+                    slack: wal > 0,
                     doublewrite_used: 0,
                 });
                 let id = VolumeId(self.volumes.len().saturating_sub(1));
@@ -471,13 +484,17 @@ impl<D: Device> Container<D> {
         })
     }
 
-    /// Оголошує зайнятими екстенти медіа з рядків бази.
+    /// Оголошує зайнятими екстенти медіа з рядків бази — усіх, і тих, що пишуться чи
+    /// видаляються. Як і [`open_volume`](Self::open_volume), забирає дозвіл
+    /// [`allow_alloc`](Self::allow_alloc): зайняте, про яке дізнались після нього, вже могли
+    /// роздати.
     ///
     /// # Errors
     /// [`ContainerError::Overlap`], [`ContainerError::OutOfRange`] — рядки бази не складаються;
     /// тоді не зайнято жодного.
     pub fn claim(&mut self, extents: &[Extent]) -> Result<(), StoreError> {
         self.check()?;
+        self.may_alloc = false;
         Ok(self.map.take(extents)?)
     }
 
@@ -489,7 +506,12 @@ impl<D: Device> Container<D> {
         self.may_alloc = true;
     }
 
-    /// Займає `blocks` блоків під медіа.
+    /// Займає `blocks` блоків під медіа. Рядок бази з цими екстентами й позначкою «пишеться»
+    /// мусить бути закомічений до першого [`write_pages`](Self::write_pages): інакше після збою
+    /// записане не належить нікому, і затерти його нема кому.
+    ///
+    /// Частину смуги медіа не отримує: без неї контрольна точка не виростила б базу, і журнал
+    /// не очистився б навіть для видалення.
     ///
     /// # Errors
     /// [`ContainerError::NotReady`], [`ContainerError::NoSpace`],
@@ -499,11 +521,20 @@ impl<D: Device> Container<D> {
         if !self.may_alloc {
             return Err(ContainerError::NotReady.into());
         }
+        let mut reserve = wal_base(self.map.blocks());
+        for volume in &self.volumes {
+            let wal = capacity(&volume.object(object_kind::WAL)?.extents);
+            reserve = reserve.max(wal);
+        }
+        if self.map.free_blocks() < blocks.saturating_add(reserve) {
+            return Err(ContainerError::NoSpace.into());
+        }
         self.map.alloc(blocks, max_extents, self.io.rng.as_mut())
     }
 
-    /// Пише сторінки медіа, починаючи з `first`. Порядок для викликача: усі сторінки →
-    /// [`barrier`](Self::barrier) → рядок бази.
+    /// Пише сторінки медіа, починаючи з `first`, — уже запечатані ключем файла (FK): ключ
+    /// профілю їх не ховає від того, хто має пароль. Далі для викликача:
+    /// [`barrier`](Self::barrier) → рядок бази «готове».
     ///
     /// # Errors
     /// [`ContainerError::OutOfRange`] — поза екстентами, чи вони не зайняті під медіа.
@@ -535,7 +566,6 @@ impl<D: Device> Container<D> {
         first: u32,
         out: &mut [Page],
     ) -> Result<(), StoreError> {
-        self.check()?;
         let result = self.check_media(extents).and_then(|()| {
             let indexes = media_pages(extents, first, out.len())?;
             let (io, volume) = self.parts(id)?;
@@ -552,21 +582,33 @@ impl<D: Device> Container<D> {
         result
     }
 
-    /// Усе записане досі переживе збій живлення.
+    /// Записані досі медіа й журнали переживуть збій живлення. База — лише після свого
+    /// [`sync`](Self::sync).
     ///
     /// # Errors
     /// [`StoreError::Device`]: контейнер отруєно.
     pub fn barrier(&mut self) -> Result<(), StoreError> {
-        self.guarded(|c| c.io.sync_if_needed())
+        self.guarded(Self::settle)
     }
 
-    /// Затирає екстенти медіа шумом і звільняє. Рядок бази викликач видаляє раніше.
+    fn settle(&mut self) -> Result<(), StoreError> {
+        for n in 0..self.volumes.len() {
+            self.flush_wal(VolumeId(n), None)?;
+        }
+        self.io.sync_if_needed()
+    }
+
+    /// Затирає екстенти медіа шумом і звільняє. Порядок для викликача: рядок бази «видаляється»
+    /// (екстенти ще оголошені) → `free` → видалити рядок. Збій посередині тоді лишає рядок, за
+    /// яким `free` повторюють після відкриття, а не читабельну сироту (інваріант 1).
     ///
     /// # Errors
     /// Як [`write_pages`](Self::write_pages).
     pub fn free(&mut self, extents: &[Extent]) -> Result<(), StoreError> {
         self.check_media(extents)?;
         self.guarded(|c| {
+            // Рядок «видаляється» — на диск раніше за шум.
+            c.settle()?;
             c.io.noise(pages(extents, 0, u32::MAX))?;
             c.io.sync()?;
             extents.iter().for_each(|e| c.map.release(*e));
@@ -678,8 +720,8 @@ impl<D: Device> Container<D> {
     }
 }
 
-/// Шум у групи [`from`, `to`), по ГіБ: усе, крім останнього блока → `sync` → останній блок.
-/// Довжина, що дійшла до k ГіБ, тоді означає, що ці k ГіБ уже випадкові на диску, а не дірка з
+/// Шум у групи [`from`, `to`), по ГіБ: усе, крім останнього блока → `sync` → останній блок →
+/// `sync`. Файл, довший за k ГіБ, тоді означає, що ці k ГіБ уже випадкові на диску, а не дірка з
 /// нулів.
 fn fill<D: Device>(
     dev: &mut D,
@@ -704,12 +746,13 @@ fn fill<D: Device>(
                 .checked_add(rest.len() as u64)
                 .ok_or(ContainerError::Geometry)?;
             dev.write_at(at, last)?;
+            dev.sync()?;
             progress(next.checked_div(GROUPS_PER_GIB).unwrap_or(0));
         } else {
             dev.write_at(offset, blocks.as_flattened())?;
         }
     }
-    Ok(dev.sync()?)
+    Ok(())
 }
 
 /// Форма трьох обов'язкових об'єктів: (сторінок бази, сторінок журналу, де можуть бути кадри).

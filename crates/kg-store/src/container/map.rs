@@ -87,6 +87,12 @@ impl FreeMap {
         }
     }
 
+    /// Скільки блоків вільно.
+    pub(super) fn free_blocks(&self) -> u32 {
+        let used = self.used.iter().map(|b| b.count_ones()).sum();
+        self.blocks.saturating_sub(used)
+    }
+
     /// Найближчий від `from` блок стану `used` у межах `to`.
     fn next(&self, from: u32, to: u32, used: bool) -> Option<u32> {
         let whole = if used { 0x00 } else { 0xff };

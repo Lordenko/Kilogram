@@ -28,7 +28,10 @@ struct Promise {
     /// Журнал очищається: або цілий, або порожній.
     wal_reset: bool,
     keys: BTreeSet<u8>,
+    /// Готові медіа.
     media: Vec<(Vec<Extent>, u64)>,
+    /// Екстенти рядків, що пишуться чи видаляються: зайняті, але без обіцянки вмісту.
+    claimed: Vec<Vec<Extent>>,
 }
 
 fn stamped(page: u32, version: u64) -> Page {
@@ -120,6 +123,14 @@ fn play(seed: u64, arena: &Arena) -> Script {
                 c.sync(id, Object::Wal).unwrap();
                 now.wal = wal.clone();
             }
+            80..83 if !wal.is_empty() => {
+                // Перезапущений журнал SQLite обрізає після першого коміту.
+                let new = 1 + rng.below(wal.len() as u64) as u32;
+                wal.retain(|p, _| *p < new);
+                now.wal = wal.clone();
+                mark(&now, &mut promises);
+                c.truncate(id, Object::Wal, bytes(new)).unwrap();
+            }
             80..88 => {
                 c.sync(id, Object::Database).unwrap();
                 now.database = database.clone();
@@ -140,14 +151,18 @@ fn play(seed: u64, arena: &Arena) -> Script {
             }
             _ => {
                 if let Some((media, _)) = now.media.pop() {
-                    // Рядок бази видалено: обіцянки вже немає.
+                    now.claimed.push(media.clone());
                     mark(&now, &mut promises);
                     c.free(&media).unwrap();
+                    now.claimed.clear();
                 } else {
                     let media = c.alloc(3, 4).unwrap();
                     let data = [stamped(0, next), stamped(1, next), stamped(2, next)];
+                    now.claimed.push(media.clone());
+                    mark(&now, &mut promises);
                     c.write_pages(id, &media, 0, &data).unwrap();
                     c.barrier().unwrap();
+                    now.claimed.clear();
                     now.media.push((media, next));
                     next += 1;
                 }
@@ -222,27 +237,91 @@ fn recover(image: &Image, promise: &Promise, arena: &Arena) -> Disk {
     disk
 }
 
-/// Блоки, де ключ профілю щось відкриває, належать тому чи медіа.
-fn free_is_noise(disk: &Disk, promise: &Promise, strict: bool, arena: &Arena) {
+/// Блоки, де ключ профілю щось відкриває, належать тому чи оголошеному медіа, а після
+/// скорочення бази й закриття лишаються тільки її сторінки.
+fn free_is_noise(disk: &Disk, promise: &Promise, arena: &Arena) {
     let mut c = open(disk, LANE, arena);
-    if c.open_volume(&mk(1), &mut [0; KEYRING_BODY_LEN]).is_err() {
+    let Ok(id) = c.open_volume(&mk(1), &mut [0; KEYRING_BODY_LEN]) else {
         return;
-    }
-    promise.media.iter().for_each(|(m, _)| c.claim(m).unwrap());
+    };
+    let rows = promise.media.iter().map(|(m, _)| m).chain(&promise.claimed);
+    let rows: Vec<Vec<Extent>> = rows.cloned().collect();
+    rows.iter().for_each(|m| c.claim(m).unwrap());
+    let doublewrite = c.volume(id).unwrap().sb.objects[2].extents.clone();
+    let doublewrite: BTreeSet<u32> = pages(&doublewrite, 0, u32::MAX).collect();
     for index in readable(&disk.image(), LANE, &mk(1), arena) {
         let e = Extent {
             start: index,
             len: 1,
         };
-        // Медіа без рядка бази — сирота: його місце затре той, хто його візьме.
-        assert!(!strict || c.map.is_taken(e) == Some(true), "{index}");
+        assert!(c.map.is_taken(e) == Some(true), "{index} is free");
+        assert!(!doublewrite.contains(&index), "{index} is a stale copy");
     }
+    // Завершення перерваного: медіа — шум, журнал — геть, база — одна сторінка.
+    rows.iter().for_each(|m| c.free(m).unwrap());
+    let len = c.object_len(id, Object::Database).unwrap().min(4096);
+    c.truncate(id, Object::Database, len).unwrap();
+    // Поза контрольною точкою (журнал порожній) SQLite бази не пише, тож і хвоста за її
+    // довжиною після збою не буває.
+    let checkpoint = c.object_len(id, Object::Wal).unwrap() > 0;
+    c.truncate(id, Object::Wal, 0).unwrap();
+    let database = c.volume(id).unwrap().sb.objects[0].extents.clone();
+    c.close().unwrap();
+    let left = readable(&disk.image(), LANE, &mk(1), arena);
+    let own: BTreeSet<u32> = pages(
+        &database,
+        0,
+        if checkpoint {
+            (len / 4096) as u32
+        } else {
+            u32::MAX
+        },
+    )
+    .collect();
+    assert!(left.is_subset(&own), "{left:?}");
 }
 
 fn run(seed: u64) -> usize {
     let arena = arena();
     let script = play(seed, &arena);
-    let media = script.promises.iter().any(|p| !p.media.is_empty());
+    check(seed, script, &arena)
+}
+
+/// Кілька пакетів подвійного запису поспіль, без `sync` від викликача між ними: копії другого
+/// лягають поверх першого, тож перший на місці вже мусить бути стійким.
+#[test]
+fn consecutive_batches() {
+    let arena = arena();
+    let (disk, mut c, id) = fresh(LANE, &arena);
+    let pages = 50u32;
+    let mut promise = Promise {
+        created: true,
+        keys: BTreeSet::from([1]),
+        ..Promise::default()
+    };
+    for p in 0..pages {
+        c.write_at(id, Object::Database, bytes(p), &stamped(p, 1))
+            .unwrap();
+        promise.database.insert(p, 1);
+    }
+    c.sync(id, Object::Database).unwrap();
+    let start = disk.image();
+    disk.0.borrow_mut().log.clear();
+    for p in 0..pages {
+        c.write_at(id, Object::Database, bytes(p), &stamped(p, 2))
+            .unwrap();
+    }
+    c.sync(id, Object::Database).unwrap();
+    let log = disk.0.borrow().log.clone();
+    let script = Script {
+        promises: vec![promise],
+        log,
+        start,
+    };
+    assert!(check(3, script, &arena) > 500);
+}
+
+fn check(seed: u64, script: Script, arena: &Arena) -> usize {
     let mut crashes = Crashes::new(script.start, script.log);
     let mut rng = Rng(seed ^ 0xdead);
     let (mut at, mut current, mut points) = (0usize, 0usize, 0usize);
@@ -266,10 +345,10 @@ fn run(seed: u64) -> usize {
         ];
         for fate in fates {
             let image = crashes.crash(fate);
-            let disk = recover(&image, promise, &arena);
+            let disk = recover(&image, promise, arena);
             points += 1;
             if rng.below(20) == 0 {
-                free_is_noise(&disk, promise, !media, &arena);
+                free_is_noise(&Disk::of(disk.image()), promise, arena);
             }
             // Ще один збій — посеред самого відновлення.
             let log = std::mem::take(&mut disk.0.borrow_mut().log);
@@ -277,7 +356,7 @@ fn run(seed: u64) -> usize {
                 let stop = rng.below(log.len() as u64);
                 let mut second = Crashes::new(image, log);
                 (0..=stop).for_each(|_| assert!(second.advance()));
-                recover(&second.crash(Fate::Mix(rng.next())), promise, &arena);
+                recover(&second.crash(Fate::Mix(rng.next())), promise, arena);
                 points += 1;
             }
         }

@@ -5,8 +5,11 @@
 //! байтах сіль, з якої SQLCipher виводить ключ HMAC, і цілий журнал тоді не рятує
 //! (`AUDIT.md` S32).
 //!
-//! **Журнал** копій не має: обірваний кадр SQLite відкидає сам. Блок, що не відкрився, тут —
-//! нулі, а не помилка: для відновлення SQLite це кінець журналу.
+//! **Журнал** копій не має: обірваний кадр SQLite відкидає сам, а блок, що не відкрився, тут —
+//! нулі, і для відновлення це кінець журналу. Ціна: дописати в уже синхронізовану сторінку
+//! означає ризикнути нею всією. Тому VFS каже SQLite `xSectorSize` = 4096 без
+//! `SQLITE_IOCAP_POWERSAFE_OVERWRITE`, а база — `synchronous = FULL`: тоді SQLite доповнює
+//! транзакцію до межі сторінки, і наступна починається з нової.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -250,7 +253,7 @@ impl<D: Device> Container<D> {
     }
 
     /// Пише чергу журналу; `keep` — сторінка, яку ще дописують.
-    fn flush_wal(&mut self, id: VolumeId, keep: Option<u32>) -> Result<(), StoreError> {
+    pub(super) fn flush_wal(&mut self, id: VolumeId, keep: Option<u32>) -> Result<(), StoreError> {
         let (io, volume) = self.parts(id)?;
         let extents = &volume.object(object_kind::WAL)?.extents;
         let mut list = Vec::with_capacity(volume.wal.len());
@@ -265,7 +268,8 @@ impl<D: Device> Container<D> {
         Ok(())
     }
 
-    /// Усе записане в об'єкт переживе збій живлення.
+    /// Усе записане в об'єкт переживе збій живлення. Для журналу — доки в ту саму сторінку не
+    /// пишуть знову (див. початок модуля).
     ///
     /// # Errors
     /// [`StoreError::Device`]: контейнер отруєно.
@@ -293,7 +297,7 @@ impl<D: Device> Container<D> {
         })
     }
 
-    /// Змінює довжину об'єкта; відрізане бази й прибраний цілком журнал затираються шумом.
+    /// Змінює довжину об'єкта; відрізане затирається шумом.
     ///
     /// # Errors
     /// [`ContainerError::OutOfRange`] — база не цілими сторінками; як
@@ -312,22 +316,31 @@ impl<D: Device> Container<D> {
                 }
             }
             Object::Wal if len == 0 => c.reset_wal(id),
-            // Скорочення журналу не до нуля — лише довжина: місце прибере повне очищення.
-            Object::Wal => {
-                let (_, volume) = c.parts(id)?;
-                if len > bytes(capacity(&volume.object(object_kind::WAL)?.extents)) {
-                    return Err(ContainerError::OutOfRange.into());
-                }
-                volume.wal_len = len;
-                Ok(())
-            }
+            Object::Wal => c.cut_wal(id, len),
         })
     }
 
+    /// Скорочення журналу не до нуля: SQLite так відрізає старі кадри, вже перенесені в базу.
+    /// Місце прибере повне очищення.
+    fn cut_wal(&mut self, id: VolumeId, len: u64) -> Result<(), StoreError> {
+        let (io, volume) = self.parts(id)?;
+        let extents = &volume.object(object_kind::WAL)?.extents;
+        let keep = u32::try_from(len.div_ceil(PAGE as u64))
+            .ok()
+            .filter(|keep| *keep <= capacity(extents))
+            .ok_or(ContainerError::OutOfRange)?;
+        io.noise(pages(extents, keep, volume.wal_used))?;
+        volume.wal.retain(|page, _| *page < keep);
+        volume.wal_used = volume.wal_used.min(keep);
+        volume.wal_len = len;
+        Ok(())
+    }
+
     fn shrink_database(&mut self, id: VolumeId, new: u32) -> Result<(), StoreError> {
+        // Відрізане не мусить пройти ще й через подвійний запис, а те, що вже пройшло, — піти.
+        self.parts(id)?.1.database.retain(|page, _| *page < new);
         self.flush(id)?;
         let volume = self.volume(id)?;
-        let old = volume.database_pages;
         let extents = volume.object(object_kind::DATABASE)?.extents.clone();
         let total = capacity(&extents);
         // Запас лишаємо: база, що дихає, не подрібнює смугу.
@@ -335,8 +348,10 @@ impl<D: Device> Container<D> {
             .saturating_add((new >> 3).clamp(DATABASE_BASE, 65_536))
             .min(total);
         let (kept, cut) = split_extents(&extents, keep);
-        let gone = pages(&extents, new, old.max(new)).chain(pages(&extents, keep.max(old), total));
-        self.io.noise(gone)?;
+        // Аж до кінця місця: за старою довжиною могли лишитись сторінки контрольної точки, яку
+        // обірвав збій.
+        self.io.noise(pages(&extents, new, total))?;
+        self.clear_doublewrite(id)?;
         self.commit(id, |sb| {
             let database = find_mut(sb, object_kind::DATABASE)?;
             database.size = bytes(new);
@@ -366,6 +381,10 @@ impl<D: Device> Container<D> {
         io.sync()?;
         io.noise(pages(&extents, 1, volume.wal_used.max(1)))?;
         let (kept, cut) = split_extents(&extents, base);
+        if volume.slack {
+            let database = volume.object(object_kind::DATABASE)?;
+            io.noise(pages(&database.extents, volume.database_pages, u32::MAX))?;
+        }
         self.clear_doublewrite(id)?;
         self.commit(id, |sb| {
             let wal = find_mut(sb, object_kind::WAL)?;
@@ -374,7 +393,9 @@ impl<D: Device> Container<D> {
             Ok(())
         })?;
         cut.iter().for_each(|e| self.map.release(*e));
-        self.parts(id)?.1.wal_used = 0;
+        let (_, volume) = self.parts(id)?;
+        volume.wal_used = 0;
+        volume.slack = false;
         Ok(())
     }
 
@@ -483,7 +504,9 @@ impl<D: Device> Container<D> {
             }
             Ok(())
         })?;
-        if manifest.is_none() && copies.is_empty() {
+        // Журнал не очищено — закрились не чисто: в ділянці може бути й обірвана копія, яку
+        // ключ розшифрує без перевірки тегу.
+        if manifest.is_none() && copies.is_empty() && volume.wal_used == 0 {
             return Ok(());
         }
         if let Some(manifest) = manifest {

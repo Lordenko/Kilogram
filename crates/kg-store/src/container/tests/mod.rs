@@ -245,22 +245,26 @@ fn erased_is_unreadable_with_the_key() {
     let arena = arena();
     let (disk, mut c, id) = fresh(7, &arena);
     exercise(&mut c, id, 3);
-    let own: BTreeSet<u32> = {
-        let sb = &c.volume(id).unwrap().sb;
-        let db = &sb.objects[0];
-        pages(&db.extents, 0, 3).collect()
-    };
-    c.close().unwrap();
-    // Лишились рівно три сторінки бази: ні відрізаного, ні журналу, ні копій, ні медіа.
-    assert_eq!(readable(&disk.image(), 7, &mk(1), &arena), own);
-    // Старого тіла keyring немає в жодній копії.
-    let mut c = open(&disk, 7, &arena);
-    let id = c.open_volume(&mk(1), &mut [0; KEYRING_BODY_LEN]).unwrap();
+    // Ще до закриття: старого keyring немає в жодній копії — відкриття, яке вирівнює копії, тут
+    // ні до чого.
     for copy in [AnchorCopy::A, AnchorCopy::B] {
         let mut out = [0; KEYRING_BODY_LEN];
         assert!(c.read_keyring(id, copy, &mut out).unwrap());
         assert_eq!(out, body(104));
     }
+    let own: BTreeSet<u32> = {
+        let sb = &c.volume(id).unwrap().sb;
+        let db = &sb.objects[0];
+        pages(&db.extents, 0, 3).collect()
+    };
+    // Лишились рівно три сторінки бази: ні відрізаного, ні журналу, ні копій, ні медіа.
+    assert_eq!(readable(&disk.image(), 7, &mk(1), &arena), own);
+    // Запис без журналу лишає копію — до закриття.
+    c.write_at(id, Object::Database, 0, &page(3)).unwrap();
+    c.sync(id, Object::Database).unwrap();
+    assert!(readable(&disk.image(), 7, &mk(1), &arena).len() > own.len());
+    c.close().unwrap();
+    assert_eq!(readable(&disk.image(), 7, &mk(1), &arena), own);
 }
 
 #[test]
@@ -312,6 +316,11 @@ fn media_pages_stay_inside_media() {
     c.free(&media).unwrap();
     let e = container_error(c.read_pages(id, &media, 0, &mut out));
     assert_eq!(e, range);
+    // Отруєний контейнер теж не лишає в буфері прочитаного раніше.
+    out.as_flattened_mut().fill(7);
+    c.poisoned = true;
+    assert!(c.read_pages(id, &media, 0, &mut out).is_err());
+    assert!(out.as_flattened().iter().all(|b| *b == 0));
 }
 
 #[test]
@@ -340,6 +349,36 @@ fn nothing_is_placed_before_everything_is_claimed() {
     c.allow_alloc();
     c.write_at(id, Object::Database, bytes(DATABASE_BASE), &page(0))
         .unwrap();
+    // Ще один том чи медіа після дозволу — місце знову під питанням.
+    let media = c.alloc(2, 2).unwrap();
+    let other = Extent {
+        start: (0..).find(|b| c.map.free_after(*b, 1) == 1).unwrap(),
+        len: 1,
+    };
+    c.claim(&[other]).unwrap();
+    assert_eq!(container_error(c.alloc(1, 1)), not_ready);
+    c.allow_alloc();
+    c.free(&media).unwrap();
+    c.alloc(1, 1).unwrap();
+    let _ = c.open_volume(&mk(99), &mut [0; KEYRING_BODY_LEN]);
+    assert_eq!(container_error(c.alloc(1, 1)), not_ready);
+    assert_eq!(format!("{id:?}"), "VolumeId(..)");
+}
+
+/// Медіа не забирає місця, без якого журнал не перенести в базу.
+#[test]
+fn media_leaves_room_for_a_checkpoint() {
+    let arena = arena();
+    let (_, mut c, id) = fresh(7, &arena);
+    while c.alloc(16, 16).is_ok() {}
+    assert_eq!(container_error(c.alloc(16, 16)), ContainerError::NoSpace);
+    c.write_at(id, Object::Wal, 0, &vec![1; 60 * PAGE]).unwrap();
+    for p in 0..DATABASE_BASE + 40 {
+        c.write_at(id, Object::Database, bytes(p), &page(1))
+            .unwrap();
+    }
+    c.sync(id, Object::Database).unwrap();
+    c.truncate(id, Object::Wal, 0).unwrap();
 }
 
 #[test]
@@ -434,13 +473,19 @@ fn wal_grows_and_shrinks_back() {
     c.read_at(id, Object::Wal, 0, &mut out).unwrap();
     assert!(out == all);
     c.sync(id, Object::Wal).unwrap();
-    // Контрольна точка без очищення: журнал пишеться з початку поверх.
-    c.truncate(id, Object::Wal, 4096).unwrap();
-    assert_eq!(c.object_len(id, Object::Wal).unwrap(), 4096);
     drop(c);
     let (mut c, id) = again(&disk, 7, &arena);
     c.read_at(id, Object::Wal, 0, &mut out).unwrap();
     assert!(out == all);
+    // Контрольна точка без очищення: старі кадри відрізано, і ключем їх уже не прочитати.
+    c.truncate(id, Object::Wal, 4096).unwrap();
+    assert_eq!(c.object_len(id, Object::Wal).unwrap(), 4096);
+    assert_eq!(readable(&disk.image(), 7, &mk(1), &arena).len(), 1);
+    drop(c);
+    let (mut c, id) = again(&disk, 7, &arena);
+    c.read_at(id, Object::Wal, 0, &mut out).unwrap();
+    assert!(out[..4096] == all[..4096]);
+    assert!(out[4096..].iter().all(|b| *b == 0));
     c.truncate(id, Object::Wal, 0).unwrap();
     assert_eq!(c.object_len(id, Object::Wal).unwrap(), 0);
     let sb = &c.volume(id).unwrap().sb;
@@ -640,6 +685,31 @@ fn fill_is_random_and_sized() {
     assert_eq!(container_error(again), ContainerError::Geometry);
 }
 
+/// Файл, довший за k ГіБ, — лише після того, як ці k ГіБ на диску.
+#[test]
+fn growth_is_durable_gib_by_gib() {
+    let mut disk = Disk::default();
+    disk.0.borrow_mut().now.len = 1022 * GROUP_LEN;
+    let mut seen = Vec::new();
+    fill(&mut disk, 1022, 1025, &mut Rng(1), &mut |n| seen.push(n)).unwrap();
+    assert_eq!(seen, [1]);
+    let edge = u64::from(MIN_GROUPS) * GROUP_BLOCKS as u64;
+    let state = disk.0.borrow();
+    let mut pending = Vec::new();
+    for step in &state.log {
+        match step {
+            disk::Step::Sync => pending.clear(),
+            disk::Step::Write(number, _) => {
+                // Останній блок ГіБ — коли решта вже стійка; наступний ГіБ — коли стійкий він.
+                assert!(*number != edge - 1 || pending.is_empty());
+                assert!(*number < edge || pending.iter().all(|n| *n >= edge));
+                pending.push(*number);
+            }
+        }
+    }
+    assert_eq!(state.log.len(), 3 * 256 + 2);
+}
+
 #[test]
 fn bad_geometry() {
     let arena = arena();
@@ -726,4 +796,48 @@ fn map_agrees_with_a_naive_one() {
         map.release(got[0]);
     }
     assert_eq!(seen.len(), 20);
+}
+
+/// Маніфест, що складається не так, — пошкодження: ні запису поза базою, ні тихого пропуску.
+#[test]
+fn impossible_manifest_is_damage() {
+    let arena = arena();
+    let damaged = ContainerError::Damaged;
+    for case in 0..3 {
+        let (disk, mut c, id) = fresh(7, &arena);
+        for p in 0..2u32 {
+            c.write_at(id, Object::Database, bytes(p), &page(1))
+                .unwrap();
+        }
+        c.sync(id, Object::Database).unwrap();
+        let (io, volume) = c.parts(id).unwrap();
+        let database: Vec<u32> = pages(&volume.sb.objects[0].extents, 0, 3).collect();
+        let copies: Vec<u32> = pages(&volume.sb.objects[2].extents, 0, 2).collect();
+        // 0 — справжній пакет, 1 — сторінка поза базою, 2 — маніфест, новіший за суперблок.
+        let home = if case == 1 { database[2] } else { database[1] };
+        let mut entries = Vec::new();
+        let mk = volume.mk.expose();
+        io.write(mk, BlockClass::Data, &[(copies[1], &page(9))], |nonce| {
+            entries.push(kg_crypto::DwEntry { home, nonce })
+        })
+        .unwrap();
+        let seq = volume.sb.seq + u64::from(case == 2);
+        let mut payload = [0; PAGE];
+        kg_crypto::DwManifest { seq, entries }
+            .encode(&mut payload)
+            .unwrap();
+        io.write(mk, BlockClass::Data, &[(copies[0], &payload)], |_| {})
+            .unwrap();
+        drop(c);
+        let mut c = open(&disk, 7, &arena);
+        let writes = disk.writes();
+        let opened = c.open_volume(&super::tests::mk(1), &mut [0; KEYRING_BODY_LEN]);
+        if case == 0 {
+            let id = opened.unwrap();
+            assert_eq!(read(&mut c, id, Object::Database, 1), page(9));
+        } else {
+            assert_eq!(container_error(opened), damaged);
+            assert_eq!(disk.writes(), writes);
+        }
+    }
 }
