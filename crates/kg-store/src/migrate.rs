@@ -19,6 +19,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::ns::MIGRATION_1,
     },
+    // 2 — медіа в контейнері (PR 6c).
+    Migration {
+        sql: crate::media::MIGRATION_2,
+    },
 ];
 
 /// Доводить схему до `list.len()`.
@@ -54,6 +58,7 @@ mod tests {
     const FROZEN: &[&str] = &[
         // 1 — простори імен, PR 5b.
         "28702a9513068e268f433fc9f33c28fa860c354bb663f3a8e33c1940b35fe464",
+        "6553ee831b988cc103b5321b71332d66295ede26d5e338c88294edd5986054b7",
     ];
 
     #[test]

@@ -6,7 +6,7 @@
 )]
 
 mod crash;
-mod disk;
+pub(crate) mod disk;
 
 use std::collections::BTreeSet;
 
@@ -15,9 +15,17 @@ use kg_crypto::{KeyringBody, MIN_GROUPS, lane_of_block, object_kind, open_blocks
 use self::disk::{Disk, Image, Rng};
 use super::*;
 
-const SEED: [u8; 32] = [0x5e; 32];
+impl<D: Device> Container<D> {
+    /// Видалення, в якому рядка бази вже немає.
+    fn free(&mut self, extents: &[Extent]) -> Result<(), StoreError> {
+        self.erase(extents)?;
+        self.release(extents)
+    }
+}
 
-fn lane(k: u8) -> Lane {
+pub(crate) const SEED: [u8; 32] = [0x5e; 32];
+
+pub(crate) fn lane(k: u8) -> Lane {
     Lane::new(k).unwrap()
 }
 
@@ -91,6 +99,20 @@ fn readable(image: &Image, k: u8, mk: &[u8; 32], arena: &Arena) -> BTreeSet<u32>
             let mut block = [*image.block(n)];
             image.blocks.contains_key(&n)
                 && open_blocks(mk, BlockClass::Data, &[n], &mut block).is_ok()
+        })
+        .collect()
+}
+
+/// Вміст блоків смуги, які відкриваються ключем `mk` як дані.
+pub(crate) fn readable_mk(image: &Image, k: u8, mk: &[u8; 32], arena: &Arena) -> Vec<Vec<u8>> {
+    let mut places = Places::new(&SEED, lane(k), arena, 8).unwrap();
+    readable(image, k, mk, arena)
+        .into_iter()
+        .map(|i| {
+            let n = places.number(i).unwrap();
+            let mut block = [*image.block(n)];
+            open_blocks(mk, BlockClass::Data, &[n], &mut block).unwrap();
+            block[0].to_vec()
         })
         .collect()
 }
@@ -199,13 +221,13 @@ fn lanes_never_touch_each_other() {
     let arena = arena();
     let disk = Disk::new(MIN_GROUPS);
     for k in 0..Lane::COUNT {
-        let from = disk.0.borrow().log.len();
+        let from = disk.0.lock().unwrap().log.len();
         let mut c = open(&disk, k, &arena);
         c.allow_alloc();
         let id = c.create_volume(&mk(k + 1), &body(k + 1)).unwrap();
         exercise(&mut c, id, u64::from(k));
         c.close().unwrap();
-        for step in &disk.0.borrow().log[from..] {
+        for step in &disk.0.lock().unwrap().log[from..] {
             if let disk::Step::Write(number, _) = step {
                 assert_eq!(whose(*number).0, lane(k));
             }
@@ -503,7 +525,7 @@ fn failed_write_or_sync_poisons() {
     for n in 0..400usize {
         let (disk, mut c, id) = fresh(7, &arena);
         let (from, total) = {
-            let mut state = disk.0.borrow_mut();
+            let mut state = disk.0.lock().unwrap();
             state.fail_at = Some(state.steps + n * 5);
             (state.steps, n * 5)
         };
@@ -521,7 +543,7 @@ fn failed_write_or_sync_poisons() {
             c.truncate(id, Object::Wal, 0)
         })();
         let Err(e) = run else {
-            assert!(disk.0.borrow().steps <= from + total);
+            assert!(disk.0.lock().unwrap().steps <= from + total);
             break;
         };
         assert!(matches!(e, StoreError::Device(_)), "{e}");
@@ -540,7 +562,7 @@ fn failed_write_or_sync_poisons() {
         assert_eq!(container_error(c.close()), poisoned);
         assert_eq!(disk.writes(), writes);
         // Пристрій ожив — том відкривається.
-        disk.0.borrow_mut().fail_at = None;
+        disk.0.lock().unwrap().fail_at = None;
         again(&disk, 7, &arena);
     }
     assert!(failures > 20, "{failures}");
@@ -557,8 +579,8 @@ fn secrets_leave_the_arena_on_close() {
     assert_eq!(arena.in_use(), 0);
     let (mut c, id) = again(&disk, 7, &arena);
     c.write_at(id, Object::Database, 0, &page(1)).unwrap();
-    let state = disk.0.borrow().steps;
-    disk.0.borrow_mut().fail_at = Some(state);
+    let state = disk.0.lock().unwrap().steps;
+    disk.0.lock().unwrap().fail_at = Some(state);
     assert!(c.close().is_err());
     assert_eq!(arena.in_use(), 0);
 }
@@ -578,7 +600,7 @@ fn contents_are_not_on_the_disk() {
     c.sync(id, Object::Wal).unwrap();
     c.write_at(id, Object::Database, 0, &data).unwrap();
     c.close().unwrap();
-    for step in &disk.0.borrow().log {
+    for step in &disk.0.lock().unwrap().log {
         if let disk::Step::Write(_, block) = step {
             assert!(!crate::db::tests::contains(&block[..], secret.as_bytes()));
             assert!(!crate::db::tests::contains(&block[..], &[1; 32]));
@@ -592,9 +614,9 @@ fn growth_keeps_volumes_and_adds_room() {
     let (disk, mut c, id) = fresh(8, &arena);
     c.write_at(id, Object::Database, 0, &page(1)).unwrap();
     let gib = container_len(MIN_GROUPS).unwrap();
-    disk.0.borrow_mut().discard = true;
+    disk.0.lock().unwrap().discard = true;
     // На диску скінчилось місце посеред другого ГіБ: хвіст відрізано, робота триває.
-    disk.0.borrow_mut().quota = Some(gib + 10 * GROUP_LEN);
+    disk.0.lock().unwrap().quota = Some(gib + 10 * GROUP_LEN);
     let e = c.grow(2 * MIN_GROUPS, &mut |_| {}).unwrap_err();
     assert!(matches!(
         e,
@@ -605,12 +627,12 @@ fn growth_keeps_volumes_and_adds_room() {
         container_error(c.grow(MIN_GROUPS + 1, &mut |_| {})),
         ContainerError::Geometry
     );
-    disk.0.borrow_mut().discard = false;
+    disk.0.lock().unwrap().discard = false;
     c.sync(id, Object::Database).unwrap();
     assert_eq!(container_error(c.alloc(1024, 99)), ContainerError::NoSpace);
     // Справжнє наповнення — у тесті fill_is_random_and_sized; тут важить лише довжина.
     {
-        let mut state = disk.0.borrow_mut();
+        let mut state = disk.0.lock().unwrap();
         state.quota = None;
         state.now.len = 2 * gib + 5000;
     }
@@ -623,7 +645,7 @@ fn growth_keeps_volumes_and_adds_room() {
         .unwrap();
     c.close().unwrap();
     // Суперблок уже від двох ГіБ: менший файл — пошкодження, а не порожній профіль.
-    disk.0.borrow_mut().now.len = gib;
+    disk.0.lock().unwrap().now.len = gib;
     let mut c = open(&disk, 8, &arena);
     let e = container_error(c.open_volume(&mk(1), &mut [0; KEYRING_BODY_LEN]));
     assert_eq!(e, ContainerError::Damaged);
@@ -689,12 +711,12 @@ fn fill_is_random_and_sized() {
 #[test]
 fn growth_is_durable_gib_by_gib() {
     let mut disk = Disk::default();
-    disk.0.borrow_mut().now.len = 1022 * GROUP_LEN;
+    disk.0.lock().unwrap().now.len = 1022 * GROUP_LEN;
     let mut seen = Vec::new();
     fill(&mut disk, 1022, 1025, &mut Rng(1), &mut |n| seen.push(n)).unwrap();
     assert_eq!(seen, [1]);
     let edge = u64::from(MIN_GROUPS) * GROUP_BLOCKS as u64;
-    let state = disk.0.borrow();
+    let state = disk.0.lock().unwrap();
     let mut pending = Vec::new();
     for step in &state.log {
         match step {
@@ -873,15 +895,28 @@ fn free_settles_the_journal_first() {
     let media = c.alloc(3, 3).unwrap();
     c.write_pages(id, &media, 0, &[page(1); 3]).unwrap();
     c.write_at(id, Object::Wal, 0, &page(5)).unwrap();
-    let from = disk.0.borrow().log.len();
+    let from = disk.0.lock().unwrap().log.len();
     c.free(&media).unwrap();
     let wal = c.volume(id).unwrap().sb.objects[1].extents[0].start;
     let wal = c.io.places.number(wal).unwrap();
-    let state = disk.0.borrow();
+    let state = disk.0.lock().unwrap();
     let mut steps = state.log[from..].iter();
     assert!(matches!(steps.next(), Some(disk::Step::Write(n, _)) if *n == wal));
     assert!(matches!(steps.next(), Some(disk::Step::Sync)));
     assert_eq!(steps.count(), 3 + 1);
+}
+
+/// Доки рядок не видалено, його блоки не дістаються нікому.
+#[test]
+fn erased_blocks_wait_for_their_row() {
+    let arena = arena();
+    let (_, mut c, id) = fresh(7, &arena);
+    let media = c.alloc(3, 3).unwrap();
+    c.write_pages(id, &media, 0, &[page(1); 3]).unwrap();
+    c.erase(&media).unwrap();
+    assert!(pages(&media, 0, u32::MAX).all(|i| c.map.is_used(i)));
+    c.release(&media).unwrap();
+    assert!(!pages(&media, 0, u32::MAX).any(|i| c.map.is_used(i)));
 }
 
 /// Після нечистого закриття ділянка копій затирається, хоч жодна й не відкрилась: обірвану

@@ -4,7 +4,7 @@ use kg_crypto::{KEYRING_BODY_LEN, KeyKind, KeyringBody, Namespace, OsEntropy};
 use rusqlite::{Connection, params};
 
 use super::*;
-use crate::db::configure;
+use crate::db::tests::configure;
 use crate::db::tests::{Dir, arena, canary, contains, file_has, key};
 use crate::migrate::MIGRATIONS;
 
@@ -31,7 +31,7 @@ fn migration_one_creates_the_table_and_its_checks_hold() {
         .conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version as usize, crate::migrate::MIGRATIONS.len());
     // CHECK з `length()` працює і з `trusted_schema = OFF` та `DEFENSIVE`.
     let short = db.conn.execute(
         "INSERT INTO ns_kv VALUES (6, 1, ?1, x'00')",

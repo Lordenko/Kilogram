@@ -70,7 +70,7 @@ fn play(seed: u64, arena: &Arena) -> Script {
         ..Promise::default()
     };
     let mark = |now: &Promise, promises: &mut Vec<Promise>| {
-        let from = disk.0.borrow().log.len();
+        let from = disk.0.lock().unwrap().log.len();
         promises.push(Promise {
             from,
             ..now.clone()
@@ -153,8 +153,10 @@ fn play(seed: u64, arena: &Arena) -> Script {
                 if let Some((media, _)) = now.media.pop() {
                     now.claimed.push(media.clone());
                     mark(&now, &mut promises);
-                    c.free(&media).unwrap();
+                    c.erase(&media).unwrap();
                     now.claimed.clear();
+                    mark(&now, &mut promises);
+                    c.release(&media).unwrap();
                 } else {
                     let media = c.alloc(3, 4).unwrap();
                     let data = [stamped(0, next), stamped(1, next), stamped(2, next)];
@@ -173,7 +175,7 @@ fn play(seed: u64, arena: &Arena) -> Script {
     c.close().unwrap();
     now.database = database;
     mark(&now, &mut promises);
-    let log = disk.0.borrow().log.clone();
+    let log = disk.0.lock().unwrap().log.clone();
     Script {
         promises,
         log,
@@ -250,11 +252,7 @@ fn free_is_noise(disk: &Disk, promise: &Promise, arena: &Arena) {
     let doublewrite = c.volume(id).unwrap().sb.objects[2].extents.clone();
     let doublewrite: BTreeSet<u32> = pages(&doublewrite, 0, u32::MAX).collect();
     for index in readable(&disk.image(), LANE, &mk(1), arena) {
-        let e = Extent {
-            start: index,
-            len: 1,
-        };
-        assert!(c.map.is_taken(e) == Some(true), "{index} is free");
+        assert!(c.map.is_used(index), "{index} is free");
         assert!(!doublewrite.contains(&index), "{index} is a stale copy");
     }
     // Завершення перерваного: медіа — шум, журнал — геть, база — одна сторінка.
@@ -306,13 +304,13 @@ fn consecutive_batches() {
     }
     c.sync(id, Object::Database).unwrap();
     let start = disk.image();
-    disk.0.borrow_mut().log.clear();
+    disk.0.lock().unwrap().log.clear();
     for p in 0..pages {
         c.write_at(id, Object::Database, bytes(p), &stamped(p, 2))
             .unwrap();
     }
     c.sync(id, Object::Database).unwrap();
-    let log = disk.0.borrow().log.clone();
+    let log = disk.0.lock().unwrap().log.clone();
     let script = Script {
         promises: vec![promise],
         log,
@@ -351,7 +349,7 @@ fn check(seed: u64, script: Script, arena: &Arena) -> usize {
                 free_is_noise(&Disk::of(disk.image()), promise, arena);
             }
             // Ще один збій — посеред самого відновлення.
-            let log = std::mem::take(&mut disk.0.borrow_mut().log);
+            let log = std::mem::take(&mut disk.0.lock().unwrap().log);
             if !log.is_empty() && rng.below(4) == 0 {
                 let stop = rng.below(log.len() as u64);
                 let mut second = Crashes::new(image, log);

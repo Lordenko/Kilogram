@@ -1,16 +1,17 @@
 //! Сховище ядра Kilogram (ARCHITECTURE.md §3, §5): база SQLCipher, її міграції й простори імен.
 //!
-//! - [`Database::create`] і [`Database::open`] створюють і відкривають базу ключем `K_db` з арени `kg-secmem`: сирий ключ без KDF,
-//!   прагми з `ARCHITECTURE.md` §5, без `-shm` і тимчасових файлів; [`Database::close_for_lock`]
-//!   зливає й прибирає `-wal` і закриває базу (інваріанти 1, 3).
+//! - [`Container`] — рушій контейнера (`ARCHITECTURE.md` §5): бази, журнали й медіа всіх профілів
+//!   в одному файлі фіксованого розміру.
+//! - [`Session`] — розблокована смуга: [`Session::open_database`] відкриває базу тома ключем
+//!   `K_db` з арени через `kg-vfs`; [`Database::close_for_lock`] зливає журнал і закриває її
+//!   (інваріанти 1, 3).
 //! - [`check_build`] звіряє, з чим зібрано SQLCipher: прапорці `LIBSQLITE3_FLAGS` діють лише зі
 //!   збіркою через `.cargo/config.toml`, тож без них база не відкривається зовсім, а не
 //!   працює тихо з прапорцями за замовчуванням (`AUDIT.md` S21).
 //!
 //! - [`Database::namespace`] — простір імен (налаштування, дизайни, плагін) ключем із keyring:
 //!   рядок на ім'я, ім'я — лише тегом, значення — блобом `kg-crypto` (`AUDIT.md` S28).
-//! - [`Container`] — рушій контейнера (`ARCHITECTURE.md` §5): бази, журнали й медіа всіх профілів
-//!   в одному файлі фіксованого розміру. База перейде на нього в PR 6c.
+//! - [`Database::create_media`], [`Database::media`] — медіа: рядок бази й блоки контейнера.
 //!
 //! Помилки не несуть рядків: текст SQL і повідомлення SQLite не виходять за крейт (інваріант 8).
 #![forbid(unsafe_code)]
@@ -26,15 +27,18 @@ mod build;
 mod container;
 mod db;
 mod error;
+mod media;
 mod migrate;
 mod ns;
+mod session;
 
 pub use build::{CIPHER_VERSION, OPENSSL_VERSION, check_build};
-pub use container::{Container, Device, DeviceError, DeviceOp, Object, VolumeId};
-pub use db::{CloseError, Database};
+pub use container::{Container, Device, DeviceError, DeviceOp, FileDevice, Object, VolumeId};
+pub use db::{CloseError, Database, Opening};
 pub use error::{BuildCheck, ContainerError, StoreError};
-pub use migrate::Migration;
+pub use media::{MediaFile, MediaId, MediaUpload};
 pub use ns::{NsStore, NsUsage, NsValue};
+pub use session::Session;
 
 // Тести — з тим самим алокатором, що й ядро: звільнене стирається, і канарка в пам'яті
 // (`db::tests::memory_canary`) бачить те, що лишилось би в ядрі.
