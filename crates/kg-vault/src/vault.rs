@@ -56,6 +56,8 @@ pub struct Vault<H> {
     throttle: Throttle,
     /// `attempts` є, але не прочитався: поверх нього не пишемо, щоб не стерти N.
     unread: bool,
+    /// Невдачі, яких власник ще не бачив: відповідь могли викинути, бо прийшов тригер.
+    unseen_failures: u32,
     /// Живе, доки відкрито профіль.
     open: Weak<()>,
 }
@@ -80,10 +82,15 @@ pub struct Checked {
 pub struct Opened<D> {
     /// Профіль. `None` — усе стерто: застосунок як щойно встановлений, далі — суворий режим.
     pub profile: Option<Unlocked<D>>,
+    /// Профілю немає, а стерто не все: ядро повторює [`Vault::erase_all`]. Серверні дії
+    /// однаково виконуються: заради них примус і налаштовували.
+    pub erase_failed: bool,
     /// Що ще зробити на серверах: пароль був примусом. Лише після того, як локальне стерто.
     pub server: ServerActions,
-    /// Скільки спроб не вдалося перед цією: UI каже про них після входу (рішення власника
-    /// 15/12/2026, `AUDIT.md` D41).
+    /// Скільки спроб не вдалося з того часу, як власник бачив це число востаннє: UI каже про
+    /// них після входу (рішення власника 15/12/2026, `AUDIT.md` D41), тоді
+    /// [`Vault::failures_seen`]. Лічильник затримки обнуляється раніше, тож число живе в пам'яті:
+    /// перезапуск ядра його губить.
     pub failed_before: u32,
 }
 
@@ -137,6 +144,7 @@ impl<H: Host> Vault<H> {
             rng,
             throttle,
             unread,
+            unseen_failures: 0,
             open: Weak::new(),
         };
         // Після перезавантаження затримка починається від цієї миті, а не від наступного запуску.
@@ -284,7 +292,11 @@ impl<H: Host> Vault<H> {
                 slot: found.first,
                 record,
                 kek,
-                failed_before: self.throttle.failures_before(),
+                failed_before: {
+                    let failures = self.throttle.failures_before();
+                    self.unseen_failures = self.unseen_failures.saturating_add(failures);
+                    self.unseen_failures
+                },
             }),
             Err(VaultError::Crypto(CryptoError::NoMatchingSlot)) => {
                 Err(VaultError::WrongPassword {
@@ -308,6 +320,7 @@ impl<H: Host> Vault<H> {
     pub fn open(&mut self, checked: Checked) -> Result<Opened<H::Device>, VaultError> {
         self.must_be_closed()?;
         let failed_before = checked.failed_before;
+        let mut erase_failed = false;
         let (profile, server) = match parse_record(checked.record.expose())? {
             SlotRecord::Profile(p) => {
                 let mk = self.copy(p.mk)?;
@@ -321,16 +334,26 @@ impl<H: Host> Vault<H> {
                 }
                 (Some(profile), ServerActions::NONE)
             }
-            SlotRecord::Duress(duress) => (
-                self.run_duress(&checked.kek, duress.reserve.as_ref())?,
-                ServerActions::from_bits(duress.actions),
-            ),
+            SlotRecord::Duress(duress) => {
+                let opened = self.run_duress(&checked.kek, duress.reserve.as_ref());
+                erase_failed = opened.is_err();
+                (
+                    opened.ok().flatten(),
+                    ServerActions::from_bits(duress.actions),
+                )
+            }
         };
         Ok(Opened {
             profile,
+            erase_failed,
             server,
             failed_before,
         })
+    }
+
+    /// Власник побачив кількість невдалих спроб: далі [`Opened::failed_before`] рахує з нуля.
+    pub const fn failures_seen(&mut self) {
+        self.unseen_failures = 0;
     }
 
     fn open_slot(
@@ -625,14 +648,14 @@ impl<H: Host> Vault<H> {
         };
         session.allow_alloc()?;
         let db = own.finish()?;
-        let reserve = reserve.and_then(|(opening, volume, keyring)| {
-            let db = opening.finish().ok()?;
-            Some(Profile {
-                db,
+        let reserve = match reserve {
+            Some((opening, volume, keyring)) => Some(Profile {
+                db: opening.finish()?,
                 volume,
                 keyring,
-            })
-        });
+            }),
+            None => None,
+        };
         let reserve_lost = reserve_known && reserve.is_none();
         let alive = Arc::new(());
         self.open = Arc::downgrade(&alive);
@@ -684,13 +707,28 @@ impl<H: Host> Vault<H> {
             ) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        // Том є, і місце за ним: з базою може бути що завгодно, нічого не затреться.
-        let opening = self.read_database(session, volume, &mut keyring);
-        Ok(opening
-            .ok()
-            .filter(|opening| !opening.is_new())
-            .map(|opening| (opening, volume, keyring)))
+        // Медіа тома займає лише відкрита база. Не прочиталась через збій — розміщувати не можна:
+        // основний затер би медіа резервного (`AUDIT.md` S43).
+        match self.read_database(session, volume, &mut keyring) {
+            Ok(opening) if !opening.is_new() => Ok(Some((opening, volume, keyring))),
+            Ok(_) => Ok(None),
+            Err(e) if reserve_database_gone(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
+}
+
+/// Бази резервного справді немає чи її зіпсовано — а не збій, що минеться.
+const fn reserve_database_gone(e: &VaultError) -> bool {
+    matches!(
+        e,
+        VaultError::Damaged
+            | VaultError::Store(
+                StoreError::Unauthentic
+                    | StoreError::Corrupt
+                    | StoreError::Container(ContainerError::Damaged)
+            )
+    )
 }
 
 type ReadProfile = (Opening, VolumeId, SecretArray<KEYRING_BODY_LEN>);

@@ -184,27 +184,32 @@ impl<H: Host> Vault<H> {
 
     /// Створює прихований профіль, глибший на один за відкритий. Усі ще глибші зникають, зокрема
     /// й ті, про які відкритий не знає: попередження про це UI показує завжди (інваріант 6).
-    /// Відкрити його — заблокувати цей і ввести новий пароль.
+    /// Відкрити його — заблокувати цей і ввести новий пароль. Потрібен поточний пароль: інакше
+    /// той, хто вихопив розблокований пристрій, однією дією мовчки знищив би ланцюжок.
     ///
     /// # Errors
-    /// [`VaultError::NoFreeSlot`] — найбільшої глибини досягнуто; [`VaultError::PasswordInUse`];
-    /// помилки бази. Після помилки глибші профілі вже можуть бути стерті.
+    /// Як [`change_password`](Self::change_password); [`VaultError::NoFreeSlot`] — найбільшої
+    /// глибини досягнуто; помилки бази. Після помилки глибші профілі вже можуть бути стерті.
+    /// [`PasswordChanged::old_wiped`] — як у зміни пароля: старий ланцюжок у незатертому
+    /// заголовку відкривається далі.
     pub fn create_hidden(
         &mut self,
         unlocked: &Unlocked<H::Device>,
+        current: &Password,
         new: &NewPassword,
-    ) -> Result<(), VaultError> {
+    ) -> Result<PasswordChanged, VaultError> {
         let mut header = self.header()?;
         new.fits(read_prefix(&header)?.pepper())?;
         let deeper = |i: &SlotIndex| i.hidden_depth() > unlocked.slot.hidden_depth();
         let slot = SlotIndex::all().find(deeper);
         let slot = slot.ok_or(VaultError::NoFreeSlot)?;
+        self.reauthorize(&header, unlocked, current)?;
         let kek = self.new_kek(&header, unlocked, new)?;
         // Спершу прибрати старий ланцюжок: новий том пишеться поверх його смуги.
         for i in SlotIndex::all().filter(deeper) {
             randomize_slot(&mut header, i, &mut *self.rng)?;
         }
-        self.host.replace_header(&header)?;
+        let first = self.publish(&header)?;
 
         let seed = unlocked.cont_seed.expose();
         let session = self.session(seed, Lane::of_slot(slot))?;
@@ -229,7 +234,11 @@ impl<H: Host> Vault<H> {
             record.expose(),
             &mut *self.rng,
         )?;
-        self.publish(&header).map(|_| ())
+        let last = self.publish(&header)?;
+        // Не затерто хоч один старий заголовок — у ньому живі слоти старого ланцюжка.
+        Ok(PasswordChanged {
+            old_wiped: first.old_wiped && last.old_wiped,
+        })
     }
 
     /// Стирає все: апаратний ключ → заголовок → контейнер → лічильник (інваріант 5). Збій одного
@@ -303,6 +312,8 @@ impl<H: Host> Vault<H> {
             record.expose(),
             &mut *self.rng,
         )?;
+        // Чи затерто старий заголовок, тут не сказати: резервний показав би попередження, якого
+        // звичайний вхід не показує, і видав би примус (інваріант 6). Ціна — `SECURITY.md`.
         self.host.replace_header(&header)?;
         self.open_slot(mk, cont_seed, slot, known)
     }

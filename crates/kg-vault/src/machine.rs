@@ -4,6 +4,8 @@
 //! якому порядку. Перевірка пароля триває секунди й не скасовується, тож тригер, що прийшов за цей
 //! час, вона запам'ятовує і виконує, щойно є відповідь.
 
+use std::fmt;
+
 use kg_platform::LockTrigger;
 
 /// Що лишається після блокування.
@@ -58,7 +60,7 @@ impl LockSettings {
 }
 
 /// Що знайшов пароль. Лише для [`Machine`]: ні в журнал, ні в UI (`AUDIT.md` S20).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Found {
     /// Основний профіль.
     Main,
@@ -69,7 +71,7 @@ pub enum Found {
 }
 
 /// Що сталося.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     /// Введено пароль: ядро починає [`crate::Vault::check`] чи [`crate::Vault::create`].
     Password,
@@ -85,8 +87,11 @@ pub enum Event {
     Opened(LockSettings),
     /// [`crate::Vault::open`] чи створення закінчились помилкою.
     OpenFailed,
-    /// Примус стер усе.
-    Gone,
+    /// Примус не відкрив профілю: стерто все ([`crate::Opened::profile`] — `None`).
+    Gone {
+        /// [`crate::Opened::erase_failed`]: тоді стирання ще треба повторити.
+        erase_failed: bool,
+    },
     /// Налаштування відкритого профілю змінено.
     Settings(LockSettings),
     /// Час блокуватись (інваріант 4) або паніка.
@@ -101,10 +106,23 @@ pub enum Event {
     EraseFailed,
 }
 
+// Стан, подія чи дія в журналі сказали б, що пароль був примусом чи прихованим (`AUDIT.md` S20).
+macro_rules! opaque_debug {
+    ($($name:ident),*) => {$(
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+    )*};
+}
+
+opaque_debug!(Found, Event, Action, Machine);
+
 const PANIC: Event = Event::Lock(LockTrigger::Panic);
 
 /// Що зробити ядру. Дії одного виклику — по порядку.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     /// Запустити екран створення сховища.
     StartSetup,
@@ -128,8 +146,6 @@ pub enum Action {
     WipeOnline,
     /// Відкрити профіль, знайдений паролем.
     Open,
-    /// Викинути відповідь перевірки, нічого не відкриваючи.
-    Discard,
     /// [`crate::Unlocked::lock`].
     CloseStore,
     /// Кинути профіль, що не закривається: його `Drop` стирає ключі.
@@ -141,14 +157,14 @@ pub enum Action {
 }
 
 /// Чим закінчиться блокування. Порядок — від м'якшого до жорсткішого.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum End {
     Online,
     Strict,
     Erase,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     /// Сховища немає.
     Empty,
@@ -178,7 +194,7 @@ enum State {
 }
 
 /// Що заблоковане ядро тримає.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Held {
     online: bool,
     /// Відомо лише онлайн: до першого входу й у суворому режимі паніка нічого не стирає.
@@ -194,7 +210,7 @@ impl Held {
 }
 
 /// Стан блокування ядра.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Machine(State);
 
 const STRICT: [Action; 4] = [
@@ -297,16 +313,15 @@ fn opening(from: Option<Held>, found: Option<Found>, then: Option<End>, event: E
         // Примус не доробив свого — доробити, а не показувати екран блокування.
         Event::OpenFailed if found == Some(Found::Duress) => leave(End::Erase),
         Event::OpenFailed => back(),
-        // Примус виконується завжди: блокування посеред нього — саме те, чого чекав би нападник.
-        Event::CheckPassed(found) if found == Found::Duress || then.is_none() => {
+        // Будь-який знайдений профіль відкривається, навіть якщо тим часом прийшов тригер, і тоді
+        // одразу блокується. Примус мусить виконатись, а якби звичайний пароль тихо скасовувався,
+        // нападник, що гасить екран після введення, бачив би різницю (інваріант 6).
+        Event::CheckPassed(found) => {
             let mut actions = Vec::new();
             let mut from = from;
-            if online && found != Found::Main {
-                actions.push(Action::StopCalls);
-            }
             // Онлайн лишився основний профіль: поруч із прихованим йому не місце.
             if online && found == Found::Hidden {
-                actions.extend([Action::StopNetwork, Action::WipeOnline]);
+                actions.extend([Action::StopCalls, Action::StopNetwork, Action::WipeOnline]);
                 from = Some(Held::COLD);
             }
             actions.push(Action::Open);
@@ -317,16 +332,11 @@ fn opening(from: Option<Held>, found: Option<Found>, then: Option<End>, event: E
             };
             (next, actions)
         }
-        Event::CheckPassed(_) => {
-            let (state, mut actions) = back();
-            actions.insert(0, Action::Discard);
-            (state, actions)
-        }
         Event::Opened(settings) => {
             let hidden = found == Some(Found::Hidden);
             let settings = settings.for_profile(hidden);
             let retire: &[Action] = if online && found == Some(Found::Duress) {
-                &[Action::RunServer, Action::WipeOnline]
+                &[Action::StopCalls, Action::RunServer, Action::WipeOnline]
             } else {
                 &[]
             };
@@ -341,8 +351,13 @@ fn opening(from: Option<Held>, found: Option<Found>, then: Option<End>, event: E
                 (next, [&start, retire].concat())
             }
         }
-        Event::Gone => {
-            let (state, mut actions) = leave(End::Strict);
+        Event::Gone { erase_failed } => {
+            let end = if erase_failed {
+                End::Erase
+            } else {
+                End::Strict
+            };
+            let (state, mut actions) = leave(end);
             if online {
                 actions.insert(0, Action::RunServer);
             }
@@ -509,20 +524,34 @@ mod tests {
         assert_eq!(last(true, &lock), [StartLockScreen]);
     }
 
+    /// Тригер під час перевірки: що б не знайшов пароль, видно те саме — відкрито й одразу
+    /// заблоковано, UI з даними не запускався.
     #[test]
-    fn trigger_during_the_check_wins_unless_it_is_duress() {
-        assert_eq!(
-            last(true, &[Event::Password, LOCK, PASS]),
-            [Action::Discard]
-        );
-        let duress = [Event::Password, LOCK, DURESS, Event::Opened(ONLINE)];
-        assert_eq!(last(true, &duress[..3]), [Action::Open]);
-        // Виконано — і одразу заблоковано.
-        assert!(last(true, &duress).contains(&Action::CloseStore));
-        assert!(!last(true, &duress).contains(&Action::StartUi));
+    fn trigger_during_the_check_looks_the_same_for_any_password() {
+        let seen = |found: Event| {
+            let start = [Event::Password, LOCK, found];
+            let opened = [&start[..], &[Event::Opened(ONLINE)]].concat();
+            let closed = [&opened[..], &[Event::Closed]].concat();
+            [last(true, &start), last(true, &opened), last(true, &closed)]
+        };
+        let main = seen(PASS);
+        assert_eq!(main, seen(DURESS));
+        assert_eq!(main[0], [Action::Open]);
+        assert!(main[1].contains(&Action::CloseStore) && !main[1].contains(&Action::StartUi));
+        assert_eq!(main[2], [Action::StartLockScreen]);
         // Тригер, коли профіль уже відкривається.
         let late = [Event::Password, PASS, LOCK, Event::Opened(ONLINE)];
         assert!(last(true, &late).contains(&Action::CloseStore));
+        // Онлайн-стан основного: звичайний пароль і примус до відкриття однакові.
+        let online = [
+            Event::Password,
+            PASS,
+            Event::Opened(ONLINE),
+            LOCK,
+            Event::Closed,
+        ];
+        let entered = |found| last(true, &[&online[..], &[Event::Password, found]].concat());
+        assert_eq!(entered(PASS), entered(DURESS));
     }
 
     #[test]
@@ -552,16 +581,35 @@ mod tests {
         assert_eq!(then(&[PASS]), [Open]);
         assert_eq!(then(&[HIDDEN]), [StopCalls, StopNetwork, WipeOnline, Open]);
         assert_eq!(then(&[HIDDEN, Event::OpenFailed, PANIC]), []);
-        assert_eq!(then(&[DURESS]), [StopCalls, Open]);
+        assert_eq!(then(&[DURESS]), [Open]);
         assert_eq!(
             then(&[DURESS, Event::Opened(ONLINE)]),
-            [KillUi, StartUi, RunServer, WipeOnline]
+            [KillUi, StartUi, StopCalls, RunServer, WipeOnline]
         );
         let locked = then(&[LOCK, DURESS, Event::Opened(ONLINE)]);
-        assert!(locked.starts_with(&[RunServer, WipeOnline]));
-        assert_eq!(then(&[DURESS, Event::Gone]).first(), Some(&RunServer));
+        assert!(locked.starts_with(&[StopCalls, RunServer, WipeOnline]));
+        assert_eq!(
+            then(&[
+                DURESS,
+                Event::Gone {
+                    erase_failed: false
+                }
+            ])
+            .first(),
+            Some(&RunServer)
+        );
+        // Не стерлось — серверні дії однаково, і стирання ще раз.
+        let failed = then(&[DURESS, Event::Gone { erase_failed: true }]);
+        assert_eq!(failed.first(), Some(&RunServer));
+        assert_eq!(failed.last(), Some(&Action::EraseAll));
         // Без онлайн-стану серверних дій немає чим робити.
-        let cold = [Event::Password, DURESS, Event::Gone];
+        let cold = [
+            Event::Password,
+            DURESS,
+            Event::Gone {
+                erase_failed: false,
+            },
+        ];
         assert!(!last(true, &cold).contains(&RunServer));
     }
 
@@ -577,6 +625,12 @@ mod tests {
         // До першого входу — нічого.
         assert_eq!(last(true, &[PANIC]), []);
         assert!(!erases(&[Event::Password, PANIC, FAIL]));
+        assert!(!erases(&[
+            Event::Password,
+            PANIC,
+            PASS,
+            Event::Opened(ONLINE)
+        ]));
         for (settings, expected) in [(ONLINE, false), (ERASING, true)] {
             let start = [Event::Password, PASS, Event::Opened(settings)];
             let open = [&start[..], &[PANIC, Event::Closed]].concat();
@@ -602,7 +656,13 @@ mod tests {
         assert_eq!(last(true, &twice), [Action::EraseAll]);
         let given_up = [&twice[..], &[Event::EraseFailed]].concat();
         assert_eq!(last(true, &given_up), [Action::Restart]);
-        let gone = [Event::Password, DURESS, Event::Gone];
+        let gone = [
+            Event::Password,
+            DURESS,
+            Event::Gone {
+                erase_failed: false,
+            },
+        ];
         assert_eq!(last(true, &gone).last(), Some(&Action::Restart));
     }
 
@@ -635,7 +695,7 @@ mod tests {
     /// екрані немає, а відкритий профіль закривають раніше, ніж стирають чи перезапускають.
     #[test]
     fn no_sequence_leaves_data_open() {
-        const EVENTS: [Event; 13] = [
+        const EVENTS: [Event; 14] = [
             Event::Password,
             FAIL,
             Event::CheckFailed { erase: true },
@@ -644,19 +704,21 @@ mod tests {
             HIDDEN,
             Event::Opened(ERASING),
             Event::OpenFailed,
+            Event::Gone { erase_failed: true },
             LOCK,
             PANIC,
             Event::Closed,
             Event::StillOpen,
             Event::EraseFailed,
         ];
-        // (машина, UI з даними живе, профіль у ядрі відкритий)
-        let mut layer = vec![(Machine::new(true).0, false, false)];
+        // (машина, UI з даними живе, профіль у ядрі відкритий, номери подій)
+        let mut layer = vec![(Machine::new(true).0, false, false, Vec::new())];
         for _ in 0..12 {
             let mut next = Vec::new();
-            for (machine, shown, store) in &layer {
-                for event in EVENTS {
+            for (machine, shown, store, path) in &layer {
+                for (n, event) in EVENTS.into_iter().enumerate() {
                     let (mut machine, mut shown, mut store) = (*machine, *shown, *store);
+                    let path = [&path[..], &[n]].concat();
                     // Ядро повідомляє лише те, що могло статись.
                     let before = machine.0;
                     let possible = match event {
@@ -678,17 +740,20 @@ mod tests {
                             Action::KillUi => shown = false,
                             Action::DropStore => store = false,
                             Action::EraseAll | Action::Restart | Action::StartLockScreen => {
-                                assert!(!store && !shown, "{before:?} {event:?}");
+                                assert!(!store && !shown, "{path:?}");
                             }
                             _ => {}
                         }
                     }
                     if matches!(event, Event::Lock(_)) {
-                        assert!(!shown, "{before:?} {event:?}");
+                        assert!(!shown, "{path:?}");
                     }
-                    assert_eq!(machine.is_unlocked(), shown, "{before:?} {event:?}");
-                    if !next.contains(&(machine, shown, store)) {
-                        next.push((machine, shown, store));
+                    assert_eq!(machine.is_unlocked(), shown, "{path:?}");
+                    if !next
+                        .iter()
+                        .any(|(m, s, st, _)| (*m, *s, *st) == (machine, shown, store))
+                    {
+                        next.push((machine, shown, store, path));
                     }
                 }
             }

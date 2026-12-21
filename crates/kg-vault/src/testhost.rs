@@ -68,6 +68,8 @@ pub(crate) struct World {
     pub(crate) time: BootTime,
     pub(crate) pepper: PepperKind,
     pub(crate) hardware_fails: bool,
+    /// Видалення контейнера не вдається.
+    pub(crate) fail_removal: bool,
     pub(crate) attempts_unreadable: bool,
     pub(crate) hardware_destroyed: bool,
     seed: u64,
@@ -115,6 +117,7 @@ impl TestHost {
             },
             pepper: PepperKind::None,
             hardware_fails: false,
+            fail_removal: false,
             attempts_unreadable: false,
             hardware_destroyed: false,
             seed,
@@ -264,6 +267,9 @@ impl Host for TestHost {
     }
 
     fn remove_container(&self) -> Result<(), HostError> {
+        if self.world().fail_removal {
+            return Err(DEAD);
+        }
         let mut world = self.world();
         if !world.tick() {
             return Err(DEAD);

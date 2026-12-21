@@ -90,7 +90,7 @@ fn live_duress() {
         let current = Password::new(&arena, &text(0)).unwrap();
         v.add_duress(&mut open, &current, &new(1), ServerActions::NONE)
             .unwrap();
-        v.create_hidden(&open, &new(2)).unwrap();
+        v.create_hidden(&open, &current, &new(2)).unwrap();
         open.lock().unwrap();
         for n in [0, 2] {
             let begin = Instant::now();

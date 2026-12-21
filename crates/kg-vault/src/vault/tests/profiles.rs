@@ -64,7 +64,7 @@ fn duress_opens_the_reserve_and_the_main_profile_is_gone() {
     let host = TestHost::new(41);
     let open = with_reserve(&host);
     vault(&host)
-        .create_hidden(&open, &new_password(HIDDEN))
+        .create_hidden(&open, &password(MAIN), &new_password(HIDDEN))
         .unwrap();
     let (mk, seed) = (*open.mk.expose(), *open.cont_seed.expose());
     open.lock().unwrap();
@@ -110,7 +110,7 @@ fn duress_without_a_reserve_erases_everything() {
     assert_eq!(refused.unwrap_err(), VaultError::DuressExists);
     open.lock().unwrap();
     let opened = enter(&mut v, DURESS).unwrap();
-    assert!(opened.profile.is_none() && opened.server == both);
+    assert!(opened.profile.is_none() && !opened.erase_failed && opened.server == both);
     let world = host.world().clone();
     assert!(world.header.is_none() && world.attempts.is_none() && world.container.is_none());
     assert!(world.hardware_destroyed);
@@ -184,9 +184,13 @@ fn hidden_profiles_form_a_chain() {
     let mut v = vault(&host);
     let mut main = create(&host);
     put(&mut main, b"whose", b"main");
-    let used = v.create_hidden(&main, &new_password(MAIN));
+    let used = v.create_hidden(&main, &password(MAIN), &new_password(MAIN));
     assert_eq!(used.unwrap_err(), VaultError::PasswordInUse);
-    v.create_hidden(&main, &new_password(HIDDEN)).unwrap();
+    // Без поточного пароля ланцюжка не знищити.
+    let stranger = v.create_hidden(&main, &password(OTHER), &new_password(HIDDEN));
+    assert_eq!(stranger.unwrap_err(), WRONG);
+    v.create_hidden(&main, &password(MAIN), &new_password(HIDDEN))
+        .unwrap();
     // Основний, що був відкритий під час створення, працює далі.
     put(&mut main, b"later", b"still");
     main.lock().unwrap();
@@ -206,9 +210,9 @@ fn hidden_profiles_form_a_chain() {
     ];
     assert_eq!(refused, [VaultError::NotMain; 3]);
     // Предка він знає.
-    let used = v.create_hidden(&hidden, &new_password(MAIN));
+    let used = v.create_hidden(&hidden, &password(HIDDEN), &new_password(MAIN));
     assert_eq!(used.unwrap_err(), VaultError::PasswordInUse);
-    v.create_hidden(&hidden, &new).unwrap();
+    v.create_hidden(&hidden, &password(HIDDEN), &new).unwrap();
     hidden.lock().unwrap();
 
     for (input, whose) in [
@@ -222,7 +226,8 @@ fn hidden_profiles_form_a_chain() {
     }
     // Новий перший прихований стирає весь старий ланцюжок.
     let main = unlock(&mut v, MAIN).unwrap();
-    v.create_hidden(&main, &new_password(OTHER)).unwrap();
+    v.create_hidden(&main, &password(MAIN), &new_password(OTHER))
+        .unwrap();
     main.lock().unwrap();
     for gone in [HIDDEN, DEEPER] {
         assert_eq!(enter(&mut v, gone).unwrap_err(), WRONG);
@@ -237,13 +242,16 @@ fn hidden_chain_ends_at_eight() {
     let host = TestHost::new(46);
     let mut v = vault(&host);
     let mut open = create(&host);
+    let mut current = MAIN.to_owned();
     for depth in 1..=8 {
         let input = format!("{HIDDEN} {depth}");
-        v.create_hidden(&open, &new_password(&input)).unwrap();
+        v.create_hidden(&open, &password(&current), &new_password(&input))
+            .unwrap();
         open.lock().unwrap();
         open = unlock(&mut v, &input).unwrap();
+        current = input;
     }
-    let deeper = v.create_hidden(&open, &new_password(DEEPER));
+    let deeper = v.create_hidden(&open, &password(&current), &new_password(DEEPER));
     assert_eq!(deeper.unwrap_err(), VaultError::NoFreeSlot);
 }
 
@@ -311,7 +319,7 @@ fn power_loss_while_adding_profiles_keeps_the_main_one() {
             let _ = v.create_reserve(&mut open);
             let duress = new_password(DURESS);
             let _ = v.add_duress(&mut open, &password(MAIN), &duress, ServerActions::NONE);
-            let _ = v.create_hidden(&open, &new_password(HIDDEN));
+            let _ = v.create_hidden(&open, &password(MAIN), &new_password(HIDDEN));
             let _ = open.lock();
         },
         &|host, step| {
@@ -393,4 +401,69 @@ fn duress_leaves_nothing_of_the_main_profile_in_memory() {
         assert!(hits.is_empty(), "pattern {n} is still in memory: {hits:#?}");
     }
     open.lock().unwrap();
+}
+
+#[test]
+fn only_real_damage_counts_as_a_lost_reserve_database() {
+    use kg_secmem::SecMemError;
+    use kg_store::{ContainerError, DeviceError, DeviceOp, StoreError};
+    let gone = [
+        VaultError::Damaged,
+        VaultError::Store(StoreError::Unauthentic),
+        VaultError::Store(StoreError::Corrupt),
+    ];
+    assert!(gone.iter().all(super::super::reserve_database_gone));
+    let passing = [
+        VaultError::Store(StoreError::Device(DeviceError {
+            op: DeviceOp::Read,
+            code: 5,
+        })),
+        VaultError::Store(StoreError::SecMem(SecMemError::Exhausted)),
+        VaultError::Store(StoreError::Container(ContainerError::Poisoned)),
+        VaultError::Store(StoreError::NewerSchema),
+        VaultError::Newer,
+    ];
+    assert!(!passing.iter().any(super::super::reserve_database_gone));
+}
+
+/// Відповідь перевірки викинули (прийшов тригер) — невдачі не губляться до показу.
+#[test]
+fn unseen_failures_survive_a_discarded_check() {
+    let host = TestHost::new(53);
+    let mut v = vault(&host);
+    create(&host).lock().unwrap();
+    for _ in 0..3 {
+        assert_eq!(enter(&mut v, OTHER).unwrap_err(), WRONG);
+    }
+    let discarded = v.check(&password(MAIN)).unwrap();
+    drop(discarded);
+    let opened = enter(&mut v, MAIN).unwrap();
+    assert_eq!(opened.failed_before, 3);
+    v.failures_seen();
+    opened.profile.unwrap().lock().unwrap();
+    assert_eq!(enter(&mut v, MAIN).unwrap().failed_before, 0);
+}
+
+/// Стирання примусу не вдалося — серверні дії однаково віддано.
+#[test]
+fn server_actions_survive_a_failed_erasure() {
+    let host = TestHost::new(54);
+    let mut v = vault(&host);
+    let mut open = create(&host);
+    v.add_duress(
+        &mut open,
+        &password(MAIN),
+        &new_password(DURESS),
+        ServerActions::LOG_OUT,
+    )
+    .unwrap();
+    open.lock().unwrap();
+    let checked = v.check(&password(DURESS)).unwrap();
+    host.world().fail_removal = true;
+    let opened = v.open(checked).unwrap();
+    assert!(opened.profile.is_none() && opened.erase_failed);
+    assert!(opened.server.contains(ServerActions::LOG_OUT));
+    host.world().fail_removal = false;
+    v.erase_all().unwrap();
+    assert_eq!(v.exists(), Ok(false));
 }
