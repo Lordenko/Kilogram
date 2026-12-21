@@ -10,6 +10,7 @@
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -20,18 +21,21 @@ from pathlib import Path
 ROOT = Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip())
 LOGS = ROOT / 'target/check'
 TAIL = 60
+# Його тести вимагають саме `memfd_secret`, а бюджет цієї пам'яті спільний для всіх процесів
+# користувача (AUDIT.md S11): поруч із сховищем вони падали б випадково.
+ALONE = 'kg-secmem'
 
 failed = []
 printing = threading.Lock()
 
 
-def run(name, command, cwd=ROOT):
+def run(name, command, cwd=ROOT, env=None):
     """Одна перевірка; `True` — пройшла."""
     started = time.monotonic()
     log = LOGS / f'{name}.log'
     try:
         with log.open('wb') as out:
-            code = subprocess.run(command, cwd=cwd, stdout=out, stderr=subprocess.STDOUT).returncode
+            code = subprocess.run(command, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT).returncode
     except OSError as error:
         log.write_text(f'не запустилось: {error}\n')
         code = 127
@@ -71,7 +75,14 @@ def rust(pool):
                 failed.append('test-build')
                 print('FAIL  test-build: тестових бінарників не знайдено', flush=True)
         return
-    jobs = [pool.submit(run, name, [binary], crate) for name, crate, binary in binaries]
+    jobs = []
+    for name, crate, binary in sorted(binaries, key=lambda item: item[1].name != ALONE):
+        # Те, що дав би `cargo test`: за цією змінною тест запуску UI бачить витік середовища ядра.
+        env = {**os.environ, 'CARGO_MANIFEST_DIR': str(crate), 'CARGO_PKG_NAME': crate.name}
+        if crate.name == ALONE:
+            run(name, [binary], crate, env)
+        else:
+            jobs.append(pool.submit(run, name, [binary], crate, env))
     jobs.append(pool.submit(run, 'test-doc', ['cargo', 'test', '--workspace', '--locked', '--doc']))
     for job in jobs:
         job.result()

@@ -349,7 +349,7 @@ pub(crate) fn params() -> Argon2Params {
     Argon2Params::new(kg_crypto::MIN_M_KIB, 2, 1).unwrap()
 }
 
-/// Арена на один пароль: тести йдуть у багато потоків, а заблокованої пам'яті на процес — 8 МіБ.
+/// Арена на один пароль: тести йдуть у багато потоків, а заблокованої пам'яті — 8 МіБ.
 fn password_arena() -> Arena {
     Arena::new(32 * 1024).unwrap()
 }
