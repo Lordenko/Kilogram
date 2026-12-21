@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Усі перевірки кроку «Перевірки» однією командою (CLAUDE.md, «Пайплайн задачі»).
+
+    python3 scripts/check.py             # fmt, clippy, тести, ланцюг постачання, документація, app/
+    python3 scripts/check.py --fuzz 20   # ще й кожна ціль фазингу по 20 с
+
+Незалежне йде паралельно, як і тестові бінарники: `cargo test` запускає їх по черзі. На перевірку —
+один рядок, повний вивід — у `target/check/<назва>.log`, у термінал — лише кінець того, що впало.
+Нічого не виправляє. Чого не вдалось запустити, те вважається збоєм, а не пропуском.
+"""
+import argparse
+import json
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip())
+LOGS = ROOT / 'target/check'
+TAIL = 60
+
+failed = []
+printing = threading.Lock()
+
+
+def run(name, command, cwd=ROOT):
+    """Одна перевірка; `True` — пройшла."""
+    started = time.monotonic()
+    log = LOGS / f'{name}.log'
+    try:
+        with log.open('wb') as out:
+            code = subprocess.run(command, cwd=cwd, stdout=out, stderr=subprocess.STDOUT).returncode
+    except OSError as error:
+        log.write_text(f'не запустилось: {error}\n')
+        code = 127
+    with printing:
+        print(f'{"ok  " if code == 0 else "FAIL"}  {name}  {time.monotonic() - started:.0f} с', flush=True)
+        if code != 0:
+            failed.append(name)
+            print('\n'.join(log.read_text(errors='replace').splitlines()[-TAIL:]), flush=True)
+    return code == 0
+
+
+def test_binaries():
+    """Збирає тести workspace; `(назва, каталог крейта, файл)` або `None`, якщо не зібрались."""
+    command = ['cargo', 'test', '--workspace', '--locked', '--no-run', '--message-format=json']
+    built = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    binaries = []
+    for line in built.stdout.splitlines():
+        message = json.loads(line)
+        if message.get('reason') != 'compiler-artifact' or not message['profile']['test']:
+            continue
+        if message.get('executable'):
+            crate = Path(message['manifest_path']).parent
+            binaries.append((f'test-{crate.name}-{message["target"]["name"]}', crate, message['executable']))
+    return binaries if built.returncode == 0 and binaries else None
+
+
+def rust(pool):
+    run('fmt', ['cargo', 'fmt', '--all', '--', '--check'])
+    if not run('clippy', ['cargo', 'clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings']):
+        return
+    binaries = test_binaries()
+    if binaries is None:
+        # Вдруге — заради читабельної помилки замість JSON.
+        run('test-build', ['cargo', 'test', '--workspace', '--locked', '--no-run'])
+        with printing:
+            if 'test-build' not in failed:
+                failed.append('test-build')
+                print('FAIL  test-build: тестових бінарників не знайдено', flush=True)
+        return
+    jobs = [pool.submit(run, name, [binary], crate) for name, crate, binary in binaries]
+    jobs.append(pool.submit(run, 'test-doc', ['cargo', 'test', '--workspace', '--locked', '--doc']))
+    for job in jobs:
+        job.result()
+
+
+def app():
+    run('dart-format', ['dart', 'format', '--output=none', '--set-exit-if-changed', '.'], ROOT / 'app')
+    run('flutter-analyze', ['flutter', 'analyze'], ROOT / 'app')
+    run('flutter-test', ['flutter', 'test'], ROOT / 'app')
+
+
+def lockfiles_changed():
+    diff = subprocess.run(['git', 'diff', '--name-only', 'origin/main', '--', '*Cargo.lock'],
+                          cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return diff.returncode != 0 or bool(diff.stdout.strip())
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Усі локальні перевірки Kilogram')
+    parser.add_argument('--fuzz', type=int, metavar='СЕКУНД', help='фазити кожну ціль стільки секунд')
+    options = parser.parse_args()
+    LOGS.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        jobs = [
+            pool.submit(run, 'deny', ['cargo', 'deny', '--locked', 'check']),
+            pool.submit(run, 'audit', ['cargo', 'audit']),
+            pool.submit(run, 'vet', ['cargo', 'vet', '--locked']),
+            pool.submit(run, 'docs', [sys.executable, 'scripts/check-agent-docs.py']),
+        ]
+        if lockfiles_changed():
+            jobs.append(pool.submit(run, 'dep-age', [sys.executable, 'scripts/check-dep-age.py',
+                                                     'Cargo.lock', 'fuzz/Cargo.lock']))
+        if (ROOT / 'app/pubspec.yaml').exists():
+            jobs.append(pool.submit(app))
+        rust(pool)
+        for job in jobs:
+            job.result()
+    # Після тестів, а не разом: і ті, й ті займають усі ядра.
+    if options.fuzz:
+        run('fuzz', ['bash', 'scripts/fuzz.sh', str(options.fuzz), '6'])
+
+    spent = f'{time.monotonic() - started:.0f} с'
+    if failed:
+        print(f'\nУпало: {", ".join(sorted(failed))} ({spent}). Логи — {LOGS.relative_to(ROOT)}/')
+        return 1
+    print(f'\nУсе зелене ({spent}).')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
