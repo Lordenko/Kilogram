@@ -85,6 +85,16 @@ impl Host for LinuxHost {
         replaced.map(|_| ()).map_err(error)
     }
 
+    fn remove_header(&self) -> Result<bool, HostError> {
+        let removed = self.dir.remove_small(small(SmallFile::Header));
+        Ok(removed.map_err(error)? == Replaced::OldWiped)
+    }
+
+    fn remove_attempts(&self) -> Result<(), HostError> {
+        let removed = self.dir.remove_small(small(SmallFile::Attempts));
+        removed.map(|_| ()).map_err(error)
+    }
+
     fn create_container(
         &self,
         fill: &mut dyn FnMut(&mut FileDevice) -> Result<(), StoreError>,

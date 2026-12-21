@@ -38,6 +38,8 @@ pub(crate) struct Throttle {
     /// Файла поруч із заголовком не було чи він не розібрався: N стирання, якщо його вмикали,
     /// втрачено.
     lost: bool,
+    /// Лічильник почався з чотирьох умовних невдач.
+    synthetic: bool,
     /// Запасний годинник, коли системного немає.
     origin: Instant,
 }
@@ -61,6 +63,7 @@ impl Throttle {
             now,
             before: now,
             lost: vault_exists && valid.is_none(),
+            synthetic: vault_exists && valid.is_none(),
             origin: Instant::now(),
         };
         throttle.rebase(throttle.clock(time));
@@ -73,6 +76,7 @@ impl Throttle {
         self.now = Attempts::default();
         self.before = self.now;
         self.lost = false;
+        self.synthetic = false;
     }
 
     /// Файл нарешті прочитався: додає невдачі, пораховані без нього в `blind`. Чотири умовні, з
@@ -84,6 +88,17 @@ impl Throttle {
             self.now.boot = blind.now.boot;
             self.now.millis = blind.now.millis;
             self.before = self.now;
+        }
+    }
+
+    /// Невдач перед спробою, що щойно вдалась: власник бачить їх після входу (`AUDIT.md` D41).
+    /// Чотири умовні від зниклого файла — не невдачі.
+    pub(crate) const fn failures_before(&self) -> u32 {
+        let failures = self.before.failures;
+        if self.synthetic {
+            failures.saturating_sub(FREE)
+        } else {
+            failures
         }
     }
 
@@ -146,6 +161,7 @@ impl Throttle {
 
     /// Пароль щось відкрив.
     pub(crate) fn succeeded(&mut self) {
+        self.synthetic = false;
         self.now = Attempts {
             erase_after: self.now.erase_after,
             ..Attempts::default()

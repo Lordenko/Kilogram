@@ -443,6 +443,52 @@ impl Anchors {
             .iter()
             .any(|a| (u64::from(start)..end).contains(&u64::from(*a)))
     }
+
+    /// Запис для keyring резервного профілю ([`crate::KeyKind::MAIN_ANCHORS`]): чотири індекси
+    /// u32 LE (суперблок A, B, keyring A, B) і 16 нулів. Смуги в ньому немає: резервний живе лише
+    /// в смузі основного.
+    #[must_use]
+    pub fn encode(&self) -> [u8; KEY_LEN] {
+        let mut out = [0; KEY_LEN];
+        for (to, index) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.all()) {
+            *to = index.to_le_bytes();
+        }
+        out
+    }
+
+    /// Розбирає [`encode`](Self::encode).
+    ///
+    /// # Errors
+    /// [`CryptoError::Malformed`] — індекс поза смугою, повтор чи ненульовий резерв.
+    pub fn decode(bytes: &[u8; KEY_LEN], lane: Lane) -> Result<Self, CryptoError> {
+        let n = anchor_range(lane)?;
+        let mut found = [0u32; 4];
+        let (spots, rest) = bytes.as_chunks::<4>().0.split_at(found.len());
+        if rest.as_flattened().iter().any(|b| *b != 0) {
+            return Err(CryptoError::Malformed);
+        }
+        for (at, spot) in spots.iter().enumerate() {
+            let x = u32::from_le_bytes(*spot);
+            let seen = found.get(..at).ok_or(CryptoError::Malformed)?;
+            if x >= n || seen.contains(&x) {
+                return Err(CryptoError::Malformed);
+            }
+            *found.get_mut(at).ok_or(CryptoError::Malformed)? = x;
+        }
+        let [sa, sb, ka, kb] = found;
+        Ok(Self {
+            lane,
+            superblocks: [sa, sb],
+            keyrings: [ka, kb],
+        })
+    }
+}
+
+/// Якорі лежать у перших [`MIN_GROUPS`] групах: ріст контейнера їх не зсуває.
+fn anchor_range(lane: Lane) -> Result<u32, CryptoError> {
+    lane.per_group()
+        .checked_mul(MIN_GROUPS)
+        .ok_or(CryptoError::Malformed)
 }
 
 /// Якорі профілю з майстер-ключем `mk` у смузі `lane`.
@@ -461,10 +507,7 @@ pub fn anchors(mk: &[u8; KEY_LEN], lane: Lane) -> Result<Anchors, CryptoError> {
         &[label::CONT_ANCHOR, &[lane.get()]],
         draws.as_mut_slice(),
     )?;
-    let n = lane
-        .per_group()
-        .checked_mul(MIN_GROUPS)
-        .ok_or(CryptoError::Malformed)?;
+    let n = anchor_range(lane)?;
     let mut found = [0u32; 4];
     let mut count = 0usize;
     for chunk in draws.as_chunks::<4>().0 {

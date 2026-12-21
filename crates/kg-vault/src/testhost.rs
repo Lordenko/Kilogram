@@ -68,7 +68,10 @@ pub(crate) struct World {
     pub(crate) time: BootTime,
     pub(crate) pepper: PepperKind,
     pub(crate) hardware_fails: bool,
+    /// Видалення контейнера не вдається.
+    pub(crate) fail_removal: bool,
     pub(crate) attempts_unreadable: bool,
+    pub(crate) hardware_destroyed: bool,
     seed: u64,
 }
 
@@ -114,7 +117,9 @@ impl TestHost {
             },
             pepper: PepperKind::None,
             hardware_fails: false,
+            fail_removal: false,
             attempts_unreadable: false,
+            hardware_destroyed: false,
             seed,
         })
     }
@@ -159,6 +164,11 @@ impl HardwareKey for TestHost {
     }
 
     fn destroy(&self) -> Result<(), HardwareKeyError> {
+        let mut world = self.world();
+        if !world.tick() || world.hardware_fails {
+            return Err(HardwareKeyError::Failed);
+        }
+        world.hardware_destroyed = true;
         Ok(())
     }
 }
@@ -213,6 +223,24 @@ impl Host for TestHost {
         Ok(())
     }
 
+    fn remove_header(&self) -> Result<bool, HostError> {
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(DEAD);
+        }
+        world.header = None;
+        Ok(true)
+    }
+
+    fn remove_attempts(&self) -> Result<(), HostError> {
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(DEAD);
+        }
+        world.attempts = None;
+        Ok(())
+    }
+
     fn create_container(
         &self,
         fill: &mut dyn FnMut(&mut Disk) -> Result<(), StoreError>,
@@ -239,6 +267,9 @@ impl Host for TestHost {
     }
 
     fn remove_container(&self) -> Result<(), HostError> {
+        if self.world().fail_removal {
+            return Err(DEAD);
+        }
         let mut world = self.world();
         if !world.tick() {
             return Err(DEAD);

@@ -19,12 +19,13 @@ use unicode_normalization::char::{
 
 use crate::PasswordError;
 
-/// Символів у новому паролі, коли є апаратний ключ: перебір лише на цьому пристрої.
-pub const MIN_CHARS: usize = 6;
+/// Символів у новому паролі, коли є апаратний ключ: перебір лише на цьому пристрої (рішення
+/// власника 15/12/2026, як і наступне).
+pub const MIN_CHARS: usize = 8;
 
 /// Символів у новому паролі без апаратного ключа: образ диска перебирають де завгодно
 /// (`SECURITY.md`, «Ліміт спроб»).
-pub const MIN_CHARS_WITHOUT_PEPPER: usize = 10;
+pub const MIN_CHARS_WITHOUT_PEPPER: usize = 12;
 
 /// Розкладених символів. Байт UTF-8 дає їх щонайбільше півтора (U+0390), тож пароль у межах
 /// [`MAX_PASSWORD_LEN`] влазить завжди.
@@ -341,13 +342,13 @@ mod tests {
         let arena = arena();
         let new = |input, pepper| NewPassword::new(&arena, input, pepper).map(|_| ());
         let short = |min| Err(PasswordError::TooShort { min });
-        assert_eq!(new("парольпар", PepperKind::None), short(10));
-        assert_eq!(new("парольпаро", PepperKind::None), Ok(()));
-        assert_eq!(new("парол", PepperKind::Tpm2), short(6));
-        assert_eq!(new("пароль", PepperKind::Tpm2), Ok(()));
+        assert_eq!(new("парольпарол", PepperKind::None), short(12));
+        assert_eq!(new("парольпароль", PepperKind::None), Ok(()));
+        assert_eq!(new("парольп", PepperKind::Tpm2), short(8));
+        assert_eq!(new("парольпа", PepperKind::Tpm2), Ok(()));
         // Рахуються символи після NFC, а не натискання.
-        let marks = "e\u{301}".repeat(9);
-        assert_eq!(new(&marks, PepperKind::None), short(10));
+        let marks = "e\u{301}".repeat(11);
+        assert_eq!(new(&marks, PepperKind::None), short(12));
         for bad in ["tab\tinside-it", "\u{e000}aaaaaaaaaa", "\u{378}aaaaaaaaaa"] {
             assert_eq!(new(bad, PepperKind::None), Err(PasswordError::Forbidden));
             assert!(Password::new(&arena, bad).is_ok());

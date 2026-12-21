@@ -5,6 +5,9 @@
 //! - [`Vault::create`] — нове сховище; [`Vault::check`] — перевірка пароля: той самий шлях і
 //!   та сама ціна для будь-якого; [`Vault::open`] — профіль, який він відкрив.
 //! - [`Unlocked`] — відкритий профіль: база, ключі, [`Unlocked::lock`].
+//! - [`Vault::create_reserve`], [`Vault::add_duress`], [`Vault::create_hidden`] — решта профілів;
+//!   [`Vault::erase_all`] — повне стирання.
+//! - [`Machine`] — коли й у якому порядку блокувати, стирати й перезапускатись.
 //! - Лічильник спроб: зростаюча затримка й, за вибором, стирання ([`Vault::set_erase_after`]).
 //! - [`Host`] — файли, годинник і апаратний ключ платформи; на Linux — `LinuxHost`.
 //!
@@ -24,6 +27,7 @@ mod error;
 mod host;
 #[cfg(target_os = "linux")]
 mod linux;
+mod machine;
 mod password;
 #[cfg(test)]
 #[cfg(unix)]
@@ -36,10 +40,13 @@ pub use error::{HostError, PasswordError, VaultError};
 pub use host::{Host, SmallFile};
 #[cfg(target_os = "linux")]
 pub use linux::LinuxHost;
+pub use machine::{Action, Event, Found, LockMode, LockSettings, Machine};
 pub use password::{MIN_CHARS, MIN_CHARS_WITHOUT_PEPPER, NewPassword, Password};
 pub use throttle::{ERASE_AFTER_MAX, ERASE_AFTER_MIN};
 pub use unlocked::{LockError, Unlocked};
-pub use vault::{Checked, GIB_LEVELS, PasswordChanged, Vault, suggested_gib};
+pub use vault::{
+    Checked, Erased, GIB_LEVELS, Opened, PasswordChanged, ServerActions, Vault, suggested_gib,
+};
 
 /// Місткість арени, якої вистачає всім операціям крейта.
 pub const ARENA_CAPACITY: usize = 256 * 1024;

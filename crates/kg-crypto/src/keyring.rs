@@ -61,6 +61,9 @@ impl KeyKind {
     pub const RESERVE_CONT_SEED: Self = Self(8);
     /// Простір дизайнів.
     pub const DESIGNS: Self = Self(9);
+    /// Якорі основного профілю ([`crate::Anchors::encode`]) у keyring резервного: що затерти,
+    /// коли спрацює примус. Він же — позначка, що стирання не довершено (`AUDIT.md` D38).
+    pub const MAIN_ANCHORS: Self = Self(10);
 
     /// Вид за кодом; 0 — порожній запис, а не вид.
     #[must_use]

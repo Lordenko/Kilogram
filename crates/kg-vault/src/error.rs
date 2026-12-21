@@ -59,6 +59,17 @@ pub enum VaultError {
     },
     /// Новий пароль уже відкриває профіль, про який відкритий знає.
     PasswordInUse,
+    /// Резервного профілю немає.
+    NoReserve,
+    /// Резервний профіль уже є: він один на встановлення (рішення власника 15/12/2026).
+    ReserveExists,
+    /// Спершу треба прибрати паролі-примуси: вони не знають про резервний профіль і стерли б і
+    /// його.
+    DuressExists,
+    /// Так уміє лише основний профіль.
+    NotMain,
+    /// Більше слотів для паролів-примусів чи прихованих профілів немає.
+    NoFreeSlot,
     /// Профіль цього сховища ще відкритий: друге відкриття зіпсувало б контейнер.
     AlreadyOpen,
     /// Пароль не підходить за формою.
@@ -113,6 +124,11 @@ impl fmt::Display for VaultError {
             Self::Exists => f.write_str("a vault already exists"),
             Self::Wait(_) => f.write_str("too many attempts"),
             Self::WrongPassword { .. } => f.write_str("wrong password"),
+            Self::NoReserve => f.write_str("there is no reserve profile"),
+            Self::ReserveExists => f.write_str("the reserve profile already exists"),
+            Self::DuressExists => f.write_str("remove the duress passwords first"),
+            Self::NotMain => f.write_str("not available in this profile"),
+            Self::NoFreeSlot => f.write_str("no free slot is left"),
             Self::AlreadyOpen => f.write_str("a profile is still open"),
             Self::PasswordInUse => f.write_str("the password is already in use"),
             Self::Password(e) => e.fmt(f),

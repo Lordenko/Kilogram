@@ -284,6 +284,12 @@ impl SlotMask {
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
+
+    /// Чи є спільний слот.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
 }
 
 /// Результат перевірки пароля: перший слот, що відкрився, і всі такі слоти — щоб новий пароль не
