@@ -7,17 +7,66 @@ use kg_crypto::{Entropy, KEYRING_BODY_LEN, KeyKind, KeyringBody, Namespace, Slot
 use kg_secmem::{Arena, SecretArray};
 use kg_store::{Database, Device, Session, VolumeId};
 
-use crate::VaultError;
+use crate::{LockSettings, VaultError};
+
+/// База профілю і її ключі.
+pub(crate) struct Profile {
+    pub(crate) db: Database,
+    pub(crate) volume: VolumeId,
+    pub(crate) keyring: SecretArray<KEYRING_BODY_LEN>,
+}
+
+impl Profile {
+    fn parts(&mut self) -> Result<(&Database, KeyringBody<'_>), VaultError> {
+        Ok((&self.db, KeyringBody::parse(self.keyring.expose_mut())?))
+    }
+
+    fn update_keys<D: Device + Send + 'static, T>(
+        &mut self,
+        session: &Session<D>,
+        arena: &Arena,
+        change: impl FnOnce(&mut KeyringBody<'_>) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
+        let mut next = arena.array::<KEYRING_BODY_LEN>()?;
+        next.expose_mut().copy_from_slice(self.keyring.expose());
+        let result = change(&mut KeyringBody::parse(next.expose_mut())?)?;
+        session.set_keyring(self.volume, next.expose())?;
+        self.keyring = next;
+        Ok(result)
+    }
+
+    /// `Err` повертає профіль, якщо база лишилась відкритою.
+    fn close(self) -> Result<(), (VaultError, Option<Box<Self>>)> {
+        let Self {
+            db,
+            volume,
+            keyring,
+        } = self;
+        db.close_for_lock().map_err(|e| {
+            let open = e.db.map(|db| {
+                Box::new(Self {
+                    db,
+                    volume,
+                    keyring,
+                })
+            });
+            (e.error.into(), open)
+        })
+    }
+}
 
 /// Відкритий профіль: база, ключі й смуга контейнера. Закривають його лише через
 /// [`lock`](Self::lock): `Drop` стирає ключі, але журнал бази лишає незлитим.
 pub struct Unlocked<D> {
-    // Поля закриваються в цьому порядку: база — перша.
-    pub(crate) db: Database,
+    // Поля закриваються в цьому порядку: бази — перші.
+    pub(crate) own: Profile,
+    /// Резервний профіль, який основний показує другим акаунтом.
+    pub(crate) reserve: Option<Profile>,
+    /// Резервний є, але не відкрився.
+    pub(crate) reserve_lost: bool,
     pub(crate) session: Session<D>,
-    pub(crate) volume: VolumeId,
-    pub(crate) keyring: SecretArray<KEYRING_BODY_LEN>,
     pub(crate) mk: SecretArray<32>,
+    pub(crate) cont_seed: SecretArray<32>,
     pub(crate) slot: SlotIndex,
     pub(crate) known_slots: SlotMask,
     pub(crate) arena: Arena,
@@ -51,6 +100,13 @@ impl<D> fmt::Debug for LockError<D> {
     }
 }
 
+/// Ім'я запису в просторі налаштувань.
+const LOCK_SETTINGS: &[u8] = b"kg/lock";
+
+fn prefs() -> Result<Namespace, VaultError> {
+    Namespace::new(KeyKind::PREFS, 0).ok_or(VaultError::Damaged)
+}
+
 fn plugin_space(id: u32) -> Result<Namespace, VaultError> {
     Namespace::new(KeyKind::PLUGIN, id).ok_or(VaultError::Damaged)
 }
@@ -59,7 +115,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
     /// База профілю.
     #[must_use]
     pub const fn database(&self) -> &Database {
-        &self.db
+        &self.own.db
     }
 
     /// База й ключі разом: простір імен бере і те, і те.
@@ -67,7 +123,59 @@ impl<D: Device + Send + 'static> Unlocked<D> {
     /// # Errors
     /// [`VaultError::Damaged`] — не буває: ключі перевірено при відкритті.
     pub fn parts(&mut self) -> Result<(&Database, KeyringBody<'_>), VaultError> {
-        Ok((&self.db, KeyringBody::parse(self.keyring.expose_mut())?))
+        self.own.parts()
+    }
+
+    /// База резервного профілю, якщо він є: другий акаунт основного.
+    #[must_use]
+    pub fn reserve(&self) -> Option<&Database> {
+        self.reserve.as_ref().map(|r| &r.db)
+    }
+
+    /// Як [`parts`](Self::parts), але резервного; `None` — його немає.
+    ///
+    /// # Errors
+    /// Як там.
+    pub fn reserve_parts(&mut self) -> Result<Option<(&Database, KeyringBody<'_>)>, VaultError> {
+        self.reserve.as_mut().map(Profile::parts).transpose()
+    }
+
+    /// Резервний профіль створювали, але його том не відкрився. Пароль-примус тоді стирає все.
+    #[must_use]
+    pub const fn reserve_lost(&self) -> bool {
+        self.reserve_lost
+    }
+
+    /// Чи це прихований профіль. Від цього залежить режим блокування (рішення власника
+    /// 15/12/2026), тож знає лише ядро: ні в журнал, ні в UI.
+    #[must_use]
+    pub const fn is_hidden(&self) -> bool {
+        !self.slot.is_main_region()
+    }
+
+    /// Налаштування блокування профілю; не збережені — за замовчуванням.
+    ///
+    /// # Errors
+    /// [`VaultError::Store`].
+    pub fn lock_settings(&mut self) -> Result<LockSettings, VaultError> {
+        let (db, keys) = self.parts()?;
+        let store = db.namespace(prefs()?, &keys)?;
+        let saved = store.get(LOCK_SETTINGS)?;
+        Ok(saved.map_or_else(LockSettings::default, |v| LockSettings::decode(v.value())))
+    }
+
+    /// Зберігає їх. Ядро передає й [`crate::Machine`] — подією [`crate::Event::Settings`].
+    ///
+    /// # Errors
+    /// [`VaultError::Store`].
+    pub fn set_lock_settings(
+        &mut self,
+        settings: LockSettings,
+        rng: &mut dyn Entropy,
+    ) -> Result<(), VaultError> {
+        let (db, keys) = self.parts()?;
+        let store = db.namespace(prefs()?, &keys)?;
+        Ok(store.put(LOCK_SETTINGS, &settings.encode(), rng)?)
     }
 
     /// Змінює ключі профілю й записує їх. Помилка `change` нічого не змінює.
@@ -78,12 +186,19 @@ impl<D: Device + Send + 'static> Unlocked<D> {
         &mut self,
         change: impl FnOnce(&mut KeyringBody<'_>) -> Result<T, VaultError>,
     ) -> Result<T, VaultError> {
-        let mut next = self.arena.array::<KEYRING_BODY_LEN>()?;
-        next.expose_mut().copy_from_slice(self.keyring.expose());
-        let result = change(&mut KeyringBody::parse(next.expose_mut())?)?;
-        self.session.set_keyring(self.volume, next.expose())?;
-        self.keyring = next;
-        Ok(result)
+        self.own.update_keys(&self.session, &self.arena, change)
+    }
+
+    /// Як [`update_keys`](Self::update_keys), але резервного профілю.
+    ///
+    /// # Errors
+    /// Як там; [`VaultError::NoReserve`].
+    pub fn update_reserve_keys<T>(
+        &mut self,
+        change: impl FnOnce(&mut KeyringBody<'_>) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
+        let reserve = self.reserve.as_mut().ok_or(VaultError::NoReserve)?;
+        reserve.update_keys(&self.session, &self.arena, change)
     }
 
     /// Новий простір імен плагіна зі своїм ключем. Id — випадковий: лічильник чи похідне від
@@ -93,7 +208,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
     /// Як [`update_keys`](Self::update_keys).
     pub fn add_plugin_space(&mut self, rng: &mut dyn Entropy) -> Result<Namespace, VaultError> {
         // Рядки без ключа — слід обірваного видалення: їхній id теж зайнятий.
-        let orphans = self.db.namespace_ids(KeyKind::PLUGIN)?;
+        let orphans = self.own.db.namespace_ids(KeyKind::PLUGIN)?;
         let mut key = self.arena.array::<32>()?;
         rng.fill(key.expose_mut())?;
         self.update_keys(|keys| {
@@ -120,7 +235,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
             keys.remove(KeyKind::PLUGIN, id);
             Ok(())
         })?;
-        self.db.erase_namespace(plugin_space(id)?)?;
+        self.own.db.erase_namespace(plugin_space(id)?)?;
         Ok(())
     }
 
@@ -132,48 +247,58 @@ impl<D: Device + Send + 'static> Unlocked<D> {
         Ok(self.session.grow(groups, progress)?)
     }
 
-    /// Блокування: зливає журнал, закриває базу, тоді контейнер; усі ключі стерто.
+    /// Блокування: зливає журнали, закриває бази, тоді контейнер; усі ключі стерто.
     ///
     /// # Errors
     /// [`LockError`].
-    pub fn lock(self) -> Result<(), LockError<D>> {
+    pub fn lock(mut self) -> Result<(), LockError<D>> {
+        let mut result = Ok(());
+        if let Some(Err((error, open))) = self.reserve.take().map(Profile::close) {
+            if open.is_some() {
+                self.reserve = open.map(|reserve| *reserve);
+                return Err(LockError {
+                    error,
+                    still_open: Some(Box::new(self)),
+                });
+            }
+            result = Err(error);
+        }
         let Self {
-            db,
+            own,
+            reserve,
+            reserve_lost,
             session,
-            volume,
-            keyring,
             mk,
+            cont_seed,
             slot,
             known_slots,
             arena,
             alive,
         } = self;
-        let database = match db.close_for_lock() {
-            Ok(()) => Ok(()),
-            Err(e) => match e.db {
-                Some(db) => {
-                    return Err(LockError {
-                        error: e.error.into(),
-                        still_open: Some(Box::new(Self {
-                            db,
-                            session,
-                            volume,
-                            keyring,
-                            mk,
-                            slot,
-                            known_slots,
-                            arena,
-                            alive,
-                        })),
-                    });
-                }
-                None => Err(e.error),
-            },
-        };
-        let container = session.close();
+        if let Err((error, open)) = own.close() {
+            if let Some(own) = open {
+                return Err(LockError {
+                    error,
+                    still_open: Some(Box::new(Self {
+                        own: *own,
+                        reserve,
+                        reserve_lost,
+                        session,
+                        mk,
+                        cont_seed,
+                        slot,
+                        known_slots,
+                        arena,
+                        alive,
+                    })),
+                });
+            }
+            result = result.and(Err(error));
+        }
+        let container = session.close().map_err(VaultError::from);
         drop(alive);
-        database.and(container).map_err(|e| LockError {
-            error: e.into(),
+        result.and(container).map_err(|error| LockError {
+            error,
             still_open: None,
         })
     }

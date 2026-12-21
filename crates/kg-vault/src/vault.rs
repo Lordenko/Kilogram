@@ -11,10 +11,16 @@ use kg_crypto::{
 };
 use kg_platform::{HardwareKeyError, PepperKind};
 use kg_secmem::{Arena, SecretArray};
-use kg_store::{Container, Session, VolumeId};
+use kg_store::{Container, ContainerError, Opening, Session, StoreError, VolumeId};
 
 use crate::throttle::Throttle;
-use crate::{Host, HostError, NewPassword, Password, SmallFile, Unlocked, VaultError};
+use crate::unlocked::Profile;
+use crate::{Found, Host, HostError, NewPassword, Password, SmallFile, Unlocked, VaultError};
+
+use self::profiles::finish_erasure;
+pub use self::profiles::{Erased, ServerActions};
+
+mod profiles;
 
 /// Розміри контейнера на вибір, ГіБ; 1 — лише Android (рішення власника 15/12/2026).
 pub const GIB_LEVELS: [u32; 6] = [1, 2, 4, 8, 16, 32];
@@ -65,6 +71,44 @@ impl<H> fmt::Debug for Vault<H> {
 pub struct Checked {
     slot: SlotIndex,
     record: SecretArray<RECORD_LEN>,
+    /// Примус запечатує ним слот резервного профілю: другого Argon2id було б видно за часом.
+    kek: SecretArray<32>,
+    failed_before: u32,
+}
+
+/// Що відкрив пароль.
+pub struct Opened<D> {
+    /// Профіль. `None` — усе стерто: застосунок як щойно встановлений, далі — суворий режим.
+    pub profile: Option<Unlocked<D>>,
+    /// Що ще зробити на серверах: пароль був примусом. Лише після того, як локальне стерто.
+    pub server: ServerActions,
+    /// Скільки спроб не вдалося перед цією: UI каже про них після входу (рішення власника
+    /// 15/12/2026, `AUDIT.md` D41).
+    pub failed_before: u32,
+}
+
+// Чи був це примус, у журналі не назвати (`AUDIT.md` S20).
+impl<D> fmt::Debug for Opened<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Opened(..)")
+    }
+}
+
+impl Checked {
+    /// Що саме знайшов пароль. Лише для [`crate::Machine`]: ні в журнал, ні в UI.
+    #[must_use]
+    pub fn found(&self) -> Found {
+        if matches!(
+            parse_record(self.record.expose()),
+            Ok(SlotRecord::Duress(_))
+        ) {
+            Found::Duress
+        } else if self.slot.is_main_region() {
+            Found::Main
+        } else {
+            Found::Hidden
+        }
+    }
 }
 
 impl fmt::Debug for Checked {
@@ -159,17 +203,7 @@ impl<H: Host> Vault<H> {
             .create_container(&mut |dev| Container::format(dev, groups, rng, progress))?;
         let session = self.session(cont_seed.expose(), Lane::MAIN)?;
         session.allow_alloc()?;
-        let mut mk = self.arena.array::<32>()?;
-        let mut tries = 0..MK_TRIES;
-        loop {
-            tries.next().ok_or(VaultError::Damaged)?;
-            self.rng.fill(mk.expose_mut())?;
-            if session.anchors_fit(mk.expose())? {
-                break;
-            }
-        }
-        let keyring = self.new_keyring()?;
-        let volume = session.create_volume(mk.expose(), keyring.expose())?;
+        let (mk, keyring, volume) = self.new_volume(&session, |_| Ok(()))?;
         let slot = SlotIndex::all().next().ok_or(VaultError::Damaged)?;
         let known_slots = SlotMask::EMPTY.with(slot);
         let unlocked = self.open_profile(
@@ -180,6 +214,7 @@ impl<H: Host> Vault<H> {
                 mk,
                 slot,
                 known_slots,
+                cont_seed,
                 new: true,
             },
         )?;
@@ -188,7 +223,7 @@ impl<H: Host> Vault<H> {
         write_profile_record(
             known_slots,
             unlocked.mk.expose(),
-            cont_seed.expose(),
+            unlocked.cont_seed.expose(),
             record.expose_mut(),
         );
         seal_slot(
@@ -240,13 +275,16 @@ impl<H: Host> Vault<H> {
             .begin(self.host.boot_time())
             .map_err(VaultError::Wait)?;
         self.save_attempts();
-        let found = self
-            .kek(header, password)
-            .and_then(|kek| Ok(open_slots(header, kek.expose(), record.expose_mut())?));
+        let found = self.kek(header, password).and_then(|kek| {
+            let found = open_slots(header, kek.expose(), record.expose_mut())?;
+            Ok((found, kek))
+        });
         match found {
-            Ok(found) => Ok(Checked {
+            Ok((found, kek)) => Ok(Checked {
                 slot: found.first,
                 record,
+                kek,
+                failed_before: self.throttle.failures_before(),
             }),
             Err(VaultError::Crypto(CryptoError::NoMatchingSlot)) => {
                 Err(VaultError::WrongPassword {
@@ -261,30 +299,55 @@ impl<H: Host> Vault<H> {
         }
     }
 
-    /// Відкриває профіль, знайдений паролем.
+    /// Відкриває профіль, знайдений паролем, або виконує примус.
     ///
     /// # Errors
     /// [`VaultError::RolledBack`] — база порожня, хоч профіль уже працював; [`VaultError::Damaged`];
-    /// [`VaultError::Newer`]; помилки файлів і бази.
-    pub fn open(&mut self, checked: Checked) -> Result<Unlocked<H::Device>, VaultError> {
+    /// [`VaultError::Newer`]; помилки файлів і бази. Від примусу — лише те, чого не вдалося
+    /// стерти.
+    pub fn open(&mut self, checked: Checked) -> Result<Opened<H::Device>, VaultError> {
         self.must_be_closed()?;
-        let Checked { slot, record } = checked;
-        let mut mk = self.arena.array::<32>()?;
-        let (session, known_slots) = match parse_record(record.expose())? {
-            SlotRecord::Profile(profile) => {
-                mk.expose_mut().copy_from_slice(profile.mk);
-                let lane = Lane::of_slot(slot);
-                (self.session(profile.cont_seed, lane)?, profile.known_slots)
+        let failed_before = checked.failed_before;
+        let (profile, server) = match parse_record(checked.record.expose())? {
+            SlotRecord::Profile(p) => {
+                let mk = self.copy(p.mk)?;
+                let cont_seed = self.copy(p.cont_seed)?;
+                let profile = self.open_slot(mk, cont_seed, checked.slot, p.known_slots)?;
+                // Той самий заголовок — у свіжий файл: час створення й зміни файла тоді каже
+                // лише, коли розблокували востаннє, а не коли змінили пароль. Не вийшло —
+                // профіль однаково відкрито.
+                if let Ok(header) = self.header() {
+                    let _ = self.host.replace_header(&header);
+                }
+                (Some(profile), ServerActions::NONE)
             }
-            // Паролі-примуси цей код ще не створює (PR 7b).
-            SlotRecord::Duress(_) => return Err(VaultError::Newer),
+            SlotRecord::Duress(duress) => (
+                self.run_duress(&checked.kek, duress.reserve.as_ref())?,
+                ServerActions::from_bits(duress.actions),
+            ),
         };
+        Ok(Opened {
+            profile,
+            server,
+            failed_before,
+        })
+    }
+
+    fn open_slot(
+        &mut self,
+        mk: SecretArray<32>,
+        cont_seed: SecretArray<32>,
+        slot: SlotIndex,
+        known_slots: SlotMask,
+    ) -> Result<Unlocked<H::Device>, VaultError> {
         if !known_slots.contains(slot) {
             return Err(VaultError::Damaged);
         }
+        let session = self.session(cont_seed.expose(), Lane::of_slot(slot))?;
         let mut keyring = self.arena.array::<KEYRING_BODY_LEN>()?;
         let volume = session.open_volume(mk.expose(), keyring.expose_mut())?;
-        let unlocked = self.open_profile(
+        finish_erasure(&session, volume, &mut keyring, slot)?;
+        self.open_profile(
             session,
             Parts {
                 volume,
@@ -292,15 +355,10 @@ impl<H: Host> Vault<H> {
                 mk,
                 slot,
                 known_slots,
+                cont_seed,
                 new: false,
             },
-        )?;
-        // Той самий заголовок — у свіжий файл: час створення й зміни файла тоді каже лише, коли
-        // розблокували востаннє, а не коли змінили пароль. Не вийшло — профіль однаково відкрито.
-        if let Ok(header) = self.header() {
-            let _ = self.host.replace_header(&header);
-        }
-        Ok(unlocked)
+        )
     }
 
     /// Змінює пароль відкритого профілю. MK лишається тим самим — слот лише запечатується
@@ -318,7 +376,26 @@ impl<H: Host> Vault<H> {
     ) -> Result<PasswordChanged, VaultError> {
         let mut header = self.header()?;
         new.fits(read_prefix(&header)?.pepper())?;
-        let checked = self.attempt(&header, current)?;
+        let checked = self.reauthorize(&header, unlocked, current)?;
+        let kek = self.new_kek(&header, unlocked, new)?;
+        seal_slot(
+            &mut header,
+            unlocked.slot,
+            kek.expose(),
+            checked.record.expose(),
+            &mut *self.rng,
+        )?;
+        self.publish(&header)
+    }
+
+    /// Поточний пароль саме цього профілю — перед зміною слотів.
+    fn reauthorize(
+        &mut self,
+        header: &[u8; HEADER_LEN],
+        unlocked: &Unlocked<H::Device>,
+        current: &Password,
+    ) -> Result<Checked, VaultError> {
+        let checked = self.attempt(header, current)?;
         let ours = match parse_record(checked.record.expose())? {
             SlotRecord::Profile(p) => checked.slot == unlocked.slot && p.mk == unlocked.mk.expose(),
             SlotRecord::Duress(_) => false,
@@ -331,32 +408,36 @@ impl<H: Host> Vault<H> {
             });
         }
         self.attempt_succeeded();
-        let kek = self.kek(&header, new.get())?;
+        Ok(checked)
+    }
+
+    /// KEK нового пароля, якщо він не відкриває нічого, про що знає `unlocked`.
+    fn new_kek(
+        &self,
+        header: &[u8; HEADER_LEN],
+        unlocked: &Unlocked<H::Device>,
+        new: &NewPassword,
+    ) -> Result<SecretArray<32>, VaultError> {
+        let kek = self.kek(header, new.get())?;
         let mut scratch = self.arena.array::<RECORD_LEN>()?;
-        match open_slots(&header, kek.expose(), scratch.expose_mut()) {
-            Err(CryptoError::NoMatchingSlot) => {}
-            Err(e) => return Err(e.into()),
+        match open_slots(header, kek.expose(), scratch.expose_mut()) {
+            Err(CryptoError::NoMatchingSlot) => Ok(kek),
+            Err(e) => Err(e.into()),
+            Ok(found) if found.all.intersects(unlocked.known_slots) => {
+                Err(VaultError::PasswordInUse)
+            }
             // Збіг із невідомим слотом — це прихований профіль, про який відкритий не знає.
             // Відмова видала б його, тож пароль приймається, а відкриватиме менший слот.
-            Ok(found) => {
-                if SlotIndex::all()
-                    .any(|i| found.all.contains(i) && unlocked.known_slots.contains(i))
-                {
-                    return Err(VaultError::PasswordInUse);
-                }
-            }
+            Ok(_) => Ok(kek),
         }
-        seal_slot(
-            &mut header,
-            unlocked.slot,
-            kek.expose(),
-            checked.record.expose(),
-            &mut *self.rng,
-        )?;
+    }
+
+    /// Записує заголовок зі зміненими слотами.
+    fn publish(&self, header: &[u8; HEADER_LEN]) -> Result<PasswordChanged, VaultError> {
         // Лічильник — поруч із заголовком, як і при розблокуванні: різниця їхнього часу не
         // каже, що тут був ще один Argon2id.
         self.save_attempts();
-        let old_wiped = self.host.replace_header(&header)?;
+        let old_wiped = self.host.replace_header(header)?;
         Ok(PasswordChanged { old_wiped })
     }
 
@@ -473,6 +554,33 @@ impl<H: Host> Vault<H> {
         Ok(Session::new(container))
     }
 
+    /// Том нового профілю: MK із вільними якорями, свіжі ключі й те, що додасть `extra`.
+    fn new_volume(
+        &mut self,
+        session: &Session<H::Device>,
+        extra: impl FnOnce(&mut KeyringBody<'_>) -> Result<(), VaultError>,
+    ) -> Result<NewVolume, VaultError> {
+        let mut mk = self.arena.array::<32>()?;
+        let mut tries = 0..MK_TRIES;
+        loop {
+            tries.next().ok_or(VaultError::Damaged)?;
+            self.rng.fill(mk.expose_mut())?;
+            if session.anchors_fit(mk.expose())? {
+                break;
+            }
+        }
+        let mut keyring = self.new_keyring()?;
+        extra(&mut KeyringBody::parse(keyring.expose_mut())?)?;
+        let volume = session.create_volume(mk.expose(), keyring.expose())?;
+        Ok((mk, keyring, volume))
+    }
+
+    fn copy(&self, key: &[u8; 32]) -> Result<SecretArray<32>, VaultError> {
+        let mut own = self.arena.array::<32>()?;
+        own.expose_mut().copy_from_slice(key);
+        Ok(own)
+    }
+
     /// Ключі нового профілю: база, медіа, налаштування, дизайни. Решта — коли з'являється.
     fn new_keyring(&mut self) -> Result<SecretArray<KEYRING_BODY_LEN>, VaultError> {
         let mut keyring = self.arena.array::<KEYRING_BODY_LEN>()?;
@@ -496,32 +604,97 @@ impl<H: Host> Vault<H> {
         session: Session<H::Device>,
         mut parts: Parts,
     ) -> Result<Unlocked<H::Device>, VaultError> {
-        let mut k_db = self.arena.array::<32>()?;
         let keys = KeyringBody::parse(parts.keyring.expose_mut())?;
-        let key = keys.get(KeyKind::DB, 0).ok_or(VaultError::Damaged)?;
-        k_db.expose_mut().copy_from_slice(key);
-        let opening = session.open_database(parts.volume, &k_db, &self.arena)?;
+        let reserve = match (
+            keys.get(KeyKind::RESERVE_MK, 0),
+            parts.slot.is_main_region(),
+        ) {
+            (Some(mk), true) => Some(self.copy(mk)?),
+            _ => None,
+        };
+        // Спершу прочитати все, що живе в смузі, і лише тоді писати.
+        let own = self.read_database(&session, parts.volume, &mut parts.keyring)?;
         // Слот пишеться лише після того, як база готова, тож порожня — не наша.
-        if opening.is_new() != parts.new {
+        if own.is_new() != parts.new {
             return Err(VaultError::RolledBack);
         }
+        let reserve_known = reserve.is_some();
+        let reserve = match reserve {
+            Some(mk) => self.read_reserve(&session, &mk)?,
+            None => None,
+        };
         session.allow_alloc()?;
-        let db = opening.finish()?;
+        let db = own.finish()?;
+        let reserve = reserve.and_then(|(opening, volume, keyring)| {
+            let db = opening.finish().ok()?;
+            Some(Profile {
+                db,
+                volume,
+                keyring,
+            })
+        });
+        let reserve_lost = reserve_known && reserve.is_none();
         let alive = Arc::new(());
         self.open = Arc::downgrade(&alive);
         Ok(Unlocked {
-            db,
+            own: Profile {
+                db,
+                volume: parts.volume,
+                keyring: parts.keyring,
+            },
+            reserve,
+            reserve_lost,
             session,
-            volume: parts.volume,
-            keyring: parts.keyring,
             mk: parts.mk,
+            cont_seed: parts.cont_seed,
             slot: parts.slot,
             known_slots: parts.known_slots,
             arena: self.arena.clone(),
             alive,
         })
     }
+
+    fn read_database(
+        &self,
+        session: &Session<H::Device>,
+        volume: VolumeId,
+        keyring: &mut SecretArray<KEYRING_BODY_LEN>,
+    ) -> Result<Opening, VaultError> {
+        let keys = KeyringBody::parse(keyring.expose_mut())?;
+        let k_db = self.copy(keys.get(KeyKind::DB, 0).ok_or(VaultError::Damaged)?)?;
+        Ok(session.open_database(volume, &k_db, &self.arena)?)
+    }
+
+    /// `None` — резервний зіпсовано. Основний через це не закривається: у ньому все, що є у
+    /// власника.
+    fn read_reserve(
+        &self,
+        session: &Session<H::Device>,
+        mk: &SecretArray<32>,
+    ) -> Result<Option<ReadProfile>, VaultError> {
+        let mut keyring = self.arena.array::<KEYRING_BODY_LEN>()?;
+        let volume = match session.open_volume(mk.expose(), keyring.expose_mut()) {
+            Ok(volume) => volume,
+            // Його місце в смузі стане вільним, тож лише коли тому справді немає. Збій пристрою чи
+            // новіший формат — помилка: інакше основний затер би живе.
+            Err(
+                StoreError::Unauthentic
+                | StoreError::Corrupt
+                | StoreError::Container(ContainerError::NoVolume | ContainerError::Damaged),
+            ) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        // Том є, і місце за ним: з базою може бути що завгодно, нічого не затреться.
+        let opening = self.read_database(session, volume, &mut keyring);
+        Ok(opening
+            .ok()
+            .filter(|opening| !opening.is_new())
+            .map(|opening| (opening, volume, keyring)))
+    }
 }
+
+type ReadProfile = (Opening, VolumeId, SecretArray<KEYRING_BODY_LEN>);
+type NewVolume = (SecretArray<32>, SecretArray<KEYRING_BODY_LEN>, VolumeId);
 
 /// Лічильник із диска; `true` — файл є, але цього разу не прочитався.
 fn load_attempts<H: Host>(host: &H) -> (Throttle, bool) {
@@ -541,6 +714,7 @@ struct Parts {
     mk: SecretArray<32>,
     slot: SlotIndex,
     known_slots: SlotMask,
+    cont_seed: SecretArray<32>,
     /// Чи том щойно створено.
     new: bool,
 }

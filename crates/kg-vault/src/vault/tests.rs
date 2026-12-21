@@ -17,7 +17,7 @@ fn create(host: &TestHost) -> Unlocked<Disk> {
 
 fn unlock(vault: &mut Vault<TestHost>, input: &str) -> Result<Unlocked<Disk>, VaultError> {
     let checked = vault.check(&password(input))?;
-    vault.open(checked)
+    Ok(vault.open(checked)?.profile.expect("a profile"))
 }
 
 fn put(open: &mut Unlocked<Disk>, name: &[u8], value: &[u8]) {
@@ -154,15 +154,11 @@ fn strange_records_do_not_open() {
     // Профіль, що не знає власного слота; профіль, якого в контейнері немає.
     plant(&host, 1, "пароль без слота", &profile(&[0], 7));
     plant(&host, 9, "пароль без тома", &profile(&[9], 7));
-    let mut duress = [0; RECORD_LEN];
-    kg_crypto::write_duress_record(1, None, &mut duress);
-    plant(&host, 2, "пароль-примус", &duress);
     let mut v = vault(&host);
     let no_volume = VaultError::Store(StoreError::Container(ContainerError::NoVolume));
     for (input, error) in [
         ("пароль без слота", VaultError::Damaged),
         ("пароль без тома", no_volume),
-        ("пароль-примус", VaultError::Newer),
     ] {
         assert_eq!(unlock(&mut v, input).unwrap_err(), error);
     }
@@ -283,8 +279,8 @@ fn only_one_profile_is_open_at_a_time() {
 #[test]
 fn short_password_needs_this_vaults_pepper() {
     let host = TestHost::new(14);
-    let short = NewPassword::new(&crate::testhost::arena(), "пароль", PepperKind::Tpm2).unwrap();
-    let too_short = VaultError::Password(crate::PasswordError::TooShort { min: 10 });
+    let short = NewPassword::new(&crate::testhost::arena(), "пароль 8", PepperKind::Tpm2).unwrap();
+    let too_short = VaultError::Password(crate::PasswordError::TooShort { min: 12 });
     let mut v = vault(&host);
     let result = v.create(&short, params(), 1, &mut |_| ());
     assert_eq!(result.unwrap_err(), too_short);
@@ -533,7 +529,7 @@ fn memory_canary_after_lock() {
         put(&mut open, b"canary", value.as_bytes());
         open.lock().unwrap();
         let checked = v.check(&Password::new(&keep, &typed).unwrap()).unwrap();
-        let mut open = v.open(checked).unwrap();
+        let mut open = v.open(checked).unwrap().profile.unwrap();
         assert_eq!(get(&mut open, b"canary").unwrap(), value.as_bytes());
         open.lock().unwrap();
         // Контроль: те, що живе, пошук бачить.
@@ -546,3 +542,5 @@ fn memory_canary_after_lock() {
         assert!(hits.is_empty(), "pattern {n} is still in memory: {hits:#?}");
     }
 }
+
+mod profiles;

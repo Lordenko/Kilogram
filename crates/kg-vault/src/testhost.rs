@@ -69,6 +69,7 @@ pub(crate) struct World {
     pub(crate) pepper: PepperKind,
     pub(crate) hardware_fails: bool,
     pub(crate) attempts_unreadable: bool,
+    pub(crate) hardware_destroyed: bool,
     seed: u64,
 }
 
@@ -115,6 +116,7 @@ impl TestHost {
             pepper: PepperKind::None,
             hardware_fails: false,
             attempts_unreadable: false,
+            hardware_destroyed: false,
             seed,
         })
     }
@@ -159,6 +161,11 @@ impl HardwareKey for TestHost {
     }
 
     fn destroy(&self) -> Result<(), HardwareKeyError> {
+        let mut world = self.world();
+        if !world.tick() || world.hardware_fails {
+            return Err(HardwareKeyError::Failed);
+        }
+        world.hardware_destroyed = true;
         Ok(())
     }
 }
@@ -210,6 +217,24 @@ impl Host for TestHost {
             return Err(DEAD);
         }
         world.attempts = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    fn remove_header(&self) -> Result<bool, HostError> {
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(DEAD);
+        }
+        world.header = None;
+        Ok(true)
+    }
+
+    fn remove_attempts(&self) -> Result<(), HostError> {
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(DEAD);
+        }
+        world.attempts = None;
         Ok(())
     }
 

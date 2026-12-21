@@ -1,4 +1,5 @@
-//! Сховище на справжніх файлах: створення, розблокування, зміна пароля й `kill -9` посередині.
+//! Сховище на справжніх файлах: створення, розблокування, зміна пароля з `kill -9` посередині,
+//! примус і стирання.
 //!
 //! Контейнер — 1 ГіБ, тож тест `#[ignore]`: `cargo test --release -p kg-vault --test linux --
 //! --ignored --nocapture`. Каталог — `KG_LIVE_DIR`, інакше тимчасовий.
@@ -15,8 +16,10 @@ use kg_crypto::{Argon2Params, KeyKind, MIN_M_KIB, Namespace, OsEntropy};
 use kg_platform::PepperKind;
 use kg_platform_linux::DataDir;
 use kg_secmem::Arena;
-use kg_store::FileDevice;
-use kg_vault::{ARENA_CAPACITY, LinuxHost, NewPassword, Password, Unlocked, Vault, VaultError};
+use kg_store::{ContainerError, FileDevice, StoreError};
+use kg_vault::{
+    ARENA_CAPACITY, LinuxHost, NewPassword, Password, ServerActions, Unlocked, Vault, VaultError,
+};
 
 const CANARY: &str = "KG-VAULT-CANARY-51be";
 
@@ -36,7 +39,7 @@ fn unlock(
     n: u64,
 ) -> Result<Unlocked<FileDevice>, VaultError> {
     let checked = vault.check(&Password::new(arena, &text(n))?)?;
-    vault.open(checked)
+    Ok(vault.open(checked)?.profile.unwrap())
 }
 
 /// Міняє пароль за паролем, доки не вб'ють; після кожного — рядок у stdout.
@@ -70,10 +73,61 @@ fn child_changes_passwords() {
 #[test]
 #[ignore = "пише 1 ГіБ"]
 fn live_kill() {
+    in_temp_dir("kill", run);
+}
+
+/// Примус на справжніх файлах: основний не відкриває навіть той, хто зберіг старий заголовок і
+/// знає його пароль, а за часом примус схожий на звичайний вхід.
+#[test]
+#[ignore = "пише 1 ГіБ"]
+fn live_duress() {
+    in_temp_dir("duress", |base| {
+        let (mut v, arena) = vault(base);
+        let new = |n| NewPassword::new(&arena, &text(n), PepperKind::None).unwrap();
+        let params = Argon2Params::new(MIN_M_KIB, 2, 1).unwrap();
+        let mut open = v.create(&new(0), params, 1, &mut |_| ()).unwrap();
+        v.create_reserve(&mut open).unwrap();
+        let current = Password::new(&arena, &text(0)).unwrap();
+        v.add_duress(&mut open, &current, &new(1), ServerActions::NONE)
+            .unwrap();
+        v.create_hidden(&open, &new(2)).unwrap();
+        open.lock().unwrap();
+        for n in [0, 2] {
+            let begin = Instant::now();
+            let open = unlock(&mut v, &arena, n).unwrap();
+            println!("password {n}: {:?}", begin.elapsed());
+            open.lock().unwrap();
+        }
+        let header = base.join("kilogram/header");
+        let old = std::fs::read(&header).unwrap();
+        let begin = Instant::now();
+        let open = unlock(&mut v, &arena, 1).unwrap();
+        println!("duress: {:?}", begin.elapsed());
+        open.database().check_integrity().unwrap();
+        open.lock().unwrap();
+
+        let after = std::fs::read(&header).unwrap();
+        std::fs::write(&header, &old).unwrap();
+        let gone = unlock(&mut v, &arena, 0).unwrap_err();
+        let expected = VaultError::Store(StoreError::Container(ContainerError::NoVolume));
+        assert_eq!(gone, expected);
+        std::fs::write(&header, &after).unwrap();
+        unlock(&mut v, &arena, 1).unwrap().lock().unwrap();
+
+        v.erase_all().unwrap();
+        let left = std::fs::read_dir(base.join("kilogram")).unwrap();
+        let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+        println!("left: {left:?}");
+        assert!(left.len() <= 1, "{left:?}");
+    });
+}
+
+fn in_temp_dir(name: &str, test: impl FnOnce(&Path) + std::panic::UnwindSafe) {
     let base = std::env::var_os("KG_LIVE_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let base = base.join(format!("kg-vault-{}", std::process::id()));
+    let base = base.join(format!("kg-vault-{name}-{}", std::process::id()));
     std::fs::create_dir(&base).unwrap();
-    let result = std::panic::catch_unwind(|| run(&base));
+    let dir = base.clone();
+    let result = std::panic::catch_unwind(move || test(&dir));
     std::fs::remove_dir_all(&base).unwrap();
     result.unwrap();
 }

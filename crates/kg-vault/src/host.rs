@@ -49,6 +49,19 @@ pub trait Host {
     /// [`HostError`].
     fn replace_attempts(&self, bytes: &[u8]) -> Result<(), HostError>;
 
+    /// Затирає й видаляє заголовок; немає його — не помилка. `false` — видалено, але якийсь зі
+    /// старих затерти не вдалося.
+    ///
+    /// # Errors
+    /// [`HostError`].
+    fn remove_header(&self) -> Result<bool, HostError>;
+
+    /// Видаляє лічильник спроб, якщо він є.
+    ///
+    /// # Errors
+    /// [`HostError`].
+    fn remove_attempts(&self) -> Result<(), HostError>;
+
     /// Створює контейнер: `fill` наповнює порожній пристрій, і лише цілий отримує ім'я.
     ///
     /// # Errors
