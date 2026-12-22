@@ -556,7 +556,7 @@
   "@callEndedLost": {"description": "How a call ended."},
   "callEndedOther": "The call failed. Try again.",
   "@callEndedOther": {"description": "How a call ended for a reason that is not shown."},
-  "callEmojiHint": "Compare these emoji out loud: if both of you see the same ones, nobody is listening in.",
+  "callEmojiHint": "Compare these emoji out loud: if both of you see the same ones, nobody is intercepting the call.",
   "@callEmojiHint": {"description": "Under the four emoji of a call: they are made from the encryption key."},
   "callDirectNote": "Direct connection: the other person can see your IP address.",
   "@callDirectNote": {"description": "In a call that does not go through Telegram servers."},
