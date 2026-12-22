@@ -267,9 +267,14 @@ name = "kg-fuzz"
 version = "0.0.0"
 dependencies = [
  "kg-crypto",
+ "kg-ipc",
  "kg-platform-linux",
  "libfuzzer-sys",
 ]
+
+[[package]]
+name = "kg-ipc"
+version = "0.1.0"
 
 [[package]]
 name = "kg-platform"

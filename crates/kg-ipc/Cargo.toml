@@ -1,0 +1,16 @@
+[package]
+name = "kg-ipc"
+description = "Протокол між процесами Kilogram: кадри, схема, рукостискання (ARCHITECTURE.md §2, §3)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Нотатка для перевірки «після блокування тексту немає» (PIPELINE.md). У релізі її немає.
+dev = []
