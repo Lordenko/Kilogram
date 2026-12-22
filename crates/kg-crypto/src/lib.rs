@@ -30,6 +30,7 @@ mod entropy;
 mod error;
 mod header;
 mod hkdf;
+mod hpke;
 mod kdf;
 mod keyring;
 mod media;
@@ -56,6 +57,7 @@ pub use header::{
     new_header, open_slots, parse_record, randomize_slot, read_prefix, seal_slot,
     write_duress_record, write_profile_record,
 };
+pub use hpke::{ENC_LEN, HPKE_TAG_LEN, Sealed, hpke_open, hpke_public, hpke_seal};
 pub use kdf::{
     ANDROID_TARGET, Argon2Params, CalibrationTarget, DESKTOP_TARGET, MAX_M_KIB, MAX_P,
     MAX_PASSWORD_LEN, MAX_T, MAX_WORK, MIN_M_KIB, MIN_M_KIB_ONE_PASS, SALT_LEN, calibrate,
