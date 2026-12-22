@@ -68,6 +68,8 @@ pub struct Sender<T: Transport, M: mtp::Mtp> {
     state: connection::State<T, M>,
     requests: Vec<Request>,
     next_ping: Instant,
+    /// Чи прийшло щось після останнього ping.
+    heard: bool,
 }
 
 /// Тіло відповіді — ще не розібране — або чому її немає.
@@ -113,6 +115,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
             state: connection::State::new(transport, mtp),
             requests: vec![],
             next_ping: Instant::now() + PING_DELAY,
+            heard: true,
         })
     }
 
@@ -209,8 +212,14 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
                 })
             }
             _ = sleep => {
-                self.on_ping_timeout();
-                Ok(Vec::new())
+                if self.heard {
+                    self.on_ping_timeout();
+                    Ok(Vec::new())
+                } else {
+                    // На попередній ping ніхто не відповів: після сну чи зміни мережі TCP мовчав
+                    // би ще чверть години.
+                    Err(ReadError::Io(io::ErrorKind::TimedOut.into()))
+                }
             }
         };
 
@@ -262,6 +271,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     /// This won't cause `ReadError::Io`, but yet another enum would be overkill.
     fn on_net_read(&mut self, n: usize) -> Result<Vec<UpdatesLike>, ReadError> {
         self.state.handle_net_read(n)?;
+        self.heard = true;
 
         // TODO the buffer might have multiple transport packets, what should happen with the
         // updates successfully read if subsequent packets fail to be deserialized properly?
@@ -300,6 +310,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
             .to_bytes(),
         );
         self.next_ping = Instant::now() + PING_DELAY;
+        self.heard = false;
     }
 
     /// Handle errors that occured while performing I/O.
@@ -544,6 +555,7 @@ impl<T: Transport> Sender<T, mtp::Plain> {
             state: self.state.into_encrypted(mtp),
             requests: self.requests,
             next_ping: Instant::now() + PING_DELAY,
+            heard: true,
         }
     }
 }

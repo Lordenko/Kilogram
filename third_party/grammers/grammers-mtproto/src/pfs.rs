@@ -21,8 +21,8 @@ pub struct Binding {
 impl Binding {
     /// Підписує прив'язку `temporary` до `permanent`.
     ///
-    /// `msg_id` — [`msg_id_at`] часу, коли її буде надіслано; `expires_at` — той самий кінець
-    /// строку, що просили в сервера разом із ключем.
+    /// `msg_id` — [`msg_id_at`] часу, коли її буде надіслано; `expires_at` — не пізніше
+    /// за кінець строку, який просили в сервера разом із ключем, і не далі як за 36 годин.
     pub fn sign(
         permanent: &AuthKey,
         temporary: &AuthKey,
