@@ -86,14 +86,17 @@ impl HeaderPrefix {
     /// Розбирає префікс. Канонічний: успішний `decode(x)` дає `encode() == x`.
     ///
     /// # Errors
-    /// [`CryptoError::UnsupportedVersion`] — інша версія формату; [`CryptoError::Malformed`] —
-    /// невідомий вид перцю чи ненульовий резерв; [`CryptoError::ParamsOutOfBounds`] — параметри
+    /// [`CryptoError::UnsupportedVersion`] — новіша версія формату; [`CryptoError::Malformed`] —
+    /// затертий заголовок, невідомий вид перцю чи ненульовий резерв; [`CryptoError::ParamsOutOfBounds`] — параметри
     /// Argon2id поза межами формату.
     pub fn decode(bytes: &[u8; PREFIX_LEN]) -> Result<Self, CryptoError> {
         let mut r = Reader(bytes);
         let [version, pepper, reserved @ ..] = *r.take::<4>()?;
-        if version != FORMAT_VERSION {
-            return Err(CryptoError::UnsupportedVersion);
+        match version {
+            FORMAT_VERSION => {}
+            // Такої версії не було й не буде: це затертий заголовок (`AUDIT.md` D43).
+            0 => return Err(CryptoError::Malformed),
+            _ => return Err(CryptoError::UnsupportedVersion),
         }
         let pepper = PepperKind::from_code(pepper).ok_or(CryptoError::Malformed)?;
         zeros(&reserved)?;
@@ -716,9 +719,10 @@ mod tests {
             bytes[at] = value;
             HeaderPrefix::decode(&bytes)
         };
-        for version in [0, 2, 255] {
+        for version in [2, 255] {
             assert_eq!(with(0, version), Err(CryptoError::UnsupportedVersion));
         }
+        assert_eq!(with(0, 0), Err(CryptoError::Malformed), "wiped");
         for code in 4..=255 {
             assert_eq!(with(1, code), Err(CryptoError::Malformed), "pepper {code}");
         }
