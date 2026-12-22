@@ -1,0 +1,1244 @@
+//! Чати на сервері: що спитати далі і що з відповіді записати. Сама нічого не надсилає й не
+//! чекає — це робить `online`: бере [`Sync::next`], віддає відповідь у [`Sync::answered`], а все,
+//! що треба записати, забирає в [`Sync::flush`]. Тож обірвати її можна будь-де.
+//!
+//! **Порядок:** стан → різниця скриньки → те, чого чекає людина → різниці каналів → чати, про які
+//! треба перепитати → список чатів. Повідомлення з черги йдуть після різниці: вона могла вже
+//! принести їм номери, якщо відповідь на них загубилась.
+//!
+//! Право звертатись (`access_hash`), стан і черга живуть лише поки профіль відкрито: блокування
+//! кидає `Sync` цілком.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+use grammers_mtsender::RpcError;
+use grammers_session::types::{ChannelState as Channel, PeerId, PeerKind, UpdatesState};
+use grammers_session::updates::{MessageBoxes, PrematureEndReason, UpdatesLike};
+use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
+use kg_ipc::ChatRefusal;
+use kg_store::chats::{Change, ChannelState, Dialog, Outgoing, Snapshot, SyncState, peer_flags};
+
+use super::parse;
+
+/// Чатів на сторінку списку.
+const DIALOGS: i32 = 100;
+/// Повідомлень на сторінку історії.
+const HISTORY: i32 = 50;
+/// Оновлень каналу за раз; більше звичайним акаунтам не можна.
+const CHANNEL_UPDATES: i32 = 100;
+/// Про скільки чатів питати разом.
+const PEEKS: usize = 50;
+/// Скільки робіт чекає разом, крім надсилання: йому межу ставить база.
+const WORKS_MAX: usize = 64;
+/// Пауза після збою сервера.
+const TROUBLE: Duration = Duration::from_secs(5);
+/// Список чатів не розібрати: питати знову немає сенсу довго.
+const HOPELESS: Duration = Duration::from_secs(15 * 60);
+/// Стільки обривів на одному запиті — уже не збіг.
+const BROKEN_MAX: u8 = 3;
+/// «Набирає» живе на екрані співрозмовника 6 секунд: старе вже неправда.
+const TYPING: Duration = Duration::from_secs(5);
+
+/// Чого хоче людина.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Work {
+    Send(Outgoing),
+    /// Ненадіслане прибрано.
+    Cancel(i64),
+    Edit {
+        chat: i64,
+        id: i32,
+        text: String,
+    },
+    Delete {
+        chat: i64,
+        id: i32,
+        for_all: bool,
+    },
+    Read {
+        chat: i64,
+        upto: i32,
+    },
+    Typing(i64),
+    Page(Page),
+    /// Перепитати про чати.
+    Peek(Vec<i64>),
+    /// Чи людина тут.
+    Presence(bool),
+}
+
+/// Яку частину історії забрати.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Page {
+    pub(crate) chat: i64,
+    /// Повідомлення, від якого рахувати; 0 — кінець чату.
+    pub(crate) from: i32,
+    pub(crate) side: Side,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Older,
+    Newer,
+    Around,
+}
+
+/// Зміни одного кроку. `epoch` — відколи: зміни до перезапуску синхронізації вже не дійсні.
+pub(crate) struct Batch {
+    pub(crate) epoch: u32,
+    pub(crate) changes: Vec<Change>,
+}
+
+/// Що сказати людині.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Told {
+    Refused {
+        chat: i64,
+        why: ChatRefusal,
+        wait: u32,
+    },
+    /// Сторінки не буде.
+    NoPage {
+        page: Page,
+        why: ChatRefusal,
+        wait: u32,
+    },
+}
+
+/// Що саме спитано. За цим розбирається відповідь.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Ask {
+    State,
+    Difference,
+    Channel(i64),
+    Peek(Vec<i64>),
+    Pins { archived: bool },
+    Dialogs,
+    Work(u32),
+}
+
+/// Види запитів: `FLOOD_WAIT` стосується одного, а не всіх.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    State,
+    Difference,
+    Channel,
+    Dialogs,
+    Send,
+    History,
+    Read,
+    Other,
+}
+
+impl Work {
+    const fn kind(&self) -> Kind {
+        match self {
+            Self::Send(_) | Self::Cancel(_) => Kind::Send,
+            Self::Page(_) => Kind::History,
+            Self::Read { .. } => Kind::Read,
+            _ => Kind::Other,
+        }
+    }
+}
+
+struct Queued {
+    number: u32,
+    work: Work,
+    since: Instant,
+    /// Раніше не пробувати.
+    after: Option<Instant>,
+    /// Скільки разів з'єднання обірвалось саме на ній.
+    broken: u8,
+}
+
+/// Де ми у списку чатів. Обірвалось — починається спочатку.
+struct Listing {
+    archived: bool,
+    first: bool,
+    /// Дата, повідомлення й чат, після якого йде наступна сторінка.
+    from: (i32, i32, i64),
+    seen: BTreeSet<i64>,
+}
+
+impl Listing {
+    fn new() -> Self {
+        Self {
+            archived: false,
+            first: true,
+            from: (0, 0, 0),
+            seen: BTreeSet::new(),
+        }
+    }
+}
+
+pub(super) struct Sync {
+    epoch: u32,
+    me: i64,
+    boxes: MessageBoxes,
+    /// Стану ще немає: перший запит — про нього.
+    fresh: bool,
+    hashes: HashMap<i64, i64>,
+    /// Канали, які вже прибрано зі списку.
+    hidden: HashSet<i64>,
+    listing: Option<Listing>,
+    works: VecDeque<Queued>,
+    numbered: u32,
+    peeks: BTreeSet<i64>,
+    /// Одне невідоме ім'я псує всю відповідь: тоді питаємо по одному.
+    peek_one: bool,
+    pins: BTreeSet<bool>,
+    paused: BTreeMap<Kind, Instant>,
+    /// Що вже віддано на запис.
+    written: Option<SyncState>,
+    channels: HashMap<i64, (i32, bool)>,
+    changes: Vec<Change>,
+    told: Vec<Told>,
+    present: bool,
+}
+
+impl Sync {
+    pub(super) fn new(me: i64, epoch: u32, snapshot: Snapshot) -> Self {
+        let channels: HashMap<_, _> = snapshot
+            .channels
+            .iter()
+            .filter_map(|c| Some((bare(c.chat)?, (c.pts, c.behind))))
+            .collect();
+        let known = snapshot.state.filter(|state| state.pts > 0);
+        let boxes = known.map_or_else(MessageBoxes::new, |state| {
+            let channels = channels.iter();
+            MessageBoxes::load(UpdatesState {
+                pts: state.pts,
+                qts: state.qts,
+                date: state.date,
+                seq: state.seq,
+                channels: channels
+                    .map(|(&id, &(pts, behind))| Channel { id, pts, behind })
+                    .collect(),
+            })
+        });
+        let mut sync = Self {
+            epoch,
+            me,
+            boxes,
+            fresh: known.is_none(),
+            hashes: snapshot.hashes.into_iter().collect(),
+            hidden: HashSet::new(),
+            listing: (!snapshot.listed).then(Listing::new),
+            works: VecDeque::new(),
+            numbered: 0,
+            peeks: BTreeSet::new(),
+            peek_one: false,
+            pins: BTreeSet::new(),
+            paused: BTreeMap::new(),
+            written: known,
+            channels,
+            changes: Vec::new(),
+            told: Vec::new(),
+            present: false,
+        };
+        for out in snapshot.outbox {
+            sync.push(Work::Send(out));
+        }
+        for (chat, upto) in snapshot.reads {
+            sync.push(Work::Read { chat, upto });
+        }
+        sync
+    }
+
+    pub(super) const fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
+    /// Записати попереднє не вдалось: не питати того самого одразу знову.
+    pub(super) fn rest(&mut self, pause: Duration) {
+        if !pause.is_zero() {
+            self.pause(Kind::State, pause);
+            self.pause(Kind::Difference, pause);
+        }
+    }
+
+    /// Чи вважає сервер, що людина в мережі.
+    pub(super) const fn is_present(&self) -> bool {
+        self.present
+    }
+
+    /// Чи є що записати чи сказати.
+    pub(super) const fn has_news(&self) -> bool {
+        !self.changes.is_empty() || !self.told.is_empty()
+    }
+
+    /// Робота, призначена синхронізації `epoch`. Чужа — від попередньої: усе, що мусить пережити
+    /// перезапуск, нова вже має зі знімка бази.
+    pub(super) fn take(&mut self, epoch: u32, work: Work) {
+        if epoch == self.epoch {
+            self.add(work);
+        }
+    }
+
+    fn push(&mut self, work: Work) {
+        self.numbered = self.numbered.wrapping_add(1);
+        self.works.push_back(Queued {
+            number: self.numbered,
+            work,
+            since: Instant::now(),
+            after: None,
+            broken: 0,
+        });
+    }
+
+    /// Бере роботу. Нове «прочитано», «набирає» чи сторінка того самого чату заступає старе.
+    fn add(&mut self, work: Work) {
+        match &work {
+            Work::Peek(chats) => {
+                self.peeks.extend(chats);
+                return;
+            }
+            Work::Cancel(random) => {
+                self.works
+                    .retain(|q| !matches!(&q.work, Work::Send(out) if out.random == *random));
+                return;
+            }
+            Work::Send(new) => {
+                let same = |q: &Queued| matches!(&q.work, Work::Send(o) if o.random == new.random);
+                if !self.works.iter().any(same) {
+                    self.push(work);
+                }
+                return;
+            }
+            Work::Read { chat, .. } => self
+                .works
+                .retain(|q| !matches!(&q.work, Work::Read { chat: old, .. } if old == chat)),
+            Work::Typing(_) => self.works.retain(|q| !matches!(q.work, Work::Typing(_))),
+            Work::Presence(here) => {
+                self.present = *here;
+                self.works.retain(|q| !matches!(q.work, Work::Presence(_)));
+            }
+            // Відкрито інший чат чи інше місце: попереднього вже не видно.
+            Work::Page(_) => self.works.retain(|q| !matches!(q.work, Work::Page(_))),
+            Work::Edit { .. } | Work::Delete { .. } => {}
+        }
+        let others = |q: &&Queued| !matches!(q.work, Work::Send(_));
+        if self.works.iter().filter(others).count() >= WORKS_MAX {
+            self.refuse(&work, ChatRefusal::TooMany, 0);
+        } else {
+            self.push(work);
+        }
+    }
+
+    /// Зв'язку немає: чого не можна відкласти, те не вдалось. Черга й «прочитано» чекають, а
+    /// сторінку людина побачить, щойно зв'язок з'явиться.
+    pub(super) fn offline(&mut self) {
+        let (kept, dropped) = std::mem::take(&mut self.works)
+            .into_iter()
+            .partition(|q| matches!(q.work, Work::Send(_) | Work::Read { .. } | Work::Page(_)));
+        self.works = kept;
+        for q in dropped {
+            self.refuse(&q.work, ChatRefusal::Offline, 0);
+        }
+    }
+
+    /// З'єднання обірвалось, поки сервер думав над цим. Спитаємо знову, але не вічно: відповідь,
+    /// якої не прочитати, рвала б його щоразу.
+    pub(super) fn interrupted(&mut self, ask: &Ask) {
+        let Ask::Work(number) = ask else {
+            return;
+        };
+        let place = self.works.iter().position(|q| q.number == *number);
+        let Some(queued) = place.and_then(|place| self.works.get_mut(place)) else {
+            return;
+        };
+        queued.broken = queued.broken.saturating_add(1);
+        let lasting = matches!(queued.work, Work::Send(_) | Work::Read { .. });
+        if queued.broken >= BROKEN_MAX
+            && !lasting
+            && let Some(queued) = place.and_then(|place| self.works.remove(place))
+        {
+            self.refuse(&queued.work, ChatRefusal::Failed, 0);
+        }
+    }
+
+    /// Нове з'єднання: усе, що сервер слав старому, могло загубитись.
+    pub(super) fn reconnected(&mut self) {
+        if !self.fresh {
+            let _ = self.boxes.process_updates(UpdatesLike::ConnectionClosed);
+        }
+    }
+
+    /// Коли щось робити, навіть якщо сервер мовчить. Питати — після [`Self::next`], що не знайшла
+    /// роботи.
+    pub(super) fn deadline(&mut self) -> Instant {
+        let boxes = self.boxes.check_deadlines();
+        let after = self.works.iter().filter_map(|q| q.after);
+        let paused = self.paused.values().copied();
+        // Скриньці вже час, але її запит на паузі: без цього ми крутились би вхолосту.
+        let waits = boxes <= Instant::now() && !self.paused.is_empty();
+        let boxes = (!waits && !self.fresh).then_some(boxes);
+        let nearest = after.chain(paused).chain(boxes).min();
+        nearest.unwrap_or_else(|| later(TROUBLE))
+    }
+
+    fn is_paused(&self, kind: Kind) -> bool {
+        self.paused.contains_key(&kind)
+    }
+
+    fn pause(&mut self, kind: Kind, pause: Duration) {
+        self.paused.insert(kind, later(pause));
+    }
+
+    /// Наступний запит; `None` — усе зроблено.
+    pub(super) fn next(&mut self) -> Option<(Ask, Vec<u8>)> {
+        let now = Instant::now();
+        self.paused.retain(|_, until| *until > now);
+        for queued in &mut self.works {
+            queued.after = queued.after.filter(|at| *at > now);
+        }
+        if self.fresh {
+            let body = functions::updates::GetState {}.to_bytes();
+            return (!self.is_paused(Kind::State)).then_some((Ask::State, body));
+        }
+        self.boxes.check_deadlines();
+        if !self.is_paused(Kind::Difference)
+            && let Some(request) = self.boxes.get_difference()
+        {
+            return Some((Ask::Difference, request.to_bytes()));
+        }
+        if let Some(found) = self.next_work() {
+            return Some(found);
+        }
+        if !self.is_paused(Kind::Channel)
+            && let Some(found) = self.next_channel()
+        {
+            return Some(found);
+        }
+        if self.is_paused(Kind::Dialogs) {
+            return None;
+        }
+        self.next_peek().or_else(|| self.next_dialogs())
+    }
+
+    fn next_work(&mut self) -> Option<(Ask, Vec<u8>)> {
+        let now = Instant::now();
+        let mut blocked = BTreeSet::new();
+        let mut index = 0;
+        while let Some(queued) = self.works.get(index) {
+            let (number, work) = (queued.number, queued.work.clone());
+            let stale = matches!(work, Work::Typing(_))
+                && now.saturating_duration_since(queued.since) > TYPING;
+            // Порядок повідомлень у чаті мусить лишитись той, у якому їх писали.
+            let turn = match &work {
+                Work::Send(out) => !blocked.contains(&out.chat),
+                _ => true,
+            };
+            if !turn || queued.after.is_some() || self.is_paused(work.kind()) {
+                if let Work::Send(out) = &work {
+                    blocked.insert(out.chat);
+                }
+                index = index.saturating_add(1);
+                continue;
+            }
+            if stale {
+                self.works.remove(index);
+                continue;
+            }
+            if let Some(body) = self.request(&work) {
+                return Some((Ask::Work(number), body));
+            }
+            self.works.remove(index);
+            self.fail(&work, ChatRefusal::Gone);
+        }
+        None
+    }
+
+    fn next_channel(&mut self) -> Option<(Ask, Vec<u8>)> {
+        while let Some(mut request) = self.boxes.get_channel_difference() {
+            let enums::InputChannel::Channel(channel) = &mut request.channel else {
+                return None;
+            };
+            let chat = parse::channel_number(channel.channel_id);
+            let known = |chat| Some((chat, *self.hashes.get(&chat)?));
+            let known = chat
+                .filter(|chat| !self.hidden.contains(chat))
+                .and_then(known);
+            if let Some((chat, hash)) = known {
+                channel.access_hash = hash;
+                request.limit = CHANNEL_UPDATES;
+                return Some((Ask::Channel(chat), request.to_bytes()));
+            }
+            // Звертатись до нього ми не вміємо: він нам не показаний.
+            self.boxes
+                .end_channel_difference(PrematureEndReason::Banned);
+        }
+        None
+    }
+
+    fn next_peek(&mut self) -> Option<(Ask, Vec<u8>)> {
+        if let Some(&archived) = self.pins.first() {
+            let folder_id = i32::from(archived);
+            let body = functions::messages::GetPinnedDialogs { folder_id }.to_bytes();
+            return Some((Ask::Pins { archived }, body));
+        }
+        let limit = if self.peek_one { 1 } else { PEEKS };
+        let hashes = &self.hashes;
+        self.peeks.retain(|chat| hashes.contains_key(chat));
+        let chats: Vec<i64> = self.peeks.iter().copied().take(limit).collect();
+        let peers = chats.iter().filter_map(|chat| self.input(*chat));
+        let peers: Vec<_> = peers
+            .map(|peer| types::InputDialogPeer { peer }.into())
+            .collect();
+        if peers.is_empty() {
+            self.peek_one = false;
+            return None;
+        }
+        let body = functions::messages::GetPeerDialogs { peers }.to_bytes();
+        Some((Ask::Peek(chats), body))
+    }
+
+    fn next_dialogs(&self) -> Option<(Ask, Vec<u8>)> {
+        let listing = self.listing.as_ref()?;
+        let (date, id, chat) = listing.from;
+        let request = functions::messages::GetDialogs {
+            exclude_pinned: !listing.first,
+            folder_id: Some(i32::from(listing.archived)),
+            offset_date: date,
+            offset_id: id,
+            offset_peer: self.input(chat).unwrap_or(enums::InputPeer::Empty),
+            limit: DIALOGS,
+            hash: 0,
+        };
+        Some((Ask::Dialogs, request.to_bytes()))
+    }
+
+    fn input(&self, chat: i64) -> Option<enums::InputPeer> {
+        let access_hash = *self.hashes.get(&chat)?;
+        let id = PeerId::from_bot_api_dialog_id(chat)?;
+        let bare = id.bare_id()?;
+        Some(match id.kind() {
+            PeerKind::Chat => types::InputPeerChat { chat_id: bare }.into(),
+            PeerKind::Channel => types::InputPeerChannel {
+                channel_id: bare,
+                access_hash,
+            }
+            .into(),
+            _ => types::InputPeerUser {
+                user_id: bare,
+                access_hash,
+            }
+            .into(),
+        })
+    }
+
+    fn input_channel(&self, chat: i64) -> Option<enums::InputChannel> {
+        match self.input(chat)? {
+            enums::InputPeer::Channel(c) => Some(
+                types::InputChannel {
+                    channel_id: c.channel_id,
+                    access_hash: c.access_hash,
+                }
+                .into(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// `None` — звертатись до цього чату ми не вміємо.
+    fn request(&self, work: &Work) -> Option<Vec<u8>> {
+        Some(match work {
+            Work::Send(out) => functions::messages::SendMessage {
+                no_webpage: false,
+                silent: false,
+                background: false,
+                clear_draft: true,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: self.input(out.chat)?,
+                reply_to: (out.reply != 0).then(|| {
+                    types::InputReplyToMessage {
+                        reply_to_msg_id: out.reply,
+                        top_msg_id: None,
+                        reply_to_peer_id: None,
+                        quote_text: None,
+                        quote_entities: None,
+                        quote_offset: None,
+                        monoforum_peer_id: None,
+                        todo_item_id: None,
+                        poll_option: None,
+                        quote_rich: None,
+                    }
+                    .into()
+                }),
+                message: out.text.clone(),
+                random_id: out.random,
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+                rich_message: None,
+            }
+            .to_bytes(),
+            Work::Edit { chat, id, text } => functions::messages::EditMessage {
+                no_webpage: false,
+                invert_media: false,
+                peer: self.input(*chat)?,
+                id: *id,
+                message: Some(text.clone()),
+                media: None,
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                quick_reply_shortcut_id: None,
+                rich_message: None,
+            }
+            .to_bytes(),
+            Work::Delete { chat, id, for_all } => match self.input_channel(*chat) {
+                Some(channel) => {
+                    let id = vec![*id];
+                    functions::channels::DeleteMessages { channel, id }.to_bytes()
+                }
+                None => functions::messages::DeleteMessages {
+                    revoke: *for_all,
+                    id: vec![*id],
+                }
+                .to_bytes(),
+            },
+            Work::Read { chat, upto } => match self.input_channel(*chat) {
+                Some(channel) => functions::channels::ReadHistory {
+                    channel,
+                    max_id: *upto,
+                }
+                .to_bytes(),
+                None => functions::messages::ReadHistory {
+                    peer: self.input(*chat)?,
+                    max_id: *upto,
+                }
+                .to_bytes(),
+            },
+            Work::Typing(chat) => functions::messages::SetTyping {
+                peer: self.input(*chat)?,
+                top_msg_id: None,
+                action: enums::SendMessageAction::SendMessageTypingAction,
+            }
+            .to_bytes(),
+            Work::Page(page) => functions::messages::GetHistory {
+                peer: self.input(page.chat)?,
+                offset_id: page.from,
+                offset_date: 0,
+                add_offset: match page.side {
+                    Side::Older => 0,
+                    Side::Newer => HISTORY.saturating_neg(),
+                    Side::Around => (HISTORY >> 1).saturating_neg(),
+                },
+                limit: HISTORY,
+                max_id: 0,
+                min_id: 0,
+                hash: 0,
+            }
+            .to_bytes(),
+            Work::Presence(here) => functions::account::UpdateStatus { offline: !here }.to_bytes(),
+            // Ці двоє в черзі не бувають: `add` виконує їх одразу.
+            Work::Peek(_) | Work::Cancel(_) => return None,
+        })
+    }
+
+    /// Відповідь на [`Self::next`]. Обрив з'єднання сюди не йде: запит буде поставлено знову.
+    pub(super) fn answered(&mut self, ask: Ask, answer: Result<Vec<u8>, RpcError>) {
+        match ask {
+            Ask::State => match read::<enums::updates::State>(answer) {
+                Ok(enums::updates::State::State(state)) => self.begin(state),
+                Err(e) => self.trouble(Kind::State, e.as_ref()),
+            },
+            Ask::Difference => self.difference(read(answer)),
+            Ask::Channel(chat) => self.channel_difference(chat, read(answer)),
+            Ask::Peek(chats) => self.peeked(&chats, read(answer)),
+            Ask::Pins { archived } => {
+                self.pins.remove(&archived);
+                match read::<enums::messages::PeerDialogs>(answer) {
+                    Ok(enums::messages::PeerDialogs::Dialogs(d)) => {
+                        let parts = (d.dialogs, d.messages);
+                        let order = self.dialogs(parts, &d.users, &d.chats).0;
+                        self.changes.push(Change::Pins { archived, order });
+                    }
+                    Err(e) => self.trouble(Kind::Dialogs, e.as_ref()),
+                }
+            }
+            Ask::Dialogs => self.listed(read(answer)),
+            Ask::Work(number) => {
+                let place = self.works.iter().position(|q| q.number == number);
+                // Прибрана, поки летіла: про надіслане скаже саме повідомлення.
+                if let Some(queued) = place.and_then(|place| self.works.remove(place)) {
+                    self.worked(queued, answer);
+                }
+            }
+        }
+    }
+
+    /// Збій сервера чи `FLOOD_WAIT`: спитаємо пізніше.
+    fn trouble(&mut self, kind: Kind, error: Option<&RpcError>) {
+        let pause = match error {
+            Some(e) => wait(e).unwrap_or(TROUBLE),
+            None => HOPELESS,
+        };
+        self.pause(kind, pause);
+    }
+
+    fn begin(&mut self, state: types::updates::State) {
+        self.boxes = MessageBoxes::new();
+        self.boxes.set_state(state);
+        // Канали лишаються при своїх: їхній потік окремий.
+        for (id, (pts, _)) in &self.channels {
+            self.boxes.try_set_channel_state(*id, *pts);
+        }
+        self.fresh = false;
+        self.relist();
+    }
+
+    /// Список чатів — від початку.
+    fn relist(&mut self) {
+        self.listing = Some(Listing::new());
+        self.changes.push(Change::Listed(None));
+    }
+
+    fn difference(&mut self, answer: Answer<enums::updates::Difference>) {
+        use enums::updates::Difference;
+        match answer {
+            Ok(difference) => {
+                let lost = matches!(difference, Difference::TooLong(_));
+                let (updates, users, chats) = self.boxes.apply_difference(difference);
+                if lost {
+                    // Що сталося між двома станами, вже не дізнатись; далі — різниця від названого.
+                    self.changes.push(Change::Forget(None));
+                    self.relist();
+                    self.reconnected();
+                }
+                self.learn(updates, &users, &chats);
+            }
+            Err(Some(e)) if e.code != 400 => self.trouble(Kind::Difference, Some(&e)),
+            // Нашого стану сервер не приймає, або відповіді не розібрати: з нового місця.
+            Err(_) => {
+                self.changes.push(Change::Forget(None));
+                self.fresh = true;
+                self.pause(Kind::State, TROUBLE);
+            }
+        }
+    }
+
+    fn channel_difference(&mut self, chat: i64, answer: Answer<enums::updates::ChannelDifference>) {
+        use enums::updates::ChannelDifference;
+        match answer {
+            Ok(ChannelDifference::TooLong(d)) => {
+                self.changes.push(Change::Forget(Some(chat)));
+                let parts = (vec![d.dialog.clone()], d.messages.clone());
+                self.dialogs(parts, &d.users, &d.chats);
+                let _ = self
+                    .boxes
+                    .apply_channel_difference(ChannelDifference::TooLong(d));
+            }
+            Ok(difference) => {
+                let (updates, users, chats) = self.boxes.apply_channel_difference(difference);
+                self.learn(updates, &users, &chats);
+            }
+            Err(Some(e)) if matches!(e.code, 400 | 403 | 406) => {
+                // Канал уже не наш: вийшли, закрили чи видалили.
+                self.boxes
+                    .end_channel_difference(PrematureEndReason::Banned);
+                self.leave(chat);
+            }
+            Err(e) => {
+                if let Some(e) = &e {
+                    self.trouble(Kind::Channel, Some(e));
+                }
+                self.boxes
+                    .end_channel_difference(PrematureEndReason::TemporaryServerIssues);
+            }
+        }
+    }
+
+    fn peeked(&mut self, chats: &[i64], answer: Answer<enums::messages::PeerDialogs>) {
+        match answer {
+            Ok(enums::messages::PeerDialogs::Dialogs(d)) => {
+                chats.iter().for_each(|chat| {
+                    self.peeks.remove(chat);
+                });
+                self.dialogs((d.dialogs, d.messages), &d.users, &d.chats);
+            }
+            Err(Some(e)) if e.code != 400 => self.trouble(Kind::Dialogs, Some(&e)),
+            Err(_) if chats.len() > 1 => self.peek_one = true,
+            Err(_) => {
+                for chat in chats {
+                    self.peeks.remove(chat);
+                }
+            }
+        }
+    }
+
+    fn listed(&mut self, answer: Answer<enums::messages::Dialogs>) {
+        use enums::messages::Dialogs;
+        let (dialogs, messages, users, chats, whole) = match answer {
+            Ok(Dialogs::Dialogs(d)) => (d.dialogs, d.messages, d.users, d.chats, true),
+            Ok(Dialogs::Slice(d)) => (d.dialogs, d.messages, d.users, d.chats, false),
+            Ok(Dialogs::NotModified(_)) => return self.trouble(Kind::Dialogs, None),
+            Err(e) => return self.trouble(Kind::Dialogs, e.as_ref()),
+        };
+        let (_, last) = self.dialogs((dialogs, messages), &users, &chats);
+        let Some(listing) = &mut self.listing else {
+            return;
+        };
+        let archived = listing.archived;
+        let first = std::mem::replace(&mut listing.first, false);
+        let next = last.filter(|last| !whole && *last != listing.from);
+        if let Some(next) = next {
+            listing.from = next;
+        } else if archived {
+            let seen = std::mem::take(&mut listing.seen);
+            self.listing = None;
+            let seen = seen.into_iter().collect();
+            self.changes.push(Change::Listed(Some(seen)));
+        } else {
+            listing.archived = true;
+            listing.first = true;
+            listing.from = (0, 0, 0);
+        }
+        if first {
+            // Закріплені — лише на першій сторінці, і саме в тому порядку, у якому їх видно.
+            self.pins.insert(archived);
+        }
+    }
+
+    /// Чати з повідомленнями. Повертає їхні номери за порядком і місце, з якого йде наступна
+    /// сторінка.
+    fn dialogs(
+        &mut self,
+        (dialogs, messages): (Vec<enums::Dialog>, Vec<enums::Message>),
+        users: &[enums::User],
+        chats: &[enums::Chat],
+    ) -> (Vec<i64>, Option<(i32, i32, i64)>) {
+        self.peers(users, chats);
+        let mut tops: HashMap<(i64, i32), _> = messages
+            .iter()
+            .filter_map(|m| parse::message(m, self.me))
+            .map(|m| ((m.chat, m.id), m))
+            .collect();
+        let (mut order, mut last) = (Vec::new(), None);
+        for (dialog, pts) in dialogs.iter().filter_map(parse::dialog) {
+            if let (Some(pts), Some(id)) = (pts, bare(dialog.chat)) {
+                self.channel_is_at(id, pts);
+            }
+            if let Some(listing) = &mut self.listing {
+                listing.seen.insert(dialog.chat);
+            }
+            if let Some(top) = tops.remove(&(dialog.chat, dialog.top)) {
+                if !dialog.pinned {
+                    last = Some((top.date, top.id, top.chat));
+                }
+                self.changes.push(Change::Top(top));
+            }
+            order.push(dialog.chat);
+            self.changes.push(Change::Dialog(dialog));
+        }
+        (order, last)
+    }
+
+    /// Сервер назвав стан каналу. Нашого він не міняє: якщо ми відстали, скриньці треба сказати
+    /// це так само, як сказав би сервер.
+    fn channel_is_at(&mut self, channel_id: i64, pts: i32) {
+        if self
+            .channels
+            .get(&channel_id)
+            .is_some_and(|(at, _)| *at < pts)
+        {
+            let update = types::UpdateChannelTooLong {
+                channel_id,
+                pts: Some(pts),
+                last_msg_id: None,
+                last_msg_date: None,
+            }
+            .into();
+            let short = types::UpdateShort { update, date: 0 };
+            let _ = self
+                .boxes
+                .process_updates(UpdatesLike::Updates(short.into()));
+        }
+        self.boxes.try_set_channel_state(channel_id, pts);
+    }
+
+    /// Те, що прийшло саме.
+    pub(super) fn heard(&mut self, updates: Vec<UpdatesLike>) {
+        // Стан, який ось-ось спитаємо, уже все це враховує.
+        if self.fresh {
+            return;
+        }
+        for update in updates {
+            if let UpdatesLike::ShortSentMessage { request, update } = &update {
+                self.delivered(request.random_id, update.id);
+            }
+            let update = if self.knows(&update) {
+                update
+            } else {
+                UpdatesLike::MalformedUpdates
+            };
+            if let Ok((updates, users, chats)) = self.boxes.process_updates(update) {
+                self.learn(updates, &users, &chats);
+            }
+        }
+    }
+
+    /// Коротке повідомлення не каже, хто його автор: незнайомого назве лише різниця.
+    fn knows(&self, update: &UpdatesLike) -> bool {
+        let UpdatesLike::Updates(update) = update else {
+            return true;
+        };
+        match update {
+            enums::Updates::UpdateShortMessage(m) => self.hashes.contains_key(&m.user_id),
+            enums::Updates::UpdateShortChatMessage(m) => {
+                let chat = types::PeerChat { chat_id: m.chat_id };
+                let chat = parse::number(&chat.into());
+                chat.is_some_and(|chat| self.hashes.contains_key(&chat))
+                    && self.hashes.contains_key(&m.from_id)
+            }
+            _ => true,
+        }
+    }
+
+    fn learn(
+        &mut self,
+        updates: Vec<(enums::Update, grammers_session::updates::State)>,
+        users: &[enums::User],
+        chats: &[enums::Chat],
+    ) {
+        self.peers(users, chats);
+        for (update, _) in updates {
+            match &update {
+                enums::Update::MessageId(u) => self.delivered(u.random_id, u.id),
+                enums::Update::PinnedDialogs(u) if u.order.is_none() => {
+                    self.pins.insert(u.folder_id == Some(1));
+                }
+                enums::Update::FolderPeers(u) => {
+                    for enums::FolderPeer::Peer(p) in &u.folder_peers {
+                        if let Some(chat) = parse::number(&p.peer) {
+                            let on = p.folder_id == 1;
+                            self.changes.push(Change::Archived { chat, on });
+                        }
+                    }
+                }
+                // Приєднались, вийшли чи змінились права.
+                enums::Update::Channel(u) => {
+                    let chat = parse::channel_number(u.channel_id);
+                    self.peeks
+                        .extend(chat.filter(|chat| !self.hidden.contains(chat)));
+                }
+                other => {
+                    let change = parse::update(other, self.me);
+                    // Запізніле з каналу, з якого ми вийшли, повернуло б його в список.
+                    let change = change
+                        .filter(|c| !matches!(c, Change::New(m) if self.hidden.contains(&m.chat)));
+                    if let (Some(Change::New(m)), Some(listing)) = (&change, &mut self.listing) {
+                        // Чат, що з'явився посеред завантаження списку, у ньому може й не бути.
+                        listing.seen.insert(m.chat);
+                    }
+                    self.changes.extend(change);
+                }
+            }
+        }
+    }
+
+    fn peers(&mut self, users: &[enums::User], chats: &[enums::Chat]) {
+        let users = users.iter().filter_map(parse::user);
+        for peer in users.chain(chats.iter().filter_map(parse::chat)) {
+            let (chat, hash, hidden) = (peer.id, peer.hash, peer.flags & peer_flags::HIDDEN != 0);
+            self.changes.push(Change::Peer(peer));
+            let Some(hash) = hash else {
+                continue;
+            };
+            self.hashes.insert(chat, hash);
+            if !hidden {
+                self.hidden.remove(&chat);
+            } else if self.hidden.insert(chat) {
+                self.leave(chat);
+            }
+        }
+    }
+
+    /// Чату в списку більше немає.
+    fn leave(&mut self, chat: i64) {
+        if let Some(id) = bare(chat) {
+            self.channels.remove(&id);
+        }
+        self.changes.push(Change::Dialog(Dialog {
+            chat,
+            top: 0,
+            read_in: 0,
+            read_out: 0,
+            unread: 0,
+            marked: false,
+            pinned: false,
+            archived: false,
+        }));
+        self.changes.push(Change::ChannelGone(chat));
+    }
+
+    fn delivered(&mut self, random: i64, id: i32) {
+        self.add(Work::Cancel(random));
+        self.changes.push(Change::Sent { random, id });
+    }
+
+    fn worked(&mut self, mut queued: Queued, answer: Result<Vec<u8>, RpcError>) {
+        let error = match (&queued.work, answer) {
+            (Work::Page(page), answer) => match read(answer) {
+                Ok(history) => return self.page(*page, history),
+                Err(e) => e,
+            },
+            (Work::Send(_), Ok(body)) => {
+                // Номер зазвичай уже прийшов з оновленням, розібраним форком. Відповідь, яку не
+                // розібрати, — теж успіх: повторити те саме число сервер не дасть двічі.
+                if enums::Updates::from_bytes(&body).is_err() {
+                    self.reconnected();
+                }
+                return;
+            }
+            (_, Ok(_)) => return self.done(&queued.work),
+            (_, Err(e)) => Some(e),
+        };
+        let Some(error) = error else {
+            return self.fail(&queued.work, ChatRefusal::Failed);
+        };
+        let waits = matches!(queued.work, Work::Send(_) | Work::Read { .. });
+        if let Some(pause) = wait(&error) {
+            let seconds = u32::try_from(pause.as_secs()).unwrap_or(u32::MAX);
+            // Повільний режим — про один чат, решта меж — про всіх.
+            if error.name.contains("SLOWMODE") {
+                queued.after = Some(later(pause));
+            } else {
+                self.pause(queued.work.kind(), pause);
+            }
+            if !matches!(queued.work, Work::Read { .. }) {
+                self.refuse(&queued.work, ChatRefusal::TooMany, seconds);
+            }
+            if waits {
+                self.requeue(queued);
+            }
+            return;
+        }
+        match error.name.as_str() {
+            // Повтор випередив першу спробу: номер принесе різниця.
+            "RANDOM_ID_DUPLICATE" => self.reconnected(),
+            "MESSAGE_NOT_MODIFIED" => {}
+            _ if error.code >= 500 && waits => {
+                self.pause(queued.work.kind(), TROUBLE);
+                self.requeue(queued);
+            }
+            _ => self.fail(&queued.work, refusal(&error)),
+        }
+    }
+
+    /// На те саме місце: порядок повідомлень не міняється.
+    fn requeue(&mut self, queued: Queued) {
+        let place = self.works.iter().position(|q| q.number > queued.number);
+        self.works.insert(place.unwrap_or(self.works.len()), queued);
+    }
+
+    fn done(&mut self, work: &Work) {
+        match *work {
+            Work::Read { chat, upto } => self.changes.push(Change::ReadTold { chat, upto }),
+            Work::Delete { chat, id, .. } => self.changes.push(Change::Deleted {
+                channel: bare(chat).map(|_| chat),
+                ids: vec![id],
+            }),
+            _ => {}
+        }
+    }
+
+    fn fail(&mut self, work: &Work, why: ChatRefusal) {
+        if let Work::Send(out) = work {
+            let random = out.random;
+            self.changes.push(Change::SendFailed { random });
+        }
+        self.refuse(work, why, 0);
+    }
+
+    fn refuse(&mut self, work: &Work, why: ChatRefusal, wait: u32) {
+        let chat = match work {
+            Work::Page(page) => {
+                let page = *page;
+                self.told.push(Told::NoPage { page, why, wait });
+                return;
+            }
+            Work::Send(out) => out.chat,
+            Work::Edit { chat, .. } | Work::Delete { chat, .. } => *chat,
+            // Цього людина не просила прямо, тож і не чекає.
+            _ => return,
+        };
+        self.told.push(Told::Refused { chat, why, wait });
+    }
+
+    fn page(&mut self, page: Page, history: enums::messages::Messages) {
+        use enums::messages::Messages;
+        let (messages, users, chats, whole) = match history {
+            Messages::Messages(m) => (m.messages, m.users, m.chats, true),
+            Messages::Slice(m) => {
+                let whole = holds_all(m.count, &m.messages);
+                (m.messages, m.users, m.chats, whole)
+            }
+            Messages::ChannelMessages(m) => {
+                let whole = holds_all(m.count, &m.messages);
+                (m.messages, m.users, m.chats, whole)
+            }
+            Messages::NotModified(_) => {
+                return self.refuse(&Work::Page(page), ChatRefusal::Failed, 0);
+            }
+        };
+        self.peers(&users, &chats);
+        let Page { chat, from, side } = page;
+        // Порожні теж рахуються: вони кажуть, доки сервер переглянув.
+        let ids = messages.iter().map(enums::Message::id).filter(|id| *id > 0);
+        let (lowest, highest) = ids.fold((None, None), |(low, high), id| {
+            (
+                Some(low.map_or(id, |low: i32| low.min(id))),
+                high.max(Some(id)),
+            )
+        });
+        let lo = match lowest {
+            // Про старіші сторінка новіших не каже нічого, хоч як її названо.
+            _ if whole && side != Side::Newer => 0,
+            Some(lowest) if side == Side::Older => lowest,
+            Some(lowest) => lowest.min(from),
+            // Старіших немає. Новіших — теж, але це не каже нічого про старіші.
+            None if side == Side::Newer => from,
+            None => 0,
+        };
+        let past = highest.map_or(from.max(1), |id| id.max(from).saturating_add(1));
+        let next = match side {
+            Side::Older if from != 0 => from,
+            _ => past,
+        };
+        if side == Side::Newer && highest.is_none_or(|id| id <= from) {
+            // Новіших немає, а ми їх чекали: останнє повідомлення тут уже не те.
+            self.peeks.insert(chat);
+        }
+        let messages = messages.iter().filter_map(|m| parse::message(m, self.me));
+        self.changes.push(Change::Page {
+            chat,
+            lo,
+            next,
+            messages: messages.collect(),
+        });
+    }
+
+    /// Усе, що треба записати разом, і зсунутий стан.
+    pub(super) fn flush(&mut self) -> Option<Batch> {
+        if !self.fresh {
+            let state = self.boxes.session_state();
+            let common = SyncState {
+                pts: state.pts,
+                qts: state.qts,
+                date: state.date,
+                seq: state.seq,
+            };
+            if self.written != Some(common) {
+                self.written = Some(common);
+                // Першим: решта змін спирається на рядок стану.
+                self.changes.insert(0, Change::State(common));
+            }
+            for channel in state.channels {
+                let place = (channel.pts, channel.behind);
+                let chat = parse::channel_number(channel.id);
+                if let Some(chat) = chat.filter(|chat| !self.hidden.contains(chat))
+                    && self.channels.insert(channel.id, place) != Some(place)
+                {
+                    self.changes.push(Change::Channel(ChannelState {
+                        chat,
+                        pts: channel.pts,
+                        behind: channel.behind,
+                    }));
+                }
+            }
+        }
+        (!self.changes.is_empty()).then(|| Batch {
+            epoch: self.epoch,
+            changes: std::mem::take(&mut self.changes),
+        })
+    }
+
+    pub(super) fn told(&mut self) -> Vec<Told> {
+        std::mem::take(&mut self.told)
+    }
+}
+
+/// `Err(None)` — відповіді не розібрати.
+type Answer<T> = Result<T, Option<RpcError>>;
+
+fn read<T: Deserializable>(answer: Result<Vec<u8>, RpcError>) -> Answer<T> {
+    T::from_bytes(&answer?).map_err(|_| None)
+}
+
+/// Номер каналу без префікса; `None` — це не канал.
+fn bare(chat: i64) -> Option<i64> {
+    let id = PeerId::from_bot_api_dialog_id(chat)?;
+    matches!(id.kind(), PeerKind::Channel).then(|| id.bare_id())?
+}
+
+fn holds_all(count: i32, messages: &[enums::Message]) -> bool {
+    usize::try_from(count).is_ok_and(|count| count <= messages.len())
+}
+
+/// Скільки сервер просить зачекати.
+fn wait(error: &RpcError) -> Option<Duration> {
+    let asks = error.name.contains("FLOOD") || error.name.contains("SLOWMODE_WAIT");
+    let seconds = error.value.filter(|_| asks)?;
+    Some(Duration::from_secs(seconds.into()))
+}
+
+fn refusal(error: &RpcError) -> ChatRefusal {
+    const GONE: [&str; 7] = [
+        "PEER_ID_INVALID",
+        "CHAT_ID_INVALID",
+        "CHANNEL_INVALID",
+        "CHANNEL_PRIVATE",
+        "MESSAGE_ID_INVALID",
+        "MSG_ID_INVALID",
+        "INPUT_USER_DEACTIVATED",
+    ];
+    let name = error.name.as_str();
+    if name == "MESSAGE_TOO_LONG" {
+        ChatRefusal::TooLong
+    } else if name == "PEER_FLOOD" {
+        ChatRefusal::TooMany
+    } else if GONE.contains(&name) {
+        ChatRefusal::Gone
+    } else if error.code == 403
+        || [
+            "FORBIDDEN",
+            "ADMIN_REQUIRED",
+            "BLOCKED",
+            "BANNED",
+            "PRIVACY",
+            "RESTRICTED",
+        ]
+        .iter()
+        .any(|part| name.contains(part))
+        || matches!(
+            name,
+            "MESSAGE_AUTHOR_REQUIRED" | "MESSAGE_EDIT_TIME_EXPIRED"
+        )
+    {
+        ChatRefusal::Forbidden
+    } else {
+        ChatRefusal::Failed
+    }
+}
+
+fn later(pause: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(pause).unwrap_or(now)
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+mod tests;

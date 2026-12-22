@@ -8,11 +8,13 @@ use grammers_mtsender::RpcError;
 use grammers_tl_types::functions;
 use kg_crypto::wipe_call_stack;
 use kg_ipc::{Link as State, LoginRefusal};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
 use super::keys::{Reserve, Temporary, server_now};
 use super::link::{CallError, Link, spare_key};
-use super::{Account, Context, Dc, FAREWELL, News};
+use super::sync::{Sync, Work};
+use super::{Account, Context, Dc, FAREWELL, Follow, News};
 
 /// Найдовша пауза між спробами.
 const PAUSE_MAX: Duration = Duration::from_secs(60);
@@ -26,6 +28,9 @@ const REACH_PAUSE: Duration = Duration::from_secs(5);
 const STRIKES: u32 = 8;
 /// Годинник пішов уперед, а таймери стояли на стільки: комп'ютер спав.
 const SLEPT: Duration = Duration::from_secs(15);
+
+/// Роботи від людини і номер синхронізації, якій вони призначені.
+pub(super) type Works = mpsc::Receiver<(u32, Work)>;
 
 /// Чим закінчився оберт.
 pub(super) enum Turn {
@@ -68,6 +73,10 @@ pub(super) struct Online {
     flood_until: Instant,
     /// Коли востаннє дивились на обидва годинники.
     seen: (Instant, SystemTime),
+    /// Чати: лише поки профіль відкрито. Заблоковане ядро оновлень не розбирає.
+    sync: Option<Sync>,
+    /// Сервер вважає, що людина в мережі, а профіль уже заблоковано.
+    goodbye: bool,
     shown: State,
 }
 
@@ -107,6 +116,8 @@ impl Online {
             renew_at: now,
             flood_until: now,
             seen: (now, SystemTime::now()),
+            sync: None,
+            goodbye: false,
             shown,
         }
     }
@@ -142,6 +153,14 @@ impl Online {
         self.leave_by = Some(later(FAREWELL));
     }
 
+    /// Почати чати з того, що записано.
+    pub(super) fn follow(&mut self, from: Follow) {
+        let mut sync = Sync::new(self.user_id, from.epoch, from.snapshot);
+        sync.rest(from.pause);
+        self.sync = Some(sync);
+        self.goodbye = false;
+    }
+
     pub(super) const fn is_leaving(&self) -> bool {
         self.leave_by.is_some()
     }
@@ -165,6 +184,7 @@ impl Online {
     /// Забуває постійний ключ, підписавши ним усе, що знадобиться без нього. `false` —
     /// триматись нема на чому.
     pub(super) fn hold(&mut self) -> bool {
+        self.forget_chats();
         self.name = String::new();
         let now = server_now(self.offset);
         self.renew_at = self.soon();
@@ -180,10 +200,19 @@ impl Online {
 
     /// Лишає тільки робочий ключ: на прощання з сервером вистачить.
     pub(super) fn forget(&mut self) {
+        self.forget_chats();
         self.name = String::new();
         self.permanent = None;
         self.spare = None;
         self.reserve = None;
+    }
+
+    /// Разом із профілем закриваються й чати: ні тексту, ні прав звертатись не лишається.
+    fn forget_chats(&mut self) {
+        self.goodbye = self.sync.take().is_some_and(|sync| sync.is_present());
+        if let Some(link) = &mut self.link {
+            link.forget();
+        }
     }
 
     /// Серверні дії наостанок. `true` — цього входу на сервері вже немає.
@@ -207,7 +236,7 @@ impl Online {
     }
 
     /// Один крок. Обірвати можна будь-де: незакінчене почнеться спочатку.
-    pub(super) async fn turn(&mut self) -> Turn {
+    pub(super) async fn turn(&mut self, works: &mut Works) -> Turn {
         if let Some(by) = self.leave_by {
             let left = timeout_at(by, self.leave(true, false)).await == Ok(true);
             self.leave_by = None;
@@ -234,8 +263,18 @@ impl Online {
             // У сні таймери стоять, тож довгої паузи одним шматком не чекаємо.
             let next = Instant::now().checked_add(tick);
             let next = next.map_or(self.retry_at, |next| next.min(self.retry_at));
-            sleep_until(next).await;
+            tokio::select! {
+                () = sleep_until(next) => {}
+                Some(work) = works.recv() => self.take(work),
+            }
             if Instant::now() < self.retry_at {
+                // Перший обрив — ще не «без зв'язку»: з'єднання зазвичай за секунду є знову.
+                if self.failures > 1
+                    && let Some(sync) = &mut self.sync
+                {
+                    sync.offline();
+                    self.tell_chats();
+                }
                 return Turn::On;
             }
             return self.connect().await;
@@ -248,17 +287,104 @@ impl Online {
                 Err(error) => self.failed(&error),
             };
         }
-        let Some(link) = &mut self.link else {
-            return Turn::On;
+        let result = if self.goodbye {
+            self.say_goodbye().await
+        } else {
+            self.follow_chats(works, tick).await
         };
-        let heard = tokio::select! {
-            heard = link.listen() => heard,
-            () = sleep(tick) => return Turn::On,
-        };
-        match heard {
-            // Оновлення почне розбирати PR B: до бази чатів вони нікому не потрібні.
-            Ok(_updates) => Turn::On,
+        self.tell_chats();
+        match result {
+            Ok(()) => Turn::On,
             Err(error) => self.failed(&error),
+        }
+    }
+
+    /// Людини вже немає: без цього її бачили б у мережі ще кілька хвилин.
+    async fn say_goodbye(&mut self) -> Result<(), CallError> {
+        let Some(link) = &mut self.link else {
+            return Ok(());
+        };
+        let status = functions::account::UpdateStatus { offline: true };
+        let answer = link.call(&status).await;
+        self.goodbye = false;
+        match answer {
+            Err(error) if !matches!(error, CallError::Rpc(_)) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Один запит чатів чи чекання, доки щось прийде. Обірвати можна будь-де: запит лишається в
+    /// черзі, доки на нього не відповіли.
+    async fn follow_chats(&mut self, works: &mut Works, tick: Duration) -> Result<(), CallError> {
+        while let Ok(work) = works.try_recv() {
+            self.take(work);
+        }
+        let Some(link) = &mut self.link else {
+            return Ok(());
+        };
+        let Some(sync) = &mut self.sync else {
+            // Заблоковано: з'єднання живе, а прочитане нікуди не йде.
+            tokio::select! {
+                heard = link.listen() => heard.map(drop)?,
+                () = sleep(tick) => {}
+            }
+            return Ok(());
+        };
+        let Some((ask, body)) = sync.next() else {
+            // Зміни, які щойно знайшла сама `next`, не мусять чекати на сервер.
+            if sync.has_news() {
+                return Ok(());
+            }
+            let tick = later(tick);
+            let until = Instant::from_std(sync.deadline()).min(tick);
+            tokio::select! {
+                heard = link.listen() => sync.heard(heard?),
+                Some((epoch, work)) = works.recv() => sync.take(epoch, work),
+                () = sleep_until(until) => {}
+            }
+            return Ok(());
+        };
+        let answer = {
+            let answer = link.send(body);
+            tokio::pin!(answer);
+            loop {
+                tokio::select! {
+                    answer = &mut answer => break answer,
+                    Some((epoch, work)) = works.recv() => sync.take(epoch, work),
+                }
+            }
+        };
+        // Оновлення — першими: у них уже номер щойно надісланого.
+        sync.heard(link.take_updates());
+        match answer {
+            Ok(body) => sync.answered(ask, Ok(body)),
+            Err(error) if error.is_logged_out() => return Err(error),
+            Err(CallError::Rpc(error)) => sync.answered(ask, Err(error)),
+            Err(error) => {
+                sync.interrupted(&ask);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, (epoch, work): (u32, Work)) {
+        if let Some(sync) = &mut self.sync {
+            sync.take(epoch, work);
+        }
+    }
+
+    /// Віддає все, що треба записати й сказати.
+    fn tell_chats(&mut self) {
+        let Some(sync) = &mut self.sync else {
+            return;
+        };
+        if let Some(batch) = sync.flush() {
+            self.context.tell(News::Batch(batch));
+        }
+        let (epoch, told) = (sync.epoch(), sync.told());
+        if !told.is_empty() {
+            self.context.tell(News::Told { epoch, told });
         }
     }
 
@@ -430,6 +556,9 @@ impl Online {
     fn adopt(&mut self, link: Link) {
         self.offset = link.offset();
         self.link = Some(link);
+        if let Some(sync) = &mut self.sync {
+            sync.reconnected();
+        }
         self.unproven = false;
         self.failures = 0;
         self.strikes = 0;

@@ -326,11 +326,22 @@ impl Link {
             .unwrap_or(Err(CallError::Lost))
     }
 
+    /// Оновлення, що прийшли разом із відповідями.
+    pub(super) fn take_updates(&mut self) -> Vec<UpdatesLike> {
+        std::mem::take(&mut self.updates)
+    }
+
+    /// Забуває все, що могло б видати вміст: з'єднання переживає блокування.
+    pub(super) fn forget(&mut self) {
+        self.updates = Vec::new();
+        self.sender.forget_requests();
+    }
+
     /// Тримає з'єднання живим і повертає оновлення, щойно вони прийдуть. Обірвати можна будь-де.
     pub(super) async fn listen(&mut self) -> Result<Vec<UpdatesLike>, CallError> {
         loop {
             if !self.updates.is_empty() {
-                return Ok(std::mem::take(&mut self.updates));
+                return Ok(self.take_updates());
             }
             self.updates = self.sender.step().await?;
         }

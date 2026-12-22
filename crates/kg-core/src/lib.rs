@@ -5,6 +5,7 @@
 //! - `daemon` — головний потік: чекає на сигнали, UI і сховище, виконує дії
 //!   [`kg_vault::Machine`]. Ніколи не блокується надовго.
 //! - `account` — акаунт Telegram у базі профілю.
+//! - `chats` — чати очима UI: що показати з бази і що спитати в сервера.
 //! - `keeper` — потік сховища: Argon2id, контейнер, база.
 //! - `net` — потік мережі: вхід у Telegram і з'єднання, зокрема заблокованого ядра.
 //! - `ui` — UI-процес і канал до нього.
@@ -19,6 +20,8 @@
 
 #[cfg(target_os = "linux")]
 mod account;
+#[cfg(target_os = "linux")]
+mod chats;
 #[cfg(target_os = "linux")]
 mod daemon;
 #[cfg(target_os = "linux")]
