@@ -232,7 +232,7 @@ class FakeChats {
     final _Chat chat = _chats[id]!;
     final Message? old = chat.find(message);
     if (old == null) {
-      _emit(ChatRefused(id, ChatRefusal.gone));
+      _emit(ChatRefused(id, ChatRefusal.gone, edit: message));
     } else {
       _put(chat, old.copyWith(text: text, edited: true));
     }

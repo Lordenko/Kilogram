@@ -149,7 +149,8 @@ pub(crate) enum News {
 pub(crate) struct Net {
     orders: mpsc::UnboundedSender<Order>,
     /// Окремо від наказів: наказ обриває запит, а робота чекає на нього.
-    works: mpsc::Sender<(u32, Work)>,
+    /// У купі: блок каналу живе довше за роботу, і номер чату лишався б у ньому після блокування.
+    works: mpsc::Sender<(u32, Box<Work>)>,
     news: Inbox<News>,
 }
 
@@ -191,7 +192,7 @@ impl Net {
     /// треба почати знову ([`Order::Follow`]).
     #[must_use]
     pub(crate) fn work(&self, epoch: u32, work: Work) -> bool {
-        self.works.try_send((epoch, work)).is_ok()
+        self.works.try_send((epoch, Box::new(work))).is_ok()
     }
 
     /// Наступна новина; `None` — поки немає.

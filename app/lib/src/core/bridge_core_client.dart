@@ -265,14 +265,19 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
     );
   }
   if (message.chatRefused case final rust.ChatRefusedInfo info) {
-    return ChatRefused(info.chat, switch (info.why) {
-      rust.ChatRefusedWhy.offline => ChatRefusal.offline,
-      rust.ChatRefusedWhy.forbidden => ChatRefusal.forbidden,
-      rust.ChatRefusedWhy.tooLong => ChatRefusal.tooLong,
-      rust.ChatRefusedWhy.gone => ChatRefusal.gone,
-      rust.ChatRefusedWhy.tooMany => ChatRefusal.tooMany,
-      rust.ChatRefusedWhy.failed => ChatRefusal.other,
-    }, wait: Duration(seconds: info.wait));
+    return ChatRefused(
+      info.chat,
+      switch (info.why) {
+        rust.ChatRefusedWhy.offline => ChatRefusal.offline,
+        rust.ChatRefusedWhy.forbidden => ChatRefusal.forbidden,
+        rust.ChatRefusedWhy.tooLong => ChatRefusal.tooLong,
+        rust.ChatRefusedWhy.gone => ChatRefusal.gone,
+        rust.ChatRefusedWhy.tooMany => ChatRefusal.tooMany,
+        rust.ChatRefusedWhy.failed => ChatRefusal.other,
+      },
+      wait: Duration(seconds: info.wait),
+      edit: info.edit,
+    );
   }
   if (message.progress case final rust.ProgressInfo info) {
     return SetupProgress(info.total == 0 ? 0 : info.done / info.total);

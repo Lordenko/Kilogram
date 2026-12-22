@@ -17,7 +17,7 @@ use grammers_session::types::{ChannelState as Channel, PeerId, PeerKind, Updates
 use grammers_session::updates::{MessageBoxes, PrematureEndReason, UpdatesLike};
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 use kg_ipc::ChatRefusal;
-use kg_store::chats::{Change, ChannelState, Dialog, Outgoing, Snapshot, SyncState, peer_flags};
+use kg_store::chats::{Change, ChannelState, Outgoing, Snapshot, SyncState, peer_flags};
 
 use super::parse;
 
@@ -35,6 +35,13 @@ const WORKS_MAX: usize = 64;
 const TROUBLE: Duration = Duration::from_secs(5);
 /// Список чатів не розібрати: питати знову немає сенсу довго.
 const HOPELESS: Duration = Duration::from_secs(15 * 60);
+/// Відмови, після яких каналу в нас більше немає.
+const LOST: [&str; 4] = [
+    "CHANNEL_INVALID",
+    "CHANNEL_PRIVATE",
+    "CHANNEL_PUBLIC_GROUP_NA",
+    "USER_BANNED_IN_CHANNEL",
+];
 /// Стільки обривів на одному запиті — уже не збіг.
 const BROKEN_MAX: u8 = 3;
 /// «Набирає» живе на екрані співрозмовника 6 секунд: старе вже неправда.
@@ -86,6 +93,16 @@ pub(crate) enum Side {
     Around,
 }
 
+impl Page {
+    /// Чи `old` уже нікому не потрібна: відкрито інший чат чи інше місце, або далі в той самий бік
+    /// питають про інше. Так само чекає на них [`Book`](crate::chats::Book).
+    fn replaces(&self, old: &Self) -> bool {
+        let newer = |page: &Self| matches!(page.side, Side::Newer);
+        let opens = matches!(self.side, Side::Around) || self.from == 0;
+        opens || self.chat != old.chat || newer(self) == newer(old)
+    }
+}
+
 /// Зміни одного кроку. `epoch` — відколи: зміни до перезапуску синхронізації вже не дійсні.
 pub(crate) struct Batch {
     pub(crate) epoch: u32,
@@ -99,6 +116,8 @@ pub(crate) enum Told {
         chat: i64,
         why: ChatRefusal,
         wait: u32,
+        /// Повідомлення, якого не вдалось змінити; 0 — відмова про інше.
+        edit: i64,
     },
     /// Сторінки не буде.
     NoPage {
@@ -122,7 +141,7 @@ pub(super) enum Ask {
 
 /// Види запитів: `FLOOD_WAIT` стосується одного, а не всіх.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
+pub(super) enum Kind {
     State,
     Difference,
     Channel,
@@ -132,6 +151,21 @@ enum Kind {
     Read,
     Other,
 }
+
+const KINDS: [Kind; 8] = [
+    Kind::State,
+    Kind::Difference,
+    Kind::Channel,
+    Kind::Dialogs,
+    Kind::Send,
+    Kind::History,
+    Kind::Read,
+    Kind::Other,
+];
+
+/// До якого часу не питати. Переживає й нову синхронізацію, і блокування: `FLOOD_WAIT` — про
+/// акаунт, а не про наш перезапуск. Крім часу тут немає нічого.
+pub(super) type Pauses = BTreeMap<Kind, Instant>;
 
 impl Work {
     const fn kind(&self) -> Kind {
@@ -190,7 +224,9 @@ pub(super) struct Sync {
     /// Одне невідоме ім'я псує всю відповідь: тоді питаємо по одному.
     peek_one: bool,
     pins: BTreeSet<bool>,
-    paused: BTreeMap<Kind, Instant>,
+    paused: Pauses,
+    /// Скільки разів поспіль сервер не дав різниці каналу, що чекає першим.
+    stumbles: u8,
     /// Що вже віддано на запис.
     written: Option<SyncState>,
     channels: HashMap<i64, (i32, bool)>,
@@ -232,7 +268,8 @@ impl Sync {
             peeks: BTreeSet::new(),
             peek_one: false,
             pins: BTreeSet::new(),
-            paused: BTreeMap::new(),
+            paused: Pauses::new(),
+            stumbles: 0,
             written: known,
             channels,
             changes: Vec::new(),
@@ -252,12 +289,23 @@ impl Sync {
         self.epoch
     }
 
-    /// Записати попереднє не вдалось: не питати того самого одразу знову.
+    /// Записати попереднє не вдалось: не питати того самого одразу знову. Жодного виду: відповідь
+    /// на будь-який запит теж треба записати.
     pub(super) fn rest(&mut self, pause: Duration) {
         if !pause.is_zero() {
-            self.pause(Kind::State, pause);
-            self.pause(Kind::Difference, pause);
+            for kind in KINDS {
+                self.pause(kind, pause);
+            }
         }
+    }
+
+    /// Паузи, які сервер назвав до цієї синхронізації.
+    pub(super) fn inherit(&mut self, pauses: Pauses) {
+        self.paused = pauses;
+    }
+
+    pub(super) fn into_pauses(self) -> Pauses {
+        self.paused
     }
 
     /// Чи вважає сервер, що людина в мережі.
@@ -319,8 +367,9 @@ impl Sync {
                 self.present = *here;
                 self.works.retain(|q| !matches!(q.work, Work::Presence(_)));
             }
-            // Відкрито інший чат чи інше місце: попереднього вже не видно.
-            Work::Page(_) => self.works.retain(|q| !matches!(q.work, Work::Page(_))),
+            Work::Page(new) => self
+                .works
+                .retain(|q| !matches!(&q.work, Work::Page(old) if new.replaces(old))),
             Work::Edit { .. } | Work::Delete { .. } => {}
         }
         let others = |q: &&Queued| !matches!(q.work, Work::Send(_));
@@ -387,8 +436,11 @@ impl Sync {
         self.paused.contains_key(&kind)
     }
 
+    /// Коротша пауза довшої не скасовує.
     fn pause(&mut self, kind: Kind, pause: Duration) {
-        self.paused.insert(kind, later(pause));
+        let until = later(pause);
+        let old = self.paused.entry(kind).or_insert(until);
+        *old = until.max(*old);
     }
 
     /// Наступний запит; `None` — усе зроблено.
@@ -672,17 +724,20 @@ impl Sync {
             Ask::Difference => self.difference(read(answer)),
             Ask::Channel(chat) => self.channel_difference(chat, read(answer)),
             Ask::Peek(chats) => self.peeked(&chats, read(answer)),
-            Ask::Pins { archived } => {
-                self.pins.remove(&archived);
-                match read::<enums::messages::PeerDialogs>(answer) {
-                    Ok(enums::messages::PeerDialogs::Dialogs(d)) => {
-                        let parts = (d.dialogs, d.messages);
-                        let order = self.dialogs(parts, &d.users, &d.chats).0;
-                        self.changes.push(Change::Pins { archived, order });
-                    }
-                    Err(e) => self.trouble(Kind::Dialogs, e.as_ref()),
+            Ask::Pins { archived } => match read::<enums::messages::PeerDialogs>(answer) {
+                Ok(enums::messages::PeerDialogs::Dialogs(d)) => {
+                    self.pins.remove(&archived);
+                    let parts = (d.dialogs, d.messages);
+                    let order = self.dialogs(parts, &d.users, &d.chats).0;
+                    self.changes.push(Change::Pins { archived, order });
                 }
-            }
+                // Порядку не дізнатись. Решта збоїв минає: спитаємо знову, а не лишимо
+                // закріплені у зворотному порядку.
+                Err(Some(e)) if e.code == 400 => {
+                    self.pins.remove(&archived);
+                }
+                Err(e) => self.trouble(Kind::Dialogs, e.as_ref()),
+            },
             Ask::Dialogs => self.listed(read(answer)),
             Ask::Work(number) => {
                 let place = self.works.iter().position(|q| q.number == number);
@@ -759,20 +814,39 @@ impl Sync {
                 let (updates, users, chats) = self.boxes.apply_channel_difference(difference);
                 self.learn(updates, &users, &chats);
             }
-            Err(Some(e)) if matches!(e.code, 400 | 403 | 406) => {
-                // Канал уже не наш: вийшли, закрили чи видалили.
+            // Канал уже не наш: вийшли, закрили чи видалили.
+            Err(Some(e)) if LOST.contains(&e.name.as_str()) => {
                 self.boxes
                     .end_channel_difference(PrematureEndReason::Banned);
                 self.leave(chat);
             }
-            Err(e) => {
-                if let Some(e) = &e {
-                    self.trouble(Kind::Channel, Some(e));
+            // Нашого місця сервер не приймає, але чат лишається: почати його з того, що сервер
+            // назве сам.
+            Err(Some(e)) if matches!(e.code, 400 | 403 | 406) => {
+                self.boxes
+                    .end_channel_difference(PrematureEndReason::Banned);
+                self.forget_channel(chat);
+                self.changes.push(Change::ChannelGone(chat));
+                self.changes.push(Change::Forget(Some(chat)));
+                self.peeks.insert(chat);
+                self.pause(Kind::Channel, TROUBLE);
+            }
+            Err(Some(e)) => {
+                self.trouble(Kind::Channel, Some(&e));
+                self.stumbles = self.stumbles.saturating_add(1);
+                // Канал лишається першим у черзі, доки сервер не відповість. Але якщо не
+                // відповідає він лише про цей, решта не мусять чекати.
+                if wait(&e).is_some() || self.stumbles < BROKEN_MAX {
+                    return;
                 }
                 self.boxes
                     .end_channel_difference(PrematureEndReason::TemporaryServerIssues);
             }
+            Err(None) => self
+                .boxes
+                .end_channel_difference(PrematureEndReason::TemporaryServerIssues),
         }
+        self.stumbles = 0;
     }
 
     fn peeked(&mut self, chats: &[i64], answer: Answer<enums::messages::PeerDialogs>) {
@@ -982,20 +1056,17 @@ impl Sync {
 
     /// Чату в списку більше немає.
     fn leave(&mut self, chat: i64) {
+        self.forget_channel(chat);
+        // Ненадіслане в покинутий чат уже не дійде.
+        self.works
+            .retain(|q| !matches!(&q.work, Work::Send(out) if out.chat == chat));
+        self.changes.push(Change::Left(chat));
+    }
+
+    fn forget_channel(&mut self, chat: i64) {
         if let Some(id) = bare(chat) {
             self.channels.remove(&id);
         }
-        self.changes.push(Change::Dialog(Dialog {
-            chat,
-            top: 0,
-            read_in: 0,
-            read_out: 0,
-            unread: 0,
-            marked: false,
-            pinned: false,
-            archived: false,
-        }));
-        self.changes.push(Change::ChannelGone(chat));
     }
 
     fn delivered(&mut self, random: i64, id: i32) {
@@ -1044,7 +1115,8 @@ impl Sync {
             // Повтор випередив першу спробу: номер принесе різниця.
             "RANDOM_ID_DUPLICATE" => self.reconnected(),
             "MESSAGE_NOT_MODIFIED" => {}
-            _ if error.code >= 500 && waits => {
+            // Свої внутрішні тайм-аути сервер каже від'ємним кодом: -503.
+            _ if waits && !(0..500).contains(&error.code) => {
                 self.pause(queued.work.kind(), TROUBLE);
                 self.requeue(queued);
             }
@@ -1079,18 +1151,24 @@ impl Sync {
     }
 
     fn refuse(&mut self, work: &Work, why: ChatRefusal, wait: u32) {
-        let chat = match work {
+        let (chat, edit) = match work {
             Work::Page(page) => {
                 let page = *page;
                 self.told.push(Told::NoPage { page, why, wait });
                 return;
             }
-            Work::Send(out) => out.chat,
-            Work::Edit { chat, .. } | Work::Delete { chat, .. } => *chat,
+            Work::Send(out) => (out.chat, 0),
+            Work::Edit { chat, id, .. } => (*chat, (*id).into()),
+            Work::Delete { chat, .. } => (*chat, 0),
             // Цього людина не просила прямо, тож і не чекає.
             _ => return,
         };
-        self.told.push(Told::Refused { chat, why, wait });
+        self.told.push(Told::Refused {
+            chat,
+            why,
+            wait,
+            edit,
+        });
     }
 
     fn page(&mut self, page: Page, history: enums::messages::Messages) {

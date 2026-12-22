@@ -332,7 +332,8 @@ impl World {
             }
             "drop" => self.push(&|| Push::Drop),
             "mute" => self.muted = first != "off",
-            // Відмовити на наступний запит `first`, як каже `rest`: «420 FLOOD_WAIT_3».
+            // Відмовити на наступний запит `first`, як каже `rest`: «420 FLOOD_WAIT_3». Код 0 —
+            // обірвати з'єднання замість відповіді: «0 CUT».
             "refuse" => {
                 let (code, name) = rest.split_once(' ')?;
                 let (code, name) = (code.parse().ok()?, name.to_owned());

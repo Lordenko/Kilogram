@@ -157,11 +157,17 @@ fn show(message: ToUi) -> FromCore {
             event.messages = Some(chats::messages(chat, messages));
         }
         ToUi::Gone { chat, ids } => event.gone = Some(GoneInfo { chat, ids }),
-        ToUi::ChatRefused { chat, why, wait } => {
+        ToUi::ChatRefused {
+            chat,
+            why,
+            wait,
+            edit,
+        } => {
             event.chat_refused = Some(ChatRefusedInfo {
                 chat,
                 why: chats::refused(why),
                 wait,
+                edit,
             });
         }
         #[cfg(feature = "dev")]

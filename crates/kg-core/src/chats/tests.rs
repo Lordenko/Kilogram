@@ -62,6 +62,9 @@ impl Device for Sparse {
     }
 }
 
+/// Тести йдуть паралельно, а заблокованої пам'яті на процес — 8 МіБ.
+const ARENA: usize = 128 * 1024;
+
 struct Base {
     db: Database,
     book: Book,
@@ -69,7 +72,7 @@ struct Base {
 }
 
 fn base() -> Base {
-    let arena = Arena::new(512 * 1024).unwrap();
+    let arena = Arena::new(ARENA).unwrap();
     let disk = Sparse {
         len: container_len(GROUPS_PER_GIB).unwrap(),
         ..Sparse::default()
@@ -630,8 +633,9 @@ fn what_can_be_done_with_a_message() {
     );
     let big = |flags| header(ChatKind::Group, CHANNEL, flags);
     assert_eq!(can(big(1), &theirs), (false, false, false));
-    assert_eq!(can(big(1), &mine), (true, true, true));
-    assert_eq!(can(big(peer_flags::DELETE), &theirs), (false, true, true));
+    // «Лише в себе» тут немає навіть для свого: сервер видалив би в усіх.
+    assert_eq!(can(big(1), &mine), (true, true, false));
+    assert_eq!(can(big(peer_flags::DELETE), &theirs), (false, true, false));
     let channel = header(ChatKind::Channel, CHANNEL, peer_flags::EDIT);
     assert_eq!(can(channel, &theirs), (true, false, false));
 }
@@ -742,7 +746,7 @@ fn a_forgotten_history_is_asked_again() {
         }
     );
     // Нова синхронізація про цю сторінку не знає.
-    assert!(base.book.unanswered() == Some(Work::Page(asked_page(&answer))));
+    assert!(base.book.unanswered() == [Work::Page(asked_page(&answer))]);
     let page = asked_page(&answer);
     let wait = 30;
     let told = Told::NoPage {
@@ -752,7 +756,7 @@ fn a_forgotten_history_is_asked_again() {
     };
     let answer = base.book.told(vec![told, told]);
     assert_eq!(answer.tell.len(), 1);
-    assert!(base.book.unanswered().is_none());
+    assert!(base.book.unanswered().is_empty());
 }
 
 #[test]
@@ -860,4 +864,182 @@ fn the_list_is_a_window() {
     );
     // Для чату з однією людиною автор зрозумілий і так.
     assert_eq!(row.author, "");
+}
+
+/// Відкритий чат, від якого відомо лише середину: 40..=60, а останнє — 90.
+fn in_the_middle(base: &mut Base) {
+    base.apply(vec![
+        Change::Top(row(PERSON, 90)),
+        dialog(PERSON, 90, 90, 0),
+        page(PERSON, 40, 61, 40..61),
+    ]);
+    let shown = base.ask(open(PERSON, 50));
+    let shown = history(&shown);
+    assert_eq!((shown.start, shown.end), (false, false));
+    assert_eq!(ids(&shown.messages), (40..61).collect::<Vec<i64>>());
+}
+
+#[test]
+fn both_sides_are_asked_and_answered_together() {
+    let mut base = base();
+    in_the_middle(&mut base);
+    let ask = |from, newer| Ask::Page {
+        chat: PERSON,
+        from,
+        newer,
+    };
+    let older = asked_page(&base.ask(ask(40, false)));
+    let newer = asked_page(&base.ask(ask(60, true)));
+    assert!(base.book.unanswered() == [Work::Page(older), Work::Page(newer)]);
+    let answer = base.apply(vec![page(PERSON, 0, 40, 30..40)]);
+    let shown = history(&answer);
+    assert!(shown.part == Part::Older && shown.start && shown.messages.len() == 10);
+    let answer = base.apply(vec![page(PERSON, 60, 91, 60..91)]);
+    let shown = history(&answer);
+    assert!(shown.part == Part::Newer && shown.end);
+    assert_eq!(ids(&shown.messages), (61..91).collect::<Vec<i64>>());
+    assert!(base.book.unanswered().is_empty());
+}
+
+/// Чат показано до кінця, а нове повідомлення прийшло з пропуском перед ним.
+fn a_gap(base: &mut Base, changes: Vec<Change>) -> Page {
+    base.filled(PERSON, 1..11, 10);
+    base.ask(open(PERSON, 0));
+    let answer = base.apply(changes);
+    assert!(messages(&answer).is_empty());
+    asked_page(&answer)
+}
+
+#[test]
+fn a_page_nobody_asked_for_is_not_given_up() {
+    let mut base = base();
+    // Діру лишає втрачена різниця: сервер назвав лише останнє.
+    let last = vec![Change::Top(row(PERSON, 20)), dialog(PERSON, 20, 20, 0)];
+    let page = a_gap(&mut base, last);
+    let refuse = |why, wait| vec![Told::NoPage { page, why, wait }];
+    // UI про неї не знає: казати йому нічого, а сторінка чекає далі.
+    let answer = base.book.told(refuse(ChatRefusal::TooMany, 30));
+    assert!(answer.tell.is_empty() && answer.works == [Work::Page(page)]);
+    assert!(base.book.unanswered() == [Work::Page(page)]);
+    // Без терміну — не по колу: ні від сервера, ні від повної черги.
+    let answer = base.book.told(refuse(ChatRefusal::TooMany, 0));
+    assert!(answer.tell.is_empty() && answer.works.is_empty());
+    // Наступне повідомлення питає про пропуск знову.
+    let answer = base.apply(vec![Change::New(row(PERSON, 21))]);
+    assert_eq!(asked_page(&answer), page);
+}
+
+#[test]
+fn a_gap_without_messages_is_asked_once() {
+    let mut base = base();
+    // Останнього сервер більше не має, а нового не назвав.
+    let asked = a_gap(&mut base, vec![dialog(PERSON, 20, 20, 0)]);
+    let nothing = || {
+        page(
+            PERSON,
+            asked.from,
+            asked.from + 1,
+            asked.from..asked.from + 1,
+        )
+    };
+    let answer = base.apply(vec![nothing()]);
+    assert!(history(&answer).end && answer.works.is_empty());
+    for _ in 0..3 {
+        assert!(base.apply(vec![nothing()]).works.is_empty());
+    }
+    let answer = base.apply(vec![Change::New(row(PERSON, 22))]);
+    assert_eq!(asked_page(&answer).side, Side::Newer);
+}
+
+#[test]
+fn unsent_messages_never_overflow_a_frame() {
+    let mut base = base();
+    base.filled(PERSON, 1..41, 40);
+    let text = "€".repeat(TEXT_MAX);
+    let chat = PERSON;
+    for _ in 0..100 {
+        let text = text.clone();
+        let reply = 0;
+        assert_eq!(base.ask(Ask::Send { chat, reply, text }).works.len(), 1);
+    }
+    let answer = base.ask(open(PERSON, 0));
+    let shown = history(&answer);
+    assert!(shown.end && shown.messages.len() > 40);
+    let sizes = answer.tell.iter().map(|told| told.frame().unwrap().len());
+    assert!(sizes.max().unwrap() <= kg_ipc::MAX_BODY);
+    // Решта — одразу за частиною й у тому ж порядку.
+    let rest = messages(&answer).into_iter();
+    let all: Vec<i64> = shown.messages.iter().chain(rest).map(|m| m.id).collect();
+    assert_eq!(all.len(), 140);
+    let queued = &all[40..];
+    assert!(queued[0] < 0 && queued.windows(2).all(|pair| pair[1] < pair[0]));
+}
+
+#[test]
+fn many_deleted_messages_are_told_in_parts() {
+    let mut base = base();
+    base.filled(PERSON, 1..4, 3);
+    base.ask(open(PERSON, 0));
+    let ids = (1..=2500).collect();
+    let deleted = Change::Deleted { channel: None, ids };
+    base.apply(vec![Change::New(row(PERSON, 4))]);
+    let answer = base.apply(vec![deleted]);
+    let gone = answer.tell.iter().filter_map(|told| match told {
+        ToUi::Gone { ids, .. } => Some(ids.len()),
+        _ => None,
+    });
+    assert!(gone.clone().sum::<usize>() >= 4);
+    assert!(gone.max().unwrap() <= GONE_MAX);
+}
+
+#[test]
+fn a_refused_edit_names_its_message() {
+    let mut base = base();
+    base.filled(PERSON, 1..4, 3);
+    let edit = |id| Ask::Edit {
+        chat: PERSON,
+        id,
+        text: "нове".into(),
+    };
+    // Чуже й неіснуюче.
+    for id in [3, 99] {
+        let answer = base.ask(edit(id));
+        let named = |told: &ToUi| matches!(told, ToUi::ChatRefused { edit, .. } if *edit == id);
+        assert!(answer.tell.iter().all(named) && answer.tell.len() == 1);
+    }
+}
+
+#[test]
+fn a_quote_of_what_is_not_here_is_not_told() {
+    let mut base = base();
+    base.filled(PERSON, 10..14, 13);
+    base.ask(open(PERSON, 0));
+    let mut answer = row(PERSON, 14);
+    answer.reply = Some(4);
+    answer.quote = "цитата".into();
+    let answer = base.apply(vec![Change::New(answer)]);
+    let reply = messages(&answer)[0].reply.clone().unwrap();
+    assert_eq!((reply.content, reply.text.as_str()), (None, ""));
+}
+
+#[test]
+fn a_page_does_not_push_out_the_opening_of_a_chat() {
+    let mut base = base();
+    base.apply(vec![dialog(PERSON, 90, 90, 0)]);
+    let answer = base.ask(open(PERSON, 0));
+    assert!(history(&answer).messages.is_empty());
+    let first = asked_page(&answer);
+    // UI ще має старе вікно й просить від нього.
+    for newer in [false, true] {
+        let answer = base.ask(Ask::Page {
+            chat: PERSON,
+            from: 40,
+            newer,
+        });
+        assert!(answer.tell.is_empty() && answer.works.is_empty());
+    }
+    assert!(base.book.unanswered() == [Work::Page(first)]);
+    let answer = base.apply(vec![page(PERSON, 0, 91, 60..91)]);
+    let shown = history(&answer);
+    assert!(shown.part == Part::Opened && shown.end && shown.messages.len() == 31);
 }

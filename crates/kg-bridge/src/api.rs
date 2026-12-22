@@ -469,6 +469,8 @@ pub struct ChatRefusedInfo {
     pub why: ChatRefusedWhy,
     /// Скільки секунд чекати; 0 — не треба.
     pub wait: u32,
+    /// Повідомлення, якого не вдалось змінити; 0 — відмова про інше.
+    pub edit: i64,
 }
 
 /// Те саме, що `kg_ipc::ChatRefusal`.

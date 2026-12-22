@@ -391,6 +391,7 @@ fn letters_of_one_chat_keep_their_order() {
         chat: CHANNEL,
         why: ChatRefusal::TooMany,
         wait: 30,
+        edit: 0,
     };
     assert_eq!(sync.told(), [told]);
     let (other, body) = is_work(sync.next());
@@ -462,7 +463,8 @@ fn a_refused_letter_is_marked_and_told() {
             [Told::Refused {
                 chat: PERSON,
                 why,
-                wait: 0
+                wait: 0,
+                edit: 0,
             }]
         );
     }
@@ -475,7 +477,8 @@ fn a_refused_letter_is_marked_and_told() {
         [Told::Refused {
             chat: 999,
             why,
-            wait: 0
+            wait: 0,
+            edit: 0,
         }]
     );
 }
@@ -599,17 +602,16 @@ fn too_long(channel_id: i64) -> UpdatesLike {
 #[test]
 fn a_closed_channel_leaves_the_list() {
     let mut sync = settled(known());
+    sync.add(Work::Send(letter(1, CHANNEL)));
+    sync.pause(Kind::Send, TROUBLE);
     sync.heard(vec![too_long(3)]);
     let (ask, _) = sync.next().unwrap();
     assert_eq!(ask, Ask::Channel(CHANNEL));
     sync.answered(ask, Err(refused(400, "CHANNEL_PRIVATE", None)));
-    assert!(sync.next().is_none());
+    // І лист туди теж уже ні до чого.
+    assert!(sync.next().is_none() && sync.works.is_empty());
     let all = changes(&mut sync);
-    assert!(all.contains(&Change::ChannelGone(CHANNEL)));
-    assert!(
-        all.iter()
-            .any(|c| matches!(c, Change::Dialog(d) if d.chat == CHANNEL && d.top == 0))
-    );
+    assert!(all.contains(&Change::Left(CHANNEL)));
     assert!(!all.iter().any(|c| matches!(c, Change::Channel(_))));
     // Канал, до якого немає права звертатись, не зупиняє решти.
     sync.heard(vec![too_long(4)]);
@@ -641,7 +643,7 @@ fn a_channel_we_left_does_not_come_back_with_a_late_message() {
     sync.heard(vec![news(vec![late.into()], true)]);
     assert!(sync.next().is_none());
     let all = changes(&mut sync);
-    assert!(all.contains(&Change::ChannelGone(CHANNEL)));
+    assert!(all.contains(&Change::Left(CHANNEL)));
     assert!(
         !all.iter()
             .any(|c| matches!(c, Change::New(_) | Change::Channel(_)))
@@ -735,6 +737,7 @@ fn works_have_a_limit_and_the_last_wish_wins() {
         chat: PERSON,
         why: ChatRefusal::TooMany,
         wait: 0,
+        edit: 0,
     };
     assert_eq!(sync.told(), vec![told; 200 - WORKS_MAX + 3]);
     // Без зв'язку лишається тільки те, що може зачекати.
@@ -791,4 +794,152 @@ fn the_mark_is_gone_when_the_server_agrees() {
             on: false
         }]
     ));
+}
+
+#[test]
+fn a_channel_that_cannot_answer_now_is_asked_again() {
+    let mut sync = settled(known());
+    sync.heard(vec![too_long(3)]);
+    let ask = |sync: &mut Sync| {
+        sync.paused.clear();
+        let (ask, _) = sync.next().unwrap();
+        assert_eq!(ask, Ask::Channel(CHANNEL));
+        ask
+    };
+    // Скільки б разів сервер не просив зачекати, канал лишається першим у черзі.
+    for _ in 0..5 {
+        let first = ask(&mut sync);
+        sync.answered(first, Err(refused(420, "FLOOD_WAIT", Some(60))));
+        assert!(sync.next().is_none());
+        let left = sync.deadline().duration_since(Instant::now());
+        assert!((55..=60).contains(&left.as_secs()), "{left:?}");
+    }
+    let first = ask(&mut sync);
+    let empty = types::updates::ChannelDifferenceEmpty {
+        r#final: true,
+        pts: 60,
+        timeout: None,
+    };
+    let empty = enums::updates::ChannelDifference::Empty(empty);
+    sync.answered(first, Ok(empty.to_bytes()));
+    assert!(sync.next().is_none());
+    // Збій лише цього каналу решти не тримає.
+    sync.heard(vec![too_long(3)]);
+    for _ in 0..BROKEN_MAX {
+        let first = ask(&mut sync);
+        sync.answered(first, Err(refused(-503, "Timeout", None)));
+    }
+    sync.paused.clear();
+    assert!(sync.next().is_none());
+    assert!(!changes(&mut sync).contains(&Change::Left(CHANNEL)));
+}
+
+#[test]
+fn a_refused_place_in_a_channel_is_not_the_loss_of_it() {
+    let mut sync = settled(known());
+    sync.heard(vec![too_long(3)]);
+    let (ask, _) = sync.next().unwrap();
+    let error = refused(400, "PERSISTENT_TIMESTAMP_INVALID", None);
+    sync.answered(ask, Err(error));
+    // Про чат питаємо знову: разом із ним сервер назве й нове місце.
+    answer(
+        &mut sync,
+        Ask::Peek(vec![CHANNEL]),
+        peer_dialogs(&[(CHANNEL, 9)]),
+    );
+    sync.paused.clear();
+    assert!(sync.next().is_none());
+    let all = changes(&mut sync);
+    assert!(all.contains(&Change::Forget(Some(CHANNEL))));
+    assert!(!all.contains(&Change::Left(CHANNEL)));
+    let place = ChannelState {
+        chat: CHANNEL,
+        pts: 50,
+        behind: false,
+    };
+    assert!(all.contains(&Change::Channel(place)));
+}
+
+#[test]
+fn pinned_chats_are_asked_until_the_server_names_them() {
+    let mut sync = settled(known());
+    sync.pins.insert(false);
+    let pins = Ask::Pins { archived: false };
+    let (ask, _) = sync.next().unwrap();
+    assert_eq!(ask, pins);
+    sync.answered(ask, Err(refused(500, "INTERNAL", None)));
+    assert!(sync.next().is_none());
+    sync.paused.clear();
+    answer(&mut sync, pins, peer_dialogs(&[(PERSON, 9)]));
+    assert!(sync.next().is_none());
+    let order = vec![PERSON];
+    let archived = false;
+    assert!(changes(&mut sync).contains(&Change::Pins { archived, order }));
+}
+
+#[test]
+fn a_server_timeout_does_not_lose_a_letter() {
+    let mut sync = settled(known());
+    sync.add(Work::Send(letter(1, PERSON)));
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask.clone(), Err(refused(-503, "Timeout", None)));
+    assert!(sync.told().is_empty() && changes(&mut sync).is_empty());
+    sync.paused.clear();
+    assert_eq!(is_work(sync.next()).0, ask);
+}
+
+#[test]
+fn pages_of_both_sides_wait_together() {
+    use Side::{Around, Newer, Older};
+    let mut sync = settled(known());
+    let add = |sync: &mut Sync, chat, from, side| {
+        sync.add(Work::Page(Page { chat, from, side }));
+        let pages = sync.works.iter().filter_map(|q| match &q.work {
+            Work::Page(page) => Some(page.from),
+            _ => None,
+        });
+        pages.collect::<Vec<_>>()
+    };
+    assert_eq!(add(&mut sync, PERSON, 50, Around), [50]);
+    assert_eq!(add(&mut sync, PERSON, 40, Older), [40]);
+    assert_eq!(add(&mut sync, PERSON, 60, Newer), [40, 60]);
+    assert_eq!(add(&mut sync, PERSON, 30, Older), [60, 30]);
+    assert_eq!(add(&mut sync, PERSON, 70, Newer), [30, 70]);
+    // Чат відкрито наново чи інший.
+    assert_eq!(add(&mut sync, PERSON, 0, Older), [0]);
+    assert_eq!(add(&mut sync, PERSON, 70, Newer), [0, 70]);
+    assert_eq!(add(&mut sync, CHANNEL, 5, Older), [5]);
+}
+
+#[test]
+fn a_refused_change_names_its_message() {
+    let mut sync = settled(known());
+    sync.add(Work::Edit {
+        chat: PERSON,
+        id: 4,
+        text: "нове".into(),
+    });
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask, Err(refused(400, "MESSAGE_EDIT_TIME_EXPIRED", None)));
+    let told = Told::Refused {
+        chat: PERSON,
+        why: ChatRefusal::Forbidden,
+        wait: 0,
+        edit: 4,
+    };
+    assert_eq!(sync.told(), [told]);
+}
+
+#[test]
+fn a_failed_record_stops_every_request() {
+    let outbox = vec![letter(1, PERSON)];
+    let mut sync = Sync::new(ME, 1, Snapshot { outbox, ..known() });
+    sync.add(Work::Typing(PERSON));
+    sync.rest(TROUBLE);
+    assert!(sync.next().is_none());
+    // Коротша пауза не скасовує довшої, а довша — діє.
+    sync.pause(Kind::Send, Duration::from_secs(60));
+    sync.rest(TROUBLE);
+    let left = sync.paused[&Kind::Send].duration_since(Instant::now());
+    assert!(left > TROUBLE, "{left:?}");
 }

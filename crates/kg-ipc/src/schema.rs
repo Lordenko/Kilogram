@@ -601,6 +601,8 @@ pub enum ToUi {
         why: ChatRefusal,
         /// Скільки секунд чекати; 0 — не треба.
         wait: u32,
+        /// Повідомлення, якого не вдалось змінити: набране ще є в UI. 0 — відмова про інше.
+        edit: i64,
     },
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
@@ -892,7 +894,7 @@ impl ToUi {
             ACCOUNT => Some(SHOWN_TEXT_MAX),
             CHAT_LIST | HISTORY | MESSAGES | GONE => Some(MAX_BODY),
             CHAT => Some(ChatInfo::MAX),
-            CHAT_REFUSED => Some(13),
+            CHAT_REFUSED => Some(21),
             #[cfg(feature = "dev")]
             NOTE => Some(NOTE_MAX),
             _ => None,
@@ -958,6 +960,7 @@ impl ToUi {
                 chat: r.i64()?,
                 why: ChatRefusal::read(&mut r)?,
                 wait: r.u32()?,
+                edit: r.i64()?,
             },
             #[cfg(feature = "dev")]
             NOTE => Self::Note(r.text()?.to_owned()),
@@ -1033,10 +1036,16 @@ impl ToUi {
                 body.extend(chat.to_le_bytes());
                 chats::write_numbers(&mut body, ids)?;
             }
-            Self::ChatRefused { chat, why, wait } => {
+            Self::ChatRefused {
+                chat,
+                why,
+                wait,
+                edit,
+            } => {
                 body.extend(chat.to_le_bytes());
                 why.write(&mut body)?;
                 body.extend(wait.to_le_bytes());
+                body.extend(edit.to_le_bytes());
             }
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
@@ -1193,6 +1202,7 @@ mod tests {
             chat: 5,
             why,
             wait: 6,
+            edit: 7,
         }));
         all.extend(REFUSALS.map(|why| ToUi::Refused { why, wait_ms: 5 }));
         all.extend(LINKS.map(ToUi::Link));

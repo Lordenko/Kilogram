@@ -127,6 +127,8 @@ struct Desk {
     applying: bool,
     typing: Option<Instant>,
     present: Option<Instant>,
+    /// Вікно не перед очима: сервер не мусить думати інакше.
+    blurred: bool,
 }
 
 /// Завдання сховища, поки якого нового пароля не беруть.
@@ -602,7 +604,7 @@ impl Daemon {
                 let epoch = follow.epoch;
                 self.follow(Some(follow));
                 let answer = Answer {
-                    works: waits.into_iter().collect(),
+                    works: waits,
                     ..Answer::default()
                 };
                 self.answer(epoch, answer)
@@ -646,6 +648,7 @@ impl Daemon {
     fn present(&mut self) {
         let fresh = |at: Instant| at.elapsed() < PRESENT;
         if let Some(epoch) = self.desk.epoch
+            && !self.desk.blurred
             && !self.desk.present.is_some_and(fresh)
         {
             self.desk.present = Some(Instant::now());
@@ -662,14 +665,15 @@ impl Daemon {
         self.desk.stale |= answer.list;
         let mut lost = false;
         for work in answer.works {
-            let chat = match &work {
-                Work::Edit { chat, .. } | Work::Delete { chat, .. } => Some(*chat),
+            let asked = match &work {
+                Work::Edit { chat, id, .. } => Some((*chat, (*id).into())),
+                Work::Delete { chat, .. } => Some((*chat, 0)),
                 _ => None,
             };
             if !self.net.work(epoch, work) {
                 lost = true;
-                if let Some(chat) = chat {
-                    self.refuse_chat(chat, ChatRefusal::TooMany)?;
+                if let Some((chat, edit)) = asked {
+                    self.refuse_chat(chat, edit)?;
                 }
             }
         }
@@ -679,8 +683,14 @@ impl Daemon {
         answer.tell.iter().try_for_each(|told| self.tell(told))
     }
 
-    fn refuse_chat(&mut self, chat: i64, why: ChatRefusal) -> Result<(), Fatal> {
-        self.tell(&ToUi::ChatRefused { chat, why, wait: 0 })
+    /// Дій забагато: ця не дійшла ні до сховища, ні до мережі.
+    fn refuse_chat(&mut self, chat: i64, edit: i64) -> Result<(), Fatal> {
+        self.tell(&ToUi::ChatRefused {
+            chat,
+            why: ChatRefusal::TooMany,
+            wait: 0,
+            edit,
+        })
     }
 
     /// Дає сховищу наступне: одне прохання UI й один пакет змін за раз.
@@ -707,7 +717,7 @@ impl Daemon {
         });
         if let Some(ask) = ask {
             self.asked = true;
-            self.keeper.send(Task::Chat(ask))?;
+            self.keeper.send(Task::Chat(Box::new(ask)))?;
         }
         Ok(())
     }
@@ -732,8 +742,9 @@ impl Daemon {
             asks.push_back(ask);
             return Ok(());
         }
+        let edit = ask.edit();
         ask.chat()
-            .map_or(Ok(()), |chat| self.refuse_chat(chat, ChatRefusal::TooMany))
+            .map_or(Ok(()), |chat| self.refuse_chat(chat, edit))
     }
 
     /// Що UI хоче від чатів. Акаунта вже немає — нічого: повідомлення запізнилось.
@@ -1126,6 +1137,7 @@ impl Daemon {
             // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
             Ok(ToCore::Active) => {
                 self.enforce(self.in_force);
+                self.desk.blurred = false;
                 self.present();
                 Ok(())
             }
@@ -1134,6 +1146,7 @@ impl Daemon {
             }
             // Вікно не перед очима: у мережі людини вже немає.
             Ok(ToCore::Blurred) => {
+                self.desk.blurred = true;
                 if let (Some(epoch), Some(_)) = (self.desk.epoch, self.desk.present.take()) {
                     let _ = self.net.work(epoch, Work::Presence(false));
                 }

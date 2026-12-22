@@ -133,11 +133,18 @@ pub fn run(base: &Path) {
     session.wait_for(&["login code"], LIMIT);
     session.say("code 11111");
     session.wait_for(&["login-refused Code"], LIMIT);
+    // Поки сервер відповідав, людина перейшла в інше вікно.
+    session.say("set 5");
+    session.wait_for(&["settings"], LIMIT);
+    session.say("blurred");
     session.say("code 12345");
     session.wait_for(&["account Перевірка"], LIMIT);
 
     // Список більший за одну сторінку; закріплений — перший.
     wait_chats(&mut session);
+    assert!(!server.said().iter().any(|line| line == "online"));
+    session.say("active");
+    server.expect("online");
     session.say("chats 0 1");
     let first = session.wait_for(&["row "], LIMIT);
     assert!(first.contains("Новини"), "{first}");
@@ -148,6 +155,7 @@ pub fn run(base: &Path) {
     gaps(&mut server, &mut session);
     let session = sending(&mut server, session);
     let session = locking(&mut server, &core, session);
+    let session = waiting(&mut server, &core, session);
     offline(&mut server, base, core, session);
 }
 
@@ -201,6 +209,11 @@ fn sending(server: &mut Server, mut session: Stub) -> Stub {
     session.say(&format!("edit {GROUP} {id} у групу, але інакше"));
     server.expect("edited ");
     assert_eq!(next_message(&mut session).3, "у групу, але інакше");
+    // Лише в себе у великій групі не видалити: сервер видалив би в усіх.
+    server.said();
+    session.say(&format!("delete {GROUP} {id}"));
+    let refused = session.wait_for(&["chat-refused"], LIMIT);
+    assert_eq!(refused, format!("chat-refused {GROUP} Forbidden 0"));
     session.say(&format!("revoke {GROUP} {id}"));
     assert_eq!(server.expect("deleted "), format!("{GROUP} {id} true"));
     session.wait_for(&["gone "], LIMIT);
@@ -297,6 +310,30 @@ fn locking(server: &mut Server, core: &Core, mut session: Stub) -> Stub {
     session
 }
 
+/// Блокування не скасовує паузи, про яку просив сервер.
+fn waiting(server: &mut Server, core: &Core, mut session: Stub) -> Stub {
+    const PAUSE: u64 = 6;
+    server.said();
+    server.say(&format!("refuse send 420 FLOOD_WAIT_{PAUSE}"));
+    session.say(&format!("send {PERSON} 0 потім"));
+    session.wait_for(&["chat-refused"], LIMIT);
+    let begin = Instant::now();
+    let screen = lock_online(core, session);
+    let mut session = unlock(core, screen, 0);
+    session.wait_online();
+    assert!(begin.elapsed().as_secs() < PAUSE - 1, "too slow to tell");
+    assert!(server.expect("sent ").ends_with(" потім"));
+    assert!(begin.elapsed().as_secs() >= PAUSE - 1);
+    // Далі чати читатимуться без сервера: у черзі не мусить лишитись нічого.
+    session.say(&format!("open {PERSON} 0"));
+    loop {
+        let (id, _, _, text) = next_message(&mut session);
+        if id > 0 && text == "потім" {
+            return session;
+        }
+    }
+}
+
 /// Без сервера чати читаються з бази, а вихід з акаунта їх стирає.
 fn offline(server: &mut Server, base: &Path, mut core: Core, session: Stub) {
     let screen = lock(&core, session);
@@ -328,8 +365,11 @@ fn offline(server: &mut Server, base: &Path, mut core: Core, session: Stub) {
     session.say("set strict 5");
     session.wait_for(&["settings true"], LIMIT);
     server.say("drop");
+    // І ще раз — уже на самому виході: ядро дізнається про обрив лише з запиту.
+    server.say("refuse log-out 0 CUT");
     session.say("log-out");
     let screen = lock(&core, session);
+    server.expect("refused log-out");
     server.expect("log-out");
     core_has_no_chats(unlock(&core, screen, 0));
 }

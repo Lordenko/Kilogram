@@ -1030,10 +1030,12 @@ impl SseDecode for crate::api::ChatRefusedInfo {
         let mut var_chat = <i64>::sse_decode(deserializer);
         let mut var_why = <crate::api::ChatRefusedWhy>::sse_decode(deserializer);
         let mut var_wait = <u32>::sse_decode(deserializer);
+        let mut var_edit = <i64>::sse_decode(deserializer);
         return crate::api::ChatRefusedInfo {
             chat: var_chat,
             why: var_why,
             wait: var_wait,
+            edit: var_edit,
         };
     }
 }
@@ -1963,6 +1965,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChatRefusedInfo {
             self.chat.into_into_dart().into_dart(),
             self.why.into_into_dart().into_dart(),
             self.wait.into_into_dart().into_dart(),
+            self.edit.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2578,6 +2581,7 @@ impl SseEncode for crate::api::ChatRefusedInfo {
         <i64>::sse_encode(self.chat, serializer);
         <crate::api::ChatRefusedWhy>::sse_encode(self.why, serializer);
         <u32>::sse_encode(self.wait, serializer);
+        <i64>::sse_encode(self.edit, serializer);
     }
 }
 

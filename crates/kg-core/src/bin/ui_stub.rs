@@ -191,7 +191,9 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
                 writeln!(told, "messages {chat} {}", messages.len())?;
             }
             ToUi::Gone { chat, ids } => writeln!(told, "gone {chat} {ids:?}")?,
-            ToUi::ChatRefused { chat, why, wait } => {
+            ToUi::ChatRefused {
+                chat, why, wait, ..
+            } => {
                 writeln!(told, "chat-refused {chat} {why:?} {wait}")?;
             }
             ToUi::Session {

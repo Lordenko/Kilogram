@@ -262,14 +262,19 @@ class ChatRefusedInfo {
   /// Скільки секунд чекати; 0 — не треба.
   final int wait;
 
+  /// Повідомлення, якого не вдалось змінити; 0 — відмова про інше.
+  final PlatformInt64 edit;
+
   const ChatRefusedInfo({
     required this.chat,
     required this.why,
     required this.wait,
+    required this.edit,
   });
 
   @override
-  int get hashCode => chat.hashCode ^ why.hashCode ^ wait.hashCode;
+  int get hashCode =>
+      chat.hashCode ^ why.hashCode ^ wait.hashCode ^ edit.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -278,7 +283,8 @@ class ChatRefusedInfo {
           runtimeType == other.runtimeType &&
           chat == other.chat &&
           why == other.why &&
-          wait == other.wait;
+          wait == other.wait &&
+          edit == other.edit;
 }
 
 /// Те саме, що `kg_ipc::ChatRefusal`.

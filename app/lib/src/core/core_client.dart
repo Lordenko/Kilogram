@@ -405,7 +405,12 @@ final class MessagesGone extends OneChatEvent {
 
 /// Дія в чаті не вдалась.
 final class ChatRefused extends OneChatEvent {
-  const ChatRefused(this.chat, this.reason, {this.wait = Duration.zero});
+  const ChatRefused(
+    this.chat,
+    this.reason, {
+    this.wait = Duration.zero,
+    this.edit = 0,
+  });
 
   @override
   final int chat;
@@ -413,6 +418,9 @@ final class ChatRefused extends OneChatEvent {
 
   /// Скільки просить чекати сервер.
   final Duration wait;
+
+  /// Повідомлення, якого не вдалось змінити; 0 — відмова про інше.
+  final int edit;
 }
 
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).

@@ -196,6 +196,8 @@ impl Connection {
         let answer = lock(&self.world).answer(key, unwrap(body));
         let answer = match answer {
             Some(Ok(answer)) => answer,
+            // Не відповідь, а обрив саме на цьому запиті.
+            Some(Err(Refusal { code: 0, .. })) => return Err(ErrorKind::ConnectionReset.into()),
             Some(Err(Refusal { code, name })) => {
                 let mut body = RPC_ERROR.to_le_bytes().to_vec();
                 body.extend(code.to_le_bytes());

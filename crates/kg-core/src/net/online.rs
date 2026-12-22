@@ -13,7 +13,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
 use super::keys::{Reserve, Temporary, server_now};
 use super::link::{CallError, Link, spare_key};
-use super::sync::{Sync, Work};
+use super::sync::{Pauses, Sync, Work};
 use super::{Account, Context, Dc, FAREWELL, Follow, News};
 
 /// Найдовша пауза між спробами.
@@ -30,7 +30,10 @@ const STRIKES: u32 = 8;
 const SLEPT: Duration = Duration::from_secs(15);
 
 /// Роботи від людини і номер синхронізації, якій вони призначені.
-pub(super) type Works = mpsc::Receiver<(u32, Work)>;
+pub(super) type Works = mpsc::Receiver<(u32, Box<Work>)>;
+
+/// Скільки з'єднань витратити на прощання: перше могло обірватись непомітно, друге — на ньому ж.
+const FAREWELLS: u32 = 3;
 
 /// Чим закінчився оберт.
 pub(super) enum Turn {
@@ -75,9 +78,25 @@ pub(super) struct Online {
     seen: (Instant, SystemTime),
     /// Чати: лише поки профіль відкрито. Заблоковане ядро оновлень не розбирає.
     sync: Option<Sync>,
+    /// Паузи від останньої синхронізації, поки нової немає.
+    pauses: Pauses,
     /// Сервер вважає, що людина в мережі, а профіль уже заблоковано.
     goodbye: bool,
     shown: State,
+}
+
+async fn farewell(link: &mut Link, log_out: bool, end_others: bool) -> Result<(), CallError> {
+    if end_others {
+        match link.call(&functions::auth::ResetAuthorizations {}).await {
+            // Відмова — не привід лишити ще й цей вхід.
+            Ok(_) | Err(CallError::Rpc(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if log_out {
+        link.call(&functions::auth::LogOut {}).await?;
+    }
+    Ok(())
 }
 
 impl Online {
@@ -117,6 +136,7 @@ impl Online {
             flood_until: now,
             seen: (now, SystemTime::now()),
             sync: None,
+            pauses: Pauses::new(),
             goodbye: false,
             shown,
         }
@@ -155,7 +175,11 @@ impl Online {
 
     /// Почати чати з того, що записано.
     pub(super) fn follow(&mut self, from: Follow) {
+        if let Some(old) = self.sync.take() {
+            self.pauses = old.into_pauses();
+        }
         let mut sync = Sync::new(self.user_id, from.epoch, from.snapshot);
+        sync.inherit(std::mem::take(&mut self.pauses));
         sync.rest(from.pause);
         self.sync = Some(sync);
         self.goodbye = false;
@@ -209,30 +233,38 @@ impl Online {
 
     /// Разом із профілем закриваються й чати: ні тексту, ні прав звертатись не лишається.
     fn forget_chats(&mut self) {
-        self.goodbye = self.sync.take().is_some_and(|sync| sync.is_present());
+        self.goodbye = false;
+        if let Some(sync) = self.sync.take() {
+            self.goodbye = sync.is_present();
+            self.pauses = sync.into_pauses();
+        }
         if let Some(link) = &mut self.link {
             link.forget();
         }
     }
 
     /// Серверні дії наостанок. `true` — цього входу на сервері вже немає.
+    ///
+    /// Про обрив ядро часто дізнається саме з цього запиту, тож далі пробує на новому з'єднанні.
+    /// Повторити не страшно: про вже виконаний вихід скаже сам сервер.
     pub(super) async fn leave(&mut self, log_out: bool, end_others: bool) -> bool {
-        if self.link.is_none() {
-            let _ = self.connect().await;
+        for _ in 0..FAREWELLS {
+            if self.link.is_none()
+                && matches!(self.connect().await, Turn::LoggedOut(_) | Turn::Expired)
+            {
+                return log_out;
+            }
+            // Не достукались чи сервер просить зачекати: одразу питати знову немає сенсу.
+            let Some(link) = &mut self.link else {
+                return false;
+            };
+            match farewell(link, log_out, end_others).await {
+                Ok(()) => return log_out,
+                Err(error @ CallError::Rpc(_)) => return log_out && error.is_logged_out(),
+                Err(_) => self.drop_link(),
+            }
         }
-        let Some(link) = &mut self.link else {
-            return false;
-        };
-        if end_others {
-            let _ = link.call(&functions::auth::ResetAuthorizations {}).await;
-        }
-        if !log_out {
-            return false;
-        }
-        match link.call(&functions::auth::LogOut {}).await {
-            Ok(_) => true,
-            Err(error) => error.is_logged_out(),
-        }
+        false
     }
 
     /// Один крок. Обірвати можна будь-де: незакінчене почнеться спочатку.
@@ -339,7 +371,7 @@ impl Online {
             let until = Instant::from_std(sync.deadline()).min(tick);
             tokio::select! {
                 heard = link.listen() => sync.heard(heard?),
-                Some((epoch, work)) = works.recv() => sync.take(epoch, work),
+                Some((epoch, work)) = works.recv() => sync.take(epoch, *work),
                 () = sleep_until(until) => {}
             }
             return Ok(());
@@ -350,7 +382,7 @@ impl Online {
             loop {
                 tokio::select! {
                     answer = &mut answer => break answer,
-                    Some((epoch, work)) = works.recv() => sync.take(epoch, work),
+                    Some((epoch, work)) = works.recv() => sync.take(epoch, *work),
                 }
             }
         };
@@ -368,9 +400,9 @@ impl Online {
         Ok(())
     }
 
-    fn take(&mut self, (epoch, work): (u32, Work)) {
+    fn take(&mut self, (epoch, work): (u32, Box<Work>)) {
         if let Some(sync) = &mut self.sync {
-            sync.take(epoch, work);
+            sync.take(epoch, *work);
         }
     }
 

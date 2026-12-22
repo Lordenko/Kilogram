@@ -333,7 +333,9 @@ void main() {
   test('chat refusals keep their reason', () {
     for (final ChatRefusedWhy why in ChatRefusedWhy.values) {
       final ChatRefused refused = coreEvent(
-        FromCore(chatRefused: ChatRefusedInfo(chat: 2, why: why, wait: 30)),
+        FromCore(
+          chatRefused: ChatRefusedInfo(chat: 2, why: why, wait: 30, edit: 7),
+        ),
         setup: false,
       ) as ChatRefused;
       expect(
@@ -341,6 +343,7 @@ void main() {
         why == ChatRefusedWhy.failed ? 'other' : why.name,
       );
       expect((refused.chat, refused.wait), (2, const Duration(seconds: 30)));
+      expect(refused.edit, 7);
     }
   });
 

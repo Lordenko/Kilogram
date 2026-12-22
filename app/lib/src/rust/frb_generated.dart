@@ -1033,12 +1033,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatRefusedInfo dco_decode_chat_refused_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return ChatRefusedInfo(
       chat: dco_decode_i_64(arr[0]),
       why: dco_decode_chat_refused_why(arr[1]),
       wait: dco_decode_u_32(arr[2]),
+      edit: dco_decode_i_64(arr[3]),
     );
   }
 
@@ -1754,7 +1755,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_chat = sse_decode_i_64(deserializer);
     var var_why = sse_decode_chat_refused_why(deserializer);
     var var_wait = sse_decode_u_32(deserializer);
-    return ChatRefusedInfo(chat: var_chat, why: var_why, wait: var_wait);
+    var var_edit = sse_decode_i_64(deserializer);
+    return ChatRefusedInfo(
+      chat: var_chat,
+      why: var_why,
+      wait: var_wait,
+      edit: var_edit,
+    );
   }
 
   @protected
@@ -2692,6 +2699,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.chat, serializer);
     sse_encode_chat_refused_why(self.why, serializer);
     sse_encode_u_32(self.wait, serializer);
+    sse_encode_i_64(self.edit, serializer);
   }
 
   @protected

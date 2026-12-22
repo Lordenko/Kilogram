@@ -2,8 +2,8 @@
 //! кожна відповідь — [`Answer`]: повідомлення для UI й роботи для мережі.
 //!
 //! UI бачить вікно списку й частину одного відкритого чату без пропусків. Дійшли до діри — ядро
-//! питає сервер, а відповідь приходить UI, коли сторінка лягла в базу. Чекаємо однієї сторінки за
-//! раз: наступна заступає попередню.
+//! питає сервер, а відповідь приходить UI, коли сторінка лягла в базу. Чекаємо по одній сторінці в
+//! кожен бік: наступна в той самий бік заступає попередню.
 
 use kg_ipc::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery, History,
@@ -25,6 +25,8 @@ const PART: u16 = 50;
 const CHANGED_MAX: usize = 200;
 /// Найдовше повідомлення: символів UTF-16, як рахує Telegram.
 const TEXT_MAX: usize = 4096;
+/// Номерів видалених в одному кадрі.
+const GONE_MAX: usize = 1000;
 /// Скільки своє повідомлення можна редагувати.
 const EDITABLE: i64 = 48 * 60 * 60;
 
@@ -56,6 +58,14 @@ impl Ask {
             | Self::Read { chat, .. } => Some(*chat),
         }
     }
+
+    /// Яке повідомлення міняють: про відмову UI мусить знати, чий текст повернути людині. 0 — ніяке.
+    pub(crate) const fn edit(&self) -> i64 {
+        match self {
+            Self::Edit { id, .. } => *id,
+            _ => 0,
+        }
+    }
 }
 
 /// Що сказати UI й мережі.
@@ -69,14 +79,29 @@ pub(crate) struct Answer {
 
 impl Answer {
     /// База не змогла.
-    pub(crate) fn failed(chat: i64) -> Self {
-        Self::refuse(chat, ChatRefusal::Failed)
+    pub(crate) fn failed(chat: i64, edit: i64) -> Self {
+        Self::refuse(chat, ChatRefusal::Failed).about(edit)
     }
 
     fn refuse(chat: i64, why: ChatRefusal) -> Self {
         let mut answer = Self::default();
-        answer.tell.push(ToUi::ChatRefused { chat, why, wait: 0 });
+        answer.tell.push(ToUi::ChatRefused {
+            chat,
+            why,
+            wait: 0,
+            edit: 0,
+        });
         answer
+    }
+
+    /// Відмова — про зміну повідомлення `id`.
+    fn about(mut self, id: i64) -> Self {
+        for told in &mut self.tell {
+            if let ToUi::ChatRefused { edit, .. } = told {
+                *edit = id;
+            }
+        }
+        self
     }
 }
 
@@ -96,7 +121,12 @@ struct Open {
     last: i64,
     /// Чи це кінець чату: наступні нові — просто за ним.
     end: bool,
-    waits: Option<Wait>,
+    /// Сторінка, з якої чат відкриється, або старіші.
+    older: Option<Wait>,
+    newer: Option<Wait>,
+    /// Останнє показане й останнє в чаті, між якими сервер нічого не знайшов: ще раз про те саме
+    /// не питати.
+    nothing: Option<(i64, i32)>,
 }
 
 /// Сторінка, якої чекаємо від сервера.
@@ -106,6 +136,8 @@ struct Wait {
     part: Part,
     /// Біля чого відкривали.
     at: i64,
+    /// Просив не UI: він досі вважає, що стоїть у кінці чату.
+    own: bool,
 }
 
 impl Wait {
@@ -138,7 +170,11 @@ impl Book {
             }
             Ask::Page { chat, from, newer } => {
                 // Запізніле: чат уже закрито.
-                if self.open.as_ref().is_none_or(|open| open.chat != chat) {
+                let Some(open) = self.open.as_ref().filter(|open| open.chat == chat) else {
+                    return Ok(Answer::default());
+                };
+                // Або відкривається наново, і вікно UI вже не те, від якого він просить.
+                if open.older.is_some_and(|wait| wait.part == Part::Opened) {
                     return Ok(Answer::default());
                 }
                 let part = if newer { Part::Newer } else { Part::Older };
@@ -179,22 +215,28 @@ impl Book {
     ) -> Result<Answer, StoreError> {
         let touched = db.apply(LAYER, changes)?;
         let mut answer = self.show(db, touched, now)?;
-        let came = |wait: &Wait| {
+        let came = |wait: &mut Wait| {
             changes.iter().any(|change| {
                 matches!(change, Change::Page { chat, lo, next, .. } if wait.is(*chat, *lo, *next))
             })
         };
-        let wait = self.open.as_mut().and_then(|open| {
-            let wait = open.waits.filter(came)?;
-            open.waits = None;
-            Some(wait)
+        let open = self.open.as_mut();
+        let (older, newer) = open.map_or((None, None), |open| {
+            (open.older.take_if(came), open.newer.take_if(came))
         });
-        if let Some(Wait { page, part, at }) = wait {
+        for Wait { page, part, at, .. } in older.into_iter().chain(newer) {
             let more = match part {
                 Part::Opened => self.around(db, page.chat, at, true, now)?,
                 part => self.part(db, page.chat, part, page.from, true, now)?,
             };
             join(&mut answer, more);
+            let top = db.header(page.chat)?.map_or(0, |header| header.top);
+            if let Some(open) = &mut self.open
+                && part == Part::Newer
+                && open.last == page.from.into()
+            {
+                open.nothing = Some((open.last, top));
+            }
         }
         let told: Vec<i64> = answer
             .tell
@@ -225,27 +267,51 @@ impl Book {
     pub(crate) fn told(&mut self, told: Vec<Told>) -> Answer {
         let mut answer = Answer::default();
         for told in told {
-            let (chat, why, wait) = match told {
-                Told::Refused { chat, why, wait } => (chat, why, wait),
+            let (chat, why, wait, edit) = match told {
+                Told::Refused {
+                    chat,
+                    why,
+                    wait,
+                    edit,
+                } => (chat, why, wait, edit),
                 Told::NoPage { page, why, wait } => {
-                    let open = self.open.as_mut();
-                    let same = open.filter(|o| o.waits.is_some_and(|w| w.page == page));
-                    let Some(open) = same else {
+                    let Some(open) = &mut self.open else {
                         continue;
                     };
-                    open.waits = None;
-                    (page.chat, why, wait)
+                    let same = |wait: &mut Wait| wait.page == page;
+                    let older = open.older.take_if(same);
+                    match older.or_else(|| open.newer.take_if(same)) {
+                        // UI про цю сторінку не знає. Сервер назвав, скільки чекати, — робота
+                        // дочекається сама, а решту невдач виправить наступна зміна в чаті:
+                        // питати одразу знову було б колом.
+                        Some(own) if own.own => {
+                            if wait > 0 {
+                                open.newer = Some(own);
+                                answer.works.push(Work::Page(page));
+                            } else {
+                                open.end = true;
+                            }
+                            continue;
+                        }
+                        Some(_) => (page.chat, why, wait, 0),
+                        None => continue,
+                    }
                 }
             };
-            answer.tell.push(ToUi::ChatRefused { chat, why, wait });
+            answer.tell.push(ToUi::ChatRefused {
+                chat,
+                why,
+                wait,
+                edit,
+            });
         }
         answer
     }
 
     /// Чого чекали від попередньої синхронізації: нова про це не знає.
-    pub(crate) fn unanswered(&self) -> Option<Work> {
-        let wait = self.open.as_ref()?.waits?;
-        Some(Work::Page(wait.page))
+    pub(crate) fn unanswered(&self) -> Vec<Work> {
+        let waits = self.open.iter().flat_map(|open| [open.older, open.newer]);
+        waits.flatten().map(|wait| Work::Page(wait.page)).collect()
     }
 
     fn open(&mut self, db: &Chats<'_>, chat: i64, at: i64, now: i32) -> Result<Answer, StoreError> {
@@ -258,7 +324,9 @@ impl Book {
             first: 0,
             last: 0,
             end: false,
-            waits: None,
+            older: None,
+            newer: None,
+            nothing: None,
         });
         let mut answer = Answer::default();
         answer.tell.push(ToUi::Chat(info(&header)));
@@ -312,13 +380,11 @@ impl Book {
             let half = PART >> 1;
             let older = db.older(chat, Some(id), half, false)?;
             let newer = db.newer(chat, id, half, false)?;
-            let (mut messages, start) = view.before(&older);
+            // Два боки ділять кадр порівну.
+            let (mut messages, start) = view.before(&older, FRAME >> 1);
             messages.push(view.message(&row));
-            let (newer, end) = view.after(&newer);
+            let (newer, end) = view.after(&newer, FRAME >> 1);
             messages.extend(newer);
-            if end {
-                messages.extend(db.outbox(chat)?.iter().map(|m| view.message(m)));
-            }
             History {
                 chat,
                 part: Part::Opened,
@@ -329,17 +395,15 @@ impl Book {
             }
         } else {
             let older = db.older(chat, None, PART, fetched)?;
-            let queued = db.outbox(chat)?;
             if older.hole && older.messages.is_empty() && !fetched {
                 let mut answer = self.fetch(chat, 0, Side::Older, Part::Opened, 0);
                 // Своє ненадіслане видно й тоді, коли решту ще вантажимо.
-                if let Some(ToUi::History(history)) = answer.tell.last_mut() {
-                    history.messages = queued.iter().map(|m| view.message(m)).collect();
+                if let Some(ToUi::History(history)) = answer.tell.pop() {
+                    tell_history(&mut answer, &view, history, &db.outbox(chat)?);
                 }
                 return Ok(answer);
             }
-            let (mut messages, start) = view.before(&older);
-            messages.extend(queued.iter().map(|m| view.message(m)));
+            let (messages, start) = view.before(&older, FRAME);
             History {
                 chat,
                 part: Part::Opened,
@@ -350,8 +414,13 @@ impl Book {
             }
         };
         self.reached(&history);
+        let queued = if history.end {
+            db.outbox(chat)?
+        } else {
+            Vec::new()
+        };
         let mut answer = Answer::default();
-        answer.tell.push(ToUi::History(history));
+        tell_history(&mut answer, &view, history, &queued);
         Ok(answer)
     }
 
@@ -390,34 +459,47 @@ impl Book {
             if stuck(&newer) && !fetched {
                 return Ok(self.fetch(chat, from, Side::Newer, part, 0));
             }
-            (history.messages, history.end) = view.after(&newer);
+            (history.messages, history.end) = view.after(&newer, FRAME);
             // Сервер каже, що новіших немає: решту принесе потік оновлень.
             history.end |= stuck(&newer);
-            if history.end {
-                let queued = db.outbox(chat)?;
-                let queued = queued.iter().map(|m| view.message(m));
-                history.messages.extend(queued);
-            }
         } else {
             let older = db.older(chat, (from != 0).then_some(from), PART, fetched)?;
             if stuck(&older) && !fetched {
                 return Ok(self.fetch(chat, from, Side::Older, part, 0));
             }
-            (history.messages, history.start) = view.before(&older);
+            (history.messages, history.start) = view.before(&older, FRAME);
             history.start |= stuck(&older);
         }
         self.reached(&history);
+        let queued = if history.end {
+            db.outbox(chat)?
+        } else {
+            Vec::new()
+        };
         let mut answer = Answer::default();
-        answer.tell.push(ToUi::History(history));
+        tell_history(&mut answer, &view, history, &queued);
         Ok(answer)
     }
 
     /// Питає сервер. Щойно відкритому чату одразу каже, що вантажить.
     fn fetch(&mut self, chat: i64, from: i32, side: Side, part: Part, at: i64) -> Answer {
         let page = Page { chat, from, side };
+        let wait = Wait {
+            page,
+            part,
+            at,
+            own: false,
+        };
         if let Some(open) = &mut self.open {
-            open.waits = Some(Wait { page, part, at });
             open.end &= part == Part::Older;
+            if part == Part::Newer {
+                open.newer = Some(wait);
+            } else {
+                open.older = Some(wait);
+            }
+            if part == Part::Opened {
+                open.newer = None;
+            }
         }
         let mut answer = Answer::default();
         answer.works.push(Work::Page(page));
@@ -476,6 +558,7 @@ impl Book {
                 chat,
                 why: ChatRefusal::Gone,
                 wait: 0,
+                edit: 0,
             });
             return Ok(answer);
         };
@@ -501,7 +584,8 @@ impl Book {
             .filter(|p| mine(p))
             .map(|p| p.1)
             .collect();
-        if !ids.is_empty() {
+        for ids in ids.chunks(GONE_MAX) {
+            let ids = ids.to_vec();
             answer.tell.push(ToUi::Gone { chat, ids });
         }
         let view = View::new(&header, now);
@@ -520,21 +604,26 @@ impl Book {
     /// Доповнює вікно, що стоїть у кінці чату, новими повідомленнями — без пропусків. `told` —
     /// про які вже сказано: своє, що дійшло, має ще й попередній номер.
     fn catch_up(&mut self, db: &Chats<'_>, told: &[i64], now: i32) -> Result<Answer, StoreError> {
-        let ready = |open: &&Open| open.end && open.waits.is_none();
+        let ready = |open: &&Open| open.end && open.newer.is_none();
         let Some(open) = self.open.as_ref().filter(ready) else {
             return Ok(Answer::default());
         };
-        let (chat, last) = (open.chat, open.last);
-        let header = db.header(chat)?;
-        let Some(header) = header.filter(|header| i64::from(header.top) > last) else {
+        let (chat, last, nothing) = (open.chat, open.last, open.nothing);
+        let fresh =
+            |header: &Header| i64::from(header.top) > last && nothing != Some((last, header.top));
+        let Some(header) = db.header(chat)?.filter(fresh) else {
             return Ok(Answer::default());
         };
         let from = i32::try_from(last).unwrap_or(0);
         let newer = db.newer(chat, from, PART, false)?;
-        let (mut messages, done) = View::new(&header, now).after(&newer);
+        let (mut messages, done) = View::new(&header, now).after(&newer, FRAME);
         let Some(last) = messages.last().map(|m| m.id) else {
             // Між показаним і новим пропуск.
-            return Ok(self.fetch(chat, from, Side::Newer, Part::Newer, 0));
+            let answer = self.fetch(chat, from, Side::Newer, Part::Newer, 0);
+            if let Some(wait) = self.open.as_mut().and_then(|open| open.newer.as_mut()) {
+                wait.own = true;
+            }
+            return Ok(answer);
         };
         if let Some(open) = &mut self.open {
             (open.last, open.end) = (last, done);
@@ -629,6 +718,24 @@ fn join(answer: &mut Answer, more: Answer) {
     answer.list |= more.list;
 }
 
+/// Частина історії, а за нею — ненадіслане `queued`: у кадрі — скільки влізе, решта — услід.
+fn tell_history(answer: &mut Answer, view: &View, mut history: History, queued: &[Shown]) {
+    let chat = history.chat;
+    let lens = history.messages.iter().map(Message::wire_len);
+    let mut size = lens.fold(0, usize::saturating_add);
+    let (mut rest, mut full) = (Vec::new(), false);
+    for message in queued.iter().map(|m| view.message(m)) {
+        full = full || !fits(&message, &mut size, FRAME);
+        if full {
+            rest.push(message);
+        } else {
+            history.messages.push(message);
+        }
+    }
+    answer.tell.push(ToUi::History(history));
+    tell_messages(answer, chat, rest);
+}
+
 /// Кілька кадрів, якщо в один не влазить.
 fn tell_messages(answer: &mut Answer, chat: i64, messages: Vec<Message>) {
     let (mut frame, mut size) = (Vec::new(), 0_usize);
@@ -661,16 +768,17 @@ fn clean(text: &str) -> Result<String, ChatRefusal> {
 }
 
 fn edit(db: &Chats<'_>, chat: i64, id: i64, text: &str, now: i32) -> Result<Answer, StoreError> {
+    let refuse = |why| Ok(Answer::refuse(chat, why).about(id));
     let (Some(header), Some(shown)) = (db.header(chat)?, db.message(chat, id)?) else {
-        return Ok(Answer::refuse(chat, ChatRefusal::Gone));
+        return refuse(ChatRefusal::Gone);
     };
     let text = match clean(text) {
         Ok(text) => text,
-        Err(why) => return Ok(Answer::refuse(chat, why)),
+        Err(why) => return refuse(why),
     };
     let may = View::new(&header, now).message(&shown).can_edit;
     let Some(id) = i32::try_from(id).ok().filter(|_| may) else {
-        return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
+        return refuse(ChatRefusal::Forbidden);
     };
     let mut answer = Answer::default();
     answer.works.push(Work::Edit { chat, id, text });
@@ -776,20 +884,22 @@ impl View {
     }
 
     /// Старіші, що влазять у кадр, і чи це вже початок чату.
-    fn before(&self, older: &Stretch) -> (Vec<Message>, bool) {
+    fn before(&self, older: &Stretch, limit: usize) -> (Vec<Message>, bool) {
         let mut size = 0;
         let newest_first = older.messages.iter().rev().map(|m| self.message(m));
-        let mut messages: Vec<_> = newest_first.take_while(|m| fits(m, &mut size)).collect();
+        let mut messages: Vec<_> = newest_first
+            .take_while(|m| fits(m, &mut size, limit))
+            .collect();
         messages.reverse();
         let whole = messages.len() == older.messages.len();
         (messages, older.done && whole)
     }
 
     /// Новіші, що влазять у кадр, і чи це вже кінець.
-    fn after(&self, newer: &Stretch) -> (Vec<Message>, bool) {
+    fn after(&self, newer: &Stretch, limit: usize) -> (Vec<Message>, bool) {
         let mut size = 0;
         let messages = newer.messages.iter().map(|m| self.message(m));
-        let messages: Vec<_> = messages.take_while(|m| fits(m, &mut size)).collect();
+        let messages: Vec<_> = messages.take_while(|m| fits(m, &mut size, limit)).collect();
         let whole = messages.len() == newer.messages.len();
         (messages, newer.done && whole)
     }
@@ -840,11 +950,11 @@ impl View {
                     id: reply.id.into(),
                     author: reply.author.clone(),
                     content,
-                    // Цитату підпису одноразового сервер кладе в саму відповідь (інваріант 15).
-                    text: if content == Some(Content::OneTime) {
-                        String::new()
-                    } else {
-                        line(&reply.text)
+                    // Цитату підпису одноразового сервер кладе в саму відповідь (інваріант 15), а
+                    // чого в чаті немає, того UI не показує.
+                    text: match content {
+                        None | Some(Content::OneTime) => String::new(),
+                        Some(_) => line(&reply.text),
                     },
                 }
             }),
@@ -854,16 +964,18 @@ impl View {
                 && whole
                 && ((shown.out && fresh) || may(peer_flags::EDIT)),
             can_revoke: sent && can_revoke,
-            can_delete: !sent || !self.shared || can_revoke,
+            // У каналі й великій групі повідомлення одне на всіх: видалити його лише в себе не
+            // можна, сервер видалив би в усіх.
+            can_delete: !sent || !self.shared,
             protected: (shown.flags & message_flags::PROTECTED != 0) || may(peer_flags::PROTECTED),
         }
     }
 }
 
 /// Рахує кадр; `false` — далі не влазить. Одне повідомлення влазить завжди.
-fn fits(message: &Message, size: &mut usize) -> bool {
+fn fits(message: &Message, size: &mut usize, limit: usize) -> bool {
     *size = size.saturating_add(message.wire_len());
-    *size <= FRAME
+    *size <= limit
 }
 
 #[cfg(test)]

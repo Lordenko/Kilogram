@@ -44,8 +44,9 @@ pub(crate) enum Task {
     SaveAccount(Account),
     /// Номер простору акаунта.
     RemoveAccount(u32),
-    /// Чого хоче UI від чатів.
-    Chat(Ask),
+    /// Чого хоче UI від чатів. У купі: блок каналу живе довше за прохання, і номер чату лишався б
+    /// у ньому після блокування.
+    Chat(Box<Ask>),
     /// Зміни від сервера.
     Apply(Batch),
     /// Чого мережа не зробила.
@@ -111,7 +112,7 @@ pub(crate) enum Report {
         answer: Answer,
     },
     /// Записати не вдалось або роботи загублено: почати чати знову з того, що є в базі.
-    Follow(Follow, Option<Work>),
+    Follow(Follow, Vec<Work>),
     #[cfg(feature = "dev")]
     Note(String),
 }
@@ -276,7 +277,7 @@ impl Worker {
             Task::Chat(ask) => Report::Chat {
                 to: Whom::Asked,
                 epoch: self.epoch,
-                answer: self.ask(ask),
+                answer: self.ask(*ask),
             },
             Task::Apply(batch) => self.apply(&batch),
             Task::Told(told) => {
@@ -406,7 +407,7 @@ impl Worker {
     }
 
     fn ask(&mut self, ask: Ask) -> Answer {
-        let chat = ask.chat();
+        let (chat, edit) = (ask.chat(), ask.edit());
         let done = self.profile.as_mut().zip(self.chats.as_mut());
         let done = done.map(|(profile, (space, book))| {
             let mut random = [0; 8];
@@ -419,7 +420,7 @@ impl Worker {
         });
         match (done, chat) {
             (Some(Ok(answer)), _) => answer,
-            (Some(Err(_)), Some(chat)) => Answer::failed(chat),
+            (Some(Err(_)), Some(chat)) => Answer::failed(chat, edit),
             _ => Answer::default(),
         }
     }
