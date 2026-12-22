@@ -4,6 +4,7 @@
 use std::fmt;
 
 use crate::chats::{self, ChatInfo, ChatList, ChatRefusal, History, MESSAGE_MAX, Message};
+use crate::files::{FileAsk, FileNews};
 use crate::frame::{HEADER_LEN, MAX_BODY};
 use crate::wire::{Reader, WireError, by_code, code};
 
@@ -200,6 +201,8 @@ pub enum ToCore<'a> {
         /// Чат.
         chat: i64,
     },
+    /// Про фото й файли.
+    File(FileAsk<'a>),
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
@@ -604,6 +607,8 @@ pub enum ToUi {
         /// Повідомлення, якого не вдалось змінити: набране ще є в UI. 0 — відмова про інше.
         edit: i64,
     },
+    /// Про фото й файли.
+    File(FileNews),
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
     Note(String),
@@ -652,6 +657,7 @@ impl<'a> ToCore<'a> {
             Self::Retry { .. } => RETRY,
             Self::Read { .. } => READ,
             Self::Typing { .. } => TYPING,
+            Self::File(ask) => ask.kind(),
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
         }
@@ -675,7 +681,7 @@ impl<'a> ToCore<'a> {
             SET_LOCK => Some(LockPrefs::LEN),
             #[cfg(feature = "dev")]
             PUT_NOTE => Some(NOTE_MAX),
-            _ => None,
+            _ => FileAsk::limit(kind),
         }
     }
 
@@ -757,7 +763,7 @@ impl<'a> ToCore<'a> {
             TYPING => Self::Typing { chat: r.i64()? },
             #[cfg(feature = "dev")]
             PUT_NOTE => Self::PutNote(r.text()?),
-            _ => return Err(WireError::Kind),
+            _ => Self::File(FileAsk::read(kind, &mut r)?),
         };
         r.end()?;
         Ok(message)
@@ -841,6 +847,10 @@ impl<'a> ToCore<'a> {
                 number(chat);
                 ""
             }
+            Self::File(ask) => {
+                let (head, tail) = ask.write();
+                return build(ask.kind(), Self::limit(ask.kind()), &[&head, tail]);
+            }
             #[cfg(feature = "dev")]
             Self::PutNote(text) => text,
         };
@@ -872,6 +882,7 @@ impl ToUi {
             Self::Messages { .. } => MESSAGES,
             Self::Gone { .. } => GONE,
             Self::ChatRefused { .. } => CHAT_REFUSED,
+            Self::File(news) => news.kind(),
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
         }
@@ -897,7 +908,7 @@ impl ToUi {
             CHAT_REFUSED => Some(21),
             #[cfg(feature = "dev")]
             NOTE => Some(NOTE_MAX),
-            _ => None,
+            _ => FileNews::limit(kind),
         }
     }
 
@@ -964,7 +975,7 @@ impl ToUi {
             },
             #[cfg(feature = "dev")]
             NOTE => Self::Note(r.text()?.to_owned()),
-            _ => return Err(WireError::Kind),
+            _ => Self::File(FileNews::read(kind, &mut r)?),
         };
         r.end()?;
         Ok(message)
@@ -1047,6 +1058,7 @@ impl ToUi {
                 body.extend(wait.to_le_bytes());
                 body.extend(edit.to_le_bytes());
             }
+            Self::File(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
         }
@@ -1074,6 +1086,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
+    use crate::files;
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1093,7 +1106,7 @@ mod tests {
     };
 
     fn to_core() -> Vec<ToCore<'static>> {
-        vec![
+        let mut all = vec![
             ToCore::Hello {
                 build: 0x0102_0304_0506_0708,
             },
@@ -1150,7 +1163,9 @@ mod tests {
             ToCore::Typing { chat: 5 },
             #[cfg(feature = "dev")]
             ToCore::PutNote("нотатка"),
-        ]
+        ];
+        all.extend(files::samples::asks().into_iter().map(ToCore::File));
+        all
     }
 
     fn to_ui() -> Vec<ToUi> {
@@ -1205,6 +1220,7 @@ mod tests {
             edit: 7,
         }));
         all.extend(REFUSALS.map(|why| ToUi::Refused { why, wait_ms: 5 }));
+        all.extend(files::samples::news().into_iter().map(ToUi::File));
         all.extend(LINKS.map(ToUi::Link));
         all.extend(LOGIN_REFUSALS.map(|why| ToUi::LoginRefused { why, wait: 7 }));
         all.extend(CODE_VIAS.map(|via| {

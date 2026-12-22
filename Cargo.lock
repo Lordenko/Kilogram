@@ -705,6 +705,7 @@ version = "0.1.0"
 dependencies = [
  "flutter_rust_bridge",
  "kg-ipc",
+ "kg-media",
  "kg-platform-linux",
  "kg-secmem",
 ]

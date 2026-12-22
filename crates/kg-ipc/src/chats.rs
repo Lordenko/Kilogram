@@ -2,7 +2,7 @@
 //! сирих об'єктів Telegram, ні шляхів тут немає (інваріант 17). Обсяг — вікно навколо видимого, а
 //! не вся історія.
 
-use crate::wire::{Reader, WireError, by_code, code, put_text};
+use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
 
 /// Найбільше повідомлення, яке можна надіслати: 4096 символів UTF-16, до 3 байтів UTF-8 кожен.
 pub const MESSAGE_MAX: usize = 3 * 4096;
@@ -10,6 +10,10 @@ pub const MESSAGE_MAX: usize = 3 * 4096;
 pub const SHOWN_MESSAGE_MAX: usize = 32 * 1024;
 /// Назва, ім'я, уривок чи подробиця. Довші обрізає ядро.
 pub const LINE_MAX: usize = 256;
+/// Мініатюра фото: JPEG без заголовків.
+pub const TINY_MAX: usize = 2048;
+/// Номер чату й номер повідомлення.
+pub(crate) const MESSAGE_PLACE: usize = 16;
 /// Рядків списку чатів в одному вікні.
 pub const CHAT_ROWS_MAX: u16 = 200;
 
@@ -50,7 +54,7 @@ impl ChatKind {
     }
 }
 
-/// Що в повідомленні. Медіа поки лише називаємо: самі вони — PR C фази 2.
+/// Що в повідомленні. Показуємо поки лише фото, решту медіа — зберігаємо у файл.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Content {
     /// Текст.
@@ -249,6 +253,10 @@ pub struct Message {
     pub text: String,
     /// Подробиця вмісту.
     pub detail: String,
+    /// Фото чи файл, який можна отримати.
+    pub media: Option<Media>,
+    /// Одноразове фото, якого ще не відкривали.
+    pub can_open: bool,
     /// На що це відповідь.
     pub reply: Option<Reply>,
     /// Чи можна редагувати.
@@ -259,6 +267,23 @@ pub struct Message {
     pub can_delete: bool,
     /// Копіювати заборонено.
     pub protected: bool,
+}
+
+/// Фото чи файл повідомлення. Розміри — слова відправника, а не міра картинки.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Media {
+    /// Ширина; 0 — невідома.
+    pub width: u32,
+    /// Висота; 0 — невідома.
+    pub height: u32,
+    /// Довжина, байтів.
+    pub size: u64,
+    /// Картинку можна показати тут.
+    pub picture: bool,
+    /// Файл можна зберегти: чат не захищено.
+    pub save: bool,
+    /// Мініатюра; порожня — немає.
+    pub tiny: Vec<u8>,
 }
 
 /// Повідомлення, на яке відповідають.
@@ -464,6 +489,27 @@ impl Reply {
     }
 }
 
+impl Media {
+    fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
+        Ok(Self {
+            width: r.u32()?,
+            height: r.u32()?,
+            size: r.u64()?,
+            picture: r.bool()?,
+            save: r.bool()?,
+            tiny: r.bytes(TINY_MAX)?,
+        })
+    }
+
+    fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
+        body.extend(self.width.to_le_bytes());
+        body.extend(self.height.to_le_bytes());
+        body.extend(self.size.to_le_bytes());
+        body.extend([self.picture, self.save].map(u8::from));
+        put_bytes(body, &self.tiny, TINY_MAX)
+    }
+}
+
 impl Message {
     /// Скільки байтів займе в кадрі: ядро складає частину історії, доки влазить.
     #[must_use]
@@ -472,7 +518,9 @@ impl Message {
         let texts = [&self.author, &self.text, &self.detail]
             .into_iter()
             .chain(reply.into_iter().flat_map(|r| [&r.author, &r.text]));
-        texts.map(String::len).fold(64, usize::saturating_add)
+        let tiny = self.media.as_ref().map_or(0, |media| media.tiny.len());
+        let base = tiny.saturating_add(88);
+        texts.map(String::len).fold(base, usize::saturating_add)
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
@@ -488,6 +536,12 @@ impl Message {
             content: by_code(&CONTENTS, r.u8()?)?,
             text: r.string(SHOWN_MESSAGE_MAX)?,
             detail: r.string(LINE_MAX)?,
+            media: if r.bool()? {
+                Some(Media::read(r)?)
+            } else {
+                None
+            },
+            can_open: r.bool()?,
             reply: if r.bool()? {
                 Some(Reply::read(r)?)
             } else {
@@ -511,6 +565,11 @@ impl Message {
         body.push(code(&CONTENTS, &self.content)?);
         put_text(body, &self.text, SHOWN_MESSAGE_MAX)?;
         put_text(body, &self.detail, LINE_MAX)?;
+        body.push(self.media.is_some().into());
+        if let Some(media) = &self.media {
+            media.write(body)?;
+        }
+        body.push(self.can_open.into());
         body.push(self.reply.is_some().into());
         if let Some(reply) = &self.reply {
             reply.write(body)?;
@@ -630,6 +689,15 @@ pub(crate) mod samples {
             content,
             text: "багато\nрядків".into(),
             detail: "подробиця".into(),
+            media: matches!(content, Content::Photo | Content::File).then(|| Media {
+                width: 640,
+                height: 480,
+                size: 1 << 33,
+                picture: content == Content::Photo,
+                save: content == Content::File,
+                tiny: vec![1, 30, 40, 5],
+            }),
+            can_open: content == Content::OneTime,
             reply: (content == Content::Text).then(|| Reply {
                 id: 3,
                 author: "Інший".into(),

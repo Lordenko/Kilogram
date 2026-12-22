@@ -1,6 +1,8 @@
 //! Читання: рядки списку, шапка, суцільні шматки історії.
 
-use super::{Chats, OptionalExtension, SqlRow, StoreError, params, peer_flags};
+use super::{
+    Chats, File, Load, MediaId, OptionalExtension, SqlRow, StoreError, params, peer_flags,
+};
 
 /// Рядок списку чатів.
 #[derive(Clone, PartialEq, Eq)]
@@ -65,6 +67,22 @@ pub struct Shown {
     pub flags: u32,
     /// Чи відмовився сервер його прийняти.
     pub failed: bool,
+    /// Фото чи документ.
+    pub file: Option<Attached>,
+}
+
+/// Файл повідомлення.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Attached {
+    /// На сервері.
+    There {
+        /// Який саме.
+        file: File,
+        /// Чи вже забрано.
+        here: bool,
+    },
+    /// Чекає на надсилання.
+    Queued(Load),
 }
 
 /// Повідомлення, на яке відповідають.
@@ -106,8 +124,10 @@ pub enum Unread {
 const EXCERPT: u32 = 256;
 
 const SHOWN: &str = "SELECT m.id, m.date, m.sender, coalesce(p.title, ''), m.out, m.content,
-        substr(m.text, 1, ?4), m.detail, m.reply, m.quote, m.edited, m.flags, m.joined
+        substr(m.text, 1, ?4), m.detail, m.reply, m.quote, m.edited, m.flags, m.joined, m.file,
+        m.place, f.media IS NOT NULL
     FROM tg_message m LEFT JOIN tg_peer p ON p.space = m.space AND p.id = m.sender
+        LEFT JOIN tg_file f ON f.space = m.space AND f.file = m.file
     WHERE m.space = ?1 AND m.chat = ?2 AND";
 
 /// Скільки символів тексту брати: для показу — весь.
@@ -134,6 +154,16 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<(Shown, bool)> {
         edited: r.get(10)?,
         flags: r.get(11)?,
         failed: false,
+        file: match r.get(13)? {
+            Some(id) => Some(Attached::There {
+                file: File {
+                    id,
+                    place: r.get::<_, Option<Vec<u8>>>(14)?.unwrap_or_default(),
+                },
+                here: r.get(15)?,
+            }),
+            None => None,
+        },
     };
     Ok((message, r.get(12)?))
 }
@@ -242,20 +272,28 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn outbox(&self, chat: i64) -> Result<Vec<Shown>, StoreError> {
         let mut s = self.conn.prepare(
-            "SELECT num, date, text, reply, failed FROM tg_outbox
-             WHERE space = ?1 AND chat = ?2 ORDER BY num",
+            "SELECT num, date, text, reply, failed, content, detail, media, size, width, height
+             FROM tg_outbox WHERE space = ?1 AND chat = ?2 ORDER BY num",
         )?;
         let rows = s.query_map([self.space, chat], |r| {
             let reply: i32 = r.get(3)?;
+            let (content, detail): (u8, String) = (r.get(5)?, r.get(6)?);
+            let load = Load {
+                content,
+                name: detail.clone(),
+                media: r.get::<_, Option<i64>>(7)?.map(MediaId::from_raw),
+                size: r.get::<_, i64>(8)?.try_into().unwrap_or(0),
+                sides: (r.get(9)?, r.get(10)?),
+            };
             Ok(Shown {
                 id: r.get::<_, i64>(0)?.saturating_neg(),
                 date: r.get(1)?,
                 sender: 0,
                 author: String::new(),
                 out: true,
-                content: 0,
+                content,
                 text: r.get(2)?,
-                detail: String::new(),
+                detail,
                 reply: (reply != 0).then(|| Quoted {
                     id: reply,
                     author: String::new(),
@@ -265,6 +303,7 @@ impl Chats<'_> {
                 edited: false,
                 flags: 0,
                 failed: r.get(4)?,
+                file: (content != 0).then_some(Attached::Queued(load)),
             })
         })?;
         rows.map(|m| self.quoted(chat, m?)).collect()

@@ -3,7 +3,9 @@
 //!
 //! - `api` — усе, що бачить Dart. Змінив — `flutter_rust_bridge_codegen generate` з `app/`.
 //! - `client` — канал: читає потік, пише команди;
-//! - `chats` — чати з типів `kg_ipc` у типи Dart.
+//! - `chats` — чати з типів `kg_ipc` у типи Dart;
+//! - `pictures` — картинки: зі шматків у пікселі, окремим потоком;
+//! - `once` — кадр одноразового фото для runner, повз Dart.
 //! - `frb_generated` — згенероване, руками не правиться.
 // `cfg(frb_expand)` приходить із макроса `#[frb]`.
 #![allow(unexpected_cfgs)]
@@ -26,3 +28,8 @@ mod client;
     clippy::undocumented_unsafe_blocks
 )]
 mod frb_generated;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod once;
+#[cfg(target_os = "linux")]
+mod pictures;

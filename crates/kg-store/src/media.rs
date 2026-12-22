@@ -93,7 +93,7 @@ impl Database {
         keys: &KeyringBody<'_>,
         rng: &mut dyn Entropy,
         arena: &Arena,
-    ) -> Result<MediaUpload<'_>, StoreError> {
+    ) -> Result<MediaUpload, StoreError> {
         let space = self.space()?;
         let k_media = media_key(keys)?;
         let writer = MediaWriter::new(len, rng)?;
@@ -141,19 +141,71 @@ impl Database {
         // й після відкоту, і тоді відновлений рядок претендував би на них (`AUDIT.md` S33).
         row?;
         let mut upload = MediaUpload {
-            db: self,
             id: MediaId(id),
             fk,
             writer,
             extents,
             next_page: 0,
             tail: Vec::with_capacity(PAGE),
+            rest: Vec::new(),
             work: Box::new([0; SEALED_CHUNK_LEN]),
-            done: false,
         };
         let salt = *upload.writer.salt();
-        upload.put(&salt)?;
-        Ok(upload)
+        match upload.put(self, &salt) {
+            Ok(()) => Ok(upload),
+            Err(e) => {
+                self.abandon_media(upload);
+                Err(e)
+            }
+        }
+    }
+
+    /// Стирає недописане. Не вийшло — рядок «пишеться» лишився, і стирання доробить наступне
+    /// відкриття.
+    pub fn abandon_media(&self, upload: MediaUpload) {
+        // Позначка потрібна й тут: `finish` міг не дізнатись, що «готове» вже в журналі.
+        let _ = self.delete_media(upload.id);
+    }
+
+    /// Байти готового медіа від `from`, не більше за `len`; за кінцем — порожньо.
+    ///
+    /// # Errors
+    /// Як [`media`](Self::media).
+    pub fn read_media(
+        &self,
+        id: MediaId,
+        keys: &KeyringBody<'_>,
+        arena: &Arena,
+        from: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, StoreError> {
+        let mut file = self.media(id, keys, arena)?;
+        let (total, chunks) = (file.layout()?.len(), file.layout()?.chunk_count());
+        let end = from.saturating_add(len as u64).min(total);
+        let mut out = Vec::new();
+        let Some((mut chunk, _)) = file.layout()?.locate(from).filter(|_| from < end) else {
+            return Ok(out);
+        };
+        out.reserve_exact(usize::try_from(end.saturating_sub(from)).unwrap_or(0));
+        let mut work = Box::new([0u8; SEALED_CHUNK_LEN]);
+        while chunk < chunks {
+            let place = file.layout()?.chunk_data_range(chunk);
+            let place = place.ok_or(ContainerError::Damaged)?;
+            if place.start >= end {
+                break;
+            }
+            let read = file.read_chunk(chunk, &mut work);
+            let data = read.map(|range| work.get(range).unwrap_or_default());
+            let taken = data.map(|data| {
+                let at = |n: u64| usize::try_from(n.saturating_sub(place.start)).unwrap_or(0);
+                let range = at(from)..at(end).min(data.len());
+                out.extend_from_slice(data.get(range).unwrap_or_default());
+            });
+            kg_secmem::wipe(work.as_mut_slice());
+            taken?;
+            chunk = chunk.saturating_add(1);
+        }
+        Ok(out)
     }
 
     /// Відкриває готове медіа.
@@ -278,9 +330,11 @@ impl Database {
     }
 }
 
-/// Файл, що пишеться. Кинутий без [`finish`](Self::finish) — стирається.
-pub struct MediaUpload<'a> {
-    db: &'a Database,
+/// Файл, що пишеться. База йому потрібна лише на час виклику: частини приходять із мережі, і між
+/// ними вона робить інше. Кинутий без [`finish`](Self::finish) чи [`Database::abandon_media`]
+/// займає місце до наступного відкриття, а тоді стирається.
+#[must_use]
+pub struct MediaUpload {
     id: MediaId,
     fk: SecretArray<32>,
     writer: MediaWriter,
@@ -288,28 +342,56 @@ pub struct MediaUpload<'a> {
     next_page: u32,
     /// Запечатане, що не склало сторінки.
     tail: Vec<u8>,
+    /// Ще відкрите, що не склало чанка.
+    rest: Vec<u8>,
     work: Box<[u8; SEALED_CHUNK_LEN]>,
-    done: bool,
 }
 
-impl fmt::Debug for MediaUpload<'_> {
+impl fmt::Debug for MediaUpload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("MediaUpload(..)")
     }
 }
 
-impl MediaUpload<'_> {
-    /// Скільки байтів чекає наступний [`write`](Self::write); `None` — записано все.
-    #[must_use]
-    pub fn next_len(&self) -> Option<usize> {
-        self.writer.next_data_len()
+impl Drop for MediaUpload {
+    fn drop(&mut self) {
+        kg_secmem::wipe(&mut self.rest);
     }
+}
 
-    /// Запечатує й пише наступні рівно [`next_len`](Self::next_len) байтів.
+impl MediaUpload {
+    /// Дописує наступні байти файла — скільки завгодно, аби не більше, ніж обіцяно.
     ///
     /// # Errors
-    /// [`StoreError::Crypto`] — не та довжина чи зайвий чанк; помилка контейнера.
-    pub fn write(&mut self, data: &[u8]) -> Result<(), StoreError> {
+    /// [`StoreError::Unexpected`] — байтів більше, ніж обіцяно; помилка контейнера.
+    pub fn write(&mut self, db: &Database, mut data: &[u8]) -> Result<(), StoreError> {
+        while let Some(want) = self.writer.next_data_len() {
+            let more = want.saturating_sub(self.rest.len());
+            let Some((head, tail)) = data.split_at_checked(more) else {
+                self.rest.reserve_exact(more);
+                self.rest.extend_from_slice(data);
+                return Ok(());
+            };
+            data = tail;
+            if self.rest.is_empty() {
+                self.seal(db, head)?;
+            } else {
+                self.rest.extend_from_slice(head);
+                let mut chunk = std::mem::take(&mut self.rest);
+                let sealed = self.seal(db, &chunk);
+                kg_secmem::wipe(&mut chunk);
+                sealed?;
+            }
+        }
+        if data.is_empty() {
+            Ok(())
+        } else {
+            Err(StoreError::Unexpected)
+        }
+    }
+
+    /// Запечатує й пише один чанк.
+    fn seal(&mut self, db: &Database, data: &[u8]) -> Result<(), StoreError> {
         let n = self
             .writer
             .seal_next(self.fk.expose(), data, &mut self.work)?;
@@ -318,15 +400,14 @@ impl MediaUpload<'_> {
             .get(..n)
             .ok_or(ContainerError::OutOfRange)?
             .to_vec();
-        self.put(&sealed)
+        self.put(db, &sealed)
     }
 
-    fn put(&mut self, sealed: &[u8]) -> Result<(), StoreError> {
+    fn put(&mut self, db: &Database, sealed: &[u8]) -> Result<(), StoreError> {
         self.tail.extend_from_slice(sealed);
         let (pages, rest) = self.tail.as_chunks::<PAGE>();
         if !pages.is_empty() {
-            let space = self.db.space()?;
-            space.write(&self.extents, self.next_page, pages)?;
+            db.space()?.write(&self.extents, self.next_page, pages)?;
             let n = u32::try_from(pages.len()).map_err(|_| ContainerError::OutOfRange)?;
             self.next_page = self.next_page.saturating_add(n);
             self.tail = rest.to_vec();
@@ -334,11 +415,21 @@ impl MediaUpload<'_> {
         Ok(())
     }
 
-    /// Фіксує файл. Доки метод не повернувся, медіа для решти немає.
+    /// Фіксує файл. Доки метод не повернувся, медіа для решти немає; не вдалось — стирає його.
     ///
     /// # Errors
     /// [`StoreError::Unexpected`] — записано не все; помилка контейнера чи SQLite.
-    pub fn finish(mut self) -> Result<MediaId, StoreError> {
+    pub fn finish(mut self, db: &Database) -> Result<MediaId, StoreError> {
+        let done = self.settle(db);
+        if done.is_err() {
+            db.abandon_media(self);
+        }
+        done
+    }
+
+    fn settle(&mut self, db: &Database) -> Result<MediaId, StoreError> {
+        // Порожній файл — теж чанк, а дописувати в нього нічого.
+        self.write(db, &[])?;
         if !self.writer.is_finished() {
             return Err(StoreError::Unexpected);
         }
@@ -348,30 +439,17 @@ impl MediaUpload<'_> {
                 .get_mut(..self.tail.len())
                 .ok_or(ContainerError::OutOfRange)?;
             tail.copy_from_slice(&self.tail);
-            let space = self.db.space()?;
-            space.write(&self.extents, self.next_page, &[last])?;
+            db.space()?.write(&self.extents, self.next_page, &[last])?;
         }
-        self.db.space()?.barrier()?;
-        let ready = self
-            .db
+        db.space()?.barrier()?;
+        let ready = db
             .conn
             .prepare("UPDATE media SET state = ?2 WHERE id = ?1 AND state = ?3")?
             .execute(params![self.id.0, READY, WRITING])?;
         if ready != 1 {
             return Err(StoreError::Unexpected);
         }
-        self.done = true;
         Ok(self.id)
-    }
-}
-
-impl Drop for MediaUpload<'_> {
-    fn drop(&mut self) {
-        if !self.done {
-            // Не вийшло — рядок «пишеться» лишився, і стирання доробить наступне відкриття.
-            // Позначка потрібна й тут: `finish` міг не дізнатись, що «готове» вже в журналі.
-            let _ = self.db.delete_media(self.id);
-        }
     }
 }
 

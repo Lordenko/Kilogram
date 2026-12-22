@@ -7,15 +7,19 @@
 //!
 //! - `keys` — ключі в заблокованій пам'яті, строки;
 //! - `link` — одне з'єднання з датацентром;
+//! - `files` — шматки файлів, окремими з'єднаннями;
 //! - `login` — вхід: телефон, QR-код, хмарний пароль;
 //! - `online` — з'єднання акаунта, зокрема заблокованого, 48 годин;
-//! - `sync` — чати: що спитати далі й що записати; `parse` — об'єкти Telegram для бази.
+//! - `sync` — чати: що спитати далі й що записати; `parse` — об'єкти Telegram для бази;
+//! - `remote` — файл на сервері.
 
+mod files;
 mod keys;
 mod link;
 mod login;
 mod online;
 mod parse;
+mod remote;
 mod sync;
 
 use std::future::Future;
@@ -32,10 +36,13 @@ use kg_store::chats::Snapshot;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+use self::files::Files;
+pub(crate) use self::files::{Passed, Piece, Spot, Uploaded};
 pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
 use self::online::{Online, Works};
-pub(crate) use self::parse::{channel_number, line};
+pub(crate) use self::parse::{bare, channel_number, line};
+pub(crate) use self::remote::Remote;
 pub(crate) use self::sync::{Batch, Page, Side, Told, Work};
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
 
@@ -80,6 +87,8 @@ pub(crate) struct Account {
     pub(crate) name: String,
     /// Постійний ключ авторизації. Байти — в арені потоку мережі.
     pub(crate) key: AuthKey,
+    /// Такі самі ключі чужих датацентрів: там лежать чужі файли.
+    pub(crate) lines: Vec<(i32, AuthKey)>,
 }
 
 /// З чого починати чати.
@@ -101,6 +110,8 @@ pub(crate) enum Order {
     Saved(bool),
     /// Стежити за чатами акаунта, який уже тут.
     Follow(Follow),
+    /// Возити файли цього акаунта: шматки — цим каналом.
+    Files(mpsc::UnboundedReceiver<Piece>, Vec<(i32, AuthKey)>),
     LogOut,
     /// Блокування онлайн: забути постійний ключ, лишитись на зв'язку.
     Hold,
@@ -132,6 +143,10 @@ pub(crate) enum News {
         epoch: u32,
         told: Vec<Told>,
     },
+    /// Шматок файла, про який просив [`Piece`] з таким самим номером роботи.
+    Passed(u32, Passed),
+    /// Новий постійний ключ чужого датацентру: записати в профіль.
+    Line(i32, AuthKey),
     /// Сесії на сервері більше немає: стерти акаунт із профілю, якщо він там є.
     LoggedOut,
     /// Постійного ключа в цьому потоці вже немає.
@@ -151,6 +166,8 @@ pub(crate) struct Net {
     /// Окремо від наказів: наказ обриває запит, а робота чекає на нього.
     /// У купі: блок каналу живе довше за роботу, і номер чату лишався б у ньому після блокування.
     works: mpsc::Sender<(u32, Box<Work>)>,
+    /// Канал файлів відкритого профілю: з кожним — новий, а старий зникає разом із тим, що в ньому.
+    pieces: Option<mpsc::UnboundedSender<Piece>>,
     news: Inbox<News>,
 }
 
@@ -171,6 +188,7 @@ impl Net {
                     context: Context::new(arena, outbox),
                     orders: inbox,
                     works: waiting,
+                    files: None,
                     mode: Mode::Off,
                     parting: None,
                 };
@@ -179,6 +197,7 @@ impl Net {
         Ok(Self {
             orders,
             works,
+            pieces: None,
             news,
         })
     }
@@ -193,6 +212,25 @@ impl Net {
     #[must_use]
     pub(crate) fn work(&self, epoch: u32, work: Work) -> bool {
         self.works.try_send((epoch, Box::new(work))).is_ok()
+    }
+
+    /// Починає возити файли; попереднє кидає.
+    pub(crate) fn carry(&mut self, keys: Vec<(i32, AuthKey)>) {
+        let (pieces, inbox) = mpsc::unbounded_channel();
+        self.pieces = Some(pieces);
+        self.order(Order::Files(inbox, keys));
+    }
+
+    /// Файлів більше не возити.
+    pub(crate) fn drop_files(&mut self) {
+        self.pieces = None;
+    }
+
+    /// Шматків у черзі — не більше, ніж робіт: наступний просять, коли попередній доїхав.
+    pub(crate) fn piece(&self, piece: Piece) {
+        if let Some(pieces) = &self.pieces {
+            let _ = pieces.send(piece);
+        }
     }
 
     /// Наступна новина; `None` — поки немає.
@@ -283,6 +321,8 @@ struct Worker {
     context: Context,
     orders: mpsc::UnboundedReceiver<Order>,
     works: Works,
+    /// Файли: лише поки профіль відкрито.
+    files: Option<Files>,
     mode: Mode,
     /// Акаунт, якого тут уже немає, прощається з сервером.
     parting: Option<Parting>,
@@ -299,7 +339,14 @@ impl Worker {
                 biased;
                 order = self.orders.recv() => order,
                 () = part(&mut self.parting) => continue,
-                () = self.mode.turn(&self.context, &mut self.works) => continue,
+                () = self.mode.turn(&self.context, &mut self.works) => {
+                    if !matches!(self.mode, Mode::Online(_)) {
+                        self.files = None;
+                    }
+                    self.tell_files();
+                    continue;
+                }
+                () = Files::turn(&mut self.files) => continue,
             };
             let Some(order) = order else {
                 self.mode = Mode::Off;
@@ -309,8 +356,16 @@ impl Worker {
                 return;
             };
             self.obey(order);
+            self.tell_files();
             // Ключі й пароль проходять через кадри чужих бібліотек (`AUDIT.md` S8).
             wipe_call_stack();
+        }
+    }
+
+    /// Файли йдуть тим самим ключем, що й повідомлення, і лише поки ті на зв'язку.
+    fn tell_files(&self) {
+        if let (Some(files), Mode::Online(online)) = (&self.files, &self.mode) {
+            files.home(online.home());
         }
     }
 
@@ -337,12 +392,17 @@ impl Worker {
                     online.follow(from);
                 }
             }
+            Order::Files(pieces, keys) => {
+                self.files = Some(Files::new(&self.context, pieces, keys));
+            }
             Order::LogOut => {
+                self.files = None;
                 if let Mode::Online(online) = &mut self.mode {
                     online.log_out();
                 }
             }
             Order::Hold => {
+                self.files = None;
                 self.drop_works();
                 let parting = self.finish_leaving();
                 let online = match &mut self.mode {
@@ -359,6 +419,7 @@ impl Worker {
                 end_others,
             } => self.part(log_out, end_others),
             Order::Stop => {
+                self.files = None;
                 self.drop_works();
                 let parting = self.finish_leaving();
                 self.mode = Mode::Off;
@@ -386,6 +447,7 @@ impl Worker {
 
     /// Серверні дії наостанок, скільки встигнемо, і кінець. Постійний ключ стирається вже тут.
     fn part(&mut self, log_out: bool, end_others: bool) {
+        self.files = None;
         if let Mode::Online(mut online) = std::mem::replace(&mut self.mode, Mode::Off) {
             online.forget();
             self.parting = Some(Box::pin(async move {

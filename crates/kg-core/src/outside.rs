@@ -23,8 +23,8 @@ use crate::process::Fatal;
 /// Найбільший файл, який приймає Telegram: 4000 частин по 512 КіБ.
 const SIZE_MAX: u64 = 4000 * 512 * 1024;
 
-/// Доручення. На кожне, крім [`Errand::Forget`], — рівно одна [`Outcome`]. Відкритих файлів — не
-/// більше одного на читання й одного на запис: новий кидає попередній.
+/// Доручення. На кожне, крім [`Errand::Close`] й [`Errand::Abandon`], — рівно одна [`Outcome`].
+/// Відкритих файлів — не більше одного на читання й одного на запис: новий кидає попередній.
 pub(crate) enum Errand {
     /// Відкрити, щоб читати.
     Open(PathBuf),
@@ -36,8 +36,10 @@ pub(crate) enum Errand {
     Write(Vec<u8>),
     /// Записане — під вибране ім'я, замість того, що там було: про заміну спитав портал.
     Finish,
-    /// Кинути відкрите; недописане — видалити.
-    Forget,
+    /// Кинути те, що читали.
+    Close,
+    /// Кинути те, що писали, і видалити недописане.
+    Abandon,
 }
 
 /// Що вийшло. Після [`Outcome::Failed`] того файла вже не відкрито.
@@ -162,8 +164,12 @@ impl Worker {
                 let draft = self.draft.take().ok_or(Trouble::Failed);
                 draft.and_then(Draft::finish).map(|()| Outcome::Finished)
             }
-            Errand::Forget => {
-                *self = Self::default();
+            Errand::Close => {
+                self.source = None;
+                return None;
+            }
+            Errand::Abandon => {
+                self.draft = None;
                 return None;
             }
         };
@@ -490,8 +496,9 @@ mod tests {
         };
         ask(&outside, Errand::Open(source));
         begin();
-        // На `Forget` відповіді немає: наступна — вже на читання, і файла для нього теж.
-        outside.send(1, Errand::Forget);
+        // На ці двоє відповіді немає: наступна — вже на читання, і файла для нього теж.
+        outside.send(1, Errand::Close);
+        outside.send(1, Errand::Abandon);
         outside.send(2, Errand::Read { from: 0, len: 1 });
         assert_eq!(answer(&outside), (2, "Failed".into()));
         assert_eq!(dir.names(), ["source"]);

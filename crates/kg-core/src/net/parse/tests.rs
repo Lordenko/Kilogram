@@ -212,6 +212,32 @@ fn nothing_of_a_one_time_photo_is_kept() {
     assert!(gone.flags & message_flags::ONE_TIME != 0);
 }
 
+/// Забрати можна звичайне фото, відкрити — лише чуже одноразове, якого ще не бачили.
+#[test]
+fn photos_are_fetched_and_one_time_ones_are_opened() {
+    use super::super::remote::tests::{media, photo, sizes};
+    let with = |media: types::MessageMediaPhoto, out| {
+        let mut raw = blank_message(1, &person(5));
+        raw.media = Some(media.into());
+        raw.out = out;
+        parsed(raw)
+    };
+    let openable = |m: &Message| m.flags & message_flags::OPENABLE != 0;
+    let plain = with(media(photo(sizes())), false);
+    let file = plain.file.as_ref().unwrap();
+    assert_eq!(Remote::decode(file.id, &file.place).unwrap().dc, 4);
+    assert!(!openable(&plain));
+    let once = |photo: Option<enums::Photo>, out| {
+        let mut media = media(super::super::remote::tests::photo(sizes()));
+        (media.photo, media.ttl_seconds) = (photo, Some(10));
+        with(media, out)
+    };
+    let whole = || Some(photo(sizes()).into());
+    let theirs = once(whole(), false);
+    assert!(theirs.file.is_none() && openable(&theirs));
+    assert!(!openable(&once(whole(), true)) && !openable(&once(None, false)));
+}
+
 fn file(attributes: Vec<enums::DocumentAttribute>) -> (Content, String) {
     let mut media: types::MessageMediaDocument = blank(&[&[0; 4]]);
     media.document = Some(

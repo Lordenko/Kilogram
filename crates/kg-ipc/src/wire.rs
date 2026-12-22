@@ -44,12 +44,17 @@ pub(crate) fn by_code<T: Copy>(all: &[T], code: u8) -> Result<T, WireError> {
 
 /// Рядок посеред повідомлення: довжина `u16`, байти.
 pub(crate) fn put_text(body: &mut Vec<u8>, text: &str, limit: usize) -> Result<(), WireError> {
-    let len = u16::try_from(text.len()).map_err(|_| WireError::Length)?;
-    if text.len() > limit {
+    put_bytes(body, text.as_bytes(), limit)
+}
+
+/// Байти посеред повідомлення: довжина `u16`, самі вони.
+pub(crate) fn put_bytes(body: &mut Vec<u8>, bytes: &[u8], limit: usize) -> Result<(), WireError> {
+    let len = u16::try_from(bytes.len()).map_err(|_| WireError::Length)?;
+    if bytes.len() > limit {
         return Err(WireError::Length);
     }
     body.extend(len.to_le_bytes());
-    body.extend_from_slice(text.as_bytes());
+    body.extend_from_slice(bytes);
     Ok(())
 }
 
@@ -84,14 +89,23 @@ impl<'a> Reader<'a> {
 
     /// Рядок із довжиною попереду, як пише [`put_text`].
     pub(crate) fn string(&mut self, limit: usize) -> Result<String, WireError> {
+        let text = std::str::from_utf8(self.part(limit)?).map_err(|_| WireError::Text)?;
+        Ok(text.to_owned())
+    }
+
+    /// Байти з довжиною попереду, як пише [`put_bytes`].
+    pub(crate) fn bytes(&mut self, limit: usize) -> Result<Vec<u8>, WireError> {
+        self.part(limit).map(<[u8]>::to_vec)
+    }
+
+    fn part(&mut self, limit: usize) -> Result<&'a [u8], WireError> {
         let len = usize::from(self.u16()?);
-        let (text, rest) = self.0.split_at_checked(len).ok_or(WireError::Length)?;
+        let (part, rest) = self.0.split_at_checked(len).ok_or(WireError::Length)?;
         if len > limit {
             return Err(WireError::Length);
         }
         self.0 = rest;
-        let text = std::str::from_utf8(text).map_err(|_| WireError::Text)?;
-        Ok(text.to_owned())
+        Ok(part)
     }
 
     pub(crate) fn u32(&mut self) -> Result<u32, WireError> {

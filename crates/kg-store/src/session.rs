@@ -198,6 +198,8 @@ pub(crate) trait MediaSpace: Send + Sync {
     /// Оголошує медіа тома; удруге за сесію — нічого не робить.
     fn claim(&self, extents: &[Extent]) -> Result<(), StoreError>;
     fn alloc(&self, blocks: u32, max_extents: usize) -> Result<Vec<Extent>, StoreError>;
+    /// Скільки блоків ще можна зайняти.
+    fn room(&self) -> Result<u32, StoreError>;
     fn write(&self, extents: &[Extent], first: u32, data: &[Page]) -> Result<(), StoreError>;
     fn read(&self, extents: &[Extent], first: u32, out: &mut [Page]) -> Result<(), StoreError>;
     fn barrier(&self) -> Result<(), StoreError>;
@@ -253,6 +255,9 @@ impl<D: Device + Send> MediaSpace for Volume<D> {
         }
         state.claimed.push(self.id);
         Ok(())
+    }
+    fn room(&self) -> Result<u32, StoreError> {
+        self.shared.with(|c| c.media_room())
     }
     fn alloc(&self, blocks: u32, max_extents: usize) -> Result<Vec<Extent>, StoreError> {
         self.shared.with(|c| c.alloc(blocks, max_extents))

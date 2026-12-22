@@ -27,11 +27,9 @@ mod chats;
 #[cfg(target_os = "linux")]
 mod daemon;
 #[cfg(target_os = "linux")]
-#[cfg_attr(
-    not(feature = "dev"),
-    expect(dead_code, reason = "головний потік ще не під'єднано")
-)]
 mod dialog;
+#[cfg(target_os = "linux")]
+mod files;
 #[cfg(target_os = "linux")]
 mod keeper;
 #[cfg(target_os = "linux")]
@@ -39,13 +37,11 @@ mod mailbox;
 #[cfg(target_os = "linux")]
 mod net;
 #[cfg(target_os = "linux")]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "головний потік ще не під'єднано")
-)]
 mod outside;
 #[cfg(target_os = "linux")]
 mod process;
+#[cfg(target_os = "linux")]
+mod shelf;
 #[cfg(target_os = "linux")]
 mod ui;
 #[cfg(target_os = "linux")]

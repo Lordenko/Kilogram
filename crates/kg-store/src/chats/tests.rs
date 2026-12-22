@@ -42,6 +42,7 @@ fn message(chat: i64, id: i32) -> Message {
         edited: false,
         expires: None,
         flags: 0,
+        file: None,
         tl: vec![9],
     }
 }
@@ -300,14 +301,16 @@ fn a_page_drops_what_the_server_no_longer_has() {
 #[test]
 fn a_sent_message_replaces_the_queued_one() {
     let out = |random| Outgoing {
+        num: 0,
         random,
         chat: PERSON,
         text: "своє".into(),
         reply: 100,
+        load: None,
     };
     with("outbox", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
-        let touched = chats.enqueue(&out(1), 5000).unwrap().unwrap();
+        let touched = chats.enqueue(&out(1), 5000).unwrap().unwrap().0;
         let (&(_, first), _) = touched.messages.first_key_value().unwrap();
         assert!(first < 0);
         chats.enqueue(&out(2), 5001).unwrap().unwrap();
@@ -338,20 +341,22 @@ fn a_sent_message_replaces_the_queued_one() {
     });
     with("outbox-failed", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
-        let touched = chats.enqueue(&out(1), 5000).unwrap().unwrap();
+        let touched = chats.enqueue(&out(1), 5000).unwrap().unwrap().0;
         let id = touched.messages.first_key_value().unwrap().0.1;
         assert!(chats.retry(PERSON, id).unwrap().is_none(), "ще чекає");
         apply(chats, &[Change::SendFailed { random: 1 }]);
         assert!(chats.message(PERSON, id).unwrap().unwrap().failed);
         assert!(chats.snapshot().unwrap().outbox.is_empty());
         let (_, again) = chats.retry(PERSON, id).unwrap().unwrap();
-        assert!(again == out(1));
+        // Той самий номер у черзі: під ним, від'ємним, повідомлення й показано.
+        let num = -id;
+        assert!(again == Outgoing { num, ..out(1) });
         assert!(chats.cancel(GROUP, id).unwrap().is_none(), "чужий чат");
         let (touched, random) = chats.cancel(PERSON, id).unwrap().unwrap();
         assert_eq!(random, 1);
         assert!(touched.gone.contains(&(PERSON, id)));
         // Номер не повторюється: запізніла дія не зачепить іншого повідомлення.
-        let touched = chats.enqueue(&out(3), 5000).unwrap().unwrap();
+        let touched = chats.enqueue(&out(3), 5000).unwrap().unwrap().0;
         assert!(touched.messages.first_key_value().unwrap().0.1 < id);
         for random in 10..=i64::from(OUTBOX_MAX) + 8 {
             assert!(chats.enqueue(&out(random), 0).unwrap().is_some());
@@ -385,10 +390,12 @@ fn the_list_is_ordered_like_everywhere_else() {
         assert_eq!(order(chats), [4, 5, 2, 3, 1]);
         assert!(!chats.header(1).unwrap().unwrap().pinned);
         let waiting = Outgoing {
+            num: 0,
             random: 1,
             chat: 3,
             text: "чекає".into(),
             reply: 0,
+            load: None,
         };
         chats.enqueue(&waiting, 9999).unwrap().unwrap();
         assert_eq!(order(chats), [4, 3, 5, 2, 1]);
@@ -538,10 +545,12 @@ fn text_is_not_on_disk_in_the_clear() {
 #[test]
 fn a_chat_that_is_gone_leaves_no_history() {
     let out = Outgoing {
+        num: 0,
         random: 1,
         chat: CHANNEL,
         text: "своє".into(),
         reply: 0,
+        load: None,
     };
     let empty = |chats: &Chats<'_>| {
         let left = chats.older(CHANNEL, None, 50, true).unwrap();
@@ -550,7 +559,7 @@ fn a_chat_that_is_gone_leaves_no_history() {
     let gone = [dialog(CHANNEL, 0, 0, 0)];
     with("gone-listed", |chats| {
         fresh(chats, CHANNEL, 100, 100, 0);
-        let touched = chats.enqueue(&out, 5000).unwrap().unwrap();
+        let touched = chats.enqueue(&out, 5000).unwrap().unwrap().0;
         let id = touched.messages.first_key_value().unwrap().0.1;
         apply(chats, &gone);
         // Ненадіслане видно лише в чаті, тож рядок чекає на нього, а історія — ні.

@@ -2,6 +2,7 @@
 //! криптографічне стирання (інваріант 5). Схема — на кілька акаунтів, UI — на один
 //! (`ARCHITECTURE.md` §1.10).
 
+use grammers_crypto::AuthKey;
 use kg_crypto::{Namespace, OsEntropy};
 use kg_secmem::Arena;
 use kg_store::FileDevice;
@@ -11,6 +12,10 @@ use crate::net::{Account, Dc, account_key};
 
 const KEY: &[u8] = b"kg/auth-key";
 const RECORD: &[u8] = b"kg/account";
+/// Далі — номер датацентру.
+const LINE: &[u8] = b"kg/line/";
+/// Скільки датацентрів буває.
+const LINES: i32 = 5;
 const VERSION: u8 = 1;
 
 /// Записує новий акаунт; `None` — не вдалося, і в профілі його немає.
@@ -35,6 +40,23 @@ fn write(profile: &mut Unlocked<FileDevice>, ns: Namespace, account: &Account) -
     store.put(KEY, account.key.expose(), &mut OsEntropy).ok()?;
     let record = encode(account)?;
     store.put(RECORD, &record, &mut OsEntropy).ok()
+}
+
+/// Записує постійний ключ чужого датацентру. Не вдалося — сервер дасть новий.
+pub(crate) fn save_line(profile: &mut Unlocked<FileDevice>, space: u32, dc: i32, key: &AuthKey) {
+    let mut save = || {
+        let ns = profile.account_spaces().ok()?;
+        let ns = ns.into_iter().find(|ns| ns.id() == space)?;
+        let (db, keys) = profile.parts().ok()?;
+        let store = db.namespace(ns, &keys).ok()?;
+        let name = line(dc)?;
+        store.put(&name, key.expose(), &mut OsEntropy).ok()
+    };
+    let _ = save();
+}
+
+fn line(dc: i32) -> Option<Vec<u8>> {
+    Some([LINE, &[u8::try_from(dc).ok()?]].concat())
 }
 
 /// Стирає акаунт. Не вдалося — наступне з'єднання знову скаже, що входу немає, і спробуємо ще.
@@ -71,11 +93,21 @@ fn read(profile: &mut Unlocked<FileDevice>, ns: Namespace, arena: &Arena) -> Opt
         return Some(Read::Torn);
     };
     let (dc, user_id, name) = decode(record.value())?;
+    let mut lines = Vec::new();
+    for other in (1..=LINES).filter(|id| *id != dc.id) {
+        if let Some(key) = store.get(&line(other)?).ok().flatten()
+            && let Ok(key) = key.value().try_into()
+            && let Ok(key) = account_key(arena, key)
+        {
+            lines.push((other, key));
+        }
+    }
     Some(Read::Whole(Account {
         dc,
         user_id,
         name,
         key: account_key(arena, key.value().try_into().ok()?).ok()?,
+        lines,
     }))
 }
 
@@ -103,8 +135,6 @@ fn decode(record: &[u8]) -> Option<(Dc, i64, String)> {
 
 #[cfg(test)]
 mod tests {
-    use grammers_crypto::AuthKey;
-
     use super::*;
 
     #[test]
@@ -114,6 +144,7 @@ mod tests {
             user_id: 0x0102_0304_0506_0708,
             name: "Ім'я Прізвище".into(),
             key: AuthKey::from_bytes([1; 256]),
+            lines: Vec::new(),
         };
         let bytes = encode(&account).unwrap();
         let read = decode(&bytes).unwrap();

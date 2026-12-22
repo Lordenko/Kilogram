@@ -695,6 +695,7 @@ impl Lobby {
             user_id: user.id,
             name: user.name,
             key,
+            lines: Vec::new(),
         };
         Some(Online::new(&self.context, account, Some(link)))
     }

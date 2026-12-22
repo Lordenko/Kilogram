@@ -45,6 +45,18 @@ pub struct FromCore {
     pub gone: Option<GoneInfo>,
     /// Дія в чаті не вдалась.
     pub chat_refused: Option<ChatRefusedInfo>,
+    /// Картинка чи звістка, що її не буде.
+    pub picture: Option<PictureInfo>,
+    /// Одноразове фото відкрито чи закрито.
+    pub once: Option<OnceInfo>,
+    /// Файл у дорозі.
+    pub moving: Option<MovingInfo>,
+    /// Дорогу файла закінчено.
+    pub moved: Option<MovedInfo>,
+    /// Файл для надсилання вибрано.
+    pub picked: Option<PickedInfo>,
+    /// Файл не вибрано.
+    pub not_picked: Option<FileTroubleWhy>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -399,6 +411,142 @@ pub struct MessageInfo {
     pub can_delete: bool,
     /// Копіювати заборонено.
     pub protected: bool,
+    /// Фото чи файл, який можна забрати.
+    pub media: Option<MediaInfo>,
+    /// Одноразове фото, якого ще не відкривали.
+    pub can_open: bool,
+}
+
+/// Те саме, що `kg_ipc::Media`; мініатюру вже декодовано.
+#[derive(Clone)]
+pub struct MediaInfo {
+    /// Ширина; 0 — невідома. Слова відправника: картинка може бути й іншою.
+    pub width: u32,
+    /// Висота; 0 — невідома.
+    pub height: u32,
+    /// Довжина, байтів.
+    pub size: i64,
+    /// Картинку можна показати ([`show_picture`]).
+    pub picture: bool,
+    /// Файл можна зберегти ([`save_file`]).
+    pub save: bool,
+    /// Мініатюра: ширина; 0 — її немає.
+    pub tiny_width: u32,
+    /// Мініатюра: висота.
+    pub tiny_height: u32,
+    /// Мініатюра: пікселі RGBA.
+    pub tiny: Vec<u8>,
+}
+
+/// Чия це картинка.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureKind {
+    /// Повідомлення.
+    Message,
+    /// Вибраного файла: чат і повідомлення — 0.
+    Picked,
+}
+
+/// Картинка.
+#[derive(Clone)]
+pub struct PictureInfo {
+    /// Чия.
+    pub of: PictureKind,
+    /// Чат.
+    pub chat: i64,
+    /// Повідомлення.
+    pub id: i64,
+    /// На весь екран чи для чату.
+    pub full: bool,
+    /// Ширина; 0 — картинки не буде.
+    pub width: u32,
+    /// Висота.
+    pub height: u32,
+    /// Пікселі RGBA.
+    pub rgba: Vec<u8>,
+    /// Чому картинки не буде.
+    pub trouble: Option<FileTroubleWhy>,
+}
+
+/// Одноразове фото. Пікселів тут немає: їх малює `Texture` (`app/linux/runner/once_texture.h`).
+#[derive(Clone, Copy)]
+pub struct OnceInfo {
+    /// Чат.
+    pub chat: i64,
+    /// Повідомлення.
+    pub id: i64,
+    /// `true` — кадр готовий; `false` — фото вже немає: час минув, його закрили чи не вийшло.
+    pub open: bool,
+    /// Скільки секунд лишилось; `None` — доки не закриють. Час рахує бібліотека, а не Dart.
+    pub seconds: Option<u32>,
+    /// Ширина кадру.
+    pub width: u32,
+    /// Висота.
+    pub height: u32,
+    /// Чому не вийшло.
+    pub trouble: Option<FileTroubleWhy>,
+}
+
+/// Файл зберігається чи надсилається.
+#[derive(Clone, Copy)]
+pub struct MovingInfo {
+    /// Чат.
+    pub chat: i64,
+    /// Повідомлення; 0 — вибраний файл готується до надсилання.
+    pub id: i64,
+    /// Скільки пройшло, байтів.
+    pub done: i64,
+    /// Скільки всього.
+    pub total: i64,
+}
+
+/// Дорогу файла закінчено.
+#[derive(Clone, Copy)]
+pub struct MovedInfo {
+    /// Чат.
+    pub chat: i64,
+    /// Повідомлення; 0 — вибраний файл: далі про нього каже саме повідомлення.
+    pub id: i64,
+    /// `None` — вдалося.
+    pub trouble: Option<FileTroubleWhy>,
+}
+
+/// Файл, який вибрала людина. Ні шляху, ні вмісту Dart не бачить.
+#[derive(Clone)]
+pub struct PickedInfo {
+    /// Ім'я.
+    pub name: String,
+    /// Довжина, байтів.
+    pub size: i64,
+    /// Чи схожий на фото: тоді прийде `picture` — сама картинка чи звістка, що це не фото.
+    pub picture: bool,
+}
+
+/// Те саме, що `kg_ipc::FileTrouble`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileTroubleWhy {
+    /// Людина передумала.
+    Cancelled,
+    /// Повідомлення чи файла вже немає.
+    Gone,
+    /// Чат захищено від копіювання чи прав немає.
+    Forbidden,
+    /// Немає місця.
+    NoSpace,
+    /// Завеликий.
+    TooLarge,
+    /// Порожній.
+    Empty,
+    /// Це не те, що можна прочитати.
+    Unreadable,
+    /// Змінився, поки його читали.
+    Changed,
+    /// Зайнято іншим файлом.
+    Busy,
+    /// Системного діалогу файлів немає.
+    NoDialog,
+    /// Інше.
+    Failed,
 }
 
 /// Те саме, що `kg_ipc::Reply`.
@@ -695,6 +843,83 @@ pub fn typing(chat: i64) {
     send(&kg_ipc::ToCore::Typing { chat });
 }
 
+/// Потрібна картинка повідомлення: для чату чи на весь екран. Відповідь — `picture`.
+#[frb(sync)]
+pub fn show_picture(chat: i64, id: i64, full: bool) {
+    #[cfg(target_os = "linux")]
+    crate::pictures::show(chat, id, full);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (chat, id, full);
+}
+
+/// Відкрити одноразове фото. Відповідь — `once`.
+#[frb(sync)]
+pub fn open_once(chat: i64, id: i64) {
+    file(kg_ipc::FileAsk::OpenOnce { chat, id });
+}
+
+/// Закрити одноразове фото: кадр стирається одразу.
+#[frb(sync)]
+pub fn close_once() {
+    #[cfg(target_os = "linux")]
+    crate::pictures::close_once();
+}
+
+/// Зберегти файл повідомлення: місце вибирають у системному діалозі. Відповідь — `moving` і
+/// `moved`.
+#[frb(sync)]
+pub fn save_file(chat: i64, id: i64) {
+    file(kg_ipc::FileAsk::SaveFile { chat, id });
+}
+
+/// Кинути збереження.
+#[frb(sync)]
+pub fn stop_file(chat: i64, id: i64) {
+    file(kg_ipc::FileAsk::StopFile { chat, id });
+}
+
+/// Вибрати файл для надсилання в системному діалозі. Відповідь — `picked` чи `not_picked`.
+#[frb(sync)]
+pub fn pick_file() {
+    file(kg_ipc::FileAsk::Pick);
+}
+
+/// Вибраного файла не треба, або його надсилання — спинити, доки він не став повідомленням.
+#[frb(sync)]
+pub fn unpick_file() {
+    #[cfg(target_os = "linux")]
+    crate::pictures::unpick();
+    file(kg_ipc::FileAsk::Unpick);
+}
+
+/// Надіслати вибраний файл, яким він є. `false` — підпис задовгий: ядру нічого не надіслано.
+#[frb(sync)]
+pub fn send_file(chat: i64, reply: i64, text: String) -> bool {
+    let sent = file(kg_ipc::FileAsk::SendFile {
+        chat,
+        reply,
+        text: &text,
+    });
+    #[cfg(target_os = "linux")]
+    if sent {
+        crate::pictures::unpick();
+    }
+    sent
+}
+
+/// Надіслати вибрану картинку як фото: зменшене, без координат і решти метаданих. `once` —
+/// одноразове. `false` — як у [`send_file`].
+#[frb(sync)]
+pub fn send_photo(chat: i64, reply: i64, text: String, once: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::pictures::send_photo(chat, reply, text, once);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (chat, reply, text, once);
+        false
+    }
+}
+
 /// Користувач щось зробив у вікні.
 #[frb(sync)]
 pub fn active() {
@@ -726,6 +951,10 @@ pub fn put_note(text: String) {
     send(&kg_ipc::ToCore::PutNote(&text));
     #[cfg(not(feature = "dev"))]
     drop(text);
+}
+
+fn file(ask: kg_ipc::FileAsk<'_>) -> bool {
+    send(&kg_ipc::ToCore::File(ask))
 }
 
 fn send(message: &kg_ipc::ToCore<'_>) -> bool {

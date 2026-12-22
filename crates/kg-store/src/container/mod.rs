@@ -558,15 +558,24 @@ impl<D: Device> Container<D> {
         if !self.may_alloc {
             return Err(ContainerError::NotReady.into());
         }
+        if self.media_room()? < blocks {
+            return Err(ContainerError::NoSpace.into());
+        }
+        self.map.alloc(blocks, max_extents, self.io.rng.as_mut())
+    }
+
+    /// Скільки блоків ще можна віддати під медіа.
+    ///
+    /// # Errors
+    /// [`ContainerError::Poisoned`].
+    pub fn media_room(&self) -> Result<u32, StoreError> {
+        self.check()?;
         let mut reserve = wal_base(self.map.blocks());
         for volume in &self.volumes {
             let wal = capacity(&volume.object(object_kind::WAL)?.extents);
             reserve = reserve.max(wal);
         }
-        if self.map.free_blocks() < blocks.saturating_add(reserve) {
-            return Err(ContainerError::NoSpace.into());
-        }
-        self.map.alloc(blocks, max_extents, self.io.rng.as_mut())
+        Ok(self.map.free_blocks().saturating_sub(reserve))
     }
 
     /// Пише сторінки медіа, починаючи з `first`, — уже запечатані ключем файла (FK): ключ
