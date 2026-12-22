@@ -12,7 +12,7 @@ import 'package:kilogram/src/widgets/window_layer.dart';
 import 'package:material_ui/material_ui.dart';
 
 const int _chat = 900001;
-const List<String> _emoji = <String>['🐶', '🌍', '🚀', '🎲'];
+const List<String> _emoji = <String>['🐶', '✂', '🚀', '🎲'];
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
 
 /// Фейк, що записує команди дзвінка: відповіді шле тест.
@@ -267,7 +267,7 @@ void main() {
       ),
     );
     expect(find.text('1:05'), findsOneWidget);
-    expect(find.text(_emoji.join(' ')), findsOneWidget);
+    expect(find.text('🐶 ✂\uFE0F 🚀 🎲'), findsOneWidget);
     expect(find.text(_l10n.callEmojiHint), findsOneWidget);
     expect(find.text(_l10n.callDirectNote), findsOneWidget);
     // Кнопка сама нічого не міняє: лише відповідь ядра.
@@ -306,6 +306,10 @@ void main() {
     await tester.pump();
     expect(_layer, findsNothing);
     expect(find.byType(CallButtons), findsOneWidget);
+    expect(
+      tester.getSize(find.byType(CallBar)).width,
+      tester.getSize(find.byType(KilogramApp)).width,
+    );
     await tester.tap(find.textContaining('Оля ·'));
     await tester.pump();
     expect(_layer, findsOneWidget);
@@ -420,6 +424,34 @@ void main() {
     await _emit(tester, core, const CallDirectChanged(direct: false));
     expect(tile().value, isFalse);
     expect(tile().onChanged, isNotNull);
+  });
+
+  testWidgets('warnings stay below the text and do not cover it', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(918, 498);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final _Core core = await _open(tester);
+    await _press(tester, _l10n.callVoice);
+    final Call call = _call(
+      CallStage.talking,
+      direct: true,
+      microphone: Gear.broken,
+      camera: Gear.broken,
+      speaker: false,
+    );
+    await _emit(tester, core, CallChanged(call));
+    final Finder text = find.ancestor(
+      of: find.text(_l10n.callDirectNote),
+      matching: find.byType(SingleChildScrollView),
+    );
+    expect(
+      tester.getRect(text).bottom,
+      lessThanOrEqualTo(
+        tester.getRect(find.textContaining(_l10n.callCameraBroken)).top,
+      ),
+    );
   });
 
   testWidgets('a call fits a small window with a large font', (

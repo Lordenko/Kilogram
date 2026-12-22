@@ -18,7 +18,8 @@ use crate::net::Line;
 use crate::phone::sound::{Device, Tune};
 use crate::phone::{Heard, Phone};
 
-/// Пристрій: чого хоче людина й чи він узагалі є.
+/// Пристрій: чого хоче людина й чи він узагалі є. Процес звуку каже лише про зміни, тож `broken`
+/// мікрофона живе стільки, скільки сам процес, а не до наступного натискання (`AUDIT.md` U25).
 #[derive(Clone, Copy, Default)]
 struct Wish {
     on: bool,
@@ -108,7 +109,7 @@ impl Talk {
                 self.lines.push(Line::Answer);
             }
             CallAsk::Microphone(on) if stage.is_some() => {
-                self.microphone = Wish { on, broken: false };
+                self.microphone.on = on;
                 self.changed = true;
             }
             CallAsk::Camera(on) if stage.is_some() => {
@@ -122,15 +123,11 @@ impl Talk {
 
     /// Дзвінок почала чи прийняла людина.
     const fn begin(&mut self, video: bool) {
-        self.microphone = Wish {
-            on: true,
-            broken: false,
-        };
+        self.microphone.on = true;
         self.camera = Wish {
             on: video,
             broken: false,
         };
-        self.speaker = true;
         self.their_microphone = true;
         self.their_camera = false;
     }
@@ -390,6 +387,8 @@ impl Talk {
                 Ok(phone) => {
                     self.phone = Some(phone);
                     self.pictured = false;
+                    self.speaker = true;
+                    self.microphone.broken = false;
                 }
                 // Без процесів дзвінка не буде: автомат попрощається.
                 Err(_) => return self.lines.push(Line::EngineLost),

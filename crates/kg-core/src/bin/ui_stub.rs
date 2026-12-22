@@ -184,7 +184,7 @@ fn tell_call(told: &mut UnixStream, news: CallNews) -> io::Result<()> {
     match news {
         CallNews::Shown(call) => {
             let (chat, stage, direct) = (call.chat, call.stage, call.direct);
-            let gear = (call.microphone, call.camera);
+            let gear = (call.microphone, call.camera, call.speaker);
             let theirs = (call.their_microphone, call.their_camera);
             let emoji = call.emoji.concat();
             let name = call.name;
