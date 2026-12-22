@@ -1,6 +1,10 @@
+#[path = "../../../kg-platform-linux/tests/support/fake_logind.rs"]
+mod fake_logind;
+
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -13,6 +17,8 @@ use kg_platform::PepperKind;
 use kg_platform_linux::DataDir;
 use kg_secmem::Arena;
 use kg_vault::{ARENA_CAPACITY, LinuxHost, NewPassword, Password, ServerActions, Vault};
+
+use fake_logind::{Bus, FakeLogind, STEP, lock_signal, sleep_signal, wait_readable};
 
 const CORE: &str = env!("CARGO_BIN_EXE_kilogram");
 const STUB: &str = env!("CARGO_BIN_EXE_kilogram-ui-stub");
@@ -62,6 +68,8 @@ fn command(base: &Path) -> Command {
         .env("KG_DEV_DUMPABLE", "1")
         .env("KG_DEV_FAST", "1")
         .env("KG_DEV_UI", STUB)
+        // Не справжній logind: власник, що заблокує екран посеред тесту, зламав би сценарій.
+        .env("KG_DEV_BUS", base.join("no-bus"))
         // Їх у процесі ядра бути не мусить: `AUDIT.md` D36.
         .env("OPENSSL_CONF", "/nonexistent")
         .env("LD_PRELOAD", "")
@@ -206,14 +214,15 @@ impl Stub {
         writeln!(self.to, "{line}").unwrap();
     }
 
-    /// Наступний рядок, крім прогресу; мусить починатись із `word`. Повертає решту.
+    /// Наступний рядок, крім прогресу й попереджень; мусить починатись із `word`. Повертає решту.
     fn expect(&mut self, word: &str) -> String {
         loop {
             let mut line = String::new();
             assert_ne!(self.from.read_line(&mut line).unwrap(), 0, "UI is gone");
             let line = line.trim_end_matches('\n');
             let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
-            if first == "progress" && word != "progress" {
+            // Приходять, коли схочуть.
+            if ["progress", "status"].contains(&first) && word != first {
                 continue;
             }
             assert_eq!(first, word, "{line}");
@@ -278,13 +287,14 @@ fn lock(core: &Core, mut session: Stub) -> Stub {
 type Scenario = fn(&Path);
 
 pub fn main() {
-    let scenarios: [(&str, Scenario); 6] = [
+    let scenarios: [(&str, Scenario); 7] = [
         ("session", session),
         ("duress", duress),
         ("crashes", crashes),
         ("broken", broken),
         ("damaged", damaged),
         ("other-build", other_build),
+        ("triggers", triggers),
     ];
     // Разом: кожен сценарій має своє ядро, каталог і сокет.
     let running = scenarios.map(|(name, scenario)| {
@@ -298,7 +308,7 @@ pub fn main() {
         })
     });
     let passed = running.map(|thread| thread.join().unwrap());
-    assert_eq!(passed, [true; 6]);
+    assert_eq!(passed, [true; 7]);
 }
 
 /// Сховище з паролем-примусом і без резервного профілю.
@@ -431,6 +441,118 @@ fn other_build(base: &Path) {
     );
 }
 
+/// `kilogram --panic` із тим самим каталогом даних: код виходу й stderr.
+fn panic_command(base: &Path, argument: &str) -> (Option<i32>, String) {
+    let output = command(base).arg(argument).output().unwrap();
+    let message = String::from_utf8(output.stderr).unwrap();
+    (output.status.code(), message)
+}
+
+/// Усе, що блокує профіль без участі UI. Хвилини тут — секунди.
+fn triggers(base: &Path) {
+    let begin = Instant::now();
+    let done = |what: &str| println!("{:>7.2?}  {what}", begin.elapsed());
+    vault_with_duress(base);
+    assert_eq!(
+        panic_command(base, "--panic"),
+        (Some(1), "kilogram: is not running\n".into())
+    );
+    assert_eq!(panic_command(base, "--panik").0, Some(2));
+
+    let bus = Bus::start("core");
+    let mut logind = FakeLogind::start(&bus.socket);
+    let mut command = command(base);
+    command
+        .env("KG_DEV_BUS", &bus.socket)
+        .env("KG_DEV_HASTE", "1");
+    let core = Core::start_as(base, command);
+    let locked = || {
+        let mut screen = core.ui();
+        screen.expect("locked");
+        screen
+    };
+    let inhibitor = logind.inhibitors.recv_timeout(STEP).unwrap();
+
+    let mut session = unlock(&core, locked(), 0);
+    while session.expect("status") != "false false" {}
+    session.expect("note");
+    session.say("set 2");
+    assert_eq!(session.expect("settings"), "false false false 2");
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(500));
+        session.say("active");
+    }
+    let quiet = Instant::now();
+    session.say("note still open");
+    assert_eq!(session.expect("note"), "still open");
+    let screen = locked();
+    let took = quiet.elapsed();
+    assert!(
+        took > Duration::from_millis(1900) && took < Duration::from_secs(6),
+        "{took:?}"
+    );
+    session.assert_dead();
+    done("an idle UI is locked, an active one is not");
+
+    let mut session = unlock(&core, screen, 0);
+    session.expect("note");
+    session.say("blurred");
+    session.say("set blur 60");
+    assert_eq!(session.expect("settings"), "false false true 60");
+    // Довший час діє одразу, а не після наступної дії: зі старим «2» профіль уже закрився б.
+    std::thread::sleep(Duration::from_millis(2600));
+    session.say("blurred");
+    let screen = locked();
+    session.assert_dead();
+    done("losing focus locks only when asked to");
+
+    let session = unlock(&core, screen, 0);
+    logind.emit(lock_signal());
+    let screen = locked();
+    session.assert_dead();
+    done("a locked system session locks");
+
+    let mut session = unlock(&core, screen, 0);
+    session.expect("note");
+    session.say(&format!("note {}", long_note()));
+    session.expect("note");
+    logind.emit(sleep_signal(true));
+    assert!(wait_readable(inhibitor.as_fd(), STEP), "sleep is held");
+    // Саме в цю мить система має право заснути разом із пам'яттю.
+    core.assert_clean("falling asleep");
+    let screen = locked();
+    session.assert_dead();
+    logind.emit(sleep_signal(false));
+    logind.inhibitors.recv_timeout(STEP).unwrap();
+    done("sleep waits until the profile is closed");
+
+    let session = unlock(&core, screen, 0);
+    logind.stop();
+    let screen = locked();
+    session.assert_dead();
+    let mut session = unlock(&core, screen, 0);
+    assert_eq!(session.expect("status"), "true true");
+    session.expect("note");
+    let _again = FakeLogind::start(&bus.socket);
+    while session.expect("status") != "false false" {}
+    done("losing logind locks, warns and reconnects");
+
+    let before = image(core.pid());
+    assert_eq!(panic_command(base, "--panic"), (Some(0), String::new()));
+    let screen = locked();
+    session.assert_dead();
+    assert_ne!(image(core.pid()), before, "the core kept its image");
+    let mut session = unlock(&core, screen, 0);
+    session.say("set panic-erases");
+    assert_eq!(session.expect("note"), long_note());
+    session.expect("settings");
+    assert_eq!(panic_command(base, "--panic").0, Some(0));
+    core.ui().expect("setup");
+    session.assert_dead();
+    assert_eq!(files(base), [".lock"], "panic left files");
+    done("panic locks strictly, or erases when asked to");
+}
+
 fn session(base: &Path) {
     let begin = Instant::now();
     let done = |what: &str| println!("{:>7.2?}  {what}", begin.elapsed());
@@ -505,12 +627,12 @@ fn session(base: &Path) {
     session.say(&format!("note {}", long_note()));
     session.expect("note");
     // Два перемикачі поспіль: відповідь каже про останній вибір, хоч би скільки їх було.
-    session.say("strict");
-    session.say("panic-erases");
-    while session.expect("settings") != "true true" {}
+    session.say("set strict");
+    session.say("set strict panic-erases 30");
+    while session.expect("settings") != "true true false 30" {}
     // Зламаний UI сипле завданнями: блокування не мусить чекати за ними в черзі.
     for _ in 0..20_000 {
-        session.say("strict");
+        session.say("set strict");
     }
     let before = image(core.pid());
     let asked = Instant::now();

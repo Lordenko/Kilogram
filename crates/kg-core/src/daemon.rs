@@ -8,7 +8,7 @@ use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use kg_ipc::{BUILD, Refusal, Status, ToCore, ToUi};
+use kg_ipc::{BUILD, LockPrefs, Refusal, Status, ToCore, ToUi};
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
 use kg_secmem::Arena;
@@ -22,6 +22,7 @@ use rustix::io::Errno;
 use crate::keeper::{Keeper, Report, Task, Welcome, refusal};
 use crate::process::Fatal;
 use crate::ui::{Body, Lost, Ui};
+use crate::watch::Watch;
 
 /// Скільки UI має на привітання: холодний старт Flutter — близько секунди.
 const GREETING: Duration = Duration::from_secs(10);
@@ -64,10 +65,12 @@ enum Busy {
 
 pub(crate) struct Daemon {
     signals: Signals,
+    watch: Watch,
     arena: Arena,
     keeper: Keeper,
     program: PathBuf,
-    status: Status,
+    /// Попередження, які показує UI. Частина їх міняється: [`Self::status`].
+    told: Status,
     free: u64,
     machine: Machine,
     ui: Option<Ui>,
@@ -84,6 +87,8 @@ pub(crate) struct Daemon {
     wanted: Option<LockSettings>,
     /// Чи ще не показано власникові невдалі спроби.
     unseen: bool,
+    /// Коли заблокувати відкритий профіль, якщо UI мовчатиме.
+    idle_at: Option<Instant>,
     wait_until: Option<Instant>,
     crashes: u32,
     respawn_at: Option<Instant>,
@@ -118,10 +123,11 @@ impl Daemon {
         let (machine, actions) = Machine::new(exists);
         let mut daemon = Self {
             signals,
+            watch: Watch::start()?,
             arena,
             keeper: Keeper::start(vault)?,
             program,
-            status,
+            told: status,
             free,
             machine,
             ui: None,
@@ -132,6 +138,7 @@ impl Daemon {
             asked: false,
             wanted: None,
             unseen: false,
+            idle_at: None,
             wait_until: after(wait),
             crashes: 0,
             respawn_at: None,
@@ -177,7 +184,14 @@ impl Daemon {
         while let Some(notice) = self.signals.read()? {
             match notice {
                 Notice::Exit => self.exit()?,
+                Notice::Panic => self.step(Event::Lock(LockTrigger::Panic))?,
             }
+        }
+        while let Some(trigger) = self.watch.next()? {
+            self.step(Event::Lock(trigger))?;
+        }
+        if past(self.idle_at) {
+            self.step(Event::Lock(LockTrigger::Idle))?;
         }
         while let Some(report) = self.keeper.next()? {
             self.report(report)?;
@@ -188,6 +202,10 @@ impl Daemon {
             self.stuck = self.machine.is_settled();
         }
         self.serve_ui()?;
+        if self.machine.is_settled() {
+            self.watch.settled();
+        }
+        self.tell_status()?;
         self.killed.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
         self.keep_ui()
     }
@@ -216,6 +234,8 @@ impl Daemon {
             PollFd::from_borrowed_fd(self.signals.as_fd(), PollFlags::IN),
             PollFd::from_borrowed_fd(self.keeper.ready(), PollFlags::IN),
         ];
+        let watched = self.watch.fds();
+        fds.extend(watched.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
         let respawn = self.respawn_at.filter(|_| self.may_show());
         let abandon = self.exit_by.filter(|_| self.busy == Some(Busy::Creating));
         let mut greeting = None;
@@ -233,7 +253,14 @@ impl Daemon {
         for child in &self.killed {
             fds.push(PollFd::from_borrowed_fd(child.pidfd(), PollFlags::IN));
         }
-        let deadlines = [respawn, abandon, greeting, self.close_by];
+        let deadlines = [
+            respawn,
+            abandon,
+            greeting,
+            self.close_by,
+            self.idle_at,
+            self.watch.deadline(),
+        ];
         let nearest = deadlines.into_iter().flatten().min();
         let timeout = nearest.map(|d| timespec(d.duration_since(Instant::now())));
         match poll(&mut fds, timeout.as_ref()) {
@@ -256,6 +283,7 @@ impl Daemon {
                 Action::KillUi => self.kill_ui(),
                 Action::Open => self.keeper.send(Task::Open)?,
                 Action::CloseStore => {
+                    self.idle_at = None;
                     // Перемкнули й одразу заблокували: вибір мусить пережити блокування.
                     if let Some(wanted) = self.wanted.take() {
                         self.keeper.send(Task::SetLock(wanted))?;
@@ -296,6 +324,7 @@ impl Daemon {
                 self.unseen = true;
                 let settings = welcome.settings;
                 self.session = Some(welcome);
+                self.idle_at = idle(settings);
                 self.step(Event::Opened(settings))
             }
             Report::OpenFailed(why) => {
@@ -318,16 +347,15 @@ impl Daemon {
                     return Ok(());
                 };
                 session.settings = saved.unwrap_or(session.settings);
-                let LockSettings { mode, panic_erases } = session.settings;
+                let settings = session.settings;
                 self.save_wanted()?;
                 if self.asked {
                     return Ok(());
                 }
-                self.step(Event::Settings(LockSettings { mode, panic_erases }))?;
-                self.tell(&ToUi::LockSettings {
-                    strict: mode == LockMode::Strict,
-                    panic_erases,
-                })
+                // Доти діяло коротше зі старого й нового часу, а профіль міг уже й закритись.
+                self.idle_at = self.idle_at.and_then(|_| idle(settings));
+                self.step(Event::Settings(settings))?;
+                self.tell(&ToUi::LockSettings(prefs(settings)))
             }
             Report::Closed => {
                 self.session = None;
@@ -497,19 +525,14 @@ impl Daemon {
             }
             Ok(ToCore::Lock) => self.step(Event::Lock(LockTrigger::User)),
             Ok(ToCore::Bye) => self.exit(),
-            Ok(ToCore::SetLock {
-                strict,
-                panic_erases,
-            }) if self.screen == Screen::Session => {
-                let mode = if strict {
-                    LockMode::Strict
-                } else {
-                    LockMode::Online
+            Ok(ToCore::SetLock(prefs)) if self.screen == Screen::Session => {
+                let Some(wanted) = settings(prefs) else {
+                    return self.ui_lost();
                 };
-                let wanted = LockSettings { mode, panic_erases };
                 // Поки не записано, діє суворіше: тригер може прийти раніше за диск.
                 if let Some(session) = &self.session {
                     let now = session.settings.stricter(wanted);
+                    self.idle_at = idle(now);
                     self.step(Event::Settings(now))?;
                 }
                 self.wanted = Some(wanted);
@@ -519,6 +542,15 @@ impl Daemon {
             Ok(ToCore::Seen) if self.screen == Screen::Session && self.unseen => {
                 self.unseen = false;
                 self.keeper.send(Task::FailuresSeen)
+            }
+            // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
+            Ok(ToCore::Active) => {
+                let open = self.session.as_ref().filter(|_| self.idle_at.is_some());
+                self.idle_at = open.and_then(|session| idle(session.settings));
+                Ok(())
+            }
+            Ok(ToCore::Blurred) if self.session.as_ref().is_some_and(|s| s.settings.on_blur) => {
+                self.step(Event::Lock(LockTrigger::Backgrounded))
             }
             #[cfg(feature = "dev")]
             Ok(ToCore::PutNote(text)) if self.screen == Screen::Session && !self.asked => {
@@ -534,6 +566,7 @@ impl Daemon {
         if let Some(ui) = &mut self.ui {
             ui.greeted = true;
         }
+        self.told = self.status();
         let first = match (self.screen, &self.session) {
             (Screen::Setup, _) => ToUi::Setup {
                 min_chars: u32::try_from(MIN_CHARS_WITHOUT_PEPPER).unwrap_or(u32::MAX),
@@ -543,9 +576,8 @@ impl Daemon {
             (Screen::Session, Some(session)) => ToUi::Session {
                 failed_before: session.failed_before,
                 erase_after_lost: session.erase_after_lost,
-                strict: session.settings.mode == LockMode::Strict,
-                panic_erases: session.settings.panic_erases,
-                status: self.status,
+                lock: prefs(session.settings),
+                status: self.told,
             },
             _ => ToUi::Locked {
                 wait_ms: self.wait_ms(),
@@ -559,6 +591,25 @@ impl Daemon {
             self.tell(&ToUi::Note(note))?;
         }
         Ok(())
+    }
+
+    /// Що з попереджень правда зараз.
+    fn status(&self) -> Status {
+        Status {
+            lock_unseen: !self.watch.sees_lock(),
+            sleep_unheld: !self.watch.holds_sleep(),
+            ..self.told
+        }
+    }
+
+    /// Стеження за ОС з'являється й зникає, поки профіль відкрито: попередження мусить іти слідом.
+    fn tell_status(&mut self) -> Result<(), Fatal> {
+        let status = self.status();
+        if status == self.told || self.screen != Screen::Session {
+            return Ok(());
+        }
+        self.told = status;
+        self.tell(&ToUi::Status(status))
     }
 
     fn refuse(&mut self, why: Refusal) -> Result<(), Fatal> {
@@ -596,6 +647,42 @@ fn unfinished(dir: &DataDir) -> u64 {
         .and_then(|f| f.metadata().ok())
         .map_or(0, |m| m.blocks());
     blocks.saturating_mul(512)
+}
+
+fn prefs(settings: LockSettings) -> LockPrefs {
+    LockPrefs {
+        strict: settings.mode == LockMode::Strict,
+        panic_erases: settings.panic_erases,
+        on_blur: settings.on_blur,
+        idle_minutes: settings.idle_minutes,
+    }
+}
+
+/// `None` — такого часу застосунок не пропонує.
+fn settings(prefs: LockPrefs) -> Option<LockSettings> {
+    let mode = if prefs.strict {
+        LockMode::Strict
+    } else {
+        LockMode::Online
+    };
+    let fits = LockSettings::IDLE.contains(&prefs.idle_minutes);
+    fits.then_some(LockSettings {
+        mode,
+        panic_erases: prefs.panic_erases,
+        on_blur: prefs.on_blur,
+        idle_minutes: prefs.idle_minutes,
+    })
+}
+
+/// Коли профіль заблокується, якщо відтепер нічого не робити. Сну цей годинник не рахує: про сон
+/// каже [`Watch`].
+fn idle(settings: LockSettings) -> Option<Instant> {
+    let minutes = u64::from(settings.idle_minutes);
+    #[cfg(feature = "dev")]
+    if std::env::var_os(crate::process::dev::HASTE).is_some() {
+        return after(Duration::from_secs(minutes));
+    }
+    after(Duration::from_secs(minutes * 60))
 }
 
 fn after(pause: Duration) -> Option<Instant> {

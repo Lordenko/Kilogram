@@ -26,6 +26,8 @@ const LOCK: u16 = 4;
 const BYE: u16 = 5;
 const SET_LOCK: u16 = 6;
 const SEEN: u16 = 7;
+const ACTIVE: u16 = 8;
+const BLURRED: u16 = 9;
 #[cfg(feature = "dev")]
 const PUT_NOTE: u16 = 0x7f;
 
@@ -36,6 +38,7 @@ const SESSION: u16 = 0x103;
 const PROGRESS: u16 = 0x104;
 const REFUSED: u16 = 0x105;
 const LOCK_SETTINGS: u16 = 0x106;
+const STATUS: u16 = 0x107;
 #[cfg(feature = "dev")]
 const NOTE: u16 = 0x17f;
 
@@ -64,14 +67,14 @@ pub enum ToCore<'a> {
     /// Вікно закрито.
     Bye,
     /// Налаштування блокування. Відповідь — [`ToUi::LockSettings`].
-    SetLock {
-        /// Суворий режим замість онлайн.
-        strict: bool,
-        /// Паніка стирає все.
-        panic_erases: bool,
-    },
+    SetLock(LockPrefs),
     /// Власникові показано, скільки спроб не вдалося ([`ToUi::Session`]).
     Seen,
+    /// Користувач щось робить у вікні. Тиша — і таймер ядра блокує профіль: завислий UI його не
+    /// спинить.
+    Active,
+    /// Вікно втратило фокус чи згорнуте. Чи блокувати — вирішує ядро.
+    Blurred,
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
@@ -115,6 +118,41 @@ const REFUSALS: [Refusal; 10] = [
     Refusal::Failed,
 ];
 
+/// Налаштування блокування профілю.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockPrefs {
+    /// Суворий режим замість онлайн.
+    pub strict: bool,
+    /// Паніка стирає все.
+    pub panic_erases: bool,
+    /// Блокувати, щойно вікно втратило фокус.
+    pub on_blur: bool,
+    /// Хвилин без дій до блокування. Межі звіряє ядро.
+    pub idle_minutes: u8,
+}
+
+impl LockPrefs {
+    const LEN: usize = 4;
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
+        Ok(Self {
+            strict: r.bool()?,
+            panic_erases: r.bool()?,
+            on_blur: r.bool()?,
+            idle_minutes: r.u8()?,
+        })
+    }
+
+    const fn bytes(self) -> [u8; Self::LEN] {
+        [
+            self.strict as u8,
+            self.panic_erases as u8,
+            self.on_blur as u8,
+            self.idle_minutes,
+        ]
+    }
+}
+
 /// Попередження для налаштувань: що на цьому пристрої слабше, ніж мало б бути.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status {
@@ -124,6 +162,40 @@ pub struct Status {
     pub weaker_memory: bool,
     /// У каталоги над даними може писати група.
     pub shared_parent: bool,
+    /// Ядро ОС обмежує UI-процес менше, ніж мало б (`AUDIT.md` S50).
+    pub weaker_sandbox: bool,
+    /// Про блокування екрана ніхто не скаже: ні logind, ні композитор.
+    pub lock_unseen: bool,
+    /// Сон не чекає на блокування: ключі сплять разом із пам'яттю, а Kilogram помітить це, лише
+    /// прокинувшись.
+    pub sleep_unheld: bool,
+}
+
+impl Status {
+    const LEN: usize = 6;
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
+        Ok(Self {
+            replaceable: r.bool()?,
+            weaker_memory: r.bool()?,
+            shared_parent: r.bool()?,
+            weaker_sandbox: r.bool()?,
+            lock_unseen: r.bool()?,
+            sleep_unheld: r.bool()?,
+        })
+    }
+
+    fn bytes(self) -> [u8; Self::LEN] {
+        [
+            self.replaceable,
+            self.weaker_memory,
+            self.shared_parent,
+            self.weaker_sandbox,
+            self.lock_unseen,
+            self.sleep_unheld,
+        ]
+        .map(u8::from)
+    }
 }
 
 /// Від ядра до UI. Перше повідомлення каже, який екран показувати, і в цьому процесі він не
@@ -150,10 +222,8 @@ pub enum ToUi {
         failed_before: u32,
         /// Налаштування «стерти після N» могло зникнути.
         erase_after_lost: bool,
-        /// Суворий режим блокування.
-        strict: bool,
-        /// Паніка стирає все.
-        panic_erases: bool,
+        /// Налаштування блокування.
+        lock: LockPrefs,
         /// Попередження.
         status: Status,
     },
@@ -173,12 +243,9 @@ pub enum ToUi {
     },
     /// Налаштування блокування, які діють насправді: відповідь на [`ToCore::SetLock`], вдалий чи
     /// ні. Без неї людина вірила б у суворий режим, якого немає.
-    LockSettings {
-        /// Суворий режим замість онлайн.
-        strict: bool,
-        /// Паніка стирає все.
-        panic_erases: bool,
-    },
+    LockSettings(LockPrefs),
+    /// Попередження змінились, поки профіль відкрито.
+    Status(Status),
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
     Note(String),
@@ -205,8 +272,10 @@ impl<'a> ToCore<'a> {
             Self::Unlock { .. } => UNLOCK,
             Self::Lock => LOCK,
             Self::Bye => BYE,
-            Self::SetLock { .. } => SET_LOCK,
+            Self::SetLock(_) => SET_LOCK,
             Self::Seen => SEEN,
+            Self::Active => ACTIVE,
+            Self::Blurred => BLURRED,
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
         }
@@ -219,8 +288,8 @@ impl<'a> ToCore<'a> {
             HELLO => Some(8),
             CREATE => Some(SECRET_BODY_MAX),
             UNLOCK => Some(PASSWORD_MAX),
-            LOCK | BYE | SEEN => Some(0),
-            SET_LOCK => Some(2),
+            LOCK | BYE | SEEN | ACTIVE | BLURRED => Some(0),
+            SET_LOCK => Some(LockPrefs::LEN),
             #[cfg(feature = "dev")]
             PUT_NOTE => Some(NOTE_MAX),
             _ => None,
@@ -253,11 +322,10 @@ impl<'a> ToCore<'a> {
             },
             LOCK => Self::Lock,
             BYE => Self::Bye,
-            SET_LOCK => Self::SetLock {
-                strict: r.bool()?,
-                panic_erases: r.bool()?,
-            },
+            SET_LOCK => Self::SetLock(LockPrefs::read(&mut r)?),
             SEEN => Self::Seen,
+            ACTIVE => Self::Active,
+            BLURRED => Self::Blurred,
             #[cfg(feature = "dev")]
             PUT_NOTE => Self::PutNote(r.text()?),
             _ => return Err(WireError::Kind),
@@ -276,21 +344,18 @@ impl<'a> ToCore<'a> {
             Self::Hello { build } => (build.to_le_bytes(), ""),
             Self::Create { gib, password } => (u64::from(gib).to_le_bytes(), password),
             Self::Unlock { password } => ([0; 8], password),
-            Self::SetLock {
-                strict,
-                panic_erases,
-            } => (
-                [u8::from(strict), u8::from(panic_erases), 0, 0, 0, 0, 0, 0],
-                "",
-            ),
-            Self::Lock | Self::Bye | Self::Seen => ([0; 8], ""),
+            Self::SetLock(prefs) => {
+                let [a, b, c, d] = prefs.bytes();
+                ([a, b, c, d, 0, 0, 0, 0], "")
+            }
+            Self::Lock | Self::Bye | Self::Seen | Self::Active | Self::Blurred => ([0; 8], ""),
             #[cfg(feature = "dev")]
             Self::PutNote(text) => ([0; 8], text),
         };
         let fixed = match self {
             Self::Hello { .. } => 8,
             Self::Create { .. } => 4,
-            Self::SetLock { .. } => 2,
+            Self::SetLock(_) => LockPrefs::LEN,
             _ => 0,
         };
         let numbers = number.get(..fixed).unwrap_or_default();
@@ -310,7 +375,8 @@ impl ToUi {
             Self::Session { .. } => SESSION,
             Self::Progress { .. } => PROGRESS,
             Self::Refused { .. } => REFUSED,
-            Self::LockSettings { .. } => LOCK_SETTINGS,
+            Self::LockSettings(_) => LOCK_SETTINGS,
+            Self::Status(_) => STATUS,
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
         }
@@ -322,10 +388,11 @@ impl ToUi {
         match kind {
             SETUP => Some(8 + 4 * SIZES_MAX),
             LOCKED => Some(4),
-            SESSION => Some(10),
+            SESSION => Some(5 + LockPrefs::LEN + Status::LEN),
             PROGRESS => Some(8),
             REFUSED => Some(5),
-            LOCK_SETTINGS => Some(2),
+            LOCK_SETTINGS => Some(LockPrefs::LEN),
+            STATUS => Some(Status::LEN),
             #[cfg(feature = "dev")]
             NOTE => Some(NOTE_MAX),
             _ => None,
@@ -351,13 +418,8 @@ impl ToUi {
             SESSION => Self::Session {
                 failed_before: r.u32()?,
                 erase_after_lost: r.bool()?,
-                strict: r.bool()?,
-                panic_erases: r.bool()?,
-                status: Status {
-                    replaceable: r.bool()?,
-                    weaker_memory: r.bool()?,
-                    shared_parent: r.bool()?,
-                },
+                lock: LockPrefs::read(&mut r)?,
+                status: Status::read(&mut r)?,
             },
             PROGRESS => Self::Progress {
                 done: r.u32()?,
@@ -367,10 +429,8 @@ impl ToUi {
                 why: *REFUSALS.get(usize::from(r.u8()?)).ok_or(WireError::Value)?,
                 wait_ms: r.u32()?,
             },
-            LOCK_SETTINGS => Self::LockSettings {
-                strict: r.bool()?,
-                panic_erases: r.bool()?,
-            },
+            LOCK_SETTINGS => Self::LockSettings(LockPrefs::read(&mut r)?),
+            STATUS => Self::Status(Status::read(&mut r)?),
             #[cfg(feature = "dev")]
             NOTE => Self::Note(r.text()?.to_owned()),
             _ => return Err(WireError::Kind),
@@ -400,22 +460,13 @@ impl ToUi {
             Self::Session {
                 failed_before,
                 erase_after_lost,
-                strict,
-                panic_erases,
+                lock,
                 status,
             } => {
                 number(*failed_before);
-                body.extend(
-                    [
-                        *erase_after_lost,
-                        *strict,
-                        *panic_erases,
-                        status.replaceable,
-                        status.weaker_memory,
-                        status.shared_parent,
-                    ]
-                    .map(u8::from),
-                );
+                body.push(u8::from(*erase_after_lost));
+                body.extend(lock.bytes());
+                body.extend(status.bytes());
             }
             Self::Progress { done, total } => {
                 number(*done);
@@ -427,10 +478,8 @@ impl ToUi {
                 body.push(code.ok_or(WireError::Value)?);
                 body.extend_from_slice(&wait_ms.to_le_bytes());
             }
-            Self::LockSettings {
-                strict,
-                panic_erases,
-            } => body.extend([*strict, *panic_erases].map(u8::from)),
+            Self::LockSettings(prefs) => body.extend(prefs.bytes()),
+            Self::Status(status) => body.extend(status.bytes()),
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
         }
@@ -458,6 +507,22 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
 
+    // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
+    const PREFS: LockPrefs = LockPrefs {
+        strict: true,
+        panic_erases: false,
+        on_blur: true,
+        idle_minutes: 15,
+    };
+    const WARNINGS: Status = Status {
+        replaceable: true,
+        weaker_memory: false,
+        shared_parent: true,
+        weaker_sandbox: false,
+        lock_unseen: true,
+        sleep_unheld: false,
+    };
+
     fn to_core() -> Vec<ToCore<'static>> {
         vec![
             ToCore::Hello {
@@ -470,10 +535,10 @@ mod tests {
             ToCore::Unlock { password: "" },
             ToCore::Lock,
             ToCore::Bye,
-            ToCore::SetLock {
-                strict: true,
-                panic_erases: false,
-            },
+            ToCore::SetLock(PREFS),
+            ToCore::Seen,
+            ToCore::Active,
+            ToCore::Blurred,
             #[cfg(feature = "dev")]
             ToCore::PutNote("нотатка"),
         ]
@@ -490,14 +555,11 @@ mod tests {
             ToUi::Session {
                 failed_before: 3,
                 erase_after_lost: true,
-                strict: false,
-                panic_erases: true,
-                status: Status {
-                    replaceable: true,
-                    weaker_memory: false,
-                    shared_parent: true,
-                },
+                lock: PREFS,
+                status: WARNINGS,
             },
+            ToUi::LockSettings(PREFS),
+            ToUi::Status(WARNINGS),
             ToUi::Progress { done: 1, total: 4 },
             #[cfg(feature = "dev")]
             ToUi::Note("нотатка".into()),
@@ -533,7 +595,11 @@ mod tests {
     fn extra_missing_and_unknown_bytes_are_refused() {
         assert_eq!(ToCore::decode(LOCK, &[0]), Err(WireError::Length));
         assert_eq!(ToCore::decode(HELLO, &[0; 7]), Err(WireError::Length));
-        assert_eq!(ToCore::decode(SET_LOCK, &[2, 0]), Err(WireError::Value));
+        assert_eq!(
+            ToCore::decode(SET_LOCK, &[2, 0, 0, 5]),
+            Err(WireError::Value)
+        );
+        assert_eq!(ToCore::decode(SET_LOCK, &[1, 0]), Err(WireError::Length));
         assert_eq!(ToCore::decode(UNLOCK, &[0xff]), Err(WireError::Text));
         assert_eq!(ToUi::decode(REFUSED, &[10; 5]), Err(WireError::Value));
         assert_eq!(ToUi::decode(SETUP, &[0; 9]), Err(WireError::Length));

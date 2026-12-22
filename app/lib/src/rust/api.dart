@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -25,6 +25,16 @@ bool unlock({required String password}) =>
 
 /// Власникові показано, скільки спроб не вдалося: наступний вхід про них уже не скаже.
 void seen() => RustLib.instance.api.crateApiSeen();
+
+/// Змінити налаштування блокування. Відповідь — `lock_settings`.
+void setLock({required LockSettingsInfo settings}) =>
+    RustLib.instance.api.crateApiSetLock(settings: settings);
+
+/// Користувач щось зробив у вікні.
+void active() => RustLib.instance.api.crateApiActive();
+
+/// Вікно втратило фокус чи згорнуте.
+void blurred() => RustLib.instance.api.crateApiBlurred();
 
 /// Заблокувати зараз.
 void lock() => RustLib.instance.api.crateApiLock();
@@ -53,6 +63,12 @@ class FromCore {
   /// Ядро відмовило.
   final RefusedInfo? refused;
 
+  /// Налаштування блокування, які діють тепер.
+  final LockSettingsInfo? lockSettings;
+
+  /// Попередження змінились.
+  final WarningsInfo? warnings;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -62,6 +78,8 @@ class FromCore {
     this.session,
     this.progress,
     this.refused,
+    this.lockSettings,
+    this.warnings,
     this.note,
   });
 
@@ -72,6 +90,8 @@ class FromCore {
       session.hashCode ^
       progress.hashCode ^
       refused.hashCode ^
+      lockSettings.hashCode ^
+      warnings.hashCode ^
       note.hashCode;
 
   @override
@@ -84,6 +104,8 @@ class FromCore {
           session == other.session &&
           progress == other.progress &&
           refused == other.refused &&
+          lockSettings == other.lockSettings &&
+          warnings == other.warnings &&
           note == other.note;
 }
 
@@ -103,6 +125,45 @@ class LockInfo {
       other is LockInfo &&
           runtimeType == other.runtimeType &&
           waitMs == other.waitMs;
+}
+
+/// Те саме, що `kg_ipc::LockPrefs`.
+class LockSettingsInfo {
+  /// Суворий режим замість онлайн.
+  final bool strict;
+
+  /// Паніка стирає все.
+  final bool panicErases;
+
+  /// Блокувати, щойно вікно втратило фокус.
+  final bool onBlur;
+
+  /// Хвилин без дій до блокування.
+  final int idleMinutes;
+
+  const LockSettingsInfo({
+    required this.strict,
+    required this.panicErases,
+    required this.onBlur,
+    required this.idleMinutes,
+  });
+
+  @override
+  int get hashCode =>
+      strict.hashCode ^
+      panicErases.hashCode ^
+      onBlur.hashCode ^
+      idleMinutes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LockSettingsInfo &&
+          runtimeType == other.runtimeType &&
+          strict == other.strict &&
+          panicErases == other.panicErases &&
+          onBlur == other.onBlur &&
+          idleMinutes == other.idleMinutes;
 }
 
 /// Скільки сховища створено.
@@ -187,17 +248,38 @@ class SessionInfo {
   /// Невдалих спроб до цього входу.
   final int failedBefore;
 
-  const SessionInfo({required this.failedBefore});
+  /// Налаштування «стерти після N» могло зникнути.
+  final bool eraseAfterLost;
+
+  /// Налаштування блокування.
+  final LockSettingsInfo lock;
+
+  /// Попередження.
+  final WarningsInfo warnings;
+
+  const SessionInfo({
+    required this.failedBefore,
+    required this.eraseAfterLost,
+    required this.lock,
+    required this.warnings,
+  });
 
   @override
-  int get hashCode => failedBefore.hashCode;
+  int get hashCode =>
+      failedBefore.hashCode ^
+      eraseAfterLost.hashCode ^
+      lock.hashCode ^
+      warnings.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is SessionInfo &&
           runtimeType == other.runtimeType &&
-          failedBefore == other.failedBefore;
+          failedBefore == other.failedBefore &&
+          eraseAfterLost == other.eraseAfterLost &&
+          lock == other.lock &&
+          warnings == other.warnings;
 }
 
 /// Екран створення.
@@ -228,4 +310,55 @@ class SetupInfo {
           minChars == other.minChars &&
           suggested == other.suggested &&
           sizes == other.sizes;
+}
+
+/// Те саме, що `kg_ipc::Status`: що на цьому пристрої слабше, ніж мало б бути.
+class WarningsInfo {
+  /// Файли застосунку може підмінити користувач без прав адміністратора.
+  final bool replaceable;
+
+  /// Ключі — у слабше захищеній пам'яті.
+  final bool weakerMemory;
+
+  /// У каталоги над даними може писати група.
+  final bool sharedParent;
+
+  /// Ядро ОС обмежує цей процес менше, ніж мало б.
+  final bool weakerSandbox;
+
+  /// Про блокування екрана ніхто не скаже.
+  final bool lockUnseen;
+
+  /// Сон не чекає на блокування.
+  final bool sleepUnheld;
+
+  const WarningsInfo({
+    required this.replaceable,
+    required this.weakerMemory,
+    required this.sharedParent,
+    required this.weakerSandbox,
+    required this.lockUnseen,
+    required this.sleepUnheld,
+  });
+
+  @override
+  int get hashCode =>
+      replaceable.hashCode ^
+      weakerMemory.hashCode ^
+      sharedParent.hashCode ^
+      weakerSandbox.hashCode ^
+      lockUnseen.hashCode ^
+      sleepUnheld.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WarningsInfo &&
+          runtimeType == other.runtimeType &&
+          replaceable == other.replaceable &&
+          weakerMemory == other.weakerMemory &&
+          sharedParent == other.sharedParent &&
+          weakerSandbox == other.weakerSandbox &&
+          lockUnseen == other.lockUnseen &&
+          sleepUnheld == other.sleepUnheld;
 }

@@ -1,9 +1,84 @@
 //! Час від завантаження системи — для затримки спроб пароля. Не залежить від переведення годинника
-//! й рахує сон; `boot_id` відрізняє одне завантаження від іншого.
+//! й рахує сон; `boot_id` відрізняє одне завантаження від іншого. Тут же — [`SleepWatch`]: сон,
+//! про який logind не сказав.
 
 use std::fs;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::time::Duration;
 
 use kg_platform::BootTime;
+use rustix::io::Errno;
+use rustix::time::{
+    ClockId, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, clock_gettime,
+    timerfd_create, timerfd_settime,
+};
+
+/// Стільки годинники розходяться лише уві сні.
+const SLEPT: Duration = Duration::from_millis(500);
+
+/// Помічає сон після пробудження: `BOOTTIME` його рахує, а `MONOTONIC` — ні. Запасний шлях для
+/// системи без logind і для сигналу, що загубився в черзі (`AUDIT.md` D33).
+///
+/// Дескриптор — таймер, який ОС скасовує, коли годинник стрибає, зокрема після сну: він будить
+/// цикл ядра одразу, а не з наступною подією.
+#[derive(Debug)]
+pub struct SleepWatch {
+    timer: OwnedFd,
+    asleep: Duration,
+}
+
+impl SleepWatch {
+    /// Починає стежити.
+    pub fn new() -> std::io::Result<Self> {
+        let flags = TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK;
+        let watch = Self {
+            timer: timerfd_create(TimerfdClockId::Realtime, flags)?,
+            asleep: asleep(),
+        };
+        watch.arm()?;
+        Ok(watch)
+    }
+
+    /// Чи спала система від попереднього виклику.
+    pub fn slept(&mut self) -> std::io::Result<bool> {
+        match rustix::io::read(&self.timer, &mut [0; 8]) {
+            Err(Errno::AGAIN) => {}
+            // Годинник стрибнув чи (за сотні років) вийшов строк.
+            Ok(_) | Err(Errno::CANCELED) => self.arm()?,
+            Err(e) => return Err(e.into()),
+        }
+        let now = asleep();
+        let before = std::mem::replace(&mut self.asleep, now);
+        Ok(now.saturating_sub(before) > SLEPT)
+    }
+
+    fn arm(&self) -> std::io::Result<()> {
+        let never = Itimerspec {
+            it_interval: Timespec::default(),
+            it_value: Timespec {
+                tv_sec: i64::from(u32::MAX) * 4,
+                tv_nsec: 0,
+            },
+        };
+        let flags = TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET;
+        timerfd_settime(&self.timer, flags, &never)?;
+        Ok(())
+    }
+}
+
+impl AsFd for SleepWatch {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.timer.as_fd()
+    }
+}
+
+/// Скільки система проспала від завантаження. Годинники читаються не водночас, тож число
+/// тремтить на мікросекунди.
+fn asleep() -> Duration {
+    let read = |id| Duration::try_from(clock_gettime(id)).unwrap_or_default();
+    let awake = read(ClockId::Monotonic);
+    read(ClockId::Boottime).saturating_sub(awake)
+}
 
 /// Поточний час від завантаження. `None` — `/proc` недоступний чи не того вигляду.
 #[must_use]
@@ -60,6 +135,22 @@ mod tests {
         assert_eq!(a.boot, b.boot);
         assert_ne!(a.boot, [0; 16]);
         assert!(b.millis > a.millis);
+    }
+
+    #[test]
+    fn staying_awake_is_not_sleep() {
+        let mut watch = SleepWatch::new().unwrap();
+        assert!(!watch.slept().unwrap());
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!watch.slept().unwrap());
+        // Наче система проспала годину між двома викликами.
+        watch.asleep = watch.asleep.saturating_sub(Duration::from_hours(1));
+        if watch.asleep.is_zero() {
+            // Машина ще не спала від завантаження: віднімати нема від чого.
+            return;
+        }
+        assert!(watch.slept().unwrap());
+        assert!(!watch.slept().unwrap());
     }
 
     #[test]

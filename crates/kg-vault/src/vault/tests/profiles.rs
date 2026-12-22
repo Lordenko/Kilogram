@@ -365,6 +365,8 @@ fn lock_settings_belong_to_the_profile() {
     let strict = crate::LockSettings {
         mode: crate::LockMode::Strict,
         panic_erases: true,
+        on_blur: true,
+        idle_minutes: 30,
     };
     open.set_lock_settings(strict, &mut Rng(4)).unwrap();
     open.lock().unwrap();

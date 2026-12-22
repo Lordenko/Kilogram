@@ -71,5 +71,54 @@
   "@sessionFailedAttempts": {
     "description": "Shown after unlocking if somebody typed wrong passwords before.",
     "placeholders": {"count": {"type": "int"}}
-  }
+  },
+
+  "securityOpen": "{count, plural, =0{Security} one{Security: {count} warning} other{Security: {count} warnings}}",
+  "@securityOpen": {
+    "description": "Button that opens the security settings; count is the number of warnings shown there.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "securityTitle": "Security",
+  "@securityTitle": {"description": "Title of the screen with lock settings and warnings."},
+  "actionBack": "Back",
+  "@actionBack": {"description": "Button that returns to the previous screen."},
+  "actionCancel": "Cancel",
+  "@actionCancel": {"description": "Button that cancels a dangerous change."},
+  "lockIdleLabel": "Lock when Kilogram is not used for",
+  "@lockIdleLabel": {"description": "Label above the choice of the idle time."},
+  "lockIdleMinutes": "{minutes} min",
+  "@lockIdleMinutes": {
+    "description": "An idle time option in minutes.",
+    "placeholders": {"minutes": {"type": "int"}}
+  },
+  "lockOnBlur": "Lock when you leave the window",
+  "@lockOnBlur": {"description": "Switch: lock when the window loses focus."},
+  "lockOnBlurHint": "As soon as another window is active or this one is minimised.",
+  "@lockOnBlurHint": {"description": "Explanation of the switch that locks when the window loses focus."},
+  "lockStrict": "Strict mode",
+  "@lockStrict": {"description": "Switch: locking keeps nothing running."},
+  "lockStrictHint": "Nothing works while Kilogram is locked: no network, calls or notifications.",
+  "@lockStrictHint": {"description": "Explanation of the strict mode."},
+  "panicErases": "Panic erases everything",
+  "@panicErases": {"description": "Switch: the panic command also destroys the vault."},
+  "panicErasesHint": "The command kilogram --panic locks Kilogram at once; assign a key to it in your desktop settings. With this switch on, it also erases the vault.",
+  "@panicErasesHint": {"description": "Explanation of the panic command. kilogram --panic is typed as is."},
+  "panicErasesConfirm": "The vault will be erased at once and without a question. Nothing in it can be recovered, not even with the password.",
+  "@panicErasesConfirm": {"description": "Warning shown before the switch is turned on."},
+  "panicErasesEnable": "Turn on",
+  "@panicErasesEnable": {"description": "Button that confirms the switch."},
+  "warningReplaceable": "Any program you run can replace the files of Kilogram. Install it from a package.",
+  "@warningReplaceable": {"description": "Warning: the application files are writable without administrator rights."},
+  "warningWeakerMemory": "This system has no hidden memory (memfd_secret), so the keys are protected less while Kilogram is unlocked.",
+  "@warningWeakerMemory": {"description": "Warning: keys are in ordinary locked memory."},
+  "warningSharedParent": "Other users can write to a folder above the data of Kilogram.",
+  "@warningSharedParent": {"description": "Warning: a parent folder of the data is writable by a group."},
+  "warningWeakerSandbox": "The system kernel is too old to isolate the window of Kilogram completely. Update the system.",
+  "@warningWeakerSandbox": {"description": "Warning: the sandbox of the interface process is weaker."},
+  "warningLockUnseen": "Kilogram cannot tell when the screen is locked, so then it locks only when it is not used.",
+  "@warningLockUnseen": {"description": "Warning: neither logind nor the compositor reports the screen lock."},
+  "warningSleepUnheld": "The computer may fall asleep before Kilogram is locked. Lock it yourself before sleep.",
+  "@warningSleepUnheld": {"description": "Warning: the system does not wait for the lock before sleep."},
+  "warningEraseAfterLost": "The setting that erases the vault after failed attempts may have been reset.",
+  "@warningEraseAfterLost": {"description": "Warning: the file with the attempt counter was lost or damaged."}
 }

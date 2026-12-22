@@ -21,6 +21,10 @@ pub struct FromCore {
     pub progress: Option<ProgressInfo>,
     /// Ядро відмовило.
     pub refused: Option<RefusedInfo>,
+    /// Налаштування блокування, які діють тепер.
+    pub lock_settings: Option<LockSettingsInfo>,
+    /// Попередження змінились.
+    pub warnings: Option<WarningsInfo>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -48,6 +52,42 @@ pub struct LockInfo {
 pub struct SessionInfo {
     /// Невдалих спроб до цього входу.
     pub failed_before: u32,
+    /// Налаштування «стерти після N» могло зникнути.
+    pub erase_after_lost: bool,
+    /// Налаштування блокування.
+    pub lock: LockSettingsInfo,
+    /// Попередження.
+    pub warnings: WarningsInfo,
+}
+
+/// Те саме, що `kg_ipc::LockPrefs`.
+#[derive(Clone, Copy)]
+pub struct LockSettingsInfo {
+    /// Суворий режим замість онлайн.
+    pub strict: bool,
+    /// Паніка стирає все.
+    pub panic_erases: bool,
+    /// Блокувати, щойно вікно втратило фокус.
+    pub on_blur: bool,
+    /// Хвилин без дій до блокування.
+    pub idle_minutes: u8,
+}
+
+/// Те саме, що `kg_ipc::Status`: що на цьому пристрої слабше, ніж мало б бути.
+#[derive(Clone, Copy)]
+pub struct WarningsInfo {
+    /// Файли застосунку може підмінити користувач без прав адміністратора.
+    pub replaceable: bool,
+    /// Ключі — у слабше захищеній пам'яті.
+    pub weaker_memory: bool,
+    /// У каталоги над даними може писати група.
+    pub shared_parent: bool,
+    /// Ядро ОС обмежує цей процес менше, ніж мало б.
+    pub weaker_sandbox: bool,
+    /// Про блокування екрана ніхто не скаже.
+    pub lock_unseen: bool,
+    /// Сон не чекає на блокування.
+    pub sleep_unheld: bool,
 }
 
 /// Скільки сховища створено.
@@ -125,6 +165,29 @@ pub fn unlock(password: String) -> bool {
 #[frb(sync)]
 pub fn seen() {
     send(&kg_ipc::ToCore::Seen);
+}
+
+/// Змінити налаштування блокування. Відповідь — `lock_settings`.
+#[frb(sync)]
+pub fn set_lock(settings: LockSettingsInfo) {
+    send(&kg_ipc::ToCore::SetLock(kg_ipc::LockPrefs {
+        strict: settings.strict,
+        panic_erases: settings.panic_erases,
+        on_blur: settings.on_blur,
+        idle_minutes: settings.idle_minutes,
+    }));
+}
+
+/// Користувач щось зробив у вікні.
+#[frb(sync)]
+pub fn active() {
+    send(&kg_ipc::ToCore::Active);
+}
+
+/// Вікно втратило фокус чи згорнуте.
+#[frb(sync)]
+pub fn blurred() {
+    send(&kg_ipc::ToCore::Blurred);
 }
 
 /// Заблокувати зараз.

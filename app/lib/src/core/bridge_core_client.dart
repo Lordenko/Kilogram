@@ -65,6 +65,22 @@ class BridgeCoreClient implements CoreClient {
   void failedAttemptsShown() => rust.seen();
 
   @override
+  void setLockPrefs(LockPrefs prefs) => rust.setLock(
+    settings: rust.LockSettingsInfo(
+      strict: prefs.strict,
+      panicErases: prefs.panicErases,
+      onBlur: prefs.onBlur,
+      idleMinutes: prefs.idleMinutes,
+    ),
+  );
+
+  @override
+  void userActive() => rust.active();
+
+  @override
+  void windowBlurred() => rust.blurred();
+
+  @override
   void close() => rust.bye();
 
   @override
@@ -91,7 +107,18 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
     return LockScreen(wait: Duration(milliseconds: info.waitMs));
   }
   if (message.session case final rust.SessionInfo info) {
-    return SessionScreen(failedAttempts: info.failedBefore);
+    return SessionScreen(
+      failedAttempts: info.failedBefore,
+      eraseAfterLost: info.eraseAfterLost,
+      lock: _lockPrefs(info.lock),
+      warnings: _warnings(info.warnings),
+    );
+  }
+  if (message.lockSettings case final rust.LockSettingsInfo info) {
+    return LockPrefsChanged(_lockPrefs(info));
+  }
+  if (message.warnings case final rust.WarningsInfo info) {
+    return WarningsChanged(_warnings(info));
   }
   if (message.progress case final rust.ProgressInfo info) {
     return SetupProgress(info.total == 0 ? 0 : info.done / info.total);
@@ -106,6 +133,22 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   }
   return NoteChanged(message.note ?? '');
 }
+
+LockPrefs _lockPrefs(rust.LockSettingsInfo info) => LockPrefs(
+  strict: info.strict,
+  panicErases: info.panicErases,
+  onBlur: info.onBlur,
+  idleMinutes: info.idleMinutes,
+);
+
+Set<SecurityWarning> _warnings(rust.WarningsInfo info) => <SecurityWarning>{
+  if (info.replaceable) SecurityWarning.replaceable,
+  if (info.weakerMemory) SecurityWarning.weakerMemory,
+  if (info.sharedParent) SecurityWarning.sharedParent,
+  if (info.weakerSandbox) SecurityWarning.weakerSandbox,
+  if (info.lockUnseen) SecurityWarning.lockUnseen,
+  if (info.sleepUnheld) SecurityWarning.sleepUnheld,
+};
 
 SetupFailure _setupFailure(rust.RefusedWhy why) => switch (why) {
   rust.RefusedWhy.tooShort => SetupFailure.passwordTooShort,

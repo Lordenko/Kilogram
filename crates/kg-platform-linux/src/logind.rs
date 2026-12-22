@@ -18,7 +18,7 @@
 
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use kg_platform::LockTrigger;
@@ -94,12 +94,11 @@ pub struct LogindMonitor {
 }
 
 impl LogindMonitor {
-    /// Підключається до системної шини: `DBUS_SYSTEM_BUS_ADDRESS` (лише `unix:path=`), інакше
-    /// [`SYSTEM_BUS`]. Сокет мусить слухати root (`SO_PEERCRED`): підставлена в оточенні шина
-    /// з фальшивим logind мовчала б, а статус казав би «відстежується».
+    /// Підключається до [`SYSTEM_BUS`]; `DBUS_SYSTEM_BUS_ADDRESS` не читає. Сокет мусить слухати
+    /// root (`SO_PEERCRED`): підставлена шина з фальшивим logind мовчала б, а статус казав би
+    /// «відстежується».
     pub fn connect() -> Result<Self, LogindError> {
-        let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").ok();
-        Self::open(&system_bus_path(address.as_deref()), true)
+        Self::open(Path::new(SYSTEM_BUS), true)
     }
 
     /// Підключається до шини за шляхом сокета без перевірки, що це системна шина: для тестів
@@ -344,38 +343,4 @@ fn add_match(conn: &mut Connection, rule: &str) -> Result<(), LogindError> {
         vec![Value::Str(rule.into())],
     )?;
     Ok(())
-}
-
-/// Шлях сокета з адреси шини. Підтримується лише перший запис `unix:path=…`; решта (TCP,
-/// `abstract=`, `unixexec:`) — сокет за замовчуванням: ядро не йде на шину, яку не можна
-/// перевірити як файл.
-fn system_bus_path(address: Option<&str>) -> PathBuf {
-    address
-        .and_then(|a| a.split(';').next())
-        .and_then(|a| a.strip_prefix("unix:path="))
-        .map(|rest| rest.split(',').next().unwrap_or(rest))
-        .filter(|p| p.starts_with('/'))
-        .map_or_else(|| PathBuf::from(SYSTEM_BUS), PathBuf::from)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bus_address_parsing() {
-        assert_eq!(system_bus_path(None), PathBuf::from(SYSTEM_BUS));
-        assert_eq!(
-            system_bus_path(Some("unix:path=/run/bus,guid=abc;tcp:host=x")),
-            PathBuf::from("/run/bus")
-        );
-        assert_eq!(
-            system_bus_path(Some("tcp:host=example,port=1")),
-            PathBuf::from(SYSTEM_BUS)
-        );
-        assert_eq!(
-            system_bus_path(Some("unix:path=relative")),
-            PathBuf::from(SYSTEM_BUS)
-        );
-    }
 }

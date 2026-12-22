@@ -9,7 +9,8 @@ use std::process::ExitCode;
 use kg_ipc::Status;
 use kg_platform_linux::{
     Ancestors, Child, DataDir, DataDirError, HardenError, InstallStatus, Signals, UI_ENV_ALLOWED,
-    bundle_install_status, harden_process, install_status, is_traced, reexec,
+    bundle_install_status, harden_process, install_status, is_traced, landlock_abi, reexec,
+    send_panic,
 };
 use kg_secmem::{Arena, Backing, SecMemError};
 use kg_vault::{ARENA_CAPACITY, LinuxHost, Vault};
@@ -22,6 +23,9 @@ const ARENA: usize = ARENA_CAPACITY + 32 * 1024;
 /// Змінні, які ядро лишає собі, крім тих, що йдуть UI. Решти не бачить ніхто в процесі: OpenSSL
 /// бере з оточення конфіг, а з ним і чужу бібліотеку (`AUDIT.md` D36).
 const OWN_ENV: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME"];
+
+/// З цієї версії Landlock UI не бачить чужих сокетів (`AUDIT.md` S50).
+const SANDBOX_ABI: u32 = 9;
 
 /// Чому ядро не запрацювало чи зупинилось.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +74,15 @@ impl From<rustix::io::Errno> for Fatal {
 
 /// Уся робота процесу ядра: повертається, коли час виходити.
 pub fn run() -> ExitCode {
+    let mut arguments = std::env::args_os().skip(1);
+    if let Some(argument) = arguments.next() {
+        // Незнайоме — помилка, а не звичайний запуск: описка в `bind` паніки мусить бути видна.
+        if argument == "--panic" && arguments.next().is_none() {
+            return panic_now();
+        }
+        let _ = writeln!(std::io::stderr(), "usage: kilogram [--panic]");
+        return ExitCode::from(2);
+    }
     let error = match start() {
         Ok((End::Exit, _)) => return ExitCode::SUCCESS,
         // Усе, що ядро тримало, вже стерто; решту — стеки, буфери бібліотек — лишає старий образ.
@@ -79,6 +92,17 @@ pub fn run() -> ExitCode {
     // Журналу ще немає, а користувач мусить дізнатись, чому вікна не буде. Тексту ОС, шляхів і
     // імен у помилках немає (інваріант 8).
     let _ = writeln!(std::io::stderr(), "kilogram: {error}");
+    ExitCode::FAILURE
+}
+
+/// Паніка ядру, що працює. Самому цьому процесу стирати нічого: сховища він не відкриває.
+fn panic_now() -> ExitCode {
+    let message = match send_panic() {
+        Ok(true) => return ExitCode::SUCCESS,
+        Ok(false) => "is not running".into(),
+        Err(e) => Fatal::from(e).to_string(),
+    };
+    let _ = writeln!(std::io::stderr(), "kilogram: {message}");
     ExitCode::FAILURE
 }
 
@@ -112,6 +136,9 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
             .any(|s| *s != InstallStatus::Protected),
         weaker_memory: arena.backing() != Backing::SecretMem,
         shared_parent: data.ancestors() != Ancestors::Private,
+        weaker_sandbox: landlock_abi().is_none_or(|abi| abi < SANDBOX_ABI),
+        // Решту знає лише `Watch`.
+        ..Status::default()
     };
     let vault = Vault::new(LinuxHost::new(data), arena.clone());
     Daemon::new(signals, arena, vault, ui, status)?.run()
@@ -154,7 +181,12 @@ pub(crate) mod dev {
     /// Найменші параметри Argon2id і контейнер від 1 ГіБ.
     pub(crate) const FAST: &str = "KG_DEV_FAST";
 
-    pub(crate) const VARIABLES: [&str; 4] = [DUMPABLE, UI, STUB, FAST];
+    /// Сокет шини з підставним logind замість системної.
+    pub(crate) const BUS: &str = "KG_DEV_BUS";
+    /// Хвилини бездіяльності — секундами.
+    pub(crate) const HASTE: &str = "KG_DEV_HASTE";
+
+    pub(crate) const VARIABLES: [&str; 6] = [DUMPABLE, UI, STUB, FAST, BUS, HASTE];
 }
 
 #[cfg(test)]
