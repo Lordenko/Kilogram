@@ -1,3 +1,4 @@
+mod chats;
 #[path = "../../../kg-platform-linux/tests/support/fake_logind.rs"]
 mod fake_logind;
 
@@ -348,7 +349,7 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 8] = [
+    let scenarios: [(&str, Scenario); 9] = [
         ("session", session),
         ("duress", duress),
         ("leftover", leftover),
@@ -357,10 +358,17 @@ pub fn main() {
         ("damaged", damaged),
         ("other-build", other_build),
         ("triggers", triggers),
+        ("chats", chats::run),
     ];
+    // Один сценарій — поки його правиш: `KG_LIVE_ONLY=chats`.
+    let only = std::env::var("KG_LIVE_ONLY").ok();
     // Разом: кожен сценарій має своє ядро, каталог і сокет.
     let running = scenarios.map(|(name, scenario)| {
+        let skipped = only.as_ref().is_some_and(|only| only != name);
         std::thread::spawn(move || {
+            if skipped {
+                return true;
+            }
             let base = format!("live-{name}-{}", std::process::id());
             let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(base);
             std::fs::create_dir_all(&base).unwrap();
@@ -370,7 +378,7 @@ pub fn main() {
         })
     });
     let passed = running.map(|thread| thread.join().unwrap());
-    assert_eq!(passed, [true; 8]);
+    assert_eq!(passed, [true; 9]);
 }
 
 /// Сховище з паролем-примусом і без резервного профілю.

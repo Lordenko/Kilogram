@@ -15,7 +15,7 @@ workspace = true
 [features]
 # Лише для розробки й живих перевірок (PIPELINE.md): нотатка, UI за чужим шляхом, дамп пам'яті,
 # швидкий Argon2id. Що в релізній збірці цього немає, перевіряє `tests/release.rs`.
-dev = ["kg-ipc/dev"]
+dev = ["kg-ipc/dev", "dep:flate2"]
 
 [[bin]]
 name = "kilogram"
@@ -27,6 +27,12 @@ name = "kilogram-ui-stub"
 path = "src/bin/ui_stub.rs"
 required-features = ["dev"]
 
+# Підставний сервер Telegram для тієї ж перевірки; слухає лише на петлі.
+[[bin]]
+name = "kilogram-fake-telegram"
+path = "src/bin/fake_telegram/main.rs"
+required-features = ["dev"]
+
 # Без libtest: перевірка — послідовний сценарій із процесами, а не набір незалежних тестів.
 [[test]]
 name = "live"
@@ -34,6 +40,8 @@ harness = false
 required-features = ["dev"]
 
 [dependencies]
+# Лише підставному серверу: клієнт стискає довгі запити.
+flate2 = { workspace = true, optional = true }
 grammers-crypto = { path = "../../third_party/grammers/grammers-crypto" }
 grammers-mtproto = { path = "../../third_party/grammers/grammers-mtproto" }
 grammers-mtsender = { path = "../../third_party/grammers/grammers-mtsender" }

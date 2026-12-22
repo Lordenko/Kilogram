@@ -227,8 +227,10 @@ pub(crate) mod dev {
     pub(crate) const HASTE: &str = "KG_DEV_HASTE";
     /// Входити на тестові сервери Telegram.
     pub(crate) const TEST_DC: &str = "KG_DEV_TEST_DC";
+    /// Порт підставного сервера на петлі замість Telegram: `kilogram-fake-telegram`.
+    pub(crate) const SERVER: &str = "KG_DEV_SERVER";
 
-    pub(crate) const VARIABLES: [&str; 7] = [DUMPABLE, UI, STUB, FAST, BUS, HASTE, TEST_DC];
+    pub(crate) const VARIABLES: [&str; 8] = [DUMPABLE, UI, STUB, FAST, BUS, HASTE, TEST_DC, SERVER];
 }
 
 #[cfg(test)]

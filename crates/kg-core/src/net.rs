@@ -248,10 +248,17 @@ impl Context {
         );
         #[cfg(not(feature = "dev"))]
         let (hasty, test) = (false, false);
+        let api = Api::built_in();
+        // Підставному серверу байдуже, хто ми, а перевіряти треба й збірку без ключів.
+        #[cfg(feature = "dev")]
+        let api = api.or_else(|| {
+            let hash = "fake";
+            link::fake::address().map(|_| Api { id: 1, hash })
+        });
         Self {
             arena,
             news,
-            api: Api::built_in(),
+            api,
             times: if hasty { &keys::HASTY } else { &keys::TIMES },
             test,
         }

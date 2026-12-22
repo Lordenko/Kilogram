@@ -698,6 +698,7 @@ dependencies = [
 name = "kg-core"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "grammers-crypto",
  "grammers-mtproto",
  "grammers-mtsender",
