@@ -978,6 +978,9 @@ class MessageInfo {
   /// Чи можна видалити в усіх.
   final bool canRevoke;
 
+  /// Чи можна видалити хоч у себе.
+  final bool canDelete;
+
   /// Копіювати заборонено.
   final bool protected;
 
@@ -996,6 +999,7 @@ class MessageInfo {
     this.reply,
     required this.canEdit,
     required this.canRevoke,
+    required this.canDelete,
     required this.protected,
   });
 
@@ -1015,6 +1019,7 @@ class MessageInfo {
       reply.hashCode ^
       canEdit.hashCode ^
       canRevoke.hashCode ^
+      canDelete.hashCode ^
       protected.hashCode;
 
   @override
@@ -1036,6 +1041,7 @@ class MessageInfo {
           reply == other.reply &&
           canEdit == other.canEdit &&
           canRevoke == other.canRevoke &&
+          canDelete == other.canDelete &&
           protected == other.protected;
 }
 
@@ -1146,13 +1152,22 @@ class ReplyInfo {
   /// Хто його написав; порожнє — невідомо.
   final String author;
 
-  /// Уривок; порожній — самого повідомлення тут немає.
+  /// Що в ньому; `None` — самого повідомлення тут немає.
+  final ContentKind? content;
+
+  /// Уривок; порожній — тексту в ньому немає.
   final String text;
 
-  const ReplyInfo({required this.id, required this.author, required this.text});
+  const ReplyInfo({
+    required this.id,
+    required this.author,
+    this.content,
+    required this.text,
+  });
 
   @override
-  int get hashCode => id.hashCode ^ author.hashCode ^ text.hashCode;
+  int get hashCode =>
+      id.hashCode ^ author.hashCode ^ content.hashCode ^ text.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1161,6 +1176,7 @@ class ReplyInfo {
           runtimeType == other.runtimeType &&
           id == other.id &&
           author == other.author &&
+          content == other.content &&
           text == other.text;
 }
 

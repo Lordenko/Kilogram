@@ -395,6 +395,8 @@ pub struct MessageInfo {
     pub can_edit: bool,
     /// Чи можна видалити в усіх.
     pub can_revoke: bool,
+    /// Чи можна видалити хоч у себе.
+    pub can_delete: bool,
     /// Копіювати заборонено.
     pub protected: bool,
 }
@@ -406,7 +408,9 @@ pub struct ReplyInfo {
     pub id: i64,
     /// Хто його написав; порожнє — невідомо.
     pub author: String,
-    /// Уривок; порожній — самого повідомлення тут немає.
+    /// Що в ньому; `None` — самого повідомлення тут немає.
+    pub content: Option<ContentKind>,
+    /// Уривок; порожній — тексту в ньому немає.
     pub text: String,
 }
 

@@ -43,6 +43,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatRefusedInfo dco_decode_box_autoadd_chat_refused_info(dynamic raw);
 
   @protected
+  ContentKind dco_decode_box_autoadd_content_kind(dynamic raw);
+
+  @protected
   GoneInfo dco_decode_box_autoadd_gone_info(dynamic raw);
 
   @protected
@@ -187,6 +190,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatRefusedInfo? dco_decode_opt_box_autoadd_chat_refused_info(dynamic raw);
 
   @protected
+  ContentKind? dco_decode_opt_box_autoadd_content_kind(dynamic raw);
+
+  @protected
   GoneInfo? dco_decode_opt_box_autoadd_gone_info(dynamic raw);
 
   @protected
@@ -290,6 +296,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatRefusedInfo sse_decode_box_autoadd_chat_refused_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  ContentKind sse_decode_box_autoadd_content_kind(SseDeserializer deserializer);
 
   @protected
   GoneInfo sse_decode_box_autoadd_gone_info(SseDeserializer deserializer);
@@ -450,6 +459,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ContentKind? sse_decode_opt_box_autoadd_content_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GoneInfo? sse_decode_opt_box_autoadd_gone_info(SseDeserializer deserializer);
 
   @protected
@@ -584,6 +598,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_chat_refused_info(
     ChatRefusedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_content_kind(
+    ContentKind self,
     SseSerializer serializer,
   );
 
@@ -809,6 +829,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_chat_refused_info(
     ChatRefusedInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_content_kind(
+    ContentKind? self,
     SseSerializer serializer,
   );
 

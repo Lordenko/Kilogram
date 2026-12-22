@@ -896,6 +896,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ContentKind dco_decode_box_autoadd_content_kind(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_content_kind(raw);
+  }
+
+  @protected
   GoneInfo dco_decode_box_autoadd_gone_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_gone_info(raw);
@@ -1266,8 +1272,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MessageInfo dco_decode_message_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15)
-      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return MessageInfo(
       id: dco_decode_i_64(arr[0]),
       was: dco_decode_i_64(arr[1]),
@@ -1283,7 +1289,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       reply: dco_decode_opt_box_autoadd_reply_info(arr[11]),
       canEdit: dco_decode_bool(arr[12]),
       canRevoke: dco_decode_bool(arr[13]),
-      protected: dco_decode_bool(arr[14]),
+      canDelete: dco_decode_bool(arr[14]),
+      protected: dco_decode_bool(arr[15]),
     );
   }
 
@@ -1321,6 +1328,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatRefusedInfo? dco_decode_opt_box_autoadd_chat_refused_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_chat_refused_info(raw);
+  }
+
+  @protected
+  ContentKind? dco_decode_opt_box_autoadd_content_kind(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_content_kind(raw);
   }
 
   @protected
@@ -1447,12 +1460,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ReplyInfo dco_decode_reply_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return ReplyInfo(
       id: dco_decode_i_64(arr[0]),
       author: dco_decode_String(arr[1]),
-      text: dco_decode_String(arr[2]),
+      content: dco_decode_opt_box_autoadd_content_kind(arr[2]),
+      text: dco_decode_String(arr[3]),
     );
   }
 
@@ -1573,6 +1587,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_chat_refused_info(deserializer));
+  }
+
+  @protected
+  ContentKind sse_decode_box_autoadd_content_kind(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_content_kind(deserializer));
   }
 
   @protected
@@ -2035,6 +2057,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_reply = sse_decode_opt_box_autoadd_reply_info(deserializer);
     var var_canEdit = sse_decode_bool(deserializer);
     var var_canRevoke = sse_decode_bool(deserializer);
+    var var_canDelete = sse_decode_bool(deserializer);
     var var_protected = sse_decode_bool(deserializer);
     return MessageInfo(
       id: var_id,
@@ -2051,6 +2074,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       reply: var_reply,
       canEdit: var_canEdit,
       canRevoke: var_canRevoke,
+      canDelete: var_canDelete,
       protected: var_protected,
     );
   }
@@ -2106,6 +2130,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_chat_refused_info(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ContentKind? sse_decode_opt_box_autoadd_content_kind(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_content_kind(deserializer));
     } else {
       return null;
     }
@@ -2328,8 +2365,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_i_64(deserializer);
     var var_author = sse_decode_String(deserializer);
+    var var_content = sse_decode_opt_box_autoadd_content_kind(deserializer);
     var var_text = sse_decode_String(deserializer);
-    return ReplyInfo(id: var_id, author: var_author, text: var_text);
+    return ReplyInfo(
+      id: var_id,
+      author: var_author,
+      content: var_content,
+      text: var_text,
+    );
   }
 
   @protected
@@ -2469,6 +2512,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_chat_refused_info(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_content_kind(
+    ContentKind self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_content_kind(self, serializer);
   }
 
   @protected
@@ -2890,6 +2942,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_reply_info(self.reply, serializer);
     sse_encode_bool(self.canEdit, serializer);
     sse_encode_bool(self.canRevoke, serializer);
+    sse_encode_bool(self.canDelete, serializer);
     sse_encode_bool(self.protected, serializer);
   }
 
@@ -2946,6 +2999,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_chat_refused_info(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_content_kind(
+    ContentKind? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_content_kind(self, serializer);
     }
   }
 
@@ -3166,6 +3232,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_64(self.id, serializer);
     sse_encode_String(self.author, serializer);
+    sse_encode_opt_box_autoadd_content_kind(self.content, serializer);
     sse_encode_String(self.text, serializer);
   }
 

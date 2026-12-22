@@ -1447,6 +1447,7 @@ impl SseDecode for crate::api::MessageInfo {
         let mut var_reply = <Option<crate::api::ReplyInfo>>::sse_decode(deserializer);
         let mut var_canEdit = <bool>::sse_decode(deserializer);
         let mut var_canRevoke = <bool>::sse_decode(deserializer);
+        let mut var_canDelete = <bool>::sse_decode(deserializer);
         let mut var_protected = <bool>::sse_decode(deserializer);
         return crate::api::MessageInfo {
             id: var_id,
@@ -1463,6 +1464,7 @@ impl SseDecode for crate::api::MessageInfo {
             reply: var_reply,
             can_edit: var_canEdit,
             can_revoke: var_canRevoke,
+            can_delete: var_canDelete,
             protected: var_protected,
         };
     }
@@ -1518,6 +1520,17 @@ impl SseDecode for Option<crate::api::ChatRefusedInfo> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::ChatRefusedInfo>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::ContentKind> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::ContentKind>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -1738,10 +1751,12 @@ impl SseDecode for crate::api::ReplyInfo {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_id = <i64>::sse_decode(deserializer);
         let mut var_author = <String>::sse_decode(deserializer);
+        let mut var_content = <Option<crate::api::ContentKind>>::sse_decode(deserializer);
         let mut var_text = <String>::sse_decode(deserializer);
         return crate::api::ReplyInfo {
             id: var_id,
             author: var_author,
+            content: var_content,
             text: var_text,
         };
     }
@@ -2326,6 +2341,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::MessageInfo {
             self.reply.into_into_dart().into_dart(),
             self.can_edit.into_into_dart().into_dart(),
             self.can_revoke.into_into_dart().into_dart(),
+            self.can_delete.into_into_dart().into_dart(),
             self.protected.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -2415,6 +2431,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ReplyInfo {
         [
             self.id.into_into_dart().into_dart(),
             self.author.into_into_dart().into_dart(),
+            self.content.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -2923,6 +2940,7 @@ impl SseEncode for crate::api::MessageInfo {
         <Option<crate::api::ReplyInfo>>::sse_encode(self.reply, serializer);
         <bool>::sse_encode(self.can_edit, serializer);
         <bool>::sse_encode(self.can_revoke, serializer);
+        <bool>::sse_encode(self.can_delete, serializer);
         <bool>::sse_encode(self.protected, serializer);
     }
 }
@@ -2971,6 +2989,16 @@ impl SseEncode for Option<crate::api::ChatRefusedInfo> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::ChatRefusedInfo>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::ContentKind> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::ContentKind>::sse_encode(value, serializer);
         }
     }
 }
@@ -3170,6 +3198,7 @@ impl SseEncode for crate::api::ReplyInfo {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i64>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.author, serializer);
+        <Option<crate::api::ContentKind>>::sse_encode(self.content, serializer);
         <String>::sse_encode(self.text, serializer);
     }
 }

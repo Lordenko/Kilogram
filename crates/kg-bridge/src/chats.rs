@@ -127,10 +127,12 @@ fn message(message: kg_ipc::Message) -> api::MessageInfo {
         reply: message.reply.map(|reply| api::ReplyInfo {
             id: reply.id,
             author: reply.author,
+            content: reply.content.map(content),
             text: reply.text,
         }),
         can_edit: message.can_edit,
         can_revoke: message.can_revoke,
+        can_delete: message.can_delete,
         protected: message.protected,
     }
 }

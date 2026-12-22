@@ -36,6 +36,20 @@ const CHAT_KINDS: [ChatKind; 5] = [
     ChatKind::Channel,
 ];
 
+impl ChatKind {
+    /// Код для бази: порядок у переліку не змінюється, нове — в кінець.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        code(&CHAT_KINDS, &self).unwrap_or(0)
+    }
+
+    /// За кодом із бази.
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<Self> {
+        by_code(&CHAT_KINDS, code).ok()
+    }
+}
+
 /// Що в повідомленні. Медіа поки лише називаємо: самі вони — PR C фази 2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Content {
@@ -241,6 +255,8 @@ pub struct Message {
     pub can_edit: bool,
     /// Чи можна видалити в усіх.
     pub can_revoke: bool,
+    /// Чи можна видалити хоч у себе: у каналі й великій групі «лише в себе» немає.
+    pub can_delete: bool,
     /// Копіювати заборонено.
     pub protected: bool,
 }
@@ -252,7 +268,9 @@ pub struct Reply {
     pub id: i64,
     /// Хто його написав; порожнє — невідомо.
     pub author: String,
-    /// Уривок; порожній — самого повідомлення тут немає.
+    /// Що в ньому; `None` — самого повідомлення тут немає.
+    pub content: Option<Content>,
+    /// Уривок; порожній — тексту в ньому немає.
     pub text: String,
 }
 
@@ -426,6 +444,11 @@ impl Reply {
         Ok(Self {
             id: r.i64()?,
             author: r.string(LINE_MAX)?,
+            content: if r.bool()? {
+                Some(by_code(&CONTENTS, r.u8()?)?)
+            } else {
+                None
+            },
             text: r.string(LINE_MAX)?,
         })
     }
@@ -433,6 +456,10 @@ impl Reply {
     fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
         body.extend(self.id.to_le_bytes());
         put_text(body, &self.author, LINE_MAX)?;
+        body.push(self.content.is_some().into());
+        if let Some(content) = &self.content {
+            body.push(code(&CONTENTS, content)?);
+        }
         put_text(body, &self.text, LINE_MAX)
     }
 }
@@ -468,6 +495,7 @@ impl Message {
             },
             can_edit: r.bool()?,
             can_revoke: r.bool()?,
+            can_delete: r.bool()?,
             protected: r.bool()?,
         })
     }
@@ -487,7 +515,9 @@ impl Message {
         if let Some(reply) = &self.reply {
             reply.write(body)?;
         }
-        body.extend([self.can_edit, self.can_revoke, self.protected].map(u8::from));
+        let can = [self.can_edit, self.can_revoke, self.can_delete];
+        body.extend(can.map(u8::from));
+        body.push(self.protected.into());
         Ok(())
     }
 }
@@ -603,11 +633,13 @@ pub(crate) mod samples {
             reply: (content == Content::Text).then(|| Reply {
                 id: 3,
                 author: "Інший".into(),
+                content: (delivery != Delivery::Failed).then_some(Content::Photo),
                 text: "на що".into(),
             }),
             can_edit: true,
             can_revoke: false,
-            protected: true,
+            can_delete: true,
+            protected: false,
         }
     }
 
@@ -638,9 +670,9 @@ pub(crate) mod samples {
 mod tests {
     use super::*;
 
-    /// Коди вмісту лежать у базі: переставити перелік — перейменувати чужі повідомлення.
+    /// Коди лежать у базі: переставити перелік — перейменувати чужі повідомлення.
     #[test]
-    fn content_codes_are_frozen() {
+    fn stored_codes_are_frozen() {
         assert_eq!(Content::Text.code(), 0);
         assert_eq!(Content::OneTime.code(), 13);
         assert_eq!(Content::Unsupported.code(), 14);
@@ -649,6 +681,19 @@ mod tests {
             assert_eq!(Content::from_code(code).map(Content::code), Some(code));
         }
         assert_eq!(Content::from_code(24), None);
+        let kinds = [
+            ChatKind::Person,
+            ChatKind::Bot,
+            ChatKind::Saved,
+            ChatKind::Group,
+            ChatKind::Channel,
+        ];
+        assert_eq!(kinds.map(ChatKind::code), [0, 1, 2, 3, 4]);
+        assert_eq!(
+            kinds.map(|kind| ChatKind::from_code(kind.code())),
+            kinds.map(Some)
+        );
+        assert_eq!(ChatKind::from_code(5), None);
     }
 
     #[test]
