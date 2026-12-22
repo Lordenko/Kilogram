@@ -309,7 +309,15 @@ fn a_deleted_message_is_not_sent_again() {
         entropy: &mut OsEntropy,
         now: NOW,
     };
-    let blank = a.chat.blank(&mut context, &lost).unwrap().unwrap();
+    let bare = Packet {
+        bytes: Vec::new(),
+        ..lost.clone()
+    };
+    let blank = a
+        .chat
+        .blank(&mut context, lost.key(), bare)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (blank.number, blank.random_id),
         (lost.number, lost.random_id)

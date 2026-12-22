@@ -93,6 +93,13 @@ pub struct Packet {
     pub bytes: Vec<u8>,
 }
 
+impl Packet {
+    /// Відбиток ключа, яким зашифровано: за ним [`Chat::blank`] знайде той самий.
+    pub fn key(&self) -> i64 {
+        cipher::key_of(&self.bytes).unwrap_or_default()
+    }
+}
+
 /// Що сталось і що з цим робити.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -195,6 +202,21 @@ impl Chat {
         self.received
     }
 
+    /// Відбиток робочого ключа.
+    pub fn fingerprint(&self) -> i64 {
+        self.key.fingerprint()
+    }
+
+    /// Усі таємниці стану, за відбитками й номерами обмінів. Якоїсь не стало — старий запис стану
+    /// треба стерти так, щоб його вже не відкрили.
+    pub fn holds(&self) -> [Option<i64>; 3] {
+        [
+            Some(self.key.fingerprint()),
+            self.other.as_ref().map(|other| other.key.fingerprint()),
+            self.asked.as_ref().map(|asked| asked.exchange),
+        ]
+    }
+
     /// Шар, яким пишемо: спільний для обох.
     pub fn layer(&self) -> i32 {
         self.layer.min(LAYER)
@@ -243,21 +265,22 @@ impl Chat {
     }
 
     /// Замість записаного пакета — «видали це повідомлення» під тим самим номером: видалене в нас
-    /// не повинне піти, коли співрозмовник попросить повторити. `None` — пакет не звідси.
+    /// не повинне піти, коли співрозмовник попросить повторити. `packet` — без вмісту, `key` —
+    /// відбиток ключа, яким він був зашифрований. `None` — такого ключа вже немає.
     ///
     /// # Errors
     /// [`ChatError::Memory`].
     pub fn blank<E: Entropy>(
         &self,
         context: &mut Context<'_, E>,
-        packet: &Packet,
+        key: i64,
+        packet: Packet,
     ) -> Result<Option<Packet>, ChatError> {
         // Тим самим ключем: співрозмовник, який уже перейшов на новий, старого може не мати, але
         // і навпаки — після нового старим уже не пишуть.
         let old = self.other.as_ref().map(|other| &other.key);
-        let key = [Some(&self.key), old].into_iter().flatten();
-        let id = cipher::key_of(&packet.bytes);
-        let Some(key) = key.into_iter().find(|key| Some(key.fingerprint()) == id) else {
+        let mut keys = [Some(&self.key), old].into_iter().flatten();
+        let Some(key) = keys.find(|own| own.fingerprint() == key) else {
             return Ok(None);
         };
         let body = Body::Action(packet.random_id, Action::Delete(vec![packet.random_id]));
@@ -265,7 +288,7 @@ impl Chat {
         Ok(Some(Packet {
             service: true,
             bytes,
-            ..*packet
+            ..packet
         }))
     }
 
