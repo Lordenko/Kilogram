@@ -71,9 +71,10 @@ Map<String, Object?> _arb(String locale) =>
     jsonDecode(File('lib/src/l10n/app_$locale.arb').readAsStringSync())
         as Map<String, Object?>;
 
+/// Дужка одразу після вибору форми — її текст, а не змінна: `=0{Security}`.
 Set<String> _placeholders(String message) => <String>{
   for (final RegExpMatch match in RegExp(
-    r'\{(\w+)(?=[,}])',
+    r'(?<!=\d|zero|one|two|few|many|other)\{(\w+)(?=[,}])',
   ).allMatches(message))
     match[1]!,
 };

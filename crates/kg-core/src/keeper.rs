@@ -1,20 +1,19 @@
 //! Потік сховища: єдиний, хто торкається [`Vault`] і відкритого профілю. Argon2id і створення
 //! контейнера тривають секунди, а головний потік за цей час мусить бачити тригери.
 
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::sync::Arc;
-use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use kg_crypto::{Argon2Params, CryptoError, DESKTOP_TARGET, OsEntropy, calibrate, wipe_call_stack};
 use kg_ipc::Refusal;
 use kg_store::{ContainerError, DeviceError, FileDevice, StoreError};
 use kg_vault::{
-    Checked, Found, HostError, LinuxHost, LockMode, LockSettings, NewPassword, Opened, Password,
+    Checked, Found, HostError, LinuxHost, LockSettings, NewPassword, Opened, Password,
     PasswordError, Unlocked, Vault, VaultError,
 };
-use rustix::event::{EventfdFlags, eventfd};
 
+use crate::mailbox::{Inbox, Outbox, mailbox};
 use crate::process::Fatal;
 
 /// Що зробити. Нове завдання потік бере, лише закінчивши попереднє.
@@ -76,32 +75,23 @@ pub(crate) enum Report {
 /// Ручка головного потоку.
 pub(crate) struct Keeper {
     tasks: mpsc::Sender<Task>,
-    reports: mpsc::Receiver<Report>,
-    wake: Arc<OwnedFd>,
+    reports: Inbox<Report>,
 }
 
 impl Keeper {
     pub(crate) fn start(vault: Vault<LinuxHost>) -> Result<Self, Fatal> {
         let (tasks, inbox) = mpsc::channel();
-        let (outbox, reports) = mpsc::channel();
-        let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
+        let (outbox, reports) = mailbox()?;
         let worker = Worker {
             vault,
             checked: None,
             profile: None,
-            reports: Reports {
-                outbox,
-                wake: Arc::clone(&wake),
-            },
+            reports: outbox,
         };
         std::thread::Builder::new()
             .name("kg-keeper".into())
             .spawn(move || worker.run(&inbox))?;
-        Ok(Self {
-            tasks,
-            reports,
-            wake,
-        })
+        Ok(Self { tasks, reports })
     }
 
     pub(crate) fn send(&self, task: Task) -> Result<(), Fatal> {
@@ -110,42 +100,18 @@ impl Keeper {
 
     /// Наступна відповідь; `None` — поки немає.
     pub(crate) fn next(&self) -> Result<Option<Report>, Fatal> {
-        // Спершу лічильник, потім черга: відповідь, що прийде між ними, знову його збільшить.
-        let _ = rustix::io::read(&*self.wake, &mut [0; 8]);
-        match self.reports.try_recv() {
-            Ok(report) => Ok(Some(report)),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err(Fatal::Keeper),
-        }
+        self.reports.next().map_err(|_| Fatal::Keeper)
     }
 
     /// Стає читабельним, коли є відповідь.
     pub(crate) fn ready(&self) -> BorrowedFd<'_> {
-        self.wake.as_fd()
+        self.reports.as_fd()
     }
 
     /// Чекає, доки потік закінчить і відпустить сховище, але не довше за `limit`.
     pub(crate) fn stop(self, limit: Duration) {
-        let Self { tasks, reports, .. } = self;
-        drop(tasks);
-        while !matches!(
-            reports.recv_timeout(limit),
-            Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout)
-        ) {}
-    }
-}
-
-struct Reports {
-    outbox: mpsc::Sender<Report>,
-    wake: Arc<OwnedFd>,
-}
-
-impl Reports {
-    fn send(&self, report: Report) {
-        // Нікому слухати — головний потік уже виходить.
-        if self.outbox.send(report).is_ok() {
-            let _ = rustix::io::write(&*self.wake, &1u64.to_ne_bytes());
-        }
+        drop(self.tasks);
+        self.reports.drain(limit);
     }
 }
 
@@ -155,7 +121,7 @@ struct Worker {
     profile: Option<Unlocked<FileDevice>>,
     checked: Option<Checked>,
     vault: Vault<LinuxHost>,
-    reports: Reports,
+    reports: Outbox<Report>,
 }
 
 impl Worker {
@@ -250,11 +216,7 @@ impl Worker {
     fn welcome(&mut self, profile: Unlocked<FileDevice>, failed_before: u32) -> Report {
         let profile = self.profile.insert(profile);
         Report::Opened(Welcome {
-            // Не прочитались — суворий режим: помилитись у бік безпеки.
-            settings: profile.lock_settings().unwrap_or(LockSettings {
-                mode: LockMode::Strict,
-                panic_erases: false,
-            }),
+            settings: profile.lock_settings().unwrap_or(LockSettings::DOUBT),
             failed_before,
             erase_after_lost: self.vault.erase_after_lost(),
             #[cfg(feature = "dev")]

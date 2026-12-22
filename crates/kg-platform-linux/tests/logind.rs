@@ -4,173 +4,26 @@
 
 #![cfg(target_os = "linux")]
 
+#[cfg(test)]
+#[path = "support/fake_logind.rs"]
+mod fake_logind;
+
 // У модулі cfg(test): дозволи clippy.toml для тестів (unwrap, panic) діють лише тут.
 #[cfg(test)]
 mod logind {
 
-    use std::io::{BufRead, BufReader};
-    use std::os::fd::{AsFd, OwnedFd};
-    use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
-    use std::sync::mpsc;
-    use std::thread;
+    use std::os::fd::AsFd;
+    use std::process::Command;
     use std::time::{Duration, Instant};
 
     use kg_platform::LockTrigger;
     use kg_platform_linux::dbus::conn::Connection;
-    use kg_platform_linux::dbus::wire::{Kind, Message, Value, field};
+    use kg_platform_linux::dbus::wire::{Message, Value, field};
     use kg_platform_linux::{LogindError, LogindMonitor};
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-    const SESSION: &str = "/org/freedesktop/login1/session/_31";
-    const LOGIND: &str = "org.freedesktop.login1";
-    const STEP: Duration = Duration::from_secs(5);
-
-    /// Приватна шина в тимчасовому каталозі; гине разом зі значенням.
-    struct Bus {
-        daemon: Child,
-        dir: PathBuf,
-        socket: PathBuf,
-    }
-
-    impl Bus {
-        fn start(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("kg-dbus-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir(&dir).unwrap();
-            let socket = dir.join("bus");
-            let mut daemon = Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
-                .arg(format!("--address=unix:path={}", socket.display()))
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("dbus-daemon is required for these tests");
-            // Адреса в stdout — знак, що сокет уже слухає.
-            let mut line = String::new();
-            BufReader::new(daemon.stdout.take().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            assert!(line.starts_with("unix:path="), "{line}");
-            Self {
-                daemon,
-                dir,
-                socket,
-            }
-        }
-    }
-
-    impl Drop for Bus {
-        fn drop(&mut self) {
-            let _ = self.daemon.kill();
-            let _ = self.daemon.wait();
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    enum Cmd {
-        Signal(Message),
-        Quit,
-    }
-
-    /// Підставний logind: володіє іменем і відповідає на виклики монітора.
-    struct FakeLogind {
-        cmds: mpsc::Sender<Cmd>,
-        /// Наші кінці інгібіторів: EOF на них — монітор відпустив сон.
-        inhibitors: mpsc::Receiver<OwnedFd>,
-        thread: Option<thread::JoinHandle<()>>,
-    }
-
-    impl FakeLogind {
-        fn start(socket: &Path) -> Self {
-            let (cmds, rx) = mpsc::channel();
-            let (inh_tx, inhibitors) = mpsc::channel();
-            let (ready_tx, ready) = mpsc::channel();
-            let socket = socket.to_path_buf();
-            let thread = thread::spawn(move || {
-                let mut c = Connection::connect(&socket, STEP).unwrap();
-                let r = c
-                    .call(
-                        Message::method_call(
-                            "org.freedesktop.DBus",
-                            "/org/freedesktop/DBus",
-                            "org.freedesktop.DBus",
-                            "RequestName",
-                            vec![Value::Str(LOGIND.into()), Value::U32(4)],
-                        ),
-                        "org.freedesktop.DBus",
-                        STEP,
-                    )
-                    .unwrap();
-                assert_eq!(r.message.body, vec![Value::U32(1)]);
-                ready_tx.send(()).unwrap();
-                loop {
-                    match rx.try_recv() {
-                        Ok(Cmd::Signal(m)) => {
-                            c.send(m, &[]).unwrap();
-                        }
-                        Ok(Cmd::Quit) | Err(mpsc::TryRecvError::Disconnected) => return,
-                        Err(mpsc::TryRecvError::Empty) => {}
-                    }
-                    wait_readable(c.as_fd(), Duration::from_millis(20));
-                    while let Some(r) = c.receive().unwrap() {
-                        let m = r.message;
-                        if m.kind != Kind::MethodCall {
-                            continue;
-                        }
-                        match m.member() {
-                            Some("GetSession") => {
-                                c.send(
-                                    Message::method_return(&m, vec![Value::Path(SESSION.into())]),
-                                    &[],
-                                )
-                                .unwrap();
-                            }
-                            Some("Inhibit") => {
-                                let (ours, theirs) = kg_platform_linux::ipc_pair().unwrap();
-                                c.send(
-                                    Message::method_return(&m, vec![Value::Fd(0)]),
-                                    &[theirs.as_fd()],
-                                )
-                                .unwrap();
-                                inh_tx.send(ours).unwrap();
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            });
-            ready.recv_timeout(STEP).unwrap();
-            Self {
-                cmds,
-                inhibitors,
-                thread: Some(thread),
-            }
-        }
-
-        fn emit(&self, m: Message) {
-            self.cmds.send(Cmd::Signal(m)).unwrap();
-        }
-
-        fn stop(&mut self) {
-            let _ = self.cmds.send(Cmd::Quit);
-            if let Some(t) = self.thread.take() {
-                t.join().unwrap();
-            }
-        }
-    }
-
-    impl Drop for FakeLogind {
-        fn drop(&mut self) {
-            self.stop();
-        }
-    }
-
-    fn wait_readable(fd: std::os::fd::BorrowedFd<'_>, d: Duration) -> bool {
-        let ts = Timespec::try_from(d).unwrap();
-        let mut pfd = [PollFd::new(&fd, PollFlags::IN)];
-        poll(&mut pfd, Some(&ts)).unwrap() > 0
-    }
+    use super::fake_logind::{
+        Bus, FakeLogind, SESSION, STEP, lock_signal, sleep_signal, wait_readable,
+    };
 
     /// Обробляє, доки умова не виконається чи не мине `STEP`.
     fn poll_until(
@@ -187,19 +40,6 @@ mod logind {
             }
         }
         panic!("condition not reached; triggers seen: {seen:?}");
-    }
-
-    fn lock_signal() -> Message {
-        Message::signal(SESSION, "org.freedesktop.login1.Session", "Lock", vec![])
-    }
-
-    fn sleep_signal(start: bool) -> Message {
-        Message::signal(
-            "/org/freedesktop/login1",
-            "org.freedesktop.login1.Manager",
-            "PrepareForSleep",
-            vec![Value::Bool(start)],
-        )
     }
 
     #[test]
@@ -365,7 +205,7 @@ mod logind {
             LogindError::Unavailable
         );
         assert_eq!(
-            LogindMonitor::connect_at(&bus.dir.join("missing")).unwrap_err(),
+            LogindMonitor::connect_at(&bus.socket.with_file_name("missing")).unwrap_err(),
             LogindError::Unavailable
         );
     }

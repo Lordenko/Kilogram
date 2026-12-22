@@ -19,6 +19,15 @@ abstract interface class CoreClient {
   /// Власник побачив [SessionScreen.failedAttempts]: наступний вхід про них уже не скаже.
   void failedAttemptsShown();
 
+  /// Змінити налаштування блокування. Відповідь — [LockPrefsChanged]: екран показує лише її.
+  void setLockPrefs(LockPrefs prefs);
+
+  /// Користувач щось робить у вікні. Без цього ядро блокує профіль саме (інваріант 4).
+  void userActive();
+
+  /// Вікно втратило фокус або згорнуте. Чи блокувати — вирішує ядро.
+  void windowBlurred();
+
   /// Записати нотатку живої перевірки; відповідь — [NoteChanged]. У release ядро й міст цього не
   /// вміють.
   void putNote(String text);
@@ -69,11 +78,91 @@ final class LockScreen extends CoreScreen {
 
 /// Профіль відкрито.
 final class SessionScreen extends CoreScreen {
-  const SessionScreen({this.failedAttempts = 0});
+  const SessionScreen({
+    this.failedAttempts = 0,
+    this.eraseAfterLost = false,
+    this.lock = const LockPrefs(),
+    this.warnings = const <SecurityWarning>{},
+  });
 
   /// Скільки спроб не вдалося, відколи власник бачив це число востаннє
   /// (`Opened::failed_before`).
   final int failedAttempts;
+
+  /// Налаштування «стерти після N невдач» могло зникнути (`Vault::erase_after_lost`).
+  final bool eraseAfterLost;
+
+  final LockPrefs lock;
+  final Set<SecurityWarning> warnings;
+}
+
+/// Налаштування блокування, які тепер діють: власна зміна чи відмова ядра її записати.
+final class LockPrefsChanged extends CoreEvent {
+  const LockPrefsChanged(this.prefs);
+
+  final LockPrefs prefs;
+}
+
+/// Попередження змінились, поки профіль відкрито.
+final class WarningsChanged extends CoreEvent {
+  const WarningsChanged(this.warnings);
+
+  final Set<SecurityWarning> warnings;
+}
+
+/// Налаштування блокування профілю. Типові — ті самі, що в `LockSettings` (`kg-vault`).
+final class LockPrefs {
+  const LockPrefs({
+    this.strict = false,
+    this.panicErases = false,
+    this.onBlur = false,
+    this.idleMinutes = 5,
+  });
+
+  /// Після блокування не лишається нічого, навіть мережі.
+  final bool strict;
+
+  /// Паніка стирає сховище.
+  final bool panicErases;
+
+  /// Блокувати, щойно вікно втратило фокус.
+  final bool onBlur;
+
+  /// Хвилин без дій до блокування, від 1 до 60.
+  final int idleMinutes;
+
+  LockPrefs copyWith({
+    bool? strict,
+    bool? panicErases,
+    bool? onBlur,
+    int? idleMinutes,
+  }) => LockPrefs(
+    strict: strict ?? this.strict,
+    panicErases: panicErases ?? this.panicErases,
+    onBlur: onBlur ?? this.onBlur,
+    idleMinutes: idleMinutes ?? this.idleMinutes,
+  );
+}
+
+/// Що на цьому пристрої слабше, ніж мало б бути (`kg_ipc::Status`).
+enum SecurityWarning {
+  /// Файли застосунку може підмінити користувач без прав адміністратора (інваріант 12).
+  replaceable,
+
+  /// Ключі — без `memfd_secret`.
+  weakerMemory,
+
+  /// У каталоги над даними може писати група.
+  sharedParent,
+
+  /// Цей процес обмежено менше, ніж мало б (AUDIT.md S50).
+  weakerSandbox,
+
+  /// Про блокування екрана ядру ніхто не скаже.
+  lockUnseen,
+
+  /// Система не чекає з засинанням, доки ядро заблокується.
+  sleepUnheld,
 }
 
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).

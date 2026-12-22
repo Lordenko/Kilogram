@@ -31,7 +31,27 @@ class _KilogramAppState extends State<KilogramApp> {
   SetupProgress? _progress;
   SetupFailed? _setupFailure;
   UnlockFailed? _unlockFailure;
+  LockPrefs? _lock;
+  Set<SecurityWarning> _warnings = const <SecurityWarning>{};
   String _note = '';
+
+  /// Зміну налаштувань надіслано, відповіді ще немає.
+  bool _savingLock = false;
+
+  /// Нове вікно отримує фокус, на мить губить і отримує знову: коротший за це фокус — ще не
+  /// фокус, інакше «блокувати за втратою фокуса» замикало б профіль одразу після входу.
+  static const Duration _settled = Duration(milliseconds: 500);
+
+  /// Скільки відкритий профіль може стояти у вікні, яке фокуса так і не отримало: власник пішов,
+  /// поки перевірявся пароль.
+  static const Duration _firstFocus = Duration(seconds: 5);
+
+  /// Іде, поки вікно у фокусі.
+  final Stopwatch _focused = Stopwatch();
+
+  /// Після першого справжнього фокуса втрата — будь-яка, навіть коротка.
+  bool _hadFocus = false;
+  Timer? _unfocused;
 
   @override
   void initState() {
@@ -48,22 +68,54 @@ class _KilogramAppState extends State<KilogramApp> {
         widget.core.close();
         return AppExitResponse.exit;
       },
+      onStateChange: _onLifecycle,
     );
+    // Вікно, яке вже у фокусі, окремої події про це не дає.
+    _onLifecycle(WidgetsBinding.instance.lifecycleState);
   }
 
   @override
   void dispose() {
+    _unfocused?.cancel();
     unawaited(_events.cancel());
     _lifecycle.dispose();
     super.dispose();
   }
 
+  void _onLifecycle(AppLifecycleState? state) {
+    if (state == AppLifecycleState.resumed) {
+      _focused.start();
+      return;
+    }
+    final bool lost =
+        _focused.isRunning && (_hadFocus || _focused.elapsed >= _settled);
+    _hadFocus = _hadFocus || lost;
+    _focused
+      ..stop()
+      ..reset();
+    if (lost) {
+      widget.core.windowBlurred();
+    }
+  }
+
+  void _expectFocus() {
+    _unfocused = Timer(_firstFocus, () {
+      if (!_focused.isRunning) {
+        widget.core.windowBlurred();
+      }
+    });
+  }
+
   void _forget() {
+    _unfocused?.cancel();
     _screen = null;
     _progress = null;
     _setupFailure = null;
     _unlockFailure = null;
+    _lock = null;
+    _warnings = const <SecurityWarning>{};
     _note = '';
+    _savingLock = false;
   }
 
   void _apply(CoreEvent event) {
@@ -71,6 +123,11 @@ class _KilogramAppState extends State<KilogramApp> {
       case CoreScreen():
         _forget();
         _screen = event;
+        if (event is SessionScreen) {
+          _lock = event.lock;
+          _warnings = event.warnings;
+          _expectFocus();
+        }
       case SetupProgress():
         _progress = event;
       case SetupFailed():
@@ -78,6 +135,11 @@ class _KilogramAppState extends State<KilogramApp> {
         _setupFailure = event;
       case UnlockFailed():
         _unlockFailure = event;
+      case LockPrefsChanged():
+        _lock = event.prefs;
+        _savingLock = false;
+      case WarningsChanged():
+        _warnings = event.warnings;
       case NoteChanged():
         _note = event.text;
     }
@@ -100,6 +162,11 @@ class _KilogramAppState extends State<KilogramApp> {
   ThemeData _theme(Brightness brightness) => ThemeData(
     colorScheme: ColorScheme.fromSeed(seedColor: _seed, brightness: brightness),
   );
+
+  void _setLockPrefs(LockPrefs prefs) {
+    setState(() => _savingLock = true);
+    widget.core.setLockPrefs(prefs);
+  }
 
   // Ключ — подія ядра: новий екран того самого виду починає з порожніх полів.
   Widget _home() {
@@ -125,6 +192,11 @@ class _KilogramAppState extends State<KilogramApp> {
         screen: screen,
         onLock: widget.core.lock,
         onShown: widget.core.failedAttemptsShown,
+        onActive: widget.core.userActive,
+        lock: _lock ?? screen.lock,
+        warnings: _warnings,
+        // Поки ядро не відповіло, наступна зміна пішла б від старих значень.
+        onLockPrefs: _savingLock ? null : _setLockPrefs,
         dev: kReleaseMode
             ? null
             : NotePanel(note: _note, onSave: widget.core.putNote),

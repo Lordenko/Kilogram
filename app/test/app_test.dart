@@ -1,5 +1,6 @@
 import 'dart:ui' show AppExitResponse, FrameTiming;
 
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/core/core_client.dart';
@@ -35,6 +36,22 @@ class _Core extends FakeCoreClient {
 
   @override
   void close() => commands.add('close');
+
+  // Відповіді фейк не дає: її шле тест, як ядро — після запису.
+  @override
+  void setLockPrefs(LockPrefs prefs) => commands.add(
+    'set ${prefs.strict} ${prefs.panicErases} ${prefs.onBlur} '
+    '${prefs.idleMinutes}',
+  );
+
+  @override
+  void userActive() => activity++;
+
+  @override
+  void windowBlurred() => blurs++;
+
+  int activity = 0;
+  int blurs = 0;
 }
 
 Finder _field(int index) => find.byType(TextField).at(index);
@@ -55,6 +72,13 @@ Future<_Core> _show(
   await tester.pump();
   await tester.pump();
   return core;
+}
+
+Future<void> _tap(WidgetTester tester, Finder what) async {
+  await tester.ensureVisible(what);
+  await tester.pump();
+  await tester.tap(what);
+  await tester.pump();
 }
 
 Future<void> _emit(WidgetTester tester, _Core core, CoreEvent event) async {
@@ -211,6 +235,114 @@ void main() {
         expect(find.text(l10n.sessionFailedAttempts(0)), findsNothing);
       });
 
+      testWidgets('security settings follow the core', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _show(
+          tester,
+          const SessionScreen(),
+          locale: locale,
+        );
+        bool selected(int minutes) => tester
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, l10n.lockIdleMinutes(minutes)),
+            )
+            .selected;
+        bool on(String title) => tester
+            .widget<SwitchListTile>(find.widgetWithText(SwitchListTile, title))
+            .value;
+
+        await _tap(tester, find.text(l10n.securityOpen(0)));
+        expect(find.text(l10n.securityTitle), findsOneWidget);
+        expect(selected(5), isTrue);
+
+        await _tap(tester, find.text(l10n.lockIdleMinutes(15)));
+        expect(core.commands, <String>['set false false false 15']);
+        expect(selected(5), isTrue, reason: 'nothing is saved yet');
+        // Друга зміна до відповіді стерла б першу.
+        await _tap(tester, find.text(l10n.lockStrict));
+        expect(core.commands, hasLength(1));
+
+        await _emit(
+          tester,
+          core,
+          const LockPrefsChanged(LockPrefs(idleMinutes: 15)),
+        );
+        expect(selected(15), isTrue);
+        core.commands.clear();
+        await _tap(tester, find.text(l10n.lockStrict));
+        expect(core.commands, <String>['set true false false 15']);
+
+        // Ядро не змогло записати: діє старе, і видно старе.
+        await _emit(
+          tester,
+          core,
+          const LockPrefsChanged(LockPrefs(idleMinutes: 15)),
+        );
+        expect(on(l10n.lockStrict), isFalse);
+
+        await _tap(tester, find.text(l10n.actionBack));
+        expect(find.text(l10n.sessionEmpty), findsOneWidget);
+      });
+
+      testWidgets('erasing on panic needs a second consent', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _show(
+          tester,
+          const SessionScreen(),
+          locale: locale,
+        );
+        await _tap(tester, find.text(l10n.securityOpen(0)));
+        await _tap(tester, find.text(l10n.panicErases));
+        expect(core.commands, isEmpty);
+        await _tap(tester, find.text(l10n.actionCancel));
+        expect(find.text(l10n.panicErasesConfirm), findsNothing);
+        expect(core.commands, isEmpty);
+
+        await _tap(tester, find.text(l10n.panicErases));
+        await _tap(tester, find.text(l10n.panicErasesEnable));
+        expect(core.commands, <String>['set false true false 5']);
+        await _emit(
+          tester,
+          core,
+          const LockPrefsChanged(LockPrefs(panicErases: true)),
+        );
+        // Вимкнути можна одразу.
+        await _tap(tester, find.text(l10n.panicErases));
+        expect(core.commands.last, 'set false false false 5');
+      });
+
+      testWidgets('each weak spot has its own warning', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _show(
+          tester,
+          const SessionScreen(eraseAfterLost: true),
+          locale: locale,
+        );
+        await _tap(tester, find.text(l10n.securityOpen(1)));
+        expect(find.byIcon(Icons.warning_amber), findsOneWidget);
+        await _emit(
+          tester,
+          core,
+          WarningsChanged(SecurityWarning.values.toSet()),
+        );
+        final Set<String> texts = <String>{
+          l10n.warningReplaceable,
+          l10n.warningWeakerMemory,
+          l10n.warningSharedParent,
+          l10n.warningWeakerSandbox,
+          l10n.warningLockUnseen,
+          l10n.warningSleepUnheld,
+          l10n.warningEraseAfterLost,
+        };
+        expect(texts, hasLength(SecurityWarning.values.length + 1));
+        for (final String text in texts) {
+          expect(find.text(text), findsOneWidget);
+        }
+      });
+
       // Переповнення рядка чи стовпчика валить віджет-тест само.
       testWidgets('nothing overflows in a small window', (
         WidgetTester tester,
@@ -232,7 +364,21 @@ void main() {
         );
         await _emit(tester, core, const LockScreen(wait: Duration(hours: 1)));
         await _emit(tester, core, const UnlockFailed(UnlockFailure.newer));
-        await _emit(tester, core, const SessionScreen(failedAttempts: 1234567));
+        await _emit(
+          tester,
+          core,
+          SessionScreen(
+            failedAttempts: 1234567,
+            eraseAfterLost: true,
+            warnings: SecurityWarning.values.toSet(),
+          ),
+        );
+        await _tap(
+          tester,
+          find.text(l10n.securityOpen(SecurityWarning.values.length + 1)),
+        );
+        await _tap(tester, find.text(l10n.panicErases));
+        expect(find.text(l10n.panicErasesConfirm), findsOneWidget);
         await _emit(
           tester,
           core,
@@ -314,6 +460,102 @@ void main() {
     drawn(frame);
     drawn(frame + 1);
     expect(core.commands, <String>['seen']);
+  });
+
+  testWidgets('leaving the window is told once', (WidgetTester tester) async {
+    void state(AppLifecycleState state) =>
+        tester.binding.handleAppLifecycleStateChanged(state);
+    Future<void> settle() => tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 550)),
+    );
+    addTearDown(() => state(AppLifecycleState.resumed));
+
+    // Нове вікно: композитор дає фокус, на мить забирає й дає знову.
+    state(AppLifecycleState.resumed);
+    final _Core core = await _show(tester, const SessionScreen());
+    state(AppLifecycleState.inactive);
+    await settle();
+    state(AppLifecycleState.hidden);
+    state(AppLifecycleState.inactive);
+    expect(core.blurs, 0);
+
+    state(AppLifecycleState.resumed);
+    await settle();
+    state(AppLifecycleState.inactive);
+    state(AppLifecycleState.hidden);
+    expect(core.blurs, 1);
+    // Далі втрата — будь-яка, навіть миттєва.
+    state(AppLifecycleState.inactive);
+    state(AppLifecycleState.resumed);
+    state(AppLifecycleState.inactive);
+    expect(core.blurs, 2);
+  });
+
+  testWidgets('a session that never gets focus counts as left', (
+    WidgetTester tester,
+  ) async {
+    void state(AppLifecycleState state) =>
+        tester.binding.handleAppLifecycleStateChanged(state);
+    addTearDown(() => state(AppLifecycleState.resumed));
+    state(AppLifecycleState.inactive);
+    final _Core core = await _show(tester, const LockScreen());
+    await tester.pump(const Duration(seconds: 6));
+    expect(core.blurs, 0, reason: 'nothing is open');
+    await _emit(tester, core, const SessionScreen());
+    await tester.pump(const Duration(seconds: 4));
+    expect(core.blurs, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(core.blurs, 1);
+
+    state(AppLifecycleState.resumed);
+    // Не const: ядро прислало інший екран, а не той самий.
+    // ignore: prefer_const_constructors
+    await _emit(tester, core, SessionScreen());
+    await tester.pump(const Duration(seconds: 6));
+    expect(core.blurs, 1, reason: 'the window is focused');
+  });
+
+  testWidgets('a window that starts focused can lose focus too', (
+    WidgetTester tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final _Core core = await _show(tester, const SessionScreen());
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 550)),
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
+    expect(core.blurs, 1);
+  });
+
+  testWidgets('the core hears about actions, but not about a stuck key', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _show(tester, const SessionScreen());
+    Future<void> second() => tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 1050)),
+    );
+    expect(core.activity, 0);
+    await simulateKeyDownEvent(LogicalKeyboardKey.keyA);
+    expect(core.activity, 1);
+    await second();
+    await simulateKeyRepeatEvent(LogicalKeyboardKey.keyA);
+    expect(core.activity, 1, reason: 'something lies on the key');
+    await simulateKeyUpEvent(LogicalKeyboardKey.keyA);
+    await tester.tapAt(const Offset(5, 5));
+    expect(core.activity, 2, reason: 'at most once a second');
+    await second();
+    await tester.tapAt(const Offset(5, 5));
+    expect(core.activity, 3);
+
+    await _emit(tester, core, const LockScreen());
+    await second();
+    await tester.tapAt(const Offset(5, 5));
+    expect(core.activity, 3, reason: 'nothing is open');
   });
 
   testWidgets('closing the window tells the core', (WidgetTester tester) async {

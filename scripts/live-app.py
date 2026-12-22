@@ -2,8 +2,9 @@
 """Жива перевірка застосунку: справжнє ядро, справжнє вікно Flutter, клавіші через Hyprland.
 
 Створює сховище в тимчасовому каталозі, записує нотатку, блокує й шукає її в пам'яті ядра, у
-файлах сховища й у всьому, що змінилось у домівці. Далі розблоковує й закриває вікно. Скрипт —
-предок ядра, тож пам'ять читає без прав адміністратора.
+файлах сховища й у всьому, що змінилось у домівці. Далі — тригери: втрата фокуса, справжній
+`hyprlock`, `kilogram --panic`, а в збірці розробника ще й бездіяльність. Скрипт — предок ядра, тож
+пам'ять читає без прав адміністратора.
 
     python3 scripts/live-app.py target/live-app            # збірка розробника: нотатка й пам'ять
     python3 scripts/live-app.py target/live-app --release  # релізна: сувора пісочниця, Argon2id
@@ -65,6 +66,7 @@ class Desktop:
     """Вкладений композитор. Змінні HYPRLAND_NO_* — щоб він не перезаписав середовища сесії."""
 
     def __init__(self, base):
+        self.base = base
         config, start, log = base / "hypr.conf", base / "hypr.sh", base / "hypr.log"
         config.write_text(NESTED)
         start.write_text("#!/bin/sh\nunset HYPRLAND_INSTANCE_SIGNATURE DISPLAY\n"
@@ -89,6 +91,23 @@ class Desktop:
     def hypr(self, *args):
         return hypr(*args, instance=self.instance)
 
+    def lock_screen(self):
+        """Блокує екран лише цього композитора.
+
+        PAM вимкнено: перерваний запит пароля `pam_faillock` рахує як невдалу спробу, а три такі
+        замикають обліковий запис власника (`AUDIT.md` W11). Другий спосіб входу, відбиток, мусить
+        бути ввімкнений, але системної шини `hyprlock` не дано: вона спільна із сесією власника.
+        """
+        config = self.base / "hyprlock.conf"
+        config.write_text("auth {\n  pam {\n    enabled = false\n  }\n  fingerprint {\n    enabled = true\n  }\n}\n"
+                          "background {\n  monitor =\n  color = rgb(202020)\n}\n")
+        env = os.environ | {"WAYLAND_DISPLAY": self.display,
+                            "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent"}
+        env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        log = open(self.base / "hyprlock.log", "wb")
+        return subprocess.Popen(["hyprlock", "-c", config, "--immediate-render", "--no-fade-in"],
+                                env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+
     def stop(self):
         os.kill(self.pid, signal.SIGTERM)
 
@@ -103,7 +122,7 @@ def wait(what, probe, seconds=15.0):
 
 
 class App:
-    def __init__(self, shots, desktop, release):
+    def __init__(self, shots, desktop, release, **more):
         self.shots, self.desktop = shots, desktop
         env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "XDG_RUNTIME_DIR",
                "DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
@@ -112,13 +131,15 @@ class App:
         if release:
             # Як у пакеті: UI — у каталозі `ui` поруч із ядром.
             core = shots / "app/kilogram"
-            shutil.copytree(BUNDLES / "release/bundle", core.parent / "ui")
-            shutil.copy(ROOT / "target/release/kilogram", core)
+            if not core.exists():
+                shutil.copytree(BUNDLES / "release/bundle", core.parent / "ui")
+                shutil.copy(ROOT / "target/release/kilogram", core)
         else:
             env |= {"KG_DEV_DUMPABLE": "1", "KG_DEV_FAST": "1",
                     "KG_DEV_UI": str(BUNDLES / "debug/bundle/kilogram-ui")}
         log = open(shots / "log.txt", "ab")
-        self.core = subprocess.Popen([core], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        self.program, self.env = core, env | more
+        self.core = subprocess.Popen([core], env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.window = None
 
     def next_window(self, seconds=15.0):
@@ -140,6 +161,16 @@ class App:
             self.desktop.hypr("dispatch", "sendshortcut",
                               f"{mods},code:{KEYS[key]},address:{self.window['address']}")
             time.sleep(0.03)
+
+    def focus(self, *tabs, mods=""):
+        """Веде фокус і чекає на нього: він наздоганяє клавіші лише з кадром, і раніший пробіл
+        влучив би в попередній елемент."""
+        self.keys(*tabs, mods=mods)
+        time.sleep(0.3)
+
+    def unlock(self):
+        self.keys(*PASSWORD, "enter")
+        self.next_window()
 
     def shot(self, name):
         time.sleep(0.4)
@@ -182,6 +213,37 @@ def changed_files(since):
     return hits, looked
 
 
+def triggers(app, desktop):
+    """Кожен тригер мусить дати нове вікно — екран блокування."""
+    locker, ui = desktop.lock_screen(), pathlib.Path(f"/proc/{app.window['pid']}")
+    try:
+        wait("блокування від hyprlock", lambda: not ui.exists())
+        print("hyprlock: заблоковано")
+    finally:
+        # Так `hyprlock` знімає блокування сам; убитий лишив би екран замкненим.
+        locker.send_signal(signal.SIGUSR1)
+        locker.wait(10)
+    app.next_window()
+    app.unlock()
+    app.focus("tab", "tab")
+    app.keys("enter")
+    app.shot("7-security")
+    # Шостий елемент: після п'яти варіантів часу — «блокувати, коли ви виходите з вікна».
+    app.focus(*["tab"] * 6)
+    app.keys("space")
+    app.shot("7-on-blur")
+    desktop.hypr("dispatch", "workspace", "name:other")
+    app.next_window()
+    app.shot("8-blurred")
+    print("втрата фокуса: заблоковано")
+    app.unlock()
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    app.shot("8-panic")
+    print("kilogram --panic: заблоковано")
+    app.unlock()
+
+
 def main():
     release = "--release" in sys.argv[2:]
     shots = pathlib.Path(sys.argv[1]).resolve()
@@ -196,8 +258,10 @@ def main():
         app.next_window()
         app.shot("1-setup")
         # Найменший розмір — перший у ряду під полями.
-        app.keys(*PASSWORD, "tab", "tab", "space")
-        app.keys("tab", mods="SHIFT")
+        app.keys(*PASSWORD)
+        app.focus("tab", "tab")
+        app.keys("space")
+        app.focus("tab", mods="SHIFT")
         app.keys(*PASSWORD)
         app.shot("1-typed")
         app.keys("enter")
@@ -206,12 +270,14 @@ def main():
         app.shot("2-session")
         if not release:
             assert not app.leaks(), "пароль у пам'яті ядра після створення"
-            app.keys("tab", "tab", *NOTE, "enter")
+            app.focus("tab", "tab", "tab")
+            app.keys(*NOTE, "enter")
             app.shot("3-note")
         # Без цього «нічого не знайдено» нічого не доводило б.
         header = (shots / "data/kilogram/header").exists()
         assert header, "сховища немає"
-        app.keys("tab", "enter")
+        app.focus("tab")
+        app.keys("enter")
         app.next_window()
         app.shot("4-locked")
         if not release:
@@ -220,18 +286,26 @@ def main():
         app.keys(*PASSWORD[1:], "enter")
         time.sleep(4)
         app.shot("5-wrong")
-        app.keys(*PASSWORD, "enter")
-        app.next_window()
+        app.unlock()
         app.shot("5-warned")
-        app.keys("tab", "enter")
+        app.focus("tab")
+        app.keys("enter")
         app.next_window()
-        app.keys(*PASSWORD, "enter")
-        app.next_window()
+        app.unlock()
         app.shot("6-unlocked")
+        triggers(app, desktop)
         ui = app.window["pid"]
         desktop.hypr("dispatch", "closewindow", f"address:{app.window['address']}")
         print("вихід після закриття вікна:", app.core.wait(10))
         assert not pathlib.Path(f"/proc/{ui}").exists(), "UI пережив ядро"
+        if not release:
+            # П'ять хвилин із налаштувань тут — п'ять секунд.
+            app = App(shots, desktop, release, KG_DEV_HASTE="1")
+            app.next_window()
+            app.unlock()
+            app.next_window(8)
+            app.shot("9-idle")
+            print("бездіяльність: заблоковано")
         hits, looked = changed_files(begin)
         print(f"домівка, {looked} змінених файлів:", hits or "чисто")
         data = subprocess.run(["grep", "-rlaF", "-e", NOTE, "-e", PASSWORD, shots / "data"],

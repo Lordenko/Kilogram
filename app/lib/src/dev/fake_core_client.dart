@@ -85,6 +85,16 @@ class FakeCoreClient implements CoreClient {
   void failedAttemptsShown() => _failures = 0;
 
   @override
+  void setLockPrefs(LockPrefs prefs) => emit(LockPrefsChanged(prefs));
+
+  // Блокування за бездіяльністю й фокусом — справа ядра, фейк його не має.
+  @override
+  void userActive() {}
+
+  @override
+  void windowBlurred() {}
+
+  @override
   void putNote(String text) => emit(NoteChanged(text));
 
   @override

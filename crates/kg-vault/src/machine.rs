@@ -5,6 +5,7 @@
 //! час, вона запам'ятовує і виконує, щойно є відповідь.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use kg_platform::LockTrigger;
 
@@ -19,17 +20,44 @@ pub enum LockMode {
 }
 
 /// Налаштування блокування профілю.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LockSettings {
     /// Режим звичайного блокування.
     pub mode: LockMode,
     /// Чи стирає паніка все. За замовчуванням — лише суворий режим.
     pub panic_erases: bool,
+    /// Чи блокувати, щойно вікно втратило фокус або згорнуте.
+    pub on_blur: bool,
+    /// Скільки хвилин без дій до блокування: у межах [`Self::IDLE`].
+    pub idle_minutes: u8,
 }
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+
+impl Default for LockSettings {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 impl LockSettings {
+    /// Нового профілю (рішення власника 22/12/2026).
+    pub const DEFAULT: Self = Self {
+        mode: LockMode::Online,
+        panic_erases: false,
+        on_blur: false,
+        idle_minutes: 5,
+    };
+
+    /// Незрозумілий запис чи непрочитаний — суворий режим: помилитись у бік безпеки.
+    pub const DOUBT: Self = Self {
+        mode: LockMode::Strict,
+        ..Self::DEFAULT
+    };
+
+    /// Межі [`Self::idle_minutes`]. «Ніколи» немає: автоблокування — інваріант 4.
+    pub const IDLE: RangeInclusive<u8> = 1..=60;
+
     /// Суворіше з двох у кожному налаштуванні: діє, поки нове ще не записано.
     #[must_use]
     pub const fn stricter(self, other: Self) -> Self {
@@ -39,6 +67,12 @@ impl LockSettings {
                 _ => LockMode::Strict,
             },
             panic_erases: self.panic_erases || other.panic_erases,
+            on_blur: self.on_blur || other.on_blur,
+            idle_minutes: if self.idle_minutes < other.idle_minutes {
+                self.idle_minutes
+            } else {
+                other.idle_minutes
+            },
         }
     }
 
@@ -47,27 +81,44 @@ impl LockSettings {
     const fn for_profile(self, hidden: bool) -> Self {
         Self {
             mode: if hidden { LockMode::Strict } else { self.mode },
-            panic_erases: self.panic_erases,
+            ..self
         }
     }
 
-    pub(crate) const fn encode(self) -> [u8; 3] {
+    pub(crate) const fn encode(self) -> [u8; 5] {
         [
             VERSION,
             matches!(self.mode, LockMode::Strict) as u8,
             self.panic_erases as u8,
+            self.on_blur as u8,
+            self.idle_minutes,
         ]
     }
 
-    /// Незрозумілий запис — суворий режим: помилитись у бік безпеки.
-    pub(crate) const fn decode(bytes: &[u8]) -> Self {
-        let (mode, panic_erases) = match bytes {
-            [VERSION, 0, 0] => (LockMode::Online, false),
-            [VERSION, 0, 1] => (LockMode::Online, true),
-            [VERSION, 1, 1] => (LockMode::Strict, true),
-            _ => (LockMode::Strict, false),
+    pub(crate) fn decode(bytes: &[u8]) -> Self {
+        let &[
+            VERSION,
+            strict @ 0..=1,
+            erases @ 0..=1,
+            blur @ 0..=1,
+            idle_minutes,
+        ] = bytes
+        else {
+            return Self::DOUBT;
         };
-        Self { mode, panic_erases }
+        if !Self::IDLE.contains(&idle_minutes) {
+            return Self::DOUBT;
+        }
+        Self {
+            mode: if strict == 1 {
+                LockMode::Strict
+            } else {
+                LockMode::Online
+            },
+            panic_erases: erases == 1,
+            on_blur: blur == 1,
+            idle_minutes,
+        }
     }
 }
 
@@ -529,13 +580,10 @@ mod tests {
     use super::*;
 
     const LOCK: Event = Event::Lock(LockTrigger::Idle);
-    const ONLINE: LockSettings = LockSettings {
-        mode: LockMode::Online,
-        panic_erases: false,
-    };
+    const ONLINE: LockSettings = LockSettings::DEFAULT;
     const ERASING: LockSettings = LockSettings {
-        mode: LockMode::Online,
         panic_erases: true,
+        ..ONLINE
     };
     const PASS: Event = Event::CheckPassed(Found::Main);
     const DURESS: Event = Event::CheckPassed(Found::Duress);
@@ -622,14 +670,20 @@ mod tests {
     fn stricter_settings_win_one_by_one() {
         let strict = LockSettings {
             mode: LockMode::Strict,
-            panic_erases: false,
+            idle_minutes: 1,
+            ..ONLINE
         };
         let both = LockSettings {
-            mode: LockMode::Strict,
             panic_erases: true,
+            on_blur: true,
+            ..strict
         };
-        assert_eq!(strict.stricter(ERASING), both);
-        assert_eq!(ERASING.stricter(strict), both);
+        let other = LockSettings {
+            on_blur: true,
+            ..ERASING
+        };
+        assert_eq!(strict.stricter(other), both);
+        assert_eq!(other.stricter(strict), both);
         assert_eq!(ONLINE.stricter(ONLINE), ONLINE);
     }
 
@@ -758,15 +812,32 @@ mod tests {
 
     #[test]
     fn settings_round_trip_and_doubt_is_strict() {
-        for mode in [LockMode::Online, LockMode::Strict] {
-            for panic_erases in [false, true] {
-                let s = LockSettings { mode, panic_erases };
+        for bits in 0..8 {
+            for idle_minutes in LockSettings::IDLE {
+                let s = LockSettings {
+                    mode: if bits & 1 == 0 {
+                        LockMode::Online
+                    } else {
+                        LockMode::Strict
+                    },
+                    panic_erases: bits & 2 != 0,
+                    on_blur: bits & 4 != 0,
+                    idle_minutes,
+                };
                 assert_eq!(LockSettings::decode(&s.encode()), s);
             }
         }
-        for bad in [&[][..], &[2, 0, 0], &[1, 0, 2], &[1, 0, 0, 0]] {
-            assert_eq!(LockSettings::decode(bad).mode, LockMode::Strict);
-            assert!(!LockSettings::decode(bad).panic_erases);
+        let bad: [&[u8]; 7] = [
+            &[],
+            &[1, 0, 0],
+            &[3, 0, 0, 0, 5],
+            &[2, 0, 2, 0, 5],
+            &[2, 0, 0, 0, 0],
+            &[2, 0, 0, 0, 61],
+            &[2, 0, 0, 0, 5, 0],
+        ];
+        for bad in bad {
+            assert_eq!(LockSettings::decode(bad), LockSettings::DOUBT);
         }
     }
 

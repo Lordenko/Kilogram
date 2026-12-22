@@ -37,6 +37,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LockInfo dco_decode_box_autoadd_lock_info(dynamic raw);
 
   @protected
+  LockSettingsInfo dco_decode_box_autoadd_lock_settings_info(dynamic raw);
+
+  @protected
   ProgressInfo dco_decode_box_autoadd_progress_info(dynamic raw);
 
   @protected
@@ -47,6 +50,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SetupInfo dco_decode_box_autoadd_setup_info(dynamic raw);
+
+  @protected
+  WarningsInfo dco_decode_box_autoadd_warnings_info(dynamic raw);
 
   @protected
   FromCore dco_decode_from_core(dynamic raw);
@@ -64,10 +70,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LockInfo dco_decode_lock_info(dynamic raw);
 
   @protected
+  LockSettingsInfo dco_decode_lock_settings_info(dynamic raw);
+
+  @protected
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
   LockInfo? dco_decode_opt_box_autoadd_lock_info(dynamic raw);
+
+  @protected
+  LockSettingsInfo? dco_decode_opt_box_autoadd_lock_settings_info(dynamic raw);
 
   @protected
   ProgressInfo? dco_decode_opt_box_autoadd_progress_info(dynamic raw);
@@ -80,6 +92,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SetupInfo? dco_decode_opt_box_autoadd_setup_info(dynamic raw);
+
+  @protected
+  WarningsInfo? dco_decode_opt_box_autoadd_warnings_info(dynamic raw);
 
   @protected
   ProgressInfo dco_decode_progress_info(dynamic raw);
@@ -106,6 +121,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void dco_decode_unit(dynamic raw);
 
   @protected
+  WarningsInfo dco_decode_warnings_info(dynamic raw);
+
+  @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
 
   @protected
@@ -123,6 +141,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LockInfo sse_decode_box_autoadd_lock_info(SseDeserializer deserializer);
 
   @protected
+  LockSettingsInfo sse_decode_box_autoadd_lock_settings_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ProgressInfo sse_decode_box_autoadd_progress_info(
     SseDeserializer deserializer,
   );
@@ -135,6 +158,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SetupInfo sse_decode_box_autoadd_setup_info(SseDeserializer deserializer);
+
+  @protected
+  WarningsInfo sse_decode_box_autoadd_warnings_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FromCore sse_decode_from_core(SseDeserializer deserializer);
@@ -152,10 +180,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LockInfo sse_decode_lock_info(SseDeserializer deserializer);
 
   @protected
+  LockSettingsInfo sse_decode_lock_settings_info(SseDeserializer deserializer);
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
   LockInfo? sse_decode_opt_box_autoadd_lock_info(SseDeserializer deserializer);
+
+  @protected
+  LockSettingsInfo? sse_decode_opt_box_autoadd_lock_settings_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ProgressInfo? sse_decode_opt_box_autoadd_progress_info(
@@ -174,6 +210,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SetupInfo? sse_decode_opt_box_autoadd_setup_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  WarningsInfo? sse_decode_opt_box_autoadd_warnings_info(
     SseDeserializer deserializer,
   );
 
@@ -202,6 +243,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_decode_unit(SseDeserializer deserializer);
 
   @protected
+  WarningsInfo sse_decode_warnings_info(SseDeserializer deserializer);
+
+  @protected
   void sse_encode_AnyhowException(
     AnyhowException self,
     SseSerializer serializer,
@@ -222,6 +266,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_lock_info(
     LockInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_lock_settings_info(
+    LockSettingsInfo self,
     SseSerializer serializer,
   );
 
@@ -250,6 +300,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_warnings_info(
+    WarningsInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_from_core(FromCore self, SseSerializer serializer);
 
   @protected
@@ -271,11 +327,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_lock_info(LockInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_lock_settings_info(
+    LockSettingsInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_lock_info(
     LockInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_lock_settings_info(
+    LockSettingsInfo? self,
     SseSerializer serializer,
   );
 
@@ -304,6 +372,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_warnings_info(
+    WarningsInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_progress_info(ProgressInfo self, SseSerializer serializer);
 
   @protected
@@ -326,6 +400,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_warnings_info(WarningsInfo self, SseSerializer serializer);
 }
 
 // Section: wire_class

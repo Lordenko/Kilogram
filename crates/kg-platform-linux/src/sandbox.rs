@@ -34,6 +34,10 @@ const NET_UDP: u64 = 0b1100;
 const SCOPE_ABSTRACT_SOCKET: u64 = 1 << 0;
 const SCOPE_SIGNAL: u64 = 1 << 1;
 
+/// З цієї версії Landlock пісочниця має все, що описує [`Sandbox::ui`]. На старішій UI каже про
+/// це власникові (`AUDIT.md` S50).
+pub const FULL_SANDBOX_ABI: u32 = 10;
+
 const CREATE_VERSION: libc::c_uint = 1 << 0;
 const RULE_PATH_BENEATH: libc::c_int = 1;
 
@@ -72,7 +76,7 @@ impl Sandbox {
         let mut net = 0;
         if !relaxed {
             scoped |= from(6, SCOPE_ABSTRACT_SOCKET);
-            net = from(4, NET_TCP) | from(10, NET_UDP);
+            net = from(4, NET_TCP) | from(FULL_SANDBOX_ABI, NET_UDP);
         }
         let ruleset = create(&RulesetAttr {
             handled_access_fs: write | device | resolve,

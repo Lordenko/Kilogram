@@ -5,11 +5,12 @@ use std::os::unix::net::UnixStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use kg_ipc::{BUILD, Heap, Receiver, Refusal, Step, ToCore, ToUi};
+use kg_ipc::{BUILD, Heap, LockPrefs, Receiver, Refusal, Status, Step, ToCore, ToUi};
 use kg_platform_linux::claim_core_socket;
 
 use crate::api::{
-    FromCore, LockInfo, ProgressInfo, RefusedInfo, RefusedWhy, SessionInfo, SetupInfo,
+    FromCore, LockInfo, LockSettingsInfo, ProgressInfo, RefusedInfo, RefusedWhy, SessionInfo,
+    SetupInfo, WarningsInfo,
 };
 use crate::frb_generated::StreamSink;
 
@@ -57,7 +58,7 @@ fn forward(mut core: UnixStream, sink: &StreamSink<FromCore>) {
         let Ok(message) = ToUi::decode(kind, &body) else {
             return;
         };
-        if show(message).is_some_and(|event| sink.add(event).is_err()) {
+        if sink.add(show(message)).is_err() {
             return;
         }
     }
@@ -70,10 +71,12 @@ const EMPTY: FromCore = FromCore {
     session: None,
     progress: None,
     refused: None,
+    lock_settings: None,
+    warnings: None,
     note: None,
 };
 
-fn show(message: ToUi) -> Option<FromCore> {
+fn show(message: ToUi) -> FromCore {
     let mut event = EMPTY;
     match message {
         ToUi::Setup {
@@ -88,9 +91,18 @@ fn show(message: ToUi) -> Option<FromCore> {
             });
         }
         ToUi::Locked { wait_ms } => event.lock = Some(LockInfo { wait_ms }),
-        // Решту покажуть налаштування блокування (`ARCHITECTURE.md` §12.1, частина 12).
-        ToUi::Session { failed_before, .. } => {
-            event.session = Some(SessionInfo { failed_before });
+        ToUi::Session {
+            failed_before,
+            erase_after_lost,
+            lock,
+            status,
+        } => {
+            event.session = Some(SessionInfo {
+                failed_before,
+                erase_after_lost,
+                lock: lock_settings(lock),
+                warnings: warnings(status),
+            });
         }
         ToUi::Progress { done, total } => event.progress = Some(ProgressInfo { done, total }),
         ToUi::Refused { why, wait_ms } => {
@@ -99,12 +111,32 @@ fn show(message: ToUi) -> Option<FromCore> {
                 wait_ms,
             });
         }
-        // Відповідь на `SetLock`, якого міст ще не шле.
-        ToUi::LockSettings { .. } => return None,
+        ToUi::LockSettings(prefs) => event.lock_settings = Some(lock_settings(prefs)),
+        ToUi::Status(status) => event.warnings = Some(warnings(status)),
         #[cfg(feature = "dev")]
         ToUi::Note(text) => event.note = Some(text),
     }
-    Some(event)
+    event
+}
+
+const fn lock_settings(prefs: LockPrefs) -> LockSettingsInfo {
+    LockSettingsInfo {
+        strict: prefs.strict,
+        panic_erases: prefs.panic_erases,
+        on_blur: prefs.on_blur,
+        idle_minutes: prefs.idle_minutes,
+    }
+}
+
+const fn warnings(status: Status) -> WarningsInfo {
+    WarningsInfo {
+        replaceable: status.replaceable,
+        weaker_memory: status.weaker_memory,
+        shared_parent: status.shared_parent,
+        weaker_sandbox: status.weaker_sandbox,
+        lock_unseen: status.lock_unseen,
+        sleep_unheld: status.sleep_unheld,
+    }
 }
 
 const fn refused(why: Refusal) -> RefusedWhy {

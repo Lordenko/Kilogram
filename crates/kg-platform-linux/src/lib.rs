@@ -12,7 +12,9 @@
 //!   змінних середовища, лише один успадкований дескриптор, смерть разом із ядром
 //!   (інваріант 17). [`enter_child`] — перше, що робить дочірній процес на Rust; [`Sandbox`] —
 //!   чого йому не дає саме ядро ОС.
-//! - [`Signals`] — сигнали завершення через дескриптор; [`reexec`] — свіжий образ того самого
+//! - [`ScreenLockMonitor`] — блокування екрана від композитора; [`SleepWatch`] — сон за
+//!   розбіжністю годинників; [`send_panic`] — паніка ядру, що працює.
+//! - [`Signals`] — сигнали завершення й паніки через дескриптор; [`reexec`] — свіжий образ того самого
 //!   процесу.
 //! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
 //!   клієнт D-Bus ([`dbus`]).
@@ -49,8 +51,12 @@ mod ipc;
 #[cfg(target_os = "linux")]
 mod logind;
 #[cfg(target_os = "linux")]
+mod panic;
+#[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod sandbox;
+#[cfg(target_os = "linux")]
+mod screenlock;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod signals;
@@ -61,7 +67,7 @@ mod spawn;
 #[cfg(target_os = "linux")]
 pub use child::{EnterError, claim_core_socket, enter_child};
 #[cfg(target_os = "linux")]
-pub use clock::boot_time;
+pub use clock::{SleepWatch, boot_time};
 #[cfg(target_os = "linux")]
 pub use container::{NewContainer, Overwrite};
 #[cfg(target_os = "linux")]
@@ -77,7 +83,11 @@ pub use ipc::ipc_pair;
 #[cfg(target_os = "linux")]
 pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
 #[cfg(target_os = "linux")]
-pub use sandbox::{Sandbox, landlock_abi, wayland_socket};
+pub use panic::send_panic;
+#[cfg(target_os = "linux")]
+pub use sandbox::{FULL_SANDBOX_ABI, Sandbox, landlock_abi, wayland_socket};
+#[cfg(target_os = "linux")]
+pub use screenlock::{ScreenLockError, ScreenLockMonitor, parse_events};
 #[cfg(target_os = "linux")]
 pub use signals::{Notice, Signals};
 #[cfg(target_os = "linux")]

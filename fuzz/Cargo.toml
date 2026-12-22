@@ -69,6 +69,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "wayland_events"
+path = "fuzz_targets/wayland_events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ns_open"
 path = "fuzz_targets/ns_open.rs"
 test = false

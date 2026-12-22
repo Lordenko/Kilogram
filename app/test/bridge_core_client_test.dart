@@ -10,7 +10,36 @@ CoreEvent _refused(RefusedWhy why, {required bool setup}) => coreEvent(
   setup: setup,
 );
 
+const WarningsInfo _noWarnings = WarningsInfo(
+  replaceable: false,
+  weakerMemory: false,
+  sharedParent: false,
+  weakerSandbox: false,
+  lockUnseen: false,
+  sleepUnheld: false,
+);
+
+Set<SecurityWarning> _warnings(WarningsInfo info) => (coreEvent(
+  FromCore(warnings: info),
+  setup: false,
+) as WarningsChanged).warnings;
+
 void main() {
+  test('each warning keeps its meaning', () {
+    expect(_warnings(_noWarnings), isEmpty);
+    for (final SecurityWarning warning in SecurityWarning.values) {
+      final WarningsInfo only = WarningsInfo(
+        replaceable: warning == SecurityWarning.replaceable,
+        weakerMemory: warning == SecurityWarning.weakerMemory,
+        sharedParent: warning == SecurityWarning.sharedParent,
+        weakerSandbox: warning == SecurityWarning.weakerSandbox,
+        lockUnseen: warning == SecurityWarning.lockUnseen,
+        sleepUnheld: warning == SecurityWarning.sleepUnheld,
+      );
+      expect(_warnings(only), <SecurityWarning>{warning});
+    }
+  });
+
   test('each message becomes its own event', () {
     final SetupScreen setup = coreEvent(
       FromCore(
@@ -33,10 +62,46 @@ void main() {
     expect(lock.wait, const Duration(seconds: 30));
 
     final SessionScreen session = coreEvent(
-      const FromCore(session: SessionInfo(failedBefore: 3)),
+      const FromCore(
+        session: SessionInfo(
+          failedBefore: 3,
+          eraseAfterLost: true,
+          lock: LockSettingsInfo(
+            strict: true,
+            panicErases: false,
+            onBlur: true,
+            idleMinutes: 15,
+          ),
+          warnings: _noWarnings,
+        ),
+      ),
       setup: false,
     ) as SessionScreen;
     expect(session.failedAttempts, 3);
+    expect(session.eraseAfterLost, isTrue);
+    expect(
+      (session.lock.strict, session.lock.panicErases, session.lock.onBlur),
+      (true, false, true),
+    );
+    expect(session.lock.idleMinutes, 15);
+    expect(session.warnings, isEmpty);
+
+    final LockPrefsChanged changed = coreEvent(
+      const FromCore(
+        lockSettings: LockSettingsInfo(
+          strict: false,
+          panicErases: true,
+          onBlur: false,
+          idleMinutes: 1,
+        ),
+      ),
+      setup: false,
+    ) as LockPrefsChanged;
+    expect(
+      (changed.prefs.strict, changed.prefs.panicErases, changed.prefs.onBlur),
+      (false, true, false),
+    );
+    expect(changed.prefs.idleMinutes, 1);
 
     final SetupProgress progress = coreEvent(
       const FromCore(progress: ProgressInfo(done: 1, total: 4)),

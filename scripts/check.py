@@ -147,12 +147,16 @@ def main():
         jobs = [
             pool.submit(run, 'deny', ['cargo', 'deny', '--locked', 'check']),
             pool.submit(run, 'audit', ['cargo', 'audit']),
+            # `fuzz/` — окремий workspace, і в реліз він не йде: ліцензії й `vet` йому не потрібні.
+            pool.submit(run, 'deny-fuzz', ['cargo', 'deny', '--manifest-path', 'fuzz/Cargo.toml', '--locked',
+                                           'check', 'advisories', 'sources']),
+            pool.submit(run, 'audit-fuzz', ['cargo', 'audit', '--file', 'fuzz/Cargo.lock']),
             pool.submit(run, 'vet', ['cargo', 'vet', '--locked']),
             pool.submit(run, 'docs', [sys.executable, 'scripts/check-agent-docs.py']),
         ]
         if changed('*Cargo.lock', '*pubspec.lock'):
-            jobs.append(pool.submit(run, 'dep-age', [sys.executable, 'scripts/check-dep-age.py',
-                                                     'Cargo.lock', 'fuzz/Cargo.lock', 'app/pubspec.lock']))
+            jobs.append(pool.submit(run, 'dep-age', [sys.executable, 'scripts/check-dep-age.py', '--base',
+                                                     'origin/main', 'Cargo.lock', 'fuzz/Cargo.lock', 'app/pubspec.lock']))
         if (ROOT / 'app/pubspec.yaml').exists():
             jobs.append(pool.submit(app))
         rust(pool)

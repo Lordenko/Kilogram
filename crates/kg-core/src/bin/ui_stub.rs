@@ -9,7 +9,7 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
-use kg_ipc::{BUILD, Heap, Receiver, Step, ToCore, ToUi};
+use kg_ipc::{BUILD, Heap, LockPrefs, Receiver, Status, Step, ToCore, ToUi};
 use kg_platform_linux::enter_child;
 
 fn main() -> ExitCode {
@@ -51,15 +51,20 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             "unlock" => ToCore::Unlock { password: rest },
             "lock" => ToCore::Lock,
             "bye" => ToCore::Bye,
-            "strict" => ToCore::SetLock {
-                strict: true,
-                panic_erases: false,
-            },
-            "panic-erases" => ToCore::SetLock {
-                strict: true,
-                panic_erases: true,
-            },
+            // Слова через пробіл: що увімкнути; число — хвилини.
+            "set" => {
+                let on = |name| rest.split(' ').any(|word| word == name);
+                let minutes = rest.split(' ').find_map(|word| word.parse().ok());
+                ToCore::SetLock(LockPrefs {
+                    strict: on("strict"),
+                    panic_erases: on("panic-erases"),
+                    on_blur: on("blur"),
+                    idle_minutes: minutes.unwrap_or(5),
+                })
+            }
             "seen" => ToCore::Seen,
+            "active" => ToCore::Active,
+            "blurred" => ToCore::Blurred,
             "note" => ToCore::PutNote(rest),
             "garbage" => {
                 core.write_all(&[0xff; 64])?;
@@ -83,17 +88,36 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
             ToUi::Locked { wait_ms } => writeln!(told, "locked {wait_ms}")?,
             ToUi::Session {
                 failed_before,
-                strict,
+                lock,
+                status,
                 ..
-            } => writeln!(told, "session {failed_before} {strict}")?,
+            } => {
+                writeln!(told, "session {failed_before} {}", lock.strict)?;
+                warnings(told, status)?;
+            }
             ToUi::Progress { done, total } => writeln!(told, "progress {done} {total}")?,
             ToUi::Refused { why, wait_ms } => writeln!(told, "refused {why:?} {wait_ms}")?,
-            ToUi::LockSettings {
+            ToUi::LockSettings(LockPrefs {
                 strict,
                 panic_erases,
-            } => writeln!(told, "settings {strict} {panic_erases}")?,
+                on_blur,
+                idle_minutes,
+            }) => writeln!(
+                told,
+                "settings {strict} {panic_erases} {on_blur} {idle_minutes}"
+            )?,
+            ToUi::Status(status) => warnings(told, status)?,
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }
     Ok(())
+}
+
+fn warnings(told: &mut UnixStream, status: Status) -> io::Result<()> {
+    let Status {
+        lock_unseen,
+        sleep_unheld,
+        ..
+    } = status;
+    writeln!(told, "status {lock_unseen} {sleep_unheld}")
 }

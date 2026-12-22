@@ -11,9 +11,11 @@ use rustix::io::Errno;
 pub enum Notice {
     /// `SIGTERM`, `SIGINT` чи `SIGHUP`: кінець сесії, `systemctl stop`, Ctrl+C.
     Exit,
+    /// `SIGUSR1`: паніка — [`crate::send_panic`].
+    Panic,
 }
 
-const EXIT: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
+const WATCHED: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGUSR1];
 
 /// `signalfd`: стає читабельним, коли прийшов сигнал, — для `poll` у циклі ядра.
 #[derive(Debug)]
@@ -33,7 +35,7 @@ impl Signals {
         let mut set = MaybeUninit::<libc::sigset_t>::uninit();
         // SAFETY: вказівник на місце під `sigset_t`; функція його ініціалізує.
         unsafe { libc::sigemptyset(set.as_mut_ptr()) };
-        for signal in EXIT {
+        for signal in WATCHED {
             // SAFETY: набір уже ініціалізовано, номер сигналу дійсний.
             unsafe { libc::sigaddset(set.as_mut_ptr(), signal) };
         }
@@ -56,7 +58,13 @@ impl Signals {
     pub fn read(&self) -> io::Result<Option<Notice>> {
         let mut info = [0u8; size_of::<libc::signalfd_siginfo>()];
         match rustix::io::read(&self.0, &mut info) {
-            Ok(_) => Ok(Some(Notice::Exit)),
+            Ok(_) => {
+                // Перше поле `signalfd_siginfo` — номер сигналу, `u32`.
+                let [a, b, c, d, ..] = info;
+                let number = u32::from_ne_bytes([a, b, c, d]);
+                let panic = libc::c_int::try_from(number) == Ok(libc::SIGUSR1);
+                Ok(Some(if panic { Notice::Panic } else { Notice::Exit }))
+            }
             Err(Errno::AGAIN) => Ok(None),
             Err(e) => Err(e.into()),
         }
