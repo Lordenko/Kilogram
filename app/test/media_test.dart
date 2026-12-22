@@ -149,13 +149,19 @@ Future<void> _emit(WidgetTester tester, _Core core, CoreEvent event) async {
   await tester.pump();
 }
 
-/// Рушій робить картинку поза підробленим часом тестів.
-Future<void> _decoded(WidgetTester tester) async {
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 40)),
-  );
-  await tester.pump();
-  await tester.pump();
+/// Рушій робить картинку поза підробленим часом тестів. З [until] — чекає на неї саму: скільки це
+/// триває, залежить від того, чим ще зайнята машина.
+Future<void> _decoded(WidgetTester tester, [Finder? until]) async {
+  for (int i = 0; i < 250; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 40)),
+    );
+    await tester.pump();
+    await tester.pump();
+    if (until == null || until.evaluate().isNotEmpty) {
+      return;
+    }
+  }
 }
 
 Future<_Core> _open(
@@ -309,7 +315,7 @@ void main() {
         expect(tester.getTopLeft(_at(2)).dy, after, reason: when);
       }
 
-      await _decoded(tester);
+      await _decoded(tester, _image(4));
       expect(_image(4), findsOneWidget);
       same('the thumbnail');
       // Картинка не така, як казав відправник.
@@ -318,7 +324,7 @@ void main() {
         core,
         PictureArrived(_chat, 1, _pixels(50, 200), full: false),
       );
-      await _decoded(tester);
+      await _decoded(tester, _image(50));
       expect(_image(50), findsOneWidget);
       expect(_image(4), findsNothing);
       same('the picture');
@@ -365,7 +371,7 @@ void main() {
         core,
         PictureArrived(_chat, -1, _pixels(20, 15), full: false),
       );
-      await _decoded(tester);
+      await _decoded(tester, _image(20));
       await _emit(
         tester,
         core,
@@ -505,7 +511,7 @@ void main() {
         core,
         PictureArrived(_chat, 1, _pixels(20, 15), full: false),
       );
-      await _decoded(tester);
+      await _decoded(tester, _image(20));
       core.take();
       await _tap(tester, find.byType(PhotoBox));
       expect(core.take(), <String>['show 1 full']);
@@ -525,7 +531,7 @@ void main() {
         core,
         PictureArrived(_chat, 1, _pixels(80, 60), full: true),
       );
-      await _decoded(tester);
+      await _decoded(tester, _image(80, inside: inside));
       expect(_image(80, inside: inside), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       await _tap(
@@ -583,7 +589,7 @@ void main() {
         core,
         PictureArrived(_chat, 1, _pixels(20, 15), full: false),
       );
-      await _decoded(tester);
+      await _decoded(tester, _image(20));
       await again();
       await _emit(tester, core, const MessagesGone(_chat, <int>[1]));
       expect(_layer, findsNothing);
@@ -862,7 +868,7 @@ void main() {
 
     Future<void> preview(WidgetTester tester, _Core core) async {
       await _emit(tester, core, PickedPicture(_pixels(30, 20)));
-      await _decoded(tester);
+      await _decoded(tester, _image(30));
       expect(_image(30), findsOneWidget);
     }
 
