@@ -120,21 +120,23 @@ enable_testing()
 add_executable(duel test/duel.cpp)
 target_compile_options(duel PRIVATE -Wall -Wextra -Wpedantic -Werror -Wno-missing-field-initializers)
 target_include_directories(duel PRIVATE engine)
+# Той самий фільтр seccomp, що й у ядра: файл звіряє тест kg-platform-linux (src/seccomp.rs).
+set(filter ${CMAKE_CURRENT_SOURCE_DIR}/test/filter.txt)
 foreach (version 7.0.0 8.0.0 9.0.0 10.0.0 11.0.0 12.0.0 13.0.0)
     add_test(NAME call-${version} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/netns.sh
-        $<TARGET_FILE:duel> $<TARGET_FILE:kilogram-call> ${version})
+        $<TARGET_FILE:duel> $<TARGET_FILE:kilogram-call> ${filter} ${version})
 endforeach()
 add_test(NAME binary COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/binary.py
     $<TARGET_FILE:kilogram_calls> $<TARGET_FILE:kilogram-call>)
 
-# Обидва рушії під strace: файлів не створюють; список syscalls — вхід для фільтра seccomp.
+# Обидва рушії під strace: файлів не створюють; видно, що з дозволеного фільтром вони справді кличуть.
 find_program(KG_STRACE strace)
 if (KG_STRACE)
     foreach (version 11.0.0 13.0.0)
         set(trace ${CMAKE_CURRENT_BINARY_DIR}/trace/${version})
         file(MAKE_DIRECTORY ${trace})
         add_test(NAME trace-${version} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/netns.sh
-            $<TARGET_FILE:duel> $<TARGET_FILE:kilogram-call> ${version} ${trace})
+            $<TARGET_FILE:duel> $<TARGET_FILE:kilogram-call> ${filter} ${version} ${trace})
         set_tests_properties(trace-${version} PROPERTIES FIXTURES_SETUP trace)
         list(APPEND traces ${trace}/alice.strace ${trace}/bob.strace)
     endforeach()

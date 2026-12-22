@@ -5,8 +5,11 @@
 // Канал закрився чи прийшло щось незрозуміле — процес завершується.
 #include <fcntl.h>
 #include <sys/prctl.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -28,8 +31,15 @@ constexpr int kScreen = 7;
 
 constexpr size_t kMaxBody = 64 * 1024;
 
-// Microphone і Camera — тіло u8: 0 чи 1. RemoteMedia — два u8: мікрофон і камера співрозмовника.
-enum class ToEngine : uint16_t { Config = 1, Signaling = 2, Stop = 3, Microphone = 4, Camera = 5 };
+// Filter — перший кадр, до ключа. Microphone і Camera — тіло u8: 0 чи 1. RemoteMedia — два u8: мікрофон і камера співрозмовника.
+enum class ToEngine : uint16_t {
+    Config = 1,
+    Signaling = 2,
+    Stop = 3,
+    Microphone = 4,
+    Camera = 5,
+    Filter = 6,
+};
 enum class FromEngine : uint16_t { Ready = 1, Signaling = 2, State = 3, RemoteMedia = 4 };
 
 bool ReadAll(void *to, size_t size) {
@@ -172,6 +182,28 @@ kg_call *Start(const std::vector<uint8_t> &body) {
     return kg_call_start(&config);
 }
 
+// Фільтр seccomp від ядра (kg-platform-linux/src/seccomp.rs): програми BPF одна за одною — число
+// інструкцій u16, далі інструкції по 8 байтів. TSYNC — на всі потоки: WebRTC їх уже створив. Без жодної
+// програми, з обрізаною чи відхиленою ядром ОС рушій не працює.
+bool Confine(const std::vector<uint8_t> &body) {
+    static_assert(sizeof(sock_filter) == 8);
+    // Без цього фільтр вимагає прав адміністратора. Перевірці syscalls (test/syscalls.py) це мітка
+    // кінця ініціалізації.
+    if (body.empty() || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return false;
+    for (Reader in(body); !in.Finished();) {
+        std::vector<sock_filter> steps(in.U16());
+        const uint8_t *bytes = in.Bytes(steps.size() * sizeof(sock_filter));
+        if (steps.empty() || !bytes) return false;
+        memcpy(steps.data(), bytes, steps.size() * sizeof(sock_filter));
+        const sock_fprog program{.len = static_cast<unsigned short>(steps.size()), .filter = steps.data()};
+        // Не нуль — і номер потоку, який фільтра не прийняв.
+        if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &program) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // До першого рядка чужого коду: ні дампа пам'яті, ні тексту бібліотек назовні (інваріант 8).
 bool Harden() {
     const rlimit none{0, 0};
@@ -191,14 +223,12 @@ bool Harden() {
 
 int main() {
     if (!Harden() || kg_call_init() != 0) return 1;
-    // Тут ядро дасть фільтр seccomp, і рушій поставить його з SECCOMP_FILTER_FLAG_TSYNC: потоки вже
-    // є. До цієї точки — ні ключа, ні байта з мережі. NO_NEW_PRIVS потрібен фільтрові, а
-    // перевірці syscalls (test/syscalls.py) це мітка кінця ініціалізації.
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return 1;
-    WriteFrame(FromEngine::Ready, kg_call_versions(), strlen(kg_call_versions()));
-
     ToEngine kind{};
     std::vector<uint8_t> body;
+    // До цієї точки — ні ключа, ні байта з мережі.
+    if (!ReadFrame(kind, body) || kind != ToEngine::Filter || !Confine(body)) return 1;
+    WriteFrame(FromEngine::Ready, kg_call_versions(), strlen(kg_call_versions()));
+
     if (!ReadFrame(kind, body) || kind != ToEngine::Config) return 1;
     kg_call *call = Start(body);
     explicit_bzero(body.data(), body.size());

@@ -20,6 +20,7 @@
 //! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
 //!   клієнт D-Bus ([`dbus`]).
 //! - [`FileDialog`] — вибір файла через портал робочого столу: шлях називає людина, а не UI.
+//! - [`call_engine_filter`] — фільтр syscalls для рушія дзвінків (лише x86-64).
 //! - [`hardware_key`] — апаратного ключа на Linux поки немає (`AUDIT.md` D17).
 //!
 //! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулях `spawn`, `sandbox`, `child` і
@@ -61,6 +62,8 @@ mod portal;
 mod sandbox;
 #[cfg(target_os = "linux")]
 mod screenlock;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod seccomp;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod signals;
@@ -97,6 +100,8 @@ pub use portal::{
 pub use sandbox::{FULL_SANDBOX_ABI, Sandbox, landlock_abi, wayland_socket};
 #[cfg(target_os = "linux")]
 pub use screenlock::{ScreenLockError, ScreenLockMonitor, parse_events};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use seccomp::{FilterError, call_engine_filter};
 #[cfg(target_os = "linux")]
 pub use signals::{Notice, Signals};
 #[cfg(target_os = "linux")]

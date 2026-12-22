@@ -1,4 +1,4 @@
-// Дзвінок двох процесів рушія: duel <kilogram-call> <версія> [каталог для strace]
+// Дзвінок двох процесів рушія: duel <kilogram-call> <filter.txt> <версія> [каталог для strace]
 //
 // Драйвер грає за ядро, звуковий сервер і камеру обох боків: переносить сигналізацію, дає кожному
 // свій тон і свої кадри й перевіряє, що до співрозмовника дійшли саме вони, а після вимкнення камери
@@ -17,7 +17,10 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -275,12 +278,45 @@ void Pump(Side &side, const Side &peer) {
     }
 }
 
+// Тіло кадру Filter із filter.txt: рядок із числом інструкцій, далі інструкції «code jt jf k».
+std::vector<uint8_t> ReadFilter(const char *path) {
+    std::ifstream file(path);
+    std::vector<uint8_t> body;
+    std::string line;
+    while (std::getline(file, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream words(line);
+        std::vector<uint32_t> n;
+        for (uint32_t word; words >> word;) n.push_back(word);
+        if (n.size() != 1 && n.size() != 4) Fail("bad filter file");
+        body.insert(body.end(), {uint8_t(n[0]), uint8_t(n[0] >> 8)});
+        if (n.size() == 1) continue;
+        body.insert(body.end(), {uint8_t(n[1]), uint8_t(n[2]), uint8_t(n[3]), uint8_t(n[3] >> 8),
+                                 uint8_t(n[3] >> 16), uint8_t(n[3] >> 24)});
+    }
+    if (body.empty()) Fail("no filter file");
+    return body;
+}
+
+// Чи стоїть фільтр у кожному потоці: так само перевірятиме ядро, перш ніж дати ключ.
+bool Confined(pid_t pid) {
+    size_t threads = 0;
+    for (const auto &task : std::filesystem::directory_iterator("/proc/" + std::to_string(pid) + "/task")) {
+        std::ifstream status(task.path() / "status");
+        std::string text{std::istreambuf_iterator<char>(status), {}};
+        if (text.find("\nSeccomp:\t2\n") == std::string::npos) return false;
+        ++threads;
+    }
+    return threads > 1;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc < 3) Fail("usage: duel <kilogram-call> <version> [strace dir]");
-    const std::string version = argv[2];
-    const char *trace = argc > 3 ? argv[3] : nullptr;
+    if (argc < 4) Fail("usage: duel <kilogram-call> <filter.txt> <version> [strace dir]");
+    const std::vector<uint8_t> filter = ReadFilter(argv[2]);
+    const std::string version = argv[3];
+    const char *trace = argc > 4 ? argv[4] : nullptr;
     // На кожен етап. Під strace рушій повільніший.
     const auto limit = std::chrono::seconds(trace ? 90 : 40);
 
@@ -289,6 +325,17 @@ int main(int argc, char **argv) {
     alice.camera_on = true;
     Spawn(alice, argv[1], trace);
     Spawn(bob, argv[1], trace);
+
+    for (Side *side : {&alice, &bob}) side->Send(6, filter);
+    const auto ready_by = Clock::now() + limit;
+    while (alice.versions.empty() || bob.versions.empty()) {
+        if (Clock::now() > ready_by) Fail("engine is not ready");
+        Pump(alice, bob);
+        Pump(bob, alice);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    // Під strace pid — самого strace.
+    if (!trace && !(Confined(alice.pid) && Confined(bob.pid))) Fail("a thread without the filter");
 
     std::vector<uint8_t> key(256);
     if (getrandom(key.data(), key.size(), 0) != ssize_t(key.size())) Fail("getrandom");

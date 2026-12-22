@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Що рушій робить після ініціалізації: syscalls.py <файли strace -f>.
 
-Мітка кінця ініціалізації — prctl(PR_SET_NO_NEW_PRIVS) у host/main.cpp: там стоятиме фільтр
-seccomp. Друкує виклики після мітки з кількістю й варіантами аргументів, які фільтр може звузити.
-Помилка — якщо рушій будь-коли створює файл, а після мітки — відкриває хоч якийсь, крім READS.
+Мітка кінця ініціалізації — prctl(PR_SET_NO_NEW_PRIVS) у host/main.cpp: одразу після неї рушій
+ставить фільтр seccomp. Друкує виклики після мітки з кількістю й варіантами аргументів, які фільтр
+може звузити. Помилка — якщо рушій будь-коли створює файл, а після мітки — справді відкриває хоч
+якийсь: на такі спроби фільтр відповідає ENOSYS.
 """
 import collections
 import re
@@ -14,11 +15,11 @@ FILES = re.compile(
     r'^(open|openat|openat2|creat|mkdir|mkdirat|rename|renameat|renameat2|link|linkat|symlink|symlinkat'
     r'|unlink|unlinkat|truncate|mknod|mknodat|chmod|fchmodat|execve|execveat|memfd_create)$'
 )
-# Обидва відкриває glibc, і відмову переживає: число процесорів для hardware_concurrency тоді бере з
-# sched_getaffinity, а malloc без overcommit_memory лише інакше повертає пам'ять ядру.
-READS = re.compile(r'"(/sys/devices/system/cpu/online|/proc/sys/vm/overcommit_memory)", O_RDONLY')
+# Чим скінчився виклик: число — вдалось. Під -f результат буває й окремим рядком «resumed».
+DONE = re.compile(r'\) += \d+')
 # Аргумент, що робить виклик широким: домен сокета, опція, дія.
 DETAIL = {
+    'openat': r'\(\w+, "([^"]+)"',
     'socket': r'\((\w+), ([\w|]+), ([\w]+|\d+)\)',
     'setsockopt': r'\(\d+, (\w+), (\w+)',
     'getsockopt': r'\(\d+, (\w+), (\w+)',
@@ -44,9 +45,13 @@ def main() -> int:
         with open(path, encoding='utf-8', errors='replace') as file:
             for line in file:
                 match = LINE.match(line)
-                if not match or 'resumed>' in line:
+                if not match:
                     continue
                 name, rest = match['name'], match['rest']
+                if armed and FILES.match(name) and DONE.search(rest):
+                    touched.append(f'{path}: {line.strip()}')
+                if 'resumed>' in line:
+                    continue
                 if name == 'prctl' and 'PR_SET_NO_NEW_PRIVS' in rest:
                     armed = True
                     continue
@@ -56,8 +61,6 @@ def main() -> int:
                 if not armed:
                     continue
                 counts[name] += 1
-                if FILES.match(name) and not READS.search(rest):
-                    touched.append(f'{path}: {line.strip()}')
                 if name in DETAIL and (found := re.search(DETAIL[name], rest)):
                     details[name][' '.join(found.groups())] += 1
         if not armed:
