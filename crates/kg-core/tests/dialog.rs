@@ -11,6 +11,9 @@
 )]
 
 #[cfg(target_os = "linux")]
+#[path = "../../kg-platform-linux/tests/support/bus.rs"]
+mod bus;
+#[cfg(target_os = "linux")]
 #[path = "../../kg-platform-linux/tests/support/fake_portal.rs"]
 mod fake_portal;
 

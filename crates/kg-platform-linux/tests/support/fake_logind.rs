@@ -11,8 +11,8 @@ use std::time::Duration;
 use kg_platform_linux::dbus::conn::Connection;
 use kg_platform_linux::dbus::wire::{Kind, Message, Value};
 
-mod bus;
-pub use bus::{Bus, STEP, wait_readable};
+// Модуль оголошує сам тест: одному треба обидва підставні сервіси, а шина в них спільна.
+pub use super::bus::{Bus, STEP, wait_readable};
 
 pub const SESSION: &str = "/org/freedesktop/login1/session/_31";
 const LOGIND: &str = "org.freedesktop.login1";

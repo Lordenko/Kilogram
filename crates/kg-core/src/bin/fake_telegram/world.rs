@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use grammers_crypto::AuthKey;
 use grammers_tl_types::{Deserializable, Identifiable, Serializable, enums, functions, types};
 
+use crate::files::{Files, HOME, Media};
 use crate::say;
 
 const ME: i64 = 7;
@@ -28,7 +29,7 @@ pub struct Refusal {
     pub name: String,
 }
 
-type Answer = Result<Vec<u8>, Refusal>;
+pub type Answer = Result<Vec<u8>, Refusal>;
 type KeyId = [u8; 8];
 
 struct Chat {
@@ -50,6 +51,7 @@ struct Letter {
     text: String,
     edited: bool,
     reply: Option<i32>,
+    media: Option<Media>,
 }
 
 /// Що сталося в потоці подій, по одному `pts` на кожну.
@@ -71,6 +73,7 @@ enum What {
     Edited { chat: i64, id: i32 },
     Deleted { chat: i64, id: i32 },
     Read { chat: i64, upto: i32 },
+    Opened { id: i32 },
 }
 
 pub struct World {
@@ -80,6 +83,9 @@ pub struct World {
     /// Тимчасовий ключ → постійний.
     bound: HashMap<KeyId, KeyId>,
     trusted: HashSet<KeyId>,
+    /// Постійні ключі чужих датацентрів, куди перенесли вхід.
+    guests: HashMap<KeyId, i32>,
+    files: Files,
     chats: Vec<Chat>,
     letters: Vec<Letter>,
     /// Потік людей і груп; у каналів — свої.
@@ -107,7 +113,7 @@ fn parse<R: Identifiable + Deserializable>(body: &[u8]) -> Option<R> {
     R::from_bytes(body).ok()
 }
 
-fn refuse(code: i32, name: &str) -> Answer {
+pub fn refuse(code: i32, name: &str) -> Answer {
     let name = name.to_owned();
     Err(Refusal { code, name })
 }
@@ -181,6 +187,8 @@ impl World {
             keys: HashMap::new(),
             bound: HashMap::new(),
             trusted: HashSet::new(),
+            guests: HashMap::new(),
+            files: Files::default(),
             chats: Vec::new(),
             letters: Vec::new(),
             common: Flow::default(),
@@ -286,6 +294,7 @@ impl World {
             text,
             edited: false,
             reply,
+            media: None,
         });
         self.happen(chat, What::New { chat, id });
         id
@@ -310,6 +319,19 @@ impl World {
                 say(&format!("said {chat} {id}"));
                 self.push_last(chat, command == "say");
             }
+            "photo" | "file" | "once" => {
+                self.chat(chat)?;
+                let (ttl, rest) = match command {
+                    "once" => rest.split_once(' ')?,
+                    _ => ("", rest),
+                };
+                let media = self.files.put(rest, ttl.parse().ok())?;
+                let id = self.add(chat, String::new(), false, None, now());
+                self.letter(chat, id)?.media = Some(media);
+                say(&format!("said {chat} {id}"));
+                self.push_last(chat, true);
+            }
+            "expire" => self.files.expire(),
             "edit" => {
                 let (id, text) = rest.split_once(' ')?;
                 let id = id.parse().ok()?;
@@ -439,6 +461,13 @@ impl World {
                 pts_count,
             }
             .into(),
+            What::Opened { id } => types::UpdateReadMessagesContents {
+                messages: vec![id],
+                pts,
+                pts_count,
+                date: Some(event.date),
+            }
+            .into(),
         })
     }
 
@@ -469,6 +498,7 @@ impl World {
         } else if chat < 0 && !raw.post {
             raw.from_id = Some(peer(5));
         }
+        raw.media = letter.media.and_then(|media| self.files.show(media));
         raw.edit_date = letter.edited.then(now);
         if let Some(to) = letter.reply {
             let mut header: types::MessageReplyHeader = blank(&[&[0; 4]])?;
@@ -543,12 +573,23 @@ impl World {
         if parse::<functions::help::GetConfig>(body).is_some() {
             return Some(Ok(config()));
         }
+        if parse::<functions::help::GetNearestDc>(body).is_some() {
+            let nearest = types::NearestDc {
+                country: "UA".to_owned(),
+                this_dc: HOME,
+                nearest_dc: HOME,
+            };
+            return Some(Ok(enums::NearestDc::Dc(nearest).to_bytes()));
+        }
         if let Some(answer) = self.log_in(key, body) {
             return Some(answer);
         }
         if !self.is_trusted(key) {
             say("asked by a stranger");
             return Some(refuse(401, "AUTH_KEY_UNREGISTERED"));
+        }
+        if let Some(answer) = self.file(key, body) {
+            return (!self.muted).then_some(answer);
         }
         let (name, answer) = self
             .account(body)
@@ -568,21 +609,92 @@ impl World {
             .into();
             return Some(Ok(code.to_bytes()));
         }
+        if let Some(guest) = parse::<functions::auth::ImportAuthorization>(body) {
+            // У квитку — лише номер датацентру.
+            let dc = i32::from_le_bytes(*guest.bytes.first_chunk()?);
+            let permanent = *self.bound.get(&key)?;
+            say(&format!("imported {dc}"));
+            self.trusted.insert(permanent);
+            self.guests.insert(permanent, dc);
+            return Some(self.welcome());
+        }
         let typed = parse::<functions::auth::SignIn>(body)?;
         if typed.phone_code.as_deref() != Some(CODE) {
             return Some(refuse(400, "PHONE_CODE_INVALID"));
         }
         self.trusted.insert(*self.bound.get(&key)?);
         say("log-in");
+        Some(self.welcome())
+    }
+
+    fn welcome(&self) -> Answer {
+        let Some(user) = Self::me() else {
+            return refuse(500, "NO_USER");
+        };
         let done: enums::auth::Authorization = types::auth::Authorization {
             setup_password_required: false,
             otherwise_relogin_days: None,
             tmp_sessions: None,
             future_auth_token: None,
-            user: Self::me()?,
+            user,
         }
         .into();
-        Some(Ok(done.to_bytes()))
+        Ok(done.to_bytes())
+    }
+
+    pub fn is_about_files(body: &[u8]) -> bool {
+        let kinds = [
+            functions::upload::GetFile::CONSTRUCTOR_ID,
+            functions::upload::SaveFilePart::CONSTRUCTOR_ID,
+            functions::upload::SaveBigFilePart::CONSTRUCTOR_ID,
+        ];
+        kinds
+            .iter()
+            .any(|kind| body.starts_with(&kind.to_le_bytes()))
+    }
+
+    /// Запит про файли: на них відповідає й чужий датацентр.
+    fn file(&mut self, key: KeyId, body: &[u8]) -> Option<Answer> {
+        let permanent = self.bound.get(&key).copied().unwrap_or_default();
+        let dc = self.guests.get(&permanent).copied().unwrap_or(HOME);
+        if let Some(request) = parse::<functions::upload::GetFile>(body) {
+            let refused = self.refused("get");
+            return Some(refused.unwrap_or_else(|| self.files.get(&request, dc)));
+        }
+        if let Some(r) = parse::<functions::upload::SaveFilePart>(body) {
+            let refused = self.refused("save");
+            return Some(
+                refused.unwrap_or_else(|| self.files.save(r.file_id, r.file_part, r.bytes)),
+            );
+        }
+        if let Some(r) = parse::<functions::upload::SaveBigFilePart>(body) {
+            let refused = self.refused("save");
+            return Some(
+                refused.unwrap_or_else(|| self.files.save(r.file_id, r.file_part, r.bytes)),
+            );
+        }
+        if let Some(request) = parse::<functions::messages::SendMedia>(body) {
+            if let Some(refusal) = self.refused("send") {
+                return Some(refusal);
+            }
+            let sent = Sent {
+                peer: &request.peer,
+                reply: request.reply_to.as_ref(),
+                random_id: request.random_id,
+                text: &request.message,
+            };
+            // Те саме число вдруге: файла вже немає, але й не треба.
+            let media = match self.randoms.contains_key(&request.random_id) {
+                true => None,
+                false => match self.files.send(&request.media) {
+                    Ok(media) => Some(media),
+                    Err(refusal) => return Some(refusal),
+                },
+            };
+            let sent = self.send(&sent, media);
+            return Some(sent.map_or_else(|| refuse(400, "PEER_ID_INVALID"), Ok));
+        }
+        None
     }
 
     /// Чи сказано відмовити на цей запит.
@@ -667,7 +779,70 @@ impl World {
             }
         );
         on!("history", functions::messages::GetHistory, Self::history);
-        on!("send", functions::messages::SendMessage, Self::send);
+        on!(
+            "send",
+            functions::messages::SendMessage,
+            |world, request| {
+                let sent = Sent {
+                    peer: &request.peer,
+                    reply: request.reply_to.as_ref(),
+                    random_id: request.random_id,
+                    text: &request.message,
+                };
+                world.send(&sent, None)
+            }
+        );
+        on!(
+            "letters",
+            functions::messages::GetMessages,
+            |world, request| {
+                let common = |id| {
+                    let own = |l: &&Letter| l.id == id && !is_channel(l.chat);
+                    Some(world.letters.iter().find(own)?.chat)
+                };
+                let asked = numbers(&request.id);
+                let found = asked.iter().filter_map(|id| Some((common(*id)?, *id)));
+                Some(world.whole(&found.collect::<Vec<_>>()))
+            }
+        );
+        on!(
+            "letters",
+            functions::channels::GetMessages,
+            |world, request| {
+                let chat = channel_number(&request.channel)?;
+                let asked = numbers(&request.id);
+                Some(world.whole(&asked.iter().map(|id| (chat, *id)).collect::<Vec<_>>()))
+            }
+        );
+        on!(
+            "opened",
+            functions::messages::ReadMessageContents,
+            |world, request| {
+                for id in &request.id {
+                    let mine = |l: &&mut Letter| l.id == *id && !is_channel(l.chat);
+                    let letter = world.letters.iter_mut().find(mine)?;
+                    let chat = letter.chat;
+                    let once = letter.media.as_mut().filter(|media| media.is_once())?;
+                    once.open();
+                    say(&format!("opened {chat} {id}"));
+                    world.happen(chat, What::Opened { id: *id });
+                }
+                let count = i32::try_from(request.id.len()).ok()?;
+                Some(affected(world.common.pts(), count))
+            }
+        );
+        on!(
+            "export",
+            functions::auth::ExportAuthorization,
+            |_, request| {
+                say(&format!("exported {}", request.dc_id));
+                let ticket = types::auth::ExportedAuthorization {
+                    id: ME,
+                    bytes: request.dc_id.to_le_bytes().to_vec(),
+                };
+                Some(enums::auth::ExportedAuthorization::Authorization(ticket).to_bytes())
+            }
+        );
         on!(
             "edit",
             functions::messages::EditMessage,
@@ -1010,9 +1185,22 @@ impl World {
         })
     }
 
-    fn send(&mut self, request: functions::messages::SendMessage) -> Option<Vec<u8>> {
-        let chat = number(&request.peer)?;
-        let reply = match request.reply_to {
+    /// Повідомлення, які просили за номерами.
+    fn whole(&self, letters: &[(i64, i32)]) -> Vec<u8> {
+        say(&format!("asked letters {letters:?}"));
+        let messages = letters.iter().filter_map(|(chat, id)| self.raw(*chat, *id));
+        let messages = types::messages::Messages {
+            messages: messages.collect(),
+            topics: Vec::new(),
+            chats: self.groups(),
+            users: self.users(),
+        };
+        enums::messages::Messages::Messages(messages).to_bytes()
+    }
+
+    fn send(&mut self, request: &Sent<'_>, media: Option<Media>) -> Option<Vec<u8>> {
+        let chat = number(request.peer)?;
+        let reply = match request.reply {
             Some(enums::InputReplyTo::Message(to)) => Some(to.reply_to_msg_id),
             _ => None,
         };
@@ -1024,14 +1212,17 @@ impl World {
                 *id
             }
             None => {
-                let id = self.add(chat, request.message.clone(), true, reply, now());
+                let id = self.add(chat, request.text.to_owned(), true, reply, now());
+                self.letter(chat, id)?.media = media;
                 self.randoms.insert(random_id, (chat, id));
-                say(&format!("sent {chat} {id} {}", request.message));
+                say(&format!("sent {chat} {id} {}", request.text));
                 id
             }
         };
         let pts = self.flow(chat).pts();
-        if chat > 0 {
+        // Файл у короткій відповіді не вміщається: сервер шле повідомлення цілим.
+        let short = self.letter(chat, id).is_none_or(|l| l.media.is_none());
+        if chat > 0 && short {
             let sent = types::UpdateShortSentMessage {
                 out: true,
                 id,
@@ -1054,6 +1245,22 @@ impl World {
         )?;
         Some(self.updates(vec![number, new]).to_bytes())
     }
+}
+
+/// Спільне для тексту й файла.
+struct Sent<'a> {
+    peer: &'a enums::InputPeer,
+    reply: Option<&'a enums::InputReplyTo>,
+    random_id: i64,
+    text: &'a str,
+}
+
+fn numbers(messages: &[enums::InputMessage]) -> Vec<i32> {
+    let id = |message: &enums::InputMessage| match message {
+        enums::InputMessage::Id(message) => Some(message.id),
+        _ => None,
+    };
+    messages.iter().filter_map(id).collect()
 }
 
 fn affected(pts: i32, pts_count: i32) -> Vec<u8> {

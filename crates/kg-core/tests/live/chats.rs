@@ -5,12 +5,12 @@ use std::sync::mpsc::{Receiver, channel};
 use super::*;
 
 const SERVER: &str = env!("CARGO_BIN_EXE_kilogram-fake-telegram");
-const PERSON: i64 = 5;
+pub const PERSON: i64 = 5;
 const GROUP: i64 = -1_000_000_000_003;
 /// Чатів у вигаданому акаунті.
 const CHATS: &str = "chats 134 ";
 
-struct Server {
+pub struct Server {
     process: Child,
     lines: Receiver<String>,
     port: String,
@@ -24,7 +24,7 @@ impl Drop for Server {
 }
 
 impl Server {
-    fn start() -> Self {
+    pub fn start() -> Self {
         let mut process = Command::new(SERVER)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -46,12 +46,12 @@ impl Server {
         server
     }
 
-    fn say(&mut self, line: &str) {
+    pub fn say(&mut self, line: &str) {
         writeln!(self.process.stdin.as_mut().unwrap(), "{line}").unwrap();
     }
 
     /// Чекає на рядок, що починається зі `start`, і повертає його решту.
-    fn expect(&mut self, start: &str) -> String {
+    pub fn expect(&mut self, start: &str) -> String {
         let begin = Instant::now();
         loop {
             let left = LIMIT.saturating_sub(begin.elapsed());
@@ -65,26 +65,31 @@ impl Server {
     }
 
     /// Усе, що сервер встиг сказати.
-    fn said(&mut self) -> Vec<String> {
+    pub fn said(&mut self) -> Vec<String> {
         self.lines.try_iter().collect()
     }
 
     fn core(&self, base: &Path) -> Core {
+        self.core_with(base, |_| {})
+    }
+
+    pub fn core_with(&self, base: &Path, more: impl FnOnce(&mut Command)) -> Core {
         let mut command = command(base);
+        more(&mut command);
         command.env("KG_DEV_SERVER", &self.port);
         Core::start_as(base, command)
     }
 }
 
 /// Показане повідомлення: номер, попередній номер, стан, текст.
-fn message(line: &str) -> (i64, i64, String, String) {
+pub fn message(line: &str) -> (i64, i64, String, String) {
     let mut parts = line.splitn(6, ' ').skip(1);
     let mut next = || parts.next().unwrap().to_owned();
     let (id, was, delivery, _edited) = (next(), next(), next(), next());
     (id.parse().unwrap(), was.parse().unwrap(), delivery, next())
 }
 
-fn next_message(session: &mut Stub) -> (i64, i64, String, String) {
+pub fn next_message(session: &mut Stub) -> (i64, i64, String, String) {
     message(&session.wait_for(&["message "], LIMIT))
 }
 
@@ -93,6 +98,7 @@ fn part(session: &mut Stub) -> (Vec<(i64, i64, String, String)>, String) {
     let mut messages = Vec::new();
     loop {
         let line = session.wait_for(&["message ", "history ", "chat-refused"], LIMIT);
+        assert!(!line.starts_with("chat-refused"), "{line}");
         match line.strip_prefix("history ") {
             Some(what) => return (messages, what.to_owned()),
             None => messages.push(message(&line)),
@@ -100,13 +106,13 @@ fn part(session: &mut Stub) -> (Vec<(i64, i64, String, String)>, String) {
     }
 }
 
-fn wait_chats(session: &mut Stub) {
+pub fn wait_chats(session: &mut Stub) {
     session.say("chats 0 20");
     while session.wait_for(&["chats "], LIMIT) != format!("{CHATS}20 false") {}
 }
 
 /// Відкриває чат і гортає вгору, доки не набереться `count`.
-fn open_chat(session: &mut Stub, chat: i64, count: usize) -> Vec<i64> {
+pub fn open_chat(session: &mut Stub, chat: i64, count: usize) -> Vec<i64> {
     session.say(&format!("open {chat} 0"));
     let mut ids: Vec<i64> = Vec::new();
     while ids.len() < count {
