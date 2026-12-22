@@ -1,0 +1,43 @@
+[package]
+name = "chat-prototype"
+description = "Заглушка ядра для прототипу екрана чату: повідомлення з фіксованим зерном і вхідні одним потоком (docs/research/ui.md §8)"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Свій workspace, а не член кореневого: прототип не потрапляє ні в кореневий Cargo.lock, ні в збірку
+# застосунку. Тому й версії з лінтами тут повторено: успадкувати їх звідти не можна.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Рівно те, що в кореневому Cargo.toml: замір із іншою версією мосту нічого не казав би про застосунок.
+flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "rust-async", "dart-opaque"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# Як у кореневому Cargo.toml: заміряємо той код, який поїде в реліз.
+[profile.release]
+panic = "abort"
+overflow-checks = true
+lto = true
+codegen-units = 1
+strip = true

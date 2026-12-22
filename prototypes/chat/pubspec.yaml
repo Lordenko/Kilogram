@@ -1,0 +1,19 @@
+name: chat_prototype
+description: "Прототип екрана чату із замірами: який список тримає історію (docs/research/ui.md §8)."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.2
+
+# Кожен пакет — з вердиктом dep-auditor (інваріант 11). flutter_lints тут немає навмисно: правила
+# переписано в analysis_options.yaml, щоб прототип не тягнув нічого зайвого.
+dependencies:
+  flutter:
+    sdk: flutter
+  # Та сама версія, що в app/ і в rust/Cargo.toml.
+  flutter_rust_bridge: 2.13.0
+  # Лише тут: у застосунок ідуть висновки, а не всі три списки.
+  scrollview_observer: 1.27.3
+  super_sliver_list:
+    path: ../../third_party/super_sliver_list

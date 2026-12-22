@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Прототип — власний workspace: його залежності не потрапляють сюди, у Cargo.lock і в релізні збірки.
+exclude = ["prototypes"]
 
 [workspace.package]
 version = "0.1.0"
