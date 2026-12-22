@@ -90,6 +90,7 @@ Message _message(
   int was = 0,
   Reply? reply,
   bool protected = false,
+  bool canDelete = true,
   Delivery delivery = Delivery.sent,
 }) => Message(
   id: id,
@@ -100,6 +101,7 @@ Message _message(
   reply: reply,
   canEdit: out && id > 0,
   canRevoke: out && id > 0,
+  canDelete: canDelete,
   protected: protected,
   delivery: delivery,
 );
@@ -1165,6 +1167,22 @@ void main() {
             text: 'hello',
             reply: const Reply(id: 0, author: 'Хтось', text: 'q'),
           ),
+          for (final (int id, Content? content) in <(int, Content?)>[
+            (4, null),
+            (5, Content.photo),
+            (6, Content.oneTime),
+          ])
+            Message(
+              id: id,
+              date: date,
+              text: 'r$id',
+              reply: Reply(
+                id: 1,
+                author: 'Хтось',
+                content: content,
+                text: content == Content.oneTime ? 'hidden' : '',
+              ),
+            ),
           Message(id: 2, date: date, out: true, text: 'hi', edited: true),
           Message(id: 3, date: date, out: true, text: 'later'),
         ],
@@ -1184,6 +1202,14 @@ void main() {
     );
     expect(find.bySemanticsLabel('You, later, 09:05, Sent'), findsOneWidget);
     expect(find.bySemanticsLabel('hello'), findsNothing);
+    for (final String quote in <String>[
+      _l10n.messageReplyMissing,
+      _l10n.contentPhoto,
+      _l10n.messageOneTime,
+    ]) {
+      expect(find.text('Хтось\n$quote'), findsOneWidget);
+    }
+    expect(find.textContaining('hidden'), findsNothing);
     handle.dispose();
   });
 
@@ -1210,6 +1236,7 @@ void main() {
                 detail: 'щ' * 60,
                 reply: Reply(id: 1, author: 'щ' * 60),
                 canRevoke: true,
+                canDelete: true,
               ),
             const Message(
               id: -1,

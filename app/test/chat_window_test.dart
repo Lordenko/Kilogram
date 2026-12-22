@@ -55,6 +55,20 @@ void main() {
   });
 
   group('history', () {
+    test('newer messages come before the unsent ones', () {
+      final ChatWindow window = _opened(1, 5)..put(<Message>[_message(-1)]);
+      window.add(
+        _part(HistoryPart.newer, <Message>[
+          ..._range(6, 8),
+          _message(-1),
+        ], end: true),
+      );
+      expect(_ids(window), <int>[1, 2, 3, 4, 5, 6, 7, 8, -1]);
+      window.add(_part(HistoryPart.newer, _range(9, 10)));
+      expect(_ids(window), <int>[for (int id = 1; id <= 10; id++) id]);
+      expect(window.end, isFalse);
+    });
+
     test('opened forgets the previous window', () {
       final ChatWindow window = _opened(1, 5);
       final int epoch = window.epoch;

@@ -58,6 +58,7 @@ class FakeChats {
           edited: id % 17 == 0,
           canEdit: out,
           canRevoke: out,
+          canDelete: chat.kind != ChatKind.channel,
         ),
       );
     }
@@ -221,6 +222,7 @@ class FakeChats {
         id: chat.lastId + 1,
         date: to.date + 1,
         text: 'Відповідь на «${to.text}»',
+        canDelete: true,
         reply: Reply(id: to.id, author: 'Я', text: to.text),
       ),
     );
@@ -368,6 +370,7 @@ extension on Message {
     reply: reply,
     canEdit: own ?? canEdit,
     canRevoke: own ?? canRevoke,
+    canDelete: own ?? canDelete,
     protected: protected,
   );
 }

@@ -338,12 +338,17 @@ Message _message(rust.MessageInfo info) => Message(
     final rust.ReplyInfo reply => Reply(
       id: reply.id,
       author: reply.author,
+      content: switch (reply.content) {
+        final rust.ContentKind kind => _content(kind),
+        null => null,
+      },
       text: reply.text,
     ),
     null => null,
   },
   canEdit: info.canEdit,
   canRevoke: info.canRevoke,
+  canDelete: info.canDelete,
   protected: info.protected,
 );
 

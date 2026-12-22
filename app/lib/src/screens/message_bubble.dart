@@ -117,7 +117,18 @@ class MessageBubble extends StatelessWidget {
       .messageReplyTo(reply.author.isEmpty ? l10n.chatSomeone : reply.author);
 
   static String _quoted(AppLocalizations l10n, Reply reply) =>
-      reply.text.isEmpty ? l10n.messageReplyMissing : reply.text;
+      switch (reply.content) {
+        null => l10n.messageReplyMissing,
+        // Із власним підписом назва вмісту зайва; одноразове лише називаємо (інваріант 15).
+        Content.oneTime => l10n.messageOneTime,
+        final Content content when reply.text.isEmpty => contentText(
+          l10n,
+          content,
+          name: reply.author,
+          detail: '',
+        ),
+        _ => reply.text,
+      };
 
   Widget _service(BuildContext context, AppLocalizations l10n) => Text(
     _text(l10n),

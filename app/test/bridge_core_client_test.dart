@@ -256,9 +256,15 @@ void main() {
       content: content,
       text: 'text',
       detail: 'detail',
-      reply: const ReplyInfo(id: 7, author: 'other', text: 'quote'),
+      reply: ReplyInfo(
+        id: 7,
+        author: 'other',
+        content: content == ContentKind.text ? null : content,
+        text: 'quote',
+      ),
       canEdit: true,
       canRevoke: false,
+      canDelete: true,
       protected: true,
     );
     for (final rust.HistoryPart part in rust.HistoryPart.values) {
@@ -289,11 +295,20 @@ void main() {
       expect((first.author, first.authorId), ('author', 6));
       expect((first.text, first.detail), ('text', 'detail'));
       expect(
-        (first.canEdit, first.canRevoke, first.protected),
-        (true, false, true),
+        (first.canEdit, first.canRevoke, first.canDelete, first.protected),
+        (true, false, true, true),
       );
       final Reply reply = first.reply!;
       expect((reply.id, reply.author, reply.text), (7, 'other', 'quote'));
+      expect(
+        <String?>[
+          for (final Message m in history.messages) m.reply!.content?.name,
+        ],
+        <String?>[
+          null,
+          for (final ContentKind kind in ContentKind.values.skip(1)) kind.name,
+        ],
+      );
     }
     final MessagesChanged changed = coreEvent(
       FromCore(

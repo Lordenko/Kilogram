@@ -168,6 +168,7 @@ final class Message {
     this.reply,
     this.canEdit = false,
     this.canRevoke = false,
+    this.canDelete = false,
     this.protected = false,
   });
 
@@ -203,13 +204,21 @@ final class Message {
   /// Чи можна видалити в усіх.
   final bool canRevoke;
 
+  /// Чи можна видалити лише в себе.
+  final bool canDelete;
+
   /// Копіювати заборонено.
   final bool protected;
 }
 
 /// Повідомлення, на яке відповідають.
 final class Reply {
-  const Reply({required this.id, this.author = '', this.text = ''});
+  const Reply({
+    required this.id,
+    this.author = '',
+    this.content = Content.text,
+    this.text = '',
+  });
 
   /// 0 — перейти нема куди.
   final int id;
@@ -217,7 +226,8 @@ final class Reply {
   /// Порожнє — невідомо.
   final String author;
 
-  /// Порожній — самого повідомлення тут немає.
+  /// `null` — самого повідомлення тут немає.
+  final Content? content;
   final String text;
 }
 

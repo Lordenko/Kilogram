@@ -183,16 +183,13 @@ class _ChatViewState extends State<ChatView> {
           message.canEdit &&
           message.text.length <= messageMax)
         (label: l10n.messageEdit, run: () => _edit(message)),
-      if (!sent || message.canRevoke || _canDeleteForMe)
+      if (!sent || message.canRevoke || message.canDelete)
         (
           label: sent ? l10n.messageDelete : l10n.messageDiscard,
           run: () => setState(() => _deleting = message),
         ),
     ];
   }
-
-  /// У каналі повідомлення одне на всіх: видалити його лише в себе не можна.
-  bool get _canDeleteForMe => _chat.kind != ChatKind.channel;
 
   void _delete(Message message, {required bool forAll}) {
     _chat.delete(message.id, forAll: forAll);
@@ -380,7 +377,7 @@ class _ChatViewState extends State<ChatView> {
               onPressed: () => _delete(message, forAll: false),
               child: Text(l10n.messageDiscard),
             ),
-          if (sent && _canDeleteForMe)
+          if (sent && message.canDelete)
             FilledButton(
               onPressed: () => _delete(message, forAll: false),
               child: Text(l10n.messageDeleteForMe),

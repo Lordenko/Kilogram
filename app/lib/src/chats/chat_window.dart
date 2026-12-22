@@ -116,6 +116,8 @@ class ChatWindow {
 
   void _addNewer(History part) {
     _asksNewer = part.messages.isEmpty && !part.end;
+    // Ненадіслані стоять у кінці: разом із кінцем вони прийдуть знову.
+    _dropUnsent();
     if (_messages.isEmpty) {
       _messages = part.messages.toList();
       end = part.end;
