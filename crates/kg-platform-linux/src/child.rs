@@ -49,17 +49,33 @@ pub fn enter_child() -> Result<OwnedFd, EnterError> {
     }
     let number = std::env::var(IPC_FD_ENV).map_err(|_| EnterError::NoCore)?;
     let number: i32 = number.parse().map_err(|_| EnterError::NoCore)?;
-    if number <= 2 || status_field("Threads:").as_deref() != Some("1") {
+    if status_field("Threads:").as_deref() != Some("1") {
         return Err(EnterError::NoCore);
     }
     // SAFETY: рядком вище перевірено, що потік у процесі один: середовища ніхто не читає.
     unsafe { std::env::remove_var(IPC_FD_ENV) };
+    // SAFETY: дескриптор успадкований для нас: номер назвав той, хто запустив процес, а змінну вже
+    // прибрано, тож удруге власника не буде.
+    unsafe { claim_core_socket(number) }
+}
+
+/// Забирає канал до ядра за номером дескриптора: для процесу, у якого змінну й загартування вже
+/// зробив хтось інший (runner Flutter на C++).
+///
+/// # Safety
+/// Дескриптор `number`, якщо відкритий, більше ніхто в процесі не вважає своїм і не забирав.
+///
+/// # Errors
+/// [`EnterError::NoCore`], [`EnterError::WrongPeer`].
+pub unsafe fn claim_core_socket(number: i32) -> Result<OwnedFd, EnterError> {
+    if number <= 2 {
+        return Err(EnterError::NoCore);
+    }
     // SAFETY: `F_SETFD` на будь-якому номері лише міняє прапорець або повертає `EBADF`.
     if unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
         return Err(EnterError::NoCore);
     }
-    // SAFETY: дескриптор відкритий і успадкований для нас: номер назвав той, хто запустив процес,
-    // а змінну вже прибрано, тож удруге власника не буде.
+    // SAFETY: рядком вище перевірено, що дескриптор відкритий, а єдиного власника обіцяє викликач.
     let fd = unsafe { OwnedFd::from_raw_fd(number) };
     if socket_type(&fd) != Ok(SocketType::STREAM) {
         return Err(EnterError::NoCore);

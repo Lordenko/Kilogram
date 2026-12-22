@@ -6,7 +6,8 @@
 //! - лише stdin/stdout/stderr і свій кінець [`crate::ipc_pair`]: решта дескрипторів ядра —
 //!   `CLOEXEC` ще до `execve`, навіть ті, які бібліотеки відкрили без нього;
 //! - `PR_SET_PDEATHSIG(SIGKILL)`: UI не переживає ядро. Прапорець переживає `execve`
-//!   (крім setuid-бінарників), тож ставить його ядро між `fork` і `execve`, а не runner.
+//!   (крім setuid-бінарників), тож ставить його ядро між `fork` і `execve`, а не runner;
+//! - пісочницю Landlock, якщо її задано ([`Sandbox`]).
 //!
 //! `PR_SET_PDEATHSIG` прив'язаний не до процесу, а до *потоку*, що створив дочірній: потік
 //! завершився — дочірній отримує сигнал, хоч ядро й живе. Тому запуск — лише з головного
@@ -26,6 +27,8 @@ use rustix::process::{
     Pid, PidfdFlags, Signal, getpid, getppid, pidfd_open, pidfd_send_signal,
     set_parent_process_death_signal,
 };
+
+use crate::sandbox::Sandbox;
 
 /// Змінна, з якої дочірній процес дізнається номер свого дескриптора IPC.
 pub const IPC_FD_ENV: &str = "KG_IPC_FD";
@@ -148,6 +151,7 @@ pub struct ChildCommand {
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
     output: Output,
+    sandbox: Option<Sandbox>,
 }
 
 impl fmt::Debug for ChildCommand {
@@ -168,6 +172,7 @@ impl ChildCommand {
             args: Vec::new(),
             env: Vec::new(),
             output: Output::Null,
+            sandbox: None,
         }
     }
 
@@ -189,6 +194,13 @@ impl ChildCommand {
     #[must_use]
     pub fn output(mut self, output: Output) -> Self {
         self.output = output;
+        self
+    }
+
+    /// Обмеження, що діють ще до `execve`.
+    #[must_use]
+    pub fn sandbox(mut self, sandbox: Sandbox) -> Self {
+        self.sandbox = Some(sandbox);
         self
     }
 
@@ -214,6 +226,7 @@ impl ChildCommand {
             return Err(SpawnError::IpcFdIsStdio);
         }
         let parent = getpid();
+        let ruleset = self.sandbox.as_ref().and_then(Sandbox::as_raw);
 
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args)
@@ -227,11 +240,15 @@ impl ChildCommand {
         };
         // SAFETY: замикання виконується в дочірньому процесі між `fork` і `execve`, де в
         // багатопотоковому батьку дозволені лише async-signal-safe виклики. Тут лише прямі
-        // syscalls (`rustix` на linux_raw, `fcntl`, `close_range`) і `io::Error` з коду
-        // `errno` — без алокацій, блокувань і доступу до стану інших потоків. Захоплене —
-        // три значення `Copy`: pid батька й номер дескриптора двома типами.
+        // syscalls (`rustix` на linux_raw, `fcntl`, `close_range`, `prctl`, Landlock) і `io::Error`
+        // з коду `errno` — без алокацій, блокувань і доступу до стану інших потоків. Захоплене —
+        // лише `Copy`: pid батька, номер дескриптора IPC двома типами й номер набору Landlock,
+        // який `self` тримає відкритим до кінця функції.
         unsafe {
-            cmd.pre_exec(move || child_setup(parent, ipc_fd, ipc_num));
+            cmd.pre_exec(move || {
+                child_setup(parent, ipc_fd, ipc_num)?;
+                ruleset.map_or(Ok(()), crate::sandbox::enter)
+            });
         }
         let inner = cmd.spawn()?;
         drop(ipc);

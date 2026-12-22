@@ -15,7 +15,9 @@ mod linux {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use kg_platform_linux::{ChildCommand, IPC_FD_ENV, Notice, Signals, enter_child, ipc_pair};
+    use kg_platform_linux::{
+        ChildCommand, IPC_FD_ENV, Notice, Sandbox, Signals, enter_child, ipc_pair, landlock_abi,
+    };
     use rustix::fs::{Mode, OFlags, open};
 
     type Check = Result<(), String>;
@@ -116,6 +118,53 @@ mod linux {
         ensure(matches!(signals.read(), Ok(Some(Notice::Exit))), || {
             "SIGTERM did not arrive".into()
         })
+    }
+
+    /// Що може дочірній у пісочниці: `write` — файл у тимчасовому каталозі, `dev` — `/dev/null`,
+    /// `tcp` — з'єднання, `signal` — сигнал батькові (нульовий, лише перевірка права).
+    fn attempts(sandbox: Sandbox) -> Result<String, String> {
+        let dir = std::path::Path::new("/tmp").join(format!("kg-sandbox-{}", std::process::id()));
+        os(std::fs::create_dir_all(&dir), "temp dir")?;
+        let port = os(std::net::TcpListener::bind("127.0.0.1:0"), "listen")?;
+        let number = os(port.local_addr(), "port")?.port();
+        let (core, ui) = os(ipc_pair(), "ipc_pair")?;
+        let script = r#"
+            try() { if ("$@") 2>/dev/null; then echo -n yes; else echo -n no; fi; }
+            write() { echo text > "$DIR/file"; }
+            dev() { echo text > /dev/null; }
+            tcp() { exec 9<>"/dev/tcp/127.0.0.1/$PORT"; }
+            signal() { kill -0 "$PPID"; }
+            {
+                echo -n "write=";  try write
+                echo -n " dev=";    try dev
+                echo -n " tcp=";    try tcp
+                echo -n " signal="; try signal
+            } >&"$KG_IPC_FD"
+        "#;
+        let command = ChildCommand::new(BASH).arg("-c").arg(script).env(vec![
+            ("DIR".into(), dir.clone().into_os_string()),
+            ("PORT".into(), number.to_string().into()),
+        ]);
+        let mut child = os(command.sandbox(sandbox).spawn(ui), "spawn")?;
+        let mut said = String::new();
+        os(UnixStream::from(core).read_to_string(&mut said), "read")?;
+        os(child.wait(), "wait")?;
+        os(std::fs::remove_dir_all(dir), "clean up")?;
+        Ok(said)
+    }
+
+    fn sandbox_stops_writes_network_and_signals() -> Check {
+        let abi = landlock_abi().unwrap_or(0);
+        let can = |since: u32| if abi >= since { "no" } else { "yes" };
+        let strict = attempts(os(Sandbox::ui(false), "sandbox")?)?;
+        let (write, tcp, signal) = (can(1), can(4), can(6));
+        let expected = format!("write={write} dev=yes tcp={tcp} signal={signal}");
+        ensure(strict == expected, || {
+            format!("strict: {strict}, abi {abi}")
+        })?;
+        let relaxed = attempts(os(Sandbox::ui(true), "sandbox")?)?;
+        let expected = format!("write=yes dev=yes tcp=yes signal={signal}");
+        ensure(relaxed == expected, || format!("relaxed: {relaxed}"))
     }
 
     /// Той самий бінар із `--enter-helper` — дочірній процес на Rust.
@@ -244,7 +293,7 @@ mod linux {
         if std::env::args().nth(1).as_deref() == Some("--enter-helper") {
             enter_helper();
         }
-        let checks: [Named; 6] = [
+        let checks: [Named; 7] = [
             (
                 "child_gets_only_its_fd_and_env",
                 child_gets_only_its_fd_and_env,
@@ -257,6 +306,10 @@ mod linux {
                 child_enters_only_from_the_core,
             ),
             ("child_has_no_blocked_signals", child_has_no_blocked_signals),
+            (
+                "sandbox_stops_writes_network_and_signals",
+                sandbox_stops_writes_network_and_signals,
+            ),
         ];
         let mut failed = 0;
         for (name, check) in checks {
