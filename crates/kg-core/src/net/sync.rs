@@ -16,10 +16,11 @@ use grammers_mtsender::RpcError;
 use grammers_session::types::{ChannelState as Channel, PeerId, PeerKind, UpdatesState};
 use grammers_session::updates::{MessageBoxes, PrematureEndReason, UpdatesLike};
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
-use kg_ipc::ChatRefusal;
-use kg_store::chats::{Change, ChannelState, Outgoing, Snapshot, SyncState, peer_flags};
+use kg_ipc::{ChatRefusal, Content};
+use kg_store::chats::{Change, ChannelState, Load, Outgoing, Snapshot, SyncState, peer_flags};
 
-use super::parse;
+use super::files::Uploaded;
+use super::parse::{self, bare};
 
 /// Чатів на сторінку списку.
 const DIALOGS: i32 = 100;
@@ -46,6 +47,8 @@ const LOST: [&str; 4] = [
 const BROKEN_MAX: u8 = 3;
 /// «Набирає» живе на екрані співрозмовника 6 секунд: старе вже неправда.
 const TYPING: Duration = Duration::from_secs(5);
+/// Одноразове: «доки не закриють».
+const ONCE: i32 = 0x7fff_ffff;
 
 /// Чого хоче людина.
 #[derive(Clone, PartialEq, Eq)]
@@ -53,6 +56,15 @@ pub(crate) enum Work {
     Send(Outgoing),
     /// Ненадіслане прибрано.
     Cancel(i64),
+    /// Файл повідомлення `random` уже на сервері.
+    Uploaded {
+        random: i64,
+        file: Uploaded,
+    },
+    /// Файла цього повідомлення не буде.
+    NotUploaded(i64),
+    /// Одноразове відкрито.
+    Opened(i32),
     Edit {
         chat: i64,
         id: i32,
@@ -119,6 +131,8 @@ pub(crate) enum Told {
         /// Повідомлення, якого не вдалось змінити; 0 — відмова про інше.
         edit: i64,
     },
+    /// Сервер уже забув файл цього повідомлення: вивантажити ще раз.
+    Again(i64),
     /// Сторінки не буде.
     NoPage {
         page: Page,
@@ -170,7 +184,9 @@ pub(super) type Pauses = BTreeMap<Kind, Instant>;
 impl Work {
     const fn kind(&self) -> Kind {
         match self {
-            Self::Send(_) | Self::Cancel(_) => Kind::Send,
+            Self::Send(_) | Self::Cancel(_) | Self::Uploaded { .. } | Self::NotUploaded(_) => {
+                Kind::Send
+            }
             Self::Page(_) => Kind::History,
             Self::Read { .. } => Kind::Read,
             _ => Kind::Other,
@@ -178,14 +194,25 @@ impl Work {
     }
 }
 
+impl Work {
+    /// Чи чекає, скільки б не було зв'язку: про решту людина дізнається одразу.
+    const fn lasts(&self) -> bool {
+        matches!(self, Self::Send(_) | Self::Read { .. } | Self::Opened(_))
+    }
+}
+
 struct Queued {
     number: u32,
     work: Work,
+    /// Файл повідомлення, якщо він уже на сервері.
+    file: Option<Uploaded>,
     since: Instant,
     /// Раніше не пробувати.
     after: Option<Instant>,
     /// Скільки разів з'єднання обірвалось саме на ній.
     broken: u8,
+    /// Скільки разів сервер забував вивантажене.
+    forgotten: u8,
 }
 
 /// Де ми у списку чатів. Обірвалось — починається спочатку.
@@ -282,6 +309,9 @@ impl Sync {
         for (chat, upto) in snapshot.reads {
             sync.push(Work::Read { chat, upto });
         }
+        for id in snapshot.opened {
+            sync.push(Work::Opened(id));
+        }
         sync
     }
 
@@ -331,9 +361,11 @@ impl Sync {
         self.works.push_back(Queued {
             number: self.numbered,
             work,
+            file: None,
             since: Instant::now(),
             after: None,
             broken: 0,
+            forgotten: 0,
         });
     }
 
@@ -350,9 +382,23 @@ impl Sync {
                 return;
             }
             Work::Send(new) => {
-                let same = |q: &Queued| matches!(&q.work, Work::Send(o) if o.random == new.random);
-                if !self.works.iter().any(same) {
+                if self.sending(new.random).is_none() {
                     self.push(work);
+                }
+                return;
+            }
+            Work::Uploaded { random, file } => {
+                if let Some(queued) = self.sending(*random) {
+                    queued.file = Some(*file);
+                }
+                return;
+            }
+            Work::NotUploaded(random) => {
+                if let Some(number) = self.sending(*random).map(|queued| queued.number)
+                    && let Some(place) = self.works.iter().position(|q| q.number == number)
+                    && let Some(queued) = self.works.remove(place)
+                {
+                    self.fail(&queued.work, ChatRefusal::Failed);
                 }
                 return;
             }
@@ -370,7 +416,7 @@ impl Sync {
             Work::Page(new) => self
                 .works
                 .retain(|q| !matches!(&q.work, Work::Page(old) if new.replaces(old))),
-            Work::Edit { .. } | Work::Delete { .. } => {}
+            Work::Edit { .. } | Work::Delete { .. } | Work::Opened(_) => {}
         }
         let others = |q: &&Queued| !matches!(q.work, Work::Send(_));
         if self.works.iter().filter(others).count() >= WORKS_MAX {
@@ -380,12 +426,17 @@ impl Sync {
         }
     }
 
+    fn sending(&mut self, random: i64) -> Option<&mut Queued> {
+        let mine = |q: &&mut Queued| matches!(&q.work, Work::Send(out) if out.random == random);
+        self.works.iter_mut().find(mine)
+    }
+
     /// Зв'язку немає: чого не можна відкласти, те не вдалось. Черга й «прочитано» чекають, а
     /// сторінку людина побачить, щойно зв'язок з'явиться.
     pub(super) fn offline(&mut self) {
         let (kept, dropped) = std::mem::take(&mut self.works)
             .into_iter()
-            .partition(|q| matches!(q.work, Work::Send(_) | Work::Read { .. } | Work::Page(_)));
+            .partition(|q| q.work.lasts() || matches!(q.work, Work::Page(_)));
         self.works = kept;
         for q in dropped {
             self.refuse(&q.work, ChatRefusal::Offline, 0);
@@ -403,9 +454,8 @@ impl Sync {
             return;
         };
         queued.broken = queued.broken.saturating_add(1);
-        let lasting = matches!(queued.work, Work::Send(_) | Work::Read { .. });
         if queued.broken >= BROKEN_MAX
-            && !lasting
+            && !queued.work.lasts()
             && let Some(queued) = place.and_then(|place| self.works.remove(place))
         {
             self.refuse(&queued.work, ChatRefusal::Failed, 0);
@@ -479,7 +529,12 @@ impl Sync {
         let mut blocked = BTreeSet::new();
         let mut index = 0;
         while let Some(queued) = self.works.get(index) {
-            let (number, work) = (queued.number, queued.work.clone());
+            let (number, work, file) = (queued.number, queued.work.clone(), queued.file);
+            // Файл ще в дорозі. Тексти за ним не чекають: велике відео тримало б їх годину.
+            if matches!(&work, Work::Send(out) if out.load.is_some()) && file.is_none() {
+                index = index.saturating_add(1);
+                continue;
+            }
             let stale = matches!(work, Work::Typing(_))
                 && now.saturating_duration_since(queued.since) > TYPING;
             // Порядок повідомлень у чаті мусить лишитись той, у якому їх писали.
@@ -498,7 +553,7 @@ impl Sync {
                 self.works.remove(index);
                 continue;
             }
-            if let Some(body) = self.request(&work) {
+            if let Some(body) = self.request(&work, file) {
                 return Some((Ask::Work(number), body));
             }
             self.works.remove(index);
@@ -599,8 +654,39 @@ impl Sync {
     }
 
     /// `None` — звертатись до цього чату ми не вміємо.
-    fn request(&self, work: &Work) -> Option<Vec<u8>> {
+    fn request(&self, work: &Work, file: Option<Uploaded>) -> Option<Vec<u8>> {
         Some(match work {
+            Work::Send(Outgoing {
+                random,
+                chat,
+                text,
+                reply,
+                load: Some(load),
+                ..
+            }) => functions::messages::SendMedia {
+                silent: false,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: self.input(*chat)?,
+                reply_to: reply_to(*reply),
+                media: media(load, file?),
+                message: text.clone(),
+                random_id: *random,
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+            }
+            .to_bytes(),
             Work::Send(out) => functions::messages::SendMessage {
                 no_webpage: false,
                 silent: false,
@@ -611,21 +697,7 @@ impl Sync {
                 invert_media: false,
                 allow_paid_floodskip: false,
                 peer: self.input(out.chat)?,
-                reply_to: (out.reply != 0).then(|| {
-                    types::InputReplyToMessage {
-                        reply_to_msg_id: out.reply,
-                        top_msg_id: None,
-                        reply_to_peer_id: None,
-                        quote_text: None,
-                        quote_entities: None,
-                        quote_offset: None,
-                        monoforum_peer_id: None,
-                        todo_item_id: None,
-                        poll_option: None,
-                        quote_rich: None,
-                    }
-                    .into()
-                }),
+                reply_to: reply_to(out.reply),
                 message: out.text.clone(),
                 random_id: out.random,
                 reply_markup: None,
@@ -709,8 +781,13 @@ impl Sync {
             }
             .to_bytes(),
             Work::Presence(here) => functions::account::UpdateStatus { offline: !here }.to_bytes(),
-            // Ці двоє в черзі не бувають: `add` виконує їх одразу.
-            Work::Peek(_) | Work::Cancel(_) => return None,
+            Work::Opened(id) => {
+                functions::messages::ReadMessageContents { id: vec![*id] }.to_bytes()
+            }
+            // Ці в черзі не бувають: `add` виконує їх одразу.
+            Work::Peek(_) | Work::Cancel(_) | Work::Uploaded { .. } | Work::NotUploaded(_) => {
+                return None;
+            }
         })
     }
 
@@ -1094,7 +1171,7 @@ impl Sync {
         let Some(error) = error else {
             return self.fail(&queued.work, ChatRefusal::Failed);
         };
-        let waits = matches!(queued.work, Work::Send(_) | Work::Read { .. });
+        let waits = queued.work.lasts();
         if let Some(pause) = wait(&error) {
             let seconds = u32::try_from(pause.as_secs()).unwrap_or(u32::MAX);
             // Повільний режим — про один чат, решта меж — про всіх.
@@ -1115,6 +1192,16 @@ impl Sync {
             // Повтор випередив першу спробу: номер принесе різниця.
             "RANDOM_ID_DUPLICATE" => self.reconnected(),
             "MESSAGE_NOT_MODIFIED" => {}
+            // Вивантажене сервер тримає недовго: поки не було зв'язку, могло й зникнути. Обриви
+            // тут не рахуються: саме після них воно й зникає.
+            "FILE_PART_MISSING" if queued.forgotten < BROKEN_MAX => {
+                if let Work::Send(out) = &queued.work {
+                    self.told.push(Told::Again(out.random));
+                }
+                queued.file = None;
+                queued.forgotten = queued.forgotten.saturating_add(1);
+                self.requeue(queued);
+            }
             // Свої внутрішні тайм-аути сервер каже від'ємним кодом: -503.
             _ if waits && !(0..500).contains(&error.code) => {
                 self.pause(queued.work.kind(), TROUBLE);
@@ -1133,6 +1220,7 @@ impl Sync {
     fn done(&mut self, work: &Work) {
         match *work {
             Work::Read { chat, upto } => self.changes.push(Change::ReadTold { chat, upto }),
+            Work::Opened(id) => self.changes.push(Change::OpenedTold(id)),
             Work::Unmark(chat) => self.changes.push(Change::Marked { chat, on: false }),
             Work::Delete { chat, id, .. } => self.changes.push(Change::Deleted {
                 channel: bare(chat).map(|_| chat),
@@ -1271,17 +1359,95 @@ fn read<T: Deserializable>(answer: Result<Vec<u8>, RpcError>) -> Answer<T> {
     T::from_bytes(&answer?).map_err(|_| None)
 }
 
-/// Номер каналу без префікса; `None` — це не канал.
-fn bare(chat: i64) -> Option<i64> {
-    let id = PeerId::from_bot_api_dialog_id(chat)?;
-    matches!(id.kind(), PeerKind::Channel).then(|| id.bare_id())?
-}
-
 fn holds_all(count: i32, messages: &[enums::Message]) -> bool {
     usize::try_from(count).is_ok_and(|count| count <= messages.len())
 }
 
 /// Скільки сервер просить зачекати.
+fn reply_to(id: i32) -> Option<enums::InputReplyTo> {
+    (id != 0).then(|| {
+        types::InputReplyToMessage {
+            reply_to_msg_id: id,
+            top_msg_id: None,
+            reply_to_peer_id: None,
+            quote_text: None,
+            quote_entities: None,
+            quote_offset: None,
+            monoforum_peer_id: None,
+            todo_item_id: None,
+            poll_option: None,
+            quote_rich: None,
+        }
+        .into()
+    })
+}
+
+/// Вивантажений файл як вміст повідомлення.
+fn media(load: &Load, uploaded: Uploaded) -> enums::InputMedia {
+    let Uploaded { file, parts, big } = uploaded;
+    let photo = load.content != Content::File.code();
+    // Справжнє ім'я вибраної картинки чужим не потрібне.
+    let name = if photo { "photo.jpg" } else { &load.name };
+    let file = if big {
+        types::InputFileBig {
+            id: file,
+            parts,
+            name: name.into(),
+        }
+        .into()
+    } else {
+        types::InputFile {
+            id: file,
+            parts,
+            name: name.into(),
+            md5_checksum: String::new(),
+        }
+        .into()
+    };
+    if photo {
+        let once = load.content == Content::OneTime.code();
+        return types::InputMediaUploadedPhoto {
+            spoiler: false,
+            live_photo: false,
+            file,
+            stickers: None,
+            ttl_seconds: once.then_some(ONCE),
+            video: None,
+        }
+        .into();
+    }
+    let file_name = name.into();
+    types::InputMediaUploadedDocument {
+        nosound_video: false,
+        // Без цього сервер зробив би з відео чи картинки щось інше, ніж вибрала людина.
+        force_file: true,
+        spoiler: false,
+        file,
+        thumb: None,
+        mime_type: mime(name).into(),
+        attributes: vec![types::DocumentAttributeFilename { file_name }.into()],
+        stickers: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    }
+    .into()
+}
+
+/// Вид файла — за іменем, як у решти клієнтів: чужому застосунку це підказка, чим відкрити.
+fn mime(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    match extension.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "mp4" => "video/mp4",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
 fn wait(error: &RpcError) -> Option<Duration> {
     let asks = error.name.contains("FLOOD") || error.name.contains("SLOWMODE_WAIT");
     let seconds = error.value.filter(|_| asks)?;

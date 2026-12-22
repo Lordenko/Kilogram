@@ -64,6 +64,9 @@ class _KilogramAppState extends State<KilogramApp> {
 
   /// Після першого справжнього фокуса втрата — будь-яка, навіть коротка.
   bool _hadFocus = false;
+
+  /// Ядру сказано, що вікно втратило фокус, і ще не сказано, що він повернувся.
+  bool _left = false;
   Timer? _unfocused;
 
   @override
@@ -99,6 +102,14 @@ class _KilogramAppState extends State<KilogramApp> {
   void _onLifecycle(AppLifecycleState? state) {
     if (state == AppLifecycleState.resumed) {
       _focused.start();
+      if (_left) {
+        _left = false;
+        if (_screen is SessionScreen) {
+          // Людина повернулась. Після системного діалогу файлів ядро чекає на це лише кілька
+          // секунд, а далі блокує.
+          widget.core.windowFocused();
+        }
+      }
       return;
     }
     final bool lost =
@@ -108,14 +119,19 @@ class _KilogramAppState extends State<KilogramApp> {
       ..stop()
       ..reset();
     if (lost) {
-      widget.core.windowBlurred();
+      _tellLeft();
     }
+  }
+
+  void _tellLeft() {
+    _left = true;
+    widget.core.windowBlurred();
   }
 
   void _expectFocus() {
     _unfocused = Timer(_firstFocus, () {
       if (!_focused.isRunning) {
-        widget.core.windowBlurred();
+        _tellLeft();
       }
     });
   }

@@ -1,11 +1,13 @@
-/// Чати, якими їх віддає ядро: рядки списку, шапка, частина історії. Те саме, що `kg_ipc::chats`;
-/// лише показуване (інваріант 17).
+/// Чати, якими їх віддає ядро: рядки списку, шапка, частина історії, фото й файли. Те саме, що
+/// `kg_ipc::chats` і `kg_ipc::files`; лише показуване (інваріант 17).
 library;
+
+import 'dart:typed_data';
 
 /// З ким чат.
 enum ChatKind { person, bot, saved, group, channel }
 
-/// Що в повідомленні. Медіа поки лише названо.
+/// Що в повідомленні. Показуємо поки лише фото, решту медіа — зберігаємо у файл.
 enum Content {
   text,
   photo,
@@ -170,6 +172,8 @@ final class Message {
     this.canRevoke = false,
     this.canDelete = false,
     this.protected = false,
+    this.media,
+    this.canOpen = false,
   });
 
   /// Додатний — від сервера; від'ємний — ще не надіслане, що менший, то новіше.
@@ -209,6 +213,55 @@ final class Message {
 
   /// Копіювати заборонено.
   final bool protected;
+
+  /// Фото чи файл, який можна забрати.
+  final Media? media;
+
+  /// Одноразове фото, якого ще не відкривали.
+  final bool canOpen;
+
+  /// Те, що можна показати й зберегти: в одноразового такого немає, навіть якби ядро його дало
+  /// (інваріант 15).
+  Media? get file => content == Content.oneTime ? null : media;
+}
+
+/// Фото чи файл повідомлення.
+final class Media {
+  const Media({
+    this.width = 0,
+    this.height = 0,
+    this.size = 0,
+    this.picture = false,
+    this.save = false,
+    this.tiny,
+  });
+
+  /// Сторони зі слів відправника: сама картинка може бути й іншою; 0 — невідомо.
+  final int width;
+  final int height;
+
+  /// Байтів.
+  final int size;
+
+  /// Картинку можна показати.
+  final bool picture;
+
+  /// Файл можна зберегти.
+  final bool save;
+
+  /// Мініатюра: місце під картинку не порожнє, доки її немає.
+  final Pixels? tiny;
+}
+
+/// Уже декодована картинка: стиснутих байтів UI не бачить (інваріант 10).
+final class Pixels {
+  const Pixels({required this.width, required this.height, required this.rgba});
+
+  final int width;
+  final int height;
+
+  /// Непрозорі, рядок за рядком.
+  final Uint8List rgba;
 }
 
 /// Повідомлення, на яке відповідають.
@@ -264,3 +317,25 @@ final class History {
 }
 
 enum ChatRefusal { offline, forbidden, tooLong, gone, tooMany, other }
+
+/// Чому з файлом не вийшло.
+enum FileTrouble {
+  /// Людина передумала: казати їй про це нема чого.
+  cancelled,
+  gone,
+  forbidden,
+  noSpace,
+  tooLarge,
+  empty,
+  unreadable,
+
+  /// Змінився, поки його читали.
+  changed,
+
+  /// Зайнято іншим файлом.
+  busy,
+
+  /// Системного діалогу файлів немає.
+  noDialog,
+  other,
+}

@@ -266,6 +266,30 @@ void main() {
       canRevoke: false,
       canDelete: true,
       protected: true,
+      media: content == ContentKind.photo
+          ? MediaInfo(
+              width: 640,
+              height: 480,
+              size: 9,
+              picture: true,
+              save: false,
+              tinyWidth: 1,
+              tinyHeight: 1,
+              tiny: Uint8List(4),
+            )
+          : content == ContentKind.file
+          ? MediaInfo(
+              width: 0,
+              height: 0,
+              size: 1 << 33,
+              picture: false,
+              save: true,
+              tinyWidth: 0,
+              tinyHeight: 0,
+              tiny: Uint8List(0),
+            )
+          : null,
+      canOpen: content == ContentKind.oneTime,
     );
     for (final rust.HistoryPart part in rust.HistoryPart.values) {
       final History history = (coreEvent(
@@ -298,6 +322,18 @@ void main() {
         (first.canEdit, first.canRevoke, first.canDelete, first.protected),
         (true, false, true, true),
       );
+      Message of(Content content) =>
+          history.messages.firstWhere((Message m) => m.content == content);
+      expect(first.media, isNull);
+      expect(first.canOpen, isFalse);
+      expect(of(Content.oneTime).canOpen, isTrue);
+      final Media photo = of(Content.photo).media!;
+      expect((photo.width, photo.height, photo.size), (640, 480, 9));
+      expect((photo.picture, photo.save), (true, false));
+      expect((photo.tiny!.width, photo.tiny!.rgba.length), (1, 4));
+      final Media file = of(Content.file).media!;
+      expect((file.size, file.picture, file.save), (1 << 33, false, true));
+      expect(file.tiny, isNull);
       final Reply reply = first.reply!;
       expect((reply.id, reply.author, reply.text), (7, 'other', 'quote'));
       expect(
@@ -328,6 +364,88 @@ void main() {
     ) as MessagesGone;
     expect(gone.chat, 9);
     expect(gone.ids, <int>[1, -2]);
+  });
+
+  test('pictures, one-time photos and files keep their fields', () {
+    CoreEvent event(FromCore message) => coreEvent(message, setup: false);
+    PictureInfo picture(rust.PictureKind of, {int side = 1}) => PictureInfo(
+      of: of,
+      chat: 1,
+      id: 2,
+      full: true,
+      width: side,
+      height: side,
+      rgba: Uint8List(side * side * 4),
+      trouble: side == 0 ? FileTroubleWhy.gone : null,
+    );
+    final PictureArrived arrived = event(
+      FromCore(picture: picture(rust.PictureKind.message)),
+    ) as PictureArrived;
+    expect((arrived.chat, arrived.id, arrived.full), (1, 2, true));
+    expect((arrived.pixels.width, arrived.pixels.rgba.length), (1, 4));
+    final PictureFailed failed = event(
+      FromCore(picture: picture(rust.PictureKind.message, side: 0)),
+    ) as PictureFailed;
+    expect((failed.chat, failed.id), (1, 2));
+    expect(failed.trouble, FileTrouble.gone);
+    PickedPicture picked(int side) =>
+        event(FromCore(picture: picture(rust.PictureKind.picked, side: side)))
+            as PickedPicture;
+    expect(picked(1).pixels, isNotNull);
+    expect(picked(0).pixels, isNull);
+
+    OnceInfo once({required bool open, int? seconds, FileTroubleWhy? why}) =>
+        OnceInfo(
+          chat: 1,
+          id: 2,
+          open: open,
+          seconds: seconds,
+          width: 3,
+          height: 4,
+          trouble: why,
+        );
+    final OnceOpened opened =
+        event(FromCore(once: once(open: true, seconds: 5))) as OnceOpened;
+    expect((opened.chat, opened.id), (1, 2));
+    expect((opened.width, opened.height), (3, 4));
+    expect(opened.left, const Duration(seconds: 5));
+    expect(
+      (event(FromCore(once: once(open: true))) as OnceOpened).left,
+      isNull,
+    );
+    expect(
+      (event(FromCore(once: once(open: false))) as OnceClosed).trouble,
+      isNull,
+    );
+
+    final FileMoving moving = event(
+      const FromCore(moving: MovingInfo(chat: 1, id: 2, done: 3, total: 12)),
+    ) as FileMoving;
+    expect((moving.chat, moving.id), (1, 2));
+    expect((moving.done, moving.total, moving.fraction), (3, 12, 0.25));
+    final FileMoved moved =
+        event(const FromCore(moved: MovedInfo(chat: 1, id: 2))) as FileMoved;
+    expect((moved.chat, moved.id, moved.trouble), (1, 2, null));
+    final FilePicked file = event(
+      const FromCore(picked: PickedInfo(name: 'a.jpg', size: 7, picture: true)),
+    ) as FilePicked;
+    expect((file.name, file.size, file.picture), ('a.jpg', 7, true));
+
+    for (final FileTroubleWhy why in FileTroubleWhy.values) {
+      final String name = why == FileTroubleWhy.failed ? 'other' : why.name;
+      expect(
+        <String>[
+          (event(FromCore(notPicked: why)) as FileNotPicked).trouble.name,
+          (event(
+            FromCore(once: once(open: false, why: why)),
+          ) as OnceClosed).trouble!.name,
+          (event(
+            FromCore(moved: MovedInfo(chat: 1, id: 2, trouble: why)),
+          ) as FileMoved).trouble!.name,
+        ],
+        <String>[name, name, name],
+      );
+    }
   });
 
   test('chat refusals keep their reason', () {

@@ -1,0 +1,260 @@
+//! Файли вигаданого акаунта: лежать у датацентрах, посилання на них старіють, а шматки мусять
+//! бути рівні — як у справжнього сервера (<https://core.telegram.org/api/files>).
+
+use std::collections::{BTreeMap, HashMap};
+
+use grammers_tl_types::{Serializable, enums, functions, types};
+
+use crate::say;
+use crate::world::{Answer, refuse};
+
+/// Датацентр акаунта.
+pub const HOME: i32 = 2;
+const PART: usize = 512 * 1024;
+const MIB: i64 = 1024 * 1024;
+/// Відкрите одноразове: номер уже нічого не означає.
+const SPENT: i64 = 0;
+
+/// Файл повідомлення.
+#[derive(Clone, Copy)]
+pub struct Media {
+    file: i64,
+    ttl: Option<i32>,
+}
+
+impl Media {
+    pub const fn is_once(self) -> bool {
+        self.ttl.is_some()
+    }
+
+    pub const fn open(&mut self) {
+        self.file = SPENT;
+    }
+}
+
+struct Stored {
+    bytes: Vec<u8>,
+    /// Порожнє — фото.
+    name: String,
+    sides: (i32, i32),
+    /// Де він, як каже повідомлення, і де насправді.
+    said: i32,
+    dc: i32,
+}
+
+#[derive(Default)]
+pub struct Files {
+    stored: HashMap<i64, Stored>,
+    uploads: HashMap<i64, BTreeMap<i32, Vec<u8>>>,
+    /// Котре вже покоління посилань.
+    age: u8,
+}
+
+/// Щоб відрізнити одні байти від інших: FNV-1a, як і в заглушки UI.
+fn sum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |sum, byte| {
+        (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+impl Files {
+    /// Рядок від того, хто керує: `<датацентр>[/<справжній>] <сторони чи 0> <шлях>`.
+    pub fn put(&mut self, line: &str, ttl: Option<i32>) -> Option<Media> {
+        let (dc, rest) = line.split_once(' ')?;
+        let (sides, path) = rest.split_once(' ')?;
+        let (said, dc) = dc.split_once('/').unwrap_or((dc, dc));
+        let photo = sides.split_once('x');
+        let name = path.rsplit('/').next().filter(|_| photo.is_none());
+        let sides = photo.and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+        Some(self.store(
+            Stored {
+                bytes: std::fs::read(path).ok()?,
+                name: name.unwrap_or_default().to_owned(),
+                sides: sides.unwrap_or_default(),
+                said: said.parse().ok()?,
+                dc: dc.parse().ok()?,
+            },
+            ttl,
+        ))
+    }
+
+    fn store(&mut self, stored: Stored, ttl: Option<i32>) -> Media {
+        let file = i64::try_from(self.stored.len()).map_or(i64::MAX, |n| n.saturating_add(1000));
+        self.stored.insert(file, stored);
+        Media { file, ttl }
+    }
+
+    /// Усі посилання, які вже комусь дали, більше не діють.
+    pub const fn expire(&mut self) {
+        self.age = self.age.wrapping_add(1);
+    }
+
+    fn reference(&self) -> Vec<u8> {
+        vec![self.age; 25]
+    }
+
+    /// Те, що піде в повідомленні.
+    pub fn show(&self, media: Media) -> Option<enums::MessageMedia> {
+        let photo = |photo| types::MessageMediaPhoto {
+            spoiler: false,
+            live_photo: false,
+            photo,
+            ttl_seconds: media.ttl,
+            video: None,
+        };
+        if media.file == SPENT {
+            return Some(photo(None).into());
+        }
+        let Stored {
+            bytes,
+            name,
+            sides: (w, h),
+            said: dc_id,
+            ..
+        } = self.stored.get(&media.file)?;
+        let (id, access_hash, dc_id) = (media.file, media.file, *dc_id);
+        let file_reference = self.reference();
+        if name.is_empty() {
+            let size = types::PhotoSize {
+                r#type: "y".to_owned(),
+                w: *w,
+                h: *h,
+                size: i32::try_from(bytes.len()).ok()?,
+            };
+            let shown = types::Photo {
+                has_stickers: false,
+                id,
+                access_hash,
+                file_reference,
+                date: 1,
+                sizes: vec![size.into()],
+                video_sizes: None,
+                dc_id,
+            };
+            return Some(photo(Some(shown.into())).into());
+        }
+        let file_name = name.clone();
+        let document = types::Document {
+            id,
+            access_hash,
+            file_reference,
+            date: 1,
+            mime_type: "application/octet-stream".to_owned(),
+            size: i64::try_from(bytes.len()).ok()?,
+            thumbs: None,
+            video_thumbs: None,
+            dc_id,
+            attributes: vec![types::DocumentAttributeFilename { file_name }.into()],
+        };
+        Some(
+            types::MessageMediaDocument {
+                nopremium: false,
+                spoiler: false,
+                video: false,
+                round: false,
+                voice: false,
+                document: Some(document.into()),
+                alt_documents: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            }
+            .into(),
+        )
+    }
+
+    /// Шматок файла для того, хто ввійшов у датацентрі `dc`.
+    pub fn get(&self, request: &functions::upload::GetFile, dc: i32) -> Answer {
+        let (id, reference) = match &request.location {
+            enums::InputFileLocation::InputPhotoFileLocation(l) => (l.id, &l.file_reference),
+            enums::InputFileLocation::InputDocumentFileLocation(l) => (l.id, &l.file_reference),
+            _ => return refuse(400, "LOCATION_INVALID"),
+        };
+        let Some(stored) = self.stored.get(&id) else {
+            return refuse(400, "FILE_ID_INVALID");
+        };
+        if stored.dc != dc {
+            say(&format!("moved {id} {}", stored.dc));
+            return refuse(303, &format!("FILE_MIGRATE_{}", stored.dc));
+        }
+        if *reference != self.reference() {
+            say(&format!("expired {id}"));
+            return refuse(400, "FILE_REFERENCE_EXPIRED");
+        }
+        let (from, limit) = (request.offset, i64::from(request.limit));
+        let last = from.saturating_add(limit).saturating_sub(1);
+        let even = from >= 0 && from % 4096 == 0 && limit > 0 && limit % 4096 == 0;
+        if !even || from / MIB != last / MIB {
+            return refuse(400, "LIMIT_INVALID");
+        }
+        let from = usize::try_from(from).unwrap_or(usize::MAX);
+        let rest = stored.bytes.get(from..).unwrap_or_default();
+        let limit = usize::try_from(limit).unwrap_or(0);
+        let bytes = rest.get(..limit).unwrap_or(rest).to_vec();
+        say(&format!("gave {id} {from} {}", bytes.len()));
+        let file = types::upload::File {
+            r#type: enums::storage::FileType::FileUnknown,
+            mtime: 1,
+            bytes,
+        };
+        Ok(enums::upload::File::File(file).to_bytes())
+    }
+
+    pub fn save(&mut self, file: i64, part: i32, bytes: Vec<u8>) -> Answer {
+        if bytes.is_empty() || bytes.len() > PART || !(0..8000).contains(&part) {
+            return refuse(400, "FILE_PART_INVALID");
+        }
+        say(&format!("took {part} {}", bytes.len()));
+        self.uploads.entry(file).or_default().insert(part, bytes);
+        Ok(true.to_bytes())
+    }
+
+    /// Вивантажене стає файлом повідомлення.
+    pub fn send(&mut self, media: &enums::InputMedia) -> Result<Media, Answer> {
+        let bad = || refuse(400, "MEDIA_INVALID");
+        let (file, named, ttl) = match media {
+            enums::InputMedia::UploadedPhoto(m) => (&m.file, None, m.ttl_seconds),
+            enums::InputMedia::UploadedDocument(m) => {
+                let name = m.attributes.iter().find_map(|attribute| match attribute {
+                    enums::DocumentAttribute::Filename(name) => Some(name.file_name.clone()),
+                    _ => None,
+                });
+                (&m.file, Some(name.ok_or_else(bad)?), None)
+            }
+            _ => return Err(bad()),
+        };
+        let (id, count, big) = match file {
+            enums::InputFile::File(f) => (f.id, f.parts, false),
+            enums::InputFile::Big(f) => (f.id, f.parts, true),
+            enums::InputFile::StoryDocument(_) => return Err(bad()),
+        };
+        let parts = self.uploads.remove(&id).unwrap_or_default();
+        let missing = (0..count).find(|part| !parts.contains_key(part));
+        if let Some(part) = missing {
+            return Err(refuse(400, &format!("FILE_PART_{part}_MISSING")));
+        }
+        let whole = |(part, bytes): (&i32, &Vec<u8>)| {
+            part.saturating_add(1) == count || bytes.len() == PART
+        };
+        if !parts.iter().all(whole) {
+            return Err(refuse(400, "FILE_PART_SIZE_INVALID"));
+        }
+        let bytes = parts.into_values().collect::<Vec<_>>().concat();
+        // Великі сервер бере лише іншим запитом.
+        if big != (bytes.len() > 10 << 20) {
+            return Err(refuse(400, "FILE_PARTS_INVALID"));
+        }
+        let what = named.as_ref().map_or("photo", |_| "file");
+        let (len, sum, ttl_said) = (bytes.len(), sum(&bytes), ttl.unwrap_or(0));
+        let name = named.unwrap_or_default();
+        say(&format!("media {what} {len} {sum:016x} {ttl_said} {name}"));
+        let stored = Stored {
+            bytes,
+            name,
+            sides: (40, 30),
+            said: HOME,
+            dc: HOME,
+        };
+        Ok(self.store(stored, ttl))
+    }
+}

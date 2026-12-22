@@ -3,14 +3,17 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/attachment.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/countdown.dart';
 import '../widgets/message_field.dart';
 import '../widgets/screen_body.dart';
+import 'attach_panel.dart';
 import 'chat_texts.dart';
 import 'message_list.dart';
+import 'message_media.dart';
 
 /// Відкритий чат: шапка, повідомлення, поле.
 class ChatView extends StatefulWidget {
@@ -49,12 +52,25 @@ class _ChatViewState extends State<ChatView> {
   /// Чекає на другу згоду.
   Message? _deleting;
 
+  /// Підпис і відповідь, з якими пішов вибраний файл.
+  String _sentText = '';
+  Message? _sentReply;
+
+  /// Поверх чату розгорнуто фото.
+  bool _covered = false;
+  bool _hadFile = false;
+
   OpenChat get _chat => widget.chat;
+  Attachment get _attachment => _chat.attachment;
 
   @override
   void initState() {
     super.initState();
-    _chat.addListener(_onChange);
+    _chat
+      ..addListener(_onChange)
+      ..onSent = _onSent;
+    _chat.once.addListener(_onCover);
+    _attachment.addListener(_onAttachment);
     _text.addListener(_rebuild);
     _flood.addListener(_rebuild);
     _field.requestFocus();
@@ -62,7 +78,11 @@ class _ChatViewState extends State<ChatView> {
 
   @override
   void dispose() {
-    _chat.removeListener(_onChange);
+    _chat
+      ..removeListener(_onChange)
+      ..onSent = null;
+    _chat.once.removeListener(_onCover);
+    _attachment.removeListener(_onAttachment);
     _text.dispose();
     _field.dispose();
     _flood.dispose();
@@ -78,10 +98,36 @@ class _ChatViewState extends State<ChatView> {
       _flood.start(refusal?.wait ?? Duration.zero);
       _restoreEdit(refusal?.edit ?? 0);
     }
+    _onCover();
     setState(() {});
   }
 
-  bool get _canSend => _text.text.trim().isNotEmpty;
+  /// Шар над чатом забирав фокус: набирати далі можна одразу, як він зник.
+  void _onCover() {
+    final bool covered = _chat.viewed != null || _chat.once.isOpen;
+    if (_covered && !covered) {
+      _focusField();
+    }
+    _covered = covered;
+  }
+
+  void _onAttachment() {
+    final bool has = _attachment.file != null;
+    if (has && !_hadFile) {
+      _focusField();
+    }
+    _hadFile = has;
+    setState(() {});
+  }
+
+  /// Є що надіслати з підписом. Поки редагують старе, файл чекає.
+  bool get _sendsFile => _editing == null && _attachment.file != null;
+
+  bool get _captionTooLong => _text.text.length > captionMax;
+
+  bool get _canSend => _sendsFile
+      ? _attachment.isReady && !_captionTooLong
+      : _text.text.trim().isNotEmpty;
 
   void _send() {
     if (!_canSend) {
@@ -96,12 +142,44 @@ class _ChatViewState extends State<ChatView> {
       }
       return;
     }
+    if (_sendsFile) {
+      _sentText = _text.text;
+      _sentReply = _reply;
+      if (!_chat.sendAttachment(_sentText, reply: _reply?.id ?? 0)) {
+        _tooLong();
+      }
+      return;
+    }
     if (!_chat.send(_text.text, reply: _reply?.id ?? 0)) {
       _tooLong();
       return;
     }
     _text.text = '';
     setState(() => _reply = null);
+    if (_chat.window.end) {
+      _list.currentState?.toEnd();
+    }
+    _focusField();
+  }
+
+  /// Файл став повідомленням — і підпис із ним. Не став — набране лишається (AUDIT.md U15), як і
+  /// те, що набрали вже потім.
+  void _onSent(FileTrouble? trouble) {
+    if (trouble != null) {
+      return;
+    }
+    if (_editing != null) {
+      if (_draft == _sentText) {
+        _draft = '';
+      }
+    } else if (_text.text == _sentText) {
+      _text.text = '';
+    }
+    setState(() {
+      if (identical(_reply, _sentReply)) {
+        _reply = null;
+      }
+    });
     if (_chat.window.end) {
       _list.currentState?.toEnd();
     }
@@ -179,7 +257,15 @@ class _ChatViewState extends State<ChatView> {
         (_chat.info?.protected ?? true) ||
         message.content == Content.oneTime;
     final int quoted = message.reply?.id ?? 0;
+    final Media? file = message.file;
+    final bool moving = _chat.movingOf(message.id) != null;
+    final MediaCommands media = _chat.commandsFor(message);
     return <MessageAction>[
+      if (file?.picture ?? false) (label: l10n.photoOpen, run: media.open),
+      if (message.canOpen) (label: l10n.onceOpen, run: media.open),
+      if (sent && moving) (label: l10n.fileStop, run: media.stop),
+      if (!moving && (file?.save ?? false))
+        (label: l10n.fileSave, run: media.save),
       if (message.delivery == Delivery.failed)
         (label: l10n.messageRetry, run: () => _chat.retry(message.id)),
       if (sent && canWrite && !service)
@@ -288,6 +374,8 @@ class _ChatViewState extends State<ChatView> {
                 : refusalText(l10n, refusal.reason),
           ),
         ),
+      if (FileNotice.of(_chat) case final FileNotice notice)
+        _bar(l10n, onClose: _chat.forgetRefusal, child: notice),
       if (deleting != null) ..._confirm(l10n, deleting),
       if (_chat.info != null && !_chat.canWrite)
         Text(
@@ -312,12 +400,30 @@ class _ChatViewState extends State<ChatView> {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+        if (_attachment.file case final FilePicked file when _sendsFile)
+          AttachPanel(
+            attachment: _attachment,
+            file: file,
+            kind: _chat.kind,
+            tooLong: _captionTooLong,
+            onChanged: _focusField,
+          ),
         Row(
           // Інакше рядок над полем, зникаючи, забирав би його стан собі.
           key: const ValueKey<String>('composer'),
           crossAxisAlignment: CrossAxisAlignment.end,
           spacing: 8,
           children: <Widget>[
+            IconButton(
+              onPressed:
+                  editing != null ||
+                      _attachment.isAsking ||
+                      _attachment.file != null
+                  ? null
+                  : _attachment.pick,
+              tooltip: l10n.attachPick,
+              icon: const Icon(Icons.attach_file),
+            ),
             Expanded(
               child: MessageField(
                 controller: _text,

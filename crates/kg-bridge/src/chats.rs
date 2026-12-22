@@ -2,7 +2,7 @@
 
 use kg_ipc::{ChatKind, ChatRefusal, Content, Delivery, Part};
 
-use crate::api;
+use crate::{api, pictures};
 
 pub(crate) const fn refused(from: ChatRefusal) -> api::ChatRefusedWhy {
     match from {
@@ -111,6 +111,20 @@ pub(crate) fn info(info: kg_ipc::ChatInfo) -> api::ChatInfo {
     }
 }
 
+fn media(media: kg_ipc::Media) -> api::MediaInfo {
+    let (tiny_width, tiny_height, tiny) = pictures::tiny(&media.tiny);
+    api::MediaInfo {
+        width: media.width,
+        height: media.height,
+        size: pictures::size(media.size),
+        picture: media.picture,
+        save: media.save,
+        tiny_width,
+        tiny_height,
+        tiny,
+    }
+}
+
 fn message(message: kg_ipc::Message) -> api::MessageInfo {
     api::MessageInfo {
         id: message.id,
@@ -134,6 +148,8 @@ fn message(message: kg_ipc::Message) -> api::MessageInfo {
         can_revoke: message.can_revoke,
         can_delete: message.can_delete,
         protected: message.protected,
+        media: message.media.map(media),
+        can_open: message.can_open,
     }
 }
 

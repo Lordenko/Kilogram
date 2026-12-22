@@ -4,6 +4,7 @@
 
 #include "clipboard.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "once_texture.h"
 #include "process_guard.h"
 
 struct _MyApplication {
@@ -50,8 +51,10 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
-  RegisterClipboard(
-      fl_engine_get_binary_messenger(fl_view_get_engine(view)));
+  FlEngine* engine = fl_view_get_engine(view);
+  FlBinaryMessenger* messenger = fl_engine_get_binary_messenger(engine);
+  RegisterClipboard(messenger);
+  RegisterOnceTexture(messenger, fl_engine_get_texture_registrar(engine));
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

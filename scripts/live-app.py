@@ -39,8 +39,10 @@ CLASS = "io.github.lordenko.kilogram"
 # Лише цифри: від розкладки вони не залежать.
 PASSWORD = "739104826517"
 NOTE = "58203917465029"
+# Лише всередині одноразового фото.
+ONCE = "71940385526174"
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
-    "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "menu": 135}
+    "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "menu": 135, "esc": 9}
 # Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопка QR-коду, блокування,
 # безпека й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
 LOCK, SECURITY, NOTE_FIELD = 2, 3, 4
@@ -201,7 +203,7 @@ class App:
         env = os.environ | {"WAYLAND_DISPLAY": self.desktop.display}
         subprocess.run(["grim", "-o", "kilogram", self.shots / f"{name}.png"], check=True, env=env)
 
-    def leaks(self, pid=None):
+    def leaks(self, pid=None, marks=MARKS):
         """Де в пам'яті ядра лишились мітки. Арени `memfd_secret` не прочитає й предок."""
         found = []
         pid = pid or self.core.pid
@@ -215,20 +217,25 @@ class App:
                     data = mem.read(int(b, 16) - int(a, 16))
                 except (OSError, ValueError, OverflowError):
                     continue
-                found += [line.split()[-1] for m in MARKS if m in data]
+                found += [line.split()[-1] for m in marks if m in data]
         return found
 
 
 class Server:
     """Підставний Telegram: `crates/kg-core/src/bin/fake_telegram`."""
 
-    def __init__(self):
+    def __init__(self, log):
         self.process = subprocess.Popen([ROOT / "target/debug/kilogram-fake-telegram"], text=True,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=1)
         self.lines = queue.Queue()
-        threading.Thread(target=lambda: [self.lines.put(line.rstrip("\n")) for line in self.process.stdout],
-                         daemon=True).start()
+        threading.Thread(target=self.listen, args=(log,), daemon=True).start()
         self.port = self.expect("port ")
+
+    def listen(self, log):
+        with open(log, "w", buffering=1) as log:
+            for line in self.process.stdout:
+                self.lines.put(line.rstrip("\n"))
+                print(f"{time.strftime('%X')} {line[:200].rstrip()}", file=log)
 
     def say(self, line):
         print(line, file=self.process.stdin, flush=True)
@@ -253,6 +260,8 @@ def chats(app, desktop, server, report):
     app.keys(*"12345", "enter")
     server.expect("log-in")
     server.expect("asked dialogs Some(1)")
+    # Список ще має дійти до вікна: клавіша, що випередила його, не вибере нічого.
+    time.sleep(1.5)
     app.shot("c2-list")
     # Перший рядок — закріплений канал, другий — Оля.
     app.focus("down")
@@ -268,8 +277,8 @@ def chats(app, desktop, server, report):
     time.sleep(1)
     app.shot("c4-sent")
     assert app.leaks(), "пошук не бачить повідомлення в пам'яті ядра, поки воно на екрані"
-    # З поля — до історії, на своє повідомлення; меню — з клавіатури.
-    app.focus("tab", mods="SHIFT")
+    # З поля повз кнопку вкладення — до історії, на своє повідомлення; меню — з клавіатури.
+    app.focus("tab", "tab", mods="SHIFT")
     app.focus("up", "up")
     app.keys("menu")
     app.shot("c5-menu")
@@ -280,8 +289,9 @@ def chats(app, desktop, server, report):
     assert NOTE in desktop.pasted("--no-newline"), "у буфері не те, що скопійовано"
     assert desktop.pasted("--no-newline", "--type", SECRET_HINT) == "secret", f"буфер без позначки: {kinds}"
     print("буфер: з позначкою для менеджерів")
+    pictures(app, server, report)
     # Незакінчене в полі теж не мусить пережити блокування.
-    app.focus("tab")
+    app.focus("tab", "tab")
     app.keys(*NOTE)
     app.shot("c6-typed")
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
@@ -300,6 +310,58 @@ def chats(app, desktop, server, report):
     app.keys("enter")
     time.sleep(1)
     app.shot("c9-again")
+
+
+def picture(path, color, mark):
+    """Справжній JPEG, повний міток: довга мітка доводить більше за коротку (`AUDIT.md` W8)."""
+    subprocess.run(["magick", "-size", "640x400", f"gradient:{color}-black", "-set", "comment",
+                    " ".join([mark] * 3000), path], check=True)
+
+
+def pictures(app, server, report):
+    """Фото в бульбашці й на все вікно, одноразове: до кінця відліку й закрите людиною."""
+    paths = {name: app.shots / f"{name}.jpg" for name in ("photo", "once")}
+    picture(paths["photo"], "orange", NOTE)
+    picture(paths["once"], "cyan", ONCE)
+    marks = [ONCE.encode()]
+
+    def open_last():
+        """«Відкрити» — перший пункт меню, і фокус уже на ньому."""
+        app.keys("menu")
+        time.sleep(0.4)
+        app.keys("enter")
+
+    def last():
+        """Найновіше повідомлення: завантажується лише те, що видно."""
+        time.sleep(0.5)
+        app.focus(*["down"] * 4)
+
+    server.say(f"photo 5 2 640x400 {paths['photo']}")
+    last()
+    server.expect("gave ")
+    time.sleep(1)
+    app.shot("p1-photo")
+    open_last()
+    time.sleep(1)
+    app.shot("p2-full")
+    app.focus("esc")
+    for name, seconds, closes in (("p3-once", 4, False), ("p4-once", 60, True)):
+        server.say(f"once 5 {seconds} 2 640x400 {paths['once']}")
+        last()
+        open_last()
+        # «Відкрито» каже ядро, і лише після того, як файл прийшов увесь.
+        server.expect("opened 5 ")
+        time.sleep(1)
+        app.shot(name)
+        if closes:
+            app.focus("esc")
+        else:
+            time.sleep(seconds)
+        time.sleep(1)
+        app.shot(f"{name}-gone")
+        report(f"ядро після одноразового ({'закрила людина' if closes else 'минув час'})", app.leaks(marks=marks))
+    kept = subprocess.run(["grep", "-rlaF", "-e", ONCE, app.shots / "data"], capture_output=True, text=True)
+    report("файли сховища після одноразового", kept.stdout.split())
 
 
 def background(app, ui, report):
@@ -425,7 +487,7 @@ def main():
             leaked.append(place)
 
     begin = time.time()
-    server = Server() if options.chats else None
+    server = Server(shots / "server.txt") if options.chats else None
     desktop, app = Desktop(shots), None
     try:
         app = App(shots, desktop, release, **({"KG_DEV_SERVER": server.port} if server else {}))
@@ -477,7 +539,8 @@ def main():
                 said = subprocess.run(history, capture_output=True).stdout
                 report(history[0], [m for m in MARKS if m in said])
     except SystemExit:
-        app.shot("failed")
+        if app and app.window:
+            app.shot("failed")
         raise
     finally:
         try:

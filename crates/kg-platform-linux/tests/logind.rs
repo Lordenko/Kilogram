@@ -5,6 +5,9 @@
 #![cfg(target_os = "linux")]
 
 #[cfg(test)]
+#[path = "support/bus.rs"]
+mod bus;
+#[cfg(test)]
 #[path = "support/fake_logind.rs"]
 mod fake_logind;
 

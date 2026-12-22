@@ -112,6 +112,9 @@ mod tests {
     // саме прапорця бракує на платформі (компілятори по-різному розбирають `-D`/`-U`).
     #[test]
     fn compile_options_are_as_configured() {
+        // Перше з'єднання процесу — лише звідти, хай чим скінчиться: інакше це зіткнулося б із
+        // ним, і впали б усі тести бази (`AUDIT.md` W23).
+        let _ = check_build();
         let conn = Connection::open_in_memory().unwrap();
         let options = compile_options(&conn).unwrap();
         let has = |o: &str| has_option(&options, o);

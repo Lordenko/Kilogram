@@ -167,6 +167,7 @@ fn row(chat: i64, id: i32) -> Row {
         edited: false,
         expires: None,
         flags: 0,
+        file: None,
         tl: vec![1],
     }
 }
@@ -602,6 +603,7 @@ fn what_can_be_done_with_a_message() {
         edited: false,
         flags,
         failed: false,
+        file: None,
     };
     let can = |header: Header, shown: &Shown| {
         let message = View::new(&header, NOW).message(shown);
@@ -1042,4 +1044,144 @@ fn a_page_does_not_push_out_the_opening_of_a_chat() {
     let answer = base.apply(vec![page(PERSON, 0, 91, 60..91)]);
     let shown = history(&answer);
     assert!(shown.part == Part::Opened && shown.end && shown.messages.len() == 31);
+}
+
+fn post(chat: i64, content: Content, text: &str) -> Ask {
+    let letter = Letter {
+        chat,
+        reply: 0,
+        text: text.into(),
+        content,
+        name: "звіт.pdf".into(),
+        size: 3,
+        sides: (4, 3),
+    };
+    let cargo = if content == Content::OneTime {
+        Cargo::Once(vec![1, 2, 3])
+    } else {
+        Cargo::Stored(MediaId::from_raw(9))
+    };
+    let letter = Box::new(letter);
+    Ask::Post { letter, cargo }
+}
+
+#[test]
+fn a_file_goes_with_or_without_a_caption() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    base.ask(open(PERSON, 0));
+    let answer = base.ask(post(PERSON, Content::Photo, "  "));
+    assert!(answer.trouble().is_none() && answer.once.is_none());
+    let shown = messages(&answer)[0];
+    let media = shown.media.as_ref().unwrap();
+    assert!(media.picture && !media.save && (media.width, media.height) == (4, 3));
+    let [Work::Send(out)] = answer.works.as_slice() else {
+        panic!("not sent");
+    };
+    let load = out.load.as_ref().unwrap();
+    assert!(out.text.is_empty() && load.media == Some(MediaId::from_raw(9)));
+    // Номер у черзі — той, під яким повідомлення показано: за ним UI бачить, скільки пройшло.
+    assert_eq!(-out.num, shown.id);
+    let answer = base.ask(post(PERSON, Content::File, &"я".repeat(CAPTION_MAX + 1)));
+    assert_eq!(answer.trouble(), Some(FileTrouble::Failed));
+    assert!(answer.works.is_empty());
+    base.filled(CHANNEL, 1..11, 10);
+    let answer = base.ask(post(CHANNEL, Content::File, ""));
+    assert_eq!(answer.trouble(), Some(FileTrouble::Forbidden));
+}
+
+#[test]
+fn a_one_time_photo_goes_only_to_a_person_and_is_never_shown() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    base.ask(open(PERSON, 0));
+    let answer = base.ask(post(PERSON, Content::OneTime, "підпис"));
+    let [Work::Send(out)] = answer.works.as_slice() else {
+        panic!("not sent");
+    };
+    assert!(out.load.as_ref().unwrap().media.is_none());
+    assert!(answer.once == Some((out.random, vec![1, 2, 3])));
+    assert!(messages(&answer)[0].media.is_none());
+    // Підпис — теж вміст: серверу — так, а в базу й на екран — ні.
+    assert!(out.text == "підпис" && messages(&answer)[0].text.is_empty());
+    base.filled(GROUP, 1..11, 10);
+    let answer = base.ask(post(GROUP, Content::OneTime, ""));
+    assert_eq!(answer.trouble(), Some(FileTrouble::Forbidden));
+    assert!(answer.once.is_none() && answer.works.is_empty());
+}
+
+#[test]
+fn a_one_time_photo_opens_once() {
+    let mut base = base();
+    let mut secret = row(PERSON, 11);
+    secret.content = Content::OneTime.code();
+    secret.flags = message_flags::OPENABLE;
+    base.filled(PERSON, 1..11, 10);
+    base.apply(vec![Change::New(secret)]);
+    let answer = base.ask(open(PERSON, 0));
+    let last = history(&answer).messages.last().unwrap();
+    assert!(last.can_open && last.media.is_none());
+    let answer = base.ask(Ask::Opened {
+        chat: PERSON,
+        id: 11,
+    });
+    assert!(answer.works == [Work::Opened(11)]);
+    let shown = messages(&answer);
+    assert!(shown.len() == 1 && !shown[0].can_open);
+    // Відкрите на іншому пристрої — так само.
+    let mut secret = row(PERSON, 12);
+    secret.flags = message_flags::OPENABLE;
+    base.apply(vec![Change::New(secret)]);
+    let answer = base.apply(vec![Change::Opened(vec![12])]);
+    assert!(!messages(&answer)[0].can_open);
+}
+
+#[test]
+fn a_protected_file_is_shown_but_not_saved() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    let photo = |id, flags| {
+        let mut photo = row(PERSON, id);
+        let place = Remote::sample(50, 1000).encode().unwrap();
+        photo.file = Some(chats::File { id: 50, place });
+        photo.content = Content::Photo.code();
+        photo.flags = flags;
+        photo
+    };
+    base.apply(vec![
+        Change::New(photo(11, 0)),
+        Change::New(photo(12, message_flags::PROTECTED)),
+    ]);
+    let answer = base.ask(open(PERSON, 0));
+    let shown = &history(&answer).messages;
+    let media = |place: usize| shown[place].media.as_ref().unwrap();
+    assert!(media(10).picture && media(10).save && media(10).size == 1000);
+    assert!(media(11).picture && !media(11).save);
+}
+
+#[test]
+fn a_caption_can_be_removed_but_a_text_cannot() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    let mut photo = row(PERSON, 11);
+    (photo.out, photo.content) = (true, Content::Photo.code());
+    let mut text = row(PERSON, 12);
+    text.out = true;
+    base.apply(vec![Change::New(photo), Change::New(text)]);
+    let edit = |id, text: &str| Ask::Edit {
+        chat: PERSON,
+        id,
+        text: text.into(),
+    };
+    assert!(matches!(
+        base.ask(edit(11, " ")).works.as_slice(),
+        [Work::Edit { id: 11, .. }]
+    ));
+    let long = "я".repeat(CAPTION_MAX + 1);
+    assert_eq!(
+        refusal(&base.ask(edit(11, &long))),
+        Some(ChatRefusal::TooLong)
+    );
+    assert!(refusal(&base.ask(edit(12, " "))).is_some());
+    assert!(refusal(&base.ask(edit(12, &long))).is_none());
 }

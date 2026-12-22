@@ -204,7 +204,7 @@ mod linux {
         Some(words.join(" "))
     }
 
-    fn sandbox_leaves_only_the_compositor() -> Check {
+    fn sandbox_leaves_only_one_socket() -> Check {
         let abi = landlock_abi().unwrap_or(0);
         let can = |since: u32| if abi >= since { "no" } else { "yes" };
         let (file, tcp, other, bus, udp) = (can(1), can(4), can(6), can(9), can(10));
@@ -222,7 +222,16 @@ mod linux {
             "write=yes null=yes shm={file} tcp=yes udp=yes wayland=yes bus={bus} abstract=yes \
              signal={other}"
         );
-        ensure(relaxed == expected, || format!("relaxed: {relaxed}"))
+        ensure(relaxed == expected, || format!("relaxed: {relaxed}"))?;
+        // Процесові діалогу — шина замість композитора.
+        let dialog = attempts(|wayland| {
+            let bus = wayland.with_file_name("bus");
+            os(Sandbox::dialog(&bus), "sandbox")
+        })?;
+        let expected = strict
+            .replace("wayland=yes", &format!("wayland={bus}"))
+            .replace(&format!("bus={bus}"), "bus=yes");
+        ensure(dialog == expected, || format!("dialog: {dialog}"))
     }
 
     /// Той самий бінар із `--enter-helper` — дочірній процес на Rust.
@@ -368,8 +377,8 @@ mod linux {
             ),
             ("child_has_no_blocked_signals", child_has_no_blocked_signals),
             (
-                "sandbox_leaves_only_the_compositor",
-                sandbox_leaves_only_the_compositor,
+                "sandbox_leaves_only_one_socket",
+                sandbox_leaves_only_one_socket,
             ),
         ];
         let mut failed = 0;

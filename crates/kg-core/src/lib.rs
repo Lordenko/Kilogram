@@ -6,8 +6,10 @@
 //!   [`kg_vault::Machine`]. Ніколи не блокується надовго.
 //! - `account` — акаунт Telegram у базі профілю.
 //! - `chats` — чати очима UI: що показати з бази і що спитати в сервера.
+//! - `dialog` — вибір файла людиною: окремий процес без ключів, що просить портал.
 //! - `keeper` — потік сховища: Argon2id, контейнер, база.
 //! - `net` — потік мережі: вхід у Telegram і з'єднання, зокрема заблокованого ядра.
+//! - `outside` — потік файлів людини: читає вибране, пише збережене.
 //! - `ui` — UI-процес і канал до нього.
 #![forbid(unsafe_code)]
 #![deny(
@@ -25,18 +27,28 @@ mod chats;
 #[cfg(target_os = "linux")]
 mod daemon;
 #[cfg(target_os = "linux")]
+mod dialog;
+#[cfg(target_os = "linux")]
+mod files;
+#[cfg(target_os = "linux")]
 mod keeper;
 #[cfg(target_os = "linux")]
 mod mailbox;
 #[cfg(target_os = "linux")]
 mod net;
 #[cfg(target_os = "linux")]
+mod outside;
+#[cfg(target_os = "linux")]
 mod process;
+#[cfg(target_os = "linux")]
+mod shelf;
 #[cfg(target_os = "linux")]
 mod ui;
 #[cfg(target_os = "linux")]
 mod watch;
 
+#[cfg(all(target_os = "linux", feature = "dev"))]
+pub use dialog::Trial;
 #[cfg(target_os = "linux")]
 pub use process::run;
 

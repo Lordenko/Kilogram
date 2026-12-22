@@ -27,6 +27,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_3,
     },
+    // 4 — файли повідомлень (PR C фази 2).
+    Migration {
+        sql: crate::chats::MIGRATION_4,
+    },
 ];
 
 /// Доводить схему до `list.len()`.
@@ -65,6 +69,8 @@ mod tests {
         "6553ee831b988cc103b5321b71332d66295ede26d5e338c88294edd5986054b7",
         // 3 — чати Telegram, PR B фази 2.
         "7f723e198290f9dbffdd2023fcf811c7ab33ecb2792e520316b54242e7d2ae65",
+        // 4 — файли повідомлень, PR C фази 2.
+        "99c44ad6ba05bb8052a4639313577084399a4b4f7f865262cff02c37a757ca5e",
     ];
 
     #[test]
@@ -93,6 +99,12 @@ mod tests {
         },
     ];
 
+    /// Перше з'єднання процесу — лише з `check_build` (`AUDIT.md` W23).
+    fn memory() -> Connection {
+        crate::check_build().unwrap();
+        Connection::open_in_memory().unwrap()
+    }
+
     fn version(c: &Connection) -> u32 {
         c.query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap()
@@ -101,7 +113,7 @@ mod tests {
     #[test]
     fn migrates_from_every_version() {
         for start in 0..=STEPS.len() {
-            let mut c = Connection::open_in_memory().unwrap();
+            let mut c = memory();
             migrate(&mut c, &STEPS[..start]).unwrap();
             assert_eq!(version(&c), u32::try_from(start).unwrap());
             migrate(&mut c, STEPS).unwrap();
@@ -112,7 +124,7 @@ mod tests {
 
     #[test]
     fn failed_step_rolls_back() {
-        let mut c = Connection::open_in_memory().unwrap();
+        let mut c = memory();
         let broken = [
             STEPS[0],
             Migration {
@@ -136,7 +148,7 @@ mod tests {
 
     #[test]
     fn newer_schema_is_refused() {
-        let mut c = Connection::open_in_memory().unwrap();
+        let mut c = memory();
         migrate(&mut c, STEPS).unwrap();
         assert_eq!(migrate(&mut c, &STEPS[..2]), Err(StoreError::NewerSchema));
     }

@@ -9,7 +9,7 @@ use flate2::read::GzDecoder;
 use grammers_crypto::{AuthKey, aes, sha256};
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 
-use crate::world::{Push, Refusal};
+use crate::world::{Push, Refusal, World};
 use crate::{Shared, lock, say};
 
 const RPC_RESULT: u32 = 0xf35c_6d01;
@@ -19,6 +19,8 @@ const GZIP: u32 = 0x3072_cfa1;
 const ACK: u32 = 0x62d6_b459;
 const PONG: u32 = 0x3477_73c5;
 const NEW_SESSION: u32 = 0x9ec2_0908;
+/// `invokeWithoutUpdates`.
+const QUIET: [u8; 4] = 0xbf94_59b7_u32.to_le_bytes();
 
 /// Як часто дивитись, чи не треба щось надіслати самим.
 const TICK: Duration = Duration::from_millis(5);
@@ -33,6 +35,8 @@ pub struct Connection {
     key: Option<AuthKey>,
     session: i64,
     last_id: i64,
+    /// З'єднання файлів: новин воно просило не слати.
+    quiet: bool,
 }
 
 impl Connection {
@@ -48,6 +52,7 @@ impl Connection {
             key: None,
             session: 0,
             last_id: 0,
+            quiet: false,
         }
     }
 
@@ -74,7 +79,9 @@ impl Connection {
             while let Ok(push) = self.pushes.try_recv() {
                 match push {
                     Push::Drop => return Ok(()),
-                    Push::Updates(body) if self.is_trusted() => self.send(&body, 3)?,
+                    Push::Updates(body) if self.is_trusted() && !self.quiet => {
+                        self.send(&body, 3)?;
+                    }
                     Push::Updates(_) => {}
                 }
             }
@@ -192,8 +199,15 @@ impl Connection {
 
     fn call(&mut self, id: i64, body: &[u8]) -> io::Result<()> {
         let key = self.key.as_ref().map(AuthKey::key_id).unwrap_or_default();
+        let (body, greeting) = unwrap(body);
+        let asked = body.strip_prefix(&QUIET);
+        if greeting {
+            self.quiet = asked.is_some();
+        } else if self.quiet && asked.is_none() && !World::is_about_files(body) {
+            say("asked aloud");
+        }
         // Сам собі новин не слати: їх несе відповідь.
-        let answer = lock(&self.world).answer(key, unwrap(body));
+        let answer = lock(&self.world).answer(key, asked.unwrap_or(body));
         let answer = match answer {
             Some(Ok(answer)) => answer,
             // Не відповідь, а обрив саме на цьому запиті.
@@ -253,8 +267,9 @@ fn ping_id() -> [u8; 4] {
     functions::PingDelayDisconnect::CONSTRUCTOR_ID.to_le_bytes()
 }
 
-/// Знімає `invokeWithLayer` і `initConnection`: на початку з'єднання запит іде в них.
-fn unwrap(body: &[u8]) -> &[u8] {
+/// Знімає `invokeWithLayer` і `initConnection`: на початку з'єднання запит іде в них. Каже й те,
+/// чи були вони.
+fn unwrap(body: &[u8]) -> (&[u8], bool) {
     const LAYER: [u8; 4] = 0xda9b_0d0d_u32.to_le_bytes();
     const INIT: [u8; 4] = 0xc1cd_5ea9_u32.to_le_bytes();
     let inner = |body: &[u8]| {
@@ -267,7 +282,9 @@ fn unwrap(body: &[u8]) -> &[u8] {
         }
         Some(body.len().saturating_sub(rest.len()))
     };
-    body.get(inner(body).unwrap_or(0)..).unwrap_or_default()
+    let at = inner(body);
+    let rest = body.get(at.unwrap_or(0)..).unwrap_or_default();
+    (rest, at.is_some())
 }
 
 /// Ключ і вектор AES-IGE; `x` — 0 для пакетів клієнта, 8 — для своїх.

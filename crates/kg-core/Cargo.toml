@@ -39,6 +39,12 @@ name = "live"
 harness = false
 required-features = ["dev"]
 
+# Без libtest: процес діалогу запускає лише головний потік.
+[[test]]
+name = "dialog"
+harness = false
+required-features = ["dev"]
+
 [dependencies]
 # Лише підставному серверу: клієнт стискає довгі запити.
 flate2 = { workspace = true, optional = true }

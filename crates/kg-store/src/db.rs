@@ -73,7 +73,8 @@ impl Opening {
         self.new
     }
 
-    /// Доводить базу до роботи: прагми, міграції, доробка обірваних медіа. Кликати після
+    /// Доводить базу до роботи: прагми, міграції, облік обірваних медіа (стирає їх
+    /// [`Database::erase_step`]). Кликати після
     /// [`Session::allow_alloc`](crate::Session::allow_alloc): тут уже пишуть.
     ///
     /// # Errors
@@ -99,7 +100,7 @@ impl Opening {
         }
         migrate(&mut db.conn, MIGRATIONS)?;
         if db.space.is_some() {
-            db.finish_media()?;
+            db.delete_unfinished()?;
         }
         Ok(db)
     }

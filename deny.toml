@@ -48,6 +48,12 @@ crate = "allo-isolate"
 expression = "Apache-2.0"
 license-files = [{ path = "LICENSE", hash = 0x0e3feb31 }]
 
+# IJG — за перетворення, взяті з mozjpeg; сумісна з GPL-3.0-or-later. Просить згадати Independent
+# JPEG Group у документації до бінарника: файл `NOTICE`.
+[[licenses.exceptions]]
+crate = "jpeg-encoder"
+allow = ["IJG"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
@@ -71,6 +77,20 @@ deny = [
 [[bans.features]]
 crate = "tracing"
 deny = ["log", "log-always"]
+
+# Без SIMD кодеки зображень збираються під forbid(unsafe_code), а журналу в них немає
+# (інваріанти 8 і 10; вердикт dep-auditor 22/12/2026).
+[[bans.features]]
+crate = "zune-jpeg"
+deny = ["x86", "neon", "portable_simd", "log", "default"]
+
+[[bans.features]]
+crate = "zune-core"
+deny = ["log"]
+
+[[bans.features]]
+crate = "jpeg-encoder"
+deny = ["simd"]
 
 [sources]
 unknown-registry = "deny"

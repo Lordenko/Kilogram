@@ -46,6 +46,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ContentKind dco_decode_box_autoadd_content_kind(dynamic raw);
 
   @protected
+  FileTroubleWhy dco_decode_box_autoadd_file_trouble_why(dynamic raw);
+
+  @protected
   GoneInfo dco_decode_box_autoadd_gone_info(dynamic raw);
 
   @protected
@@ -67,7 +70,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LoginRefusedInfo dco_decode_box_autoadd_login_refused_info(dynamic raw);
 
   @protected
+  MediaInfo dco_decode_box_autoadd_media_info(dynamic raw);
+
+  @protected
   MessagesInfo dco_decode_box_autoadd_messages_info(dynamic raw);
+
+  @protected
+  MovedInfo dco_decode_box_autoadd_moved_info(dynamic raw);
+
+  @protected
+  MovingInfo dco_decode_box_autoadd_moving_info(dynamic raw);
+
+  @protected
+  OnceInfo dco_decode_box_autoadd_once_info(dynamic raw);
+
+  @protected
+  PickedInfo dco_decode_box_autoadd_picked_info(dynamic raw);
+
+  @protected
+  PictureInfo dco_decode_box_autoadd_picture_info(dynamic raw);
 
   @protected
   ProgressInfo dco_decode_box_autoadd_progress_info(dynamic raw);
@@ -116,6 +137,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DeliveryState dco_decode_delivery_state(dynamic raw);
+
+  @protected
+  FileTroubleWhy dco_decode_file_trouble_why(dynamic raw);
 
   @protected
   FromCore dco_decode_from_core(dynamic raw);
@@ -172,10 +196,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LoginStepKind dco_decode_login_step_kind(dynamic raw);
 
   @protected
+  MediaInfo dco_decode_media_info(dynamic raw);
+
+  @protected
   MessageInfo dco_decode_message_info(dynamic raw);
 
   @protected
   MessagesInfo dco_decode_messages_info(dynamic raw);
+
+  @protected
+  MovedInfo dco_decode_moved_info(dynamic raw);
+
+  @protected
+  MovingInfo dco_decode_moving_info(dynamic raw);
+
+  @protected
+  OnceInfo dco_decode_once_info(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
@@ -191,6 +227,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContentKind? dco_decode_opt_box_autoadd_content_kind(dynamic raw);
+
+  @protected
+  FileTroubleWhy? dco_decode_opt_box_autoadd_file_trouble_why(dynamic raw);
 
   @protected
   GoneInfo? dco_decode_opt_box_autoadd_gone_info(dynamic raw);
@@ -214,7 +253,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LoginRefusedInfo? dco_decode_opt_box_autoadd_login_refused_info(dynamic raw);
 
   @protected
+  MediaInfo? dco_decode_opt_box_autoadd_media_info(dynamic raw);
+
+  @protected
   MessagesInfo? dco_decode_opt_box_autoadd_messages_info(dynamic raw);
+
+  @protected
+  MovedInfo? dco_decode_opt_box_autoadd_moved_info(dynamic raw);
+
+  @protected
+  MovingInfo? dco_decode_opt_box_autoadd_moving_info(dynamic raw);
+
+  @protected
+  OnceInfo? dco_decode_opt_box_autoadd_once_info(dynamic raw);
+
+  @protected
+  PickedInfo? dco_decode_opt_box_autoadd_picked_info(dynamic raw);
+
+  @protected
+  PictureInfo? dco_decode_opt_box_autoadd_picture_info(dynamic raw);
 
   @protected
   ProgressInfo? dco_decode_opt_box_autoadd_progress_info(dynamic raw);
@@ -236,6 +293,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   WarningsInfo? dco_decode_opt_box_autoadd_warnings_info(dynamic raw);
+
+  @protected
+  PickedInfo dco_decode_picked_info(dynamic raw);
+
+  @protected
+  PictureInfo dco_decode_picture_info(dynamic raw);
+
+  @protected
+  PictureKind dco_decode_picture_kind(dynamic raw);
 
   @protected
   ProgressInfo dco_decode_progress_info(dynamic raw);
@@ -301,6 +367,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ContentKind sse_decode_box_autoadd_content_kind(SseDeserializer deserializer);
 
   @protected
+  FileTroubleWhy sse_decode_box_autoadd_file_trouble_why(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GoneInfo sse_decode_box_autoadd_gone_info(SseDeserializer deserializer);
 
   @protected
@@ -326,9 +397,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MediaInfo sse_decode_box_autoadd_media_info(SseDeserializer deserializer);
+
+  @protected
   MessagesInfo sse_decode_box_autoadd_messages_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MovedInfo sse_decode_box_autoadd_moved_info(SseDeserializer deserializer);
+
+  @protected
+  MovingInfo sse_decode_box_autoadd_moving_info(SseDeserializer deserializer);
+
+  @protected
+  OnceInfo sse_decode_box_autoadd_once_info(SseDeserializer deserializer);
+
+  @protected
+  PickedInfo sse_decode_box_autoadd_picked_info(SseDeserializer deserializer);
+
+  @protected
+  PictureInfo sse_decode_box_autoadd_picture_info(SseDeserializer deserializer);
 
   @protected
   ProgressInfo sse_decode_box_autoadd_progress_info(
@@ -381,6 +470,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DeliveryState sse_decode_delivery_state(SseDeserializer deserializer);
+
+  @protected
+  FileTroubleWhy sse_decode_file_trouble_why(SseDeserializer deserializer);
 
   @protected
   FromCore sse_decode_from_core(SseDeserializer deserializer);
@@ -437,10 +529,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LoginStepKind sse_decode_login_step_kind(SseDeserializer deserializer);
 
   @protected
+  MediaInfo sse_decode_media_info(SseDeserializer deserializer);
+
+  @protected
   MessageInfo sse_decode_message_info(SseDeserializer deserializer);
 
   @protected
   MessagesInfo sse_decode_messages_info(SseDeserializer deserializer);
+
+  @protected
+  MovedInfo sse_decode_moved_info(SseDeserializer deserializer);
+
+  @protected
+  MovingInfo sse_decode_moving_info(SseDeserializer deserializer);
+
+  @protected
+  OnceInfo sse_decode_once_info(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
@@ -460,6 +564,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContentKind? sse_decode_opt_box_autoadd_content_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FileTroubleWhy? sse_decode_opt_box_autoadd_file_trouble_why(
     SseDeserializer deserializer,
   );
 
@@ -495,7 +604,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MediaInfo? sse_decode_opt_box_autoadd_media_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MessagesInfo? sse_decode_opt_box_autoadd_messages_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MovedInfo? sse_decode_opt_box_autoadd_moved_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MovingInfo? sse_decode_opt_box_autoadd_moving_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  OnceInfo? sse_decode_opt_box_autoadd_once_info(SseDeserializer deserializer);
+
+  @protected
+  PickedInfo? sse_decode_opt_box_autoadd_picked_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PictureInfo? sse_decode_opt_box_autoadd_picture_info(
     SseDeserializer deserializer,
   );
 
@@ -531,6 +668,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WarningsInfo? sse_decode_opt_box_autoadd_warnings_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  PickedInfo sse_decode_picked_info(SseDeserializer deserializer);
+
+  @protected
+  PictureInfo sse_decode_picture_info(SseDeserializer deserializer);
+
+  @protected
+  PictureKind sse_decode_picture_kind(SseDeserializer deserializer);
 
   @protected
   ProgressInfo sse_decode_progress_info(SseDeserializer deserializer);
@@ -608,6 +754,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_file_trouble_why(
+    FileTroubleWhy self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_gone_info(
     GoneInfo self,
     SseSerializer serializer,
@@ -650,8 +802,44 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_media_info(
+    MediaInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_messages_info(
     MessagesInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_moved_info(
+    MovedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_moving_info(
+    MovingInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_once_info(
+    OnceInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_picked_info(
+    PickedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_picture_info(
+    PictureInfo self,
     SseSerializer serializer,
   );
 
@@ -726,6 +914,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_delivery_state(DeliveryState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_file_trouble_why(
+    FileTroubleWhy self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_from_core(FromCore self, SseSerializer serializer);
@@ -806,10 +1000,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_login_step_kind(LoginStepKind self, SseSerializer serializer);
 
   @protected
+  void sse_encode_media_info(MediaInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_message_info(MessageInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_messages_info(MessagesInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_moved_info(MovedInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_moving_info(MovingInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_once_info(OnceInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
@@ -835,6 +1041,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_content_kind(
     ContentKind? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_file_trouble_why(
+    FileTroubleWhy? self,
     SseSerializer serializer,
   );
 
@@ -881,8 +1093,44 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_media_info(
+    MediaInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_messages_info(
     MessagesInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_moved_info(
+    MovedInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_moving_info(
+    MovingInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_once_info(
+    OnceInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_picked_info(
+    PickedInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_picture_info(
+    PictureInfo? self,
     SseSerializer serializer,
   );
 
@@ -924,6 +1172,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     WarningsInfo? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_picked_info(PickedInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_picture_info(PictureInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_picture_kind(PictureKind self, SseSerializer serializer);
 
   @protected
   void sse_encode_progress_info(ProgressInfo self, SseSerializer serializer);

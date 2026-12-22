@@ -2,10 +2,12 @@
 //! обрізається, номери перевіряються, а чого не розуміємо, те [`Content::Unsupported`], а не
 //! помилка.
 
-use grammers_session::types::PeerId;
+use grammers_session::types::{PeerId, PeerKind};
 use grammers_tl_types::{Serializable, enums, types};
 use kg_ipc::{ChatKind, Content, LINE_MAX, SHOWN_MESSAGE_MAX};
-use kg_store::chats::{Change, Dialog, Message, Peer, message_flags, peer_flags};
+use kg_store::chats::{Change, Dialog, File, Message, Peer, message_flags, peer_flags};
+
+use super::remote::Remote;
 
 /// Службові повідомлення Telegram: писати туди нема кому.
 const TELEGRAM: i64 = 777_000;
@@ -23,6 +25,12 @@ pub(super) fn number(peer: &enums::Peer) -> Option<i64> {
 /// Номер чату каналу.
 pub(crate) fn channel_number(id: i64) -> Option<i64> {
     PeerId::channel(id)?.bot_api_dialog_id()
+}
+
+/// Навпаки: номер каналу без префікса; `None` — це не канал.
+pub(crate) fn bare(chat: i64) -> Option<i64> {
+    let id = PeerId::from_bot_api_dialog_id(chat)?;
+    matches!(id.kind(), PeerKind::Channel).then(|| id.bare_id())?
 }
 
 /// Обрізає не посеред символу.
@@ -251,6 +259,18 @@ fn media(media: &enums::MessageMedia) -> (Content, String) {
     }
 }
 
+/// Файл, який можна забрати. Стікер показуємо як емодзі, тож сам він не потрібен.
+fn file(attached: &enums::MessageMedia) -> Option<File> {
+    if media(attached).0 == Content::Sticker {
+        return None;
+    }
+    let remote = Remote::of(attached)?;
+    Some(File {
+        id: remote.file,
+        place: remote.encode()?,
+    })
+}
+
 fn action(action: &enums::MessageAction) -> (Content, String) {
     use enums::MessageAction as A;
     let kind = match action {
@@ -336,6 +356,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 flags: flag(m.noforwards, message_flags::PROTECTED)
                     | flag(m.fwd_from.is_some(), message_flags::FORWARDED)
                     | flag(is_formatted(m), message_flags::FORMATTED),
+                file: m.media.as_ref().and_then(file),
                 tl: Vec::new(),
             }
         }
@@ -356,6 +377,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 edited: false,
                 expires: m.ttl_period.map(|period| m.date.saturating_add(period)),
                 flags: message_flags::SERVICE,
+                file: None,
                 tl: Vec::new(),
             }
         }
@@ -366,7 +388,12 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
     if parsed.content == Content::OneTime.code() {
         // У сирому об'єкті — мініатюра, а підпис — теж вміст (інваріант 15).
         parsed.text.clear();
+        parsed.file = None;
         parsed.flags |= message_flags::ONE_TIME;
+        // Показуємо лише фото й лише одержане: своє вже бачили, а відкрите сервер віддає порожнім.
+        let openable = matches!(raw, enums::Message::Message(m) if !m.out
+            && matches!(&m.media, Some(enums::MessageMedia::Photo(p)) if p.photo.is_some()));
+        parsed.flags |= flag(openable, message_flags::OPENABLE);
     } else {
         parsed.tl = raw_bytes(raw);
     }
@@ -414,6 +441,7 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
             channel: None,
             ids: u.messages.clone(),
         },
+        U::ReadMessagesContents(u) => Change::Opened(u.messages.clone()),
         U::DeleteChannelMessages(u) => Change::Deleted {
             channel: Some(channel_number(u.channel_id)?),
             ids: u.messages.clone(),

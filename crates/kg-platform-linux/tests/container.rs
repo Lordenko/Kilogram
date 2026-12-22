@@ -76,16 +76,12 @@ fn child_writes_forever() {
             let mut up = db
                 .create_media(data.len() as u64, &keys, &mut OsEntropy, &arena)
                 .unwrap();
-            let mut rest = &data[..];
-            while let Some(len) = up.next_len() {
-                let (chunk, tail) = rest.split_at(len);
-                up.write(chunk).unwrap();
-                rest = tail;
-            }
-            let id = up.finish().unwrap();
+            up.write(&db, &data).unwrap();
+            let id = up.finish(&db).unwrap();
             println!("media {}", id.get());
             if n % 32 == 0 {
                 db.delete_media(id).unwrap();
+                while db.erase_step().unwrap() > 0 {}
                 println!("gone {}", id.get());
             }
         }

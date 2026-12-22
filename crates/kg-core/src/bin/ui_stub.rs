@@ -9,7 +9,10 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
-use kg_ipc::{BUILD, Heap, LockPrefs, LoginStep, Message, Receiver, Status, Step, ToCore, ToUi};
+use kg_ipc::{
+    BUILD, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message, Receiver, Status, Step, ToCore,
+    ToUi,
+};
 use kg_platform_linux::enter_child;
 
 fn main() -> ExitCode {
@@ -65,6 +68,7 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             "seen" => ToCore::Seen,
             "active" => ToCore::Active,
             "blurred" => ToCore::Blurred,
+            "focused" => ToCore::Focused,
             "note" => ToCore::PutNote(rest),
             "start-over" => ToCore::StartOver,
             "phone" => ToCore::Phone(rest),
@@ -77,6 +81,25 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             "close-chat" => ToCore::CloseChat,
             "chats" | "open" | "older" | "newer" | "send" | "edit" | "delete" | "revoke"
             | "retry" | "read" | "typing" => chat_command(command, rest),
+            "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick" | "send-file" => {
+                file_command(command, rest)
+            }
+            // Фото — байтами з файла: мосту, який стискає вибране, тут немає.
+            "photo" | "once-photo" => {
+                let (chat, path) = rest.split_once(' ').unwrap_or((rest, ""));
+                for part in std::fs::read(path)?.chunks(kg_ipc::PART_MAX) {
+                    let part = ToCore::File(FileAsk::PhotoPart(part));
+                    core.write_all(&part.frame().map_err(io::Error::other)?)?;
+                }
+                ToCore::File(FileAsk::SendPhoto {
+                    chat: chat.parse().unwrap_or(0),
+                    reply: 0,
+                    width: 40,
+                    height: 30,
+                    once: command == "once-photo",
+                    text: "",
+                })
+            }
             "garbage" => {
                 core.write_all(&[0xff; 64])?;
                 continue;
@@ -87,6 +110,71 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
         core.write_all(&message.frame().map_err(io::Error::other)?)?;
     }
     Ok(())
+}
+
+fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
+    let (first, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (second, text) = rest.split_once(' ').unwrap_or((rest, ""));
+    let chat = first.parse().unwrap_or(0);
+    let id = second.parse().unwrap_or(0);
+    ToCore::File(match command {
+        "show" => FileAsk::Show { chat, id },
+        "once" => FileAsk::OpenOnce { chat, id },
+        "close-once" => FileAsk::CloseOnce,
+        "save" => FileAsk::SaveFile { chat, id },
+        "stop" => FileAsk::StopFile { chat, id },
+        "pick" => FileAsk::Pick,
+        "unpick" => FileAsk::Unpick,
+        _ => FileAsk::SendFile {
+            chat,
+            reply: id,
+            text,
+        },
+    })
+}
+
+/// Картинка — довжиною й сумою: перевірка звіряє їх зі своїми.
+fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io::Result<()> {
+    match news {
+        FileNews::Picture {
+            of,
+            chat,
+            id,
+            offset,
+            total,
+            data,
+        } => {
+            if offset == 0 {
+                picture.clear();
+            }
+            picture.extend(data);
+            if u32::try_from(picture.len()) != Ok(total) {
+                return Ok(());
+            }
+            // FNV-1a: лише щоб відрізнити одні байти від інших.
+            let sum = picture.iter().fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| {
+                (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+            writeln!(told, "picture {of:?} {chat} {id} {total} {sum:016x}")
+        }
+        FileNews::NoPicture { of, chat, id, why } => {
+            writeln!(told, "no-picture {of:?} {chat} {id} {why:?}")
+        }
+        FileNews::Once { chat, id, seconds } => writeln!(told, "once {chat} {id} {seconds}"),
+        FileNews::Moving {
+            chat,
+            id,
+            done,
+            total,
+        } => writeln!(told, "moving {chat} {id} {done} {total}"),
+        FileNews::Moved { chat, id, trouble } => writeln!(told, "moved {chat} {id} {trouble:?}"),
+        FileNews::Picked {
+            name,
+            size,
+            picture,
+        } => writeln!(told, "picked {size} {picture} {name}"),
+        FileNews::NotPicked(why) => writeln!(told, "not-picked {why:?}"),
+    }
 }
 
 /// Команда чату: до двох чисел, далі текст.
@@ -135,6 +223,7 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
 
 fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
     let mut receiver = Receiver::new(Heap(ToUi::limit));
+    let mut picture = Vec::new();
     while let Step::Frame(kind, body) = receiver.read(core).map_err(io::Error::other)? {
         match ToUi::decode(kind, &body).map_err(io::Error::other)? {
             ToUi::Setup {
@@ -217,6 +306,7 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
                 "settings {strict} {panic_erases} {on_blur} {idle_minutes}"
             )?,
             ToUi::Status(status) => warnings(told, status)?,
+            ToUi::File(news) => tell_file(told, news, &mut picture)?,
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }

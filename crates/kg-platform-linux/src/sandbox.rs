@@ -1,4 +1,4 @@
-//! Landlock для дочірнього процесу: чого йому не можна, навіть якщо код у ньому чужий —
+//! Landlock для дочірніх процесів: чого йому не можна, навіть якщо код у ньому чужий —
 //! плагін Flutter, драйвер GPU, GTK (інваріанти 1, 9 і 17; `AUDIT.md` D29, D30).
 //!
 //! UI не пише у файли (кеш Mesa, `dconf`, `recently-used.xbel` бібліотеки завели б самі), не
@@ -10,6 +10,9 @@
 //! Чого тут немає: читання файлів — Landlock знає лише перелік дозволеного, а GTK читає всю
 //! систему; того, що дозволяє сам композитор (віртуальна клавіатура, буфер обміну). Старіше ядро
 //! ОС вміє менше, без Landlock — нічого: це друга лінія, перша — те, що ключів в UI немає.
+//!
+//! Процесові діалогу вибору файла ([`Sandbox::dialog`]) можна ще менше: замість композитора й
+//! пристроїв — лише сесійна шина.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -34,7 +37,7 @@ const NET_UDP: u64 = 0b1100;
 const SCOPE_ABSTRACT_SOCKET: u64 = 1 << 0;
 const SCOPE_SIGNAL: u64 = 1 << 1;
 
-/// З цієї версії Landlock пісочниця має все, що описує [`Sandbox::ui`]. На старішій UI каже про
+/// З цієї версії Landlock пісочниця має все, що описують [`Sandbox::ui`] і [`Sandbox::dialog`]. На старішій UI каже про
 /// це власникові (`AUDIT.md` S50).
 pub const FULL_SANDBOX_ABI: u32 = 10;
 
@@ -68,41 +71,70 @@ impl Sandbox {
         let Some(abi) = landlock_abi() else {
             return Ok(Self(None));
         };
-        let from = |version: u32, rights: u64| if abi >= version { rights } else { 0 };
-        let write = FS_WRITE | from(2, FS_REFER) | from(3, FS_TRUNCATE);
-        let device = FS_WRITE_FILE | from(5, FS_IOCTL_DEV);
-        let resolve = from(9, FS_RESOLVE_UNIX);
-        let mut scoped = from(6, SCOPE_SIGNAL);
-        let mut net = 0;
-        if !relaxed {
-            scoped |= from(6, SCOPE_ABSTRACT_SOCKET);
-            net = from(4, NET_TCP) | from(FULL_SANDBOX_ABI, NET_UDP);
-        }
-        let ruleset = create(&RulesetAttr {
-            handled_access_fs: write | device | resolve,
-            handled_access_net: net,
-            scoped,
-        })?;
+        let ruleset = closed(abi, wayland, relaxed)?;
         // Не весь `/dev`: там ще `/dev/shm` із чужими файлами, термінали й `uinput`, яким можна
         // набрати команду в сусідньому вікні.
-        for node in ["/dev/null", "/dev/dri"] {
-            allow(&ruleset, Path::new(node), device)?;
-        }
+        allow(&ruleset, Path::new("/dev/dri"), device(abi))?;
         for node in nvidia_nodes() {
-            allow(&ruleset, &node, device)?;
-        }
-        if let (Some(socket), true) = (wayland, resolve != 0) {
-            allow(&ruleset, socket, resolve)?;
+            allow(&ruleset, &node, device(abi))?;
         }
         if relaxed {
-            allow(&ruleset, Path::new("/tmp"), write)?;
+            allow(&ruleset, Path::new("/tmp"), write(abi))?;
         }
         Ok(Self(Some(ruleset)))
+    }
+
+    /// Для процесу, що просить у порталу діалог вибору файла: єдиний сокет — сесійна шина `bus`,
+    /// решти не можна. Але шина — це вже багато: через неї запускають служби без пісочниці. Тож це
+    /// огорожа від випадкового (бібліотека, що пише кеш), а захист — те, що ключів у процесі немає.
+    ///
+    /// # Errors
+    /// Як у [`Self::ui`].
+    pub fn dialog(bus: &Path) -> Result<Self, SpawnError> {
+        let Some(abi) = landlock_abi() else {
+            return Ok(Self(None));
+        };
+        Ok(Self(Some(closed(abi, Some(bus), false)?)))
     }
 
     pub(crate) fn as_raw(&self) -> Option<RawFd> {
         self.0.as_ref().map(AsRawFd::as_raw_fd)
     }
+}
+
+/// Права, які знає Landlock цієї версії: про невідомі він каже «помилка».
+const fn since(version: u32, abi: u32, rights: u64) -> u64 {
+    if abi >= version { rights } else { 0 }
+}
+
+const fn write(abi: u32) -> u64 {
+    FS_WRITE | since(2, abi, FS_REFER) | since(3, abi, FS_TRUNCATE)
+}
+
+const fn device(abi: u32) -> u64 {
+    FS_WRITE_FILE | since(5, abi, FS_IOCTL_DEV)
+}
+
+/// Набір, за яким можна лише писати в `/dev/null` і підключитись до `socket`. `relaxed` — ще й
+/// мережа й абстрактні сокети.
+fn closed(abi: u32, socket: Option<&Path>, relaxed: bool) -> Result<OwnedFd, SpawnError> {
+    let resolve = since(9, abi, FS_RESOLVE_UNIX);
+    let mut scoped = since(6, abi, SCOPE_SIGNAL);
+    let mut net = 0;
+    if !relaxed {
+        scoped |= since(6, abi, SCOPE_ABSTRACT_SOCKET);
+        net = since(4, abi, NET_TCP) | since(FULL_SANDBOX_ABI, abi, NET_UDP);
+    }
+    let ruleset = create(&RulesetAttr {
+        handled_access_fs: write(abi) | device(abi) | resolve,
+        handled_access_net: net,
+        scoped,
+    })?;
+    allow(&ruleset, Path::new("/dev/null"), device(abi))?;
+    if let (Some(socket), true) = (socket, resolve != 0) {
+        allow(&ruleset, socket, resolve)?;
+    }
+    Ok(ruleset)
 }
 
 /// Сокет композитора, як його шукає libwayland: `WAYLAND_DISPLAY` у `XDG_RUNTIME_DIR` або
@@ -147,7 +179,7 @@ pub fn landlock_abi() -> Option<u32> {
 
 fn create(attr: &RulesetAttr) -> Result<OwnedFd, SpawnError> {
     // SAFETY: `attr` живе протягом виклику, розмір — саме його. Старіше ядро приймає довшу
-    // структуру, якщо невідомі йому поля нульові: про це дбає `Sandbox::ui`.
+    // структуру, якщо невідомі йому поля нульові: про це дбає `closed`.
     let fd = unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,

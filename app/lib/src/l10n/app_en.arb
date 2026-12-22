@@ -278,7 +278,7 @@
   "@messageRead": {"description": "State of your message: the other side has read it."},
   "messageFailed": "Not sent",
   "@messageFailed": {"description": "State of your message: the server refused it."},
-  "messageOneTime": "One-time media. Open it in the official Telegram app.",
+  "messageOneTime": "One-time media. It was opened already, or only the official Telegram app can open it.",
   "@messageOneTime": {"description": "Shown instead of a photo or a video that disappears after viewing."},
   "messageReplyTo": "Reply to {name}",
   "@messageReplyTo": {
@@ -402,5 +402,95 @@
   "contentService": "Chat event",
   "@contentService": {"description": "Service message of another kind."},
   "securityInputMethod": "If you type with an input method that has a dictionary (fcitx5, IBus), it keeps the words you type on the disk outside Kilogram and may send them over the network. You can turn this off in its settings.",
-  "@securityInputMethod": {"description": "Permanent note on the security screen, not a warning. fcitx5 and IBus are program names."}
+  "@securityInputMethod": {"description": "Permanent note on the security screen, not a warning. fcitx5 and IBus are program names."},
+
+  "photoOpen": "Open the photo",
+  "@photoOpen": {"description": "Button and menu item: show the photo over the whole window."},
+  "photoRetry": "The photo did not load. Try again",
+  "@photoRetry": {"description": "Shown in place of a photo; pressing it loads the photo again."},
+  "photoLoading": "Loading the photo",
+  "@photoLoading": {"description": "Progress indicator over a photo, for screen readers."},
+  "fileSave": "Save as…",
+  "@fileSave": {"description": "Button and menu item: save the photo or the file of a message; the system asks where."},
+  "fileStop": "Stop saving",
+  "@fileStop": {"description": "Button and menu item: stop saving a file."},
+  "fileSaved": "The file is saved.",
+  "@fileSaved": {"description": "Shown for a few seconds after a file is saved."},
+  "fileSaving": "Saving: {progress}",
+  "@fileSaving": {
+    "description": "State of a file being saved; progress looks like: 3 MB of 12 MB.",
+    "placeholders": {"progress": {"type": "String"}}
+  },
+  "fileSending": "Sending: {progress}",
+  "@fileSending": {
+    "description": "State of a file being sent; progress looks like: 3 MB of 12 MB.",
+    "placeholders": {"progress": {"type": "String"}}
+  },
+  "fileProgress": "{done} of {total}",
+  "@fileProgress": {
+    "description": "How much of a file has passed; both look like: 3 MB.",
+    "placeholders": {"done": {"type": "String"}, "total": {"type": "String"}}
+  },
+  "fileSizeBytes": "{size} B",
+  "@fileSizeBytes": {
+    "description": "File size in bytes.",
+    "placeholders": {"size": {"type": "double", "format": "decimalPattern"}}
+  },
+  "fileSizeKb": "{size} KB",
+  "@fileSizeKb": {
+    "description": "File size in kilobytes.",
+    "placeholders": {"size": {"type": "double", "format": "decimalPattern"}}
+  },
+  "fileSizeMb": "{size} MB",
+  "@fileSizeMb": {
+    "description": "File size in megabytes.",
+    "placeholders": {"size": {"type": "double", "format": "decimalPattern"}}
+  },
+  "fileSizeGb": "{size} GB",
+  "@fileSizeGb": {
+    "description": "File size in gigabytes.",
+    "placeholders": {"size": {"type": "double", "format": "decimalPattern"}}
+  },
+  "onceOpen": "Open",
+  "@onceOpen": {"description": "Button and menu item: open a one-time photo. It can be opened only once."},
+  "onceLeft": "Disappears in {time}",
+  "@onceLeft": {
+    "description": "Under an open one-time photo; time looks like 0:09.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "attachPick": "Add a photo or a file",
+  "@attachPick": {"description": "Button next to the message field: the system asks which file."},
+  "attachRemove": "Remove the file",
+  "@attachRemove": {"description": "Button: the chosen file will not be sent."},
+  "attachOneTime": "One-time",
+  "@attachOneTime": {"description": "Switch for a photo being sent: it disappears after viewing."},
+  "attachOneTimeNote": "Whether the photo really disappears depends on the recipient's app: an unofficial one may keep it.",
+  "@attachOneTimeNote": {"description": "Shown under the one-time switch while it is on, before the photo is sent."},
+  "attachPhotoAsFileNote": "The file is sent as is, together with the place and time of the shot if the camera recorded them.",
+  "@attachPhotoAsFileNote": {"description": "Shown when a picked picture is about to be sent as a file, unchanged."},
+  "attachCaptionTooLong": "{max, plural, one{The caption is too long: at most {max} character is allowed.} other{The caption is too long: at most {max} characters are allowed.}}",
+  "@attachCaptionTooLong": {
+    "description": "Shown while a file is chosen and the text in the field does not fit in a caption.",
+    "placeholders": {"max": {"type": "int"}}
+  },
+  "fileFailedGone": "The file is no longer there.",
+  "@fileFailedGone": {"description": "An action with a file failed."},
+  "fileFailedForbidden": "This is not allowed with this file.",
+  "@fileFailedForbidden": {"description": "An action with a file failed: the chat is protected or there are no rights."},
+  "fileFailedNoSpace": "Not enough space for the file.",
+  "@fileFailedNoSpace": {"description": "An action with a file failed."},
+  "fileFailedTooLarge": "The file is too large.",
+  "@fileFailedTooLarge": {"description": "An action with a file failed."},
+  "fileFailedEmpty": "The file is empty.",
+  "@fileFailedEmpty": {"description": "A file cannot be sent."},
+  "fileFailedUnreadable": "The file cannot be read.",
+  "@fileFailedUnreadable": {"description": "An action with a file failed."},
+  "fileFailedChanged": "The file changed while it was being read. Try again.",
+  "@fileFailedChanged": {"description": "An action with a file failed."},
+  "fileFailedBusy": "Another file is in the way. Try again in a moment.",
+  "@fileFailedBusy": {"description": "An action with a file failed: one at a time."},
+  "fileFailedNoDialog": "The system file dialog did not open. Install xdg-desktop-portal.",
+  "@fileFailedNoDialog": {"description": "An action with a file failed: xdg-desktop-portal is a program name."},
+  "fileFailedOther": "It did not work with this file. Try again.",
+  "@fileFailedOther": {"description": "An action with a file failed for a reason that is not shown."}
 }

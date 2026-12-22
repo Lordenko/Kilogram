@@ -33,6 +33,20 @@ const List<_Rule> _rules = <_Rule>[
     'декодер Flutter на C++ — не для недовірених байтів (інваріант 10)',
   ),
   _Rule(
+    r'\b(toByteData|toImage(Sync)?|toPicture)\b',
+    'намальоване назад у Dart не беремо: там могло бути й одноразове (інваріант 15)',
+  ),
+  _Rule(
+    r'\b(Texture|TextureLayer|TextureBox)\(',
+    'пікселі поза купою Dart малює лише екран одноразового фото (інваріант 15)',
+    except: <String>{'lib/src/screens/once_view.dart'},
+  ),
+  _Rule(
+    r'\b(BasicMessageChannel|(Optional)?MethodChannel|EventChannel)\b',
+    'свого каналу до системи не заводимо: буфер — лише через GuardedMessenger (AUDIT.md S66)',
+    except: <String>{'lib/src/chats/once_show.dart'},
+  ),
+  _Rule(
     r'\b(loadFontFromList|FontLoader)\b',
     'шрифти — лише вбудовані (інваріанти 10 і 14)',
   ),
@@ -104,6 +118,10 @@ void main() {
       'Image.network(url)',
       'await instantiateImageCodec(bytes)',
       'await loadFontFromList(bytes)',
+      'await boundary.toImage()',
+      'await image.toByteData()',
+      'Texture(textureId: 1)',
+      "MethodChannel('x')",
       'await RustLib.init()',
       'print(x)',
       'debugPrint(x)',

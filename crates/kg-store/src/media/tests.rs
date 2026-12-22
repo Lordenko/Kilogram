@@ -3,6 +3,7 @@
 use kg_crypto::{KEYRING_BODY_LEN, MIN_GROUPS, OsEntropy};
 
 use super::*;
+use crate::chats::{Attached, Change, File, Load, Message, Outgoing, Stored};
 use crate::container::tests::disk::{Crashes, Disk, Fate, Image, Rng, Step};
 use crate::container::tests::{lane, readable, readable_mk};
 use crate::db::tests::{canary, contains, key};
@@ -69,13 +70,11 @@ fn upload(db: &Database, data: &[u8], arena: &Arena) -> Result<MediaId, StoreErr
     let mut keys = body(1);
     let keys = KeyringBody::parse(&mut keys).unwrap();
     let mut up = db.create_media(data.len() as u64, &keys, &mut OsEntropy, arena)?;
-    let mut rest = data;
-    while let Some(n) = up.next_len() {
-        let (chunk, tail) = rest.split_at(n);
-        up.write(chunk)?;
-        rest = tail;
+    // Частини з мережі до чанків не рівняються.
+    for part in data.chunks(40_000) {
+        up.write(db, part)?;
     }
-    up.finish()
+    up.finish(db)
 }
 
 fn download(db: &Database, id: MediaId, arena: &Arena) -> Result<Vec<u8>, StoreError> {
@@ -95,6 +94,11 @@ fn rows(db: &Database) -> i64 {
     db.conn()
         .query_row("SELECT count(*) FROM media", [], |r| r.get(0))
         .unwrap()
+}
+
+/// Стирає видалене до кінця, як ядро, коли йому нема чого робити.
+fn erase(db: &Database) {
+    while db.erase_step().unwrap() > 0 {}
 }
 
 fn integrity(db: &Database) -> String {
@@ -213,6 +217,7 @@ fn media_round_trip() {
         assert!(!db.delete_media(*id).unwrap());
         assert_eq!(download(&db, *id, &arena).unwrap_err(), StoreError::NoMedia);
     }
+    erase(&db);
     assert_eq!(rows(&db), 0);
     let sizes = files.iter().map(|f| {
         let w = MediaWriter::new(f.len() as u64, &mut OsEntropy).unwrap();
@@ -232,11 +237,23 @@ fn unfinished_upload_leaves_nothing() {
     let mut up = db
         .create_media(200_000, &keys, &mut OsEntropy, &arena)
         .unwrap();
-    let n = up.next_len().unwrap();
-    assert!(up.write(&vec![1; n - 1]).is_err());
-    up.write(&vec![1; n]).unwrap();
+    up.write(&db, &[1; 70_000]).unwrap();
     assert_eq!(rows(&db), 1);
-    assert_eq!(up.finish().unwrap_err(), StoreError::Unexpected);
+    assert_eq!(up.finish(&db).unwrap_err(), StoreError::Unexpected);
+    erase(&db);
+    assert_eq!(rows(&db), 0);
+    let mut up = db.create_media(9, &keys, &mut OsEntropy, &arena).unwrap();
+    up.write(&db, &[1; 8]).unwrap();
+    assert_eq!(up.write(&db, &[1; 2]).unwrap_err(), StoreError::Unexpected);
+    db.abandon_media(up);
+    erase(&db);
+    assert_eq!(rows(&db), 0);
+    // Забуте видаляє наступне відкриття.
+    drop(db.create_media(9, &keys, &mut OsEntropy, &arena).unwrap());
+    assert_eq!(rows(&db), 1);
+    lock(s, db);
+    let (s, db) = reopen(&disk, &arena);
+    erase(&db);
     assert_eq!(rows(&db), 0);
     // Завелике: рядка теж немає.
     let e = db.create_media(1 << 30, &keys, &mut OsEntropy, &arena);
@@ -250,6 +267,28 @@ fn unfinished_upload_leaves_nothing() {
     let e = db.create_media(1, &none, &mut OsEntropy, &arena);
     assert_eq!(e.unwrap_err(), StoreError::NoNamespaceKey);
     lock(s, db);
+}
+
+#[test]
+fn any_stretch_can_be_read() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, db) = create(&disk, &arena);
+    let mut keys = body(1);
+    let keys = KeyringBody::parse(&mut keys).unwrap();
+    for len in [0, 1, 65_527, 65_528, 65_529, 300_000] {
+        let data = bytes(3, len);
+        let id = upload(&db, &data, &arena).unwrap();
+        for from in [
+            0, 1, 4096, 65_527, 65_528, 131_063, 299_999, 300_000, 400_000,
+        ] {
+            for take in [0, 1, 65_536, 131_072, 500_000] {
+                let read = db.read_media(id, &keys, &arena, from as u64, take).unwrap();
+                let from = from.min(len);
+                assert!(read == data[from..len.min(from + take)]);
+            }
+        }
+    }
 }
 
 #[test]
@@ -290,6 +329,186 @@ fn keys_do_not_move_between_rows() {
     }
 }
 
+const CHAT: i64 = 7;
+const PHOTO: u8 = 1;
+
+fn photo(id: i32, file: i64) -> Change {
+    Change::New(Message {
+        chat: CHAT,
+        id,
+        date: 1000 + id,
+        sender: CHAT,
+        out: false,
+        content: PHOTO,
+        text: String::new(),
+        detail: String::new(),
+        reply: None,
+        quote: String::new(),
+        edited: false,
+        expires: None,
+        flags: 0,
+        file: Some(File {
+            id: file,
+            place: vec![id.to_le_bytes()[0]],
+        }),
+        tl: Vec::new(),
+    })
+}
+
+fn keep(db: &Database, file: i64, len: usize, now: i32, arena: &Arena) -> MediaId {
+    let mut keys = body(1);
+    let keys = KeyringBody::parse(&mut keys).unwrap();
+    let size = len as u64;
+    let mut up = loop {
+        if let Some(up) = db.create_file(size, &keys, &mut OsEntropy, arena).unwrap() {
+            break up;
+        }
+    };
+    up.write(db, &bytes(1, len)).unwrap();
+    let media = up.finish(db).unwrap();
+    db.keep_file(1, file, Stored { media, size }, now).unwrap();
+    media
+}
+
+fn outgoing(random: i64, media: MediaId, size: u64) -> Outgoing {
+    Outgoing {
+        num: 0,
+        random,
+        chat: CHAT,
+        text: "caption".into(),
+        reply: 0,
+        load: Some(Load {
+            content: PHOTO,
+            name: String::new(),
+            media: Some(media),
+            size,
+            sides: (4, 3),
+        }),
+    }
+}
+
+/// Те саме, що робить ядро.
+fn sweep(db: &Database) {
+    db.delete_lost_files().unwrap();
+    erase(db);
+}
+
+/// Файл живе стільки, скільки повідомлення з ним: видалене повідомлення не лишає на диску
+/// нічого, а забраного двічі не тримаємо.
+#[test]
+fn a_file_goes_with_its_last_message() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    let new = [photo(1, 50), photo(2, 50), photo(3, 60)];
+    db.chats(1).apply(1, &new).unwrap();
+    let first = keep(&db, 50, 9000, 1, &arena);
+    keep(&db, 50, 9000, 1, &arena);
+    keep(&db, 60, 9000, 1, &arena);
+    sweep(&db);
+    assert_eq!(rows(&db), 2);
+    assert_eq!(
+        download(&db, first, &arena).unwrap_err(),
+        StoreError::NoMedia
+    );
+    let here = |db: &mut Database, id| match db.chats(1).message(CHAT, id).unwrap().unwrap().file {
+        Some(Attached::There { file, here }) => (file.id, file.place[0], here),
+        _ => panic!("no file"),
+    };
+    assert_eq!(here(&mut db, 1), (50, 1, true));
+    let gone = |ids: &[i32]| Change::Deleted {
+        channel: None,
+        ids: ids.to_vec(),
+    };
+    db.chats(1).apply(1, &[gone(&[1])]).unwrap();
+    sweep(&db);
+    assert!(db.stored_file(1, 50, 2).unwrap().is_some());
+    assert!(db.stored_file(2, 50, 2).unwrap().is_none());
+    db.chats(1).apply(1, &[gone(&[2])]).unwrap();
+    sweep(&db);
+    assert!(db.stored_file(1, 50, 2).unwrap().is_none());
+    assert_eq!(here(&mut db, 3), (60, 3, true));
+    assert_eq!(rows(&db), 1);
+    db.erase_chats(1).unwrap();
+    sweep(&db);
+    assert_eq!(rows(&db), 0);
+}
+
+/// Надіслане фото вже тут: ні стирати його, ні забирати із сервера знову не треба, хоч що сервер
+/// скаже першим — номер повідомлення чи саме повідомлення.
+#[test]
+fn a_sent_file_stays() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    for (random, whole) in [(1, true), (2, false)] {
+        let waiting = upload(&db, b"photo", &arena).unwrap();
+        let out = outgoing(random, waiting, 5);
+        db.chats(1).enqueue(&out, 1).unwrap().unwrap();
+        let id = i32::try_from(random).unwrap();
+        let sent = Change::Sent { random, id };
+        let file = random + 50;
+        if whole {
+            db.chats(1).apply(1, &[sent, photo(id, file)]).unwrap();
+        } else {
+            db.chats(1).apply(1, &[photo(id, file), sent]).unwrap();
+        }
+        sweep(&db);
+        let stored = db.stored_file(1, file, 9).unwrap().unwrap();
+        assert!(stored.media == waiting && stored.size == 5);
+    }
+    // Самого повідомлення ще немає, а файл уже не в черзі.
+    let waiting = upload(&db, b"photo", &arena).unwrap();
+    let out = outgoing(3, waiting, 5);
+    db.chats(1).enqueue(&out, 1).unwrap().unwrap();
+    let sent = Change::Sent { random: 3, id: 3 };
+    db.chats(1).apply(1, &[sent]).unwrap();
+    sweep(&db);
+    let shown = db.chats(1).message(CHAT, 3).unwrap().unwrap();
+    assert!(matches!(
+        shown.file,
+        Some(Attached::There { here: true, .. })
+    ));
+    db.chats(1).apply(1, &[photo(3, 53)]).unwrap();
+    sweep(&db);
+    assert!(db.stored_file(1, 53, 9).unwrap().unwrap().media == waiting);
+}
+
+/// Ненадіслане — єдина копія: ні брак місця, ні прибирання його не чіпають.
+#[test]
+fn space_is_taken_from_files_opened_long_ago() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (s, _, mut db) = create(&disk, &arena);
+    let new = [photo(1, 50), photo(2, 60), photo(3, 70)];
+    db.chats(1).apply(1, &new).unwrap();
+    let mut keys = body(1);
+    let keys = KeyringBody::parse(&mut keys).unwrap();
+    let waiting = upload(&db, b"waiting", &arena).unwrap();
+    let out = outgoing(1, waiting, 7);
+    let (_, num) = db.chats(1).enqueue(&out, 5).unwrap().unwrap();
+    let out = Outgoing { num, ..out };
+    assert!(num > 0 && db.chats(1).snapshot().unwrap().outbox == [out]);
+    let third = s.free_blocks() as usize / 3 * 4096;
+    keep(&db, 50, third, 1, &arena);
+    keep(&db, 60, third, 2, &arena);
+    assert!(db.stored_file(1, 50, 9).unwrap().is_some());
+    keep(&db, 70, third, 3, &arena);
+    let left = [50, 60, 70].map(|file| db.stored_file(1, file, 9).unwrap().is_some());
+    assert_eq!(left, [true, false, true]);
+    let huge = db.create_file(1 << 30, &keys, &mut OsEntropy, &arena);
+    assert_eq!(
+        huge.unwrap_err(),
+        StoreError::Container(ContainerError::NoSpace)
+    );
+    assert!(db.stored_file(1, 50, 9).unwrap().is_some());
+    sweep(&db);
+    assert_eq!(download(&db, waiting, &arena).unwrap(), b"waiting");
+    let shown = db.chats(1).outbox(CHAT).unwrap().pop().unwrap();
+    assert!(shown.content == PHOTO && matches!(shown.file, Some(Attached::Queued(_))));
+    assert_eq!(rows(&db), 3);
+}
+
 /// Ні текст бази, ні медіа не видно в жодному записі на диск і ключем профілю після стирання.
 #[test]
 fn canary_never_reaches_the_disk() {
@@ -312,6 +531,7 @@ fn canary_never_reaches_the_disk() {
         )
         .unwrap();
     db.delete_media(media).unwrap();
+    erase(&db);
     lock(s, db);
     for block in disk.image().blocks.values() {
         assert!(!contains(&block[..], secret.as_bytes()));
@@ -334,10 +554,10 @@ fn blocks_settle_before_the_row_is_ready() {
     let mut up = db
         .create_media(3000, &keys, &mut OsEntropy, &arena)
         .unwrap();
-    up.write(&[7; 3000]).unwrap();
+    up.write(&db, &[7; 3000]).unwrap();
     assert!(!up.tail.is_empty());
     let from = disk.0.lock().unwrap().log.len();
-    up.finish().unwrap();
+    up.finish(&db).unwrap();
     let state = disk.0.lock().unwrap();
     assert!(matches!(state.log[from], Step::Write(..)));
     // Окремо блоки, окремо рядок.
@@ -364,7 +584,36 @@ fn deleted_media_is_noise() {
     };
     assert!(blocks.len() > 48 && left() == blocks.len());
     db.delete_media(id).unwrap();
+    erase(&db);
     assert_eq!(left(), 0);
+}
+
+/// Великий файл стирається частинами: між ними потік сховища бере інше. Ключа немає одразу, а
+/// обірване на середині доробляє наступне відкриття.
+#[test]
+fn a_big_file_is_erased_in_parts() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (s, _, db) = create(&disk, &arena);
+    let before = s.free_blocks();
+    let id = upload(&db, &bytes(1, 20 << 20), &arena).unwrap();
+    let blocks = before - s.free_blocks();
+    assert!(db.delete_media(id).unwrap());
+    assert_eq!(download(&db, id, &arena).unwrap_err(), StoreError::NoMedia);
+    let key: Vec<u8> = db
+        .conn()
+        .query_row("SELECT key FROM media", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(key, [0; 105]);
+    assert_eq!(db.erase_step().unwrap(), 2048);
+    assert_eq!(rows(&db), 1);
+    assert_eq!(before - s.free_blocks(), blocks - 2048);
+    lock(s, db);
+    let (s, db) = reopen(&disk, &arena);
+    assert_eq!(before - s.free_blocks(), blocks - 2048);
+    erase(&db);
+    assert_eq!((rows(&db), s.free_blocks()), (0, before));
+    lock(s, db);
 }
 
 /// Одна база — одне з'єднання; закрита відкривається знову в тій самій сесії.
@@ -467,6 +716,7 @@ fn power_loss_under_sqlite() {
         if n == 10 {
             let id = upload(&db, &bytes(6, 30_000), &arena).unwrap();
             db.delete_media(id).unwrap();
+            erase(&db);
         }
         if n == 25 {
             db.conn()
@@ -503,6 +753,8 @@ fn power_loss_under_sqlite() {
                     let broken = Disk::of(crashes.crash(fate));
                     let (_s, db) = reopen(&broken, &arena);
                     assert_eq!(integrity(&db), "ok", "at {at} {fate:?}");
+                    // Стирання могло обірватись і між частинами.
+                    erase(&db);
                     let ready: i64 = db
                         .conn()
                         .query_row("SELECT count(*) FROM media WHERE state = 1", [], |r| {

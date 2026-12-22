@@ -5,6 +5,7 @@
 //!   guard-сторінки, а дочірній процес після `fork` її не бачить зовсім.
 //! - [`SecretArray`] і [`SecretBuf`] — секрети в арені: без `Debug`, `Display` і `Clone`,
 //!   стираються при `Drop`.
+//! - [`Held`] — великий вміст, який не ключ: сторінки блокуються, лише якщо вистачає ліміту.
 //! - [`ZeroizingAlloc`] — глобальний алокатор процесу ядра: стирає кожен блок перед звільненням
 //!   (`AUDIT.md` S8).
 //! - [`wipe`] — стирання, яке компілятор не викине.
@@ -15,6 +16,8 @@
 mod alloc;
 #[allow(unsafe_code)]
 mod arena;
+#[allow(unsafe_code)]
+mod held;
 #[allow(unsafe_code)]
 mod sys;
 #[cfg(test)]
@@ -28,6 +31,7 @@ use std::fmt;
 
 pub use alloc::ZeroizingAlloc;
 pub use arena::{Arena, DEFAULT_CAPACITY, GRANULE, MAX_CAPACITY, SecretArray, SecretBuf};
+pub use held::Held;
 pub use wipe::wipe;
 
 /// Чим підкріплена арена. Показується в налаштуваннях: запасний шлях слабший (`SECURITY.md`).

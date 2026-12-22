@@ -251,9 +251,24 @@ class MessageListState extends State<MessageList> {
     if (_position.extentAfter < ahead) {
       _chat.askNewer();
     }
+    if (_shown) {
+      _chat.pictures.show(_visible());
+    }
     if (_shown &&
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       _tellSeen();
+    }
+  }
+
+  Iterable<Message> _visible() sync* {
+    final double height = _height;
+    for (final int id in _rows.keys) {
+      final ({double top, double bottom})? place = _placeOf(id);
+      if (place != null && place.bottom > 0 && place.top < height) {
+        if (_window[id] case final Message message) {
+          yield message;
+        }
+      }
     }
   }
 
@@ -449,7 +464,11 @@ class MessageListState extends State<MessageList> {
             in widget.actions(message).indexed)
           MenuItemButton(
             focusNode: index == 0 ? _firstAction : null,
-            onPressed: action.run,
+            onPressed: () {
+              // Меню вже немає: без цього фокус пішов би в поле, а не назад до повідомлення.
+              _focus.requestFocus();
+              action.run();
+            },
             child: Text(action.label),
           ),
     ];
@@ -615,6 +634,9 @@ class _RowState extends State<_Row> {
       flashed: widget.flashed,
       onMenu: (Offset at) => widget.list._openMenu(_id, at),
       onQuote: quoted == 0 ? null : () => widget.list.goTo(quoted),
+      pictures: chat.pictures,
+      moving: chat.movingOf(_id),
+      commands: chat.commandsFor(message),
     );
   }
 }

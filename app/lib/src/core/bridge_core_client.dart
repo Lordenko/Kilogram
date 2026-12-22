@@ -127,6 +127,36 @@ class BridgeCoreClient implements CoreClient {
   void typing(int chat) => rust.typing(chat: chat);
 
   @override
+  void showPicture(int chat, int id, {required bool full}) =>
+      rust.showPicture(chat: chat, id: id, full: full);
+
+  @override
+  void openOnce(int chat, int id) => rust.openOnce(chat: chat, id: id);
+
+  @override
+  void closeOnce() => rust.closeOnce();
+
+  @override
+  void saveFile(int chat, int id) => rust.saveFile(chat: chat, id: id);
+
+  @override
+  void stopFile(int chat, int id) => rust.stopFile(chat: chat, id: id);
+
+  @override
+  void pickFile() => rust.pickFile();
+
+  @override
+  void unpickFile() => rust.unpickFile();
+
+  @override
+  bool sendFile(int chat, String text, {int reply = 0}) =>
+      rust.sendFile(chat: chat, reply: reply, text: text);
+
+  @override
+  bool sendPhoto(int chat, String text, {int reply = 0, bool once = false}) =>
+      rust.sendPhoto(chat: chat, reply: reply, text: text, once: once);
+
+  @override
   void lock() => rust.lock();
 
   @override
@@ -147,6 +177,9 @@ class BridgeCoreClient implements CoreClient {
 
   @override
   void windowBlurred() => rust.blurred();
+
+  @override
+  void windowFocused() => rust.focused();
 
   @override
   void close() => rust.bye();
@@ -279,6 +312,35 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       edit: info.edit,
     );
   }
+  if (message.picture case final rust.PictureInfo info) {
+    return _picture(info);
+  }
+  if (message.once case final rust.OnceInfo info) {
+    return info.open
+        ? OnceOpened(
+            info.chat,
+            info.id,
+            width: info.width,
+            height: info.height,
+            left: switch (info.seconds) {
+              final int seconds => Duration(seconds: seconds),
+              null => null,
+            },
+          )
+        : OnceClosed(info.chat, info.id, _maybeTrouble(info.trouble));
+  }
+  if (message.moving case final rust.MovingInfo info) {
+    return FileMoving(info.chat, info.id, done: info.done, total: info.total);
+  }
+  if (message.moved case final rust.MovedInfo info) {
+    return FileMoved(info.chat, info.id, _maybeTrouble(info.trouble));
+  }
+  if (message.picked case final rust.PickedInfo info) {
+    return FilePicked(name: info.name, size: info.size, picture: info.picture);
+  }
+  if (message.notPicked case final rust.FileTroubleWhy why) {
+    return FileNotPicked(_trouble(why));
+  }
   if (message.progress case final rust.ProgressInfo info) {
     return SetupProgress(info.total == 0 ? 0 : info.done / info.total);
   }
@@ -355,7 +417,62 @@ Message _message(rust.MessageInfo info) => Message(
   canRevoke: info.canRevoke,
   canDelete: info.canDelete,
   protected: info.protected,
+  media: switch (info.media) {
+    final rust.MediaInfo media => _media(media),
+    null => null,
+  },
+  canOpen: info.canOpen,
 );
+
+Media _media(rust.MediaInfo info) => Media(
+  width: info.width,
+  height: info.height,
+  size: info.size,
+  picture: info.picture,
+  save: info.save,
+  tiny: _pixels(info.tinyWidth, info.tinyHeight, info.tiny),
+);
+
+/// `null` — картинки немає.
+Pixels? _pixels(int width, int height, Uint8List rgba) =>
+    width == 0 || height == 0
+    ? null
+    : Pixels(width: width, height: height, rgba: rgba);
+
+CoreEvent _picture(rust.PictureInfo info) {
+  final Pixels? pixels = _pixels(info.width, info.height, info.rgba);
+  return switch (info.of) {
+    rust.PictureKind.picked => PickedPicture(pixels),
+    rust.PictureKind.message when pixels != null => PictureArrived(
+      info.chat,
+      info.id,
+      pixels,
+      full: info.full,
+    ),
+    rust.PictureKind.message => PictureFailed(
+      info.chat,
+      info.id,
+      _maybeTrouble(info.trouble) ?? FileTrouble.other,
+    ),
+  };
+}
+
+FileTrouble? _maybeTrouble(rust.FileTroubleWhy? why) =>
+    why == null ? null : _trouble(why);
+
+FileTrouble _trouble(rust.FileTroubleWhy why) => switch (why) {
+  rust.FileTroubleWhy.cancelled => FileTrouble.cancelled,
+  rust.FileTroubleWhy.gone => FileTrouble.gone,
+  rust.FileTroubleWhy.forbidden => FileTrouble.forbidden,
+  rust.FileTroubleWhy.noSpace => FileTrouble.noSpace,
+  rust.FileTroubleWhy.tooLarge => FileTrouble.tooLarge,
+  rust.FileTroubleWhy.empty => FileTrouble.empty,
+  rust.FileTroubleWhy.unreadable => FileTrouble.unreadable,
+  rust.FileTroubleWhy.changed => FileTrouble.changed,
+  rust.FileTroubleWhy.busy => FileTrouble.busy,
+  rust.FileTroubleWhy.noDialog => FileTrouble.noDialog,
+  rust.FileTroubleWhy.failed => FileTrouble.other,
+};
 
 ChatKind _chatKind(rust.ChatKind kind) => switch (kind) {
   rust.ChatKind.person => ChatKind.person,

@@ -22,6 +22,7 @@ dev = ["kg-ipc/dev"]
 [dependencies]
 flutter_rust_bridge.workspace = true
 kg-ipc = { path = "../kg-ipc" }
+kg-media = { path = "../kg-media" }
 kg-secmem = { path = "../kg-secmem" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

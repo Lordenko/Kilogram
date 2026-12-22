@@ -6,6 +6,8 @@ import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
 import 'chat_list_view.dart';
 import 'chat_view.dart';
+import 'once_view.dart';
+import 'photo_view.dart';
 
 /// Головний екран: список чатів і відкритий чат. Широке вікно показує обидва, вузьке — один.
 class ChatsView extends StatefulWidget {
@@ -96,6 +98,16 @@ class _ChatsViewState extends State<ChatsView> {
                   onActive: widget.onActive,
                   onBack: wide ? null : widget.chats.closeChat,
                 ),
+        ),
+        // Поверх обох частин: фото займає все вікно.
+        if (open != null)
+          Positioned.fill(
+            key: ObjectKey(open.pictures),
+            child: PhotoView(chat: open),
+          ),
+        Positioned.fill(
+          key: const ValueKey<String>('once'),
+          child: OnceView(once: widget.chats.once),
         ),
       ],
     );

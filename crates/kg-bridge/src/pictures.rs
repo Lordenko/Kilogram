@@ -1,0 +1,575 @@
+//! Картинки: складає шматки, які дало ядро, декодує їх в окремому потоці й віддає Dart пікселі.
+//! Стиснутих байтів Dart не бачить: декодери Flutter — на C++ (інваріант 10, `AUDIT.md` D66).
+//!
+//! Одноразове до Dart не доходить і пікселями: кадр лишається тут, а малює його `Texture`
+//! ([`once`](crate::once), інваріант 15).
+
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use kg_ipc::{
+    FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PictureOf, SHOWN_PIXELS_MAX,
+    SHOWN_SIDE_MAX, ToCore,
+};
+use kg_media::{Limits, MediaError, Picture};
+
+use crate::api::{
+    FileTroubleWhy, FromCore, MovedInfo, MovingInfo, OnceInfo, PickedInfo, PictureInfo, PictureKind,
+};
+use crate::client::{EMPTY, send};
+use crate::frb_generated::StreamSink;
+use crate::once;
+
+/// Найдовша сторона картинки в чаті й на весь екран.
+const SMALL: u32 = 960;
+const FULL: u32 = 2560;
+/// Якість фото, яке надсилаємо: далі файл росте, а різниці не видно.
+const QUALITY: u8 = 87;
+/// Довша за стільки ширин картинка — не фото: сервер її не прийме.
+const RATIO: u32 = 20;
+// Картинкою ядро називає лише те, що тут декодується: решта — рядок файла (`AUDIT.md` P15).
+const _: () =
+    assert!(Limits::RECEIVED.side == SHOWN_SIDE_MAX && Limits::RECEIVED.pixels == SHOWN_PIXELS_MAX);
+
+static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+/// Які розміри чекає Dart: ядро про них не знає.
+static WANTED: Mutex<BTreeMap<(i64, i64), Wanted>> = Mutex::new(BTreeMap::new());
+
+/// Одноразове, яке людина хоче бачити саме зараз: чат і повідомлення. Під цим замком ідуть і
+/// прохання до ядра: інакше потік картинок, закриваючи одне фото, закрив би вже наступне, а
+/// кадр закритого ліг би на місце щойно стертого.
+static ONCE: Mutex<Option<(i64, i64)>> = Mutex::new(None);
+/// Картинки, що ще приходять: зі сховища, із сервера, одноразова й вибрана — навперемін. Де треба
+/// обидва замки, [`ONCE`] — перший.
+static PARTS: Mutex<Vec<Raw>> = Mutex::new(Vec::new());
+/// Більше разом ядро не шле: найстаріше — від роботи, яку воно кинуло.
+const PARTS_ALIVE: usize = 4;
+/// Скільки разів від вибраного файла відмовились. Фото стискається в іншому потоці, і скасування
+/// мусить наздогнати його й там.
+static UNPICKED: Mutex<u64> = Mutex::new(0);
+
+#[derive(Clone, Copy, Default)]
+struct Wanted {
+    small: bool,
+    full: bool,
+}
+
+enum Job {
+    Picture(Raw),
+    Once {
+        chat: i64,
+        id: i64,
+        seconds: u32,
+    },
+    CloseOnce,
+    Unpick,
+    SendPhoto {
+        chat: i64,
+        reply: i64,
+        text: String,
+        once: bool,
+        /// [`UNPICKED`] на мить, коли людина натиснула «надіслати».
+        unpicked: u64,
+    },
+}
+
+/// Стиснута картинка, ціла чи поки ні.
+struct Raw {
+    of: PictureOf,
+    chat: i64,
+    id: i64,
+    total: usize,
+    bytes: Vec<u8>,
+}
+
+impl Raw {
+    fn is(&self, of: PictureOf, chat: i64, id: i64) -> bool {
+        (self.of, self.chat, self.id) == (of, chat, id)
+    }
+}
+
+/// Просить картинку повідомлення.
+pub(crate) fn show(chat: i64, id: i64, full: bool) {
+    let mut all = lock(&WANTED);
+    let wanted = all.entry((chat, id)).or_default();
+    wanted.small |= !full;
+    wanted.full |= full;
+    drop(all);
+    send(&ToCore::File(FileAsk::Show { chat, id }));
+}
+
+fn wanted(chat: i64, id: i64) -> Wanted {
+    lock(&WANTED).remove(&(chat, id)).unwrap_or_default()
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn open_once(chat: i64, id: i64) {
+    let mut open = lock(&ONCE);
+    *open = Some((chat, id));
+    once::clear();
+    send(&ToCore::File(FileAsk::OpenOnce { chat, id }));
+}
+
+/// Закриває й те, що ще завантажується: інакше ядро дотягнуло б його, сказало співрозмовнику
+/// «відкрито», і фото згоріло б непобаченим.
+pub(crate) fn close_once() {
+    let mut open = lock(&ONCE);
+    if open.take().is_some() {
+        // Одразу: наступний кадр — уже без нього, хоч би чим був зайнятий потік.
+        once::clear();
+        lock(&PARTS).retain(|raw| raw.of != PictureOf::Once);
+        send(&ToCore::File(FileAsk::CloseOnce));
+        job(Job::CloseOnce);
+    }
+}
+
+/// Вибраного більше не треба — навіть якщо його вже просили надіслати.
+pub(crate) fn unpick() {
+    let mut unpicked = lock(&UNPICKED);
+    *unpicked = unpicked.wrapping_add(1);
+    send(&ToCore::File(FileAsk::Unpick));
+    job(Job::Unpick);
+}
+
+/// Файл пішов таким, яким він є: картинка вже не потрібна.
+pub(crate) fn forget_picked() {
+    job(Job::Unpick);
+}
+
+/// `false` — підпис задовгий.
+pub(crate) fn send_photo(chat: i64, reply: i64, text: String, once: bool) -> bool {
+    let ask = photo(chat, reply, &text, once, (1, 1));
+    if ToCore::File(ask).frame().is_err() {
+        return false;
+    }
+    job(Job::SendPhoto {
+        chat,
+        reply,
+        text,
+        once,
+        unpicked: *lock(&UNPICKED),
+    });
+    true
+}
+
+const fn photo(
+    chat: i64,
+    reply: i64,
+    text: &str,
+    once: bool,
+    (width, height): (u32, u32),
+) -> FileAsk<'_> {
+    FileAsk::SendPhoto {
+        chat,
+        reply,
+        width,
+        height,
+        once,
+        text,
+    }
+}
+
+fn job(job: Job) {
+    if let Some(jobs) = JOBS.get() {
+        let _ = jobs.send(job);
+    }
+}
+
+/// Те, що каже ядро про файли. Живе в потоці читання.
+pub(crate) struct Pictures {
+    sink: StreamSink<FromCore>,
+}
+
+impl Pictures {
+    pub(crate) fn start(sink: &StreamSink<FromCore>) -> Self {
+        let (jobs, inbox) = mpsc::channel();
+        let worker = Worker {
+            sink: sink.clone(),
+            picked: None,
+            shown: None,
+        };
+        let thread = std::thread::Builder::new().name("kg-pictures".into());
+        // Не запустився — картинок не буде, а решта працює.
+        if thread.spawn(move || worker.run(&inbox)).is_ok() {
+            let _ = JOBS.set(jobs);
+        }
+        Self { sink: sink.clone() }
+    }
+
+    pub(crate) fn hear(&self, news: FileNews) {
+        let mut event = EMPTY;
+        match news {
+            FileNews::Picture {
+                of,
+                chat,
+                id,
+                offset,
+                total,
+                data,
+            } => return part(of, (chat, id), (offset, total), data),
+            FileNews::NoPicture { of, chat, id, why } => {
+                // Лише її: решта ще приходить (`AUDIT.md` P15).
+                lock(&PARTS).retain(|raw| !raw.is(of, chat, id));
+                if of == PictureOf::Once {
+                    // Закрите людиною — уже не новина.
+                    if lock(&ONCE).take_if(|open| *open == (chat, id)).is_none() {
+                        return;
+                    }
+                    event.once = Some(once_over(chat, id, Some(trouble(why))));
+                } else {
+                    let wanted = wanted(chat, id);
+                    event.picture = Some(no_picture(of, (chat, id), wanted.full, why));
+                }
+            }
+            FileNews::Once { chat, id, seconds } => {
+                return job(Job::Once { chat, id, seconds });
+            }
+            FileNews::Moving {
+                chat,
+                id,
+                done,
+                total,
+            } => {
+                event.moving = Some(MovingInfo {
+                    chat,
+                    id,
+                    done: size(done),
+                    total: size(total),
+                });
+            }
+            FileNews::Moved { chat, id, trouble } => {
+                event.moved = Some(MovedInfo {
+                    chat,
+                    id,
+                    trouble: trouble.map(self::trouble),
+                });
+            }
+            FileNews::Picked {
+                name,
+                size,
+                picture,
+            } => {
+                let size = self::size(size);
+                event.picked = Some(PickedInfo {
+                    name,
+                    size,
+                    picture,
+                });
+            }
+            FileNews::NotPicked(why) => event.not_picked = Some(trouble(why)),
+        }
+        let _ = self.sink.add(event);
+    }
+}
+
+fn part(of: PictureOf, (chat, id): (i64, i64), (offset, total): (u32, u32), data: Vec<u8>) {
+    let number = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
+    // До кінця: інакше закрите саме зараз одноразове лягло б сюди вже після прибирання.
+    let open = lock(&ONCE);
+    if of == PictureOf::Once && *open != Some((chat, id)) {
+        return;
+    }
+    let mut parts = lock(&PARTS);
+    if offset == 0 {
+        parts.retain(|raw| !raw.is(of, chat, id));
+        if parts.len() >= PARTS_ALIVE {
+            parts.remove(0);
+        }
+        parts.push(Raw {
+            of,
+            chat,
+            id,
+            total: number(total),
+            bytes: Vec::with_capacity(number(total)),
+        });
+    }
+    let Some(place) = parts.iter().position(|raw| raw.is(of, chat, id)) else {
+        return;
+    };
+    let done = parts.get_mut(place).is_some_and(|raw| {
+        if raw.bytes.len() == number(offset) {
+            raw.bytes.extend(data);
+        }
+        raw.bytes.len() >= raw.total
+    });
+    if done {
+        job(Job::Picture(parts.swap_remove(place)));
+    }
+}
+
+/// Потік декодування. Кожен декодер — під `catch_unwind`: паніка на чужій картинці — це картинка,
+/// якої не видно, а не зниклий застосунок. Тому міст збирається профілем `ui`.
+struct Worker {
+    sink: StreamSink<FromCore>,
+    /// Вибране фото: чекає, доки його надішлють.
+    picked: Option<Picture>,
+    /// Одноразове на екрані: чат, повідомлення, скільки секунд і до якого часу.
+    shown: Option<Shown>,
+}
+
+struct Shown {
+    chat: i64,
+    id: i64,
+    seconds: u32,
+    until: Option<Instant>,
+}
+
+impl Worker {
+    fn run(mut self, jobs: &mpsc::Receiver<Job>) {
+        loop {
+            let until = self.shown.as_ref().and_then(|shown| shown.until);
+            let job = match until {
+                None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(at) => jobs.recv_timeout(at.saturating_duration_since(Instant::now())),
+            };
+            match job {
+                Ok(job) => self.perform(job),
+                Err(RecvTimeoutError::Timeout) => self.close_once(None),
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    fn perform(&mut self, job: Job) {
+        match job {
+            Job::Picture(raw) => self.picture(&raw),
+            Job::Once { chat, id, seconds } => {
+                self.shown = Some(Shown {
+                    chat,
+                    id,
+                    seconds,
+                    until: None,
+                });
+            }
+            // Кадр уже стерто, ядру вже сказано: лишилось перестати рахувати час.
+            Job::CloseOnce => {
+                if let Some(Shown { chat, id, .. }) = self.shown.take() {
+                    self.tell(|event| event.once = Some(once_over(chat, id, None)));
+                }
+            }
+            Job::Unpick => self.picked = None,
+            Job::SendPhoto {
+                chat,
+                reply,
+                text,
+                once,
+                unpicked,
+            } => {
+                let ask = |sides| photo(chat, reply, &text, once, sides);
+                let picked = self.picked.take();
+                if picked
+                    .and_then(|p| send_picked(&p, unpicked, ask))
+                    .is_none()
+                {
+                    let trouble = Some(FileTroubleWhy::Unreadable);
+                    let id = 0;
+                    self.tell(|event| event.moved = Some(MovedInfo { chat, id, trouble }));
+                }
+            }
+        }
+    }
+
+    fn tell(&self, fill: impl FnOnce(&mut FromCore)) {
+        let mut event = EMPTY;
+        fill(&mut event);
+        let _ = self.sink.add(event);
+    }
+
+    fn picture(&mut self, raw: &Raw) {
+        let (of, chat, id) = (raw.of, raw.chat, raw.id);
+        let wanted = match of {
+            PictureOf::Message => wanted(chat, id),
+            PictureOf::Once | PictureOf::Picked => Wanted::default(),
+        };
+        let limits = match of {
+            PictureOf::Picked => Limits::PICKED,
+            PictureOf::Message | PictureOf::Once => Limits::RECEIVED,
+        };
+        let Ok(picture) = decode(&raw.bytes, &limits) else {
+            let why = FileTrouble::Unreadable;
+            if of == PictureOf::Once {
+                return self.close_once(Some(FileTroubleWhy::Unreadable));
+            }
+            return self.tell(|event| {
+                event.picture = Some(no_picture(of, (chat, id), wanted.full, why));
+            });
+        };
+        let picture = picture.fit(FULL);
+        let give = |picture: Picture, full| {
+            self.tell(|event| event.picture = Some(pixels(of, (chat, id), full, picture)));
+        };
+        match of {
+            PictureOf::Once => {
+                let open = lock(&ONCE);
+                let wanted = *open == Some((chat, id));
+                let Some(shown) = self.shown.as_mut().filter(|_| wanted) else {
+                    return;
+                };
+                // Час іде від показу, а не від завантаження.
+                let seconds = shown.seconds;
+                let pause = Duration::from_secs(seconds.into());
+                shown.until = (seconds != u32::MAX)
+                    .then(|| Instant::now().checked_add(pause))
+                    .flatten();
+                let (width, height) = (picture.width(), picture.height());
+                once::set(picture);
+                drop(open);
+                self.tell(|event| {
+                    event.once = Some(OnceInfo {
+                        chat,
+                        id,
+                        open: true,
+                        seconds: (seconds != u32::MAX).then_some(seconds),
+                        width,
+                        height,
+                        trouble: None,
+                    });
+                });
+            }
+            PictureOf::Message => {
+                if wanted.full {
+                    give(picture.clone(), true);
+                }
+                if wanted.small || !wanted.full {
+                    give(picture.fit(SMALL), false);
+                }
+            }
+            PictureOf::Picked => {
+                let (long, short) = (
+                    picture.width().max(picture.height()),
+                    picture.width().min(picture.height()),
+                );
+                if long > short.saturating_mul(RATIO) {
+                    let why = FileTrouble::Unreadable;
+                    let none = no_picture(of, (chat, id), false, why);
+                    return self.tell(|event| event.picture = Some(none));
+                }
+                give(picture.clone().fit(SMALL), false);
+                self.picked = Some(picture);
+            }
+        }
+    }
+
+    /// Час минув чи показати нічого.
+    fn close_once(&mut self, trouble: Option<FileTroubleWhy>) {
+        let Some(Shown { chat, id, .. }) = self.shown.take() else {
+            return;
+        };
+        let mut open = lock(&ONCE);
+        // Людина встигла закрити й, може, відкрити наступне: воно вже не наше.
+        if open.take_if(|open| *open == (chat, id)).is_some() {
+            once::clear();
+            send(&ToCore::File(FileAsk::CloseOnce));
+        }
+        drop(open);
+        self.tell(|event| event.once = Some(once_over(chat, id, trouble)));
+    }
+}
+
+/// `None` — не стиснулось чи завелике. `unpicked` — скільки разів відмовлялись, коли просили
+/// надіслати: відмовились ще раз — не надсилаємо нічого.
+fn send_picked<'a>(
+    picture: &Picture,
+    unpicked: u64,
+    ask: impl FnOnce((u32, u32)) -> FileAsk<'a>,
+) -> Option<()> {
+    let jpeg = catch_unwind(AssertUnwindSafe(|| picture.to_jpeg(QUALITY)));
+    let jpeg = jpeg.ok()?.ok()?;
+    if u32::try_from(jpeg.len()).ok()? > PHOTO_MAX {
+        return None;
+    }
+    // Замок — до кінця: скасування посеред частин прийшло б ядру раніше за решту.
+    let now = lock(&UNPICKED);
+    if *now != unpicked {
+        return Some(());
+    }
+    for part in jpeg.chunks(PART_MAX) {
+        send(&ToCore::File(FileAsk::PhotoPart(part)));
+    }
+    send(&ToCore::File(ask((picture.width(), picture.height())))).then_some(())
+}
+
+fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture, MediaError> {
+    let decoded = catch_unwind(AssertUnwindSafe(|| kg_media::decode(bytes, limits)));
+    decoded.unwrap_or(Err(MediaError::Damaged))
+}
+
+/// Мініатюра з повідомлення: ширина, висота й пікселі; порожньо — її немає.
+pub(crate) fn tiny(stripped: &[u8]) -> (u32, u32, Vec<u8>) {
+    let picture = kg_media::tiny(stripped).and_then(|jpeg| decode(&jpeg, &Limits::RECEIVED).ok());
+    picture.map_or((0, 0, Vec::new()), |picture| {
+        (picture.width(), picture.height(), picture.into_rgba())
+    })
+}
+
+fn pixels(of: PictureOf, (chat, id): (i64, i64), full: bool, picture: Picture) -> PictureInfo {
+    PictureInfo {
+        of: kind(of),
+        chat,
+        id,
+        full,
+        width: picture.width(),
+        height: picture.height(),
+        rgba: picture.into_rgba(),
+        trouble: None,
+    }
+}
+
+fn no_picture(of: PictureOf, (chat, id): (i64, i64), full: bool, why: FileTrouble) -> PictureInfo {
+    PictureInfo {
+        of: kind(of),
+        chat,
+        id,
+        full,
+        width: 0,
+        height: 0,
+        rgba: Vec::new(),
+        trouble: Some(trouble(why)),
+    }
+}
+
+const fn once_over(chat: i64, id: i64, trouble: Option<FileTroubleWhy>) -> OnceInfo {
+    OnceInfo {
+        chat,
+        id,
+        open: false,
+        seconds: None,
+        width: 0,
+        height: 0,
+        trouble,
+    }
+}
+
+const fn kind(of: PictureOf) -> PictureKind {
+    match of {
+        PictureOf::Message | PictureOf::Once => PictureKind::Message,
+        PictureOf::Picked => PictureKind::Picked,
+    }
+}
+
+/// Dart має лише знакові 64 біти.
+pub(crate) fn size(size: u64) -> i64 {
+    i64::try_from(size).unwrap_or(i64::MAX)
+}
+
+const fn trouble(from: FileTrouble) -> FileTroubleWhy {
+    match from {
+        FileTrouble::Cancelled => FileTroubleWhy::Cancelled,
+        FileTrouble::Gone => FileTroubleWhy::Gone,
+        FileTrouble::Forbidden => FileTroubleWhy::Forbidden,
+        FileTrouble::NoSpace => FileTroubleWhy::NoSpace,
+        FileTrouble::TooLarge => FileTroubleWhy::TooLarge,
+        FileTrouble::Empty => FileTroubleWhy::Empty,
+        FileTrouble::Unreadable => FileTroubleWhy::Unreadable,
+        FileTrouble::Changed => FileTroubleWhy::Changed,
+        FileTrouble::Busy => FileTroubleWhy::Busy,
+        FileTrouble::NoDialog => FileTroubleWhy::NoDialog,
+        FileTrouble::Failed => FileTroubleWhy::Failed,
+    }
+}

@@ -11,6 +11,7 @@ use kg_ipc::{Link as State, LoginRefusal};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
+use super::files::Home;
 use super::keys::{Reserve, Temporary, server_now};
 use super::link::{CallError, Link, spare_key};
 use super::sync::{Pauses, Sync, Work};
@@ -153,6 +154,7 @@ impl Online {
             user_id: self.user_id,
             name: self.name.clone(),
             key: self.permanent.clone()?,
+            lines: Vec::new(),
         })
     }
 
@@ -183,6 +185,16 @@ impl Online {
         sync.rest(from.pause);
         self.sync = Some(sync);
         self.goodbye = false;
+    }
+
+    /// Чим возити файли; `None` — зв'язку немає.
+    pub(super) fn home(&self) -> Option<Home> {
+        self.link.as_ref()?;
+        Some(Home {
+            dc: self.dc,
+            key: self.working.clone()?,
+            offset: self.offset,
+        })
     }
 
     pub(super) const fn is_leaving(&self) -> bool {

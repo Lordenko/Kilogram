@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `file`, `send`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -118,11 +118,65 @@ void readChat({required PlatformInt64 chat, required PlatformInt64 id}) =>
 void typing({required PlatformInt64 chat}) =>
     RustLib.instance.api.crateApiTyping(chat: chat);
 
+/// Потрібна картинка повідомлення: для чату чи на весь екран. Відповідь — `picture`.
+void showPicture({
+  required PlatformInt64 chat,
+  required PlatformInt64 id,
+  required bool full,
+}) => RustLib.instance.api.crateApiShowPicture(chat: chat, id: id, full: full);
+
+/// Відкрити одноразове фото. Відповідь — `once`.
+void openOnce({required PlatformInt64 chat, required PlatformInt64 id}) =>
+    RustLib.instance.api.crateApiOpenOnce(chat: chat, id: id);
+
+/// Закрити одноразове фото: кадр стирається одразу.
+void closeOnce() => RustLib.instance.api.crateApiCloseOnce();
+
+/// Зберегти файл повідомлення: місце вибирають у системному діалозі. Відповідь — `moving` і
+/// `moved`.
+void saveFile({required PlatformInt64 chat, required PlatformInt64 id}) =>
+    RustLib.instance.api.crateApiSaveFile(chat: chat, id: id);
+
+/// Кинути збереження.
+void stopFile({required PlatformInt64 chat, required PlatformInt64 id}) =>
+    RustLib.instance.api.crateApiStopFile(chat: chat, id: id);
+
+/// Вибрати файл для надсилання в системному діалозі. Відповідь — `picked` чи `not_picked`.
+void pickFile() => RustLib.instance.api.crateApiPickFile();
+
+/// Вибраного файла не треба, або його надсилання — спинити, доки він не став повідомленням.
+void unpickFile() => RustLib.instance.api.crateApiUnpickFile();
+
+/// Надіслати вибраний файл, яким він є. `false` — підпис задовгий: ядру нічого не надіслано.
+bool sendFile({
+  required PlatformInt64 chat,
+  required PlatformInt64 reply,
+  required String text,
+}) =>
+    RustLib.instance.api.crateApiSendFile(chat: chat, reply: reply, text: text);
+
+/// Надіслати вибрану картинку як фото: зменшене, без координат і решти метаданих. `once` —
+/// одноразове. `false` — як у [`send_file`].
+bool sendPhoto({
+  required PlatformInt64 chat,
+  required PlatformInt64 reply,
+  required String text,
+  required bool once,
+}) => RustLib.instance.api.crateApiSendPhoto(
+  chat: chat,
+  reply: reply,
+  text: text,
+  once: once,
+);
+
 /// Користувач щось зробив у вікні.
 void active() => RustLib.instance.api.crateApiActive();
 
 /// Вікно втратило фокус чи згорнуте.
 void blurred() => RustLib.instance.api.crateApiBlurred();
+
+/// До вікна повернувся фокус.
+void focused() => RustLib.instance.api.crateApiFocused();
 
 /// Заблокувати зараз.
 void lock() => RustLib.instance.api.crateApiLock();
@@ -518,6 +572,42 @@ enum DeliveryState {
   failed,
 }
 
+/// Те саме, що `kg_ipc::FileTrouble`.
+enum FileTroubleWhy {
+  /// Людина передумала.
+  cancelled,
+
+  /// Повідомлення чи файла вже немає.
+  gone,
+
+  /// Чат захищено від копіювання чи прав немає.
+  forbidden,
+
+  /// Немає місця.
+  noSpace,
+
+  /// Завеликий.
+  tooLarge,
+
+  /// Порожній.
+  empty,
+
+  /// Це не те, що можна прочитати.
+  unreadable,
+
+  /// Змінився, поки його читали.
+  changed,
+
+  /// Зайнято іншим файлом.
+  busy,
+
+  /// Системного діалогу файлів немає.
+  noDialog,
+
+  /// Інше.
+  failed,
+}
+
 /// Одне повідомлення ядра: заповнене рівно одне поле.
 class FromCore {
   /// Сховища немає.
@@ -571,6 +661,24 @@ class FromCore {
   /// Дія в чаті не вдалась.
   final ChatRefusedInfo? chatRefused;
 
+  /// Картинка чи звістка, що її не буде.
+  final PictureInfo? picture;
+
+  /// Одноразове фото відкрито чи закрито.
+  final OnceInfo? once;
+
+  /// Файл у дорозі.
+  final MovingInfo? moving;
+
+  /// Дорогу файла закінчено.
+  final MovedInfo? moved;
+
+  /// Файл для надсилання вибрано.
+  final PickedInfo? picked;
+
+  /// Файл не вибрано.
+  final FileTroubleWhy? notPicked;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -592,6 +700,12 @@ class FromCore {
     this.messages,
     this.gone,
     this.chatRefused,
+    this.picture,
+    this.once,
+    this.moving,
+    this.moved,
+    this.picked,
+    this.notPicked,
     this.note,
   });
 
@@ -614,6 +728,12 @@ class FromCore {
       messages.hashCode ^
       gone.hashCode ^
       chatRefused.hashCode ^
+      picture.hashCode ^
+      once.hashCode ^
+      moving.hashCode ^
+      moved.hashCode ^
+      picked.hashCode ^
+      notPicked.hashCode ^
       note.hashCode;
 
   @override
@@ -638,6 +758,12 @@ class FromCore {
           messages == other.messages &&
           gone == other.gone &&
           chatRefused == other.chatRefused &&
+          picture == other.picture &&
+          once == other.once &&
+          moving == other.moving &&
+          moved == other.moved &&
+          picked == other.picked &&
+          notPicked == other.notPicked &&
           note == other.note;
 }
 
@@ -940,6 +1066,69 @@ enum LoginStepKind {
   password,
 }
 
+/// Те саме, що `kg_ipc::Media`; мініатюру вже декодовано.
+class MediaInfo {
+  /// Ширина; 0 — невідома. Слова відправника: картинка може бути й іншою.
+  final int width;
+
+  /// Висота; 0 — невідома.
+  final int height;
+
+  /// Довжина, байтів.
+  final PlatformInt64 size;
+
+  /// Картинку можна показати ([`show_picture`]).
+  final bool picture;
+
+  /// Файл можна зберегти ([`save_file`]).
+  final bool save;
+
+  /// Мініатюра: ширина; 0 — її немає.
+  final int tinyWidth;
+
+  /// Мініатюра: висота.
+  final int tinyHeight;
+
+  /// Мініатюра: пікселі RGBA.
+  final Uint8List tiny;
+
+  const MediaInfo({
+    required this.width,
+    required this.height,
+    required this.size,
+    required this.picture,
+    required this.save,
+    required this.tinyWidth,
+    required this.tinyHeight,
+    required this.tiny,
+  });
+
+  @override
+  int get hashCode =>
+      width.hashCode ^
+      height.hashCode ^
+      size.hashCode ^
+      picture.hashCode ^
+      save.hashCode ^
+      tinyWidth.hashCode ^
+      tinyHeight.hashCode ^
+      tiny.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MediaInfo &&
+          runtimeType == other.runtimeType &&
+          width == other.width &&
+          height == other.height &&
+          size == other.size &&
+          picture == other.picture &&
+          save == other.save &&
+          tinyWidth == other.tinyWidth &&
+          tinyHeight == other.tinyHeight &&
+          tiny == other.tiny;
+}
+
 /// Те саме, що `kg_ipc::Message`.
 class MessageInfo {
   /// Номер: від'ємний — ще не надіслане.
@@ -990,6 +1179,12 @@ class MessageInfo {
   /// Копіювати заборонено.
   final bool protected;
 
+  /// Фото чи файл, який можна забрати.
+  final MediaInfo? media;
+
+  /// Одноразове фото, якого ще не відкривали.
+  final bool canOpen;
+
   const MessageInfo({
     required this.id,
     required this.was,
@@ -1007,6 +1202,8 @@ class MessageInfo {
     required this.canRevoke,
     required this.canDelete,
     required this.protected,
+    this.media,
+    required this.canOpen,
   });
 
   @override
@@ -1026,7 +1223,9 @@ class MessageInfo {
       canEdit.hashCode ^
       canRevoke.hashCode ^
       canDelete.hashCode ^
-      protected.hashCode;
+      protected.hashCode ^
+      media.hashCode ^
+      canOpen.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1048,7 +1247,9 @@ class MessageInfo {
           canEdit == other.canEdit &&
           canRevoke == other.canRevoke &&
           canDelete == other.canDelete &&
-          protected == other.protected;
+          protected == other.protected &&
+          media == other.media &&
+          canOpen == other.canOpen;
 }
 
 /// Повідомлення відкритого чату.
@@ -1071,6 +1272,227 @@ class MessagesInfo {
           runtimeType == other.runtimeType &&
           chat == other.chat &&
           messages == other.messages;
+}
+
+/// Дорогу файла закінчено.
+class MovedInfo {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Повідомлення; 0 — вибраний файл: далі про нього каже саме повідомлення.
+  final PlatformInt64 id;
+
+  /// `None` — вдалося.
+  final FileTroubleWhy? trouble;
+
+  const MovedInfo({required this.chat, required this.id, this.trouble});
+
+  @override
+  int get hashCode => chat.hashCode ^ id.hashCode ^ trouble.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MovedInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          id == other.id &&
+          trouble == other.trouble;
+}
+
+/// Файл зберігається чи надсилається.
+class MovingInfo {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Повідомлення; 0 — вибраний файл готується до надсилання.
+  final PlatformInt64 id;
+
+  /// Скільки пройшло, байтів.
+  final PlatformInt64 done;
+
+  /// Скільки всього.
+  final PlatformInt64 total;
+
+  const MovingInfo({
+    required this.chat,
+    required this.id,
+    required this.done,
+    required this.total,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^ id.hashCode ^ done.hashCode ^ total.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MovingInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          id == other.id &&
+          done == other.done &&
+          total == other.total;
+}
+
+/// Одноразове фото. Пікселів тут немає: їх малює `Texture` (`app/linux/runner/once_texture.h`).
+class OnceInfo {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Повідомлення.
+  final PlatformInt64 id;
+
+  /// `true` — кадр готовий; `false` — фото вже немає: час минув, його закрили чи не вийшло.
+  final bool open;
+
+  /// Скільки секунд лишилось; `None` — доки не закриють. Час рахує бібліотека, а не Dart.
+  final int? seconds;
+
+  /// Ширина кадру.
+  final int width;
+
+  /// Висота.
+  final int height;
+
+  /// Чому не вийшло.
+  final FileTroubleWhy? trouble;
+
+  const OnceInfo({
+    required this.chat,
+    required this.id,
+    required this.open,
+    this.seconds,
+    required this.width,
+    required this.height,
+    this.trouble,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      id.hashCode ^
+      open.hashCode ^
+      seconds.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      trouble.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OnceInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          id == other.id &&
+          open == other.open &&
+          seconds == other.seconds &&
+          width == other.width &&
+          height == other.height &&
+          trouble == other.trouble;
+}
+
+/// Файл, який вибрала людина. Ні шляху, ні вмісту Dart не бачить.
+class PickedInfo {
+  /// Ім'я.
+  final String name;
+
+  /// Довжина, байтів.
+  final PlatformInt64 size;
+
+  /// Чи схожий на фото: тоді прийде `picture` — сама картинка чи звістка, що це не фото.
+  final bool picture;
+
+  const PickedInfo({
+    required this.name,
+    required this.size,
+    required this.picture,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ size.hashCode ^ picture.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PickedInfo &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          size == other.size &&
+          picture == other.picture;
+}
+
+/// Картинка.
+class PictureInfo {
+  /// Чия.
+  final PictureKind of;
+
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Повідомлення.
+  final PlatformInt64 id;
+
+  /// На весь екран чи для чату.
+  final bool full;
+
+  /// Ширина; 0 — картинки не буде.
+  final int width;
+
+  /// Висота.
+  final int height;
+
+  /// Пікселі RGBA.
+  final Uint8List rgba;
+
+  /// Чому картинки не буде.
+  final FileTroubleWhy? trouble;
+
+  const PictureInfo({
+    required this.of,
+    required this.chat,
+    required this.id,
+    required this.full,
+    required this.width,
+    required this.height,
+    required this.rgba,
+    this.trouble,
+  });
+
+  @override
+  int get hashCode =>
+      of.hashCode ^
+      chat.hashCode ^
+      id.hashCode ^
+      full.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      rgba.hashCode ^
+      trouble.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PictureInfo &&
+          runtimeType == other.runtimeType &&
+          of == other.of &&
+          chat == other.chat &&
+          id == other.id &&
+          full == other.full &&
+          width == other.width &&
+          height == other.height &&
+          rgba == other.rgba &&
+          trouble == other.trouble;
+}
+
+/// Чия це картинка.
+enum PictureKind {
+  /// Повідомлення.
+  message,
+
+  /// Вибраного файла: чат і повідомлення — 0.
+  picked,
 }
 
 /// Скільки сховища створено.

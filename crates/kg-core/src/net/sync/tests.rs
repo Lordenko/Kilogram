@@ -155,10 +155,12 @@ fn refused(code: i32, name: &str, value: Option<u32>) -> RpcError {
 
 fn letter(random: i64, chat: i64) -> Outgoing {
     Outgoing {
+        num: 0,
         random,
         chat,
         text: format!("лист {random}"),
         reply: 0,
+        load: None,
     }
 }
 
@@ -180,6 +182,7 @@ fn known() -> Snapshot {
         hashes: vec![(PERSON, 500), (CHANNEL, 300), (ME, 700)],
         outbox: Vec::new(),
         reads: Vec::new(),
+        opened: Vec::new(),
     }
 }
 
@@ -942,4 +945,129 @@ fn a_failed_record_stops_every_request() {
     sync.rest(TROUBLE);
     let left = sync.paused[&Kind::Send].duration_since(Instant::now());
     assert!(left > TROUBLE, "{left:?}");
+}
+
+const FILE: Uploaded = Uploaded {
+    file: 77,
+    parts: 3,
+    big: false,
+};
+
+fn parcel(random: i64, content: Content) -> Outgoing {
+    Outgoing {
+        load: Some(Load {
+            content: content.code(),
+            name: "Звіт.PDF".into(),
+            media: None,
+            size: 10,
+            sides: (4, 3),
+        }),
+        ..letter(random, PERSON)
+    }
+}
+
+fn sent_media(body: &[u8]) -> enums::InputMedia {
+    // Перші чотири байти — назва запиту: читають її, а решта — сам запит.
+    let request = functions::messages::SendMedia::from_bytes(&body[4..]).unwrap();
+    request.media
+}
+
+#[test]
+fn a_file_waits_for_its_upload_and_texts_do_not() {
+    let mut sync = settled(known());
+    sync.add(Work::Send(parcel(1, Content::File)));
+    sync.add(Work::Send(letter(2, PERSON)));
+    let (text, body) = is_work(sync.next());
+    let words = "лист 2".to_owned().to_bytes();
+    assert!(body.windows(words.len()).any(|w| w == words));
+    sync.answered(text, Ok(Vec::new()));
+    // Відповіді не розібрати: синхронізація перепитує. Файл однаково чекає.
+    answer(&mut sync, Ask::Difference, no_difference());
+    assert!(sync.next().is_none());
+    // Обрив не робить його невдалим.
+    sync.offline();
+    let (random, file) = (1, FILE);
+    sync.add(Work::Uploaded { random, file });
+    let (ask, body) = is_work(sync.next());
+    let enums::InputMedia::UploadedDocument(document) = sent_media(&body) else {
+        panic!("not a document");
+    };
+    assert!(document.force_file && document.mime_type == "application/pdf");
+    assert!(matches!(document.file, enums::InputFile::File(f) if f.id == 77 && f.parts == 3));
+    // Сервер файл забув: вивантажити знову, і не вічно. Обриви в цей рахунок не йдуть: саме за
+    // довгої перерви він і забуває.
+    for _ in 0..2 * BROKEN_MAX {
+        sync.interrupted(&ask);
+    }
+    for _ in 0..BROKEN_MAX {
+        sync.answered(ask.clone(), Err(refused(400, "FILE_PART_MISSING", Some(2))));
+        assert_eq!(sync.told(), [Told::Again(1)]);
+        assert!(sync.next().is_none());
+        sync.add(Work::Uploaded { random, file });
+        assert_eq!(is_work(sync.next()).0, ask);
+    }
+    sync.answered(ask, Err(refused(400, "FILE_PART_MISSING", Some(2))));
+    assert!(matches!(
+        changes(&mut sync).as_slice(),
+        [Change::SendFailed { random: 1 }]
+    ));
+}
+
+#[test]
+fn a_photo_does_not_tell_the_name_of_its_file() {
+    for (content, ttl) in [(Content::Photo, None), (Content::OneTime, Some(ONCE))] {
+        let mut sync = settled(known());
+        sync.add(Work::Send(parcel(1, content)));
+        let file = Uploaded { big: true, ..FILE };
+        sync.add(Work::Uploaded { random: 1, file });
+        let (_, body) = is_work(sync.next());
+        let enums::InputMedia::UploadedPhoto(photo) = sent_media(&body) else {
+            panic!("not a photo");
+        };
+        assert_eq!(photo.ttl_seconds, ttl);
+        assert!(matches!(photo.file, enums::InputFile::Big(f) if f.name == "photo.jpg"));
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_uploaded_fails_its_message() {
+    let mut sync = settled(known());
+    sync.add(Work::Send(parcel(1, Content::Photo)));
+    sync.add(Work::NotUploaded(2));
+    assert!(changes(&mut sync).is_empty());
+    sync.add(Work::NotUploaded(1));
+    assert!(matches!(
+        changes(&mut sync).as_slice(),
+        [Change::SendFailed { random: 1 }]
+    ));
+    assert_eq!(sync.told().len(), 1);
+    assert!(sync.works.is_empty());
+}
+
+/// Відправник одноразового мусить дізнатись, що його відкрили, хоч би зв'язок саме зник.
+#[test]
+fn an_opened_photo_is_told_after_a_break() {
+    let mut sync = settled(known());
+    sync.add(Work::Opened(5));
+    sync.offline();
+    let (_, body) = is_work(sync.next());
+    let request = functions::messages::ReadMessageContents { id: vec![5] };
+    assert_eq!(body, request.to_bytes());
+}
+
+/// І хоч би профіль саме заблокували: база пам'ятає, доки сервер не скаже «прийняв».
+#[test]
+fn an_opened_photo_is_told_after_a_lock() {
+    let opened = vec![5];
+    let mut sync = settled(Snapshot { opened, ..known() });
+    let (ask, body) = is_work(sync.next());
+    let request = functions::messages::ReadMessageContents { id: vec![5] };
+    assert_eq!(body, request.to_bytes());
+    let done = types::messages::AffectedMessages {
+        pts: 10,
+        pts_count: 0,
+    };
+    let done = enums::messages::AffectedMessages::Messages(done);
+    sync.answered(ask, Ok(done.to_bytes()));
+    assert!(changes(&mut sync).contains(&Change::OpenedTold(5)));
 }

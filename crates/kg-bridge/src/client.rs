@@ -2,8 +2,8 @@
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use kg_ipc::{
     BUILD, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, Receiver, Refusal, Status,
@@ -12,6 +12,7 @@ use kg_ipc::{
 use kg_platform_linux::claim_core_socket;
 
 use crate::chats;
+use crate::pictures::Pictures;
 
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
@@ -20,7 +21,8 @@ use crate::api::{
 };
 use crate::frb_generated::StreamSink;
 
-static CORE: OnceLock<UnixStream> = OnceLock::new();
+/// Замок, бо кадр мусить піти цілим, а пишуть двоє: Dart і потік картинок.
+static CORE: OnceLock<Mutex<UnixStream>> = OnceLock::new();
 static CLAIMED: AtomicBool = AtomicBool::new(false);
 
 /// Усе, що пішло не так, — те саме для Dart: потік закінчився. `sink` закриває його в `Drop`.
@@ -37,7 +39,7 @@ pub(crate) fn connect(fd: i32, sink: StreamSink<FromCore>) {
     let Ok(to_core) = from_core.try_clone() else {
         return;
     };
-    if CORE.set(to_core).is_err() {
+    if CORE.set(Mutex::new(to_core)).is_err() {
         return;
     }
     send(&ToCore::Hello { build: BUILD });
@@ -52,7 +54,8 @@ pub(crate) fn send(message: &ToCore<'_>) -> bool {
     let Ok(frame) = message.frame() else {
         return false;
     };
-    if let Some(mut core) = CORE.get() {
+    if let Some(core) = CORE.get() {
+        let mut core = core.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = core.write_all(&frame);
     }
     true
@@ -60,10 +63,15 @@ pub(crate) fn send(message: &ToCore<'_>) -> bool {
 
 fn forward(mut core: UnixStream, sink: &StreamSink<FromCore>) {
     let mut receiver = Receiver::new(Heap(ToUi::limit));
+    let pictures = Pictures::start(sink);
     while let Ok(Step::Frame(kind, body)) = receiver.read(&mut core) {
         let Ok(message) = ToUi::decode(kind, &body) else {
             return;
         };
+        if let ToUi::File(news) = message {
+            pictures.hear(news);
+            continue;
+        }
         if sink.add(show(message)).is_err() {
             return;
         }
@@ -71,7 +79,7 @@ fn forward(mut core: UnixStream, sink: &StreamSink<FromCore>) {
 }
 
 /// `Default` на самому типі генератор перетворив би на ще одну функцію мосту.
-const EMPTY: FromCore = FromCore {
+pub(crate) const EMPTY: FromCore = FromCore {
     setup: None,
     lock: None,
     session: None,
@@ -89,6 +97,12 @@ const EMPTY: FromCore = FromCore {
     messages: None,
     gone: None,
     chat_refused: None,
+    picture: None,
+    once: None,
+    moving: None,
+    moved: None,
+    picked: None,
+    not_picked: None,
     note: None,
 };
 
@@ -170,6 +184,8 @@ fn show(message: ToUi) -> FromCore {
                 edit,
             });
         }
+        // Їх забирає `Pictures`.
+        ToUi::File(_) => {}
         #[cfg(feature = "dev")]
         ToUi::Note(text) => event.note = Some(text),
     }

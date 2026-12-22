@@ -4,8 +4,11 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import '../core/core_client.dart';
+import 'attachment.dart';
 import 'chat_rows.dart';
 import 'chat_window.dart';
+import 'once_show.dart';
+import 'pictures.dart';
 
 /// Чати відкритого профілю: вікно списку й відкритий чат. Без віджетів: екрани фази 3 матимуть
 /// інший вигляд, а не іншу поведінку.
@@ -20,6 +23,13 @@ class Chats extends ChangeNotifier {
   ChatList list = const ChatList();
   OpenChat? open;
 
+  /// Не частина чату: кадр мусить дотліти й тоді, коли чат уже закрито.
+  late final OnceShow once = OnceShow(_core, (int chat, FileTrouble trouble) {
+    if (open?.chat == chat) {
+      open?.say(trouble);
+    }
+  });
+
   RowRange? _asked;
   RowRange? _visible;
   Timer? _pause;
@@ -30,7 +40,18 @@ class Chats extends ChangeNotifier {
         list = event.list;
         notifyListeners();
       case OneChatEvent():
+        if (event is MessagesGone) {
+          once.gone(event.chat, event.ids);
+        }
         open?.apply(event);
+      case OnceEvent():
+        once.apply(event);
+      case PickEvent():
+        if (open case final OpenChat open) {
+          open.pick(event);
+        } else if (event is FilePicked) {
+          _core.unpickFile();
+        }
     }
   }
 
@@ -60,13 +81,15 @@ class Chats extends ChangeNotifier {
     if (open?.chat == row.chat) {
       return;
     }
+    once.close();
     open?.dispose();
-    open = OpenChat(_core, row);
+    open = OpenChat(_core, row, once: once);
     _core.openChat(row.chat);
     notifyListeners();
   }
 
   void closeChat() {
+    once.close();
     open?.dispose();
     open = null;
     _core.closeChat();
@@ -76,6 +99,7 @@ class Chats extends ChangeNotifier {
   @override
   void dispose() {
     _pause?.cancel();
+    once.dispose();
     open?.dispose();
     super.dispose();
   }
@@ -83,7 +107,7 @@ class Chats extends ChangeNotifier {
 
 /// Відкритий чат: шапка, вікно історії й те, що ядру кажуть не щоразу, а з паузами.
 class OpenChat extends ChangeNotifier {
-  OpenChat(this._core, this._row);
+  OpenChat(this._core, this._row, {required this.once});
 
   static const Duration _readPause = Duration(milliseconds: 300);
   static const Duration _typingPause = Duration(seconds: 5);
@@ -91,15 +115,38 @@ class OpenChat extends ChangeNotifier {
   /// Через скільки після відмови просити історію знову, якщо сервер не назвав більшого.
   static const Duration _askPause = Duration(seconds: 3);
 
+  /// Скільки видно звістку, на яку нема чого відповідати.
+  static const Duration _savedTime = Duration(seconds: 4);
+
   final CoreClient _core;
 
   /// Рядок, з якого чат відкрили: доки шапки немає, назва звідси.
   final ChatRow _row;
   final ChatWindow window = ChatWindow();
+  final OnceShow once;
+  late final Pictures pictures = Pictures(
+    (int id, {required bool full}) => _core.showPicture(chat, id, full: full),
+  );
+  late final Attachment attachment = Attachment(_core);
   ChatInfo? info;
 
   /// Остання відмова, доки її не закрили.
   ChatRefused? refusal;
+
+  /// Чому з файлом не вийшло, доки цього не закрили.
+  FileTrouble? trouble;
+
+  /// Файл щойно збережено.
+  bool saved = false;
+
+  /// Фото, розгорнуте на все вікно.
+  Message? viewed;
+
+  /// Файли повідомлень у дорозі.
+  final Map<int, FileMoving> _moving = <int, FileMoving>{};
+
+  /// Вибраний файл став повідомленням (`null`) чи не став.
+  void Function(FileTrouble? trouble)? onSent;
 
   /// Екран ставить тут опору на те, що читають, поки повідомлення ще на старих місцях.
   VoidCallback? beforeChange;
@@ -114,6 +161,7 @@ class OpenChat extends ChangeNotifier {
   Timer? _readTimer;
   Timer? _typingTimer;
   Timer? _askTimer;
+  Timer? _savedTimer;
 
   int get chat => _row.chat;
   ChatKind get kind => info?.kind ?? _row.kind;
@@ -131,6 +179,8 @@ class OpenChat extends ChangeNotifier {
       case HistoryLoaded(:final History history):
         if (history.part != HistoryPart.opened) {
           beforeChange?.call();
+        } else {
+          pictures.forgetAsked();
         }
         window.add(history);
         if (!window.isBlank) {
@@ -141,6 +191,7 @@ class OpenChat extends ChangeNotifier {
         }
       case MessagesChanged():
         beforeChange?.call();
+        event.messages.forEach(_follow);
         window.put(event.messages);
         for (final Message message in event.messages) {
           _edits.remove(message.id);
@@ -148,15 +199,142 @@ class OpenChat extends ChangeNotifier {
       case MessagesGone():
         beforeChange?.call();
         window.remove(event.ids);
+        event.ids.forEach(_moving.remove);
+        event.ids.forEach(pictures.forget);
+        if (event.ids.contains(viewed?.id)) {
+          closePhoto();
+        }
         if (window.messages.isEmpty && !(window.start && window.end)) {
           _core.openChat(chat);
         }
       case ChatRefused():
+        forgetRefusal();
         refusal = event;
         _askLater(event.wait > _askPause ? event.wait : _askPause);
+      case PictureArrived():
+        // Про картинки каже свій слухач: перебудовувати заради них усе вікно нема чого.
+        pictures.arrived(event);
+        return;
+      case PictureFailed():
+        pictures.failed(event);
+        if (event.trouble != FileTrouble.gone || event.id != viewed?.id) {
+          return;
+        }
+        closePhoto();
+        say(event.trouble);
+      case FileMoving():
+        if (event.id == 0) {
+          attachment.moved(event);
+          return;
+        }
+        // Запізніле, про вже надіслане: число лишилось би на екрані назавжди.
+        if (event.id > 0 || window[event.id] != null) {
+          _moving[event.id] = event;
+        }
+      case FileMoved():
+        _finish(event);
     }
     notifyListeners();
   }
+
+  /// Повідомлення змінилось: те саме мусить статися з його картинкою і файлом.
+  void _follow(Message message) {
+    final Message? old = window[message.id];
+    if (message.was != 0) {
+      pictures.rename(message.was, message.id);
+      _moving.remove(message.was);
+    } else if (old != null && !_samePicture(old.file, message.file)) {
+      pictures.forget(message.id);
+    }
+    if (message.id < 0 && message.delivery != Delivery.pending) {
+      _moving.remove(message.id);
+    }
+    final int? id = viewed?.id;
+    if (id != null && (id == message.id || id == message.was)) {
+      if (message.file?.picture ?? false) {
+        viewed = message;
+      } else {
+        closePhoto();
+      }
+    }
+  }
+
+  static bool _samePicture(Media? a, Media? b) =>
+      a?.size == b?.size && a?.width == b?.width && a?.height == b?.height;
+
+  void _finish(FileMoved event) {
+    final FileTrouble? trouble = event.trouble;
+    if (event.id == 0) {
+      if (attachment.finish()) {
+        onSent?.call(trouble);
+      }
+    } else {
+      _moving.remove(event.id);
+      if (trouble == null) {
+        forgetRefusal();
+        saved = true;
+        _savedTimer = Timer(_savedTime, forgetRefusal);
+      }
+    }
+    if (trouble != null) {
+      say(trouble);
+    }
+  }
+
+  /// Файл повідомлення [id] у дорозі; `null` — нікуди не йде.
+  FileMoving? movingOf(int id) => _moving[id];
+
+  /// Каже людині, чому з файлом не вийшло; те, що вона скасувала сама, — мовчки.
+  void say(FileTrouble trouble) {
+    if (trouble != FileTrouble.cancelled) {
+      forgetRefusal();
+      this.trouble = trouble;
+      notifyListeners();
+    }
+  }
+
+  void pick(PickEvent event) {
+    attachment.apply(event);
+    if (event is FileNotPicked) {
+      say(event.trouble);
+    }
+  }
+
+  void openPhoto(Message message) {
+    viewed = message;
+    pictures.open(message.id);
+    notifyListeners();
+  }
+
+  void closePhoto() {
+    if (viewed != null) {
+      viewed = null;
+      pictures.close();
+      notifyListeners();
+    }
+  }
+
+  /// Що робить натиск на медіа [message].
+  ({
+    void Function() open,
+    void Function() retry,
+    void Function() save,
+    void Function() stop,
+  })
+  commandsFor(Message message) => (
+    open: () =>
+        message.canOpen ? once.open(chat, message.id) : openPhoto(message),
+    retry: () => pictures.retry(message.id),
+    save: () => saveFile(message.id),
+    stop: () => stopFile(message.id),
+  );
+
+  void saveFile(int id) {
+    forgetRefusal();
+    _core.saveFile(chat, id);
+  }
+
+  void stopFile(int id) => _core.stopFile(chat, id);
 
   void _askLater(Duration pause) {
     _askTimer?.cancel();
@@ -188,12 +366,23 @@ class OpenChat extends ChangeNotifier {
 
   /// `false` — задовге: ядро його не отримало.
   bool send(String text, {int reply = 0}) {
+    _beforeSend();
+    return _core.sendText(chat, text, reply: reply);
+  }
+
+  /// Надіслати вибраний файл із підписом [text]. `false` — задовгий. Прийняте ще не надіслане:
+  /// чим скінчилось, каже [onSent].
+  bool sendAttachment(String text, {int reply = 0}) {
+    _beforeSend();
+    return attachment.send(chat, text, reply: reply);
+  }
+
+  void _beforeSend() {
     forgetRefusal();
     if (!window.end) {
       // Своє повідомлення стане в кінець, а його тут не видно.
       openAt(0);
     }
-    return _core.sendText(chat, text, reply: reply);
   }
 
   bool edit(Message message, String text) {
@@ -219,8 +408,11 @@ class OpenChat extends ChangeNotifier {
   }
 
   void forgetRefusal() {
-    if (refusal != null) {
+    _savedTimer?.cancel();
+    if (refusal != null || trouble != null || saved) {
       refusal = null;
+      trouble = null;
+      saved = false;
       notifyListeners();
     }
   }
@@ -262,6 +454,9 @@ class OpenChat extends ChangeNotifier {
     }
     _typingTimer?.cancel();
     _askTimer?.cancel();
+    _savedTimer?.cancel();
+    pictures.dispose();
+    attachment.dispose();
     super.dispose();
   }
 }

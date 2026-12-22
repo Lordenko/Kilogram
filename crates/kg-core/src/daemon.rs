@@ -16,6 +16,7 @@ use kg_ipc::{
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
 use kg_secmem::Arena;
+use kg_store::chats::Change;
 use kg_vault::{
     Action, Event, Leftover, LinuxHost, LockMode, LockSettings, MIN_CHARS_WITHOUT_PEPPER, Machine,
     NewPassword, Password, ServerActions, Vault, VaultError, offered_gib, suggested_gib,
@@ -24,8 +25,11 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
 use crate::chats::{Answer, Ask};
+use crate::dialog::{Choice, Dialog, Want};
+use crate::files::{Do, Files};
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
-use crate::net::{Account, Batch, FAREWELL, Follow, Input, Net, News, Order, Work};
+use crate::net::{Account, Batch, FAREWELL, Follow, Input, Net, News, Order, Told, Work};
+use crate::outside::{Errand, Outside};
 use crate::process::Fatal;
 use crate::ui::{Body, Lost, Ui};
 use crate::watch::Watch;
@@ -58,6 +62,11 @@ const CHANGES_MAX: usize = 500;
 /// Як часто казати серверу «набирає» і «в мережі»: перше гасне за 6 секунд, друге — за 5 хвилин.
 const TYPING: Duration = Duration::from_secs(5);
 const PRESENT: Duration = Duration::from_secs(200);
+/// Скільки діалог файлів може тримати вікно не перед очима, хоч блокування за втратою фокуса й
+/// увімкнено: його показали ми самі.
+const CHOOSING: Duration = Duration::from_secs(120);
+/// І скільки вікно має, щоб повернути фокус, коли діалог закрито.
+const RETURN: Duration = Duration::from_secs(5);
 /// Кадрів UI за один оберт: далі — сигнали й сховище.
 const FRAMES: usize = 64;
 
@@ -183,6 +192,14 @@ pub(crate) struct Daemon {
     /// Простір акаунта в базі.
     space: Option<u32>,
     desk: Desk,
+    /// Файли в дорозі.
+    files: Files,
+    /// Файли людини: окремий потік, бо диск може й не відповісти.
+    outside: Outside,
+    /// Діалог вибору файла на екрані.
+    dialog: Option<Dialog>,
+    /// Коли заблокувати, якщо вікно, від якого фокус забрав діалог, його не поверне.
+    blur_by: Option<Instant>,
     /// Серверні дії останнього відкриття.
     server: ServerActions,
     /// Скількох [`News::Quiet`] чекаємо: доти новини — ще від попереднього стану.
@@ -232,9 +249,10 @@ impl Daemon {
         let mut daemon = Self {
             signals,
             watch: Watch::start()?,
-            arena,
-            keeper: Keeper::start(vault, keys.clone())?,
+            keeper: Keeper::start(vault, arena.clone(), keys.clone())?,
             net: Net::start(keys.clone())?,
+            outside: Outside::start()?,
+            arena,
             keys,
             program,
             told: status,
@@ -260,6 +278,9 @@ impl Daemon {
             typed: 0,
             space: None,
             desk: Desk::default(),
+            files: Files::default(),
+            dialog: None,
+            blur_by: None,
             server: ServerActions::NONE,
             silences: 0,
             parting_by: None,
@@ -331,6 +352,10 @@ impl Daemon {
         if past(self.idle_at) {
             self.step(Event::Lock(LockTrigger::Idle))?;
         }
+        if past(self.blur_by) {
+            self.blur_by = None;
+            self.step(Event::Lock(LockTrigger::Backgrounded))?;
+        }
         while let Some(report) = self.keeper.next()? {
             self.report(report)?;
         }
@@ -350,6 +375,8 @@ impl Daemon {
             self.end = Some(End::Restart(None));
         }
         self.serve_ui()?;
+        self.serve_files()?;
+        // Після файлів: їхнє прохання до чатів інакше чекало б на наступну подію (P13).
         self.serve_chats()?;
         // Не `is_settled`: перед перезапуском ключі ще можуть бути живі, і гальмо сну закриє
         // вже `execve`. Так само поки постійний ключ може тримати потік мережі.
@@ -364,8 +391,11 @@ impl Daemon {
     fn finish(mut self, end: End) -> (End, Vec<Child>) {
         self.kill_ui();
         let hopeless = self.stuck || self.busy == Some(Busy::Creating);
+        self.drop_files();
         self.keeper
             .stop(if hopeless { Duration::ZERO } else { STOP });
+        // Прибрати недописане; диск, що завис, вихід не тримає.
+        self.outside.stop(PART);
         // Прощанню з сервером — його строк: далі ключів уже не буде.
         let left = self.parting_by.map(|by| by.duration_since(Instant::now()));
         self.net.stop(left.unwrap_or_default().max(PART));
@@ -388,7 +418,11 @@ impl Daemon {
             PollFd::from_borrowed_fd(self.signals.as_fd(), PollFlags::IN),
             PollFd::from_borrowed_fd(self.keeper.ready(), PollFlags::IN),
             PollFd::from_borrowed_fd(self.net.ready(), PollFlags::IN),
+            PollFd::from_borrowed_fd(self.outside.ready(), PollFlags::IN),
         ];
+        if let Some(dialog) = &self.dialog {
+            fds.push(PollFd::from_borrowed_fd(dialog.socket(), PollFlags::IN));
+        }
         let watched = self.watch.fds();
         fds.extend(watched.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
         let respawn = self.respawn_at.filter(|_| self.may_show());
@@ -415,6 +449,8 @@ impl Daemon {
             self.close_by,
             self.quiet_by,
             self.idle_at,
+            self.blur_by,
+            self.files.deadline().filter(|_| self.desk.epoch.is_some()),
             self.watch.deadline(),
         ];
         let nearest = deadlines.into_iter().flatten().min();
@@ -441,6 +477,7 @@ impl Daemon {
                 Action::CloseStore => {
                     self.enforce(None);
                     self.desk = Desk::default();
+                    self.drop_files();
                     // Перемкнули й одразу заблокували: вибір мусить пережити блокування.
                     if let Some(wanted) = self.wanted.take() {
                         self.keeper.send(Task::SetLock(wanted))?;
@@ -584,6 +621,7 @@ impl Daemon {
                 };
                 self.space = Some(space);
                 self.stage = Stage::Account(name.clone());
+                self.net.carry(Vec::new());
                 self.follow(follow);
                 self.tell(&ToUi::Account(name))
             }
@@ -595,6 +633,10 @@ impl Daemon {
                 }
                 self.save_wanted()?;
                 self.answer(epoch, answer)
+            }
+            Report::File(job, shelved) => {
+                self.files.shelved(job, shelved);
+                Ok(())
             }
             Report::Follow(follow, waits) => {
                 self.desk.applying = false;
@@ -629,18 +671,48 @@ impl Daemon {
         self.typed = 0;
         self.space = None;
         self.desk = Desk::default();
+        self.drop_files();
+    }
+
+    /// Усе, що було в дорозі, кинуто: і шматки, і діалог на екрані.
+    fn drop_files(&mut self) {
+        self.files.forget();
+        self.net.drop_files();
+        self.outside.send(0, Errand::Close);
+        self.outside.send(0, Errand::Abandon);
+        self.close_dialog();
+        self.blur_by = None;
+    }
+
+    fn end_dialog(&mut self) {
+        self.close_dialog();
+        // Фокус до вікна ще мусить повернутись.
+        self.blur_by = self.blur_by.and_then(|by| Some(by.min(after(RETURN)?)));
+    }
+
+    fn close_dialog(&mut self) {
+        if let Some(dialog) = self.dialog.take() {
+            self.killed.push(dialog.kill());
+        }
     }
 
     /// Починає чати акаунта, який мережа вже має. Не прочитались — чатів не буде, доки профіль
     /// не відкриють знову.
     fn follow(&mut self, follow: Option<Follow>) {
-        let Some(follow) = follow else {
+        let Some(mut follow) = follow else {
             return;
         };
         self.desk.epoch = Some(follow.epoch);
         self.desk.batches.clear();
         self.desk.present = None;
+        self.files.follow(&mut follow.snapshot.outbox);
         self.net.order(Order::Follow(follow));
+        self.present();
+    }
+
+    fn active(&mut self) {
+        self.enforce(self.in_force);
+        self.desk.blurred = false;
         self.present();
     }
 
@@ -663,8 +735,17 @@ impl Daemon {
             return Ok(());
         }
         self.desk.stale |= answer.list;
+        let mut once = answer.once;
         let mut lost = false;
         for work in answer.works {
+            match &work {
+                Work::Send(out) => {
+                    let once = once.take_if(|(random, _)| *random == out.random);
+                    self.files.send(out, once.map(|(_, bytes)| bytes));
+                }
+                Work::Cancel(random) => self.files.settled(*random),
+                _ => {}
+            }
             let asked = match &work {
                 Work::Edit { chat, id, .. } => Some((*chat, (*id).into())),
                 Work::Delete { chat, .. } => Some((*chat, 0)),
@@ -720,6 +801,74 @@ impl Daemon {
             self.keeper.send(Task::Chat(Box::new(ask)))?;
         }
         Ok(())
+    }
+
+    /// Робить усе, що просять файли в дорозі: по шматку на роботу, далі — чекати на відповіді.
+    fn serve_files(&mut self) -> Result<(), Fatal> {
+        while let Some((job, outcome)) = self.outside.next()? {
+            self.files.outcome(job, outcome);
+        }
+        if let Some(choice) = self.dialog.as_mut().and_then(Dialog::next) {
+            self.end_dialog();
+            self.files.chosen(choice);
+        }
+        if self.in_force.is_none() || self.desk.epoch.is_none() {
+            return Ok(());
+        }
+        loop {
+            // Шматок картинки — лише коли UI прочитав попередній: інакше черга росла б, скільки
+            // важить картинка.
+            let free = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
+            self.files.turn(free);
+            let mut idle = true;
+            while let Some(what) = self.files.next() {
+                idle = false;
+                self.carry_out(what)?;
+            }
+            if idle || self.ui.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn carry_out(&mut self, what: Do) -> Result<(), Fatal> {
+        match what {
+            Do::Shelf(job, shelf) => self.keeper.send(Task::File(job, Box::new(shelf))),
+            Do::Net(piece) => {
+                self.net.piece(piece);
+                Ok(())
+            }
+            Do::Outside(job, errand) => {
+                self.outside.send(job, errand);
+                Ok(())
+            }
+            Do::Tell(news) => self.tell(&ToUi::File(news)),
+            Do::Work(work) => {
+                let sent = self.desk.epoch.is_some_and(|e| self.net.work(e, work));
+                // Без цього повідомлення чекало б на свій файл вічно.
+                if sent {
+                    Ok(())
+                } else {
+                    self.keeper.send(Task::Restart)
+                }
+            }
+            Do::CloseDialog => {
+                self.end_dialog();
+                Ok(())
+            }
+            Do::Dialog(name) => {
+                self.close_dialog();
+                let want = match &name {
+                    Some(name) => Want::Save { name },
+                    None => Want::Open,
+                };
+                match Dialog::open(&want) {
+                    Ok(dialog) => self.dialog = Some(dialog),
+                    Err(Lost) => self.files.chosen(Choice::Failed),
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Ставить прохання в чергу. Нове того самого виду заступає старе, а дій понад
@@ -782,6 +931,10 @@ impl Daemon {
             ToCore::Delete { chat, id, for_all } => Ask::Delete { chat, id, for_all },
             ToCore::Retry { chat, id } => Ask::Retry { chat, id },
             ToCore::Read { chat, id } => Ask::Read { chat, id },
+            ToCore::File(ask) => {
+                self.files.ask(ask);
+                return Ok(());
+            }
             _ => return Ok(()),
         })
     }
@@ -793,12 +946,17 @@ impl Daemon {
             return;
         }
         self.held = false;
-        let (space, account) = account.unzip();
+        let (space, mut account) = account.unzip();
         self.space = space;
-        if let Some(account) = &account {
+        let mut lines = None;
+        if let Some(account) = &mut account {
             self.stage = Stage::Account(account.name.clone());
+            lines = Some(std::mem::take(&mut account.lines));
         }
         self.net.order(Order::Open(account));
+        if let Some(lines) = lines {
+            self.net.carry(lines);
+        }
         self.follow(follow);
     }
 
@@ -842,6 +1000,11 @@ impl Daemon {
                 if self.desk.epoch != Some(batch.epoch) {
                     return Ok(());
                 }
+                for change in &batch.changes {
+                    if let Change::Sent { random, .. } | Change::SendFailed { random } = change {
+                        self.files.settled(*random);
+                    }
+                }
                 let last = self.desk.batches.back_mut();
                 let last = last.filter(|last| last.epoch == batch.epoch);
                 match last.filter(|last| last.changes.len() < CHANGES_MAX) {
@@ -852,6 +1015,11 @@ impl Daemon {
                 Ok(())
             }
             News::Told { epoch, told } if self.desk.epoch == Some(epoch) => {
+                for told in &told {
+                    if let Told::Again(random) = told {
+                        self.files.again(*random);
+                    }
+                }
                 self.keeper.send(Task::Told(told))
             }
             News::Told { .. } => Ok(()),
@@ -859,10 +1027,18 @@ impl Daemon {
                 self.typed = 0;
                 self.stage = Stage::Unknown;
                 self.desk = Desk::default();
+                self.drop_files();
                 self.space
                     .take()
                     .map_or(Ok(()), |space| self.keeper.send(Task::RemoveAccount(space)))
             }
+            News::Passed(job, passed) => {
+                self.files.passed(job, passed);
+                Ok(())
+            }
+            News::Line(dc, key) => self.space.map_or(Ok(()), |space| {
+                self.keeper.send(Task::SaveLine(space, dc, key))
+            }),
             News::Expired => {
                 self.held = false;
                 self.stay_or_exit()
@@ -1136,9 +1312,21 @@ impl Daemon {
             }
             // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
             Ok(ToCore::Active) => {
-                self.enforce(self.in_force);
-                self.desk.blurred = false;
-                self.present();
+                self.active();
+                Ok(())
+            }
+            // Лише це, а не рух миші над чужим вікном, скасовує відкладене блокування: нового
+            // `Blurred` після нього вже не буде (`AUDIT.md` S71).
+            Ok(ToCore::Focused) => {
+                self.blur_by = None;
+                self.active();
+                Ok(())
+            }
+            // Фокус забрав наш власний діалог: людина нікуди не пішла.
+            Ok(ToCore::Blurred)
+                if self.dialog.is_some() && self.in_force.is_some_and(|now| now.on_blur) =>
+            {
+                self.blur_by = self.blur_by.or_else(|| after(CHOOSING));
                 Ok(())
             }
             Ok(ToCore::Blurred) if self.in_force.is_some_and(|now| now.on_blur) => {
