@@ -25,6 +25,14 @@ pub struct FromCore {
     pub lock_settings: Option<LockSettingsInfo>,
     /// Попередження змінились.
     pub warnings: Option<WarningsInfo>,
+    /// Зв'язок із Telegram змінився.
+    pub link: Option<LinkState>,
+    /// Що питає вхід у Telegram.
+    pub login: Option<LoginInfo>,
+    /// Крок входу чи вихід не вдався.
+    pub login_refused: Option<LoginRefusedInfo>,
+    /// Вхід є: ім'я власника акаунта.
+    pub account: Option<String>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -38,6 +46,8 @@ pub struct SetupInfo {
     pub suggested: u32,
     /// Розміри на вибір, ГіБ.
     pub sizes: Vec<u32>,
+    /// Старе сховище стерто, але на диску міг лишитись його зашифрований слід.
+    pub header_left: bool,
 }
 
 /// Екран блокування.
@@ -45,6 +55,10 @@ pub struct SetupInfo {
 pub struct LockInfo {
     /// Скільки чекати до першої спроби, мс.
     pub wait_ms: u32,
+    /// Сховище вже ніхто не відкриє: лишається почати спочатку.
+    pub dead: bool,
+    /// Стирання, про яке просили, не вдалось.
+    pub not_erased: bool,
 }
 
 /// Відкритий профіль.
@@ -88,6 +102,108 @@ pub struct WarningsInfo {
     pub lock_unseen: bool,
     /// Сон не чекає на блокування.
     pub sleep_unheld: bool,
+    /// Файлова система тримає старі копії змінених файлів.
+    pub keeps_old: bool,
+}
+
+/// Те саме, що `kg_ipc::Link`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    /// З'єднання немає, і ядро його не шукає.
+    Off,
+    /// Шукає.
+    Connecting,
+    /// Є.
+    Online,
+}
+
+/// Крок входу в Telegram. Поля, яких крок не має, — нулі й порожнє.
+#[derive(Clone)]
+pub struct LoginInfo {
+    /// Який саме.
+    pub step: LoginStepKind,
+    /// QR-код: сторона в модулях.
+    pub qr_side: u8,
+    /// QR-код: модулі рядками, від старшого біта; 1 — темний.
+    pub qr_modules: Vec<u8>,
+    /// Код: де його шукати.
+    pub via: CodeVia,
+    /// Код: скільки в ньому знаків; 0 — невідомо.
+    pub digits: u8,
+    /// Код: через скільки секунд можна просити інший спосіб; `None` — не можна.
+    pub resend_after: Option<u32>,
+    /// Підказка до коду чи хмарного пароля.
+    pub hint: String,
+}
+
+/// Різновид [`LoginInfo`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginStepKind {
+    /// Номер телефону чи QR-код.
+    Phone,
+    /// QR-код для телефону з Telegram.
+    Qr,
+    /// Код.
+    Code,
+    /// Хмарний пароль.
+    Password,
+}
+
+/// Те саме, що `kg_ipc::CodeVia`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeVia {
+    /// Повідомлення в Telegram на іншому пристрої.
+    App,
+    /// SMS.
+    Sms,
+    /// Дзвінок, код продиктують.
+    Call,
+    /// Пропущений дзвінок: код — останні цифри номера.
+    MissedCall,
+    /// Лист.
+    Email,
+    /// Анонімний номер Fragment.
+    Fragment,
+    /// Слово чи фраза з SMS.
+    Words,
+}
+
+/// Відмова під час входу чи виходу.
+#[derive(Clone, Copy)]
+pub struct LoginRefusedInfo {
+    /// Причина.
+    pub why: LoginRefusedWhy,
+    /// Скільки секунд просить чекати сервер; 0 — нічого не каже.
+    pub wait: u32,
+}
+
+/// Те саме, що `kg_ipc::LoginRefusal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginRefusedWhy {
+    /// Номер з помилкою.
+    Phone,
+    /// Номер заблоковано.
+    Banned,
+    /// Код не той.
+    Code,
+    /// Код застарів.
+    CodeExpired,
+    /// Хмарний пароль не той.
+    Password,
+    /// Забагато спроб.
+    TooMany,
+    /// Акаунта з таким номером немає.
+    NoAccount,
+    /// Цей вхід можливий лише в офіційному застосунку.
+    OfficialOnly,
+    /// Сервер не відповідає.
+    Offline,
+    /// Сеанс завершено з іншого пристрою.
+    SignedOut,
+    /// Збірка без `api_id`.
+    NoApiId,
+    /// Інше.
+    Failed,
 }
 
 /// Скільки сховища створено.
@@ -176,6 +292,54 @@ pub fn set_lock(settings: LockSettingsInfo) {
         on_blur: settings.on_blur,
         idle_minutes: settings.idle_minutes,
     }));
+}
+
+/// Стерти сховище, якого вже не відкрити, і почати спочатку.
+#[frb(sync)]
+pub fn start_over() {
+    send(&kg_ipc::ToCore::StartOver);
+}
+
+/// Увійти в Telegram за номером. `false` — задовгий: ядру нічого не надіслано.
+#[frb(sync)]
+pub fn login_phone(phone: String) -> bool {
+    send(&kg_ipc::ToCore::Phone(&phone))
+}
+
+/// Увійти за QR-кодом.
+#[frb(sync)]
+pub fn login_qr() {
+    send(&kg_ipc::ToCore::Qr);
+}
+
+/// Код. `false` — як у [`login_phone`].
+#[frb(sync)]
+pub fn login_code(code: String) -> bool {
+    send(&kg_ipc::ToCore::Code(&code))
+}
+
+/// Хмарний пароль. `false` — як у [`login_phone`].
+#[frb(sync)]
+pub fn login_password(password: String) -> bool {
+    send(&kg_ipc::ToCore::CloudPassword(&password))
+}
+
+/// Надіслати код іншим способом.
+#[frb(sync)]
+pub fn login_resend() {
+    send(&kg_ipc::ToCore::Resend);
+}
+
+/// Назад до вибору способу входу.
+#[frb(sync)]
+pub fn login_back() {
+    send(&kg_ipc::ToCore::Back);
+}
+
+/// Вийти з акаунта Telegram.
+#[frb(sync)]
+pub fn log_out() {
+    send(&kg_ipc::ToCore::LogOut);
 }
 
 /// Користувач щось зробив у вікні.

@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -30,6 +30,33 @@ void seen() => RustLib.instance.api.crateApiSeen();
 void setLock({required LockSettingsInfo settings}) =>
     RustLib.instance.api.crateApiSetLock(settings: settings);
 
+/// Стерти сховище, якого вже не відкрити, і почати спочатку.
+void startOver() => RustLib.instance.api.crateApiStartOver();
+
+/// Увійти в Telegram за номером. `false` — задовгий: ядру нічого не надіслано.
+bool loginPhone({required String phone}) =>
+    RustLib.instance.api.crateApiLoginPhone(phone: phone);
+
+/// Увійти за QR-кодом.
+void loginQr() => RustLib.instance.api.crateApiLoginQr();
+
+/// Код. `false` — як у [`login_phone`].
+bool loginCode({required String code}) =>
+    RustLib.instance.api.crateApiLoginCode(code: code);
+
+/// Хмарний пароль. `false` — як у [`login_phone`].
+bool loginPassword({required String password}) =>
+    RustLib.instance.api.crateApiLoginPassword(password: password);
+
+/// Надіслати код іншим способом.
+void loginResend() => RustLib.instance.api.crateApiLoginResend();
+
+/// Назад до вибору способу входу.
+void loginBack() => RustLib.instance.api.crateApiLoginBack();
+
+/// Вийти з акаунта Telegram.
+void logOut() => RustLib.instance.api.crateApiLogOut();
+
 /// Користувач щось зробив у вікні.
 void active() => RustLib.instance.api.crateApiActive();
 
@@ -45,6 +72,30 @@ void bye() => RustLib.instance.api.crateApiBye();
 /// Записати нотатку живої перевірки. У збірці без `dev` — нічого.
 void putNote({required String text}) =>
     RustLib.instance.api.crateApiPutNote(text: text);
+
+/// Те саме, що `kg_ipc::CodeVia`.
+enum CodeVia {
+  /// Повідомлення в Telegram на іншому пристрої.
+  app,
+
+  /// SMS.
+  sms,
+
+  /// Дзвінок, код продиктують.
+  call,
+
+  /// Пропущений дзвінок: код — останні цифри номера.
+  missedCall,
+
+  /// Лист.
+  email,
+
+  /// Анонімний номер Fragment.
+  fragment,
+
+  /// Слово чи фраза з SMS.
+  words,
+}
 
 /// Одне повідомлення ядра: заповнене рівно одне поле.
 class FromCore {
@@ -69,6 +120,18 @@ class FromCore {
   /// Попередження змінились.
   final WarningsInfo? warnings;
 
+  /// Зв'язок із Telegram змінився.
+  final LinkState? link;
+
+  /// Що питає вхід у Telegram.
+  final LoginInfo? login;
+
+  /// Крок входу чи вихід не вдався.
+  final LoginRefusedInfo? loginRefused;
+
+  /// Вхід є: ім'я власника акаунта.
+  final String? account;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -80,6 +143,10 @@ class FromCore {
     this.refused,
     this.lockSettings,
     this.warnings,
+    this.link,
+    this.login,
+    this.loginRefused,
+    this.account,
     this.note,
   });
 
@@ -92,6 +159,10 @@ class FromCore {
       refused.hashCode ^
       lockSettings.hashCode ^
       warnings.hashCode ^
+      link.hashCode ^
+      login.hashCode ^
+      loginRefused.hashCode ^
+      account.hashCode ^
       note.hashCode;
 
   @override
@@ -106,7 +177,23 @@ class FromCore {
           refused == other.refused &&
           lockSettings == other.lockSettings &&
           warnings == other.warnings &&
+          link == other.link &&
+          login == other.login &&
+          loginRefused == other.loginRefused &&
+          account == other.account &&
           note == other.note;
+}
+
+/// Те саме, що `kg_ipc::Link`.
+enum LinkState {
+  /// З'єднання немає, і ядро його не шукає.
+  off,
+
+  /// Шукає.
+  connecting,
+
+  /// Є.
+  online,
 }
 
 /// Екран блокування.
@@ -114,17 +201,29 @@ class LockInfo {
   /// Скільки чекати до першої спроби, мс.
   final int waitMs;
 
-  const LockInfo({required this.waitMs});
+  /// Сховище вже ніхто не відкриє: лишається почати спочатку.
+  final bool dead;
+
+  /// Стирання, про яке просили, не вдалось.
+  final bool notErased;
+
+  const LockInfo({
+    required this.waitMs,
+    required this.dead,
+    required this.notErased,
+  });
 
   @override
-  int get hashCode => waitMs.hashCode;
+  int get hashCode => waitMs.hashCode ^ dead.hashCode ^ notErased.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is LockInfo &&
           runtimeType == other.runtimeType &&
-          waitMs == other.waitMs;
+          waitMs == other.waitMs &&
+          dead == other.dead &&
+          notErased == other.notErased;
 }
 
 /// Те саме, що `kg_ipc::LockPrefs`.
@@ -164,6 +263,139 @@ class LockSettingsInfo {
           panicErases == other.panicErases &&
           onBlur == other.onBlur &&
           idleMinutes == other.idleMinutes;
+}
+
+/// Крок входу в Telegram. Поля, яких крок не має, — нулі й порожнє.
+class LoginInfo {
+  /// Який саме.
+  final LoginStepKind step;
+
+  /// QR-код: сторона в модулях.
+  final int qrSide;
+
+  /// QR-код: модулі рядками, від старшого біта; 1 — темний.
+  final Uint8List qrModules;
+
+  /// Код: де його шукати.
+  final CodeVia via;
+
+  /// Код: скільки в ньому знаків; 0 — невідомо.
+  final int digits;
+
+  /// Код: через скільки секунд можна просити інший спосіб; `None` — не можна.
+  final int? resendAfter;
+
+  /// Підказка до коду чи хмарного пароля.
+  final String hint;
+
+  const LoginInfo({
+    required this.step,
+    required this.qrSide,
+    required this.qrModules,
+    required this.via,
+    required this.digits,
+    this.resendAfter,
+    required this.hint,
+  });
+
+  @override
+  int get hashCode =>
+      step.hashCode ^
+      qrSide.hashCode ^
+      qrModules.hashCode ^
+      via.hashCode ^
+      digits.hashCode ^
+      resendAfter.hashCode ^
+      hint.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LoginInfo &&
+          runtimeType == other.runtimeType &&
+          step == other.step &&
+          qrSide == other.qrSide &&
+          qrModules == other.qrModules &&
+          via == other.via &&
+          digits == other.digits &&
+          resendAfter == other.resendAfter &&
+          hint == other.hint;
+}
+
+/// Відмова під час входу чи виходу.
+class LoginRefusedInfo {
+  /// Причина.
+  final LoginRefusedWhy why;
+
+  /// Скільки секунд просить чекати сервер; 0 — нічого не каже.
+  final int wait;
+
+  const LoginRefusedInfo({required this.why, required this.wait});
+
+  @override
+  int get hashCode => why.hashCode ^ wait.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LoginRefusedInfo &&
+          runtimeType == other.runtimeType &&
+          why == other.why &&
+          wait == other.wait;
+}
+
+/// Те саме, що `kg_ipc::LoginRefusal`.
+enum LoginRefusedWhy {
+  /// Номер з помилкою.
+  phone,
+
+  /// Номер заблоковано.
+  banned,
+
+  /// Код не той.
+  code,
+
+  /// Код застарів.
+  codeExpired,
+
+  /// Хмарний пароль не той.
+  password,
+
+  /// Забагато спроб.
+  tooMany,
+
+  /// Акаунта з таким номером немає.
+  noAccount,
+
+  /// Цей вхід можливий лише в офіційному застосунку.
+  officialOnly,
+
+  /// Сервер не відповідає.
+  offline,
+
+  /// Сеанс завершено з іншого пристрою.
+  signedOut,
+
+  /// Збірка без `api_id`.
+  noApiId,
+
+  /// Інше.
+  failed,
+}
+
+/// Різновид [`LoginInfo`].
+enum LoginStepKind {
+  /// Номер телефону чи QR-код.
+  phone,
+
+  /// QR-код для телефону з Telegram.
+  qr,
+
+  /// Код.
+  code,
+
+  /// Хмарний пароль.
+  password,
 }
 
 /// Скільки сховища створено.
@@ -293,14 +525,22 @@ class SetupInfo {
   /// Розміри на вибір, ГіБ.
   final Uint32List sizes;
 
+  /// Старе сховище стерто, але на диску міг лишитись його зашифрований слід.
+  final bool headerLeft;
+
   const SetupInfo({
     required this.minChars,
     required this.suggested,
     required this.sizes,
+    required this.headerLeft,
   });
 
   @override
-  int get hashCode => minChars.hashCode ^ suggested.hashCode ^ sizes.hashCode;
+  int get hashCode =>
+      minChars.hashCode ^
+      suggested.hashCode ^
+      sizes.hashCode ^
+      headerLeft.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -309,7 +549,8 @@ class SetupInfo {
           runtimeType == other.runtimeType &&
           minChars == other.minChars &&
           suggested == other.suggested &&
-          sizes == other.sizes;
+          sizes == other.sizes &&
+          headerLeft == other.headerLeft;
 }
 
 /// Те саме, що `kg_ipc::Status`: що на цьому пристрої слабше, ніж мало б бути.
@@ -332,6 +573,9 @@ class WarningsInfo {
   /// Сон не чекає на блокування.
   final bool sleepUnheld;
 
+  /// Файлова система тримає старі копії змінених файлів.
+  final bool keepsOld;
+
   const WarningsInfo({
     required this.replaceable,
     required this.weakerMemory,
@@ -339,6 +583,7 @@ class WarningsInfo {
     required this.weakerSandbox,
     required this.lockUnseen,
     required this.sleepUnheld,
+    required this.keepsOld,
   });
 
   @override
@@ -348,7 +593,8 @@ class WarningsInfo {
       sharedParent.hashCode ^
       weakerSandbox.hashCode ^
       lockUnseen.hashCode ^
-      sleepUnheld.hashCode;
+      sleepUnheld.hashCode ^
+      keepsOld.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -360,5 +606,6 @@ class WarningsInfo {
           sharedParent == other.sharedParent &&
           weakerSandbox == other.weakerSandbox &&
           lockUnseen == other.lockUnseen &&
-          sleepUnheld == other.sleepUnheld;
+          sleepUnheld == other.sleepUnheld &&
+          keepsOld == other.keepsOld;
 }

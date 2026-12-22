@@ -140,6 +140,7 @@ class _SecurityViewState extends State<SecurityView> {
           SecurityWarning.weakerSandbox => l10n.warningWeakerSandbox,
           SecurityWarning.lockUnseen => l10n.warningLockUnseen,
           SecurityWarning.sleepUnheld => l10n.warningSleepUnheld,
+          SecurityWarning.keepsOld => l10n.warningKeepsOld,
         },
     if (widget.eraseAfterLost) l10n.warningEraseAfterLost,
   ];

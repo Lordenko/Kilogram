@@ -22,7 +22,10 @@ mod schema;
 mod wire;
 
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
-pub use schema::{LockPrefs, PASSWORD_MAX, Refusal, SECRET_BODY_MAX, Status, ToCore, ToUi};
+pub use schema::{
+    CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
+    SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
+};
 pub use wire::WireError;
 
 /// Збірка протоколу: FNV-1a вихідного коду схеми й кадрів і версії пакета. Ядро й UI з різних

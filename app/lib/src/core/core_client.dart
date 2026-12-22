@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 /// Ядро очима UI-процесу: події від нього й команди до нього (`ARCHITECTURE.md` §2).
 ///
 /// Екран задає ядро, а не навігація Dart: за межами цих подій UI про сховище нічого не знає
@@ -32,10 +34,35 @@ abstract interface class CoreClient {
   /// вміють.
   void putNote(String text);
 
+  /// Стерти сховище, якого вже не відкрити ([LockScreen.dead]), і почати спочатку.
+  void startOver();
+
+  /// Увійти в Telegram за номером. На кожен крок входу ядро відповідає новим [LoginStep],
+  /// [LoginRefused] або [AccountChanged].
+  void loginWithPhone(String phone);
+
+  /// Увійти за QR-кодом.
+  void loginWithQr();
+
+  /// Код з [LoginCode].
+  void loginCode(String code);
+
+  /// Хмарний пароль.
+  void loginPassword(String password);
+
+  /// Надіслати код іншим способом.
+  void loginResend();
+
+  /// Назад до [LoginPhone].
+  void loginBack();
+
+  /// Вийти з акаунта. Далі — [LoginPhone] або [LoginRefused].
+  void logOut();
+
   /// Заблокувати зараз. Відповіді UI не дочекається: ядро його вб'є.
   void lock();
 
-  /// Користувач закрив вікно: ядро теж завершується (рішення власника 22/12/2026, до фази 2).
+  /// Користувач закрив вікно. Чи завершитись, чи лишитись на зв'язку — вирішує ядро.
   void close();
 }
 
@@ -54,6 +81,7 @@ final class SetupScreen extends CoreScreen {
     required this.gibLevels,
     required this.suggestedGib,
     required this.minPasswordChars,
+    this.headerLeft = false,
   });
 
   /// Розміри, які влазять на диск, від меншого (`GIB_LEVELS` у `kg-vault`). Порожньо — не
@@ -66,14 +94,27 @@ final class SetupScreen extends CoreScreen {
   /// Найменша довжина нового пароля: залежить від апаратного ключа, а про нього знає ядро
   /// (`MIN_CHARS_WITHOUT_PEPPER` або `MIN_CHARS` у `kg-vault`).
   final int minPasswordChars;
+
+  /// Старе сховище стерто, але перезаписати його заголовок не вдалось (AUDIT.md D62).
+  final bool headerLeft;
 }
 
 /// Потрібен пароль.
 final class LockScreen extends CoreScreen {
-  const LockScreen({this.wait = Duration.zero});
+  const LockScreen({
+    this.wait = Duration.zero,
+    this.dead = false,
+    this.notErased = false,
+  });
 
   /// Скільки ще чекати до першої спроби: затримка переживає перезапуск процесу.
   final Duration wait;
+
+  /// Заголовок не прочитати ніколи: лишається [CoreClient.startOver] (AUDIT.md D43).
+  final bool dead;
+
+  /// Стерти сховище просили, але не вдалось (AUDIT.md D62).
+  final bool notErased;
 }
 
 /// Профіль відкрито.
@@ -163,6 +204,104 @@ enum SecurityWarning {
 
   /// Система не чекає з засинанням, доки ядро заблокується.
   sleepUnheld,
+
+  /// Файлова система тримає старі копії змінених файлів (AUDIT.md D62).
+  keepsOld,
+}
+
+/// Зв'язок із Telegram змінився.
+final class LinkChanged extends CoreEvent {
+  const LinkChanged(this.link);
+
+  final LinkState link;
+}
+
+enum LinkState { off, connecting, online }
+
+/// Що вхід у Telegram питає зараз. Замінює попередній крок.
+sealed class LoginStep extends CoreEvent {
+  const LoginStep();
+}
+
+/// Номер телефону чи QR-код.
+final class LoginPhone extends LoginStep {
+  const LoginPhone();
+}
+
+/// QR-код для телефону з Telegram. Він сам — ключ до входу.
+final class LoginQr extends LoginStep {
+  const LoginQr({required this.side, required this.modules});
+
+  /// Сторона в модулях.
+  final int side;
+
+  /// Модулі рядками, від старшого біта; 1 — темний.
+  final Uint8List modules;
+}
+
+/// Код.
+final class LoginCode extends LoginStep {
+  const LoginCode({
+    required this.via,
+    this.digits = 0,
+    this.resendAfter,
+    this.hint = '',
+  });
+
+  /// Де його шукати.
+  final CodeVia via;
+
+  /// Скільки в ньому знаків; 0 — невідомо.
+  final int digits;
+
+  /// Через скільки можна просити інший спосіб; `null` — не можна.
+  final Duration? resendAfter;
+
+  /// Початок номера, адреса пошти чи початок фрази — залежно від [via].
+  final String hint;
+}
+
+enum CodeVia { app, sms, call, missedCall, email, fragment, words }
+
+/// Хмарний пароль.
+final class LoginPassword extends LoginStep {
+  const LoginPassword({this.hint = ''});
+
+  /// Підказка, яку лишив власник акаунта.
+  final String hint;
+}
+
+/// Крок входу чи вихід не вдався; крок той самий.
+final class LoginRefused extends CoreEvent {
+  const LoginRefused(this.reason, {this.wait = Duration.zero});
+
+  final LoginFailure reason;
+
+  /// Скільки просить чекати сервер.
+  final Duration wait;
+}
+
+enum LoginFailure {
+  phone,
+  banned,
+  code,
+  codeExpired,
+  password,
+  tooMany,
+  noAccount,
+  officialOnly,
+  offline,
+  signedOut,
+  noApiId,
+  other,
+}
+
+/// Вхід є.
+final class AccountChanged extends CoreEvent {
+  const AccountChanged(this.name);
+
+  /// Ім'я власника; порожнє — в акаунта його немає.
+  final String name;
 }
 
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).

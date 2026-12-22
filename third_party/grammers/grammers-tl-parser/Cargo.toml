@@ -1,0 +1,16 @@
+[package]
+name = "grammers-tl-parser"
+version = "2.0.0"
+authors = ["Lonami Exo <totufals@hotmail.com>"]
+description = "Parser of Type Language definitions"
+license = "MIT OR Apache-2.0"
+repository = "https://codeberg.org/Lonami/grammers"
+edition = "2024"
+publish = false
+
+[dependencies]
+crc32fast.workspace = true
+
+# Лінти — свої, а не робочого простору: код тут upstream, і правки під наш стиль ховали б справжні.
+[lints.rust]
+unsafe_code = "forbid"

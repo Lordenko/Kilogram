@@ -127,7 +127,7 @@ fn format_constants_are_frozen() {
 fn only_namespace_kinds_are_namespaces() {
     for code in 1..=12 {
         let kind = KeyKind::new(code).unwrap();
-        let expected = matches!(code, 5 | 6 | 9);
+        let expected = matches!(code, 3 | 5 | 6 | 9);
         assert_eq!(Namespace::new(kind, 3).is_some(), expected, "kind {code}");
     }
     assert_eq!(format!("{:?}", plugin(123_456)), "Namespace(..)");
@@ -167,11 +167,12 @@ fn round_trip_at_the_boundaries() {
 
 #[test]
 fn blob_does_not_move_between_namespaces_or_names() {
-    // Ті самі байти ключа в трьох просторах — як після бага чи відновлення.
+    // Ті самі байти ключа в кількох просторах — як після бага чи відновлення.
     let key = seq::<32>(1);
     let (tag, sealed) = seal(&key, plugin(1), b"a", b"secret");
     for other in [
         plugin(2),
+        Namespace::new(KeyKind::AUTH, 1).unwrap(),
         Namespace::new(KeyKind::DESIGNS, 1).unwrap(),
         Namespace::new(KeyKind::PREFS, 1).unwrap(),
     ] {

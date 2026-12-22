@@ -34,12 +34,21 @@ harness = false
 required-features = ["dev"]
 
 [dependencies]
+grammers-crypto = { path = "../../third_party/grammers/grammers-crypto" }
+grammers-mtproto = { path = "../../third_party/grammers/grammers-mtproto" }
+grammers-mtsender = { path = "../../third_party/grammers/grammers-mtsender" }
+grammers-session = { path = "../../third_party/grammers/grammers-session" }
+grammers-tl-types = { path = "../../third_party/grammers/grammers-tl-types" }
 kg-crypto = { path = "../kg-crypto" }
 kg-ipc = { path = "../kg-ipc" }
 kg-platform = { path = "../kg-platform" }
 kg-secmem = { path = "../kg-secmem" }
 kg-store = { path = "../kg-store" }
 kg-vault = { path = "../kg-vault" }
+qrcodegen.workspace = true
+tokio.workspace = true
+# Лише щоб перевірити під час збірки, що журнал бібліотек у релізі вимкнено (інваріант 8).
+tracing.workspace = true
 
 # poll і eventfd головного циклу (ARCHITECTURE.md §1.5): безпечні обгортки, `unsafe` тут немає.
 [target.'cfg(target_os = "linux")'.dependencies]

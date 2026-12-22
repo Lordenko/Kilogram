@@ -1,0 +1,23 @@
+[package]
+name = "grammers-mtproto"
+version = "0.12.0"
+authors = ["Lonami Exo <totufals@hotmail.com>"]
+description = "Sans-IO implementation of MTProto"
+license = "MIT OR Apache-2.0"
+repository = "https://codeberg.org/Lonami/grammers"
+edition = "2024"
+publish = false
+
+[dependencies]
+crc32fast.workspace = true
+flate2.workspace = true
+getrandom.workspace = true
+grammers-crypto = { path = "../grammers-crypto" }
+grammers-tl-types = { path = "../grammers-tl-types", features = ["tl-mtproto"] }
+sha1.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+# Лінти — свої, а не робочого простору: код тут upstream, і правки під наш стиль ховали б справжні.
+[lints.rust]
+unsafe_code = "forbid"

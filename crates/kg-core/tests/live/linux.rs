@@ -12,7 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use kg_crypto::{Argon2Params, MIN_M_KIB};
+use kg_crypto::{Argon2Params, HEADER_LEN, MIN_M_KIB};
 use kg_platform::PepperKind;
 use kg_platform_linux::DataDir;
 use kg_secmem::Arena;
@@ -52,6 +52,8 @@ impl Drop for Core {
 
 struct Stub {
     pid: u32,
+    /// Що ядро востаннє сказало про зв'язок: «на зв'язку» приходить і раніше за акаунт.
+    link: String,
     from: BufReader<UnixStream>,
     to: UnixStream,
 }
@@ -123,6 +125,7 @@ impl Core {
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         let mut stub = Stub {
             pid: 0,
+            link: String::new(),
             to: stream.try_clone().unwrap(),
             from: BufReader::new(stream),
         };
@@ -144,6 +147,10 @@ impl Core {
 
     /// Де в пам'яті ядра лежить `needle`: ділянка → скільки разів.
     fn memory(&self, needle: &str) -> BTreeMap<String, usize> {
+        self.memory_of(needle.as_bytes())
+    }
+
+    fn memory_of(&self, needle: &[u8]) -> BTreeMap<String, usize> {
         let maps = std::fs::read_to_string(format!("/proc/{}/maps", self.pid())).unwrap();
         let mut memory = File::open(format!("/proc/{}/mem", self.pid())).unwrap();
         let mut hits = BTreeMap::new();
@@ -161,7 +168,7 @@ impl Core {
             memory.seek(SeekFrom::Start(start)).unwrap();
             let region = (&memory).take(end - start);
             // Недоступне читанню (`memfd_secret`, `[vvar]`) обриває ділянку, а не тест.
-            let count = count(region, needle.as_bytes(), &mut buffer);
+            let count = count(region, needle, &mut buffer);
             if count > 0 {
                 *hits.entry(name.to_owned()).or_default() += count;
             }
@@ -217,19 +224,57 @@ impl Stub {
         writeln!(self.to, "{line}").unwrap();
     }
 
+    /// Наступний рядок, не пізніше ніж за `limit`.
+    fn line(&mut self, limit: Duration) -> String {
+        let begin = Instant::now();
+        let mut line = String::new();
+        loop {
+            match self.from.read_line(&mut line) {
+                Ok(read) => assert_ne!(read, 0, "UI is gone"),
+                // Сокет віддає тишу помилкою; прочитане лишається в `line`.
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) => panic!("UI: {e}"),
+            }
+            if line.ends_with('\n') {
+                break;
+            }
+            assert!(begin.elapsed() < limit, "the core is silent");
+        }
+        line.pop();
+        if let Some(link) = line.strip_prefix("link ") {
+            link.clone_into(&mut self.link);
+        }
+        line
+    }
+
     /// Наступний рядок, крім прогресу й попереджень; мусить починатись із `word`. Повертає решту.
     fn expect(&mut self, word: &str) -> String {
         loop {
-            let mut line = String::new();
-            assert_ne!(self.from.read_line(&mut line).unwrap(), 0, "UI is gone");
-            let line = line.trim_end_matches('\n');
-            let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let line = self.line(LIMIT);
+            let (first, rest) = line.split_once(' ').unwrap_or((&line, ""));
             // Приходять, коли схочуть.
-            if ["progress", "status"].contains(&first) && word != first {
+            if ["progress", "status", "link", "login"].contains(&first) && word != first {
                 continue;
             }
             assert_eq!(first, word, "{line}");
             return rest.to_owned();
+        }
+    }
+
+    /// Перший рядок, що починається з одного зі слів; решту минає.
+    fn wait_for(&mut self, words: &[&str], limit: Duration) -> String {
+        let begin = Instant::now();
+        loop {
+            let line = self.line(limit.saturating_sub(begin.elapsed()));
+            if words.iter().any(|word| line.starts_with(word)) {
+                return line;
+            }
+        }
+    }
+
+    fn wait_online(&mut self) {
+        while self.link != "Online" {
+            self.wait_for(&["link"], LIMIT);
         }
     }
 
@@ -290,9 +335,23 @@ fn lock(core: &Core, mut session: Stub) -> Stub {
 type Scenario = fn(&Path);
 
 pub fn main() {
-    let scenarios: [(&str, Scenario); 7] = [
+    if std::env::var_os("KG_LIVE_LOGIN").is_some() {
+        let base = format!("live-network-{}", std::process::id());
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(base);
+        std::fs::create_dir_all(&base).unwrap();
+        let result = std::panic::catch_unwind(|| network(&base));
+        if result.is_err() && std::panic::catch_unwind(|| leave(&base)).is_err() {
+            println!("Не вийшло вийти з акаунта. Завершіть сеанс Kilogram у телефоні:");
+            println!("Telegram → Налаштування → Пристрої");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(result.is_ok());
+        return;
+    }
+    let scenarios: [(&str, Scenario); 8] = [
         ("session", session),
         ("duress", duress),
+        ("leftover", leftover),
         ("crashes", crashes),
         ("broken", broken),
         ("damaged", damaged),
@@ -311,7 +370,7 @@ pub fn main() {
         })
     });
     let passed = running.map(|thread| thread.join().unwrap());
-    assert_eq!(passed, [true; 7]);
+    assert_eq!(passed, [true; 8]);
 }
 
 /// Сховище з паролем-примусом і без резервного профілю.
@@ -366,6 +425,33 @@ fn duress(base: &Path) {
     println!("{:>7.2?}  duress erases and starts over", begin.elapsed());
 }
 
+/// Минуле стирання не вдалось, і екран про це каже. Після примусу — вже ні: напис видав би його.
+fn leftover(base: &Path) {
+    let begin = Instant::now();
+    vault_with_duress(base);
+    let mut command = command(base);
+    // Так старий образ каже новому. Зайві змінні прибрав би перезапуск, а з ними й цю.
+    command
+        .env_remove("OPENSSL_CONF")
+        .env_remove("LD_PRELOAD")
+        .env("KG_LEFTOVER", "store");
+    let core = Core::start_as(base, command);
+    let mut screen = core.ui();
+    screen.expect("locked");
+    screen.expect("left");
+    screen.say("unlock duress password");
+    let mut setup = core.ui();
+    setup.expect("setup");
+    // Якби про залишок сказали, рядок стояв би перед відмовою.
+    setup.say("create 1 short");
+    setup.expect("refused");
+    assert_eq!(files(base), [".lock"], "duress left files");
+    println!(
+        "{:>7.2?}  an old leftover is not told after duress",
+        begin.elapsed()
+    );
+}
+
 /// UI падає раз за разом, і останній раз — поки перевіряється пароль-примус. Ядро здається, але
 /// спершу стирає.
 fn crashes(base: &Path) {
@@ -409,12 +495,34 @@ fn damaged(base: &Path) {
     std::fs::write(header, "short").unwrap();
     setup.say(&format!("create 1 {PASSWORD}"));
     let mut screen = core.ui();
-    screen.expect("locked");
+    assert!(screen.expect("locked").ends_with(" dead"));
     screen.say(&format!("unlock {PASSWORD}"));
     // Поруч із заголовком немає лічильника спроб — це теж затримка.
     let answer = screen.expect("refused");
     assert!(answer.starts_with("Damaged "), "{answer}");
-    println!("{:>7.2?}  a damaged vault says so", begin.elapsed());
+    // Заголовок повернули, поки екран був відкритий: стирати без пароля вже не можна.
+    let header = base.join("data/kilogram/header");
+    std::fs::write(&header, [2; HEADER_LEN]).unwrap();
+    screen.say("start-over");
+    let mut screen = core.ui();
+    assert!(!screen.expect("locked").ends_with(" dead"));
+    assert!(
+        header.exists(),
+        "a live vault was erased without a password"
+    );
+    std::fs::write(&header, "short").unwrap();
+    drop((screen, core));
+    let core = Core::start(base);
+    let mut screen = core.ui();
+    assert!(screen.expect("locked").ends_with(" dead"));
+    screen.say("start-over");
+    core.ui().expect("setup");
+    screen.assert_dead();
+    assert_eq!(files(base), [".lock"], "a dead vault left files");
+    println!(
+        "{:>7.2?}  a damaged vault says so and can be thrown away",
+        begin.elapsed()
+    );
 }
 
 /// Застосунок оновили, поки ядро працювало: UI відкритого профілю — уже з іншої збірки.
@@ -587,12 +695,19 @@ fn session(base: &Path) {
     session.say(&format!("note {}", long_note()));
     assert_eq!(session.expect("note"), long_note());
     let second = command(base).stderr(Stdio::piped()).output().unwrap();
-    assert!(!second.status.success());
-    let message = String::from_utf8(second.stderr).unwrap();
-    assert!(message.contains("another instance"), "{message}");
-    done("the second core refuses to start");
+    assert_eq!(
+        (second.status.code(), &second.stderr[..]),
+        (Some(0), &b""[..])
+    );
+    session.say("note still the same window");
+    assert_eq!(session.expect("note"), "still the same window");
+    session.say(&format!("note {}", long_note()));
+    assert_eq!(session.expect("note"), long_note());
+    done("the second core only asks the first one to show itself");
 
     let mut screen = lock_online(&core, session);
+    // Живе сховище без пароля не стерти.
+    screen.say("start-over");
     core.assert_clean("online lock");
     core.assert_files_clean();
     done("locked: neither memory nor files have the text");
@@ -677,6 +792,276 @@ fn session(base: &Path) {
     kill(core.pid(), rustix::process::Signal::KILL);
     session.assert_dead();
     done("the UI dies with a killed core");
+}
+
+/// Вхід на тестовому датацентрі Telegram і 48 годин заблокованого ядра за півтори хвилини
+/// (`KG_DEV_HASTE`). Потрібна збірка з `api_id`: `scripts/live-login.py`.
+/// Справжні сервери — лише для входу за QR-кодом: його сканує людина.
+fn on_test_dc() -> bool {
+    std::env::var("KG_LIVE_LOGIN").is_ok_and(|how| how != "qr")
+}
+
+/// Ядро, у якому 48 годин — півтори хвилини, і його екран блокування.
+fn start_hasty(base: &Path) -> (Core, Stub) {
+    let mut command = command(base);
+    command.env("KG_DEV_HASTE", "1");
+    if on_test_dc() {
+        command.env("KG_DEV_TEST_DC", "1");
+    }
+    let core = Core::start_as(base, command);
+    let mut screen = core.ui();
+    screen.expect("locked");
+    (core, screen)
+}
+
+fn open(core: &Core, screen: Stub) -> Stub {
+    let mut session = unlock(core, screen, 0);
+    // Хвилини автоблокування тут — секунди.
+    session.say("set 60");
+    session
+}
+
+/// Після збою: сесія на сервері не мусить лишитись. Паніка — вийти не вдалось.
+fn leave(base: &Path) {
+    let (core, screen) = start_hasty(base);
+    let mut session = open(&core, screen);
+    // Входу немає в профілі — але сервер міг його вже прийняти.
+    session.wait_for(&["account"], LIMIT);
+    log_out(&mut session);
+    println!("З акаунта вийшли.");
+}
+
+fn log_out(session: &mut Stub) {
+    session.wait_online();
+    session.say("log-out");
+    session.wait_for(&["login phone"], LIMIT);
+}
+
+fn network(base: &Path) {
+    let begin = Instant::now();
+    let done = |what: &str| println!("{:>7.2?}  {what}", begin.elapsed());
+    vault_with_duress(base);
+    let (mut core, screen) = start_hasty(base);
+    let mut session = open(&core, screen);
+    if on_test_dc() {
+        log_in(&mut session);
+    } else {
+        log_in_by_qr(&mut session);
+    }
+    session.wait_online();
+    done("logged in");
+
+    // Запасний ключ ядро бере вже після входу; заблоковане без нього жило б на самому робочому.
+    session.say("active");
+    std::thread::sleep(Duration::from_secs(10));
+
+    let screen = lock_online(&core, session);
+    let key = permanent_key(base);
+    let assert_forgotten = |core: &Core, what: &str| {
+        assert!(!core.memory(CONTROL).is_empty(), "the search sees nothing");
+        for part in key.chunks(32) {
+            let hits = core.memory_of(part);
+            assert!(hits.is_empty(), "{what}: the key is in memory: {hits:?}");
+        }
+    };
+    assert_forgotten(&core, "online lock");
+    let first = connection(core.pid()).expect("the locked core is offline");
+    done("the locked core is online and has no permanent key");
+
+    let limit = Instant::now() + Duration::from_secs(60);
+    while connection(core.pid()).is_none_or(|port| port == first) {
+        assert!(Instant::now() < limit, "the spare key was not used");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(connection(core.pid()).is_some(), "the spare key is refused");
+    done("the spare key took over without the permanent one");
+
+    let mut session = open(&core, screen);
+    session.wait_for(&["account"], LIMIT);
+    session.wait_online();
+    done("unlocking keeps the account");
+
+    session.say("bye");
+    session.assert_dead();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        connection(core.pid()).is_some(),
+        "closing the window went offline"
+    );
+    assert_forgotten(&core, "closed window");
+    let again = command(base).output().unwrap();
+    assert_eq!(again.status.code(), Some(0));
+    let mut screen = core.ui();
+    screen.expect("locked");
+    done("a closed window leaves the core online, another start brings it back");
+
+    screen.say("bye");
+    screen.assert_dead();
+    let limit = Instant::now() + Duration::from_secs(150);
+    while core.process.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < limit, "the core outlived its keys");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(core.wait_exit(), Some(0));
+    done("without a window the core leaves when its keys expire");
+
+    let (core, screen) = start_hasty(base);
+    let mut session = open(&core, screen);
+    session.wait_for(&["account"], LIMIT);
+    log_out(&mut session);
+    let mut session = open(&core, lock(&core, session));
+    let next = session.wait_for(&["login phone", "account"], LIMIT);
+    assert_eq!(next, "login phone");
+    done("logging out erases the account");
+}
+
+/// Код малюється в терміналі: відсканувати його офіційним застосунком другого акаунта. Імені
+/// акаунта сценарій не друкує: вивід часто копіюють.
+fn log_in_by_qr(session: &mut Stub) {
+    session.wait_for(&["login phone"], LIMIT);
+    session.say("qr");
+    let limit = Instant::now() + Duration::from_secs(300);
+    loop {
+        assert!(Instant::now() < limit, "no one scanned the code");
+        let words = ["login qr", "login password", "login-refused", "account"];
+        let step = session.wait_for(&words, Duration::from_secs(120));
+        // Код живе пів хвилини, а бездіяльність блокує за хвилину.
+        session.say("active");
+        match step.split(' ').collect::<Vec<_>>()[..] {
+            ["login", "qr", side, hex] => {
+                println!("{}", drawn(side.parse().unwrap(), hex));
+                println!("Telegram → Налаштування → Пристрої → під'єднати пристрій");
+            }
+            // Після невдалого пароля крок лишається тим самим, і ядро про нього не нагадує.
+            ["login", "password", ..] | ["login-refused", "Password", ..] => {
+                if step.starts_with("login-refused") {
+                    println!("Telegram не прийняв пароля.");
+                }
+                let typed = hidden_line(session);
+                session.say(&format!("cloud-password {typed}"));
+            }
+            ["account", ..] => return,
+            _ => panic!("{step}"),
+        }
+    }
+}
+
+/// QR-код половинками рядка, чорним по білому за будь-якої теми термінала, з полями.
+fn drawn(side: usize, hex: &str) -> String {
+    const MARGIN: usize = 3;
+    let byte = |at: usize| u8::from_str_radix(&hex[at * 2..at * 2 + 2], 16).unwrap();
+    let dark = |x: usize, y: usize| {
+        let inside = |v: usize| v.checked_sub(MARGIN).filter(|v| *v < side);
+        let (Some(x), Some(y)) = (inside(x), inside(y)) else {
+            return false;
+        };
+        let bit = y * side + x;
+        byte(bit / 8) >> (7 - bit % 8) & 1 == 1
+    };
+    let color = |dark| if dark { 16 } else { 231 };
+    let mut out = String::new();
+    for y in (0..side + 2 * MARGIN).step_by(2) {
+        for x in 0..side + 2 * MARGIN {
+            let (top, bottom) = (color(dark(x, y)), color(dark(x, y + 1)));
+            out += &format!("\x1b[38;5;{top}m\x1b[48;5;{bottom}m▀");
+        }
+        out += "\x1b[0m\n";
+    }
+    out
+}
+
+/// Пароль другого акаунта, якщо він є: з термінала й без відлуння. Поки людина вводить, сесія
+/// мусить жити, а бездіяльність тут блокує за хвилину.
+fn hidden_line(session: &mut Stub) -> String {
+    let echo = |on: &str| Command::new("stty").arg(on).status().unwrap();
+    println!("Хмарний пароль другого акаунта (не видно, що вводите):");
+    echo("-echo");
+    let (typed, input) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = std::io::stdin().read_line(&mut line);
+        let _ = typed.send(read.map(|_| line));
+    });
+    let line = loop {
+        match input.recv_timeout(Duration::from_secs(10)) {
+            Ok(line) => break line,
+            Err(_) => session.say("active"),
+        }
+    };
+    echo("echo");
+    line.unwrap().trim_end_matches('\n').to_owned()
+}
+
+/// Тестові номери — `99966XYYYY`, код — `X` п'ять разів. Які з них зареєстровано, знає лише
+/// сервер, тож пробуємо кілька. 22/12/2026 сервер відхиляв код кожного (`AUDIT.md` D63).
+fn log_in(session: &mut Stub) {
+    session.wait_for(&["login phone"], LIMIT);
+    let seed = std::process::id();
+    for attempt in 0..12 {
+        let dc = 1 + (seed + attempt) % 3;
+        let phone = format!("99966{dc}{:04}", (seed / 7 + attempt * 611) % 10_000);
+        session.say(&format!("phone {phone}"));
+        let step = session.wait_for(&["login code", "login-refused"], LIMIT);
+        println!("         {phone}: {step}");
+        session.say("active");
+        if step.starts_with("login-refused") {
+            continue;
+        }
+        session.say(&format!("code {}", dc.to_string().repeat(5)));
+        let words = ["account", "login-refused", "login password"];
+        let step = session.wait_for(&words, LIMIT);
+        if step.starts_with("account") {
+            return;
+        }
+        println!("         {phone}: {step}");
+        if !step.starts_with("login-refused NoAccount") {
+            session.say("back");
+            session.wait_for(&["login phone"], LIMIT);
+        }
+    }
+    panic!("no test account");
+}
+
+/// Постійний ключ — з копії сховища: саме його шукати в пам'яті заблокованого ядра.
+fn permanent_key(base: &Path) -> Vec<u8> {
+    let copy = base.join("copy/data/kilogram");
+    std::fs::create_dir_all(&copy).unwrap();
+    for name in files(base) {
+        std::fs::copy(base.join("data/kilogram").join(&name), copy.join(&name)).unwrap();
+    }
+    let host = LinuxHost::new(DataDir::open_in(&base.join("copy/data")).unwrap());
+    let arena = Arena::new(ARENA_CAPACITY).unwrap();
+    let mut vault = Vault::new(host, arena.clone());
+    let checked = vault.check(&Password::new(&arena, PASSWORD).unwrap());
+    let mut profile = vault.open(checked.unwrap()).unwrap().profile.unwrap();
+    let ns = profile.account_spaces().unwrap()[0];
+    let (db, keys) = profile.parts().unwrap();
+    let key = db.namespace(ns, &keys).unwrap().get(b"kg/auth-key");
+    let key = key.unwrap().unwrap().value().to_vec();
+    assert_eq!(key.len(), 256);
+    std::fs::remove_dir_all(base.join("copy")).unwrap();
+    key
+}
+
+/// Місцевий порт з'єднання процесу з Telegram.
+fn connection(pid: u32) -> Option<String> {
+    let sockets: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .ok()?
+        .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
+        .filter_map(|to| Some(to.to_str()?.strip_prefix("socket:[")?.replace(']', "")))
+        .collect();
+    ["tcp", "tcp6"].iter().find_map(|table| {
+        let table = std::fs::read_to_string(format!("/proc/{pid}/net/{table}")).ok()?;
+        table.lines().skip(1).find_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            // 01 — з'єднання встановлено; 01BB — порт 443.
+            let ours = fields[3] == "01"
+                && fields[2].ends_with(":01BB")
+                && sockets.iter().any(|inode| inode == fields[9]);
+            ours.then(|| fields[1].to_owned())
+        })
+    })
 }
 
 /// Спайк S8: скільки тексту лишає в пам'яті ядра онлайн-блокування, за ділянками.

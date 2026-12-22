@@ -1,0 +1,443 @@
+//! Одне з'єднання з датацентром: ключ, прив'язка, перший запит.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
+
+use grammers_crypto::AuthKey;
+use grammers_mtproto::authentication::KeyRequest;
+use grammers_mtproto::mtp::{DeserializeError, Encrypted, Plain};
+use grammers_mtproto::pfs::Binding;
+use grammers_mtproto::transport::{self, Intermediate};
+use grammers_mtsender::{InvocationError, ReadError, RpcError, Sender, ServerAddr};
+use grammers_session::updates::UpdatesLike;
+use grammers_tl_types::{Deserializable, LAYER, RemoteCall, functions};
+use kg_crypto::wipe_call_stack;
+use tokio::sync::oneshot::error::TryRecvError;
+use tokio::time::timeout;
+
+use super::keys::{Temporary, account_key, server_now};
+use super::{Api, Context, Dc};
+
+/// Скільки чекати на з'єднання TCP.
+const DIAL: Duration = Duration::from_secs(8);
+/// Скільки чекати на відповідь.
+const ANSWER: Duration = Duration::from_secs(20);
+
+/// Чому запит не вдався.
+pub(super) enum CallError {
+    /// Сервер відмовив.
+    Rpc(RpcError),
+    /// Сервер не знає ключа, яким ми шифруємо.
+    NoKey,
+    /// До сервера не достукались: він нічого від нас не отримав.
+    Unreachable,
+    /// З'єднання зламалось або сервер мовчить.
+    Lost,
+}
+
+impl From<InvocationError> for CallError {
+    fn from(error: InvocationError) -> Self {
+        match error {
+            InvocationError::Rpc(error) => Self::Rpc(error),
+            InvocationError::Transport(error)
+            | InvocationError::Deserialize(DeserializeError::Transport(error)) => error.into(),
+            _ => Self::Lost,
+        }
+    }
+}
+
+impl From<ReadError> for CallError {
+    fn from(error: ReadError) -> Self {
+        InvocationError::from(error).into()
+    }
+}
+
+impl From<transport::Error> for CallError {
+    fn from(error: transport::Error) -> Self {
+        match error {
+            transport::Error::BadStatus { status: 404 } => Self::NoKey,
+            _ => Self::Lost,
+        }
+    }
+}
+
+impl CallError {
+    /// Скільки сервер просить зачекати (`FLOOD_WAIT_X`). Раніше не питаємо (`CLAUDE.md`, «Правила
+    /// Telegram API»).
+    pub(super) fn flood(&self) -> Option<Duration> {
+        match self {
+            Self::Rpc(e) if e.name.contains("FLOOD") => {
+                e.value.map(|seconds| Duration::from_secs(seconds.into()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Чи сервер каже, що цього входу вже немає.
+    pub(super) fn is_logged_out(&self) -> bool {
+        const NAMES: [&str; 7] = [
+            "AUTH_KEY_UNREGISTERED",
+            "AUTH_KEY_INVALID",
+            "AUTH_KEY_DUPLICATED",
+            "SESSION_REVOKED",
+            "SESSION_EXPIRED",
+            "USER_DEACTIVATED",
+            "USER_DEACTIVATED_BAN",
+        ];
+        matches!(self, Self::Rpc(e) if NAMES.contains(&e.name.as_str()))
+    }
+}
+
+impl Dc {
+    /// Відомий нам датацентр.
+    pub(crate) fn known(id: i32, test: bool) -> Option<Self> {
+        let dc = Self { id, test };
+        dc.addresses().map(|_| dc)
+    }
+
+    /// Адреси зі списку `help.getConfig`, позначені `static`: IPv4, тоді IPv6.
+    fn addresses(self) -> Option<[SocketAddr; 2]> {
+        let (v4, v6) = match (self.test, self.id) {
+            (false, 1) => ([149, 154, 175, 53], [0xb28, 0xf23d, 0xf001, 0xa]),
+            (false, 2) => ([149, 154, 167, 41], [0x67c, 0x4e8, 0xf002, 0xa]),
+            (false, 3) => ([149, 154, 175, 100], [0xb28, 0xf23d, 0xf003, 0xa]),
+            (false, 4) => ([149, 154, 167, 92], [0x67c, 0x4e8, 0xf004, 0xa]),
+            (false, 5) => ([91, 108, 56, 104], [0xb28, 0xf23f, 0xf005, 0xa]),
+            (true, 1) => ([149, 154, 175, 10], [0xb28, 0xf23d, 0xf001, 0xe]),
+            (true, 2) => ([149, 154, 167, 40], [0x67c, 0x4e8, 0xf002, 0xe]),
+            (true, 3) => ([149, 154, 175, 117], [0xb28, 0xf23d, 0xf003, 0xe]),
+            _ => return None,
+        };
+        let [a, b, c, d] = v6;
+        let v6 = Ipv6Addr::new(0x2001, a, b, c, 0, 0, 0, d);
+        Some([
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::from(v4)), 443),
+            SocketAddr::new(IpAddr::V6(v6), 443),
+        ])
+    }
+
+    /// Номер, яким датацентр зветься всередині обміну ключами.
+    const fn wire(self) -> i32 {
+        if self.test {
+            self.id.saturating_add(10_000)
+        } else {
+            self.id
+        }
+    }
+}
+
+/// Не відповіла одна адреса — пробуємо другу: де немає IPv4, там є IPv6, і навпаки.
+async fn dial<M: grammers_mtproto::mtp::Mtp>(
+    dc: Dc,
+    mtp: impl Fn() -> M,
+) -> Result<Sender<Intermediate, M>, CallError> {
+    for address in dc.addresses().ok_or(CallError::Lost)? {
+        let address = ServerAddr::Tcp { address };
+        let connect = Sender::connect(Intermediate::new(), mtp(), address);
+        if let Ok(Ok(sender)) = timeout(DIAL, connect).await {
+            return Ok(sender);
+        }
+    }
+    Err(CallError::Unreachable)
+}
+
+/// Ключ, про який щойно домовились.
+struct Made {
+    key: AuthKey,
+    offset: i32,
+    salt: i64,
+}
+
+async fn make_key(
+    sender: &mut Sender<Intermediate, Plain>,
+    request: KeyRequest,
+    context: &Context,
+) -> Result<Made, CallError> {
+    let made = timeout(ANSWER, sender.create_key(request)).await;
+    let made = made.map_err(|_| CallError::Lost)??;
+    let key = account_key(&context.arena, made.auth_key.expose());
+    let made = Made {
+        key: key.map_err(|_| CallError::Lost)?,
+        offset: made.time_offset,
+        salt: made.first_salt,
+    };
+    wipe_call_stack();
+    Ok(made)
+}
+
+/// Новий постійний ключ датацентру.
+pub(super) async fn permanent_key(dc: Dc, context: &Context) -> Result<AuthKey, CallError> {
+    let mut sender = dial(dc, Plain::new).await?;
+    let request = KeyRequest::Permanent { dc: dc.wire() };
+    Ok(make_key(&mut sender, request, context).await?.key)
+}
+
+/// Новий тимчасовий ключ, ще ні до чого не прив'язаний, і різниця годинників.
+pub(super) async fn spare_key(dc: Dc, context: &Context) -> Result<(Temporary, i32), CallError> {
+    let mut sender = dial(dc, Plain::new).await?;
+    let request = KeyRequest::Temporary {
+        dc: dc.wire(),
+        expires_in: context.times.spare,
+    };
+    let made = make_key(&mut sender, request, context).await?;
+    let key = Temporary {
+        key: made.key,
+        salt: made.salt,
+        ends: server_now(made.offset).saturating_add(context.times.spare),
+    };
+    Ok((key, made.offset))
+}
+
+/// З'єднання, готове до запитів.
+pub(super) struct Link {
+    sender: Sender<Intermediate, Encrypted>,
+    /// Оновлення, що прийшли разом із відповідями.
+    updates: Vec<UpdatesLike>,
+}
+
+impl Link {
+    /// Новий робочий ключ, прив'язаний до `permanent`.
+    pub(super) async fn with_new_key(
+        dc: Dc,
+        permanent: &AuthKey,
+        context: &Context,
+    ) -> Result<(Self, Temporary), CallError> {
+        let mut plain = dial(dc, Plain::new).await?;
+        let request = KeyRequest::Temporary {
+            dc: dc.wire(),
+            expires_in: context.times.life,
+        };
+        let made = make_key(&mut plain, request, context).await?;
+        let ends = server_now(made.offset).saturating_add(context.times.life);
+        let mtp = Encrypted::build()
+            .time_offset(made.offset)
+            .first_salt(made.salt)
+            .finish(made.key.clone());
+        let mut link = Self::from(plain.into_encrypted(mtp));
+        let bound = timeout(ANSWER, link.sender.bind(permanent, ends)).await;
+        if !bound.map_err(|_| CallError::Lost)?? {
+            return Err(CallError::Lost);
+        }
+        let key = Temporary {
+            key: made.key,
+            salt: made.salt,
+            ends,
+        };
+        Ok((link, key))
+    }
+
+    /// З'єднання з ключем, який сервер уже знає.
+    pub(super) async fn with_key(
+        dc: Dc,
+        key: &AuthKey,
+        salt: i64,
+        offset: i32,
+    ) -> Result<Self, CallError> {
+        let build = || {
+            Encrypted::build()
+                .time_offset(offset)
+                .first_salt(salt)
+                .finish(key.clone())
+        };
+        Ok(dial(dc, build).await?.into())
+    }
+
+    /// З'єднання із запасним ключем, який прив'язує заготовка. Удруге ту саму не надсилай: на
+    /// повтор сервер не відповідає.
+    pub(super) async fn with_binding(
+        dc: Dc,
+        key: &Temporary,
+        binding: &Binding,
+        offset: i32,
+    ) -> Result<Self, CallError> {
+        let build = || {
+            Encrypted::build()
+                .time_offset(offset)
+                .first_salt(key.salt)
+                .session_id(binding.session_id())
+                .finish(key.key.clone())
+        };
+        let mut link = Self::from(dial(dc, build).await?);
+        let bound = timeout(ANSWER, link.sender.send_binding(binding)).await;
+        if bound.map_err(|_| CallError::Lost)?? {
+            Ok(link)
+        } else {
+            Err(CallError::Lost)
+        }
+    }
+
+    pub(super) fn offset(&self) -> i32 {
+        self.sender.mtp().time_offset()
+    }
+
+    pub(super) fn salt(&self) -> i64 {
+        self.sender.mtp().salt()
+    }
+
+    /// Перший запит з'єднання: разом із ним сервер дізнається шар TL і хто ми. Про пристрій —
+    /// лише те, без чого не можна (інваріант 18).
+    pub(super) async fn greet<R: RemoteCall>(
+        &mut self,
+        api: Api,
+        query: R,
+    ) -> Result<R::Return, CallError> {
+        self.call(&functions::InvokeWithLayer {
+            layer: LAYER,
+            query: functions::InitConnection {
+                api_id: api.id,
+                device_model: "Desktop".into(),
+                system_version: "Linux".into(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                system_lang_code: "en".into(),
+                lang_pack: String::new(),
+                lang_code: "en".into(),
+                proxy: None,
+                params: None,
+                query,
+            },
+        })
+        .await
+    }
+
+    pub(super) async fn call<R: RemoteCall>(
+        &mut self,
+        request: &R,
+    ) -> Result<R::Return, CallError> {
+        let body = self.send(request.to_bytes()).await?;
+        R::Return::from_bytes(&body).map_err(|_| CallError::Lost)
+    }
+
+    /// Запит і відповідь байтами.
+    pub(super) async fn send(&mut self, body: Vec<u8>) -> Result<Vec<u8>, CallError> {
+        let mut answer = self.sender.enqueue(body)?;
+        let receive = async {
+            loop {
+                let updates = self.sender.step().await?;
+                self.updates.extend(updates);
+                match answer.try_recv() {
+                    Ok(answer) => return Ok(answer?),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Closed) => return Err(CallError::Lost),
+                }
+            }
+        };
+        timeout(ANSWER, receive)
+            .await
+            .unwrap_or(Err(CallError::Lost))
+    }
+
+    /// Тримає з'єднання живим і повертає оновлення, щойно вони прийдуть. Обірвати можна будь-де.
+    pub(super) async fn listen(&mut self) -> Result<Vec<UpdatesLike>, CallError> {
+        loop {
+            if !self.updates.is_empty() {
+                return Ok(std::mem::take(&mut self.updates));
+            }
+            self.updates = self.sender.step().await?;
+        }
+    }
+}
+
+impl From<Sender<Intermediate, Encrypted>> for Link {
+    fn from(sender: Sender<Intermediate, Encrypted>) -> Self {
+        Self {
+            sender,
+            updates: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_data_center_has_two_addresses() {
+        for (test, count) in [(false, 5), (true, 3)] {
+            for id in 1..=count {
+                let [v4, v6] = Dc::known(id, test).unwrap().addresses().unwrap();
+                assert!(v4.is_ipv4() && v6.is_ipv6());
+            }
+            assert!(Dc::known(0, test).is_none() && Dc::known(count + 1, test).is_none());
+        }
+    }
+
+    #[test]
+    fn unknown_key_is_told_apart_from_a_broken_link() {
+        let status = |status| {
+            CallError::from(ReadError::Deserialize(DeserializeError::Transport(
+                transport::Error::BadStatus { status },
+            )))
+        };
+        assert!(matches!(status(404), CallError::NoKey));
+        assert!(matches!(status(429), CallError::Lost));
+    }
+}
+
+/// Наживо, на тестовому датацентрі; `api_id` для цього не треба:
+/// `cargo test -p kg-core --lib live_ -- --ignored`.
+#[cfg(test)]
+mod live {
+    use kg_secmem::Arena;
+
+    use super::*;
+    use crate::mailbox::mailbox;
+    use crate::net::keys::{HASTY, Reserve, Times};
+
+    /// Сервер відповів на зашифроване — хай і відмовою: без `initConnection` інакше не вийде.
+    async fn answers(link: &mut Link) -> bool {
+        let answer = link.call(&functions::updates::GetState {}).await;
+        matches!(answer, Err(CallError::Rpc(e)) if e.is("CONNECTION_NOT_INITED"))
+    }
+
+    /// Увесь шлях заблокованого ядра: запасний ключ створено на довше, а прив'язано на коротше і
+    /// вже без постійного.
+    #[test]
+    #[ignore = "потрібна мережа"]
+    fn live_spare_key_works_without_the_permanent_one() {
+        static TIMES: Times = Times { first: 0, ..HASTY };
+        let (news, _inbox) = mailbox().unwrap();
+        let context = Context {
+            arena: Arena::new(16 * 1024).unwrap(),
+            news,
+            api: None,
+            times: &TIMES,
+            test: true,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dc = Dc::known(2, true).unwrap();
+            let Ok(permanent) = permanent_key(dc, &context).await else {
+                panic!("no permanent key");
+            };
+            let Ok((mut link, working)) = Link::with_new_key(dc, &permanent, &context).await else {
+                panic!("no working key");
+            };
+            assert!(answers(&mut link).await);
+            // Обрив: той самий ключ, інше з'єднання.
+            let again = Link::with_key(dc, &working.key, link.salt(), link.offset()).await;
+            assert!(answers(&mut again.ok().unwrap()).await);
+
+            let Ok((spare, offset)) = spare_key(dc, &context).await else {
+                panic!("no spare key");
+            };
+            let now = server_now(offset);
+            let mut reserve = Reserve::sign(spare, &permanent, now, now + TIMES.life, &TIMES);
+            drop(permanent);
+            assert!(reserve.ends < reserve.key.ends);
+            let binding = reserve.ready(now).unwrap();
+            let link = Link::with_binding(dc, &reserve.key, &binding, offset).await;
+            assert!(answers(&mut link.ok().unwrap()).await);
+            // Обрив після прив'язки: ключ і без неї вже свій, а неприв'язаний сервер розрізняє.
+            let again = Link::with_key(dc, &reserve.key.key, reserve.key.salt, offset).await;
+            assert!(answers(&mut again.ok().unwrap()).await);
+            let (unbound, _) = spare_key(dc, &context).await.ok().unwrap();
+            let link = Link::with_key(dc, &unbound.key, unbound.salt, offset).await;
+            let mut link = link.ok().unwrap();
+            let answer = link.call(&functions::updates::GetState {});
+            assert!(matches!(answer.await, Err(CallError::Rpc(e)) if e.is("AUTH_KEY_PERM_EMPTY")));
+        });
+    }
+}

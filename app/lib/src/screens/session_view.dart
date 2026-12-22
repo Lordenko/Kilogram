@@ -8,7 +8,7 @@ import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
 import 'security_view.dart';
 
-/// Відкритий профіль. Чатів ще немає (фаза 2).
+/// Відкритий профіль.
 class SessionView extends StatefulWidget {
   const SessionView({
     required this.screen,
@@ -18,6 +18,7 @@ class SessionView extends StatefulWidget {
     required this.lock,
     required this.warnings,
     required this.onLockPrefs,
+    required this.telegram,
     this.dev,
     super.key,
   });
@@ -36,6 +37,9 @@ class SessionView extends StatefulWidget {
 
   /// `null` — попередня зміна ще записується.
   final ValueChanged<LockPrefs>? onLockPrefs;
+
+  /// Вхід у Telegram чи акаунт.
+  final Widget telegram;
 
   /// Лише збірка розробника.
   final Widget? dev;
@@ -104,8 +108,9 @@ class _SessionViewState extends State<SessionView> {
       children: <Widget>[
         if (widget.screen.failedAttempts > 0)
           ErrorNote(l10n.sessionFailedAttempts(widget.screen.failedAttempts)),
-        Text(l10n.sessionEmpty, textAlign: TextAlign.center),
-        FilledButton.icon(
+        widget.telegram,
+        const Divider(),
+        OutlinedButton.icon(
           onPressed: widget.onLock,
           icon: const Icon(Icons.lock_outline),
           label: Text(l10n.sessionLock),

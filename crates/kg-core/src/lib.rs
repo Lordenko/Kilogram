@@ -1,11 +1,12 @@
-//! Процес ядра (`ARCHITECTURE.md` §2, §3; інваріанти 3, 4 і 17). Мережі тут ще немає: клієнт
-//! Telegram додасть фаза 2.
+//! Процес ядра (`ARCHITECTURE.md` §2, §3; інваріанти 3, 4 і 17).
 //!
 //! - `process` — старт: загартування, чисте середовище, арена, каталог даних; кінець: вихід або
 //!   свіжий образ.
 //! - `daemon` — головний потік: чекає на сигнали, UI і сховище, виконує дії
 //!   [`kg_vault::Machine`]. Ніколи не блокується надовго.
+//! - `account` — акаунт Telegram у базі профілю.
 //! - `keeper` — потік сховища: Argon2id, контейнер, база.
+//! - `net` — потік мережі: вхід у Telegram і з'єднання, зокрема заблокованого ядра.
 //! - `ui` — UI-процес і канал до нього.
 #![forbid(unsafe_code)]
 #![deny(
@@ -17,11 +18,15 @@
 )]
 
 #[cfg(target_os = "linux")]
+mod account;
+#[cfg(target_os = "linux")]
 mod daemon;
 #[cfg(target_os = "linux")]
 mod keeper;
 #[cfg(target_os = "linux")]
 mod mailbox;
+#[cfg(target_os = "linux")]
+mod net;
 #[cfg(target_os = "linux")]
 mod process;
 #[cfg(target_os = "linux")]

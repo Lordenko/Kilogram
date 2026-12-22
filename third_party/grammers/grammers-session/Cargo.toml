@@ -1,0 +1,17 @@
+[package]
+name = "grammers-session"
+version = "0.12.0"
+authors = ["Lonami Exo <totufals@hotmail.com>"]
+description = "Session data and the update state machine"
+license = "MIT OR Apache-2.0"
+repository = "https://codeberg.org/Lonami/grammers"
+edition = "2024"
+publish = false
+
+[dependencies]
+grammers-tl-types = { path = "../grammers-tl-types" }
+tracing.workspace = true
+
+# Лінти — свої, а не робочого простору: код тут upstream, і правки під наш стиль ховали б справжні.
+[lints.rust]
+unsafe_code = "forbid"

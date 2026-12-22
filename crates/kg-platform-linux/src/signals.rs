@@ -13,9 +13,17 @@ pub enum Notice {
     Exit,
     /// `SIGUSR1`: паніка — [`crate::send_panic`].
     Panic,
+    /// `SIGUSR2`: застосунок запустили ще раз — [`crate::send_show`].
+    Show,
 }
 
-const WATCHED: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGUSR1];
+const WATCHED: [libc::c_int; 5] = [
+    libc::SIGTERM,
+    libc::SIGINT,
+    libc::SIGHUP,
+    libc::SIGUSR1,
+    libc::SIGUSR2,
+];
 
 /// `signalfd`: стає читабельним, коли прийшов сигнал, — для `poll` у циклі ядра.
 #[derive(Debug)]
@@ -62,8 +70,11 @@ impl Signals {
                 // Перше поле `signalfd_siginfo` — номер сигналу, `u32`.
                 let [a, b, c, d, ..] = info;
                 let number = u32::from_ne_bytes([a, b, c, d]);
-                let panic = libc::c_int::try_from(number) == Ok(libc::SIGUSR1);
-                Ok(Some(if panic { Notice::Panic } else { Notice::Exit }))
+                Ok(Some(match libc::c_int::try_from(number) {
+                    Ok(libc::SIGUSR1) => Notice::Panic,
+                    Ok(libc::SIGUSR2) => Notice::Show,
+                    _ => Notice::Exit,
+                }))
             }
             Err(Errno::AGAIN) => Ok(None),
             Err(e) => Err(e.into()),

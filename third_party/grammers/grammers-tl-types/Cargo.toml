@@ -1,0 +1,27 @@
+[package]
+name = "grammers-tl-types"
+version = "0.12.0"
+authors = ["Lonami Exo <totufals@hotmail.com>"]
+description = "Types and functions of the Telegram API"
+license = "MIT OR Apache-2.0"
+repository = "https://codeberg.org/Lonami/grammers"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+grammers-tl-gen = { path = "../grammers-tl-gen" }
+grammers-tl-parser = { path = "../grammers-tl-parser" }
+
+[features]
+default = ["impl-debug", "impl-from-enum", "impl-from-type", "tl-api"]
+
+deserializable-functions = []
+impl-debug = []
+impl-from-enum = []
+impl-from-type = []
+tl-api = []
+tl-mtproto = []
+
+# Лінти — свої, а не робочого простору: код тут upstream, і правки під наш стиль ховали б справжні.
+[lints.rust]
+unsafe_code = "forbid"

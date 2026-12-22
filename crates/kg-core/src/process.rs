@@ -10,12 +10,13 @@ use kg_ipc::Status;
 use kg_platform_linux::{
     Ancestors, Child, DataDir, DataDirError, FULL_SANDBOX_ABI, HardenError, InstallStatus, Signals,
     UI_ENV_ALLOWED, bundle_install_status, harden_process, install_status, is_traced, landlock_abi,
-    reexec, send_panic,
+    reexec, send_panic, send_show,
 };
 use kg_secmem::{Arena, Backing, SecMemError};
-use kg_vault::{ARENA_CAPACITY, LinuxHost, Vault};
+use kg_vault::{ARENA_CAPACITY, Leftover, LinuxHost, Vault};
 
-use crate::daemon::{Daemon, End};
+use crate::daemon::{Daemon, End, Start};
+use crate::net;
 
 /// Арена: операції сховища й тіла кадрів із паролем.
 const ARENA: usize = ARENA_CAPACITY + 32 * 1024;
@@ -23,6 +24,12 @@ const ARENA: usize = ARENA_CAPACITY + 32 * 1024;
 /// Змінні, які ядро лишає собі, крім тих, що йдуть UI. Решти не бачить ніхто в процесі: OpenSSL
 /// бере з оточення конфіг, а з ним і чужу бібліотеку (`AUDIT.md` D36).
 const OWN_ENV: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME"];
+
+/// Що стирання лишило: новому образу від старого (`AUDIT.md` D62). На диск не записати — саме він
+/// і відмовив.
+const LEFTOVER: &str = "KG_LEFTOVER";
+const LEFT_STORE: &str = "store";
+const LEFT_HEADER: &str = "header";
 
 /// Чому ядро не запрацювало чи зупинилось.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +45,8 @@ pub(crate) enum Fatal {
     UiBuild,
     /// Потік сховища зник.
     Keeper,
+    /// Потік мережі зник.
+    Net,
     /// Помилка ОС; код `errno`.
     Os(i32),
 }
@@ -52,6 +61,7 @@ impl fmt::Display for Fatal {
             Self::Ui => f.write_str("the UI process does not start"),
             Self::UiBuild => f.write_str("the UI process is from another build"),
             Self::Keeper => f.write_str("the vault thread stopped"),
+            Self::Net => f.write_str("the network thread stopped"),
             Self::Os(code) => write!(f, "system error (errno {code})"),
         }
     }
@@ -83,7 +93,15 @@ pub fn run() -> ExitCode {
     let error = match start() {
         Ok((End::Exit, _)) => return ExitCode::SUCCESS,
         // Усе, що ядро тримало, вже стерто; решту — стеки, буфери бібліотек — лишає старий образ.
-        Ok((End::Restart, _killed)) => Fatal::from(reexec(clean_environment())),
+        Ok((End::Restart(left), _killed)) => {
+            let mut environment = clean_environment();
+            environment.extend(left.map(|left| (LEFTOVER.into(), leftover_name(left).into())));
+            reexec(environment).into()
+        }
+        // Уже працює, можливо у фоні: другий запуск — прохання показати вікно.
+        Err(Fatal::Data(DataDirError::AlreadyRunning)) if matches!(send_show(), Ok(true)) => {
+            return ExitCode::SUCCESS;
+        }
         Err(e) => e,
     };
     // Журналу ще немає, а користувач мусить дізнатись, чому вікна не буде. Тексту ОС, шляхів і
@@ -117,7 +135,12 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
         use rustix::process::{DumpableBehavior, set_dumpable_behavior};
         set_dumpable_behavior(DumpableBehavior::Dumpable)?;
     }
-    if std::env::vars_os().any(|(name, _)| !allowed(&name)) {
+    let left = std::env::var_os(LEFTOVER).and_then(|name| {
+        let known = [Leftover::Store, Leftover::Header];
+        known.into_iter().find(|left| name == leftover_name(*left))
+    });
+    let foreign = |name: &OsString| !allowed(name) && *name != LEFTOVER;
+    if std::env::vars_os().any(|(name, _)| foreign(&name)) {
         return Err(reexec(clean_environment()).into());
     }
     // Після `reexec` у списку процесів було б «exe».
@@ -125,20 +148,39 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
     // Сигнали — до потоків. Арена — теж, і до першої бази (`AUDIT.md` S11, S23).
     let signals = Signals::watch()?;
     let arena = Arena::new(ARENA).map_err(Fatal::Memory)?;
+    let keys = Arena::new(net::ARENA).map_err(Fatal::Memory)?;
     let data = DataDir::open().map_err(Fatal::Data)?;
     let ui = ui_program()?;
     let status = Status {
         replaceable: [install_status(), bundle_install_status(&ui)]
             .iter()
             .any(|s| *s != InstallStatus::Protected),
-        weaker_memory: arena.backing() != Backing::SecretMem,
+        weaker_memory: [&arena, &keys]
+            .iter()
+            .any(|arena| arena.backing() != Backing::SecretMem),
         shared_parent: data.ancestors() != Ancestors::Private,
         weaker_sandbox: landlock_abi().is_none_or(|abi| abi < FULL_SANDBOX_ABI),
         // Решту знає лише `Watch`.
         ..Status::default()
     };
     let vault = Vault::new(LinuxHost::new(data), arena.clone());
-    Daemon::new(signals, arena, vault, ui, status)?.run()
+    let start = Start {
+        signals,
+        arena,
+        keys,
+        vault,
+        program: ui,
+        status,
+        left,
+    };
+    Daemon::new(start)?.run()
+}
+
+const fn leftover_name(left: Leftover) -> &'static str {
+    match left {
+        Leftover::Store => LEFT_STORE,
+        Leftover::Header => LEFT_HEADER,
+    }
 }
 
 fn allowed(name: &std::ffi::OsStr) -> bool {
@@ -149,6 +191,7 @@ fn allowed(name: &std::ffi::OsStr) -> bool {
     UI_ENV_ALLOWED.iter().chain(OWN_ENV).any(|v| *v == name)
 }
 
+/// Без [`LEFTOVER`]: про залишок каже лише образ, що одразу після стирання.
 fn clean_environment() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
         .filter(|(name, _)| allowed(name))
@@ -182,8 +225,10 @@ pub(crate) mod dev {
     pub(crate) const BUS: &str = "KG_DEV_BUS";
     /// Хвилини бездіяльності — секундами.
     pub(crate) const HASTE: &str = "KG_DEV_HASTE";
+    /// Входити на тестові сервери Telegram.
+    pub(crate) const TEST_DC: &str = "KG_DEV_TEST_DC";
 
-    pub(crate) const VARIABLES: [&str; 6] = [DUMPABLE, UI, STUB, FAST, BUS, HASTE];
+    pub(crate) const VARIABLES: [&str; 7] = [DUMPABLE, UI, STUB, FAST, BUS, HASTE, TEST_DC];
 }
 
 #[cfg(test)]

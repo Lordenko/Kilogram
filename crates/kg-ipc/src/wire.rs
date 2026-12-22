@@ -63,6 +63,11 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Байти до кінця тіла.
+    pub(crate) fn rest(&mut self) -> &'a [u8] {
+        std::mem::take(&mut self.0)
+    }
+
     /// Рядок до кінця тіла. Він у повідомленні один і останній, тож довжина не потрібна.
     pub(crate) fn text(&mut self) -> Result<&'a str, WireError> {
         std::str::from_utf8(std::mem::take(&mut self.0)).map_err(|_| WireError::Text)

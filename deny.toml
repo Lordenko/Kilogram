@@ -54,6 +54,23 @@ wildcards = "deny"
 # Шляхові залежності всередині workspace не публікуються (publish = false), тож без версії — нормально.
 allow-wildcard-paths = true
 highlight = "all"
+# Чого у форку grammers не має бути (вердикт dep-auditor 22/12/2026, AUDIT.md D7): клієнт із власним
+# сховищем сесії, визначення системи, DNS повз систему, числа без сталого часу й стирання.
+deny = [
+    { crate = "grammers-client", reason = "сесію й кеш тримає kg-store" },
+    { crate = "libsql", reason = "друга SQLite, що писала б на диск відкрито" },
+    { crate = "os_info", reason = "що казати серверу про пристрій, вирішує ядро" },
+    { crate = "locate-locale", reason = "те саме" },
+    { crate = "hickory-resolver", reason = "адреси датацентрів — числами, без DNS" },
+    { crate = "glass_pumpkin", reason = "замість нього crypto-primes" },
+    { crate = "num-bigint", reason = "не за сталий час і без стирання: crypto-bigint" },
+    { crate = "serde_with", reason = "серіалізувала б ключ авторизації" },
+]
+
+# Журнал бібліотек у релізі вимкнено статично; ці фічі слали б його ще й у `log` (інваріант 8).
+[[bans.features]]
+crate = "tracing"
+deny = ["log", "log-always"]
 
 [sources]
 unknown-registry = "deny"

@@ -19,6 +19,7 @@
 перемкнути стіл, і на знімку опинилось би не те.
 """
 import argparse
+import concurrent.futures
 import json
 import os
 import pathlib
@@ -36,6 +37,9 @@ CLASS = "io.github.lordenko.kilogram"
 PASSWORD = "739104826517"
 NOTE = "58203917465029"
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {"enter": 36, "tab": 23, "space": 65}
+# Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопка QR-коду, блокування,
+# безпека й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
+LOCK, SECURITY, NOTE_FIELD = 2, 3, 4
 # Скільки поспіль байтів мітки вважати витоком.
 MARKS = [NOTE.encode(), PASSWORD.encode(), NOTE.encode("utf-16-le"), PASSWORD.encode("utf-16-le")]
 
@@ -208,8 +212,9 @@ def changed_files(since):
     """Файли домівки, змінені від початку перевірки, з міткою всередині."""
     places = [pathlib.Path.home() / p for p in (".cache", ".local/share", ".local/state", ".config")]
     places += [pathlib.Path(os.environ["XDG_RUNTIME_DIR"]), pathlib.Path("/tmp")]
-    hits, looked = [], 0
-    for place in places:
+
+    def look(place):
+        hits, looked = [], 0
         listed = subprocess.run(["find", place, "-xdev", "-type", "f", "-newermt", f"@{since}",
                                  "-size", "-64M", "-print0"], capture_output=True).stdout
         for name in filter(None, listed.split(b"\0")):
@@ -219,7 +224,12 @@ def changed_files(since):
                 continue
             looked += 1
             hits += [os.fsdecode(name) for m in MARKS if m in data]
-    return hits, looked
+        return hits, looked
+
+    # Чекаємо диска, а не процесора: у /tmp і ~/.cache бувають сотні тисяч файлів.
+    with concurrent.futures.ThreadPoolExecutor(len(places)) as pool:
+        found = list(pool.map(look, places))
+    return [hit for hits, _ in found for hit in hits], sum(looked for _, looked in found)
 
 
 def triggers(app, desktop):
@@ -234,7 +244,7 @@ def triggers(app, desktop):
         locker.wait(10)
     app.next_window()
     app.unlock()
-    app.focus("tab", "tab")
+    app.focus(*["tab"] * SECURITY)
     app.keys("enter")
     app.shot("7-security")
     # Шостий елемент: після п'яти варіантів часу — «блокувати, коли ви виходите з вікна».
@@ -265,6 +275,9 @@ def main():
     build = "релізна збірка" if release else "збірка розробника"
     print(build)
     leaked = []
+    # Спинений ззовні (`timeout`) теж мусить прибрати за собою: інакше вкладений композитор і
+    # сховище лишаються.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("СПИНЕНО"))
 
     def report(place, found):
         print(f"{place}:", found or "чисто")
@@ -291,13 +304,15 @@ def main():
         app.shot("2-session")
         if not release:
             assert not app.leaks(), "пароль у пам'яті ядра після створення"
-            app.focus("tab", "tab", "tab")
+            app.focus(*["tab"] * NOTE_FIELD)
             app.keys(*NOTE, "enter")
             app.shot("3-note")
+            # Далі фокус іде по колу, знову до поля телефону.
+            app.focus("tab")
         # Без цього «нічого не знайдено» нічого не доводило б.
         header = (shots / "data/kilogram/header").exists()
         assert header, "сховища немає"
-        app.focus("tab")
+        app.focus(*["tab"] * LOCK)
         app.keys("enter")
         app.next_window()
         app.shot("4-locked")
@@ -309,7 +324,7 @@ def main():
         app.shot("5-wrong")
         app.unlock()
         app.shot("5-warned")
-        app.focus("tab")
+        app.focus(*["tab"] * LOCK)
         app.keys("enter")
         app.next_window()
         app.unlock()

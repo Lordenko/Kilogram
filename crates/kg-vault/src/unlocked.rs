@@ -107,8 +107,8 @@ fn prefs() -> Result<Namespace, VaultError> {
     Namespace::new(KeyKind::PREFS, 0).ok_or(VaultError::Damaged)
 }
 
-fn plugin_space(id: u32) -> Result<Namespace, VaultError> {
-    Namespace::new(KeyKind::PLUGIN, id).ok_or(VaultError::Damaged)
+fn space(kind: KeyKind, id: u32) -> Result<Namespace, VaultError> {
+    Namespace::new(kind, id).ok_or(VaultError::Damaged)
 }
 
 impl<D: Device + Send + 'static> Unlocked<D> {
@@ -201,14 +201,40 @@ impl<D: Device + Send + 'static> Unlocked<D> {
         reserve.update_keys(&self.session, &self.arena, change)
     }
 
-    /// Новий простір імен плагіна зі своїм ключем. Id — випадковий: лічильник чи похідне від
-    /// плагіна видали б історію встановлень і самі плагіни (`AUDIT.md` S28).
+    /// Новий простір імен плагіна зі своїм ключем.
     ///
     /// # Errors
     /// Як [`update_keys`](Self::update_keys).
     pub fn add_plugin_space(&mut self, rng: &mut dyn Entropy) -> Result<Namespace, VaultError> {
+        self.add_space(KeyKind::PLUGIN, rng)
+    }
+
+    /// Новий простір акаунта Telegram: у ньому — ключ авторизації й дані входу. Свій ключ
+    /// простору дає вихід з акаунта криптографічним стиранням (інваріант 5).
+    ///
+    /// # Errors
+    /// Як [`update_keys`](Self::update_keys).
+    pub fn add_account_space(&mut self, rng: &mut dyn Entropy) -> Result<Namespace, VaultError> {
+        self.add_space(KeyKind::AUTH, rng)
+    }
+
+    /// Простори акаунтів, які є в профілі.
+    ///
+    /// # Errors
+    /// Як [`parts`](Self::parts).
+    pub fn account_spaces(&mut self) -> Result<Vec<Namespace>, VaultError> {
+        let (_, keys) = self.parts()?;
+        let ids = keys.ids(KeyKind::AUTH);
+        Ok(ids
+            .filter_map(|id| Namespace::new(KeyKind::AUTH, id))
+            .collect())
+    }
+
+    /// Id — випадковий: лічильник чи похідне від плагіна видали б історію встановлень і самі
+    /// плагіни, а від акаунта — ID Telegram (`AUDIT.md` S28).
+    fn add_space(&mut self, kind: KeyKind, rng: &mut dyn Entropy) -> Result<Namespace, VaultError> {
         // Рядки без ключа — слід обірваного видалення: їхній id теж зайнятий.
-        let orphans = self.own.db.namespace_ids(KeyKind::PLUGIN)?;
+        let orphans = self.own.db.namespace_ids(kind)?;
         let mut key = self.arena.array::<32>()?;
         rng.fill(key.expose_mut())?;
         self.update_keys(|keys| {
@@ -216,12 +242,12 @@ impl<D: Device + Send + 'static> Unlocked<D> {
                 let mut id = [0; 4];
                 rng.fill(&mut id)?;
                 let id = u32::from_le_bytes(id);
-                if !orphans.contains(&id) && keys.get(KeyKind::PLUGIN, id).is_none() {
+                if !orphans.contains(&id) && keys.get(kind, id).is_none() {
                     break id;
                 }
             };
-            keys.insert(KeyKind::PLUGIN, id, key.expose())?;
-            plugin_space(id)
+            keys.insert(kind, id, key.expose())?;
+            space(kind, id)
         })
     }
 
@@ -231,11 +257,23 @@ impl<D: Device + Send + 'static> Unlocked<D> {
     /// # Errors
     /// Як [`update_keys`](Self::update_keys); рядки без ключа прибирає повтор.
     pub fn remove_plugin_space(&mut self, id: u32) -> Result<(), VaultError> {
+        self.remove_space(space(KeyKind::PLUGIN, id)?)
+    }
+
+    /// Стирає простір акаунта так само, як [`remove_plugin_space`](Self::remove_plugin_space).
+    ///
+    /// # Errors
+    /// Як там.
+    pub fn remove_account_space(&mut self, id: u32) -> Result<(), VaultError> {
+        self.remove_space(space(KeyKind::AUTH, id)?)
+    }
+
+    fn remove_space(&mut self, ns: Namespace) -> Result<(), VaultError> {
         self.update_keys(|keys| {
-            keys.remove(KeyKind::PLUGIN, id);
+            keys.remove(ns.kind(), ns.id());
             Ok(())
         })?;
-        self.own.db.erase_namespace(plugin_space(id)?)?;
+        self.own.db.erase_namespace(ns)?;
         Ok(())
     }
 

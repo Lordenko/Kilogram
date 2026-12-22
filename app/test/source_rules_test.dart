@@ -19,6 +19,7 @@ const List<_Rule> _rules = <_Rule>[
     'поле вводу — лише через власний віджет: голе вчить клавіатуру й дає копіювати',
     except: <String>{
       'lib/src/widgets/password_field.dart',
+      'lib/src/widgets/entry_field.dart',
       'lib/src/dev/note_panel.dart',
     },
   ),

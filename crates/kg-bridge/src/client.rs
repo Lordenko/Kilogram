@@ -5,12 +5,16 @@ use std::os::unix::net::UnixStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use kg_ipc::{BUILD, Heap, LockPrefs, Receiver, Refusal, Status, Step, ToCore, ToUi};
+use kg_ipc::{
+    BUILD, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, Receiver, Refusal, Status,
+    Step, ToCore, ToUi,
+};
 use kg_platform_linux::claim_core_socket;
 
 use crate::api::{
-    FromCore, LockInfo, LockSettingsInfo, ProgressInfo, RefusedInfo, RefusedWhy, SessionInfo,
-    SetupInfo, WarningsInfo,
+    self, FromCore, LinkState, LockInfo, LockSettingsInfo, LoginInfo, LoginRefusedInfo,
+    LoginRefusedWhy, LoginStepKind, ProgressInfo, RefusedInfo, RefusedWhy, SessionInfo, SetupInfo,
+    WarningsInfo,
 };
 use crate::frb_generated::StreamSink;
 
@@ -73,6 +77,10 @@ const EMPTY: FromCore = FromCore {
     refused: None,
     lock_settings: None,
     warnings: None,
+    link: None,
+    login: None,
+    login_refused: None,
+    account: None,
     note: None,
 };
 
@@ -82,15 +90,27 @@ fn show(message: ToUi) -> FromCore {
         ToUi::Setup {
             min_chars,
             suggested,
+            header_left,
             sizes,
         } => {
             event.setup = Some(SetupInfo {
                 min_chars,
                 suggested,
                 sizes,
+                header_left,
             });
         }
-        ToUi::Locked { wait_ms } => event.lock = Some(LockInfo { wait_ms }),
+        ToUi::Locked {
+            wait_ms,
+            dead,
+            not_erased,
+        } => {
+            event.lock = Some(LockInfo {
+                wait_ms,
+                dead,
+                not_erased,
+            });
+        }
         ToUi::Session {
             failed_before,
             erase_after_lost,
@@ -113,6 +133,15 @@ fn show(message: ToUi) -> FromCore {
         }
         ToUi::LockSettings(prefs) => event.lock_settings = Some(lock_settings(prefs)),
         ToUi::Status(status) => event.warnings = Some(warnings(status)),
+        ToUi::Link(link) => event.link = Some(link_state(link)),
+        ToUi::Login(step) => event.login = Some(login(step)),
+        ToUi::LoginRefused { why, wait } => {
+            event.login_refused = Some(LoginRefusedInfo {
+                why: login_refused(why),
+                wait,
+            });
+        }
+        ToUi::Account(name) => event.account = Some(name),
         #[cfg(feature = "dev")]
         ToUi::Note(text) => event.note = Some(text),
     }
@@ -136,6 +165,81 @@ const fn warnings(status: Status) -> WarningsInfo {
         weaker_sandbox: status.weaker_sandbox,
         lock_unseen: status.lock_unseen,
         sleep_unheld: status.sleep_unheld,
+        keeps_old: status.keeps_old,
+    }
+}
+
+const fn link_state(link: Link) -> LinkState {
+    match link {
+        Link::Off => LinkState::Off,
+        Link::Connecting => LinkState::Connecting,
+        Link::Online => LinkState::Online,
+    }
+}
+
+fn login(step: LoginStep) -> LoginInfo {
+    let mut info = LoginInfo {
+        step: LoginStepKind::Phone,
+        qr_side: 0,
+        qr_modules: Vec::new(),
+        via: api::CodeVia::App,
+        digits: 0,
+        resend_after: None,
+        hint: String::new(),
+    };
+    match step {
+        LoginStep::Phone => {}
+        LoginStep::Qr { side, modules } => {
+            info.step = LoginStepKind::Qr;
+            info.qr_side = side;
+            info.qr_modules = modules;
+        }
+        LoginStep::Code {
+            via,
+            digits,
+            resend_after,
+            hint,
+        } => {
+            info.step = LoginStepKind::Code;
+            info.via = code_via(via);
+            info.digits = digits;
+            info.resend_after = (resend_after != u32::MAX).then_some(resend_after);
+            info.hint = hint;
+        }
+        LoginStep::Password { hint } => {
+            info.step = LoginStepKind::Password;
+            info.hint = hint;
+        }
+    }
+    info
+}
+
+const fn code_via(via: CodeVia) -> api::CodeVia {
+    match via {
+        CodeVia::App => api::CodeVia::App,
+        CodeVia::Sms => api::CodeVia::Sms,
+        CodeVia::Call => api::CodeVia::Call,
+        CodeVia::MissedCall => api::CodeVia::MissedCall,
+        CodeVia::Email => api::CodeVia::Email,
+        CodeVia::Fragment => api::CodeVia::Fragment,
+        CodeVia::Words => api::CodeVia::Words,
+    }
+}
+
+const fn login_refused(why: LoginRefusal) -> LoginRefusedWhy {
+    match why {
+        LoginRefusal::Phone => LoginRefusedWhy::Phone,
+        LoginRefusal::Banned => LoginRefusedWhy::Banned,
+        LoginRefusal::Code => LoginRefusedWhy::Code,
+        LoginRefusal::CodeExpired => LoginRefusedWhy::CodeExpired,
+        LoginRefusal::Password => LoginRefusedWhy::Password,
+        LoginRefusal::TooMany => LoginRefusedWhy::TooMany,
+        LoginRefusal::NoAccount => LoginRefusedWhy::NoAccount,
+        LoginRefusal::OfficialOnly => LoginRefusedWhy::OfficialOnly,
+        LoginRefusal::Offline => LoginRefusedWhy::Offline,
+        LoginRefusal::SignedOut => LoginRefusedWhy::SignedOut,
+        LoginRefusal::NoApiId => LoginRefusedWhy::NoApiId,
+        LoginRefusal::Failed => LoginRefusedWhy::Failed,
     }
 }
 

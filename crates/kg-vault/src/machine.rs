@@ -166,9 +166,23 @@ pub enum Event {
     /// Закриття триває надто довго: диск завис, а ключі живі.
     Stuck,
     /// [`crate::Vault::erase_all`] стер усе.
-    Erased,
+    Erased {
+        /// Старий заголовок видалено, але не затерто ([`crate::Erased::header_wiped`]).
+        header_left: bool,
+    },
     /// Щось лишилось.
     EraseFailed,
+    /// Людина просить стерти сховище, заголовок якого не читається: пароля до нього вже не буде.
+    StartOver,
+}
+
+/// Що стирання лишило по собі (`AUDIT.md` D62).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Leftover {
+    /// Сховище: стерти не вдалося й удруге.
+    Store,
+    /// Лише копія старого заголовка на диску.
+    Header,
 }
 
 // Стан, подія чи дія в журналі сказали б, що пароль був примусом чи прихованим (`AUDIT.md` S20).
@@ -182,7 +196,7 @@ macro_rules! opaque_debug {
     )*};
 }
 
-opaque_debug!(Found, Event, Action, Machine);
+opaque_debug!(Found, Event, Action, Leftover, Machine);
 
 const PANIC: Event = Event::Lock(LockTrigger::Panic);
 
@@ -203,6 +217,9 @@ pub enum Action {
     StopCalls,
     /// Закрити з'єднання.
     StopNetwork,
+    /// Лишитись на зв'язку, але без постійного ключа авторизації: лише тимчасовий, на 48 годин
+    /// (рішення власника 22/12/2026).
+    HoldNetwork,
     /// Серверні дії примусу ([`crate::Opened::server`]) ключами, що лишились онлайн, — з
     /// коротким таймаутом. Інших ключів основного профілю вже немає.
     RunServer,
@@ -217,6 +234,9 @@ pub enum Action {
     DropStore,
     /// [`crate::Vault::erase_all`].
     EraseAll,
+    /// Сказати на наступному екрані, що стерто не все. Після примусу такого не буває: напис
+    /// видав би його.
+    Tell(Leftover),
     /// Запустити ядро наново (`execve`): те, чого не стерли бібліотеки, лишається старому образу.
     Restart,
 }
@@ -253,6 +273,8 @@ enum State {
     },
     Erasing {
         retried: bool,
+        /// Стирає примус: про невдачу — ні слова (інваріант 6).
+        quiet: bool,
     },
     /// Чекає на перезапуск; нічого вже не слухає.
     Restarting,
@@ -331,7 +353,7 @@ impl Machine {
                 panic_erases,
                 retried,
             } => locking(end, panic_erases, retried, event),
-            State::Erasing { retried } => erasing(retried, event),
+            State::Erasing { retried, quiet } => erasing(retried, quiet, event),
             State::Restarting => return Vec::new(),
         }
         .unwrap_or((self.0, Vec::new()));
@@ -364,12 +386,23 @@ fn locked(held: Held, event: Event) -> Step {
             Vec::new(),
         )),
         PANIC if held.online => Some(leave(panic_end(held.panic_erases))),
+        Event::StartOver => Some(leave(End::Erase)),
         _ => None,
     }
 }
 
 const fn panic_end(erases: bool) -> End {
     if erases { End::Erase } else { End::Strict }
+}
+
+/// Стирання, якого вимагав примус.
+fn erase_quietly() -> (State, Vec<Action>) {
+    let (_, actions) = leave(End::Erase);
+    let next = State::Erasing {
+        retried: false,
+        quiet: true,
+    };
+    (next, actions)
 }
 
 /// З місця, де профіль уже закрито, — у суворий режим чи до стирання.
@@ -389,7 +422,7 @@ fn opening(from: Option<Held>, found: Option<Found>, then: Option<End>, event: E
         Event::CheckFailed { erase: true } => leave(End::Erase),
         Event::CheckFailed { erase: false } => back(),
         // Примус не доробив свого — доробити, а не показувати екран блокування.
-        Event::OpenFailed if found == Some(Found::Duress) => leave(End::Erase),
+        Event::OpenFailed if found == Some(Found::Duress) => erase_quietly(),
         Event::OpenFailed => back(),
         // Будь-який знайдений профіль відкривається, навіть якщо тим часом прийшов тригер, і тоді
         // одразу блокується. Примус мусить виконатись, а якби звичайний пароль тихо скасовувався,
@@ -430,12 +463,11 @@ fn opening(from: Option<Held>, found: Option<Found>, then: Option<End>, event: E
             }
         }
         Event::Gone { erase_failed } => {
-            let end = if erase_failed {
-                End::Erase
+            let (state, mut actions) = if erase_failed {
+                erase_quietly()
             } else {
-                End::Strict
+                leave(End::Strict)
             };
-            let (state, mut actions) = leave(end);
             if online {
                 actions.insert(0, Action::RunServer);
             }
@@ -467,7 +499,7 @@ const fn end_of(mode: LockMode) -> End {
 
 fn begin_lock(end: End, panic_erases: bool) -> (State, Vec<Action>) {
     let mut actions = if end == End::Online {
-        vec![Action::KillUi, Action::StopPlugins]
+        vec![Action::KillUi, Action::StopPlugins, Action::HoldNetwork]
     } else {
         STRICT.to_vec()
     };
@@ -557,22 +589,34 @@ fn after_close(end: End, mut actions: Vec<Action>) -> (State, Vec<Action>) {
     actions.push(Action::WipeOnline);
     if end == End::Erase {
         actions.push(Action::EraseAll);
-        (State::Erasing { retried: false }, actions)
+        let next = State::Erasing {
+            retried: false,
+            quiet: false,
+        };
+        (next, actions)
     } else {
         actions.push(Action::Restart);
         (State::Restarting, actions)
     }
 }
 
-fn erasing(retried: bool, event: Event) -> Step {
-    match event {
+fn erasing(retried: bool, quiet: bool, event: Event) -> Step {
+    let left = match event {
         Event::EraseFailed if !retried => {
-            Some((State::Erasing { retried: true }, vec![Action::EraseAll]))
+            let next = State::Erasing {
+                retried: true,
+                quiet,
+            };
+            return Some((next, vec![Action::EraseAll]));
         }
         // Не стерлось і вдруге — перезапуск однаково: пам'ять чиста, а решту стереже пароль.
-        Event::Erased | Event::EraseFailed => Some((State::Restarting, vec![Action::Restart])),
-        _ => None,
-    }
+        Event::EraseFailed => Some(Leftover::Store),
+        Event::Erased { header_left } => header_left.then_some(Leftover::Header),
+        _ => return None,
+    };
+    let tell = left.filter(|_| !quiet).map(Action::Tell);
+    let actions = tell.into_iter().chain([Action::Restart]).collect();
+    Some((State::Restarting, actions))
 }
 
 #[cfg(test)]
@@ -601,12 +645,17 @@ mod tests {
 
     #[test]
     fn unlock_and_online_lock() {
-        use Action::{CloseStore, KillUi, Open, StartLockScreen, StartUi, StopPlugins};
+        use Action::{
+            CloseStore, HoldNetwork, KillUi, Open, StartLockScreen, StartUi, StopPlugins,
+        };
         let open = [Event::Password, PASS, Event::Opened(ONLINE)];
         assert_eq!(last(true, &open[..2]), [Open]);
         assert_eq!(last(true, &open), [KillUi, StartUi]);
         let lock = [open[0], open[1], open[2], LOCK, Event::Closed];
-        assert_eq!(last(true, &lock[..4]), [KillUi, StopPlugins, CloseStore]);
+        assert_eq!(
+            last(true, &lock[..4]),
+            [KillUi, StopPlugins, HoldNetwork, CloseStore]
+        );
         assert_eq!(last(true, &lock), [StartLockScreen]);
     }
 
@@ -662,7 +711,7 @@ mod tests {
         }
         let _ = machine.on(Event::Closed);
         assert!(!machine.awaits_password() && !machine.is_settled());
-        let _ = machine.on(Event::Erased);
+        let _ = machine.on(Event::Erased { header_left: false });
         assert!(!machine.awaits_password() && machine.is_settled());
     }
 
@@ -788,7 +837,10 @@ mod tests {
         let twice = [&erase[..], &[Event::EraseFailed]].concat();
         assert_eq!(last(true, &twice), [Action::EraseAll]);
         let given_up = [&twice[..], &[Event::EraseFailed]].concat();
-        assert_eq!(last(true, &given_up), [Action::Restart]);
+        assert_eq!(
+            last(true, &given_up),
+            [Action::Tell(Leftover::Store), Action::Restart]
+        );
         let gone = [
             Event::Password,
             DURESS,
@@ -797,6 +849,25 @@ mod tests {
             },
         ];
         assert_eq!(last(true, &gone).last(), Some(&Action::Restart));
+    }
+
+    /// Про невдале стирання людина дізнається (`AUDIT.md` D62), але примус себе не видає.
+    #[test]
+    fn leftovers_are_told_unless_it_was_duress() {
+        let left = Event::Erased { header_left: true };
+        let told = [Action::Tell(Leftover::Header), Action::Restart];
+        let limit = [Event::Password, Event::CheckFailed { erase: true }];
+        assert_eq!(last(true, &[&limit[..], &[left]].concat()), told);
+        assert_eq!(last(true, &[Event::StartOver, left]), told);
+        for duress in [
+            [Event::Password, DURESS, Event::OpenFailed],
+            [Event::Password, DURESS, Event::Gone { erase_failed: true }],
+        ] {
+            let erased = [&duress[..], &[left]].concat();
+            assert_eq!(last(true, &erased), [Action::Restart]);
+            let failed = [&duress[..], &[Event::EraseFailed, Event::EraseFailed]].concat();
+            assert_eq!(last(true, &failed), [Action::Restart]);
+        }
     }
 
     #[test]
@@ -845,7 +916,7 @@ mod tests {
     /// екрані немає, а відкритий профіль закривають раніше, ніж стирають чи перезапускають.
     #[test]
     fn no_sequence_leaves_data_open() {
-        const EVENTS: [Event; 14] = [
+        const EVENTS: [Event; 15] = [
             Event::Password,
             FAIL,
             Event::CheckFailed { erase: true },
@@ -860,6 +931,7 @@ mod tests {
             Event::Closed,
             Event::StillOpen,
             Event::EraseFailed,
+            Event::StartOver,
         ];
         // (машина, UI з даними живе, профіль у ядрі відкритий, номери подій)
         let mut layer = vec![(Machine::new(true).0, false, false, Vec::new())];

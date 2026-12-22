@@ -17,6 +17,13 @@ start = "2026-06-08"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
 
+[[trusted.aes]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/block-ciphers"
+start = "2026-04-10"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
 [[trusted.anyhow]]
 criteria = "safe-to-deploy"
 user-id = 3618 # David Tolnay (dtolnay)
@@ -38,12 +45,26 @@ start = "2019-02-22"
 end = "2027-12-10"
 notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
+[[trusted.autocfg]]
+criteria = "safe-to-deploy"
+user-id = 539 # Josh Stone (cuviper)
+start = "2019-05-22"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
 [[trusted.backtrace]]
 criteria = "safe-to-deploy"
 user-id = 55123 # rust-lang-owner
 start = "2025-05-06"
 end = "2027-12-10"
 notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.base16ct]]
+criteria = "safe-to-deploy"
+user-id = 267 # Tony Arcieri (tarcieri)
+start = "2022-01-13"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
 
 [[trusted.base64ct]]
 criteria = "safe-to-deploy"
@@ -73,6 +94,13 @@ start = "2019-06-09"
 end = "2027-12-10"
 notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
+[[trusted.bytes]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2021-01-11"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
 [[trusted.cc]]
 criteria = "safe-to-deploy"
 trusted-publisher = "github:rust-lang/cc-rs"
@@ -101,6 +129,13 @@ start = "2026-04-02"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
 
+[[trusted.cpubits]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/utils"
+start = "2026-04-28"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
 [[trusted.crossbeam-deque]]
 criteria = "safe-to-deploy"
 user-id = 33035 # Taiki Endo (taiki-e)
@@ -122,6 +157,13 @@ start = "2020-10-12"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
 
+[[trusted.crypto-bigint]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/crypto-bigint"
+start = "2026-02-12"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
 [[trusted.crypto-common]]
 criteria = "safe-to-deploy"
 user-id = 5059 # Artyom Pavlov (newpavlov)
@@ -135,6 +177,13 @@ trusted-publisher = "github:RustCrypto/traits"
 start = "2026-02-04"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.ctr]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/block-modes"
+start = "2026-02-27"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
 
 [[trusted.ctutils]]
 criteria = "safe-to-deploy"
@@ -247,6 +296,13 @@ start = "2019-07-07"
 end = "2027-12-10"
 notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
+[[trusted.mio]]
+criteria = "safe-to-deploy"
+user-id = 6025 # Thomas de Zeeuw (Thomasdezeeuw)
+start = "2019-12-17"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
 [[trusted.object]]
 criteria = "safe-to-deploy"
 user-id = 4415 # Philip Craig (philipc)
@@ -317,6 +373,41 @@ start = "2019-07-08"
 end = "2027-12-10"
 notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
+[[trusted.serde]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-03-01"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
+[[trusted.serde_core]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2025-09-13"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
+[[trusted.serde_derive]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-03-01"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
+[[trusted.serdect]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/formats"
+start = "2026-05-04"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
+[[trusted.sha1]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/hashes"
+start = "2026-03-27"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
 [[trusted.sha2]]
 criteria = "safe-to-deploy"
 trusted-publisher = "github:RustCrypto/hashes"
@@ -330,6 +421,13 @@ user-id = 6741 # Alice Ryhl (Darksonn)
 start = "2021-10-13"
 end = "2027-12-10"
 notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.socket2]]
+criteria = "safe-to-deploy"
+user-id = 6025 # Thomas de Zeeuw (Thomasdezeeuw)
+start = "2020-09-09"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
 
 [[trusted.syn]]
 criteria = "safe-to-deploy"
@@ -359,6 +457,13 @@ start = "2020-12-25"
 end = "2027-12-10"
 notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
+[[trusted.tokio-macros]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2020-10-26"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
+
 [[trusted.unicode-ident]]
 criteria = "safe-to-deploy"
 user-id = 3618 # David Tolnay (dtolnay)
@@ -372,6 +477,13 @@ trusted-publisher = "github:RustCrypto/traits"
 start = "2026-02-27"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.wasi]]
+criteria = "safe-to-deploy"
+user-id = 1 # Alex Crichton (alexcrichton)
+start = "2020-06-03"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: форк grammers, вердикт dep-auditor 22/12/2026 (AUDIT.md D26)"
 
 [[trusted.wasm-bindgen]]
 criteria = "safe-to-deploy"

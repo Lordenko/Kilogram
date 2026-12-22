@@ -125,7 +125,8 @@ def check(base, desktop, method):
         app.shot("1-password")
         method.wtype("-k", "Return")
         app.next_window(40)
-        method.wtype("-k", "Tab")
+        for _ in range(live.LOCK):
+            method.wtype("-k", "Tab")
         method.wtype("-k", "Return")
         app.next_window()
         password("розблокування")
@@ -138,7 +139,7 @@ def check(base, desktop, method):
 
         method.start()
         since = len(log())
-        for _ in range(3):
+        for _ in range(live.NOTE_FIELD):
             method.wtype("-k", "Tab")
         method.wtype("-d", "40", "nihao")
         app.shot("3-preedit")

@@ -1,5 +1,5 @@
-//! Значення просторів імен v1 (`ARCHITECTURE.md` §5): налаштування, дизайни й дані плагінів —
-//! по рядку `ns_kv` основної бази на кожне ім'я.
+//! Значення просторів імен v1 (`ARCHITECTURE.md` §5): налаштування, дизайни, дані плагінів
+//! й акаунти — по рядку `ns_kv` основної бази на кожне ім'я.
 //!
 //! - Ключ простору `K_ns` — запис keyring (вид, id). З нього на час виклику:
 //!   K_seal = HKDF-Expand(K_ns, `kg/ns-seal/v1` ‖ вид u16 LE ‖ id u32 LE) і
@@ -45,8 +45,8 @@ const OVERHEAD: usize = 1 + NONCE_LEN + TAG_LEN;
 const AAD_LEN: usize = 1 + 6 + NS_NAME_TAG_LEN;
 const _: () = assert!(MAX_PLAIN + OVERHEAD == NS_MAX_SEALED_LEN);
 
-/// Простір імен: вид ключа keyring і id. Лише налаштування, плагіни й дизайни — ключі бази,
-/// акаунтів і резерву простором не стають.
+/// Простір імен: вид ключа keyring і id. Лише акаунти, налаштування, плагіни й дизайни — ключі
+/// бази, скриньки й резерву простором не стають.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Namespace {
     kind: KeyKind,
@@ -65,7 +65,8 @@ impl Namespace {
     #[must_use]
     pub const fn new(kind: KeyKind, id: u32) -> Option<Self> {
         let code = kind.code();
-        if code == KeyKind::PREFS.code()
+        if code == KeyKind::AUTH.code()
+            || code == KeyKind::PREFS.code()
             || code == KeyKind::PLUGIN.code()
             || code == KeyKind::DESIGNS.code()
         {
