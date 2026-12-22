@@ -8,9 +8,10 @@ use grammers_crypto::AuthKey;
 use grammers_tl_types::{Deserializable, Identifiable, Serializable, enums, functions, types};
 
 use crate::files::{Files, HOME, Media};
+use crate::friend::Friend;
 use crate::say;
 
-const ME: i64 = 7;
+pub const ME: i64 = 7;
 /// Каналам передує `-100`, як у Bot API: так їх зве й ядро.
 const CHANNELS: i64 = -1_000_000_000_000;
 /// Код входу; решту сервер відхиляє.
@@ -93,11 +94,13 @@ pub struct World {
     /// Випадкове число надісланого → чат і номер.
     randoms: HashMap<i64, (i64, i32)>,
     refusals: VecDeque<(String, Refusal)>,
+    /// Секретний чат; `None` — на машині немає заблокованої пам'яті.
+    friend: Option<Friend>,
     muted: bool,
     too_long: bool,
 }
 
-fn now() -> i32 {
+pub fn now() -> i32 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     i32::try_from(now.map_or(0, |now| now.as_secs())).unwrap_or(i32::MAX)
 }
@@ -194,6 +197,7 @@ impl World {
             common: Flow::default(),
             randoms: HashMap::new(),
             refusals: VecDeque::new(),
+            friend: Friend::new(),
             muted: false,
             too_long: false,
         };
@@ -332,6 +336,20 @@ impl World {
                 self.push_last(chat, true);
             }
             "expire" => self.files.expire(),
+            // Тут перше слово — ще не номер чату.
+            "whisper" | "whisper-miss" => {
+                let text = line.split_once(' ')?.1;
+                let friend = self.friend.as_mut()?;
+                let updates = friend.whisper(text)?;
+                say(&format!("whispered {}", friend.qts));
+                if command == "whisper" {
+                    self.push_updates(updates);
+                }
+            }
+            "invite" => {
+                let update = self.friend.as_mut()?.invite(first.parse().ok()?)?;
+                self.push_updates(vec![update]);
+            }
             "edit" => {
                 let (id, text) = rest.split_once(' ')?;
                 let id = id.parse().ok()?;
@@ -381,11 +399,17 @@ impl World {
         self.links.retain(|link| link.send(push()).is_ok());
     }
 
+    fn push_updates(&mut self, updates: Vec<enums::Update>) {
+        if !updates.is_empty() {
+            let body = self.updates(updates).to_bytes();
+            self.push(&|| Push::Updates(body.clone()));
+        }
+    }
+
     /// Каже ядру про останню подію в потоці цього чату.
     fn push_last(&mut self, chat: i64, aloud: bool) {
         if let Some(update) = self.last_update(chat).filter(|_| aloud) {
-            let body = self.updates(vec![update]).to_bytes();
-            self.push(&|| Push::Updates(body.clone()));
+            self.push_updates(vec![update]);
         }
     }
 
@@ -924,13 +948,61 @@ impl World {
             say(if request.offline { "offline" } else { "online" });
             Some(true.to_bytes())
         });
+        self.secret(body)
+    }
+
+    /// Секретний чат: сервер лише переносить.
+    fn secret(&mut self, body: &[u8]) -> Option<(&'static str, Answer)> {
+        let sent = |done: Option<()>| {
+            let sent = types::messages::SentEncryptedMessage { date: now() };
+            let sent = enums::messages::SentEncryptedMessage::Message(sent).to_bytes();
+            done.map_or_else(|| refuse(400, "CHAT_ID_INVALID"), |()| Ok(sent))
+        };
+        let invalid = || refuse(400, "ENCRYPTION_ID_INVALID");
+        if let Some(request) = parse::<functions::messages::GetDhConfig>(body) {
+            return Some(("group", Ok(Friend::config(&request))));
+        }
+        let friend = self.friend.as_mut()?;
+        if let Some(request) = parse::<functions::messages::RequestEncryption>(body) {
+            let asked = friend.asked(request.random_id, &request.g_a);
+            let answer = asked.map(|(answer, update)| {
+                self.push_updates(vec![update]);
+                Ok(answer)
+            });
+            return Some(("start", answer.unwrap_or_else(invalid)));
+        }
+        if let Some(request) = parse::<functions::messages::AcceptEncryption>(body) {
+            let enums::InputEncryptedChat::Chat(peer) = &request.peer;
+            let done = friend.accepted(peer.chat_id, &request.g_b, request.key_fingerprint);
+            return Some(("accept", done.map_or_else(invalid, Ok)));
+        }
+        if let Some(request) = parse::<functions::messages::SendEncrypted>(body) {
+            let updates = friend.heard(&request.data);
+            return Some(("whisper", sent(updates.map(|u| self.push_updates(u)))));
+        }
+        if let Some(request) = parse::<functions::messages::SendEncryptedService>(body) {
+            let updates = friend.heard(&request.data);
+            return Some(("whisper", sent(updates.map(|u| self.push_updates(u)))));
+        }
+        if let Some(request) = parse::<functions::messages::ReceivedQueue>(body) {
+            friend.received(request.max_qts);
+            return Some(("received", Ok(Vec::<i64>::new().to_bytes())));
+        }
+        if parse::<functions::messages::ReadEncryptedHistory>(body).is_some() {
+            say("secret-read");
+            return Some(("read", Ok(true.to_bytes())));
+        }
+        if parse::<functions::messages::DiscardEncryption>(body).is_some() {
+            say("secret-closed");
+            return Some(("discard", Ok(true.to_bytes())));
+        }
         None
     }
 
     fn state(&self) -> enums::updates::State {
         types::updates::State {
             pts: self.common.pts(),
-            qts: 1,
+            qts: self.friend.as_ref().map_or(1, |friend| friend.qts),
             date: now(),
             seq: 1,
             unread_count: 0,
@@ -960,7 +1032,10 @@ impl World {
             })
         };
         let late: Vec<enums::Update> = self.chats.iter().filter_map(late).collect();
-        if events.is_empty() && late.is_empty() {
+        let friend = self.friend.as_ref();
+        let (mail, news) =
+            friend.map_or_else(Default::default, |f| f.since(request.qts, request.date));
+        if events.is_empty() && late.is_empty() && mail.is_empty() && news.is_empty() {
             let nothing = types::updates::DifferenceEmpty {
                 date: now(),
                 seq: 1,
@@ -969,10 +1044,11 @@ impl World {
         }
         let (new_messages, mut other_updates) = self.split(&events, request.pts);
         other_updates.extend(late);
+        other_updates.extend(news);
         let difference = types::updates::Difference {
             topics: None,
             new_messages,
-            new_encrypted_messages: Vec::new(),
+            new_encrypted_messages: mail,
             other_updates,
             chats: self.groups(),
             users: self.users(),

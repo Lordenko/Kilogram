@@ -6,6 +6,7 @@ mod fake_logind;
 #[path = "../../../kg-platform-linux/tests/support/fake_portal.rs"]
 mod fake_portal;
 mod files;
+mod secret;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -354,7 +355,7 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 10] = [
+    let scenarios: [(&str, Scenario); 11] = [
         ("session", session),
         ("duress", duress),
         ("leftover", leftover),
@@ -365,6 +366,7 @@ pub fn main() {
         ("triggers", triggers),
         ("chats", chats::run),
         ("files", files::run),
+        ("secret", secret::run),
     ];
     // Один сценарій — поки його правиш: `KG_LIVE_ONLY=chats`.
     let only = std::env::var("KG_LIVE_ONLY").ok();
@@ -384,7 +386,7 @@ pub fn main() {
         })
     });
     let passed = running.map(|thread| thread.join().unwrap());
-    assert_eq!(passed, [true; 10]);
+    assert_eq!(passed, [true; 11]);
 }
 
 /// Сховище з паролем-примусом і без резервного профілю.

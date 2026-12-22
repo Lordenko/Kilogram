@@ -12,6 +12,7 @@ use kg_crypto::{
 use kg_ipc::{FileTrouble, Refusal};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
+use kg_store::chats::{Change, SyncState};
 use kg_store::{ContainerError, DeviceError, FileDevice, StoreError};
 use kg_vault::{
     Checked, Found, HostError, LinuxHost, LockSettings, NewPassword, Opened, Password,
@@ -36,7 +37,12 @@ pub(crate) enum Task {
     Check(Password),
     /// Відкрити те, що знайшла остання перевірка.
     Open,
-    Close,
+    /// `true` — ядро лишається на зв'язку: лишити щілину, куди класти листи секретних чатів.
+    Close(bool),
+    /// Листи, що прийшли до заблокованого ядра: у скриньку.
+    Letters(Vec<kg_store::Letter>),
+    /// Класти в скриньку більше нікому.
+    ShutSlit,
     /// Кинути профіль, що не закривається.
     Abandon,
     EraseAll,
@@ -106,7 +112,10 @@ pub(crate) enum Report {
     Stale,
     /// `None` — не записано, діють попередні.
     Settings(Option<LockSettings>),
-    Closed,
+    /// Є щілина для листів — то `qts` і час, до яких усе вже в базі.
+    Closed(Option<(i32, i32)>),
+    /// Чи листи з [`Task::Letters`] переживуть збій живлення. `false` — щілини вже немає.
+    Letters(bool),
     StillOpen,
     /// Стерто; `header_left` — старий заголовок міг лишитись на диску.
     Erased {
@@ -363,7 +372,12 @@ impl Worker {
                 },
             },
             Task::Open => self.open(),
-            Task::Close => self.close(),
+            Task::Close(online) => self.close(online),
+            Task::Letters(letters) => Report::Letters(self.vault.put_letters(&letters).is_ok()),
+            Task::ShutSlit => {
+                self.vault.close_slit();
+                return None;
+            }
             Task::Abandon => {
                 self.forget_chats();
                 self.profile = None;
@@ -513,8 +527,42 @@ impl Worker {
         // Одноразове жило лише в пам'яті попереднього розблокування.
         let _ = self.profile.as_mut()?.chats(space).fail_lost();
         self.chats = Some((space, Book::new(self.keys.clone())));
+        self.read_inbox();
         self.expires = Some(Instant::now());
         self.follow(Duration::ZERO)
+    }
+
+    /// Листи, що прийшли, поки профіль було заблоковано: у базу, а тоді — геть зі скриньки. Не
+    /// вдалось — прибираємо однаково: загублене протокол секретних чатів попросить у співрозмовника
+    /// ще раз, а старі листи під новими лише плутали б.
+    fn read_inbox(&mut self) {
+        let Some((profile, (space, book))) = self.profile.as_mut().zip(self.chats.as_mut()) else {
+            return;
+        };
+        // Немає місця — немає скриньки: листи чекатимуть на сервері.
+        if !matches!(profile.make_inbox(*space, &mut OsEntropy), Ok(true)) {
+            return;
+        }
+        let Ok((letters, used)) = profile.letters(*space) else {
+            return;
+        };
+        if used == 0 {
+            return;
+        }
+        let mut chats = profile.chats(*space);
+        if let Ok(Some(state)) = chats.sync_state() {
+            // Уже в базі: живлення зникло між записом і прибиранням скриньки.
+            let new = letters
+                .into_iter()
+                .filter(|l| l.qts == 0 || l.qts > state.qts);
+            let new: Vec<_> = new.collect();
+            let qts = new.iter().map(|l| l.qts).fold(state.qts, i32::max);
+            // Час лишається старим: про все, що не має номера, сервер скаже сам.
+            let mut changes = vec![Change::State(SyncState { qts, ..state })];
+            changes.extend(new.into_iter().map(|l| Change::Secret(l.news)));
+            let _ = book.apply(&mut chats, &changes, now());
+        }
+        let _ = profile.empty_inbox(*space, used, &mut OsEntropy);
     }
 
     fn follow(&mut self, pause: Duration) -> Option<Follow> {
@@ -672,20 +720,31 @@ impl Worker {
         })
     }
 
-    fn close(&mut self) -> Report {
+    fn close(&mut self, online: bool) -> Report {
+        let space = self.chats.as_ref().map(|(space, _)| *space);
         self.forget_chats();
-        let Some(profile) = self.profile.take() else {
-            return Report::Closed;
+        let Some(mut profile) = self.profile.take() else {
+            return Report::Closed(None);
         };
-        match profile.lock() {
-            Ok(()) => Report::Closed,
+        let space = space.filter(|_| online);
+        // До першої синхронізації листів ще не було, і рахувати їх нема від чого.
+        let place = space.and_then(|space| profile.chats(space).sync_state().ok().flatten());
+        let slit = space.filter(|_| place.is_some());
+        match self
+            .vault
+            .lock(profile, slit.map(|space| (space, &self.keys)))
+        {
+            Ok(()) => {
+                let place = place.filter(|_| self.vault.has_slit());
+                Report::Closed(place.map(|state| (state.qts, state.date)))
+            }
             Err(e) => match e.still_open {
                 Some(profile) => {
                     self.profile = Some(*profile);
                     Report::StillOpen
                 }
                 // Ключів уже немає, а незлитий журнал доробить наступне відкриття.
-                None => Report::Closed,
+                None => Report::Closed(None),
             },
         }
     }

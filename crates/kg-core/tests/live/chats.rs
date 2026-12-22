@@ -106,6 +106,15 @@ fn part(session: &mut Stub) -> (Vec<(i64, i64, String, String)>, String) {
     }
 }
 
+/// Вхід вигаданим акаунтом.
+pub fn log_in(session: &mut Stub) {
+    session.wait_for(&["login phone"], LIMIT);
+    session.say("phone +380 00 000 00 00");
+    session.wait_for(&["login code"], LIMIT);
+    session.say("code 12345");
+    session.wait_for(&["account Перевірка"], LIMIT);
+}
+
 pub fn wait_chats(session: &mut Stub) {
     session.say("chats 0 20");
     while session.wait_for(&["chats "], LIMIT) != format!("{CHATS}20 false") {}

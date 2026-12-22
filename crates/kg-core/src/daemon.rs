@@ -213,6 +213,8 @@ pub(crate) struct Daemon {
     hung: bool,
     /// Чи тримає заблоковане ядро зв'язок.
     held: bool,
+    /// Чи блокуємось онлайн, тобто чи буде кому слухати листи секретних чатів.
+    listens: bool,
     /// Вікно закрито, ядро лишилось у фоні (`ARCHITECTURE.md` §1.8).
     away: bool,
     /// Заголовок не прочитати ніколи (`AUDIT.md` D43).
@@ -288,6 +290,7 @@ impl Daemon {
             quiet_by: None,
             hung: false,
             held: false,
+            listens: false,
             away: false,
             dead,
             left,
@@ -484,7 +487,7 @@ impl Daemon {
                         self.keeper.send(Task::SetLock(wanted))?;
                     }
                     self.close_by = after(CLOSE);
-                    self.keeper.send(Task::Close)?;
+                    self.keeper.send(Task::Close(self.listens))?;
                 }
                 Action::DropStore => self.keeper.send(Task::Abandon)?,
                 Action::EraseAll => {
@@ -493,8 +496,14 @@ impl Daemon {
                 }
                 Action::Tell(left) => self.left = Some(left),
                 Action::Restart => self.end = Some(End::Restart(self.left)),
-                Action::HoldNetwork => self.silence(Order::Hold),
-                Action::StopNetwork | Action::WipeOnline => self.silence(Order::Stop),
+                Action::HoldNetwork => {
+                    self.listens = true;
+                    self.silence(Order::Hold);
+                }
+                Action::StopNetwork | Action::WipeOnline => {
+                    self.shut_slit()?;
+                    self.silence(Order::Stop);
+                }
                 Action::RunServer => {
                     // Не лишати в пам'яті: дії бувають лише в примусу.
                     let server = std::mem::replace(&mut self.server, ServerActions::NONE);
@@ -579,7 +588,12 @@ impl Daemon {
                 self.step(Event::Settings(settings))?;
                 self.tell(&ToUi::LockSettings(prefs(settings)))
             }
-            Report::Closed => {
+            Report::Closed(place) => {
+                if self.listens && place.is_some() {
+                    self.net.order(Order::Letters(place));
+                } else {
+                    self.shut_slit()?;
+                }
                 self.session = None;
                 self.close_by = None;
                 // Секретів у закритого ядра немає. Є — хтось забув їх відпустити, і стерти їх
@@ -589,6 +603,14 @@ impl Daemon {
                 if forgotten && self.machine.awaits_password() {
                     self.end = Some(End::Restart(None));
                 }
+                Ok(())
+            }
+            Report::Letters(kept) => {
+                self.net.order(if kept {
+                    Order::Kept
+                } else {
+                    Order::Letters(None)
+                });
                 Ok(())
             }
             Report::StillOpen => {
@@ -977,6 +999,9 @@ impl Daemon {
             if self.silences == 0 {
                 self.quiet_by = None;
                 self.hung = false;
+                if !online {
+                    self.shut_slit()?;
+                }
             }
             return self.stay_or_exit();
         }
@@ -1046,12 +1071,20 @@ impl Daemon {
             News::Line(dc, key) => self.space.map_or(Ok(()), |space| {
                 self.keeper.send(Task::SaveLine(space, dc, key))
             }),
+            News::Letters(letters) => self.keeper.send(Task::Letters(letters)),
             News::Expired => {
                 self.held = false;
+                self.shut_slit()?;
                 self.stay_or_exit()
             }
             News::Quiet { .. } => Ok(()),
         }
+    }
+
+    /// Листів більше не буде: заблоковане ядро не мусить пам'ятати, де на диску скринька.
+    fn shut_slit(&mut self) -> Result<(), Fatal> {
+        self.listens = false;
+        self.keeper.send(Task::ShutSlit)
     }
 
     /// Ядру без вікна й без зв'язку робити нічого.
