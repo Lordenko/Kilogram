@@ -77,6 +77,11 @@ version = "0.3.1"
 criteria = "safe-to-deploy"
 notes = "Макрос, лише під час збірки. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
+[[exemptions.fdeflate]]
+version = "0.3.7"
+criteria = "safe-to-deploy"
+notes = "Розпаковування для png: forbid(unsafe_code), одна залежність — уже аудитований simd-adler32; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
+
 [[exemptions.flutter_rust_bridge]]
 version = "2.13.0"
 criteria = "safe-to-deploy"
@@ -92,6 +97,11 @@ version = "0.14.7"
 criteria = "safe-to-deploy"
 notes = "Через md-5 у рантаймі мосту, не криптографія Kilogram. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
+[[exemptions.jpeg-encoder]]
+version = "0.7.1"
+criteria = "safe-to-deploy"
+notes = "kg-media: кодувальник без SIMD і без std, forbid(unsafe_code); у міст ідуть лише типові налаштування; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
+
 [[exemptions.libsqlite3-sys]]
 version = "0.40.0"
 criteria = "safe-to-deploy"
@@ -101,6 +111,11 @@ notes = "kg-store (PR 5a): прив'язки й build.rs, що збирає sqlc
 version = "0.9.118"
 criteria = "safe-to-deploy"
 notes = "kg-store (PR 5a): прив'язки OpenSSL, з vendored збирає openssl-src; публікатор alex не в довірених імпортів. Борг AUDIT.md D34"
+
+[[exemptions.png]]
+version = "0.18.1"
+criteria = "safe-to-deploy"
+notes = "kg-media: forbid(unsafe_code), дерево image-rs; відома паніка на палітрі обійдена (AUDIT.md D66); вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.qrcodegen]]
 version = "1.8.0"
@@ -151,3 +166,13 @@ notes = "Build.rs generic-array: версія rustc. Міст FRB, лише в U
 version = "0.61.2"
 criteria = "safe-to-deploy"
 notes = "Лише target_os = windows: через tokio, mio і socket2 (форк grammers), rustix і errno. Збірки для Windows ще немає (фаза 5). Борг AUDIT.md D26"
+
+[[exemptions.zune-core]]
+version = "0.5.4"
+criteria = "safe-to-deploy"
+notes = "kg-media, через zune-jpeg: потоки й параметри, без журналу; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
+
+[[exemptions.zune-jpeg]]
+version = "0.5.16-rc3"
+criteria = "safe-to-deploy"
+notes = "kg-media: без SIMD unsafe немає; 0.5.15 панікує на ворожих файлах, 0.5.17 — з 30/12/2026 (AUDIT.md D66); вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"

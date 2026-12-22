@@ -77,6 +77,14 @@ sha1 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 tokio = { version = "=1.54.1", default-features = false, features = ["io-util", "sync", "time", "net", "macros", "rt"] }
 # У релізі журнал бібліотек вимкнено статично (інваріант 8). Фіч `log` і `log-always` не вмикати:
 # це стереже deny.toml.
+# Зображення (kg-media; вердикт dep-auditor 22/12/2026): лише в UI-процесі, де ключів немає. SIMD
+# вимкнено — без нього unsafe в самих кодеках не лишається. zune-jpeg 0.5.15 панікує на ворожих
+# файлах, а 0.5.17 стане старшою за 14 днів 30/12/2026 (правило 6) — тоді й перейти; zune-core у
+# Cargo.lock — свідомо 0.5.4. jpeg-encoder без `std` не вміє й писати у файл. Відомі вади й обходи —
+# у kg-media, `AUDIT.md` D66.
+jpeg-encoder = { version = "=0.7.1", default-features = false }
+png = { version = "=0.18.1", default-features = false }
+zune-jpeg = { version = "=0.5.16-rc3", default-features = false, features = ["std"] }
 # QR-код входу (kg-core; вердикт dep-auditor 22/12/2026): без залежностей, без unsafe.
 qrcodegen = "=1.8.0"
 tracing = { version = "=0.1.41", default-features = false, features = ["release_max_level_off"] }
@@ -109,6 +117,19 @@ multiple_unsafe_ops_per_block = "deny"
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+# Декодери зображень: без оптимізації фото в збірці розробника показувалось би секундами.
+[profile.dev.package.kg-media]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.jpeg-encoder]
+opt-level = 3
+
+[profile.dev.package.png]
 opt-level = 3
 
 # Те саме з обміном ключами й SRP: 100 000 кіл PBKDF2 і степені за модулем на 2048 біт.
@@ -153,3 +174,10 @@ overflow-checks = true
 lto = true
 codegen-units = 1
 strip = true
+
+# Міст: декодери зображень живуть у ньому, і їхня паніка на битому файлі мусить лишитись битою
+# картинкою (`kg-bridge/src/pictures.rs`). З `abort` вона вбивала б вікно, а профіль блокувався б щоразу,
+# коли відкривають чат із таким фото. Ключів у цьому процесі немає.
+[profile.ui]
+inherits = "release"
+panic = "unwind"

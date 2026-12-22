@@ -1,0 +1,299 @@
+use super::*;
+
+fn picture(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Picture {
+    let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+    let rgba = pixels.flat_map(|(x, y)| {
+        let [r, g, b] = pixel(x, y);
+        [r, g, b, 255]
+    });
+    Picture {
+        width,
+        height,
+        rgba: rgba.collect(),
+    }
+}
+
+/// Ліва верхня чверть червона, права верхня зелена, ліва нижня синя, права нижня біла.
+fn quarters(width: u32, height: u32) -> Picture {
+    picture(width, height, |x, y| {
+        match (x * 2 < width, y * 2 < height) {
+            (true, true) => [255, 0, 0],
+            (false, true) => [0, 255, 0],
+            (true, false) => [0, 0, 255],
+            (false, false) => [255, 255, 255],
+        }
+    })
+}
+
+fn at(p: &Picture, x: u32, y: u32) -> [u8; 3] {
+    let start = ((y * p.width + x) * 4) as usize;
+    assert_eq!(p.rgba[start + 3], 255);
+    [p.rgba[start], p.rgba[start + 1], p.rgba[start + 2]]
+}
+
+/// Кути: зліва згори, справа згори, зліва знизу, справа знизу — назвою найяскравішого.
+fn corners(p: &Picture) -> [char; 4] {
+    let (right, low) = (p.width - 1 - p.width / 8, p.height - 1 - p.height / 8);
+    let (left, high) = (p.width / 8, p.height / 8);
+    [(left, high), (right, high), (left, low), (right, low)].map(|(x, y)| {
+        match at(p, x, y).map(|c| c > 128) {
+            [true, false, false] => 'r',
+            [false, true, false] => 'g',
+            [false, false, true] => 'b',
+            _ => 'w',
+        }
+    })
+}
+
+fn png_of(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(color);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(data)
+        .unwrap();
+    out
+}
+
+/// JPEG з поворотом у EXIF.
+fn turned_jpeg(p: &Picture, turn: u16, little: bool) -> Vec<u8> {
+    let short = |n: u16| {
+        if little {
+            n.to_le_bytes()
+        } else {
+            n.to_be_bytes()
+        }
+    };
+    let long = |n: u32| {
+        if little {
+            n.to_le_bytes()
+        } else {
+            n.to_be_bytes()
+        }
+    };
+    let mut exif = b"Exif\0\0".to_vec();
+    exif.extend(if little { b"II\x2a\x00" } else { b"MM\x00\x2a" });
+    exif.extend(long(8));
+    exif.extend(short(2));
+    // Чужий тег попереду.
+    exif.extend([short(0x010f), short(2)].concat());
+    exif.extend([long(1), long(0)].concat());
+    exif.extend([short(0x0112), short(3)].concat());
+    exif.extend(long(1));
+    exif.extend([short(turn), short(0)].concat());
+    let jpeg = p.to_jpeg(95).unwrap();
+    let mut out = jpeg[..2].to_vec();
+    out.extend([0xff, 0xe1]);
+    out.extend((exif.len() as u16 + 2).to_be_bytes());
+    out.extend(exif);
+    out.extend(&jpeg[2..]);
+    out
+}
+
+#[test]
+fn a_photo_survives_the_way_to_the_server_and_back() {
+    let jpeg = quarters(120, 80).to_jpeg(90).unwrap();
+    assert_eq!(kind(&jpeg), Some(Kind::Jpeg));
+    let back = decode(&jpeg, &Limits::RECEIVED).unwrap();
+    assert_eq!((back.width(), back.height()), (120, 80));
+    assert_eq!(corners(&back), ['r', 'g', 'b', 'w']);
+    assert_eq!(format!("{back:?}"), "Picture(..)");
+}
+
+#[test]
+fn a_photo_taken_sideways_stands_up() {
+    let source = quarters(120, 80);
+    let expected = [
+        (1, "rgbw"),
+        (2, "grwb"),
+        (3, "wbgr"),
+        (4, "bwrg"),
+        (5, "rbgw"),
+        (6, "brwg"),
+        (7, "wgbr"),
+        (8, "gwrb"),
+        // Такого немає: лишається, як є.
+        (9, "rgbw"),
+        (0, "rgbw"),
+    ];
+    for (turn, corner) in expected {
+        for little in [true, false] {
+            let jpeg = turned_jpeg(&source, turn, little);
+            let back = decode(&jpeg, &Limits::PICKED).unwrap();
+            let on_side = (5..=8).contains(&turn);
+            let sides = if on_side { (80, 120) } else { (120, 80) };
+            assert_eq!((back.width(), back.height()), sides);
+            assert_eq!(corners(&back).iter().collect::<String>(), corner, "{turn}");
+            // Далі поворот ніде не записаний: ні його, ні решти EXIF.
+            let sent = back.to_jpeg(87).unwrap();
+            assert!(!sent.windows(4).any(|w| w == b"Exif"));
+        }
+    }
+}
+
+#[test]
+fn every_png_becomes_opaque() {
+    let any = &Limits::PICKED;
+    let clear = [10, 20, 30, 0, 10, 20, 30, 255, 0, 0, 0, 128, 255, 0, 0, 51];
+    let p = decode(&png_of(4, 1, png::ColorType::Rgba, &clear), any).unwrap();
+    let row = [0, 1, 2, 3].map(|x| at(&p, x, 0));
+    assert_eq!(row, [[255; 3], [10, 20, 30], [127; 3], [255, 204, 204]]);
+    let p = decode(&png_of(2, 1, png::ColorType::Rgb, &[1, 2, 3, 4, 5, 6]), any).unwrap();
+    assert_eq!([at(&p, 0, 0), at(&p, 1, 0)], [[1, 2, 3], [4, 5, 6]]);
+    let p = decode(&png_of(2, 1, png::ColorType::Grayscale, &[0, 9]), any).unwrap();
+    assert_eq!([at(&p, 0, 0), at(&p, 1, 0)], [[0; 3], [9; 3]]);
+    let gray = png_of(2, 1, png::ColorType::GrayscaleAlpha, &[0, 0, 9, 255]);
+    let p = decode(&gray, any).unwrap();
+    assert_eq!([at(&p, 0, 0), at(&p, 1, 0)], [[255; 3], [9; 3]]);
+}
+
+fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut crc = !0_u32;
+    for byte in kind.iter().chain(data) {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                crc >> 1 ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    let len = (data.len() as u32).to_be_bytes();
+    [&len[..], kind, data, &(!crc).to_be_bytes()].concat()
+}
+
+/// Файл, на якому `png` 0.18.1 панікує (`AUDIT.md` D66).
+#[test]
+fn a_palette_with_half_a_color_is_refused() {
+    let png = |palette: &[u8]| {
+        let head = [
+            &2_u32.to_be_bytes()[..],
+            &1_u32.to_be_bytes(),
+            &[8, 3, 0, 0, 0],
+        ]
+        .concat();
+        // Рядок без фільтра: пікселі 0 і 1; zlib без стиснення.
+        let row = [0, 0, 1];
+        let zlib = [
+            0x78, 0x01, 1, 3, 0, 0xfc, 0xff, row[0], row[1], row[2], 0, 3, 0, 2,
+        ];
+        let parts = [
+            chunk(b"IHDR", &head),
+            chunk(b"PLTE", palette),
+            chunk(b"IDAT", &zlib),
+            chunk(b"IEND", &[]),
+        ];
+        [b"\x89PNG\r\n\x1a\n".to_vec(), parts.concat()].concat()
+    };
+    let whole = decode(&png(&[1, 2, 3, 4, 5, 6]), &Limits::PICKED).unwrap();
+    assert_eq!([at(&whole, 0, 0), at(&whole, 1, 0)], [[1, 2, 3], [4, 5, 6]]);
+    for palette in [&[1, 2, 3, 4][..], &[1, 2, 3, 4, 5]] {
+        let broken = decode(&png(palette), &Limits::PICKED);
+        assert_eq!(broken.unwrap_err(), MediaError::Damaged);
+    }
+}
+
+#[test]
+fn limits_come_before_memory() {
+    let any = &Limits::RECEIVED;
+    assert_eq!(decode(b"GIF89a", any).unwrap_err(), MediaError::Unknown);
+    assert_eq!(decode(&[], any).unwrap_err(), MediaError::Unknown);
+    let jpeg = quarters(120, 80).to_jpeg(90).unwrap();
+    let png = png_of(120, 80, png::ColorType::Grayscale, &[0; 120 * 80]);
+    for (file, name) in [(&jpeg, "jpeg"), (&png, "png")] {
+        for limits in [
+            Limits { side: 119, ..*any },
+            Limits {
+                pixels: 9599,
+                ..*any
+            },
+            Limits {
+                bytes: file.len() - 1,
+                ..*any
+            },
+        ] {
+            let refused = decode(file, &limits).unwrap_err();
+            let wide = name == "jpeg" && limits.side == 119;
+            // Сторони JPEG звіряє сам декодер.
+            let why = if wide {
+                MediaError::Damaged
+            } else {
+                MediaError::TooLarge
+            };
+            assert_eq!(refused, why, "{name}");
+        }
+        assert!(decode(file, any).is_ok());
+    }
+    // Заголовок обіцяє більше, ніж дозволено, а самих даних немає.
+    let head = [
+        &60_000_u32.to_be_bytes()[..],
+        &60_000_u32.to_be_bytes(),
+        &[8, 6, 0, 0, 0],
+    ];
+    let huge = [
+        b"\x89PNG\r\n\x1a\n".to_vec(),
+        chunk(b"IHDR", &head.concat()),
+    ]
+    .concat();
+    assert!(decode(&huge, any).is_err());
+}
+
+/// Обрізане чи зіпсоване де завгодно — помилка або картинка, але не паніка.
+#[test]
+fn broken_files_do_not_panic() {
+    let source = quarters(64, 48);
+    let jpeg = turned_jpeg(&source, 6, true);
+    let png = png_of(64, 48, png::ColorType::Rgba, &source.rgba);
+    for file in [jpeg, png] {
+        for end in 0..file.len() {
+            // Недописане — непрозоре, як і решта (знайдено фазингом 22/12/2026).
+            if let Ok(p) = decode(&file[..end], &Limits::RECEIVED) {
+                assert!(p.rgba().chunks(4).all(|pixel| pixel[3] == 255));
+            }
+        }
+        for at in 0..file.len() {
+            let mut broken = file.clone();
+            broken[at] ^= 0x55;
+            let _ = decode(&broken, &Limits::RECEIVED);
+        }
+    }
+}
+
+#[test]
+fn shrinking_keeps_the_picture() {
+    let p = quarters(300, 200).fit(100);
+    assert_eq!((p.width(), p.height()), (100, 67));
+    assert_eq!(corners(&p), ['r', 'g', 'b', 'w']);
+    assert_eq!(p.rgba().len(), 100 * 67 * 4);
+    // Менше не росте, а тонке не зникає.
+    assert_eq!(quarters(30, 20).fit(100), quarters(30, 20));
+    let thin = quarters(4000, 2).fit(100);
+    assert_eq!((thin.width(), thin.height()), (100, 1));
+    // Середнє: шахівниця стає сірою.
+    let gray = picture(200, 200, |x, y| [((x + y) % 2 * 255) as u8; 3]).fit(50);
+    assert!(
+        gray.rgba()
+            .chunks(4)
+            .all(|p| p[..3].iter().all(|c| (126..=129).contains(c)))
+    );
+    // Ціле не розмивається: чорний край лишається чорним.
+    let edge = picture(99, 3, |x, _| [if x < 33 { 0 } else { 255 }; 3]).fit(33);
+    assert_eq!((at(&edge, 10, 0), at(&edge, 11, 0)), ([0; 3], [255; 3]));
+}
+
+/// Мініатюра з повідомлення: `tiny_sample.bin` — JPEG Pillow з якістю 20 без сталого початку.
+#[test]
+fn a_tiny_preview_gets_its_header_back() {
+    let sample = include_bytes!("tiny_sample.bin");
+    let p = decode(&tiny(sample).unwrap(), &Limits::RECEIVED).unwrap();
+    assert_eq!((p.width(), p.height()), (40, 30));
+    // x · 6, y · 8: ліворуч згори темно, праворуч знизу яскраво.
+    assert!(at(&p, 2, 2)[0] < 60 && at(&p, 37, 2)[0] > 170 && at(&p, 2, 27)[1] > 170);
+    for bad in [&[][..], &[1, 30], &[2, 30, 40, 0]] {
+        assert!(tiny(bad).is_none());
+    }
+    assert!(decode(&tiny(&[1, 0, 0]).unwrap(), &Limits::RECEIVED).is_err());
+}
