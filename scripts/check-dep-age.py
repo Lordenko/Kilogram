@@ -26,7 +26,7 @@ import urllib.request
 CRATES = 'https://crates.io/api/v1/crates/{}/{}'
 PUB = 'https://pub.dev/api/packages/{}/versions/{}'
 # crates.io просить автоматичних клієнтів назватись і не частіше запиту на секунду.
-USER_AGENT = 'kilogram-dep-age-check'
+USER_AGENT = 'dep-age-check'
 ALLOWED = 'supply-chain/fresh.toml'
 
 
