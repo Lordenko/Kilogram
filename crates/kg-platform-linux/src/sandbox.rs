@@ -64,9 +64,29 @@ struct PathBeneathAttr {
     parent_fd: i32,
 }
 
-/// Готовий набір обмежень: зроблений у батьку, застосовується в дочірньому одним викликом.
+/// Готовий набір обмежень: зроблений у батьку, застосовується в дочірньому ([`enter`]).
 #[derive(Debug)]
-pub struct Sandbox(Option<OwnedFd>);
+pub struct Sandbox(Option<Ruleset>);
+
+#[derive(Debug)]
+struct Ruleset {
+    fd: OwnedFd,
+    /// Читати не можна нічого, крім переліченого, — тож і власного `/proc/self`.
+    blind: bool,
+}
+
+impl From<OwnedFd> for Sandbox {
+    fn from(fd: OwnedFd) -> Self {
+        Self(Some(Ruleset { fd, blind: false }))
+    }
+}
+
+/// Те, що треба дочірньому між `fork` і `execve`.
+#[derive(Clone, Copy)]
+pub(crate) struct Raw {
+    ruleset: RawFd,
+    blind: bool,
+}
 
 impl Sandbox {
     /// Для UI. `wayland` — єдиний сокет, до якого він підключиться сам ([`wayland_socket`]).
@@ -88,7 +108,7 @@ impl Sandbox {
         if relaxed {
             allow(&ruleset, Path::new("/tmp"), write(abi))?;
         }
-        Ok(Self(Some(ruleset)))
+        Ok(ruleset.into())
     }
 
     /// Для процесу, що просить у порталу діалог вибору файла: єдиний сокет — сесійна шина `bus`,
@@ -101,7 +121,7 @@ impl Sandbox {
         let Some(abi) = landlock_abi() else {
             return Ok(Self(None));
         };
-        Ok(Self(Some(closed(abi, Some(bus), 0, Net::None)?)))
+        Ok(closed(abi, Some(bus), 0, Net::None)?.into())
     }
 
     /// Для рушія дзвінків `program`: лише UDP. Бібліотека рушія лежить поруч із ним.
@@ -141,7 +161,8 @@ impl Sandbox {
         })
     }
 
-    /// Не читає нічого, крім системних бібліотек, самої себе й того, що додасть `more`.
+    /// Не читає нічого, крім системних бібліотек, самої себе, власного `/proc/self` і того, що
+    /// додасть `more`.
     fn blind(
         socket: Option<&Path>,
         net: Net,
@@ -159,11 +180,17 @@ impl Sandbox {
         allow(&ruleset, Path::new("/etc/ld.so.cache"), FS_READ_FILE)?;
         allow(&ruleset, Path::new("/dev/null"), FS_READ_FILE | device(abi))?;
         more(&ruleset)?;
-        Ok(Self(Some(ruleset)))
+        Ok(Self(Some(Ruleset {
+            fd: ruleset,
+            blind: true,
+        })))
     }
 
-    pub(crate) fn as_raw(&self) -> Option<RawFd> {
-        self.0.as_ref().map(AsRawFd::as_raw_fd)
+    pub(crate) fn as_raw(&self) -> Option<Raw> {
+        self.0.as_ref().map(|ruleset| Raw {
+            ruleset: ruleset.fd.as_raw_fd(),
+            blind: ruleset.blind,
+        })
     }
 }
 
@@ -318,7 +345,11 @@ fn allow(ruleset: &OwnedFd, path: &Path, rights: u64) -> Result<(), SpawnError> 
 
 /// Обмежує поточний процес. Лише в дочірньому між `fork` і `execve`: прямі syscalls, без
 /// алокацій (правило 8 зони).
-pub(crate) fn enter(ruleset: RawFd) -> io::Result<()> {
+pub(crate) fn enter(raw: Raw) -> io::Result<()> {
+    let ruleset = raw.ruleset;
+    if raw.blind {
+        allow_own_proc(ruleset)?;
+    }
     // Без цього Landlock вимагає прав адміністратора. Заразом і `execve` нових прав не дасть.
     // SAFETY: прапорець процесу, пам'яті виклик не чіпає.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } == -1 {
@@ -328,6 +359,37 @@ pub(crate) fn enter(ruleset: RawFd) -> io::Result<()> {
     // цього процесу.
     let done =
         unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0 as libc::c_uint) };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Дозволяє читати власний `/proc/self`: звідти процес знає, чи його не трасують. Зробити це може
+/// лише дочірній — каталог у кожного процесу свій, а весь `/proc` показав би імена й аргументи
+/// чужих програм. Прямі syscalls, як і [`enter`].
+fn allow_own_proc(ruleset: RawFd) -> io::Result<()> {
+    // SAFETY: шлях — статичний рядок із нулем наприкінці; свіжий дескриптор закриється з `execve`.
+    let own = unsafe { libc::open(c"/proc/self".as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+    if own == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let attr = PathBeneathAttr {
+        allowed_access: FS_READ_FILE | FS_READ_DIR,
+        parent_fd: own,
+    };
+    // SAFETY: `own` щойно відкрито, набір батько тримав відкритим під час `fork`, `attr` живе
+    // протягом виклику; тип правила відповідає структурі, прапорців у виклику немає.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_add_rule,
+            ruleset,
+            RULE_PATH_BENEATH,
+            std::ptr::from_ref(&attr),
+            0 as libc::c_uint,
+        )
+    };
     if done == 0 {
         Ok(())
     } else {

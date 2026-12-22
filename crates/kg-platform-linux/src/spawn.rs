@@ -387,6 +387,27 @@ impl Child {
         self.inner.id()
     }
 
+    /// Чи поставив собі процес фільтр syscalls — на кожному потоці. Каже це ядро ОС, а не сам
+    /// процес.
+    #[must_use]
+    pub fn is_filtered(&self) -> bool {
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{}/task", self.id())) else {
+            return false;
+        };
+        let mut threads = 0_u32;
+        for task in tasks {
+            let status = task.and_then(|task| std::fs::read_to_string(task.path().join("status")));
+            match status {
+                Ok(status) if status.lines().any(|line| line == "Seccomp:\t2") => threads += 1,
+                // Потік міг завершитись, поки ми читали.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if e.raw_os_error() == Some(libc::ESRCH) => {}
+                _ => return false,
+            }
+        }
+        threads > 0
+    }
+
     /// `SIGKILL` і збір. Процес, що вже завершився, — не помилка.
     pub fn kill(&mut self) -> io::Result<ExitStatus> {
         self.signal_kill()?;

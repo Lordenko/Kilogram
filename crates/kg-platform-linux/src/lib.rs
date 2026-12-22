@@ -83,7 +83,7 @@ mod spawn;
 #[cfg(target_os = "linux")]
 pub use camera::{Camera, CameraError};
 #[cfg(target_os = "linux")]
-pub use child::{EnterError, claim_core_socket, enter_child};
+pub use child::{EnterError, claim_core_socket, enter_child, enter_child_with};
 #[cfg(target_os = "linux")]
 pub use clock::{SleepWatch, boot_time};
 #[cfg(target_os = "linux")]

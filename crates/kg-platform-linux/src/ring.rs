@@ -234,7 +234,9 @@ impl RingWriter {
     /// [`RingError`]: це не кільце такого виду.
     pub fn attach(fd: impl AsFd, kind: RingKind) -> Result<Self, RingError> {
         let map = Map::attach(fd, kind)?;
-        Ok(Self { map, head: 0 })
+        // Камеру за дзвінок умикають не раз, і щоразу пише новий процес: він продовжує лічбу.
+        let head = map.index(HEAD).load(Ordering::Acquire);
+        Ok(Self { map, head })
     }
 
     /// Кладе комірку; коротшу доповнює нулями. `false` — читач не встигає (чи зламаний) або `cell`
@@ -278,7 +280,8 @@ impl RingReader {
     /// [`RingError`]: це не кільце такого виду.
     pub fn attach(fd: impl AsFd, kind: RingKind) -> Result<Self, RingError> {
         let map = Map::attach(fd, kind)?;
-        Ok(Self { map, tail: 0 })
+        let tail = map.index(TAIL).load(Ordering::Acquire);
+        Ok(Self { map, tail })
     }
 
     /// Копіює комірку в `to`: скільки влазить. `false` — порожньо.
@@ -424,6 +427,21 @@ mod tests {
             assert!(!reader.pop(&mut got));
             writer.map.advance(TAIL, writer.head.wrapping_add(lie));
             assert!(!writer.push(&[1]));
+        }
+    }
+
+    /// Камеру вимкнули й увімкнули, екран блокування змінив вікно: з кільцем працює вже інший
+    /// процес.
+    #[test]
+    fn a_new_process_goes_on_from_where_the_old_one_stopped() {
+        let (fd, mut writer, mut reader) = pair(RingKind::Sound);
+        let mut got = [0; 1];
+        for round in 0..50_u8 {
+            assert!(writer.push(&[round]) && writer.push(&[round ^ 0xff]));
+            assert!(reader.pop(&mut got) && got == [round]);
+            writer = RingWriter::attach(&fd, RingKind::Sound).unwrap();
+            reader = RingReader::attach(&fd, RingKind::Sound).unwrap();
+            assert!(reader.pop(&mut got) && got == [round ^ 0xff]);
         }
     }
 
