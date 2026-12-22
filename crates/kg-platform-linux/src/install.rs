@@ -55,6 +55,41 @@ pub fn path_install_status(path: &Path) -> InstallStatus {
     InstallStatus::Protected
 }
 
+/// Статус програми разом з усім, що лежить у її каталозі: код UI — це ще й бібліотеки та дані
+/// бандла Flutter (`AUDIT.md` D30).
+pub fn bundle_install_status(program: &Path) -> InstallStatus {
+    let status = path_install_status(program);
+    match program.parent() {
+        Some(dir) if status == InstallStatus::Protected => contents_status(dir),
+        _ => status,
+    }
+}
+
+/// Предків каталогу вже перевірено.
+fn contents_status(dir: &Path) -> InstallStatus {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return InstallStatus::Unknown;
+    };
+    for entry in entries {
+        let Some((entry, meta)) = entry.ok().and_then(|e| {
+            let meta = fs::symlink_metadata(e.path()).ok()?;
+            Some((e, meta))
+        }) else {
+            return InstallStatus::Unknown;
+        };
+        if meta.file_type().is_symlink() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+            return InstallStatus::NotProtected;
+        }
+        if meta.is_dir() {
+            let status = contents_status(&entry.path());
+            if status != InstallStatus::Protected {
+                return status;
+            }
+        }
+    }
+    InstallStatus::Protected
+}
+
 /// Початковий простір імен: один рядок «0 0 4294967295» — uid усередині й ззовні збігаються.
 fn is_identity_map(map: &str) -> bool {
     let mut lines = map.lines();
@@ -85,6 +120,19 @@ mod tests {
             path_install_status(&std::env::temp_dir()),
             InstallStatus::NotProtected
         );
+    }
+
+    #[test]
+    fn bundle_covers_what_lies_next_to_the_program() {
+        // Каталог root із самих файлів root — і на Arch, і в образі CI.
+        let system = Path::new("/etc/ld.so.conf.d");
+        assert_eq!(contents_status(system), InstallStatus::Protected);
+        assert_eq!(
+            contents_status(Path::new(env!("CARGO_MANIFEST_DIR"))),
+            InstallStatus::NotProtected
+        );
+        let me = std::env::current_exe().unwrap();
+        assert_eq!(bundle_install_status(&me), InstallStatus::NotProtected);
     }
 
     #[test]
