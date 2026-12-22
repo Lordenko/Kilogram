@@ -848,6 +848,9 @@ impl Encrypted {
             17 => {
                 // Sent `msg_id` was too high (our `time_offset` is wrong).
                 self.correct_time_offset(message.msg_id);
+                // Відхилених сервер не запам'ятав. З ними наступний номер був би знову з
+                // майбутнього, і так по колу.
+                self.last_msg_id = 0;
             }
             32 => {
                 // Sent `seq_no` was too low. Bump it by some large-ish value.
@@ -1786,6 +1789,26 @@ mod tests {
         assert!(mtproto.is_new(1_000_001));
         assert!(!mtproto.is_new(1001));
         assert_eq!(mtproto.seen.len(), SEEN_MSG_IDS);
+    }
+
+    /// Годинник пішов уперед, а різницю взято стару: після відмови номери — знову з часу сервера,
+    /// а не «попередній плюс чотири».
+    #[test]
+    fn message_ids_come_back_from_the_future() {
+        let mut mtproto = Encrypted::build().time_offset(3600).finish(auth_key());
+        let ahead = mtproto.get_new_msg_id();
+        assert!(ahead > server_id(3500));
+        let refusal = tl::enums::BadMsgNotification::Notification(tl::types::BadMsgNotification {
+            bad_msg_id: ahead,
+            bad_msg_seqno: 1,
+            error_code: 17,
+        });
+        let plain = plaintext(&mtproto, server_id(0), &refusal.to_bytes());
+        receive(&mut mtproto, &plain).unwrap();
+        assert!(mtproto.time_offset().abs() <= 1);
+        let next = mtproto.get_new_msg_id();
+        assert!((server_id(-5)..server_id(5)).contains(&next), "still ahead");
+        assert!(mtproto.get_new_msg_id() > next);
     }
 
     #[test]
