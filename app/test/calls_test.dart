@@ -68,9 +68,10 @@ Call _call(
   bool theirMicrophone = true,
   bool theirCamera = false,
   bool direct = false,
+  String name = 'Оля',
 }) => Call(
   chat: _chat,
-  name: 'Оля',
+  name: name,
   stage: stage,
   outgoing: outgoing,
   video: video,
@@ -326,6 +327,7 @@ void main() {
       CallStage.talking,
       camera: Gear.on,
       theirCamera: true,
+      direct: true,
     );
     await _emit(tester, core, CallChanged(seen));
     expect(find.byType(Texture), findsNothing);
@@ -352,6 +354,8 @@ void main() {
         .map((Texture texture) => texture.textureId);
     expect(shown, unorderedEquals(<int>[5, 6]));
     expect(find.text('Оля'), findsWidgets);
+    // Відео не ховає того, що співрозмовник бачить адресу.
+    expect(find.text(_l10n.callDirectNote), findsOneWidget);
     runner.clear();
     await _emit(
       tester,
@@ -424,6 +428,22 @@ void main() {
     await _emit(tester, core, const CallDirectChanged(direct: false));
     expect(tile().value, isFalse);
     expect(tile().onChanged, isNotNull);
+  });
+
+  testWidgets('without the network a call still says whom it is to', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester);
+    await _press(tester, _l10n.callVoice);
+    await _emit(tester, core, CallChanged(_call(CallStage.dialing, name: '')));
+    expect(find.text(_l10n.callUnknown), findsNothing);
+    expect(find.byTooltip(_l10n.callHangUp), findsOneWidget);
+    await _emit(
+      tester,
+      core,
+      CallChanged(_call(CallStage.incoming, outgoing: false, name: '')),
+    );
+    expect(find.textContaining(_l10n.callUnknown), findsWidgets);
   });
 
   testWidgets('warnings stay below the text and do not cover it', (

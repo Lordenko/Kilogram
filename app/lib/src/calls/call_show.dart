@@ -22,6 +22,9 @@ class CallShow extends ChangeNotifier {
   late final CallScreen _ours = CallScreen('ours', notifyListeners);
 
   Call? _call;
+
+  /// Кому й під якою назвою дзвонили звідси.
+  (int, String)? _dialed;
   bool _expanded = false;
   final Stopwatch _since = Stopwatch();
   Timer? _clock;
@@ -29,6 +32,15 @@ class CallShow extends ChangeNotifier {
 
   /// `null` — дзвінка немає.
   Call? get call => _call;
+
+  /// Як звати співрозмовника. Доки ядро не спитало сервера, — так, як у чаті, з якого дзвонили.
+  String get name => switch ((_call, _dialed)) {
+    (final Call call, (final int chat, final String title))
+        when call.name.isEmpty && call.outgoing && call.chat == chat =>
+      title,
+    (final Call call, _) => call.name,
+    _ => '',
+  };
 
   /// На все вікно чи рядком угорі.
   bool get isExpanded => _expanded && _call != null;
@@ -45,9 +57,10 @@ class CallShow extends ChangeNotifier {
   /// Скільки триває розмова.
   Duration get talked => (_call?.talked ?? Duration.zero) + _since.elapsed;
 
-  void dial(int chat, {required bool video}) {
+  void dial(int chat, {required String title, required bool video}) {
     if (isFree) {
       _expanded = true;
+      _dialed = (chat, title);
       _core.dial(chat, video: video);
     }
   }
@@ -131,6 +144,7 @@ class CallShow extends ChangeNotifier {
     _leaving?.cancel();
     _clock?.cancel();
     _call = null;
+    _dialed = null;
     _expanded = false;
   }
 

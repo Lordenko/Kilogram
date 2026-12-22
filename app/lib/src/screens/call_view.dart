@@ -80,7 +80,7 @@ class CallView extends StatelessWidget {
             child: Column(
               children: <Widget>[
                 Expanded(
-                  child: _Person(call: call, status: _status(l10n)),
+                  child: _Person(calls: calls, call: call),
                 ),
                 if (trouble != null)
                   Flexible(child: SingleChildScrollView(child: trouble)),
@@ -96,12 +96,17 @@ class CallView extends StatelessWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(callerName(l10n, call)),
-                  Text(_status(l10n)),
+                  Text(callerName(l10n, calls)),
+                  Text(callStatus(l10n, calls)),
                   if (call.emoji.isNotEmpty)
                     Tooltip(
                       message: l10n.callEmojiHint,
                       child: _emoji(call, null),
+                    ),
+                  if (call.direct)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 240),
+                      child: Text(l10n.callDirectNote),
                     ),
                 ],
               ),
@@ -129,8 +134,6 @@ class CallView extends StatelessWidget {
       ],
     );
   }
-
-  String _status(AppLocalizations l10n) => callStatus(l10n, calls);
 
   static Widget _frame(CallFrame frame) => SizedBox(
     width: frame.width.toDouble(),
@@ -164,16 +167,16 @@ class CallView extends StatelessWidget {
 
 /// Хто на тому кінці, поки відео немає.
 class _Person extends StatelessWidget {
-  const _Person({required this.call, required this.status});
+  const _Person({required this.calls, required this.call});
 
+  final CallShow calls;
   final Call call;
-  final String status;
 
   @override
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final TextTheme text = Theme.of(context).textTheme;
-    final String name = callerName(l10n, call);
+    final String name = callerName(l10n, calls);
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
@@ -191,7 +194,7 @@ class _Person extends StatelessWidget {
             Semantics(
               // Відлік щосекунди зчитувач екрана не вимовляє.
               liveRegion: call.stage != CallStage.talking,
-              child: Text(status, textAlign: TextAlign.center),
+              child: Text(callStatus(l10n, calls), textAlign: TextAlign.center),
             ),
             // Після розмови звіряти вже нічого.
             if (call.emoji.isNotEmpty &&
@@ -314,6 +317,8 @@ class CallBar extends StatelessWidget {
         return const SizedBox.shrink();
       }
       final AppLocalizations l10n = AppLocalizations.of(context);
+      final String line =
+          '${callerName(l10n, calls)} · ${callStatus(l10n, calls)}';
       final ColorScheme colors = Theme.of(context).colorScheme;
       return Material(
         color: colors.primaryContainer,
@@ -337,7 +342,7 @@ class CallBar extends StatelessWidget {
                     semanticLabel: l10n.callExpand,
                   ),
                   label: Text(
-                    '${callerName(l10n, call)} · ${callStatus(l10n, calls)}',
+                    line,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -355,18 +360,21 @@ class CallBar extends StatelessWidget {
 /// Емодзі для звірки мусять виглядати, як в офіційних застосунках. Частина з них без позначки
 /// вигляду — звичайні літери (`✂`), а з нею однаково може знайтись чорно-білий шрифт (`✉`, `⚽`),
 /// тож кольоровий названо прямо.
-Widget _emoji(Call call, TextStyle? style) => Text(
-  call.emoji
+Widget _emoji(Call call, TextStyle? style) {
+  final String emoji = call.emoji
       .map((String emoji) => emoji.length == 1 ? '$emoji\uFE0F' : emoji)
-      .join(' '),
-  style: (style ?? const TextStyle()).copyWith(
-    fontFamily: 'Noto Color Emoji',
-    fontFamilyFallback: const <String>['Segoe UI Emoji'],
-  ),
-);
+      .join(' ');
+  return Text(
+    emoji,
+    style: (style ?? const TextStyle()).copyWith(
+      fontFamily: 'Noto Color Emoji',
+      fontFamilyFallback: const <String>['Segoe UI Emoji'],
+    ),
+  );
+}
 
-String callerName(AppLocalizations l10n, Call call) =>
-    call.name.isEmpty ? l10n.callUnknown : call.name;
+String callerName(AppLocalizations l10n, CallShow calls) =>
+    calls.name.isEmpty ? l10n.callUnknown : calls.name;
 
 /// Рядок під іменем.
 String callStatus(AppLocalizations l10n, CallShow calls) {

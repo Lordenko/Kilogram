@@ -370,7 +370,7 @@ class _ChatViewState extends State<ChatView> {
 
   Widget _callButtons(AppLocalizations l10n) {
     VoidCallback? dial({required bool video}) => widget.calls.isFree
-        ? () => widget.calls.dial(_chat.chat, video: video)
+        ? () => widget.calls.dial(_chat.chat, title: _chat.title, video: video)
         : null;
     return Row(
       mainAxisSize: MainAxisSize.min,
