@@ -1,0 +1,461 @@
+//! Чати акаунтів Telegram (`ARCHITECTURE.md` §5, §7): список, історія, співрозмовники, черга
+//! надсилання і стан оновлень (`pts`). Простір — номер простору акаунта в keyring.
+//!
+//! **Стан і повідомлення — однією транзакцією.** `pts` каже серверу, що ми вже маємо; записаний
+//! окремо, він або загубив би повідомлення, або повторив. Тому все, що прийшло, — список
+//! [`Change`], і [`Chats::apply`] кладе його весь чи нічого. Те саме може прийти двічі, тож кожна
+//! зміна ідемпотентна.
+//!
+//! **Історія має діри.** Повідомлення, між якими щось є на сервері, а тут немає, показати
+//! підряд — збрехати. Прапорець `joined` рядка каже: між ним і попереднім збереженим пропуску
+//! немає; у найстаршого — що старіших немає взагалі. Читання ніколи не переступає діру, а
+//! закриває її лише сторінка від сервера ([`Change::Page`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{Connection, OptionalExtension, Row as SqlRow, Transaction, params};
+
+use crate::db::Database;
+use crate::error::StoreError;
+
+mod read;
+mod write;
+
+pub use read::{ChatRow, Header, Quoted, Shown, Stretch, Unread};
+
+/// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять
+/// завантажувати історію знову. Меж на довжину тексту тут немає: провал перевірки на даних
+/// сервера зупинив би оновлення назавжди, тож обрізає той, хто розбирає.
+pub(crate) const MIGRATION_3: &str = "\
+CREATE TABLE tg_sync (
+    space INTEGER PRIMARY KEY CHECK (space BETWEEN 0 AND 4294967295),
+    pts INTEGER NOT NULL,
+    qts INTEGER NOT NULL,
+    date INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    listed INTEGER NOT NULL CHECK (listed IN (0, 1))
+) STRICT;
+CREATE TABLE tg_channel (
+    space INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    pts INTEGER NOT NULL,
+    behind INTEGER NOT NULL CHECK (behind IN (0, 1)),
+    PRIMARY KEY (space, id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE tg_peer (
+    space INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    hash INTEGER,
+    kind INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    flags INTEGER NOT NULL,
+    layer INTEGER NOT NULL,
+    tl BLOB NOT NULL,
+    PRIMARY KEY (space, id)
+) STRICT;
+CREATE TABLE tg_dialog (
+    space INTEGER NOT NULL,
+    chat INTEGER NOT NULL,
+    top INTEGER NOT NULL,
+    counted INTEGER NOT NULL,
+    read_in INTEGER NOT NULL,
+    read_out INTEGER NOT NULL,
+    told INTEGER NOT NULL,
+    unread INTEGER NOT NULL CHECK (unread >= 0),
+    marked INTEGER NOT NULL CHECK (marked IN (0, 1)),
+    pinned INTEGER NOT NULL,
+    archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
+    date INTEGER NOT NULL,
+    PRIMARY KEY (space, chat)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX tg_dialog_order ON tg_dialog (space, archived, pinned DESC, date DESC, chat);
+CREATE TABLE tg_message (
+    space INTEGER NOT NULL,
+    chat INTEGER NOT NULL,
+    id INTEGER NOT NULL CHECK (id > 0),
+    date INTEGER NOT NULL,
+    sender INTEGER NOT NULL,
+    out INTEGER NOT NULL CHECK (out IN (0, 1)),
+    content INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    reply INTEGER,
+    quote TEXT NOT NULL,
+    edited INTEGER NOT NULL CHECK (edited IN (0, 1)),
+    expires INTEGER,
+    flags INTEGER NOT NULL,
+    joined INTEGER NOT NULL CHECK (joined IN (0, 1)),
+    layer INTEGER NOT NULL,
+    tl BLOB NOT NULL,
+    PRIMARY KEY (space, chat, id)
+) STRICT;
+CREATE INDEX tg_message_common ON tg_message (space, id) WHERE chat > -1000000000000;
+CREATE INDEX tg_message_expires ON tg_message (expires) WHERE expires IS NOT NULL;
+CREATE TABLE tg_outbox (
+    num INTEGER PRIMARY KEY AUTOINCREMENT,
+    space INTEGER NOT NULL,
+    random INTEGER NOT NULL,
+    chat INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    reply INTEGER NOT NULL,
+    date INTEGER NOT NULL,
+    failed INTEGER NOT NULL CHECK (failed IN (0, 1)),
+    UNIQUE (space, random)
+) STRICT;
+CREATE INDEX tg_outbox_chat ON tg_outbox (space, chat, num);";
+
+/// Канали й супергрупи мають номери, менші за цей; повідомлення решти чатів ділять одну
+/// нумерацію, і видалення називає лише номер.
+const CHANNELS_BELOW: i64 = -1_000_000_000_000;
+
+/// Скільки ненадісланих повідомлень тримає черга акаунта.
+pub const OUTBOX_MAX: u32 = 100;
+
+/// Що можна в чаті: [`Peer::flags`].
+pub mod peer_flags {
+    /// Писати.
+    pub const WRITE: u32 = 1;
+    /// Копіювати заборонено.
+    pub const PROTECTED: u32 = 1 << 1;
+    /// Видаляти чуже.
+    pub const DELETE: u32 = 1 << 2;
+    /// Редагувати чуже.
+    pub const EDIT: u32 = 1 << 3;
+    /// Не показувати: ми вийшли, або група стала супергрупою.
+    pub const HIDDEN: u32 = 1 << 4;
+}
+
+/// Властивості повідомлення: [`Message::flags`].
+pub mod message_flags {
+    /// Копіювати заборонено.
+    pub const PROTECTED: u32 = 1;
+    /// Переслане: такого не редагують.
+    pub const FORWARDED: u32 = 1 << 1;
+    /// Служебне.
+    pub const SERVICE: u32 = 1 << 2;
+}
+
+/// Де ми в потоці оновлень скриньки акаунта.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyncState {
+    /// Повідомлення, крім каналів.
+    pub pts: i32,
+    /// Секретні чати й боти.
+    pub qts: i32,
+    /// Час останнього оновлення.
+    pub date: i32,
+    /// Пакети оновлень.
+    pub seq: i32,
+}
+
+/// Де ми в потоці оновлень каналу.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelState {
+    /// Номер чату.
+    pub chat: i64,
+    /// Останнє, що маємо.
+    pub pts: i32,
+    /// Чи є на сервері те, чого ми ще не забрали.
+    pub behind: bool,
+}
+
+/// Людина, група чи канал.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Peer {
+    /// Номер чату: людина — додатний.
+    pub id: i64,
+    /// Право звертатись; `None` — неповний об'єкт, і повного він не заступає.
+    pub hash: Option<i64>,
+    /// Вид; що він значить, знає ядро.
+    pub kind: u8,
+    /// Назва.
+    pub title: String,
+    /// [`peer_flags`].
+    pub flags: u32,
+    /// Сирий об'єкт.
+    pub tl: Vec<u8>,
+}
+
+/// Чат у списку, як його бачить сервер.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dialog {
+    /// Номер чату.
+    pub chat: i64,
+    /// Останнє повідомлення; 0 — чату в списку немає.
+    pub top: i32,
+    /// До якого прочитали ми.
+    pub read_in: i32,
+    /// До якого прочитали нас.
+    pub read_out: i32,
+    /// Скільки непрочитаних.
+    pub unread: u32,
+    /// Позначено непрочитаним руками.
+    pub marked: bool,
+    /// Закріплено.
+    pub pinned: bool,
+    /// В архіві.
+    pub archived: bool,
+}
+
+/// Повідомлення.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Message {
+    /// Чат.
+    pub chat: i64,
+    /// Номер.
+    pub id: i32,
+    /// Час, Unix.
+    pub date: i32,
+    /// Хто написав; 0 — невідомо чи сам чат.
+    pub sender: i64,
+    /// Чи своє.
+    pub out: bool,
+    /// Вид вмісту; що він значить, знає ядро.
+    pub content: u8,
+    /// Текст чи підпис.
+    pub text: String,
+    /// Подробиця вмісту.
+    pub detail: String,
+    /// На яке повідомлення відповідь; 0 — з іншого чату.
+    pub reply: Option<i32>,
+    /// Цитата з нього, яку вибрав автор.
+    pub quote: String,
+    /// Чи редаговане.
+    pub edited: bool,
+    /// Коли зникне, Unix.
+    pub expires: Option<i32>,
+    /// [`message_flags`].
+    pub flags: u32,
+    /// Сирий об'єкт.
+    pub tl: Vec<u8>,
+}
+
+/// Те, що чекає на надсилання.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Outgoing {
+    /// Число, за яким сервер впізнає повтор.
+    pub random: i64,
+    /// Чат.
+    pub chat: i64,
+    /// Текст.
+    pub text: String,
+    /// На яке повідомлення відповідь; 0 — ні на яке.
+    pub reply: i32,
+}
+
+/// Одна зміна від сервера.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Change {
+    /// Стан скриньки.
+    State(SyncState),
+    /// Стан каналу.
+    Channel(ChannelState),
+    /// Канал більше не наш: стан забути.
+    ChannelGone(i64),
+    /// Чи завантажено весь список чатів.
+    Listed(bool),
+    /// Співрозмовник.
+    Peer(Peer),
+    /// Чат, як його щойно назвав сервер.
+    Dialog(Dialog),
+    /// Останнє повідомлення з відповіді про чати: що між ним і збереженим — невідомо.
+    Top(Message),
+    /// Нове повідомлення з потоку оновлень: між ним і попереднім пропусків немає.
+    New(Message),
+    /// Повідомлення змінено.
+    Edited(Message),
+    /// Видалено. `channel` — чат, якщо це канал: у решти номери спільні.
+    Deleted {
+        /// Канал.
+        channel: Option<i64>,
+        /// Номери.
+        ids: Vec<i32>,
+    },
+    /// Ми прочитали до `upto`; `unread` — скільки лишилось за словами сервера.
+    ReadIn {
+        /// Чат.
+        chat: i64,
+        /// До якого.
+        upto: i32,
+        /// Скільки лишилось.
+        unread: u32,
+    },
+    /// Сервер прийняв наше «прочитано».
+    ReadTold {
+        /// Чат.
+        chat: i64,
+        /// До якого.
+        upto: i32,
+    },
+    /// Інша сторона прочитала до `upto`.
+    ReadOut {
+        /// Чат.
+        chat: i64,
+        /// До якого.
+        upto: i32,
+    },
+    /// Позначку «непрочитано» змінено.
+    Marked {
+        /// Чат.
+        chat: i64,
+        /// Чи є.
+        on: bool,
+    },
+    /// Чат перенесено в архів чи з нього.
+    Archived {
+        /// Чат.
+        chat: i64,
+        /// Чи в архіві.
+        on: bool,
+    },
+    /// Чат закріплено чи відкріплено.
+    Pinned {
+        /// Чат.
+        chat: i64,
+        /// Чи закріплено.
+        on: bool,
+    },
+    /// Усі закріплені, від верхнього.
+    Pins {
+        /// Чи це архів.
+        archived: bool,
+        /// Чати.
+        order: Vec<i64>,
+    },
+    /// Усе, що є на сервері з `lo` включно до `next` не включно.
+    Page {
+        /// Чат.
+        chat: i64,
+        /// Найменший номер; 0 — від початку чату.
+        lo: i32,
+        /// Перший номер за сторінкою. «До кінця чату» тут немає: поки сервер відповідав, могло
+        /// прийти нове, і таке воно б стерло.
+        next: i32,
+        /// Повідомлення.
+        messages: Vec<Message>,
+    },
+    /// Пропущено забагато: збережена історія чату (`None` — усіх, крім каналів) вже не та.
+    Forget(Option<i64>),
+    /// Повідомлення з черги дійшло й отримало номер.
+    Sent {
+        /// Його число.
+        random: i64,
+        /// Номер.
+        id: i32,
+    },
+    /// Сервер відмовився його прийняти.
+    SendFailed {
+        /// Його число.
+        random: i64,
+    },
+}
+
+/// Що змінилось: за цим ядро оновлює показане.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Touched {
+    /// Чи змінився список чатів.
+    pub list: bool,
+    /// Чати, у яких змінилась шапка.
+    pub headers: BTreeSet<i64>,
+    /// Нові й змінені: (чат, номер) → номер, який було, чи 0. Ненадіслані — від'ємні.
+    pub messages: BTreeMap<(i64, i64), i64>,
+    /// Яких більше немає.
+    pub gone: BTreeSet<(i64, i64)>,
+    /// Чати, про які треба перепитати сервер.
+    pub unsure: BTreeSet<i64>,
+    /// Чати, для яких прийшла сторінка.
+    pub pages: BTreeSet<i64>,
+    /// Чати, чию історію забуто; `None` — усі, крім каналів.
+    pub forgotten: BTreeSet<Option<i64>>,
+}
+
+/// З чого мережі починати.
+#[derive(Clone, Default)]
+pub struct Snapshot {
+    /// Стан скриньки; `None` — акаунт щойно увійшов.
+    pub state: Option<SyncState>,
+    /// Чи завантажено весь список чатів.
+    pub listed: bool,
+    /// Стани каналів.
+    pub channels: Vec<ChannelState>,
+    /// (чат, право звертатись).
+    pub hashes: Vec<(i64, i64)>,
+    /// Черга надсилання, від найстарішого.
+    pub outbox: Vec<Outgoing>,
+    /// (чат, номер): прочитане, про яке сервер ще не знає.
+    pub reads: Vec<(i64, i32)>,
+}
+
+/// Чати одного акаунта у відкритій базі.
+pub struct Chats<'a> {
+    conn: &'a mut Connection,
+    space: i64,
+}
+
+impl std::fmt::Debug for Chats<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Chats(..)")
+    }
+}
+
+const TABLES: [&str; 6] = [
+    "tg_sync",
+    "tg_channel",
+    "tg_peer",
+    "tg_dialog",
+    "tg_message",
+    "tg_outbox",
+];
+
+impl Database {
+    /// Чати акаунта з простором `space`.
+    pub fn chats(&mut self, space: u32) -> Chats<'_> {
+        Chats {
+            conn: &mut self.conn,
+            space: space.into(),
+        }
+    }
+
+    /// Простори, для яких є чати: зіставлення з keyring знаходить сиріт після обірваного виходу.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn chat_spaces(&self) -> Result<Vec<u32>, StoreError> {
+        let mut found = BTreeSet::new();
+        for table in TABLES {
+            let mut s = self
+                .conn
+                .prepare(&format!("SELECT DISTINCT space FROM {table}"))?;
+            for space in s.query_map([], |r| r.get::<_, u32>(0))? {
+                found.insert(space?);
+            }
+        }
+        Ok(found.into_iter().collect())
+    }
+
+    /// Стирає чати акаунта: рядки й журнал.
+    ///
+    /// # Errors
+    /// Помилка SQLite; журнал не злився — [`StoreError::Unexpected`].
+    pub fn erase_chats(&mut self, space: u32) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        for table in TABLES {
+            tx.execute(&format!("DELETE FROM {table} WHERE space = ?1"), [space])?;
+        }
+        tx.commit()?;
+        let (busy, log): (i64, i64) =
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+        if busy != 0 || log != 0 {
+            return Err(StoreError::Unexpected);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+mod tests;

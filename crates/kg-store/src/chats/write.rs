@@ -1,0 +1,840 @@
+//! Запис: зміни від сервера, черга надсилання, строки.
+
+use super::{
+    BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, Message, OUTBOX_MAX,
+    OptionalExtension, Outgoing, Peer, Snapshot, StoreError, SyncState, Touched, Transaction,
+    params,
+};
+
+/// Стільки повідомлень зі строком стирає одна транзакція.
+const EXPIRED_MAX: u32 = 500;
+
+impl Chats<'_> {
+    /// Записує зміни однією транзакцією. `layer` — шар сирих об'єктів.
+    ///
+    /// # Errors
+    /// Помилка SQLite: не записано нічого.
+    pub fn apply(&mut self, layer: i32, changes: &[Change]) -> Result<Touched, StoreError> {
+        self.write(layer, |w| {
+            changes.iter().try_for_each(|change| w.one(change))
+        })
+    }
+
+    /// Людина прочитала до `upto`. `false` — уже було прочитано.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn read_up_to(&mut self, chat: i64, upto: i32) -> Result<(Touched, bool), StoreError> {
+        let mut fresh = false;
+        let touched = self.write(0, |w| {
+            fresh = w.read_here(chat, upto)?;
+            Ok(())
+        })?;
+        Ok((touched, fresh))
+    }
+
+    /// Ставить повідомлення в чергу; `None` — черга повна.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn enqueue(&mut self, new: &Outgoing, date: i32) -> Result<Option<Touched>, StoreError> {
+        let mut taken = false;
+        let touched = self.write(0, |w| {
+            let waiting: u32 = w.tx.query_row(
+                "SELECT count(*) FROM tg_outbox WHERE space = ?1",
+                [w.space],
+                |r| r.get(0),
+            )?;
+            if waiting >= OUTBOX_MAX {
+                return Ok(());
+            }
+            w.dialog(new.chat)?;
+            w.tx.prepare(
+                "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+            )?
+            .execute(params![
+                w.space, new.random, new.chat, new.text, new.reply, date
+            ])?;
+            w.show_queued(new.chat, w.tx.last_insert_rowid());
+            taken = true;
+            Ok(())
+        })?;
+        Ok(taken.then_some(touched))
+    }
+
+    /// Знову ставить у чергу те, у чому сервер відмовив. `id` — від'ємний.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn retry(&mut self, chat: i64, id: i64) -> Result<Option<(Touched, Outgoing)>, StoreError> {
+        let mut found = None;
+        let touched = self.write(0, |w| {
+            found = w.queued(chat, id, true)?;
+            if found.is_some() {
+                w.tx.prepare("UPDATE tg_outbox SET failed = 0 WHERE num = -?1")?
+                    .execute([id])?;
+                w.touched.messages.insert((chat, id), 0);
+                w.touched.list = true;
+            }
+            Ok(())
+        })?;
+        Ok(found.map(|out| (touched, out)))
+    }
+
+    /// Прибирає ненадіслане. Його число — щоб і мережа його не надсилала.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn cancel(&mut self, chat: i64, id: i64) -> Result<Option<(Touched, i64)>, StoreError> {
+        let mut random = None;
+        let touched = self.write(0, |w| {
+            random = w.queued(chat, id, false)?.map(|out| out.random);
+            if random.is_some() {
+                w.tx.prepare("DELETE FROM tg_outbox WHERE num = -?1")?
+                    .execute([id])?;
+                w.touched.gone.insert((chat, id));
+                w.settling.insert(chat);
+                w.touched.list = true;
+            }
+            Ok(())
+        })?;
+        Ok(random.map(|random| (touched, random)))
+    }
+
+    /// Стирає повідомлення, чий строк минув, і каже, коли наступний.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn expire(&mut self, now: i32) -> Result<(Touched, Option<i32>), StoreError> {
+        let next = |chats: &Self| {
+            let next = "SELECT min(expires) FROM tg_message INDEXED BY tg_message_expires
+                        WHERE expires IS NOT NULL AND space = ?1";
+            chats
+                .conn
+                .query_row(next, [chats.space], |r| r.get::<_, Option<i32>>(0))
+        };
+        let first = next(self)?;
+        if first.is_none_or(|first| first > now) {
+            return Ok((Touched::default(), first));
+        }
+        let touched = self.write(0, |w| {
+            let sql = "SELECT chat, id FROM tg_message INDEXED BY tg_message_expires
+                       WHERE expires <= ?2 AND space = ?1 LIMIT ?3";
+            let mut s = w.tx.prepare(sql)?;
+            let rows = s.query_map(params![w.space, now, EXPIRED_MAX], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+            let dead: Vec<(i64, i32)> = rows.collect::<Result<_, _>>()?;
+            dead.into_iter()
+                .try_for_each(|(chat, id)| w.remove(chat, id))
+        })?;
+        Ok((touched, next(self)?))
+    }
+
+    /// Усе, з чого починає мережа.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn snapshot(&self) -> Result<Snapshot, StoreError> {
+        let sync = "SELECT pts, qts, date, seq, listed FROM tg_sync WHERE space = ?1";
+        let sync = self.conn.query_row(sync, [self.space], |r| {
+            let state = SyncState {
+                pts: r.get(0)?,
+                qts: r.get(1)?,
+                date: r.get(2)?,
+                seq: r.get(3)?,
+            };
+            Ok((state, r.get(4)?))
+        });
+        let (state, listed) = sync.optional()?.unzip();
+        Ok(Snapshot {
+            state,
+            listed: listed.unwrap_or(false),
+            channels: self.all(
+                "SELECT id, pts, behind FROM tg_channel WHERE space = ?1",
+                |r| {
+                    Ok(ChannelState {
+                        chat: r.get(0)?,
+                        pts: r.get(1)?,
+                        behind: r.get(2)?,
+                    })
+                },
+            )?,
+            hashes: self.all(
+                "SELECT id, hash FROM tg_peer WHERE space = ?1 AND hash IS NOT NULL",
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?,
+            outbox: self.all(
+                "SELECT random, chat, text, reply FROM tg_outbox
+                 WHERE space = ?1 AND failed = 0 ORDER BY num",
+                outgoing,
+            )?,
+            reads: self.all(
+                "SELECT chat, read_in FROM tg_dialog WHERE space = ?1 AND read_in > told",
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?,
+        })
+    }
+
+    fn all<T>(
+        &self,
+        sql: &str,
+        one: impl FnMut(&super::SqlRow<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, StoreError> {
+        let mut s = self.conn.prepare(sql)?;
+        let rows = s.query_map([self.space], one)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    fn write(
+        &mut self,
+        layer: i32,
+        work: impl FnOnce(&mut Writer<'_>) -> Result<(), StoreError>,
+    ) -> Result<Touched, StoreError> {
+        let tx = self.conn.transaction()?;
+        let mut writer = Writer {
+            tx: &tx,
+            space: self.space,
+            layer,
+            touched: Touched::default(),
+            settling: BTreeSet::new(),
+        };
+        work(&mut writer)?;
+        writer.settle()?;
+        let touched = writer.touched;
+        tx.commit()?;
+        Ok(touched)
+    }
+}
+
+fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
+    Ok(Outgoing {
+        random: r.get(0)?,
+        chat: r.get(1)?,
+        text: r.get(2)?,
+        reply: r.get(3)?,
+    })
+}
+
+/// Рядок `tg_dialog`, скільки треба для рішень.
+struct Known {
+    top: i32,
+    counted: i32,
+    read_in: i32,
+    unread: u32,
+}
+
+struct Writer<'a> {
+    tx: &'a Transaction<'a>,
+    space: i64,
+    layer: i32,
+    touched: Touched,
+    /// Чати, де наприкінці треба звести час і лічильник.
+    settling: BTreeSet<i64>,
+}
+
+impl Writer<'_> {
+    fn one(&mut self, change: &Change) -> Result<(), StoreError> {
+        match change {
+            Change::State(state) => self.state(*state),
+            Change::Channel(state) => {
+                self.tx
+                    .prepare(
+                        "INSERT INTO tg_channel VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT DO UPDATE SET pts = excluded.pts, behind = excluded.behind",
+                    )?
+                    .execute(params![self.space, state.chat, state.pts, state.behind])?;
+                Ok(())
+            }
+            Change::ChannelGone(chat) => {
+                self.tx
+                    .prepare("DELETE FROM tg_channel WHERE space = ?1 AND id = ?2")?
+                    .execute([self.space, *chat])?;
+                Ok(())
+            }
+            Change::Listed(done) => {
+                // Рядка ще може не бути: стан приходить раніше за список, але окремо.
+                self.tx
+                    .prepare("UPDATE tg_sync SET listed = ?2 WHERE space = ?1")?
+                    .execute(params![self.space, done])?;
+                self.touched.list = true;
+                Ok(())
+            }
+            Change::Peer(peer) => self.peer(peer),
+            Change::Dialog(dialog) => self.told_dialog(dialog),
+            Change::Top(message) => self.top(message),
+            Change::New(message) => self.new_message(message),
+            Change::Edited(message) => {
+                if self.joined(message.chat, message.id)?.is_some() {
+                    self.rewrite(message)?;
+                }
+                Ok(())
+            }
+            Change::Deleted { channel, ids } => self.deleted(*channel, ids),
+            Change::ReadIn { chat, upto, unread } => self.read_there(*chat, *upto, *unread),
+            Change::ReadTold { chat, upto } => {
+                self.update("told = max(told, ?3)", *chat, *upto)?;
+                Ok(())
+            }
+            Change::ReadOut { chat, upto } => {
+                if self.update("read_out = max(read_out, ?3)", *chat, *upto)? {
+                    self.touched.headers.insert(*chat);
+                    self.touched.list = true;
+                }
+                Ok(())
+            }
+            Change::Marked { chat, on } => self.flag("marked = ?3", *chat, i32::from(*on)),
+            Change::Archived { chat, on } => {
+                // Закріплення діє в межах списку, з якого чат щойно пішов.
+                self.flag(
+                    "pinned = iif(archived = ?3, pinned, 0), archived = ?3",
+                    *chat,
+                    i32::from(*on),
+                )
+            }
+            Change::Pinned { chat, on } => self.pin(*chat, *on),
+            Change::Pins { archived, order } => self.pins(*archived, order),
+            Change::Page {
+                chat,
+                lo,
+                next,
+                messages,
+            } => self.page(*chat, *lo, *next, messages),
+            Change::Forget(chat) => self.forget(*chat),
+            Change::Sent { random, id } => self.sent(*random, *id),
+            Change::SendFailed { random } => {
+                let mut s = self.tx.prepare(
+                    "UPDATE tg_outbox SET failed = 1 WHERE space = ?1 AND random = ?2
+                     RETURNING chat, num",
+                )?;
+                let failed: Option<(i64, i64)> = s
+                    .query_row([self.space, *random], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                if let Some((chat, num)) = failed {
+                    self.show_queued(chat, num);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn state(&self, state: SyncState) -> Result<(), StoreError> {
+        self.tx
+            .prepare(
+                "INSERT INTO tg_sync VALUES (?1, ?2, ?3, ?4, ?5, 0)
+                 ON CONFLICT DO UPDATE SET pts = excluded.pts, qts = excluded.qts,
+                     date = excluded.date, seq = excluded.seq",
+            )?
+            .execute(params![
+                self.space, state.pts, state.qts, state.date, state.seq
+            ])?;
+        Ok(())
+    }
+
+    fn peer(&mut self, peer: &Peer) -> Result<(), StoreError> {
+        // Неповний об'єкт (`min`) не знає ні права звертатись, ні чи можна писати: повного він
+        // не заступає. А повний заступає будь-який, якщо в ньому щось змінилось.
+        let mut s = self.tx.prepare(
+            "INSERT INTO tg_peer VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT DO UPDATE SET hash = excluded.hash, kind = excluded.kind,
+                 title = excluded.title, flags = excluded.flags, layer = excluded.layer,
+                 tl = excluded.tl
+             WHERE (excluded.hash IS NOT NULL OR tg_peer.hash IS NULL)
+                 AND (tl, hash, flags) IS NOT (excluded.tl, excluded.hash, excluded.flags)",
+        )?;
+        let changed = s.execute(params![
+            self.space, peer.id, peer.hash, peer.kind, peer.title, peer.flags, self.layer, peer.tl
+        ])?;
+        if changed != 0 {
+            self.touched.headers.insert(peer.id);
+            self.touched.list = true;
+        }
+        Ok(())
+    }
+
+    fn known(&self, chat: i64) -> Result<Option<Known>, StoreError> {
+        let mut s = self.tx.prepare(
+            "SELECT top, counted, read_in, unread FROM tg_dialog WHERE space = ?1 AND chat = ?2",
+        )?;
+        let row = s.query_row([self.space, chat], |r| {
+            Ok(Known {
+                top: r.get(0)?,
+                counted: r.get(1)?,
+                read_in: r.get(2)?,
+                unread: r.get(3)?,
+            })
+        });
+        Ok(row.optional()?)
+    }
+
+    /// Рядок чату; немає — порожній, і про чат треба спитати сервер.
+    fn dialog(&mut self, chat: i64) -> Result<Known, StoreError> {
+        if let Some(known) = self.known(chat)? {
+            return Ok(known);
+        }
+        self.tx
+            .prepare("INSERT INTO tg_dialog VALUES (?1, ?2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)")?
+            .execute([self.space, chat])?;
+        self.touched.unsure.insert(chat);
+        self.touched.list = true;
+        Ok(Known {
+            top: 0,
+            counted: 0,
+            read_in: 0,
+            unread: 0,
+        })
+    }
+
+    /// `false` — чату немає.
+    fn update(&self, set: &str, chat: i64, value: i32) -> Result<bool, StoreError> {
+        let sql = format!("UPDATE tg_dialog SET {set} WHERE space = ?1 AND chat = ?2");
+        let mut s = self.tx.prepare(&sql)?;
+        Ok(s.execute(params![self.space, chat, value])? != 0)
+    }
+
+    fn flag(&mut self, set: &str, chat: i64, value: i32) -> Result<(), StoreError> {
+        self.touched.list |= self.update(set, chat, value)?;
+        Ok(())
+    }
+
+    fn told_dialog(&mut self, new: &Dialog) -> Result<(), StoreError> {
+        let chat = new.chat;
+        if new.top == 0 {
+            return self.drop_dialog(chat);
+        }
+        let old = self.dialog(chat)?;
+        self.touched.unsure.remove(&chat);
+        // Повідомлення, новіші за названі сервером, прийшли, поки він відповідав.
+        let (highest, extra) = self
+            .tx
+            .prepare(
+                "SELECT max(id), count(*) FILTER (WHERE out = 0 AND id > ?3 AND id > ?4)
+             FROM tg_message WHERE space = ?1 AND chat = ?2",
+            )?
+            .query_row(params![self.space, chat, new.top, new.read_in], |r| {
+                Ok((r.get::<_, Option<i32>>(0)?, r.get::<_, u32>(1)?))
+            })?;
+        self.tx
+            .prepare(
+                "UPDATE tg_dialog SET top = ?3, counted = ?4, read_in = ?5,
+                     read_out = max(read_out, ?6), told = max(told, ?5), unread = ?7, marked = ?8,
+                     archived = ?9
+                 WHERE space = ?1 AND chat = ?2",
+            )?
+            .execute(params![
+                self.space,
+                chat,
+                highest.unwrap_or(0).max(new.top),
+                new.top,
+                new.read_in,
+                new.read_out,
+                new.unread.saturating_add(extra),
+                new.marked,
+                new.archived,
+            ])?;
+        self.pin(chat, new.pinned)?;
+        // Прочитане без зв'язку сервер ще не знає.
+        if old.read_in > new.read_in {
+            self.read_here(chat, old.read_in)?;
+        }
+        self.touched.headers.insert(chat);
+        self.touched.list = true;
+        self.settling.insert(chat);
+        Ok(())
+    }
+
+    fn drop_dialog(&mut self, chat: i64) -> Result<(), StoreError> {
+        self.touched.unsure.remove(&chat);
+        let sql = "DELETE FROM tg_dialog WHERE space = ?1 AND chat = ?2 AND NOT EXISTS
+                   (SELECT 1 FROM tg_outbox o WHERE o.space = ?1 AND o.chat = ?2)";
+        let gone = self.tx.prepare(sql)?.execute([self.space, chat])?;
+        // Історія чату, якого вже немає в списку, лишилась би на диску назавжди й невидимою.
+        if gone != 0 {
+            self.forget(Some(chat))?;
+        }
+        Ok(())
+    }
+
+    fn pin(&mut self, chat: i64, on: bool) -> Result<(), StoreError> {
+        // Щойно закріплений — перший; порядок решти сервер каже окремо.
+        let set = "pinned = CASE WHEN ?3 = 0 THEN 0 WHEN pinned > 0 THEN pinned ELSE
+                   (SELECT max(p.pinned) + 1 FROM tg_dialog p WHERE p.space = ?1) END";
+        self.flag(set, chat, i32::from(on))
+    }
+
+    fn pins(&mut self, archived: bool, order: &[i64]) -> Result<(), StoreError> {
+        self.tx
+            .prepare("UPDATE tg_dialog SET pinned = 0 WHERE space = ?1 AND archived = ?2")?
+            .execute(params![self.space, archived])?;
+        for (rank, chat) in (1..).zip(order.iter().rev()) {
+            self.update("pinned = ?3", *chat, rank)?;
+        }
+        self.touched.list = true;
+        Ok(())
+    }
+
+    /// `joined` збереженого рядка; `None` — такого немає.
+    fn joined(&self, chat: i64, id: i32) -> Result<Option<bool>, StoreError> {
+        let mut s = self
+            .tx
+            .prepare("SELECT joined FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3")?;
+        let row = s.query_row(params![self.space, chat, id], |r| r.get(0));
+        Ok(row.optional()?)
+    }
+
+    /// Найближчий новіший збережений рядок.
+    fn next(&self, chat: i64, id: i32) -> Result<Option<(i32, bool)>, StoreError> {
+        let mut s = self.tx.prepare(
+            "SELECT id, joined FROM tg_message WHERE space = ?1 AND chat = ?2 AND id > ?3
+             ORDER BY id LIMIT 1",
+        )?;
+        let row = s.query_row(params![self.space, chat, id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        });
+        Ok(row.optional()?)
+    }
+
+    fn highest(&self, chat: i64) -> Result<Option<i32>, StoreError> {
+        let sql = "SELECT max(id) FROM tg_message WHERE space = ?1 AND chat = ?2";
+        let mut s = self.tx.prepare(sql)?;
+        Ok(s.query_row([self.space, chat], |r| r.get(0))?)
+    }
+
+    fn insert(&mut self, m: &Message, joined: bool) -> Result<(), StoreError> {
+        self.tx
+            .prepare(
+                "INSERT INTO tg_message VALUES
+                 (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            )?
+            .execute(params![
+                self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, m.detail,
+                m.reply, m.quote, m.edited, m.expires, m.flags, joined, self.layer, m.tl,
+            ])?;
+        self.touch(m.chat, m.id);
+        Ok(())
+    }
+
+    fn rewrite(&mut self, m: &Message) -> Result<(), StoreError> {
+        self.tx
+            .prepare(
+                "UPDATE tg_message SET date = ?4, sender = ?5, out = ?6, content = ?7, text = ?8,
+                     detail = ?9, reply = ?10, quote = ?11, edited = ?12, expires = ?13,
+                     flags = ?14, layer = ?15, tl = ?16
+                 WHERE space = ?1 AND chat = ?2 AND id = ?3",
+            )?
+            .execute(params![
+                self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, m.detail,
+                m.reply, m.quote, m.edited, m.expires, m.flags, self.layer, m.tl,
+            ])?;
+        self.touch(m.chat, m.id);
+        Ok(())
+    }
+
+    fn touch(&mut self, chat: i64, id: i32) {
+        self.touched.messages.entry((chat, id.into())).or_insert(0);
+        self.touched.gone.remove(&(chat, id.into()));
+        self.touched.list = true;
+        self.settling.insert(chat);
+    }
+
+    fn show_queued(&mut self, chat: i64, num: i64) {
+        self.touched
+            .messages
+            .insert((chat, num.saturating_neg()), 0);
+        self.touched.list = true;
+        self.settling.insert(chat);
+    }
+
+    fn top(&mut self, m: &Message) -> Result<(), StoreError> {
+        if self.joined(m.chat, m.id)?.is_some() {
+            return self.rewrite(m);
+        }
+        self.insert(m, false)
+    }
+
+    fn new_message(&mut self, m: &Message) -> Result<(), StoreError> {
+        if self.joined(m.chat, m.id)?.is_some() {
+            return self.rewrite(m);
+        }
+        let dialog = self.dialog(m.chat)?;
+        let joined = match self.next(m.chat, m.id)? {
+            // Усередині: діра лишається дірою, а суцільне — суцільним.
+            Some((_, joined)) => joined,
+            None => self.highest(m.chat)?.is_some_and(|id| id == dialog.top),
+        };
+        self.insert(m, joined)?;
+        if m.id > dialog.top {
+            self.update("top = ?3", m.chat, m.id)?;
+        }
+        if !m.out && m.id > dialog.read_in && m.id > dialog.counted {
+            self.set_unread(m.chat, dialog.unread.saturating_add(1))?;
+        }
+        Ok(())
+    }
+
+    fn set_unread(&mut self, chat: i64, unread: u32) -> Result<(), StoreError> {
+        let sql = "UPDATE tg_dialog SET unread = ?3 WHERE space = ?1 AND chat = ?2";
+        let mut s = self.tx.prepare(sql)?;
+        s.execute(params![self.space, chat, unread])?;
+        self.touched.headers.insert(chat);
+        self.touched.list = true;
+        Ok(())
+    }
+
+    fn deleted(&mut self, channel: Option<i64>, ids: &[i32]) -> Result<(), StoreError> {
+        for id in ids {
+            let chat = match channel {
+                Some(chat) => Some(chat),
+                None => self
+                    .tx
+                    .prepare(&format!(
+                        "SELECT chat FROM tg_message INDEXED BY tg_message_common
+                         WHERE space = ?1 AND id = ?2 AND chat > {CHANNELS_BELOW}"
+                    ))?
+                    .query_row(params![self.space, id], |r| r.get(0))
+                    .optional()?,
+            };
+            if let Some(chat) = chat {
+                self.remove(chat, *id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, chat: i64, id: i32) -> Result<(), StoreError> {
+        let next = self.next(chat, id)?;
+        let row: Option<(bool, bool)> = self
+            .tx
+            .prepare(
+                "DELETE FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3
+                 RETURNING joined, out",
+            )?
+            .query_row(params![self.space, chat, id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let Some((joined, out)) = row else {
+            return Ok(());
+        };
+        if let (Some((next, true)), false) = (next, joined) {
+            self.join(chat, next, false)?;
+        }
+        self.touched.messages.remove(&(chat, id.into()));
+        self.touched.gone.insert((chat, id.into()));
+        self.touched.list = true;
+        self.settling.insert(chat);
+        let Some(dialog) = self.known(chat)? else {
+            return Ok(());
+        };
+        if !out && id > dialog.read_in {
+            self.set_unread(chat, dialog.unread.saturating_sub(1))?;
+        }
+        if id >= dialog.top {
+            let highest = self.highest(chat)?;
+            self.update("top = ?3", chat, highest.unwrap_or(0))?;
+            // Що тепер останнє, знаємо напевно, лише якщо пропуску перед видаленим не було.
+            if !joined || highest.is_none() {
+                self.touched.unsure.insert(chat);
+            }
+        }
+        Ok(())
+    }
+
+    fn join(&self, chat: i64, id: i32, joined: bool) -> Result<(), StoreError> {
+        let mut s = self.tx.prepare(
+            "UPDATE tg_message SET joined = ?4 WHERE space = ?1 AND chat = ?2 AND id = ?3",
+        )?;
+        s.execute(params![self.space, chat, id, joined])?;
+        Ok(())
+    }
+
+    fn incoming(&self, chat: i64, after: i32, upto: i32) -> Result<u32, StoreError> {
+        let mut s = self.tx.prepare(
+            "SELECT count(*) FROM tg_message
+             WHERE space = ?1 AND chat = ?2 AND id > ?3 AND id <= ?4 AND out = 0",
+        )?;
+        Ok(s.query_row(params![self.space, chat, after, upto], |r| r.get(0))?)
+    }
+
+    fn read_here(&mut self, chat: i64, upto: i32) -> Result<bool, StoreError> {
+        let Some(dialog) = self.known(chat)? else {
+            return Ok(false);
+        };
+        // Більше за останнє прочитати не можна: інакше наступні зникли б із лічильника.
+        let upto = upto.min(dialog.top);
+        if upto <= dialog.read_in {
+            return Ok(false);
+        }
+        let read = self.incoming(chat, dialog.read_in, upto)?;
+        self.update("read_in = ?3, marked = 0", chat, upto)?;
+        self.set_unread(chat, dialog.unread.saturating_sub(read))?;
+        self.settling.insert(chat);
+        Ok(true)
+    }
+
+    fn read_there(&mut self, chat: i64, upto: i32, unread: u32) -> Result<(), StoreError> {
+        let Some(dialog) = self.known(chat)? else {
+            return Ok(());
+        };
+        self.update("told = max(told, ?3)", chat, upto)?;
+        // Прочитано далі, ніж каже сервер: його лічильник уже застарів.
+        if upto >= dialog.read_in {
+            self.update("read_in = ?3, counted = top", chat, upto)?;
+            self.set_unread(chat, unread)?;
+            self.settling.insert(chat);
+        }
+        Ok(())
+    }
+
+    fn page(
+        &mut self,
+        chat: i64,
+        lo: i32,
+        next: i32,
+        messages: &[Message],
+    ) -> Result<(), StoreError> {
+        self.touched.pages.insert(chat);
+        // Чого сервер у цьому проміжку не назвав, того вже немає.
+        let kept: BTreeSet<i32> = messages.iter().map(|m| m.id).collect();
+        let sql = "SELECT id FROM tg_message
+                   WHERE space = ?1 AND chat = ?2 AND id >= ?3 AND id < ?4";
+        let stored: Vec<i32> = self
+            .tx
+            .prepare(sql)?
+            .query_map(params![self.space, chat, lo, next], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in stored.into_iter().filter(|id| !kept.contains(id)) {
+            self.remove(chat, id)?;
+        }
+        let lowest = kept.first().copied();
+        for m in messages {
+            if m.chat != chat || !(lo..next).contains(&m.id) {
+                continue;
+            }
+            // Під найстаршим сторінки може бути діра, якщо це не початок чату.
+            let joined = lo == 0 || Some(m.id) != lowest;
+            if self.joined(chat, m.id)?.is_some() {
+                self.rewrite(m)?;
+                if joined {
+                    self.join(chat, m.id, true)?;
+                }
+            } else {
+                self.insert(m, joined)?;
+            }
+        }
+        if lowest.is_some() || lo == 0 {
+            self.join(chat, next, true)?;
+        }
+        if let Some(dialog) = self.known(chat)? {
+            let highest = self.highest(chat)?.unwrap_or(0);
+            if highest > dialog.top {
+                self.update("top = ?3", chat, highest)?;
+            }
+            self.settling.insert(chat);
+        }
+        Ok(())
+    }
+
+    fn forget(&mut self, chat: Option<i64>) -> Result<(), StoreError> {
+        match chat {
+            Some(chat) => {
+                let sql = "DELETE FROM tg_message WHERE space = ?1 AND chat = ?2";
+                self.tx.execute(sql, [self.space, chat])?;
+            }
+            None => {
+                let sql = "DELETE FROM tg_message WHERE space = ?1 AND chat > ?2";
+                self.tx.execute(sql, [self.space, CHANNELS_BELOW])?;
+            }
+        }
+        self.touched.forgotten.insert(chat);
+        self.touched.list = true;
+        Ok(())
+    }
+
+    fn queued(&self, chat: i64, id: i64, failed: bool) -> Result<Option<Outgoing>, StoreError> {
+        let mut s = self.tx.prepare(
+            "SELECT random, chat, text, reply FROM tg_outbox
+             WHERE num = -?3 AND space = ?1 AND chat = ?2 AND failed >= ?4",
+        )?;
+        let row = s.query_row(params![self.space, chat, id, failed], outgoing);
+        Ok(row.optional()?)
+    }
+
+    fn sent(&mut self, random: i64, id: i32) -> Result<(), StoreError> {
+        let mut s = self.tx.prepare(
+            "DELETE FROM tg_outbox WHERE space = ?1 AND random = ?2
+             RETURNING num, chat, text, reply, date",
+        )?;
+        let row = s.query_row([self.space, random], |r| {
+            let reply: i32 = r.get(3)?;
+            let message = Message {
+                chat: r.get(1)?,
+                id,
+                date: r.get(4)?,
+                sender: 0,
+                out: true,
+                content: 0,
+                text: r.get(2)?,
+                detail: String::new(),
+                reply: (reply != 0).then_some(reply),
+                quote: String::new(),
+                edited: false,
+                expires: None,
+                flags: 0,
+                tl: Vec::new(),
+            };
+            Ok((r.get::<_, i64>(0)?, message))
+        });
+        // Прибране людиною, коли воно вже летіло, прийде звичайним повідомленням.
+        let Some((num, message)) = row.optional()? else {
+            return Ok(());
+        };
+        if id <= 0 {
+            return Ok(());
+        }
+        // Саме повідомлення могло ще не прийти: з черги воно вже зникло, а бачити його треба.
+        if self.joined(message.chat, id)?.is_none() {
+            self.new_message(&message)?;
+        }
+        let place = (message.chat, i64::from(id));
+        self.touched.messages.insert(place, num.saturating_neg());
+        self.touched.list = true;
+        self.settling.insert(message.chat);
+        Ok(())
+    }
+
+    /// Час і лічильник чатів, яких щось торкнулось. Суцільну від прочитаного до останнього
+    /// історію рахуємо самі: число сервера могло розминутись із повідомленнями.
+    fn settle(&mut self) -> Result<(), StoreError> {
+        for chat in std::mem::take(&mut self.settling) {
+            self.tx
+                .prepare(
+                    "UPDATE tg_dialog SET date = max(
+                         coalesce((SELECT m.date FROM tg_message m WHERE m.space = ?1
+                             AND m.chat = ?2 AND m.id = tg_dialog.top), 0),
+                         coalesce((SELECT max(o.date) FROM tg_outbox o WHERE o.space = ?1
+                             AND o.chat = ?2), 0))
+                     WHERE space = ?1 AND chat = ?2",
+                )?
+                .execute([self.space, chat])?;
+            let Some(dialog) = self.known(chat)? else {
+                continue;
+            };
+            let sql = "SELECT count(*) FILTER (WHERE out = 0), coalesce(min(joined), 1),
+                           coalesce(max(id), 0)
+                       FROM tg_message WHERE space = ?1 AND chat = ?2 AND id > ?3";
+            let (unread, whole, highest): (u32, bool, i32) = self
+                .tx
+                .prepare(sql)?
+                .query_row(params![self.space, chat, dialog.read_in], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+            let whole = whole && (highest == dialog.top || dialog.top <= dialog.read_in);
+            if whole && unread != dialog.unread {
+                self.set_unread(chat, unread)?;
+            }
+        }
+        Ok(())
+    }
+}

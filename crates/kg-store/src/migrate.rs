@@ -23,6 +23,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::media::MIGRATION_2,
     },
+    // 3 — чати Telegram (PR B фази 2).
+    Migration {
+        sql: crate::chats::MIGRATION_3,
+    },
 ];
 
 /// Доводить схему до `list.len()`.
@@ -59,6 +63,8 @@ mod tests {
         // 1 — простори імен, PR 5b.
         "28702a9513068e268f433fc9f33c28fa860c354bb663f3a8e33c1940b35fe464",
         "6553ee831b988cc103b5321b71332d66295ede26d5e338c88294edd5986054b7",
+        // 3 — чати Telegram, PR B фази 2.
+        "7f723e198290f9dbffdd2023fcf811c7ab33ecb2792e520316b54242e7d2ae65",
     ];
 
     #[test]

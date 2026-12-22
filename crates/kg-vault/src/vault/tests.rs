@@ -3,6 +3,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use kg_crypto::{KEY_LEN, Namespace, PREFIX_LEN, randomize_slot};
+use kg_store::chats::{Change, SyncState};
 use kg_store::{ContainerError, StoreError};
 
 use super::*;
@@ -447,11 +448,25 @@ fn account_spaces_come_and_go() {
         let store = db.namespace(account, &keys).unwrap();
         store.put(b"key", b"value", &mut Rng(3)).unwrap();
     }
+    let listed = [Change::State(SyncState {
+        pts: 1,
+        qts: 1,
+        date: 1,
+        seq: 1,
+    })];
+    // Чати акаунта, вихід з якого обірвався: ключа його простору вже немає.
+    let stray = account.id() ^ 1;
+    for space in [account.id(), stray] {
+        open.chats(space).apply(1, &listed).unwrap();
+    }
     open.lock().unwrap();
     let mut open = unlock(&mut vault(&host), MAIN).unwrap();
     assert_eq!(open.account_spaces().unwrap(), [account]);
+    open.drop_stray_chats().unwrap();
+    assert_eq!(open.database().chat_spaces().unwrap(), [account.id()]);
     open.remove_account_space(account.id()).unwrap();
     assert_eq!(open.account_spaces().unwrap(), []);
+    assert!(open.database().chat_spaces().unwrap().is_empty());
     assert!(
         open.database()
             .namespace_ids(KeyKind::AUTH)
