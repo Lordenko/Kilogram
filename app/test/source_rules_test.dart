@@ -20,6 +20,7 @@ const List<_Rule> _rules = <_Rule>[
     except: <String>{
       'lib/src/widgets/password_field.dart',
       'lib/src/widgets/entry_field.dart',
+      'lib/src/widgets/message_field.dart',
       'lib/src/dev/note_panel.dart',
     },
   ),

@@ -1,5 +1,9 @@
 import 'dart:typed_data';
 
+import 'chats.dart';
+
+export 'chats.dart';
+
 /// Ядро очима UI-процесу: події від нього й команди до нього (`ARCHITECTURE.md` §2).
 ///
 /// Екран задає ядро, а не навігація Dart: за межами цих подій UI про сховище нічого не знає
@@ -59,12 +63,50 @@ abstract interface class CoreClient {
   /// Вийти з акаунта. Далі — [LoginPhone] або [LoginRefused].
   void logOut();
 
+  /// Які рядки списку чатів видно, до [chatRowsMax]. Відповідь — [ChatsChanged], і далі щоразу,
+  /// як вони зміняться.
+  void showChats({required int first, required int count});
+
+  /// Відкрити чат біля повідомлення [at]; 0 — з кінця. Відповідь — [ChatChanged] і
+  /// [HistoryLoaded].
+  void openChat(int chat, {int at = 0});
+
+  void closeChat();
+
+  /// Старіші чи новіші за [from]. Відповідь — [HistoryLoaded].
+  void loadHistory(int chat, {required int from, required bool newer});
+
+  /// Надіслати текст; [reply] — 0 чи номер повідомлення. `false` — задовгий: ядро його не
+  /// отримало, тож текст мусить лишитись у полі.
+  bool sendText(int chat, String text, {int reply = 0});
+
+  /// Замінити текст свого повідомлення. `false` — як у [sendText].
+  bool editText(int chat, int id, String text);
+
+  /// Видалити повідомлення чи прибрати ненадіслане.
+  void deleteMessage(int chat, int id, {required bool forAll});
+
+  /// Надіслати ще раз те, у чому сервер відмовив.
+  void retryMessage(int chat, int id);
+
+  /// Повідомлення до [id] показано.
+  void readChat(int chat, int id);
+
+  /// Людина набирає текст.
+  void typing(int chat);
+
   /// Заблокувати зараз. Відповіді UI не дочекається: ядро його вб'є.
   void lock();
 
   /// Користувач закрив вікно. Чи завершитись, чи лишитись на зв'язку — вирішує ядро.
   void close();
 }
+
+/// Рядків списку чатів в одному вікні (`CHAT_ROWS_MAX` у `kg-ipc`).
+const int chatRowsMax = 200;
+
+/// Найдовше повідомлення, символів UTF-16 (`MESSAGE_MAX` у `kg-ipc`).
+const int messageMax = 4096;
 
 sealed class CoreEvent {
   const CoreEvent();
@@ -302,6 +344,75 @@ final class AccountChanged extends CoreEvent {
 
   /// Ім'я власника; порожнє — в акаунта його немає.
   final String name;
+}
+
+/// Подія чатів.
+sealed class ChatEvent extends CoreEvent {
+  const ChatEvent();
+}
+
+/// Вікно списку чатів. Замінює попереднє.
+final class ChatsChanged extends ChatEvent {
+  const ChatsChanged(this.list);
+
+  final ChatList list;
+}
+
+/// Подія одного чату: може бути й про той, що вже закрито.
+sealed class OneChatEvent extends ChatEvent {
+  const OneChatEvent();
+
+  int get chat;
+}
+
+/// Шапка відкритого чату.
+final class ChatChanged extends OneChatEvent {
+  const ChatChanged(this.info);
+
+  final ChatInfo info;
+
+  @override
+  int get chat => info.chat;
+}
+
+/// Частина історії відкритого чату.
+final class HistoryLoaded extends OneChatEvent {
+  const HistoryLoaded(this.history);
+
+  final History history;
+
+  @override
+  int get chat => history.chat;
+}
+
+/// Нові чи змінені повідомлення.
+final class MessagesChanged extends OneChatEvent {
+  const MessagesChanged(this.chat, this.messages);
+
+  @override
+  final int chat;
+  final List<Message> messages;
+}
+
+/// Повідомлень більше немає.
+final class MessagesGone extends OneChatEvent {
+  const MessagesGone(this.chat, this.ids);
+
+  @override
+  final int chat;
+  final List<int> ids;
+}
+
+/// Дія в чаті не вдалась.
+final class ChatRefused extends OneChatEvent {
+  const ChatRefused(this.chat, this.reason, {this.wait = Duration.zero});
+
+  @override
+  final int chat;
+  final ChatRefusal reason;
+
+  /// Скільки просить чекати сервер.
+  final Duration wait;
 }
 
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).

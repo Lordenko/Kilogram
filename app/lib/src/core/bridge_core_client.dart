@@ -92,6 +92,41 @@ class BridgeCoreClient implements CoreClient {
   void logOut() => rust.logOut();
 
   @override
+  void showChats({required int first, required int count}) =>
+      rust.showChats(first: first, count: count);
+
+  @override
+  void openChat(int chat, {int at = 0}) => rust.openChat(chat: chat, at: at);
+
+  @override
+  void closeChat() => rust.closeChat();
+
+  @override
+  void loadHistory(int chat, {required int from, required bool newer}) =>
+      rust.loadHistory(chat: chat, from: from, newer: newer);
+
+  @override
+  bool sendText(int chat, String text, {int reply = 0}) =>
+      rust.sendText(chat: chat, reply: reply, text: text);
+
+  @override
+  bool editText(int chat, int id, String text) =>
+      rust.editText(chat: chat, id: id, text: text);
+
+  @override
+  void deleteMessage(int chat, int id, {required bool forAll}) =>
+      rust.deleteMessage(chat: chat, id: id, forAll: forAll);
+
+  @override
+  void retryMessage(int chat, int id) => rust.retryMessage(chat: chat, id: id);
+
+  @override
+  void readChat(int chat, int id) => rust.readChat(chat: chat, id: id);
+
+  @override
+  void typing(int chat) => rust.typing(chat: chat);
+
+  @override
   void lock() => rust.lock();
 
   @override
@@ -177,6 +212,68 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   if (message.account case final String name) {
     return AccountChanged(name);
   }
+  if (message.chats case final rust.ChatListInfo info) {
+    return ChatsChanged(
+      ChatList(
+        first: info.first,
+        total: info.total,
+        loading: info.loading,
+        rows: info.rows.map(_chatRow).toList(growable: false),
+      ),
+    );
+  }
+  if (message.chat case final rust.ChatInfo info) {
+    return ChatChanged(
+      ChatInfo(
+        chat: info.chat,
+        kind: _chatKind(info.kind),
+        title: info.title,
+        canWrite: info.canWrite,
+        protected: info.protected,
+        readOut: info.readOut,
+        readIn: info.readIn,
+        unread: info.unread,
+      ),
+    );
+  }
+  if (message.history case final rust.HistoryInfo info) {
+    return HistoryLoaded(
+      History(
+        chat: info.chat,
+        part: switch (info.part_) {
+          rust.HistoryPart.opened => HistoryPart.opened,
+          rust.HistoryPart.older => HistoryPart.older,
+          rust.HistoryPart.newer => HistoryPart.newer,
+        },
+        start: info.start,
+        end: info.end,
+        at: info.at,
+        messages: info.messages.map(_message).toList(growable: false),
+      ),
+    );
+  }
+  if (message.messages case final rust.MessagesInfo info) {
+    return MessagesChanged(
+      info.chat,
+      info.messages.map(_message).toList(growable: false),
+    );
+  }
+  if (message.gone case final rust.GoneInfo info) {
+    return MessagesGone(
+      info.chat,
+      info.ids.map((BigInt id) => id.toInt()).toList(growable: false),
+    );
+  }
+  if (message.chatRefused case final rust.ChatRefusedInfo info) {
+    return ChatRefused(info.chat, switch (info.why) {
+      rust.ChatRefusedWhy.offline => ChatRefusal.offline,
+      rust.ChatRefusedWhy.forbidden => ChatRefusal.forbidden,
+      rust.ChatRefusedWhy.tooLong => ChatRefusal.tooLong,
+      rust.ChatRefusedWhy.gone => ChatRefusal.gone,
+      rust.ChatRefusedWhy.tooMany => ChatRefusal.tooMany,
+      rust.ChatRefusedWhy.failed => ChatRefusal.other,
+    }, wait: Duration(seconds: info.wait));
+  }
   if (message.progress case final rust.ProgressInfo info) {
     return SetupProgress(info.total == 0 ? 0 : info.done / info.total);
   }
@@ -206,6 +303,89 @@ Set<SecurityWarning> _warnings(rust.WarningsInfo info) => <SecurityWarning>{
   if (info.lockUnseen) SecurityWarning.lockUnseen,
   if (info.sleepUnheld) SecurityWarning.sleepUnheld,
   if (info.keepsOld) SecurityWarning.keepsOld,
+};
+
+ChatRow _chatRow(rust.ChatRowInfo info) => ChatRow(
+  chat: info.chat,
+  kind: _chatKind(info.kind),
+  title: info.title,
+  author: info.author,
+  out: info.out,
+  read: info.read,
+  delivery: _delivery(info.delivery),
+  content: _content(info.content),
+  text: info.text,
+  date: info.date,
+  unread: info.unread,
+  marked: info.marked,
+  pinned: info.pinned,
+  archived: info.archived,
+);
+
+Message _message(rust.MessageInfo info) => Message(
+  id: info.id,
+  was: info.was,
+  date: info.date,
+  edited: info.edited,
+  out: info.out,
+  delivery: _delivery(info.delivery),
+  author: info.author,
+  authorId: info.authorId,
+  content: _content(info.content),
+  text: info.text,
+  detail: info.detail,
+  reply: switch (info.reply) {
+    final rust.ReplyInfo reply => Reply(
+      id: reply.id,
+      author: reply.author,
+      text: reply.text,
+    ),
+    null => null,
+  },
+  canEdit: info.canEdit,
+  canRevoke: info.canRevoke,
+  protected: info.protected,
+);
+
+ChatKind _chatKind(rust.ChatKind kind) => switch (kind) {
+  rust.ChatKind.person => ChatKind.person,
+  rust.ChatKind.bot => ChatKind.bot,
+  rust.ChatKind.saved => ChatKind.saved,
+  rust.ChatKind.group => ChatKind.group,
+  rust.ChatKind.channel => ChatKind.channel,
+};
+
+Delivery _delivery(rust.DeliveryState state) => switch (state) {
+  rust.DeliveryState.sent => Delivery.sent,
+  rust.DeliveryState.pending => Delivery.pending,
+  rust.DeliveryState.failed => Delivery.failed,
+};
+
+Content _content(rust.ContentKind kind) => switch (kind) {
+  rust.ContentKind.text => Content.text,
+  rust.ContentKind.photo => Content.photo,
+  rust.ContentKind.video => Content.video,
+  rust.ContentKind.videoNote => Content.videoNote,
+  rust.ContentKind.voice => Content.voice,
+  rust.ContentKind.audio => Content.audio,
+  rust.ContentKind.animation => Content.animation,
+  rust.ContentKind.sticker => Content.sticker,
+  rust.ContentKind.file => Content.file,
+  rust.ContentKind.contact => Content.contact,
+  rust.ContentKind.location => Content.location,
+  rust.ContentKind.poll => Content.poll,
+  rust.ContentKind.story => Content.story,
+  rust.ContentKind.oneTime => Content.oneTime,
+  rust.ContentKind.unsupported => Content.unsupported,
+  rust.ContentKind.joined => Content.joined,
+  rust.ContentKind.left => Content.left,
+  rust.ContentKind.created => Content.created,
+  rust.ContentKind.renamed => Content.renamed,
+  rust.ContentKind.photoChanged => Content.photoChanged,
+  rust.ContentKind.pinned => Content.pinned,
+  rust.ContentKind.call => Content.call,
+  rust.ContentKind.timerChanged => Content.timerChanged,
+  rust.ContentKind.service => Content.service,
 };
 
 LoginStep _loginStep(rust.LoginInfo info) => switch (info.step) {
