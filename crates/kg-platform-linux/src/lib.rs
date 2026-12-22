@@ -19,6 +19,7 @@
 //!   процесу.
 //! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
 //!   клієнт D-Bus ([`dbus`]).
+//! - [`FileDialog`] — вибір файла через портал робочого столу: шлях називає людина, а не UI.
 //! - [`hardware_key`] — апаратного ключа на Linux поки немає (`AUDIT.md` D17).
 //!
 //! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулях `spawn`, `sandbox`, `child` і
@@ -38,7 +39,7 @@ mod container;
 #[cfg(target_os = "linux")]
 mod datadir;
 /// Кодек і з'єднання D-Bus. Публічний, щоб ціль фазингу `dbus_message` бачила розбір;
-/// ядру потрібен лише [`LogindMonitor`].
+/// ядру потрібні лише [`LogindMonitor`] і [`FileDialog`].
 #[cfg(target_os = "linux")]
 pub mod dbus;
 #[cfg(target_os = "linux")]
@@ -53,6 +54,8 @@ mod ipc;
 mod logind;
 #[cfg(target_os = "linux")]
 mod panic;
+#[cfg(target_os = "linux")]
+mod portal;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod sandbox;
@@ -85,6 +88,8 @@ pub use ipc::ipc_pair;
 pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
 #[cfg(target_os = "linux")]
 pub use panic::{send_panic, send_show};
+#[cfg(target_os = "linux")]
+pub use portal::{FileChoice, FileDialog, FileRequest, PortalError, safe_file_name};
 #[cfg(target_os = "linux")]
 pub use sandbox::{FULL_SANDBOX_ABI, Sandbox, landlock_abi, wayland_socket};
 #[cfg(target_os = "linux")]

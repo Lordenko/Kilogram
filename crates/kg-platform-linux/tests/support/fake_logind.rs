@@ -2,63 +2,20 @@
 //! потік тесту, що відповідає на `GetSession` і `Inhibit` і шле сигнали. Системна шина хоста не
 //! чіпається. Файл спільний: ним користується й живий тест `kg-core`.
 
-use std::io::{BufRead, BufReader};
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use kg_platform_linux::dbus::conn::Connection;
 use kg_platform_linux::dbus::wire::{Kind, Message, Value};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+mod bus;
+pub use bus::{Bus, STEP, wait_readable};
 
 pub const SESSION: &str = "/org/freedesktop/login1/session/_31";
 const LOGIND: &str = "org.freedesktop.login1";
-pub const STEP: Duration = Duration::from_secs(5);
-
-/// Приватна шина в тимчасовому каталозі; гине разом зі значенням.
-pub struct Bus {
-    daemon: Child,
-    dir: PathBuf,
-    pub socket: PathBuf,
-}
-
-impl Bus {
-    pub fn start(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("kg-dbus-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir(&dir).unwrap();
-        let socket = dir.join("bus");
-        let mut daemon = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
-            .arg(format!("--address=unix:path={}", socket.display()))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("dbus-daemon is required for these tests");
-        // Адреса в stdout — знак, що сокет уже слухає.
-        let mut line = String::new();
-        BufReader::new(daemon.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        assert!(line.starts_with("unix:path="), "{line}");
-        Self {
-            daemon,
-            dir,
-            socket,
-        }
-    }
-}
-
-impl Drop for Bus {
-    fn drop(&mut self) {
-        let _ = self.daemon.kill();
-        let _ = self.daemon.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
 
 enum Cmd {
     Signal(Message),
@@ -156,12 +113,6 @@ impl Drop for FakeLogind {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-pub fn wait_readable(fd: std::os::fd::BorrowedFd<'_>, d: Duration) -> bool {
-    let ts = Timespec::try_from(d).unwrap();
-    let mut pfd = [PollFd::new(&fd, PollFlags::IN)];
-    poll(&mut pfd, Some(&ts)).unwrap() > 0
 }
 
 pub fn lock_signal() -> Message {
