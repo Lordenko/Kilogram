@@ -58,7 +58,10 @@ impl fmt::Display for Error {
     }
 }
 
-enum Side {
+/// Хто шифрував: від цього залежить, які байти ключа беруться. У секретному чаті «клієнт» — той,
+/// хто чат створив (<https://core.telegram.org/api/end-to-end#serialization-and-encryption-of-outgoing-messages>).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
     Client,
     Server,
 }
@@ -80,14 +83,14 @@ pub type AesKeyIv = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
 /// returning the pair `(key, iv)` for use in AES-IGE mode.
 ///
 /// [guidelines for MTProto 2]: https://core.telegram.org/mtproto/description#defining-aes-key-and-initialization-vector
-fn calc_key(auth_key: &AuthKey, msg_key: &[u8; 16], side: Side) -> AesKeyIv {
+fn calc_key(auth_key: &[u8; 256], msg_key: &[u8; 16], side: Side) -> AesKeyIv {
     let x = side.x();
 
     // sha256_a = SHA256 (msg_key + substr (auth_key, x, 36));
-    let sha256_a = Zeroizing::new(sha256!(msg_key, &auth_key.expose()[x..x + 36]));
+    let sha256_a = Zeroizing::new(sha256!(msg_key, &auth_key[x..x + 36]));
 
     // sha256_b = SHA256 (substr (auth_key, 40+x, 36) + msg_key);
-    let sha256_b = Zeroizing::new(sha256!(&auth_key.expose()[40 + x..40 + x + 36], msg_key));
+    let sha256_b = Zeroizing::new(sha256!(&auth_key[40 + x..40 + x + 36], msg_key));
 
     // aes_key = substr (sha256_a, 0, 8) + substr (sha256_b, 8, 16) + substr (sha256_a, 24, 8);
     let aes_key = {
@@ -145,14 +148,18 @@ pub fn get_padding_data_v2(buffer_len: usize) -> ([u8; MAX_PADDING_LEN], usize) 
 /// [MTProto 2.0 algorithm]: https://core.telegram.org/mtproto/description#defining-aes-key-and-initialization-vector
 #[must_use]
 pub fn encrypt_data_v2(buffer: &mut [u8], auth_key: &AuthKey) -> [u8; 16] {
-    debug_assert_eq!(buffer.len() % 16, 0, "buffer should have been padded");
-
     // Encryption is done by the client
-    let side = Side::Client;
+    seal_v2(buffer, auth_key.expose(), Side::Client)
+}
+
+/// Серце MTProto 2.0: шифрує на місці й повертає `msg_key`. Довжина кратна 16, padding уже є.
+#[must_use]
+pub fn seal_v2(buffer: &mut [u8], auth_key: &[u8; 256], side: Side) -> [u8; 16] {
+    debug_assert_eq!(buffer.len() % 16, 0, "buffer should have been padded");
     let x = side.x();
 
     // msg_key_large = SHA256 (substr (auth_key, 88+x, 32) + plaintext + random_padding);
-    let msg_key_large = sha256!(&auth_key.expose()[88 + x..88 + x + 32], &buffer[..]);
+    let msg_key_large = sha256!(&auth_key[88 + x..88 + x + 32], &buffer[..]);
 
     // msg_key = substr (msg_key_large, 8, 16);
     let msg_key = {
@@ -174,10 +181,6 @@ pub fn decrypt_data_v2<'b>(
     buffer: &'b mut [u8],
     auth_key: &AuthKey,
 ) -> Result<&'b mut [u8], Error> {
-    // Decryption is done from the server
-    let side = Side::Server;
-    let x = side.x();
-
     if buffer.len() < 24 || !(buffer.len() - 24).is_multiple_of(16) {
         return Err(Error::InvalidBuffer);
     }
@@ -191,19 +194,32 @@ pub fn decrypt_data_v2<'b>(
     let mut msg_key = [0; 16];
     msg_key.copy_from_slice(&buffer[8..8 + 16]);
 
-    let (key, iv) = calc_key(auth_key, &msg_key, Side::Server);
+    // Decryption is done from the server
+    let plaintext = &mut buffer[8 + 16..];
+    open_v2(plaintext, auth_key.expose(), &msg_key, Side::Server)?;
+    Ok(plaintext)
+}
 
-    aes::ige_decrypt(&mut buffer[8 + 16..], &key, &iv);
-    let plaintext = &buffer[8 + 16..];
+/// Обернене до [`seal_v2`]: розшифровує на місці й звіряє `msg_key`. За помилки в буфері — сміття.
+pub fn open_v2(
+    buffer: &mut [u8],
+    auth_key: &[u8; 256],
+    msg_key: &[u8; 16],
+    side: Side,
+) -> Result<(), Error> {
+    if !buffer.len().is_multiple_of(16) {
+        return Err(Error::InvalidBuffer);
+    }
+    let x = side.x();
+    let (key, iv) = calc_key(auth_key, msg_key, side);
+    aes::ige_decrypt(buffer, &key, &iv);
 
     // https://core.telegram.org/mtproto/security_guidelines#mtproto-encrypted-messages
-    let our_key = sha256!(&auth_key.expose()[88 + x..88 + x + 32], &plaintext);
-
-    if !same_bytes(&msg_key, &our_key[8..8 + 16]) {
+    let our_key = sha256!(&auth_key[88 + x..88 + x + 32], &buffer);
+    if !same_bytes(msg_key, &our_key[8..8 + 16]) {
         return Err(Error::MessageKeyMismatch);
     }
-
-    Ok(&mut buffer[8 + 16..])
+    Ok(())
 }
 
 /// Шифрує за MTProto 1.0 — лише для `encrypted_message` у `auth.bindTempAuthKey`: новішого
@@ -321,7 +337,7 @@ mod tests {
                 24, 76, 211, 23, 165, 204, 156, 36, 130, 253, 59, 147, 24,
             ],
         );
-        let (key, iv) = calc_key(&auth_key, &msg_key, Side::Client);
+        let (key, iv) = calc_key(auth_key.expose(), &msg_key, Side::Client);
         assert_eq!((*key, *iv), expected);
     }
 
@@ -339,7 +355,7 @@ mod tests {
                 173, 136, 113, 64, 152, 13, 171, 145, 206, 123, 220, 71, 255, 188,
             ],
         );
-        let (key, iv) = calc_key(&auth_key, &msg_key, Side::Server);
+        let (key, iv) = calc_key(auth_key.expose(), &msg_key, Side::Server);
         assert_eq!((*key, *iv), expected);
     }
 

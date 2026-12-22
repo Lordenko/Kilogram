@@ -78,7 +78,8 @@ impl<'a> Cursor<'a> {
     }
 
     /// Ще один рівень вкладення.
-    pub(crate) fn enter(&mut self) -> Result<()> {
+    #[doc(hidden)]
+    pub fn enter(&mut self) -> Result<()> {
         if self.depth == MAX_DEPTH {
             return Err(Error::TooDeep);
         }
@@ -87,7 +88,8 @@ impl<'a> Cursor<'a> {
     }
 
     /// Рівень закінчився.
-    pub(crate) fn leave(&mut self) {
+    #[doc(hidden)]
+    pub fn leave(&mut self) {
         self.depth -= 1;
     }
 
@@ -131,7 +133,7 @@ impl<'a> Cursor<'a> {
 }
 
 /// Alias over a mutable reference to a [`Cursor`].
-pub(crate) type Buffer<'a, 'b> = &'a mut Cursor<'b>;
+pub type Buffer<'a, 'b> = &'a mut Cursor<'b>;
 
 /// A specialized `Result` type for deserialization operations.
 pub type Result<T> = std::result::Result<T, Error>;

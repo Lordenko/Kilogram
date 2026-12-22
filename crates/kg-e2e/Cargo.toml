@@ -13,5 +13,10 @@ workspace = true
 
 [dependencies]
 grammers-crypto = { path = "../../third_party/grammers/grammers-crypto" }
+grammers-tl-types = { path = "../../third_party/grammers/grammers-tl-types", default-features = false, features = ["tl-mtproto"] }
 kg-crypto = { path = "../kg-crypto" }
 kg-secmem = { path = "../kg-secmem" }
+
+[build-dependencies]
+grammers-tl-gen = { path = "../../third_party/grammers/grammers-tl-gen" }
+grammers-tl-parser = { path = "../../third_party/grammers/grammers-tl-parser" }

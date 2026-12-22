@@ -1,0 +1,507 @@
+//! Розбір того, що написав співрозмовник, і запис свого. Байти недовірені: співрозмовник може бути
+//! ким завгодно, і сервер тут нічого не перевіряє.
+
+use grammers_tl_types::deserialize::Cursor;
+
+use crate::enums::{
+    DecryptedMessage as Tl, DecryptedMessageAction as TlAction, DecryptedMessageMedia as TlMedia,
+    DocumentAttribute as Attribute,
+};
+use crate::{Deserializable, Identifiable, Serializable, types};
+
+/// Наш шар: останній, про який каже TDLib.
+pub const LAYER: i32 = 144;
+/// Менше випадкових байтів — повідомлення легше вгадати; так велить протокол.
+const RANDOM_MIN: usize = 15;
+const RANDOM_LEN: usize = 31;
+
+/// Ключ файла. У повідомленні його бачить лише співрозмовник, а сервер — лише шифротекст.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FileKey {
+    /// Ключ AES-256-IGE.
+    pub key: [u8; 32],
+    /// Початковий вектор.
+    pub iv: [u8; 32],
+}
+
+/// Що за файл.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Стиснуте фото.
+    Photo,
+    /// Відео.
+    Video,
+    /// Кругле відео.
+    Round,
+    /// Голосове.
+    Voice,
+    /// Музика.
+    Audio,
+    /// Анімація без звуку.
+    Animation,
+    /// Стікер.
+    Sticker,
+    /// Решта.
+    File,
+}
+
+/// Опис файла з повідомлення.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FileNote {
+    /// Що за файл.
+    pub kind: Kind,
+    /// Справжній розмір, без доповнення.
+    pub size: i64,
+    /// Ключ.
+    pub key: FileKey,
+    /// Ім'я, як його назвав відправник; порожнє — не сказав.
+    pub name: String,
+    /// Тип, як його назвав відправник.
+    pub mime: String,
+    /// Сторони, якщо відправник їх сказав.
+    pub sides: (i32, i32),
+    /// Мініатюра: стиснутий JPEG.
+    pub thumb: Vec<u8>,
+}
+
+/// Чим повідомлення є, крім тексту.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Media {
+    /// Лише текст.
+    None,
+    /// Файл; байти лежать на сервері.
+    File(Box<FileNote>),
+    /// Місце на мапі.
+    Place,
+    /// Контакт.
+    Contact,
+    /// Копія файла з хмарного чату: для неї сервер мусив би знати, що ми дивимось.
+    Foreign,
+    /// Того, що тут написано, цей застосунок не розуміє.
+    Unknown,
+}
+
+/// Повідомлення людини.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Message {
+    /// Номер, спільний для обох; за ним повідомлення видаляють.
+    pub random_id: i64,
+    /// Скільки секунд жити після прочитання; 0 — без таймера.
+    pub ttl: i32,
+    /// Текст або підпис.
+    pub text: String,
+    /// Що, крім тексту.
+    pub media: Media,
+    /// На що це відповідь.
+    pub reply_to: Option<i64>,
+}
+
+/// Службове: про чат, а не для людини.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Таймер чату змінено.
+    Timer(i32),
+    /// Повідомлення прочитано: їхні таймери пішли.
+    Read(Vec<i64>),
+    /// Повідомлення видалено в обох.
+    Delete(Vec<i64>),
+    /// Співрозмовник сфотографував екран.
+    Screenshot,
+    /// Історію стерто в обох.
+    Flush,
+    /// Перешли ще раз усе з номера по номер.
+    Resend(i32, i32),
+    /// Шар співрозмовника.
+    Layer(i32),
+    /// Набирає текст.
+    Typing,
+    /// Хоче новий ключ: номер обміну й `g_a`.
+    AskKey(i64, Vec<u8>),
+    /// Згоден: `g_b` і відбиток.
+    AcceptKey(i64, Vec<u8>, i64),
+    /// Обмін скасовано.
+    AbortKey(i64),
+    /// Далі — новим ключем.
+    CommitKey(i64, i64),
+    /// Нічого: лише номер і ключ.
+    Nothing,
+}
+
+/// Вміст одного пакета.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Body {
+    Message(Message),
+    Action(i64, Action),
+}
+
+/// Пакет без шифру.
+pub(super) struct Layer {
+    pub layer: i32,
+    /// Скільки наших повідомлень він бачив, з бітом сторони.
+    pub seen: i32,
+    /// Номер цього повідомлення, з бітом сторони.
+    pub number: i32,
+    pub body: Body,
+}
+
+impl Layer {
+    /// `None` — це не повідомлення секретного чату. Якщо незрозумілий лише вміст, номери однаково
+    /// рахуються: інакше одне повідомлення новішого застосунку обірвало б чат.
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let mut buf = Cursor::from_slice(bytes);
+        let id = u32::deserialize(&mut buf).ok()?;
+        (id == types::DecryptedMessageLayer::CONSTRUCTOR_ID).then_some(())?;
+        let random = Vec::<u8>::deserialize(&mut buf).ok()?;
+        let mut int = || i32::deserialize(&mut buf).ok();
+        let (layer, seen, number) = (int()?, int()?, int()?);
+        let body = Tl::deserialize(&mut buf).ok();
+        let body = body.filter(|_| buf.pos() == bytes.len());
+        Some(Self {
+            layer,
+            seen,
+            number,
+            body: match body {
+                Some(tl) if random.len() >= RANDOM_MIN => Body::of(tl),
+                Some(tl) => Body::Action(tl.random_id(), Action::Nothing),
+                None => Body::Message(Message {
+                    random_id: 0,
+                    ttl: 0,
+                    text: String::new(),
+                    media: Media::Unknown,
+                    reply_to: None,
+                }),
+            },
+        })
+    }
+
+    pub fn write(self, random: &[u8; RANDOM_LEN]) -> Vec<u8> {
+        let layer = types::DecryptedMessageLayer {
+            random_bytes: random.to_vec(),
+            layer: self.layer,
+            in_seq_no: self.seen,
+            out_seq_no: self.number,
+            message: self.body.into_tl(),
+        };
+        let mut bytes = types::DecryptedMessageLayer::CONSTRUCTOR_ID.to_bytes();
+        layer.serialize(&mut |part: &[u8]| bytes.extend_from_slice(part));
+        bytes
+    }
+
+    pub const fn random() -> [u8; RANDOM_LEN] {
+        [0; RANDOM_LEN]
+    }
+}
+
+impl Body {
+    fn of(tl: Tl) -> Self {
+        match tl {
+            Tl::Message8(m) => Self::text(m.random_id, 0, m.message, Some(m.media), None),
+            Tl::Message23(m) => Self::text(m.random_id, m.ttl, m.message, Some(m.media), None),
+            Tl::Message46(m) => {
+                Self::text(m.random_id, m.ttl, m.message, m.media, m.reply_to_random_id)
+            }
+            Tl::Message(m) => {
+                Self::text(m.random_id, m.ttl, m.message, m.media, m.reply_to_random_id)
+            }
+            Tl::Service8(m) => Self::Action(m.random_id, Action::of(m.action)),
+            Tl::Service(m) => Self::Action(m.random_id, Action::of(m.action)),
+        }
+    }
+
+    fn text(
+        random_id: i64,
+        ttl: i32,
+        mut text: String,
+        media: Option<TlMedia>,
+        reply_to: Option<i64>,
+    ) -> Self {
+        let (media, caption) = media.map_or((Media::None, String::new()), Media::of);
+        // Старі клієнти пишуть підпис у файлі, нові — у тексті.
+        if text.is_empty() {
+            text = caption;
+        }
+        Self::Message(Message {
+            random_id,
+            ttl: ttl.max(0),
+            text,
+            media,
+            reply_to,
+        })
+    }
+
+    fn into_tl(self) -> Tl {
+        match self {
+            Self::Message(m) => types::DecryptedMessage {
+                silent: false,
+                random_id: m.random_id,
+                ttl: m.ttl,
+                message: m.text,
+                media: m.media.into_tl(),
+                entities: None,
+                via_bot_name: None,
+                reply_to_random_id: m.reply_to,
+                grouped_id: None,
+            }
+            .into(),
+            Self::Action(random_id, action) => types::DecryptedMessageService {
+                random_id,
+                action: action.into_tl(),
+            }
+            .into(),
+        }
+    }
+}
+
+impl Action {
+    fn of(tl: TlAction) -> Self {
+        match tl {
+            TlAction::SetMessageTtl(a) => Self::Timer(a.ttl_seconds.max(0)),
+            TlAction::ReadMessages(a) => Self::Read(a.random_ids),
+            TlAction::DeleteMessages(a) => Self::Delete(a.random_ids),
+            TlAction::ScreenshotMessages(_) => Self::Screenshot,
+            TlAction::FlushHistory => Self::Flush,
+            TlAction::Resend(a) => Self::Resend(a.start_seq_no, a.end_seq_no),
+            TlAction::NotifyLayer(a) => Self::Layer(a.layer),
+            TlAction::Typing(_) => Self::Typing,
+            TlAction::RequestKey(a) => Self::AskKey(a.exchange_id, a.g_a),
+            TlAction::AcceptKey(a) => Self::AcceptKey(a.exchange_id, a.g_b, a.key_fingerprint),
+            TlAction::AbortKey(a) => Self::AbortKey(a.exchange_id),
+            TlAction::CommitKey(a) => Self::CommitKey(a.exchange_id, a.key_fingerprint),
+            TlAction::Noop => Self::Nothing,
+        }
+    }
+
+    fn into_tl(self) -> TlAction {
+        match self {
+            Self::Timer(ttl_seconds) => {
+                types::DecryptedMessageActionSetMessageTtl { ttl_seconds }.into()
+            }
+            Self::Read(random_ids) => {
+                types::DecryptedMessageActionReadMessages { random_ids }.into()
+            }
+            Self::Delete(random_ids) => {
+                types::DecryptedMessageActionDeleteMessages { random_ids }.into()
+            }
+            Self::Screenshot => types::DecryptedMessageActionScreenshotMessages {
+                random_ids: Vec::new(),
+            }
+            .into(),
+            Self::Flush => TlAction::FlushHistory,
+            Self::Resend(start_seq_no, end_seq_no) => types::DecryptedMessageActionResend {
+                start_seq_no,
+                end_seq_no,
+            }
+            .into(),
+            Self::Layer(layer) => types::DecryptedMessageActionNotifyLayer { layer }.into(),
+            Self::Typing => types::DecryptedMessageActionTyping {
+                action: crate::enums::SendMessageAction::SendMessageTypingAction,
+            }
+            .into(),
+            Self::AskKey(exchange_id, g_a) => {
+                types::DecryptedMessageActionRequestKey { exchange_id, g_a }.into()
+            }
+            Self::AcceptKey(exchange_id, g_b, key_fingerprint) => {
+                types::DecryptedMessageActionAcceptKey {
+                    exchange_id,
+                    g_b,
+                    key_fingerprint,
+                }
+                .into()
+            }
+            Self::AbortKey(exchange_id) => {
+                types::DecryptedMessageActionAbortKey { exchange_id }.into()
+            }
+            Self::CommitKey(exchange_id, key_fingerprint) => {
+                types::DecryptedMessageActionCommitKey {
+                    exchange_id,
+                    key_fingerprint,
+                }
+                .into()
+            }
+            Self::Nothing => TlAction::Noop,
+        }
+    }
+}
+
+/// Файл, як його описують конструктори всіх шарів.
+struct Raw {
+    kind: Kind,
+    size: i64,
+    key: Vec<u8>,
+    iv: Vec<u8>,
+    mime: String,
+    sides: (i32, i32),
+    thumb: Vec<u8>,
+    attributes: Vec<Attribute>,
+}
+
+impl Media {
+    /// Разом із підписом, якщо він у самому файлі.
+    fn of(tl: TlMedia) -> (Self, String) {
+        let raw = |kind, size, key, iv, mime: &str, sides, thumb| Raw {
+            kind,
+            size,
+            key,
+            iv,
+            mime: mime.into(),
+            sides,
+            thumb,
+            attributes: Vec::new(),
+        };
+        let photo = "image/jpeg";
+        let (raw, caption) = match tl {
+            TlMedia::Empty => return (Self::None, String::new()),
+            TlMedia::GeoPoint(_) | TlMedia::Venue(_) => return (Self::Place, String::new()),
+            TlMedia::Contact(_) => return (Self::Contact, String::new()),
+            TlMedia::ExternalDocument(_) => return (Self::Foreign, String::new()),
+            // Посилання й так є в тексті, а перегляд сторінки питав би сервер.
+            TlMedia::WebPage(_) => return (Self::None, String::new()),
+            TlMedia::Photo8(m) => {
+                let (size, sides) = (i64::from(m.size), (m.w, m.h));
+                let raw = raw(Kind::Photo, size, m.key, m.iv, photo, sides, m.thumb);
+                (raw, String::new())
+            }
+            TlMedia::Photo(m) => {
+                let (size, sides) = (i64::from(m.size), (m.w, m.h));
+                let raw = raw(Kind::Photo, size, m.key, m.iv, photo, sides, m.thumb);
+                (raw, m.caption)
+            }
+            TlMedia::Video8(m) => {
+                let (size, sides) = (i64::from(m.size), (m.w, m.h));
+                let raw = raw(Kind::Video, size, m.key, m.iv, "video/mp4", sides, m.thumb);
+                (raw, String::new())
+            }
+            TlMedia::Video23(m) => {
+                let (size, sides) = (i64::from(m.size), (m.w, m.h));
+                let raw = raw(Kind::Video, size, m.key, m.iv, &m.mime_type, sides, m.thumb);
+                (raw, String::new())
+            }
+            TlMedia::Video(m) => {
+                let (size, sides) = (i64::from(m.size), (m.w, m.h));
+                let raw = raw(Kind::Video, size, m.key, m.iv, &m.mime_type, sides, m.thumb);
+                (raw, m.caption)
+            }
+            TlMedia::Audio8(m) => {
+                let size = i64::from(m.size);
+                let raw = raw(Kind::Voice, size, m.key, m.iv, "audio/ogg", (0, 0), vec![]);
+                (raw, String::new())
+            }
+            TlMedia::Audio(m) => {
+                let size = i64::from(m.size);
+                let raw = raw(Kind::Voice, size, m.key, m.iv, &m.mime_type, (0, 0), vec![]);
+                (raw, String::new())
+            }
+            TlMedia::Document8(m) => {
+                let size = i64::from(m.size);
+                let mut raw = raw(Kind::File, size, m.key, m.iv, &m.mime_type, (0, 0), m.thumb);
+                let file_name = m.file_name;
+                raw.attributes
+                    .push(types::DocumentAttributeFilename { file_name }.into());
+                (raw, String::new())
+            }
+            TlMedia::Document46(m) => {
+                let size = i64::from(m.size);
+                let mut raw = raw(Kind::File, size, m.key, m.iv, &m.mime_type, (0, 0), m.thumb);
+                raw.attributes = m.attributes;
+                (raw, m.caption)
+            }
+            TlMedia::Document(m) => {
+                let mut raw = raw(
+                    Kind::File,
+                    m.size,
+                    m.key,
+                    m.iv,
+                    &m.mime_type,
+                    (0, 0),
+                    m.thumb,
+                );
+                raw.attributes = m.attributes;
+                (raw, m.caption)
+            }
+        };
+        (raw.note().map_or(Self::Unknown, Self::File), caption)
+    }
+
+    fn into_tl(self) -> Option<TlMedia> {
+        let Self::File(note) = self else {
+            return None;
+        };
+        let (w, h) = note.sides;
+        let size = i32::try_from(note.size).ok();
+        Some(match (note.kind, size) {
+            (Kind::Photo, Some(size)) => types::DecryptedMessageMediaPhoto {
+                thumb: note.thumb,
+                thumb_w: 0,
+                thumb_h: 0,
+                w,
+                h,
+                size,
+                key: note.key.key.to_vec(),
+                iv: note.key.iv.to_vec(),
+                caption: String::new(),
+            }
+            .into(),
+            _ => types::DecryptedMessageMediaDocument {
+                thumb: note.thumb,
+                thumb_w: 0,
+                thumb_h: 0,
+                mime_type: note.mime,
+                size: note.size,
+                key: note.key.key.to_vec(),
+                iv: note.key.iv.to_vec(),
+                attributes: vec![
+                    types::DocumentAttributeFilename {
+                        file_name: note.name,
+                    }
+                    .into(),
+                ],
+                caption: String::new(),
+            }
+            .into(),
+        })
+    }
+}
+
+impl Raw {
+    /// `None` — без ключа такої довжини файла не відкрити.
+    fn note(self) -> Option<Box<FileNote>> {
+        let mut note = FileNote {
+            kind: self.kind,
+            size: self.size,
+            key: FileKey {
+                key: self.key.try_into().ok()?,
+                iv: self.iv.try_into().ok()?,
+            },
+            name: String::new(),
+            mime: self.mime,
+            sides: self.sides,
+            thumb: self.thumb,
+        };
+        (note.size >= 0).then_some(())?;
+        for attribute in self.attributes {
+            match attribute {
+                Attribute::Filename(a) => note.name = a.file_name,
+                Attribute::ImageSize(a) => note.sides = (a.w, a.h),
+                Attribute::Video(a) => {
+                    note.sides = (a.w, a.h);
+                    note.kind = if a.round_message {
+                        Kind::Round
+                    } else {
+                        Kind::Video
+                    };
+                }
+                Attribute::Video23(a) => {
+                    note.sides = (a.w, a.h);
+                    note.kind = Kind::Video;
+                }
+                Attribute::Audio(a) if a.voice => note.kind = Kind::Voice,
+                Attribute::Audio(_) | Attribute::Audio45(_) | Attribute::Audio23(_) => {
+                    note.kind = Kind::Audio;
+                }
+                Attribute::Animated => note.kind = Kind::Animation,
+                Attribute::Sticker(_) | Attribute::Sticker23 => note.kind = Kind::Sticker,
+            }
+        }
+        Some(Box::new(note))
+    }
+}

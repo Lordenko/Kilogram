@@ -753,6 +753,9 @@ name = "kg-e2e"
 version = "0.1.0"
 dependencies = [
  "grammers-crypto",
+ "grammers-tl-gen",
+ "grammers-tl-parser",
+ "grammers-tl-types",
  "kg-crypto",
  "kg-secmem",
 ]
