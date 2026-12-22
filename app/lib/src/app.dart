@@ -42,8 +42,16 @@ class _KilogramAppState extends State<KilogramApp> {
   /// фокус, інакше «блокувати за втратою фокуса» замикало б профіль одразу після входу.
   static const Duration _settled = Duration(milliseconds: 500);
 
+  /// Скільки відкритий профіль може стояти у вікні, яке фокуса так і не отримало: власник пішов,
+  /// поки перевірявся пароль.
+  static const Duration _firstFocus = Duration(seconds: 5);
+
   /// Іде, поки вікно у фокусі.
   final Stopwatch _focused = Stopwatch();
+
+  /// Після першого справжнього фокуса втрата — будь-яка, навіть коротка.
+  bool _hadFocus = false;
+  Timer? _unfocused;
 
   @override
   void initState() {
@@ -68,6 +76,7 @@ class _KilogramAppState extends State<KilogramApp> {
 
   @override
   void dispose() {
+    _unfocused?.cancel();
     unawaited(_events.cancel());
     _lifecycle.dispose();
     super.dispose();
@@ -78,7 +87,9 @@ class _KilogramAppState extends State<KilogramApp> {
       _focused.start();
       return;
     }
-    final bool lost = _focused.elapsed >= _settled;
+    final bool lost =
+        _focused.isRunning && (_hadFocus || _focused.elapsed >= _settled);
+    _hadFocus = _hadFocus || lost;
     _focused
       ..stop()
       ..reset();
@@ -87,7 +98,16 @@ class _KilogramAppState extends State<KilogramApp> {
     }
   }
 
+  void _expectFocus() {
+    _unfocused = Timer(_firstFocus, () {
+      if (!_focused.isRunning) {
+        widget.core.windowBlurred();
+      }
+    });
+  }
+
   void _forget() {
+    _unfocused?.cancel();
     _screen = null;
     _progress = null;
     _setupFailure = null;
@@ -106,6 +126,7 @@ class _KilogramAppState extends State<KilogramApp> {
         if (event is SessionScreen) {
           _lock = event.lock;
           _warnings = event.warnings;
+          _expectFocus();
         }
       case SetupProgress():
         _progress = event;

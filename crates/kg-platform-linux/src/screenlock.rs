@@ -33,7 +33,7 @@ const READS: usize = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScreenLockError {
-    /// Композитора чи протоколу в ньому немає.
+    /// Сесія без композитора, або протоколу в ньому немає: питати ще раз марно.
     Unavailable,
     /// З'єднання обірвалось чи відповідь не за протоколом.
     Lost,
@@ -69,7 +69,8 @@ impl ScreenLockMonitor {
 
     /// Підключається до сокета за шляхом.
     pub fn connect_at(path: &Path) -> Result<Self, ScreenLockError> {
-        let socket = UnixStream::connect(path).map_err(|_| ScreenLockError::Unavailable)?;
+        // Композитор міг саме перезапускатись, тож це не доказ, що протоколу немає.
+        let socket = UnixStream::connect(path).map_err(|_| ScreenLockError::Lost)?;
         let timeouts = socket.set_read_timeout(Some(TIMEOUT));
         timeouts
             .and_then(|()| socket.set_write_timeout(Some(TIMEOUT)))
@@ -218,6 +219,17 @@ impl Messages {
     }
 }
 
+/// Розбирає довільні байти, як відповідь композитора: лише для цілі фазингу `wayland_events`.
+#[doc(hidden)]
+pub fn parse_events(bytes: &[u8]) {
+    let mut messages = Messages::default();
+    messages.0.extend(bytes);
+    while let Ok(Some(event)) = messages.next() {
+        assert!(event.body.len() <= MESSAGE_MAX, "a message over the limit");
+        let _ = global(&event.body);
+    }
+}
+
 /// Номер, під яким реєстр оголосив наш протокол: `name`, рядок `interface`, `version`.
 fn global(body: &[u8]) -> Option<u32> {
     let (name, rest) = body.split_first_chunk::<4>()?;
@@ -340,5 +352,12 @@ mod tests {
         for bad in [&[][..], &[1, 0, 0, 0], &[1, 0, 0, 0, 200, 0, 0, 0, 1]] {
             assert_eq!(global(bad), None);
         }
+    }
+
+    #[test]
+    fn a_missing_socket_is_worth_another_try() {
+        let path = std::env::temp_dir().join(format!("kg-no-wayland-{}", std::process::id()));
+        let error = ScreenLockMonitor::connect_at(&path).unwrap_err();
+        assert_eq!(error, ScreenLockError::Lost);
     }
 }

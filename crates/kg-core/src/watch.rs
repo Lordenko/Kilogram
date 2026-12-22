@@ -8,7 +8,7 @@
 //! Третє — розбіжність годинників ([`SleepWatch`]): сон, про який logind не сказав чи сказав
 //! запізно (`AUDIT.md` D33).
 
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use kg_platform::LockTrigger;
@@ -74,24 +74,32 @@ pub(crate) struct Watch {
     sleep: SleepWatch,
     found: Inbox<Found>,
     outbox: Outbox<Found>,
-    /// logind сказав «засинаємо» і чекає, доки ядро заблокується.
-    falling_asleep: bool,
+    /// Гальмо сну від монітора, який обірвався, доки профіль ще закривається.
+    orphan: Option<OwnedFd>,
+    /// Композитор не відповідає, хоч він і є: про екран блокування скаже хіба що logind, а
+    /// `hyprlock`, запущений напряму, його оминає.
+    screen_lost: bool,
 }
 
 impl Watch {
     pub(crate) fn start() -> Result<Self, Fatal> {
+        let mut watch = Self::new()?;
+        watch.connect_logind();
+        watch.connect_screen();
+        Ok(watch)
+    }
+
+    fn new() -> Result<Self, Fatal> {
         let (outbox, found) = mailbox()?;
-        let mut watch = Self {
+        Ok(Self {
             logind: Source::NEW,
             screen: Source::NEW,
             sleep: SleepWatch::new()?,
             found,
             outbox,
-            falling_asleep: false,
-        };
-        watch.connect_logind();
-        watch.connect_screen();
-        Ok(watch)
+            orphan: None,
+            screen_lost: false,
+        })
     }
 
     fn connect_logind(&mut self) {
@@ -136,14 +144,7 @@ impl Watch {
     pub(crate) fn next(&mut self) -> Result<Option<LockTrigger>, Fatal> {
         // Свій кінець черги живе разом із нами, тож закритою вона не буває.
         while let Ok(Some(found)) = self.found.next() {
-            match found {
-                Found::Logind(Ok(monitor)) => self.logind.ready(monitor),
-                Found::Logind(Err(_)) => self.logind.later(),
-                Found::Screen(Ok(monitor)) => self.screen.ready(monitor),
-                // Композитор протоколу не вивчить, поки ми працюємо.
-                Found::Screen(Err(ScreenLockError::Unavailable)) => {}
-                Found::Screen(Err(_)) => self.screen.later(),
-            }
+            self.take(found);
         }
         if self.logind.due() {
             self.connect_logind();
@@ -156,14 +157,11 @@ impl Watch {
         }
         if let Some(monitor) = &mut self.logind.monitor {
             match monitor.poll() {
-                Ok(Some(trigger)) => {
-                    self.falling_asleep |= trigger == LockTrigger::Sleep;
-                    return Ok(Some(trigger));
-                }
+                Ok(Some(trigger)) => return Ok(Some(trigger)),
                 Ok(None) => {}
                 Err(_) => {
-                    // Гальмо сну зникло разом зі з'єднанням, а новому монітору воно ще знадобиться.
-                    self.falling_asleep = false;
+                    let lost = self.logind.monitor.take();
+                    self.orphan = lost.and_then(LogindMonitor::into_inhibitor);
                     self.logind.later();
                     return Ok(Some(LockTrigger::MonitorLost));
                 }
@@ -174,6 +172,7 @@ impl Watch {
                 Ok(true) => return Ok(Some(LockTrigger::SessionLocked)),
                 Ok(false) => {}
                 Err(_) => {
+                    self.screen_lost = true;
                     self.screen.later();
                     return Ok(Some(LockTrigger::MonitorLost));
                 }
@@ -182,18 +181,41 @@ impl Watch {
         Ok(None)
     }
 
+    fn take(&mut self, found: Found) {
+        match found {
+            Found::Logind(Ok(monitor)) => self.logind.ready(monitor),
+            Found::Logind(Err(_)) => self.logind.later(),
+            Found::Screen(Ok(monitor)) => {
+                self.screen_lost = false;
+                self.screen.ready(monitor);
+            }
+            // Композитор протоколу не вивчить, поки ми працюємо.
+            Found::Screen(Err(ScreenLockError::Unavailable)) => self.screen_lost = false,
+            Found::Screen(Err(_)) => {
+                self.screen_lost = true;
+                self.screen.later();
+            }
+        }
+    }
+
     /// Нічого не відкрито: системі можна засинати.
     pub(crate) fn settled(&mut self) {
-        if std::mem::take(&mut self.falling_asleep)
-            && let Some(monitor) = &mut self.logind.monitor
-        {
+        self.orphan = None;
+        let logind = self.logind.monitor.as_mut();
+        if let Some(monitor) = logind.filter(|m| m.is_falling_asleep()) {
             monitor.sleep_ready();
         }
     }
 
+    /// Чи система ось-ось засне: відкрити профіль тепер — віддати їй пам'ять із ключами.
+    pub(crate) fn falling_asleep(&self) -> bool {
+        let logind = self.logind.monitor.as_ref();
+        logind.is_some_and(LogindMonitor::is_falling_asleep)
+    }
+
     /// Чи скаже хтось про блокування екрана.
     pub(crate) const fn sees_lock(&self) -> bool {
-        self.logind.monitor.is_some() || self.screen.monitor.is_some()
+        self.screen.monitor.is_some() || (self.logind.monitor.is_some() && !self.screen_lost)
     }
 
     /// Чи зачекає система з засинанням, доки ядро заблокується.
@@ -233,5 +255,16 @@ mod tests {
         source.ready(());
         source.later();
         assert!(source.retry_at.unwrap() < Instant::now() + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_silent_compositor_is_asked_again_and_an_old_one_is_not() {
+        let mut watch = Watch::new().unwrap();
+        watch.take(Found::Screen(Err(ScreenLockError::Lost)));
+        assert!(watch.screen.retry_at.is_some() && watch.screen_lost);
+        assert!(!watch.sees_lock());
+        watch.screen = Source::NEW;
+        watch.take(Found::Screen(Err(ScreenLockError::Unavailable)));
+        assert!(watch.screen.retry_at.is_none() && !watch.screen_lost);
     }
 }

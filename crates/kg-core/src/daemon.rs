@@ -87,6 +87,9 @@ pub(crate) struct Daemon {
     wanted: Option<LockSettings>,
     /// Чи ще не показано власникові невдалі спроби.
     unseen: bool,
+    /// Налаштування, що діють, поки профіль відкрито: не слабші за записані й за ті, що саме
+    /// пишуться. Тригер може прийти раніше за диск.
+    in_force: Option<LockSettings>,
     /// Коли заблокувати відкритий профіль, якщо UI мовчатиме.
     idle_at: Option<Instant>,
     wait_until: Option<Instant>,
@@ -138,6 +141,7 @@ impl Daemon {
             asked: false,
             wanted: None,
             unseen: false,
+            in_force: None,
             idle_at: None,
             wait_until: after(wait),
             crashes: 0,
@@ -187,7 +191,11 @@ impl Daemon {
                 Notice::Panic => self.step(Event::Lock(LockTrigger::Panic))?,
             }
         }
-        while let Some(trigger) = self.watch.next()? {
+        // Не «доки є»: композитор, що сипле подіями, не мусить тримати решту циклу.
+        for _ in 0..FRAMES {
+            let Some(trigger) = self.watch.next()? else {
+                break;
+            };
             self.step(Event::Lock(trigger))?;
         }
         if past(self.idle_at) {
@@ -202,7 +210,9 @@ impl Daemon {
             self.stuck = self.machine.is_settled();
         }
         self.serve_ui()?;
-        if self.machine.is_settled() {
+        // Не `is_settled`: перед перезапуском ключі ще можуть бути живі, і гальмо сну закриє
+        // вже `execve`.
+        if self.machine.awaits_password() {
             self.watch.settled();
         }
         self.tell_status()?;
@@ -283,7 +293,7 @@ impl Daemon {
                 Action::KillUi => self.kill_ui(),
                 Action::Open => self.keeper.send(Task::Open)?,
                 Action::CloseStore => {
-                    self.idle_at = None;
+                    self.enforce(None);
                     // Перемкнули й одразу заблокували: вибір мусить пережити блокування.
                     if let Some(wanted) = self.wanted.take() {
                         self.keeper.send(Task::SetLock(wanted))?;
@@ -324,7 +334,7 @@ impl Daemon {
                 self.unseen = true;
                 let settings = welcome.settings;
                 self.session = Some(welcome);
-                self.idle_at = idle(settings);
+                self.enforce(Some(settings));
                 self.step(Event::Opened(settings))
             }
             Report::OpenFailed(why) => {
@@ -352,8 +362,8 @@ impl Daemon {
                 if self.asked {
                     return Ok(());
                 }
-                // Доти діяло коротше зі старого й нового часу, а профіль міг уже й закритись.
-                self.idle_at = self.idle_at.and_then(|_| idle(settings));
+                // Профіль міг уже й закриватись.
+                self.enforce(self.in_force.map(|_| settings));
                 self.step(Event::Settings(settings))?;
                 self.tell(&ToUi::LockSettings(prefs(settings)))
             }
@@ -402,6 +412,12 @@ impl Daemon {
     /// пароль, який він прийняв би, лишився б без відповіді.
     const fn may_show(&self) -> bool {
         self.busy.is_none() && self.machine.awaits_password()
+    }
+
+    /// Що діє відтепер; відлік бездіяльності — спочатку.
+    fn enforce(&mut self, settings: Option<LockSettings>) {
+        self.in_force = settings;
+        self.idle_at = settings.and_then(idle);
     }
 
     /// Віддає сховищу налаштування, якщо воно вільне від завдань UI.
@@ -500,6 +516,12 @@ impl Daemon {
             }
             Err(_) | Ok(ToCore::Hello { .. }) => self.ui_lost(),
             Ok(_) if !greeted => self.ui_lost(),
+            // Відповідь однакова для будь-якого пароля, бо перевірки не було.
+            Ok(ToCore::Create { .. } | ToCore::Unlock { .. })
+                if free && self.watch.falling_asleep() =>
+            {
+                self.refuse(Refusal::Failed)
+            }
             Ok(ToCore::Create { gib, password }) if self.screen == Screen::Setup && free => {
                 if !self.sizes().contains(&gib) {
                     return self.ui_lost();
@@ -529,10 +551,8 @@ impl Daemon {
                 let Some(wanted) = settings(prefs) else {
                     return self.ui_lost();
                 };
-                // Поки не записано, діє суворіше: тригер може прийти раніше за диск.
-                if let Some(session) = &self.session {
-                    let now = session.settings.stricter(wanted);
-                    self.idle_at = idle(now);
+                if let Some(now) = self.in_force.map(|now| now.stricter(wanted)) {
+                    self.enforce(Some(now));
                     self.step(Event::Settings(now))?;
                 }
                 self.wanted = Some(wanted);
@@ -545,11 +565,10 @@ impl Daemon {
             }
             // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
             Ok(ToCore::Active) => {
-                let open = self.session.as_ref().filter(|_| self.idle_at.is_some());
-                self.idle_at = open.and_then(|session| idle(session.settings));
+                self.enforce(self.in_force);
                 Ok(())
             }
-            Ok(ToCore::Blurred) if self.session.as_ref().is_some_and(|s| s.settings.on_blur) => {
+            Ok(ToCore::Blurred) if self.in_force.is_some_and(|now| now.on_blur) => {
                 self.step(Event::Lock(LockTrigger::Backgrounded))
             }
             #[cfg(feature = "dev")]

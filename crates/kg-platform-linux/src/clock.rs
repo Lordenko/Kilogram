@@ -61,8 +61,12 @@ impl SleepWatch {
             },
         };
         let flags = TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET;
-        timerfd_settime(&self.timer, flags, &never)?;
-        Ok(())
+        match timerfd_settime(&self.timer, flags, &never) {
+            // Годинник стрибнув ще раз, поки ми тут. Таймер уже поставлено, а сам стрибок побачить
+            // `asleep` після нас.
+            Ok(_) | Err(Errno::CANCELED) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 }
 

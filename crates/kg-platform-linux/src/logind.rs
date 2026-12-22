@@ -91,6 +91,7 @@ pub struct LogindMonitor {
     session: String,
     inhibitor: Option<OwnedFd>,
     inhibit_call: Option<u32>,
+    falling_asleep: bool,
 }
 
 impl LogindMonitor {
@@ -187,6 +188,7 @@ impl LogindMonitor {
             session,
             inhibitor: None,
             inhibit_call: None,
+            falling_asleep: false,
         };
         monitor.request_inhibitor()?;
         Ok(monitor)
@@ -202,6 +204,16 @@ impl LogindMonitor {
     /// монітор візьме сам після `PrepareForSleep(false)`.
     pub fn sleep_ready(&mut self) {
         self.inhibitor = None;
+    }
+
+    /// Чи система засинає: від `PrepareForSleep(true)` до `PrepareForSleep(false)`.
+    pub const fn is_falling_asleep(&self) -> bool {
+        self.falling_asleep
+    }
+
+    /// Інгібітор монітора, який обірвався: сон він тримає й без з'єднання, доки не закритий.
+    pub fn into_inhibitor(self) -> Option<OwnedFd> {
+        self.inhibitor
     }
 
     /// Обробляє те, що вже прийшло, без очікування: до першого тригера чи до [`MAX_PER_POLL`]
@@ -255,8 +267,12 @@ impl LogindMonitor {
                     }
                     (Some(MANAGER_PATH), Some(MANAGER), Some("PrepareForSleep")) => {
                         match m.body.as_slice() {
-                            [Value::Bool(true)] => Ok(Some(LockTrigger::Sleep)),
+                            [Value::Bool(true)] => {
+                                self.falling_asleep = true;
+                                Ok(Some(LockTrigger::Sleep))
+                            }
                             [Value::Bool(false)] => {
+                                self.falling_asleep = false;
                                 self.request_inhibitor()?;
                                 Ok(None)
                             }

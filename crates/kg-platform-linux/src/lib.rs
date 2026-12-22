@@ -85,9 +85,9 @@ pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
 #[cfg(target_os = "linux")]
 pub use panic::send_panic;
 #[cfg(target_os = "linux")]
-pub use sandbox::{Sandbox, landlock_abi, wayland_socket};
+pub use sandbox::{FULL_SANDBOX_ABI, Sandbox, landlock_abi, wayland_socket};
 #[cfg(target_os = "linux")]
-pub use screenlock::{ScreenLockError, ScreenLockMonitor};
+pub use screenlock::{ScreenLockError, ScreenLockMonitor, parse_events};
 #[cfg(target_os = "linux")]
 pub use signals::{Notice, Signals};
 #[cfg(target_os = "linux")]

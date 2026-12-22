@@ -484,6 +484,35 @@ void main() {
     state(AppLifecycleState.inactive);
     state(AppLifecycleState.hidden);
     expect(core.blurs, 1);
+    // Далі втрата — будь-яка, навіть миттєва.
+    state(AppLifecycleState.inactive);
+    state(AppLifecycleState.resumed);
+    state(AppLifecycleState.inactive);
+    expect(core.blurs, 2);
+  });
+
+  testWidgets('a session that never gets focus counts as left', (
+    WidgetTester tester,
+  ) async {
+    void state(AppLifecycleState state) =>
+        tester.binding.handleAppLifecycleStateChanged(state);
+    addTearDown(() => state(AppLifecycleState.resumed));
+    state(AppLifecycleState.inactive);
+    final _Core core = await _show(tester, const LockScreen());
+    await tester.pump(const Duration(seconds: 6));
+    expect(core.blurs, 0, reason: 'nothing is open');
+    await _emit(tester, core, const SessionScreen());
+    await tester.pump(const Duration(seconds: 4));
+    expect(core.blurs, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(core.blurs, 1);
+
+    state(AppLifecycleState.resumed);
+    // Не const: ядро прислало інший екран, а не той самий.
+    // ignore: prefer_const_constructors
+    await _emit(tester, core, SessionScreen());
+    await tester.pump(const Duration(seconds: 6));
+    expect(core.blurs, 1, reason: 'the window is focused');
   });
 
   testWidgets('a window that starts focused can lose focus too', (

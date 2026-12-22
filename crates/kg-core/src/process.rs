@@ -8,9 +8,9 @@ use std::process::ExitCode;
 
 use kg_ipc::Status;
 use kg_platform_linux::{
-    Ancestors, Child, DataDir, DataDirError, HardenError, InstallStatus, Signals, UI_ENV_ALLOWED,
-    bundle_install_status, harden_process, install_status, is_traced, landlock_abi, reexec,
-    send_panic,
+    Ancestors, Child, DataDir, DataDirError, FULL_SANDBOX_ABI, HardenError, InstallStatus, Signals,
+    UI_ENV_ALLOWED, bundle_install_status, harden_process, install_status, is_traced, landlock_abi,
+    reexec, send_panic,
 };
 use kg_secmem::{Arena, Backing, SecMemError};
 use kg_vault::{ARENA_CAPACITY, LinuxHost, Vault};
@@ -23,9 +23,6 @@ const ARENA: usize = ARENA_CAPACITY + 32 * 1024;
 /// Змінні, які ядро лишає собі, крім тих, що йдуть UI. Решти не бачить ніхто в процесі: OpenSSL
 /// бере з оточення конфіг, а з ним і чужу бібліотеку (`AUDIT.md` D36).
 const OWN_ENV: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME"];
-
-/// З цієї версії Landlock UI не бачить чужих сокетів (`AUDIT.md` S50).
-const SANDBOX_ABI: u32 = 9;
 
 /// Чому ядро не запрацювало чи зупинилось.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +133,7 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
             .any(|s| *s != InstallStatus::Protected),
         weaker_memory: arena.backing() != Backing::SecretMem,
         shared_parent: data.ancestors() != Ancestors::Private,
-        weaker_sandbox: landlock_abi().is_none_or(|abi| abi < SANDBOX_ABI),
+        weaker_sandbox: landlock_abi().is_none_or(|abi| abi < FULL_SANDBOX_ABI),
         // Решту знає лише `Watch`.
         ..Status::default()
     };

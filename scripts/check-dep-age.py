@@ -9,7 +9,8 @@
 
 З `--base` питає лише про версії, яких у тому коміті ще немає: решту перевірено, коли їх додавали,
 а дата публікації не міняється. Вік — від дня запуску, тож червоний PR зі свіжою версією за
-кілька днів стає зеленим сам.
+кілька днів стає зеленим сам. Версія, що закриває advisory, чекати не може: вона — у
+`supply-chain/fresh.toml`, з причиною.
 """
 
 import argparse
@@ -26,6 +27,7 @@ CRATES = 'https://crates.io/api/v1/crates/{}/{}'
 PUB = 'https://pub.dev/api/packages/{}/versions/{}'
 # crates.io просить автоматичних клієнтів назватись і не частіше запиту на секунду.
 USER_AGENT = 'kilogram-dep-age-check'
+ALLOWED = 'supply-chain/fresh.toml'
 
 
 def published(api, name, version):
@@ -34,6 +36,15 @@ def published(api, name, version):
         data = json.load(response)
     date = data['version']['created_at'] if api == CRATES else data['published']
     return datetime.date.fromisoformat(date[:10])
+
+
+def allowed():
+    with open(ALLOWED, 'rb') as file:
+        entries = tomllib.load(file).get('allow', [])
+    for entry in entries:
+        if 'RUSTSEC-' not in entry['reason'] and 'GHSA-' not in entry['reason'] and 'CVE-' not in entry['reason']:
+            sys.exit(f'{ALLOWED}: {entry["name"]}: причина без номера advisory')
+    return {(entry['name'], entry['version']) for entry in entries}
 
 
 def in_commit(commit, path):
@@ -67,6 +78,7 @@ def main():
     args = parser.parse_args()
     today = datetime.datetime.now(datetime.UTC).date()
     known = {key for path in args.lockfiles for key in in_commit(args.base, path)} if args.base else set()
+    excused = allowed()
     seen = set()
     fresh = []
     for path in args.lockfiles:
@@ -81,7 +93,11 @@ def main():
             date = published(*key)
             age = (today - date).days
             if age < args.min_days:
-                fresh.append(f'{key[1]} {key[2]}: опубліковано {date:%d/%m/%Y}, {age} дн.')
+                line = f'{key[1]} {key[2]}: опубліковано {date:%d/%m/%Y}, {age} дн.'
+                if key[1:] in excused:
+                    print(f'{line} — виняток, {ALLOWED}')
+                else:
+                    fresh.append(line)
             time.sleep(1)
     for line in fresh:
         print(line)

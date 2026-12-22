@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 
@@ -14,28 +15,53 @@ use crate::datadir::DataDir;
 /// після збою, а ім'я процесу може взяти будь-хто.
 ///
 /// # Errors
-/// Помилка ОС: `/proc/locks` не читається чи сигнал не надіслано.
+/// Помилка ОС: `/proc/locks` не читається чи сигнал не надіслано нікому.
 pub fn send_panic() -> io::Result<bool> {
-    let Some(inode) = DataDir::lock_inode() else {
+    let Some(lock) = DataDir::lock_file() else {
         return Ok(false);
     };
     let mut sent = false;
-    for pid in holders(&fs::read_to_string("/proc/locks")?, inode) {
-        let Some(pid) = Pid::from_raw(pid) else {
-            continue;
-        };
-        let Ok(process) = pidfd_open(pid, PidfdFlags::empty()) else {
-            continue;
-        };
-        // Номер процесу міг перейти іншому, поки ми його відкривали; дескриптор уже не перейде.
-        let raw = pid.as_raw_nonzero().get();
-        if !holders(&fs::read_to_string("/proc/locks")?, inode).contains(&raw) {
-            continue;
+    let mut failed = None;
+    for pid in holders(&fs::read_to_string("/proc/locks")?, lock.ino()) {
+        match signal(pid, &lock) {
+            Ok(done) => sent |= done,
+            // Процес іншого користувача на іншому диску міг мати файл із тим самим номером: до
+            // справжнього ядра однаково треба дійти.
+            Err(e) => failed = Some(e),
         }
-        pidfd_send_signal(&process, Signal::USR1)?;
-        sent = true;
     }
-    Ok(sent)
+    match failed {
+        Some(e) if !sent => Err(e),
+        _ => Ok(sent),
+    }
+}
+
+/// `false` — це вже не той процес чи не той файл.
+fn signal(pid: i32, lock: &fs::Metadata) -> io::Result<bool> {
+    let Some(raw) = Pid::from_raw(pid) else {
+        return Ok(false);
+    };
+    let Ok(process) = pidfd_open(raw, PidfdFlags::empty()) else {
+        return Ok(false);
+    };
+    // Номер процесу міг перейти іншому, поки ми його відкривали; дескриптор уже не перейде.
+    let still = holders(&fs::read_to_string("/proc/locks")?, lock.ino()).contains(&pid);
+    if !still || !may_hold(pid, lock) {
+        return Ok(false);
+    }
+    pidfd_send_signal(&process, Signal::USR1)?;
+    Ok(true)
+}
+
+/// Чи може процес тримати саме цей файл, а не інший із тим самим номером: `SIGUSR1` завершив би
+/// чужу програму. Дескрипторів ядра не видно нікому (`PR_SET_DUMPABLE`), тож невидимі — теж «так».
+fn may_hold(pid: i32, lock: &fs::Metadata) -> bool {
+    let Ok(open) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return true;
+    };
+    open.flatten()
+        .filter_map(|fd| fs::metadata(fd.path()).ok())
+        .any(|file| (file.dev(), file.ino()) == (lock.dev(), lock.ino()))
 }
 
 /// Хто тримає `flock` на файлі з таким номером. Пристрій не звіряється: на btrfs `/proc/locks` і
@@ -72,7 +98,6 @@ mod tests {
 
     #[test]
     fn our_own_lock_is_seen_in_proc() {
-        use std::os::unix::fs::MetadataExt;
         let path = std::env::temp_dir().join(format!("kg-panic-{}", std::process::id()));
         let file = fs::File::create(&path).unwrap();
         file.lock().unwrap();
@@ -80,6 +105,9 @@ mod tests {
         let locks = fs::read_to_string("/proc/locks").unwrap();
         let me = i32::try_from(std::process::id()).unwrap();
         assert!(holders(&locks, inode).contains(&me));
+        // Інший файл із тим самим номером — на іншому диску — нас не зачепить.
+        assert!(may_hold(me, &file.metadata().unwrap()));
+        assert!(!may_hold(me, &fs::symlink_metadata("/proc/self").unwrap()));
         fs::remove_file(path).unwrap();
     }
 }

@@ -501,6 +501,10 @@ fn triggers(base: &Path) {
     assert_eq!(session.expect("settings"), "false false true 60");
     // Довший час діє одразу, а не після наступної дії: зі старим «2» профіль уже закрився б.
     std::thread::sleep(Duration::from_millis(2600));
+    session.say("set 60");
+    assert_eq!(session.expect("settings"), "false false false 60");
+    // Увімкнув і одразу пішов: відповіді сховища ще немає.
+    session.say("set blur 60");
     session.say("blurred");
     let screen = locked();
     session.assert_dead();
@@ -520,11 +524,14 @@ fn triggers(base: &Path) {
     assert!(wait_readable(inhibitor.as_fd(), STEP), "sleep is held");
     // Саме в цю мить система має право заснути разом із пам'яттю.
     core.assert_clean("falling asleep");
-    let screen = locked();
+    let mut screen = locked();
     session.assert_dead();
+    // Сон ще попереду, і гальма вже немає: відкритий тепер профіль заснув би разом із ключами.
+    screen.say(&format!("unlock {PASSWORD}"));
+    assert_eq!(screen.expect("refused"), "Failed 0");
     logind.emit(sleep_signal(false));
     logind.inhibitors.recv_timeout(STEP).unwrap();
-    done("sleep waits until the profile is closed");
+    done("sleep waits until the profile is closed, and no one opens it meanwhile");
 
     let session = unlock(&core, screen, 0);
     logind.stop();

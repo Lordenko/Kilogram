@@ -148,13 +148,12 @@ impl DataDir {
         Self::open_in(&base)
     }
 
-    /// Номер файла-замка: за ним [`crate::send_panic`] знаходить ядро, що працює. Нічого не
-    /// створює й не замикає.
-    pub(crate) fn lock_inode() -> Option<u64> {
-        use std::os::unix::fs::MetadataExt;
+    /// Файл-замок: за ним [`crate::send_panic`] знаходить ядро, що працює. Нічого не створює й не
+    /// замикає.
+    pub(crate) fn lock_file() -> Option<std::fs::Metadata> {
         let base = data_home(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))?;
         let lock = base.join(DIR_NAME).join(LOCK_NAME);
-        Some(std::fs::symlink_metadata(lock).ok()?.ino())
+        std::fs::symlink_metadata(lock).ok()
     }
 
     /// Відкриває `<base>/kilogram`. `base` створюється з правами `0700`, якщо його немає.
