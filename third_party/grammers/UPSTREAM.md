@@ -33,6 +33,7 @@
 | `session` | Лишились `MessageBoxes` і `PeerId`; `Session` і сховища прибрано | Ключ авторизації лежав у структурі з `Debug` і `Clone` |
 | `session` | `updateChannelTooLong` не заступає відомого `pts` каналу; паніки й переповнення на числах сервера — порівняння в `i64` чи відмова | Повідомлення каналу губились мовчки (C6) |
 | `session` | Різницю каналу питаємо, лише коли про нього сказав сервер (`updateChannelTooLong`), а не про кожен канал на старті й після 15 хв тиші; хто відстав, зберігається в стані (`ChannelState::behind`) | Так просить [api/updates](https://core.telegram.org/api/updates): сотні каналів — сотні запитів і `FLOOD_WAIT`. Сервер каже про відсталий канал раз |
+| `session` | «Звичайне» оновлення про канал (`updateNewMessage`, `updateEditMessage`, `updateReadHistoryInbox`, `updateReadHistoryOutbox`, `updatePinnedMessages`) рахується за `pts` каналу, а не зупиняє процес `assert!` | Так виглядає й наша відповідь на надсилання в канал (C6) |
 | `tl-types`, `tl-gen` | Глибина вкладення — не більше `MAX_DEPTH` | C4 |
 
 ## Як злити новий upstream

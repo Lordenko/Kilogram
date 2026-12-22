@@ -33,7 +33,17 @@ impl Input<'_> {
         let channel_id = i64::from(kind >> 4);
         let (pts, pts_count) = (self.number()?, self.number()?);
         let messages = Vec::new();
-        Some(match kind % 4 {
+        // «Звичайні» види сервер надсилає не про канали, але покладатись на це не можна.
+        let peer = if channel_id == 0 {
+            enums::Peer::User(types::PeerUser { user_id: 1 })
+        } else {
+            types::PeerChannel { channel_id }.into()
+        };
+        let empty = |peer| types::MessageEmpty {
+            id: 1,
+            peer_id: Some(peer),
+        };
+        Some(match kind % 9 {
             0 => types::UpdateDeleteMessages {
                 messages,
                 pts,
@@ -52,6 +62,43 @@ impl Input<'_> {
                 pts: (pts_count > 0).then_some(pts),
                 last_msg_date: None,
                 last_msg_id: None,
+            }
+            .into(),
+            3 => types::UpdateNewMessage {
+                message: empty(peer).into(),
+                pts,
+                pts_count,
+            }
+            .into(),
+            4 => types::UpdateEditMessage {
+                message: empty(peer).into(),
+                pts,
+                pts_count,
+            }
+            .into(),
+            5 => types::UpdateReadHistoryInbox {
+                folder_id: None,
+                peer,
+                top_msg_id: None,
+                max_id: 1,
+                still_unread_count: 0,
+                pts,
+                pts_count,
+            }
+            .into(),
+            6 => types::UpdateReadHistoryOutbox {
+                peer,
+                max_id: 1,
+                pts,
+                pts_count,
+            }
+            .into(),
+            7 => types::UpdatePinnedMessages {
+                pinned: true,
+                peer,
+                messages,
+                pts,
+                pts_count,
             }
             .into(),
             _ => types::UpdateNewEncryptedMessage {

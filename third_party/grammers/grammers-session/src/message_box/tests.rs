@@ -810,3 +810,69 @@ fn malformed_channel_difference_is_survived() {
     // Зайва відповідь — теж не аварія.
     message_boxes.apply_channel_difference(ChannelDifference::Empty(empty));
 }
+
+/// Kilogram: оновлення «звичайного» виду про канал — помилка сервера або наша відповідь на
+/// надсилання в канал. Upstream на ньому зупиняв процес.
+#[test]
+fn common_updates_about_channels_use_the_channel_pts() {
+    reset_time();
+    let channel = || tl::enums::Peer::Channel(tl::types::PeerChannel { channel_id: 7 });
+    let message = |id| {
+        tl::enums::Message::Empty(tl::types::MessageEmpty {
+            id,
+            peer_id: Some(channel()),
+        })
+    };
+    let (pts, pts_count) = (11, 1);
+    let all: [tl::enums::Update; 5] = [
+        tl::types::UpdateNewMessage {
+            message: message(1),
+            pts,
+            pts_count,
+        }
+        .into(),
+        tl::types::UpdateEditMessage {
+            message: message(1),
+            pts,
+            pts_count,
+        }
+        .into(),
+        tl::types::UpdateReadHistoryInbox {
+            folder_id: None,
+            peer: channel(),
+            top_msg_id: None,
+            max_id: 1,
+            still_unread_count: 0,
+            pts,
+            pts_count,
+        }
+        .into(),
+        tl::types::UpdateReadHistoryOutbox {
+            peer: channel(),
+            max_id: 1,
+            pts,
+            pts_count,
+        }
+        .into(),
+        tl::types::UpdatePinnedMessages {
+            pinned: true,
+            peer: channel(),
+            messages: vec![1],
+            pts,
+            pts_count,
+        }
+        .into(),
+    ];
+    for update in all {
+        let mut boxes = MessageBoxes::new();
+        boxes.set_state(state(1, 1, 50, 1));
+        boxes.try_set_channel_state(7, 10);
+        let short = tl::types::UpdateShort { update, date: 2 };
+        let (seen, ..) = boxes
+            .process_updates(UpdatesLike::Updates(short.into()))
+            .unwrap();
+        assert_eq!(seen.len(), 1);
+        let after = boxes.session_state();
+        assert_eq!((after.pts, after.channels[0].pts), (50, 11));
+    }
+}
