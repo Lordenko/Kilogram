@@ -56,27 +56,20 @@ class OnceShow extends ChangeNotifier {
     }
   }
 
+  /// Подія про фото, яке вже закрили, — запізніла: за тим, що відкрито зараз, стежить міст.
   void apply(OnceEvent event) {
     final (int, int) place = (event.chat, event.id);
     switch (event) {
       case OnceOpened():
         if (place == _place && _frame == null) {
           unawaited(_show(event));
-        } else {
-          // Його закрили раніше, ніж воно прийшло: дивитись нема кому.
-          _core.closeOnce();
         }
       case OnceClosed(:final FileTrouble? trouble):
         if (place == _place) {
-          final bool shown = _frame != null;
           _end();
-          if (trouble != null || !shown) {
-            _tell(event.chat, trouble ?? FileTrouble.unreadable);
+          if (trouble != null) {
+            _tell(event.chat, trouble);
           }
-        } else if (_place case (final int chat, final int id)
-            when _frame == null) {
-          // Разом із попереднім ядро могло кинути й те, на яке чекаємо.
-          _core.openOnce(chat, id);
         }
     }
   }

@@ -139,6 +139,7 @@ impl Bench {
             }
             Do::Ask(_) => panic!("unexpected ask"),
             Do::Dialog(name) => self.say(format!("dialog {name:?}")),
+            Do::CloseDialog => self.say("no dialog"),
         }
     }
 
@@ -402,7 +403,10 @@ fn a_picked_file_is_shown_kept_and_uploaded() {
     let log = bench.choose(Choice::Chosen("/x".into()));
     assert_eq!(log, ["picked вибране false"]);
     assert_eq!(bench.ask(FileAsk::Unpick), ["close"]);
+    // Передумали ще до вибору: діалог зникає, і новий відкривається одразу.
     bench.ask(FileAsk::Pick);
+    assert_eq!(bench.ask(FileAsk::Unpick), ["no dialog"]);
+    assert_eq!(bench.ask(FileAsk::Pick), ["dialog None"]);
     assert_eq!(bench.choose(Choice::Failed), ["not picked NoDialog"]);
 }
 

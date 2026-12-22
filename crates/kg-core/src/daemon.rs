@@ -375,8 +375,9 @@ impl Daemon {
             self.end = Some(End::Restart(None));
         }
         self.serve_ui()?;
-        self.serve_chats()?;
         self.serve_files()?;
+        // Після файлів: їхнє прохання до чатів інакше чекало б на наступну подію (P13).
+        self.serve_chats()?;
         // Не `is_settled`: перед перезапуском ключі ще можуть бути живі, і гальмо сну закриє
         // вже `execve`. Так само поки постійний ключ може тримати потік мережі.
         if self.machine.awaits_password() && self.silences == 0 {
@@ -683,6 +684,12 @@ impl Daemon {
         self.blur_by = None;
     }
 
+    fn end_dialog(&mut self) {
+        self.close_dialog();
+        // Фокус до вікна ще мусить повернутись.
+        self.blur_by = self.blur_by.and_then(|by| Some(by.min(after(RETURN)?)));
+    }
+
     fn close_dialog(&mut self) {
         if let Some(dialog) = self.dialog.take() {
             self.killed.push(dialog.kill());
@@ -796,9 +803,7 @@ impl Daemon {
             self.files.outcome(job, outcome);
         }
         if let Some(choice) = self.dialog.as_mut().and_then(Dialog::next) {
-            self.close_dialog();
-            // Фокус до вікна ще мусить повернутись.
-            self.blur_by = self.blur_by.and_then(|by| Some(by.min(after(RETURN)?)));
+            self.end_dialog();
             self.files.chosen(choice);
         }
         if self.in_force.is_none() || self.desk.epoch.is_none() {
@@ -842,6 +847,10 @@ impl Daemon {
                 }
             }
             Do::Ask(ask) => self.ask(ask),
+            Do::CloseDialog => {
+                self.end_dialog();
+                Ok(())
+            }
             Do::Dialog(name) => {
                 self.close_dialog();
                 let want = match &name {

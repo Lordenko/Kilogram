@@ -256,25 +256,31 @@ fn delivered(session: &mut Stub, queued: i64) -> i64 {
 fn once(world: &mut World, core: &Core, session: &mut Stub) {
     // Нічого з попереднього не лишилось: далі шукаємо саме одноразове.
     settle(core);
-    let bytes = jpeg(6, 900_000);
-    let path = world.write("once.jpg", &bytes);
-    let id = world.letter(session, &format!("once {PERSON} 30 2 40x30 {path}"));
-    world.server.said();
-    session.say(&format!("show {PERSON} {id}"));
-    let refused = session.wait_for(&["picture ", "no-picture "], LIMIT);
-    assert!(refused.starts_with("no-picture"), "{refused}");
-    session.say(&format!("once {PERSON} {id}"));
-    let first = session.wait_for(&["once ", "picture "], LIMIT);
-    assert_eq!(first, format!("once {PERSON} {id} 30"));
-    shown(session, "Once", id, &bytes);
-    let opened = world.server.expect("opened ");
-    assert_eq!(opened, format!("{PERSON} {id}"));
-    session.say("close-once");
-    settle(core);
-    core.assert_files_clean();
-    session.say(&format!("once {PERSON} {id}"));
-    let again = session.wait_for(&["once ", "no-picture "], LIMIT);
-    assert_eq!(again, format!("no-picture Once {PERSON} {id} Gone"));
+    let path = world.write("once.jpg", &jpeg(6, 900_000));
+    // Мале йде одним шматком, і після нього в ядрі нічого не стається: сказати «відкрито» воно
+    // мусить саме, а не з наступною подією (`AUDIT.md` P13).
+    for (seconds, len) in [(30, 900_000), (60, 30_000)] {
+        let bytes = jpeg(6, len);
+        std::fs::write(&path, &bytes).unwrap();
+        let line = format!("once {PERSON} {seconds} 2 40x30 {path}");
+        let id = world.letter(session, &line);
+        world.server.said();
+        session.say(&format!("show {PERSON} {id}"));
+        let refused = session.wait_for(&["picture ", "no-picture "], LIMIT);
+        assert!(refused.starts_with("no-picture"), "{refused}");
+        session.say(&format!("once {PERSON} {id}"));
+        let first = session.wait_for(&["once ", "picture "], LIMIT);
+        assert_eq!(first, format!("once {PERSON} {id} {seconds}"));
+        shown(session, "Once", id, &bytes);
+        let opened = world.server.expect("opened ");
+        assert_eq!(opened, format!("{PERSON} {id}"));
+        session.say("close-once");
+        settle(core);
+        core.assert_files_clean();
+        session.say(&format!("once {PERSON} {id}"));
+        let again = session.wait_for(&["once ", "no-picture "], LIMIT);
+        assert_eq!(again, format!("no-picture Once {PERSON} {id} Gone"));
+    }
 
     session.say(&format!("once-photo {PERSON} {path}"));
     let queued = queued(session, "");

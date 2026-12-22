@@ -31,7 +31,11 @@ class WindowLayer extends StatefulWidget {
 }
 
 class _WindowLayerState extends State<WindowLayer> {
+  final FocusScopeNode _scope = FocusScopeNode();
   final FocusNode _close = FocusNode();
+
+  /// Де людина була до шару: туди фокус і повернеться. Сам він пішов би в поле.
+  FocusNode? _before;
 
   @override
   void initState() {
@@ -39,13 +43,30 @@ class _WindowLayerState extends State<WindowLayer> {
     // Не `autofocus`: він не відбирає фокуса в поля під шаром, а набране йшло б туди.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
+        _before = FocusManager.instance.primaryFocus;
         _close.requestFocus();
       }
     });
   }
 
+  /// Тут, а не в `dispose`: там вузли дітей уже зняті, і фокуса в шару ніби й не було.
+  @override
+  void deactivate() {
+    final FocusNode? before = _before;
+    if (_scope.hasFocus) {
+      // Після кадру: доти його забрала б сама зміна дерева.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (before?.context?.mounted ?? false) {
+          before?.requestFocus();
+        }
+      });
+    }
+    super.deactivate();
+  }
+
   @override
   void dispose() {
+    _scope.dispose();
     _close.dispose();
     super.dispose();
   }
@@ -69,6 +90,7 @@ class _WindowLayerState extends State<WindowLayer> {
         data: ThemeData.dark(),
         // Область — щоб Tab не заходив у те, що під шаром.
         child: FocusScope(
+          node: _scope,
           onKeyEvent: _onKey,
           child: Material(
             color: Colors.black,

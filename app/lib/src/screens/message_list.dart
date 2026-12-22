@@ -464,7 +464,11 @@ class MessageListState extends State<MessageList> {
             in widget.actions(message).indexed)
           MenuItemButton(
             focusNode: index == 0 ? _firstAction : null,
-            onPressed: action.run,
+            onPressed: () {
+              // Меню вже немає: без цього фокус пішов би в поле, а не назад до повідомлення.
+              _focus.requestFocus();
+              action.run();
+            },
             child: Text(action.label),
           ),
     ];

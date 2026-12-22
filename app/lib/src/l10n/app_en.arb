@@ -278,7 +278,7 @@
   "@messageRead": {"description": "State of your message: the other side has read it."},
   "messageFailed": "Not sent",
   "@messageFailed": {"description": "State of your message: the server refused it."},
-  "messageOneTime": "One-time media. Open it in the official Telegram app.",
+  "messageOneTime": "One-time media. It was opened already, or only the official Telegram app can open it.",
   "@messageOneTime": {"description": "Shown instead of a photo or a video that disappears after viewing."},
   "messageReplyTo": "Reply to {name}",
   "@messageReplyTo": {
@@ -464,6 +464,8 @@
   "@attachRemove": {"description": "Button: the chosen file will not be sent."},
   "attachOneTime": "One-time",
   "@attachOneTime": {"description": "Switch for a photo being sent: it disappears after viewing."},
+  "attachOneTimeNote": "Whether the photo really disappears depends on the recipient's app: an unofficial one may keep it.",
+  "@attachOneTimeNote": {"description": "Shown under the one-time switch while it is on, before the photo is sent."},
   "attachCaptionTooLong": "{max, plural, one{The caption is too long: at most {max} character is allowed.} other{The caption is too long: at most {max} characters are allowed.}}",
   "@attachCaptionTooLong": {
     "description": "Shown while a file is chosen and the text in the field does not fit in a caption.",

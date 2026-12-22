@@ -97,6 +97,9 @@ class AttachPanel extends StatelessWidget {
           )
         else if (attachment.preview != null)
           _choices(l10n),
+        // Інваріант 15: сказати до надсилання, а не після.
+        if (attachment.once)
+          Text(l10n.attachOneTimeNote, style: text.bodySmall),
         if (tooLong) ErrorNote(l10n.attachCaptionTooLong(captionMax)),
       ],
     );

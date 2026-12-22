@@ -855,7 +855,10 @@ pub fn show_picture(chat: i64, id: i64, full: bool) {
 /// Відкрити одноразове фото. Відповідь — `once`.
 #[frb(sync)]
 pub fn open_once(chat: i64, id: i64) {
-    file(kg_ipc::FileAsk::OpenOnce { chat, id });
+    #[cfg(target_os = "linux")]
+    crate::pictures::open_once(chat, id);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (chat, id);
 }
 
 /// Закрити одноразове фото: кадр стирається одразу.
@@ -889,7 +892,6 @@ pub fn pick_file() {
 pub fn unpick_file() {
     #[cfg(target_os = "linux")]
     crate::pictures::unpick();
-    file(kg_ipc::FileAsk::Unpick);
 }
 
 /// Надіслати вибраний файл, яким він є. `false` — підпис задовгий: ядру нічого не надіслано.
@@ -902,7 +904,7 @@ pub fn send_file(chat: i64, reply: i64, text: String) -> bool {
     });
     #[cfg(target_os = "linux")]
     if sent {
-        crate::pictures::unpick();
+        crate::pictures::forget_picked();
     }
     sent
 }

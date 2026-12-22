@@ -49,6 +49,8 @@ pub(crate) enum Do {
     Ask(Ask),
     /// Показати діалог: ім'я — куди зберегти, `None` — що надіслати.
     Dialog(Option<String>),
+    /// Діалог на екрані вже ні до чого.
+    CloseDialog,
 }
 
 /// Що зробити потоку сховища.
@@ -334,6 +336,10 @@ impl Files {
             FileAsk::Unpick => {
                 if let Some(number) = self.find(Lane::Send) {
                     self.fail(number, FileTrouble::Cancelled);
+                }
+                if matches!(self.choosing, Some(Choosing::Pick)) {
+                    self.choosing = None;
+                    self.todo.push_back(Do::CloseDialog);
                 }
                 self.unpick();
             }

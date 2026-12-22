@@ -604,6 +604,32 @@ void main() {
       }
     });
 
+    testWidgets('gives the keyboard back to the message it came from', (
+      WidgetTester tester,
+    ) async {
+      await _open(tester, <Message>[_photo(1), _file]);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      for (int n = 0; n < 2; n++) {
+        // Вдруге — без жодної клавіші між: фокус досі на тому самому фото.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        await tester.pump();
+        expect(_layer, findsOneWidget, reason: '$n');
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        await tester.pump();
+        expect(_layer, findsNothing);
+      }
+    });
+
     testWidgets('offers another try when the full one failed', (
       WidgetTester tester,
     ) async {
@@ -712,15 +738,19 @@ void main() {
       });
     }
 
-    testWidgets('that comes too late is closed at once', (
+    testWidgets('closed before it came stays closed', (
       WidgetTester tester,
     ) async {
       final _Core core = await waiting(tester);
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       core.take();
-      await _emit(tester, core, opened);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      // Саме це й зупиняє завантаження: без нього фото згоріло б непобаченим.
       expect(core.take(), <String>['close once']);
+      await _emit(tester, core, opened);
+      await _emit(tester, core, const OnceClosed(_chat, 9));
+      expect(core.take(), isEmpty);
       expect(_layer, findsNothing);
+      expect(find.byType(FileNotice), findsNothing);
     });
 
     testWidgets('closes by itself, and its time is only shown', (
@@ -764,9 +794,12 @@ void main() {
       await _emit(tester, core, const OnceClosed(_chat, 9, FileTrouble.gone));
       expect(_layer, findsNothing);
       expect(find.text(_l10n.fileFailedGone), findsOneWidget);
-      // Міст не зміг його розібрати: причини він не каже.
       await _tap(tester, find.text(_l10n.onceOpen));
-      await _emit(tester, core, const OnceClosed(_chat, 9));
+      await _emit(
+        tester,
+        core,
+        const OnceClosed(_chat, 9, FileTrouble.unreadable),
+      );
       expect(find.text(_l10n.fileFailedUnreadable), findsOneWidget);
     });
 
@@ -865,9 +898,12 @@ void main() {
     ) async {
       final _Core core = await picked(tester);
       await preview(tester, core);
+      expect(find.text(_l10n.attachOneTimeNote), findsNothing);
       await _tap(tester, chip(_l10n.attachOneTime));
+      expect(find.text(_l10n.attachOneTimeNote), findsOneWidget);
       await _tap(tester, chip(_l10n.contentFile));
       expect(chip(_l10n.attachOneTime), findsNothing);
+      expect(find.text(_l10n.attachOneTimeNote), findsNothing);
       await _enter(tester);
       expect(core.take(), <String>['file 0 ']);
       await _emit(tester, core, const FileMoved(_chat, 0));
