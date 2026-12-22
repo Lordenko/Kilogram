@@ -41,6 +41,9 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// тимчасовий суфікс того, хто пише.
 const MAX_NAME: usize = 200;
 
+/// Довше після останньої крапки — вже не розширення, а частина імені.
+const MAX_EXTENSION: usize = 16;
+
 /// Чого хочемо від людини.
 #[derive(Clone, Copy)]
 pub enum FileRequest<'a> {
@@ -106,6 +109,12 @@ impl From<BusError> for PortalError {
     }
 }
 
+/// Сокет сесійної шини користувача, від чийого імені працює процес.
+#[must_use]
+pub fn session_bus() -> PathBuf {
+    format!("/run/user/{}/bus", geteuid().as_raw()).into()
+}
+
 /// Відкритий діалог. Дескриптор ([`AsFd`]) стає читабельним, коли є що обробити, — тоді
 /// [`Self::poll`]. `Drop` без відповіді закриває діалог.
 pub struct FileDialog {
@@ -131,8 +140,7 @@ impl FileDialog {
     /// кількох секунд), тож не з головного потоку. `DBUS_SESSION_BUS_ADDRESS` не читає:
     /// середовище міг підставити той, хто запустив ядро.
     pub fn open(request: &FileRequest<'_>) -> Result<Self, PortalError> {
-        let bus = format!("/run/user/{}/bus", geteuid().as_raw());
-        Self::open_at(Path::new(&bus), request)
+        Self::open_at(&session_bus(), request)
     }
 
     /// Те саме на шині за шляхом сокета: для тестів із приватним `dbus-daemon`.
@@ -348,19 +356,35 @@ pub fn safe_file_name(name: &str) -> String {
     let clean = clean
         .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
         .trim_end();
-    let end = clean.floor_char_boundary(MAX_NAME);
-    // Обрізане могло скінчитись пробілом.
-    match clean.get(..end).unwrap_or_default().trim_end() {
+    match cut(clean).as_str() {
         "" => "file".into(),
         name => name.into(),
     }
+}
+
+/// Обрізає до [`MAX_NAME`] між символами. Розширення лишається: за ним людина бачить, що це, а
+/// система — чим відкрити.
+fn cut(name: &str) -> String {
+    if name.len() <= MAX_NAME {
+        return name.into();
+    }
+    let known = |(_, extension): &(&str, &str)| (1..=MAX_EXTENSION).contains(&extension.len());
+    let (stem, dot, extension) = match name.rsplit_once('.').filter(known) {
+        Some((stem, extension)) => (stem, ".", extension),
+        None => (name, "", ""),
+    };
+    let room = MAX_NAME.saturating_sub(dot.len().saturating_add(extension.len()));
+    let end = stem.floor_char_boundary(room);
+    // Обрізане могло скінчитись пробілом.
+    let stem = stem.get(..end).unwrap_or_default().trim_end();
+    format!("{stem}{dot}{extension}")
 }
 
 /// Символи, що міняють напрямок тексту.
 const fn is_direction_mark(c: char) -> bool {
     matches!(
         c,
-        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
     )
 }
 
@@ -518,7 +542,7 @@ mod tests {
             ("\u{202E}.profile", "profile"),
             ("a\0b\nc\u{7f}\u{85}d", "abcd"),
             ("x\u{202E}gpj.exe", "xgpj.exe"),
-            ("\u{200E}\u{200F}\u{202A}\u{2066}\u{2069}", "file"),
+            ("\u{061C}\u{200E}\u{200F}\u{202A}\u{2066}\u{2069}", "file"),
             ("\u{3000}a\u{a0}", "a"),
             ("a.", "a."),
         ] {
@@ -534,6 +558,24 @@ mod tests {
         // Пробіл, що став останнім після обрізання.
         let name = format!("{} b", "a".repeat(199));
         assert_eq!(safe_file_name(&name), "a".repeat(199));
+    }
+
+    #[test]
+    fn long_names_keep_their_extension() {
+        let name = format!("{}.pdf", "ї".repeat(200));
+        assert_eq!(safe_file_name(&name), format!("{}.pdf", "ї".repeat(98)));
+        let name = format!("{} {}.pdf", "a".repeat(195), "b".repeat(50));
+        assert_eq!(safe_file_name(&name), format!("{}.pdf", "a".repeat(195)));
+        let longest = "e".repeat(16);
+        let name = format!("{}.{longest}", "a".repeat(300));
+        assert_eq!(
+            safe_file_name(&name),
+            format!("{}.{longest}", "a".repeat(183))
+        );
+        for tail in ["", "e".repeat(17).as_str()] {
+            let name = format!("{}.{tail}", "a".repeat(300));
+            assert_eq!(safe_file_name(&name), "a".repeat(200));
+        }
     }
 
     fn response(sender: &str, path: &str, body: Vec<Value>) -> Message {

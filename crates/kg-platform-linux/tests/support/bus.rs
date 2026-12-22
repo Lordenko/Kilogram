@@ -1,4 +1,4 @@
-//! Приватний `dbus-daemon` для тестів. Файл спільний: `fake_logind.rs` і `portal.rs`.
+//! Приватний `dbus-daemon` для тестів. Файл спільний: `fake_logind.rs` і `fake_portal.rs`.
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
