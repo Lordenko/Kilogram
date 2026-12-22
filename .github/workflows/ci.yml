@@ -38,6 +38,7 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
       deps: ${{ steps.diff.outputs.deps }}
+      calls: ${{ steps.diff.outputs.calls }}
     steps:
       - id: diff
         env:
@@ -49,6 +50,7 @@ jobs:
         run: |
           code=true
           deps=true
+          calls=true
           if [ "$EVENT" = pull_request ] &&
             names=$(gh api "repos/$REPO/pulls/$PR/files" --paginate \
               --jq '.[] | (.filename, (.previous_filename // empty)) | @json'); then
@@ -69,9 +71,16 @@ jobs:
                 grep -qE '(^"|/)(Cargo\.(toml|lock)|pubspec\.(yaml|lock)|deny\.toml|check-dep-age\.py|rust-toolchain(\.toml)?)"$|^"(supply-chain|\.cargo|\.github)/'; then
               deps=false
             fi
+            # Рушій дзвінків збирається окремо від решти: від крейтів і app/ він не залежить.
+            if [ "$count" -gt 0 ] && [ "$count" -lt 3000 ] &&
+              ! printf '%s\n' "$names" |
+                grep -qE '^"(third_party/calls/|\.gitmodules"|\.github/)'; then
+              calls=false
+            fi
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "deps=$deps" >> "$GITHUB_OUTPUT"
+          echo "calls=$calls" >> "$GITHUB_OUTPUT"
 
   docs:
     runs-on: ubuntu-24.04
@@ -353,11 +362,68 @@ jobs:
           git status --porcelain
           test -z "$(git status --porcelain)"
 
+  # Рушій дзвінків (third_party/calls): збірка tg_owt і tgcalls із нашими патчами, далі дзвінки двох
+  # процесів, склад бінарників і syscalls. На Arch, а не на Ubuntu: пакет для Linux — під Arch, і
+  # tg_owt бере звідти abseil, Opus, libvpx та OpenSSL, новіші за ті, що в ubuntu-24.04.
+  calls:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.calls == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      # Офіційний образ Docker Hub, тег base-20261206.0.635019. Міняти разом з ARCH_SNAPSHOT.
+      image: archlinux@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
+      # Тести дзвінка створюють власний мережевий простір (test/netns.sh); без цих прав Docker і
+      # AppArmor раннера його не дають. Секретів у джобі немає, а раннер одноразовий.
+      options: --cap-add SYS_ADMIN --security-opt apparmor=unconfined
+    env:
+      # Пакети — знімок архіву Arch за цей день, а не найновіші: інакше збірка ламалась би без змін
+      # у коді. Підписи перевіряє pacman ключами з образу.
+      ARCH_SNAPSHOT: 2026/12/07
+    steps:
+      # До checkout: без git він узяв би архів замість сховища, і submodules не було б.
+      - name: toolchain
+        run: |
+          echo "Server=https://archive.archlinux.org/repos/$ARCH_SNAPSHOT/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
+          pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf patch python ccache \
+            abseil-cpp opus libvpx libjpeg-turbo openssl zlib iproute2 util-linux binutils strace
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: submodules
+        # Лише потрібні, без --recursive (third_party/calls/UPSTREAM.md). Каталог створив раннер, а
+        # не root контейнера, тож без safe.directory git у ньому не працює.
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init --depth 1 third_party/calls/tg_owt
+          git -C third_party/calls/tg_owt submodule update --init --depth 1 \
+            src/third_party/libyuv src/third_party/libsrtp
+      - name: restore cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: calls-${{ env.ARCH_SNAPSHOT }}-${{ hashFiles('third_party/calls/versions.toml', 'third_party/calls/CMakeLists.txt', 'third_party/calls/patches/**') }}
+          restore-keys: calls-${{ env.ARCH_SNAPSHOT }}-
+      - name: build
+        run: |
+          export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" CCACHE_MAXSIZE=1G
+          cmake -S third_party/calls -B target/calls -G Ninja \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build target/calls -j4
+          ccache --show-stats
+      - run: ctest --test-dir target/calls --output-on-failure --no-tests=error
+      - name: save cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: calls-${{ env.ARCH_SNAPSHOT }}-${{ hashFiles('third_party/calls/versions.toml', 'third_party/calls/CMakeLists.txt', 'third_party/calls/patches/**') }}
+
   # Єдиний check, який варто робити обов'язковим (AUDIT.md D19): пропущений джоб GitHub
   # рахує успіхом, тож саме тут упалий чи скасований джоб стає червоним.
   ci-ok:
     if: ${{ always() }}
-    needs: [changes, docs, linux, supply-chain, fuzz, windows, android, app]
+    needs: [changes, docs, linux, supply-chain, fuzz, windows, android, app, calls]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
