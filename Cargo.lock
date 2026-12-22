@@ -731,6 +731,7 @@ dependencies = [
  "grammers-mtsender",
  "grammers-session",
  "grammers-tl-types",
+ "kg-calls",
  "kg-crypto",
  "kg-ipc",
  "kg-platform",

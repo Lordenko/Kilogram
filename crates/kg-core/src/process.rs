@@ -16,6 +16,7 @@ use kg_secmem::{Arena, Backing, SecMemError};
 use kg_vault::{ARENA_CAPACITY, Leftover, LinuxHost, Vault};
 
 use crate::daemon::{Daemon, End, Start};
+use crate::phone::{camera, sound};
 use crate::{dialog, net};
 
 /// Арена: операції сховища й тіла кадрів із паролем.
@@ -93,6 +94,12 @@ pub fn run() -> ExitCode {
         // Не для людини, тож і в підказці його немає.
         if argument == dialog::ARGUMENT && arguments.next().is_none() {
             return dialog::serve();
+        }
+        if argument == sound::ARGUMENT && arguments.next().is_none() {
+            return sound::serve();
+        }
+        if argument == camera::ARGUMENT && arguments.next().is_none() {
+            return camera::serve();
         }
         let _ = writeln!(std::io::stderr(), "usage: kilogram [--panic]");
         return ExitCode::from(2);

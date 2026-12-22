@@ -14,7 +14,7 @@ use kg_secmem::{Arena, SecretArray};
 const QUEUE_MAX: usize = 4 * 1024 * 1024;
 
 /// UI зник, завис чи порушив протокол. Причина не важлива: відповідь завжди одна.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Lost;
 
 /// Тіло кадру: пароль — у заблокованій пам'яті, решта — в купі.
