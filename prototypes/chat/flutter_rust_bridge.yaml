@@ -1,0 +1,7 @@
+# Як app/flutter_rust_bridge.yaml. Після зміни rust/src/api.rs — `flutter_rust_bridge_codegen
+# generate` звідси; згенероване комітиться разом зі зміною.
+rust_input: crate::api
+rust_root: rust
+dart_output: lib/src/rust
+web: false
+auto_upgrade_dependency: false

@@ -18,6 +18,7 @@
 не забирає фокуса, а знімок не бачить чужих вікон. У сесії власника так робити не можна: він міг
 перемкнути стіл, і на знімку опинилось би не те.
 """
+import argparse
 import json
 import os
 import pathlib
@@ -40,20 +41,12 @@ MARKS = [NOTE.encode(), PASSWORD.encode(), NOTE.encode("utf-16-le"), PASSWORD.en
 
 
 NESTED = """
-misc {
-  disable_hyprland_logo = true
-  disable_splash_rendering = true
-}
-ecosystem {
-  no_update_news = true
-  no_donation_nag = true
-}
-xwayland {
-  enabled = false
-}
-animations {
-  enabled = false
-}
+hl.config({
+  misc = { disable_hyprland_logo = true, disable_splash_rendering = true, disable_watchdog_warning = true },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+  xwayland = { enabled = false },
+  animations = { enabled = false },
+})
 """
 
 
@@ -62,34 +55,49 @@ def hypr(*args, instance=None):
     return subprocess.run(["hyprctl", *where, *args], capture_output=True, text=True, check=True).stdout
 
 
+def dispatch(call, instance=None):
+    """`hyprctl` виходить із нулем і тоді, коли команди не зрозумів чи не виконав."""
+    said = hypr("dispatch", f"hl.dsp.{call}", instance=instance).strip()
+    assert said == "ok", f"{call}: {said}"
+
+
 class Desktop:
     """Вкладений композитор. Змінні HYPRLAND_NO_* — щоб він не перезаписав середовища сесії."""
 
     def __init__(self, base):
         self.base = base
-        config, start, log = base / "hypr.conf", base / "hypr.sh", base / "hypr.log"
+        config, start, log = base / "hypr.lua", base / "hypr.sh", base / "hypr.log"
         config.write_text(NESTED)
         start.write_text("#!/bin/sh\nunset HYPRLAND_INSTANCE_SIGNATURE DISPLAY\n"
                          "export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 "
                          "HYPRLAND_NO_CRASHREPORTER=1 HYPRLAND_NO_RT=1\n"
                          f"exec Hyprland -c '{config}' > '{log}' 2>&1\n")
         start.chmod(0o755)
-        before = {i["instance"] for i in json.loads(hypr("-j", "instances"))}
-        hypr("dispatch", f"hl.dsp.exec_cmd('{start}', {{ workspace = 'special:kilogram silent' }})")
+        dispatch(f"exec_cmd('{start}', {{ workspace = 'special:kilogram silent' }})")
 
         def started():
+            # За конфігом, а не «новий у списку»: поруч може стартувати ще одна перевірка.
             for i in json.loads(hypr("-j", "instances")):
-                if i["instance"] not in before:
+                command = pathlib.Path(f"/proc/{i['pid']}/cmdline")
+                if command.exists() and os.fsencode(config) in command.read_bytes().split(b"\0"):
                     return i
         found = wait("вкладений Hyprland", started)
         self.instance, self.pid, self.display = found["instance"], found["pid"], found["wl_socket"]
         time.sleep(1)
-        # Кадри прихованого вікна зупиняє зовнішній композитор, а віртуальний екран малює сам.
-        self.hypr("output", "create", "headless", "kilogram")
-        self.hypr("dispatch", "focusmonitor", "kilogram")
+        try:
+            # Кадри прихованого вікна зупиняє зовнішній композитор, а віртуальний екран малює сам.
+            self.hypr("output", "create", "headless", "kilogram")
+            self.dispatch("focus({ monitor = 'kilogram' })")
+        except BaseException:
+            # `stop` ще нікому викликати: композитор лишився б у сесії власника.
+            self.stop()
+            raise
 
     def hypr(self, *args):
         return hypr(*args, instance=self.instance)
+
+    def dispatch(self, call):
+        dispatch(call, instance=self.instance)
 
     def lock_screen(self):
         """Блокує екран лише цього композитора.
@@ -154,12 +162,13 @@ class App:
         assert not self.window["xwayland"], "вікно через XWayland"
         if old is not None:
             wait("смерть старого UI", lambda: not pathlib.Path(f"/proc/{old}").exists(), 5)
-        time.sleep(2)  # перший кадр і фокус поля: раніша клавіша губиться
+        # Перший кадр і фокус поля: раніша клавіша губиться. Найперше вікно ще й читає все з диска.
+        time.sleep(2 if old else 4)
 
     def keys(self, *keys, mods=""):
         for key in keys:
-            self.desktop.hypr("dispatch", "sendshortcut",
-                              f"{mods},code:{KEYS[key]},address:{self.window['address']}")
+            self.desktop.dispatch(f"send_shortcut({{ mods = '{mods}', key = 'code:{KEYS[key]}', "
+                                  f"window = 'address:{self.window['address']}' }})")
             time.sleep(0.03)
 
     def focus(self, *tabs, mods=""):
@@ -232,7 +241,7 @@ def triggers(app, desktop):
     app.focus(*["tab"] * 6)
     app.keys("space")
     app.shot("7-on-blur")
-    desktop.hypr("dispatch", "workspace", "name:other")
+    desktop.dispatch("focus({ workspace = 'name:other' })")
     app.next_window()
     app.shot("8-blurred")
     print("втрата фокуса: заблоковано")
@@ -245,15 +254,27 @@ def triggers(app, desktop):
 
 
 def main():
-    release = "--release" in sys.argv[2:]
-    shots = pathlib.Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser(description="Жива перевірка застосунку")
+    parser.add_argument("shots", type=pathlib.Path, metavar="каталог", help="для знімків і логів, на диску")
+    parser.add_argument("--release", action="store_true", help="релізна збірка замість збірки розробника")
+    options = parser.parse_args()
+    release, shots = options.release, options.shots.resolve()
     shots.mkdir(parents=True, exist_ok=True)
     if (shots / "data").exists():
         sys.exit(f"{shots}/data уже є: дай порожній каталог")
+    build = "релізна збірка" if release else "збірка розробника"
+    print(build)
+    leaked = []
+
+    def report(place, found):
+        print(f"{place}:", found or "чисто")
+        if found:
+            leaked.append(place)
+
     begin = time.time()
-    desktop = Desktop(shots)
-    app = App(shots, desktop, release)
+    desktop, app = Desktop(shots), None
     try:
+        app = App(shots, desktop, release)
         assert app.leaks(os.getpid()), "пошук не бачить міток навіть у власній пам'яті"
         app.next_window()
         app.shot("1-setup")
@@ -281,7 +302,7 @@ def main():
         app.next_window()
         app.shot("4-locked")
         if not release:
-            print("ядро після блокування:", app.leaks() or "чисто")
+            report("ядро після блокування", app.leaks())
         # Хибний пароль: попередження мусить бути на першому вході після нього і зникнути з другого.
         app.keys(*PASSWORD[1:], "enter")
         time.sleep(4)
@@ -295,8 +316,9 @@ def main():
         app.shot("6-unlocked")
         triggers(app, desktop)
         ui = app.window["pid"]
-        desktop.hypr("dispatch", "closewindow", f"address:{app.window['address']}")
-        print("вихід після закриття вікна:", app.core.wait(10))
+        desktop.dispatch(f"window.close({{ window = 'address:{app.window['address']}' }})")
+        assert app.core.wait(10) == 0, "ядро після закриття вікна вийшло з помилкою"
+        print("закриття вікна: ядро вийшло")
         assert not pathlib.Path(f"/proc/{ui}").exists(), "UI пережив ядро"
         if not release:
             # П'ять хвилин із налаштувань тут — п'ять секунд.
@@ -307,27 +329,34 @@ def main():
             app.shot("9-idle")
             print("бездіяльність: заблоковано")
         hits, looked = changed_files(begin)
-        print(f"домівка, {looked} змінених файлів:", hits or "чисто")
+        # Власні логи й знімки змінились щойно: нуль означає, що пошук нічого не бачить.
+        assert looked, "жодного зміненого файла в домівці"
+        report(f"домівка, {looked} змінених файлів", hits)
         data = subprocess.run(["grep", "-rlaF", "-e", NOTE, "-e", PASSWORD, shots / "data"],
                               capture_output=True, text=True).stdout.split()
-        print("файли сховища:", data or "чисто")
+        report("файли сховища", data)
         journal = subprocess.run(["journalctl", "--user", "--since", f"@{int(begin)}", "-o", "cat"],
                                  capture_output=True, text=True).stdout
-        print("журнал:", "ВИТІК" if NOTE in journal or PASSWORD in journal else "чисто")
+        report("журнал", [m for m in (NOTE, PASSWORD) if m in journal])
         for history in (["cliphist", "list"], ["dunstctl", "history"]):
             if shutil.which(history[0]):
                 said = subprocess.run(history, capture_output=True).stdout
-                print(f"{history[0]}:", "ВИТІК" if any(m in said for m in MARKS) else "чисто")
+                report(history[0], [m for m in MARKS if m in said])
     except SystemExit:
         app.shot("failed")
         raise
     finally:
-        if app.core.poll() is None:
-            app.core.send_signal(signal.SIGTERM)
-            app.core.wait(10)
-        desktop.stop()
-        shutil.rmtree(shots / "data", ignore_errors=True)
-        shutil.rmtree(shots / "app", ignore_errors=True)
+        try:
+            if app and app.core.poll() is None:
+                app.core.send_signal(signal.SIGTERM)
+                app.core.wait(10)
+        finally:
+            desktop.stop()
+            shutil.rmtree(shots / "data", ignore_errors=True)
+            shutil.rmtree(shots / "app", ignore_errors=True)
+    if leaked:
+        sys.exit(f"ВИТІК: {', '.join(leaked)}")
+    print(f"{build}: витоків немає")
 
 
 if __name__ == "__main__":

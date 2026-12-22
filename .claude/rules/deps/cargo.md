@@ -3,10 +3,10 @@ paths:
   - "Cargo.toml"
   - "**/Cargo.toml"
   - "Cargo.lock"
-  - "fuzz/Cargo.lock"
+  - "**/Cargo.lock"
   - "supply-chain/**"
-  - "app/pubspec.yaml"
-  - "app/pubspec.lock"
+  - "**/pubspec.yaml"
+  - "**/pubspec.lock"
 ---
 
 # Залежності Rust

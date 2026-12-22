@@ -26,10 +26,9 @@ TAIL = 60
 ALONE = 'kg-secmem'
 # Процес ядра з послабленнями для розробки: лише так збирається його живий тест.
 DEV = ['-p', 'kg-core', '-p', 'kg-ipc', '-p', 'kg-bridge', '--features', 'kg-core/dev,kg-bridge/dev']
-# Що пише `flutter_rust_bridge_codegen`: лежить у git, тож мусить збігатися з `api.rs`.
-GENERATED = [ROOT / 'crates/kg-bridge/src/frb_generated.rs', *(ROOT / 'app/lib/src/rust' / name for name in
-             ('api.dart', 'frb_generated.dart', 'frb_generated.io.dart'))]
 MARKERS = 'test-kg-core-release'
+# Заміри списку чату: свій workspace і свій застосунок, тож кореневі команди його не бачать.
+CHAT = ROOT / 'prototypes/chat'
 
 failed = []
 printing = threading.Lock()
@@ -118,13 +117,26 @@ def app():
     run('flutter-test', ['flutter', 'test'], ROOT / 'app')
 
 
-def bridge():
-    """Міст згенеровано з цього `api.rs`. Єдина перевірка, що пише в дерево: генератор інакше не вміє."""
-    before = [path.read_bytes() for path in GENERATED]
-    if run('bridge-codegen', ['flutter_rust_bridge_codegen', 'generate'], ROOT / 'app') \
-            and before != [path.read_bytes() for path in GENERATED]:
-        failed.append('bridge-codegen')
-        print('FAIL  bridge-codegen: згенероване було старим; тепер оновлене — додай у коміт', flush=True)
+def chat():
+    """Прототип мусить збиратись і з наступним Flutter: перед кожним оновленням ним міряють."""
+    rust = CHAT / 'rust'
+    run('chat-fmt', ['cargo', 'fmt', '--', '--check'], rust)
+    run('chat-clippy', ['cargo', 'clippy', '--all-targets', '--locked', '--', '-D', 'warnings'], rust)
+    run('chat-test', ['cargo', 'test', '--locked'], rust)
+    if run('chat-pub-get', ['flutter', 'pub', 'get', '--enforce-lockfile'], CHAT):
+        run('chat-format', ['dart', 'format', '--output=none', '--set-exit-if-changed', '.'], CHAT)
+        run('chat-analyze', ['flutter', 'analyze'], CHAT)
+
+
+def bridge(name, rust, dart):
+    """Згенероване лежить у git, тож мусить збігатися з `api.rs`. Єдина перевірка, що пише в дерево: генератор інакше не вміє."""
+    files = [ROOT / rust / 'src/frb_generated.rs', *(ROOT / dart / 'lib/src/rust' / name for name in
+             ('api.dart', 'frb_generated.dart', 'frb_generated.io.dart'))]
+    before = [path.read_bytes() for path in files]
+    if run(name, ['flutter_rust_bridge_codegen', 'generate'], ROOT / dart) \
+            and before != [path.read_bytes() for path in files]:
+        failed.append(name)
+        print(f'FAIL  {name}: згенероване було старим; тепер оновлене — додай у коміт', flush=True)
 
 
 def changed(*paths):
@@ -142,7 +154,9 @@ def main():
 
     # Першим і сам: він переписує файли, які решта перевірок читає.
     if changed('crates/kg-bridge', 'app/lib/src/rust', 'app/flutter_rust_bridge.yaml'):
-        bridge()
+        bridge('bridge-codegen', 'crates/kg-bridge', 'app')
+    if changed('prototypes/chat/rust', 'prototypes/chat/lib/src/rust', 'prototypes/chat/flutter_rust_bridge.yaml'):
+        bridge('chat-codegen', 'prototypes/chat/rust', 'prototypes/chat')
     with ThreadPoolExecutor(max_workers=16) as pool:
         jobs = [
             pool.submit(run, 'deny', ['cargo', 'deny', '--locked', 'check']),
@@ -151,12 +165,18 @@ def main():
             pool.submit(run, 'deny-fuzz', ['cargo', 'deny', '--manifest-path', 'fuzz/Cargo.toml', '--locked',
                                            'check', 'advisories', 'sources']),
             pool.submit(run, 'audit-fuzz', ['cargo', 'audit', '--file', 'fuzz/Cargo.lock']),
+            pool.submit(run, 'deny-chat', ['cargo', 'deny', '--manifest-path', 'prototypes/chat/rust/Cargo.toml',
+                                           '--locked', 'check', 'advisories', 'sources']),
+            pool.submit(run, 'audit-chat', ['cargo', 'audit', '--file', 'prototypes/chat/rust/Cargo.lock']),
             pool.submit(run, 'vet', ['cargo', 'vet', '--locked']),
             pool.submit(run, 'docs', [sys.executable, 'scripts/check-agent-docs.py']),
         ]
         if changed('*Cargo.lock', '*pubspec.lock'):
             jobs.append(pool.submit(run, 'dep-age', [sys.executable, 'scripts/check-dep-age.py', '--base',
-                                                     'origin/main', 'Cargo.lock', 'fuzz/Cargo.lock', 'app/pubspec.lock']))
+                                                     'origin/main', 'Cargo.lock', 'fuzz/Cargo.lock', 'app/pubspec.lock',
+                                                     'prototypes/chat/rust/Cargo.lock', 'prototypes/chat/pubspec.lock']))
+        if changed('prototypes', 'rust-toolchain.toml'):
+            jobs.append(pool.submit(chat))
         if (ROOT / 'app/pubspec.yaml').exists():
             jobs.append(pool.submit(app))
         rust(pool)
