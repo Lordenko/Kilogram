@@ -52,6 +52,8 @@ impl Drop for Core {
 
 struct Stub {
     pid: u32,
+    /// Що ядро востаннє сказало про зв'язок: «на зв'язку» приходить і раніше за акаунт.
+    link: String,
     from: BufReader<UnixStream>,
     to: UnixStream,
 }
@@ -123,6 +125,7 @@ impl Core {
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         let mut stub = Stub {
             pid: 0,
+            link: String::new(),
             to: stream.try_clone().unwrap(),
             from: BufReader::new(stream),
         };
@@ -221,13 +224,34 @@ impl Stub {
         writeln!(self.to, "{line}").unwrap();
     }
 
+    /// Наступний рядок, не пізніше ніж за `limit`.
+    fn line(&mut self, limit: Duration) -> String {
+        let begin = Instant::now();
+        let mut line = String::new();
+        loop {
+            match self.from.read_line(&mut line) {
+                Ok(read) => assert_ne!(read, 0, "UI is gone"),
+                // Сокет віддає тишу помилкою; прочитане лишається в `line`.
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) => panic!("UI: {e}"),
+            }
+            if line.ends_with('\n') {
+                break;
+            }
+            assert!(begin.elapsed() < limit, "the core is silent");
+        }
+        line.pop();
+        if let Some(link) = line.strip_prefix("link ") {
+            link.clone_into(&mut self.link);
+        }
+        line
+    }
+
     /// Наступний рядок, крім прогресу й попереджень; мусить починатись із `word`. Повертає решту.
     fn expect(&mut self, word: &str) -> String {
         loop {
-            let mut line = String::new();
-            assert_ne!(self.from.read_line(&mut line).unwrap(), 0, "UI is gone");
-            let line = line.trim_end_matches('\n');
-            let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let line = self.line(LIMIT);
+            let (first, rest) = line.split_once(' ').unwrap_or((&line, ""));
             // Приходять, коли схочуть.
             if ["progress", "status", "link", "login"].contains(&first) && word != first {
                 continue;
@@ -241,13 +265,16 @@ impl Stub {
     fn wait_for(&mut self, words: &[&str], limit: Duration) -> String {
         let begin = Instant::now();
         loop {
-            let mut line = String::new();
-            assert_ne!(self.from.read_line(&mut line).unwrap(), 0, "UI is gone");
-            let line = line.trim_end_matches('\n');
+            let line = self.line(limit.saturating_sub(begin.elapsed()));
             if words.iter().any(|word| line.starts_with(word)) {
-                return line.to_owned();
+                return line;
             }
-            assert!(begin.elapsed() < limit, "{line}");
+        }
+    }
+
+    fn wait_online(&mut self) {
+        while self.link != "Online" {
+            self.wait_for(&["link"], LIMIT);
         }
     }
 
@@ -313,6 +340,10 @@ pub fn main() {
         let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(base);
         std::fs::create_dir_all(&base).unwrap();
         let result = std::panic::catch_unwind(|| network(&base));
+        if result.is_err() && std::panic::catch_unwind(|| leave(&base)).is_err() {
+            println!("Не вийшло вийти з акаунта. Завершіть сеанс Kilogram у телефоні:");
+            println!("Telegram → Налаштування → Пристрої");
+        }
         std::fs::remove_dir_all(&base).unwrap();
         assert!(result.is_ok());
         return;
@@ -765,37 +796,64 @@ fn session(base: &Path) {
 
 /// Вхід на тестовому датацентрі Telegram і 48 годин заблокованого ядра за півтори хвилини
 /// (`KG_DEV_HASTE`). Потрібна збірка з `api_id`: `scripts/live-login.py`.
+/// Справжні сервери — лише для входу за QR-кодом: його сканує людина.
+fn on_test_dc() -> bool {
+    std::env::var("KG_LIVE_LOGIN").is_ok_and(|how| how != "qr")
+}
+
+/// Ядро, у якому 48 годин — півтори хвилини, і його екран блокування.
+fn start_hasty(base: &Path) -> (Core, Stub) {
+    let mut command = command(base);
+    command.env("KG_DEV_HASTE", "1");
+    if on_test_dc() {
+        command.env("KG_DEV_TEST_DC", "1");
+    }
+    let core = Core::start_as(base, command);
+    let mut screen = core.ui();
+    screen.expect("locked");
+    (core, screen)
+}
+
+fn open(core: &Core, screen: Stub) -> Stub {
+    let mut session = unlock(core, screen, 0);
+    // Хвилини автоблокування тут — секунди.
+    session.say("set 60");
+    session
+}
+
+/// Після збою: сесія на сервері не мусить лишитись. Паніка — вийти не вдалось.
+fn leave(base: &Path) {
+    let (core, screen) = start_hasty(base);
+    let mut session = open(&core, screen);
+    // Входу немає в профілі — але сервер міг його вже прийняти.
+    session.wait_for(&["account"], LIMIT);
+    log_out(&mut session);
+    println!("З акаунта вийшли.");
+}
+
+fn log_out(session: &mut Stub) {
+    session.wait_online();
+    session.say("log-out");
+    session.wait_for(&["login phone"], LIMIT);
+}
+
 fn network(base: &Path) {
-    // Справжні сервери — лише для входу за QR-кодом: його сканує людина.
-    let test_dc = std::env::var("KG_LIVE_LOGIN").is_ok_and(|how| how != "qr");
     let begin = Instant::now();
     let done = |what: &str| println!("{:>7.2?}  {what}", begin.elapsed());
     vault_with_duress(base);
-    let start = || {
-        let mut command = command(base);
-        command.env("KG_DEV_HASTE", "1");
-        if test_dc {
-            command.env("KG_DEV_TEST_DC", "1");
-        }
-        Core::start_as(base, command)
-    };
-    let open = |core: &Core, screen: Stub| {
-        let mut session = unlock(core, screen, 0);
-        // Хвилини автоблокування тут — секунди.
-        session.say("set 60");
-        session
-    };
-    let mut core = start();
-    let mut screen = core.ui();
-    screen.expect("locked");
+    let (mut core, screen) = start_hasty(base);
     let mut session = open(&core, screen);
-    if test_dc {
+    if on_test_dc() {
         log_in(&mut session);
     } else {
         log_in_by_qr(&mut session);
     }
-    session.wait_for(&["link Online"], LIMIT);
+    session.wait_online();
     done("logged in");
+
+    // Запасний ключ ядро бере вже після входу; заблоковане без нього жило б на самому робочому.
+    session.say("active");
+    std::thread::sleep(Duration::from_secs(10));
 
     let screen = lock_online(&core, session);
     let key = permanent_key(base);
@@ -821,7 +879,7 @@ fn network(base: &Path) {
 
     let mut session = open(&core, screen);
     session.wait_for(&["account"], LIMIT);
-    session.wait_for(&["link Online"], LIMIT);
+    session.wait_online();
     done("unlocking keeps the account");
 
     session.say("bye");
@@ -848,14 +906,10 @@ fn network(base: &Path) {
     assert_eq!(core.wait_exit(), Some(0));
     done("without a window the core leaves when its keys expire");
 
-    let core = start();
-    let mut screen = core.ui();
-    screen.expect("locked");
+    let (core, screen) = start_hasty(base);
     let mut session = open(&core, screen);
     session.wait_for(&["account"], LIMIT);
-    session.wait_for(&["link Online"], LIMIT);
-    session.say("log-out");
-    session.wait_for(&["login phone"], LIMIT);
+    log_out(&mut session);
     let mut session = open(&core, lock(&core, session));
     let next = session.wait_for(&["login phone", "account"], LIMIT);
     assert_eq!(next, "login phone");
@@ -879,11 +933,16 @@ fn log_in_by_qr(session: &mut Stub) {
                 println!("{}", drawn(side.parse().unwrap(), hex));
                 println!("Telegram → Налаштування → Пристрої → під'єднати пристрій");
             }
-            ["login", "password", ..] => {
-                session.say(&format!("cloud-password {}", hidden_line()));
+            // Після невдалого пароля крок лишається тим самим, і ядро про нього не нагадує.
+            ["login", "password", ..] | ["login-refused", "Password", ..] => {
+                if step.starts_with("login-refused") {
+                    println!("Telegram не прийняв пароля.");
+                }
+                let typed = hidden_line(session);
+                session.say(&format!("cloud-password {typed}"));
             }
             ["account", ..] => return,
-            _ => println!("         {step}"),
+            _ => panic!("{step}"),
         }
     }
 }
@@ -912,16 +971,26 @@ fn drawn(side: usize, hex: &str) -> String {
     out
 }
 
-/// Пароль другого акаунта, якщо він є: з термінала й без відлуння.
-fn hidden_line() -> String {
+/// Пароль другого акаунта, якщо він є: з термінала й без відлуння. Поки людина вводить, сесія
+/// мусить жити, а бездіяльність тут блокує за хвилину.
+fn hidden_line(session: &mut Stub) -> String {
     let echo = |on: &str| Command::new("stty").arg(on).status().unwrap();
     println!("Хмарний пароль другого акаунта (не видно, що вводите):");
     echo("-echo");
-    let mut line = String::new();
-    let read = std::io::stdin().read_line(&mut line);
+    let (typed, input) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = std::io::stdin().read_line(&mut line);
+        let _ = typed.send(read.map(|_| line));
+    });
+    let line = loop {
+        match input.recv_timeout(Duration::from_secs(10)) {
+            Ok(line) => break line,
+            Err(_) => session.say("active"),
+        }
+    };
     echo("echo");
-    read.unwrap();
-    line.trim_end_matches('\n').to_owned()
+    line.unwrap().trim_end_matches('\n').to_owned()
 }
 
 /// Тестові номери — `99966XYYYY`, код — `X` п'ять разів. Які з них зареєстровано, знає лише
