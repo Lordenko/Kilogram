@@ -95,6 +95,37 @@ abstract interface class CoreClient {
   /// Людина набирає текст.
   void typing(int chat);
 
+  /// Потрібна картинка повідомлення: для чату чи на все вікно ([full]). Відповідь —
+  /// [PictureArrived] чи [PictureFailed].
+  void showPicture(int chat, int id, {required bool full});
+
+  /// Відкрити одноразове фото. Відповідь — [OnceOpened] чи [OnceClosed].
+  void openOnce(int chat, int id);
+
+  /// Закрити одноразове фото: кадр зникає одразу.
+  void closeOnce();
+
+  /// Зберегти файл повідомлення: місце вибирають у системному діалозі. Відповідь — [FileMoving] і
+  /// [FileMoved].
+  void saveFile(int chat, int id);
+
+  /// Кинути збереження.
+  void stopFile(int chat, int id);
+
+  /// Вибрати файл у системному діалозі. Відповідь — [FilePicked] чи [FileNotPicked].
+  void pickFile();
+
+  /// Вибраного не треба, або його надсилання — спинити, доки він не став повідомленням.
+  void unpickFile();
+
+  /// Надіслати вибраний файл, яким він є. Відповідь — [FileMoving] і [FileMoved] з номером 0;
+  /// `false` — як у [sendText].
+  bool sendFile(int chat, String text, {int reply = 0});
+
+  /// Надіслати вибрану картинку як фото: зменшене, без координат і решти метаданих; [once] —
+  /// одноразове. Відповідь і `false` — як у [sendFile].
+  bool sendPhoto(int chat, String text, {int reply = 0, bool once = false});
+
   /// Заблокувати зараз. Відповіді UI не дочекається: ядро його вб'є.
   void lock();
 
@@ -107,6 +138,9 @@ const int chatRowsMax = 200;
 
 /// Найдовше повідомлення, символів UTF-16 (`MESSAGE_MAX` у `kg-ipc`).
 const int messageMax = 4096;
+
+/// Найдовший підпис до фото чи файла, символів UTF-16 (`CAPTION_MAX` у `kg-core`).
+const int captionMax = 1024;
 
 sealed class CoreEvent {
   const CoreEvent();
@@ -421,6 +455,131 @@ final class ChatRefused extends OneChatEvent {
 
   /// Повідомлення, якого не вдалось змінити; 0 — відмова про інше.
   final int edit;
+}
+
+/// Картинка повідомлення.
+final class PictureArrived extends OneChatEvent {
+  const PictureArrived(this.chat, this.id, this.pixels, {required this.full});
+
+  @override
+  final int chat;
+  final int id;
+  final Pixels pixels;
+
+  /// На все вікно чи для чату.
+  final bool full;
+}
+
+/// Картинки не буде — ні для чату, ні на все вікно: ядро забирає її одну на обидва розміри.
+final class PictureFailed extends OneChatEvent {
+  const PictureFailed(this.chat, this.id, this.trouble);
+
+  @override
+  final int chat;
+  final int id;
+  final FileTrouble trouble;
+}
+
+/// Файл повідомлення зберігається чи надсилається. Номер 0 — вибраний файл готується до
+/// надсилання.
+final class FileMoving extends OneChatEvent {
+  const FileMoving(
+    this.chat,
+    this.id, {
+    required this.done,
+    required this.total,
+  });
+
+  @override
+  final int chat;
+  final int id;
+
+  /// Байтів.
+  final int done;
+  final int total;
+
+  double get fraction => total <= 0 ? 0 : (done / total).clamp(0, 1).toDouble();
+}
+
+/// Дорогу файла закінчено. Номер 0 — вибраний файл: далі про нього каже саме повідомлення.
+final class FileMoved extends OneChatEvent {
+  const FileMoved(this.chat, this.id, [this.trouble]);
+
+  @override
+  final int chat;
+  final int id;
+
+  /// `null` — вдалося.
+  final FileTrouble? trouble;
+}
+
+/// Одноразове фото. Пікселів тут немає й не буде: їх малює `Texture` (інваріант 15).
+sealed class OnceEvent extends ChatEvent {
+  const OnceEvent(this.chat, this.id);
+
+  final int chat;
+  final int id;
+}
+
+/// Кадр готовий.
+final class OnceOpened extends OnceEvent {
+  const OnceOpened(
+    super.chat,
+    super.id, {
+    required this.width,
+    required this.height,
+    this.left,
+  });
+
+  final int width;
+  final int height;
+
+  /// Скільки показуватиметься; `null` — доки не закриють. Час рахує міст, а не UI.
+  final Duration? left;
+}
+
+/// Фото вже немає: час минув, його закрили чи не вийшло.
+final class OnceClosed extends OnceEvent {
+  const OnceClosed(super.chat, super.id, [this.trouble]);
+
+  final FileTrouble? trouble;
+}
+
+/// Файл, який людина вибирає для надсилання. Чату в нього ще немає.
+sealed class PickEvent extends ChatEvent {
+  const PickEvent();
+}
+
+/// Файл вибрано. Ні шляху, ні вмісту UI не бачить.
+final class FilePicked extends PickEvent {
+  const FilePicked({
+    required this.name,
+    required this.size,
+    this.picture = false,
+  });
+
+  final String name;
+
+  /// Байтів.
+  final int size;
+
+  /// Схожий на фото: далі прийде [PickedPicture].
+  final bool picture;
+}
+
+/// Вибрана картинка.
+final class PickedPicture extends PickEvent {
+  const PickedPicture(this.pixels);
+
+  /// `null` — це все ж не фото: надіслати можна лише файлом.
+  final Pixels? pixels;
+}
+
+/// Файла не вибрано, або вибраного вже немає.
+final class FileNotPicked extends PickEvent {
+  const FileNotPicked(this.trouble);
+
+  final FileTrouble trouble;
 }
 
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).

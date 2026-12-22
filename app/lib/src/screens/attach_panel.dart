@@ -1,0 +1,133 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../chats/attachment.dart';
+import '../core/core_client.dart';
+import '../l10n/generated/app_localizations.dart';
+import '../widgets/screen_body.dart';
+import 'chat_texts.dart';
+
+/// Вибраний файл над полем: що це, як його надіслати й скільки вже пройшло.
+class AttachPanel extends StatelessWidget {
+  const AttachPanel({
+    required this.attachment,
+    required this.file,
+    required this.kind,
+    required this.tooLong,
+    required this.onChanged,
+    super.key,
+  });
+
+  static const double _preview = 72;
+
+  final Attachment attachment;
+  final FilePicked file;
+
+  /// З ким чат: одноразове — лише людині.
+  final ChatKind kind;
+
+  /// Текст у полі не вліз би в підпис.
+  final bool tooLong;
+
+  /// Вибір зроблено: фокус — назад у поле, щоб Enter надсилав.
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final TextTheme text = Theme.of(context).textTheme;
+    final FileMoving? moving = attachment.moving;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: <Widget>[
+        Row(
+          spacing: 8,
+          children: <Widget>[
+            SizedBox.square(
+              dimension: _preview,
+              child: attachment.preview == null
+                  ? const Icon(Icons.insert_drive_file_outlined)
+                  : Semantics(
+                      image: true,
+                      label: l10n.contentPhoto,
+                      child: RawImage(
+                        image: attachment.preview,
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.medium,
+                      ),
+                    ),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    file.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.bodyLarge,
+                  ),
+                  Text(
+                    attachment.isChecking
+                        ? l10n.chatLoading
+                        : moving == null
+                        ? sizeText(l10n, file.size)
+                        : progressText(l10n, moving),
+                    style: text.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              onPressed: () {
+                attachment.cancel();
+                onChanged();
+              },
+              tooltip: l10n.attachRemove,
+              icon: const Icon(Icons.close),
+            ),
+          ],
+        ),
+        if (attachment.isSending)
+          LinearProgressIndicator(
+            value: moving?.fraction,
+            semanticsLabel: moving == null
+                ? file.name
+                : l10n.fileSending(progressText(l10n, moving)),
+          )
+        else if (attachment.preview != null)
+          _choices(l10n),
+        if (tooLong) ErrorNote(l10n.attachCaptionTooLong(captionMax)),
+      ],
+    );
+  }
+
+  /// Ряд, що переноситься: у малому вікні з великим шрифтом інше не влізло б.
+  Widget _choices(AppLocalizations l10n) => Wrap(
+    spacing: 8,
+    runSpacing: 8,
+    children: <Widget>[
+      for (final (bool photo, String label) in <(bool, String)>[
+        (true, l10n.contentPhoto),
+        (false, l10n.contentFile),
+      ])
+        ChoiceChip(
+          label: Text(label),
+          selected: attachment.asPhoto == photo,
+          onSelected: (_) {
+            attachment.asPhoto = photo;
+            onChanged();
+          },
+        ),
+      if (attachment.asPhoto && kind == ChatKind.person)
+        FilterChip(
+          label: Text(l10n.attachOneTime),
+          selected: attachment.once,
+          onSelected: (bool once) {
+            attachment.once = once;
+            onChanged();
+          },
+        ),
+    ],
+  );
+}

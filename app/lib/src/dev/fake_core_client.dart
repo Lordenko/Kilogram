@@ -190,6 +190,41 @@ class FakeCoreClient implements CoreClient {
   @override
   void typing(int chat) {}
 
+  @override
+  void showPicture(int chat, int id, {required bool full}) =>
+      _chats.showPicture(chat, id, full: full);
+
+  @override
+  void openOnce(int chat, int id) => _chats.openOnce(chat, id);
+
+  @override
+  void closeOnce() => _chats.closeOnce();
+
+  @override
+  void saveFile(int chat, int id) => _chats.save(chat, id);
+
+  @override
+  void stopFile(int chat, int id) => _chats.stop(chat, id);
+
+  @override
+  void pickFile() => _chats.pick();
+
+  @override
+  void unpickFile() => _chats.unpick();
+
+  @override
+  bool sendFile(int chat, String text, {int reply = 0}) =>
+      _chats.sendPicked(chat, text, reply, Content.file);
+
+  @override
+  bool sendPhoto(int chat, String text, {int reply = 0, bool once = false}) =>
+      _chats.sendPicked(
+        chat,
+        text,
+        reply,
+        once ? Content.oneTime : Content.photo,
+      );
+
   Duration _wait() {
     if (_failures < freeAttempts) {
       return Duration.zero;

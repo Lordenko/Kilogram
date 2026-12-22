@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import '../chats/chat_window.dart' show compareIds;
 import '../core/core_client.dart';
@@ -67,6 +68,34 @@ class FakeChats {
       ..readOut = count;
   }
 
+  static const int _photoWidth = 1280;
+  static const int _photoHeight = 960;
+
+  static Media _photo(int id) => Media(
+    width: _photoWidth,
+    height: _photoHeight,
+    size: 345678,
+    picture: true,
+    save: true,
+    tiny: _pixels(id, 64),
+  );
+
+  /// Кольоровий перехід завширшки [width]: у кожного повідомлення — свій.
+  static Pixels _pixels(int id, int width) {
+    final int height = width * _photoHeight ~/ _photoWidth;
+    final Uint8List rgba = Uint8List(width * height * 4);
+    int at = 0;
+    for (int y = 0; y < height; y++) {
+      for (int x = 0; x < width; x++) {
+        rgba[at++] = 255 * x ~/ width;
+        rgba[at++] = 255 * y ~/ height;
+        rgba[at++] = id * 53 & 0xFF;
+        rgba[at++] = 255;
+      }
+    }
+    return Pixels(width: width, height: height, rgba: rgba);
+  }
+
   /// По одному повідомленню кожного виду.
   static void _addKinds(_Chat chat) {
     for (final Content content in Content.values.skip(1)) {
@@ -78,6 +107,14 @@ class FakeChats {
           content: content,
           author: content.isService ? 'Оля' : '',
           detail: content == Content.file ? 'звіт.pdf' : '',
+          text: content == Content.photo ? 'Підпис до фото' : '',
+          media: switch (content) {
+            Content.photo => _photo(last.id + 1),
+            Content.file ||
+            Content.video => const Media(size: 34567890, save: true),
+            _ => null,
+          },
+          canOpen: content == Content.oneTime,
         ),
       );
     }
@@ -169,7 +206,13 @@ class FakeChats {
     _tellRows();
   }
 
-  void send(int id, String text, int reply) {
+  void send(
+    int id,
+    String text,
+    int reply, {
+    Content content = Content.text,
+    FilePicked? file,
+  }) {
     final _Chat chat = _chats[id]!;
     final Message? to = chat.find(reply);
     final Message waiting = Message(
@@ -177,7 +220,14 @@ class FakeChats {
       date: DateTime.now().millisecondsSinceEpoch ~/ 1000,
       out: true,
       delivery: Delivery.pending,
+      content: content,
       text: text,
+      detail: content == Content.file ? file?.name ?? '' : '',
+      media: switch (content) {
+        Content.photo => _photo(_unsent),
+        Content.file => Media(size: file?.size ?? 0),
+        _ => null,
+      },
       reply: to == null
           ? null
           : Reply(
@@ -192,6 +242,127 @@ class FakeChats {
     );
     _put(chat, waiting);
     _deliver(chat, waiting);
+  }
+
+  void showPicture(int id, int message, {required bool full}) => _later(() {
+    final bool known = _chats[id]?.find(message)?.file?.picture ?? false;
+    _emit(
+      known
+          ? PictureArrived(
+              id,
+              message,
+              _pixels(message, full ? _photoWidth : _photoWidth ~/ 2),
+              full: full,
+            )
+          : PictureFailed(id, message, FileTrouble.gone),
+    );
+  });
+
+  (int, int)? _once;
+
+  /// Самого кадру фейк не має: його дає лише міст, тож runner відмовить, і людина побачить, що
+  /// не вийшло.
+  void openOnce(int id, int message) {
+    _once = (id, message);
+    _later(() {
+      if (_once != (id, message)) {
+        return;
+      }
+      if (_chats[id]?.find(message) case final Message once) {
+        _put(_chats[id]!, once.copyWith(canOpen: false));
+      }
+      _emit(
+        OnceOpened(
+          id,
+          message,
+          width: _photoWidth,
+          height: _photoHeight,
+          left: const Duration(seconds: 10),
+        ),
+      );
+    });
+  }
+
+  void closeOnce() {
+    if (_once case (final int id, final int message)) {
+      _once = null;
+      _later(() => _emit(OnceClosed(id, message)));
+    }
+  }
+
+  final Set<(int, int)> _saving = <(int, int)>{};
+
+  void save(int id, int message) {
+    if (_saving.add((id, message))) {
+      unawaited(
+        _carry(
+          id,
+          message,
+          34567890,
+          () => _saving.contains((id, message)),
+        ).then((bool whole) {
+          _saving.remove((id, message));
+          _emit(FileMoved(id, message, whole ? null : FileTrouble.cancelled));
+        }),
+      );
+    }
+  }
+
+  void stop(int id, int message) => _saving.remove((id, message));
+
+  /// Файл у дорозі; `false` — її перервали.
+  Future<bool> _carry(
+    int id,
+    int message,
+    int total,
+    bool Function() goes,
+  ) async {
+    const int steps = 8;
+    for (int step = 0; step < steps; step++) {
+      _emit(FileMoving(id, message, done: total * step ~/ steps, total: total));
+      await Future<void>.delayed(_delay);
+      if (!goes()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  FilePicked? _picked;
+  int _picks = 0;
+
+  /// Діалогу фейк не має: вибирає по черзі фото й файл.
+  void pick() {
+    final FilePicked file = _picks++ % 2 == 0
+        ? const FilePicked(name: 'фото.jpg', size: 2345678, picture: true)
+        : const FilePicked(name: 'архів.zip', size: 234567890);
+    _later(() {
+      _picked = file;
+      _emit(file);
+      if (file.picture) {
+        _later(() => _emit(PickedPicture(_pixels(1, _photoWidth ~/ 2))));
+      }
+    });
+  }
+
+  void unpick() => _picked = null;
+
+  bool sendPicked(int id, String text, int reply, Content content) {
+    final FilePicked? file = _picked;
+    if (file == null) {
+      _emit(FileMoved(id, 0, FileTrouble.gone));
+      return true;
+    }
+    unawaited(
+      _carry(id, 0, file.size, () => _picked == file).then((bool whole) {
+        _picked = null;
+        _emit(FileMoved(id, 0, whole ? null : FileTrouble.cancelled));
+        if (whole) {
+          send(id, text, reply, content: content, file: file);
+        }
+      }),
+    );
+    return true;
   }
 
   void _deliver(_Chat chat, Message waiting) => _later(() {
@@ -355,6 +526,7 @@ extension on Message {
     String? text,
     bool? edited,
     bool? own,
+    bool? canOpen,
   }) => Message(
     id: id ?? this.id,
     was: was ?? this.was,
@@ -372,5 +544,7 @@ extension on Message {
     canRevoke: own ?? canRevoke,
     canDelete: own ?? canDelete,
     protected: protected,
+    media: media,
+    canOpen: canOpen ?? this.canOpen,
   );
 }

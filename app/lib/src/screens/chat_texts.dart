@@ -77,6 +77,43 @@ String refusalText(AppLocalizations l10n, ChatRefusal reason) =>
       ChatRefusal.other => l10n.chatFailedOther,
     };
 
+String troubleText(AppLocalizations l10n, FileTrouble trouble) =>
+    switch (trouble) {
+      FileTrouble.gone => l10n.fileFailedGone,
+      FileTrouble.forbidden => l10n.fileFailedForbidden,
+      FileTrouble.noSpace => l10n.fileFailedNoSpace,
+      FileTrouble.tooLarge => l10n.fileFailedTooLarge,
+      FileTrouble.empty => l10n.fileFailedEmpty,
+      FileTrouble.unreadable => l10n.fileFailedUnreadable,
+      FileTrouble.changed => l10n.fileFailedChanged,
+      FileTrouble.busy => l10n.fileFailedBusy,
+      FileTrouble.noDialog => l10n.fileFailedNoDialog,
+      FileTrouble.cancelled || FileTrouble.other => l10n.fileFailedOther,
+    };
+
+/// `3,4 МБ`.
+String sizeText(AppLocalizations l10n, int bytes) {
+  const int step = 1024;
+  double size = bytes.toDouble();
+  int power = 0;
+  // Не `step`: «1 024 КБ» після округлення — це вже «1 МБ».
+  while (size >= step - 0.05 && power < 3) {
+    size /= step;
+    power++;
+  }
+  final double rounded = (size * 10).round() / 10;
+  return switch (power) {
+    0 => l10n.fileSizeBytes(rounded),
+    1 => l10n.fileSizeKb(rounded),
+    2 => l10n.fileSizeMb(rounded),
+    _ => l10n.fileSizeGb(rounded),
+  };
+}
+
+/// `3 МБ із 12 МБ`.
+String progressText(AppLocalizations l10n, FileMoving moving) => l10n
+    .fileProgress(sizeText(l10n, moving.done), sizeText(l10n, moving.total));
+
 /// Місцевий час за Unix.
 DateTime timeOf(int unix) =>
     DateTime.fromMillisecondsSinceEpoch(unix * Duration.millisecondsPerSecond);
