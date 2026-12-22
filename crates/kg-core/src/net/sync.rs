@@ -60,6 +60,8 @@ pub(crate) enum Work {
         chat: i64,
         upto: i32,
     },
+    /// Зняти позначку «непрочитано», яку ставлять руками.
+    Unmark(i64),
     Typing(i64),
     Page(Page),
     /// Перепитати про чати.
@@ -309,6 +311,9 @@ impl Sync {
             Work::Read { chat, .. } => self
                 .works
                 .retain(|q| !matches!(&q.work, Work::Read { chat: old, .. } if old == chat)),
+            Work::Unmark(chat) => self
+                .works
+                .retain(|q| !matches!(&q.work, Work::Unmark(old) if old == chat)),
             Work::Typing(_) => self.works.retain(|q| !matches!(q.work, Work::Typing(_))),
             Work::Presence(here) => {
                 self.present = *here;
@@ -621,6 +626,15 @@ impl Sync {
                 }
                 .to_bytes(),
             },
+            Work::Unmark(chat) => functions::messages::MarkDialogUnread {
+                unread: false,
+                parent_peer: None,
+                peer: types::InputDialogPeer {
+                    peer: self.input(*chat)?,
+                }
+                .into(),
+            }
+            .to_bytes(),
             Work::Typing(chat) => functions::messages::SetTyping {
                 peer: self.input(*chat)?,
                 top_msg_id: None,
@@ -1047,6 +1061,7 @@ impl Sync {
     fn done(&mut self, work: &Work) {
         match *work {
             Work::Read { chat, upto } => self.changes.push(Change::ReadTold { chat, upto }),
+            Work::Unmark(chat) => self.changes.push(Change::Marked { chat, on: false }),
             Work::Delete { chat, id, .. } => self.changes.push(Change::Deleted {
                 channel: bare(chat).map(|_| chat),
                 ids: vec![id],

@@ -283,6 +283,27 @@ fn reply(header: Option<&enums::MessageReplyHeader>, chat: i64) -> (Option<i32>,
     (Some(id.unwrap_or(0)), quote)
 }
 
+/// Чи є в тексті оформлення, якого сервер не відновить із самого тексту.
+fn is_formatted(m: &types::Message) -> bool {
+    use enums::MessageEntity as E;
+    let found = |entity: &E| {
+        matches!(
+            entity,
+            E::Mention(_)
+                | E::Hashtag(_)
+                | E::BotCommand(_)
+                | E::Url(_)
+                | E::Email(_)
+                | E::Phone(_)
+                | E::Cashtag(_)
+                | E::BankCard(_)
+                | E::TonAddress(_)
+        )
+    };
+    let entities = m.entities.as_deref().unwrap_or_default();
+    m.rich_message.is_some() || !entities.iter().all(found)
+}
+
 /// Повідомлення; `None` — порожнє чи з номером, якого не буває. `me` — власник акаунта.
 pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
     let mut parsed = match raw {
@@ -312,7 +333,8 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 edited: m.edit_date.is_some() && !m.edit_hide,
                 expires: m.ttl_period.map(|period| m.date.saturating_add(period)),
                 flags: flag(m.noforwards, message_flags::PROTECTED)
-                    | flag(m.fwd_from.is_some(), message_flags::FORWARDED),
+                    | flag(m.fwd_from.is_some(), message_flags::FORWARDED)
+                    | flag(is_formatted(m), message_flags::FORMATTED),
                 tl: Vec::new(),
             }
         }

@@ -77,6 +77,22 @@ fn long_text_is_cut_between_letters() {
 }
 
 #[test]
+fn only_what_the_server_restores_itself_is_not_formatting() {
+    let formatted = |entities: Vec<enums::MessageEntity>| {
+        let mut raw = blank_message(1, &person(5));
+        raw.message = "https://example.org @name".into();
+        raw.entities = Some(entities);
+        parsed(raw).flags & message_flags::FORMATTED != 0
+    };
+    let (offset, length) = (0, 5);
+    let url: enums::MessageEntity = types::MessageEntityUrl { offset, length }.into();
+    let bold = types::MessageEntityBold { offset, length }.into();
+    assert!(!formatted(Vec::new()));
+    assert!(!formatted(vec![url.clone()]));
+    assert!(formatted(vec![url, bold]));
+}
+
+#[test]
 fn people() {
     let mut raw = blank_user(5);
     raw.first_name = Some("Олена".into());

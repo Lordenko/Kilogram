@@ -772,3 +772,23 @@ fn a_deleted_message_is_named_by_its_chat() {
         );
     }
 }
+
+#[test]
+fn the_mark_is_gone_when_the_server_agrees() {
+    let mut sync = settled(known());
+    sync.flush();
+    sync.take(1, Work::Unmark(PERSON));
+    let (ask, body) = sync.next().unwrap();
+    let request = functions::messages::MarkDialogUnread::from_bytes(&body[4..]).unwrap();
+    assert!(!request.unread);
+    assert!(sync.flush().is_none());
+    sync.answered(ask, Ok(true.to_bytes()));
+    let changes = sync.flush().unwrap().changes;
+    assert!(matches!(
+        changes[..],
+        [Change::Marked {
+            chat: PERSON,
+            on: false
+        }]
+    ));
+}

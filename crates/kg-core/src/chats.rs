@@ -262,6 +262,11 @@ impl Book {
         });
         let mut answer = Answer::default();
         answer.tell.push(ToUi::Chat(info(&header)));
+        // Прочитаним чат із непрочитаними робить показане, а позначку, поставлену руками, — вже
+        // те, що його відкрили.
+        if header.marked {
+            answer.works.push(Work::Unmark(chat));
+        }
         let more = self.around(db, chat, at, false, now)?;
         join(&mut answer, more);
         Ok(answer)
@@ -807,7 +812,7 @@ impl View {
         );
         let age = i64::from(self.now).saturating_sub(shown.date.into());
         let fresh = age < EDITABLE || self.kind == ChatKind::Saved;
-        let mine = shown.out && fresh && shown.flags & message_flags::FORWARDED == 0;
+        let whole = shown.flags & (message_flags::FORWARDED | message_flags::FORMATTED) == 0;
         let can_revoke = match self.kind {
             ChatKind::Person | ChatKind::Bot => true,
             ChatKind::Saved => false,
@@ -829,13 +834,25 @@ impl View {
             content,
             text: shown.text.clone(),
             detail: shown.detail.clone(),
-            reply: shown.reply.as_ref().map(|reply| Reply {
-                id: reply.id.into(),
-                author: reply.author.clone(),
-                content: reply.content.map(self::content),
-                text: line(&reply.text),
+            reply: shown.reply.as_ref().map(|reply| {
+                let content = reply.content.map(self::content);
+                Reply {
+                    id: reply.id.into(),
+                    author: reply.author.clone(),
+                    content,
+                    // Цитату підпису одноразового сервер кладе в саму відповідь (інваріант 15).
+                    text: if content == Some(Content::OneTime) {
+                        String::new()
+                    } else {
+                        line(&reply.text)
+                    },
+                }
             }),
-            can_edit: sent && !service && texts && (mine || may(peer_flags::EDIT)),
+            can_edit: sent
+                && !service
+                && texts
+                && whole
+                && ((shown.out && fresh) || may(peer_flags::EDIT)),
             can_revoke: sent && can_revoke,
             can_delete: !sent || !self.shared || can_revoke,
             protected: (shown.flags & message_flags::PROTECTED != 0) || may(peer_flags::PROTECTED),

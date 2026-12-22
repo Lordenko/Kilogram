@@ -620,6 +620,8 @@ fn what_can_be_done_with_a_message() {
         can(person(), &shown(true, 10, message_flags::SERVICE)),
         (false, true, true)
     );
+    let bold = shown(true, 10, message_flags::FORMATTED);
+    assert_eq!(can(person(), &bold), (false, true, true));
     let saved = header(ChatKind::Saved, 7, 1);
     assert_eq!(can(saved, &shown(true, 9 * 86_400, 0)), (true, false, true));
     assert_eq!(
@@ -632,6 +634,54 @@ fn what_can_be_done_with_a_message() {
     assert_eq!(can(big(peer_flags::DELETE), &theirs), (false, true, true));
     let channel = header(ChatKind::Channel, CHANNEL, peer_flags::EDIT);
     assert_eq!(can(channel, &theirs), (true, false, false));
+}
+
+#[test]
+fn opening_a_chat_clears_the_mark_set_by_hand() {
+    let mut base = base();
+    base.filled(PERSON, 1..4, 3);
+    base.apply(vec![Change::Marked {
+        chat: PERSON,
+        on: true,
+    }]);
+    assert!(base.ask(open(PERSON, 0)).works == [Work::Unmark(PERSON)]);
+    base.apply(vec![Change::Marked {
+        chat: PERSON,
+        on: false,
+    }]);
+    assert!(base.ask(open(PERSON, 0)).works.is_empty());
+}
+
+#[test]
+fn a_new_message_brings_the_unread_count() {
+    let mut base = base();
+    base.filled(PERSON, 1..4, 3);
+    base.ask(open(PERSON, 0));
+    let answer = base.apply(vec![Change::New(row(PERSON, 4))]);
+    let unread = answer.tell.iter().find_map(|told| match told {
+        ToUi::Chat(info) => Some(info.unread),
+        _ => None,
+    });
+    assert_eq!(unread, Some(1));
+}
+
+#[test]
+fn a_quote_of_one_time_media_has_no_text() {
+    let mut base = base();
+    base.filled(PERSON, 1..4, 3);
+    base.ask(open(PERSON, 0));
+    let mut once = row(PERSON, 4);
+    once.content = Content::OneTime.code();
+    once.text = String::new();
+    let mut answer = row(PERSON, 5);
+    answer.reply = Some(4);
+    answer.quote = "підпис".into();
+    let answer = base.apply(vec![Change::New(once), Change::New(answer)]);
+    let reply = messages(&answer)[1].reply.clone().unwrap();
+    assert_eq!(
+        (reply.content, reply.text.as_str()),
+        (Some(Content::OneTime), "")
+    );
 }
 
 #[test]
