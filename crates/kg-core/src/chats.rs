@@ -90,7 +90,9 @@ pub(crate) struct Mark {
 /// Відкритий чат.
 struct Open {
     chat: i64,
-    /// Найновіше з показаних. Про новіші UI дізнається лише підряд за ним.
+    /// Найстаріше й найновіше з показаних. Старіші UI отримує лише частинами історії, а новіші —
+    /// підряд за останнім.
+    first: i64,
     last: i64,
     /// Чи це кінець чату: наступні нові — просто за ним.
     end: bool,
@@ -253,6 +255,7 @@ impl Book {
         };
         self.open = Some(Open {
             chat,
+            first: 0,
             last: 0,
             end: false,
             waits: None,
@@ -305,11 +308,9 @@ impl Book {
             let older = db.older(chat, Some(id), half, false)?;
             let newer = db.newer(chat, id, half, false)?;
             let (mut messages, start) = view.before(&older);
-            let last = newer.messages.last().map_or(row.id, |m| m.id);
             messages.push(view.message(&row));
             let (newer, end) = view.after(&newer);
             messages.extend(newer);
-            self.reached(last, end);
             if end {
                 messages.extend(db.outbox(chat)?.iter().map(|m| view.message(m)));
             }
@@ -333,8 +334,6 @@ impl Book {
                 return Ok(answer);
             }
             let (mut messages, start) = view.before(&older);
-            let last = older.messages.last().map_or(0, |m| m.id);
-            self.reached(last, true);
             messages.extend(queued.iter().map(|m| view.message(m)));
             History {
                 chat,
@@ -345,6 +344,7 @@ impl Book {
                 messages,
             }
         };
+        self.reached(&history);
         let mut answer = Answer::default();
         answer.tell.push(ToUi::History(history));
         Ok(answer)
@@ -385,11 +385,9 @@ impl Book {
             if stuck(&newer) && !fetched {
                 return Ok(self.fetch(chat, from, Side::Newer, part, 0));
             }
-            let last = newer.messages.last().map_or(from.into(), |m| m.id);
             (history.messages, history.end) = view.after(&newer);
             // Сервер каже, що новіших немає: решту принесе потік оновлень.
             history.end |= stuck(&newer);
-            self.reached(last, history.end);
             if history.end {
                 let queued = db.outbox(chat)?;
                 let queued = queued.iter().map(|m| view.message(m));
@@ -403,6 +401,7 @@ impl Book {
             (history.messages, history.start) = view.before(&older);
             history.start |= stuck(&older);
         }
+        self.reached(&history);
         let mut answer = Answer::default();
         answer.tell.push(ToUi::History(history));
         Ok(answer)
@@ -430,9 +429,20 @@ impl Book {
         answer
     }
 
-    const fn reached(&mut self, last: i64, end: bool) {
-        if let Some(open) = &mut self.open {
-            (open.last, open.end) = (last, end);
+    /// Запам'ятовує, що побачить UI.
+    fn reached(&mut self, history: &History) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let mut ids = history.messages.iter().map(|m| m.id).filter(|id| *id > 0);
+        let first = ids.next();
+        let last = ids.next_back().or(first);
+        if history.part != Part::Newer {
+            open.first = first.unwrap_or(open.first);
+        }
+        if history.part != Part::Older {
+            open.last = last.unwrap_or(open.last);
+            open.end = history.end;
         }
     }
 
@@ -449,7 +459,7 @@ impl Book {
         let Some(open) = &self.open else {
             return Ok(answer);
         };
-        let (chat, last) = (open.chat, open.last);
+        let (chat, shown) = (open.chat, open.first..=open.last);
         let mine = |place: &(i64, i64)| place.0 == chat;
         let common = channel_number(1).is_none_or(|first| chat > first);
         let forgotten = touched.forgotten.contains(&Some(chat))
@@ -464,8 +474,15 @@ impl Book {
             });
             return Ok(answer);
         };
-        let changed = touched.messages.keys().filter(|p| mine(p)).count();
-        if forgotten || changed > CHANGED_MAX {
+        // Нові — лише підряд за показаними (`catch_up`), старіші — лише частиною історії.
+        let seen = |id: i64, was: i64| was != 0 || id < 0 || shown.contains(&id);
+        let changed: Vec<(i64, i64)> = touched
+            .messages
+            .iter()
+            .filter(|((c, id), was)| *c == chat && seen(*id, **was))
+            .map(|((_, id), was)| (*id, *was))
+            .collect();
+        if forgotten || changed.len() > CHANGED_MAX {
             let more = self.open(db, chat, 0, now)?;
             join(&mut answer, more);
             return Ok(answer);
@@ -484,14 +501,10 @@ impl Book {
         }
         let view = View::new(&header, now);
         let mut messages = Vec::new();
-        for ((_, id), was) in touched.messages.iter().filter(|(place, _)| mine(place)) {
-            // Нові — лише підряд за показаними: `catch_up`.
-            if *was == 0 && *id > last {
-                continue;
-            }
-            if let Some(shown) = db.message(chat, *id)? {
+        for (id, was) in changed {
+            if let Some(shown) = db.message(chat, id)? {
                 let mut message = view.message(&shown);
-                message.was = *was;
+                message.was = was;
                 messages.push(message);
             }
         }
@@ -514,11 +527,13 @@ impl Book {
         let from = i32::try_from(last).unwrap_or(0);
         let newer = db.newer(chat, from, PART, false)?;
         let (mut messages, done) = View::new(&header, now).after(&newer);
-        let Some(last) = newer.messages.last() else {
+        let Some(last) = messages.last().map(|m| m.id) else {
             // Між показаним і новим пропуск.
             return Ok(self.fetch(chat, from, Side::Newer, Part::Newer, 0));
         };
-        self.reached(last.id, done);
+        if let Some(open) = &mut self.open {
+            (open.last, open.end) = (last, done);
+        }
         let mut answer = Answer::default();
         if done {
             messages.retain(|m| !told.contains(&m.id));

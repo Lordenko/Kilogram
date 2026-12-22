@@ -305,6 +305,7 @@ fn an_unknown_history_comes_from_the_server() {
     assert!(!other.tell.iter().any(|t| matches!(t, ToUi::History(_))));
     let answer = base.apply(vec![page(PERSON, 40, 90, 40..90)]);
     let older = history(&answer);
+    assert!(messages(&answer).is_empty(), "the page came twice");
     assert_eq!((older.part, older.start), (Part::Older, false));
     assert_eq!(ids(&older.messages), (40..90).collect::<Vec<i64>>());
 
