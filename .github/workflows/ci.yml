@@ -90,6 +90,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/check-agent-docs.py
+      # Щоденна перевірка версій дзвінків (call-versions.yml): тут — лише її тести, без мережі.
+      - run: python3 -m unittest discover -s tools/call-versions
 
   linux:
     needs: changes

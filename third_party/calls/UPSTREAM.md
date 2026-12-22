@@ -90,3 +90,5 @@ OpenSSL. Advisories libsrtp тепер стежимо самі: дистрибу
 5. `versions.toml`, `ctest`. Рушій убито сигналом 31 (`SIGSYS`) — новий syscall: прибрати або свідомо дозволити
    у `seccomp.rs`, далі `KG_BLESS=1 cargo test -p kg-platform-linux` і знову `ctest`. Мережа тестів без помилок,
    тож виклики на шляху помилок (`getsockopt(SO_ERROR)`) шукати в джерелах.
+6. `python3 tools/call-versions/check.py --update` — щоденна перевірка (`AUDIT.md` D8) бере наші commit із
+   `versions.toml`; прочитати звіт і закомітити `known.json`.

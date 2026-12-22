@@ -277,7 +277,7 @@
 | `crates/kg-plugin` | Хост плагінів: `wasmtime`, WIT `kilogram:plugin`, дозволи, квоти; процес хоста | так — лише `Module::deserialize` власного кешу з AEAD-сховища |
 | `crates/kg-bridge` | API для Flutter у UI-процесі: клієнт IPC, DTO, декодування картинок, кадр одноразового фото | так — згенерований код FRB і `once.rs` (дві функції C для runner) |
 | `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin: прапорці, сповіщення, сервіси процесів; runner Windows: `WDA_EXCLUDEFROMCAPTURE`; runner Linux: загартування процесу й дескриптор IPC) | — |
-| `tools/call-versions/` | Щоденна перевірка версій протоколу дзвінків для CI | — |
+| `tools/call-versions/` | Щоденна перевірка версій протоколу дзвінків для CI (`AUDIT.md` D8): `check.py` і прийнятий стан `known.json`, `notify.py` — бот | — |
 | `fuzz/` | Цілі `cargo-fuzz` для всіх парсерів; поза workspace, бо nightly | — |
 | `prototypes/chat/` | Прототип екрана чату з метриками (D6); його заміри повторюють перед кожним оновленням Flutter (§9.1) | — |
 
@@ -417,7 +417,7 @@
 
 - `tgcalls` у версії, на яку вказує Telegram Desktop; рушії `InstanceV2Impl` і `InstanceV2ReferenceImpl`; WebRTC — `tg_owt` на ПК; для Android — рецепт `TMessagesProj/jni/voip` або `tg_owt` (чи збирається `tg_owt` під Android — не перевірено). Логування WebRTC вимкнене збіркою (інакше logcat), `logPath` і `statsLogPath` порожні.
 - Пісочниця рушія: Linux — seccomp і Landlock без файлової системи; Windows — AppContainer; Android — `isolatedProcess` (рішення власника).
-- **Версії протоколу** (R1 §8): версію обирає сервер із перетину списків `library_versions` і веде A/B. Щоденний CI порівнює набори `Register<…>` в офіційних клієнтах (Android, iOS, Desktop), SHA `tgcalls` і ключі `custom_parameters` із нашими; нове — повідомлення в технічний чат ботом (токен — лише в секретах CI). Клієнт розпізнає несумісність за `CALL_PROTOCOL_COMPAT_LAYER_INVALID`, `CALL_PROTOCOL_LAYER_INVALID`, `PARTICIPANT_VERSION_OUTDATED` і за версією поза реєстром; `getLastError()` порожній — потрібні власні лічильники.
+- **Версії протоколу** (R1 §8): версію обирає сервер із перетину списків `library_versions` і веде A/B. Щоденний CI (`tools/call-versions/`) порівнює набори `Register<…>` в офіційних клієнтах (Android, iOS, Desktop), SHA `tgcalls`, ключі `custom_parameters` і advisories `libsrtp`/`libyuv` із прийнятим станом і нашими версіями; нове — повідомлення в технічний чат ботом (токен — лише в секретах CI). Клієнт розпізнає несумісність за `CALL_PROTOCOL_COMPAT_LAYER_INVALID`, `CALL_PROTOCOL_LAYER_INVALID`, `PARTICIPANT_VERSION_OUTDATED` і за версією поза реєстром; `getLastError()` порожній — потрібні власні лічильники.
 - **Платформи:** Android — Core-Telecom, foreground service, `CallStyle`, маршрути звуку; Linux — PipeWire; Windows — аудіо й камера.
 - **Групові пізніше:** закласти в `kg-calls` абстракцію учасника й транспорту, щоб груповий рушій (`GroupInstanceImpl`) не вимагав переробки сигналізації (R1 §7.3).
 - **Оцінка** (R1 §11.2, оцінки, не план): дзвінки ≈ 27–48 людино-тижнів, перший 1:1 на Linux без пісочниці — 10–16.
