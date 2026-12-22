@@ -47,9 +47,13 @@ class ChatWindow {
   /// Порожньо, бо ядро ще вантажить, а не бо повідомлень немає.
   bool get isLoading => _messages.isEmpty && !start;
 
+  /// З історії ще немає нічого: щонайбільше — ненадіслане. Просити далі нема від чого, її принесе
+  /// лише відкриття чату.
+  bool get isBlank => !start && (_messages.isEmpty || _messages.first.id < 0);
+
   /// Номер, від якого просити старіші; `null` — не треба або вже просили.
   int? askOlder() {
-    if (_asksOlder || start || _messages.isEmpty) {
+    if (_asksOlder || start || isBlank) {
       return null;
     }
     _asksOlder = true;
@@ -58,7 +62,7 @@ class ChatWindow {
 
   /// Те саме для новіших.
   int? askNewer() {
-    if (_asksNewer || end || _messages.isEmpty) {
+    if (_asksNewer || end || _messages.isEmpty || isBlank) {
       return null;
     }
     _asksNewer = true;

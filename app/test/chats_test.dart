@@ -486,6 +486,34 @@ void main() {
     expect(asked(), <String>['older 400', 'newer 405']);
   });
 
+  // Сторінок просити ще нема від чого, навіть якщо своє ненадіслане вже видно.
+  for (final (String what, List<Message> shown) in <(String, List<Message>)>[
+    ('empty', <Message>[]),
+    ('unsent', <Message>[_message(-1, out: true, delivery: Delivery.pending)]),
+  ]) {
+    testWidgets('a chat whose first page was refused opens again: $what', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(
+        tester,
+        _history(HistoryPart.opened, shown),
+      );
+      expect(core.take(), isEmpty);
+      await _emit(tester, core, const ChatRefused(_chat, ChatRefusal.offline));
+      expect(core.take(), isEmpty, reason: 'not at once');
+      await tester.pump(const Duration(seconds: 3));
+      expect(core.take(), <String>['open $_chat 0']);
+      await _emit(
+        tester,
+        core,
+        _history(HistoryPart.opened, _range(1, 5), start: true, end: true),
+      );
+      expect(_at(5), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      expect(core.take().where((String c) => c.startsWith('open')), isEmpty);
+    });
+  }
+
   testWidgets('events of another chat change nothing', (
     WidgetTester tester,
   ) async {
@@ -716,6 +744,59 @@ void main() {
       expect(find.text('abc'), findsOneWidget);
     });
 
+    testWidgets('a refused edit gives the text back', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(
+        tester,
+        _history(
+          HistoryPart.opened,
+          <Message>[_message(5, out: true), _message(6, out: true)],
+          start: true,
+          end: true,
+        ),
+      );
+      Future<void> edit(int id, String text) async {
+        await _menu(tester, id);
+        await _choose(tester, _l10n.messageEdit);
+        await type(tester, text);
+        await _enter(tester);
+        expect(core.take(), contains('edit $id $text'));
+      }
+
+      ChatRefused refused(int id) =>
+          ChatRefused(_chat, ChatRefusal.offline, edit: id);
+      await edit(5, 'fixed');
+      expect(find.text('fixed'), findsNothing);
+      await _emit(tester, core, refused(5));
+      expect(find.text(_l10n.composerEditing), findsOneWidget);
+      expect(find.text('fixed'), findsOneWidget);
+      await _enter(tester);
+      expect(core.take(), contains('edit 5 fixed'));
+
+      // Людина вже пише інше: поля в неї не відбираємо.
+      await type(tester, 'new');
+      await _emit(tester, core, refused(5));
+      expect(find.text('new'), findsOneWidget);
+      expect(find.text(_l10n.composerEditing), findsNothing);
+      await _menu(tester, 5);
+      await _choose(tester, _l10n.messageEdit);
+      expect(find.text('fixed'), findsOneWidget);
+      await _enter(tester);
+      expect(find.text('new'), findsOneWidget);
+      await type(tester, '');
+
+      // Прийняте не повертається.
+      await edit(6, 'done');
+      await _emit(
+        tester,
+        core,
+        MessagesChanged(_chat, <Message>[_message(6, out: true)]),
+      );
+      await _emit(tester, core, refused(6));
+      expect(find.text(_l10n.composerEditing), findsNothing);
+    });
+
     testWidgets('a reply goes with the message', (WidgetTester tester) async {
       final _Core core = await _open(
         tester,
@@ -820,6 +901,24 @@ void main() {
       await tester.tap(find.text(_l10n.messageDeleteForAll));
       await tester.pump();
       expect(core.take(), <String>['delete 2 true']);
+    });
+
+    testWidgets('deleting for oneself is offered only where it is possible', (
+      WidgetTester tester,
+    ) async {
+      await _open(
+        tester,
+        _history(
+          HistoryPart.opened,
+          <Message>[_message(1, out: true, canDelete: false)],
+          start: true,
+          end: true,
+        ),
+      );
+      await _menu(tester, 1);
+      await _choose(tester, _l10n.messageDelete);
+      expect(find.text(_l10n.messageDeleteForAll), findsOneWidget);
+      expect(find.text(_l10n.messageDeleteForMe), findsNothing);
     });
 
     testWidgets('a refused message is sent again or removed', (

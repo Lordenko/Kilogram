@@ -72,11 +72,14 @@ class MessageField extends StatefulWidget {
 }
 
 class _MessageFieldState extends State<MessageField> {
-  late int _generation = widget.controller._generation;
+  /// Не `late` із початковим значенням: воно прочиталось би аж після першої заміни тексту, і поле
+  /// її не помітило б.
+  int _generation = 0;
 
   @override
   void initState() {
     super.initState();
+    _generation = widget.controller._generation;
     widget.controller.addListener(_onChange);
   }
 

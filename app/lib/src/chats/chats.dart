@@ -104,6 +104,11 @@ class OpenChat extends ChangeNotifier {
   /// Екран ставить тут опору на те, що читають, поки повідомлення ще на старих місцях.
   VoidCallback? beforeChange;
 
+  /// Зміни, на які ядро ще не відповіло: відмовить — набране вернеться людині.
+  final Map<int, (Message, String)> _edits = <int, (Message, String)>{};
+
+  /// Куди просили перейти, доки історії звідти немає.
+  int _at = 0;
   int _read = 0;
   int _seen = 0;
   Timer? _readTimer;
@@ -128,12 +133,18 @@ class OpenChat extends ChangeNotifier {
           beforeChange?.call();
         }
         window.add(history);
-        if (history.messages.isEmpty && window.messages.isNotEmpty) {
+        if (!window.isBlank) {
+          _at = 0;
+        }
+        if (history.messages.isEmpty && !window.isBlank) {
           _askLater(_askPause);
         }
       case MessagesChanged():
         beforeChange?.call();
         window.put(event.messages);
+        for (final Message message in event.messages) {
+          _edits.remove(message.id);
+        }
       case MessagesGone():
         beforeChange?.call();
         window.remove(event.ids);
@@ -151,6 +162,10 @@ class OpenChat extends ChangeNotifier {
     _askTimer?.cancel();
     _askTimer = Timer(pause, () {
       window.forgetAsked();
+      // Не прийшла й перша частина: від порожнього вікна сторінок не просять.
+      if (window.isBlank) {
+        openAt(_at);
+      }
       notifyListeners();
     });
   }
@@ -166,7 +181,10 @@ class OpenChat extends ChangeNotifier {
   }
 
   /// Перейти туди, чого у вікні немає; 0 — до кінця.
-  void openAt(int id) => _core.openChat(chat, at: id);
+  void openAt(int id) {
+    _at = id;
+    _core.openChat(chat, at: id);
+  }
 
   /// `false` — задовге: ядро його не отримало.
   bool send(String text, {int reply = 0}) {
@@ -178,10 +196,17 @@ class OpenChat extends ChangeNotifier {
     return _core.sendText(chat, text, reply: reply);
   }
 
-  bool edit(int id, String text) {
+  bool edit(Message message, String text) {
     forgetRefusal();
-    return _core.editText(chat, id, text);
+    final bool taken = _core.editText(chat, message.id, text);
+    if (taken) {
+      _edits[message.id] = (message, text);
+    }
+    return taken;
   }
+
+  /// Зміна повідомлення [id], якої сервер ще не прийняв або не прийняв узагалі.
+  (Message, String)? takeEdit(int id) => _edits.remove(id);
 
   void delete(int id, {required bool forAll}) {
     forgetRefusal();

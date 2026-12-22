@@ -76,6 +76,7 @@ class _ChatViewState extends State<ChatView> {
     if (!identical(refusal, _refusal)) {
       _refusal = refusal;
       _flood.start(refusal?.wait ?? Duration.zero);
+      _restoreEdit(refusal?.edit ?? 0);
     }
     setState(() {});
   }
@@ -88,7 +89,7 @@ class _ChatViewState extends State<ChatView> {
     }
     final Message? editing = _editing;
     if (editing != null) {
-      if (_chat.edit(editing.id, _text.text)) {
+      if (_chat.edit(editing, _text.text)) {
         _stopEditing();
       } else {
         _tooLong();
@@ -128,12 +129,25 @@ class _ChatViewState extends State<ChatView> {
     if (_editing == null) {
       _draft = _text.text;
     }
-    _text.text = message.text;
+    // Зміна, якої не прийнято: набране цінніше за те, що було.
+    _text.text = _chat.takeEdit(message.id)?.$2 ?? message.text;
     setState(() {
       _editing = message;
       _reply = null;
     });
     _focusField();
+  }
+
+  /// Вертає в поле зміну повідомлення [id], якої не прийнято. Поле вже зайняте — вона дочекається,
+  /// доки людина візьметься за те саме повідомлення знову.
+  void _restoreEdit(int id) {
+    if (id == 0 || _editing != null || _reply != null || _text.text != '') {
+      return;
+    }
+    if (_chat.takeEdit(id) case (final Message message, final String text)) {
+      _text.text = text;
+      _editing = message;
+    }
   }
 
   void _stopEditing() {
@@ -299,6 +313,8 @@ class _ChatViewState extends State<ChatView> {
             ),
           ),
         Row(
+          // Інакше рядок над полем, зникаючи, забирав би його стан собі.
+          key: const ValueKey<String>('composer'),
           crossAxisAlignment: CrossAxisAlignment.end,
           spacing: 8,
           children: <Widget>[
