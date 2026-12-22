@@ -85,11 +85,12 @@ CREATE TABLE tg_early (
     PRIMARY KEY (space, chat, number)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE tg_group (
-    space INTEGER PRIMARY KEY,
+    space INTEGER NOT NULL,
     version INTEGER NOT NULL,
     g INTEGER NOT NULL,
-    p BLOB NOT NULL
-) STRICT;
+    p BLOB NOT NULL,
+    PRIMARY KEY (space, version)
+) STRICT, WITHOUT ROWID;
 CREATE TRIGGER tg_message_gone AFTER DELETE ON tg_message WHEN OLD.cell IS NOT NULL BEGIN
     UPDATE tg_packet SET cell = NULL, sealed = NULL
         WHERE space = OLD.space AND chat = OLD.chat AND message = OLD.id;
@@ -249,16 +250,27 @@ pub enum SecretNews {
         /// Час сервера.
         date: i32,
     },
+    /// Сервер не взяв пакета й не візьме.
+    Refused {
+        /// Чат.
+        chat: i64,
+        /// Номер пакета.
+        number: u32,
+    },
+    /// Нашу згоду на чат сервер уже має.
+    Accepted(i64),
     /// Сервер каже, що чату немає.
     Gone(i64),
-    /// Група для обміну ключами.
+    /// Група для обміну ключами: на ній створюють нові чати.
     Group {
         /// Її версія.
         version: i32,
         /// Основа.
         g: i32,
-        /// Просте.
+        /// Просте; порожнє — група та сама, що в базі.
         p: Vec<u8>,
+        /// Випадкові байти від сервера.
+        random: Vec<u8>,
     },
 }
 
@@ -499,17 +511,29 @@ impl Secrets<'_, '_> {
         take_cell(self.w.tx, self.rng)
     }
 
-    /// Дві різні комірки нового чату: вмісту й стану.
-    fn take_chat_cells(&mut self) -> Result<(u16, u16), StoreError> {
-        let body = take_chat_cell(self.w.tx, self.rng)?.ok_or(StoreError::Unexpected)?;
+    /// Дві різні комірки нового чату: вмісту й стану. `None` — двох вільних немає.
+    fn take_chat_cells(&mut self) -> Result<Option<(u16, u16)>, StoreError> {
+        let Some(body) = take_chat_cell(self.w.tx, self.rng)? else {
+            return Ok(None);
+        };
         // Перша ще нічия, тож може випасти знову.
         for _ in 0..64 {
-            let cell = take_chat_cell(self.w.tx, self.rng)?.ok_or(StoreError::Unexpected)?;
-            if cell != body {
-                return Ok((body, cell));
+            let cell = take_chat_cell(self.w.tx, self.rng)?;
+            if let Some(cell) = cell.filter(|cell| *cell != body) {
+                return Ok(Some((body, cell)));
             }
         }
-        Err(StoreError::Unexpected)
+        Ok(None)
+    }
+
+    /// Усі секретні чати акаунта.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn all(&self) -> Result<Vec<SecretChat>, StoreError> {
+        let mut s = self.w.tx.prepare(CHAT)?;
+        let rows = s.query_map([self.space()], chat)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Чат.
@@ -521,12 +545,15 @@ impl Secrets<'_, '_> {
         Ok(s.query_row([self.space(), number], chat).optional()?)
     }
 
-    /// Додає чат із його станом. `kind` — вид для списку. Назва — ім'я співрозмовника.
+    /// Додає чат із його станом. `kind` — вид для списку. Назва — ім'я співрозмовника. `false` —
+    /// чатів забагато, не додано.
     ///
     /// # Errors
     /// Помилка SQLite: зокрема такий чат уже є.
-    pub fn create(&mut self, new: &SecretChat, kind: u8, state: &[u8]) -> Result<(), StoreError> {
-        let (body, cell) = self.take_chat_cells()?;
+    pub fn create(&mut self, new: &SecretChat, kind: u8, state: &[u8]) -> Result<bool, StoreError> {
+        let Some((body, cell)) = self.take_chat_cells()? else {
+            return Ok(false);
+        };
         let place = self.place(Table::Chat, new.chat, 0);
         let sealed = self.ring.seal_row(cell, place, state, self.rng)?;
         let tx = self.w.tx;
@@ -549,16 +576,16 @@ impl Secrets<'_, '_> {
             sealed,
         ])?;
         tx.prepare(
-            "INSERT OR REPLACE INTO tg_peer VALUES (?1, ?2, NULL, ?3, coalesce(
+            "INSERT OR REPLACE INTO tg_peer VALUES (?1, ?2, nullif(?5, 0), ?3, coalesce(
                  (SELECT title FROM tg_peer WHERE space = ?1 AND id = ?4), ''), 0, 0, x'')",
         )?
-        .execute(params![self.space(), new.chat, kind, new.user])?;
+        .execute(params![self.space(), new.chat, kind, new.user, new.hash])?;
         tx.prepare(
             "INSERT OR IGNORE INTO tg_dialog VALUES (?1, ?2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)",
         )?
         .execute([self.space(), new.chat])?;
         self.changed(new.chat);
-        Ok(())
+        Ok(true)
     }
 
     /// Рядок чату в списку чи шапка застаріли.
@@ -640,8 +667,10 @@ impl Secrets<'_, '_> {
         let flags = if open { peer_flags::WRITE } else { 0 };
         self.w
             .tx
-            .prepare("UPDATE tg_peer SET flags = ?3 WHERE space = ?1 AND id = ?2")?
-            .execute(params![self.space(), new.chat, flags])?;
+            .prepare(
+                "UPDATE tg_peer SET flags = ?3, hash = nullif(?4, 0) WHERE space = ?1 AND id = ?2",
+            )?
+            .execute(params![self.space(), new.chat, flags, new.hash])?;
         self.changed(new.chat);
         Ok(())
     }
@@ -738,7 +767,11 @@ impl Secrets<'_, '_> {
         Ok(id)
     }
 
-    fn by_random(&self, chat: i64, random: i64) -> Result<Option<i32>, StoreError> {
+    /// Номер повідомлення за числом, спільним для обох.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn by_random(&self, chat: i64, random: i64) -> Result<Option<i32>, StoreError> {
         let sql = "SELECT id FROM tg_message WHERE space = ?1 AND chat = ?2 AND random = ?3";
         let mut s = self.w.tx.prepare(sql)?;
         let row = s.query_row([self.space(), chat, random], |r| r.get(0));
@@ -754,6 +787,33 @@ impl Secrets<'_, '_> {
         let mut s = self.w.tx.prepare(sql)?;
         let row = s.query_row(params![self.space(), chat, id], |r| r.get(0));
         Ok(row.optional()?.flatten())
+    }
+
+    /// Ми прочитали все до `upto`: відлік таймерів — у тій самій транзакції, інакше після збою
+    /// прочитане лишилось би без нього назавжди. Повертає час, до якого прочитано, — сервер рахує
+    /// ним; `None` — нового немає.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn read(&mut self, chat: i64, upto: i32, now: i32) -> Result<Option<i32>, StoreError> {
+        let fresh = self.w.read_here(chat, upto)?;
+        self.start_timers(chat, Timers::ReadHere(upto), now)?;
+        if fresh {
+            self.date(chat, upto)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Час останнього чужого повідомлення з номером не більше за `upto`.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn date(&self, chat: i64, upto: i32) -> Result<Option<i32>, StoreError> {
+        let sql = "SELECT max(date) FROM tg_message
+                   WHERE space = ?1 AND chat = ?2 AND id <= ?3 AND out = 0";
+        let mut s = self.w.tx.prepare(sql)?;
+        Ok(s.query_row(params![self.space(), chat, upto], |r| r.get(0))?)
     }
 
     /// Видаляє повідомлення.
@@ -849,14 +909,32 @@ impl Secrets<'_, '_> {
         rows.map(|row| self.open_packet(row?)).collect()
     }
 
-    /// Усе, чого сервер ще не прийняв, — у порядку чатів і номерів.
+    /// Те саме, а надіслане знову стає ненадісланим: інакше про повтор, обірваний блокуванням,
+    /// ніхто б не згадав.
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn unsent(&self) -> Result<Vec<SecretPacket>, StoreError> {
-        let sql = format!("{PACKET} AND sent = 0 ORDER BY chat, number");
+    pub fn resend(
+        &mut self,
+        chat: i64,
+        from: u32,
+        to: u32,
+    ) -> Result<Vec<SecretPacket>, StoreError> {
+        let sql = "UPDATE tg_packet SET sent = 0
+                   WHERE space = ?1 AND chat = ?2 AND number BETWEEN ?3 AND ?4";
+        let mut s = self.w.tx.prepare(sql)?;
+        s.execute(params![self.space(), chat, from, to])?;
+        self.packets(chat, from, to)
+    }
+
+    /// Усе, чого сервер ще не прийняв, — у порядку номерів.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn unsent(&self, chat: i64) -> Result<Vec<SecretPacket>, StoreError> {
+        let sql = format!("{PACKET} AND chat = ?2 AND sent = 0 ORDER BY number");
         let mut s = self.w.tx.prepare(&sql)?;
-        let rows = s.query_map([self.space()], packet)?;
+        let rows = s.query_map([self.space(), chat], packet)?;
         rows.map(|row| self.open_packet(row?)).collect()
     }
 
@@ -886,6 +964,67 @@ impl Secrets<'_, '_> {
             self.w.touch(chat, message);
         }
         Ok(())
+    }
+
+    /// Сервер пакета не взяв: повідомлення в ньому невдале, а сам він лишається порожнім — під цим
+    /// номером має піти хоч щось. `None` — повідомлення в ньому немає.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn refused(&mut self, chat: i64, number: u32) -> Result<Option<SecretPacket>, StoreError> {
+        let sql = format!("{PACKET} AND chat = ?2 AND number = ?3 AND message IS NOT NULL");
+        let row = {
+            let mut s = self.w.tx.prepare(&sql)?;
+            s.query_row(params![self.space(), chat, number], packet)
+                .optional()?
+        };
+        let Some((mut packet, _)) = row else {
+            return Ok(None);
+        };
+        packet.bytes = None;
+        let (from, to) = (message_flags::PENDING, message_flags::FAILED);
+        let filter = "id = (SELECT message FROM tg_packet
+                          WHERE space = ?1 AND chat = ?2 AND number = ?3)";
+        self.mark(chat, filter, number, from, to)?;
+        let sql = "UPDATE tg_packet SET cell = NULL, sealed = NULL, message = NULL
+                   WHERE space = ?1 AND chat = ?2 AND number = ?3";
+        let mut s = self.w.tx.prepare(sql)?;
+        s.execute(params![self.space(), chat, number])?;
+        Ok(Some(packet))
+    }
+
+    /// Пакет повідомлення `id`, якого сервер ще не взяв.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn waiting(&self, chat: i64, id: i32) -> Result<Option<SecretPacket>, StoreError> {
+        let sql = format!("{PACKET} AND chat = ?2 AND message = ?3 AND sent = 0");
+        let mut s = self.w.tx.prepare(&sql)?;
+        let row = s.query_row(params![self.space(), chat, id], packet);
+        row.optional()?.map(|row| self.open_packet(row)).transpose()
+    }
+
+    /// Чи це службовий рядок: співрозмовник про нього не знає.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn is_own_note(&self, chat: i64, id: i32) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM tg_message
+                       WHERE space = ?1 AND chat = ?2 AND id = ?3 AND flags & ?4 != 0)";
+        let mut s = self.w.tx.prepare(sql)?;
+        let service = message_flags::SERVICE;
+        Ok(s.query_row(params![self.space(), chat, id, service], |r| r.get(0))?)
+    }
+
+    /// Скільки своїх повідомлень сервер ще не взяв, у всіх чатах разом.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn count_waiting(&self) -> Result<u32, StoreError> {
+        let sql = "SELECT count(*) FROM tg_packet
+                   WHERE space = ?1 AND sent = 0 AND message IS NOT NULL";
+        let mut s = self.w.tx.prepare(sql)?;
+        Ok(s.query_row([self.space()], |r| r.get(0))?)
     }
 
     /// Співрозмовник бачив усе до `count`-го: повторювати це вже не доведеться.
@@ -927,7 +1066,8 @@ impl Secrets<'_, '_> {
         Ok(())
     }
 
-    /// Забирає те, що чекало під цим номером: коли прийшло й саме воно.
+    /// Забирає те, що чекало під цим номером: коли прийшло й саме воно. Старіше вже не потрібне:
+    /// його дослали ще раз.
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -936,6 +1076,9 @@ impl Secrets<'_, '_> {
         chat: i64,
         number: u32,
     ) -> Result<Option<(i32, Vec<u8>)>, StoreError> {
+        let sql = "DELETE FROM tg_early WHERE space = ?1 AND chat = ?2 AND number < ?3";
+        let mut s = self.w.tx.prepare(sql)?;
+        s.execute(params![self.space(), chat, number])?;
         let sql = "DELETE FROM tg_early WHERE space = ?1 AND chat = ?2 AND number = ?3
                    RETURNING date, cell, sealed";
         let mut s = self.w.tx.prepare(sql)?;
@@ -1031,14 +1174,19 @@ impl Secrets<'_, '_> {
         Ok(())
     }
 
-    /// Група для обміну ключами, яку сервер дав востаннє: версія, основа, просте.
+    /// Група для обміну ключами: версія, основа, просте. `version` — потрібна саме ця: чат міняє
+    /// ключі на тій, на якій почався. `None` — найновіша.
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn group(&self) -> Result<Option<(i32, i32, Vec<u8>)>, StoreError> {
-        let sql = "SELECT version, g, p FROM tg_group WHERE space = ?1";
+    pub fn group(&self, version: Option<i32>) -> Result<Option<(i32, i32, Vec<u8>)>, StoreError> {
+        let sql = "SELECT version, g, p FROM tg_group
+                   WHERE space = ?1 AND version = coalesce(?2, version)
+                   ORDER BY version DESC LIMIT 1";
         let mut s = self.w.tx.prepare(sql)?;
-        let row = s.query_row([self.space()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+        let row = s.query_row(params![self.space(), version], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
         Ok(row.optional()?)
     }
 

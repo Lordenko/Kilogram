@@ -852,7 +852,7 @@ impl Writer<'_> {
         Ok(s.query_row(params![self.space, chat, after, upto], |r| r.get(0))?)
     }
 
-    fn read_here(&mut self, chat: i64, upto: i32) -> Result<bool, StoreError> {
+    pub(super) fn read_here(&mut self, chat: i64, upto: i32) -> Result<bool, StoreError> {
         let Some(dialog) = self.known(chat)? else {
             return Ok(false);
         };

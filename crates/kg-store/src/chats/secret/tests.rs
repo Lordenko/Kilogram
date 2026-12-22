@@ -68,7 +68,7 @@ impl Base {
             dir,
         };
         base.work(|s| {
-            s.create(&chat_of(77), 5, b"state one")?;
+            assert!(s.create(&chat_of(77), 5, b"state one")?);
             s.update(&chat_of(77), true)
         });
         base
@@ -310,9 +310,9 @@ fn a_packet_waits_until_seen_and_dies_with_its_message() {
         s.keep_packet(&packet(1, b"one"), Some(second))?;
         s.keep_packet(&packet(2, b"service"), None)
     });
-    assert_eq!(base.work(|s| s.unsent()).len(), 3);
+    assert_eq!(base.work(|s| s.unsent(number())).len(), 3);
     base.work(|s| s.sent(number(), 1, DATE + 5));
-    assert_eq!(base.work(|s| s.unsent()).len(), 2);
+    assert_eq!(base.work(|s| s.unsent(number())).len(), 2);
 
     // Стерте не повторюється: лишаються номер і відбиток ключа.
     base.work(|s| s.delete(number(), &[1]));
@@ -385,7 +385,7 @@ fn a_closed_chat_keeps_only_its_history() {
     });
     let history = base.history();
     assert_eq!(history.messages[0].flags, message_flags::FAILED);
-    assert!(base.work(|s| s.unsent()).is_empty());
+    assert!(base.work(|s| s.unsent(number())).is_empty());
     let header = base
         .db
         .chats(SPACE, None)
@@ -451,4 +451,76 @@ fn without_the_chip_the_ring_waits_and_a_new_one_starts_clean() {
     assert_eq!(chats.list(0, 9).unwrap().0, 0);
     // М'яке кільце чип не заважає відкрити.
     assert!(matches!(db.open_ring(NEW, &arena), Ok(RingOpened::Open(_))));
+}
+
+/// Сервер пакета не взяв: людина бачить невдачу, а номер пакета лишається зайнятим.
+#[test]
+fn a_refused_packet_leaves_its_number_and_a_failed_message() {
+    let mut base = Base::new("refused");
+    let mut pending = message(1, 0, "refused");
+    pending.flags = message_flags::PENDING;
+    let id = base.work(|s| s.add(&pending));
+    base.work(|s| {
+        s.keep_packet(&packet(0, b"zero"), Some(id))?;
+        s.keep_packet(&packet(1, b"service"), None)
+    });
+    assert_eq!(base.work(|s| s.count_waiting()), 1);
+    let waiting = base.work(|s| s.waiting(number(), id)).unwrap();
+    assert_eq!((waiting.number, waiting.bytes), (0, Some(b"zero".to_vec())));
+
+    let blank = base.work(|s| s.refused(number(), 0)).unwrap();
+    assert_eq!((blank.number, blank.bytes), (0, None));
+    assert_eq!(base.history().messages[0].flags, message_flags::FAILED);
+    assert_eq!(base.work(|s| s.count_waiting()), 0);
+    assert!(base.work(|s| s.waiting(number(), id)).is_none());
+    let left = base.work(|s| s.unsent(number()));
+    let left: Vec<_> = left.iter().map(|p| (p.number, p.bytes.is_some())).collect();
+    assert_eq!(left, [(0, false), (1, true)]);
+    // У службовому повідомлення немає: таку відмову чат не переживає.
+    assert!(base.work(|s| s.refused(number(), 1)).is_none());
+}
+
+/// Повтор, обірваний блокуванням, мусить згадатись після відкриття.
+#[test]
+fn a_repeated_packet_is_unsent_again() {
+    let mut base = Base::new("resend");
+    base.work(|s| {
+        for (n, bytes) in [b"zero", b"onee", b"twoo"].into_iter().enumerate() {
+            s.keep_packet(&packet(u32::try_from(n).unwrap(), bytes), None)?;
+            s.sent(number(), u32::try_from(n).unwrap(), DATE)?;
+        }
+        Ok(())
+    });
+    assert!(base.work(|s| s.unsent(number())).is_empty());
+    assert_eq!(base.work(|s| s.resend(number(), 1, 2)).len(), 2);
+    let left = base.work(|s| s.unsent(number()));
+    assert_eq!(left.iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2]);
+}
+
+/// Прочитане й відлік таймера — одна транзакція, і сервер рахує часом чужого повідомлення.
+#[test]
+fn reading_tells_the_date_once_and_starts_the_timers() {
+    let mut base = Base::new("read");
+    let mut theirs = message(1, 10, "theirs");
+    theirs.out = false;
+    let id = base.work(|s| s.add(&theirs));
+    base.add(2, 0, "ours");
+    let date = base.work(|s| s.date(number(), i32::MAX));
+    assert!(date.is_some());
+    assert_eq!(base.work(|s| s.read(number(), id, 100)), date);
+    assert_eq!(base.work(|s| s.read(number(), id, 200)), None);
+    let ring = &base.ring;
+    base.db.chats(SPACE, Some(ring)).expire(111).unwrap();
+    assert_eq!(base.texts(), ["ours"]);
+}
+
+/// Комірок на всіх не вистачить колись: це відповідь, а не помилка, яка зупинила б синхронізацію.
+#[test]
+fn too_many_chats_are_refused_quietly() {
+    let mut base = Base::new("many");
+    let made = (1_000..1_140)
+        .filter(|id| base.work(|s| s.create(&chat_of(*id), 5, b"state")))
+        .count();
+    assert!((100..128).contains(&made), "{made}");
+    assert_eq!(base.work(|s| s.all()).len(), made + 1);
 }
