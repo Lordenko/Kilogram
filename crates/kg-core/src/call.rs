@@ -7,7 +7,7 @@
 //! Блокування онлайн розмови не обриває, але все, з чого видно, з ким вона, звідси зникає
 //! ([`Talk::cover`]): екран блокування знає тільки, що дзвінок є.
 
-use std::os::fd::BorrowedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 
 use kg_calls::machine::{Do, End, Peer, Shown, Stage};
@@ -56,6 +56,8 @@ pub(crate) struct Talk {
     covered: bool,
     /// UI ще не бачив останньої зміни.
     changed: bool,
+    /// UI вже має кільця цього дзвінка.
+    pictured: bool,
     lines: Vec<Line>,
     killed: Vec<Child>,
 }
@@ -83,6 +85,7 @@ impl Talk {
             told: None,
             covered: true,
             changed: false,
+            pictured: false,
             lines: Vec::new(),
             killed: Vec::new(),
         }
@@ -247,6 +250,17 @@ impl Talk {
     /// Свіжий процес UI ще нічого не знає.
     pub(crate) const fn greet(&mut self) {
         self.changed = self.shown.is_some();
+        self.pictured = false;
+    }
+
+    /// Кільця з кадрами, якщо UI їх ще не має. Екрану блокування — ніколи.
+    pub(crate) fn pictures(&mut self) -> Option<[OwnedFd; 2]> {
+        if self.covered || self.pictured {
+            return None;
+        }
+        let pictures = self.phone.as_ref()?.pictures()?;
+        self.pictured = true;
+        Some(pictures)
     }
 
     /// Що сказати UI; `None` — нового немає. Закінчений дзвінок тут і забувається.
@@ -373,7 +387,10 @@ impl Talk {
         };
         if self.phone.is_none() {
             match Phone::new(tune) {
-                Ok(phone) => self.phone = Some(phone),
+                Ok(phone) => {
+                    self.phone = Some(phone);
+                    self.pictured = false;
+                }
                 // Без процесів дзвінка не буде: автомат попрощається.
                 Err(_) => return self.lines.push(Line::EngineLost),
             }

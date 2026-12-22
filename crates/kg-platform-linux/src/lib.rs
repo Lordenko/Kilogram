@@ -97,7 +97,7 @@ pub use harden::{HardenError, harden_process, is_traced};
 #[cfg(target_os = "linux")]
 pub use install::{InstallStatus, bundle_install_status, install_status, path_install_status};
 #[cfg(target_os = "linux")]
-pub use ipc::ipc_pair;
+pub use ipc::{GivenReader, ipc_pair, send_with};
 #[cfg(target_os = "linux")]
 pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
 #[cfg(target_os = "linux")]

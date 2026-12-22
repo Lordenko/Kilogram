@@ -1199,6 +1199,13 @@ impl Daemon {
             self.talk.forget_ended();
             return Ok(());
         }
+        if let Some(rings) = self.talk.pictures() {
+            let news = ToUi::Call(CallNews::Pictures);
+            let failed = |ui: &mut Ui| ui.give(&news, rings).is_err();
+            if self.ui.as_mut().is_some_and(failed) {
+                return self.ui_lost();
+            }
+        }
         self.talk
             .tell()
             .map_or(Ok(()), |news| self.tell(&ToUi::Call(news)))

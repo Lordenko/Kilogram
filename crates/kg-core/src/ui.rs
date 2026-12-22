@@ -1,13 +1,16 @@
 //! UI-процес і канал до нього. Екранів у процесу один: наступний — у свіжому.
 
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Instant;
 
 use kg_ipc::{Buffers, Receiver, SECRET_BODY_MAX, Step, ToCore, ToUi};
-use kg_platform_linux::{Child, ChildCommand, Sandbox, ipc_pair, ui_environment, wayland_socket};
+use kg_platform_linux::{
+    Child, ChildCommand, Sandbox, ipc_pair, send_with, ui_environment, wayland_socket,
+};
 use kg_secmem::{Arena, SecretArray};
 
 /// Скільки чекають на відправку. UI, що не читає, завис: показане в ньому вже не наше.
@@ -65,6 +68,8 @@ pub(crate) struct Ui {
     receiver: Receiver<Bodies>,
     queue: Vec<u8>,
     sent: usize,
+    /// Дескриптори, які йдуть разом із байтом черги на цьому місці.
+    given: VecDeque<(usize, [OwnedFd; 2])>,
     /// Чи привітався: до того ядро нічого не каже.
     pub(crate) greeted: bool,
     pub(crate) since: Instant,
@@ -90,6 +95,7 @@ impl Ui {
             receiver: Receiver::new(Bodies(arena.clone())),
             queue: Vec::new(),
             sent: 0,
+            given: VecDeque::new(),
             greeted: false,
             since: Instant::now(),
         })
@@ -113,12 +119,31 @@ impl Ui {
         self.flush()
     }
 
+    /// Повідомлення, з яким ідуть дескриптори.
+    pub(crate) fn give(&mut self, message: &ToUi, given: [OwnedFd; 2]) -> Result<(), Lost> {
+        self.given.push_back((self.queue.len(), given));
+        self.send(message)
+    }
+
     /// Дописує, скільки влазить у сокет.
     pub(crate) fn flush(&mut self) -> Result<(), Lost> {
-        while let Some(rest) = self.queue.get(self.sent..).filter(|r| !r.is_empty()) {
-            match self.socket.write(rest) {
+        while self.sent < self.queue.len() {
+            let next = self.given.front();
+            // До дескрипторів — лише те, що перед ними.
+            let end = next.map_or(self.queue.len(), |(at, _)| *at);
+            let written = if let Some((_, given)) = next.filter(|(at, _)| *at == self.sent) {
+                let rest = self.queue.get(self.sent..).unwrap_or_default();
+                send_with(&self.socket, rest, &given.each_ref().map(AsFd::as_fd))
+            } else {
+                let rest = self.queue.get(self.sent..end).unwrap_or_default();
+                self.socket.write(rest)
+            };
+            match written {
                 Ok(0) => return Err(Lost),
-                Ok(n) => self.sent = self.sent.saturating_add(n),
+                Ok(n) => {
+                    self.given.pop_front_if(|(at, _)| *at == self.sent);
+                    self.sent = self.sent.saturating_add(n);
+                }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
                 Err(_) => return Err(Lost),

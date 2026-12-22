@@ -9,6 +9,7 @@ use grammers_tl_types as tl;
 use kg_calls::machine::{Ask, Calls, Do, End, Shown, Stage};
 use kg_core::{CallTrial, TrialHeard};
 use kg_crypto::OsEntropy;
+use kg_platform_linux::Picture;
 use tl::Serializable;
 
 use super::chats::{PERSON, Server, wait_chats};
@@ -28,6 +29,8 @@ struct Peer {
     /// Його рушій; без програми розмови не буде.
     program: Option<PathBuf>,
     engine: Option<CallTrial>,
+    filming: bool,
+    filmed: Instant,
 }
 
 impl Peer {
@@ -44,6 +47,26 @@ impl Peer {
             },
             program,
             engine: None,
+            filming: false,
+            filmed: Instant::now(),
+        }
+    }
+
+    /// Рівний світлий кадр 640x480, 25 разів на секунду.
+    fn film(&mut self) {
+        let (width, height) = (640, 480);
+        let picture = Picture {
+            width,
+            height,
+            turn: 0,
+        };
+        let luma = (width * height) as usize;
+        let mut frame = picture.head().to_vec();
+        frame.extend(vec![150; luma]);
+        frame.extend(vec![128; luma / 2]);
+        if self.filmed.elapsed() > Duration::from_millis(40) {
+            self.filmed = Instant::now();
+            self.engine.as_mut().unwrap().film(&frame);
         }
     }
 
@@ -145,6 +168,9 @@ impl Table {
                     .say(&format!("{how} {}", hex(&update.to_bytes())));
             }
         }
+        if self.peer.filming {
+            self.peer.film();
+        }
         let heard = self.peer.engine.as_mut().map(CallTrial::turn);
         for heard in heard.unwrap_or_default() {
             match heard {
@@ -154,6 +180,13 @@ impl Table {
                 _ => {}
             }
         }
+    }
+
+    /// Співрозмовник вмикає камеру.
+    fn film(&mut self) {
+        let engine = self.peer.engine.as_mut().unwrap();
+        assert!(engine.camera(true));
+        self.peer.filming = true;
     }
 
     /// Рядок заглушки, що починається зі `start`; решту минає.
@@ -399,6 +432,15 @@ pub fn talk(base: &Path, engine: &Path) {
     let theirs = table.peer.shown.last().unwrap();
     assert!(theirs.direct && line.contains(") true ["), "{line}");
     assert_eq!(emoji(&line), theirs.emoji.unwrap().concat());
+    // Кадр співрозмовника доходить від його рушія через наш до вікна.
+    table.film();
+    let frame = table.until(&mut session, "frame theirs");
+    table.peer.filming = false;
+    let luma: u8 = frame.rsplit(' ').next().unwrap().parse().unwrap();
+    // Розмір обирає рушій: доки не знає швидкості мережі, він зменшує кадр.
+    let sizes = ["640x480", "480x360", "320x240"];
+    let whole = sizes.iter().any(|size| frame.contains(size));
+    assert!(whole && luma.abs_diff(150) < 12, "{frame}");
     let [running] = children(&core, "kilogram-call")[..] else {
         panic!("not one engine");
     };

@@ -21,6 +21,7 @@ const DIRECT: u16 = 0x45;
 const SHOWN: u16 = 0x140;
 const COVERED: u16 = 0x141;
 const CALL_SETTINGS: u16 = 0x142;
+const PICTURES: u16 = 0x143;
 
 /// Чого UI хоче від дзвінка.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,6 +177,9 @@ pub enum CallNews {
         /// Чи можна з'єднуватись із контактами напряму.
         direct: bool,
     },
+    /// Звідки брати кадри цього дзвінка. Разом із першим байтом кадру йдуть два дескриптори
+    /// кілець: співрозмовник і своя камера. Лише екрану відкритого профілю.
+    Pictures,
 }
 
 impl CallAsk {
@@ -292,6 +296,7 @@ impl CallNews {
             Self::Shown(_) => SHOWN,
             Self::Covered(_) => COVERED,
             Self::Settings { .. } => CALL_SETTINGS,
+            Self::Pictures => PICTURES,
         }
     }
 
@@ -299,6 +304,7 @@ impl CallNews {
         match kind {
             SHOWN => Some(CallInfo::MAX),
             COVERED | CALL_SETTINGS => Some(1),
+            PICTURES => Some(0),
             _ => None,
         }
     }
@@ -308,6 +314,7 @@ impl CallNews {
             SHOWN => Self::Shown(CallInfo::read(r)?),
             COVERED => Self::Covered(by_code(&COVERS, r.u8()?)?),
             CALL_SETTINGS => Self::Settings { direct: r.bool()? },
+            PICTURES => Self::Pictures,
             _ => return Err(WireError::Kind),
         })
     }
@@ -317,6 +324,7 @@ impl CallNews {
             Self::Shown(info) => info.write(body)?,
             Self::Covered(covered) => body.push(code(&COVERS, covered)?),
             Self::Settings { direct } => body.push((*direct).into()),
+            Self::Pictures => {}
         }
         Ok(())
     }
@@ -367,6 +375,7 @@ pub(crate) mod samples {
         }));
         all.extend(COVERS.map(CallNews::Covered));
         all.push(CallNews::Settings { direct: true });
+        all.push(CallNews::Pictures);
         all
     }
 }

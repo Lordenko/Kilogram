@@ -237,6 +237,12 @@ impl Phone {
         heard
     }
 
+    /// Кільця з кадрами для вікна: співрозмовник і своя камера.
+    pub(crate) fn pictures(&self) -> Option<[OwnedFd; 2]> {
+        let Rings { screen, mirror, .. } = &self.rings;
+        Some([screen.try_clone().ok()?, mirror.try_clone().ok()?])
+    }
+
     /// Вбиті процеси, які ще треба зібрати.
     pub(crate) fn take_killed(&mut self) -> Vec<Child> {
         std::mem::take(&mut self.killed)
@@ -536,6 +542,12 @@ impl CallTrial {
 
     pub fn watch(&mut self, cell: &mut [u8]) -> bool {
         self.screen.pop(cell)
+    }
+
+    /// Каже рушієві, що камеру ввімкнено: кадри дає сам тест, а не процес камери.
+    #[must_use]
+    pub fn camera(&mut self, on: bool) -> bool {
+        self.phone.order(&Order::Camera(on)).is_ok()
     }
 
     pub fn turn(&mut self) -> Vec<TrialHeard> {
