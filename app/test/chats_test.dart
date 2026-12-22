@@ -1291,6 +1291,8 @@ void main() {
         end: true,
       ),
       info: _info(readOut: 2),
+      // Вище вікно: інакше рядок із датою вже за верхнім краєм.
+      size: const Size(1000, 800),
     );
     expect(find.text('22/12/2026'), findsOneWidget);
     expect(

@@ -1,6 +1,6 @@
 //! Чати: з типів `kg_ipc` у типи Dart.
 
-use kg_ipc::{ChatKind, ChatRefusal, Content, Delivery, Part};
+use kg_ipc::{ChatKind, ChatRefusal, Content, Delivery, Part, SecretStage};
 
 use crate::{api, pictures};
 
@@ -22,6 +22,7 @@ const fn kind(from: ChatKind) -> api::ChatKind {
         ChatKind::Saved => api::ChatKind::Saved,
         ChatKind::Group => api::ChatKind::Group,
         ChatKind::Channel => api::ChatKind::Channel,
+        ChatKind::Secret => api::ChatKind::Secret,
     }
 }
 
@@ -67,6 +68,8 @@ const fn content(from: Content) -> api::ContentKind {
         Content::Call => api::ContentKind::Call,
         Content::TimerChanged => api::ContentKind::TimerChanged,
         Content::Service => api::ContentKind::Service,
+        Content::SecretInvite => api::ContentKind::SecretInvite,
+        Content::Screenshot => api::ContentKind::Screenshot,
     }
 }
 
@@ -108,6 +111,21 @@ pub(crate) fn info(info: kg_ipc::ChatInfo) -> api::ChatInfo {
         read_out: info.read_out,
         read_in: info.read_in,
         unread: info.unread,
+        secret: info.secret.map(|secret| api::SecretInfo {
+            stage: stage(secret.stage),
+            timer: secret.timer,
+            key_print: secret.print,
+        }),
+    }
+}
+
+const fn stage(from: SecretStage) -> api::SecretStage {
+    match from {
+        SecretStage::Waiting => api::SecretStage::Waiting,
+        SecretStage::Invited => api::SecretStage::Invited,
+        SecretStage::Joining => api::SecretStage::Joining,
+        SecretStage::Open => api::SecretStage::Open,
+        SecretStage::Closed => api::SecretStage::Closed,
     }
 }
 

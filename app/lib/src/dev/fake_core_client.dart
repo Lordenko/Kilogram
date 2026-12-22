@@ -191,6 +191,20 @@ class FakeCoreClient implements CoreClient {
   void typing(int chat) {}
 
   @override
+  void startSecret(int chat) => _chats.startSecret(chat);
+
+  @override
+  void acceptSecret(int chat) => _chats.acceptSecret(chat);
+
+  @override
+  void closeSecret(int chat, {required bool forget, required bool forAll}) =>
+      _chats.closeSecret(chat, forget: forget);
+
+  @override
+  void setSecretTimer(int chat, int seconds) =>
+      _chats.setSecretTimer(chat, seconds);
+
+  @override
   void showPicture(int chat, int id, {required bool full}) =>
       _chats.showPicture(chat, id, full: full);
 

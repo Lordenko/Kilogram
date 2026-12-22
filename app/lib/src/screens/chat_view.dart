@@ -14,6 +14,7 @@ import 'attach_panel.dart';
 import 'chat_texts.dart';
 import 'message_list.dart';
 import 'message_media.dart';
+import 'secret_panels.dart';
 
 /// Відкритий чат: шапка, повідомлення, поле.
 class ChatView extends StatefulWidget {
@@ -21,6 +22,7 @@ class ChatView extends StatefulWidget {
     required this.chat,
     required this.onActive,
     this.onBack,
+    this.onSoftEraseClosed,
     super.key,
   });
 
@@ -31,6 +33,9 @@ class ChatView extends StatefulWidget {
 
   /// `null` — поруч видно список, вертатись нема куди.
   final VoidCallback? onBack;
+
+  /// Людина прочитала, що стерте тут можна відновити; `null` — казати нема чого.
+  final VoidCallback? onSoftEraseClosed;
 
   @override
   State<ChatView> createState() => _ChatViewState();
@@ -51,6 +56,9 @@ class _ChatViewState extends State<ChatView> {
 
   /// Чекає на другу згоду.
   Message? _deleting;
+
+  /// Що зараз питаємо про секретний чат.
+  SecretQuestion? _question;
 
   /// Підпис і відповідь, з якими пішов вибраний файл.
   String _sentText = '';
@@ -99,12 +107,42 @@ class _ChatViewState extends State<ChatView> {
       _restoreEdit(refusal?.edit ?? 0);
     }
     _onCover();
+    if (!_fits(_question)) {
+      // Співрозмовник прийняв чи закрив чат, поки людина думала: питання вже не про те.
+      _question = null;
+    }
     setState(() {});
+  }
+
+  /// Чи має [question] сенс на теперішньому кроці.
+  bool _fits(SecretQuestion? question) {
+    final SecretStage? stage = _chat.secret?.stage;
+    return switch (question) {
+      null => true,
+      SecretQuestion.start =>
+        _chat.kind == ChatKind.person && _chat.canWrite && !_chat.starting,
+      SecretQuestion.timer => stage == SecretStage.open,
+      SecretQuestion.close =>
+        stage == SecretStage.waiting ||
+            stage == SecretStage.joining ||
+            stage == SecretStage.open,
+      SecretQuestion.forget => stage == SecretStage.closed,
+    };
+  }
+
+  void _ask(SecretQuestion question) => setState(() => _question = question);
+
+  /// Питання закрито; [answer] — що просити в ядра, `null` — передумали.
+  void _answered([VoidCallback? answer]) {
+    setState(() => _question = null);
+    answer?.call();
+    _focusField();
   }
 
   /// Шар над чатом забирав фокус: набирати далі можна одразу, як він зник.
   void _onCover() {
-    final bool covered = _chat.viewed != null || _chat.once.isOpen;
+    final bool covered =
+        _chat.viewed != null || _chat.once.isOpen || _chat.showsKey;
     if (_covered && !covered) {
       _focusField();
     }
@@ -322,17 +360,15 @@ class _ChatViewState extends State<ChatView> {
                     tooltip: l10n.actionBack,
                     icon: const Icon(Icons.arrow_back),
                   ),
-                Expanded(
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
+                if (_chat.kind == ChatKind.secret)
+                  Icon(
+                    Icons.lock,
+                    size: 20,
+                    color: Theme.of(context).colorScheme.primary,
+                    semanticLabel: l10n.secretChat,
                   ),
-                ),
+                Expanded(child: _heading(l10n, title)),
+                ?_menu(l10n),
               ],
             ),
           ),
@@ -358,11 +394,74 @@ class _ChatViewState extends State<ChatView> {
     );
   }
 
+  Widget _heading(AppLocalizations l10n, String title) {
+    final TextTheme text = Theme.of(context).textTheme;
+    final SecretInfo? secret = _chat.secret;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Semantics(
+          header: true,
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: text.titleMedium,
+          ),
+        ),
+        // Чинний таймер — завжди на очах: від нього залежить, чи написане лишиться.
+        if (secret != null &&
+            secret.stage == SecretStage.open &&
+            secret.timer > 0)
+          Text(
+            l10n.secretTimerNow(durationText(l10n, secret.timer)),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: text.bodySmall,
+          ),
+      ],
+    );
+  }
+
+  /// Рідкісні дії — в одному меню: ряд кнопок у шапці витіснив би назву. `null` — дій немає.
+  Widget? _menu(AppLocalizations l10n) {
+    final List<Widget> items = <Widget>[
+      for (final (SecretQuestion question, String label)
+          in <(SecretQuestion, String)>[
+            (SecretQuestion.start, l10n.secretStart),
+            (SecretQuestion.timer, l10n.secretTimer),
+            (SecretQuestion.close, l10n.secretClose),
+          ])
+        if (_fits(question))
+          MenuItemButton(onPressed: () => _ask(question), child: Text(label)),
+    ];
+    if (_chat.secret?.hasPrint ?? false) {
+      items.insert(
+        0,
+        MenuItemButton(onPressed: _chat.showKey, child: Text(l10n.secretKey)),
+      );
+    }
+    return items.isEmpty
+        ? null
+        : MenuAnchor(
+            consumeOutsideTap: true,
+            semanticLabel: l10n.chatActions,
+            menuChildren: items,
+            builder: (_, MenuController menu, _) => IconButton(
+              onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+              tooltip: l10n.chatActions,
+              icon: const Icon(Icons.more_vert),
+            ),
+          );
+  }
+
   List<Widget> _bottom(AppLocalizations l10n, String title) {
     final ChatRefused? refusal = _refusal;
     final Message? deleting = _deleting;
     final Message? editing = _editing;
     final Message? reply = _reply;
+    final SecretInfo? secret = _chat.secret;
+    final VoidCallback? onSoftEraseClosed = widget.onSoftEraseClosed;
     return <Widget>[
       if (refusal != null)
         _bar(
@@ -376,8 +475,36 @@ class _ChatViewState extends State<ChatView> {
         ),
       if (FileNotice.of(_chat) case final FileNotice notice)
         _bar(l10n, onClose: _chat.forgetRefusal, child: notice),
+      if (secret != null && onSoftEraseClosed != null)
+        _bar(
+          l10n,
+          onClose: onSoftEraseClosed,
+          child: ErrorNote(l10n.warningSoftErase),
+        ),
       if (deleting != null) ..._confirm(l10n, deleting),
-      if (_chat.info != null && !_chat.canWrite)
+      if (_chat.starting) ...<Widget>[
+        Text(l10n.secretStarting, textAlign: TextAlign.center),
+        const LinearProgressIndicator(),
+      ],
+      if (_question case final SecretQuestion question)
+        SecretPanel(
+          // Нове питання — без галочок попереднього.
+          key: ValueKey<SecretQuestion>(question),
+          question: question,
+          chat: _chat,
+          name: title,
+          onDone: _answered,
+        ),
+      if (secret != null && secret.stage != SecretStage.open)
+        SecretBand(
+          chat: _chat,
+          stage: secret.stage,
+          name: title,
+          onForget: _question == null
+              ? () => _ask(SecretQuestion.forget)
+              : null,
+        )
+      else if (_chat.info != null && !_chat.canWrite)
         Text(
           _chat.kind == ChatKind.channel
               ? l10n.chatReadOnlyChannel
@@ -414,16 +541,18 @@ class _ChatViewState extends State<ChatView> {
           crossAxisAlignment: CrossAxisAlignment.end,
           spacing: 8,
           children: <Widget>[
-            IconButton(
-              onPressed:
-                  editing != null ||
-                      _attachment.isAsking ||
-                      _attachment.file != null
-                  ? null
-                  : _attachment.pick,
-              tooltip: l10n.attachPick,
-              icon: const Icon(Icons.attach_file),
-            ),
+            // Файлів секретний чат ще не вміє (AUDIT.md D70): ядро відмовило б.
+            if (_chat.kind != ChatKind.secret)
+              IconButton(
+                onPressed:
+                    editing != null ||
+                        _attachment.isAsking ||
+                        _attachment.file != null
+                    ? null
+                    : _attachment.pick,
+                tooltip: l10n.attachPick,
+                icon: const Icon(Icons.attach_file),
+              ),
             Expanded(
               child: MessageField(
                 controller: _text,
@@ -431,6 +560,7 @@ class _ChatViewState extends State<ChatView> {
                 label: switch (_chat.kind) {
                   ChatKind.group => l10n.composerToGroup(title),
                   ChatKind.channel => l10n.composerToChannel(title),
+                  ChatKind.secret => l10n.composerToSecret(title),
                   _ => l10n.composerTo(title),
                 },
                 maxLength: messageMax,

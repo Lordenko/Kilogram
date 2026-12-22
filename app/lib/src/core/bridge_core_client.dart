@@ -127,6 +127,20 @@ class BridgeCoreClient implements CoreClient {
   void typing(int chat) => rust.typing(chat: chat);
 
   @override
+  void startSecret(int chat) => rust.startSecret(chat: chat);
+
+  @override
+  void acceptSecret(int chat) => rust.acceptSecret(chat: chat);
+
+  @override
+  void closeSecret(int chat, {required bool forget, required bool forAll}) =>
+      rust.closeSecret(chat: chat, forget: forget, forAll: forAll);
+
+  @override
+  void setSecretTimer(int chat, int seconds) =>
+      rust.setSecretTimer(chat: chat, seconds: seconds);
+
+  @override
   void showPicture(int chat, int id, {required bool full}) =>
       rust.showPicture(chat: chat, id: id, full: full);
 
@@ -266,6 +280,10 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
         readOut: info.readOut,
         readIn: info.readIn,
         unread: info.unread,
+        secret: switch (info.secret) {
+          final rust.SecretInfo secret => _secret(secret),
+          null => null,
+        },
       ),
     );
   }
@@ -311,6 +329,9 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       wait: Duration(seconds: info.wait),
       edit: info.edit,
     );
+  }
+  if (message.secretReady case final rust.SecretReadyInfo info) {
+    return SecretReady(from: info.with_, chat: info.chat);
   }
   if (message.picture case final rust.PictureInfo info) {
     return _picture(info);
@@ -370,6 +391,8 @@ Set<SecurityWarning> _warnings(rust.WarningsInfo info) => <SecurityWarning>{
   if (info.lockUnseen) SecurityWarning.lockUnseen,
   if (info.sleepUnheld) SecurityWarning.sleepUnheld,
   if (info.keepsOld) SecurityWarning.keepsOld,
+  if (info.softErase) SecurityWarning.softErase,
+  if (info.secretsLost) SecurityWarning.secretsLost,
 };
 
 ChatRow _chatRow(rust.ChatRowInfo info) => ChatRow(
@@ -480,7 +503,20 @@ ChatKind _chatKind(rust.ChatKind kind) => switch (kind) {
   rust.ChatKind.saved => ChatKind.saved,
   rust.ChatKind.group => ChatKind.group,
   rust.ChatKind.channel => ChatKind.channel,
+  rust.ChatKind.secret => ChatKind.secret,
 };
+
+SecretInfo _secret(rust.SecretInfo info) => SecretInfo(
+  stage: switch (info.stage) {
+    rust.SecretStage.waiting => SecretStage.waiting,
+    rust.SecretStage.invited => SecretStage.invited,
+    rust.SecretStage.joining => SecretStage.joining,
+    rust.SecretStage.open => SecretStage.open,
+    rust.SecretStage.closed => SecretStage.closed,
+  },
+  timer: info.timer,
+  keyPrint: info.keyPrint,
+);
 
 Delivery _delivery(rust.DeliveryState state) => switch (state) {
   rust.DeliveryState.sent => Delivery.sent,
@@ -513,6 +549,8 @@ Content _content(rust.ContentKind kind) => switch (kind) {
   rust.ContentKind.call => Content.call,
   rust.ContentKind.timerChanged => Content.timerChanged,
   rust.ContentKind.service => Content.service,
+  rust.ContentKind.secretInvite => Content.secretInvite,
+  rust.ContentKind.screenshot => Content.screenshot,
 };
 
 LoginStep _loginStep(rust.LoginInfo info) => switch (info.step) {

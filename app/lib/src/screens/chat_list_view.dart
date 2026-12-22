@@ -293,7 +293,7 @@ class _Tile extends StatelessWidget {
   final VoidCallback onTap;
 
   /// Останнє повідомлення одним рядком.
-  String _preview(AppLocalizations l10n) {
+  String _preview(AppLocalizations l10n, String title) {
     if (row.date == 0) {
       return '';
     }
@@ -303,6 +303,8 @@ class _Tile extends StatelessWidget {
       row.content,
       name: who,
       detail: row.text,
+      out: row.out,
+      peer: title,
     );
     return who.isEmpty || row.content.isService || row.kind == ChatKind.saved
         ? what
@@ -320,7 +322,8 @@ class _Tile extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final ColorScheme colors = theme.colorScheme;
     final String title = chatTitle(l10n, row.kind, row.title);
-    final String preview = _preview(l10n);
+    final String preview = _preview(l10n, title);
+    final bool secret = row.kind == ChatKind.secret;
     final bool state = row.out && row.date != 0 && !row.content.isService;
     return Semantics(
       container: true,
@@ -330,6 +333,8 @@ class _Tile extends StatelessWidget {
       focused: focused,
       onTap: onTap,
       label: <String>[
+        // Перед назвою: звичайний чат із тією самою людиною зветься так само.
+        if (secret) l10n.secretChat,
         title,
         if (row.unread > 0) l10n.chatUnread(row.unread),
         if (row.unread == 0 && row.marked) l10n.chatMarkedUnread,
@@ -362,6 +367,8 @@ class _Tile extends StatelessWidget {
                     Row(
                       spacing: 4,
                       children: <Widget>[
+                        if (secret)
+                          Icon(Icons.lock, size: 16, color: colors.primary),
                         Expanded(
                           child: _line(title, theme.textTheme.titleMedium),
                         ),

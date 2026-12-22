@@ -776,6 +776,31 @@ fn closing_leaves_history_unless_asked() {
     }
 }
 
+/// Співрозмовник стер історію: чат на екрані порожніє, а не зникає.
+#[test]
+fn a_cleared_history_empties_the_open_chat() {
+    let (mut world, chat) = World::open();
+    world.send(A, chat, "було");
+    world.settle();
+    world.ask(B, Ask::Open { chat, at: 0 });
+    let side = &mut world.sides[B];
+    side.tell.clear();
+    let mut chats = side.base.db.chats(1, side.base.ring.as_ref());
+    let done = chats.with_secrets(&mut OsEntropy, |s| s.clear(chat));
+    let (touched, ()) = done.unwrap();
+    let answer = side.base.book.show_all(&chats, touched, NOW).unwrap();
+    let left: Vec<_> = answer
+        .tell
+        .iter()
+        .filter_map(|told| match told {
+            ToUi::History(history) => Some((history.part, history.messages.len())),
+            ToUi::ChatRefused { .. } => panic!("чат зник"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(left, [(Part::Opened, 0)]);
+}
+
 /// Ключ міняється сам, і старий іде в стирання.
 #[test]
 fn keys_change_and_old_ones_are_marked_for_erasure() {

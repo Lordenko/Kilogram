@@ -369,6 +369,8 @@ void main() {
           l10n.warningLockUnseen,
           l10n.warningSleepUnheld,
           l10n.warningKeepsOld,
+          l10n.warningSoftErase,
+          l10n.warningSecretsLost,
           l10n.warningEraseAfterLost,
         };
         expect(texts, hasLength(SecurityWarning.values.length + 1));

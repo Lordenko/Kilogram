@@ -98,6 +98,21 @@ abstract interface class CoreClient {
   /// Людина набирає текст.
   void typing(int chat);
 
+  /// Запросити людину зі звичайного чату [chat] у секретний. Відповідь — [SecretReady] чи
+  /// [ChatRefused] з тим самим [chat].
+  void startSecret(int chat);
+
+  /// Прийняти запрошення. Новий крок приходить у [ChatChanged].
+  void acceptSecret(int chat);
+
+  /// Закрити секретний чат назавжди чи відхилити запрошення; [forget] — стерти й історію,
+  /// [forAll] — і в співрозмовника. Відкритий чат, якого після цього не стало, ядро називає
+  /// відмовою [ChatRefusal.gone].
+  void closeSecret(int chat, {required bool forget, required bool forAll});
+
+  /// Скільки секунд житимуть нові повідомлення секретного чату після прочитання; 0 — завжди.
+  void setSecretTimer(int chat, int seconds);
+
   /// Потрібна картинка повідомлення: для чату чи на все вікно ([full]). Відповідь —
   /// [PictureArrived] чи [PictureFailed].
   void showPicture(int chat, int id, {required bool full});
@@ -286,6 +301,12 @@ enum SecurityWarning {
 
   /// Файлова система тримає старі копії змінених файлів (AUDIT.md D62).
   keepsOld,
+
+  /// Стерте в секретних чатах відкриє той, хто має стару копію диска й пароль (інваріант 16).
+  softErase,
+
+  /// Чип забув ключ секретних чатів: старих уже не прочитати.
+  secretsLost,
 }
 
 /// Зв'язок із Telegram змінився.
@@ -393,6 +414,17 @@ final class ChatsChanged extends ChatEvent {
   const ChatsChanged(this.list);
 
   final ChatList list;
+}
+
+/// Секретний чат створено: його вже можна відкрити.
+final class SecretReady extends ChatEvent {
+  const SecretReady({required this.from, required this.chat});
+
+  /// Звичайний чат, з якого його почали.
+  final int from;
+
+  /// Сам секретний чат.
+  final int chat;
 }
 
 /// Подія одного чату: може бути й про той, що вже закрито.

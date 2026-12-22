@@ -45,6 +45,8 @@ pub struct FromCore {
     pub gone: Option<GoneInfo>,
     /// Дія в чаті не вдалась.
     pub chat_refused: Option<ChatRefusedInfo>,
+    /// Розпочатий секретний чат уже є.
+    pub secret_ready: Option<SecretReadyInfo>,
     /// Картинка чи звістка, що її не буде.
     pub picture: Option<PictureInfo>,
     /// Одноразове фото відкрито чи закрито.
@@ -128,6 +130,10 @@ pub struct WarningsInfo {
     pub sleep_unheld: bool,
     /// Файлова система тримає старі копії змінених файлів.
     pub keeps_old: bool,
+    /// Стерте в секретних чатах може відкрити той, хто знає пароль і має стару копію диска.
+    pub soft_erase: bool,
+    /// Секретні чати втрачено: чип забув їхній ключ.
+    pub secrets_lost: bool,
 }
 
 /// Те саме, що `kg_ipc::Link`.
@@ -243,6 +249,8 @@ pub enum ChatKind {
     Group,
     /// Канал.
     Channel,
+    /// Секретний чат із людиною.
+    Secret,
 }
 
 /// Те саме, що `kg_ipc::Content`: що в повідомленні.
@@ -296,6 +304,10 @@ pub enum ContentKind {
     TimerChanged,
     /// Служебне: решта.
     Service,
+    /// Служебне: запрошення в секретний чат.
+    SecretInvite,
+    /// Служебне: у секретному чаті зробили знімок екрана.
+    Screenshot,
 }
 
 /// Те саме, що `kg_ipc::Delivery`.
@@ -374,6 +386,44 @@ pub struct ChatInfo {
     pub read_in: i64,
     /// Скільки непрочитаних.
     pub unread: u32,
+    /// Лише в секретного чату.
+    pub secret: Option<SecretInfo>,
+}
+
+/// Те саме, що `kg_ipc::SecretStage`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretStage {
+    /// Ми запросили й чекаємо на згоду.
+    Waiting,
+    /// Запросили нас: прийняти чи відхилити.
+    Invited,
+    /// Ми згодились, а сервер ще не підтвердив.
+    Joining,
+    /// Можна писати.
+    Open,
+    /// Закрито назавжди: лишилась історія.
+    Closed,
+}
+
+/// Те саме, що `kg_ipc::SecretInfo`.
+#[derive(Clone)]
+pub struct SecretInfo {
+    /// Крок.
+    pub stage: SecretStage,
+    /// Скільки секунд живуть нові повідомлення після прочитання; 0 — завжди.
+    pub timer: u32,
+    /// Відбиток ключа, 36 байтів; порожній — ключа ще немає. Не ключ: за ним двоє лише звіряють,
+    /// що посередині нікого.
+    pub key_print: Vec<u8>,
+}
+
+/// Розпочатий секретний чат.
+#[derive(Clone, Copy)]
+pub struct SecretReadyInfo {
+    /// З ким просили.
+    pub with: i64,
+    /// Номер нового чату.
+    pub chat: i64,
 }
 
 /// Те саме, що `kg_ipc::Message`.
@@ -835,6 +885,35 @@ pub fn retry_message(chat: i64, id: i64) {
 #[frb(sync)]
 pub fn read_chat(chat: i64, id: i64) {
     send(&kg_ipc::ToCore::Read { chat, id });
+}
+
+/// Почати секретний чат із людиною. Відповідь — `secret_ready` чи `chat_refused`.
+#[frb(sync)]
+pub fn start_secret(chat: i64) {
+    send(&kg_ipc::ToCore::StartSecret { chat });
+}
+
+/// Прийняти запрошення в секретний чат.
+#[frb(sync)]
+pub fn accept_secret(chat: i64) {
+    send(&kg_ipc::ToCore::AcceptSecret { chat });
+}
+
+/// Закрити секретний чат чи відхилити запрошення; `forget` — стерти й історію, `for_all` — і в
+/// співрозмовника.
+#[frb(sync)]
+pub fn close_secret(chat: i64, forget: bool, for_all: bool) {
+    send(&kg_ipc::ToCore::CloseSecret {
+        chat,
+        forget,
+        for_all,
+    });
+}
+
+/// Скільки секунд житимуть нові повідомлення секретного чату після прочитання; 0 — завжди.
+#[frb(sync)]
+pub fn set_secret_timer(chat: i64, seconds: u32) {
+    send(&kg_ipc::ToCore::SecretTimer { chat, seconds });
 }
 
 /// Людина набирає текст.

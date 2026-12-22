@@ -5,7 +5,16 @@ library;
 import 'dart:typed_data';
 
 /// З ким чат.
-enum ChatKind { person, bot, saved, group, channel }
+enum ChatKind {
+  person,
+  bot,
+  saved,
+  group,
+  channel,
+
+  /// Наскрізь зашифрований, із людиною; живе лише на двох пристроях.
+  secret,
+}
 
 /// Що в повідомленні. Показуємо поки лише фото, решту медіа — зберігаємо у файл.
 enum Content {
@@ -35,8 +44,16 @@ enum Content {
   photoChanged,
   pinned,
   call,
+
+  /// Автовидалення; у секретному чаті подробиця — секунди.
   timerChanged,
-  service;
+  service,
+
+  /// Запрошення в секретний чат.
+  secretInvite,
+
+  /// У секретному чаті зроблено знімок екрана.
+  screenshot;
 
   /// Не чиєсь повідомлення, а подія чату: рядок посередині.
   bool get isService => index >= joined.index;
@@ -133,6 +150,7 @@ final class ChatInfo {
     this.readOut = 0,
     this.readIn = 0,
     this.unread = 0,
+    this.secret,
   });
 
   final int chat;
@@ -151,6 +169,51 @@ final class ChatInfo {
   /// До якого прочитали ми.
   final int readIn;
   final int unread;
+
+  /// Лише в секретного чату.
+  final SecretInfo? secret;
+}
+
+/// На якому кроці секретний чат.
+enum SecretStage {
+  /// Ми запросили й чекаємо на згоду.
+  waiting,
+
+  /// Запросили нас.
+  invited,
+
+  /// Ми згодились, а сервер ще не підтвердив.
+  joining,
+
+  /// Можна писати.
+  open,
+
+  /// Назавжди: лишилась історія.
+  closed,
+}
+
+/// Чим секретний чат відрізняється від решти.
+final class SecretInfo {
+  const SecretInfo({
+    required this.stage,
+    this.timer = 0,
+    this.keyPrint = const <int>[],
+  });
+
+  /// Байтів у відбитку (`PRINT_LEN` у `kg-ipc`).
+  static const int printLength = 36;
+
+  final SecretStage stage;
+
+  /// Скільки секунд живуть нові повідомлення після прочитання; 0 — завжди.
+  final int timer;
+
+  /// Відбиток ключа, а не ключ: за ним двоє звіряють, що посередині нікого. Порожній — ключа ще
+  /// немає.
+  final List<int> keyPrint;
+
+  /// Неповний відбиток гірший за жоден: звіряти за ним означало б повірити недоказаному.
+  bool get hasPrint => keyPrint.length == printLength;
 }
 
 /// Повідомлення.
