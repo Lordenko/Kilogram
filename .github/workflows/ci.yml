@@ -66,7 +66,7 @@ jobs:
             # advisories на незмінних залежностях ловить нічний прогін (AUDIT.md W7).
             if [ "$count" -gt 0 ] && [ "$count" -lt 3000 ] &&
               ! printf '%s\n' "$names" |
-                grep -qE '(^"|/)(Cargo\.(toml|lock)|deny\.toml|rust-toolchain(\.toml)?)"$|^"(supply-chain|\.cargo|\.github)/'; then
+                grep -qE '(^"|/)(Cargo\.(toml|lock)|pubspec\.(yaml|lock)|deny\.toml|check-dep-age\.py|rust-toolchain(\.toml)?)"$|^"(supply-chain|\.cargo|\.github)/'; then
               deps=false
             fi
           fi
@@ -130,6 +130,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: toolchain
         run: rustup toolchain install && rustc -V
       - name: install tools
@@ -143,17 +144,27 @@ jobs:
           cargo install --locked --version "$CARGO_VET_VERSION" cargo-vet
       - run: cargo deny --locked check
       - run: cargo audit
+      # fuzz/ — окремий workspace, у реліз не йде: ліцензії й vet йому не потрібні (AUDIT.md D27).
+      - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories sources
+      - run: cargo audit --file fuzz/Cargo.lock
       # imports.lock — знімок чужих аудитів; нові тягне лише окремий PR, а не CI.
       - run: cargo vet --locked
+      # Версія, якій немає 14 днів, чекає (AUDIT.md W5). У main усе вже перевірено, коли заходило.
+      # HEAD на PR — коміт злиття, тож HEAD^1 — main, куди PR зіллється.
+      - name: age of new versions
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/check-dep-age.py --base HEAD^1 Cargo.lock fuzz/Cargo.lock app/pubspec.lock
 
   # Фазинг розбору недовірених даних (інваріант 10, ARCHITECTURE.md §1.5): 60 с на ціль у кожному
-  # PR; нічні довгі прогони з корпусом — PR 13 фази 1. fuzz/ — окремий workspace на nightly.
+  # PR, щоночі — 15 хвилин, і корпус нічних прогонів росте далі. fuzz/ — окремий workspace на
+  # nightly.
   fuzz:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ github.event_name == 'schedule' && 120 || 30 }}
     env:
+      SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '900' || '60' }}
       # Nightly закріплено датою: новий nightly ламав би фазинг без змін у коді.
       FUZZ_TOOLCHAIN: nightly-2026-12-09
       CARGO_FUZZ_VERSION: 0.13.2
@@ -168,9 +179,23 @@ jobs:
         run: cargo "+$FUZZ_TOOLCHAIN" install --locked --version "$CARGO_FUZZ_VERSION" cargo-fuzz
       # У cargo fuzz немає --locked: застарілий fuzz/Cargo.lock ловить цей крок.
       - run: cargo "+$FUZZ_TOOLCHAIN" fetch --locked --manifest-path fuzz/Cargo.toml
+      # Корпус — лише входи фазера, не програма: підмінений, він хіба що погіршить пошук.
+      - name: restore corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
       # Цілі — паралельно, по одній на ядро раннера: послідовно кожна нова ціль додавала б хвилину
       # (AUDIT.md W7). Вхід, що впав, скрипт пише в лог дампом: без upload-artifact.
-      - run: scripts/fuzz.sh 60 4
+      - run: scripts/fuzz.sh "$SECONDS_PER_TARGET" 4
+      # Після падіння — теж: шлях до поганого входу вже в корпусі.
+      - name: save corpus
+        if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
 
   windows:
     needs: changes

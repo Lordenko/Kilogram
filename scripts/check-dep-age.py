@@ -3,16 +3,20 @@
 
 Довіра публікатору в `cargo vet` приймає новий реліз одразу, а підмінений реліз зазвичай
 помічають за дні. Скрипт питає crates.io чи pub.dev про дату публікації кожної зовнішньої версії й падає,
-якщо якась молодша за `--min-days` (14). Кличе його `dep-auditor` і той, хто міняє залежності;
-у CI його ще немає (`AUDIT.md` D28).
+якщо якась молодша за `--min-days` (14).
 
-    python3 scripts/check-dep-age.py Cargo.lock fuzz/Cargo.lock app/pubspec.lock
+    python3 scripts/check-dep-age.py --base origin/main Cargo.lock fuzz/Cargo.lock app/pubspec.lock
+
+З `--base` питає лише про версії, яких у тому коміті ще немає: решту перевірено, коли їх додавали,
+а дата публікації не міняється. Вік — від дня запуску, тож червоний PR зі свіжою версією за
+кілька днів стає зеленим сам.
 """
 
 import argparse
 import datetime
 import json
 import re
+import subprocess
 import sys
 import time
 import tomllib
@@ -32,17 +36,21 @@ def published(api, name, version):
     return datetime.date.fromisoformat(date[:10])
 
 
-def versions(path):
+def in_commit(commit, path):
+    """Версії з файла в тому коміті. Файла чи коміту немає — порожньо: тоді перевіряємо все."""
+    shown = subprocess.run(['git', 'show', f'{commit}:{path}'], capture_output=True, text=True)
+    return versions(path, shown.stdout) if shown.returncode == 0 else []
+
+
+def versions(path, text):
     """`(реєстр, назва, версія)` кожної зовнішньої залежності; формат — за назвою файла."""
     if path.endswith('Cargo.lock'):
-        with open(path, 'rb') as file:
-            packages = tomllib.load(file).get('package', [])
+        packages = tomllib.loads(text).get('package', [])
         return [(CRATES, p['name'], p['version']) for p in packages
                 if p.get('source', '').startswith('registry+')]
     # Парсера YAML у стандартній бібліотеці немає, а формат цього файла генерує pub: назва — з
     # відступом у два пробіли, її поля — у чотири.
     found = []
-    text = open(path, encoding='utf-8').read()
     for name, body in re.findall(r'^  (\w+):\n((?:    .*\n)+)', text, re.MULTILINE):
         if '    source: hosted\n' in body:
             found.append((PUB, name, re.search(r'^    version: "(.+)"$', body, re.MULTILINE).group(1)))
@@ -55,12 +63,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('lockfiles', nargs='+')
     parser.add_argument('--min-days', type=int, default=14)
+    parser.add_argument('--base', metavar='КОМІТ', help='питати лише про версії, яких там немає')
     args = parser.parse_args()
     today = datetime.datetime.now(datetime.UTC).date()
+    known = {key for path in args.lockfiles for key in in_commit(args.base, path)} if args.base else set()
     seen = set()
     fresh = []
     for path in args.lockfiles:
-        for key in versions(path):
+        with open(path, encoding='utf-8') as file:
+            found = versions(path, file.read())
+        for key in found:
+            if key in known:
+                continue
             if key in seen:
                 continue
             seen.add(key)
@@ -71,7 +85,7 @@ def main():
             time.sleep(1)
     for line in fresh:
         print(line)
-    print(f'перевірено версій: {len(seen)}, свіжіших за {args.min_days} дн.: {len(fresh)}')
+    print(f'перевірено версій: {len(seen)}, відомих раніше: {len(known)}, свіжіших за {args.min_days} дн.: {len(fresh)}')
     return 1 if fresh else 0
 
 
