@@ -13,6 +13,10 @@
 //!
 //! Процесові діалогу вибору файла ([`Sandbox::dialog`]) можна ще менше: замість композитора й
 //! пристроїв — лише сесійна шина.
+//!
+//! Процеси дзвінка (`ARCHITECTURE.md` §1.10) і читають лише те, без чого не запустяться, — системні
+//! бібліотеки й себе: [`Sandbox::engine`] — рушій, [`Sandbox::sound`] — посередник до PipeWire,
+//! [`Sandbox::camera`] — до камери. Після старту рушій ще й сам ставить фільтр syscalls.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -28,6 +32,9 @@ const FS_WRITE: u64 = (1 << 1) | (0b1_1111_1111 << 4);
 const FS_REFER: u64 = 1 << 13;
 const FS_TRUNCATE: u64 = 1 << 14;
 const FS_WRITE_FILE: u64 = 1 << 1;
+const FS_EXECUTE: u64 = 1 << 0;
+const FS_READ_FILE: u64 = 1 << 2;
+const FS_READ_DIR: u64 = 1 << 3;
 /// Команди пристроям (ABI 5) і підключення до сокетів із шляхом (ABI 9).
 const FS_IOCTL_DEV: u64 = 1 << 15;
 const FS_RESOLVE_UNIX: u64 = 1 << 16;
@@ -37,8 +44,8 @@ const NET_UDP: u64 = 0b1100;
 const SCOPE_ABSTRACT_SOCKET: u64 = 1 << 0;
 const SCOPE_SIGNAL: u64 = 1 << 1;
 
-/// З цієї версії Landlock пісочниця має все, що описують [`Sandbox::ui`] і [`Sandbox::dialog`]. На старішій UI каже про
-/// це власникові (`AUDIT.md` S50).
+/// З цієї версії Landlock пісочниця має все, що описують [`Sandbox::ui`] та інші. На старішій UI
+/// каже про це власникові (`AUDIT.md` S50).
 pub const FULL_SANDBOX_ABI: u32 = 10;
 
 const CREATE_VERSION: libc::c_uint = 1 << 0;
@@ -71,11 +78,11 @@ impl Sandbox {
         let Some(abi) = landlock_abi() else {
             return Ok(Self(None));
         };
-        let ruleset = closed(abi, wayland, relaxed)?;
+        let ruleset = closed(abi, wayland, 0, if relaxed { Net::Any } else { Net::None })?;
         // Не весь `/dev`: там ще `/dev/shm` із чужими файлами, термінали й `uinput`, яким можна
         // набрати команду в сусідньому вікні.
         allow(&ruleset, Path::new("/dev/dri"), device(abi))?;
-        for node in nvidia_nodes() {
+        for node in nodes("nvidia") {
             allow(&ruleset, &node, device(abi))?;
         }
         if relaxed {
@@ -94,7 +101,65 @@ impl Sandbox {
         let Some(abi) = landlock_abi() else {
             return Ok(Self(None));
         };
-        Ok(Self(Some(closed(abi, Some(bus), false)?)))
+        Ok(Self(Some(closed(abi, Some(bus), 0, Net::None)?)))
+    }
+
+    /// Для рушія дзвінків `program`: лише UDP. Бібліотека рушія лежить поруч із ним.
+    ///
+    /// # Errors
+    /// Як у [`Self::ui`].
+    pub fn engine(program: &Path) -> Result<Self, SpawnError> {
+        let beside = program.parent().unwrap_or(program);
+        Self::blind(None, Net::Udp, |ruleset| allow(ruleset, beside, READ))
+    }
+
+    /// Для посередника звуку: сокет PipeWire `server` і програма `player`, яка ним говорить. Мережі
+    /// немає. Чого це не закриває: через сокет PipeWire видно звук усіх програм, тож байтів
+    /// співрозмовника цей процес не розбирає — лише переносить готовий звук.
+    ///
+    /// # Errors
+    /// Як у [`Self::ui`].
+    pub fn sound(server: &Path, player: &Path) -> Result<Self, SpawnError> {
+        Self::blind(Some(server), Net::None, |ruleset| {
+            allow(ruleset, player, READ & !FS_READ_DIR)?;
+            // Налаштування PipeWire; власні з домівки не беремо.
+            allow(ruleset, Path::new("/etc/pipewire"), READ)
+        })
+    }
+
+    /// Для посередника камери: лише вузли `/dev/video*`.
+    ///
+    /// # Errors
+    /// Як у [`Self::ui`].
+    pub fn camera() -> Result<Self, SpawnError> {
+        Self::blind(None, Net::None, |ruleset| {
+            let abi = landlock_abi().unwrap_or(1);
+            for node in nodes("video") {
+                allow(ruleset, &node, FS_READ_FILE | device(abi))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Не читає нічого, крім системних бібліотек, самої себе й того, що додасть `more`.
+    fn blind(
+        socket: Option<&Path>,
+        net: Net,
+        more: impl FnOnce(&OwnedFd) -> Result<(), SpawnError>,
+    ) -> Result<Self, SpawnError> {
+        let Some(abi) = landlock_abi() else {
+            return Ok(Self(None));
+        };
+        let ruleset = closed(abi, socket, READ, net)?;
+        // `/proc/self/exe` тут — ядро: посередники запускаються з його ж файла.
+        allow(&ruleset, Path::new("/proc/self/exe"), READ & !FS_READ_DIR)?;
+        for path in ["/usr/lib", "/usr/lib64", "/usr/share/pipewire"] {
+            allow(&ruleset, Path::new(path), READ)?;
+        }
+        allow(&ruleset, Path::new("/etc/ld.so.cache"), FS_READ_FILE)?;
+        allow(&ruleset, Path::new("/dev/null"), FS_READ_FILE | device(abi))?;
+        more(&ruleset)?;
+        Ok(Self(Some(ruleset)))
     }
 
     pub(crate) fn as_raw(&self) -> Option<RawFd> {
@@ -115,19 +180,37 @@ const fn device(abi: u32) -> u64 {
     FS_WRITE_FILE | since(5, abi, FS_IOCTL_DEV)
 }
 
-/// Набір, за яким можна лише писати в `/dev/null` і підключитись до `socket`. `relaxed` — ще й
-/// мережа й абстрактні сокети.
-fn closed(abi: u32, socket: Option<&Path>, relaxed: bool) -> Result<OwnedFd, SpawnError> {
+/// Яка мережа лишається.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Net {
+    None,
+    Udp,
+    /// Усе, і абстрактні сокети теж.
+    Any,
+}
+
+/// Читати й запускати.
+const READ: u64 = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR;
+
+/// Набір, за яким можна лише писати в `/dev/null` і підключитись до `socket`. `read` — які з прав на
+/// читання теж заборонити.
+fn closed(abi: u32, socket: Option<&Path>, read: u64, net: Net) -> Result<OwnedFd, SpawnError> {
     let resolve = since(9, abi, FS_RESOLVE_UNIX);
     let mut scoped = since(6, abi, SCOPE_SIGNAL);
-    let mut net = 0;
-    if !relaxed {
+    if net != Net::Any {
         scoped |= since(6, abi, SCOPE_ABSTRACT_SOCKET);
-        net = since(4, abi, NET_TCP) | since(FULL_SANDBOX_ABI, abi, NET_UDP);
     }
+    let (tcp, udp) = (
+        since(4, abi, NET_TCP),
+        since(FULL_SANDBOX_ABI, abi, NET_UDP),
+    );
     let ruleset = create(&RulesetAttr {
-        handled_access_fs: write(abi) | device(abi) | resolve,
-        handled_access_net: net,
+        handled_access_fs: write(abi) | device(abi) | resolve | read,
+        handled_access_net: match net {
+            Net::None => tcp | udp,
+            Net::Udp => tcp,
+            Net::Any => 0,
+        },
         scoped,
     })?;
     allow(&ruleset, Path::new("/dev/null"), device(abi))?;
@@ -147,8 +230,9 @@ pub fn wayland_socket() -> Option<PathBuf> {
     Some(base.join(display)).filter(|path| path.is_absolute())
 }
 
-/// Драйвер NVIDIA працює не через `/dev/dri`, а через власні вузли: `nvidia0`, `nvidiactl` тощо.
-fn nvidia_nodes() -> Vec<PathBuf> {
+/// Вузли пристроїв із таким початком імені. Драйвер NVIDIA працює не через `/dev/dri`, а через
+/// власні: `nvidia0`, `nvidiactl` тощо; камери — `video0` і далі.
+fn nodes(prefix: &str) -> Vec<PathBuf> {
     let Ok(nodes) = std::fs::read_dir("/dev") else {
         return Vec::new();
     };
@@ -156,9 +240,16 @@ fn nvidia_nodes() -> Vec<PathBuf> {
         .filter_map(|node| Some(node.ok()?.path()))
         .filter(|path| {
             let name = path.file_name().and_then(|name| name.to_str());
-            name.is_some_and(|name| name.starts_with("nvidia"))
+            name.is_some_and(|name| name.starts_with(prefix))
         })
         .collect()
+}
+
+/// Сокет PipeWire, як його шукає його бібліотека; `None` — сеансу немає.
+#[must_use]
+pub fn pipewire_socket() -> Option<PathBuf> {
+    let base = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    Some(base.join("pipewire-0")).filter(|path| path.is_absolute())
 }
 
 /// Версія Landlock у ядрі ОС; `None` — немає чи вимкнено при завантаженні.

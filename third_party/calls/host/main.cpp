@@ -1,8 +1,8 @@
 // kilogram-call — процес рушія одного дзвінка.
 //
-// Дескриптори від ядра: 3 — канал керування, 4 — кільце мікрофона, 5 — динаміка, 6 — камери
-// (може бути закритий), 7 — екрана. Кадри каналу — як у kg-ipc: довжина u32 LE, вид u16 LE, тіло.
-// Канал закрився чи прийшло щось незрозуміле — процес завершується.
+// Дескриптори від ядра — за номерами в змінних середовища: канал керування й кільця. Кільця камери
+// може не бути. Кадри каналу — як у kg-ipc: довжина u32 LE, вид u16 LE, тіло. Канал закрився чи
+// прийшло щось незрозуміле — процес завершується.
 #include <fcntl.h>
 #include <sys/prctl.h>
 #include <linux/filter.h>
@@ -14,6 +14,7 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -23,11 +24,18 @@
 
 namespace {
 
-constexpr int kControl = 3;
-constexpr int kMicrophone = 4;
-constexpr int kSpeaker = 5;
-constexpr int kCamera = 6;
-constexpr int kScreen = 7;
+// Номер відкритого дескриптора зі змінної; -1 — ядро його не дало.
+int Given(const char *name) {
+    const char *text = getenv(name);
+    const int fd = text ? atoi(text) : -1;
+    return fd > 2 && fcntl(fd, F_GETFD) >= 0 ? fd : -1;
+}
+
+const int kControl = Given("KG_IPC_FD");
+const int kMicrophone = Given("KG_MICROPHONE_FD");
+const int kSpeaker = Given("KG_SPEAKER_FD");
+const int kCamera = Given("KG_CAMERA_FD");
+const int kScreen = Given("KG_SCREEN_FD");
 
 constexpr size_t kMaxBody = 64 * 1024;
 
@@ -165,7 +173,7 @@ kg_call *Start(const std::vector<uint8_t> &body) {
         .camera_on = uint8_t(flags >> 3 & 1),
         .microphone_fd = kMicrophone,
         .speaker_fd = kSpeaker,
-        .camera_fd = fcntl(kCamera, F_GETFD) < 0 ? -1 : kCamera,
+        .camera_fd = kCamera,
         .screen_fd = kScreen,
         .context = nullptr,
         .on_signaling = [](void *, const uint8_t *data,

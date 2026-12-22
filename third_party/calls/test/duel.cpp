@@ -237,9 +237,12 @@ void Spawn(Side &side, const char *engine, const char *trace) {
     if (side.pid < 0) Fail("fork");
     if (side.pid == 0) {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
-        // Спершу геть від номерів 3..7, інакше dup2 затер би ще не перенесений дескриптор.
-        for (int &fd : fds) fd = fcntl(fd, F_DUPFD_CLOEXEC, 100);
-        for (size_t i = 0; i < fds.size(); ++i) dup2(fds[i], int(3 + i));
+        constexpr std::array names{"KG_IPC_FD", "KG_MICROPHONE_FD", "KG_SPEAKER_FD", "KG_CAMERA_FD",
+                                   "KG_SCREEN_FD"};
+        for (size_t i = 0; i < fds.size(); ++i) {
+            fcntl(fds[i], F_SETFD, 0);
+            setenv(names[i], std::to_string(fds[i]).c_str(), 1);
+        }
         if (trace) {
             const std::string out = std::string(trace) + "/" + side.name + ".strace";
             execlp("strace", "strace", "-f", "-qq", "-s", "128", "-o", out.c_str(), "--", engine, nullptr);
