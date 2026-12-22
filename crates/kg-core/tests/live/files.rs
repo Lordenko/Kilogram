@@ -6,7 +6,9 @@
 use kg_platform_linux::dbus::wire::{Message, Value};
 
 use super::chats::{PERSON, Server, message, next_message, open_chat, wait_chats};
-use super::fake_portal::{Bus as SessionBus, FakePortal, Script, chosen, handle_of, option};
+use super::fake_portal::{
+    Bus as SessionBus, FakePortal, Script, addressed, chosen, handle_of, option,
+};
 use super::*;
 
 const MIB: usize = 1 << 20;
@@ -227,8 +229,9 @@ fn not_picking(world: &mut World, bus: &SessionBus, session: &mut Stub) {
         world.portal.stop();
         world.portal = FakePortal::start(&bus.socket, script);
         session.say("pick");
-        world.portal.call();
-        world.portal.emit(chosen(OLD, &["file:///nowhere"]));
+        let call = world.portal.call();
+        let answer = addressed(&call, chosen(OLD, &["file:///nowhere"]));
+        world.portal.emit(answer);
         let line = session.wait_for(&["picked ", "not-picked "], LIMIT);
         assert_eq!(line, format!("not-picked {why}"));
     }

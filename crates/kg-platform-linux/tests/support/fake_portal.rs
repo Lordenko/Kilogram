@@ -174,6 +174,14 @@ pub fn response(handle: &str, code: u32, uris: &[&str]) -> Message {
     Message::signal(handle, REQUEST, "Response", vec![Value::U32(code), results])
 }
 
+/// Лише тому, хто просив: так сигнал доходить і до того, хто ще не підписався на шлях, про який
+/// дізнався з відповіді. Інакше тест залежав би від того, хто встигне першим.
+pub fn addressed(call: &Message, mut signal: Message) -> Message {
+    let to = Value::Str(call.sender().unwrap().into());
+    signal.fields.push((field::DESTINATION, to));
+    signal
+}
+
 pub fn chosen(handle: &str, uris: &[&str]) -> Message {
     response(handle, 0, uris)
 }

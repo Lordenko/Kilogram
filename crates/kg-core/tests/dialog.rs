@@ -30,7 +30,8 @@ mod linux {
     use rustix::process::{Pid, Signal, kill_process};
 
     use super::fake_portal::{
-        Bus, FakePortal, REQUEST, STEP, Script, chosen, handle_of, option, response, wait_readable,
+        Bus, FakePortal, REQUEST, STEP, Script, addressed, chosen, handle_of, option, response,
+        wait_readable,
     };
 
     const KILOGRAM: &str = env!("CARGO_BIN_EXE_kilogram");
@@ -136,8 +137,8 @@ mod linux {
         ] {
             let portal = FakePortal::start(&bus.socket, script);
             let core = Core::start(&bus, None);
-            portal.call();
-            portal.emit(chosen(OTHER, &["file:///old"]));
+            let call = portal.call();
+            portal.emit(addressed(&call, chosen(OTHER, &["file:///old"])));
             core.ends(path);
         }
     }

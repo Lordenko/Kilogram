@@ -22,8 +22,8 @@ mod portal {
     use kg_platform_linux::{FileChoice, FileDialog, FileRequest, PortalError, SYSTEM_BUS};
 
     use super::fake_portal::{
-        Bus, FakePortal, PORTAL, REQUEST, STEP, Script, chosen, handle_of, option, own_portal_name,
-        response, serve, wait_readable,
+        Bus, FakePortal, PORTAL, REQUEST, STEP, Script, addressed, chosen, handle_of, option,
+        own_portal_name, response, serve, wait_readable,
     };
 
     const OPEN: FileRequest<'_> = FileRequest::Open { title: "Файл" };
@@ -115,7 +115,7 @@ mod portal {
         let bus = Bus::start("portal-handle");
         let portal = FakePortal::start(&bus.socket, Script::Handle(OTHER));
         let mut d = FileDialog::open_at(&bus.socket, &OPEN).unwrap();
-        portal.emit(chosen(OTHER, &["file:///old"]));
+        portal.emit(addressed(&portal.call(), chosen(OTHER, &["file:///old"])));
         assert_eq!(
             finish(&mut d).unwrap(),
             FileChoice::Chosen(PathBuf::from("/old"))
