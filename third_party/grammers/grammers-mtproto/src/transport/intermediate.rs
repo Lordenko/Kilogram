@@ -58,22 +58,22 @@ impl Transport for Intermediate {
             return Err(Error::MissingBytes);
         }
 
-        let len = i32::from_le_bytes(buffer[0..4].try_into().unwrap());
-        if (buffer.len() as i32) < len {
+        let got = i32::from_le_bytes(buffer[0..4].try_into().unwrap());
+        let len = match usize::try_from(got) {
+            Ok(len) if len >= 4 => len,
+            _ => return Err(Error::BadLen { got }),
+        };
+        // Разом із заголовком: інакше пакет, якому бракує останніх 1–4 байтів, вважався б цілим.
+        if buffer.len() - 4 < len {
             return Err(Error::MissingBytes);
         }
 
-        if len <= 4 {
-            if len >= 4 {
-                let data = i32::from_le_bytes(buffer[4..8].try_into().unwrap());
-                return Err(Error::BadStatus {
-                    status: (-data) as u32,
-                });
-            }
-            return Err(Error::BadLen { got: len });
+        if len == 4 {
+            let data = i32::from_le_bytes(buffer[4..8].try_into().unwrap());
+            return Err(Error::BadStatus {
+                status: data.unsigned_abs(),
+            });
         }
-
-        let len = len as usize;
 
         Ok(UnpackedOffset {
             data_range: 4..4 + len,
@@ -141,6 +141,46 @@ mod tests {
         let n = 4; // init bytes
         let offset = transport.unpack(&mut buffer[n..]).unwrap();
         assert_eq!(&buffer[n..][offset.data_range], &orig[..]);
+    }
+
+    /// TCP ріже потік будь-де, зокрема й перед останніми байтами пакета.
+    #[test]
+    fn unpack_any_prefix() {
+        for n in [4, 8, 128] {
+            let mut whole = (n as i32).to_le_bytes().to_vec();
+            whole.resize(4 + n, 0xff);
+            for cut in 0..whole.len() {
+                let mut part = whole[..cut].to_vec();
+                assert_eq!(
+                    Intermediate::new().unpack(&mut part),
+                    Err(Error::MissingBytes),
+                    "{cut} of {}",
+                    whole.len()
+                );
+            }
+            assert_ne!(
+                Intermediate::new().unpack(&mut whole),
+                Err(Error::MissingBytes)
+            );
+        }
+    }
+
+    #[test]
+    fn unpack_bad_len() {
+        for got in [i32::MIN, -1, 0, 3] {
+            let mut buffer = got.to_le_bytes().to_vec();
+            buffer.extend([0; 8]);
+            assert_eq!(
+                Intermediate::new().unpack(&mut buffer),
+                Err(Error::BadLen { got })
+            );
+        }
+        let mut buffer = 4_i32.to_le_bytes().to_vec();
+        buffer.extend(i32::MIN.to_le_bytes());
+        assert_eq!(
+            Intermediate::new().unpack(&mut buffer),
+            Err(Error::BadStatus { status: 1 << 31 })
+        );
     }
 
     #[test]

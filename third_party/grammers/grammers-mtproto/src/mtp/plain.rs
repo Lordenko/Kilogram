@@ -105,16 +105,18 @@ impl Mtp for Plain {
         if len <= 0 {
             return Err(DeserializeError::NegativeMessageLength { got: len });
         }
-        if (20 + len) as usize > payload.len() {
+        // Заголовок щойно прочитано, тож у пакеті щонайменше 20 байтів.
+        let rest = &payload[20..];
+        let Some(body) = rest.get(..len as usize) else {
             return Err(DeserializeError::TooLongMessageLength {
                 got: len as usize,
-                max_length: payload.len() - 20,
+                max_length: rest.len(),
             });
-        }
+        };
 
         Ok(vec![Deserialization::RpcResult(RpcResult {
             msg_id: MsgId(0),
-            body: payload[20..20 + len as usize].into(),
+            body: body.into(),
         })])
     }
 }

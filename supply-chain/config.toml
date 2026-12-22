@@ -19,6 +19,34 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
+[policy.grammers-crypto]
+audit-as-crates-io = false
+notes = "Наш форк (third_party/grammers), рев'ю — в наших PR"
+
+[policy.grammers-mtproto]
+audit-as-crates-io = false
+notes = "Наш форк (third_party/grammers), рев'ю — в наших PR"
+
+[policy.grammers-mtsender]
+audit-as-crates-io = false
+notes = "Наш форк (third_party/grammers), рев'ю — в наших PR"
+
+[policy.grammers-session]
+audit-as-crates-io = false
+notes = "Наш форк (third_party/grammers), рев'ю — в наших PR"
+
+[policy.grammers-tl-gen]
+audit-as-crates-io = false
+notes = "Наш форк (third_party/grammers), рев'ю — в наших PR"
+
+[policy.grammers-tl-parser]
+audit-as-crates-io = false
+notes = "Наш форк (third_party/grammers), рев'ю — в наших PR"
+
+[policy.grammers-tl-types]
+audit-as-crates-io = false
+notes = "Наш форк (third_party/grammers), рев'ю — в наших PR"
+
 [[exemptions.allo-isolate]]
 version = "0.1.27"
 criteria = "safe-to-deploy"
@@ -33,6 +61,11 @@ notes = "Build.rs мосту: назва цілі збірки. Міст FRB, л
 version = "1.25.2"
 criteria = "safe-to-deploy"
 notes = "Перетворення буферів мосту. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
+
+[[exemptions.crypto-primes]]
+version = "0.7.2"
+criteria = "safe-to-deploy"
+notes = "Простота незнайомого dh_prime (форк grammers); без unsafe, вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.dart-sys]]
 version = "4.1.5"
@@ -112,4 +145,4 @@ notes = "Build.rs generic-array: версія rustc. Міст FRB, лише в U
 [[exemptions.windows-sys]]
 version = "0.61.2"
 criteria = "safe-to-deploy"
-notes = "Лише target_os = windows (через rustix і errno), а rustix у нас лише під cfg(target_os = linux): на наших цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26"
+notes = "Лише target_os = windows: через tokio, mio і socket2 (форк grammers), rustix і errno. Збірки для Windows ще немає (фаза 5). Борг AUDIT.md D26"

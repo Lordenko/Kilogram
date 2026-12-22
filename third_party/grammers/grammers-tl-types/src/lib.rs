@@ -67,7 +67,6 @@
 //! * `tl-mtproto`: generates code for the `mtproto.tl`.
 //!   Only useful for low-level libraries.
 //!
-//! * `impl-serde`: generates code for serde support
 
 #![deny(unsafe_code)]
 
@@ -77,8 +76,6 @@ pub mod serialize;
 
 pub use deserialize::{Cursor, Deserializable};
 pub use generated::{LAYER, enums, functions, name_for_id, types};
-#[cfg(feature = "impl-serde")]
-use serde_derive::{Deserialize, Serialize};
 pub use serialize::Serializable;
 
 /// Bare vector type (`vector` as opposed to the type `Vector`).
@@ -86,7 +83,6 @@ pub use serialize::Serializable;
 /// Because it is much less common, instead of creating a enum
 /// for `Vector` wrapping `vector` as Rust's `Vec` (as we would
 /// do with auto-generated code), a new-type for `vector` is used instead.
-#[cfg_attr(feature = "impl-serde", derive(Serialize, Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct RawVec<T>(pub Vec<T>);
 
@@ -94,9 +90,8 @@ pub struct RawVec<T>(pub Vec<T>);
 ///
 /// Used by functions returning generic objects which pass
 /// the underlying result without any modification or interpretation.
-#[cfg_attr(feature = "impl-serde", derive(Serialize, Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
-pub struct Blob(#[cfg_attr(feature = "impl-serde", serde(with = "serde_bytes"))] pub Vec<u8>);
+pub struct Blob(pub Vec<u8>);
 
 impl From<Vec<u8>> for Blob {
     fn from(value: Vec<u8>) -> Self {

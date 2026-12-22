@@ -10,15 +10,9 @@ mod tcp;
 
 pub use tcp::NetStream;
 
-/// Represents a socket address which may be proxied.
+/// Represents the way to reach a server. Проксі (SOCKS5, MTProxy) — фаза 3.
 #[derive(Debug, Clone)]
 pub enum ServerAddr {
-    /// Socket address whose connection should be proxied.
-    #[cfg(feature = "proxy")]
-    Proxied {
-        address: std::net::SocketAddr,
-        proxy: String,
-    },
-    /// Proxy address for direct connection.
+    /// Socket address for direct connection.
     Tcp { address: std::net::SocketAddr },
 }

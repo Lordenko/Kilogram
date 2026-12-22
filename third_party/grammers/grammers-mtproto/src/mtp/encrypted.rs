@@ -6,6 +6,8 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::mem;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,6 +18,7 @@ use tracing::info;
 use super::{
     Deserialization, DeserializationFailure, DeserializeError, Mtp, RpcResult, RpcResultError,
 };
+use crate::pfs::{self, Binding};
 use crate::utils::StackBuffer;
 use crate::{DequeBuffer, MsgId, manual_tl};
 
@@ -29,6 +32,25 @@ const NUM_FUTURE_SALTS: i32 = 64;
 ///
 /// Used to prevent small fluctuations in the system clock.
 const SALT_USE_DELAY: i32 = 60;
+
+/// Наскільки `msg_id` сервера може відставати від його часу й випереджати його, у секундах
+/// (<https://core.telegram.org/mtproto/security_guidelines#checking-msg-id>).
+const MSG_ID_PAST: i64 = 300;
+const MSG_ID_FUTURE: i64 = 30;
+
+/// Скільки останніх `msg_id` пам'ятати, щоб помітити повтор.
+const SEEN_MSG_IDS: usize = 1024;
+
+/// Межі padding у MTProto 2.0, у байтах.
+const PADDING: std::ops::RangeInclusive<usize> = 12..=1024;
+
+/// У що вже загорнуте повідомлення. Кожна обгортка — не більше разу: інакше глибину рекурсії
+/// обирав би той, хто шле.
+#[derive(Clone, Copy, Default)]
+struct Wrapped {
+    container: bool,
+    gzip: bool,
+}
 
 static UPDATE_IDS: [u32; 9] = [
     tl::types::UpdateShortMessage::CONSTRUCTOR_ID,
@@ -48,6 +70,7 @@ static UPDATE_IDS: [u32; 9] = [
 pub struct Builder {
     time_offset: i32,
     first_salt: i64,
+    session_id: Option<i64>,
     compression_threshold: Option<usize>,
 }
 
@@ -102,6 +125,12 @@ pub struct Encrypted {
 
     /// How many messages are there in the buffer.
     msg_count: usize,
+
+    /// Чи відомий час сервера: доки ні, його дає перше ж повідомлення нашої сесії.
+    time_known: bool,
+
+    /// Останні отримані `msg_id` (захист від повтору).
+    seen: BTreeSet<i64>,
 }
 
 impl Builder {
@@ -116,6 +145,12 @@ impl Builder {
         self
     }
 
+    /// Наперед обрана сесія — та, для якої підписано [`Binding`]; без неї сесія випадкова.
+    pub fn session_id(mut self, session_id: i64) -> Self {
+        self.session_id = Some(session_id);
+        self
+    }
+
     /// Configures the compression threshold for outgoing messages.
     pub fn compression_threshold(mut self, threshold: Option<usize>) -> Self {
         self.compression_threshold = threshold;
@@ -124,9 +159,9 @@ impl Builder {
 
     /// Finishes the builder and returns the `MTProto` instance with all
     /// the configuration changes applied.
-    pub fn finish(self, auth_key: [u8; 256]) -> Encrypted {
+    pub fn finish(self, auth_key: AuthKey) -> Encrypted {
         Encrypted {
-            auth_key: AuthKey::from_bytes(auth_key),
+            auth_key,
             time_offset: self.time_offset,
             salts: vec![tl::types::FutureSalt {
                 valid_since: 0,
@@ -135,17 +170,15 @@ impl Builder {
             }],
             start_salt_time: None,
             salt_request_msg_id: None,
-            session_id: {
-                let mut buffer = [0u8; 8];
-                getrandom::fill(&mut buffer).expect("failed to generate a secure session_id");
-                i64::from_le_bytes(buffer)
-            },
+            session_id: self.session_id.unwrap_or_else(pfs::random_i64),
             sequence: 0,
             last_msg_id: 0,
             pending_ack: vec![],
             compression_threshold: self.compression_threshold,
             deserialization: Vec::new(),
             msg_count: 0,
+            time_known: false,
+            seen: BTreeSet::new(),
         }
     }
 }
@@ -157,12 +190,60 @@ impl Encrypted {
             time_offset: 0,
             compression_threshold: crate::DEFAULT_COMPRESSION_THRESHOLD,
             first_salt: 0,
+            session_id: None,
         }
     }
 
     /// The Authorization Key used for encryption and decryption.
-    pub fn auth_key(&self) -> [u8; 256] {
-        self.auth_key.to_bytes()
+    pub fn auth_key(&self) -> &AuthKey {
+        &self.auth_key
+    }
+
+    /// Різниця з часом сервера, у секундах.
+    pub fn time_offset(&self) -> i32 {
+        self.time_offset
+    }
+
+    /// Сіль, що діє зараз.
+    pub fn salt(&self) -> i64 {
+        self.get_current_salt()
+    }
+
+    /// Кладе в чергу прив'язку цього тимчасового ключа до постійного. Доки сервер не відповів
+    /// `boolTrue`, запити API він відхиляє.
+    ///
+    /// `None` — у буфері вже щось є: `msg_id` прив'язки мусить збігатись із підписаним, тож іде
+    /// вона окремо, а не в контейнері.
+    pub fn push_bind(
+        &mut self,
+        buffer: &mut DequeBuffer<u8>,
+        permanent: &AuthKey,
+        expires_at: i32,
+    ) -> Option<MsgId> {
+        let msg_id = self.get_new_msg_id();
+        let binding = Binding::sign(
+            permanent,
+            &self.auth_key,
+            self.session_id,
+            msg_id,
+            expires_at,
+        );
+        self.push_binding(buffer, &binding)
+    }
+
+    /// Те саме з прив'язкою, підписаною наперед ([`Binding::sign`]). `None` — ще й коли її
+    /// підписано для іншої сесії.
+    pub fn push_binding(
+        &mut self,
+        buffer: &mut DequeBuffer<u8>,
+        binding: &Binding,
+    ) -> Option<MsgId> {
+        if self.msg_count != 0 || binding.session_id != self.session_id {
+            return None;
+        }
+        self.last_msg_id = self.last_msg_id.max(binding.msg_id);
+        self.serialize_msg(buffer, binding.msg_id, &binding.request, true);
+        Some(MsgId(binding.msg_id))
     }
 
     /// Correct our time offset based on a known valid message ID.
@@ -173,7 +254,41 @@ impl Encrypted {
             .as_secs() as i32;
 
         let correct = (msg_id >> 32) as i32;
-        self.time_offset = correct - now;
+        self.time_offset = correct.wrapping_sub(now);
+        self.time_known = true;
+    }
+
+    /// Чи свіже зовнішнє повідомлення. Перше в сесії задає час сервера: `session_id` випадковий
+    /// і щойно створений, тож повтором з іншої сесії воно бути не може, а годинник пристрою
+    /// може й брехати.
+    fn check_msg_time(&mut self, msg_id: i64) -> Result<(), DeserializeError> {
+        if !self.time_known {
+            self.correct_time_offset(msg_id);
+            return Ok(());
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+            + i64::from(self.time_offset);
+        let sent = msg_id >> 32;
+        if (now - MSG_ID_PAST..=now + MSG_ID_FUTURE).contains(&sent) {
+            Ok(())
+        } else {
+            Err(DeserializeError::BadMessageId { got: msg_id })
+        }
+    }
+
+    /// Запам'ятовує `msg_id`; `false` — уже був або старший за все, що пам'ятаємо.
+    fn is_new(&mut self, msg_id: i64) -> bool {
+        let full = self.seen.len() >= SEEN_MSG_IDS;
+        if full && self.seen.first().is_some_and(|oldest| msg_id < *oldest) {
+            return false;
+        }
+        let new = self.seen.insert(msg_id);
+        if new && full {
+            self.seen.pop_first();
+        }
+        new
     }
 
     /// Generates a new unique message ID based on the current
@@ -183,7 +298,7 @@ impl Encrypted {
             .duration_since(UNIX_EPOCH)
             .expect("system time is before epoch");
 
-        let seconds = (now.as_secs() as i32 + self.time_offset) as u64;
+        let seconds = (now.as_secs() as i32).wrapping_add(self.time_offset) as u64;
         let nanoseconds = now.subsec_nanos() as u64;
         let mut new_msg_id = ((seconds << 32) | (nanoseconds << 2)) as i64;
 
@@ -229,7 +344,17 @@ impl Encrypted {
 
         // Within bounds; add it.
         let msg_id = self.get_new_msg_id();
+        self.serialize_msg(buffer, msg_id, body, content_related);
+        Some(MsgId(msg_id))
+    }
 
+    fn serialize_msg(
+        &mut self,
+        buffer: &mut DequeBuffer<u8>,
+        msg_id: i64,
+        body: &[u8],
+        content_related: bool,
+    ) {
         let sink = &mut |bytes: &[u8]| buffer.extend_back(bytes);
         msg_id.serialize(sink);
         self.get_seq_no(content_related).serialize(sink);
@@ -237,7 +362,6 @@ impl Encrypted {
         buffer.extend_back(body);
 
         self.msg_count += 1;
-        Some(MsgId(msg_id))
     }
 
     fn get_current_salt(&self) -> i64 {
@@ -304,11 +428,33 @@ impl Encrypted {
         self.msg_count = 0;
     }
 
-    fn process_message(&mut self, message: manual_tl::Message) -> Result<(), DeserializeError> {
+    fn process_message(
+        &mut self,
+        message: manual_tl::Message,
+        wrapped: Wrapped,
+    ) -> Result<(), DeserializeError> {
+        // Від сервера `msg_id` завжди непарний: парний — це наше ж повідомлення, повернуте нам.
+        if message.msg_id <= 0 || message.msg_id % 2 != 1 {
+            return Err(DeserializeError::BadMessageId {
+                got: message.msg_id,
+            });
+        }
         if message.requires_ack() {
             self.pending_ack.push(message.msg_id);
         }
+        // Повтор підтверджуємо, але не обробляємо: сервер шле його, коли не дочекався нашого
+        // підтвердження.
+        if !self.is_new(message.msg_id) {
+            return Ok(());
+        }
+        self.dispatch(message, wrapped)
+    }
 
+    fn dispatch(
+        &mut self,
+        message: manual_tl::Message,
+        wrapped: Wrapped,
+    ) -> Result<(), DeserializeError> {
         // Handle all the possible Service Messages:
         // * https://core.telegram.org/mtproto/service_messages
         // * https://core.telegram.org/mtproto/service_messages_about_messages
@@ -352,11 +498,11 @@ impl Encrypted {
                 self.handle_new_session_created(message)
             }
             // Containers (Simple Container)
-            manual_tl::MessageContainer::CONSTRUCTOR_ID => self.handle_container(message),
+            manual_tl::MessageContainer::CONSTRUCTOR_ID => self.handle_container(message, wrapped),
             // Message Copies
             manual_tl::MessageCopy::CONSTRUCTOR_ID => self.handle_msg_copy(message),
             // Packed Object
-            manual_tl::GzipPacked::CONSTRUCTOR_ID => self.handle_gzip_packed(message),
+            manual_tl::GzipPacked::CONSTRUCTOR_ID => self.handle_gzip_packed(message, wrapped),
             // HTTP Wait/Long Poll
             tl::types::HttpWait::CONSTRUCTOR_ID => self.handle_http_wait(message),
             _ => self.handle_update(message),
@@ -917,14 +1063,14 @@ impl Encrypted {
 
         self.start_salt_time = Some((salts.now, Instant::now()));
         self.salts = salts.salts.0;
-        self.salts.sort_by_key(|salt| -salt.valid_since);
+        self.salts.sort_by_key(|salt| Reverse(salt.valid_since));
         info!("got {} future salts", self.salts.len());
 
         Ok(())
     }
 
     fn handle_future_salt(&mut self, _message: manual_tl::Message) -> Result<(), DeserializeError> {
-        panic!("no request should trigger a `future_salt` result")
+        Err(DeserializeError::UnexpectedMessage)
     }
 
     /// **[Ping Messages (PING/PONG)]**
@@ -1076,10 +1222,21 @@ impl Encrypted {
     ///
     /// [Containers]: https://core.telegram.org/mtproto/service_messages#containers
     /// [Simple Container]: https://core.telegram.org/mtproto/service_messages#simple-container
-    fn handle_container(&mut self, message: manual_tl::Message) -> Result<(), DeserializeError> {
+    fn handle_container(
+        &mut self,
+        message: manual_tl::Message,
+        wrapped: Wrapped,
+    ) -> Result<(), DeserializeError> {
+        if wrapped.container {
+            return Err(DeserializeError::UnexpectedMessage);
+        }
+        let wrapped = Wrapped {
+            container: true,
+            ..wrapped
+        };
         let container = manual_tl::MessageContainer::from_bytes(&message.body)?;
         for inner_message in container.messages {
-            self.process_message(inner_message)?;
+            self.process_message(inner_message, wrapped)?;
         }
 
         Ok(())
@@ -1106,7 +1263,7 @@ impl Encrypted {
     ///
     /// [Message Copies]: https://core.telegram.org/mtproto/service_messages#message-copies
     fn handle_msg_copy(&self, _message: manual_tl::Message) -> Result<(), DeserializeError> {
-        panic!("msg_copy should not be used")
+        Err(DeserializeError::UnexpectedMessage)
     }
 
     /// **[Packed Object]**
@@ -1125,13 +1282,26 @@ impl Encrypted {
     /// client to server.
     ///
     /// [Packed Object]: https://core.telegram.org/mtproto/service_messages#packed-object
-    fn handle_gzip_packed(&mut self, message: manual_tl::Message) -> Result<(), DeserializeError> {
-        let container = manual_tl::GzipPacked::from_bytes(&message.body)?;
-        self.process_message(manual_tl::Message {
-            body: container.decompress()?,
-            ..message
-        })
-        .map(|_| ())
+    fn handle_gzip_packed(
+        &mut self,
+        message: manual_tl::Message,
+        wrapped: Wrapped,
+    ) -> Result<(), DeserializeError> {
+        if wrapped.gzip {
+            return Err(DeserializeError::UnexpectedMessage);
+        }
+        let packed = manual_tl::GzipPacked::from_bytes(&message.body)?;
+        // Не `process_message`: `msg_id` той самий, і повтором це не є.
+        self.dispatch(
+            manual_tl::Message {
+                body: packed.decompress()?,
+                ..message
+            },
+            Wrapped {
+                gzip: true,
+                ..wrapped
+            },
+        )
     }
 
     /// **[HTTP Wait/Long Poll]**
@@ -1239,8 +1409,8 @@ impl Mtp for Encrypted {
             && self.salts.len() > 1
         {
             let salt = &self.salts[self.salts.len() - 2];
-            let now = start_secs + start_instant.elapsed().as_secs() as i32;
-            if now >= salt.valid_since + SALT_USE_DELAY {
+            let now = start_secs.saturating_add(start_instant.elapsed().as_secs() as i32);
+            if now >= salt.valid_since.saturating_add(SALT_USE_DELAY) {
                 self.salts.pop();
             }
         }
@@ -1319,13 +1489,20 @@ impl Mtp for Encrypted {
 
         let mut buffer = Cursor::from_slice(plaintext);
 
+        // Сіль захищає сервер, а не нас: звіряти її не вимагають і Security Guidelines.
         let _salt = i64::deserialize(&mut buffer)?;
         let session_id = i64::deserialize(&mut buffer)?;
         if session_id != self.session_id {
-            panic!("wrong session id");
+            return Err(DeserializeError::BadSessionId);
         }
 
-        self.process_message(manual_tl::Message::deserialize(&mut buffer)?)?;
+        let message = manual_tl::Message::deserialize(&mut buffer)?;
+        let padding = plaintext.len() - buffer.pos();
+        if !message.body.len().is_multiple_of(4) || !PADDING.contains(&padding) {
+            return Err(DeserializeError::BadPadding);
+        }
+        self.check_msg_time(message.msg_id)?;
+        self.process_message(message, Wrapped::default())?;
 
         // For simplicity, and to avoid passing too much stuff around (RPC results, updates),
         // the processing result is stored in self. After processing is done, that temporary
@@ -1350,8 +1527,8 @@ mod tests {
     const REQUEST: &[u8] = b"Hey!";
     const REQUEST_B: &[u8] = b"Bye!";
 
-    fn auth_key() -> [u8; 256] {
-        [0; 256]
+    fn auth_key() -> AuthKey {
+        AuthKey::from_bytes([0; 256])
     }
 
     fn ensure_buffer_is_message(buffer: &[u8], body: &[u8], seq_no: u8) {
@@ -1521,5 +1698,218 @@ mod tests {
             mtproto.finalize_plain(&mut buffer);
             assert!(buffer.as_ref().windows(4).any(|w| w == GZIP_PACKED_HEADER));
         }
+    }
+
+    /// Пакет сервера: шифрує так, як це робить він (x = 8), із будь-яким вмістом.
+    fn from_server(plaintext: &[u8]) -> Vec<u8> {
+        use grammers_crypto::{aes, sha256};
+        let key = auth_key();
+        let msg_key = &sha256!(&key.expose()[96..128], plaintext)[8..24];
+        let a = sha256!(msg_key, &key.expose()[8..44]);
+        let b = sha256!(&key.expose()[48..84], msg_key);
+        let aes_key = [&a[..8], &b[8..24], &a[24..]].concat();
+        let aes_iv = [&b[..8], &a[8..24], &b[24..]].concat();
+        let mut data = plaintext.to_vec();
+        aes::ige_encrypt(
+            &mut data,
+            &aes_key.try_into().unwrap(),
+            &aes_iv.try_into().unwrap(),
+        );
+        [&key.key_id()[..], msg_key, &data].concat()
+    }
+
+    /// Повідомлення сесії `mtproto` з найменшим дозволеним padding.
+    fn plaintext(mtproto: &Encrypted, msg_id: i64, body: &[u8]) -> Vec<u8> {
+        let mut plain = [0; 8].to_vec();
+        plain.extend(mtproto.session_id.to_le_bytes());
+        plain.extend(message(msg_id, body));
+        plain.resize((plain.len() + 12).next_multiple_of(16), 0);
+        plain
+    }
+
+    fn message(msg_id: i64, body: &[u8]) -> Vec<u8> {
+        let mut message = msg_id.to_le_bytes().to_vec();
+        message.extend(1_i32.to_le_bytes());
+        message.extend((body.len() as i32).to_le_bytes());
+        message.extend(body);
+        message
+    }
+
+    fn container(messages: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = MSG_CONTAINER_HEADER.to_vec();
+        body.extend((messages.len() as i32).to_le_bytes());
+        messages.iter().for_each(|m| body.extend(m));
+        body
+    }
+
+    /// `msg_id` сервера зі зсувом від його часу, у секундах.
+    fn server_id(offset: i64) -> i64 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        ((now.as_secs() as i64 + offset) << 32) | 1
+    }
+
+    fn receive(
+        mtproto: &mut Encrypted,
+        plain: &[u8],
+    ) -> Result<Vec<Deserialization>, DeserializeError> {
+        mtproto.deserialize(&mut from_server(plain))
+    }
+
+    fn updates(result: Result<Vec<Deserialization>, DeserializeError>) -> usize {
+        result.unwrap().len()
+    }
+
+    /// Не службове повідомлення: його бачать як оновлення.
+    const UPDATE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+
+    #[test]
+    fn repeated_message_is_acknowledged_but_not_processed() {
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        let id = server_id(0);
+        let plain = plaintext(&mtproto, id, &UPDATE);
+        assert_eq!(updates(receive(&mut mtproto, &plain)), 1);
+        assert_eq!(updates(receive(&mut mtproto, &plain)), 0);
+        assert_eq!(mtproto.pending_ack, [id, id]);
+        // Той самий msg_id, але вже в контейнері.
+        let again = container(&[message(id, &UPDATE), message(id + 4, &UPDATE)]);
+        let plain = plaintext(&mtproto, id + 8, &again);
+        assert_eq!(updates(receive(&mut mtproto, &plain)), 1);
+    }
+
+    #[test]
+    fn message_older_than_everything_remembered_is_a_repeat() {
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        for i in 0..SEEN_MSG_IDS as i64 {
+            assert!(mtproto.is_new(1001 + 2 * i));
+        }
+        assert!(!mtproto.is_new(999));
+        assert!(mtproto.is_new(1_000_001));
+        assert!(!mtproto.is_new(1001));
+        assert_eq!(mtproto.seen.len(), SEEN_MSG_IDS);
+    }
+
+    #[test]
+    fn message_id_must_be_odd_and_recent() {
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        let first = plaintext(&mtproto, server_id(0), &UPDATE);
+        assert_eq!(updates(receive(&mut mtproto, &first)), 1);
+        for bad in [
+            server_id(1) + 1,
+            server_id(-MSG_ID_PAST - 5),
+            server_id(MSG_ID_FUTURE + 5),
+            -1,
+        ] {
+            let plain = plaintext(&mtproto, bad, &UPDATE);
+            assert_eq!(
+                receive(&mut mtproto, &plain).unwrap_err(),
+                DeserializeError::BadMessageId { got: bad }
+            );
+        }
+        for good in [server_id(-MSG_ID_PAST + 5), server_id(MSG_ID_FUTURE - 5)] {
+            let plain = plaintext(&mtproto, good, &UPDATE);
+            assert_eq!(updates(receive(&mut mtproto, &plain)), 1);
+        }
+    }
+
+    #[test]
+    fn first_message_sets_the_clock() {
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        let day = 24 * 60 * 60;
+        let plain = plaintext(&mtproto, server_id(day), &UPDATE);
+        assert_eq!(updates(receive(&mut mtproto, &plain)), 1);
+        let plain = plaintext(&mtproto, server_id(day + 2), &UPDATE);
+        assert_eq!(updates(receive(&mut mtproto, &plain)), 1);
+        let plain = plaintext(&mtproto, server_id(0), &UPDATE);
+        assert!(receive(&mut mtproto, &plain).is_err());
+    }
+
+    #[test]
+    fn message_of_another_session_is_an_error() {
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        let mut plain = plaintext(&mtproto, server_id(0), &UPDATE);
+        plain[8] ^= 1;
+        assert_eq!(
+            receive(&mut mtproto, &plain).unwrap_err(),
+            DeserializeError::BadSessionId
+        );
+    }
+
+    #[test]
+    fn padding_and_length_are_checked() {
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        let id = server_id(0);
+        // 32 байти заголовка й 8 тіла: до межі блока лишається 8 — менше за 12.
+        let mut short = plaintext(&mtproto, id, &UPDATE);
+        short.truncate(48);
+        // Понад 1024.
+        let mut long = plaintext(&mtproto, id, &UPDATE);
+        long.resize(40 + 1032, 0);
+        // Довжина не кратна чотирьом.
+        let odd = plaintext(&mtproto, id, &UPDATE[..6]);
+        for plain in [short, long, odd] {
+            assert_eq!(
+                receive(&mut mtproto, &plain).unwrap_err(),
+                DeserializeError::BadPadding
+            );
+        }
+        // Довжина з мережі: від'ємна й більша за пакет.
+        for len in [-1, i32::MIN, i32::MAX, 4096] {
+            let mut plain = plaintext(&mtproto, id, &UPDATE);
+            plain[28..32].copy_from_slice(&i32::to_le_bytes(len));
+            assert!(receive(&mut mtproto, &plain).is_err(), "{len}");
+        }
+    }
+
+    #[test]
+    fn wrappers_do_not_nest() {
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        let id = server_id(0);
+        let gzip = |body: &[u8]| manual_tl::GzipPacked::new(body).to_bytes();
+        let nested = [
+            container(&[message(id, &container(&[message(id + 4, &UPDATE)]))]),
+            gzip(&gzip(&UPDATE)),
+        ];
+        for (i, body) in nested.iter().enumerate() {
+            let plain = plaintext(&mtproto, id + 16 * (i as i64 + 1), body);
+            assert_eq!(
+                receive(&mut mtproto, &plain).unwrap_err(),
+                DeserializeError::UnexpectedMessage
+            );
+        }
+        // По одній обгортці кожного виду — звичайна річ.
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        let body = container(&[message(id, &gzip(&UPDATE))]);
+        let plain = plaintext(&mtproto, id + 4, &body);
+        assert_eq!(updates(receive(&mut mtproto, &plain)), 1);
+    }
+
+    #[test]
+    fn messages_the_server_must_not_send_are_errors() {
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        for (i, id) in [
+            tl::types::FutureSalt::CONSTRUCTOR_ID,
+            manual_tl::MessageCopy::CONSTRUCTOR_ID,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let plain = plaintext(&mtproto, server_id(i as i64), &id.to_le_bytes());
+            assert_eq!(
+                receive(&mut mtproto, &plain).unwrap_err(),
+                DeserializeError::UnexpectedMessage
+            );
+        }
+    }
+
+    #[test]
+    fn gzip_bomb_is_refused() {
+        let max = manual_tl::GzipPacked::MAX_UNPACKED;
+        let fits = manual_tl::GzipPacked::new(&vec![0; max]);
+        assert_eq!(fits.decompress().unwrap().len(), max);
+        let bomb = manual_tl::GzipPacked::new(&vec![0; max + 1]);
+        assert_eq!(
+            bomb.decompress().unwrap_err(),
+            DeserializeError::DecompressionFailed
+        );
     }
 }

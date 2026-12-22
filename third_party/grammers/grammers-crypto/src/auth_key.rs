@@ -7,8 +7,24 @@
 // except according to those terms.
 
 use std::fmt;
+use std::sync::Arc;
+
+use zeroize::Zeroizing;
 
 use crate::sha1;
+
+/// Пам'ять, у якій лежить ключ. У ядрі Kilogram це заблокована арена (`kg-secmem`), про яку форк
+/// нічого не знає; [`AuthKey::from_bytes`] кладе ключ у купу — на мить, доки його не перенесли.
+pub trait KeyBytes: Send + Sync {
+    /// Байти ключа. Не копіювати: копію ніхто не зітре.
+    fn expose(&self) -> &[u8; 256];
+}
+
+impl KeyBytes for Zeroizing<[u8; 256]> {
+    fn expose(&self) -> &[u8; 256] {
+        self
+    }
+}
 
 /// Telegram's [Authorization Key](https://core.telegram.org/mtproto/auth_key).
 ///
@@ -16,7 +32,7 @@ use crate::sha1;
 /// because doing so relies on (de-)serializing Telegram types.
 #[derive(Clone)]
 pub struct AuthKey {
-    pub(crate) data: [u8; 256],
+    data: Arc<dyn KeyBytes>,
     aux_hash: [u8; 8],
     key_id: [u8; 8],
 }
@@ -30,7 +46,12 @@ impl PartialEq for AuthKey {
 impl AuthKey {
     /// Creates a new authorization key from the given binary data.
     pub fn from_bytes(data: [u8; 256]) -> Self {
-        let sha = sha1!(&data);
+        Self::new(Arc::new(Zeroizing::new(data)))
+    }
+
+    /// Ключ, що вже лежить у пам'яті викликача.
+    pub fn new(data: Arc<dyn KeyBytes>) -> Self {
+        let sha = sha1!(data.expose());
         let aux_hash = {
             let mut buffer = [0; 8];
             buffer.copy_from_slice(&sha[0..8]);
@@ -49,10 +70,9 @@ impl AuthKey {
         }
     }
 
-    /// Converts the authorization key to a sequence of bytes, which can
-    /// be loaded back later.
-    pub fn to_bytes(&self) -> [u8; 256] {
-        self.data
+    /// Байти ключа — на місці, без копії.
+    pub fn expose(&self) -> &[u8; 256] {
+        self.data.expose()
     }
 
     /// Calculates the new nonce hash based on the current attributes.

@@ -243,7 +243,7 @@
 | `crates/kg-vault` | `Vault<H: Host>`: створення, перевірка пароля (`check`) і відкриття профілю (`open`), зміна пароля, стирання після N невдач, `Throttle`; `Unlocked` — база, ключі, простори плагінів, `lock`; пароль — `Password` і `NewPassword`; `LinuxHost` поверх `DataDir`. Резервний профіль, паролі-примуси й примус, приховані, `erase_all` за порядком інваріанта 5; `Machine` (`machine.rs`) — події → дії блокування, режими, паніка. Без мережі й tokio | ні |
 | `crates/kg-platform` | Трейти й типи: апаратний ключ, тригери блокування (`LockTrigger`), прапорці ОС, сповіщення, пісочниця процесу | ні |
 | `crates/kg-platform-linux`, `-android`, `-windows` | Реалізації: Linux — `PR_SET_DUMPABLE` і `RLIMIT_CORE`, каталог даних, статус встановлення, `socketpair` і запуск UI, вхід дочірнього процесу, сигнали через `signalfd`, `execve` себе (`rustix`, `libc` — для того, чого в ньому немає), клієнт D-Bus і монітор logind, монітор екрана блокування Hyprland, помічений сон, паніка іншому процесу, TPM2 (D17), seccomp і Landlock; Keystore через JNI; NCrypt і Platform Crypto Provider; AppContainer | так |
-| `third_party/grammers/` | Форк grammers (крейти `grammers-*`) без фіч `fs` і `sqlite-storage` | за upstream, аудит — наш |
+| `third_party/grammers/` | Форк grammers (крейти `grammers-*`): обмін ключами, сесія MTProto, одне з'єднання, типи TL. Без клієнта, пулу з'єднань і сховищ | немає, аудит — наш |
 | `crates/kg-core` | Клієнт: `Session` поверх `kg-store`, оновлення, кеш, чати, секретні чати, спільний DH, стан блокування, пуші; головний цикл процесу ядра. Поки є лише процес: бінарник `kilogram` (`process`, `daemon`, `keeper`, `ui`, `watch`) і заглушка UI для перевірок (`kilogram-ui-stub`, фіча `dev`). `Session` — сесія MTProto; `kg_store::Session` — інше: відкрита смуга контейнера | ні |
 | `crates/kg-ipc` | Протокол між процесами: схема (`ToCore`, `ToUi`), кадри, ліміти видів, збірка протоколу для рукостискання; без залежностей | ні |
 | `crates/kg-media` | Rust-декодери зображень (`png`, `zune-jpeg`, `image-webp`), санітайзер TGS, Padmé, конвеєр відео й аудіо | ні |
@@ -383,7 +383,7 @@
 
 ## 7. Ядро протоколу
 
-- **Форк grammers** (R1 §3–4): до фази ядра — зміцнення за [Security Guidelines](https://core.telegram.org/mtproto/security_guidelines): парність і вікно `msg_id` (replay), padding 12–1024 і кратність довжини, PFS через `auth.bindTempAuthKey`, `zeroize` і типи секретів, без `Debug` ключів і вмісту в логах, паніки на даних мережі → помилки, власна ентропія для SRP, ліміти gzip, фазинг. Оцінка — 4–7 тижнів. Шар TL оновлюємо самі (22/12/2026 і grammers, і Desktop — на 237).
+- **Форк grammers** (R1 §3–4). Зміцнено за [Security Guidelines](https://core.telegram.org/mtproto/security_guidelines) у PR A фази 2: `msg_id`, `session_id`, padding, PFS, стирання й сталий час, помилки замість панік, межі розпакування, фазинг. Повний перелік — `third_party/grammers/UPSTREAM.md`, причини — `AUDIT.md` C4, S63, S64. Шар TL оновлюємо самі (22/12/2026 і grammers, і Desktop — на 237).
 - **Чого в grammers немає й пишемо самі:** локальний кеш (8–14 тижнів), секретні чати (6–10), сигналізація дзвінків, QR-вхід, MTProxy. Оновлення з відновленням пропусків є, але з відкритими багами (R1 §1).
 - **TDLib** — референс поведінки (оновлення, кеш, секретні чати, емодзі ключа), не залежність. Запасний план для MTProto — інші реалізації на Rust (R1 §5.2).
 - **Секретні чати** — за офіційною документацією й TDLib; тести сумісності — автоматично з TDLib на тестовому DC, вручну з Telegram для Android та iOS (R1 §6.4).

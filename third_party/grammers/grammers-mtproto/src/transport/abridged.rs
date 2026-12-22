@@ -70,36 +70,35 @@ impl Transport for Abridged {
             return Err(Error::MissingBytes);
         }
 
-        let header_len;
-        let len = buffer[0];
-        let len = if len < 127 {
-            header_len = 1;
-            len as i32
-        } else {
-            if buffer.len() < 4 {
-                return Err(Error::MissingBytes);
+        // Старший біт першого байта сервер ставить лише у швидкому підтвердженні, якого ми не
+        // просимо: без цієї перевірки довжина вийшла б від'ємною.
+        let (header_len, words) = match buffer[0] {
+            len @ ..0x7f => (1, usize::from(len)),
+            0x7f => {
+                let Some(&[_, a, b, c]) = buffer.first_chunk() else {
+                    return Err(Error::MissingBytes);
+                };
+                (4, u32::from_le_bytes([a, b, c, 0]) as usize)
             }
-
-            header_len = 4;
-            i32::from_le_bytes(buffer[0..4].try_into().unwrap()) >> 8
+            other => {
+                return Err(Error::BadLen {
+                    got: i32::from(other),
+                });
+            }
         };
-
-        let len = len * 4;
-        if (buffer.len() as i32) < header_len + len {
+        let len = words * 4;
+        if buffer.len() < header_len + len {
             return Err(Error::MissingBytes);
         }
 
-        if header_len == 1 && len >= 4 {
-            let data = i32::from_le_bytes(buffer[1..5].try_into().unwrap());
-            if data < 0 {
-                return Err(Error::BadStatus {
-                    status: (-data) as u32,
-                });
-            }
+        // Статус — єдиний пакет на 4 байти: у довшому на цьому місці — id ключа, теж буває
+        // від'ємний.
+        if len == 4 {
+            let data = i32::from_le_bytes(buffer[header_len..][..4].try_into().unwrap());
+            return Err(Error::BadStatus {
+                status: data.unsigned_abs(),
+            });
         }
-
-        let header_len = header_len as usize;
-        let len = len as usize;
 
         Ok(UnpackedOffset {
             data_range: header_len..header_len + len,
@@ -221,6 +220,28 @@ mod tests {
         assert_eq!(
             transport.unpack(&mut buffer[..]),
             Err(Error::BadStatus { status: 404 })
+        );
+    }
+
+    #[test]
+    fn unpack_ignores_the_sign_of_a_key_id() {
+        let mut packet = vec![0xff; 25];
+        packet[0] = 6;
+        assert!(Abridged::new().unpack(&mut packet).is_ok());
+    }
+
+    /// Вхід, який знайшов фазинг: довжина від'ємна, і наступний пакет лежав би до буфера.
+    #[test]
+    fn unpack_bad_len() {
+        for first in [0x80, 0x9d, 0xff] {
+            assert!(matches!(
+                Abridged::new().unpack(&mut [first, 0, 0, 0x8f]),
+                Err(Error::BadLen { .. })
+            ));
+        }
+        assert_eq!(
+            Abridged::new().unpack(&mut [0x7f, 0, 0, 0x8f]),
+            Err(Error::MissingBytes)
         );
     }
 }

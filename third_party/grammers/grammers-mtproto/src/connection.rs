@@ -10,12 +10,14 @@
 
 use std::io;
 
+use grammers_crypto::AuthKey;
 use grammers_tl_types as tl;
 use tracing::{debug, trace};
+use zeroize::Zeroize;
 
 use crate::DequeBuffer;
-use crate::authentication::Finished;
 use crate::mtp::{self, Deserialization, DeserializeError, Encrypted, Mtp, Plain};
+use crate::pfs::Binding;
 use crate::transport::Transport;
 use crate::{MsgId, transport};
 
@@ -80,14 +82,7 @@ impl<T: Transport, M: Mtp> State<T, M> {
 
         // TODO make mtp itself use BytesMut to avoid copies
         if let Some(msg_id) = self.mtp.push(&mut self.write_buffer, body) {
-            assert!(body.len() >= 4);
-            let req_id = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-            debug!(
-                req_id = format_args!("{:x}", req_id),
-                req_name = tl::name_for_id(req_id),
-                ?msg_id,
-                "serialized request",
-            );
+            debug!(req_name = request_name(body), ?msg_id, "serialized request");
             Some(msg_id)
         } else {
             None
@@ -184,9 +179,11 @@ impl<T: Transport, M: Mtp> State<T, M> {
             {
                 Ok(offset) => {
                     debug!("deserializing valid transport packet...");
-                    let result = self
-                        .mtp
-                        .deserialize(&mut self.read_buffer[self.read_head..][offset.data_range]);
+                    let packet = &mut self.read_buffer[self.read_head..][offset.data_range];
+                    let result = self.mtp.deserialize(packet);
+                    // Розшифроване на місці тут більше не потрібне, а з'єднання може жити добами:
+                    // без цього текст лишався б у буфері й після блокування.
+                    packet.zeroize();
 
                     self.read_head += offset.next_offset;
                     return Some(result);
@@ -205,15 +202,37 @@ impl<T: Transport, M: Mtp> State<T, M> {
     }
 }
 
+/// Назва запиту за його першими байтами.
+fn request_name(body: &[u8]) -> &'static str {
+    body.first_chunk()
+        .map_or("?", |id| tl::name_for_id(u32::from_le_bytes(*id)))
+}
+
+impl<T: Transport> State<T, Encrypted> {
+    /// [`Encrypted::push_bind`] у буфер цього з'єднання.
+    pub fn buffer_bind(&mut self, permanent: &AuthKey, expires_at: i32) -> Option<MsgId> {
+        if self.write_ready {
+            return None;
+        }
+        self.mtp
+            .push_bind(&mut self.write_buffer, permanent, expires_at)
+    }
+
+    /// [`Encrypted::push_binding`] у буфер цього з'єднання.
+    pub fn buffer_binding(&mut self, binding: &Binding) -> Option<MsgId> {
+        if self.write_ready {
+            return None;
+        }
+        self.mtp.push_binding(&mut self.write_buffer, binding)
+    }
+}
+
 impl<T: Transport> State<T, Plain> {
     /// Convert Plain state into Encrypted with the final authentication step.
-    pub fn into_encrypted(self, auth: Finished) -> State<T, Encrypted> {
+    pub fn into_encrypted(self, mtp: Encrypted) -> State<T, Encrypted> {
         State {
             transport: self.transport,
-            mtp: mtp::Encrypted::build()
-                .time_offset(auth.time_offset)
-                .first_salt(auth.first_salt)
-                .finish(auth.auth_key),
+            mtp,
             read_buffer: self.read_buffer,
             read_head: self.read_head,
             read_tail: self.read_tail,

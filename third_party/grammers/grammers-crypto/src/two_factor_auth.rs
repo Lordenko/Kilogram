@@ -8,150 +8,134 @@
 
 //! Functions used by Telegram's [Two-Factor Authentication](https://core.telegram.org/api/srp).
 
-use glass_pumpkin::safe_prime;
-use hmac::Hmac;
-use num_bigint::{BigInt, BigUint, Sign};
-use num_traits::ops::euclid::Euclid;
-use sha2::Sha512;
+use crypto_bigint::{BoxedUint, ConcatenatingMul};
+use sha2::{Digest, Sha512};
+use zeroize::Zeroizing;
 
+use crate::dh::{self, DhNumber, Modulus};
 // H(data) := sha256(data)
 use crate::sha256 as h;
+
+/// Ширина показника a + u * x: 2048 біт і запас на перенос, цілими словами.
+const EXPONENT_BITS: u32 = 2048 + 64;
 
 /// Prepare the password for sending to telegram for verification.
 /// The method returns *M1* and *g_a* parameters that should be sent to Telegram
 /// (without the raw password!).
 ///
 /// The algorithm is described in <https://core.telegram.org/api/srp>.
+///
+/// `None` — параметри сервера не годяться. Перед цим їх перевіряє [`check_p_and_g`], а g_b —
+/// [`dh::check_dh_range`]: із g_b поза межами сервер дізнався б про пароль більше, ніж мусить.
 pub fn calculate_2fa(
     salt1: &[u8],
     salt2: &[u8],
     p: &[u8],
     g: &i32,
-    g_b: Vec<u8>,
-    a: Vec<u8>,
+    g_b: &[u8],
+    a: &DhNumber,
     password: impl AsRef<[u8]>,
-) -> ([u8; 32], [u8; 256]) {
+) -> Option<([u8; 32], DhNumber)> {
     // Prepare our parameters
-    let big_p = BigInt::from_bytes_be(Sign::Plus, p);
-
-    let g_b = pad_to_256(&g_b);
-    let a = pad_to_256(&a);
-
-    let g_for_hash = vec![*g as u8];
-    let g_for_hash = pad_to_256(&g_for_hash);
-
-    let big_g_b = BigInt::from_bytes_be(Sign::Plus, &g_b);
-
-    let big_g = BigInt::from(*g as u32);
-    let big_a = BigInt::from_bytes_be(Sign::Plus, &a);
+    let p: &DhNumber = p.try_into().ok()?;
+    let group = Modulus::new(p)?;
+    let g_b = dh::pad(g_b)?;
+    let g_for_hash = dh::pad(&[u8::try_from(*g).ok()?])?;
 
     // k := H(p | g)
-    let k = h!(&p, &g_for_hash);
-    let big_k = BigInt::from_bytes_be(Sign::Plus, &k);
+    let k = h!(p, &g_for_hash);
 
     // g_a := pow(g, a) mod p
-    let g_a = big_g.modpow(&big_a, &big_p);
-    let g_a = pad_to_256(&g_a.to_bytes_be().1);
+    let g_a = group.pow(&g_for_hash, a);
 
     // u := H(g_a | g_b)
-    let u = h!(&g_a, &g_b);
-    let u = BigInt::from_bytes_be(Sign::Plus, &u);
+    let u = h!(&g_a[..], &g_b);
 
     // x := PH2(password, salt1, salt2)
     let x = ph2(&password, salt1, salt2);
-    let x = BigInt::from_bytes_be(Sign::Plus, &x);
+    let x = Zeroizing::new(BoxedUint::from_be_slice_truncated(&x[..], 256));
 
     // v := pow(g, x) mod p
-    let big_v = big_g.modpow(&x, &big_p);
+    let v = Zeroizing::new(group.residue(&g_for_hash).pow(&x));
 
     // k_v := (k * v) mod p
-    let k_v = (big_k * big_v) % &big_p;
+    let k_v = Zeroizing::new(group.residue(&k).mul(&v));
 
-    // t := (g_b - k_v) mod p (positive modulo, if the result is negative increment by p)
-    let big_t = (big_g_b - k_v).rem_euclid(&big_p);
+    // t := (g_b - k_v) mod p
+    let t = Zeroizing::new(group.residue(&g_b).sub(&k_v));
 
     // s_a := pow(t, a + u * x) mod p
-    let first = u * x;
-    let second = big_a + first;
-    let big_s_a = big_t.modpow(&second, &big_p);
+    let u_x = Zeroizing::new(BoxedUint::from_be_slice_truncated(&u, 256).concatenating_mul(&*x));
+    let mut exponent = Zeroizing::new(BoxedUint::from_be_slice_truncated(a, EXPONENT_BITS));
+    exponent.wrapping_add_assign(&*u_x);
+    let s_a = Zeroizing::new(t.pow(&exponent));
 
     // k_a := H(s_a)
-    let k_a = h!(&pad_to_256(&big_s_a.to_bytes_be().1));
+    let k_a = Zeroizing::new(h!(&group.bytes(&s_a)[..]));
 
     // M1 := H(H(p) xor H(g) | H(salt1) | H(salt2) | g_a | g_b | k_a)
-    let h_p = h!(&p);
+    let h_p = h!(p);
     let h_g = h!(&g_for_hash);
 
     let p_xor_g = xor(&h_p, &h_g);
 
-    let m1 = h!(&p_xor_g, &h!(&salt1), &h!(&salt2), &g_a, &g_b, &k_a);
+    let m1 = h!(&p_xor_g, &h!(&salt1), &h!(&salt2), &g_a[..], &g_b, &k_a[..]);
 
-    (m1, g_a)
+    Some((m1, *g_a))
 }
 
 /// Validation for parameters required for Two-Factor authentication.
 pub fn check_p_and_g(p: &[u8], g: &i32) -> bool {
-    if !check_p_len(p) {
-        return false;
-    }
-
-    check_p_prime_and_subgroup(p, g)
-}
-
-fn check_p_prime_and_subgroup(p: &[u8], g: &i32) -> bool {
-    let p = &BigUint::from_bytes_be(p);
-
-    // `safe_prime::check` returns an error when operating-system randomness is unavailable.
-    if !safe_prime::check(p).unwrap() {
-        return false;
-    }
-
-    match g {
-        2 => p % 8u8 == BigUint::from(7u8),
-        3 => p % 3u8 == BigUint::from(2u8),
-        4 => true,
-        5 => {
-            let mod_value = p % 5u8;
-            mod_value == BigUint::from(1u8) || mod_value == BigUint::from(4u8)
-        }
-        6 => {
-            let mod_value = p % 24u8;
-            mod_value == BigUint::from(19u8) || mod_value == BigUint::from(23u8)
-        }
-        7 => {
-            let mod_value = p % 7u8;
-            mod_value == BigUint::from(3u8)
-                || mod_value == BigUint::from(5u8)
-                || mod_value == BigUint::from(6u8)
-        }
-        _ => panic!("Unexpected g parameter"),
-    }
-}
-
-fn check_p_len(p: &[u8]) -> bool {
-    p.len() == 256
+    dh::check_dh_prime(p, *g)
 }
 
 // SH(data, salt) := H(salt | data | salt)
-fn sh(data: impl AsRef<[u8]>, salt: impl AsRef<[u8]>) -> [u8; 32] {
-    h!(&salt, &data, &salt)
+fn sh(data: impl AsRef<[u8]>, salt: impl AsRef<[u8]>) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(h!(&salt, &data, &salt))
 }
 
 // PH1(password, salt1, salt2) := SH(SH(password, salt1), salt2)
-fn ph1(password: impl AsRef<[u8]>, salt1: &[u8], salt2: &[u8]) -> [u8; 32] {
-    sh(sh(password, salt1), salt2)
+fn ph1(password: impl AsRef<[u8]>, salt1: &[u8], salt2: &[u8]) -> Zeroizing<[u8; 32]> {
+    sh(&sh(password, salt1)[..], salt2)
 }
 
 // PH2(password, salt1, salt2)
 //                      := SH(pbkdf2(sha512, PH1(password, salt1, salt2), salt1, 100000), salt2)
-fn ph2(password: impl AsRef<[u8]>, salt1: &[u8], salt2: &[u8]) -> [u8; 32] {
+fn ph2(password: impl AsRef<[u8]>, salt1: &[u8], salt2: &[u8]) -> Zeroizing<[u8; 32]> {
     let hash1 = ph1(password, salt1, salt2);
+    sh(&pbkdf2_sha512(&hash1, salt1, 100000)[..], salt2)
+}
 
-    // 512-bit derived key
-    let mut dk = [0u8; 64];
-    pbkdf2::pbkdf2::<Hmac<Sha512>>(&hash1, salt1, 100000, &mut dk).unwrap();
+/// Перший блок PBKDF2-HMAC-SHA512 (RFC 8018 §5.2): більше SRP не треба. Свій, а не з крейтів
+/// `pbkdf2` і `hmac`: ті лишають на стеку блок ключа й проміжні U, а ключ тут — похідний від
+/// пароля 2FA (`AUDIT.md` S14).
+fn pbkdf2_sha512(password: &[u8; 32], salt: &[u8], rounds: u32) -> Zeroizing<[u8; 64]> {
+    // K0 (RFC 2104): ключ, доповнений нулями до блока SHA-512, змішаний з ipad чи opad.
+    let keyed = |mask: u8| {
+        let mut block = Zeroizing::new([mask; 128]);
+        block.iter_mut().zip(password).for_each(|(b, k)| *b ^= k);
+        Sha512::new_with_prefix(&block[..])
+    };
+    let (inner, outer) = (keyed(0x36), keyed(0x5c));
+    let mac = |parts: &[&[u8]], out: &mut [u8; 64]| {
+        let mut hash = inner.clone();
+        parts.iter().for_each(|part| hash.update(part));
+        let mut middle = Zeroizing::new([0; 64]);
+        hash.finalize_into((&mut *middle).into());
+        let mut hash = outer.clone();
+        hash.update(&middle[..]);
+        hash.finalize_into(out.into());
+    };
 
-    sh(dk, salt2)
+    let mut u = Zeroizing::new([0; 64]);
+    mac(&[salt, &1_u32.to_be_bytes()], &mut u);
+    let mut out = u.clone();
+    for _ in 1..rounds {
+        let previous = u.clone();
+        mac(&[&previous[..]], &mut u);
+        out.iter_mut().zip(&u[..]).for_each(|(o, u)| *o ^= u);
+    }
+    out
 }
 
 fn xor(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
@@ -159,12 +143,6 @@ fn xor(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     out.iter_mut().enumerate().for_each(|(i, o)| {
         *o = left[i] ^ right[i];
     });
-    out
-}
-
-fn pad_to_256(data: &[u8]) -> [u8; 256] {
-    let mut out = [0; 256];
-    out[256 - data.len()..].copy_from_slice(data);
     out
 }
 
@@ -177,12 +155,12 @@ mod tests {
         let salt1 = vec![1];
         let salt2 = vec![2];
         let g = 3;
-        let p = pad_to_256(&[47]);
+        let p = dh::pad(&[47]).unwrap();
         let g_b = vec![5];
-        let a = vec![6];
+        let a = dh::pad(&[6]).unwrap();
         let password = vec![7];
 
-        let (m1, g_a) = calculate_2fa(&salt1, &salt2, &p, &g, g_b, a, password);
+        let (m1, g_a) = calculate_2fa(&salt1, &salt2, &p, &g, &g_b, &a, password).unwrap();
 
         let expected_m1 = vec![
             157, 131, 196, 103, 0, 184, 116, 232, 7, 196, 85, 231, 17, 36, 30, 222, 158, 234, 98,
@@ -279,7 +257,16 @@ mod tests {
         ];
         let password = vec![50, 51, 52, 53, 54, 55];
 
-        let (m1, g_a) = calculate_2fa(&salt1, &salt2, &p, &g, g_b, a, password);
+        let (m1, g_a) = calculate_2fa(
+            &salt1,
+            &salt2,
+            &p,
+            &g,
+            &g_b,
+            &a.try_into().unwrap(),
+            password,
+        )
+        .unwrap();
 
         let expected_m1 = vec![
             77, 122, 244, 18, 197, 162, 231, 177, 84, 103, 55, 107, 209, 24, 184, 83, 96, 78, 104,
@@ -334,11 +321,38 @@ mod tests {
         assert_correct_pg(503, 7);
     }
 
+    /// Те саме, що [`check_p_and_g`], але без вимоги 2048 біт.
+    fn suits(p: u32, g: i32) -> bool {
+        let p = p.to_be_bytes();
+        dh::generates_subgroup(&p, g) && dh::is_safe_prime(&p)
+    }
+
     fn assert_incorrect_pg(p: u32, g: i32) {
-        assert!(!check_p_prime_and_subgroup(p.to_be_bytes().as_ref(), &g))
+        assert!(!suits(p, g))
     }
 
     fn assert_correct_pg(p: u32, g: i32) {
-        assert!(check_p_prime_and_subgroup(p.to_be_bytes().as_ref(), &g))
+        assert!(suits(p, g))
+    }
+
+    /// Вектори звірено з `hashlib.pbkdf2_hmac` Python: пароль — байти 0..32, сіль — `salt`.
+    #[test]
+    fn pbkdf2_vectors() {
+        let password = std::array::from_fn(|i| i as u8);
+        for (rounds, expected) in [
+            (
+                1,
+                "1a3a161d9b6fe5edbc81856ba58f0d6c96f78ec5fca46a135ee4e6f26d43ab3389e44ff313f6d6884a5b80020df552b052a4d46babbf4a2761f901050e5e256f",
+            ),
+            (
+                1000,
+                "79ed40000f7c5621402f77ca8be54e71b2994ffc66e3c5e03a2e1245f259df9b74c906fb553b48d43894d0a253d21559880ccbb57bc6335e9f1b5b93d1d1d2fc",
+            ),
+        ] {
+            assert_eq!(
+                pbkdf2_sha512(&password, b"salt", rounds)[..],
+                crate::hex::from_hex(expected)
+            );
+        }
     }
 }

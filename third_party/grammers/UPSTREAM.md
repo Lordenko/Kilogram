@@ -11,4 +11,26 @@
 | Взято | `grammers-crypto`, `-mtproto`, `-mtsender`, `-session`, `-tl-gen`, `-tl-parser`, `-tl-types` |
 | Не взято | `grammers-client` (високорівневий клієнт: наш — `kg-core`), `grammers` |
 
-Перший коміт із цим каталогом — незмінена копія upstream: усе, що відрізняється, видно з `git log -p -- third_party/grammers`.
+Перший коміт із цим каталогом — незмінена копія upstream: усе, що відрізняється, видно з `git log -p -- third_party/grammers`. Наші коментарі — українською, коментарі upstream лишено як є.
+
+## Чим відрізняється
+
+| Де | Що змінено | Чому |
+|---|---|---|
+| Усі | Фіч і необов'язкових залежностей немає (`proxy`, `sqlite-storage`, `serde`); версії — з кореневого `Cargo.toml` | Менше коду поруч із ключами (`AUDIT.md` D26) |
+| `crypto` | `crypto-bigint` і `crypto-primes` замість `num-bigint` і `glass_pumpkin`; власний PBKDF2-HMAC-SHA512; `dh.rs` | Показники — секретні, один похідний від пароля 2FA (S63) |
+| `crypto` | `AuthKey` тримає ключ там, де скаже викликач (`KeyBytes`), і не віддає копій | Ключ живе в заблокованій пам'яті ядра |
+| `crypto` | `factorize` повертає `None`, а не паніку чи нескінченний цикл; `msg_key` порівнюється за сталий час; `encrypt_data_v1` | C4; прив'язка ключа |
+| `mtproto` | Перевірки Security Guidelines: парність, вікно й повтори `msg_id`, `session_id`, padding, g_a і g_b, один рівень вкладення, межі gzip і контейнера | D7 |
+| `mtproto` | `pfs.rs`, `KeyRequest`: тимчасові ключі й прив'язка, підписана наперед | `ARCHITECTURE.md` §1.10 |
+| `mtproto` | `Abridged`: статус — лише пакет на 4 байти. Upstream брав за статус кожен пакет до 508 байтів, якщо id ключа від'ємний | Половина ключів не працювала б |
+| `mtproto` | Паніки на даних мережі — помилки; розшифрований пакет стирається з буфера читання | C4, S64 |
+| `mtsender` | Лишився `Sender`; `SenderPool`, `UpdatesReceiver` і `ConnectionParams` прибрано | Ключі й з'єднання тримає ядро; пул губив оновлення, коли канал повний |
+| `session` | Лишились `MessageBoxes` і `PeerId`; `Session` і сховища прибрано | Ключ авторизації лежав у структурі з `Debug` і `Clone` |
+| `tl-types`, `tl-gen` | Глибина вкладення — не більше `MAX_DEPTH` | C4 |
+
+## Як злити новий upstream
+
+1. `git fetch https://codeberg.org/Lonami/grammers`, переглянути зміни від коміта з таблиці вгорі в узятих каталогах.
+2. Перенести потрібне, оновити SHA, дату й шар TL тут і в `ARCHITECTURE.md` §7.
+3. `cargo test` для семи крейтів, `scripts/fuzz.sh`, вхід на тестовому датацентрі (`PIPELINE.md`).

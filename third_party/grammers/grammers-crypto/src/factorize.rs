@@ -32,7 +32,11 @@ fn modpow(mut n: u128, mut e: u128, m: u128) -> u128 {
     result
 }
 
-/// Factorize the given number into its two prime factors.
+/// Factorize the given number into its two factors, the smaller one first.
+///
+/// `None` — множників немає чи їх не знайдено за сталу кількість кроків. Число надходить відкритим
+/// текстом, тож підставити просте чи одиницю може будь-хто на шляху: upstream на них або рахував
+/// без кінця, або панікував.
 ///
 /// The algorithm here is a faster variant of [Pollard's rho algorithm],
 /// published by [Richard Brent], based on
@@ -41,7 +45,11 @@ fn modpow(mut n: u128, mut e: u128, m: u128) -> u128 {
 /// Pollard's rho algorithm: <https://en.wikipedia.org/wiki/Pollard%27s_rho_algorithm>
 /// Richard Brent: <https://maths-people.anu.edu.au/~brent/pd/rpb051i.pdf>
 #[allow(clippy::many_single_char_names)]
-pub fn factorize(pq: u64) -> (u64, u64) {
+pub fn factorize(pq: u64) -> Option<(u64, u64)> {
+    if pq < 4 {
+        return None;
+    }
+
     const ATTEMPTS: [u64; 5] = [43, 47, 53, 59, 61];
     for attempt in ATTEMPTS {
         // > Note that this algorithm may not find the factors and will return failure for composite n.
@@ -51,11 +59,15 @@ pub fn factorize(pq: u64) -> (u64, u64) {
         let c = attempt * (pq / 103);
         let (p, q) = factorize_with_param(pq, c);
         if p != 1 {
-            return (p, q);
+            return Some((p, q));
         }
     }
-    panic!("failed to factorize in a fixed amount of attempts")
+    None
 }
+
+/// Множник числа до 2^64 менший за 2^32, тож цикл трапляється десь за 2^16 кроків: 2^18 — із
+/// запасом.
+const MAX_STEPS: u128 = 1 << 18;
 
 fn factorize_with_param(pq: u64, c: u64) -> (u64, u64) {
     if pq.is_multiple_of(2) {
@@ -71,7 +83,8 @@ fn factorize_with_param(pq: u64, c: u64) -> (u64, u64) {
     // c is an input free to change in case the chosen value fails.
     let mut y = 3 * (pq / 7);
     let c = c as u128;
-    let m = 7 * (pq / 13);
+    // Не нуль: інакше на pq < 13 внутрішній цикл не рухався б.
+    let m = (7 * (pq / 13)).max(1);
     let mut g = 1u128;
     let mut r = 1u128;
     let mut q = 1u128;
@@ -79,6 +92,9 @@ fn factorize_with_param(pq: u64, c: u64) -> (u64, u64) {
     let mut ys = 0u128;
 
     while g == 1 {
+        if r > MAX_STEPS {
+            return (1, pq as u64);
+        }
         x = y;
         for _ in 0..r {
             y = (modpow(y, 2, pq) + c) % pq;
@@ -120,18 +136,28 @@ mod tests {
     #[test]
     fn test_factorization_1() {
         let pq = factorize(1470626929934143021);
-        assert_eq!(pq, (1206429347, 1218991343));
+        assert_eq!(pq, Some((1206429347, 1218991343)));
     }
 
     #[test]
     fn test_factorization_2() {
         let pq = factorize(2363612107535801713);
-        assert_eq!(pq, (1518968219, 1556064227));
+        assert_eq!(pq, Some((1518968219, 1556064227)));
     }
 
     #[test]
     fn test_factorization_3() {
         let pq = factorize(2804275833720261793);
-        assert_eq!(pq, (1555252417, 1803100129));
+        assert_eq!(pq, Some((1555252417, 1803100129)));
+    }
+
+    /// Просте, одиниця й нуль від підробленого сервера — відмова за скінченний час, а не цикл
+    /// чи паніка.
+    #[test]
+    fn numbers_without_factors() {
+        for pq in [0, 1, 2, 3, 5, 9_223_372_036_854_775_783, u64::MAX - 58] {
+            assert_eq!(factorize(pq), None, "{pq}");
+        }
+        assert_eq!(factorize(6), Some((2, 3)));
     }
 }

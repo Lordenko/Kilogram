@@ -78,7 +78,7 @@ impl Transport for Full {
         if len < 12 {
             if len < 0 {
                 return Err(Error::BadStatus {
-                    status: (-len) as u32,
+                    status: len.unsigned_abs(),
                 });
             }
             return Err(Error::BadLen { got: len });

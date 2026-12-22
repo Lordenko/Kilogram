@@ -126,6 +126,16 @@ pub enum DeserializeError {
     /// The server's message ID did not match our expectations.
     BadMessageId { got: i64 },
 
+    /// Повідомлення належить іншій сесії цього ключа.
+    BadSessionId,
+
+    /// Padding поза межами MTProto 2.0 чи довжина не кратна чотирьом.
+    BadPadding,
+
+    /// Контейнер у контейнері, gzip у gzip, повідомлення, якого сервер не шле, або надто
+    /// глибоко вкладені об'єкти.
+    UnexpectedMessage,
+
     /// The server's message length was not strictly positive.
     NegativeMessageLength { got: i32 },
 
@@ -161,6 +171,9 @@ impl fmt::Display for DeserializeError {
                 write!(f, "bad server auth key (got {got}, expected {expected})")
             }
             Self::BadMessageId { got } => write!(f, "bad server message id (got {got})"),
+            Self::BadSessionId => write!(f, "message of another session"),
+            Self::BadPadding => write!(f, "bad message padding"),
+            Self::UnexpectedMessage => write!(f, "message that the server must not send"),
             Self::NegativeMessageLength { got } => {
                 write!(f, "bad server message length (got {got})")
             }
@@ -189,6 +202,7 @@ impl From<tl::deserialize::Error> for DeserializeError {
         match error {
             Err::UnexpectedEof => DeserializeError::MessageBufferTooSmall,
             Err::UnexpectedConstructor { id } => DeserializeError::UnexpectedConstructor { id },
+            Err::TooDeep => DeserializeError::UnexpectedMessage,
         }
     }
 }

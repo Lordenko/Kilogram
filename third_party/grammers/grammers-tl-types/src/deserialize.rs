@@ -36,7 +36,16 @@ pub enum Error {
         /// The unexpected constructor identifier.
         id: u32,
     },
+
+    /// Значення вкладено глибше за [`MAX_DEPTH`].
+    TooDeep,
 }
+
+/// Наскільки глибоко об'єкти TL можуть бути вкладені один в одного.
+///
+/// Форматований текст (`RichText`, `PageBlock`) пише інший користувач, і тип його рекурсивний: без
+/// межі довгий ланцюжок вкладень переповнив би стек, а це — аварія процесу, а не помилка.
+pub const MAX_DEPTH: u16 = 48;
 
 impl std::error::Error for Error {}
 
@@ -45,6 +54,7 @@ impl fmt::Display for Error {
         match *self {
             Self::UnexpectedEof => write!(f, "unexpected eof"),
             Self::UnexpectedConstructor { id } => write!(f, "unexpected constructor: {id:08x}"),
+            Self::TooDeep => write!(f, "objects are nested too deep"),
         }
     }
 }
@@ -54,12 +64,31 @@ impl fmt::Display for Error {
 pub struct Cursor<'a> {
     buf: &'a [u8],
     pos: usize,
+    depth: u16,
 }
 
 impl<'a> Cursor<'a> {
     /// Constructors a cursor from a slice of bytes.
     pub fn from_slice(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
+        Self {
+            buf,
+            pos: 0,
+            depth: 0,
+        }
+    }
+
+    /// Ще один рівень вкладення.
+    pub(crate) fn enter(&mut self) -> Result<()> {
+        if self.depth == MAX_DEPTH {
+            return Err(Error::TooDeep);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// Рівень закінчився.
+    pub(crate) fn leave(&mut self) {
+        self.depth -= 1;
     }
 
     // TODO not a fan we need to expose this (and a way to create `Cursor`),

@@ -21,6 +21,7 @@ pub mod connection;
 mod deque_buffer;
 mod manual_tl;
 pub mod mtp;
+pub mod pfs;
 pub mod transport;
 mod utils;
 

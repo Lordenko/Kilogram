@@ -18,7 +18,6 @@ use grammers_tl_types as tl;
 /// use std::mem::size_of;
 /// assert_eq!(size_of::<grammers_session::types::PeerId>(), size_of::<i64>());
 /// ```
-/// The [`PeerInfo`] cached by the session for this `PeerId` may be retrieved via [`crate::Session::peer`].
 ///
 /// The internal representation uses the Bot API Dialog ID format to
 /// bit-pack both the peer's true identifier and type in a single integer.
@@ -27,7 +26,6 @@ use grammers_tl_types as tl;
 /// may be used to represent special peer identifiers.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PeerId(i64);
 
 /// Witness to the session's authority from Telegram to interact with a peer.
@@ -38,7 +36,6 @@ pub struct PeerId(i64);
 /// the peer being interacted with is one of its contacts.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PeerAuth(i64);
 
 /// Ocap-style reference to a peer object, a peer object capability, bundling the identity
@@ -46,7 +43,6 @@ pub struct PeerAuth(i64);
 ///
 /// This type implements conversion to [`tl::enums::InputPeer`] and derivatives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PeerRef {
     /// The peer identity.
     pub id: PeerId,
@@ -58,7 +54,6 @@ pub struct PeerRef {
 ///
 /// The `PeerId` bitpacks this information for size reasons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PeerKind {
     /// The peer identity belongs to a [`tl::enums::User`] or the self-user without knowing its identifier.
     User,
@@ -70,7 +65,6 @@ pub enum PeerKind {
 
 /// An exploded peer reference along with any known useful information about the peer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PeerInfo {
     User {
         /// Bare user identifier.
@@ -112,7 +106,6 @@ pub enum PeerInfo {
 /// slightly more performant.
 /// (See [`mod@core::option`]'s documentation about the "null pointer optimization".)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ChannelKind {
     /// Value used for a channel with its [`tl::types::Channel::broadcast`] flag set to `true`.
     Broadcast = 1,
@@ -282,23 +275,7 @@ impl PeerId {
 
     /// Returns the `PeerRef` for this identifier with ambient authority (i.e. [`PeerAuth::default`]).
     ///
-    /// This is useful when [`crate::Session::peer_ref`] returns `None` due to not having any cached.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # async fn f(session: &grammers_session::storages::ErasedSession, peer_id: grammers_session::types::PeerId) -> Result<(), Box<dyn std::error::Error>> {
-    /// let peer_ref = session
-    ///     .peer_ref(peer_id)
-    ///     .await
-    ///     .unwrap()
-    ///     .unwrap_or(peer_id.to_ambient_ref());
-    ///
-    /// // Can try using the `peer_ref` to e.g. send messages now, even if no auth was found in cache,
-    /// // if Telegram deems you have permission to do so (e.g. you're a bot or peer is your contact).
-    /// # Ok(())
-    /// # }
-    /// ```
+    /// Годиться, коли `access_hash` не збережено.
     pub fn to_ambient_ref(self) -> PeerRef {
         PeerRef {
             id: self,

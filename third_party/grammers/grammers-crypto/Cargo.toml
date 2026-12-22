@@ -2,33 +2,22 @@
 name = "grammers-crypto"
 version = "0.12.0"
 authors = ["Lonami Exo <totufals@hotmail.com>"]
+description = "Cryptography of MTProto"
 license = "MIT OR Apache-2.0"
-description = """
-Several cryptographic utilities to work with Telegram's data.
-"""
-homepage = "https://codeberg.org/Lonami/grammers"
-documentation = "https://docs.rs/grammers-crypto"
 repository = "https://codeberg.org/Lonami/grammers"
-keywords = ["telegram", "tl"]
-categories = ["cryptography"]
 edition = "2024"
+publish = false
 
 [dependencies]
-aes = "0.9.4"
-getrandom = "0.4.3"
-glass_pumpkin = "2.0.0"
-hmac = "0.13.0"
-num-bigint = "0.5"
-pbkdf2 = "0.13.0"
-sha1 = "0.11.0"
-sha2 = "0.11.1"
-num-traits = "0.2.19"
-ctr = "0.10.1"
+aes.workspace = true
+crypto-bigint.workspace = true
+crypto-primes.workspace = true
+ctr.workspace = true
+getrandom.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
 
-[dev-dependencies]
-bencher = "0.1.5"
-toml = "1.2.1"
-
-[[bench]]
-name = "cipher"
-harness = false
+# Лінти — свої, а не робочого простору: код тут upstream, і правки під наш стиль ховали б справжні.
+[lints.rust]
+unsafe_code = "forbid"

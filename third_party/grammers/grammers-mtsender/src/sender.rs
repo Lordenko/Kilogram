@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime};
 use std::{io, thread};
 
+use grammers_crypto::AuthKey;
+use grammers_mtproto::authentication::{Finished, KeyRequest};
+use grammers_mtproto::pfs::Binding;
 use grammers_mtproto::transport::Transport;
 use grammers_mtproto::{MAX_REQUEST_SIZE, mtp};
 use grammers_mtproto::{MsgId, authentication, connection};
@@ -39,14 +42,13 @@ const PING_DELAY: Duration = Duration::from_secs(60);
 const NO_PING_DISCONNECT: i32 = 75;
 
 /// Generate a "random" ping ID.
-pub(crate) fn generate_random_id() -> i64 {
+fn generate_random_id() -> i64 {
     static LAST_ID: AtomicI64 = AtomicI64::new(0);
 
     while LAST_ID.load(Ordering::SeqCst) == 0 {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("system time is before epoch")
-            .as_nanos() as i64;
+            .map_or(1, |d| d.as_nanos() as i64);
 
         if LAST_ID
             .compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst)
@@ -68,10 +70,13 @@ pub struct Sender<T: Transport, M: mtp::Mtp> {
     next_ping: Instant,
 }
 
+/// Тіло відповіді — ще не розібране — або чому її немає.
+pub type RawResult = Result<Vec<u8>, InvocationError>;
+
 struct Request {
     body: Vec<u8>,
     state: RequestState,
-    result: oneshot::Sender<Result<Vec<u8>, InvocationError>>,
+    result: oneshot::Sender<RawResult>,
 }
 
 #[derive(Clone, Debug)]
@@ -126,34 +131,38 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
         request: &R,
     ) -> Result<R::Return, InvocationError> {
         let body = request.to_bytes();
-        if body.len() > MAX_REQUEST_SIZE {
-            return Err(InvocationError::Dropped("request body is too large"));
-        }
-
-        let (tx, rx) = oneshot::channel();
-        self.enqueue_body(body, tx);
+        let rx = self.enqueue(body)?;
         self.step_until_receive(rx)
             .await
             .and_then(|vec| R::Return::from_bytes(&vec).map_err(|err| err.into()))
     }
 
-    pub(crate) fn enqueue_body(
+    /// Кладе запит у чергу; відповідь прийде, доки хтось викликає [`Self::step`].
+    pub fn enqueue(
         &mut self,
         body: Vec<u8>,
-        tx: oneshot::Sender<Result<Vec<u8>, InvocationError>>,
-    ) {
-        assert!(body.len() >= 4);
-        let req_id = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+    ) -> Result<oneshot::Receiver<RawResult>, InvocationError> {
+        // Довше сервер відповідає розривом, а коротше чи не кратне 4 — не TL.
+        if body.len() > MAX_REQUEST_SIZE || body.len() < 4 || !body.len().is_multiple_of(4) {
+            return Err(InvocationError::Dropped("request body has a wrong size"));
+        }
         debug!(
             "enqueueing request {} to be serialized",
-            tl::name_for_id(req_id)
+            tl::name_for_id(first_id(&body))
         );
 
+        let (result, rx) = oneshot::channel();
         self.requests.push(Request {
             body,
             state: RequestState::NotSerialized,
-            result: tx,
+            result,
         });
+        Ok(rx)
+    }
+
+    /// Скільки запитів ще без відповіді.
+    pub fn pending(&self) -> usize {
+        self.requests.len()
     }
 
     async fn step_until_receive(
@@ -166,7 +175,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
                 Ok(x) => break x,
                 Err(TryRecvError::Empty) => continue,
                 Err(TryRecvError::Closed) => {
-                    panic!("request channel dropped before receiving a result")
+                    break Err(InvocationError::Dropped("request was dropped"));
                 }
             }
         }
@@ -282,14 +291,13 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn on_ping_timeout(&mut self) {
         let ping_id = generate_random_id();
         debug!("enqueueing keepalive ping {}", ping_id);
-        let (tx, _rx) = oneshot::channel();
-        self.enqueue_body(
+        // Відповідь нікому не потрібна: досить, що вона прийшла.
+        let _ = self.enqueue(
             tl::functions::PingDelayDisconnect {
                 ping_id,
                 disconnect_delay: NO_PING_DISCONNECT,
             }
             .to_bytes(),
-            tx,
         );
         self.next_ping = Instant::now() + PING_DELAY;
     }
@@ -399,11 +407,8 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn process_result(&mut self, result: mtp::RpcResult) {
         if let Some(req) = self.pop_request(result.msg_id) {
             let x = result.body;
-            assert!(x.len() >= 4);
-            let res_id = u32::from_le_bytes([x[0], x[1], x[2], x[3]]);
             debug!(
-                res_id = format_args!("{:x}", res_id),
-                res_name = tl::name_for_id(res_id),
+                res_name = tl::name_for_id(first_id(&x)),
                 request = ?result.msg_id,
                 "got result",
             );
@@ -419,13 +424,9 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn process_error(&mut self, error: mtp::RpcResultError) {
         if let Some(req) = self.pop_request(error.msg_id) {
             debug!(error = ?error.error, "got rpc error");
-            let x = req.body.as_slice();
-            drop(
-                req.result.send(Err(InvocationError::Rpc(
-                    RpcError::from(error.error)
-                        .with_caused_by(u32::from_le_bytes([x[0], x[1], x[2], x[3]])),
-                ))),
-            );
+            drop(req.result.send(Err(InvocationError::Rpc(
+                RpcError::from(error.error).with_caused_by(first_id(&req.body)),
+            ))));
         } else {
             info!(
                 error = ?error.msg_id,
@@ -437,20 +438,19 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn process_bad_message(&mut self, bad_msg: mtp::BadMessage) {
         for i in (0..self.requests.len()).rev() {
             match &self.requests[i].state {
-                RequestState::Serialized(pair)
-                    if pair.msg_id == bad_msg.msg_id || pair.container_msg_id == bad_msg.msg_id =>
-                {
-                    panic!(
-                        "bad msg for unsent request {:?}: {}",
-                        bad_msg.msg_id,
-                        bad_msg.description()
-                    );
-                }
+                // На ще не надіслане сервер відповідати не може: вигадану відповідь ігноруємо.
                 RequestState::Sent(pair)
                     if pair.msg_id == bad_msg.msg_id || pair.container_msg_id == bad_msg.msg_id =>
                 {
                     // TODO add a test to make sure we resend the request
-                    if bad_msg.retryable() {
+                    if self.requests[i].body.is_empty() {
+                        // Прив'язка ключа підписана разом із `msg_id`: з новим вона недійсна,
+                        // тож повторює її той, хто підписав.
+                        let req = self.requests.swap_remove(i);
+                        drop(req.result.send(Err(InvocationError::Dropped(
+                            "binding was refused; sign or send it again",
+                        ))));
+                    } else if bad_msg.retryable() {
                         info!(
                             request = ?pair.msg_id,
                             "{}; re-sending request",
@@ -507,9 +507,6 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn pop_request(&mut self, msg_id: MsgId) -> Option<Request> {
         for i in 0..self.requests.len() {
             match &self.requests[i].state {
-                RequestState::Serialized(pair) if pair.msg_id == msg_id => {
-                    panic!("got response {msg_id:?} for unsent request {pair:?}");
-                }
                 RequestState::Sent(pair) if pair.msg_id == msg_id => {
                     return Some(self.requests.swap_remove(i));
                 }
@@ -521,56 +518,82 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     }
 }
 
-impl<T: Transport> Sender<T, mtp::Encrypted> {
-    pub fn auth_key(&self) -> [u8; 256] {
-        self.state.mtp.auth_key()
+/// Перші чотири байти — конструктор TL; 0 — коли їх немає.
+fn first_id(body: &[u8]) -> u32 {
+    body.first_chunk().map_or(0, |id| u32::from_le_bytes(*id))
+}
+
+impl<T: Transport> Sender<T, mtp::Plain> {
+    /// Домовляється з сервером про новий ключ. На одному з'єднанні — скільки завгодно ключів
+    /// поспіль.
+    pub async fn create_key(&mut self, key: KeyRequest) -> Result<Finished, InvocationError> {
+        let (request, data) = authentication::step1()?;
+        let response = self.invoke(&request).await?;
+        let (request, data) = authentication::step2(data, response, key)?;
+        let response = self.invoke(&request).await?;
+        let (request, data) = authentication::step3(data, response)?;
+        let response = self.invoke(&request).await?;
+        Ok(authentication::create_key(data, response)?)
+    }
+
+    /// Далі — тим самим з'єднанням, але вже зашифровано.
+    pub fn into_encrypted(self, mtp: mtp::Encrypted) -> Sender<T, mtp::Encrypted> {
+        Sender {
+            stream: self.stream,
+            addr: self.addr,
+            state: self.state.into_encrypted(mtp),
+            requests: self.requests,
+            next_ping: Instant::now() + PING_DELAY,
+        }
     }
 }
 
-/// Helper function to [`Sender::connect`] a plain transport and [`generate_auth_key`] on it.
-pub async fn connect<T: Transport>(
-    transport: T,
-    addr: ServerAddr,
-) -> Result<Sender<T, mtp::Encrypted>, InvocationError> {
-    let sender = Sender::connect(transport, mtp::Plain::new(), addr).await?;
-    generate_auth_key(sender).await
-}
+impl<T: Transport> Sender<T, mtp::Encrypted> {
+    /// Стан сесії: ключ, сіль, різниця з часом сервера.
+    pub fn mtp(&self) -> &mtp::Encrypted {
+        &self.state.mtp
+    }
 
-/// Uses the input plain sender to carry the Authorization Key generation process,
-/// and returns an encrypted sender reusing the same connection, transport and buffers.
-pub async fn generate_auth_key<T: Transport>(
-    mut sender: Sender<T, mtp::Plain>,
-) -> Result<Sender<T, mtp::Encrypted>, InvocationError> {
-    info!("generating new authorization key...");
-    let (request, data) = authentication::step1()?;
-    debug!("gen auth key: sending step 1");
-    let response = sender.invoke(&request).await?;
-    debug!("gen auth key: starting step 2");
-    let (request, data) = authentication::step2(data, response)?;
-    debug!("gen auth key: sending step 2");
-    let response = sender.invoke(&request).await?;
-    debug!("gen auth key: starting step 3");
-    let (request, data) = authentication::step3(data, response)?;
-    debug!("gen auth key: sending step 3");
-    let response = sender.invoke(&request).await?;
-    debug!("gen auth key: completing generation");
-    let auth = authentication::create_key(data, response)?;
-    info!("authorization key generated successfully");
+    /// Прив'язує ключ цього з'єднання до постійного (<https://core.telegram.org/api/pfs>).
+    /// Викликати до першого запиту. `false` — сервер відмовив.
+    pub async fn bind(
+        &mut self,
+        permanent: &AuthKey,
+        expires_at: i32,
+    ) -> Result<bool, InvocationError> {
+        self.bind_with(|state| state.buffer_bind(permanent, expires_at))
+            .await
+    }
 
-    Ok(Sender {
-        stream: sender.stream,
-        addr: sender.addr,
-        state: sender.state.into_encrypted(auth),
-        requests: sender.requests,
-        next_ping: Instant::now() + PING_DELAY,
-    })
-}
+    /// Те саме з прив'язкою, підписаною наперед.
+    pub async fn send_binding(&mut self, binding: &Binding) -> Result<bool, InvocationError> {
+        self.bind_with(|state| state.buffer_binding(binding)).await
+    }
 
-/// Helper function to [`Sender::connect`] an encrypted transport with a previous Authorization Key.
-pub async fn connect_with_auth<T: Transport>(
-    transport: T,
-    addr: ServerAddr,
-    auth_key: [u8; 256],
-) -> Result<Sender<T, mtp::Encrypted>, io::Error> {
-    Sender::connect(transport, mtp::Encrypted::build().finish(auth_key), addr).await
+    async fn bind_with(
+        &mut self,
+        push: impl Fn(&mut connection::State<T, mtp::Encrypted>) -> Option<MsgId>,
+    ) -> Result<bool, InvocationError> {
+        if !self.requests.is_empty() {
+            return Err(InvocationError::Dropped("binding goes before any request"));
+        }
+        let mut attempt = 0;
+        loop {
+            let Some(msg_id) = push(&mut self.state) else {
+                return Err(InvocationError::Dropped("binding does not fit the session"));
+            };
+            let (result, rx) = oneshot::channel();
+            self.requests.push(Request {
+                body: Vec::new(),
+                state: RequestState::Serialized(MsgIdPair::new(msg_id)),
+                result,
+            });
+            match self.step_until_receive(rx).await {
+                Ok(body) => return Ok(bool::from_bytes(&body)?),
+                // Застаріла сіль: правильну сервер щойно надіслав.
+                Err(InvocationError::Dropped(_)) if attempt == 0 => attempt += 1,
+                Err(error) => return Err(error),
+            }
+        }
+    }
 }

@@ -10,23 +10,39 @@
 //!
 //! Not intended as a general implementation of RSA.
 
-use num_bigint::BigUint;
-
+use crate::dh::{DhNumber, Modulus};
 use crate::{aes, sha256};
 
 /// RSA key.
 pub struct Key {
-    n: BigUint,
-    e: BigUint,
+    n: DhNumber,
+    e: DhNumber,
 }
 
 impl Key {
     pub fn new(n: &str, e: &str) -> Option<Self> {
         Some(Self {
-            n: BigUint::parse_bytes(n.as_bytes(), 10)?,
-            e: BigUint::parse_bytes(e.as_bytes(), 10)?,
+            n: parse_decimal(n)?,
+            e: parse_decimal(e)?,
         })
     }
+}
+
+/// Десяткове число — у байти від старшого. `None` — не цифра чи понад 2048 біт.
+fn parse_decimal(text: &str) -> Option<DhNumber> {
+    let mut out = [0; 256];
+    for digit in text.chars() {
+        let mut carry = digit.to_digit(10)?;
+        for byte in out.iter_mut().rev() {
+            carry += u32::from(*byte) * 10;
+            *byte = carry as u8;
+            carry >>= 8;
+        }
+        if carry != 0 {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// Increment data by 1 when interpreted as a big-endian big int.
@@ -98,7 +114,7 @@ pub fn encrypt_hashed(data: &[u8], key: &Key, random_bytes: &[u8; 224]) -> Vec<u
         };
 
         // The value of key_aes_encrypted is compared with the RSA-modulus of server_pubkey as a big-endian 2048-bit (256-byte) unsigned integer.
-        if BigUint::from_bytes_be(&key_aes_encrypted) >= key.n {
+        if key_aes_encrypted[..] >= key.n[..] {
             // If key_aes_encrypted turns out to be greater than or equal to the RSA modulus, the previous steps starting from the generation of new random temp_key are repeated.
             increment(&mut temp_key);
             continue;
@@ -109,14 +125,11 @@ pub fn encrypt_hashed(data: &[u8], key: &Key, random_bytes: &[u8; 224]) -> Vec<u
     };
 
     // encrypted_data := RSA(key_aes_encrypted, server_pubkey); -- 256-byte big-endian integer is elevated to the requisite power from the RSA public key modulo the RSA modulus, and the result is stored as a big-endian integer consisting of exactly 256 bytes (with leading zero bytes if required).
-    let payload = BigUint::from_bytes_be(&key_aes_encrypted);
-    let encrypted = payload.modpow(&key.e, &key.n);
-    let mut block = encrypted.to_bytes_be();
-    while block.len() < 256 {
-        block.insert(0, 0);
-    }
-
-    block
+    let payload = key_aes_encrypted
+        .try_into()
+        .expect("32 + 224 bytes are 256");
+    let key_n = Modulus::new(&key.n).expect("RSA modulus is odd");
+    key_n.pow(&payload, &key.e).to_vec()
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+# Форк grammers — теж члени: його тести й лінти йдуть разом із нашими.
+members = ["crates/*", "third_party/grammers/grammers-*"]
 # Прототип — власний workspace: його залежності не потрапляють сюди, у Cargo.lock і в релізні збірки.
 exclude = ["prototypes"]
 
@@ -62,6 +63,22 @@ unicode-normalization = { version = "=0.1.26", default-features = false }
 # свідомо 1.54.1 і 0.3.76: новіші молодші за 14 днів (правило 6).
 flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "rust-async", "dart-opaque"] }
 
+# Форк grammers (third_party/grammers; вердикт dep-auditor 22/12/2026). Замість glass_pumpkin і
+# num-bigint з upstream — crypto-primes і crypto-bigint: числа тут — пароль 2FA й ключі, а num-bigint
+# рахує не за сталий час і нічого не стирає. hmac і pbkdf2 — власні (AUDIT.md S14). Версії
+# tracing, flate2, crc32fast і simd-adler32 — ті, що мають аудит; решта — старші за 14 днів (правило 6).
+aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }
+crc32fast = { version = "=1.4.2", default-features = false }
+crypto-bigint = { version = "=0.7.12", default-features = false, features = ["alloc", "zeroize"] }
+crypto-primes = { version = "=0.7.2", default-features = false }
+ctr = { version = "=0.10.1", default-features = false, features = ["zeroize"] }
+flate2 = { version = "=1.1.5", default-features = false, features = ["rust_backend"] }
+sha1 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["io-util", "sync", "time", "net", "macros", "rt"] }
+# У релізі журнал бібліотек вимкнено статично (інваріант 8). Фіч `log` і `log-always` не вмикати:
+# це стереже deny.toml.
+tracing = { version = "=0.1.41", default-features = false, features = ["release_max_level_off"] }
+
 # Крейт вмикає їх рядком `[lints] workspace = true` (це перевіряє scripts/check-agent-docs.py).
 # `unsafe_code` тут лише deny: крейт поза списком CLAUDE.md («Стиль») посилює його атрибутом
 # `#![forbid(unsafe_code)]`, а крейт зі списку дозволяє `#[allow(unsafe_code)]` на своєму модулі.
@@ -90,6 +107,16 @@ multiple_unsafe_ops_per_block = "deny"
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+# Те саме з обміном ключами й SRP: 100 000 кіл PBKDF2 і степені за модулем на 2048 біт.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.crypto-primes]
+opt-level = 3
+
+[profile.dev.package.grammers-crypto]
 opt-level = 3
 
 # Тести контейнера відкривають його тисячі разів (збій живлення на кожному записі). Перевірки

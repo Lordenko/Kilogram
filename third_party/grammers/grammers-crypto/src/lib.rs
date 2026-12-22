@@ -13,6 +13,7 @@
 
 pub mod aes;
 mod auth_key;
+pub mod dh;
 mod factorize;
 pub mod hex;
 mod obfuscated;
@@ -22,12 +23,15 @@ pub mod two_factor_auth;
 
 use std::fmt;
 
-pub use auth_key::AuthKey;
+pub use auth_key::{AuthKey, KeyBytes};
 pub use factorize::factorize;
-use glass_pumpkin::safe_prime;
-use num_bigint::BigUint;
-use num_traits::ToPrimitive;
 pub use obfuscated::ObfuscatedCipher;
+// Для макросів `sha1!` і `sha256!`: крейт, що їх викликає, не мусить мати цих залежностей.
+use zeroize::Zeroizing;
+#[doc(hidden)]
+pub mod hashes {
+    pub use {sha1, sha2};
+}
 
 /// The error type for [`decrypt_data_v2`].
 #[derive(Clone, Debug, PartialEq)]
@@ -69,22 +73,25 @@ impl Side {
     }
 }
 
+/// Ключ і IV для AES-IGE; стираються в `Drop`.
+pub type AesKeyIv = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
+
 /// Calculate the key based on Telegram [guidelines for MTProto 2],
 /// returning the pair `(key, iv)` for use in AES-IGE mode.
 ///
 /// [guidelines for MTProto 2]: https://core.telegram.org/mtproto/description#defining-aes-key-and-initialization-vector
-fn calc_key(auth_key: &AuthKey, msg_key: &[u8; 16], side: Side) -> ([u8; 32], [u8; 32]) {
+fn calc_key(auth_key: &AuthKey, msg_key: &[u8; 16], side: Side) -> AesKeyIv {
     let x = side.x();
 
     // sha256_a = SHA256 (msg_key + substr (auth_key, x, 36));
-    let sha256_a = sha256!(msg_key, &auth_key.data[x..x + 36]);
+    let sha256_a = Zeroizing::new(sha256!(msg_key, &auth_key.expose()[x..x + 36]));
 
     // sha256_b = SHA256 (substr (auth_key, 40+x, 36) + msg_key);
-    let sha256_b = sha256!(&auth_key.data[40 + x..40 + x + 36], msg_key);
+    let sha256_b = Zeroizing::new(sha256!(&auth_key.expose()[40 + x..40 + x + 36], msg_key));
 
     // aes_key = substr (sha256_a, 0, 8) + substr (sha256_b, 8, 16) + substr (sha256_a, 24, 8);
     let aes_key = {
-        let mut buffer = [0; 32];
+        let mut buffer = Zeroizing::new([0; 32]);
         buffer[0..8].copy_from_slice(&sha256_a[0..8]);
         buffer[8..8 + 16].copy_from_slice(&sha256_b[8..8 + 16]);
         buffer[24..24 + 8].copy_from_slice(&sha256_a[24..24 + 8]);
@@ -93,7 +100,7 @@ fn calc_key(auth_key: &AuthKey, msg_key: &[u8; 16], side: Side) -> ([u8; 32], [u
 
     // aes_iv = substr (sha256_b, 0, 8) + substr (sha256_a, 8, 16) + substr (sha256_b, 24, 8);
     let aes_iv = {
-        let mut buffer = [0; 32];
+        let mut buffer = Zeroizing::new([0; 32]);
         buffer[0..8].copy_from_slice(&sha256_b[0..8]);
         buffer[8..8 + 16].copy_from_slice(&sha256_a[8..8 + 16]);
         buffer[24..24 + 8].copy_from_slice(&sha256_b[24..24 + 8]);
@@ -145,7 +152,7 @@ pub fn encrypt_data_v2(buffer: &mut [u8], auth_key: &AuthKey) -> [u8; 16] {
     let x = side.x();
 
     // msg_key_large = SHA256 (substr (auth_key, 88+x, 32) + plaintext + random_padding);
-    let msg_key_large = sha256!(&auth_key.data[88 + x..88 + x + 32], &buffer[..]);
+    let msg_key_large = sha256!(&auth_key.expose()[88 + x..88 + x + 32], &buffer[..]);
 
     // msg_key = substr (msg_key_large, 8, 16);
     let msg_key = {
@@ -175,7 +182,7 @@ pub fn decrypt_data_v2<'b>(
         return Err(Error::InvalidBuffer);
     }
 
-    // TODO Check salt, session_id and sequence_number
+    // Сіль, session_id, msg_id і padding перевіряє `grammers_mtproto::mtp::Encrypted`.
     let key_id = &buffer[..8];
     if auth_key.key_id() != *key_id {
         return Err(Error::AuthKeyMismatch);
@@ -190,70 +197,80 @@ pub fn decrypt_data_v2<'b>(
     let plaintext = &buffer[8 + 16..];
 
     // https://core.telegram.org/mtproto/security_guidelines#mtproto-encrypted-messages
-    let our_key = sha256!(&auth_key.data[88 + x..88 + x + 32], &plaintext);
+    let our_key = sha256!(&auth_key.expose()[88 + x..88 + x + 32], &plaintext);
 
-    if msg_key != our_key[8..8 + 16] {
+    if !same_bytes(&msg_key, &our_key[8..8 + 16]) {
         return Err(Error::MessageKeyMismatch);
     }
 
     Ok(&mut buffer[8 + 16..])
 }
 
+/// Шифрує за MTProto 1.0 — лише для `encrypted_message` у `auth.bindTempAuthKey`: новішого
+/// формату сервер там не приймає (<https://core.telegram.org/method/auth.bindTempAuthKey>).
+///
+/// `plaintext` — `random:int128`, `msg_id`, `seqno`, довжина й тіло, без padding; його довжина з
+/// `padding` мусить бути кратна 16. Повертає `auth_key_id`, `msg_key` і шифртекст підряд.
+pub fn encrypt_data_v1(plaintext: &[u8], padding: &[u8], auth_key: &AuthKey) -> Vec<u8> {
+    let key = auth_key.expose();
+    let hash = sha1!(plaintext);
+    let msg_key = &hash[4..20];
+
+    let a = Zeroizing::new(sha1!(msg_key, &key[..32]));
+    let b = Zeroizing::new(sha1!(&key[32..48], msg_key, &key[48..64]));
+    let c = Zeroizing::new(sha1!(&key[64..96], msg_key));
+    let d = Zeroizing::new(sha1!(msg_key, &key[96..128]));
+    let mut aes_key = Zeroizing::new([0; 32]);
+    aes_key[..8].copy_from_slice(&a[..8]);
+    aes_key[8..20].copy_from_slice(&b[8..20]);
+    aes_key[20..].copy_from_slice(&c[4..16]);
+    let mut aes_iv = Zeroizing::new([0; 32]);
+    aes_iv[..12].copy_from_slice(&a[8..20]);
+    aes_iv[12..20].copy_from_slice(&b[..8]);
+    aes_iv[20..24].copy_from_slice(&c[16..20]);
+    aes_iv[24..].copy_from_slice(&d[..8]);
+
+    let mut out = Vec::with_capacity(8 + 16 + plaintext.len() + padding.len());
+    out.extend(auth_key.key_id());
+    out.extend(msg_key);
+    out.extend(plaintext);
+    out.extend(padding);
+    aes::ige_encrypt(&mut out[8 + 16..], &aes_key, &aes_iv);
+    out
+}
+
+/// Порівнює за час, що не залежить від того, де саме байти розійшлись: інакше `msg_key` можна
+/// було б підбирати за часом відповіді.
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    let differ = a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y));
+    a.len() == b.len() && std::hint::black_box(differ) == 0
+}
+
 /// Generate the AES key and initialization vector from the server nonce
 /// and the new client nonce. This is done after the DH exchange.
-pub fn generate_key_data_from_nonce(
-    server_nonce: &[u8; 16],
-    new_nonce: &[u8; 32],
-) -> ([u8; 32], [u8; 32]) {
-    let hash1 = sha1!(new_nonce, server_nonce);
-    let hash2 = sha1!(server_nonce, new_nonce);
-    let hash3 = sha1!(new_nonce, new_nonce);
+pub fn generate_key_data_from_nonce(server_nonce: &[u8; 16], new_nonce: &[u8; 32]) -> AesKeyIv {
+    let hash1 = Zeroizing::new(sha1!(new_nonce, server_nonce));
+    let hash2 = Zeroizing::new(sha1!(server_nonce, new_nonce));
+    let hash3 = Zeroizing::new(sha1!(new_nonce, new_nonce));
 
     // key = hash1 + hash2[:12]
     let key = {
-        let mut buffer = [0; 32];
-        buffer[..hash1.len()].copy_from_slice(&hash1);
+        let mut buffer = Zeroizing::new([0; 32]);
+        buffer[..hash1.len()].copy_from_slice(&*hash1);
         buffer[hash1.len()..].copy_from_slice(&hash2[..12]);
         buffer
     };
 
     // iv = hash2[12:20] + hash3 + new_nonce[:4]
     let iv = {
-        let mut buffer = [0; 32];
+        let mut buffer = Zeroizing::new([0; 32]);
         buffer[..8].copy_from_slice(&hash2[12..]);
-        buffer[8..28].copy_from_slice(&hash3);
+        buffer[8..28].copy_from_slice(&*hash3);
         buffer[28..].copy_from_slice(&new_nonce[..4]);
         buffer
     };
 
     (key, iv)
-}
-
-/// Validates the `dh_prime` is a safe 2048-bit Diffie-Hellman prime.
-///
-/// # Errors
-///
-/// Returns an error when operating-system randomness is unavailable.
-pub fn check_dh_prime(dh_prime: &BigUint, g: i32) -> Result<bool, glass_pumpkin::error::Error> {
-    if dh_prime.bits() != 2048 {
-        return Ok(false);
-    }
-
-    let valid = match g {
-        2 => (dh_prime % 8u32).to_u32() == Some(7),
-        3 => (dh_prime % 3u32).to_u32() == Some(2),
-        4 => true,
-        5 => matches!((dh_prime % 5u32).to_u32(), Some(1) | Some(4)),
-        6 => matches!((dh_prime % 24u32).to_u32(), Some(19) | Some(23)),
-        7 => matches!((dh_prime % 7u32).to_u32(), Some(3) | Some(5) | Some(6)),
-        _ => return Ok(false),
-    };
-    if !valid {
-        return Ok(false);
-    }
-
-    // This check is the most expensive, so leave it for last.
-    safe_prime::check(dh_prime)
 }
 
 #[cfg(test)]
@@ -304,7 +321,8 @@ mod tests {
                 24, 76, 211, 23, 165, 204, 156, 36, 130, 253, 59, 147, 24,
             ],
         );
-        assert_eq!(calc_key(&auth_key, &msg_key, Side::Client), expected);
+        let (key, iv) = calc_key(&auth_key, &msg_key, Side::Client);
+        assert_eq!((*key, *iv), expected);
     }
 
     #[test]
@@ -321,7 +339,8 @@ mod tests {
                 173, 136, 113, 64, 152, 13, 171, 145, 206, 123, 220, 71, 255, 188,
             ],
         );
-        assert_eq!(calc_key(&auth_key, &msg_key, Side::Server), expected);
+        let (key, iv) = calc_key(&auth_key, &msg_key, Side::Server);
+        assert_eq!((*key, *iv), expected);
     }
 
     #[test]
@@ -412,14 +431,14 @@ mod tests {
 
         let (key, iv) = generate_key_data_from_nonce(&server_nonce, &new_nonce);
         assert_eq!(
-            key,
+            *key,
             [
                 7, 88, 241, 83, 59, 97, 93, 36, 246, 232, 169, 74, 111, 203, 238, 10, 85, 234, 171,
                 34, 23, 215, 41, 92, 169, 33, 61, 26, 45, 125, 22, 166
             ]
         );
         assert_eq!(
-            iv,
+            *iv,
             [
                 90, 132, 16, 142, 152, 5, 101, 108, 232, 100, 7, 14, 22, 110, 98, 24, 246, 120, 62,
                 133, 17, 71, 26, 90, 183, 128, 44, 242, 0, 1, 2, 3
@@ -457,5 +476,22 @@ mod tests {
         let plaintext = ciphertext;
 
         assert_eq!(plaintext.as_slice(), &expected);
+    }
+
+    /// Вектор — від скрипта, чию прив'язку прийняв тестовий датацентр Telegram (22/12/2026).
+    #[test]
+    fn encrypt_v1() {
+        let key = AuthKey::from_bytes(std::array::from_fn(|i| i as u8));
+        let plaintext = hex::from_hex(
+            "000102030405060708090a0b0c0d0e0f887766554433221100000000280000006465666768696a6b6c6d6e6f\
+             707172737475767778797a7b7c7d7e7f808182838485868788898a8b",
+        );
+        let padding: [u8; 8] = std::array::from_fn(|i| 200 + i as u8);
+        assert_eq!(
+            hex::to_hex(&encrypt_data_v1(&plaintext, &padding, &key)),
+            "32d1586ea457dfc8570feec32b9ef7b7415546f9fdbb19ef372cb70064738222badd0a11198d7c47f2e56a61\
+             c05c72cf1b3a0c38ae605b9605efaa8aa4ad65417e9ac2f7c7f950d7a6558e172cdbd9748a2ea7181b5ccc49\
+             3738d7e8e323c1b5da1db27f261bf570",
+        );
     }
 }

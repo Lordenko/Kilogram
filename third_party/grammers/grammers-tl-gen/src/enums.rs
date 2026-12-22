@@ -272,7 +272,9 @@ fn write_deserializable<W: Write>(
     )?;
     writeln!(file, "{indent}        use crate::Identifiable;")?;
     writeln!(file, "{indent}        let id = u32::deserialize(buf)?;")?;
-    writeln!(file, "{indent}        Ok(match id {{")?;
+    // Помилка всередині кидає весь розбір, тож глибину тоді зменшувати нікому й нічого.
+    writeln!(file, "{indent}        buf.enter()?;")?;
+    writeln!(file, "{indent}        let value = match id {{")?;
     for d in metadata.defs_with_type(ty) {
         write!(
             file,
@@ -307,7 +309,9 @@ fn write_deserializable<W: Write>(
         "{indent}            _ => return Err(\
          crate::deserialize::Error::UnexpectedConstructor {{ id }}),"
     )?;
-    writeln!(file, "{indent}        }})")?;
+    writeln!(file, "{indent}        }};")?;
+    writeln!(file, "{indent}        buf.leave();")?;
+    writeln!(file, "{indent}        Ok(value)")?;
     writeln!(file, "{indent}    }}")?;
     writeln!(file, "{indent}}}")?;
     Ok(())

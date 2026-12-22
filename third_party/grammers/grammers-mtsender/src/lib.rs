@@ -12,29 +12,16 @@
 //! connection, the transport state, and the MTP state, as well as taking
 //! care of buffering messages before sending them off in a single container.
 //!
-//! To interact with the API, it is often needed to create more than one
-//! connection, for either migrations during sign in or media downloads.
-//! To that end, the [`SenderPool`] is the one that manages any number
-//! of `Sender`. This will commonly be the entry point to using this library.
-//!
-//! Generally, there will be a single `SenderPool` instance per client,
-//! although many tasks can share access to the same `SenderPool` via
-//! multiple [`SenderPoolHandle`]s.
+//! Пулу з'єднань з upstream (`SenderPool`) тут немає: він тримав ключі у відкритій структурі
+//! `Session`, губив оновлення, коли канал повний, і вирішував сам, коли з'єднуватись. Усім цим
+//! керує `kg-core`.
 
 #![deny(unsafe_code)]
 
-mod configuration;
 mod errors;
 mod net;
 mod sender;
-mod sender_pool;
-mod updates_receiver;
 
-pub use configuration::{
-    AutoSleep, ConnectionParams, NoRetries, RetryContext, RetryPolicy, UpdatesConfiguration,
-};
 pub use errors::{InvocationError, ReadError, RpcError};
 pub use net::ServerAddr;
-pub use sender::{Sender, connect, connect_with_auth, generate_auth_key};
-pub use sender_pool::{SenderPool, SenderPoolFatHandle, SenderPoolHandle, SenderPoolRunner};
-pub use updates_receiver::UpdatesReceiver;
+pub use sender::{RawResult, Sender};

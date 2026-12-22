@@ -184,14 +184,6 @@ impl RpcError {
 /// This error occurs when a Remote Procedure call was unsuccessful.
 #[derive(Debug)]
 pub enum InvocationError {
-    /// Error propagated from the session.
-    ///
-    /// Most commonly, the session is accessed on each request to query the current
-    /// datacenter, and whenever peers are encountered as those need to be persisted.
-    ///
-    /// The concrete error type is erased as that depends on the session storage used.
-    Session(Box<dyn std::error::Error + Send + Sync>),
-
     /// The request invocation failed because it was invalid or the server
     /// could not process it successfully. If the server is suffering from
     /// temporary issues, the request may be retried after some time.
@@ -216,7 +208,7 @@ pub enum InvocationError {
     Transport(transport::Error),
 
     /// The request was cancelled or dropped, and the results won't arrive.
-    /// This may mean that the [`crate::SenderPoolRunner`] is no longer running.
+    /// This may mean that the [`crate::Sender`] is gone.
     ///
     /// Higher level APIs may choose to use this variant when a request cannot
     /// even be sent in the first place (for example, when a peer reference is missing).
@@ -224,9 +216,6 @@ pub enum InvocationError {
     /// The error contains the reason as a string. The contents of this string should
     /// not be matched on, and only exists to help debug why the request was dropped.
     Dropped(&'static str),
-
-    /// The request was invoked in a datacenter that does not exist or is not known by the session.
-    InvalidDc,
 
     /// The request caused the sender to connect to a new datacenter to be performed,
     /// but the Authorization Key generation process failed.
@@ -238,21 +227,13 @@ impl std::error::Error for InvocationError {}
 impl fmt::Display for InvocationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Session(_) => write!(f, "session error"),
             Self::Rpc(err) => write!(f, "request error: {err}"),
             Self::Io(err) => write!(f, "request error: {err}"),
             Self::Deserialize(err) => write!(f, "request error: {err}"),
             Self::Transport(err) => write!(f, "request error: {err}"),
             Self::Dropped(err) => write!(f, "request error: dropped: {err}"),
-            Self::InvalidDc => write!(f, "request error: invalid dc"),
             Self::Authentication(err) => write!(f, "request error: {err}"),
         }
-    }
-}
-
-impl From<Box<dyn std::error::Error + Send + Sync>> for InvocationError {
-    fn from(error: Box<dyn std::error::Error + Send + Sync>) -> Self {
-        Self::Session(error)
     }
 }
 
