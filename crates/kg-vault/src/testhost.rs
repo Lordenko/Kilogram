@@ -349,12 +349,17 @@ pub(crate) fn params() -> Argon2Params {
     Argon2Params::new(kg_crypto::MIN_M_KIB, 2, 1).unwrap()
 }
 
+/// Арена на один пароль: тести йдуть у багато потоків, а заблокованої пам'яті — 8 МіБ.
+fn password_arena() -> Arena {
+    Arena::new(32 * 1024).unwrap()
+}
+
 pub(crate) fn password(input: &str) -> Password {
-    Password::new(&arena(), input).unwrap()
+    Password::new(&password_arena(), input).unwrap()
 }
 
 pub(crate) fn new_password(input: &str) -> NewPassword {
-    NewPassword::new(&arena(), input, PepperKind::None).unwrap()
+    NewPassword::new(&password_arena(), input, PepperKind::None).unwrap()
 }
 
 /// Чи є в пам'яті процесу `masked ^ mask`. Шаблон — під XOR, щоб сам пошук не дав збігу.

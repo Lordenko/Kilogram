@@ -10,6 +10,8 @@ use crate::{Container, Session, VolumeId};
 
 const SEED: [u8; 32] = crate::container::tests::SEED;
 const LANE: u8 = 4;
+/// Стільки ядер має раннер CI; більше впиралось би в ліміт заблокованої пам'яті (8 МіБ).
+const CRASH_WORKERS: usize = 4;
 
 fn arena() -> Arena {
     Arena::new(256 * 1024).unwrap()
@@ -475,77 +477,94 @@ fn power_loss_under_sqlite() {
     lock(s, db);
     let log = disk.0.lock().unwrap().log.clone();
     let total = log.len();
-    let mut crashes = Crashes::new(start, log);
+    // Кожне місце — одна доля: разом вони накривають усі.
     let mut rng = Rng(9);
-    for at in 0..=total {
-        // Кожне місце — одна доля: разом вони накривають усі.
-        let fate = match at % 5 {
+    let fates: Vec<Fate> = (0..=total)
+        .map(|at| match at % 5 {
             0 => Fate::None,
             1 => Fate::All,
             2 => Fate::LastTorn,
             _ => Fate::Mix(rng.next()),
-        };
-        let broken = Disk::of(crashes.crash(fate));
-        let (_s, db) = reopen(&broken, &arena);
-        assert_eq!(integrity(&db), "ok", "at {at} {fate:?}");
-        let ready: i64 = db
-            .conn()
-            .query_row("SELECT count(*) FROM media WHERE state = 1", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(ready, rows(&db));
-        let ids = db
-            .conn()
-            .prepare("SELECT id FROM media")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<Vec<i64>, _>>()
-            .unwrap();
-        for id in ids {
-            download(&db, MediaId::from_raw(id), &arena).unwrap();
-        }
-        if at >= kept_at {
-            assert!(download(&db, kept_id, &arena).unwrap() == kept);
-        }
-        crashes.advance();
-        let Some(floor) = promised.iter().rev().find(|(p, _)| *p <= at).unwrap().1 else {
-            continue;
-        };
-        let (count, max): (i64, i64) = db
-            .conn()
-            .query_row("SELECT count(*), coalesce(max(n), 0) FROM t", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .unwrap();
-        assert!(count == max && count >= floor, "{count} {max} < {floor}");
-        // Другий збій, посеред першого ж запису після відновлення: підтверджене лишається.
-        if at % 11 == 0 {
-            drop((db, _s));
-            let again = broken.image();
-            broken.0.lock().unwrap().log.clear();
-            let (s, db) = reopen(&broken, &arena);
-            db.conn()
-                .execute("INSERT INTO t VALUES (?1, x'00')", params![count + 1])
-                .unwrap();
-            drop((db, s));
-            let log = broken.0.lock().unwrap().log.clone();
-            let mut second = Crashes::new(again, log);
-            loop {
-                let disk = Disk::of(second.crash(Fate::LastTorn));
-                let (_s, db) = reopen(&disk, &arena);
-                let now: i64 = db
-                    .conn()
-                    .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
-                    .unwrap();
-                assert!(now >= count, "at {at}: {now} rows of {count}");
-                if !second.advance() {
-                    break;
+        })
+        .collect();
+    // Місця незалежні: кожен потік проходить увесь журнал, а перевіряє свою частку.
+    std::thread::scope(|scope| {
+        for worker in 0..CRASH_WORKERS {
+            let (start, log) = (start.clone(), log.clone());
+            let (fates, promised, kept) = (&fates, &promised, &kept);
+            scope.spawn(move || {
+                let arena = Arena::new(256 * 1024).unwrap();
+                let mut crashes = Crashes::new(start, log);
+                for (at, &fate) in fates.iter().enumerate() {
+                    if at % CRASH_WORKERS != worker {
+                        crashes.advance();
+                        continue;
+                    }
+                    let broken = Disk::of(crashes.crash(fate));
+                    let (_s, db) = reopen(&broken, &arena);
+                    assert_eq!(integrity(&db), "ok", "at {at} {fate:?}");
+                    let ready: i64 = db
+                        .conn()
+                        .query_row("SELECT count(*) FROM media WHERE state = 1", [], |r| {
+                            r.get(0)
+                        })
+                        .unwrap();
+                    assert_eq!(ready, rows(&db));
+                    let ids = db
+                        .conn()
+                        .prepare("SELECT id FROM media")
+                        .unwrap()
+                        .query_map([], |r| r.get(0))
+                        .unwrap()
+                        .collect::<Result<Vec<i64>, _>>()
+                        .unwrap();
+                    for id in ids {
+                        download(&db, MediaId::from_raw(id), &arena).unwrap();
+                    }
+                    if at >= kept_at {
+                        assert!(download(&db, kept_id, &arena).unwrap() == *kept);
+                    }
+                    crashes.advance();
+                    let Some(floor) = promised.iter().rev().find(|(p, _)| *p <= at).unwrap().1
+                    else {
+                        continue;
+                    };
+                    let (count, max): (i64, i64) = db
+                        .conn()
+                        .query_row("SELECT count(*), coalesce(max(n), 0) FROM t", [], |r| {
+                            Ok((r.get(0)?, r.get(1)?))
+                        })
+                        .unwrap();
+                    assert!(count == max && count >= floor, "{count} {max} < {floor}");
+                    // Другий збій, посеред першого ж запису після відновлення: підтверджене лишається.
+                    if at % 11 == 0 {
+                        drop((db, _s));
+                        let again = broken.image();
+                        broken.0.lock().unwrap().log.clear();
+                        let (s, db) = reopen(&broken, &arena);
+                        db.conn()
+                            .execute("INSERT INTO t VALUES (?1, x'00')", params![count + 1])
+                            .unwrap();
+                        drop((db, s));
+                        let log = broken.0.lock().unwrap().log.clone();
+                        let mut second = Crashes::new(again, log);
+                        loop {
+                            let disk = Disk::of(second.crash(Fate::LastTorn));
+                            let (_s, db) = reopen(&disk, &arena);
+                            let now: i64 = db
+                                .conn()
+                                .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+                                .unwrap();
+                            assert!(now >= count, "at {at}: {now} rows of {count}");
+                            if !second.advance() {
+                                break;
+                            }
+                        }
+                    }
                 }
-            }
+            });
         }
-    }
+    });
 }
 
 /// Ціна контейнера проти файла SQLCipher (`AUDIT.md` D39). Пише 5 ГіБ у `KG_LIVE_DIR`.

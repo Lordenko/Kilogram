@@ -89,6 +89,9 @@ opt-level = 3
 [profile.dev.package.kg-crypto]
 opt-level = 2
 
+[profile.dev.package.kg-store]
+opt-level = 2
+
 # Тест канарки проходить усю пам'ять процесу побайтово.
 [profile.dev.package.kg-vault]
 opt-level = 2

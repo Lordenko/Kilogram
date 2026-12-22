@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use kg_crypto::{KEY_LEN, Namespace, randomize_slot};
@@ -8,6 +10,8 @@ use crate::testhost::{Disk, Rng, TestHost, World, new_password, params, password
 
 const MAIN: &str = "основний пароль";
 const OTHER: &str = "зовсім інший пароль";
+/// Більше потоків уперлись би в ліміт заблокованої пам'яті.
+const MAX_CRASH_WORKERS: usize = 8;
 
 fn create(host: &TestHost) -> Unlocked<Disk> {
     vault(host)
@@ -408,24 +412,44 @@ fn failed_key_change_leaves_the_keys() {
 }
 
 /// Живлення зникає на кожному кроці `act`; `check` бачить світ після перезапуску — і коли
-/// несинхронізоване дійшло, і коли ні.
-fn every_crash(world: &World, act: &dyn Fn(&TestHost), check: &dyn Fn(&TestHost, usize)) {
+/// несинхронізоване дійшло, і коли ні. Кроки незалежні, тож ідуть кількома потоками, а самі такі
+/// тести — по одному: кожен потік тримає арени, а заблокованої пам'яті лише 8 МіБ (`AUDIT.md` S11).
+fn every_crash(
+    world: &World,
+    act: &(dyn Fn(&TestHost) + Sync),
+    check: &(dyn Fn(&TestHost, usize) + Sync),
+) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let dry = TestHost::of(world.clone());
     let before = dry.world().steps;
     act(&dry);
     let steps = dry.world().steps - before;
     assert!(steps > 0);
-    for step in 0..=steps {
-        let host = TestHost::of(world.clone());
-        host.world().fail_at = Some(before + step);
-        act(&host);
-        let after = host.world().clone();
-        for keep in [false, true] {
-            let host = TestHost::of(after.clone());
-            host.world().reboot(keep);
-            check(&host, step);
+    let workers =
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_CRASH_WORKERS));
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let step = next.fetch_add(1, Ordering::Relaxed);
+                    if step > steps {
+                        break;
+                    }
+                    let host = TestHost::of(world.clone());
+                    host.world().fail_at = Some(before + step);
+                    act(&host);
+                    let after = host.world().clone();
+                    for keep in [false, true] {
+                        let host = TestHost::of(after.clone());
+                        host.world().reboot(keep);
+                        check(&host, step);
+                    }
+                }
+            });
         }
-    }
+    });
 }
 
 #[test]
