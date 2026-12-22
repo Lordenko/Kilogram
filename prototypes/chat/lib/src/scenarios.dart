@@ -47,6 +47,9 @@ class Scenarios {
   /// Зсув за один кадр: смуга прокрутки або прокрутка після зависання.
   static const double _lurch = 100000;
 
+  /// Найбільший зсув, коли в списку лише вікно ±300 повідомлень (`docs/research/ui.md` §2.1).
+  static const double _windowLurch = 40000;
+
   Future<void> run() async {
     final int unread = history.length - _far;
     await _run('S3', () => _opened(unread));
@@ -60,11 +63,17 @@ class Scenarios {
       report(<String, Object?>{'pss': cycle, 'kib': await _settledPss()});
     }
     await _list().jumpTo(unread);
-    await _run('S4', _received);
+    await _run('S4', () => _received(count: 100, perSecond: 20));
+    await _list().jumpTo(unread);
+    // Після обриву мережі чи довгого кадру вхідні приходять пачкою, а не по одному.
+    await _run('S4-burst', () => _received(count: 30, perSecond: 1000000));
     await _list().jumpTo(unread);
     await _run('S5', _resized);
     await _list().jumpTo(unread);
-    await _run('S6', _lurched);
+    // Менший — першим: пам'ять, яку забрав більший, процес не віддає.
+    await _run('S6-window', () => _lurched(_windowLurch));
+    await _list().jumpTo(unread);
+    await _run('S6', () => _lurched(_lurch));
   }
 
   Future<void> _run(
@@ -230,24 +239,27 @@ class Scenarios {
     };
   }
 
-  Future<Map<String, Object?>> _received() async {
+  Future<Map<String, Object?>> _received({
+    required int count,
+    required int perSecond,
+  }) async {
     final int before = history.length;
     final Map<String, Object?> drift = await _drift(
       history
-          .receive(count: 100, perSecond: 20)
+          .receive(count: count, perSecond: perSecond)
           .then((_) => Future<void>.delayed(const Duration(milliseconds: 200))),
     );
     return <String, Object?>{'received': history.length - before, ...drift};
   }
 
-  /// Скільки триває кадр, у якому список зсунули одразу на [_lurch], і скільки пам'яті це лишає.
-  Future<Map<String, Object?>> _lurched() async {
+  /// Скільки триває кадр, у якому список зсунули одразу на [pixels], і скільки пам'яті це лишає.
+  Future<Map<String, Object?>> _lurched(double pixels) async {
     final int before = pssKib();
     int worst = 0;
     for (int n = 0; n < 5; n++) {
       await _frame();
       final Stopwatch watch = Stopwatch()..start();
-      _list().scrollUp(_lurch);
+      _list().scrollUp(pixels);
       await _frame();
       worst = math.max(worst, watch.elapsedMilliseconds);
     }

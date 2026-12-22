@@ -58,23 +58,31 @@ class _SuperChatListState extends ChatListState<SuperChatList> {
 
   @override
   void appended(int count) {
-    if (visible case (final int id, _)) {
-      _held = (id, _placeOf(id)! - scroll.position.pixels);
+    // Діапазон пакета, а не `visible`: довге повідомлення може не вміститись в екран цілим.
+    if (_list.visibleRange case (final int newest, _)) {
+      final int id = shown - 1 - newest;
+      _held = (id, _placeOf(id) - scroll.position.pixels);
     }
     for (int n = 0; n < count; n++) {
       _list.addItem(0);
     }
   }
 
-  double? _placeOf(int id) {
+  /// Розкладений рядок стоїть не завжди там, де каже таблиця висот, тож спершу питаємо його. Але пачка
+  /// вхідних відсуває його за межу кешу, і його вже прибрано: тоді лишається таблиця (AUDIT.md U11).
+  double _placeOf(int id) {
     RenderObject? child = renderOf(id);
     while (child != null) {
-      if (child.parentData case final SliverMultiBoxAdaptorParentData place) {
-        return place.layoutOffset;
+      if (child.parentData case final SliverMultiBoxAdaptorParentData data) {
+        return data.layoutOffset!;
       }
       child = child.parent;
     }
-    return null;
+    double place = 0;
+    for (int index = shown - 2 - id; index >= 0; index--) {
+      place += _list.extentForIndex(index).$1;
+    }
+    return place;
   }
 
   /// На скільки поїхало утримуване повідомлення; питають один раз, під час розкладки.
@@ -84,8 +92,7 @@ class _SuperChatListState extends ChatListState<SuperChatList> {
     if (held == null) {
       return 0;
     }
-    final double? place = _placeOf(held.$1);
-    return place == null ? 0 : place - pixels - held.$2;
+    return _placeOf(held.$1) - pixels - held.$2;
   }
 
   @override

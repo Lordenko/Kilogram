@@ -120,7 +120,7 @@ def tables(results):
     for kind, runs in results.items():
         by_name = [{r["scenario"]: r for r in run if "scenario" in r} for run in runs]
         for name in by_name[0]:
-            if name in ("S3-few", "S6"):
+            if name in ("S3-few", "S4-burst", "S6-window", "S6"):
                 continue
             rows = [run[name] for run in by_name]
 
@@ -135,9 +135,10 @@ def tables(results):
                        f"| {number(late, 2)}% {verdict(late < BUDGET_LATE)} |")
     out += ["", "| Список | S3: до цілі, мс / хибних кадрів / похибка, px | S3, 2 непрочитані: порожнеча внизу, px "
             "| S2: до цілі, мс / хибних кадрів / похибка, px | S1: повідомлень за с "
-            "| S4: найбільший / кінцевий зсув, px | S5: найбільший зсув верху / низу, px "
+            "| S4: найбільший / кінцевий зсув, px | S4, 30 вхідних разом: найбільший / кінцевий зсув, px | S5: найбільший зсув верху / низу, px "
             "| Pss до S1 і після кожного циклу, МіБ | Ріст за останні два "
-            "| S6: найдовший кадр, мс / приріст Pss, МіБ |", "|---|---|---|---|---|---|---|---|---|---|"]
+            "| S6, 40 000 px: найдовший кадр, мс / приріст Pss, МіБ | S6, 100 000 px: те саме |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for kind, runs in results.items():
         by_name = [{r["scenario"]: r for r in run if "scenario" in r} for run in runs]
         pss = [{r["pss"]: r["kib"] / 1024 for r in run if "pss" in r} for run in runs]
@@ -153,8 +154,10 @@ def tables(results):
         speed = median(by_name, lambda run: run["S1-1"]["passed"] / run["S1-1"]["seconds"])
         out.append(f"| {LISTS[kind]} | {reach('S3')} | {number(of('S3-few', 'gap'))} | {reach('S2')} | {number(speed, 0)} "
                    f"| {number(of('S4', 'drift'), 2)} / {number(of('S4', 'driftEnd'), 2)} "
+                   f"| {number(of('S4-burst', 'drift'), 2)} / {number(of('S4-burst', 'driftEnd'), 2)} "
                    f"| {number(of('S5', 'drift'))} / {number(of('S5', 'driftBottom'))} | {memory} "
                    f"| {number(growth)}% {verdict(growth < BUDGET_GROWTH)} "
+                   f"| {number(of('S6-window', 'lurch'), 0)} / {number(of('S6-window', 'grown') / 1024, 0)} "
                    f"| {number(of('S6', 'lurch'), 0)} / {number(of('S6', 'grown') / 1024, 0)} |")
     return "\n".join(out)
 
