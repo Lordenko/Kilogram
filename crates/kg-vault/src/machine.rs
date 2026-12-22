@@ -30,6 +30,18 @@ pub struct LockSettings {
 const VERSION: u8 = 1;
 
 impl LockSettings {
+    /// Суворіше з двох у кожному налаштуванні: діє, поки нове ще не записано.
+    #[must_use]
+    pub const fn stricter(self, other: Self) -> Self {
+        Self {
+            mode: match (self.mode, other.mode) {
+                (LockMode::Online, LockMode::Online) => LockMode::Online,
+                _ => LockMode::Strict,
+            },
+            panic_erases: self.panic_erases || other.panic_erases,
+        }
+    }
+
     /// Прихований профіль блокується лише в суворий режим: онлайн лишив би в пам'яті ключі його
     /// акаунтів.
     const fn for_profile(self, hidden: bool) -> Self {
@@ -100,6 +112,8 @@ pub enum Event {
     Closed,
     /// Профіль лишився відкритим ([`crate::LockError::still_open`]).
     StillOpen,
+    /// Закриття триває надто довго: диск завис, а ключі живі.
+    Stuck,
     /// [`crate::Vault::erase_all`] стер усе.
     Erased,
     /// Щось лишилось.
@@ -244,6 +258,13 @@ impl Machine {
     #[must_use]
     pub const fn is_settled(&self) -> bool {
         matches!(self.0, State::Empty | State::Locked(_) | State::Restarting)
+    }
+
+    /// Чи можна показувати екран пароля й брати пароль: нічого не відкрито, не закривається й не
+    /// стирається.
+    #[must_use]
+    pub const fn awaits_password(&self) -> bool {
+        matches!(self.0, State::Empty | State::Locked(_))
     }
 
     /// Подія. Та, що в цьому стані нічого не означає, нічого й не робить.
@@ -451,6 +472,17 @@ fn locking(end: End, panic_erases: bool, retried: bool, event: Event) -> Step {
             actions.push(Action::DropStore);
             after_close(end.max(End::Strict), actions)
         }
+        // Чекати ключам не можна, а новий образ пам'яті не успадкує. Незлитий журнал доробить
+        // наступне відкриття. Обіцяне стирання перезапуском не губиться: чекає далі.
+        Event::Stuck if end != End::Erase => {
+            let mut actions = if end == End::Online {
+                vec![Action::StopCalls, Action::StopNetwork]
+            } else {
+                Vec::new()
+            };
+            actions.extend([Action::WipeOnline, Action::Restart]);
+            (State::Restarting, actions)
+        }
         PANIC => {
             let next = end.max(panic_end(panic_erases));
             let actions = if end == End::Online {
@@ -558,6 +590,47 @@ mod tests {
         ];
         let entered = |found| last(true, &[&online[..], &[Event::Password, found]].concat());
         assert_eq!(entered(PASS), entered(DURESS));
+    }
+
+    /// Диск завис посеред закриття: без ключів у пам'яті, але стирання не губиться.
+    #[test]
+    fn stuck_close_restarts_unless_it_has_to_erase() {
+        let open = [Event::Password, PASS, Event::Opened(ERASING)];
+        let stuck = [&open[..], &[LOCK, Event::Stuck]].concat();
+        assert_eq!(last(true, &stuck).last(), Some(&Action::Restart));
+        let erasing = [&open[..], &[PANIC, Event::Stuck]].concat();
+        assert_eq!(last(true, &erasing), []);
+        let closed = [&erasing[..], &[Event::Closed]].concat();
+        assert_eq!(last(true, &closed), [Action::WipeOnline, Action::EraseAll]);
+    }
+
+    #[test]
+    fn password_is_awaited_only_when_everything_is_closed() {
+        let (mut machine, _) = Machine::new(true);
+        assert!(machine.awaits_password());
+        for event in [Event::Password, PASS, Event::Opened(ERASING), PANIC] {
+            let _ = machine.on(event);
+            assert!(!machine.awaits_password());
+        }
+        let _ = machine.on(Event::Closed);
+        assert!(!machine.awaits_password() && !machine.is_settled());
+        let _ = machine.on(Event::Erased);
+        assert!(!machine.awaits_password() && machine.is_settled());
+    }
+
+    #[test]
+    fn stricter_settings_win_one_by_one() {
+        let strict = LockSettings {
+            mode: LockMode::Strict,
+            panic_erases: false,
+        };
+        let both = LockSettings {
+            mode: LockMode::Strict,
+            panic_erases: true,
+        };
+        assert_eq!(strict.stricter(ERASING), both);
+        assert_eq!(ERASING.stricter(strict), both);
+        assert_eq!(ONLINE.stricter(ONLINE), ONLINE);
     }
 
     #[test]

@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use kg_crypto::{Argon2Params, MIN_M_KIB};
@@ -45,6 +47,13 @@ struct Stub {
     to: UnixStream,
 }
 
+/// Нове абстрактне ім'я сокета заглушки: шлях у глибокому worktree не вліз би в `sockaddr_un`.
+fn stub_name() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("kg-live-{}-{next}", std::process::id())
+}
+
 fn command(base: &Path) -> Command {
     let mut command = Command::new(CORE);
     command
@@ -53,7 +62,6 @@ fn command(base: &Path) -> Command {
         .env("KG_DEV_DUMPABLE", "1")
         .env("KG_DEV_FAST", "1")
         .env("KG_DEV_UI", STUB)
-        .env("KG_DEV_STUB", base.join("stub"))
         // Їх у процесі ядра бути не мусить: `AUDIT.md` D36.
         .env("OPENSSL_CONF", "/nonexistent")
         .env("LD_PRELOAD", "")
@@ -63,12 +71,17 @@ fn command(base: &Path) -> Command {
 
 impl Core {
     fn start(base: &Path) -> Self {
-        let socket = base.join("stub");
-        let _ = std::fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket).unwrap();
+        Self::start_as(base, command(base))
+    }
+
+    fn start_as(base: &Path, mut command: Command) -> Self {
+        let name = stub_name();
+        command.env("KG_DEV_STUB", &name);
+        let name = SocketAddr::from_abstract_name(name).unwrap();
+        let listener = UnixListener::bind_addr(&name).unwrap();
         listener.set_nonblocking(true).unwrap();
         Self {
-            process: command(base).spawn().unwrap(),
+            process: command.spawn().unwrap(),
             listener,
             base: base.to_owned(),
         }
@@ -80,6 +93,11 @@ impl Core {
 
     /// Чекає на новий процес UI.
     fn ui(&self) -> Stub {
+        self.ui_from("hello")
+    }
+
+    /// `build` — що заглушка скаже ядру про свою збірку: «hello» — та сама.
+    fn ui_from(&self, build: &str) -> Stub {
         let begin = Instant::now();
         let stream = loop {
             match self.listener.accept() {
@@ -98,6 +116,7 @@ impl Core {
             from: BufReader::new(stream),
         };
         stub.pid = stub.expect("ui").parse().unwrap();
+        stub.say(build);
         stub
     }
 
@@ -238,6 +257,15 @@ fn unlock(core: &Core, mut lock: Stub, failed: u32) -> Stub {
     session
 }
 
+/// Онлайн-блокування: образ ядра той самий, тобто в арені не лишилось жодного секрету — інакше
+/// ядро перезапустилось би.
+fn lock_online(core: &Core, session: Stub) -> Stub {
+    let before = image(core.pid());
+    let screen = lock(core, session);
+    assert_eq!(image(core.pid()), before, "a secret was left in the arena");
+    screen
+}
+
 /// Блокує й чекає на новий екран блокування.
 fn lock(core: &Core, mut session: Stub) -> Stub {
     session.say("lock");
@@ -250,10 +278,13 @@ fn lock(core: &Core, mut session: Stub) -> Stub {
 type Scenario = fn(&Path);
 
 pub fn main() {
-    let scenarios: [(&str, Scenario); 3] = [
+    let scenarios: [(&str, Scenario); 6] = [
         ("session", session),
         ("duress", duress),
         ("crashes", crashes),
+        ("broken", broken),
+        ("damaged", damaged),
+        ("other-build", other_build),
     ];
     // Разом: кожен сценарій має своє ядро, каталог і сокет.
     let running = scenarios.map(|(name, scenario)| {
@@ -267,13 +298,11 @@ pub fn main() {
         })
     });
     let passed = running.map(|thread| thread.join().unwrap());
-    assert_eq!(passed, [true; 3]);
+    assert_eq!(passed, [true; 6]);
 }
 
-/// Пароль-примус без резервного профілю: усе стерто, а ядро починає з нового образу й екрана
-/// створення, як щойно встановлене.
-fn duress(base: &Path) {
-    let begin = Instant::now();
+/// Сховище з паролем-примусом і без резервного профілю.
+fn vault_with_duress(base: &Path) {
     {
         let host = LinuxHost::new(DataDir::open_in(&base.join("data")).unwrap());
         let arena = Arena::new(ARENA_CAPACITY).unwrap();
@@ -289,23 +318,63 @@ fn duress(base: &Path) {
             .unwrap();
         open.lock().unwrap();
     }
+}
+
+fn files(base: &Path) -> Vec<std::ffi::OsString> {
+    let left = std::fs::read_dir(base.join("data/kilogram")).unwrap();
+    left.map(|e| e.unwrap().file_name()).collect()
+}
+
+/// Пароль-примус без резервного профілю: усе стерто, а ядро починає з нового образу й екрана
+/// створення, як щойно встановлене.
+fn duress(base: &Path) {
+    let begin = Instant::now();
+    vault_with_duress(base);
     let core = Core::start(base);
     let mut screen = core.ui();
     screen.expect("locked");
+    // Перше падіння — без паузи: новий екран не мусить з'явитись раніше, ніж закриється профіль.
+    screen.say(&format!("unlock {PASSWORD}"));
+    screen.say("crash");
+    let mut screen = core.ui();
+    screen.expect("locked");
+    let mut screen = lock_online(&core, unlock(&core, screen, 0));
+    println!(
+        "{:>7.2?}  the first crash shows one screen",
+        begin.elapsed()
+    );
     let before = image(core.pid());
     screen.say("unlock duress password");
     let mut setup = core.ui();
     setup.expect("setup");
     screen.assert_dead();
     assert_ne!(image(core.pid()), before, "the core kept its image");
-    let left = std::fs::read_dir(base.join("data/kilogram")).unwrap();
-    let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(left, [".lock"], "duress left files");
+    assert_eq!(files(base), [".lock"], "duress left files");
     println!("{:>7.2?}  duress erases and starts over", begin.elapsed());
 }
 
-/// UI, що не запускається, ядро кидає після кількох спроб і каже чому.
+/// UI падає раз за разом, і останній раз — поки перевіряється пароль-примус. Ядро здається, але
+/// спершу стирає.
 fn crashes(base: &Path) {
+    let begin = Instant::now();
+    vault_with_duress(base);
+    let mut core = Core::start(base);
+    for _ in 0..5 {
+        let mut screen = core.ui();
+        screen.expect("locked");
+        screen.say("crash");
+    }
+    let mut screen = core.ui();
+    screen.expect("locked");
+    screen.say("unlock duress password");
+    screen.say("crash");
+    assert_eq!(core.wait_exit(), Some(1));
+    assert_eq!(files(base), [".lock"], "duress left files");
+    println!("{:>7.2?}  giving up does not stop duress", begin.elapsed());
+}
+
+/// UI, що не запускається, ядро кидає після кількох спроб і каже чому.
+fn broken(base: &Path) {
     let begin = Instant::now();
     let mut command = command(base);
     command.env("KG_DEV_UI", "/usr/bin/false");
@@ -314,6 +383,52 @@ fn crashes(base: &Path) {
     let message = String::from_utf8(failed.stderr).unwrap();
     assert_eq!(message, "kilogram: the UI process does not start\n");
     println!("{:>7.2?}  a broken UI stops the core", begin.elapsed());
+}
+
+/// Сховище є, але заголовок непридатний: про це каже екран, а не код виходу.
+fn damaged(base: &Path) {
+    let begin = Instant::now();
+    let core = Core::start(base);
+    let mut setup = core.ui();
+    setup.expect("setup");
+    // Заголовок з'явився, поки екран створення показували: як після збою наприкінці створення.
+    let header = base.join("data/kilogram/header");
+    std::fs::write(header, "short").unwrap();
+    setup.say(&format!("create 1 {PASSWORD}"));
+    let mut screen = core.ui();
+    screen.expect("locked");
+    screen.say(&format!("unlock {PASSWORD}"));
+    // Поруч із заголовком немає лічильника спроб — це теж затримка.
+    let answer = screen.expect("refused");
+    assert!(answer.starts_with("Damaged "), "{answer}");
+    println!("{:>7.2?}  a damaged vault says so", begin.elapsed());
+}
+
+/// Застосунок оновили, поки ядро працювало: UI відкритого профілю — уже з іншої збірки.
+fn other_build(base: &Path) {
+    let begin = Instant::now();
+    vault_with_duress(base);
+    let mut command = command(base);
+    command.stderr(Stdio::piped());
+    let mut core = Core::start_as(base, command);
+    let mut screen = core.ui();
+    screen.expect("locked");
+    screen.say(&format!("unlock {PASSWORD}"));
+    core.ui_from("another build");
+    assert_eq!(core.wait_exit(), Some(1));
+    let mut message = String::new();
+    let mut stderr = core.process.stderr.take().unwrap();
+    stderr.read_to_string(&mut message).unwrap();
+    assert_eq!(message, "kilogram: the UI process is from another build\n");
+    drop(core);
+    let core = Core::start(base);
+    let mut screen = core.ui();
+    screen.expect("locked");
+    unlock(&core, screen, 0);
+    println!(
+        "{:>7.2?}  a UI from another build is refused",
+        begin.elapsed()
+    );
 }
 
 fn session(base: &Path) {
@@ -345,7 +460,7 @@ fn session(base: &Path) {
     assert!(message.contains("another instance"), "{message}");
     done("the second core refuses to start");
 
-    let mut screen = lock(&core, session);
+    let mut screen = lock_online(&core, session);
     core.assert_clean("online lock");
     core.assert_files_clean();
     done("locked: neither memory nor files have the text");
@@ -354,7 +469,12 @@ fn session(base: &Path) {
     assert_eq!(screen.expect("refused"), "WrongPassword 0");
     let mut session = unlock(&core, screen, 1);
     assert_eq!(session.expect("note"), long_note());
-    done("a wrong password is refused and counted");
+    // UI ще не сказав, що показав невдалі спроби: наступний вхід каже про них знову.
+    let mut session = unlock(&core, lock_online(&core, session), 1);
+    session.say("seen");
+    let mut session = unlock(&core, lock_online(&core, session), 0);
+    session.expect("note");
+    done("a wrong password is refused, counted and shown");
 
     kill(session.pid, rustix::process::Signal::KILL);
     let mut screen = core.ui();
@@ -384,6 +504,10 @@ fn session(base: &Path) {
     session.expect("note");
     session.say(&format!("note {}", long_note()));
     session.expect("note");
+    // Два перемикачі поспіль: відповідь каже про останній вибір, хоч би скільки їх було.
+    session.say("strict");
+    session.say("panic-erases");
+    while session.expect("settings") != "true true" {}
     // Зламаний UI сипле завданнями: блокування не мусить чекати за ними в черзі.
     for _ in 0..20_000 {
         session.say("strict");
@@ -437,7 +561,7 @@ fn spike(core: &Core, mut screen: Stub, cycles: u32) -> Stub {
         };
         session.say(&format!("note {text}"));
         assert_eq!(session.expect("note"), text);
-        screen = lock(core, session);
+        screen = lock_online(core, session);
         let mut found = false;
         for needle in [CANARY, PASSWORD] {
             for (region, hits) in core.memory(needle) {

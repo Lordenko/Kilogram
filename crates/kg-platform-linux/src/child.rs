@@ -7,7 +7,8 @@ use rustix::net::SocketType;
 use rustix::net::sockopt::{socket_peercred, socket_type};
 use rustix::process::{getppid, getuid};
 
-use crate::{HardenError, IPC_FD_ENV, harden_process};
+use crate::harden::status_field;
+use crate::{HardenError, IPC_FD_ENV, harden_process, is_traced};
 
 /// Чому процес не може бути дочірнім процесом ядра.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +44,7 @@ impl std::error::Error for EnterError {}
 /// [`EnterError`]: далі працювати не можна.
 pub fn enter_child() -> Result<OwnedFd, EnterError> {
     harden_process().map_err(EnterError::Harden)?;
-    if status_field("TracerPid:").as_deref() != Some("0") {
+    if is_traced() {
         return Err(EnterError::Traced);
     }
     let number = std::env::var(IPC_FD_ENV).map_err(|_| EnterError::NoCore)?;
@@ -69,11 +70,4 @@ pub fn enter_child() -> Result<OwnedFd, EnterError> {
         return Err(EnterError::WrongPeer);
     }
     Ok(fd)
-}
-
-/// Поле `/proc/self/status`; `None` — не прочитати, тобто й не підтвердити.
-fn status_field(name: &str) -> Option<String> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let value = status.lines().find_map(|line| line.strip_prefix(name))?;
-    Some(value.trim().to_owned())
 }

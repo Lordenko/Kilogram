@@ -65,7 +65,7 @@ pub use datadir::{Ancestors, DataDir, DataDirError, Replaced, SmallFile};
 #[cfg(target_os = "linux")]
 pub use exec::reexec;
 #[cfg(target_os = "linux")]
-pub use harden::{HardenError, harden_process};
+pub use harden::{HardenError, harden_process, is_traced};
 #[cfg(target_os = "linux")]
 pub use install::{InstallStatus, bundle_install_status, install_status, path_install_status};
 #[cfg(target_os = "linux")]

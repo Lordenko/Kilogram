@@ -25,6 +25,7 @@ const UNLOCK: u16 = 3;
 const LOCK: u16 = 4;
 const BYE: u16 = 5;
 const SET_LOCK: u16 = 6;
+const SEEN: u16 = 7;
 #[cfg(feature = "dev")]
 const PUT_NOTE: u16 = 0x7f;
 
@@ -34,6 +35,7 @@ const LOCKED: u16 = 0x102;
 const SESSION: u16 = 0x103;
 const PROGRESS: u16 = 0x104;
 const REFUSED: u16 = 0x105;
+const LOCK_SETTINGS: u16 = 0x106;
 #[cfg(feature = "dev")]
 const NOTE: u16 = 0x17f;
 
@@ -61,13 +63,15 @@ pub enum ToCore<'a> {
     Lock,
     /// Вікно закрито.
     Bye,
-    /// Налаштування блокування.
+    /// Налаштування блокування. Відповідь — [`ToUi::LockSettings`].
     SetLock {
         /// Суворий режим замість онлайн.
         strict: bool,
         /// Паніка стирає все.
         panic_erases: bool,
     },
+    /// Власникові показано, скільки спроб не вдалося ([`ToUi::Session`]).
+    Seen,
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
@@ -167,6 +171,14 @@ pub enum ToUi {
         /// Скільки чекати до наступної спроби.
         wait_ms: u32,
     },
+    /// Налаштування блокування, які діють насправді: відповідь на [`ToCore::SetLock`], вдалий чи
+    /// ні. Без неї людина вірила б у суворий режим, якого немає.
+    LockSettings {
+        /// Суворий режим замість онлайн.
+        strict: bool,
+        /// Паніка стирає все.
+        panic_erases: bool,
+    },
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
     Note(String),
@@ -194,6 +206,7 @@ impl<'a> ToCore<'a> {
             Self::Lock => LOCK,
             Self::Bye => BYE,
             Self::SetLock { .. } => SET_LOCK,
+            Self::Seen => SEEN,
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
         }
@@ -206,7 +219,7 @@ impl<'a> ToCore<'a> {
             HELLO => Some(8),
             CREATE => Some(SECRET_BODY_MAX),
             UNLOCK => Some(PASSWORD_MAX),
-            LOCK | BYE => Some(0),
+            LOCK | BYE | SEEN => Some(0),
             SET_LOCK => Some(2),
             #[cfg(feature = "dev")]
             PUT_NOTE => Some(NOTE_MAX),
@@ -244,6 +257,7 @@ impl<'a> ToCore<'a> {
                 strict: r.bool()?,
                 panic_erases: r.bool()?,
             },
+            SEEN => Self::Seen,
             #[cfg(feature = "dev")]
             PUT_NOTE => Self::PutNote(r.text()?),
             _ => return Err(WireError::Kind),
@@ -269,7 +283,7 @@ impl<'a> ToCore<'a> {
                 [u8::from(strict), u8::from(panic_erases), 0, 0, 0, 0, 0, 0],
                 "",
             ),
-            Self::Lock | Self::Bye => ([0; 8], ""),
+            Self::Lock | Self::Bye | Self::Seen => ([0; 8], ""),
             #[cfg(feature = "dev")]
             Self::PutNote(text) => ([0; 8], text),
         };
@@ -296,6 +310,7 @@ impl ToUi {
             Self::Session { .. } => SESSION,
             Self::Progress { .. } => PROGRESS,
             Self::Refused { .. } => REFUSED,
+            Self::LockSettings { .. } => LOCK_SETTINGS,
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
         }
@@ -310,6 +325,7 @@ impl ToUi {
             SESSION => Some(10),
             PROGRESS => Some(8),
             REFUSED => Some(5),
+            LOCK_SETTINGS => Some(2),
             #[cfg(feature = "dev")]
             NOTE => Some(NOTE_MAX),
             _ => None,
@@ -350,6 +366,10 @@ impl ToUi {
             REFUSED => Self::Refused {
                 why: *REFUSALS.get(usize::from(r.u8()?)).ok_or(WireError::Value)?,
                 wait_ms: r.u32()?,
+            },
+            LOCK_SETTINGS => Self::LockSettings {
+                strict: r.bool()?,
+                panic_erases: r.bool()?,
             },
             #[cfg(feature = "dev")]
             NOTE => Self::Note(r.text()?.to_owned()),
@@ -407,6 +427,10 @@ impl ToUi {
                 body.push(code.ok_or(WireError::Value)?);
                 body.extend_from_slice(&wait_ms.to_le_bytes());
             }
+            Self::LockSettings {
+                strict,
+                panic_erases,
+            } => body.extend([*strict, *panic_erases].map(u8::from)),
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
         }

@@ -62,6 +62,8 @@ pub(crate) enum Report {
     Gone {
         erase_failed: bool,
     },
+    /// Створення не вдалось, а сховище на диску є: починати спочатку.
+    Stale,
     /// `None` — не записано, діють попередні.
     Settings(Option<LockSettings>),
     Closed,
@@ -173,6 +175,9 @@ impl Worker {
         Some(match task {
             Task::Create { password, gib } => match self.create(&password, gib) {
                 Ok(profile) => self.welcome(profile, 0),
+                // Заголовок міг лягти на диск і з помилкою `fsync`: на екрані створення кожна
+                // наступна спроба лише повторювала б «уже є».
+                Err(_) if !matches!(self.vault.exists(), Ok(false)) => Report::Stale,
                 Err(e) => Report::OpenFailed(e),
             },
             Task::Check(password) => match self.vault.check(&password) {

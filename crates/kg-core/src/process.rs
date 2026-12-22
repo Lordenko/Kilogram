@@ -9,10 +9,10 @@ use std::process::ExitCode;
 use kg_ipc::Status;
 use kg_platform_linux::{
     Ancestors, Child, DataDir, DataDirError, HardenError, InstallStatus, Signals, UI_ENV_ALLOWED,
-    bundle_install_status, harden_process, install_status, reexec,
+    bundle_install_status, harden_process, install_status, is_traced, reexec,
 };
 use kg_secmem::{Arena, Backing, SecMemError};
-use kg_vault::{ARENA_CAPACITY, LinuxHost, Vault, VaultError};
+use kg_vault::{ARENA_CAPACITY, LinuxHost, Vault};
 
 use crate::daemon::{Daemon, End};
 
@@ -27,9 +27,10 @@ const OWN_ENV: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fatal {
     Harden(HardenError),
+    /// Процес уже трасують: хтось встиг між `execve` і загартуванням.
+    Traced,
     Memory(SecMemError),
     Data(DataDirError),
-    Vault(VaultError),
     /// UI не запускається чи гине раз за разом.
     Ui,
     /// UI зібрано з іншої схеми IPC.
@@ -44,9 +45,9 @@ impl fmt::Display for Fatal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Harden(e) => e.fmt(f),
+            Self::Traced => f.write_str("the process is being traced"),
             Self::Memory(e) => e.fmt(f),
             Self::Data(e) => e.fmt(f),
-            Self::Vault(e) => e.fmt(f),
             Self::Ui => f.write_str("the UI process does not start"),
             Self::UiBuild => f.write_str("the UI process is from another build"),
             Self::Keeper => f.write_str("the vault thread stopped"),
@@ -84,7 +85,14 @@ pub fn run() -> ExitCode {
 fn start() -> Result<(End, Vec<Child>), Fatal> {
     harden_process().map_err(Fatal::Harden)?;
     #[cfg(feature = "dev")]
-    if std::env::var_os(dev::DUMPABLE).is_some() {
+    let watched = std::env::var_os(dev::DUMPABLE).is_some();
+    #[cfg(not(feature = "dev"))]
+    let watched = false;
+    if is_traced() && !watched {
+        return Err(Fatal::Traced);
+    }
+    #[cfg(feature = "dev")]
+    if watched {
         use rustix::process::{DumpableBehavior, set_dumpable_behavior};
         set_dumpable_behavior(DumpableBehavior::Dumpable)?;
     }
