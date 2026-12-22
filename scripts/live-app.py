@@ -162,6 +162,12 @@ class App:
                               f"{mods},code:{KEYS[key]},address:{self.window['address']}")
             time.sleep(0.03)
 
+    def focus(self, *tabs, mods=""):
+        """Веде фокус і чекає на нього: він наздоганяє клавіші лише з кадром, і раніший пробіл
+        влучив би в попередній елемент."""
+        self.keys(*tabs, mods=mods)
+        time.sleep(0.3)
+
     def unlock(self):
         self.keys(*PASSWORD, "enter")
         self.next_window()
@@ -219,11 +225,11 @@ def triggers(app, desktop):
         locker.wait(10)
     app.next_window()
     app.unlock()
-    app.keys("tab", "tab", "enter")
+    app.focus("tab", "tab")
+    app.keys("enter")
     app.shot("7-security")
     # Шостий елемент: після п'яти варіантів часу — «блокувати, коли ви виходите з вікна».
-    app.keys(*["tab"] * 6)
-    time.sleep(0.3)  # фокус наздоганяє клавіші: раніший пробіл влучив би в сусідній елемент
+    app.focus(*["tab"] * 6)
     app.keys("space")
     app.shot("7-on-blur")
     desktop.hypr("dispatch", "workspace", "name:other")
@@ -252,8 +258,10 @@ def main():
         app.next_window()
         app.shot("1-setup")
         # Найменший розмір — перший у ряду під полями.
-        app.keys(*PASSWORD, "tab", "tab", "space")
-        app.keys("tab", mods="SHIFT")
+        app.keys(*PASSWORD)
+        app.focus("tab", "tab")
+        app.keys("space")
+        app.focus("tab", mods="SHIFT")
         app.keys(*PASSWORD)
         app.shot("1-typed")
         app.keys("enter")
@@ -262,12 +270,14 @@ def main():
         app.shot("2-session")
         if not release:
             assert not app.leaks(), "пароль у пам'яті ядра після створення"
-            app.keys("tab", "tab", "tab", *NOTE, "enter")
+            app.focus("tab", "tab", "tab")
+            app.keys(*NOTE, "enter")
             app.shot("3-note")
         # Без цього «нічого не знайдено» нічого не доводило б.
         header = (shots / "data/kilogram/header").exists()
         assert header, "сховища немає"
-        app.keys("tab", "enter")
+        app.focus("tab")
+        app.keys("enter")
         app.next_window()
         app.shot("4-locked")
         if not release:
@@ -278,7 +288,8 @@ def main():
         app.shot("5-wrong")
         app.unlock()
         app.shot("5-warned")
-        app.keys("tab", "enter")
+        app.focus("tab")
+        app.keys("enter")
         app.next_window()
         app.unlock()
         app.shot("6-unlocked")

@@ -27,6 +27,9 @@ const CANARY: &str = "KG-CANARY-9f2e6b";
 /// Є на стеку кожного запущеного ядра: доказ, що пошук у пам'яті справді щось бачить.
 const CONTROL: &str = "KG_DEV_STUB=";
 const LIMIT: Duration = Duration::from_secs(20);
+/// Скільки чекати на створене сховище: сценарії разом пишуть по гігабайту, і на диску раннера CI
+/// це тривало й 27 с (`AUDIT.md` W13).
+const CREATION: Duration = Duration::from_secs(120);
 
 /// Довга нотатка: 48 КіБ міток. Одну коротку glibc псує й сам — перші 16 байтів звільненого
 /// блоку займають його вказівники, — і без стирання в алокаторі тест лишався зеленим.
@@ -101,11 +104,11 @@ impl Core {
 
     /// Чекає на новий процес UI.
     fn ui(&self) -> Stub {
-        self.ui_from("hello")
+        self.ui_from("hello", LIMIT)
     }
 
     /// `build` — що заглушка скаже ядру про свою збірку: «hello» — та сама.
-    fn ui_from(&self, build: &str) -> Stub {
+    fn ui_from(&self, build: &str, limit: Duration) -> Stub {
         let begin = Instant::now();
         let stream = loop {
             match self.listener.accept() {
@@ -113,7 +116,7 @@ impl Core {
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(e) => panic!("accept: {e}"),
             }
-            assert!(begin.elapsed() < LIMIT, "no UI process");
+            assert!(begin.elapsed() < limit, "no UI process");
             std::thread::sleep(Duration::from_millis(5));
         };
         stream.set_nonblocking(false).unwrap();
@@ -424,7 +427,7 @@ fn other_build(base: &Path) {
     let mut screen = core.ui();
     screen.expect("locked");
     screen.say(&format!("unlock {PASSWORD}"));
-    core.ui_from("another build");
+    core.ui_from("another build", LIMIT);
     assert_eq!(core.wait_exit(), Some(1));
     let mut message = String::new();
     let mut stderr = core.process.stderr.take().unwrap();
@@ -575,7 +578,7 @@ fn session(base: &Path) {
     setup.say("create 1 short");
     assert_eq!(setup.expect("refused"), "TooShort 0");
     setup.say(&format!("create 1 {PASSWORD}"));
-    let mut session = core.ui();
+    let mut session = core.ui_from("hello", CREATION);
     assert_eq!(session.expect("session"), "0 false");
     setup.assert_dead();
     session.expect("note");
