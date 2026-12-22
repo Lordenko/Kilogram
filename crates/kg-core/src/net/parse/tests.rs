@@ -209,6 +209,7 @@ fn nothing_of_a_one_time_photo_is_kept() {
     let gone = parsed(raw);
     assert_eq!(gone.content, Content::OneTime.code());
     assert!(gone.tl.is_empty() && gone.text.is_empty() && gone.detail.is_empty());
+    assert!(gone.flags & message_flags::ONE_TIME != 0);
 }
 
 fn file(attributes: Vec<enums::DocumentAttribute>) -> (Content, String) {
@@ -307,6 +308,29 @@ fn a_timer_never_overflows() {
     assert_eq!(parsed(raw).expires, Some(i32::MAX));
 }
 
+/// Сервер кладе у відповідь копію того, на що відповідають, — і з одноразового теж.
+#[test]
+fn a_reply_keeps_no_copy_of_its_origin() {
+    let mut raw = blank_message(9, &person(5));
+    raw.message = "відповідь".into();
+    let plain = parsed(raw.clone()).tl;
+    let mut header: types::MessageReplyHeader = blank(&[&[0; 4]]);
+    header.reply_to_msg_id = Some(4);
+    raw.reply_to = Some(header.clone().into());
+    let bare = parsed(raw.clone()).tl;
+    assert_ne!(plain, bare);
+    let mut photo: types::MessageMediaPhoto = blank(&[&[0; 4]]);
+    photo.ttl_seconds = Some(0x7fff_ffff);
+    header.reply_media = Some(photo.into());
+    header.quote_text = Some("підпис".into());
+    header.quote_entities = Some(Vec::new());
+    raw.reply_to = Some(header.into());
+    let kept = parsed(raw);
+    assert_eq!(kept.tl, bare);
+    // Чи одноразове те, на що відповідають, знає лише база.
+    assert_eq!((kept.reply, kept.quote.as_str()), (Some(4), "підпис"));
+}
+
 #[test]
 fn replies() {
     let header = |set: fn(&mut types::MessageReplyHeader)| {
@@ -321,13 +345,18 @@ fn replies() {
         header(|h| h.reply_to_msg_id = Some(4)),
         (Some(4), String::new())
     );
-    // Відповідь на повідомлення з іншого чату: перейти нема куди, а цитата є.
+    let quoted = header(|h| {
+        h.reply_to_msg_id = Some(4);
+        h.quote_text = Some("слова\nдалі".into());
+    });
+    assert_eq!(quoted, (Some(4), "слова далі".into()));
+    // Відповідь на повідомлення з іншого чату: перейти нема куди, а що там було — не наша справа.
     let elsewhere = header(|h| {
         h.reply_to_msg_id = Some(4);
         h.reply_to_peer_id = Some(person(5));
         h.quote_text = Some("слова\nдалі".into());
     });
-    assert_eq!(elsewhere, (Some(0), "слова далі".into()));
+    assert_eq!(elsewhere, (Some(0), String::new()));
     let topic = header(|h| {
         h.forum_topic = true;
         h.reply_to_msg_id = Some(1);

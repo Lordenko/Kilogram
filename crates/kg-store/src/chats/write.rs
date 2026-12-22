@@ -3,7 +3,7 @@
 use super::{
     BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, Message, OUTBOX_MAX,
     OptionalExtension, Outgoing, Peer, Snapshot, StoreError, SyncState, Touched, Transaction,
-    params,
+    message_flags, params,
 };
 
 /// Стільки повідомлень зі строком стирає одна транзакція.
@@ -96,6 +96,10 @@ impl Chats<'_> {
                 w.touched.gone.insert((chat, id));
                 w.settling.insert(chat);
                 w.touched.list = true;
+                // Чату в списку вже немає, а тримало його лише ненадіслане.
+                if w.known(chat)?.is_some_and(|dialog| dialog.top == 0) {
+                    w.drop_dialog(chat)?;
+                }
             }
             Ok(())
         })?;
@@ -253,6 +257,7 @@ impl Writer<'_> {
                     .execute([self.space, *chat])?;
                 Ok(())
             }
+            Change::Left(chat) => self.left(*chat),
             Change::Listed(all) => self.listed(all.as_deref()),
             Change::Peer(peer) => self.peer(peer),
             Change::Dialog(dialog) => self.told_dialog(dialog),
@@ -457,16 +462,45 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Прибирає чат, якого немає в списку. Історія лишилась би на диску назавжди й невидимою, тож
+    /// забувається завжди, а сам рядок чекає, доки в чаті є ненадіслане: видно його лише тут.
     fn drop_dialog(&mut self, chat: i64) -> Result<(), StoreError> {
         self.touched.unsure.remove(&chat);
         let sql = "DELETE FROM tg_dialog WHERE space = ?1 AND chat = ?2 AND NOT EXISTS
                    (SELECT 1 FROM tg_outbox o WHERE o.space = ?1 AND o.chat = ?2)";
-        let gone = self.tx.prepare(sql)?.execute([self.space, chat])?;
-        // Історія чату, якого вже немає в списку, лишилась би на диску назавжди й невидимою.
-        if gone != 0 {
-            self.forget(Some(chat))?;
+        if self.tx.prepare(sql)?.execute([self.space, chat])? == 0 {
+            let sql =
+                "UPDATE tg_dialog SET top = 0, counted = 0, unread = 0, marked = 0, pinned = 0
+                       WHERE space = ?1 AND chat = ?2";
+            self.tx.prepare(sql)?.execute([self.space, chat])?;
         }
-        Ok(())
+        self.forget(Some(chat))
+    }
+
+    /// З чату вийшли: надсилати туди вже нічого.
+    fn left(&mut self, chat: i64) -> Result<(), StoreError> {
+        for sql in [
+            "DELETE FROM tg_channel WHERE space = ?1 AND id = ?2",
+            "DELETE FROM tg_outbox WHERE space = ?1 AND chat = ?2",
+        ] {
+            self.tx.prepare(sql)?.execute([self.space, chat])?;
+        }
+        self.drop_dialog(chat)
+    }
+
+    /// Текст, який цитує `m`. Процитованого тут немає — тексту не пишемо: воно може виявитись
+    /// одноразовим, а тоді на диску лишився б його підпис (інваріант 15). Прийде — уривок
+    /// візьметься з нього самого.
+    fn quote<'m>(&self, m: &'m Message) -> Result<&'m str, StoreError> {
+        let Some(origin) = m.reply.filter(|_| !m.quote.is_empty()) else {
+            return Ok("");
+        };
+        let sql = "SELECT flags FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
+        let mut s = self.tx.prepare(sql)?;
+        let flags = s.query_row(params![self.space, m.chat, origin], |r| r.get::<_, u32>(0));
+        let known = flags.optional()?;
+        let lasting = known.is_some_and(|flags| flags & message_flags::ONE_TIME == 0);
+        Ok(if lasting { &m.quote } else { "" })
     }
 
     fn pin(&mut self, chat: i64, on: bool) -> Result<(), StoreError> {
@@ -515,6 +549,7 @@ impl Writer<'_> {
     }
 
     fn insert(&mut self, m: &Message, joined: bool) -> Result<(), StoreError> {
+        let quote = self.quote(m)?;
         self.tx
             .prepare(
                 "INSERT INTO tg_message VALUES
@@ -522,13 +557,14 @@ impl Writer<'_> {
             )?
             .execute(params![
                 self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, m.detail,
-                m.reply, m.quote, m.edited, m.expires, m.flags, joined, self.layer, m.tl,
+                m.reply, quote, m.edited, m.expires, m.flags, joined, self.layer, m.tl,
             ])?;
         self.touch(m.chat, m.id);
         Ok(())
     }
 
     fn rewrite(&mut self, m: &Message) -> Result<(), StoreError> {
+        let quote = self.quote(m)?;
         self.tx
             .prepare(
                 "UPDATE tg_message SET date = ?4, sender = ?5, out = ?6, content = ?7, text = ?8,
@@ -538,7 +574,7 @@ impl Writer<'_> {
             )?
             .execute(params![
                 self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, m.detail,
-                m.reply, m.quote, m.edited, m.expires, m.flags, self.layer, m.tl,
+                m.reply, quote, m.edited, m.expires, m.flags, self.layer, m.tl,
             ])?;
         self.touch(m.chat, m.id);
         Ok(())
@@ -721,6 +757,9 @@ impl Writer<'_> {
             self.remove(chat, id)?;
         }
         let lowest = kept.first().copied();
+        // Від старіших: відповідь мусить застати те, що цитує.
+        let mut messages: Vec<&Message> = messages.iter().collect();
+        messages.sort_by_key(|m| m.id);
         for m in messages {
             if m.chat != chat || !(lo..next).contains(&m.id) {
                 continue;

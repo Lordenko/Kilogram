@@ -279,8 +279,9 @@ fn reply(header: Option<&enums::MessageReplyHeader>, chat: i64) -> (Option<i32>,
     let elsewhere = h.reply_to_peer_id.as_ref();
     let elsewhere = elsewhere.is_some_and(|peer| number(peer) != Some(chat));
     let id = h.reply_to_msg_id.filter(|id| *id > 0 && !elsewhere);
-    let quote = h.quote_text.as_deref().map(line).unwrap_or_default();
-    (Some(id.unwrap_or(0)), quote)
+    // Цитату з іншого чату не показуємо, тож і тримати її нема чого.
+    let quote = h.quote_text.as_deref().filter(|_| id.is_some());
+    (Some(id.unwrap_or(0)), quote.map(line).unwrap_or_default())
 }
 
 /// Чи є в тексті оформлення, якого сервер не відновить із самого тексту.
@@ -365,10 +366,30 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
     if parsed.content == Content::OneTime.code() {
         // У сирому об'єкті — мініатюра, а підпис — теж вміст (інваріант 15).
         parsed.text.clear();
+        parsed.flags |= message_flags::ONE_TIME;
     } else {
-        parsed.tl = raw.to_bytes();
+        parsed.tl = raw_bytes(raw);
     }
     Some(parsed)
+}
+
+/// Сирий об'єкт для бази — без копії того, на що він відповідає: вона могла б бути з одноразового
+/// (інваріант 15), а чи це так, із самої відповіді не видно.
+fn raw_bytes(raw: &enums::Message) -> Vec<u8> {
+    if let enums::Message::Message(m) = raw
+        && let Some(enums::MessageReplyHeader::Header(h)) = &m.reply_to
+        && (h.reply_media.is_some() || h.quote_text.is_some() || h.quote_rich.is_some())
+    {
+        let mut header = h.clone();
+        header.reply_media = None;
+        header.quote_text = None;
+        header.quote_entities = None;
+        header.quote_rich = None;
+        let mut bare = m.clone();
+        bare.reply_to = Some(header.into());
+        return enums::Message::from(bare).to_bytes();
+    }
+    raw.to_bytes()
 }
 
 /// Хто написав; 0 — сам канал.

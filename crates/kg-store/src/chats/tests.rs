@@ -534,3 +534,76 @@ fn text_is_not_on_disk_in_the_clear() {
         assert!(!file_has(&file, &mark));
     }
 }
+
+#[test]
+fn a_chat_that_is_gone_leaves_no_history() {
+    let out = Outgoing {
+        random: 1,
+        chat: CHANNEL,
+        text: "своє".into(),
+        reply: 0,
+    };
+    let empty = |chats: &Chats<'_>| {
+        let left = chats.older(CHANNEL, None, 50, true).unwrap();
+        left.messages.is_empty()
+    };
+    let gone = [dialog(CHANNEL, 0, 0, 0)];
+    with("gone-listed", |chats| {
+        fresh(chats, CHANNEL, 100, 100, 0);
+        let touched = chats.enqueue(&out, 5000).unwrap().unwrap();
+        let id = touched.messages.first_key_value().unwrap().0.1;
+        apply(chats, &gone);
+        // Ненадіслане видно лише в чаті, тож рядок чекає на нього, а історія — ні.
+        assert!(empty(chats));
+        assert_eq!(chats.outbox(CHANNEL).unwrap().len(), 1);
+        assert_eq!(chats.header(CHANNEL).unwrap().unwrap().top, 0);
+        chats.cancel(CHANNEL, id).unwrap().unwrap();
+        assert!(chats.header(CHANNEL).unwrap().is_none());
+    });
+    with("gone-left", |chats| {
+        fresh(chats, CHANNEL, 100, 100, 0);
+        chats.enqueue(&out, 5000).unwrap().unwrap();
+        apply(chats, &[Change::Left(CHANNEL)]);
+        assert!(empty(chats) && chats.outbox(CHANNEL).unwrap().is_empty());
+        assert!(chats.header(CHANNEL).unwrap().is_none());
+        assert!(chats.snapshot().unwrap().outbox.is_empty());
+    });
+}
+
+/// Інваріант 15: підпис одноразового приходить ще й цитатою у відповіді на нього.
+#[test]
+fn a_quote_of_one_time_media_is_not_kept() {
+    let mut once = message(PERSON, 101);
+    once.flags = message_flags::ONE_TIME;
+    let mut reply = message(PERSON, 102);
+    reply.reply = Some(101);
+    reply.quote = "підпис".into();
+    let kept = |chats: &Chats<'_>| -> String {
+        let sql = "SELECT quote FROM tg_message WHERE id = 102";
+        chats.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    with("quote", |chats| {
+        fresh(chats, PERSON, 100, 100, 0);
+        // Поки процитованого немає, воно може бути будь-чим.
+        let changes = [Change::New(reply.clone()), Change::New(once.clone())];
+        for change in changes {
+            apply(chats, &[change]);
+            assert_eq!(kept(chats), "");
+        }
+        apply(chats, &[Change::New(reply.clone())]);
+        assert_eq!(kept(chats), "");
+        // Звичайне цитується, і в сторінці порядок не важить: сервер шле її від новіших.
+        once.flags = 0;
+        let messages = vec![reply, once];
+        apply(
+            chats,
+            &[Change::Page {
+                chat: PERSON,
+                lo: 101,
+                next: 103,
+                messages,
+            }],
+        );
+        assert_eq!(kept(chats), "підпис");
+    });
+}
