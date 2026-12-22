@@ -65,7 +65,7 @@ pub fn hpke_seal(
     info: &[u8],
     aad: &[u8],
     buffer: &mut [u8],
-    entropy: &mut impl Entropy,
+    entropy: &mut dyn Entropy,
 ) -> Result<Sealed, CryptoError> {
     let mut ephemeral = Zeroizing::new([0; KEY_LEN]);
     entropy.fill(&mut *ephemeral)?;

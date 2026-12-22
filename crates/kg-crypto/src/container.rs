@@ -544,9 +544,8 @@ pub enum BlockClass {
 }
 
 impl BlockClass {
-    /// Код у `info`. 4 зарезервовано під inbox (фаза 2): його пишуть, коли MK уже стерто, тож
-    /// ключ класу 4 буде не з MK, а місця — пораховані до блокування; що з цього лишиться в
-    /// пам'яті при блокуванні, вирішить фаза 2 разом із переліком онлайн-режиму `SECURITY.md`.
+    /// Код у `info`. 4 не видавати: так у документах зветься блок вхідної скриньки, а його ключ — не
+    /// з MK (`inbox.rs`).
     const fn code(self) -> u8 {
         match self {
             Self::Data => 1,
@@ -565,10 +564,10 @@ fn block_key(
 }
 
 /// Блок, розбитий на nonce, корисні байти й тег.
-type BlockParts<'a> = (&'a mut [u8; NONCE_LEN], &'a mut [u8], &'a mut [u8; TAG_LEN]);
+pub(crate) type BlockParts<'a> = (&'a mut [u8; NONCE_LEN], &'a mut [u8], &'a mut [u8; TAG_LEN]);
 
 /// Розбиває блок на nonce, корисні байти й тег.
-fn split_block(block: &mut [u8; BLOCK_LEN]) -> Result<BlockParts<'_>, CryptoError> {
+pub(crate) fn split_block(block: &mut [u8; BLOCK_LEN]) -> Result<BlockParts<'_>, CryptoError> {
     let (nonce, rest) = block
         .split_first_chunk_mut::<NONCE_LEN>()
         .ok_or(CryptoError::Malformed)?;
