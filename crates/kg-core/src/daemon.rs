@@ -19,7 +19,8 @@ use kg_secmem::Arena;
 use kg_store::chats::Change;
 use kg_vault::{
     Action, Event, Leftover, LinuxHost, LockMode, LockSettings, MIN_CHARS_WITHOUT_PEPPER, Machine,
-    NewPassword, Password, ServerActions, Vault, VaultError, offered_gib, suggested_gib,
+    NewPassword, Password, SecretKeys, ServerActions, Vault, VaultError, offered_gib,
+    suggested_gib,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -638,18 +639,12 @@ impl Daemon {
                 self.files.shelved(job, shelved);
                 Ok(())
             }
-            Report::Follow(follow, waits) => {
+            Report::Follow(follow) => {
                 self.desk.applying = false;
-                if self.desk.epoch.is_none() {
-                    return Ok(());
+                if self.desk.epoch.is_some() {
+                    self.follow(Some(follow));
                 }
-                let epoch = follow.epoch;
-                self.follow(Some(follow));
-                let answer = Answer {
-                    works: waits,
-                    ..Answer::default()
-                };
-                self.answer(epoch, answer)
+                Ok(())
             }
             #[cfg(feature = "dev")]
             Report::Note(text) => {
@@ -931,6 +926,18 @@ impl Daemon {
             ToCore::Delete { chat, id, for_all } => Ask::Delete { chat, id, for_all },
             ToCore::Retry { chat, id } => Ask::Retry { chat, id },
             ToCore::Read { chat, id } => Ask::Read { chat, id },
+            ToCore::StartSecret { chat } => Ask::StartSecret(chat),
+            ToCore::AcceptSecret { chat } => Ask::AcceptSecret(chat),
+            ToCore::CloseSecret {
+                chat,
+                forget,
+                for_all,
+            } => Ask::CloseSecret {
+                chat,
+                forget,
+                for_all,
+            },
+            ToCore::SecretTimer { chat, seconds } => Ask::SecretTimer { chat, seconds },
             ToCore::File(ask) => {
                 self.files.ask(ask);
                 return Ok(());
@@ -1407,6 +1414,11 @@ impl Daemon {
             lock_unseen: !self.watch.sees_lock(),
             sleep_unheld: !self.watch.holds_sleep(),
             keeps_old: self.session.as_ref().is_some_and(|s| s.keeps_old),
+            soft_erase: self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.secret_keys != SecretKeys::Hard),
+            secrets_lost: self.session.as_ref().is_some_and(|s| s.secrets_lost),
             ..self.told
         }
     }

@@ -2,6 +2,8 @@ use grammers_tl_types::Identifiable;
 
 use super::*;
 
+mod secret;
+
 const ME: i64 = 7;
 const PERSON: i64 = 5;
 /// Канал 3, як його бачить решта ядра.

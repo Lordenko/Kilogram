@@ -20,6 +20,7 @@ mod login;
 mod online;
 mod parse;
 mod remote;
+mod secret;
 mod sync;
 
 use std::future::Future;
@@ -41,8 +42,9 @@ pub(crate) use self::files::{Passed, Piece, Spot, Uploaded};
 pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
 use self::online::{Online, Works};
-pub(crate) use self::parse::{bare, channel_number, line};
+pub(crate) use self::parse::{bare, channel_number, cut, line};
 pub(crate) use self::remote::Remote;
+pub(crate) use self::secret::{Parcel, SecretWork};
 pub(crate) use self::sync::{Batch, Page, Side, Told, Work};
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
 
@@ -58,8 +60,9 @@ const _: () = assert!(
 /// Шар TL, у якому приходять і лежать у базі сирі об'єкти.
 pub(crate) const LAYER: i32 = grammers_tl_types::LAYER;
 
-/// Заблокована пам'ять потоку: до десятка ключів по 256 байтів і пароль 2FA.
-pub(crate) const ARENA: usize = 32 * 1024;
+/// Заблокована пам'ять потоку: до десятка ключів по 256 байтів і пароль 2FA. Тут же потік сховища
+/// тримає ключі одного секретного чату, поки над ним працює.
+pub(crate) const ARENA: usize = 48 * 1024;
 
 /// Стек потоку. Розбір TL рекурсивний, до `MAX_DEPTH` рівнів, а в незоптимізованій збірці кадр
 /// одного рівня — десятки КіБ.
@@ -96,6 +99,8 @@ pub(crate) struct Follow {
     /// Номер цієї синхронізації: зміни й роботи попередніх уже не дійсні.
     pub(crate) epoch: u32,
     pub(crate) snapshot: Snapshot,
+    /// Що ще треба зробити: чого чекали від попередньої синхронізації й чого не знає знімок.
+    pub(crate) works: Vec<Work>,
     /// Скільки зачекати перед першим запитом.
     pub(crate) pause: Duration,
 }

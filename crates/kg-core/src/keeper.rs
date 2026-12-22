@@ -15,15 +15,16 @@ use kg_secmem::Arena;
 use kg_store::{ContainerError, DeviceError, FileDevice, StoreError};
 use kg_vault::{
     Checked, Found, HostError, LinuxHost, LockSettings, NewPassword, Opened, Password,
-    PasswordError, ServerActions, Unlocked, Vault, VaultError,
+    PasswordError, SecretKeys, ServerActions, Unlocked, Vault, VaultError,
 };
 
 use crate::account;
 use crate::chats::{Answer, Ask, Book, Cargo, Mark};
 use crate::files::{Letter, Shelf, Shelved};
 use crate::mailbox::{Inbox, Outbox, mailbox};
-use crate::net::{Account, Batch, Follow, Told, Work};
+use crate::net::{Account, Batch, Follow, Told};
 use crate::process::Fatal;
+use crate::secret::is_secret;
 use crate::shelf::{Fault, Shelves};
 
 /// Що зробити. Нове завдання потік бере, лише закінчивши попереднє.
@@ -75,6 +76,9 @@ pub(crate) struct Welcome {
     pub(crate) follow: Option<Follow>,
     /// Старі копії змінених файлів лишаються на диску (`AUDIT.md` D62).
     pub(crate) keeps_old: bool,
+    /// Чим тримаються секретні чати і чи не втрачено їх (інваріант 16).
+    pub(crate) secret_keys: SecretKeys,
+    pub(crate) secrets_lost: bool,
     /// Що примус просить зробити на серверах. Ні в журнал, ні в UI (`AUDIT.md` S20).
     pub(crate) server: ServerActions,
     #[cfg(feature = "dev")]
@@ -121,7 +125,7 @@ pub(crate) enum Report {
     /// Відповідь на [`Task::File`].
     File(u32, Shelved),
     /// Записати не вдалось або роботи загублено: почати чати знову з того, що є в базі.
-    Follow(Follow, Vec<Work>),
+    Follow(Follow),
     #[cfg(feature = "dev")]
     Note(String),
 }
@@ -146,6 +150,9 @@ pub(crate) enum Whom {
 
 /// Як часто дивитись на строки повідомлень: у сні таймери стоять.
 const EXPIRY: Duration = Duration::from_secs(60);
+/// Ключі стертих секретних повідомлень знищуються не частіше: чип зношується від записів
+/// (`AUDIT.md` D12).
+const BURN: Duration = Duration::from_secs(60);
 /// Пауза після першого невдалого запису; далі — удвічі довша.
 const RETRY: Duration = Duration::from_secs(5);
 
@@ -172,6 +179,8 @@ impl Keeper {
             epoch: 0,
             failures: 0,
             expires: None,
+            burns: None,
+            burnt: None,
             sweep: false,
             erase: false,
         };
@@ -219,6 +228,10 @@ struct Worker {
     failures: u32,
     /// Коли дивитись, чи не минув строк якогось повідомлення.
     expires: Option<Instant>,
+    /// Коли стирати ключі видалених секретних повідомлень.
+    burns: Option<Instant>,
+    /// Коли це робили востаннє.
+    burnt: Option<Instant>,
     /// Чи шукати файли, чиїх повідомлень уже немає.
     sweep: bool,
     /// Чи лишились видалені файли, на місці яких ще не шум.
@@ -239,15 +252,23 @@ impl Worker {
                 }
                 continue;
             }
-            let task = match self.expires {
+            let next = [self.expires, self.burns].into_iter().flatten().min();
+            let task = match next {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
             };
+            let past = |at: Option<Instant>| at.is_some_and(|at| at <= Instant::now());
             match task {
                 Ok(task) => self.obey(task),
                 Err(RecvTimeoutError::Timeout) => {
-                    let report = self.expire();
-                    self.report(report);
+                    if past(self.expires) {
+                        let report = self.expire();
+                        self.report(report);
+                        self.plan_burn();
+                    }
+                    if past(self.burns) {
+                        self.burn();
+                    }
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -257,6 +278,39 @@ impl Worker {
     fn obey(&mut self, task: Task) {
         let report = self.perform(task);
         self.report(report);
+        self.plan_burn();
+    }
+
+    /// Чи з'явились ключі, які пора знищити. Відповідь уже пішла: на чип не чекає ніхто, крім
+    /// наступного завдання.
+    fn plan_burn(&mut self) {
+        let Some(profile) = self.profile.as_mut() else {
+            self.burns = None;
+            return;
+        };
+        if self.burns.is_some() {
+            return;
+        }
+        let dead = profile.parts().map(|(db, _)| db.has_dead_cells());
+        if matches!(dead, Ok(Ok(true))) {
+            let next = self.burnt.and_then(|at| at.checked_add(BURN));
+            self.burns = Some(next.unwrap_or_else(Instant::now).max(Instant::now()));
+        }
+    }
+
+    /// Стирає ключі видаленого. Заблокують раніше — доробить наступне відкриття.
+    fn burn(&mut self) {
+        self.burns = None;
+        self.burnt = Some(Instant::now());
+        let Some(profile) = self.profile.as_mut() else {
+            return;
+        };
+        if self.vault.burn_secrets(profile).is_err() {
+            // Чип зайнятий чи мовчить: без цього стерте лишалось би відновним, тож ще раз.
+            self.burns = Instant::now().checked_add(BURN);
+        }
+        self.plan_burn();
+        wipe_call_stack();
     }
 
     fn report(&self, report: Option<Report>) {
@@ -439,12 +493,16 @@ impl Worker {
             account,
             follow: None,
             keeps_old: overwrite != Some(Overwrite::InPlace),
+            secret_keys: profile.secret_keys(),
+            secrets_lost: profile.secrets_lost(),
             server,
             #[cfg(feature = "dev")]
             note: note::get(profile),
         };
         // І без акаунта: вихід із нього міг обірватись до стирання (`AUDIT.md` S72).
         self.sweep = true;
+        // Недороблене до попереднього блокування.
+        self.burns = Some(Instant::now());
         let space = welcome.account.as_ref().map(|(space, _)| *space);
         welcome.follow = space.and_then(|space| self.begin(space));
         Report::Opened(welcome)
@@ -454,18 +512,24 @@ impl Worker {
     fn begin(&mut self, space: u32) -> Option<Follow> {
         // Одноразове жило лише в пам'яті попереднього розблокування.
         let _ = self.profile.as_mut()?.chats(space).fail_lost();
-        self.chats = Some((space, Book::default()));
+        self.chats = Some((space, Book::new(self.keys.clone())));
         self.expires = Some(Instant::now());
         self.follow(Duration::ZERO)
     }
 
     fn follow(&mut self, pause: Duration) -> Option<Follow> {
-        let (space, _) = self.chats.as_ref()?;
-        let snapshot = self.profile.as_mut()?.chats(*space).snapshot().ok()?;
+        let (space, book) = self.chats.as_mut()?;
+        let mut chats = self.profile.as_mut()?.chats(*space);
+        let mut snapshot = chats.snapshot().ok()?;
+        // Секретному чату «прочитано» кажуть часом, а не номером.
+        let secret = |(chat, _): &mut (i64, i32)| is_secret(*chat);
+        let reads: Vec<_> = snapshot.reads.extract_if(.., secret).collect();
+        let works = book.unanswered(&mut chats, &reads, now());
         self.epoch = self.epoch.wrapping_add(1);
         Some(Follow {
             epoch: self.epoch,
             snapshot,
+            works,
             pause,
         })
     }
@@ -473,9 +537,7 @@ impl Worker {
     fn restart(&mut self) -> Option<Report> {
         let doubled = RETRY.saturating_mul(1 << self.failures.min(7));
         let pause = (self.failures > 0).then_some(doubled);
-        let follow = self.follow(pause.unwrap_or_default())?;
-        let (_, book) = self.chats.as_ref()?;
-        Some(Report::Follow(follow, book.unanswered()))
+        self.follow(pause.unwrap_or_default()).map(Report::Follow)
     }
 
     fn forget_chats(&mut self) {

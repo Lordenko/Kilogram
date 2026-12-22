@@ -181,6 +181,9 @@ impl Online {
             self.pauses = old.into_pauses();
         }
         let mut sync = Sync::new(self.user_id, from.epoch, from.snapshot);
+        for work in from.works {
+            sync.take(from.epoch, work);
+        }
         sync.inherit(std::mem::take(&mut self.pauses));
         sync.rest(from.pause);
         self.sync = Some(sync);

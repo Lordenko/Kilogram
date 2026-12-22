@@ -41,6 +41,8 @@ mod outside;
 #[cfg(target_os = "linux")]
 mod process;
 #[cfg(target_os = "linux")]
+mod secret;
+
 mod shelf;
 #[cfg(target_os = "linux")]
 mod ui;

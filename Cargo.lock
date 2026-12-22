@@ -753,6 +753,7 @@ dependencies = [
  "grammers-session",
  "grammers-tl-types",
  "kg-crypto",
+ "kg-e2e",
  "kg-ipc",
  "kg-platform",
  "kg-platform-linux",

@@ -17,10 +17,13 @@ use grammers_session::types::{ChannelState as Channel, PeerId, PeerKind, Updates
 use grammers_session::updates::{MessageBoxes, PrematureEndReason, UpdatesLike};
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 use kg_ipc::{ChatRefusal, Content};
-use kg_store::chats::{Change, ChannelState, Load, Outgoing, Snapshot, SyncState, peer_flags};
+use kg_store::chats::{
+    Change, ChannelState, Load, Outgoing, Snapshot, SyncState, peer_flags, secret_id,
+};
 
 use super::files::Uploaded;
 use super::parse::{self, bare};
+use super::secret::{self, SecretWork};
 
 /// Чатів на сторінку списку.
 const DIALOGS: i32 = 100;
@@ -87,6 +90,7 @@ pub(crate) enum Work {
     Peek(Vec<i64>),
     /// Чи людина тут.
     Presence(bool),
+    Secret(SecretWork),
 }
 
 /// Яку частину історії забрати.
@@ -133,6 +137,8 @@ pub(crate) enum Told {
     },
     /// Сервер уже забув файл цього повідомлення: вивантажити ще раз.
     Again(i64),
+    /// Групи для нового ключа не буде: ні почати, ні прийняти секретного чату.
+    NoGroup { why: ChatRefusal, wait: u32 },
     /// Сторінки не буде.
     NoPage {
         page: Page,
@@ -163,10 +169,11 @@ pub(super) enum Kind {
     Send,
     History,
     Read,
+    Secret,
     Other,
 }
 
-const KINDS: [Kind; 8] = [
+const KINDS: [Kind; 9] = [
     Kind::State,
     Kind::Difference,
     Kind::Channel,
@@ -174,6 +181,7 @@ const KINDS: [Kind; 8] = [
     Kind::Send,
     Kind::History,
     Kind::Read,
+    Kind::Secret,
     Kind::Other,
 ];
 
@@ -189,6 +197,7 @@ impl Work {
             }
             Self::Page(_) => Kind::History,
             Self::Read { .. } => Kind::Read,
+            Self::Secret(_) => Kind::Secret,
             _ => Kind::Other,
         }
     }
@@ -197,7 +206,21 @@ impl Work {
 impl Work {
     /// Чи чекає, скільки б не було зв'язку: про решту людина дізнається одразу.
     const fn lasts(&self) -> bool {
-        matches!(self, Self::Send(_) | Self::Read { .. } | Self::Opened(_))
+        match self {
+            Self::Send(_) | Self::Read { .. } | Self::Opened(_) => true,
+            // Решта вже в базі, і людина свого дочекалась.
+            Self::Secret(work) => !matches!(work, SecretWork::Group(_)),
+            _ => false,
+        }
+    }
+
+    /// Чат, у якому ця робота мусить іти за попередніми.
+    const fn line(&self) -> Option<i64> {
+        match self {
+            Self::Send(out) => Some(out.chat),
+            Self::Secret(SecretWork::Send(parcel)) => Some(parcel.chat),
+            _ => None,
+        }
     }
 }
 
@@ -416,9 +439,23 @@ impl Sync {
             Work::Page(new) => self
                 .works
                 .retain(|q| !matches!(&q.work, Work::Page(old) if new.replaces(old))),
+            Work::Secret(new) => {
+                let old = |q: &Queued| matches!(&q.work, Work::Secret(old) if new.replaces(old));
+                if matches!(new, SecretWork::Send(_)) {
+                    // На те саме місце: номери мусять іти підряд.
+                    if let Some(queued) = self.works.iter_mut().find(|q| old(q)) {
+                        queued.work = work;
+                        return;
+                    }
+                } else {
+                    self.works.retain(|q| !old(q));
+                }
+                // Скільки їх, обмежує база.
+                return self.push(work);
+            }
             Work::Edit { .. } | Work::Delete { .. } | Work::Opened(_) => {}
         }
-        let others = |q: &&Queued| !matches!(q.work, Work::Send(_));
+        let others = |q: &&Queued| !matches!(q.work, Work::Send(_) | Work::Secret(_));
         if self.works.iter().filter(others).count() >= WORKS_MAX {
             self.refuse(&work, ChatRefusal::TooMany, 0);
         } else {
@@ -538,14 +575,9 @@ impl Sync {
             let stale = matches!(work, Work::Typing(_))
                 && now.saturating_duration_since(queued.since) > TYPING;
             // Порядок повідомлень у чаті мусить лишитись той, у якому їх писали.
-            let turn = match &work {
-                Work::Send(out) => !blocked.contains(&out.chat),
-                _ => true,
-            };
+            let turn = work.line().is_none_or(|chat| !blocked.contains(&chat));
             if !turn || queued.after.is_some() || self.is_paused(work.kind()) {
-                if let Work::Send(out) = &work {
-                    blocked.insert(out.chat);
-                }
+                blocked.extend(work.line());
                 index = index.saturating_add(1);
                 continue;
             }
@@ -759,6 +791,14 @@ impl Sync {
                 .into(),
             }
             .to_bytes(),
+            Work::Typing(chat) if secret_id(*chat).is_some() => {
+                functions::messages::SetEncryptedTyping {
+                    peer: secret::input(*chat, *self.hashes.get(chat)?)?,
+                    typing: true,
+                }
+                .to_bytes()
+            }
+            Work::Secret(work) => return work.request(|chat| self.hashes.get(&chat).copied()),
             Work::Typing(chat) => functions::messages::SetTyping {
                 peer: self.input(*chat)?,
                 top_msg_id: None,
@@ -1079,7 +1119,16 @@ impl Sync {
         chats: &[enums::Chat],
     ) {
         self.peers(users, chats);
-        for (update, _) in updates {
+        let mut updates: Vec<_> = updates.into_iter().map(|(update, _)| update).collect();
+        updates.sort_by_key(secret::turn);
+        for update in updates {
+            if let Some(news) = secret::news(&update) {
+                if let enums::Update::Encryption(u) = &update {
+                    self.hashes.extend(secret::hash(&u.chat));
+                }
+                self.changes.push(Change::Secret(news));
+                continue;
+            }
             match &update {
                 enums::Update::MessageId(u) => self.delivered(u.random_id, u.id),
                 enums::Update::PinnedDialogs(u) if u.order.is_none() => {
@@ -1165,6 +1214,16 @@ impl Sync {
                 }
                 return;
             }
+            (Work::Secret(work), Ok(body)) => {
+                let Some(done) = work.done(&body) else {
+                    return self.fail(&queued.work, ChatRefusal::Failed);
+                };
+                if let Ok(chat) = enums::EncryptedChat::from_bytes(&body) {
+                    self.hashes.extend(secret::hash(&chat));
+                }
+                self.changes.extend(done);
+                return;
+            }
             (_, Ok(_)) => return self.done(&queued.work),
             (_, Err(e)) => Some(e),
         };
@@ -1189,8 +1248,11 @@ impl Sync {
             return;
         }
         match error.name.as_str() {
-            // Повтор випередив першу спробу: номер принесе різниця.
-            "RANDOM_ID_DUPLICATE" => self.reconnected(),
+            // Повтор випередив першу спробу: номер принесе різниця. Пакет секретного чату номера
+            // від сервера не чекає: його просто вже взято.
+            "RANDOM_ID_DUPLICATE" if !matches!(queued.work, Work::Secret(SecretWork::Send(_))) => {
+                self.reconnected();
+            }
             "MESSAGE_NOT_MODIFIED" => {}
             // Вивантажене сервер тримає недовго: поки не було зв'язку, могло й зникнути. Обриви
             // тут не рахуються: саме після них воно й зникає.
@@ -1207,7 +1269,23 @@ impl Sync {
                 self.pause(queued.work.kind(), TROUBLE);
                 self.requeue(queued);
             }
-            _ => self.fail(&queued.work, refusal(&error)),
+            _ => match &queued.work {
+                Work::Secret(work) => {
+                    let (change, tell) = work.refused(&error);
+                    self.changes.extend(change);
+                    if let Some(chat) = work.chat().filter(|_| tell) {
+                        let why = refusal(&error);
+                        self.told.push(Told::Refused {
+                            chat,
+                            why,
+                            wait: 0,
+                            edit: 0,
+                        });
+                    }
+                    self.refuse(&queued.work, refusal(&error), 0);
+                }
+                _ => self.fail(&queued.work, refusal(&error)),
+            },
         }
     }
 
@@ -1243,6 +1321,10 @@ impl Sync {
             Work::Page(page) => {
                 let page = *page;
                 self.told.push(Told::NoPage { page, why, wait });
+                return;
+            }
+            Work::Secret(SecretWork::Group(_)) => {
+                self.told.push(Told::NoGroup { why, wait });
                 return;
             }
             Work::Send(out) => (out.chat, 0),
@@ -1454,7 +1536,7 @@ fn wait(error: &RpcError) -> Option<Duration> {
     Some(Duration::from_secs(seconds.into()))
 }
 
-fn refusal(error: &RpcError) -> ChatRefusal {
+pub(super) fn refusal(error: &RpcError) -> ChatRefusal {
     const GONE: [&str; 7] = [
         "PEER_ID_INVALID",
         "CHAT_ID_INVALID",

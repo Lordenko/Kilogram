@@ -30,14 +30,17 @@ pub enum ChatKind {
     Group,
     /// Канал.
     Channel,
+    /// Секретний чат: його повідомлень сервер прочитати не може.
+    Secret,
 }
 
-const CHAT_KINDS: [ChatKind; 5] = [
+const CHAT_KINDS: [ChatKind; 6] = [
     ChatKind::Person,
     ChatKind::Bot,
     ChatKind::Saved,
     ChatKind::Group,
     ChatKind::Channel,
+    ChatKind::Secret,
 ];
 
 impl ChatKind {
@@ -101,13 +104,17 @@ pub enum Content {
     Pinned,
     /// Служебне: дзвінок.
     Call,
-    /// Служебне: змінено автовидалення.
+    /// Служебне: змінено автовидалення; подробиця в секретному чаті — секунди, 0 — вимкнено.
     TimerChanged,
     /// Служебне: решта.
     Service,
+    /// Служебне: запрошення в секретний чат.
+    SecretInvite,
+    /// Служебне: у секретному чаті зробили знімок екрана.
+    Screenshot,
 }
 
-const CONTENTS: [Content; 24] = [
+const CONTENTS: [Content; 26] = [
     Content::Text,
     Content::Photo,
     Content::Video,
@@ -132,6 +139,8 @@ const CONTENTS: [Content; 24] = [
     Content::Call,
     Content::TimerChanged,
     Content::Service,
+    Content::SecretInvite,
+    Content::Screenshot,
 ];
 
 impl Content {
@@ -207,6 +216,44 @@ pub struct ChatList {
     pub rows: Vec<ChatRow>,
 }
 
+/// Байтів у відбитку ключа секретного чату: з них малюють картинку для звірки.
+pub const PRINT_LEN: usize = 36;
+
+/// На якому кроці секретний чат.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretStage {
+    /// Ми запросили й чекаємо на згоду.
+    Waiting,
+    /// Запросили нас: прийняти чи відхилити.
+    Invited,
+    /// Ми згодились, а сервер ще не підтвердив.
+    Joining,
+    /// Можна писати.
+    Open,
+    /// Закрито назавжди: лишилась історія.
+    Closed,
+}
+
+const SECRET_STAGES: [SecretStage; 5] = [
+    SecretStage::Waiting,
+    SecretStage::Invited,
+    SecretStage::Joining,
+    SecretStage::Open,
+    SecretStage::Closed,
+];
+
+/// Секретний чат.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretInfo {
+    /// Крок.
+    pub stage: SecretStage,
+    /// Скільки секунд живуть нові повідомлення після прочитання; 0 — завжди.
+    pub timer: u32,
+    /// Відбиток ключа, [`PRINT_LEN`] байтів; порожній — ключа ще немає. Це не ключ: за ним двоє
+    /// лише звіряють, що посередині нікого.
+    pub print: Vec<u8>,
+}
+
 /// Шапка відкритого чату.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ChatInfo {
@@ -226,6 +273,8 @@ pub struct ChatInfo {
     pub read_in: i64,
     /// Скільки непрочитаних.
     pub unread: u32,
+    /// Лише в секретного чату.
+    pub secret: Option<SecretInfo>,
 }
 
 /// Повідомлення.
@@ -437,7 +486,7 @@ impl ChatList {
 }
 
 impl ChatInfo {
-    pub(crate) const MAX: usize = 8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4;
+    pub(crate) const MAX: usize = 8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX;
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
@@ -449,6 +498,11 @@ impl ChatInfo {
             read_out: r.i64()?,
             read_in: r.i64()?,
             unread: r.u32()?,
+            secret: if r.bool()? {
+                Some(SecretInfo::read(r)?)
+            } else {
+                None
+            },
         })
     }
 
@@ -460,7 +514,33 @@ impl ChatInfo {
         body.extend(self.read_out.to_le_bytes());
         body.extend(self.read_in.to_le_bytes());
         body.extend(self.unread.to_le_bytes());
-        Ok(())
+        body.push(self.secret.is_some().into());
+        self.secret
+            .as_ref()
+            .map_or(Ok(()), |secret| secret.write(body))
+    }
+}
+
+impl SecretInfo {
+    const MAX: usize = 1 + 4 + 2 + PRINT_LEN;
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
+        let read = Self {
+            stage: by_code(&SECRET_STAGES, r.u8()?)?,
+            timer: r.u32()?,
+            print: r.bytes(PRINT_LEN)?,
+        };
+        if matches!(read.print.len(), 0 | PRINT_LEN) {
+            Ok(read)
+        } else {
+            Err(WireError::Value)
+        }
+    }
+
+    fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
+        body.push(code(&SECRET_STAGES, &self.stage)?);
+        body.extend(self.timer.to_le_bytes());
+        put_bytes(body, &self.print, PRINT_LEN)
     }
 }
 
@@ -673,7 +753,24 @@ pub(crate) mod samples {
             read_out: 11,
             read_in: 12,
             unread: 13,
+            secret: None,
         }
+    }
+
+    pub(crate) fn secrets() -> [ChatInfo; 5] {
+        SECRET_STAGES.map(|stage| ChatInfo {
+            kind: ChatKind::Secret,
+            secret: Some(SecretInfo {
+                stage,
+                timer: 60,
+                print: if stage == SecretStage::Open {
+                    vec![7; PRINT_LEN]
+                } else {
+                    Vec::new()
+                },
+            }),
+            ..info()
+        })
     }
 
     pub(crate) fn message(content: Content, delivery: Delivery) -> Message {
@@ -745,23 +842,25 @@ mod tests {
         assert_eq!(Content::OneTime.code(), 13);
         assert_eq!(Content::Unsupported.code(), 14);
         assert_eq!(Content::Service.code(), 23);
-        for code in 0..24 {
+        assert_eq!(Content::Screenshot.code(), 25);
+        for code in 0..26 {
             assert_eq!(Content::from_code(code).map(Content::code), Some(code));
         }
-        assert_eq!(Content::from_code(24), None);
+        assert_eq!(Content::from_code(26), None);
         let kinds = [
             ChatKind::Person,
             ChatKind::Bot,
             ChatKind::Saved,
             ChatKind::Group,
             ChatKind::Channel,
+            ChatKind::Secret,
         ];
-        assert_eq!(kinds.map(ChatKind::code), [0, 1, 2, 3, 4]);
+        assert_eq!(kinds.map(ChatKind::code), [0, 1, 2, 3, 4, 5]);
         assert_eq!(
             kinds.map(|kind| ChatKind::from_code(kind.code())),
             kinds.map(Some)
         );
-        assert_eq!(ChatKind::from_code(5), None);
+        assert_eq!(ChatKind::from_code(6), None);
     }
 
     #[test]

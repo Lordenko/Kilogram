@@ -57,6 +57,10 @@ const DELETE: u16 = 0x26;
 const RETRY: u16 = 0x27;
 const READ: u16 = 0x28;
 const TYPING: u16 = 0x29;
+const START_SECRET: u16 = 0x2a;
+const ACCEPT_SECRET: u16 = 0x2b;
+const CLOSE_SECRET: u16 = 0x2c;
+const SECRET_TIMER: u16 = 0x2d;
 #[cfg(feature = "dev")]
 const PUT_NOTE: u16 = 0x7f;
 
@@ -78,6 +82,7 @@ const HISTORY: u16 = 0x122;
 const MESSAGES: u16 = 0x123;
 const GONE: u16 = 0x124;
 const CHAT_REFUSED: u16 = 0x125;
+const SECRET_READY: u16 = 0x126;
 #[cfg(feature = "dev")]
 const NOTE: u16 = 0x17f;
 
@@ -205,6 +210,32 @@ pub enum ToCore<'a> {
         /// Чат.
         chat: i64,
     },
+    /// Почати секретний чат. Відповідь — [`ToUi::SecretReady`].
+    StartSecret {
+        /// З ким: номер звичайного чату з людиною.
+        chat: i64,
+    },
+    /// Прийняти запрошення в секретний чат.
+    AcceptSecret {
+        /// Секретний чат.
+        chat: i64,
+    },
+    /// Закрити секретний чат назавжди чи відхилити запрошення.
+    CloseSecret {
+        /// Секретний чат.
+        chat: i64,
+        /// Прибрати й історію.
+        forget: bool,
+        /// І в співрозмовника теж.
+        for_all: bool,
+    },
+    /// Скільки живуть нові повідомлення секретного чату.
+    SecretTimer {
+        /// Секретний чат.
+        chat: i64,
+        /// Секунд після прочитання; 0 — завжди.
+        seconds: u32,
+    },
     /// Про фото й файли.
     File(FileAsk<'a>),
     /// Записати нотатку перевірки.
@@ -303,6 +334,11 @@ pub struct Status {
     pub sleep_unheld: bool,
     /// Файлова система пише змінене в нове місце: стирання лишає старі копії (`AUDIT.md` D62).
     pub keeps_old: bool,
+    /// Стерте в секретних чатах може відкрити той, хто знає пароль і має стару копію диска: чипа,
+    /// який забув би ключ, немає або він мовчить (інваріант 16, `AUDIT.md` D12).
+    pub soft_erase: bool,
+    /// Секретні чати втрачено: чип забув їхній ключ — його очистили чи замінили.
+    pub secrets_lost: bool,
 }
 
 /// Стан зв'язку з Telegram.
@@ -485,7 +521,7 @@ impl LoginStep {
 }
 
 impl Status {
-    const LEN: usize = 7;
+    const LEN: usize = 9;
 
     fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
@@ -496,6 +532,8 @@ impl Status {
             lock_unseen: r.bool()?,
             sleep_unheld: r.bool()?,
             keeps_old: r.bool()?,
+            soft_erase: r.bool()?,
+            secrets_lost: r.bool()?,
         })
     }
 
@@ -508,6 +546,8 @@ impl Status {
             self.lock_unseen,
             self.sleep_unheld,
             self.keeps_old,
+            self.soft_erase,
+            self.secrets_lost,
         ]
         .map(u8::from)
     }
@@ -611,6 +651,13 @@ pub enum ToUi {
         /// Повідомлення, якого не вдалось змінити: набране ще є в UI. 0 — відмова про інше.
         edit: i64,
     },
+    /// Секретний чат створено, тепер черга співрозмовника.
+    SecretReady {
+        /// З ким: чат, з якого його почали.
+        with: i64,
+        /// Секретний чат.
+        chat: i64,
+    },
     /// Про фото й файли.
     File(FileNews),
     /// Нотатка перевірки.
@@ -662,6 +709,10 @@ impl<'a> ToCore<'a> {
             Self::Retry { .. } => RETRY,
             Self::Read { .. } => READ,
             Self::Typing { .. } => TYPING,
+            Self::StartSecret { .. } => START_SECRET,
+            Self::AcceptSecret { .. } => ACCEPT_SECRET,
+            Self::CloseSecret { .. } => CLOSE_SECRET,
+            Self::SecretTimer { .. } => SECRET_TIMER,
             Self::File(ask) => ask.kind(),
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
@@ -679,7 +730,9 @@ impl<'a> ToCore<'a> {
             LOCK | BYE | SEEN | ACTIVE | BLURRED | FOCUSED | START_OVER | QR | RESEND | BACK
             | LOG_OUT | CLOSE_CHAT => Some(0),
             CHATS => Some(6),
-            TYPING => Some(8),
+            TYPING | START_SECRET | ACCEPT_SECRET => Some(8),
+            CLOSE_SECRET => Some(10),
+            SECRET_TIMER => Some(12),
             OPEN_CHAT | RETRY | READ => Some(16),
             PAGE | DELETE => Some(17),
             SEND | EDIT => Some(16 + MESSAGE_MAX),
@@ -767,6 +820,17 @@ impl<'a> ToCore<'a> {
                 id: r.i64()?,
             },
             TYPING => Self::Typing { chat: r.i64()? },
+            START_SECRET => Self::StartSecret { chat: r.i64()? },
+            ACCEPT_SECRET => Self::AcceptSecret { chat: r.i64()? },
+            CLOSE_SECRET => Self::CloseSecret {
+                chat: r.i64()?,
+                forget: r.bool()?,
+                for_all: r.bool()?,
+            },
+            SECRET_TIMER => Self::SecretTimer {
+                chat: r.i64()?,
+                seconds: r.u32()?,
+            },
             #[cfg(feature = "dev")]
             PUT_NOTE => Self::PutNote(r.text()?),
             _ => Self::File(FileAsk::read(kind, &mut r)?),
@@ -850,8 +914,22 @@ impl<'a> ToCore<'a> {
                 number(id);
                 text
             }
-            Self::Typing { chat } => {
+            Self::Typing { chat } | Self::StartSecret { chat } | Self::AcceptSecret { chat } => {
                 number(chat);
+                ""
+            }
+            Self::CloseSecret {
+                chat,
+                forget,
+                for_all,
+            } => {
+                number(chat);
+                head.extend([forget, for_all].map(u8::from));
+                ""
+            }
+            Self::SecretTimer { chat, seconds } => {
+                number(chat);
+                head.extend(seconds.to_le_bytes());
                 ""
             }
             Self::File(ask) => {
@@ -889,6 +967,7 @@ impl ToUi {
             Self::Messages { .. } => MESSAGES,
             Self::Gone { .. } => GONE,
             Self::ChatRefused { .. } => CHAT_REFUSED,
+            Self::SecretReady { .. } => SECRET_READY,
             Self::File(news) => news.kind(),
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
@@ -913,6 +992,7 @@ impl ToUi {
             CHAT_LIST | HISTORY | MESSAGES | GONE => Some(MAX_BODY),
             CHAT => Some(ChatInfo::MAX),
             CHAT_REFUSED => Some(21),
+            SECRET_READY => Some(16),
             #[cfg(feature = "dev")]
             NOTE => Some(NOTE_MAX),
             _ => FileNews::limit(kind),
@@ -979,6 +1059,10 @@ impl ToUi {
                 why: ChatRefusal::read(&mut r)?,
                 wait: r.u32()?,
                 edit: r.i64()?,
+            },
+            SECRET_READY => Self::SecretReady {
+                with: r.i64()?,
+                chat: r.i64()?,
             },
             #[cfg(feature = "dev")]
             NOTE => Self::Note(r.text()?.to_owned()),
@@ -1065,6 +1149,10 @@ impl ToUi {
                 body.extend(wait.to_le_bytes());
                 body.extend(edit.to_le_bytes());
             }
+            Self::SecretReady { with, chat } => {
+                body.extend(with.to_le_bytes());
+                body.extend(chat.to_le_bytes());
+            }
             Self::File(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
@@ -1110,6 +1198,8 @@ mod tests {
         lock_unseen: true,
         sleep_unheld: false,
         keeps_old: true,
+        soft_erase: false,
+        secrets_lost: true,
     };
 
     fn to_core() -> Vec<ToCore<'static>> {
@@ -1169,6 +1259,17 @@ mod tests {
             ToCore::Retry { chat: 5, id: -9 },
             ToCore::Read { chat: 5, id: 10 },
             ToCore::Typing { chat: 5 },
+            ToCore::StartSecret { chat: 5 },
+            ToCore::AcceptSecret { chat: 6 },
+            ToCore::CloseSecret {
+                chat: 5,
+                forget: true,
+                for_all: false,
+            },
+            ToCore::SecretTimer {
+                chat: 5,
+                seconds: 60,
+            },
             #[cfg(feature = "dev")]
             ToCore::PutNote("нотатка"),
         ];
@@ -1211,6 +1312,8 @@ mod tests {
             ToUi::Note("нотатка".into()),
         ];
         all.push(ToUi::Chat(samples::info()));
+        all.extend(samples::secrets().map(ToUi::Chat));
+        all.push(ToUi::SecretReady { with: 5, chat: 6 });
         all.extend(samples::lists().into_iter().map(ToUi::Chats));
         all.extend(samples::histories().into_iter().map(ToUi::History));
         all.push(ToUi::Messages {
