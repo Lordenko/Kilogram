@@ -16,9 +16,11 @@ grammers-mtproto = { path = "../third_party/grammers/grammers-mtproto" }
 grammers-session = { path = "../third_party/grammers/grammers-session" }
 grammers-tl-types = { path = "../third_party/grammers/grammers-tl-types" }
 kg-crypto = { path = "../crates/kg-crypto" }
+kg-e2e = { path = "../crates/kg-e2e" }
 kg-ipc = { path = "../crates/kg-ipc" }
 kg-media = { path = "../crates/kg-media" }
 kg-platform-linux = { path = "../crates/kg-platform-linux" }
+kg-secmem = { path = "../crates/kg-secmem" }
 libfuzzer-sys = "=0.4.13"
 
 [workspace]
@@ -181,6 +183,13 @@ bench = false
 [[bin]]
 name = "images"
 path = "fuzz_targets/images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "secret_chat"
+path = "fuzz_targets/secret_chat.rs"
 test = false
 doc = false
 bench = false

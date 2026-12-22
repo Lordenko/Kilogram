@@ -18,12 +18,14 @@ fuzz_target!(|bytes: &[u8]| {
     let Some((what, bytes)) = bytes.split_first() else {
         return;
     };
-    match what % 6 {
+    match what % 8 {
         0 => read::<enums::Updates>(bytes),
         1 => read::<enums::Message>(bytes),
         2 => read::<enums::RichText>(bytes),
         3 => read::<enums::auth::Authorization>(bytes),
         4 => read::<enums::Config>(bytes),
-        _ => read::<enums::updates::Difference>(bytes),
+        5 => read::<enums::updates::Difference>(bytes),
+        6 => read::<enums::EncryptedChat>(bytes),
+        _ => read::<enums::EncryptedMessage>(bytes),
     }
 });

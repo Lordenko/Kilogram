@@ -459,6 +459,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kg-e2e"
+version = "0.1.0"
+dependencies = [
+ "grammers-crypto",
+ "grammers-tl-gen",
+ "grammers-tl-parser",
+ "grammers-tl-types",
+ "kg-crypto",
+ "kg-secmem",
+]
+
+[[package]]
 name = "kg-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -467,9 +479,11 @@ dependencies = [
  "grammers-session",
  "grammers-tl-types",
  "kg-crypto",
+ "kg-e2e",
  "kg-ipc",
  "kg-media",
  "kg-platform-linux",
+ "kg-secmem",
  "libfuzzer-sys",
 ]
 
