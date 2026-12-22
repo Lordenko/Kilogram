@@ -179,6 +179,9 @@ class BridgeCoreClient implements CoreClient {
   void windowBlurred() => rust.blurred();
 
   @override
+  void windowFocused() => rust.focused();
+
+  @override
   void close() => rust.bye();
 
   @override

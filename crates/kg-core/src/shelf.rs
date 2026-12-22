@@ -17,6 +17,8 @@ use crate::net::{Remote, Spot, bare};
 pub(crate) struct Shelves {
     arena: Arena,
     uploads: BTreeMap<u32, MediaUpload>,
+    /// Файли, яким іще звільняють місце: номер роботи й довжина.
+    waiting: BTreeMap<u32, u64>,
 }
 
 impl Shelves {
@@ -25,12 +27,30 @@ impl Shelves {
         Self {
             arena,
             uploads: BTreeMap::new(),
+            waiting: BTreeMap::new(),
         }
     }
 
     /// Профіль закривають. Місце недописаного поверне наступне відкриття.
     pub(crate) fn forget(&mut self) {
         self.uploads.clear();
+        self.waiting.clear();
+    }
+
+    /// Чи хтось чекає на місце: тоді потрібен [`make_room`](Self::make_room).
+    pub(crate) fn awaits_room(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// Ще один крок до місця для того, хто чекає; відповідь — коли воно є чи вже не буде.
+    pub(crate) fn make_room(
+        &mut self,
+        profile: &mut Unlocked<FileDevice>,
+    ) -> Option<(u32, Shelved)> {
+        let (job, len) = self.waiting.pop_first()?;
+        let done = self.start(profile, job, len);
+        let done = done.unwrap_or_else(|Fault(why)| Some(Shelved::Failed(why)));
+        done.map(|done| (job, done))
     }
 
     /// `None` — відповіді на це немає.
@@ -44,17 +64,26 @@ impl Shelves {
     ) -> Option<Shelved> {
         let done = match shelf {
             Shelf::Find { chat, id } => find(profile, space, chat, id, now),
-            Shelf::Create { len, chat } => self.create(profile, space, job, len, chat),
+            Shelf::Create { len, chat } => match self.create(profile, space, job, len, chat) {
+                Ok(done) => Ok(done?),
+                Err(e) => Err(e),
+            },
             Shelf::Put(bytes) => self.put(profile, job, &bytes),
             Shelf::Keep { file, size } => self.finish(profile, job).and_then(|media| {
                 let (db, _) = profile.parts()?;
                 db.keep_file(space, file, Stored { media, size }, now)?;
                 Ok(Shelved::Kept(media))
             }),
-            // Повідомлення ставить у чергу `Book`: сюди воно не доходить.
-            Shelf::Send(_) => Err(Fault(FileTrouble::Failed)),
+            // Повідомленнями відає `Book`: сюди вони не доходять.
+            Shelf::Send(_) | Shelf::SendOnce(..) | Shelf::Opened { .. } => {
+                Err(Fault(FileTrouble::Failed))
+            }
             Shelf::Read { media, from, len } => self.read(profile, media, from, len),
             Shelf::Drop => {
+                // На `Create` ще чекають: без відповіді робота лишилась би боргом назавжди.
+                if self.waiting.remove(&job).is_some() {
+                    return Some(Shelved::Failed(FileTrouble::Cancelled));
+                }
                 if let Some(upload) = self.uploads.remove(&job)
                     && let Ok((db, _)) = profile.parts()
                 {
@@ -73,7 +102,7 @@ impl Shelves {
         job: u32,
         len: u64,
         chat: Option<i64>,
-    ) -> Result<Shelved, Fault> {
+    ) -> Result<Option<Shelved>, Fault> {
         if let Some(chat) = chat {
             // Краще сказати до того, як копіювати гігабайт.
             let header = profile.chats(space).header(chat)?;
@@ -82,10 +111,25 @@ impl Shelves {
                 return Err(Fault(FileTrouble::Forbidden));
             }
         }
+        self.start(profile, job, len)
+    }
+
+    /// `None` — місце ще звільняють.
+    fn start(
+        &mut self,
+        profile: &mut Unlocked<FileDevice>,
+        job: u32,
+        len: u64,
+    ) -> Result<Option<Shelved>, Fault> {
         let (db, keys) = profile.parts()?;
-        let upload = db.create_file(len, &keys, &mut OsEntropy, &self.arena)?;
-        self.uploads.insert(job, upload);
-        Ok(Shelved::Ready)
+        match db.create_file(len, &keys, &mut OsEntropy, &self.arena)? {
+            Some(upload) => self.uploads.insert(job, upload),
+            None => {
+                self.waiting.insert(job, len);
+                return Ok(None);
+            }
+        };
+        Ok(Some(Shelved::Ready))
     }
 
     fn put(
@@ -183,7 +227,8 @@ fn find(
         }
     }
     if found.name.is_empty() && found.picture {
-        found.name = format!("photo_{}.jpg", id.unsigned_abs());
+        // Без номера повідомлення: ім'я йде з файлом туди, куди людина його збереже.
+        found.name = "photo.jpg".into();
     }
     Ok(Shelved::Found(Box::new(found)))
 }

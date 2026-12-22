@@ -379,23 +379,39 @@ impl Runner {
         }
         let place = Dc::known(dc, home.dc.test).ok_or(Stop::Trouble(FileTrouble::Failed))?;
         if let Some(permanent) = self.foreign.get(&dc).cloned() {
-            let (mut link, key) = Link::with_new_key(place, &permanent, &self.context).await?;
             let hello = quietly(functions::help::GetNearestDc {});
-            link.greet(api, hello).await?;
-            return Ok(Line::new(link, key));
+            match self.greet(place, &permanent, hello).await {
+                Ok(line) => return Ok(line),
+                // Забув сервер ключ чи вхід на ньому — той самий ключ дістав би ту саму відмову
+                // щоразу, і після перезапуску теж (`AUDIT.md` C12). Домашній дасть новий вхід.
+                Err(error) if unwelcome(&error) => drop(self.foreign.remove(&dc)),
+                Err(error) => return Err(error.into()),
+            }
         }
         let export = quietly(functions::auth::ExportAuthorization { dc_id: dc });
         let exported = Box::pin(self.call(home, home.dc.id, &export)).await?;
         let enums::auth::ExportedAuthorization::Authorization(exported) = exported;
         let permanent = permanent_key(place, &self.context).await?;
-        let (mut link, key) = Link::with_new_key(place, &permanent, &self.context).await?;
         let import = quietly(functions::auth::ImportAuthorization {
             id: exported.id,
             bytes: exported.bytes,
         });
-        link.greet(api, import).await?;
+        let line = self.greet(place, &permanent, import).await?;
         self.foreign.insert(dc, permanent.clone());
         self.context.tell(News::Line(dc, permanent));
+        Ok(line)
+    }
+
+    /// З'єднання з чужим датацентром: `permanent` — його ключ, `hello` — перший запит.
+    async fn greet<R: RemoteCall>(
+        &self,
+        place: Dc,
+        permanent: &AuthKey,
+        hello: R,
+    ) -> Result<Line, CallError> {
+        let api = self.context.api.ok_or(CallError::Lost)?;
+        let (mut link, key) = Link::with_new_key(place, permanent, &self.context).await?;
+        link.greet(api, hello).await?;
         Ok(Line::new(link, key))
     }
 }
@@ -413,6 +429,15 @@ fn same(line: &Line, home: &Home) -> bool {
 
 fn quietly<R>(query: R) -> functions::InvokeWithoutUpdates<R> {
     functions::InvokeWithoutUpdates { query }
+}
+
+/// Чи відмовив чужий датацентр саме нашому ключу, а не попросив зачекати.
+fn unwelcome(error: &CallError) -> bool {
+    match error {
+        CallError::NoKey => true,
+        CallError::Rpc(e) => (400..500).contains(&e.code) && error.flood().is_none(),
+        CallError::Unreachable | CallError::Lost => false,
+    }
 }
 
 /// `FILE_MIGRATE_X`: файл в іншому датацентрі.
@@ -475,6 +500,17 @@ mod tests {
             said(401, "AUTH_KEY_UNREGISTERED", None),
             Passed::Later(_)
         ));
+    }
+
+    #[test]
+    fn a_refused_key_is_told_apart_from_a_wait() {
+        let said = |code, name, value| unwelcome(&CallError::Rpc(error(code, name, value)));
+        assert!(said(401, "AUTH_KEY_UNREGISTERED", None));
+        assert!(said(400, "ENCRYPTED_MESSAGE_INVALID", None));
+        assert!(unwelcome(&CallError::NoKey));
+        assert!(!said(420, "FLOOD_WAIT", Some(7)));
+        assert!(!said(-503, "Timeout", None));
+        assert!(!unwelcome(&CallError::Lost));
     }
 
     #[test]

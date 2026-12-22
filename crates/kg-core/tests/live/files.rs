@@ -111,6 +111,7 @@ pub fn run(base: &Path) {
     receiving(&mut world, &mut session);
     saving(&mut world, &mut session);
     not_picking(&mut world, &bus, &mut session);
+    let mut session = leaving(&world, &core, session);
     sending(&mut world, &mut session);
     once(&mut world, &core, &mut session);
     locking(&mut world, &core, session);
@@ -237,6 +238,40 @@ fn not_picking(world: &mut World, bus: &SessionBus, session: &mut Stub) {
     }
     world.portal.stop();
     world.portal = FakePortal::start(&bus.socket, Script::Predicted);
+}
+
+/// Наш діалог забрав фокус — це не «людина пішла». Але рух миші над вікном без фокуса не каже, що
+/// вона повернулась: нового `blurred` після цього вже не буде (`AUDIT.md` S71).
+fn leaving(world: &World, core: &Core, mut session: Stub) -> Stub {
+    /// Довше, ніж ядро чекає на фокус після діалогу.
+    const RETURN: Duration = Duration::from_millis(5500);
+    let dialog = |session: &mut Stub| {
+        session.say("pick");
+        world.portal.call();
+        session.say("blurred");
+        session.say("active");
+    };
+    session.say("set blur 60");
+    session.wait_for(&["settings"], LIMIT);
+    dialog(&mut session);
+    session.say("focused");
+    session.say("unpick");
+    std::thread::sleep(RETURN);
+    assert!(alive(session.pid), "it was locked");
+    dialog(&mut session);
+    let begin = Instant::now();
+    session.say("unpick");
+    let mut screen = core.ui();
+    screen.expect("locked");
+    assert!(begin.elapsed() > Duration::from_secs(4), "too early");
+    session.assert_dead();
+    let mut session = unlock(core, screen, 0);
+    session.say("set 60");
+    session.wait_for(&["settings"], LIMIT);
+    session.wait_online();
+    wait_chats(&mut session);
+    open_chat(&mut session, PERSON, 60);
+    session
 }
 
 fn queued(session: &mut Stub, text: &str) -> i64 {

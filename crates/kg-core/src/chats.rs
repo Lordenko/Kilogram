@@ -260,7 +260,7 @@ impl Book {
                 let Ok(id) = i32::try_from(id) else {
                     return Ok(Answer::refuse(chat, ChatRefusal::Gone));
                 };
-                let touched = db.apply(LAYER, &[Change::Opened(vec![id])])?;
+                let touched = db.apply(LAYER, &[Change::OpenedHere(id)])?;
                 let mut answer = self.show(db, touched, mark.now)?;
                 answer.works.push(Work::Opened(id));
                 Ok(answer)
@@ -758,10 +758,14 @@ impl Book {
             reply: i32::try_from(reply).unwrap_or(0).max(0),
             load,
         };
+        // Підпис до одноразового — теж його вміст: у базі порожньо, а справжній їде далі пам'яттю
+        // (інваріант 15, `AUDIT.md` S73).
+        let caption = out.load.as_ref().is_some_and(once);
+        let caption = caption.then(|| std::mem::take(&mut out.text));
         let Some((touched, num)) = db.enqueue(&out, mark.now)? else {
             return Ok(Answer::refuse(chat, ChatRefusal::TooMany));
         };
-        out.num = num;
+        (out.num, out.text) = (num, caption.unwrap_or(out.text));
         let mut answer = self.show(db, touched, mark.now)?;
         answer.works.push(Work::Send(out));
         Ok(answer)

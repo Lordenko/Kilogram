@@ -2,6 +2,7 @@
 
 #include <dlfcn.h>
 #include <string.h>
+#include <sys/mman.h>
 
 namespace {
 
@@ -48,6 +49,9 @@ void Wipe(OnceTexture* self) {
 
 void Drop(OnceTexture* self) {
   Wipe(self);
+  if (self->pixels != nullptr) {
+    munlock(self->pixels, self->len);
+  }
   g_free(self->pixels);
   self->pixels = nullptr;
   self->len = 0;
@@ -70,16 +74,19 @@ bool Take(OnceTexture* self, uint32_t* width, uint32_t* height) {
     return false;
   }
   self->len = len;
+  // Не вийшло — ліміт замалий, а показати фото однаково треба (AUDIT.md D69).
+  mlock(self->pixels, len);
   *width = w;
   *height = h;
   return self->copy(self->pixels, len);
 }
 
-// Чорне вже намальовано: `Texture` більше не потрібна.
+// Чорне вже намальовано: `Texture` більше не потрібна. Виклик міг лишитись і від попереднього
+// закриття: `blackened` каже, чи чорний кадр був саме після цього (AUDIT.md S75).
 gboolean OnBlackened(gpointer data) {
   OnceTexture* self = KG_ONCE_TEXTURE(data);
   g_mutex_lock(&self->mutex);
-  const bool hidden = self->hidden;
+  const bool hidden = self->hidden && self->blackened;
   g_mutex_unlock(&self->mutex);
   // Поки черга дійшла сюди, могли відкрити наступне.
   if (hidden && self->registered) {

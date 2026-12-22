@@ -8,14 +8,28 @@
 use std::sync::{Mutex, PoisonError};
 
 use kg_media::Picture;
+use kg_secmem::Held;
 
-static FRAME: Mutex<Option<Picture>> = Mutex::new(None);
-
-pub(crate) fn set(picture: Picture) {
-    *FRAME.lock().unwrap_or_else(PoisonError::into_inner) = Some(picture);
+/// Лежить тут, доки фото дивляться, тож сторінки заблоковано, якщо вистачило ліміту
+/// (`AUDIT.md` D69).
+struct Frame {
+    width: u32,
+    height: u32,
+    rgba: Held,
 }
 
-/// Стирає кадр: `Picture` затирає себе сама.
+static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
+
+pub(crate) fn set(picture: Picture) {
+    let frame = Frame {
+        width: picture.width(),
+        height: picture.height(),
+        rgba: Held::new(picture.into_rgba()),
+    };
+    *FRAME.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+}
+
+/// Стирає кадр: `Held` затирає себе сам.
 pub(crate) fn clear() {
     *FRAME.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
@@ -24,8 +38,8 @@ pub(crate) fn clear() {
 #[unsafe(no_mangle)]
 pub extern "C" fn kg_once_size() -> u64 {
     let frame = FRAME.lock().unwrap_or_else(PoisonError::into_inner);
-    frame.as_ref().map_or(0, |picture| {
-        u64::from(picture.width()) << 32 | u64::from(picture.height())
+    frame.as_ref().map_or(0, |frame| {
+        u64::from(frame.width) << 32 | u64::from(frame.height)
     })
 }
 
@@ -36,7 +50,7 @@ pub extern "C" fn kg_once_size() -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kg_once_copy(out: *mut u8, len: usize) -> bool {
     let frame = FRAME.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(pixels) = frame.as_ref().map(Picture::rgba) else {
+    let Some(pixels) = frame.as_ref().map(|frame| frame.rgba.bytes()) else {
         return false;
     };
     if out.is_null() || pixels.len() != len {

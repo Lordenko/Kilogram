@@ -68,6 +68,7 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             "seen" => ToCore::Seen,
             "active" => ToCore::Active,
             "blurred" => ToCore::Blurred,
+            "focused" => ToCore::Focused,
             "note" => ToCore::PutNote(rest),
             "start-over" => ToCore::StartOver,
             "phone" => ToCore::Phone(rest),

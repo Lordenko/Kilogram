@@ -27,7 +27,10 @@ pub use chats::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery, History,
     LINE_MAX, MESSAGE_MAX, Media, Message, Part, Reply, SHOWN_MESSAGE_MAX, TINY_MAX,
 };
-pub use files::{FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf};
+pub use files::{
+    FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX,
+    SHOWN_SIDE_MAX,
+};
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,

@@ -39,6 +39,7 @@ const SEEN: u16 = 7;
 const ACTIVE: u16 = 8;
 const BLURRED: u16 = 9;
 const START_OVER: u16 = 10;
+const FOCUSED: u16 = 11;
 const PHONE: u16 = 0x10;
 const QR: u16 = 0x11;
 const CODE: u16 = 0x12;
@@ -111,6 +112,9 @@ pub enum ToCore<'a> {
     /// Користувач щось робить у вікні. Тиша — і таймер ядра блокує профіль: завислий UI його не
     /// спинить.
     Active,
+    /// До вікна повернувся фокус. Рух миші над чужим вікном — теж [`Active`](Self::Active), а це —
+    /// ні.
+    Focused,
     /// Вікно втратило фокус чи згорнуте. Чи блокувати — вирішує ядро.
     Blurred,
     /// Стерти сховище, заголовок якого не читається ([`ToUi::Locked`]), і почати спочатку.
@@ -639,6 +643,7 @@ impl<'a> ToCore<'a> {
             Self::Seen => SEEN,
             Self::Active => ACTIVE,
             Self::Blurred => BLURRED,
+            Self::Focused => FOCUSED,
             Self::StartOver => START_OVER,
             Self::Phone(_) => PHONE,
             Self::Qr => QR,
@@ -671,8 +676,8 @@ impl<'a> ToCore<'a> {
             CREATE => Some(SECRET_BODY_MAX),
             UNLOCK | CLOUD_PASSWORD => Some(PASSWORD_MAX),
             PHONE | CODE => Some(LOGIN_TEXT_MAX),
-            LOCK | BYE | SEEN | ACTIVE | BLURRED | START_OVER | QR | RESEND | BACK | LOG_OUT
-            | CLOSE_CHAT => Some(0),
+            LOCK | BYE | SEEN | ACTIVE | BLURRED | FOCUSED | START_OVER | QR | RESEND | BACK
+            | LOG_OUT | CLOSE_CHAT => Some(0),
             CHATS => Some(6),
             TYPING => Some(8),
             OPEN_CHAT | RETRY | READ => Some(16),
@@ -715,6 +720,7 @@ impl<'a> ToCore<'a> {
             SEEN => Self::Seen,
             ACTIVE => Self::Active,
             BLURRED => Self::Blurred,
+            FOCUSED => Self::Focused,
             START_OVER => Self::StartOver,
             PHONE => Self::Phone(r.text()?),
             QR => Self::Qr,
@@ -800,6 +806,7 @@ impl<'a> ToCore<'a> {
             | Self::Seen
             | Self::Active
             | Self::Blurred
+            | Self::Focused
             | Self::StartOver
             | Self::Qr
             | Self::Resend
@@ -1121,6 +1128,7 @@ mod tests {
             ToCore::Seen,
             ToCore::Active,
             ToCore::Blurred,
+            ToCore::Focused,
             ToCore::StartOver,
             ToCore::Phone("+380000000000"),
             ToCore::Qr,

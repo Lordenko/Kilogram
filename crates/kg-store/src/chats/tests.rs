@@ -580,6 +580,42 @@ fn a_chat_that_is_gone_leaves_no_history() {
 }
 
 /// Інваріант 15: підпис одноразового приходить ще й цитатою у відповіді на нього.
+/// Сервер про перегляд іще не знає й називає фото новим — удруге воно не відкриється.
+#[test]
+fn a_seen_one_time_photo_stays_closed() {
+    let mut once = message(PERSON, 101);
+    once.flags = message_flags::ONE_TIME | message_flags::OPENABLE;
+    let openable = |chats: &Chats<'_>, id| {
+        let shown = chats.message(PERSON, id).unwrap().unwrap();
+        shown.flags & message_flags::OPENABLE != 0
+    };
+    with("seen", |chats| {
+        fresh(chats, PERSON, 100, 100, 0);
+        apply(chats, &[Change::New(once.clone())]);
+        assert!(openable(chats, 101));
+        let touched = apply(chats, &[Change::OpenedHere(101)]);
+        assert!(touched.messages.contains_key(&(PERSON, 101)));
+        assert_eq!(chats.snapshot().unwrap().opened, [101]);
+        let again = |chats: &mut Chats<'_>| {
+            apply(chats, &[Change::Edited(once.clone())]);
+            assert!(!openable(chats, 101));
+        };
+        again(chats);
+        // Історію забули й забрали знову.
+        chats.conn.execute("DELETE FROM tg_message", []).unwrap();
+        apply(chats, &[Change::New(once.clone())]);
+        assert!(!openable(chats, 101));
+        apply(chats, &[Change::OpenedTold(101)]);
+        assert!(chats.snapshot().unwrap().opened.is_empty());
+        // Відповідь, яку сервер склав ще до цього, могла запізнитись.
+        again(chats);
+        // Інше таке саме — нове.
+        once.id = 102;
+        apply(chats, &[Change::New(once)]);
+        assert!(openable(chats, 102));
+    });
+}
+
 #[test]
 fn a_quote_of_one_time_media_is_not_kept() {
     let mut once = message(PERSON, 101);

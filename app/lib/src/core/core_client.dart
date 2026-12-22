@@ -34,6 +34,9 @@ abstract interface class CoreClient {
   /// Вікно втратило фокус або згорнуте. Чи блокувати — вирішує ядро.
   void windowBlurred();
 
+  /// До вікна повернувся фокус. Це не те саме, що [userActive]: миша рухається й над чужим вікном.
+  void windowFocused();
+
   /// Записати нотатку живої перевірки; відповідь — [NoteChanged]. У release ядро й міст цього не
   /// вміють.
   void putNote(String text);

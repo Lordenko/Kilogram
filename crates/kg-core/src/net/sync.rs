@@ -211,6 +211,8 @@ struct Queued {
     after: Option<Instant>,
     /// Скільки разів з'єднання обірвалось саме на ній.
     broken: u8,
+    /// Скільки разів сервер забував вивантажене.
+    forgotten: u8,
 }
 
 /// Де ми у списку чатів. Обірвалось — починається спочатку.
@@ -307,6 +309,9 @@ impl Sync {
         for (chat, upto) in snapshot.reads {
             sync.push(Work::Read { chat, upto });
         }
+        for id in snapshot.opened {
+            sync.push(Work::Opened(id));
+        }
         sync
     }
 
@@ -360,6 +365,7 @@ impl Sync {
             since: Instant::now(),
             after: None,
             broken: 0,
+            forgotten: 0,
         });
     }
 
@@ -1186,13 +1192,14 @@ impl Sync {
             // Повтор випередив першу спробу: номер принесе різниця.
             "RANDOM_ID_DUPLICATE" => self.reconnected(),
             "MESSAGE_NOT_MODIFIED" => {}
-            // Вивантажене сервер тримає недовго: поки не було зв'язку, могло й зникнути.
-            "FILE_PART_MISSING" if queued.broken < BROKEN_MAX => {
+            // Вивантажене сервер тримає недовго: поки не було зв'язку, могло й зникнути. Обриви
+            // тут не рахуються: саме після них воно й зникає.
+            "FILE_PART_MISSING" if queued.forgotten < BROKEN_MAX => {
                 if let Work::Send(out) = &queued.work {
                     self.told.push(Told::Again(out.random));
                 }
                 queued.file = None;
-                queued.broken = queued.broken.saturating_add(1);
+                queued.forgotten = queued.forgotten.saturating_add(1);
                 self.requeue(queued);
             }
             // Свої внутрішні тайм-аути сервер каже від'ємним кодом: -503.
@@ -1213,6 +1220,7 @@ impl Sync {
     fn done(&mut self, work: &Work) {
         match *work {
             Work::Read { chat, upto } => self.changes.push(Change::ReadTold { chat, upto }),
+            Work::Opened(id) => self.changes.push(Change::OpenedTold(id)),
             Work::Unmark(chat) => self.changes.push(Change::Marked { chat, on: false }),
             Work::Delete { chat, id, .. } => self.changes.push(Change::Deleted {
                 channel: bare(chat).map(|_| chat),

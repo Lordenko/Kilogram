@@ -699,14 +699,20 @@ impl Daemon {
     /// Починає чати акаунта, який мережа вже має. Не прочитались — чатів не буде, доки профіль
     /// не відкриють знову.
     fn follow(&mut self, follow: Option<Follow>) {
-        let Some(follow) = follow else {
+        let Some(mut follow) = follow else {
             return;
         };
         self.desk.epoch = Some(follow.epoch);
         self.desk.batches.clear();
         self.desk.present = None;
-        self.files.follow(&follow.snapshot.outbox);
+        self.files.follow(&mut follow.snapshot.outbox);
         self.net.order(Order::Follow(follow));
+        self.present();
+    }
+
+    fn active(&mut self) {
+        self.enforce(self.in_force);
+        self.desk.blurred = false;
         self.present();
     }
 
@@ -846,7 +852,6 @@ impl Daemon {
                     self.keeper.send(Task::Restart)
                 }
             }
-            Do::Ask(ask) => self.ask(ask),
             Do::CloseDialog => {
                 self.end_dialog();
                 Ok(())
@@ -1307,10 +1312,14 @@ impl Daemon {
             }
             // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
             Ok(ToCore::Active) => {
-                self.enforce(self.in_force);
-                self.desk.blurred = false;
+                self.active();
+                Ok(())
+            }
+            // Лише це, а не рух миші над чужим вікном, скасовує відкладене блокування: нового
+            // `Blurred` після нього вже не буде (`AUDIT.md` S71).
+            Ok(ToCore::Focused) => {
                 self.blur_by = None;
-                self.present();
+                self.active();
                 Ok(())
             }
             // Фокус забрав наш власний діалог: людина нікуди не пішла.

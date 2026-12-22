@@ -175,6 +175,9 @@ void active() => RustLib.instance.api.crateApiActive();
 /// Вікно втратило фокус чи згорнуте.
 void blurred() => RustLib.instance.api.crateApiBlurred();
 
+/// До вікна повернувся фокус.
+void focused() => RustLib.instance.api.crateApiFocused();
+
 /// Заблокувати зараз.
 void lock() => RustLib.instance.api.crateApiLock();
 

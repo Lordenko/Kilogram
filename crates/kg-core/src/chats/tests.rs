@@ -1095,13 +1095,15 @@ fn a_one_time_photo_goes_only_to_a_person_and_is_never_shown() {
     let mut base = base();
     base.filled(PERSON, 1..11, 10);
     base.ask(open(PERSON, 0));
-    let answer = base.ask(post(PERSON, Content::OneTime, ""));
+    let answer = base.ask(post(PERSON, Content::OneTime, "підпис"));
     let [Work::Send(out)] = answer.works.as_slice() else {
         panic!("not sent");
     };
     assert!(out.load.as_ref().unwrap().media.is_none());
     assert!(answer.once == Some((out.random, vec![1, 2, 3])));
     assert!(messages(&answer)[0].media.is_none());
+    // Підпис — теж вміст: серверу — так, а в базу й на екран — ні.
+    assert!(out.text == "підпис" && messages(&answer)[0].text.is_empty());
     base.filled(GROUP, 1..11, 10);
     let answer = base.ask(post(GROUP, Content::OneTime, ""));
     assert_eq!(answer.trouble(), Some(FileTrouble::Forbidden));

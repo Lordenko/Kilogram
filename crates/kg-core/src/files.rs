@@ -6,9 +6,11 @@
 //! (`AUDIT.md` S45).
 //!
 //! Тут — самі рішення, без жодної дії: події заходять методами, а що робити, каже
-//! [`Files::next`]. Робіт кожного виду ([`Lane`]) — по одній, решта чекає в черзі.
+//! [`Files::next`]. Робіт кожного виду ([`Lane`]) — по одній, решта чекає в черзі. А скільки
+//! доручень ще без відповіді, рахує [`Files::next`]: кинута робота місця в черзі сховища чи мережі
+//! не звільняє, і зламаний UI міг би засипати їх парами «відкрити — закрити» (`AUDIT.md` S76).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -16,10 +18,10 @@ use kg_crypto::{Entropy, OsEntropy};
 use kg_ipc::{
     Content, FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf,
 };
+use kg_secmem::Held;
 use kg_store::MediaId;
 use kg_store::chats::{Load, Outgoing};
 
-use crate::chats::{Ask, Cargo};
 use crate::dialog::Choice;
 use crate::net::{Passed, Piece, Spot, Uploaded, Work};
 use crate::outside::{Errand, Outcome, Trouble};
@@ -38,6 +40,10 @@ const TELL: Duration = Duration::from_millis(150);
 const BIG: u64 = 10 * 1024 * 1024;
 /// Найбільша сторона фото, яку людина може надіслати.
 const SIDE_MAX: u32 = 5000;
+/// Доручень сховищу чи мережі, на які ще немає відповіді; стільки разом саме собою не буває.
+const OWED_MAX: usize = 12;
+/// Діалог — це новий процес і вікно порталу. Після того, який закрив UI, наступний — не раніше.
+const DIALOG_REST: Duration = Duration::from_millis(500);
 
 /// Що зробити головному потоку. Число — номер роботи: з ним повертається й відповідь.
 pub(crate) enum Do {
@@ -46,7 +52,6 @@ pub(crate) enum Do {
     Outside(u32, Errand),
     Tell(FileNews),
     Work(Work),
-    Ask(Ask),
     /// Показати діалог: ім'я — куди зберегти, `None` — що надіслати.
     Dialog(Option<String>),
     /// Діалог на екрані вже ні до чого.
@@ -73,19 +78,26 @@ pub(crate) enum Shelf {
     },
     /// Записано все: надіслати.
     Send(Box<Letter>),
+    /// Надіслати одноразове: воно на диск не лягає ніколи (інваріант 15).
+    SendOnce(Box<Letter>, Vec<u8>),
+    /// Одноразове зараз покажуть: спершу записати, що його бачили.
+    Opened {
+        chat: i64,
+        id: i64,
+    },
     Read {
         media: MediaId,
         from: u64,
         len: usize,
     },
-    /// Недописане не потрібне. Відповіді немає.
+    /// Недописане не потрібне. Відповіді на це немає, але є на те, на що ще чекали.
     Drop,
 }
 
 /// Що відповів потік сховища.
 pub(crate) enum Shelved {
     Found(Box<Found>),
-    /// На [`Shelf::Create`] і [`Shelf::Put`].
+    /// На [`Shelf::Create`], [`Shelf::Put`] і [`Shelf::Opened`].
     Ready,
     Kept(MediaId),
     Sent,
@@ -122,8 +134,10 @@ pub(crate) struct Letter {
 /// Вид роботи: одночасно — по одній кожного.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
-    /// Картинка на екран.
+    /// Картинка на екран — зі сховища.
     Look,
+    /// Картинка із сервера. Окремо: без зв'язку вона чекає довго, а ті, що вже тут, не мусять.
+    Fetch,
     /// Що зберегти: далі — діалог.
     Choose,
     Save,
@@ -152,7 +166,8 @@ enum Source {
     Net(Box<Spot>),
     Store(MediaId),
     Outside,
-    Memory(Vec<u8>),
+    /// Одноразове: чекає тут на мережу чи на UI, буває й довго.
+    Memory(Held),
 }
 
 enum Sink {
@@ -190,6 +205,8 @@ struct Job {
     /// Одноразове: скільки секунд показувати.
     seconds: u32,
     letter: Option<Box<Letter>>,
+    /// Куди зберегти.
+    path: Option<PathBuf>,
 }
 
 impl Job {
@@ -213,6 +230,7 @@ impl Job {
             told: None,
             seconds: 0,
             letter: None,
+            path: None,
         }
     }
 
@@ -233,8 +251,6 @@ struct Look {
 struct Save {
     chat: i64,
     id: i64,
-    source: Source,
-    total: u64,
     path: PathBuf,
 }
 
@@ -247,12 +263,7 @@ struct Picked {
 /// Для чого діалог.
 enum Choosing {
     Pick,
-    Save {
-        chat: i64,
-        id: i64,
-        source: Source,
-        total: u64,
-    },
+    Save { chat: i64, id: i64, total: u64 },
 }
 
 /// Файл повідомлення з черги.
@@ -261,6 +272,8 @@ struct Waiting {
     /// Номер у черзі, від'ємний.
     id: i64,
     size: u64,
+    /// Підпис до одноразового: у базі його немає.
+    caption: Option<String>,
     state: State,
 }
 
@@ -279,12 +292,21 @@ pub(crate) struct Files {
     last: u32,
     jobs: BTreeMap<u32, Job>,
     looks: VecDeque<Look>,
+    /// Картинки, яких у сховищі немає.
+    fetches: VecDeque<Look>,
     saves: VecDeque<Save>,
     waiting: BTreeMap<i64, Waiting>,
     choosing: Option<Choosing>,
     picked: Option<Picked>,
     /// Фото від UI, яке ще не все прийшло.
     photo: Vec<u8>,
+    /// Коли UI закрив діалог, і коли відкрити наступний, якщо ще зарано.
+    dismissed: Option<Instant>,
+    dialog_at: Option<Instant>,
+    /// Роботи, на чиї доручення сховище ще не відповіло; можуть бути вже й кинуті.
+    owed: BTreeSet<u32>,
+    /// Те саме про мережу.
+    afar: BTreeSet<u32>,
     todo: VecDeque<Do>,
 }
 
@@ -299,12 +321,29 @@ impl Files {
 
     /// Що зробити далі.
     pub(crate) fn next(&mut self) -> Option<Do> {
-        self.todo.pop_front()
+        let what = self.todo.pop_front()?;
+        match &what {
+            Do::Shelf(_, Shelf::Drop) => {}
+            Do::Shelf(number, _) => {
+                self.owed.insert(*number);
+            }
+            Do::Net(Piece::Get { job, .. } | Piece::Put { job, .. }) => {
+                self.afar.insert(*job);
+            }
+            _ => {}
+        }
+        Some(what)
+    }
+
+    /// Сховище ще не відповіло на стільки, що нового йому не дають.
+    fn is_swamped(&self) -> bool {
+        self.owed.len() >= OWED_MAX
     }
 
     /// Коли прокинутись, навіть якщо ніщо не станеться.
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.jobs.values().filter_map(|job| job.again).min()
+        let again = self.jobs.values().filter_map(|job| job.again);
+        again.chain(self.dialog_at).min()
     }
 
     /// Прохання UI. Зайве чи запізніле — не помилка.
@@ -331,15 +370,23 @@ impl Files {
                 }
                 self.unpick();
                 self.choosing = Some(Choosing::Pick);
-                self.todo.push_back(Do::Dialog(None));
+                let rested = self.dismissed.and_then(|at| at.checked_add(DIALOG_REST));
+                self.dialog_at = Some(rested.unwrap_or_else(Instant::now));
             }
             FileAsk::Unpick => {
-                if let Some(number) = self.find(Lane::Send) {
+                // Уже стає в чергу — пізно: «скасовано» було б неправдою.
+                let ending = |job: &Job| job.step == Step::Ending;
+                if let Some(number) = self.find(Lane::Send)
+                    && !self.jobs.get(&number).is_some_and(ending)
+                {
                     self.fail(number, FileTrouble::Cancelled);
                 }
                 if matches!(self.choosing, Some(Choosing::Pick)) {
                     self.choosing = None;
-                    self.todo.push_back(Do::CloseDialog);
+                    if self.dialog_at.take().is_none() {
+                        self.dismissed = Some(Instant::now());
+                        self.todo.push_back(Do::CloseDialog);
+                    }
                 }
                 self.unpick();
             }
@@ -399,7 +446,7 @@ impl Files {
             self.moved(chat, 0, Some(FileTrouble::Unreadable));
             return;
         }
-        if self.find(Lane::Send).is_some() {
+        if self.find(Lane::Send).is_some() || self.is_swamped() {
             self.moved(chat, 0, Some(FileTrouble::Busy));
             return;
         }
@@ -418,12 +465,14 @@ impl Files {
             sides,
         };
         if once {
-            // Одразу в чергу: на диск це фото не лягає ніколи (інваріант 15).
-            let (letter, cargo) = (Box::new(letter), Cargo::Once(bytes));
-            self.todo.push_back(Do::Ask(Ask::Post { letter, cargo }));
-            self.moved(chat, 0, None);
+            // «Надіслано» скаже відповідь: чат може й відмовити, а фото людина ще тримає.
+            let mut job = Job::new(Lane::Send, chat, 0);
+            job.step = Step::Ending;
+            let number = self.start(job);
+            let send = Shelf::SendOnce(Box::new(letter), bytes);
+            self.todo.push_back(Do::Shelf(number, send));
         } else {
-            self.import(Source::Memory(bytes), letter);
+            self.import(Source::Memory(Held::new(bytes)), letter);
         }
     }
 
@@ -445,8 +494,12 @@ impl Files {
     }
 
     fn look(&mut self, look: Look) {
-        let mine = |job: &Job| job.lane == Lane::Look && (job.chat, job.id) == (look.chat, look.id);
-        if self.looks.contains(&look) || self.jobs.values().any(mine) {
+        let mine = |job: &Job| {
+            matches!(job.lane, Lane::Look | Lane::Fetch)
+                && (job.chat, job.id) == (look.chat, look.id)
+        };
+        let queued = self.looks.contains(&look) || self.fetches.contains(&look);
+        if queued || self.jobs.values().any(mine) {
             return;
         }
         self.looks.push_back(look);
@@ -459,6 +512,7 @@ impl Files {
 
     fn close_once(&mut self) {
         self.looks.retain(|look| look.of != PictureOf::Once);
+        self.fetches.retain(|look| look.of != PictureOf::Once);
         let once = |(_, job): &(&u32, &Job)| job.of == PictureOf::Once;
         if let Some(number) = self.jobs.iter().find(once).map(|(number, _)| *number) {
             self.jobs.remove(&number);
@@ -467,7 +521,7 @@ impl Files {
 
     fn save(&mut self, chat: i64, id: i64) {
         let busy = self.choosing.is_some() || self.find(Lane::Choose).is_some();
-        if busy || self.saves.len() >= SAVES_MAX {
+        if busy || self.saves.len() >= SAVES_MAX || self.is_swamped() {
             self.moved(chat, id, Some(FileTrouble::Busy));
             return;
         }
@@ -512,22 +566,8 @@ impl Files {
                 self.todo.push_back(Do::Outside(number, Errand::Open(path)));
             }
             (Some(Choosing::Pick), _) => self.tell(FileNews::NotPicked(trouble)),
-            (
-                Some(Choosing::Save {
-                    chat,
-                    id,
-                    source,
-                    total,
-                }),
-                Choice::Chosen(path),
-            ) => {
-                self.saves.push_back(Save {
-                    chat,
-                    id,
-                    source,
-                    total,
-                    path,
-                });
+            (Some(Choosing::Save { chat, id, total }), Choice::Chosen(path)) => {
+                self.saves.push_back(Save { chat, id, path });
                 let done = 0;
                 self.tell(FileNews::Moving {
                     chat,
@@ -548,7 +588,7 @@ impl Files {
         };
         let source = match (load.media, once) {
             (Some(media), _) => Source::Store(media),
-            (None, Some(bytes)) => Source::Memory(bytes),
+            (None, Some(bytes)) => Source::Memory(Held::new(bytes)),
             // Одноразове, якого в пам'яті вже немає: людина мусить вибрати його знову.
             (None, None) => {
                 let random = out.random;
@@ -564,8 +604,15 @@ impl Files {
         }
     }
 
-    /// Чати почато спочатку: чого мережа чекає тепер.
-    pub(crate) fn follow(&mut self, outbox: &[Outgoing]) {
+    /// Чати почато спочатку: чого мережа чекає тепер. Одноразовим повертає підпис.
+    pub(crate) fn follow(&mut self, outbox: &mut [Outgoing]) {
+        for out in &mut *outbox {
+            let kept = self.waiting.get(&out.random);
+            if let Some(caption) = kept.and_then(|kept| kept.caption.as_ref()) {
+                out.text.clone_from(caption);
+            }
+        }
+        let outbox = &*outbox;
         self.waiting
             .retain(|random, _| outbox.iter().any(|out| out.random == *random));
         let gone = |job: &Job| match job.sink {
@@ -620,44 +667,53 @@ impl Files {
                 None => {}
             }
         }
-        self.start_look();
-        self.start_save();
+        if self.dialog_at.take_if(|at| *at <= now).is_some() {
+            self.todo.push_back(Do::Dialog(None));
+        }
+        if !self.is_swamped() {
+            // Останнє прохання — про те, що перед очима зараз.
+            if self.find(Lane::Look).is_none()
+                && let Some(look) = self.looks.pop_back()
+            {
+                self.start_look(Lane::Look, look);
+            }
+            if self.find(Lane::Fetch).is_none()
+                && self.afar.len() < OWED_MAX
+                && let Some(look) = self.fetches.pop_back()
+            {
+                self.start_look(Lane::Fetch, look);
+            }
+            self.start_save();
+        }
         self.start_upload();
     }
 
-    fn start_look(&mut self) {
-        if self.find(Lane::Look).is_some() {
-            return;
-        }
-        // Останнє прохання — про те, що перед очима зараз.
-        let Some(Look { of, chat, id }) = self.looks.pop_back() else {
-            return;
-        };
-        let mut job = Job::new(Lane::Look, chat, id);
+    fn start_look(&mut self, lane: Lane, Look { of, chat, id }: Look) {
+        let mut job = Job::new(lane, chat, id);
         job.of = of;
         let number = self.start(job);
         self.todo
             .push_back(Do::Shelf(number, Shelf::Find { chat, id }));
     }
 
+    /// Де файл зараз, питаємо знову: поки людина вибирала, куди його зберегти, місце міг забрати
+    /// інший.
     fn start_save(&mut self) {
         if self.find(Lane::Save).is_some() {
             return;
         }
-        let Some(save) = self.saves.pop_front() else {
+        let Some(Save { chat, id, path }) = self.saves.pop_front() else {
             return;
         };
-        let mut job = Job::new(Lane::Save, save.chat, save.id);
-        (job.source, job.total) = (save.source, save.total);
-        job.sink = Sink::Outside;
-        job.step = Step::Opening;
+        let mut job = Job::new(Lane::Save, chat, id);
+        job.path = Some(path);
         let number = self.start(job);
-        let create = Errand::Create(save.path);
-        self.todo.push_back(Do::Outside(number, create));
+        self.todo
+            .push_back(Do::Shelf(number, Shelf::Find { chat, id }));
     }
 
     fn start_upload(&mut self) {
-        if self.find(Lane::Upload).is_some() {
+        if self.find(Lane::Upload).is_some() || self.afar.len() >= OWED_MAX {
             return;
         }
         // За номером у черзі: старіше — першим.
@@ -695,6 +751,7 @@ impl Files {
 
     /// Відповідь потоку сховища. Робота могла вже й скінчитись.
     pub(crate) fn shelved(&mut self, number: u32, answer: Shelved) {
+        self.owed.remove(&number);
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
         };
@@ -707,6 +764,12 @@ impl Files {
                 job.source = Source::Store(media);
                 self.show(number);
             }
+            // Записано: удруге фото вже не відкриється, і лише тепер його можна показати.
+            (Shelved::Ready, Step::Ending) if job.of == PictureOf::Once => {
+                let (chat, id, seconds) = (job.chat, job.id, job.seconds);
+                self.tell(FileNews::Once { chat, id, seconds });
+                self.show(number);
+            }
             (Shelved::Sent, Step::Ending) => {
                 let chat = job.chat;
                 self.jobs.remove(&number);
@@ -714,7 +777,7 @@ impl Files {
                 self.todo.push_back(Do::Outside(0, Errand::Close));
             }
             // Місця немає навіть після прибирання: картинку показати можна й так, без копії.
-            (Shelved::Failed(FileTrouble::NoSpace), Step::Opening) if job.lane == Lane::Look => {
+            (Shelved::Failed(FileTrouble::NoSpace), Step::Opening) if job.lane == Lane::Fetch => {
                 job.sink = Sink::Memory(Vec::new());
                 self.pull(number);
             }
@@ -734,28 +797,48 @@ impl Files {
             (None, Some(spot)) => Source::Net(Box::new(spot)),
             (None, None) => return self.fail(number, FileTrouble::Gone),
         };
-        if job.lane == Lane::Choose {
-            self.jobs.remove(&number);
+        if matches!(job.lane, Lane::Choose | Lane::Save) {
             if found.openable || found.protected {
-                return self.moved(chat, id, Some(FileTrouble::Forbidden));
+                return self.fail(number, FileTrouble::Forbidden);
             }
-            self.choosing = Some(Choosing::Save {
-                chat,
-                id,
-                source,
-                total: found.size,
-            });
-            self.todo.push_back(Do::Dialog(Some(found.name)));
+            let Some(path) = job.path.take() else {
+                let total = found.size;
+                self.jobs.remove(&number);
+                self.choosing = Some(Choosing::Save { chat, id, total });
+                self.todo.push_back(Do::Dialog(Some(found.name)));
+                return;
+            };
+            (job.source, job.sink) = (source, Sink::Outside);
+            job.step = Step::Opening;
+            self.todo
+                .push_back(Do::Outside(number, Errand::Create(path)));
+            return;
+        }
+        let fits = if once {
+            found.openable
+        } else {
+            found.picture && !found.openable
+        };
+        if fits && job.lane == Lane::Look && matches!(source, Source::Net(_)) {
+            let of = job.of;
+            self.jobs.remove(&number);
+            self.fetches.push_back(Look { of, chat, id });
+            if self.fetches.len() > LOOKS_MAX
+                && let Some(old) = self.fetches.pop_front()
+            {
+                self.no_picture(old, FileTrouble::Busy);
+            }
             return;
         }
         job.source = source;
-        match (once, found.openable, found.picture, &job.source) {
-            (true, true, ..) => {
+        match (once, &job.source) {
+            _ if !fits => self.fail(number, FileTrouble::Gone),
+            (true, _) => {
                 job.sink = Sink::Memory(Vec::new());
                 self.pull(number);
             }
-            (false, false, true, Source::Store(_)) => self.show(number),
-            (false, false, true, Source::Net(spot)) => {
+            (false, Source::Store(_)) => self.show(number),
+            (false, Source::Net(spot)) => {
                 let file = spot.remote.as_ref().map(|remote| remote.file);
                 job.sink = Sink::Store(file);
                 job.step = Step::Opening;
@@ -769,6 +852,7 @@ impl Files {
 
     /// Відповідь потоку мережі.
     pub(crate) fn passed(&mut self, number: u32, passed: Passed) {
+        self.afar.remove(&number);
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
         };
@@ -797,7 +881,7 @@ impl Files {
             }
             (Passed::Later(pause), Step::Pulling | Step::Pushing) => {
                 job.tries = job.tries.saturating_add(1);
-                if job.lane == Lane::Look && job.tries > TRIES_MAX {
+                if job.lane == Lane::Fetch && job.tries > TRIES_MAX {
                     return self.fail(number, FileTrouble::Failed);
                 }
                 // Шматка в нас уже немає: візьмемо його в джерела ще раз.
@@ -863,7 +947,7 @@ impl Files {
             Source::Outside => Do::Outside(number, Errand::Read { from, len }),
             Source::Memory(bytes) => {
                 let from = usize::try_from(from).unwrap_or(usize::MAX);
-                let part = bytes.get(from..from.saturating_add(len));
+                let part = bytes.bytes().get(from..from.saturating_add(len));
                 let part = part.unwrap_or_default().to_vec();
                 return self.arrived(number, part);
             }
@@ -976,12 +1060,13 @@ impl Files {
                     .push_back(Do::Work(Work::Uploaded { random, file }));
             }
             Sink::Memory(kept) => {
-                job.source = Source::Memory(std::mem::take(kept));
+                job.source = Source::Memory(Held::new(std::mem::take(kept)));
                 if job.of == PictureOf::Once {
-                    let (chat, id, seconds) = (job.chat, job.id, job.seconds);
                     // Відправник мусить знати, що фото відкрили, хай навіть показ зараз обірвуть.
-                    self.todo.push_back(Do::Ask(Ask::Opened { chat, id }));
-                    self.tell(FileNews::Once { chat, id, seconds });
+                    let (chat, id) = (job.chat, job.id);
+                    let opened = Shelf::Opened { chat, id };
+                    self.todo.push_back(Do::Shelf(number, opened));
+                    return;
                 }
                 self.show(number);
             }
@@ -1012,7 +1097,7 @@ impl Files {
             _ => {}
         }
         match job.lane {
-            Lane::Look => self.no_picture(Look { of, chat, id }, why),
+            Lane::Look | Lane::Fetch => self.no_picture(Look { of, chat, id }, why),
             Lane::Choose | Lane::Save => self.moved(chat, id, Some(why)),
             Lane::Pick => {
                 self.unpick();
@@ -1087,11 +1172,12 @@ const JPEG: [u8; 3] = [0xff, 0xd8, 0xff];
 const PNG: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
 
 impl Waiting {
-    const fn new(out: &Outgoing, load: &Load, source: Source) -> Self {
+    fn new(out: &Outgoing, load: &Load, source: Source) -> Self {
         Self {
             chat: out.chat,
             id: out.num.saturating_neg(),
             size: load.size,
+            caption: load.media.is_none().then(|| out.text.clone()),
             state: State::Here(source),
         }
     }

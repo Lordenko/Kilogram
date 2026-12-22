@@ -108,9 +108,11 @@ CREATE TABLE tg_outbox (
 CREATE INDEX tg_outbox_chat ON tg_outbox (space, chat, num);";
 
 /// Міграція 4: файли повідомлень. Сам файл — медіа в контейнері, а рядок `tg_file` каже, з якого
-/// він повідомлення: видалили повідомлення — [`Database::lost_files`] називає і файл. `used` —
-/// коли його востаннє відкривали: бракує місця — першим іде найдавніший. `place` — звідки файл
-/// брати: сирого об'єкта для цього мало, бо старий шар TL нова версія вже не прочитає.
+/// він повідомлення: видалили повідомлення — [`Database::delete_lost_files`] видаляє і файл.
+/// `used` — коли його востаннє відкривали: бракує місця — першим іде найдавніший. `place` —
+/// звідки файл брати: сирого об'єкта для цього мало, бо старий шар TL нова версія вже не
+/// прочитає. `tg_opened` — одноразові, які вже бачили, а сервер про це ще не знає: для нього вони
+/// й досі нові (`AUDIT.md` S74).
 pub(crate) const MIGRATION_4: &str = "\
 ALTER TABLE tg_message ADD COLUMN file INTEGER;
 ALTER TABLE tg_message ADD COLUMN place BLOB;
@@ -128,6 +130,11 @@ CREATE TABLE tg_file (
     size INTEGER NOT NULL CHECK (size >= 0),
     used INTEGER NOT NULL,
     PRIMARY KEY (space, file)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE tg_opened (
+    space INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    PRIMARY KEY (space, id)
 ) STRICT, WITHOUT ROWID;";
 
 /// Канали й супергрупи мають номери, менші за цей; повідомлення решти чатів ділять одну
@@ -358,8 +365,12 @@ pub enum Change {
         /// До якого.
         upto: i32,
     },
-    /// Одноразове відкрито — тут чи на іншому пристрої. Номери — не з каналів.
+    /// Одноразове відкрито на іншому пристрої. Номери — не з каналів.
     Opened(Vec<i32>),
+    /// Одноразове відкрито тут, і сервер про це ще не знає.
+    OpenedHere(i32),
+    /// Сервер прийняв наше «відкрито».
+    OpenedTold(i32),
     /// Позначку «непрочитано» змінено.
     Marked {
         /// Чат.
@@ -450,6 +461,8 @@ pub struct Snapshot {
     pub outbox: Vec<Outgoing>,
     /// (чат, номер): прочитане, про яке сервер ще не знає.
     pub reads: Vec<(i64, i32)>,
+    /// Відкриті одноразові, про які сервер ще не знає.
+    pub opened: Vec<i32>,
 }
 
 /// Чати одного акаунта у відкритій базі.
@@ -464,7 +477,8 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 8] = [
+    "tg_opened",
     "tg_file",
     "tg_sync",
     "tg_channel",

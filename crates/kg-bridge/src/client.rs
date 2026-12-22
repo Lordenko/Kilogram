@@ -63,7 +63,7 @@ pub(crate) fn send(message: &ToCore<'_>) -> bool {
 
 fn forward(mut core: UnixStream, sink: &StreamSink<FromCore>) {
     let mut receiver = Receiver::new(Heap(ToUi::limit));
-    let mut pictures = Pictures::start(sink);
+    let pictures = Pictures::start(sink);
     while let Ok(Step::Frame(kind, body)) = receiver.read(&mut core) {
         let Ok(message) = ToUi::decode(kind, &body) else {
             return;

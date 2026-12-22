@@ -81,6 +81,7 @@ fn child_writes_forever() {
             println!("media {}", id.get());
             if n % 32 == 0 {
                 db.delete_media(id).unwrap();
+                while db.erase_step().unwrap() > 0 {}
                 println!("gone {}", id.get());
             }
         }

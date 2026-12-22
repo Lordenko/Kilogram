@@ -12,7 +12,7 @@ use kg_crypto::{
 use kg_ipc::{FileTrouble, Refusal};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
-use kg_store::{ContainerError, DeviceError, FileDevice, MediaId, StoreError};
+use kg_store::{ContainerError, DeviceError, FileDevice, StoreError};
 use kg_vault::{
     Checked, Found, HostError, LinuxHost, LockSettings, NewPassword, Opened, Password,
     PasswordError, ServerActions, Unlocked, Vault, VaultError,
@@ -173,7 +173,7 @@ impl Keeper {
             failures: 0,
             expires: None,
             sweep: false,
-            lost: Vec::new(),
+            erase: false,
         };
         std::thread::Builder::new()
             .name("kg-keeper".into())
@@ -219,19 +219,21 @@ struct Worker {
     failures: u32,
     /// Коли дивитись, чи не минув строк якогось повідомлення.
     expires: Option<Instant>,
-    /// Чи шукати файли, чиїх повідомлень уже немає, і що вже знайдено.
+    /// Чи шукати файли, чиїх повідомлень уже немає.
     sweep: bool,
-    lost: Vec<MediaId>,
+    /// Чи лишились видалені файли, на місці яких ще не шум.
+    erase: bool,
     reports: Outbox<Report>,
 }
 
 impl Worker {
     fn run(mut self, inbox: &mpsc::Receiver<Task>) {
         loop {
-            if self.sweep || !self.lost.is_empty() {
+            if self.sweep || self.erase || self.shelves.awaits_room() {
                 match inbox.try_recv() {
                     Ok(task) => self.obey(task),
-                    // По одному й лише без діла: шум на місці великого файла — це секунди.
+                    // Потроху й лише без діла: шум на місці великого файла — це секунди, а
+                    // блокування не чекає (`AUDIT.md` S70).
                     Err(TryRecvError::Empty) => self.tidy(),
                     Err(TryRecvError::Disconnected) => return,
                 }
@@ -268,14 +270,24 @@ impl Worker {
     /// Один крок прибирання. Не вдалось — спробує наступне.
     fn tidy(&mut self) {
         let sweep = std::mem::take(&mut self.sweep);
-        let media = self.lost.pop();
-        let Some((db, _)) = self.profile.as_mut().and_then(|p| p.parts().ok()) else {
-            return self.lost.clear();
+        let erase = std::mem::take(&mut self.erase);
+        let Some(profile) = self.profile.as_mut() else {
+            return self.shelves.forget();
+        };
+        if self.shelves.awaits_room() {
+            // Решта — після того, хто чекає.
+            (self.sweep, self.erase) = (sweep, erase);
+            let done = self.shelves.make_room(profile);
+            return self.report(done.map(|(job, done)| Report::File(job, done)));
+        }
+        let Ok((db, _)) = profile.parts() else {
+            return;
         };
         if sweep {
-            self.lost = db.lost_files().unwrap_or_default();
-        } else if let Some(media) = media {
-            let _ = db.delete_media(media);
+            let _ = db.delete_lost_files();
+            self.erase = true;
+        } else {
+            self.erase = db.erase_step().is_ok_and(|pages| pages > 0);
         }
     }
 
@@ -321,7 +333,12 @@ impl Worker {
             }
             Task::RemoveAccount(space) => {
                 self.forget_chats();
-                account::remove(self.profile.as_mut()?, space);
+                let profile = self.profile.as_mut()?;
+                account::remove(profile, space);
+                // І те, що саме забирали чи копіювали (`AUDIT.md` S72).
+                if let Ok((db, _)) = profile.parts() {
+                    let _ = db.delete_unfinished();
+                }
                 self.sweep = true;
                 return None;
             }
@@ -426,6 +443,8 @@ impl Worker {
             #[cfg(feature = "dev")]
             note: note::get(profile),
         };
+        // І без акаунта: вихід із нього міг обірватись до стирання (`AUDIT.md` S72).
+        self.sweep = true;
         let space = welcome.account.as_ref().map(|(space, _)| *space);
         welcome.follow = space.and_then(|space| self.begin(space));
         Report::Opened(welcome)
@@ -437,7 +456,6 @@ impl Worker {
         let _ = self.profile.as_mut()?.chats(space).fail_lost();
         self.chats = Some((space, Book::default()));
         self.expires = Some(Instant::now());
-        self.sweep = true;
         self.follow(Duration::ZERO)
     }
 
@@ -463,7 +481,7 @@ impl Worker {
     fn forget_chats(&mut self) {
         self.shelves.forget();
         self.sweep = false;
-        self.lost = Vec::new();
+        self.erase = false;
         self.chats = None;
         self.expires = None;
         self.failures = 0;
@@ -497,28 +515,49 @@ impl Worker {
         };
         match shelf {
             Shelf::Send(letter) => match self.shelves.finish(profile, job) {
-                Ok(media) => Some(self.post(letter, media)),
+                Ok(media) => Some(self.post(letter, Cargo::Stored(media))),
                 Err(Fault(why)) => Some(Shelved::Failed(why)),
             },
-            shelf => self.shelves.perform(profile, *space, job, shelf, now()),
+            Shelf::SendOnce(letter, bytes) => Some(self.post(letter, Cargo::Once(bytes))),
+            Shelf::Opened { chat, id } => Some(self.opened(chat, id)),
+            shelf => {
+                let done = self.shelves.perform(profile, *space, job, shelf, now());
+                // Кинуте чи обірване вже видалене, лишилось стерти.
+                self.erase |= matches!(done, None | Some(Shelved::Failed(_)));
+                done
+            }
         }
     }
 
-    /// Ставить у чергу повідомлення, чий файл уже в сховищі.
-    fn post(&mut self, letter: Box<Letter>, media: MediaId) -> Shelved {
-        let cargo = Cargo::Stored(media);
+    /// Ставить у чергу повідомлення з файлом.
+    fn post(&mut self, letter: Box<Letter>, cargo: Cargo) -> Shelved {
         let answer = self.ask(Ask::Post { letter, cargo });
         if let Some(why) = answer.trouble() {
             // На файл ніхто не посилається.
             self.sweep = true;
             return Shelved::Failed(why);
         }
+        self.tell(answer);
+        Shelved::Sent
+    }
+
+    /// Записує, що одноразове бачили. Не записалось — і показувати не можна: після розблокування
+    /// воно відкрилось би вдруге (`AUDIT.md` S74).
+    fn opened(&mut self, chat: i64, id: i64) -> Shelved {
+        let answer = self.ask(Ask::Opened { chat, id });
+        if answer.works.is_empty() {
+            return Shelved::Failed(FileTrouble::Failed);
+        }
+        self.tell(answer);
+        Shelved::Ready
+    }
+
+    fn tell(&self, answer: Answer) {
         self.reports.send(Report::Chat {
             to: Whom::Nobody,
             epoch: self.epoch,
             answer,
         });
-        Shelved::Sent
     }
 
     /// Не записалось — ні стану, ні змін: наступна синхронізація спитає про них знову.

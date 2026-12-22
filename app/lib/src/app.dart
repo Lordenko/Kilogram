@@ -107,7 +107,7 @@ class _KilogramAppState extends State<KilogramApp> {
         if (_screen is SessionScreen) {
           // Людина повернулась. Після системного діалогу файлів ядро чекає на це лише кілька
           // секунд, а далі блокує.
-          widget.core.userActive();
+          widget.core.windowFocused();
         }
       }
       return;

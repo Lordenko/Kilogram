@@ -2,8 +2,12 @@
 //! а блоки — формат медіа v1 `kg-crypto` під цим ключем.
 //!
 //! **Рядок іде попереду блоків.** Стан «пишеться» комітиться до першого блока, «видаляється» —
-//! до стирання. Збій лишає рядок, за яким наступне відкриття все доробить, а не читабельні
+//! до стирання. Збій лишає рядок, за яким стирання доробить наступне відкриття, а не читабельні
 //! блоки без власника (інваріант 1, `AUDIT.md` S33).
+//!
+//! **Видалення — це два кроки.** [`Database::delete_media`] одразу знищує ключ файла, і прочитати
+//! його вже не можна; блоки стають шумом частинами, у [`Database::erase_step`]. Шум на місці двох
+//! гігабайтів — це секунди, і блокування за ними не чекає (`AUDIT.md` S70).
 //!
 //! **Ключ файла (FK)** випадковий на кожен файл і лежить загорнутим під `K_media` з AAD — id
 //! медіа: рядок не переставити на чужий ключ. Видалення `K_media` з keyring стирає всі медіа
@@ -49,6 +53,8 @@ const DELETING: i64 = 2;
 const MAX_EXTENTS: usize = 1024;
 const EXTENT_LEN: usize = 8;
 const PAGE: usize = 4096;
+/// Скільки сторінок стирає один [`Database::erase_step`]: 8 МіБ, частки секунди й на HDD.
+const ERASE_STEP: u32 = 2048;
 /// Відкритий текст загорнутого FK: 6 + 8 + 32 Б, доповнені Padmé до підлоги простору імен.
 const KEY_PLAIN: usize = 64;
 /// Загорнутий FK; стільки ж вимагає `CHECK`.
@@ -160,7 +166,7 @@ impl Database {
         }
     }
 
-    /// Стирає недописане. Не вийшло — рядок «пишеться» лишився, і стирання доробить наступне
+    /// Видаляє недописане. Не вийшло — рядок «пишеться» лишився, і видалить його наступне
     /// відкриття.
     pub fn abandon_media(&self, upload: MediaUpload) {
         // Позначка потрібна й тут: `finish` міг не дізнатись, що «готове» вже в журналі.
@@ -275,45 +281,66 @@ impl Database {
         Ok(file)
     }
 
-    /// Видаляє медіа: блоки стають шумом. `false` — його не було.
+    /// Видаляє медіа: ключа більше немає, а блоки зітре [`erase_step`](Self::erase_step).
+    /// `false` — його не було.
     ///
     /// # Errors
-    /// Помилка SQLite чи контейнера; тоді видалення доробить наступне відкриття.
+    /// Помилка SQLite.
     pub fn delete_media(&self, id: MediaId) -> Result<bool, StoreError> {
         let marked = self
             .conn
-            .prepare("UPDATE media SET state = ?2 WHERE id = ?1")?
-            .execute(params![id.0, DELETING])?;
-        if marked == 0 {
-            return Ok(false);
-        }
-        self.erase_marked(id)?;
-        Ok(true)
-    }
-
-    /// Блоки рядка, вже позначеного «пишеться» чи «видаляється», — у шум, і рядок геть.
-    fn erase_marked(&self, id: MediaId) -> Result<(), StoreError> {
-        let extents: Vec<u8> = self
-            .conn
-            .prepare("SELECT extents FROM media WHERE id = ?1 AND state <> ?2")?
-            .query_row(params![id.0, READY], |r| r.get(0))?;
-        let extents = decode(&extents)?;
-        self.space()?.erase(&extents)?;
-        self.conn
-            .prepare("DELETE FROM media WHERE id = ?1")?
+            .prepare(
+                "UPDATE media SET state = 2, key = zeroblob(105) WHERE id = ?1 AND state <> 2",
+            )?
             .execute(params![id.0])?;
-        // Коміт уже на диску (`synchronous = FULL`): рядок на ці блоки більше не претендує.
-        self.space()?.release(&extents)
+        Ok(marked > 0)
     }
 
-    /// Доробляє обірване збоєм: недописане й недовидалене стирається.
-    pub(crate) fn finish_media(&self) -> Result<(), StoreError> {
-        let ids = self
+    /// Стирає частину одного видаленого файла, від кінця: сторінка, що стала шумом, рядкові вже
+    /// не належить. Повертає, скільки сторінок стерто; 0 — видаленого немає.
+    ///
+    /// # Errors
+    /// Помилка SQLite чи контейнера; тоді стирання доробить наступний крок чи відкриття.
+    pub fn erase_step(&self) -> Result<u32, StoreError> {
+        let row: Option<(i64, Vec<u8>)> = self
             .conn
-            .prepare("SELECT id FROM media WHERE state <> 1")?
-            .query_map([], |r| r.get(0).map(MediaId))?
-            .collect::<Result<Vec<_>, _>>()?;
-        ids.into_iter().try_for_each(|id| self.erase_marked(id))
+            .prepare("SELECT id, extents FROM media WHERE state = ?1 AND state <> 1 LIMIT 1")?
+            .query_row(params![DELETING], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((id, extents)) = row else {
+            return Ok(0);
+        };
+        let mut kept = decode(&extents)?;
+        let cut = cut_tail(&mut kept, ERASE_STEP);
+        self.space()?.erase(&cut)?;
+        if kept.is_empty() {
+            self.conn
+                .prepare("DELETE FROM media WHERE id = ?1")?
+                .execute(params![id])?;
+        } else {
+            // Розмір іде слідом: за ним рахують, скільки місця ще звільниться.
+            let size = i64::from(pages(&kept)).saturating_mul(4096);
+            self.conn
+                .prepare("UPDATE media SET extents = ?2, size = ?3 WHERE id = ?1")?
+                .execute(params![id, encode(&kept), size])?;
+        }
+        // Коміт уже на диску (`synchronous = FULL`): рядок на ці блоки більше не претендує.
+        self.space()?.release(&cut)?;
+        Ok(pages(&cut))
+    }
+
+    /// Видаляє все, що не дописали. Кликати, коли відкритих [`MediaUpload`] немає: дописати їх
+    /// уже не вийде.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn delete_unfinished(&self) -> Result<(), StoreError> {
+        self.conn
+            .prepare(
+                "UPDATE media SET state = 2, key = zeroblob(105) WHERE state = 0 AND state <> 1",
+            )?
+            .execute([])?;
+        Ok(())
     }
 
     /// Екстенти всіх медіа, у будь-якому стані.
@@ -328,6 +355,30 @@ impl Database {
         }
         Ok(out)
     }
+}
+
+fn pages(extents: &[Extent]) -> u32 {
+    extents.iter().fold(0, |sum, e| sum.saturating_add(e.len))
+}
+
+/// Відрізає з кінця не більше ніж `most` сторінок.
+fn cut_tail(extents: &mut Vec<Extent>, most: u32) -> Vec<Extent> {
+    let mut left = most;
+    let mut cut = Vec::new();
+    while left > 0
+        && let Some(mut last) = extents.pop()
+    {
+        let len = last.len.min(left);
+        let keep = last.len.saturating_sub(len);
+        let start = last.start.saturating_add(keep);
+        cut.push(Extent { start, len });
+        if keep > 0 {
+            last.len = keep;
+            extents.push(last);
+        }
+        left = left.saturating_sub(len);
+    }
+    cut
 }
 
 /// Файл, що пишеться. База йому потрібна лише на час виклику: частини приходять із мережі, і між

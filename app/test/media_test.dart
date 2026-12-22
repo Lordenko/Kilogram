@@ -904,6 +904,7 @@ void main() {
       await _tap(tester, chip(_l10n.contentFile));
       expect(chip(_l10n.attachOneTime), findsNothing);
       expect(find.text(_l10n.attachOneTimeNote), findsNothing);
+      expect(find.text(_l10n.attachPhotoAsFileNote), findsOneWidget);
       await _enter(tester);
       expect(core.take(), <String>['file 0 ']);
       await _emit(tester, core, const FileMoved(_chat, 0));

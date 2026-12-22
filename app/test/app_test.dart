@@ -79,8 +79,12 @@ class _Core extends FakeCoreClient {
   @override
   void windowBlurred() => blurs++;
 
+  @override
+  void windowFocused() => returns++;
+
   int activity = 0;
   int blurs = 0;
+  int returns = 0;
 }
 
 Finder _field(int index) => find.byType(TextField).at(index);
@@ -749,7 +753,7 @@ void main() {
   });
 
   // Після системного діалогу файлів ядро чекає на це п'ять секунд, а далі блокує.
-  testWidgets('coming back to the window counts as an action', (
+  testWidgets('coming back to the window is told once', (
     WidgetTester tester,
   ) async {
     void state(AppLifecycleState state) =>
@@ -757,22 +761,22 @@ void main() {
     addTearDown(() => state(AppLifecycleState.resumed));
     state(AppLifecycleState.resumed);
     final _Core core = await _show(tester, const SessionScreen());
-    expect(core.activity, 0);
+    expect(core.returns, 0);
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 550)),
     );
     state(AppLifecycleState.inactive);
     state(AppLifecycleState.hidden);
-    expect((core.blurs, core.activity), (1, 0));
+    expect((core.blurs, core.returns), (1, 0));
     state(AppLifecycleState.inactive);
-    expect(core.activity, 0, reason: 'still somewhere else');
+    expect(core.returns, 0, reason: 'still somewhere else');
     state(AppLifecycleState.resumed);
-    expect((core.blurs, core.activity), (1, 1));
+    expect((core.blurs, core.returns), (1, 1));
 
     await _emit(tester, core, const LockScreen());
     state(AppLifecycleState.inactive);
     state(AppLifecycleState.resumed);
-    expect(core.activity, 1, reason: 'nothing is open');
+    expect(core.returns, 1, reason: 'nothing is open');
   });
 
   testWidgets('a session that never gets focus counts as left', (

@@ -10,7 +10,10 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use kg_ipc::{FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PictureOf, ToCore};
+use kg_ipc::{
+    FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PictureOf, SHOWN_PIXELS_MAX,
+    SHOWN_SIDE_MAX, ToCore,
+};
 use kg_media::{Limits, MediaError, Picture};
 
 use crate::api::{
@@ -27,6 +30,9 @@ const FULL: u32 = 2560;
 const QUALITY: u8 = 87;
 /// Довша за стільки ширин картинка — не фото: сервер її не прийме.
 const RATIO: u32 = 20;
+// Картинкою ядро називає лише те, що тут декодується: решта — рядок файла (`AUDIT.md` P15).
+const _: () =
+    assert!(Limits::RECEIVED.side == SHOWN_SIDE_MAX && Limits::RECEIVED.pixels == SHOWN_PIXELS_MAX);
 
 static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 /// Які розміри чекає Dart: ядро про них не знає.
@@ -36,6 +42,11 @@ static WANTED: Mutex<BTreeMap<(i64, i64), Wanted>> = Mutex::new(BTreeMap::new())
 /// прохання до ядра: інакше потік картинок, закриваючи одне фото, закрив би вже наступне, а
 /// кадр закритого ліг би на місце щойно стертого.
 static ONCE: Mutex<Option<(i64, i64)>> = Mutex::new(None);
+/// Картинки, що ще приходять: зі сховища, із сервера, одноразова й вибрана — навперемін. Де треба
+/// обидва замки, [`ONCE`] — перший.
+static PARTS: Mutex<Vec<Raw>> = Mutex::new(Vec::new());
+/// Більше разом ядро не шле: найстаріше — від роботи, яку воно кинуло.
+const PARTS_ALIVE: usize = 4;
 /// Скільки разів від вибраного файла відмовились. Фото стискається в іншому потоці, і скасування
 /// мусить наздогнати його й там.
 static UNPICKED: Mutex<u64> = Mutex::new(0);
@@ -74,6 +85,12 @@ struct Raw {
     bytes: Vec<u8>,
 }
 
+impl Raw {
+    fn is(&self, of: PictureOf, chat: i64, id: i64) -> bool {
+        (self.of, self.chat, self.id) == (of, chat, id)
+    }
+}
+
 /// Просить картинку повідомлення.
 pub(crate) fn show(chat: i64, id: i64, full: bool) {
     let mut all = lock(&WANTED);
@@ -106,6 +123,7 @@ pub(crate) fn close_once() {
     if open.take().is_some() {
         // Одразу: наступний кадр — уже без нього, хоч би чим був зайнятий потік.
         once::clear();
+        lock(&PARTS).retain(|raw| raw.of != PictureOf::Once);
         send(&ToCore::File(FileAsk::CloseOnce));
         job(Job::CloseOnce);
     }
@@ -166,8 +184,6 @@ fn job(job: Job) {
 /// Те, що каже ядро про файли. Живе в потоці читання.
 pub(crate) struct Pictures {
     sink: StreamSink<FromCore>,
-    /// Картинки, що ще приходять: повідомлення й вибраного файла — навперемін.
-    parts: Vec<Raw>,
 }
 
 impl Pictures {
@@ -183,13 +199,10 @@ impl Pictures {
         if thread.spawn(move || worker.run(&inbox)).is_ok() {
             let _ = JOBS.set(jobs);
         }
-        Self {
-            sink: sink.clone(),
-            parts: Vec::new(),
-        }
+        Self { sink: sink.clone() }
     }
 
-    pub(crate) fn hear(&mut self, news: FileNews) {
+    pub(crate) fn hear(&self, news: FileNews) {
         let mut event = EMPTY;
         match news {
             FileNews::Picture {
@@ -199,9 +212,10 @@ impl Pictures {
                 offset,
                 total,
                 data,
-            } => return self.part(of, (chat, id), (offset, total), data),
+            } => return part(of, (chat, id), (offset, total), data),
             FileNews::NoPicture { of, chat, id, why } => {
-                self.parts.retain(|raw| raw.of != of);
+                // Лише її: решта ще приходить (`AUDIT.md` P15).
+                lock(&PARTS).retain(|raw| !raw.is(of, chat, id));
                 if of == PictureOf::Once {
                     // Закрите людиною — уже не новина.
                     if lock(&ONCE).take_if(|open| *open == (chat, id)).is_none() {
@@ -252,38 +266,40 @@ impl Pictures {
         }
         let _ = self.sink.add(event);
     }
+}
 
-    fn part(
-        &mut self,
-        of: PictureOf,
-        (chat, id): (i64, i64),
-        (offset, total): (u32, u32),
-        data: Vec<u8>,
-    ) {
-        let number = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
-        if offset == 0 {
-            self.parts.retain(|raw| raw.of != of);
-            self.parts.push(Raw {
-                of,
-                chat,
-                id,
-                total: number(total),
-                bytes: Vec::with_capacity(number(total)),
-            });
+fn part(of: PictureOf, (chat, id): (i64, i64), (offset, total): (u32, u32), data: Vec<u8>) {
+    let number = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
+    // До кінця: інакше закрите саме зараз одноразове лягло б сюди вже після прибирання.
+    let open = lock(&ONCE);
+    if of == PictureOf::Once && *open != Some((chat, id)) {
+        return;
+    }
+    let mut parts = lock(&PARTS);
+    if offset == 0 {
+        parts.retain(|raw| !raw.is(of, chat, id));
+        if parts.len() >= PARTS_ALIVE {
+            parts.remove(0);
         }
-        let mine = |raw: &Raw| (raw.of, raw.chat, raw.id) == (of, chat, id);
-        let Some(place) = self.parts.iter().position(mine) else {
-            return;
-        };
-        let done = self.parts.get_mut(place).is_some_and(|raw| {
-            if raw.bytes.len() == number(offset) {
-                raw.bytes.extend(data);
-            }
-            raw.bytes.len() >= raw.total
+        parts.push(Raw {
+            of,
+            chat,
+            id,
+            total: number(total),
+            bytes: Vec::with_capacity(number(total)),
         });
-        if done {
-            job(Job::Picture(self.parts.swap_remove(place)));
+    }
+    let Some(place) = parts.iter().position(|raw| raw.is(of, chat, id)) else {
+        return;
+    };
+    let done = parts.get_mut(place).is_some_and(|raw| {
+        if raw.bytes.len() == number(offset) {
+            raw.bytes.extend(data);
         }
+        raw.bytes.len() >= raw.total
+    });
+    if done {
+        job(Job::Picture(parts.swap_remove(place)));
     }
 }
 

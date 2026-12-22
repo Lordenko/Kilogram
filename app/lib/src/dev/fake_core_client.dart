@@ -247,6 +247,9 @@ class FakeCoreClient implements CoreClient {
   void windowBlurred() {}
 
   @override
+  void windowFocused() {}
+
+  @override
   void putNote(String text) => emit(NoteChanged(text));
 
   @override

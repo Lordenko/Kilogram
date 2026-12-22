@@ -9,6 +9,12 @@ pub(crate) fn page_size() -> usize {
     4096
 }
 
+pub(crate) fn lock_pages(_bytes: &[u8]) -> bool {
+    false
+}
+
+pub(crate) fn unlock_pages(_bytes: &[u8]) {}
+
 /// Регіон, якого на цій платформі не буває: створення завжди повертає помилку.
 pub(crate) struct Region {
     never: Infallible,

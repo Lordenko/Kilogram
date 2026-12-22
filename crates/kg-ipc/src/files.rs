@@ -10,6 +10,11 @@ use crate::wire::{Reader, WireError, by_code, code, put_text};
 pub const PART_MAX: usize = 512 * 1024;
 /// Найбільша картинка, яку ядро віддає в UI, байтів.
 pub const PICTURE_MAX: u32 = 20 * 1024 * 1024;
+/// Найдовша сторона картинки з повідомлення, яку UI ще декодує, і скільки в ній пікселів. Ядро
+/// більшого картинкою не називає.
+pub const SHOWN_SIDE_MAX: u32 = 4096;
+/// Див. [`SHOWN_SIDE_MAX`].
+pub const SHOWN_PIXELS_MAX: u64 = 10_000_000;
 /// Найбільше фото, яке приймає Telegram, байтів.
 pub const PHOTO_MAX: u32 = 10 * 1024 * 1024;
 /// Найдовше ім'я файла. Довші обрізає ядро.

@@ -1,7 +1,7 @@
 //! Файли повідомлень: де лежить забране, скільки йому жити й що забути, коли бракує місця.
 //!
 //! Рядок `tg_file` і медіа — не одна транзакція: стирання блоків іде після неї. Тому правду каже
-//! рядок, а медіа без рядка — сміття, яке називає [`Database::lost_files`]: після видалення
+//! рядок, а медіа без рядка — сміття, яке видаляє [`Database::delete_lost_files`]: після видалення
 //! повідомлень і на початку роботи з акаунтом.
 
 use kg_crypto::{Entropy, KeyringBody};
@@ -44,7 +44,8 @@ impl Database {
         Ok(row.optional()?)
     }
 
-    /// Файл `file` — це `media`. Попередній, якщо був, назве [`lost_files`](Self::lost_files).
+    /// Файл `file` — це `media`. Попередній, якщо був, видалить
+    /// [`delete_lost_files`](Self::delete_lost_files).
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -62,36 +63,40 @@ impl Database {
         Ok(())
     }
 
-    /// Починає запис файла повідомлення. Бракує місця — спершу забуває забрані файли, від тих,
-    /// яких давно не відкривали: сервер віддасть їх знову.
+    /// Починає запис файла повідомлення. Бракує місця — стирає видалене, а тоді забуває забрані
+    /// файли, від тих, яких давно не відкривали: сервер віддасть їх знову.
+    ///
+    /// `None` — місця ще немає, але частину звільнено: спитати знову. Не все одразу, бо перед
+    /// двома гігабайтами забутого чекало б і блокування (`AUDIT.md` S70).
     ///
     /// # Errors
-    /// Як [`create_media`](Self::create_media); [`ContainerError::NoSpace`] — не помогло й це.
+    /// Як [`create_media`](Self::create_media); [`ContainerError::NoSpace`] — не поможе й це.
     pub fn create_file(
         &self,
         len: u64,
         keys: &KeyringBody<'_>,
         rng: &mut dyn Entropy,
         arena: &Arena,
-    ) -> Result<MediaUpload, StoreError> {
+    ) -> Result<Option<MediaUpload>, StoreError> {
         // Не влізе й без решти файлів — забувати їх нема заради чого.
-        let cached = "SELECT coalesce(sum(size), 0) FROM tg_file";
-        let cached: i64 = self.conn.query_row(cached, [], |r| r.get(0))?;
+        let freed = "SELECT (SELECT coalesce(sum(size), 0) FROM tg_file)
+                         + (SELECT coalesce(sum(size), 0) FROM media WHERE state = 2 AND state <> 1)";
+        let freed: i64 = self.conn.query_row(freed, [], |r| r.get(0))?;
         let room = u64::from(self.space()?.room()?).saturating_mul(4096);
-        if len > room.saturating_add(cached.try_into().unwrap_or(0)) {
+        if len > room.saturating_add(freed.try_into().unwrap_or(0)) {
             return Err(ContainerError::NoSpace.into());
         }
-        loop {
-            match self.create_media(len, keys, rng, arena) {
-                Err(StoreError::Container(
-                    e @ (ContainerError::NoSpace | ContainerError::ExtentLimit),
-                )) => {
-                    if !self.forget_oldest()? {
-                        return Err(e.into());
-                    }
+        match self.create_media(len, keys, rng, arena) {
+            Err(StoreError::Container(
+                e @ (ContainerError::NoSpace | ContainerError::ExtentLimit),
+            )) => {
+                if self.erase_step()? > 0 || self.forget_oldest()? {
+                    Ok(None)
+                } else {
+                    Err(e.into())
                 }
-                done => return done,
             }
+            done => done.map(Some),
         }
     }
 
@@ -108,15 +113,14 @@ impl Database {
         Ok(true)
     }
 
-    /// Забуває файли, чиїх повідомлень уже немає, і називає медіа, на які не посилається ніхто:
-    /// стерти кожне — [`delete_media`](Self::delete_media). Не самі, бо гігабайти шуму — це
-    /// секунди, і вирішувати, що може зачекати, мусить викликач.
+    /// Видаляє файли, чиїх повідомлень уже немає, і медіа, на які не посилається ніхто. Блоки
+    /// стирає [`erase_step`](Self::erase_step).
     ///
     /// Нова таблиця з посиланнями на медіа мусить бути й тут: інакше її файли зникнуть.
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn lost_files(&self) -> Result<Vec<MediaId>, StoreError> {
+    pub fn delete_lost_files(&self) -> Result<(), StoreError> {
         self.conn
             .prepare(
                 "DELETE FROM tg_file WHERE NOT EXISTS (SELECT 1 FROM tg_message m
@@ -124,15 +128,13 @@ impl Database {
                      AND m.space = tg_file.space AND m.file = tg_file.file)",
             )?
             .execute([])?;
-        let lost: Vec<i64> = self
-            .conn
+        self.conn
             .prepare(
-                "SELECT id FROM media WHERE state = 1
+                "UPDATE media SET state = 2, key = zeroblob(105) WHERE state = 1
                  AND id NOT IN (SELECT media FROM tg_file)
                  AND id NOT IN (SELECT media FROM tg_outbox WHERE media IS NOT NULL)",
             )?
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        Ok(lost.into_iter().map(MediaId::from_raw).collect())
+            .execute([])?;
+        Ok(())
     }
 }

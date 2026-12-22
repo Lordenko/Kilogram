@@ -182,6 +182,7 @@ fn known() -> Snapshot {
         hashes: vec![(PERSON, 500), (CHANNEL, 300), (ME, 700)],
         outbox: Vec::new(),
         reads: Vec::new(),
+        opened: Vec::new(),
     }
 }
 
@@ -993,7 +994,11 @@ fn a_file_waits_for_its_upload_and_texts_do_not() {
     };
     assert!(document.force_file && document.mime_type == "application/pdf");
     assert!(matches!(document.file, enums::InputFile::File(f) if f.id == 77 && f.parts == 3));
-    // Сервер файл забув: вивантажити знову, і не вічно.
+    // Сервер файл забув: вивантажити знову, і не вічно. Обриви в цей рахунок не йдуть: саме за
+    // довгої перерви він і забуває.
+    for _ in 0..2 * BROKEN_MAX {
+        sync.interrupted(&ask);
+    }
     for _ in 0..BROKEN_MAX {
         sync.answered(ask.clone(), Err(refused(400, "FILE_PART_MISSING", Some(2))));
         assert_eq!(sync.told(), [Told::Again(1)]);
@@ -1048,4 +1053,21 @@ fn an_opened_photo_is_told_after_a_break() {
     let (_, body) = is_work(sync.next());
     let request = functions::messages::ReadMessageContents { id: vec![5] };
     assert_eq!(body, request.to_bytes());
+}
+
+/// І хоч би профіль саме заблокували: база пам'ятає, доки сервер не скаже «прийняв».
+#[test]
+fn an_opened_photo_is_told_after_a_lock() {
+    let opened = vec![5];
+    let mut sync = settled(Snapshot { opened, ..known() });
+    let (ask, body) = is_work(sync.next());
+    let request = functions::messages::ReadMessageContents { id: vec![5] };
+    assert_eq!(body, request.to_bytes());
+    let done = types::messages::AffectedMessages {
+        pts: 10,
+        pts_count: 0,
+    };
+    let done = enums::messages::AffectedMessages::Messages(done);
+    sync.answered(ask, Ok(done.to_bytes()));
+    assert!(changes(&mut sync).contains(&Change::OpenedTold(5)));
 }

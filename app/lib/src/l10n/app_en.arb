@@ -466,6 +466,8 @@
   "@attachOneTime": {"description": "Switch for a photo being sent: it disappears after viewing."},
   "attachOneTimeNote": "Whether the photo really disappears depends on the recipient's app: an unofficial one may keep it.",
   "@attachOneTimeNote": {"description": "Shown under the one-time switch while it is on, before the photo is sent."},
+  "attachPhotoAsFileNote": "The file is sent as is, together with the place and time of the shot if the camera recorded them.",
+  "@attachPhotoAsFileNote": {"description": "Shown when a picked picture is about to be sent as a file, unchanged."},
   "attachCaptionTooLong": "{max, plural, one{The caption is too long: at most {max} character is allowed.} other{The caption is too long: at most {max} characters are allowed.}}",
   "@attachCaptionTooLong": {
     "description": "Shown while a file is chosen and the text in the field does not fit in a caption.",

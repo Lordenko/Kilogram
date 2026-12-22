@@ -96,6 +96,11 @@ fn rows(db: &Database) -> i64 {
         .unwrap()
 }
 
+/// Стирає видалене до кінця, як ядро, коли йому нема чого робити.
+fn erase(db: &Database) {
+    while db.erase_step().unwrap() > 0 {}
+}
+
 fn integrity(db: &Database) -> String {
     db.conn()
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
@@ -212,6 +217,7 @@ fn media_round_trip() {
         assert!(!db.delete_media(*id).unwrap());
         assert_eq!(download(&db, *id, &arena).unwrap_err(), StoreError::NoMedia);
     }
+    erase(&db);
     assert_eq!(rows(&db), 0);
     let sizes = files.iter().map(|f| {
         let w = MediaWriter::new(f.len() as u64, &mut OsEntropy).unwrap();
@@ -234,17 +240,20 @@ fn unfinished_upload_leaves_nothing() {
     up.write(&db, &[1; 70_000]).unwrap();
     assert_eq!(rows(&db), 1);
     assert_eq!(up.finish(&db).unwrap_err(), StoreError::Unexpected);
+    erase(&db);
     assert_eq!(rows(&db), 0);
     let mut up = db.create_media(9, &keys, &mut OsEntropy, &arena).unwrap();
     up.write(&db, &[1; 8]).unwrap();
     assert_eq!(up.write(&db, &[1; 2]).unwrap_err(), StoreError::Unexpected);
     db.abandon_media(up);
+    erase(&db);
     assert_eq!(rows(&db), 0);
-    // Забуте прибирає наступне відкриття.
+    // Забуте видаляє наступне відкриття.
     drop(db.create_media(9, &keys, &mut OsEntropy, &arena).unwrap());
     assert_eq!(rows(&db), 1);
     lock(s, db);
     let (s, db) = reopen(&disk, &arena);
+    erase(&db);
     assert_eq!(rows(&db), 0);
     // Завелике: рядка теж немає.
     let e = db.create_media(1 << 30, &keys, &mut OsEntropy, &arena);
@@ -350,7 +359,11 @@ fn keep(db: &Database, file: i64, len: usize, now: i32, arena: &Arena) -> MediaI
     let mut keys = body(1);
     let keys = KeyringBody::parse(&mut keys).unwrap();
     let size = len as u64;
-    let mut up = db.create_file(size, &keys, &mut OsEntropy, arena).unwrap();
+    let mut up = loop {
+        if let Some(up) = db.create_file(size, &keys, &mut OsEntropy, arena).unwrap() {
+            break up;
+        }
+    };
     up.write(db, &bytes(1, len)).unwrap();
     let media = up.finish(db).unwrap();
     db.keep_file(1, file, Stored { media, size }, now).unwrap();
@@ -374,16 +387,14 @@ fn outgoing(random: i64, media: MediaId, size: u64) -> Outgoing {
     }
 }
 
-/// Файл живе стільки, скільки повідомлення з ним: видалене повідомлення не лишає на диску
-/// нічого, а забраного двічі не тримаємо.
-/// Те саме, що робить ядро: по одному.
+/// Те саме, що робить ядро.
 fn sweep(db: &Database) {
-    for media in db.lost_files().unwrap() {
-        assert!(db.delete_media(media).unwrap());
-    }
-    assert!(db.lost_files().unwrap().is_empty());
+    db.delete_lost_files().unwrap();
+    erase(db);
 }
 
+/// Файл живе стільки, скільки повідомлення з ним: видалене повідомлення не лишає на диску
+/// нічого, а забраного двічі не тримаємо.
 #[test]
 fn a_file_goes_with_its_last_message() {
     let arena = arena();
@@ -520,6 +531,7 @@ fn canary_never_reaches_the_disk() {
         )
         .unwrap();
     db.delete_media(media).unwrap();
+    erase(&db);
     lock(s, db);
     for block in disk.image().blocks.values() {
         assert!(!contains(&block[..], secret.as_bytes()));
@@ -572,7 +584,36 @@ fn deleted_media_is_noise() {
     };
     assert!(blocks.len() > 48 && left() == blocks.len());
     db.delete_media(id).unwrap();
+    erase(&db);
     assert_eq!(left(), 0);
+}
+
+/// Великий файл стирається частинами: між ними потік сховища бере інше. Ключа немає одразу, а
+/// обірване на середині доробляє наступне відкриття.
+#[test]
+fn a_big_file_is_erased_in_parts() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (s, _, db) = create(&disk, &arena);
+    let before = s.free_blocks();
+    let id = upload(&db, &bytes(1, 20 << 20), &arena).unwrap();
+    let blocks = before - s.free_blocks();
+    assert!(db.delete_media(id).unwrap());
+    assert_eq!(download(&db, id, &arena).unwrap_err(), StoreError::NoMedia);
+    let key: Vec<u8> = db
+        .conn()
+        .query_row("SELECT key FROM media", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(key, [0; 105]);
+    assert_eq!(db.erase_step().unwrap(), 2048);
+    assert_eq!(rows(&db), 1);
+    assert_eq!(before - s.free_blocks(), blocks - 2048);
+    lock(s, db);
+    let (s, db) = reopen(&disk, &arena);
+    assert_eq!(before - s.free_blocks(), blocks - 2048);
+    erase(&db);
+    assert_eq!((rows(&db), s.free_blocks()), (0, before));
+    lock(s, db);
 }
 
 /// Одна база — одне з'єднання; закрита відкривається знову в тій самій сесії.
@@ -675,6 +716,7 @@ fn power_loss_under_sqlite() {
         if n == 10 {
             let id = upload(&db, &bytes(6, 30_000), &arena).unwrap();
             db.delete_media(id).unwrap();
+            erase(&db);
         }
         if n == 25 {
             db.conn()
@@ -711,6 +753,8 @@ fn power_loss_under_sqlite() {
                     let broken = Disk::of(crashes.crash(fate));
                     let (_s, db) = reopen(&broken, &arena);
                     assert_eq!(integrity(&db), "ok", "at {at} {fate:?}");
+                    // Стирання могло обірватись і між частинами.
+                    erase(&db);
                     let ready: i64 = db
                         .conn()
                         .query_row("SELECT count(*) FROM media WHERE state = 1", [], |r| {

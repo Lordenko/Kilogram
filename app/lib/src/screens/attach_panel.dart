@@ -99,7 +99,10 @@ class AttachPanel extends StatelessWidget {
           _choices(l10n),
         // Інваріант 15: сказати до надсилання, а не після.
         if (attachment.once)
-          Text(l10n.attachOneTimeNote, style: text.bodySmall),
+          Text(l10n.attachOneTimeNote, style: text.bodySmall)
+        // Фото ми перекодовуємо без метаданих, а файл іде байт у байт.
+        else if (attachment.preview != null && !attachment.asPhoto)
+          Text(l10n.attachPhotoAsFileNote, style: text.bodySmall),
         if (tooLong) ErrorNote(l10n.attachCaptionTooLong(captionMax)),
       ],
     );

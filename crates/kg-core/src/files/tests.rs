@@ -31,6 +31,10 @@ struct Bench {
     uploaded: Vec<u8>,
     /// Сервер каже зачекати.
     flood: bool,
+    /// Зв'язку немає: на прохання ніхто не відповідає.
+    offline: bool,
+    /// Сховище зайняте: його доручення чекають тут.
+    stuck: Option<Vec<(u32, Shelf)>>,
     /// Файл людини, який вибрали, і той, що пишемо.
     source: Vec<u8>,
     target: Vec<u8>,
@@ -78,6 +82,10 @@ impl Bench {
 
     fn perform(&mut self, what: Do) {
         match what {
+            Do::Shelf(job, shelf) if self.stuck.is_some() => {
+                self.stuck.as_mut().unwrap().push((job, shelf));
+            }
+            Do::Net(_) if self.offline => self.say("ask"),
             Do::Shelf(job, shelf) => {
                 if let Some(answer) = self.shelve(job, shelf) {
                     self.files.shelved(job, answer);
@@ -129,15 +137,6 @@ impl Bench {
             }
             Do::Work(Work::NotUploaded(random)) => self.say(format!("not uploaded {random}")),
             Do::Work(_) => panic!("unexpected work"),
-            Do::Ask(Ask::Opened { id, .. }) => self.say(format!("opened {id}")),
-            Do::Ask(Ask::Post {
-                cargo: Cargo::Once(bytes),
-                letter,
-            }) => {
-                assert!(letter.content == Content::OneTime);
-                self.once.push(bytes);
-            }
-            Do::Ask(_) => panic!("unexpected ask"),
             Do::Dialog(name) => self.say(format!("dialog {name:?}")),
             Do::CloseDialog => self.say("no dialog"),
         }
@@ -185,6 +184,18 @@ impl Bench {
                 self.media.insert(900, self.drafts.remove(&job).unwrap());
                 self.letters.push(*letter);
                 Shelved::Sent
+            }
+            Shelf::SendOnce(letter, bytes) => {
+                assert!(letter.content == Content::OneTime);
+                if self.full {
+                    return Some(Shelved::Failed(FileTrouble::Busy));
+                }
+                self.once.push(bytes);
+                Shelved::Sent
+            }
+            Shelf::Opened { id, .. } => {
+                self.say(format!("opened {id}"));
+                Shelved::Ready
             }
             Shelf::Read { media, from, len } => {
                 Shelved::Read(slice(&self.media[&media.get()], from, len))
@@ -368,6 +379,81 @@ fn a_file_is_saved_without_a_copy_in_the_store() {
     assert_eq!(bench.ask(stop), ["abandon", "moved 5 Some(Cancelled)"]);
 }
 
+/// Поки людина вибирала, куди зберегти, копію забрали: файл дасть сервер.
+#[test]
+fn a_file_is_looked_for_again_after_the_dialog() {
+    let mut bench = Bench {
+        server: bytes(20),
+        ..Bench::default()
+    };
+    bench.shelf.insert(5, (true, false, false, Some(5)));
+    bench.media.insert(5, bytes(20));
+    bench.ask(FileAsk::SaveFile { chat: CHAT, id: 5 });
+    bench.media.clear();
+    bench.shelf.insert(5, (true, false, false, None));
+    let log = bench.choose(Choice::Chosen("/x".into()));
+    assert_eq!(log, ["get 0", "moved 5 None"]);
+    // А захищене за цей час — уже ні.
+    bench.ask(FileAsk::SaveFile { chat: CHAT, id: 5 });
+    bench.shelf.insert(5, (true, false, true, None));
+    let log = bench.choose(Choice::Chosen("/x".into()));
+    assert_eq!(log, ["moved 5 Some(Forbidden)"]);
+}
+
+/// Картинка, якої тут немає, чекає на зв'язок, а решта — ні.
+#[test]
+fn pictures_from_the_store_do_not_wait_for_the_network() {
+    let mut bench = Bench {
+        offline: true,
+        ..Bench::default()
+    };
+    bench.media.insert(5, bytes(20));
+    for id in 1..=3 {
+        bench.shelf.insert(id, (true, false, false, None));
+    }
+    bench.shelf.insert(5, (true, false, false, Some(5)));
+    assert_eq!(bench.ask(show(1)), ["ask"]);
+    assert!(bench.ask(show(2)).is_empty());
+    assert_eq!(bench.ask(show(5)), ["picture Message"]);
+    assert!(bench.ask(show(2)).is_empty() && bench.files.fetches.len() == 1);
+}
+
+/// Зламаний UI відкриває й закриває без упину: черга сховища не росте.
+#[test]
+fn a_mad_window_does_not_flood_the_store() {
+    let mut bench = Bench {
+        stuck: Some(Vec::new()),
+        ..Bench::default()
+    };
+    bench.shelf.insert(5, (false, true, false, None));
+    let photo = bytes(9);
+    for _ in 0..1000 {
+        bench.ask(FileAsk::OpenOnce { chat: CHAT, id: 5 });
+        bench.ask(FileAsk::CloseOnce);
+        bench.ask(FileAsk::PhotoPart(&photo));
+        bench.ask(FileAsk::SendPhoto {
+            chat: CHAT,
+            reply: 0,
+            width: 4,
+            height: 3,
+            once: false,
+            text: "",
+        });
+        bench.ask(FileAsk::Unpick);
+        bench.ask(FileAsk::SaveFile { chat: CHAT, id: 5 });
+    }
+    let stuck = bench.stuck.take().unwrap();
+    assert!(stuck.len() <= 2 * OWED_MAX, "{}", stuck.len());
+    // Сховище відповіло — усе знову працює.
+    for (job, shelf) in stuck {
+        bench.perform(Do::Shelf(job, shelf));
+    }
+    bench.run();
+    bench.server = bytes(9);
+    let log = bench.ask(FileAsk::OpenOnce { chat: CHAT, id: 5 });
+    assert_eq!(log, ["get 0", "opened 5", "once 30", "picture Once"]);
+}
+
 #[test]
 fn a_picked_file_is_shown_kept_and_uploaded() {
     let mut bench = Bench {
@@ -403,10 +489,18 @@ fn a_picked_file_is_shown_kept_and_uploaded() {
     let log = bench.choose(Choice::Chosen("/x".into()));
     assert_eq!(log, ["picked вибране false"]);
     assert_eq!(bench.ask(FileAsk::Unpick), ["close"]);
-    // Передумали ще до вибору: діалог зникає, і новий відкривається одразу.
+    // Передумали ще до вибору: діалог зникає, а новий — трохи згодом, скільки не проси.
     bench.ask(FileAsk::Pick);
     assert_eq!(bench.ask(FileAsk::Unpick), ["no dialog"]);
-    assert_eq!(bench.ask(FileAsk::Pick), ["dialog None"]);
+    for _ in 0..3 {
+        assert!(bench.ask(FileAsk::Pick).is_empty());
+        assert!(bench.ask(FileAsk::Unpick).is_empty());
+    }
+    assert!(bench.ask(FileAsk::Pick).is_empty());
+    let wait = bench.files.deadline().unwrap() - Instant::now();
+    assert!(wait <= DIALOG_REST);
+    std::thread::sleep(wait);
+    assert_eq!(bench.run(), ["dialog None"]);
     assert_eq!(bench.choose(Choice::Failed), ["not picked NoDialog"]);
 }
 
@@ -433,19 +527,27 @@ fn a_photo_comes_in_parts_and_a_one_time_one_skips_the_store() {
     assert!(bench.letters.pop().unwrap().content == Content::Photo);
     bench.media.clear();
     parts(&mut bench);
-    assert_eq!(bench.ask(send(true)), ["moved 0 None"]);
+    assert_eq!(bench.ask(send(true)), ["moved 0 None", "close"]);
     assert!(bench.media.is_empty() && bench.once == [photo.clone()]);
     let mut out = out(2, 1, None, photo.len());
+    out.text = "підпис".into();
     bench.files.send(&out, bench.once.pop());
+    // У базі підпису немає: після нового початку його повертає пам'ять.
+    out.text.clear();
     assert_eq!(bench.run(), ["uploaded 2 2 false"]);
     assert!(bench.uploaded == photo);
     // Синхронізація почалась спочатку: файл уже там, а нового одноразового взяти нема де.
-    bench.files.follow(std::slice::from_ref(&out));
+    bench.files.follow(std::slice::from_mut(&mut out));
     assert_eq!(bench.run(), ["uploaded 2 2 false"]);
+    assert_eq!(out.text, "підпис");
     out.random = 3;
-    bench.files.follow(&[out]);
+    bench.files.follow(&mut [out]);
     assert_eq!(bench.run(), ["not uploaded 3"]);
     assert!(bench.files.waiting.is_empty());
+    // Чат відмовив: людина мусить про це дізнатись, поки фото ще в неї.
+    bench.full = true;
+    parts(&mut bench);
+    assert_eq!(bench.ask(send(true)), ["close", "moved 0 Some(Busy)"]);
     // Частин немає чи це не JPEG.
     assert_eq!(bench.ask(send(false)), ["moved 0 Some(Unreadable)"]);
 }
@@ -467,6 +569,7 @@ fn lies_about_the_length_are_noticed() {
             half = true;
         }
         bench.perform(what);
+        bench.files.turn(true);
     }
     assert_eq!(bench.log, ["get 0", "drop", "no picture Message Changed"]);
 }

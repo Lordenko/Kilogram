@@ -5,6 +5,7 @@
 //! файли старих повідомлень стали б недосяжні.
 
 use grammers_tl_types::{enums, types};
+use kg_ipc::{SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX};
 
 use super::parse::line;
 
@@ -117,7 +118,12 @@ impl Remote {
                 _ => {}
             }
         }
-        let shown = matches!(document.mime_type.as_str(), "image/jpeg" | "image/png");
+        // Знімок камери, надісланий файлом, декодеру завеликий: краще рядок файла, ніж картинка,
+        // яка ніколи не відкриється (`AUDIT.md` P15).
+        let area = u64::from(sides.0).saturating_mul(sides.1.into());
+        let shown = matches!(document.mime_type.as_str(), "image/jpeg" | "image/png")
+            && sides.0.max(sides.1) <= SHOWN_SIDE_MAX
+            && (1..=SHOWN_PIXELS_MAX).contains(&area);
         Some(Self {
             file: document.id,
             dc: document.dc_id,
@@ -348,6 +354,25 @@ pub(super) mod tests {
             place,
             enums::InputFileLocation::InputDocumentFileLocation(_)
         ));
+    }
+
+    /// Знімок камери файлом: декодеру завеликий, тож це файл із мініатюрою.
+    #[test]
+    fn a_picture_too_big_to_decode_is_a_file() {
+        let of = |w, h| {
+            let mut document = document("image/jpeg", 5_000_000);
+            if let enums::MessageMedia::Document(m) = &mut document
+                && let Some(enums::Document::Document(d)) = &mut m.document
+            {
+                d.attributes = vec![types::DocumentAttributeImageSize { w, h }.into()];
+            }
+            Remote::of(&document).unwrap()
+        };
+        assert!(of(4000, 2500).picture && of(4096, 100).picture);
+        for (w, h) in [(4032, 3024), (4097, 100), (0, 100), (-5, -5)] {
+            assert!(!of(w, h).picture, "{w} {h}");
+        }
+        assert_eq!(of(4032, 3024).sides, (4032, 3024));
     }
 
     #[test]

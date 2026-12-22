@@ -224,6 +224,17 @@ fn map_middle(
     Err(error)
 }
 
+/// Блокує сторінки наявного буфера; `false` — понад `RLIMIT_MEMLOCK`.
+pub(crate) fn lock_pages(bytes: &[u8]) -> bool {
+    // SAFETY: зріз змаплено; mlock лише читає сторінки в пам'ять і вмісту не змінює.
+    unsafe { libc::mlock(bytes.as_ptr().cast(), bytes.len()) == 0 }
+}
+
+pub(crate) fn unlock_pages(bytes: &[u8]) {
+    // SAFETY: зріз змаплено; munlock змінює лише прапорці сторінок.
+    unsafe { libc::munlock(bytes.as_ptr().cast(), bytes.len()) };
+}
+
 fn map_locked(reservation: &mut Reservation) -> Result<(), SecMemError> {
     map_middle(reservation, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1)?;
     // mlock одразу займає й блокує сторінки; понад RLIMIT_MEMLOCK — помилка, а не сигнал.

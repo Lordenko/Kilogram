@@ -934,6 +934,12 @@ pub fn blurred() {
     send(&kg_ipc::ToCore::Blurred);
 }
 
+/// До вікна повернувся фокус.
+#[frb(sync)]
+pub fn focused() {
+    send(&kg_ipc::ToCore::Focused);
+}
+
 /// Заблокувати зараз.
 #[frb(sync)]
 pub fn lock() {

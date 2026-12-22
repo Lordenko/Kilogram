@@ -218,6 +218,7 @@ impl Chats<'_> {
                 "SELECT chat, read_in FROM tg_dialog WHERE space = ?1 AND read_in > told",
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?,
+            opened: self.all("SELECT id FROM tg_opened WHERE space = ?1", |r| r.get(0))?,
         })
     }
 
@@ -338,6 +339,18 @@ impl Writer<'_> {
                 Ok(())
             }
             Change::Opened(ids) => self.opened(ids),
+            Change::OpenedHere(id) => {
+                self.tx
+                    .prepare("INSERT OR IGNORE INTO tg_opened VALUES (?1, ?2)")?
+                    .execute(params![self.space, id])?;
+                self.opened(&[*id])
+            }
+            Change::OpenedTold(id) => {
+                self.tx
+                    .prepare("DELETE FROM tg_opened WHERE space = ?1 AND id = ?2")?
+                    .execute(params![self.space, id])?;
+                Ok(())
+            }
             Change::Marked { chat, on } => self.flag("marked = ?3", *chat, i32::from(*on)),
             Change::Archived { chat, on } => {
                 // Закріплення діє в межах списку, з якого чат щойно пішов.
@@ -604,8 +617,34 @@ impl Writer<'_> {
         Ok(s.query_row([self.space, chat], |r| r.get(0))?)
     }
 
+    /// Прапорці для запису: бачене тут одноразове сервер, який про це ще не знає, називає новим.
+    /// Удруге воно не відкриється (`AUDIT.md` S74).
+    fn flags(&self, m: &Message) -> Result<u32, StoreError> {
+        if m.flags & message_flags::OPENABLE == 0 {
+            return Ok(m.flags);
+        }
+        let sql = "SELECT EXISTS (SELECT 1 FROM tg_opened WHERE space = ?1 AND id = ?3)
+                       OR EXISTS (SELECT 1 FROM tg_message WHERE space = ?1 AND chat = ?2
+                           AND id = ?3 AND flags & ?4 != 0 AND flags & ?5 = 0)";
+        let seen: bool = self.tx.prepare(sql)?.query_row(
+            params![
+                self.space,
+                m.chat,
+                m.id,
+                message_flags::ONE_TIME,
+                message_flags::OPENABLE
+            ],
+            |r| r.get(0),
+        )?;
+        Ok(if seen {
+            m.flags & !message_flags::OPENABLE
+        } else {
+            m.flags
+        })
+    }
+
     fn insert(&mut self, m: &Message, joined: bool) -> Result<(), StoreError> {
-        let quote = self.quote(m)?;
+        let (quote, flags) = (self.quote(m)?, self.flags(m)?);
         let (file, place) = m.file.as_ref().map(|f| (f.id, &f.place)).unzip();
         self.tx
             .prepare(
@@ -615,15 +654,14 @@ impl Writer<'_> {
             )?
             .execute(params![
                 self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, m.detail,
-                m.reply, quote, m.edited, m.expires, m.flags, joined, self.layer, m.tl, file,
-                place,
+                m.reply, quote, m.edited, m.expires, flags, joined, self.layer, m.tl, file, place,
             ])?;
         self.touch(m.chat, m.id);
         Ok(())
     }
 
     fn rewrite(&mut self, m: &Message) -> Result<(), StoreError> {
-        let quote = self.quote(m)?;
+        let (quote, flags) = (self.quote(m)?, self.flags(m)?);
         let (file, place) = m.file.as_ref().map(|f| (f.id, &f.place)).unzip();
         if let Some(file) = file {
             // Своє щойно надіслане: файл уже тут, а номер йому сервер дав лише тепер.
@@ -644,7 +682,7 @@ impl Writer<'_> {
             )?
             .execute(params![
                 self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, m.detail,
-                m.reply, quote, m.edited, m.expires, m.flags, self.layer, m.tl, file, place,
+                m.reply, quote, m.edited, m.expires, flags, self.layer, m.tl, file, place,
             ])?;
         self.touch(m.chat, m.id);
         Ok(())
@@ -909,20 +947,23 @@ impl Writer<'_> {
         let row = s.query_row([self.space, random], |r| {
             let reply: i32 = r.get(3)?;
             let media: Option<i64> = r.get(7)?;
+            let content: u8 = r.get(5)?;
+            // Файл, якого на диску немає, — це одноразове.
+            let once = content != 0 && media.is_none();
             let message = Message {
                 chat: r.get(1)?,
                 id,
                 date: r.get(4)?,
                 sender: 0,
                 out: true,
-                content: r.get(5)?,
+                content,
                 text: r.get(2)?,
                 detail: r.get(6)?,
                 reply: (reply != 0).then_some(reply),
                 quote: String::new(),
                 edited: false,
                 expires: None,
-                flags: 0,
+                flags: if once { message_flags::ONE_TIME } else { 0 },
                 // Доки сервер не дав йому номера — від'ємний свій: таких у сервера не буває.
                 file: media.map(|media| File {
                     id: media.saturating_neg(),
