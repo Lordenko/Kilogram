@@ -190,6 +190,8 @@ class _ChatListViewState extends State<ChatListView> {
                 ),
               Focus(
                 focusNode: _focus,
+                // Щойно ввійшли чи розблокували: стрілки — одразу по чатах.
+                autofocus: true,
                 onKeyEvent: _onKey,
                 onFocusChange: (bool focused) => setState(() {
                   if (focused) {
