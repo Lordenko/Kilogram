@@ -1,0 +1,47 @@
+[package]
+name = "kg-core"
+description = "Процес ядра Kilogram: головний цикл, блокування, наглядач за UI-процесом (ARCHITECTURE.md §2, §3)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+default-run = "kilogram"
+
+[lints]
+workspace = true
+
+[features]
+# Лише для розробки й живих перевірок (PIPELINE.md): нотатка, UI за чужим шляхом, дамп пам'яті,
+# швидкий Argon2id. Що в релізній збірці цього немає, перевіряє `tests/release.rs`.
+dev = ["kg-ipc/dev"]
+
+[[bin]]
+name = "kilogram"
+path = "src/main.rs"
+
+# UI-заглушка для живої перевірки: робить те, що їй скажуть через сокет.
+[[bin]]
+name = "kilogram-ui-stub"
+path = "src/bin/ui_stub.rs"
+required-features = ["dev"]
+
+# Без libtest: перевірка — послідовний сценарій із процесами, а не набір незалежних тестів.
+[[test]]
+name = "live"
+harness = false
+required-features = ["dev"]
+
+[dependencies]
+kg-crypto = { path = "../kg-crypto" }
+kg-ipc = { path = "../kg-ipc" }
+kg-platform = { path = "../kg-platform" }
+kg-secmem = { path = "../kg-secmem" }
+kg-store = { path = "../kg-store" }
+kg-vault = { path = "../kg-vault" }
+
+# poll і eventfd головного циклу (ARCHITECTURE.md §1.5): безпечні обгортки, `unsafe` тут немає.
+[target.'cfg(target_os = "linux")'.dependencies]
+kg-platform-linux = { path = "../kg-platform-linux" }
+rustix.workspace = true

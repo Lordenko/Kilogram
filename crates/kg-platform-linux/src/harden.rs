@@ -66,6 +66,20 @@ pub fn harden_process() -> Result<(), HardenError> {
     Ok(())
 }
 
+/// Чи трасують цей процес. `PR_SET_DUMPABLE(0)` не пускає нових, а того, хто встиг у вікні після
+/// `execve`, не проганяє, тож питати — після [`harden_process`]. Не прочиталось — `true`.
+#[must_use]
+pub fn is_traced() -> bool {
+    status_field("TracerPid:").as_deref() != Some("0")
+}
+
+/// Поле `/proc/self/status`; `None` — не прочитати, тобто й не підтвердити.
+pub(crate) fn status_field(name: &str) -> Option<String> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let value = status.lines().find_map(|line| line.strip_prefix(name))?;
+    Some(value.trim().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

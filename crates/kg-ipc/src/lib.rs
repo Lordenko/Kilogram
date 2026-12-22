@@ -1,0 +1,46 @@
+//! Протокол між ядром і UI-процесом (`ARCHITECTURE.md` §1.6, §2; інваріанти 10 і 17).
+//!
+//! - [`Receiver`], [`Buffers`] — кадри: довжина `u32`, вид `u16`, тіло. Ліміт тіла залежить від
+//!   виду й перевіряється до читання.
+//! - [`ToCore`], [`ToUi`] — усе, що може перетнути межу. Кодек канонічний: одне повідомлення —
+//!   рівно один запис.
+//! - [`BUILD`] — збірка протоколу: обидва боки мусять бути зібрані з однієї схеми.
+//!
+//! Обидва боки не довіряють одне одному: ядро — бо UI розбирає недовірене, UI — бо так дешевше,
+//! ніж доводити зворотне. Будь-яка помилка тут означає «вбити UI й заблокуватись».
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
+mod frame;
+mod schema;
+mod wire;
+
+pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
+pub use schema::{PASSWORD_MAX, Refusal, SECRET_BODY_MAX, Status, ToCore, ToUi};
+pub use wire::WireError;
+
+/// Збірка протоколу: FNV-1a вихідного коду схеми й кадрів і версії пакета. Ядро й UI з різних
+/// збірок не зрозуміли б одне одного мовчки, а номер версії протоколу забувають збільшити.
+/// Не захист: підміну бінарника закриває інваріант 12.
+pub const BUILD: u64 = {
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    hash = fnv(hash, include_bytes!("schema.rs"));
+    hash = fnv(hash, include_bytes!("wire.rs"));
+    hash = fnv(hash, include_bytes!("frame.rs"));
+    hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());
+    fnv(hash, &[cfg!(feature = "dev") as u8])
+};
+
+const fn fnv(mut hash: u64, mut bytes: &[u8]) -> u64 {
+    while let [first, rest @ ..] = bytes {
+        hash = (hash ^ *first as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        bytes = rest;
+    }
+    hash
+}

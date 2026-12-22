@@ -15,7 +15,7 @@ mod linux {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use kg_platform_linux::{ChildCommand, ipc_pair};
+    use kg_platform_linux::{ChildCommand, IPC_FD_ENV, Notice, Signals, enter_child, ipc_pair};
     use rustix::fs::{Mode, OFlags, open};
 
     type Check = Result<(), String>;
@@ -86,6 +86,79 @@ mod linux {
         })?;
         // Повторне вбивство вже зібраного — не помилка.
         os(child.kill(), "second kill").map(|_| ())
+    }
+
+    /// Ядро чекає на сигнали через `signalfd`, тож тримає їх заблокованими, а дочірній — ні.
+    fn child_has_no_blocked_signals() -> Check {
+        let signals = os(Signals::watch(), "watch signals")?;
+        let (core, ui) = os(ipc_pair(), "ipc_pair")?;
+        let script = r#"
+            while read -r name value; do
+                [ "$name" = SigBlk: ] && printf '%s' "$value" >&"$KG_IPC_FD"
+            done < /proc/self/status
+        "#;
+        let command = ChildCommand::new(BASH).arg("-c").arg(script);
+        let mut child = os(command.spawn(ui), "spawn")?;
+        let mut blocked = String::new();
+        let read = UnixStream::from(core).read_to_string(&mut blocked);
+        os(read, "read from child")?;
+        os(child.wait(), "wait")?;
+        ensure(blocked == "0000000000000000", || {
+            format!("the child blocks {blocked}")
+        })?;
+        // А сам сигнал приходить дескриптором і процесу не вбиває.
+        ensure(matches!(signals.read(), Ok(None)), || "stray signal".into())?;
+        let me = rustix::process::getpid();
+        os(
+            rustix::process::kill_process(me, rustix::process::Signal::TERM),
+            "kill",
+        )?;
+        ensure(matches!(signals.read(), Ok(Some(Notice::Exit))), || {
+            "SIGTERM did not arrive".into()
+        })
+    }
+
+    /// Той самий бінар із `--enter-helper` — дочірній процес на Rust.
+    fn child_enters_only_from_the_core() -> Check {
+        let me = os(std::env::current_exe(), "current_exe")?;
+        let (core, ui) = os(ipc_pair(), "ipc_pair")?;
+        let command = ChildCommand::new(&me).arg("--enter-helper");
+        let mut child = os(command.spawn(ui), "spawn")?;
+        let mut said = String::new();
+        os(UnixStream::from(core).read_to_string(&mut said), "read")?;
+        os(child.wait(), "wait")?;
+        ensure(said == "entered, once", || format!("child said {said:?}"))?;
+        // Сокет є, але створив його не батько; дескриптор є, але це не сокет; немає нічого.
+        for (fd, expected) in [
+            (None, "NoCore"),
+            (Some("1"), "NoCore"),
+            (Some("77"), "NoCore"),
+        ] {
+            let mut command = Command::new(&me);
+            command.arg("--enter-helper").env_remove(IPC_FD_ENV);
+            if let Some(fd) = fd {
+                command.env(IPC_FD_ENV, fd);
+            }
+            let output = os(command.output(), "run helper")?;
+            let said = String::from_utf8_lossy(&output.stdout).into_owned();
+            ensure(said == expected, || format!("{fd:?}: {said:?}"))?;
+        }
+        Ok(())
+    }
+
+    fn enter_helper() -> ! {
+        use std::io::Write;
+        match enter_child() {
+            Ok(fd) => {
+                let once = enter_child().is_err() && std::env::var_os(IPC_FD_ENV).is_none();
+                let said: &[u8] = if once { b"entered, once" } else { b"twice" };
+                let _ = UnixStream::from(fd).write_all(said);
+            }
+            Err(e) => {
+                let _ = write!(std::io::stdout(), "{e:?}");
+            }
+        }
+        std::process::exit(0)
     }
 
     fn relative_program_is_refused() -> Check {
@@ -168,7 +241,10 @@ mod linux {
         if std::env::args().nth(1).as_deref() == Some("--orphan-helper") {
             orphan_helper();
         }
-        let checks: [Named; 4] = [
+        if std::env::args().nth(1).as_deref() == Some("--enter-helper") {
+            enter_helper();
+        }
+        let checks: [Named; 6] = [
             (
                 "child_gets_only_its_fd_and_env",
                 child_gets_only_its_fd_and_env,
@@ -176,6 +252,11 @@ mod linux {
             ("kill_stops_a_blocked_child", kill_stops_a_blocked_child),
             ("relative_program_is_refused", relative_program_is_refused),
             ("child_dies_with_parent", child_dies_with_parent),
+            (
+                "child_enters_only_from_the_core",
+                child_enters_only_from_the_core,
+            ),
+            ("child_has_no_blocked_signals", child_has_no_blocked_signals),
         ];
         let mut failed = 0;
         for (name, check) in checks {

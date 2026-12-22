@@ -12,6 +12,7 @@ cargo-fuzz = true
 
 [dependencies]
 kg-crypto = { path = "../crates/kg-crypto" }
+kg-ipc = { path = "../crates/kg-ipc" }
 kg-platform-linux = { path = "../crates/kg-platform-linux" }
 libfuzzer-sys = "=0.4.13"
 
@@ -98,6 +99,20 @@ bench = false
 [[bin]]
 name = "attempts"
 path = "fuzz_targets/attempts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipc_frames"
+path = "fuzz_targets/ipc_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipc_message"
+path = "fuzz_targets/ipc_message.rs"
 test = false
 doc = false
 bench = false

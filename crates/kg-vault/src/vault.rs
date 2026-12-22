@@ -36,16 +36,23 @@ const MK_TRIES: usize = 1024;
 /// найменший дозволений. `None` — не влазить і він.
 #[must_use]
 pub fn suggested_gib(free: u64, min: u32) -> Option<u32> {
-    let fits = |gib: &u32, free: u64| {
-        let groups = gib.checked_mul(GROUPS_PER_GIB);
-        groups.is_some_and(|g| container_len(g).is_ok_and(|len| len <= free))
-    };
     let mut levels = GIB_LEVELS.iter().filter(|gib| **gib >= min);
     let smallest = levels.clone().find(|gib| fits(gib, free));
     levels
         .rfind(|gib| fits(gib, free >> 2))
         .or(smallest)
         .copied()
+}
+
+/// Розміри контейнера, які влазять у вільне місце, від `min`.
+pub fn offered_gib(free: u64, min: u32) -> impl Iterator<Item = u32> {
+    let levels = GIB_LEVELS.into_iter();
+    levels.filter(move |gib| *gib >= min && fits(gib, free))
+}
+
+fn fits(gib: &u32, free: u64) -> bool {
+    let groups = gib.checked_mul(GROUPS_PER_GIB);
+    groups.is_some_and(|g| container_len(g).is_ok_and(|len| len <= free))
 }
 
 /// Сховище на диску й усе, що про нього відомо без пароля.

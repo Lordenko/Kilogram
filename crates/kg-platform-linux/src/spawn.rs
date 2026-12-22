@@ -15,6 +15,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -273,6 +274,9 @@ fn privileged(program: &std::path::Path) -> Result<bool, SpawnError> {
 /// Дочірній бік: між `fork` і `execve`. Лише async-signal-safe виклики (див. `spawn`).
 fn child_setup(parent: Pid, ipc_fd: i32, ipc_num: u32) -> io::Result<()> {
     set_parent_process_death_signal(Some(Signal::KILL))?;
+    // Ядро чекає на сигнали через signalfd, тобто тримає їх заблокованими, а маска переживає
+    // `execve`: UI не реагував би на SIGTERM.
+    clear_signal_mask()?;
     // Батько міг загинути до `prctl`: тоді сигналу вже не буде, а новий батько — init чи
     // subreaper. Перевірка після `prctl` закриває цю гонку.
     if getppid() != Some(parent) {
@@ -289,10 +293,21 @@ fn child_setup(parent: Pid, ipc_fd: i32, ipc_num: u32) -> io::Result<()> {
     cloexec_range(ipc_num.saturating_add(1), u32::MAX)
 }
 
+fn clear_signal_mask() -> io::Result<()> {
+    let mut empty = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: вказівник на місце під `sigset_t`; функція його ініціалізує. Async-signal-safe.
+    unsafe { libc::sigemptyset(empty.as_mut_ptr()) };
+    // SAFETY: набір ініціалізовано рядком вище; старої маски не просимо. Async-signal-safe.
+    if unsafe { libc::sigprocmask(libc::SIG_SETMASK, empty.as_ptr(), std::ptr::null_mut()) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Позначає `CLOEXEC` усі дескриптори в `[first, last]`. Не закриває: службовий pipe
 /// `std::process` має дожити до `execve`. Без `CLOSE_RANGE_CLOEXEC` (ядро до 5.11) — помилка,
 /// а не тихий запуск із успадкованими дескрипторами.
-fn cloexec_range(first: u32, last: u32) -> io::Result<()> {
+pub(crate) fn cloexec_range(first: u32, last: u32) -> io::Result<()> {
     let flags = libc::c_int::try_from(libc::CLOSE_RANGE_CLOEXEC)
         .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     // SAFETY: `close_range` із `CLOSE_RANGE_CLOEXEC` лише ставить прапорець дескрипторам
@@ -328,11 +343,17 @@ impl Child {
 
     /// `SIGKILL` і збір. Процес, що вже завершився, — не помилка.
     pub fn kill(&mut self) -> io::Result<ExitStatus> {
-        match pidfd_send_signal(&self.pidfd, Signal::KILL) {
-            Ok(()) | Err(Errno::SRCH) => {}
-            Err(e) => return Err(e.into()),
-        }
+        self.signal_kill()?;
         self.wait()
+    }
+
+    /// `SIGKILL` без очікування: процес у стані D (завислий диск, драйвер GPU) не затримає
+    /// стирання ключів (`AUDIT.md` D30). Зібрати — коли [`Self::pidfd`] стане читабельним.
+    pub fn signal_kill(&self) -> io::Result<()> {
+        match pidfd_send_signal(&self.pidfd, Signal::KILL) {
+            Ok(()) | Err(Errno::SRCH) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Чекає на завершення.
