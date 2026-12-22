@@ -168,6 +168,105 @@ impl HardwareKey for NoHardwareKey {
     }
 }
 
+/// Довжина однієї комірки [`HardwareCells`].
+pub const CELL_LEN: usize = 32;
+
+/// Скільки комірок на встановлення: 0 — основний профіль, 1–8 — приховані за глибиною. Решта — про
+/// запас: інша кількість — це нове місце в чипі.
+pub const CELLS: usize = 16;
+
+/// Усі комірки разом.
+pub const CELLS_LEN: usize = CELLS * CELL_LEN;
+
+/// Чиї комірки.
+#[derive(Clone, Copy)]
+pub struct CellsKey<'a> {
+    /// Звідки береться місце. Не секрет: стерти комірки треба вміти й заблокованим.
+    pub place: &'a [u8; 32],
+    /// Пароль до них — випадковий, ніколи не похідний від пароля людини (`AUDIT.md` S61).
+    pub auth: &'a [u8; CELL_LEN],
+}
+
+/// Чому комірок не прочитати чи не записати.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellsError {
+    /// Немає чипа або доступу до нього. Чи цілі самі комірки, невідомо.
+    Unavailable,
+    /// Чип є, а комірок немає: їх стерто — тут, чужою програмою чи скиданням чипа.
+    Gone,
+    /// На їхньому місці чуже: його не чіпати.
+    Foreign,
+    /// Чип відмовив; наступна спроба може вдатись.
+    Failed,
+}
+
+impl fmt::Display for CellsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unavailable => "hardware cells unavailable",
+            Self::Gone => "hardware cells gone",
+            Self::Foreign => "hardware cells taken",
+            Self::Failed => "hardware cells operation failed",
+        })
+    }
+}
+
+impl std::error::Error for CellsError {}
+
+/// Комірки поза диском, які вміють забути: перезаписаного значення вже не прочитати, хоч би скільки
+/// старих копій диска лишилось (інваріант 16б).
+///
+/// Одне місце на все встановлення, а не по одному на профіль: інакше їхня кількість видала б
+/// прихований.
+pub trait HardwareCells {
+    /// Займає місце під усі комірки й записує в них `noise`.
+    ///
+    /// # Errors
+    /// [`CellsError::Foreign`] — воно зайняте.
+    fn create(&self, key: CellsKey<'_>, noise: &[u8; CELLS_LEN]) -> Result<(), CellsError>;
+
+    /// Читає комірку.
+    ///
+    /// # Errors
+    /// [`CellsError`].
+    fn read(&self, key: CellsKey<'_>, cell: u8, out: &mut [u8; CELL_LEN])
+    -> Result<(), CellsError>;
+
+    /// Замінює значення комірки: попереднього більше немає.
+    ///
+    /// # Errors
+    /// [`CellsError`]; після [`CellsError::Failed`] діє старе або нове.
+    fn write(&self, key: CellsKey<'_>, cell: u8, value: &[u8; CELL_LEN]) -> Result<(), CellsError>;
+
+    /// Стирає всі комірки цього місця. Їх немає — не помилка. Чужого не чіпає.
+    ///
+    /// # Errors
+    /// [`CellsError`].
+    fn destroy(&self, place: &[u8; 32]) -> Result<(), CellsError>;
+}
+
+/// Пристрій без таких комірок.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoHardwareCells;
+
+impl HardwareCells for NoHardwareCells {
+    fn create(&self, _: CellsKey<'_>, _: &[u8; CELLS_LEN]) -> Result<(), CellsError> {
+        Err(CellsError::Unavailable)
+    }
+
+    fn read(&self, _: CellsKey<'_>, _: u8, _: &mut [u8; CELL_LEN]) -> Result<(), CellsError> {
+        Err(CellsError::Unavailable)
+    }
+
+    fn write(&self, _: CellsKey<'_>, _: u8, _: &[u8; CELL_LEN]) -> Result<(), CellsError> {
+        Err(CellsError::Unavailable)
+    }
+
+    fn destroy(&self, _: &[u8; 32]) -> Result<(), CellsError> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -20,6 +20,7 @@
 //! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
 //!   клієнт D-Bus ([`dbus`]).
 //! - [`FileDialog`] — вибір файла через портал робочого столу: шлях називає людина, а не UI.
+//! - [`TpmCells`] — комірки TPM, які чип забуває: ключі секретних чатів (інваріант 16б).
 //! - [`hardware_key`] — апаратного ключа на Linux поки немає (`AUDIT.md` D17).
 //!
 //! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулях `spawn`, `sandbox`, `child` і
@@ -67,6 +68,8 @@ mod signals;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod spawn;
+#[cfg(target_os = "linux")]
+mod tpm;
 
 #[cfg(target_os = "linux")]
 pub use child::{EnterError, claim_core_socket, enter_child};
@@ -103,6 +106,8 @@ pub use signals::{Notice, Signals};
 pub use spawn::{
     Child, ChildCommand, IPC_FD_ENV, Output, SpawnError, UI_ENV_ALLOWED, ui_environment,
 };
+#[cfg(target_os = "linux")]
+pub use tpm::{NvPublic, TpmCells, TpmError, answer_body, nv_data, nv_public};
 
 use kg_platform::NoHardwareKey;
 
