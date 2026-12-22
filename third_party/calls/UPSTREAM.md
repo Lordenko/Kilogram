@@ -80,6 +80,20 @@ OpenSSL. Advisories libsrtp тепер стежимо самі: дистрибу
 обходиться, а замість `clone3` кличе `clone`, прапорці якого фільтр бачить. Що рушій справді кличе, друкує
 `test/syscalls.py`; він падає, якщо після мітки відкрився хоч один файл.
 
+## Фазинг
+
+Сигнали співрозмовника після розшифрування — JSON, його розбирає `json11`. Перевіряти після кожної зміни
+`third-party/json11.*` (23/12/2026 — 45 с, 890 тисяч входів, без знахідок):
+
+```sh
+clang++ -std=c++20 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
+  -I third_party/calls/tgcalls/tgcalls third_party/calls/test/json_fuzz.cpp \
+  third_party/calls/tgcalls/tgcalls/third-party/json11.cpp -o target/json-fuzz
+target/json-fuzz -max_total_time=60
+```
+
+Кадри, які від рушія читає ядро, — ціль `engine_words` у `fuzz/`.
+
 ## Оновлення
 
 1. Новий SHA — вердикт `dep-auditor`, далі submodule (tg_owt, libyuv, libsrtp) чи копія тих самих файлів (tgcalls).
