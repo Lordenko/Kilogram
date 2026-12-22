@@ -104,21 +104,21 @@ pub fn connect(fd: i32, sink: StreamSink<FromCore>) {
     drop((fd, sink));
 }
 
-/// Створити сховище.
+/// Створити сховище. `false` — пароль задовгий: ядру нічого не надіслано, відповіді не буде.
 #[frb(sync)]
-pub fn create(gib: u32, password: String) {
+pub fn create(gib: u32, password: String) -> bool {
     send(&kg_ipc::ToCore::Create {
         gib,
         password: &password,
-    });
+    })
 }
 
-/// Перевірити пароль.
+/// Перевірити пароль. `false` — як у [`create`].
 #[frb(sync)]
-pub fn unlock(password: String) {
+pub fn unlock(password: String) -> bool {
     send(&kg_ipc::ToCore::Unlock {
         password: &password,
-    });
+    })
 }
 
 /// Власникові показано, скільки спроб не вдалося: наступний вхід про них уже не скаже.
@@ -148,9 +148,9 @@ pub fn put_note(text: String) {
     drop(text);
 }
 
-fn send(message: &kg_ipc::ToCore<'_>) {
+fn send(message: &kg_ipc::ToCore<'_>) -> bool {
     #[cfg(target_os = "linux")]
-    crate::client::send(message);
+    return crate::client::send(message);
     #[cfg(not(target_os = "linux"))]
-    let _ = message;
+    message.frame().is_ok()
 }

@@ -1,4 +1,4 @@
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, FrameTiming;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
@@ -29,6 +29,9 @@ class _Core extends FakeCoreClient {
 
   @override
   void lock() => commands.add('lock');
+
+  @override
+  void failedAttemptsShown() => commands.add('seen');
 
   @override
   void close() => commands.add('close');
@@ -283,6 +286,34 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.byType(Text), findsNothing);
+  });
+
+  testWidgets('failed attempts count as seen only once the frame is drawn', (
+    WidgetTester tester,
+  ) async {
+    void drawn(int frame) =>
+        tester.binding.platformDispatcher.onReportTimings?.call(<FrameTiming>[
+          FrameTiming(
+            vsyncStart: 0,
+            buildStart: 0,
+            buildFinish: 0,
+            rasterStart: 0,
+            rasterFinish: 0,
+            rasterFinishWallTime: 0,
+            frameNumber: frame,
+          ),
+        ]);
+    final _Core core = await _show(
+      tester,
+      const SessionScreen(failedAttempts: 2),
+    );
+    final int frame = tester.binding.platformDispatcher.frameData.frameNumber;
+    expect(core.commands, isEmpty);
+    drawn(frame - 1);
+    expect(core.commands, isEmpty, reason: 'an earlier, still empty frame');
+    drawn(frame);
+    drawn(frame + 1);
+    expect(core.commands, <String>['seen']);
   });
 
   testWidgets('closing the window tells the core', (WidgetTester tester) async {

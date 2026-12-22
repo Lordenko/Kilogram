@@ -34,7 +34,8 @@ use crate::sandbox::Sandbox;
 pub const IPC_FD_ENV: &str = "KG_IPC_FD";
 
 /// Змінні, які UI-процес отримує з середовища ядра як є. Решти UI не бачить: ні `LD_*`, ні
-/// `PATH` (бінарники запускаються за абсолютним шляхом, інваріант 12), ні `DISPLAY` (лише
+/// `PATH` (бінарники запускаються за абсолютним шляхом, інваріант 12), ні `XDG_DATA_DIRS` з
+/// `XDG_CONFIG_DIRS` (без них бібліотеки беруть системні каталоги), ні `DISPLAY` (лише
 /// нативний Wayland, без XWayland), ні змінних методу вводу на D-Bus — fcitx5 приходить через
 /// протокол Wayland `text-input`.
 pub const UI_ENV_ALLOWED: &[&str] = &[
@@ -42,8 +43,6 @@ pub const UI_ENV_ALLOWED: &[&str] = &[
     "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE",
     "XDG_CURRENT_DESKTOP",
-    "XDG_DATA_DIRS",
-    "XDG_CONFIG_DIRS",
     "HOME",
     "LANG",
     "LANGUAGE",
@@ -67,7 +66,9 @@ pub const UI_ENV_ALLOWED: &[&str] = &[
 /// - Зі зчитувачем (опція з попередженням) — справжня адреса шини, якщо вона є, і без
 ///   `NO_AT_BRIDGE`.
 ///
-/// `GDK_BACKEND=wayland` — завжди: GTK не відкотиться на XWayland.
+/// `GDK_BACKEND=wayland` — завжди: GTK не відкотиться на XWayland. Каталоги налаштувань і даних
+/// користувача — неіснуючі: звідти завантажувач Vulkan бере неявні шари, тобто чужий код у
+/// процесі, що показує чати, а писати туди може будь-яка програма користувача (інваріант 12).
 pub fn ui_environment(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
     screen_reader: bool,
@@ -81,6 +82,9 @@ pub fn ui_environment(
         }
     }
     env.push(("GDK_BACKEND".into(), "wayland".into()));
+    for dir in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+        env.push((dir.into(), "/nonexistent".into()));
+    }
     if !screen_reader {
         env.push(("NO_AT_BRIDGE".into(), "1".into()));
         env.push(("DBUS_SESSION_BUS_ADDRESS".into(), "disabled:".into()));
@@ -425,6 +429,8 @@ mod tests {
             ("GTK_IM_MODULE", "fcitx"),
             ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
             ("KG_IPC_FD", "9"),
+            ("XDG_CONFIG_HOME", "/home/user/.config"),
+            ("XDG_DATA_DIRS", "/home/user/share"),
         ]);
         let env = ui_environment(src, false);
         assert_eq!(get(&env, "WAYLAND_DISPLAY"), Some(OsStr::new("wayland-1")));
@@ -435,8 +441,12 @@ mod tests {
             "DISPLAY",
             "GTK_IM_MODULE",
             "KG_IPC_FD",
+            "XDG_DATA_DIRS",
         ] {
             assert_eq!(get(&env, gone), None, "{gone}");
+        }
+        for dir in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+            assert_eq!(get(&env, dir), Some(OsStr::new("/nonexistent")), "{dir}");
         }
         assert_eq!(get(&env, "GDK_BACKEND"), Some(OsStr::new("wayland")));
         assert_eq!(get(&env, "NO_AT_BRIDGE"), Some(OsStr::new("1")));

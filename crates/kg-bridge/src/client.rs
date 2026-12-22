@@ -39,12 +39,16 @@ pub(crate) fn connect(fd: i32, sink: StreamSink<FromCore>) {
     let _ = reader.spawn(move || forward(from_core, &sink));
 }
 
-/// Помилка запису — ядра немає; про це скаже кінець потоку.
-pub(crate) fn send(message: &ToCore<'_>) {
-    let (Some(mut core), Ok(frame)) = (CORE.get(), message.frame()) else {
-        return;
+/// `false` — повідомлення завелике, ядро його не побачить і не відповість. Помилка запису — ядра
+/// немає; про це скаже кінець потоку.
+pub(crate) fn send(message: &ToCore<'_>) -> bool {
+    let Ok(frame) = message.frame() else {
+        return false;
     };
-    let _ = core.write_all(&frame);
+    if let Some(mut core) = CORE.get() {
+        let _ = core.write_all(&frame);
+    }
+    true
 }
 
 fn forward(mut core: UnixStream, sink: &StreamSink<FromCore>) {
@@ -115,5 +119,22 @@ const fn refused(why: Refusal) -> RefusedWhy {
         Refusal::RolledBack => RefusedWhy::RolledBack,
         Refusal::NoSpace => RefusedWhy::NoSpace,
         Refusal::Failed => RefusedWhy::Failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_password_that_does_not_fit_is_reported() {
+        let long = "я".repeat(kg_ipc::PASSWORD_MAX / 2 + 1);
+        let unlock = |password| send(&ToCore::Unlock { password });
+        assert!(!unlock(&long));
+        assert!(!send(&ToCore::Create {
+            gib: 2,
+            password: &long
+        }));
+        assert!(unlock("коротший"));
     }
 }

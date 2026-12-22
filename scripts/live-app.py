@@ -216,9 +216,18 @@ def main():
         app.shot("4-locked")
         if not release:
             print("ядро після блокування:", app.leaks() or "чисто")
+        # Хибний пароль: попередження мусить бути на першому вході після нього і зникнути з другого.
+        app.keys(*PASSWORD[1:], "enter")
+        time.sleep(4)
+        app.shot("5-wrong")
         app.keys(*PASSWORD, "enter")
         app.next_window()
-        app.shot("5-unlocked")
+        app.shot("5-warned")
+        app.keys("tab", "enter")
+        app.next_window()
+        app.keys(*PASSWORD, "enter")
+        app.next_window()
+        app.shot("6-unlocked")
         ui = app.window["pid"]
         desktop.hypr("dispatch", "closewindow", f"address:{app.window['address']}")
         print("вихід після закриття вікна:", app.core.wait(10))

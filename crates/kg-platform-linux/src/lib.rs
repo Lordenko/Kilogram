@@ -77,7 +77,7 @@ pub use ipc::ipc_pair;
 #[cfg(target_os = "linux")]
 pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
 #[cfg(target_os = "linux")]
-pub use sandbox::{Sandbox, landlock_abi};
+pub use sandbox::{Sandbox, landlock_abi, wayland_socket};
 #[cfg(target_os = "linux")]
 pub use signals::{Notice, Signals};
 #[cfg(target_os = "linux")]

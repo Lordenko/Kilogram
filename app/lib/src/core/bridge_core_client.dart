@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -9,7 +10,16 @@ import 'core_client.dart';
 
 /// Справжнє ядро: `kg-bridge` у цьому ж процесі читає й пише сокет, який дав runner.
 class BridgeCoreClient implements CoreClient {
-  BridgeCoreClient._(this._messages);
+  BridgeCoreClient._(Stream<rust.FromCore> messages) {
+    messages.listen(
+      (rust.FromCore message) {
+        _setup = _setup || message.setup != null;
+        _events.add(coreEvent(message, setup: _setup));
+      },
+      onError: _events.addError,
+      onDone: _events.close,
+    );
+  }
 
   /// Завантажує міст і забирає сокет [fd].
   static Future<BridgeCoreClient> connect(int fd) async {
@@ -24,24 +34,29 @@ class BridgeCoreClient implements CoreClient {
     return '${bundle.path}/lib/libkg_bridge.so';
   }
 
-  final Stream<rust.FromCore> _messages;
+  final StreamController<CoreEvent> _events = StreamController<CoreEvent>();
+
+  /// Відмова одна на обидва екрани, а який зараз — каже перше повідомлення.
+  bool _setup = false;
 
   @override
-  Stream<CoreEvent> get events {
-    // Відмова одна на обидва екрани, а який зараз — каже перше повідомлення.
-    bool setup = false;
-    return _messages.map((rust.FromCore message) {
-      setup = setup || message.setup != null;
-      return coreEvent(message, setup: setup);
-    });
-  }
+  Stream<CoreEvent> get events => _events.stream;
 
   @override
   void createVault({required String password, required int gib}) =>
-      rust.create(gib: gib, password: password);
+      _sent(rust.create(gib: gib, password: password));
 
   @override
-  void unlock({required String password}) => rust.unlock(password: password);
+  void unlock({required String password}) =>
+      _sent(rust.unlock(password: password));
+
+  /// Задовгий пароль до ядра не доходить, тож і відмовити замість нього нікому: екран чекав би
+  /// вічно.
+  void _sent(bool sent) {
+    if (!sent) {
+      _events.add(coreEvent(tooLong, setup: _setup));
+    }
+  }
 
   @override
   void lock() => rust.lock();
@@ -55,6 +70,12 @@ class BridgeCoreClient implements CoreClient {
   @override
   void putNote(String text) => rust.putNote(text: text);
 }
+
+/// Відповідь на пароль, який не вліз у повідомлення.
+@visibleForTesting
+const rust.FromCore tooLong = rust.FromCore(
+  refused: rust.RefusedInfo(why: rust.RefusedWhy.tooLong, waitMs: 0),
+);
 
 /// Що повідомлення ядра означає для екранів. [setup] — чи це процес екрана створення.
 @visibleForTesting

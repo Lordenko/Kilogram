@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use kg_ipc::{Buffers, Receiver, SECRET_BODY_MAX, Step, ToCore, ToUi};
-use kg_platform_linux::{Child, ChildCommand, Sandbox, ipc_pair, ui_environment};
+use kg_platform_linux::{Child, ChildCommand, Sandbox, ipc_pair, ui_environment, wayland_socket};
 use kg_secmem::{Arena, SecretArray};
 
 /// Скільки чекають на відправку. UI, що не читає, завис: показане в ньому вже не наше.
@@ -78,7 +78,8 @@ impl Ui {
         socket.set_nonblocking(true).map_err(|_| Lost)?;
         let environment = ui_environment(std::env::vars_os(), false);
         // Landlock є, а набір не склався — не запускаємо: тихо без пісочниці гірше.
-        let sandbox = Sandbox::ui(cfg!(feature = "dev")).map_err(|_| Lost)?;
+        let relaxed = cfg!(feature = "dev");
+        let sandbox = Sandbox::ui(wayland_socket().as_deref(), relaxed).map_err(|_| Lost)?;
         let command = ChildCommand::new(program).sandbox(sandbox);
         #[cfg(feature = "dev")]
         let (command, environment) = dev(command, environment);

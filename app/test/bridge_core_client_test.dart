@@ -45,6 +45,14 @@ void main() {
     expect(progress.fraction, 0.25);
   });
 
+  test('a password that never reached the core is still refused', () {
+    final SetupFailed created = coreEvent(tooLong, setup: true) as SetupFailed;
+    expect(created.reason, SetupFailure.passwordTooLong);
+    final UnlockFailed typed = coreEvent(tooLong, setup: false) as UnlockFailed;
+    expect(typed.reason, UnlockFailure.wrongPassword);
+    expect(typed.wait, Duration.zero);
+  });
+
   test('a refusal belongs to the screen that asked', () {
     for (final RefusedWhy why in RefusedWhy.values) {
       expect(_refused(why, setup: true), isA<SetupFailed>());

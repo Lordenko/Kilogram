@@ -293,6 +293,11 @@ jobs:
         run: |
           grep -qa BridgeCoreClient libapp.so
           if grep -aoE 'FakeCoreClient|NotePanel' libapp.so; then exit 1; fi
+          # Runner для розробника стартує й без сокета ядра і дозволяє трасування; релізний
+          # мусить вийти з kExitBadIpcFd ще до GTK.
+          code=0
+          env -u KG_IPC_FD timeout 10 ../kilogram-ui || code=$?
+          test "$code" = 64
       # Міст у git мусить бути згенерований саме з цього api.rs. Версії — як у вердикті
       # dep-auditor 22/12/2026; без кешу, як решта інструментів перевірок (AUDIT.md W4).
       - name: bridge generator

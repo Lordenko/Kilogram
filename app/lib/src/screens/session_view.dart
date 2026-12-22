@@ -1,3 +1,5 @@
+import 'dart:ui' show FrameTiming;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../core/core_client.dart';
@@ -17,7 +19,7 @@ class SessionView extends StatefulWidget {
   final SessionScreen screen;
   final VoidCallback onLock;
 
-  /// Екран намальовано: власник бачить кількість невдалих спроб.
+  /// Екран намальовано на відеокарті: власник бачить кількість невдалих спроб.
   final VoidCallback onShown;
 
   /// Лише збірка розробника.
@@ -31,8 +33,37 @@ class _SessionViewState extends State<SessionView> {
   @override
   void initState() {
     super.initState();
-    // Після кадру, а не до нього: процес міг би впасти раніше, ніж щось показав.
-    WidgetsBinding.instance.addPostFrameCallback((_) => widget.onShown());
+    // Кадр, лише зібраний, ще не видно: процес міг би впасти в драйвері, нічого не показавши.
+    // Тому чекаємо звіту про кадр, а він приходить уже після малювання (AUDIT.md S49).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _frame = View.of(context).platformDispatcher.frameData.frameNumber;
+        WidgetsBinding.instance.addTimingsCallback(_onDrawn);
+      }
+    });
+  }
+
+  /// Кадр, на якому екран з'явився, поки про нього немає звіту.
+  int? _frame;
+
+  void _onDrawn(List<FrameTiming> frames) {
+    if (frames.last.frameNumber >= _frame!) {
+      _stopWaiting();
+      widget.onShown();
+    }
+  }
+
+  void _stopWaiting() {
+    if (_frame != null) {
+      _frame = null;
+      WidgetsBinding.instance.removeTimingsCallback(_onDrawn);
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopWaiting();
+    super.dispose();
   }
 
   @override

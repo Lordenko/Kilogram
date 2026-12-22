@@ -22,34 +22,42 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 [[exemptions.allo-isolate]]
 version = "0.1.27"
 criteria = "safe-to-deploy"
+notes = "Повідомлення в Dart. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.build-target]]
 version = "0.4.0"
 criteria = "safe-to-deploy"
+notes = "Build.rs мосту: назва цілі збірки. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.bytemuck]]
 version = "1.25.2"
 criteria = "safe-to-deploy"
+notes = "Перетворення буферів мосту. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.dart-sys]]
 version = "4.1.5"
 criteria = "safe-to-deploy"
+notes = "Прив'язки Dart DL API; build.rs збирає один файл C із SDK. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.delegate-attr]]
 version = "0.3.1"
 criteria = "safe-to-deploy"
+notes = "Макрос, лише під час збірки. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.flutter_rust_bridge]]
 version = "2.13.0"
 criteria = "safe-to-deploy"
+notes = "Рантайм, фічі за замовчуванням вимкнені. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.flutter_rust_bridge_macros]]
 version = "2.13.0"
 criteria = "safe-to-deploy"
+notes = "Макроси #[frb], лише під час збірки. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.generic-array]]
 version = "0.14.7"
 criteria = "safe-to-deploy"
+notes = "Через md-5 у рантаймі мосту, не криптографія Kilogram. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.libsqlite3-sys]]
 version = "0.40.0"
@@ -99,6 +107,7 @@ notes = "Лише типи на рівні компіляції: forbid(unsafe_c
 [[exemptions.version_check]]
 version = "0.9.5"
 criteria = "safe-to-deploy"
+notes = "Build.rs generic-array: версія rustc. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.windows-sys]]
 version = "0.61.2"

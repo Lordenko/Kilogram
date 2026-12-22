@@ -9,9 +9,12 @@
 mod linux {
     use std::ffi::OsString;
     use std::io::{BufRead, BufReader, Read};
+    use std::net::{TcpListener, TcpStream, UdpSocket};
     use std::os::fd::{AsRawFd, OwnedFd};
-    use std::os::unix::net::UnixStream;
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
     use std::os::unix::process::ExitStatusExt;
+    use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -120,50 +123,105 @@ mod linux {
         })
     }
 
-    /// Що може дочірній у пісочниці: `write` — файл у тимчасовому каталозі, `dev` — `/dev/null`,
-    /// `tcp` — з'єднання, `signal` — сигнал батькові (нульовий, лише перевірка права).
-    fn attempts(sandbox: Sandbox) -> Result<String, String> {
-        let dir = std::path::Path::new("/tmp").join(format!("kg-sandbox-{}", std::process::id()));
+    /// Що вдається процесу в пісочниці: він сам пробує кожне з [`helper_attempts`].
+    fn attempts(sandbox: impl FnOnce(&Path) -> Result<Sandbox, String>) -> Result<String, String> {
+        let id = std::process::id();
+        let dir = Path::new("/tmp").join(format!("kg-sandbox-{id}"));
+        let shared = Path::new("/dev/shm").join(format!("kg-sandbox-{id}"));
         os(std::fs::create_dir_all(&dir), "temp dir")?;
-        let port = os(std::net::TcpListener::bind("127.0.0.1:0"), "listen")?;
-        let number = os(port.local_addr(), "port")?.port();
-        let (core, ui) = os(ipc_pair(), "ipc_pair")?;
-        let script = r#"
-            try() { if ("$@") 2>/dev/null; then echo -n yes; else echo -n no; fi; }
-            write() { echo text > "$DIR/file"; }
-            dev() { echo text > /dev/null; }
-            tcp() { exec 9<>"/dev/tcp/127.0.0.1/$PORT"; }
-            signal() { kill -0 "$PPID"; }
-            {
-                echo -n "write=";  try write
-                echo -n " dev=";    try dev
-                echo -n " tcp=";    try tcp
-                echo -n " signal="; try signal
-            } >&"$KG_IPC_FD"
-        "#;
-        let command = ChildCommand::new(BASH).arg("-c").arg(script).env(vec![
+        os(std::fs::write(&shared, "чуже"), "shared memory file")?;
+        let tcp = os(TcpListener::bind("127.0.0.1:0"), "listen")?;
+        let udp = os(UdpSocket::bind("127.0.0.1:0"), "bind")?;
+        let compositor = os(UnixListener::bind(dir.join("wayland")), "compositor")?;
+        let bus = os(UnixListener::bind(dir.join("bus")), "bus")?;
+        let name = os(
+            SocketAddr::from_abstract_name(format!("kg-sandbox-{id}")),
+            "name",
+        )?;
+        let hidden = os(UnixListener::bind_addr(&name), "abstract")?;
+        let port = |address: std::io::Result<std::net::SocketAddr>| {
+            os(address, "port").map(|a| OsString::from(a.port().to_string()))
+        };
+        let env = vec![
             ("DIR".into(), dir.clone().into_os_string()),
-            ("PORT".into(), number.to_string().into()),
-        ]);
+            ("SHARED".into(), shared.clone().into_os_string()),
+            ("TCP".into(), port(tcp.local_addr())?),
+            ("UDP".into(), port(udp.local_addr())?),
+            ("ABSTRACT".into(), format!("kg-sandbox-{id}").into()),
+        ];
+        let sandbox = sandbox(&dir.join("wayland"))?;
+        let (core, ui) = os(ipc_pair(), "ipc_pair")?;
+        let me = os(std::env::current_exe(), "current_exe")?;
+        let command = ChildCommand::new(me).arg("--sandbox-helper").env(env);
         let mut child = os(command.sandbox(sandbox).spawn(ui), "spawn")?;
         let mut said = String::new();
         os(UnixStream::from(core).read_to_string(&mut said), "read")?;
         os(child.wait(), "wait")?;
+        drop((compositor, bus, hidden));
+        os(std::fs::remove_file(shared), "clean up")?;
         os(std::fs::remove_dir_all(dir), "clean up")?;
         Ok(said)
     }
 
-    fn sandbox_stops_writes_network_and_signals() -> Check {
+    fn sandbox_helper() -> ! {
+        use std::io::Write;
+        if let Ok(fd) = enter_child() {
+            let said = helper_attempts().unwrap_or_else(|| "no environment".into());
+            let _ = UnixStream::from(fd).write_all(said.as_bytes());
+        }
+        std::process::exit(0)
+    }
+
+    fn helper_attempts() -> Option<String> {
+        let var = |name| std::env::var(name).ok();
+        let (dir, port) = (var("DIR")?, |name| var(name)?.parse::<u16>().ok());
+        let (tcp, udp) = (port("TCP")?, port("UDP")?);
+        let hidden = SocketAddr::from_abstract_name(var("ABSTRACT")?).ok()?;
+        let write = |path: &str| std::fs::OpenOptions::new().write(true).open(path).is_ok();
+        let send = || {
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.send_to(b"text", ("127.0.0.1", udp))
+        };
+        let core = rustix::process::getppid()?;
+        let done = [
+            (
+                "write",
+                std::fs::write(format!("{dir}/file"), "text").is_ok(),
+            ),
+            ("null", write("/dev/null")),
+            ("shm", write(&var("SHARED")?)),
+            ("tcp", TcpStream::connect(("127.0.0.1", tcp)).is_ok()),
+            ("udp", send().is_ok()),
+            (
+                "wayland",
+                UnixStream::connect(format!("{dir}/wayland")).is_ok(),
+            ),
+            ("bus", UnixStream::connect(format!("{dir}/bus")).is_ok()),
+            ("abstract", UnixStream::connect_addr(&hidden).is_ok()),
+            ("signal", rustix::process::test_kill_process(core).is_ok()),
+        ];
+        let words = done.map(|(what, yes)| format!("{what}={}", if yes { "yes" } else { "no" }));
+        Some(words.join(" "))
+    }
+
+    fn sandbox_leaves_only_the_compositor() -> Check {
         let abi = landlock_abi().unwrap_or(0);
         let can = |since: u32| if abi >= since { "no" } else { "yes" };
-        let strict = attempts(os(Sandbox::ui(false), "sandbox")?)?;
-        let (write, tcp, signal) = (can(1), can(4), can(6));
-        let expected = format!("write={write} dev=yes tcp={tcp} signal={signal}");
+        let (file, tcp, other, bus, udp) = (can(1), can(4), can(6), can(9), can(10));
+        let ui = |relaxed| move |wayland: &Path| os(Sandbox::ui(Some(wayland), relaxed), "sandbox");
+        let strict = attempts(ui(false))?;
+        let expected = format!(
+            "write={file} null=yes shm={file} tcp={tcp} udp={udp} wayland=yes bus={bus} \
+             abstract={other} signal={other}"
+        );
         ensure(strict == expected, || {
             format!("strict: {strict}, abi {abi}")
         })?;
-        let relaxed = attempts(os(Sandbox::ui(true), "sandbox")?)?;
-        let expected = format!("write=yes dev=yes tcp=yes signal={signal}");
+        let relaxed = attempts(ui(true))?;
+        let expected = format!(
+            "write=yes null=yes shm={file} tcp=yes udp=yes wayland=yes bus={bus} abstract=yes \
+             signal={other}"
+        );
         ensure(relaxed == expected, || format!("relaxed: {relaxed}"))
     }
 
@@ -293,6 +351,9 @@ mod linux {
         if std::env::args().nth(1).as_deref() == Some("--enter-helper") {
             enter_helper();
         }
+        if std::env::args().nth(1).as_deref() == Some("--sandbox-helper") {
+            sandbox_helper();
+        }
         let checks: [Named; 7] = [
             (
                 "child_gets_only_its_fd_and_env",
@@ -307,8 +368,8 @@ mod linux {
             ),
             ("child_has_no_blocked_signals", child_has_no_blocked_signals),
             (
-                "sandbox_stops_writes_network_and_signals",
-                sandbox_stops_writes_network_and_signals,
+                "sandbox_leaves_only_the_compositor",
+                sandbox_leaves_only_the_compositor,
             ),
         ];
         let mut failed = 0;

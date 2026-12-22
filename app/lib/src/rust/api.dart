@@ -15,12 +15,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 Stream<FromCore> connect({required int fd}) =>
     RustLib.instance.api.crateApiConnect(fd: fd);
 
-/// Створити сховище.
-void create({required int gib, required String password}) =>
+/// Створити сховище. `false` — пароль задовгий: ядру нічого не надіслано, відповіді не буде.
+bool create({required int gib, required String password}) =>
     RustLib.instance.api.crateApiCreate(gib: gib, password: password);
 
-/// Перевірити пароль.
-void unlock({required String password}) =>
+/// Перевірити пароль. `false` — як у [`create`].
+bool unlock({required String password}) =>
     RustLib.instance.api.crateApiUnlock(password: password);
 
 /// Власникові показано, скільки спроб не вдалося: наступний вхід про них уже не скаже.

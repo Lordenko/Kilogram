@@ -2,16 +2,18 @@
 //! плагін Flutter, драйвер GPU, GTK (інваріанти 1, 9 і 17; `AUDIT.md` D29, D30).
 //!
 //! UI не пише у файли (кеш Mesa, `dconf`, `recently-used.xbel` бібліотеки завели б самі), не
-//! ходить у мережу по TCP і не шле сигналів нікому, крім себе: `SIGSTOP` ядру лишив би профіль
-//! відкритим. Обмеження діють до першого коду UI, успадковуються й не знімаються.
+//! ходить у мережу, не шле сигналів нікому, крім себе (`SIGSTOP` ядру лишив би профіль
+//! відкритим), і з сокетів бачить лише композитор: через `$XDG_RUNTIME_DIR/bus` чи сокет Hyprland
+//! чужа програма запустила б за нього процес уже без обмежень. Діє до першого коду UI,
+//! успадковується й не знімається.
 //!
 //! Чого тут немає: читання файлів — Landlock знає лише перелік дозволеного, а GTK читає всю
-//! систему; UDP; сокети з шляхом — ними ходить Wayland. Старіше ядро ОС вміє менше, без Landlock
-//! — нічого: це друга лінія, перша — те, що ключів в UI немає.
+//! систему; того, що дозволяє сам композитор (віртуальна клавіатура, буфер обміну). Старіше ядро
+//! ОС вміє менше, без Landlock — нічого: це друга лінія, перша — те, що ключів в UI немає.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::Errno;
@@ -23,8 +25,12 @@ const FS_WRITE: u64 = (1 << 1) | (0b1_1111_1111 << 4);
 const FS_REFER: u64 = 1 << 13;
 const FS_TRUNCATE: u64 = 1 << 14;
 const FS_WRITE_FILE: u64 = 1 << 1;
-/// `BIND_TCP`, `CONNECT_TCP` (ABI 4).
+/// Команди пристроям (ABI 5) і підключення до сокетів із шляхом (ABI 9).
+const FS_IOCTL_DEV: u64 = 1 << 15;
+const FS_RESOLVE_UNIX: u64 = 1 << 16;
+/// `BIND_TCP`, `CONNECT_TCP` (ABI 4); `BIND_UDP`, `CONNECT_SEND_UDP` (ABI 10).
 const NET_TCP: u64 = 0b11;
+const NET_UDP: u64 = 0b1100;
 const SCOPE_ABSTRACT_SOCKET: u64 = 1 << 0;
 const SCOPE_SIGNAL: u64 = 1 << 1;
 
@@ -49,29 +55,41 @@ struct PathBeneathAttr {
 pub struct Sandbox(Option<OwnedFd>);
 
 impl Sandbox {
-    /// Для UI. `relaxed` — збірка розробника: `flutter attach` ходить по TCP і пише в `/tmp`.
+    /// Для UI. `wayland` — єдиний сокет, до якого він підключиться сам ([`wayland_socket`]).
+    /// `relaxed` — збірка розробника: `flutter attach` ходить по TCP і пише в `/tmp`.
     ///
     /// # Errors
     /// [`SpawnError::Os`]: Landlock є, а набір не склався. Відсутній Landlock — не помилка.
-    pub fn ui(relaxed: bool) -> Result<Self, SpawnError> {
+    pub fn ui(wayland: Option<&Path>, relaxed: bool) -> Result<Self, SpawnError> {
         let Some(abi) = landlock_abi() else {
             return Ok(Self(None));
         };
         let from = |version: u32, rights: u64| if abi >= version { rights } else { 0 };
         let write = FS_WRITE | from(2, FS_REFER) | from(3, FS_TRUNCATE);
+        let device = FS_WRITE_FILE | from(5, FS_IOCTL_DEV);
+        let resolve = from(9, FS_RESOLVE_UNIX);
         let mut scoped = from(6, SCOPE_SIGNAL);
-        let mut tcp = 0;
+        let mut net = 0;
         if !relaxed {
             scoped |= from(6, SCOPE_ABSTRACT_SOCKET);
-            tcp = from(4, NET_TCP);
+            net = from(4, NET_TCP) | from(10, NET_UDP);
         }
         let ruleset = create(&RulesetAttr {
-            handled_access_fs: write,
-            handled_access_net: tcp,
+            handled_access_fs: write | device | resolve,
+            handled_access_net: net,
             scoped,
         })?;
-        // Вузли пристроїв — GPU, `/dev/null` — відкривають на запис; нових файлів там не завести.
-        allow(&ruleset, Path::new("/dev"), FS_WRITE_FILE)?;
+        // Не весь `/dev`: там ще `/dev/shm` із чужими файлами, термінали й `uinput`, яким можна
+        // набрати команду в сусідньому вікні.
+        for node in ["/dev/null", "/dev/dri"] {
+            allow(&ruleset, Path::new(node), device)?;
+        }
+        for node in nvidia_nodes() {
+            allow(&ruleset, &node, device)?;
+        }
+        if let (Some(socket), true) = (wayland, resolve != 0) {
+            allow(&ruleset, socket, resolve)?;
+        }
         if relaxed {
             allow(&ruleset, Path::new("/tmp"), write)?;
         }
@@ -81,6 +99,30 @@ impl Sandbox {
     pub(crate) fn as_raw(&self) -> Option<RawFd> {
         self.0.as_ref().map(AsRawFd::as_raw_fd)
     }
+}
+
+/// Сокет композитора, як його шукає libwayland: `WAYLAND_DISPLAY` у `XDG_RUNTIME_DIR` або
+/// абсолютний шлях.
+#[must_use]
+pub fn wayland_socket() -> Option<PathBuf> {
+    let display = std::env::var_os("WAYLAND_DISPLAY")?;
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(PathBuf::new, PathBuf::from);
+    // Абсолютне ім'я `join` лишає як є.
+    Some(base.join(display)).filter(|path| path.is_absolute())
+}
+
+/// Драйвер NVIDIA працює не через `/dev/dri`, а через власні вузли: `nvidia0`, `nvidiactl` тощо.
+fn nvidia_nodes() -> Vec<PathBuf> {
+    let Ok(nodes) = std::fs::read_dir("/dev") else {
+        return Vec::new();
+    };
+    nodes
+        .filter_map(|node| Some(node.ok()?.path()))
+        .filter(|path| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| name.starts_with("nvidia"))
+        })
+        .collect()
 }
 
 /// Версія Landlock у ядрі ОС; `None` — немає чи вимкнено при завантаженні.
@@ -117,10 +159,10 @@ fn create(attr: &RulesetAttr) -> Result<OwnedFd, SpawnError> {
     }
 }
 
-/// Немає такого каталогу — немає й дозволу.
-fn allow(ruleset: &OwnedFd, dir: &Path, rights: u64) -> Result<(), SpawnError> {
-    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let parent = match open(dir, flags, Mode::empty()) {
+/// Дозвіл на файл чи на все в каталозі. Немає такого шляху — немає й дозволу.
+fn allow(ruleset: &OwnedFd, path: &Path, rights: u64) -> Result<(), SpawnError> {
+    let flags = OFlags::PATH | OFlags::CLOEXEC;
+    let parent = match open(path, flags, Mode::empty()) {
         Ok(fd) => fd,
         Err(Errno::NOENT) => return Ok(()),
         Err(e) => return Err(e.into()),
