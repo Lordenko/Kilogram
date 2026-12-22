@@ -493,7 +493,8 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 12] = [
+const TABLES: [&str; 13] = [
+    "tg_inbox",
     "tg_packet",
     "tg_early",
     "tg_secret",
@@ -541,6 +542,7 @@ impl Database {
     /// # Errors
     /// Помилка SQLite; журнал не злився — [`StoreError::Unexpected`].
     pub fn erase_chats(&mut self, space: u32) -> Result<(), StoreError> {
+        self.drop_inbox(space)?;
         let tx = self.conn.transaction()?;
         for table in TABLES {
             tx.execute(&format!("DELETE FROM {table} WHERE space = ?1"), [space])?;

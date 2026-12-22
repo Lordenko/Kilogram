@@ -594,12 +594,12 @@ fn media_key<'a>(keys: &'a KeyringBody<'_>) -> Result<&'a [u8; 32], StoreError> 
 }
 
 /// (початок u32 LE ‖ довжина u32 LE) на екстент.
-fn encode(extents: &[Extent]) -> Vec<u8> {
+pub(crate) fn encode(extents: &[Extent]) -> Vec<u8> {
     let pairs = extents.iter().flat_map(|e| [e.start, e.len]);
     pairs.flat_map(u32::to_le_bytes).collect()
 }
 
-fn decode(bytes: &[u8]) -> Result<Vec<Extent>, StoreError> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Extent>, StoreError> {
     let (chunks, rest) = bytes.as_chunks::<EXTENT_LEN>();
     if chunks.is_empty() || chunks.len() > MAX_EXTENTS || !rest.is_empty() {
         return Err(ContainerError::Damaged.into());
@@ -618,4 +618,4 @@ fn decode(bytes: &[u8]) -> Result<Vec<Extent>, StoreError> {
     clippy::arithmetic_side_effects,
     clippy::cast_possible_truncation
 )]
-mod tests;
+pub(crate) mod tests;

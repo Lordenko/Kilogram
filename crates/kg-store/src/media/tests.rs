@@ -14,7 +14,7 @@ const LANE: u8 = 4;
 /// Стільки ядер має раннер CI; більше впиралось би в ліміт заблокованої пам'яті (8 МіБ).
 const CRASH_WORKERS: usize = 4;
 
-fn arena() -> Arena {
+pub(crate) fn arena() -> Arena {
     Arena::new(256 * 1024).unwrap()
 }
 
@@ -35,7 +35,7 @@ fn session(disk: &Disk, arena: &Arena) -> Session<Disk> {
     Session::new(Container::open(disk.clone(), &SEED, lane(LANE), arena, 16, rng).unwrap())
 }
 
-fn create(disk: &Disk, arena: &Arena) -> (Session<Disk>, VolumeId, Database) {
+pub(crate) fn create(disk: &Disk, arena: &Arena) -> (Session<Disk>, VolumeId, Database) {
     let s = session(disk, arena);
     s.allow_alloc().unwrap();
     let id = s.create_volume(&mk(1), &body(1)).unwrap();
@@ -47,7 +47,7 @@ fn create(disk: &Disk, arena: &Arena) -> (Session<Disk>, VolumeId, Database) {
     (s, id, db)
 }
 
-fn reopen(disk: &Disk, arena: &Arena) -> (Session<Disk>, Database) {
+pub(crate) fn reopen(disk: &Disk, arena: &Arena) -> (Session<Disk>, Database) {
     let s = session(disk, arena);
     let id = s.open_volume(&mk(1), &mut [0; KEYRING_BODY_LEN]).unwrap();
     let opening = s.open_database(id, &key(arena, 7), arena).unwrap();
@@ -55,18 +55,18 @@ fn reopen(disk: &Disk, arena: &Arena) -> (Session<Disk>, Database) {
     (s, opening.finish().unwrap())
 }
 
-fn lock(s: Session<Disk>, db: Database) {
+pub(crate) fn lock(s: Session<Disk>, db: Database) {
     db.close_for_lock().unwrap();
     s.close().unwrap();
 }
 
-fn bytes(seed: u64, len: usize) -> Vec<u8> {
+pub(crate) fn bytes(seed: u64, len: usize) -> Vec<u8> {
     let mut out = vec![0; len];
     Rng(seed).fill(&mut out).unwrap();
     out
 }
 
-fn upload(db: &Database, data: &[u8], arena: &Arena) -> Result<MediaId, StoreError> {
+pub(crate) fn upload(db: &Database, data: &[u8], arena: &Arena) -> Result<MediaId, StoreError> {
     let mut keys = body(1);
     let keys = KeyringBody::parse(&mut keys).unwrap();
     let mut up = db.create_media(data.len() as u64, &keys, &mut OsEntropy, arena)?;
@@ -97,7 +97,7 @@ fn rows(db: &Database) -> i64 {
 }
 
 /// Стирає видалене до кінця, як ядро, коли йому нема чого робити.
-fn erase(db: &Database) {
+pub(crate) fn erase(db: &Database) {
     while db.erase_step().unwrap() > 0 {}
 }
 

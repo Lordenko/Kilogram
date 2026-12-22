@@ -148,6 +148,9 @@ pub(crate) fn open_mounted(
         if version >= crate::media::SINCE {
             media = db.media_extents()?;
         }
+        if version >= crate::inbox::SINCE {
+            media.extend(db.all_inbox_extents()?);
+        }
     }
     db.space()?.claim(&media)?;
     Ok(Opening { db, new: empty })

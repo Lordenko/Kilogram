@@ -177,25 +177,33 @@ impl Chats<'_> {
         Ok((touched, next(self)?))
     }
 
+    /// Де ми в потоці подій; `None` — акаунт ще нічого не чув.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn sync_state(&self) -> Result<Option<SyncState>, StoreError> {
+        let sql = "SELECT pts, qts, date, seq FROM tg_sync WHERE space = ?1";
+        let state = self.conn.query_row(sql, [self.space], |r| {
+            Ok(SyncState {
+                pts: r.get(0)?,
+                qts: r.get(1)?,
+                date: r.get(2)?,
+                seq: r.get(3)?,
+            })
+        });
+        Ok(state.optional()?)
+    }
+
     /// Усе, з чого починає мережа.
     ///
     /// # Errors
     /// Помилка SQLite.
     pub fn snapshot(&self) -> Result<Snapshot, StoreError> {
-        let sync = "SELECT pts, qts, date, seq, listed FROM tg_sync WHERE space = ?1";
-        let sync = self.conn.query_row(sync, [self.space], |r| {
-            let state = SyncState {
-                pts: r.get(0)?,
-                qts: r.get(1)?,
-                date: r.get(2)?,
-                seq: r.get(3)?,
-            };
-            Ok((state, r.get(4)?))
-        });
-        let (state, listed) = sync.optional()?.unzip();
+        let listed = "SELECT listed FROM tg_sync WHERE space = ?1";
+        let listed = self.conn.query_row(listed, [self.space], |r| r.get(0));
         Ok(Snapshot {
-            state,
-            listed: listed.unwrap_or(false),
+            state: self.sync_state()?,
+            listed: listed.optional()?.unwrap_or(false),
             channels: self.all(
                 "SELECT id, pts, behind FROM tg_channel WHERE space = ?1",
                 |r| {

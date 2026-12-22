@@ -123,7 +123,19 @@ impl<D: Device> Io<D> {
         if self.unsynced { self.sync() } else { Ok(()) }
     }
 
-    fn numbers(&mut self, indexes: impl Iterator<Item = u32>) -> Result<Vec<u64>, StoreError> {
+    /// Блок, як він лежить на пристрої.
+    pub(super) fn read_sealed(
+        &self,
+        number: u64,
+        out: &mut [u8; BLOCK_LEN],
+    ) -> Result<(), StoreError> {
+        Ok(self.dev.read_at(offset(number)?, out)?)
+    }
+
+    pub(super) fn numbers(
+        &mut self,
+        indexes: impl Iterator<Item = u32>,
+    ) -> Result<Vec<u64>, StoreError> {
         indexes.map(|index| self.places.number(index)).collect()
     }
 
