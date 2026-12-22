@@ -262,11 +262,15 @@ pub(crate) mod dev {
 
     /// Шлях до рушія дзвінків.
     pub(crate) const CALL: &str = "KG_DEV_CALL";
+    /// Дозвіл на справжню камеру. Без нього збірка розробника її не відкриває: перевірка, що
+    /// схибила на одну кнопку, знімала б людину за комп'ютером (`AUDIT.md` W30).
+    pub(crate) const CAMERA: &str = "KG_DEV_CAMERA";
 
-    pub(crate) const VARIABLES: [&str; 10] = [
+    pub(crate) const VARIABLES: [&str; 11] = [
         DUMPABLE,
         UI,
         CALL,
+        CAMERA,
         STUB,
         FAST,
         BUS,

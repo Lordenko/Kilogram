@@ -52,18 +52,32 @@ impl Peer {
         }
     }
 
-    /// Рівний світлий кадр 640x480, 25 разів на секунду.
+    /// Кадр 640x480, 25 разів на секунду: згори рівний світлий, а внизу — червона, зелена й синя
+    /// смуги, щоб очима було видно кольори й де верх.
     fn film(&mut self) {
-        let (width, height) = (640, 480);
+        const WIDTH: usize = 640;
+        const HEIGHT: usize = 480;
         let picture = Picture {
-            width,
-            height,
+            width: WIDTH as u32,
+            height: HEIGHT as u32,
             turn: 0,
         };
-        let luma = (width * height) as usize;
         let mut frame = picture.head().to_vec();
-        frame.extend(vec![150; luma]);
-        frame.extend(vec![128; luma / 2]);
+        for [first, red, green, blue] in
+            [[150, 81, 145, 41], [128, 90, 54, 240], [128, 240, 34, 110]]
+        {
+            let half = if frame.len() < WIDTH * HEIGHT { 1 } else { 2 };
+            for row in 0..HEIGHT / half {
+                let striped = row * half >= HEIGHT * 3 / 4;
+                frame.extend((0..WIDTH / half).map(|column| {
+                    if striped {
+                        [red, green, blue][column * half * 3 / WIDTH]
+                    } else {
+                        first
+                    }
+                }));
+            }
+        }
         if self.filmed.elapsed() > Duration::from_millis(40) {
             self.filmed = Instant::now();
             self.engine.as_mut().unwrap().film(&frame);
@@ -127,10 +141,12 @@ impl Table {
         }
     }
 
-    /// Переносить усе, що є, в обидва боки.
-    fn turn(&mut self) {
+    /// Переносить усе, що є, в обидва боки. Повертає, що сервер сказав не про дзвінок.
+    fn turn(&mut self) -> Vec<String> {
+        let mut other = Vec::new();
         for line in self.server.said() {
             let Some(asked) = line.strip_prefix("phone ") else {
+                other.push(line);
                 continue;
             };
             let (id, body) = asked.split_once(' ').unwrap();
@@ -168,7 +184,7 @@ impl Table {
                     .say(&format!("{how} {}", hex(&update.to_bytes())));
             }
         }
-        if self.peer.filming {
+        if self.peer.filming && self.peer.engine.is_some() {
             self.peer.film();
         }
         let heard = self.peer.engine.as_mut().map(CallTrial::turn);
@@ -180,6 +196,7 @@ impl Table {
                 _ => {}
             }
         }
+        other
     }
 
     /// Співрозмовник вмикає камеру.
@@ -432,6 +449,18 @@ pub fn talk(base: &Path, engine: &Path) {
     let theirs = table.peer.shown.last().unwrap();
     assert!(theirs.direct && line.contains(") true ["), "{line}");
     assert_eq!(emoji(&line), theirs.emoji.unwrap().concat());
+    // PipeWire тут немає. Динамік зламався ще тоді, коли дзвонило, а процес звуку каже про це раз:
+    // забути не можна ні з відповіддю, ні з наступним натисканням.
+    table.until(&mut session, "call 5 Talking (Broken, Off, false)");
+    session.say("microphone off");
+    table.until(&mut session, "call 5 Talking (Off, Off, false)");
+    session.say("microphone on");
+    table.until(&mut session, "call 5 Talking (Broken, Off, false)");
+    // Камеру людини збірка розробника не відкриває, хоч би хто натиснув кнопку.
+    session.say("camera on");
+    table.until(&mut session, "call 5 Talking (Broken, Broken, false)");
+    session.say("camera off");
+    table.until(&mut session, "call 5 Talking (Broken, Off, false)");
     // Кадр співрозмовника доходить від його рушія через наш до вікна.
     table.film();
     let frame = table.until(&mut session, "frame theirs");
@@ -485,6 +514,53 @@ pub fn talk(base: &Path, engine: &Path) {
     core.ui().expect("locked");
     gone(running[0]);
     let _ = table.peer.engine.take().map(CallTrial::hang_up);
+}
+
+/// Стіл для справжнього вікна (`scripts/live-app.py --calls`): решту команд і відповідей переказує
+/// підставному серверу, а про співрозмовника каже рядком `peer <стадія>`. Мережа — петля й адреси
+/// самого комп'ютера: сервера, через який рушій пішов би назовні, йому не дають.
+#[allow(dead_code)]
+pub fn table(engine: &Path) {
+    let (said, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            let _ = said.send(line);
+        }
+    });
+    let server = Server::start();
+    println!("port {}", server.port());
+    let mut table = Table::new(server, Some(engine.to_owned()));
+    let (mut stage, mut answers) = (None, false);
+    loop {
+        for line in table.turn() {
+            println!("{line}");
+        }
+        let now = table.peer.stage();
+        if now != stage {
+            stage = now;
+            if let Some(stage) = stage {
+                println!("peer {stage:?}");
+            }
+        }
+        if answers && stage == Some(Stage::Incoming) {
+            answers = false;
+            table.peer.calls.answer(Instant::now());
+        }
+        match lines.recv_timeout(Duration::from_millis(2)) {
+            Ok(line) => match line.as_str() {
+                "ring" => table.ring(),
+                "film" => table.film(),
+                "pick up" => {
+                    table.peer.filming = false;
+                    table.peer.next(false);
+                    answers = true;
+                }
+                other => table.server.say(other),
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
 }
 
 fn gone(pid: u32) {

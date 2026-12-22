@@ -161,7 +161,7 @@ impl Phone {
                 Helper::start(
                     camera::ARGUMENT,
                     sandbox,
-                    Vec::new(),
+                    camera::permission(),
                     [
                         (CAMERA_FD, &self.rings.camera),
                         (MIRROR_FD, &self.rings.mirror),

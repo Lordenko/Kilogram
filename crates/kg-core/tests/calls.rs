@@ -50,6 +50,11 @@ mod linux {
         if let Some(code) = name.and_then(|name| pretend(name.to_str()?)) {
             std::process::exit(code);
         }
+        let only = std::env::var("KG_LIVE_ONLY").ok();
+        // Не перевірка, а помічник для `scripts/live-app.py --calls`.
+        if only.as_deref() == Some("table") {
+            return crate::live::calls::table(&engine());
+        }
         if std::env::args().nth(1).as_deref() != Some(INSIDE) {
             let script = root().join("third_party/calls/test/netns.sh");
             let me = std::env::current_exe().unwrap();
@@ -65,7 +70,6 @@ mod linux {
             panic!("no network namespace: {error}");
         }
         // Як і в `tests/live.rs`: без змінної — усе, з нею — одна частина.
-        let only = std::env::var("KG_LIVE_ONLY").ok();
         for (name, part) in PARTS {
             if only.as_deref().is_none_or(|only| only == name) {
                 part();
