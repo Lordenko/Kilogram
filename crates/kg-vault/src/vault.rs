@@ -11,7 +11,7 @@ use kg_crypto::{
 };
 use kg_platform::{HardwareKeyError, PepperKind};
 use kg_secmem::{Arena, SecretArray};
-use kg_store::{Container, ContainerError, Opening, Session, StoreError, VolumeId};
+use kg_store::{Container, ContainerError, Opening, Session, Slit, StoreError, VolumeId};
 
 use crate::throttle::Throttle;
 use crate::unlocked::Profile;
@@ -22,6 +22,7 @@ pub use self::profiles::{Erased, ServerActions};
 pub use self::secrets::SecretKeys;
 pub(crate) use self::secrets::Secrets;
 
+mod inbox;
 mod profiles;
 mod secrets;
 
@@ -59,7 +60,7 @@ fn fits(gib: &u32, free: u64) -> bool {
 }
 
 /// Сховище на диску й усе, що про нього відомо без пароля.
-pub struct Vault<H> {
+pub struct Vault<H: Host> {
     host: H,
     arena: Arena,
     rng: Box<dyn Entropy + Send>,
@@ -70,9 +71,12 @@ pub struct Vault<H> {
     unseen_failures: u32,
     /// Живе, доки відкрито профіль.
     open: Weak<()>,
+    /// Скринька заблокованого профілю. Будь-що, що відкриває чи стирає сховище, спершу забирає
+    /// її: далі на тих самих блоках може лежати вже чуже.
+    slit: Option<Slit<H::Device>>,
 }
 
-impl<H> fmt::Debug for Vault<H> {
+impl<H: Host> fmt::Debug for Vault<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Vault(..)")
     }
@@ -156,6 +160,7 @@ impl<H: Host> Vault<H> {
             unread,
             unseen_failures: 0,
             open: Weak::new(),
+            slit: None,
         };
         // Після перезавантаження затримка починається від цієї миті, а не від наступного запуску.
         if vault.throttle.has_failures() && !vault.throttle.lost() {
@@ -557,7 +562,8 @@ impl<H: Host> Vault<H> {
     }
 
     /// Дві сесії на одному контейнері мають окремі карти вільного й затерли б блоки одна одної.
-    fn must_be_closed(&self) -> Result<(), VaultError> {
+    fn must_be_closed(&mut self) -> Result<(), VaultError> {
+        self.slit = None;
         if self.open.strong_count() == 0 {
             Ok(())
         } else {

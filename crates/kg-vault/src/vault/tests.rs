@@ -649,5 +649,6 @@ fn memory_canary_after_lock() {
     }
 }
 
+mod inbox;
 mod profiles;
 mod secrets;
