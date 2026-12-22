@@ -89,7 +89,10 @@ pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
 #[cfg(target_os = "linux")]
 pub use panic::{send_panic, send_show};
 #[cfg(target_os = "linux")]
-pub use portal::{FileChoice, FileDialog, FileRequest, PortalError, safe_file_name, session_bus};
+pub use portal::{
+    FileChoice, FileDialog, FileRequest, PortalError, answer as portal_answer, safe_file_name,
+    session_bus,
+};
 #[cfg(target_os = "linux")]
 pub use sandbox::{FULL_SANDBOX_ABI, Sandbox, landlock_abi, wayland_socket};
 #[cfg(target_os = "linux")]

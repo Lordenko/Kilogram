@@ -280,8 +280,11 @@ fn judge(m: &Message, owner: &str, handle: &str) -> Option<Result<FileChoice, Po
     Some(answer(&m.body))
 }
 
-/// Тіло `Response`: код і словник результатів.
-fn answer(body: &[Value]) -> Result<FileChoice, PortalError> {
+/// Тіло `Response`: код і словник результатів. Відкрите заради фазингу (ціль `portal_answer`).
+///
+/// # Errors
+/// [`PortalError::BadAnswer`] — не один локальний файл.
+pub fn answer(body: &[Value]) -> Result<FileChoice, PortalError> {
     let [Value::U32(code), Value::Array(_, results)] = body else {
         return Err(PortalError::BadAnswer);
     };

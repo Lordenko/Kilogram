@@ -74,6 +74,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "portal_answer"
+path = "fuzz_targets/portal_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "wayland_events"
 path = "fuzz_targets/wayland_events.rs"
 test = false
