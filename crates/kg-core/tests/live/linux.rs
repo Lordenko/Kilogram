@@ -1,6 +1,8 @@
 #[path = "../../../kg-platform-linux/tests/support/bus.rs"]
 mod bus;
+pub mod calls;
 mod chats;
+pub mod exchange;
 #[path = "../../../kg-platform-linux/tests/support/fake_logind.rs"]
 mod fake_logind;
 #[path = "../../../kg-platform-linux/tests/support/fake_portal.rs"]
@@ -259,7 +261,7 @@ impl Stub {
             let line = self.line(LIMIT);
             let (first, rest) = line.split_once(' ').unwrap_or((&line, ""));
             // Приходять, коли схочуть.
-            if ["progress", "status", "link", "login"].contains(&first) && word != first {
+            if ["progress", "status", "link", "login", "direct"].contains(&first) && word != first {
                 continue;
             }
             assert_eq!(first, word, "{line}");
@@ -354,7 +356,7 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 10] = [
+    let scenarios: [(&str, Scenario); 11] = [
         ("session", session),
         ("duress", duress),
         ("leftover", leftover),
@@ -365,6 +367,7 @@ pub fn main() {
         ("triggers", triggers),
         ("chats", chats::run),
         ("files", files::run),
+        ("calls", calls::run),
     ];
     // Один сценарій — поки його правиш: `KG_LIVE_ONLY=chats`.
     let only = std::env::var("KG_LIVE_ONLY").ok();
@@ -384,7 +387,7 @@ pub fn main() {
         })
     });
     let passed = running.map(|thread| thread.join().unwrap());
-    assert_eq!(passed, [true; 10]);
+    assert_eq!(passed, [true; 11]);
 }
 
 /// Сховище з паролем-примусом і без резервного профілю.

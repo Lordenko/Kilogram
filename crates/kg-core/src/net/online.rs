@@ -5,15 +5,17 @@ use std::time::{Duration, SystemTime};
 
 use grammers_crypto::AuthKey;
 use grammers_mtsender::RpcError;
-use grammers_tl_types::functions;
+use grammers_tl_types::{enums, functions};
 use kg_crypto::wipe_call_stack;
 use kg_ipc::{Link as State, LoginRefusal};
 use tokio::sync::mpsc;
+use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
+use super::calls::Wire;
 use super::files::Home;
 use super::keys::{Reserve, Temporary, server_now};
-use super::link::{CallError, Link, spare_key};
+use super::link::{ANSWER, CallError, Link, spare_key};
 use super::sync::{Pauses, Sync, Work};
 use super::{Account, Context, Dc, FAREWELL, Follow, News};
 
@@ -32,6 +34,9 @@ const SLEPT: Duration = Duration::from_secs(15);
 
 /// Роботи від людини і номер синхронізації, якій вони призначені.
 pub(super) type Works = mpsc::Receiver<(u32, Box<Work>)>;
+
+/// Скільки секунд дзвонить той, хто дзвонить.
+const RINGS: i32 = 90;
 
 /// Скільки з'єднань витратити на прощання: перше могло обірватись непомітно, друге — на ньому ж.
 const FAREWELLS: u32 = 3;
@@ -280,7 +285,7 @@ impl Online {
     }
 
     /// Один крок. Обірвати можна будь-де: незакінчене почнеться спочатку.
-    pub(super) async fn turn(&mut self, works: &mut Works) -> Turn {
+    pub(super) async fn turn(&mut self, works: &mut Works, wire: &mut Wire) -> Turn {
         if let Some(by) = self.leave_by {
             let left = timeout_at(by, self.leave(true, false)).await == Ok(true);
             self.leave_by = None;
@@ -334,7 +339,7 @@ impl Online {
         let result = if self.goodbye {
             self.say_goodbye().await
         } else {
-            self.follow_chats(works, tick).await
+            self.follow_chats(works, wire, tick).await
         };
         self.tell_chats();
         match result {
@@ -357,9 +362,14 @@ impl Online {
         }
     }
 
-    /// Один запит чатів чи чекання, доки щось прийде. Обірвати можна будь-де: запит лишається в
-    /// черзі, доки на нього не відповіли.
-    async fn follow_chats(&mut self, works: &mut Works, tick: Duration) -> Result<(), CallError> {
+    /// Один запит чатів чи чекання, доки щось прийде; запити дзвінка йдуть поруч. Обірвати можна
+    /// будь-де: запит лишається в черзі, доки на нього не відповіли.
+    async fn follow_chats(
+        &mut self,
+        works: &mut Works,
+        wire: &mut Wire,
+        tick: Duration,
+    ) -> Result<(), CallError> {
         while let Ok(work) = works.try_recv() {
             self.take(work);
         }
@@ -367,11 +377,14 @@ impl Online {
             return Ok(());
         };
         let Some(sync) = &mut self.sync else {
-            // Заблоковано: з'єднання живе, а прочитане нікуди не йде.
+            // Заблоковано: з'єднання живе, а з прочитаного йдуть далі лише дзвінки.
+            wire.post(link, None);
             tokio::select! {
-                heard = link.listen() => heard.map(drop)?,
+                stepped = link.step() => stepped?,
+                () = wire.asked() => {}
                 () = sleep(tick) => {}
             }
+            wire.take(link);
             return Ok(());
         };
         let Some((ask, body)) = sync.next() else {
@@ -381,25 +394,46 @@ impl Online {
             }
             let tick = later(tick);
             let until = Instant::from_std(sync.deadline()).min(tick);
+            wire.post(link, Some(sync));
             tokio::select! {
-                heard = link.listen() => sync.heard(heard?),
+                stepped = link.step() => stepped?,
+                () = wire.asked() => {}
                 Some((epoch, work)) = works.recv() => sync.take(epoch, *work),
                 () = sleep_until(until) => {}
             }
+            sync.heard(wire.take(link));
             return Ok(());
         };
-        let answer = {
-            let answer = link.send(body);
-            tokio::pin!(answer);
-            loop {
-                tokio::select! {
-                    answer = &mut answer => break answer,
-                    Some((epoch, work)) = works.recv() => sync.take(epoch, *work),
+        let mut updates = Vec::new();
+        let answer = match link.post(body) {
+            Ok(mut answer) => {
+                let limit = later(ANSWER);
+                loop {
+                    wire.post(link, Some(sync));
+                    let stepped = tokio::select! {
+                        stepped = link.step() => stepped,
+                        () = wire.asked() => Ok(()),
+                        Some((epoch, work)) = works.recv() => {
+                            sync.take(epoch, *work);
+                            Ok(())
+                        }
+                        () = sleep_until(limit) => Err(CallError::Lost),
+                    };
+                    updates.extend(wire.take(link));
+                    if let Err(error) = stepped {
+                        break Err(error);
+                    }
+                    match answer.try_recv() {
+                        Ok(answer) => break answer.map_err(CallError::from),
+                        Err(TryRecvError::Empty) => {}
+                        Err(TryRecvError::Closed) => break Err(CallError::Lost),
+                    }
                 }
             }
+            Err(error) => Err(error),
         };
         // Оновлення — першими: у них уже номер щойно надісланого.
-        sync.heard(link.take_updates());
+        sync.heard(updates);
         match answer {
             Ok(body) => sync.answered(ask, Ok(body)),
             Err(error) if error.is_logged_out() => return Err(error),
@@ -409,6 +443,17 @@ impl Online {
                 return Err(error);
             }
         }
+        // Поки нас не було, могли подзвонити; хто дзвонив давно, той уже поклав слухавку.
+        let now = server_now(self.offset);
+        let mut rings = sync.take_rings();
+        rings.retain(|ring| match ring {
+            enums::Update::PhoneCall(u) => match &u.phone_call {
+                enums::PhoneCall::Requested(call) => now.saturating_sub(call.date) < RINGS,
+                _ => true,
+            },
+            _ => true,
+        });
+        wire.hear(&rings);
         Ok(())
     }
 

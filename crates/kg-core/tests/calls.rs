@@ -10,6 +10,12 @@
     clippy::print_stdout
 )]
 
+/// Ядро з підставним сервером і заглушкою UI — ті самі, що в `tests/live.rs`.
+#[cfg(target_os = "linux")]
+#[path = "live/linux.rs"]
+#[allow(dead_code)]
+mod live;
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::collections::VecDeque;
@@ -22,14 +28,14 @@ mod linux {
 
     use grammers_tl_types as tl;
     use kg_calls::engine::{Link, Start};
-    use kg_calls::machine::{Ask, Calls, Do, Peer, Shown, Stage};
+    use kg_calls::machine::{Ask, Calls, Do, Shown, Stage};
     use kg_core::{CallTrial, TrialHeard};
     use kg_crypto::OsEntropy;
     use kg_platform_linux::{Picture, RingKind, SOUND_SLOT, enter_child};
     use kg_secmem::Arena;
-    use tl::enums::PhoneCall;
-    use tl::functions::{messages, phone};
-    use tl::{Deserializable, Identifiable, Serializable};
+    use tl::enums::{PhoneCall, Update};
+
+    use crate::live::exchange::Exchange;
 
     const INSIDE: &str = "--inside";
     const CALL: (i64, i64) = (77, 88);
@@ -54,6 +60,7 @@ mod linux {
                 .arg(me)
                 .arg(INSIDE)
                 .env("XDG_RUNTIME_DIR", session)
+                .env("KG_OWN_DIR", env!("CARGO_TARGET_TMPDIR"))
                 .exec();
             panic!("no network namespace: {error}");
         }
@@ -67,9 +74,10 @@ mod linux {
         }
     }
 
-    /// Дзвінок між двома рушіями; рушії-самозванці; звук через PipeWire.
-    const PARTS: [(&str, fn()); 3] = [
+    /// Дзвінок між двома рушіями; ціле ядро з рушієм; рушії-самозванці; звук через PipeWire.
+    const PARTS: [(&str, fn()); 4] = [
         ("engines", call),
+        ("core", core),
         ("pretenders", broken_engines),
         ("sound", sound_card),
     ];
@@ -131,8 +139,8 @@ mod linux {
         }
 
         fn update(&mut self, call: PhoneCall) {
-            self.calls
-                .update(call, |_| true, &self.arena, Instant::now());
+            self.calls.update(call, &self.arena, Instant::now());
+            self.calls.known(CALLER, true);
         }
 
         fn stage(&self) -> Stage {
@@ -162,104 +170,36 @@ mod linux {
         }
     }
 
-    fn protocol() -> tl::enums::PhoneCallProtocol {
-        tl::types::PhoneCallProtocol {
-            udp_p2p: true,
-            udp_reflector: true,
-            min_layer: 65,
-            max_layer: 92,
-            library_versions: vec!["11.0.0".to_owned()],
-        }
-        .into()
-    }
-
     /// Сервер: відповідає `who` і переказує `other`.
     fn serve(who: &mut Side, other: &mut Side) {
+        const EXCHANGE: Exchange = Exchange {
+            id: CALL,
+            caller: CALLER,
+            callee: CALLEE,
+        };
         while let Some((ask, body)) = who.asked.pop_front() {
-            let (id, rest) = body.split_first_chunk::<4>().unwrap();
-            let id = u32::from_le_bytes(*id);
-            let mut reply = |body: &[u8]| {
-                let now = Instant::now();
-                who.calls
-                    .answered(ask, body, &who.arena, &mut OsEntropy, now);
-            };
-            let call = |call: PhoneCall| {
-                let users = Vec::new();
-                let phone_call = call;
-                tl::enums::phone::PhoneCall::Call(tl::types::phone::PhoneCall { phone_call, users })
-                    .to_bytes()
-            };
-            let waiting = || {
-                PhoneCall::Waiting(tl::types::PhoneCallWaiting {
-                    video: true,
-                    id: CALL.0,
-                    access_hash: CALL.1,
-                    date: 0,
-                    admin_id: CALLER,
-                    participant_id: CALLEE,
-                    protocol: protocol(),
-                    receive_date: Some(1),
-                })
-            };
-            if id == messages::GetDhConfig::CONSTRUCTOR_ID {
-                let config = tl::types::messages::DhConfig {
-                    g: 3,
-                    p: grammers_crypto::dh::TELEGRAM_PRIME.to_vec(),
-                    version: 3,
-                    random: vec![7; 256],
-                };
-                reply(&tl::enums::messages::DhConfig::Config(config).to_bytes());
-            } else if id == phone::RequestCall::CONSTRUCTOR_ID {
-                let request = phone::RequestCall::from_bytes(rest).unwrap();
-                reply(&call(waiting()));
-                other.update(PhoneCall::Requested(tl::types::PhoneCallRequested {
-                    video: request.video,
-                    id: CALL.0,
-                    access_hash: CALL.1,
-                    date: 0,
-                    admin_id: CALLER,
-                    participant_id: CALLEE,
-                    g_a_hash: request.g_a_hash,
-                    protocol: protocol(),
-                }));
-            } else if id == phone::AcceptCall::CONSTRUCTOR_ID {
-                let request = phone::AcceptCall::from_bytes(rest).unwrap();
-                reply(&call(waiting()));
-                other.update(PhoneCall::Accepted(tl::types::PhoneCallAccepted {
-                    video: true,
-                    id: CALL.0,
-                    access_hash: CALL.1,
-                    date: 0,
-                    admin_id: CALLER,
-                    participant_id: CALLEE,
-                    g_b: request.g_b,
-                    protocol: protocol(),
-                }));
-            } else if id == phone::ConfirmCall::CONSTRUCTOR_ID {
-                let request = phone::ConfirmCall::from_bytes(rest).unwrap();
-                let ready = PhoneCall::Call(tl::types::PhoneCall {
-                    p2p_allowed: true,
-                    video: true,
-                    conference_supported: false,
-                    id: CALL.0,
-                    access_hash: CALL.1,
-                    date: 0,
-                    admin_id: CALLER,
-                    participant_id: CALLEE,
-                    g_a_or_b: request.g_a,
-                    key_fingerprint: request.key_fingerprint,
-                    protocol: protocol(),
-                    connections: Vec::new(),
-                    start_date: 0,
-                    custom_parameters: None,
-                });
-                reply(&call(ready.clone()));
-                other.update(ready);
-            } else if id == phone::SendSignalingData::CONSTRUCTOR_ID {
-                let request = phone::SendSignalingData::from_bytes(rest).unwrap();
-                other.calls.signal(CALL.0, request.data);
+            let (answer, update) = EXCHANGE.answer(&body).unwrap();
+            let now = Instant::now();
+            who.calls
+                .answered(ask, &answer, &who.arena, &mut OsEntropy, now);
+            match update {
+                Some(Update::PhoneCall(u)) => other.update(u.phone_call),
+                Some(Update::PhoneCallSignalingData(u)) => {
+                    other.calls.signal(u.phone_call_id, u.data);
+                }
+                _ => {}
             }
         }
+    }
+
+    /// Ціле ядро: сховище, мережа, заглушка UI — і справжній рушій, запущений ним самим.
+    fn core() {
+        let base = format!("calls-core-{}", std::process::id());
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(base);
+        std::fs::create_dir_all(&base).unwrap();
+        let talked = std::panic::catch_unwind(|| crate::live::calls::talk(&base, &engine()));
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(talked.is_ok());
     }
 
     /// Меандр 500 Гц уривками: рівний тон шумозаглушувач прибрав би.
@@ -277,12 +217,9 @@ mod linux {
     fn call() {
         let engine = &engine();
         let (mut a, mut b) = (Side::new(), Side::new());
-        let peer = Peer {
-            user: CALLEE,
-            contact: true,
-        };
         let to = tl::enums::InputUser::UserSelf;
-        assert!(a.calls.dial(to, peer, true, Instant::now()));
+        assert!(a.calls.dial(to, CALLEE, true, Instant::now()));
+        a.calls.known(CALLEE, true);
         let picture = Picture {
             width: 640,
             height: 480,
@@ -624,12 +561,8 @@ context.objects = [
     /// Ключ і сервери без жодного рушія.
     fn key() -> Box<Start> {
         let (mut a, mut b) = (Side::new(), Side::new());
-        let peer = Peer {
-            user: CALLEE,
-            contact: true,
-        };
-        a.calls
-            .dial(tl::enums::InputUser::UserSelf, peer, false, Instant::now());
+        let to = tl::enums::InputUser::UserSelf;
+        assert!(a.calls.dial(to, CALLEE, false, Instant::now()));
         for _ in 0..20 {
             for side in [&mut a, &mut b] {
                 while let Some(what) = side.calls.pop() {

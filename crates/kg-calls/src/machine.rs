@@ -66,6 +66,15 @@ pub struct Peer {
     pub contact: bool,
 }
 
+impl Peer {
+    const fn stranger(user: i64) -> Self {
+        Self {
+            user,
+            contact: false,
+        }
+    }
+}
+
 /// Чому дзвінка вже немає.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
@@ -165,6 +174,8 @@ pub struct Calls {
     direct: bool,
     number: u32,
     call: Option<Call>,
+    /// Останній дзвінок, якого вже немає: запізніле «дзвонять» не мусить почати його знову.
+    over: Option<i64>,
     todo: VecDeque<Do>,
 }
 
@@ -176,6 +187,7 @@ impl Calls {
             direct,
             number: 0,
             call: None,
+            over: None,
             todo: VecDeque::new(),
         }
     }
@@ -198,19 +210,21 @@ impl Calls {
         self.call.as_ref()?.until
     }
 
+    /// Чи є співрозмовник у контактах. Доки цього не сказано, він чужий: з'єднання — лише через
+    /// реле.
+    pub fn known(&mut self, user: i64, contact: bool) {
+        if let Some(call) = self.call.as_mut().filter(|call| call.peer.user == user) {
+            call.peer.contact = contact;
+        }
+    }
+
     /// Людина дзвонить. `false` — вже є дзвінок.
-    pub fn dial(
-        &mut self,
-        to: tl::enums::InputUser,
-        peer: Peer,
-        video: bool,
-        now: Instant,
-    ) -> bool {
+    pub fn dial(&mut self, to: tl::enums::InputUser, user: i64, video: bool, now: Instant) -> bool {
         if self.call.is_some() {
             return false;
         }
         self.begin(Call {
-            peer,
+            peer: Peer::stranger(user),
             outgoing: true,
             video,
             id: None,
@@ -261,6 +275,7 @@ impl Calls {
     /// Дзвінка більше не буде, і сказати про це нема коли: суворе блокування.
     pub fn forget(&mut self) {
         self.call = None;
+        self.over = None;
         self.todo.clear();
     }
 
@@ -287,20 +302,10 @@ impl Calls {
         }
     }
 
-    /// Оновлення `updatePhoneCall`. `contact` — чи в контактах той, хто дзвонить.
-    pub fn update(
-        &mut self,
-        update: PhoneCall,
-        contact: impl FnOnce(i64) -> bool,
-        arena: &Arena,
-        now: Instant,
-    ) {
+    /// Оновлення `updatePhoneCall`.
+    pub fn update(&mut self, update: PhoneCall, arena: &Arena, now: Instant) {
         if let PhoneCall::Requested(asked) = update {
-            let peer = Peer {
-                user: asked.admin_id,
-                contact: contact(asked.admin_id),
-            };
-            return self.incoming(asked, peer, now);
+            return self.incoming(asked, now);
         }
         match self.call.as_mut().map(|call| call.id) {
             Some(Some((id, _))) if id == update.id() => self.step(update, arena, now),
@@ -442,7 +447,10 @@ impl Calls {
         self.finish(end, known.then_some(Reason::Disconnect), now);
     }
 
-    fn incoming(&mut self, asked: tl::types::PhoneCallRequested, peer: Peer, now: Instant) {
+    fn incoming(&mut self, asked: tl::types::PhoneCallRequested, now: Instant) {
+        if self.over == Some(asked.id) {
+            return;
+        }
         let id = (asked.id, asked.access_hash);
         if let Some(call) = &self.call {
             if call.id.is_none_or(|(ours, _)| ours != asked.id) {
@@ -451,7 +459,7 @@ impl Calls {
             return;
         }
         self.begin(Call {
-            peer,
+            peer: Peer::stranger(asked.admin_id),
             outgoing: false,
             video: asked.video,
             id: Some(id),
@@ -698,6 +706,7 @@ impl Calls {
             let seconds = talked.map_or(0, |talked| i32::try_from(talked.as_secs()).unwrap_or(0));
             self.discard(id, reason, seconds, call.video);
         }
+        self.over = call.id.map(|(id, _)| id);
         call.stage = Stage::Ended(end);
         self.todo.push_back(Do::Show(call.shown()));
         // Відповіді на його запити вже чужі.
@@ -732,6 +741,11 @@ impl Calls {
 
     fn ask(&mut self, ask: Ask, request: &impl Serializable) {
         self.todo.push_back(Do::Ask(ask, request.to_bytes()));
+    }
+
+    /// Сказати про дзвінок ще раз: тому, хто щойно відкрив профіль.
+    pub fn show_again(&mut self) {
+        self.show();
     }
 
     fn show(&mut self) {

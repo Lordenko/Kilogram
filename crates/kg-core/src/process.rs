@@ -165,6 +165,7 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
     let keys = Arena::new(net::ARENA).map_err(Fatal::Memory)?;
     let data = DataDir::open().map_err(Fatal::Data)?;
     let ui = ui_program()?;
+    let engine = call_program()?;
     let status = Status {
         replaceable: [install_status(), bundle_install_status(&ui)]
             .iter()
@@ -184,6 +185,7 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
         keys,
         vault,
         program: ui,
+        engine,
         status,
         left,
     };
@@ -222,6 +224,17 @@ fn ui_program() -> Result<PathBuf, Fatal> {
     Ok(me.parent().unwrap_or(Path::new("/")).join("ui/kilogram-ui"))
 }
 
+/// Рушій дзвінків — так само поруч, зі своєю бібліотекою.
+fn call_program() -> Result<PathBuf, Fatal> {
+    #[cfg(feature = "dev")]
+    if let Some(path) = std::env::var_os(dev::CALL) {
+        return Ok(path.into());
+    }
+    let me = std::env::current_exe()?;
+    let here = me.parent().unwrap_or(Path::new("/"));
+    Ok(here.join("call/kilogram-call"))
+}
+
 /// Послаблення для розробки. Усі імена починаються однаково: за цим `tests/release.rs` бачить,
 /// що в релізний бінарник вони не потрапили.
 #[cfg(feature = "dev")]
@@ -247,9 +260,13 @@ pub(crate) mod dev {
     /// Сокет шини з підставним порталом замість сесійної.
     pub(crate) const SESSION_BUS: &str = "KG_DEV_SESSION_BUS";
 
-    pub(crate) const VARIABLES: [&str; 9] = [
+    /// Шлях до рушія дзвінків.
+    pub(crate) const CALL: &str = "KG_DEV_CALL";
+
+    pub(crate) const VARIABLES: [&str; 10] = [
         DUMPABLE,
         UI,
+        CALL,
         STUB,
         FAST,
         BUS,

@@ -10,8 +10,8 @@ use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
 use kg_ipc::{
-    BUILD, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message, Receiver, Status, Step, ToCore,
-    ToUi,
+    BUILD, CallAsk, CallNews, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message, Receiver,
+    Status, Step, ToCore, ToUi,
 };
 use kg_platform_linux::enter_child;
 
@@ -105,7 +105,10 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
                 continue;
             }
             "crash" => return Err(io::ErrorKind::Other.into()),
-            _ => continue,
+            _ => match call_command(command, rest) {
+                Some(message) => message,
+                None => continue,
+            },
         };
         core.write_all(&message.frame().map_err(io::Error::other)?)?;
     }
@@ -175,6 +178,41 @@ fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io
         } => writeln!(told, "picked {size} {picture} {name}"),
         FileNews::NotPicked(why) => writeln!(told, "not-picked {why:?}"),
     }
+}
+
+fn tell_call(told: &mut UnixStream, news: CallNews) -> io::Result<()> {
+    match news {
+        CallNews::Shown(call) => {
+            let (chat, stage, direct) = (call.chat, call.stage, call.direct);
+            let gear = (call.microphone, call.camera);
+            let theirs = (call.their_microphone, call.their_camera);
+            let emoji = call.emoji.concat();
+            let name = call.name;
+            writeln!(
+                told,
+                "call {chat} {stage:?} {gear:?} {theirs:?} {direct} [{emoji}] {name}"
+            )
+        }
+        CallNews::Covered(covered) => writeln!(told, "covered {covered:?}"),
+        CallNews::Settings { direct } => writeln!(told, "direct {direct}"),
+    }
+}
+
+/// Команда дзвінка: слово і, може, число чи `on`.
+fn call_command(command: &str, rest: &str) -> Option<ToCore<'static>> {
+    let on = rest == "on";
+    Some(ToCore::Call(match command {
+        "dial" => CallAsk::Dial {
+            chat: rest.parse().unwrap_or(0),
+            video: false,
+        },
+        "answer" => CallAsk::Answer { video: false },
+        "hang-up" => CallAsk::HangUp,
+        "microphone" => CallAsk::Microphone(on),
+        "camera" => CallAsk::Camera(on),
+        "direct" => CallAsk::Direct(on),
+        _ => return None,
+    }))
 }
 
 /// Команда чату: до двох чисел, далі текст.
@@ -307,6 +345,7 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
             )?,
             ToUi::Status(status) => warnings(told, status)?,
             ToUi::File(news) => tell_file(told, news, &mut picture)?,
+            ToUi::Call(news) => tell_call(told, news)?,
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }

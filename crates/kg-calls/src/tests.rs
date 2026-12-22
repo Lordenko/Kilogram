@@ -63,8 +63,8 @@ impl Phone {
 
     fn dial(&mut self, contact: bool) {
         let to = tl::enums::InputUser::UserSelf;
-        let user = CALLEE;
-        assert!(self.calls.dial(to, Peer { user, contact }, false, self.now));
+        assert!(self.calls.dial(to, CALLEE, false, self.now));
+        self.calls.known(CALLEE, contact);
         self.run();
     }
 
@@ -96,7 +96,8 @@ impl Phone {
     }
 
     fn update(&mut self, call: PhoneCall) {
-        self.calls.update(call, |_| true, &self.arena, self.now);
+        self.calls.update(call, &self.arena, self.now);
+        self.calls.known(CALLER, true);
         self.run();
     }
 
@@ -409,12 +410,8 @@ fn a_second_call_hears_busy() {
     let (_, bye) = a.request::<phone::DiscardCall>();
     let tl::enums::InputPhoneCall::Call(peer) = bye.peer;
     assert_eq!((peer.id, bye.reason), (CALL.0 + 1, Reason::Busy));
-    let peer = Peer {
-        user: 1,
-        contact: true,
-    };
     let to = tl::enums::InputUser::UserSelf;
-    assert!(!a.calls.dial(to, peer, false, a.now));
+    assert!(!a.calls.dial(to, CALLEE, false, a.now));
     assert_eq!(a.stage(), Stage::Connecting);
 }
 
@@ -601,4 +598,20 @@ fn a_broken_engine_is_noticed() {
     assert_eq!(order(Order::Microphone(false)), frame(4, &[0]));
     assert_eq!(order(Order::Signal(&[7])), frame(2, &[7]));
     assert!(Order::Filter(&[0; 64 * 1024 + 1]).frame().is_none());
+}
+
+/// Оновлення, що запізнилось чи прийшло двічі: дзвінка вже немає, і вдруге він не дзвонить.
+#[test]
+fn a_call_that_is_over_never_rings_again() {
+    let mut b = Phone::new();
+    b.update(requested(CALL.0, vec![9; 32]));
+    b.calls.hang_up(b.now);
+    b.run();
+    assert_eq!(b.stage(), Stage::Ended(End::HungUp));
+    let shown = b.shown.len();
+    b.update(requested(CALL.0, vec![9; 32]));
+    assert_eq!(b.shown.len(), shown);
+    // А новий — дзвонить.
+    b.update(requested(CALL.0 + 1, vec![9; 32]));
+    assert_eq!(b.stage(), Stage::Incoming);
 }

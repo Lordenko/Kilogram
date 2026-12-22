@@ -24,6 +24,8 @@
 #[cfg(target_os = "linux")]
 mod account;
 #[cfg(target_os = "linux")]
+mod call;
+#[cfg(target_os = "linux")]
 mod chats;
 #[cfg(target_os = "linux")]
 mod daemon;

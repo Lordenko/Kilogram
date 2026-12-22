@@ -12,6 +12,7 @@ use grammers_mtsender::{InvocationError, ReadError, RpcError, Sender, ServerAddr
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types::{Deserializable, LAYER, RemoteCall, functions};
 use kg_crypto::wipe_call_stack;
+use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::timeout;
 
@@ -21,7 +22,10 @@ use super::{Api, Context, Dc};
 /// Скільки чекати на з'єднання TCP.
 const DIAL: Duration = Duration::from_secs(8);
 /// Скільки чекати на відповідь.
-const ANSWER: Duration = Duration::from_secs(20);
+pub(super) const ANSWER: Duration = Duration::from_secs(20);
+
+/// Відповідь на [`Link::post`]. Прийде, доки хтось викликає [`Link::step`].
+pub(super) type Answer = oneshot::Receiver<Result<Vec<u8>, InvocationError>>;
 
 /// Чому запит не вдався.
 pub(super) enum CallError {
@@ -383,14 +387,18 @@ impl Link {
         self.sender.forget_requests();
     }
 
-    /// Тримає з'єднання живим і повертає оновлення, щойно вони прийдуть. Обірвати можна будь-де.
-    pub(super) async fn listen(&mut self) -> Result<Vec<UpdatesLike>, CallError> {
-        loop {
-            if !self.updates.is_empty() {
-                return Ok(self.take_updates());
-            }
+    /// Кладе запит у чергу, не чекаючи на відповідь.
+    pub(super) fn post(&mut self, body: Vec<u8>) -> Result<Answer, CallError> {
+        Ok(self.sender.enqueue(body)?)
+    }
+
+    /// Тримає з'єднання живим, доки щось станеться; оновлення — у [`Self::take_updates`]. Обірвати
+    /// можна будь-де.
+    pub(super) async fn step(&mut self) -> Result<(), CallError> {
+        if self.updates.is_empty() {
             self.updates = self.sender.step().await?;
         }
+        Ok(())
     }
 }
 
