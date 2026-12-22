@@ -711,6 +711,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kg-calls"
+version = "0.1.0"
+dependencies = [
+ "grammers-crypto",
+ "grammers-tl-types",
+ "kg-crypto",
+ "kg-e2e",
+ "kg-secmem",
+]
+
+[[package]]
 name = "kg-core"
 version = "0.1.0"
 dependencies = [
