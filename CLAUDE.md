@@ -114,6 +114,7 @@
 | 13 | Runner Linux: захист — до GTK, послаблення — лише `KG_DEV_BUILD` | `app/flutter` |
 | 14 | Екран — від ядра, пароль — лише `PasswordField` | `app/flutter` |
 | 15 | Дані сервера — помилка, а не паніка; ключ не копіюється | `protocol/grammers` |
+| 16 | Джерела — патчами, syscalls — з фільтра | `calls/engine` |
 
 ## Пастки
 
