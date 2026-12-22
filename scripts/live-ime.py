@@ -10,6 +10,7 @@ preedit, вікно підказок, commit. Збірка — та сама, щ
 fcitx5 бачить лише вкладений композитор: своя шина D-Bus без автозапуску служб, налаштування й
 словники — у каталозі з аргументу. `cloudpinyin` вимкнено: він шле введене в мережу.
 """
+import argparse
 import importlib.util
 import os
 import pathlib
@@ -52,8 +53,10 @@ BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration
 
 
 class InputMethod:
+    """Кожен запуск — новий процес із тими самими файлами: словник fcitx5 пише, лише коли виходить."""
+
     def __init__(self, base, desktop):
-        self.home = base / "fcitx"
+        self.base, self.home, self.process = base, base / "fcitx", None
         settings = self.home / "config/fcitx5"
         settings.mkdir(parents=True)
         (settings / "profile").write_text(PROFILE)
@@ -62,9 +65,11 @@ class InputMethod:
         self.env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "XDG_RUNTIME_DIR") if k in os.environ}
         self.env |= {"WAYLAND_DISPLAY": desktop.display}
         self.env |= {f"XDG_{kind.upper()}_HOME": str(self.home / kind) for kind in ("config", "data", "cache")}
-        log = open(base / "fcitx.log", "wb")
+
+    def start(self):
+        log = open(self.base / "fcitx.log", "ab")
         self.process = subprocess.Popen(
-            ["dbus-run-session", f"--config-file={base}/bus.conf", "--", "fcitx5",
+            ["dbus-run-session", f"--config-file={self.base}/bus.conf", "--", "fcitx5",
              "--disable=cloudpinyin,xcb,xim,notifications,ibusfrontend,fcitx4frontend"],
             env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         time.sleep(2)
@@ -75,25 +80,86 @@ class InputMethod:
         time.sleep(0.4)
 
     def stop(self):
-        """Чекає на всю групу, а не лише на `dbus-run-session`: fcitx5 пише словники, коли виходить."""
-        os.killpg(self.process.pid, signal.SIGTERM)
-        self.process.wait(10)
+        """Чекає на всю групу, а не лише на `dbus-run-session`. Віддає словник, яким він став."""
+        if self.process:
+            process, self.process = self.process, None
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(10)
 
-        def gone():
-            try:
-                os.killpg(self.process.pid, 0)
-            except ProcessLookupError:
-                return True
-        live.wait("вихід fcitx5", gone)
+            def gone():
+                try:
+                    os.killpg(process.pid, 0)
+                except ProcessLookupError:
+                    return True
+            live.wait("вихід fcitx5", gone)
+        words = self.home / "data/fcitx5/pinyin/user.history"
+        return words.read_bytes() if words.exists() else b""
 
-    def remembered(self, *words):
-        """Файли fcitx5, де є хоч одне зі слів. Кликати після `stop`."""
-        return [str(p.relative_to(self.home)) for p in self.home.rglob("*")
-                if p.is_file() and any(w.encode() in p.read_bytes() for w in words)]
+
+def check(base, desktop, method):
+    def log():
+        return (base / "log.txt").read_text(errors="replace")
+
+    def told(event, since=0):
+        return re.findall(rf"{event}\((.*?)\)", log()[since:])
+
+    def password(what, *focus):
+        """Набирає пароль у полі, до якого ведуть клавіші [focus]."""
+        for keys in focus:
+            method.wtype(*keys)
+        method.wtype("-d", "40", PASSWORD)
+        assert told("set_content_type")[-1] == SECRET_FIELD, f"{what}: поле пароля без захисту"
+
+    # Словник порівнюється цілком: піньїнь пише не літери, а ієрогліфи з кодами складів, та ще й
+    # стиснуті, тож пошук самого пароля нічого не знайшов би й після витоку.
+    method.start()
+    untouched = method.stop()
+
+    method.start()
+    app = live.App(base, desktop, False, KG_DEV_UI=str(base / "ui.sh"))
+    try:
+        app.next_window()
+        password("створення")
+        password("підтвердження", ["-k", "Tab"], ["-k", "Tab"], ["-k", "space"],
+                 ["-M", "shift", "-k", "Tab", "-m", "shift"])
+        app.shot("1-password")
+        method.wtype("-k", "Return")
+        app.next_window(40)
+        method.wtype("-k", "Tab")
+        method.wtype("-k", "Return")
+        app.next_window()
+        password("розблокування")
+        app.shot("2-unlock")
+        method.wtype("-k", "Return")
+        app.next_window()
+        assert not told("preedit_string") and not told("commit_string"), "метод вводу взявся за пароль"
+        assert method.stop() == untouched, "після пароля словник fcitx5 змінився"
+        print("пароль: літерами, повз метод вводу; словник не змінився")
+
+        method.start()
+        since = len(log())
+        for _ in range(3):
+            method.wtype("-k", "Tab")
+        method.wtype("-d", "40", "nihao")
+        app.shot("3-preedit")
+        assert told("preedit_string", since)[-1].startswith('"ni hao"'), "у нотатці методу вводу немає"
+        method.wtype("-k", "space")
+        app.shot("4-commit")
+        assert told("commit_string", since)[-1] == '"你好"'
+        # Звичайний текст fcitx5 запам'ятовує (`AUDIT.md` D61). Заразом це доказ, що порівняння бачить
+        # витік: якщо словник не змінився й тут, то й для пароля воно нічого не варте.
+        assert method.stop() != untouched, "fcitx5 не записав і нотатки: перевірка пароля нічого не доводить"
+        print("нотатка: ni hao → 你好; на диску — словник fcitx5")
+    finally:
+        if app.core.poll() is None:
+            app.core.terminate()
+            app.core.wait(10)
 
 
 def main():
-    base = pathlib.Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser(description="Жива перевірка методу вводу")
+    parser.add_argument("base", type=pathlib.Path, metavar="каталог", help="новий, на диску, а не на tmpfs")
+    base = parser.parse_args().base.resolve()
     base.mkdir(parents=True)
     # Траса протоколу — єдиний доказ того, що сказано методу вводу. Паролі тут несправжні.
     ui = base / "ui.sh"
@@ -101,49 +167,14 @@ def main():
                   f"exec '{live.BUNDLES}/debug/bundle/kilogram-ui' \"$@\"\n")
     ui.chmod(0o755)
     desktop = live.Desktop(base)
-    method = app = None
-
-    def told(event, since=0):
-        return re.findall(rf"{event}\((.*?)\)", (base / "log.txt").read_text(errors="replace")[since:])
-
     try:
         method = InputMethod(base, desktop)
-        app = live.App(base, desktop, False, KG_DEV_UI=str(ui))
-        app.next_window()
-        method.wtype("-d", "40", PASSWORD)
-        assert told("set_content_type")[-1] == SECRET_FIELD, "поле пароля без захисту"
-        for keys in (["-k", "Tab"], ["-k", "Tab"], ["-k", "space"], ["-M", "shift", "-k", "Tab", "-m", "shift"],
-                     ["-d", "40", PASSWORD]):
-            method.wtype(*keys)
-        app.shot("1-password")
-        assert not told("preedit_string"), "метод вводу взявся за пароль"
-        method.wtype("-k", "Return")
-        app.next_window(40)
-        print("пароль: літерами, повз метод вводу")
-        since = (base / "log.txt").stat().st_size
-        for _ in range(3):
-            method.wtype("-k", "Tab")
-        method.wtype("-d", "40", "nihao")
-        app.shot("2-preedit")
-        assert told("preedit_string", since)[-1].startswith('"ni hao"'), "у нотатці методу вводу немає"
-        method.wtype("-k", "space")
-        app.shot("3-commit")
-        assert told("commit_string", since)[-1] == '"你好"'
-        print("нотатка: ni hao → 你好")
-    finally:
-        if app and app.core.poll() is None:
-            app.core.terminate()
-            app.core.wait(10)
-        if method:
+        try:
+            check(base, desktop, method)
+        finally:
             method.stop()
+    finally:
         desktop.stop()
-    kept = method.remembered(PASSWORD, "password")
-    assert not kept, f"метод вводу записав пароль: {kept}"
-    # Звичайний текст fcitx5 запам'ятовує (`AUDIT.md` D61). Заразом це доказ, що пошук бачить витік: якщо
-    # тут порожньо, то й «пароля немає» нічого не варте.
-    learned = method.remembered("你")
-    assert learned, "fcitx5 не записав і нотатки: перевірка пароля нічого не доводить"
-    print("на диску: пароля немає, нотатка —", learned)
 
 
 if __name__ == "__main__":
