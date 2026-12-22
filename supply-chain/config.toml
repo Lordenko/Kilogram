@@ -102,6 +102,11 @@ version = "0.9.118"
 criteria = "safe-to-deploy"
 notes = "kg-store (PR 5a): прив'язки OpenSSL, з vendored збирає openssl-src; публікатор alex не в довірених імпортів. Борг AUDIT.md D34"
 
+[[exemptions.qrcodegen]]
+version = "1.8.0"
+criteria = "safe-to-deploy"
+notes = "QR для входу в ядрі: forbid(unsafe_code), без залежностей і build.rs; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
+
 [[exemptions.r-efi]]
 version = "6.0.0"
 criteria = "safe-to-deploy"
@@ -146,8 +151,3 @@ notes = "Build.rs generic-array: версія rustc. Міст FRB, лише в U
 version = "0.61.2"
 criteria = "safe-to-deploy"
 notes = "Лише target_os = windows: через tokio, mio і socket2 (форк grammers), rustix і errno. Збірки для Windows ще немає (фаза 5). Борг AUDIT.md D26"
-
-[[exemptions.qrcodegen]]
-version = "1.8.0"
-criteria = "safe-to-deploy"
-notes = "QR для входу в ядрі: forbid(unsafe_code), без залежностей і build.rs; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"

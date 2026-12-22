@@ -62,6 +62,17 @@ impl From<transport::Error> for CallError {
 }
 
 impl CallError {
+    /// Скільки сервер просить зачекати (`FLOOD_WAIT_X`). Раніше не питаємо (`CLAUDE.md`, «Правила
+    /// Telegram API»).
+    pub(super) fn flood(&self) -> Option<Duration> {
+        match self {
+            Self::Rpc(e) if e.name.contains("FLOOD") => {
+                e.value.map(|seconds| Duration::from_secs(seconds.into()))
+            }
+            _ => None,
+        }
+    }
+
     /// Чи сервер каже, що цього входу вже немає.
     pub(super) fn is_logged_out(&self) -> bool {
         const NAMES: [&str; 7] = [
@@ -413,7 +424,7 @@ mod live {
                 panic!("no spare key");
             };
             let now = server_now(offset);
-            let mut reserve = Reserve::sign(spare, &permanent, now, &TIMES);
+            let mut reserve = Reserve::sign(spare, &permanent, now, now + TIMES.life, &TIMES);
             drop(permanent);
             assert!(reserve.ends < reserve.key.ends);
             let binding = reserve.ready(now).unwrap();

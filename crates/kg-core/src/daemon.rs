@@ -58,6 +58,18 @@ pub(crate) enum End {
     Restart(Option<Leftover>),
 }
 
+impl End {
+    /// Те саме, коли вікна немає. Новий образ тоді нікому не потрібен: він лише показав би екран
+    /// блокування. Але про невдале стирання мовчати не можна: людина вважала б, що даних уже
+    /// немає.
+    const fn unattended(self) -> Self {
+        match self {
+            Self::Restart(Some(_)) => self,
+            Self::Restart(None) | Self::Exit => Self::Exit,
+        }
+    }
+}
+
 /// З чим ядро починає.
 pub(crate) struct Start {
     pub(crate) signals: Signals,
@@ -251,12 +263,16 @@ impl Daemon {
     }
 
     fn finished(&self) -> Option<End> {
-        // Без вікна новий образ нікому не потрібен: він лише показав би екран блокування.
-        if self.end.is_some() && self.away {
-            return Some(End::Exit);
+        // Потік мережі ось-ось скаже, що забув ключі й чи прощається з сервером. Не довше за
+        // `quiet_by`.
+        if self.silences > 0 && !self.hung {
+            return None;
         }
         if self.exit_by.is_none() {
-            return self.end;
+            let away = self.away;
+            return self
+                .end
+                .map(|end| if away { end.unattended() } else { end });
         }
         // Створення, яке обірвали, — не сховище: заголовок пишеться останнім.
         let abandoned = self.busy == Some(Busy::Creating) && past(self.exit_by);
@@ -302,8 +318,8 @@ impl Daemon {
         }
         self.serve_ui()?;
         // Не `is_settled`: перед перезапуском ключі ще можуть бути живі, і гальмо сну закриє
-        // вже `execve`.
-        if self.machine.awaits_password() {
+        // вже `execve`. Так само поки постійний ключ може тримати потік мережі.
+        if self.machine.awaits_password() && self.silences == 0 {
             self.watch.settled();
         }
         self.tell_status()?;
@@ -398,17 +414,22 @@ impl Daemon {
                     self.keeper.send(Task::Close)?;
                 }
                 Action::DropStore => self.keeper.send(Task::Abandon)?,
-                Action::EraseAll => self.keeper.send(Task::EraseAll)?,
+                Action::EraseAll => {
+                    self.left = None;
+                    self.keeper.send(Task::EraseAll)?;
+                }
                 Action::Tell(left) => self.left = Some(left),
                 Action::Restart => self.end = Some(End::Restart(self.left)),
                 Action::HoldNetwork => self.silence(Order::Hold),
                 Action::StopNetwork | Action::WipeOnline => self.silence(Order::Stop),
                 Action::RunServer => {
-                    if !self.server.is_empty() {
+                    // Не лишати в пам'яті: дії бувають лише в примусу.
+                    let server = std::mem::replace(&mut self.server, ServerActions::NONE);
+                    if !server.is_empty() {
                         self.parting_by = after(FAREWELL);
                         self.net.order(Order::Farewell {
-                            log_out: self.server.contains(ServerActions::LOG_OUT),
-                            end_others: self.server.contains(ServerActions::END_OTHER_SESSIONS),
+                            log_out: server.contains(ServerActions::LOG_OUT),
+                            end_others: server.contains(ServerActions::END_OTHER_SESSIONS),
                         });
                     }
                 }
@@ -429,16 +450,19 @@ impl Daemon {
                 self.step(Event::CheckFailed { erase })?;
                 self.refuse(refusal(why))
             }
-            Report::CheckPassed(found) => self.step(Event::CheckPassed(found)),
+            Report::CheckPassed(found) => {
+                // Напис від минулого стирання після примусу видав би й це.
+                self.left = None;
+                self.step(Event::CheckPassed(found))
+            }
             Report::Opened(mut welcome) => {
                 self.busy = None;
                 self.wait_until = None;
                 self.crashes = 0;
                 self.unseen = true;
-                self.left = None;
                 self.dead = false;
                 let settings = welcome.settings;
-                self.server = welcome.server;
+                self.server = std::mem::replace(&mut welcome.server, ServerActions::NONE);
                 let account = welcome.account.take();
                 self.session = Some(welcome);
                 self.enforce(Some(settings));
@@ -497,6 +521,15 @@ impl Daemon {
                 self.close_by = None;
                 self.step(Event::StillOpen)
             }
+            Report::Dead(dead) => {
+                self.busy = None;
+                if dead {
+                    return self.step(Event::StartOver);
+                }
+                // Заголовок повернули, поки екран був відкритий: стирати вже є що.
+                self.end = Some(End::Restart(None));
+                Ok(())
+            }
             Report::Erased { header_left } => self.step(Event::Erased { header_left }),
             Report::NotErased => self.step(Event::EraseFailed),
             Report::AccountSaved(space) => {
@@ -549,9 +582,12 @@ impl Daemon {
     }
 
     fn news(&mut self, news: News) -> Result<(), Fatal> {
-        if let News::Quiet { online } = news {
+        if let News::Quiet { online, parting } = news {
             self.silences = self.silences.saturating_sub(1);
             self.held = online;
+            if parting {
+                self.parting_by = after(FAREWELL);
+            }
             if self.silences == 0 {
                 self.quiet_by = None;
                 self.hung = false;
@@ -627,10 +663,11 @@ impl Daemon {
 
     /// Застосунок запустили знову.
     fn come_back(&mut self) -> Result<(), Fatal> {
-        if !std::mem::take(&mut self.away) || self.ui.is_some() || !self.may_show() {
-            return Ok(());
+        if std::mem::take(&mut self.away) && self.ui.is_none() {
+            // Ще не можна — покаже `keep_ui` чи машина, коли профіль закриється.
+            self.respawn_at = Some(Instant::now());
         }
-        self.show(self.screen)
+        Ok(())
     }
 
     /// Вийти, щойно профіль буде закрито.
@@ -648,9 +685,10 @@ impl Daemon {
     }
 
     /// Чи можна показати новий екран. Поки профіль закривається, свіжий процес не потрібен, а
-    /// пароль, який він прийняв би, лишився б без відповіді.
+    /// пароль, який він прийняв би, лишився б без відповіді. Поки потік мережі не затих, ядро ще
+    /// не заблоковане: у ньому може бути постійний ключ.
     const fn may_show(&self) -> bool {
-        self.busy.is_none() && self.machine.awaits_password()
+        self.busy.is_none() && self.machine.awaits_password() && self.silences == 0
     }
 
     /// Що діє відтепер; відлік бездіяльності — спочатку.
@@ -676,6 +714,11 @@ impl Daemon {
         self.respawn_at = None;
         self.kill_ui();
         if self.exit_by.is_some() || self.end.is_some() || self.away {
+            return Ok(());
+        }
+        if screen == Screen::Lock && self.silences > 0 {
+            // Покаже `keep_ui`, щойно потік мережі затихне.
+            self.respawn_at = Some(Instant::now());
             return Ok(());
         }
         match Ui::start(&self.program, &self.arena) {
@@ -789,7 +832,8 @@ impl Daemon {
             // Лише мертве сховище: інакше стерти дані міг би кожен, хто тримає пристрій.
             Ok(ToCore::StartOver) if self.screen == Screen::Lock && self.dead && free => {
                 self.dead = false;
-                self.step(Event::StartOver)
+                self.busy = Some(Busy::Checking);
+                self.keeper.send(Task::IsDead)
             }
             Ok(ToCore::LogOut) if matches!(self.stage, Stage::Account(_)) => {
                 self.typed(Order::LogOut);
@@ -1034,5 +1078,20 @@ fn timespec(d: Duration) -> Timespec {
     Timespec {
         tv_sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
         tv_nsec: d.subsec_nanos().into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_erase_is_told_even_without_a_window() {
+        for left in [Leftover::Store, Leftover::Header] {
+            let end = End::Restart(Some(left));
+            assert!(end.unattended() == end);
+        }
+        assert!(End::Restart(None).unattended() == End::Exit);
+        assert!(End::Exit.unattended() == End::Exit);
     }
 }

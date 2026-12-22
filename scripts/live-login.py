@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Жива перевірка входу в Telegram: збірка з власним api_id і сценарій на тестових серверах.
+"""Жива перевірка входу в Telegram: збірка з власним api_id і сценарій.
 
-    python3 scripts/live-login.py          сценарій: вхід, блокування, 48 годин за півтори хвилини
-    python3 scripts/live-login.py --app    застосунок: справжні сервери, вхід другим акаунтом
+    python3 scripts/live-login.py            сценарій: вхід, блокування, 48 годин за півтори хвилини
+    python3 scripts/live-login.py --test-dc  він же на тестових серверах, без акаунта
+    python3 scripts/live-login.py --app      застосунок: справжні сервери, вхід другим акаунтом
+
+Сценарій малює в терміналі QR-код: відскануй його телефоном, де відкрито другий акаунт. Наприкінці
+він виходить з акаунта сам. Основним не входь: акаунти неофіційних клієнтів під наглядом Telegram.
 
 Застосунок тримає дані в target/live-login, окремо від справжніх; каталог лишається для наступного
 запуску. Це збірка розробника, її вікно пам'яті не захищає: основним акаунтом не входь.
@@ -53,7 +57,7 @@ def main() -> int:
         subprocess.run(cargo, cwd=ROOT, env=environment, check=True)
         return app()
     cargo = ["cargo", "test", "-p", "kg-core", "--features", "dev", "--test", "live"]
-    environment["KG_LIVE_LOGIN"] = "1"
+    environment["KG_LIVE_LOGIN"] = "test-dc" if "--test-dc" in sys.argv[1:] else "qr"
     return subprocess.run(cargo, cwd=ROOT, env=environment, check=False).returncode
 
 

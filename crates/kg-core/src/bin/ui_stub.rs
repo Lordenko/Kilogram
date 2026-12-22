@@ -110,7 +110,10 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
             ToUi::Link(link) => writeln!(told, "link {link:?}")?,
             ToUi::Login(step) => match step {
                 LoginStep::Phone => writeln!(told, "login phone")?,
-                LoginStep::Qr { side, .. } => writeln!(told, "login qr {side}")?,
+                LoginStep::Qr { side, modules } => {
+                    let hex: String = modules.iter().map(|b| format!("{b:02x}")).collect();
+                    writeln!(told, "login qr {side} {hex}")?;
+                }
                 LoginStep::Code { via, digits, .. } => {
                     writeln!(told, "login code {via:?} {digits}")?;
                 }

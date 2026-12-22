@@ -33,6 +33,8 @@ pub(crate) enum Task {
     /// Кинути профіль, що не закривається.
     Abandon,
     EraseAll,
+    /// Чи сховище досі мертве (`AUDIT.md` D43).
+    IsDead,
     SetLock(LockSettings),
     /// Власник побачив кількість невдалих спроб.
     FailuresSeen,
@@ -86,6 +88,7 @@ pub(crate) enum Report {
         header_left: bool,
     },
     NotErased,
+    Dead(bool),
     /// Простір нового акаунта і його ім'я; `None` — не записано.
     AccountSaved(Option<(u32, String)>),
     #[cfg(feature = "dev")]
@@ -188,6 +191,7 @@ impl Worker {
                 },
                 Err(_) => Report::NotErased,
             },
+            Task::IsDead => Report::Dead(self.vault.is_dead()),
             Task::SaveAccount(new) => {
                 let profile = self.profile.as_mut();
                 let space = profile.and_then(|profile| account::save(profile, &new));

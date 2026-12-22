@@ -2,11 +2,12 @@
 //!
 //! Кроки не знають, звідки беруться відповіді: [`Gate`] у роботі — з'єднання, у тестах — сценарій.
 
+use std::pin::pin;
 use std::time::Duration;
 
 use grammers_crypto::{AuthKey, dh, two_factor_auth};
 use grammers_session::updates::UpdatesLike;
-use grammers_tl_types::{Deserializable, RemoteCall, enums, functions, types};
+use grammers_tl_types::{Deserializable, RemoteCall, Serializable, enums, functions, types};
 use kg_crypto::{Entropy, OsEntropy, wipe_call_stack};
 use kg_ipc::{CodeVia, Link as State, LoginRefusal, LoginStep, SHOWN_TEXT_MAX};
 use kg_secmem::{Arena, SecretBuf};
@@ -38,7 +39,10 @@ pub(crate) enum Input {
 
 /// Датацентр, з яким говорить вхід.
 trait Gate {
-    async fn call(&mut self, body: Vec<u8>) -> Result<Vec<u8>, CallError>;
+    /// `again` — чи можна надіслати ще раз, коли невідомо, чи дійшло.
+    async fn call(&mut self, body: Vec<u8>, again: bool) -> Result<Vec<u8>, CallError>;
+    /// Доробити, поки людина думає: чекати на це вона не мусить.
+    fn later(&mut self, chore: Chore);
     /// Далі — інший датацентр. `false` — такого немає.
     fn go_to(&mut self, dc: i32) -> bool;
     /// Тримає з'єднання; повертається, коли хтось відсканував QR-код. Обірвати можна будь-де.
@@ -47,9 +51,60 @@ trait Gate {
     fn now(&self) -> i32;
 }
 
+/// Що лишається зробити на сервері, коли людина передумала.
+enum Chore {
+    /// Код уже не потрібен.
+    Cancel(functions::auth::CancelCode),
+    /// Запит кинули на півдорозі, і сервер, можливо, вже впустив нас: вийти й забути цей ключ.
+    LogOut,
+}
+
+/// Запит, який не шкодить і вдруге.
 async fn ask<R: RemoteCall>(gate: &mut impl Gate, request: &R) -> Result<R::Return, CallError> {
-    let body = gate.call(request.to_bytes()).await?;
+    let body = gate.call(request.to_bytes(), true).await?;
     R::Return::from_bytes(&body).map_err(|_| CallError::Lost)
+}
+
+/// Запит, який удруге означав би інше: використаний код — уже недійсний.
+async fn once<R: RemoteCall>(gate: &mut impl Gate, request: &R) -> Result<R::Return, CallError> {
+    let body = gate.call(request.to_bytes(), false).await?;
+    R::Return::from_bytes(&body).map_err(|_| CallError::Lost)
+}
+
+/// Хто ми для сервера: відповідь на вхід загубилась, але він міг нас і впустити.
+async fn who(gate: &mut impl Gate) -> Result<Result<User, Stop>, CallError> {
+    let request = functions::users::GetUsers {
+        id: vec![enums::InputUser::UserSelf],
+    };
+    let user = ask(gate, &request).await?.pop();
+    Ok(user.map_or(Err(Stop::Refused(LoginRefusal::Failed, 0)), known))
+}
+
+/// Вхід кодом чи паролем. `doubt` — минула відповідь загубилась, і чи ввійшли ми, невідомо;
+/// `outside` впізнає відповідь того, хто не ввійшов.
+async fn enter<R: RemoteCall<Return = enums::auth::Authorization>>(
+    gate: &mut impl Gate,
+    request: &R,
+    doubt: &mut bool,
+    outside: impl Fn(&CallError) -> bool,
+) -> Result<Result<User, Stop>, CallError> {
+    let mut tried = false;
+    loop {
+        if *doubt {
+            match who(gate).await {
+                Err(error) if outside(&error) => *doubt = false,
+                answer => return answer,
+            }
+            if tried {
+                return Err(CallError::Lost);
+            }
+        }
+        tried = true;
+        match once(gate, request).await {
+            Err(CallError::Lost) => *doubt = true,
+            answer => return answer.map(entered),
+        }
+    }
 }
 
 /// Проводить через вхід, хоч скільки спроб це займе. `why` — чому доводиться входити знову.
@@ -66,6 +121,7 @@ pub(super) async fn run(
         context: context.clone(),
         keys: Vec::new(),
         link: None,
+        chores: Vec::new(),
     };
     let mut desk = Desk { context, inputs };
     let mut refused = why.map(|why| (why, 0));
@@ -87,6 +143,8 @@ struct User {
 /// Чому спроба закінчилась нічим.
 enum Stop {
     Back,
+    /// «Назад» посеред запиту чи після прийнятого коду.
+    Abandoned,
     Refused(LoginRefusal, u32),
 }
 
@@ -138,6 +196,23 @@ impl Desk {
         self.context.tell(News::Refused { why, wait });
     }
 
+    /// Чекає на відповідь сервера, доки людина не передумає.
+    async fn unless_back<T>(&mut self, request: impl Future<Output = T>) -> Result<T, Stop> {
+        let mut request = pin!(request);
+        loop {
+            tokio::select! {
+                biased;
+                answer = &mut request => return Ok(answer),
+                input = self.inputs.recv() => match input {
+                    Some(Input::Back) => return Err(Stop::Abandoned),
+                    // Натиснуте ще до відповіді: вона й буде відповіддю.
+                    Some(_) => {}
+                    None => std::future::pending().await,
+                },
+            }
+        }
+    }
+
     /// Наступне введене; з'єднання тим часом живе.
     async fn next(&mut self, gate: &mut impl Gate) -> Input {
         loop {
@@ -177,6 +252,7 @@ async fn log_in(
         match result {
             Ok(user) => return user,
             Err(Stop::Back) => {}
+            Err(Stop::Abandoned) => gate.later(Chore::LogOut),
             Err(Stop::Refused(why, wait)) => refused = Some((why, wait)),
         }
     }
@@ -209,16 +285,17 @@ async fn by_phone(
         }
         .into(),
     };
-    let mut sent = match ask(gate, &request).await {
+    let mut sent = match desk.unless_back(once(gate, &request)).await? {
         Err(CallError::Rpc(e)) if e.name.ends_with("_MIGRATE") => {
             let dc = e.value.and_then(|dc| i32::try_from(dc).ok());
             if !dc.is_some_and(|dc| gate.go_to(dc)) {
                 return Err(Stop::Refused(LoginRefusal::Failed, 0));
             }
-            ask(gate, &request).await?
+            desk.unless_back(once(gate, &request)).await??
         }
         sent => sent?,
     };
+    let mut doubt = false;
     loop {
         let code = match sent {
             enums::auth::SentCode::Code(code) => code,
@@ -233,12 +310,10 @@ async fn by_phone(
         sent = loop {
             match desk.next(gate).await {
                 Input::Back => {
-                    let (phone_number, phone_code_hash) = (phone, hash);
-                    let cancel = functions::auth::CancelCode {
-                        phone_number,
-                        phone_code_hash,
-                    };
-                    let _ = ask(gate, &cancel).await;
+                    gate.later(Chore::Cancel(functions::auth::CancelCode {
+                        phone_number: phone,
+                        phone_code_hash: hash,
+                    }));
                     return Err(Stop::Back);
                 }
                 Input::Resend => {
@@ -247,7 +322,7 @@ async fn by_phone(
                         phone_code_hash: hash.clone(),
                         reason: None,
                     };
-                    match ask(gate, &resend).await {
+                    match desk.unless_back(once(gate, &resend)).await? {
                         Ok(sent) => break sent,
                         Err(error) => {
                             let (why, wait) = refusal(&error);
@@ -257,8 +332,9 @@ async fn by_phone(
                 }
                 Input::Code(typed) => {
                     let request = sign_in(&phone, &hash, via, &typed);
-                    let error = match ask(gate, &request).await {
-                        Ok(done) => return entered(done),
+                    let entering = enter(gate, &request, &mut doubt, CallError::is_logged_out);
+                    let error = match desk.unless_back(entering).await? {
+                        Ok(done) => return done,
                         Err(error) => error,
                     };
                     if needs_password(&error) {
@@ -334,42 +410,50 @@ fn code_step(sent: &types::auth::SentCode) -> Option<(LoginStep, CodeVia)> {
 }
 
 async fn by_password(gate: &mut impl Gate, desk: &mut Desk) -> Result<User, Stop> {
-    let enums::account::Password::Password(mut asked) =
-        ask(gate, &functions::account::GetPassword {}).await?;
+    let get = functions::account::GetPassword {};
+    let enums::account::Password::Password(asked) = desk.unless_back(ask(gate, &get)).await??;
     let step = LoginStep::Password {
         hint: asked.hint.as_deref().map(shown).unwrap_or_default(),
     };
     desk.show(step.clone());
+    let mut doubt = false;
     loop {
         let typed = match desk.next(gate).await {
             Input::Password(typed) => typed,
-            Input::Back => return Err(Stop::Back),
+            Input::Back => return Err(Stop::Abandoned),
             _ => {
                 desk.show(step.clone());
                 continue;
             }
         };
-        let proof = prove(&desk.context.arena, &asked, &typed);
-        drop(typed);
-        wipe_call_stack();
-        let password = proof.ok_or(Stop::Refused(LoginRefusal::Failed, 0))?.into();
-        let check = functions::auth::CheckPassword { password };
-        let error = match ask(gate, &check).await {
-            Ok(done) => return entered(done),
+        // Число сервера одноразове й недовговічне, а пароль могли шукати довго: беремо свіже.
+        let error = match desk.unless_back(ask(gate, &get)).await? {
+            Ok(enums::account::Password::Password(asked)) => {
+                let proof = prove(&desk.context.arena, &asked, &typed);
+                drop(typed);
+                wipe_call_stack();
+                let password = proof.ok_or(Stop::Refused(LoginRefusal::Failed, 0))?.into();
+                let check = functions::auth::CheckPassword { password };
+                let entering = enter(gate, &check, &mut doubt, needs_password);
+                match desk.unless_back(entering).await? {
+                    Ok(done) => return done,
+                    Err(error) => error,
+                }
+            }
             Err(error) => error,
         };
-        let (why, wait) = refusal(&error);
-        if !matches!(
-            why,
-            LoginRefusal::Password | LoginRefusal::TooMany | LoginRefusal::Offline
-        ) {
-            return Err(Stop::Refused(why, wait));
+        // Решта — не про пароль: з цього кроку вже не ввійти.
+        let stale = matches!(&error, CallError::Rpc(e) if e.is("SRP_ID_INVALID"));
+        match refusal(&error) {
+            (
+                why @ (LoginRefusal::Password | LoginRefusal::TooMany | LoginRefusal::Offline),
+                wait,
+            ) => {
+                desk.refuse(why, wait);
+            }
+            (why, wait) if stale => desk.refuse(why, wait),
+            (why, wait) => return Err(Stop::Refused(why, wait)),
         }
-        // Доказ одноразовий: на наступну спробу сервер дає нове число.
-        let again = ask(gate, &functions::account::GetPassword {}).await?;
-        let enums::account::Password::Password(again) = again;
-        asked = again;
-        desk.refuse(why, wait);
     }
 }
 
@@ -419,13 +503,20 @@ async fn by_qr(gate: &mut impl Gate, desk: &mut Desk, api: Api) -> Result<User, 
         except_ids: Vec::new(),
     };
     loop {
-        let mut answer = ask(gate, &export).await;
+        let mut answer = desk.unless_back(ask(gate, &export)).await?;
         if let Ok(enums::auth::LoginToken::MigrateTo(there)) = answer {
             if !gate.go_to(there.dc_id) {
                 return Err(Stop::Refused(LoginRefusal::Failed, 0));
             }
             let import = functions::auth::ImportLoginToken { token: there.token };
-            answer = ask(gate, &import).await;
+            answer = desk.unless_back(once(gate, &import)).await?;
+            if matches!(answer, Err(CallError::Lost)) {
+                answer = match desk.unless_back(who(gate)).await? {
+                    Ok(user) => return user,
+                    Err(error) if error.is_logged_out() => Err(CallError::Lost),
+                    Err(error) => Err(error),
+                };
+            }
         }
         let token = match answer {
             Ok(enums::auth::LoginToken::Token(token)) => token,
@@ -503,6 +594,10 @@ fn entered(done: enums::auth::Authorization) -> Result<User, Stop> {
             return Err(Stop::Refused(LoginRefusal::NoAccount, 0));
         }
     };
+    known(user)
+}
+
+fn known(user: enums::User) -> Result<User, Stop> {
     let enums::User::User(user) = user else {
         return Err(Stop::Refused(LoginRefusal::Failed, 0));
     };
@@ -534,6 +629,7 @@ struct Lobby {
     dc: Dc,
     keys: Vec<(i32, AuthKey)>,
     link: Option<(Link, Temporary)>,
+    chores: Vec<Chore>,
 }
 
 impl Lobby {
@@ -562,6 +658,33 @@ impl Lobby {
         Ok(())
     }
 
+    /// Доробляє відкладене. `Err` — зв'язку немає, і воно чекає далі.
+    async fn tidy(&mut self) -> Result<(), CallError> {
+        while let Some(chore) = self.chores.first() {
+            let body = match chore {
+                Chore::Cancel(cancel) => cancel.to_bytes(),
+                Chore::LogOut => functions::auth::LogOut {}.to_bytes(),
+            };
+            self.open().await?;
+            let Some((link, _)) = &mut self.link else {
+                return Err(CallError::Lost);
+            };
+            if let Err(error @ (CallError::Lost | CallError::NoKey)) = link.send(body).await {
+                self.link = None;
+                return Err(error);
+            }
+            self.drop_chore();
+        }
+        Ok(())
+    }
+
+    fn drop_chore(&mut self) {
+        if !self.chores.is_empty() && matches!(self.chores.remove(0), Chore::LogOut) {
+            self.link = None;
+            self.keys.retain(|(dc, _)| *dc != self.dc.id);
+        }
+    }
+
     fn enter(&mut self, user: User) -> Option<Online> {
         let link = self.link.take()?;
         let place = self.keys.iter().position(|(dc, _)| *dc == self.dc.id)?;
@@ -578,15 +701,24 @@ impl Lobby {
 }
 
 impl Gate for Lobby {
-    async fn call(&mut self, body: Vec<u8>) -> Result<Vec<u8>, CallError> {
-        // Обрив посеред запиту — ще одна спроба новим з'єднанням.
+    async fn call(&mut self, body: Vec<u8>, again: bool) -> Result<Vec<u8>, CallError> {
+        // Людина вже робить наступне. Не вийшло з першого разу — нехай: код мине сам, а ключ, з
+        // яким ми, може, ввійшли, більше не беремо.
+        if self.tidy().await.is_err() {
+            while !self.chores.is_empty() {
+                self.drop_chore();
+            }
+        }
+        // Обрив посеред запиту — ще одна спроба новим з'єднанням. Ключа, якого сервер не знає,
+        // він і запиту не прочитав.
         for last in [false, true] {
             self.open().await?;
             let Some((link, _)) = &mut self.link else {
                 break;
             };
             match link.send(body.clone()).await {
-                Err(CallError::Lost | CallError::NoKey) if !last => self.link = None,
+                Err(CallError::NoKey) if !last => self.link = None,
+                Err(CallError::Lost) if again && !last => self.link = None,
                 Err(error @ (CallError::Lost | CallError::NoKey)) => {
                     self.link = None;
                     return Err(error);
@@ -595,6 +727,10 @@ impl Gate for Lobby {
             }
         }
         Err(CallError::Lost)
+    }
+
+    fn later(&mut self, chore: Chore) {
+        self.chores.push(chore);
     }
 
     fn go_to(&mut self, dc: i32) -> bool {
@@ -613,8 +749,12 @@ impl Gate for Lobby {
             return std::future::pending().await;
         }
         loop {
-            if self.open().await.is_err() {
-                sleep(PAUSE).await;
+            let ready = match self.tidy().await {
+                Ok(()) => self.open().await,
+                error => error,
+            };
+            if let Err(error) = ready {
+                sleep(error.flood().unwrap_or_default().max(PAUSE)).await;
                 continue;
             }
             let Some((link, _)) = &mut self.link else {

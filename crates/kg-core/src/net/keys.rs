@@ -101,10 +101,23 @@ pub(super) struct Reserve {
 
 impl Reserve {
     /// Підписує все, що знадобиться до кінця `hold`; після цього постійний ключ не потрібен.
-    pub(super) fn sign(key: Temporary, permanent: &AuthKey, now: i32, times: &Times) -> Self {
-        let end = now.saturating_add(times.hold).min(key.ends);
+    ///
+    /// `working` — кінець строку робочого ключа. Не доживе він до звичайної першої прив'язки —
+    /// запасний береться одразу, хоч і на коротше: півдня без зв'язку гірше.
+    pub(super) fn sign(
+        key: Temporary,
+        permanent: &AuthKey,
+        now: i32,
+        working: i32,
+        times: &Times,
+    ) -> Self {
+        let lives = working > now.saturating_add(times.first).saturating_add(times.step);
+        let from = if lives { times.first } else { 0 };
+        let longest = times.hold.saturating_sub(times.first);
+        let end = now.saturating_add(from.saturating_add(longest));
+        let end = end.min(key.ends);
         let mut bindings = Vec::new();
-        let mut at = now.saturating_add(times.first);
+        let mut at = now.saturating_add(from);
         while at < end {
             // Сесія в кожної прив'язки своя: повтор після обриву — з чистого аркуша.
             bindings.push(Binding::sign(
@@ -160,7 +173,26 @@ mod tests {
             salt: 0,
             ends: times.spare.saturating_add(1_000_000),
         };
-        Reserve::sign(key, &AuthKey::from_bytes([2; 256]), 1_000_000, times)
+        let working = times.fresh.saturating_add(1_000_000);
+        Reserve::sign(
+            key,
+            &AuthKey::from_bytes([2; 256]),
+            1_000_000,
+            working,
+            times,
+        )
+    }
+
+    /// Робочий ключ от-от скінчиться, а нового без мережі не взяти: запасний — одразу.
+    #[test]
+    fn spare_takes_over_at_once_when_the_working_key_is_ending() {
+        for working in [0, 1_000_000 + TIMES.first] {
+            let spare = reserve(&TIMES).key;
+            let permanent = AuthKey::from_bytes([2; 256]);
+            let mut reserve = Reserve::sign(spare, &permanent, 1_000_000, working, &TIMES);
+            assert!(reserve.ready(1_000_000).is_some());
+            assert_eq!(reserve.ends, 1_000_000 + TIMES.hold - TIMES.first);
+        }
     }
 
     /// Хоч коли комп'ютер прокинеться, є прив'язка, яку сервер ще прийме.

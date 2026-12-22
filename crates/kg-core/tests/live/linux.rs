@@ -12,7 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use kg_crypto::{Argon2Params, MIN_M_KIB};
+use kg_crypto::{Argon2Params, HEADER_LEN, MIN_M_KIB};
 use kg_platform::PepperKind;
 use kg_platform_linux::DataDir;
 use kg_secmem::Arena;
@@ -317,9 +317,10 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 7] = [
+    let scenarios: [(&str, Scenario); 8] = [
         ("session", session),
         ("duress", duress),
+        ("leftover", leftover),
         ("crashes", crashes),
         ("broken", broken),
         ("damaged", damaged),
@@ -338,7 +339,7 @@ pub fn main() {
         })
     });
     let passed = running.map(|thread| thread.join().unwrap());
-    assert_eq!(passed, [true; 7]);
+    assert_eq!(passed, [true; 8]);
 }
 
 /// Сховище з паролем-примусом і без резервного профілю.
@@ -393,6 +394,33 @@ fn duress(base: &Path) {
     println!("{:>7.2?}  duress erases and starts over", begin.elapsed());
 }
 
+/// Минуле стирання не вдалось, і екран про це каже. Після примусу — вже ні: напис видав би його.
+fn leftover(base: &Path) {
+    let begin = Instant::now();
+    vault_with_duress(base);
+    let mut command = command(base);
+    // Так старий образ каже новому. Зайві змінні прибрав би перезапуск, а з ними й цю.
+    command
+        .env_remove("OPENSSL_CONF")
+        .env_remove("LD_PRELOAD")
+        .env("KG_LEFTOVER", "store");
+    let core = Core::start_as(base, command);
+    let mut screen = core.ui();
+    screen.expect("locked");
+    screen.expect("left");
+    screen.say("unlock duress password");
+    let mut setup = core.ui();
+    setup.expect("setup");
+    // Якби про залишок сказали, рядок стояв би перед відмовою.
+    setup.say("create 1 short");
+    setup.expect("refused");
+    assert_eq!(files(base), [".lock"], "duress left files");
+    println!(
+        "{:>7.2?}  an old leftover is not told after duress",
+        begin.elapsed()
+    );
+}
+
 /// UI падає раз за разом, і останній раз — поки перевіряється пароль-примус. Ядро здається, але
 /// спершу стирає.
 fn crashes(base: &Path) {
@@ -441,6 +469,21 @@ fn damaged(base: &Path) {
     // Поруч із заголовком немає лічильника спроб — це теж затримка.
     let answer = screen.expect("refused");
     assert!(answer.starts_with("Damaged "), "{answer}");
+    // Заголовок повернули, поки екран був відкритий: стирати без пароля вже не можна.
+    let header = base.join("data/kilogram/header");
+    std::fs::write(&header, [2; HEADER_LEN]).unwrap();
+    screen.say("start-over");
+    let mut screen = core.ui();
+    assert!(!screen.expect("locked").ends_with(" dead"));
+    assert!(
+        header.exists(),
+        "a live vault was erased without a password"
+    );
+    std::fs::write(&header, "short").unwrap();
+    drop((screen, core));
+    let core = Core::start(base);
+    let mut screen = core.ui();
+    assert!(screen.expect("locked").ends_with(" dead"));
     screen.say("start-over");
     core.ui().expect("setup");
     screen.assert_dead();
@@ -723,12 +766,17 @@ fn session(base: &Path) {
 /// Вхід на тестовому датацентрі Telegram і 48 годин заблокованого ядра за півтори хвилини
 /// (`KG_DEV_HASTE`). Потрібна збірка з `api_id`: `scripts/live-login.py`.
 fn network(base: &Path) {
+    // Справжні сервери — лише для входу за QR-кодом: його сканує людина.
+    let test_dc = std::env::var("KG_LIVE_LOGIN").is_ok_and(|how| how != "qr");
     let begin = Instant::now();
     let done = |what: &str| println!("{:>7.2?}  {what}", begin.elapsed());
     vault_with_duress(base);
     let start = || {
         let mut command = command(base);
-        command.env("KG_DEV_TEST_DC", "1").env("KG_DEV_HASTE", "1");
+        command.env("KG_DEV_HASTE", "1");
+        if test_dc {
+            command.env("KG_DEV_TEST_DC", "1");
+        }
         Core::start_as(base, command)
     };
     let open = |core: &Core, screen: Stub| {
@@ -741,9 +789,13 @@ fn network(base: &Path) {
     let mut screen = core.ui();
     screen.expect("locked");
     let mut session = open(&core, screen);
-    log_in(&mut session);
+    if test_dc {
+        log_in(&mut session);
+    } else {
+        log_in_by_qr(&mut session);
+    }
     session.wait_for(&["link Online"], LIMIT);
-    done("logged in on the test data center");
+    done("logged in");
 
     let screen = lock_online(&core, session);
     let key = permanent_key(base);
@@ -810,8 +862,70 @@ fn network(base: &Path) {
     done("logging out erases the account");
 }
 
+/// Код малюється в терміналі: відсканувати його офіційним застосунком другого акаунта. Імені
+/// акаунта сценарій не друкує: вивід часто копіюють.
+fn log_in_by_qr(session: &mut Stub) {
+    session.wait_for(&["login phone"], LIMIT);
+    session.say("qr");
+    let limit = Instant::now() + Duration::from_secs(300);
+    loop {
+        assert!(Instant::now() < limit, "no one scanned the code");
+        let words = ["login qr", "login password", "login-refused", "account"];
+        let step = session.wait_for(&words, Duration::from_secs(120));
+        // Код живе пів хвилини, а бездіяльність блокує за хвилину.
+        session.say("active");
+        match step.split(' ').collect::<Vec<_>>()[..] {
+            ["login", "qr", side, hex] => {
+                println!("{}", drawn(side.parse().unwrap(), hex));
+                println!("Telegram → Налаштування → Пристрої → під'єднати пристрій");
+            }
+            ["login", "password", ..] => {
+                session.say(&format!("cloud-password {}", hidden_line()));
+            }
+            ["account", ..] => return,
+            _ => println!("         {step}"),
+        }
+    }
+}
+
+/// QR-код половинками рядка, чорним по білому за будь-якої теми термінала, з полями.
+fn drawn(side: usize, hex: &str) -> String {
+    const MARGIN: usize = 3;
+    let byte = |at: usize| u8::from_str_radix(&hex[at * 2..at * 2 + 2], 16).unwrap();
+    let dark = |x: usize, y: usize| {
+        let inside = |v: usize| v.checked_sub(MARGIN).filter(|v| *v < side);
+        let (Some(x), Some(y)) = (inside(x), inside(y)) else {
+            return false;
+        };
+        let bit = y * side + x;
+        byte(bit / 8) >> (7 - bit % 8) & 1 == 1
+    };
+    let color = |dark| if dark { 16 } else { 231 };
+    let mut out = String::new();
+    for y in (0..side + 2 * MARGIN).step_by(2) {
+        for x in 0..side + 2 * MARGIN {
+            let (top, bottom) = (color(dark(x, y)), color(dark(x, y + 1)));
+            out += &format!("\x1b[38;5;{top}m\x1b[48;5;{bottom}m▀");
+        }
+        out += "\x1b[0m\n";
+    }
+    out
+}
+
+/// Пароль другого акаунта, якщо він є: з термінала й без відлуння.
+fn hidden_line() -> String {
+    let echo = |on: &str| Command::new("stty").arg(on).status().unwrap();
+    println!("Хмарний пароль другого акаунта (не видно, що вводите):");
+    echo("-echo");
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    echo("echo");
+    read.unwrap();
+    line.trim_end_matches('\n').to_owned()
+}
+
 /// Тестові номери — `99966XYYYY`, код — `X` п'ять разів. Які з них зареєстровано, знає лише
-/// сервер, тож пробуємо кілька.
+/// сервер, тож пробуємо кілька. 22/12/2026 сервер відхиляв код кожного (`AUDIT.md` D63).
 fn log_in(session: &mut Stub) {
     session.wait_for(&["login phone"], LIMIT);
     let seed = std::process::id();

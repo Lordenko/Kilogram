@@ -14,7 +14,13 @@ const RECORD: &[u8] = b"kg/account";
 const VERSION: u8 = 1;
 
 /// Записує новий акаунт; `None` — не вдалося, і в профілі його немає.
+///
+/// UI — на один акаунт, тож попереднього тут бути не мусить. Лишився — його не вдалося стерти, і
+/// після наступного розблокування він міг би заступити новий.
 pub(crate) fn save(profile: &mut Unlocked<FileDevice>, account: &Account) -> Option<u32> {
+    for old in profile.account_spaces().ok()? {
+        profile.remove_account_space(old.id()).ok()?;
+    }
     let ns = profile.add_account_space(&mut OsEntropy).ok()?;
     if write(profile, ns, account).is_none() {
         remove(profile, ns.id());

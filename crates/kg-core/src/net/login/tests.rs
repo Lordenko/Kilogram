@@ -22,6 +22,8 @@ struct Script {
     scans: u32,
     visited: Vec<i32>,
     asked: Vec<Vec<u8>>,
+    /// Що лишилось доробити.
+    chores: Vec<&'static str>,
 }
 
 impl Script {
@@ -46,6 +48,13 @@ impl Script {
         self
     }
 
+    /// Запит дійшов, а відповідь загубилась.
+    fn lose<R: Identifiable>(mut self) -> Self {
+        let lost = Err(CallError::Lost);
+        self.answers.push_back((R::CONSTRUCTOR_ID, lost));
+        self
+    }
+
     fn asked<R: Identifiable + Deserializable>(&self, index: usize) -> R {
         let (id, rest) = self.asked.get(index).unwrap().split_first_chunk().unwrap();
         assert_eq!(u32::from_le_bytes(*id), R::CONSTRUCTOR_ID);
@@ -54,11 +63,28 @@ impl Script {
 }
 
 impl Gate for Script {
-    async fn call(&mut self, body: Vec<u8>) -> Result<Vec<u8>, CallError> {
-        let (expected, answer) = self.answers.pop_front().unwrap();
+    async fn call(&mut self, body: Vec<u8>, again: bool) -> Result<Vec<u8>, CallError> {
+        // Сценарій скінчився — сервер мовчить.
+        let Some((expected, answer)) = self.answers.pop_front() else {
+            self.asked.push(body);
+            return std::future::pending().await;
+        };
         assert!(body.starts_with(&expected.to_le_bytes()));
+        let safe = [
+            GetPassword::CONSTRUCTOR_ID,
+            GetUsers::CONSTRUCTOR_ID,
+            ExportLoginToken::CONSTRUCTOR_ID,
+        ];
+        assert_eq!(again, safe.contains(&expected), "repeated blindly");
         self.asked.push(body);
         answer
+    }
+
+    fn later(&mut self, chore: Chore) {
+        self.chores.push(match chore {
+            Chore::Cancel(_) => "cancel",
+            Chore::LogOut => "log out",
+        });
     }
 
     fn go_to(&mut self, dc: i32) -> bool {
@@ -149,20 +175,24 @@ fn app_code() -> SentCode {
 }
 
 fn done() -> Authorization {
+    types::auth::Authorization {
+        setup_password_required: false,
+        otherwise_relogin_days: None,
+        tmp_sessions: None,
+        future_auth_token: None,
+        user: me(),
+    }
+    .into()
+}
+
+fn me() -> enums::User {
     // Поле за полем у `User` кілька десятків; порожній — з байтів: усі прапорці скинуто.
     let mut bytes = types::User::CONSTRUCTOR_ID.to_le_bytes().to_vec();
     bytes.extend((1u32 << 1).to_le_bytes());
     bytes.extend(0u32.to_le_bytes());
     bytes.extend(77i64.to_le_bytes());
     bytes.extend(String::from("Оля\u{7}").to_bytes());
-    types::auth::Authorization {
-        setup_password_required: false,
-        otherwise_relogin_days: None,
-        tmp_sessions: None,
-        future_auth_token: None,
-        user: enums::User::from_bytes(&bytes).unwrap(),
-    }
-    .into()
+    enums::User::from_bytes(&bytes).unwrap()
 }
 
 /// Параметри, які віддає справжній сервер: `p` — той самий, що в документації.
@@ -205,8 +235,9 @@ fn typed(text: &str) -> Input {
 
 use functions::account::GetPassword;
 use functions::auth::{
-    CancelCode, CheckPassword, ExportLoginToken, ImportLoginToken, ResendCode, SendCode, SignIn,
+    CheckPassword, ExportLoginToken, ImportLoginToken, ResendCode, SendCode, SignIn,
 };
+use functions::users::GetUsers;
 
 #[test]
 fn phone_code_and_cloud_password() {
@@ -216,8 +247,9 @@ fn phone_code_and_cloud_password() {
         .fail::<SignIn>("PHONE_CODE_INVALID", None)
         .fail::<SignIn>("SESSION_PASSWORD_NEEDED", None)
         .on::<GetPassword>(password(1))
-        .fail::<CheckPassword>("PASSWORD_HASH_INVALID", None)
         .on::<GetPassword>(password(2))
+        .fail::<CheckPassword>("PASSWORD_HASH_INVALID", None)
+        .on::<GetPassword>(password(3))
         .on::<CheckPassword>(done());
     let (mut desk, news, _to) = desk(vec![
         Input::Phone("+380 (00) 000-00-00".into()),
@@ -233,10 +265,10 @@ fn phone_code_and_cloud_password() {
     let sign_in = script.asked::<SignIn>(3);
     assert_eq!(sign_in.phone_code.as_deref(), Some("22222"));
     // Доказ — для того числа, яке сервер дав останнім.
-    let enums::InputCheckPasswordSrp::Srp(proof) = script.asked::<CheckPassword>(7).password else {
+    let enums::InputCheckPasswordSrp::Srp(proof) = script.asked::<CheckPassword>(8).password else {
         panic!("empty proof");
     };
-    assert_eq!((proof.srp_id, proof.a.len()), (2, 256));
+    assert_eq!((proof.srp_id, proof.a.len()), (3, 256));
     assert_eq!(
         seen(&news),
         [
@@ -353,8 +385,7 @@ fn code_by_email_words_and_the_way_back() {
         .on::<SendCode>(code(email.into()))
         .fail::<SignIn>("CODE_INVALID", None)
         .on::<ResendCode>(code(words.into()))
-        .fail::<SignIn>("PHONE_CODE_INVALID", None)
-        .on::<CancelCode>(true);
+        .fail::<SignIn>("PHONE_CODE_INVALID", None);
     let (mut desk, news, _to) = desk(vec![
         Input::Phone("1".into()),
         // Друге натискання: крок уже інший.
@@ -369,6 +400,8 @@ fn code_by_email_words_and_the_way_back() {
     assert!(by_email.phone_code.is_none() && by_email.email_verification.is_some());
     let by_words = script.asked::<SignIn>(3);
     assert_eq!(by_words.phone_code.as_deref(), Some("Два слова"));
+    // Скасування коду людину не затримує.
+    assert_eq!(script.chores, ["cancel"]);
     assert_eq!(
         seen(&news),
         [
@@ -381,6 +414,72 @@ fn code_by_email_words_and_the_way_back() {
             "phone"
         ]
     );
+}
+
+/// Відповідь на вхід загубилась: удруге код не надсилаємо, а питаємо, чи ми вже ввійшли.
+#[test]
+fn a_lost_answer_is_checked_and_not_repeated() {
+    let mut script = Script::default()
+        .on::<SendCode>(app_code())
+        // Не дійшло.
+        .lose::<SignIn>()
+        .fail::<GetUsers>("AUTH_KEY_UNREGISTERED", None)
+        // Дійшло, але про це дізнались не одразу.
+        .lose::<SignIn>()
+        .lose::<GetUsers>()
+        .fail::<GetUsers>("SESSION_PASSWORD_NEEDED", None)
+        .on::<GetPassword>(password(1))
+        // Зв'язок зникав і тут, а число сервера встигло застаріти: крок лишається.
+        .lose::<GetPassword>()
+        .on::<GetPassword>(password(2))
+        .fail::<CheckPassword>("SRP_ID_INVALID", None)
+        .on::<GetPassword>(password(3))
+        .lose::<CheckPassword>()
+        .on::<GetUsers>(vec![me()]);
+    let code = || Input::Code("11111".into());
+    let (mut desk, news, _to) = desk(vec![
+        Input::Phone("1".into()),
+        code(),
+        code(),
+        code(),
+        typed("пароль"),
+        typed("пароль"),
+        typed("пароль"),
+    ]);
+    assert_eq!(play(&mut script, &mut desk).unwrap().id, 77);
+    assert_eq!(
+        seen(&news),
+        [
+            "phone",
+            "code App 5",
+            "Offline 0",
+            "Offline 0",
+            "password кіт",
+            "Offline 0",
+            "Failed 0"
+        ]
+    );
+}
+
+/// «Назад» спрацьовує одразу, хоч сервер і мовчить, а вхід, який він міг прийняти, скасовується.
+#[test]
+fn back_does_not_wait_for_the_server() {
+    let mut script = Script::default()
+        .on::<SendCode>(app_code())
+        .fail::<SignIn>("PHONE_CODE_INVALID", None);
+    let code = || Input::Code("11111".into());
+    let (mut desk, news, _to) = desk(vec![
+        Input::Phone("1".into()),
+        code(),
+        code(),
+        // Натиснуте двічі.
+        code(),
+        Input::Back,
+    ]);
+    assert!(play(&mut script, &mut desk).is_none());
+    assert_eq!(script.asked.len(), 3);
+    assert_eq!(script.chores, ["log out"]);
+    assert_eq!(seen(&news), ["phone", "code App 5", "Code 0", "phone"]);
 }
 
 /// Параметри 2FA, з яких сервер міг би дізнатись про пароль, — не в роботу.

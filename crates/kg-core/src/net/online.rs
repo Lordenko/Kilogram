@@ -20,6 +20,10 @@ const PAUSE_MAX: Duration = Duration::from_secs(60);
 const RENEW_PAUSE: Duration = Duration::from_secs(60);
 /// Пауза, коли до сервера не достукались.
 const REACH_PAUSE: Duration = Duration::from_secs(5);
+/// Скільки разів поспіль сервер мусить сказати, що ключа не знає, щоб заблоковане ядро в це
+/// повірило. Відповідь `-404` не підписано: раз підставити її може будь-хто на шляху, а нового
+/// ключа без постійного вже не прив'язати.
+const STRIKES: u32 = 8;
 /// Годинник пішов уперед, а таймери стояли на стільки: комп'ютер спав.
 const SLEPT: Duration = Duration::from_secs(15);
 
@@ -53,9 +57,15 @@ pub(super) struct Online {
     link: Option<Link>,
     /// Наскільки годинник сервера попереду.
     offset: i32,
+    /// Профіль щойно розблоковано, а сервер ще не відповів.
+    unproven: bool,
     failures: u32,
+    /// Скільки разів поспіль сервер не впізнав ключа.
+    strikes: u32,
     retry_at: Instant,
     renew_at: Instant,
+    /// До якого часу сервер просив не питати.
+    flood_until: Instant,
     /// Коли востаннє дивились на обидва годинники.
     seen: (Instant, SystemTime),
     shown: State,
@@ -90,9 +100,12 @@ impl Online {
             reserve: None,
             link,
             offset,
+            unproven: false,
             failures: 0,
+            strikes: 0,
             retry_at: now,
             renew_at: now,
+            flood_until: now,
             seen: (now, SystemTime::now()),
             shown,
         }
@@ -133,14 +146,19 @@ impl Online {
         self.leave_by.is_some()
     }
 
-    /// Профіль знову відкрито: з'єднання лишається тим самим.
+    /// Профіль знову відкрито: з'єднання лишається тим самим, але на зв'язку ми — коли сервер
+    /// відповість. Інакше відразу «на зв'язку» відрізняло б цей профіль від резервного, який
+    /// після примусу з'єднується з нуля.
     pub(super) fn unlock(&mut self, account: Account) {
         self.name = account.name;
         self.permanent = Some(account.key);
-        if let Some(reserve) = self.reserve.take() {
+        // Ключа, який сервер, може, вже прив'язав, удруге не прив'язати: `renew` зробить новий.
+        if let Some(reserve) = self.reserve.take().filter(|reserve| !reserve.uncertain) {
             self.spare = Some(reserve.key);
         }
-        self.retry_at = Instant::now();
+        self.retry_at = self.soon();
+        self.unproven = true;
+        self.shown = State::Connecting;
         self.context.tell(News::Link(self.shown));
     }
 
@@ -149,14 +167,15 @@ impl Online {
     pub(super) fn hold(&mut self) -> bool {
         self.name = String::new();
         let now = server_now(self.offset);
-        self.renew_at = Instant::now();
+        self.renew_at = self.soon();
+        let working = self.working.as_ref().map_or(0, |key| key.ends);
         if let Some(permanent) = self.permanent.take() {
             let times = self.context.times;
             let spare = self.spare.take();
-            self.reserve = spare.map(|key| Reserve::sign(key, &permanent, now, times));
+            self.reserve = spare.map(|key| Reserve::sign(key, &permanent, now, working, times));
         }
         wipe_call_stack();
-        self.working.as_ref().is_some_and(|key| key.ends > now)
+        working > now || self.reserve.as_ref().is_some_and(|r| !r.is_over(now))
     }
 
     /// Лишає тільки робочий ключ: на прощання з сервером вистачить.
@@ -200,7 +219,7 @@ impl Online {
         }
         if self.slept() {
             self.drop_link();
-            self.retry_at = Instant::now();
+            self.retry_at = self.soon();
         }
         if self.permanent.is_none() && self.is_over() {
             return Turn::Expired;
@@ -220,6 +239,14 @@ impl Online {
                 return Turn::On;
             }
             return self.connect().await;
+        }
+        if self.unproven
+            && let Some(link) = self.link.take()
+        {
+            return match self.greet(link).await {
+                Ok(()) => Turn::On,
+                Err(error) => self.failed(&error),
+            };
         }
         let Some(link) = &mut self.link else {
             return Turn::On;
@@ -282,7 +309,7 @@ impl Online {
             return Some(self.failed(&error));
         }
         // Старий ключ іще діє: з'єднання не рвемо.
-        self.renew_at = later(RENEW_PAUSE);
+        self.renew_at = self.after_refusal(&error, RENEW_PAUSE);
         Some(Turn::On)
     }
 
@@ -290,16 +317,19 @@ impl Online {
     async fn bind_reserve(&mut self, now: i32) -> Option<Turn> {
         let (dc, offset) = (self.dc, self.offset);
         let reserve = self.reserve.as_mut()?;
-        let link = if reserve.uncertain {
+        let doubted = reserve.uncertain;
+        let link = if doubted {
             // Відповіді на прив'язку не було, а на повтор сервер мовчить. Чи встиг він її
             // отримати, видно з самого ключа.
             Link::with_key(dc, &reserve.key.key, reserve.key.salt, offset).await
         } else {
             let binding = reserve.ready(now)?;
+            // Наперед: наказ може обірвати нас, коли прив'язка вже дійшла.
+            reserve.uncertain = true;
             Link::with_binding(dc, &reserve.key, &binding, offset).await
         };
         let error = match link {
-            Ok(mut link) => match self.first_call(&mut link).await {
+            Ok(mut link) => match self.prove(&mut link).await {
                 Ok(()) => {
                     let reserve = self.reserve.take()?;
                     self.working = Some(Temporary {
@@ -316,15 +346,20 @@ impl Online {
         if error.is_logged_out() {
             return Some(self.failed(&error));
         }
-        self.renew_at = later(REACH_PAUSE);
+        self.renew_at = self.after_refusal(&error, REACH_PAUSE);
+        let forgotten = matches!(error, CallError::NoKey) && self.struck_out();
         let reserve = self.reserve.as_mut()?;
         match error {
             // Мережі ще немає — комп'ютер щойно прокинувся: та сама прив'язка ще свіжа.
-            CallError::Unreachable => {}
+            CallError::Unreachable => reserve.uncertain = doubted,
             // Сервер забув неприв'язаний ключ раніше, ніж обіцяв.
-            CallError::NoKey => self.reserve = None,
+            CallError::NoKey if forgotten => self.reserve = None,
+            CallError::NoKey => {
+                reserve.uncertain = doubted;
+                self.renew_at = later(self.pause());
+            }
             CallError::Rpc(e) if e.is("AUTH_KEY_PERM_EMPTY") => reserve.skip(),
-            _ => reserve.uncertain = true,
+            _ => {}
         }
         Some(Turn::On)
     }
@@ -379,15 +414,25 @@ impl Online {
     }
 
     async fn greet(&mut self, mut link: Link) -> Result<(), CallError> {
-        self.first_call(&mut link).await?;
+        self.prove(&mut link).await?;
         self.adopt(link);
         Ok(())
+    }
+
+    /// Перший запит. Годинник сервера запам'ятовуємо й після невдачі: з'єднання могло впасти саме
+    /// через нього, коли годинник комп'ютера перевели.
+    async fn prove(&mut self, link: &mut Link) -> Result<(), CallError> {
+        let answer = self.first_call(link).await;
+        self.offset = link.offset();
+        answer
     }
 
     fn adopt(&mut self, link: Link) {
         self.offset = link.offset();
         self.link = Some(link);
+        self.unproven = false;
         self.failures = 0;
+        self.strikes = 0;
         self.show(State::Online);
     }
 
@@ -401,14 +446,43 @@ impl Online {
                 Turn::Expired
             };
         }
-        if matches!(error, CallError::NoKey) {
+        if matches!(error, CallError::NoKey) && (self.permanent.is_some() || self.struck_out()) {
             self.working = None;
         }
         self.show(State::Connecting);
+        let pause = self.pause();
+        self.retry_at = self.after_refusal(error, pause);
+        Turn::On
+    }
+
+    /// Коли питати далі: за `pause`, але не раніше, ніж просив сервер.
+    fn after_refusal(&mut self, error: &CallError, pause: Duration) -> Instant {
+        if let Some(wait) = error.flood() {
+            self.flood_until = later(wait);
+        }
+        later(pause).max(self.flood_until)
+    }
+
+    /// Щойно можна.
+    fn soon(&self) -> Instant {
+        Instant::now().max(self.flood_until)
+    }
+
+    /// Чи досить разів поспіль сервер не впізнав ключа.
+    fn struck_out(&mut self) -> bool {
+        self.strikes = self.strikes.saturating_add(1);
+        let out = self.strikes >= STRIKES;
+        if out {
+            self.strikes = 0;
+        }
+        out
+    }
+
+    /// Пауза після ще однієї невдачі поспіль: 1, 2, 4… с.
+    fn pause(&mut self) -> Duration {
         let pause = Duration::from_secs(1 << self.failures.min(6)).min(PAUSE_MAX);
         self.failures = self.failures.saturating_add(1);
-        self.retry_at = later(pause);
-        Turn::On
+        pause
     }
 
     /// Сіль міняється, поки з'єднання живе: наступне почне з останньої.

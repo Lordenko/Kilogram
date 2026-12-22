@@ -103,9 +103,12 @@ pub(crate) enum News {
     LoggedIn(Account),
     /// Сесії на сервері більше немає: стерти акаунт із профілю, якщо він там є.
     LoggedOut,
-    /// Постійного ключа в цьому потоці вже немає. `online` — чи лишився на зв'язку.
+    /// Постійного ключа в цьому потоці вже немає.
     Quiet {
+        /// Чи лишився на зв'язку.
         online: bool,
+        /// Чи ще прощається з сервером: до [`FAREWELL`].
+        parting: bool,
     },
     /// Заблокованому ядру більше нічим з'єднатись.
     Expired,
@@ -280,29 +283,38 @@ impl Worker {
                 }
             }
             Order::Hold => {
-                let held = match &mut self.mode {
-                    // Вихід, якого людина вже попросила, доробить тимчасовий ключ.
-                    Mode::Online(online) if online.is_leaving() || !online.is_saved() => {
-                        self.part(true, false);
-                        false
-                    }
+                let parting = self.finish_leaving();
+                let online = match &mut self.mode {
                     Mode::Online(online) => online.hold(),
                     _ => false,
                 };
-                if !held {
+                if !online {
                     self.mode = Mode::Off;
                 }
-                self.context.tell(News::Quiet { online: held });
+                self.context.tell(News::Quiet { online, parting });
             }
             Order::Farewell {
                 log_out,
                 end_others,
             } => self.part(log_out, end_others),
             Order::Stop => {
+                let parting = self.finish_leaving();
                 self.mode = Mode::Off;
-                self.context.tell(News::Quiet { online: false });
+                let online = false;
+                self.context.tell(News::Quiet { online, parting });
             }
         }
+    }
+
+    /// Вихід, якого людина вже попросила, доробить тимчасовий ключ: інакше сесія лишилась би на
+    /// сервері. Так само — вхід, якого не записано.
+    fn finish_leaving(&mut self) -> bool {
+        let leaving = matches!(&self.mode,
+            Mode::Online(online) if online.is_leaving() || !online.is_saved());
+        if leaving {
+            self.part(true, false);
+        }
+        leaving
     }
 
     /// Серверні дії наостанок, скільки встигнемо, і кінець. Постійний ключ стирається вже тут.
