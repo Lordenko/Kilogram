@@ -1,0 +1,33 @@
+{
+  "@@locale": "uk",
+  "appTitle": "Kilogram",
+
+  "setupTitle": "Створення сховища",
+  "setupIntro": "Усе, що Kilogram зберігає на цьому пристрої, зашифровано вашим паролем. Забутий пароль відновити неможливо.",
+  "passwordLabel": "Пароль",
+  "passwordRepeatLabel": "Повторіть пароль",
+  "passwordMinChars": "{count, plural, one{Щонайменше {count} символ} few{Щонайменше {count} символи} many{Щонайменше {count} символів} other{Щонайменше {count} символу}}",
+  "passwordMismatch": "Паролі не збігаються",
+  "vaultSizeLabel": "Розмір сховища",
+  "vaultSizeHint": "Стільки місця на диску буде зайнято одразу.",
+  "vaultSizeGib": "{gib} ГіБ",
+  "vaultNoSpace": "На диску замало вільного місця для сховища.",
+  "setupCreate": "Створити",
+  "setupProgress": "Створення сховища: {fraction}",
+  "setupPasswordTooShort": "Пароль закороткий.",
+  "setupPasswordTooLong": "Пароль задовгий.",
+  "setupPasswordForbidden": "У паролі є символ, який може не вдатися ввести на іншій клавіатурі. Виберіть інший пароль.",
+  "setupFailed": "Не вдалося створити сховище.",
+
+  "lockTitle": "Kilogram заблоковано",
+  "lockUnlock": "Розблокувати",
+  "lockWrongPassword": "Неправильний пароль.",
+  "lockWait": "Забагато спроб. Наступна — через {time}.",
+  "lockDamaged": "Сховище пошкоджене, відкрити його неможливо.",
+  "lockNewer": "Сховище записала новіша версія Kilogram. Оновіть застосунок.",
+  "lockFailed": "Не вдалося відкрити сховище.",
+
+  "sessionEmpty": "Чатів ще немає.",
+  "sessionLock": "Заблокувати",
+  "sessionFailedAttempts": "{count, plural, one{{count} невдала спроба розблокування від вашого останнього входу} few{{count} невдалі спроби розблокування від вашого останнього входу} many{{count} невдалих спроб розблокування від вашого останнього входу} other{{count} невдалої спроби розблокування від вашого останнього входу}}"
+}

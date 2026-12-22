@@ -9,13 +9,18 @@
 mod linux {
     use std::ffi::OsString;
     use std::io::{BufRead, BufReader, Read};
+    use std::net::{TcpListener, TcpStream, UdpSocket};
     use std::os::fd::{AsRawFd, OwnedFd};
-    use std::os::unix::net::UnixStream;
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
     use std::os::unix::process::ExitStatusExt;
+    use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use kg_platform_linux::{ChildCommand, IPC_FD_ENV, Notice, Signals, enter_child, ipc_pair};
+    use kg_platform_linux::{
+        ChildCommand, IPC_FD_ENV, Notice, Sandbox, Signals, enter_child, ipc_pair, landlock_abi,
+    };
     use rustix::fs::{Mode, OFlags, open};
 
     type Check = Result<(), String>;
@@ -116,6 +121,108 @@ mod linux {
         ensure(matches!(signals.read(), Ok(Some(Notice::Exit))), || {
             "SIGTERM did not arrive".into()
         })
+    }
+
+    /// Що вдається процесу в пісочниці: він сам пробує кожне з [`helper_attempts`].
+    fn attempts(sandbox: impl FnOnce(&Path) -> Result<Sandbox, String>) -> Result<String, String> {
+        let id = std::process::id();
+        let dir = Path::new("/tmp").join(format!("kg-sandbox-{id}"));
+        let shared = Path::new("/dev/shm").join(format!("kg-sandbox-{id}"));
+        os(std::fs::create_dir_all(&dir), "temp dir")?;
+        os(std::fs::write(&shared, "чуже"), "shared memory file")?;
+        let tcp = os(TcpListener::bind("127.0.0.1:0"), "listen")?;
+        let udp = os(UdpSocket::bind("127.0.0.1:0"), "bind")?;
+        let compositor = os(UnixListener::bind(dir.join("wayland")), "compositor")?;
+        let bus = os(UnixListener::bind(dir.join("bus")), "bus")?;
+        let name = os(
+            SocketAddr::from_abstract_name(format!("kg-sandbox-{id}")),
+            "name",
+        )?;
+        let hidden = os(UnixListener::bind_addr(&name), "abstract")?;
+        let port = |address: std::io::Result<std::net::SocketAddr>| {
+            os(address, "port").map(|a| OsString::from(a.port().to_string()))
+        };
+        let env = vec![
+            ("DIR".into(), dir.clone().into_os_string()),
+            ("SHARED".into(), shared.clone().into_os_string()),
+            ("TCP".into(), port(tcp.local_addr())?),
+            ("UDP".into(), port(udp.local_addr())?),
+            ("ABSTRACT".into(), format!("kg-sandbox-{id}").into()),
+        ];
+        let sandbox = sandbox(&dir.join("wayland"))?;
+        let (core, ui) = os(ipc_pair(), "ipc_pair")?;
+        let me = os(std::env::current_exe(), "current_exe")?;
+        let command = ChildCommand::new(me).arg("--sandbox-helper").env(env);
+        let mut child = os(command.sandbox(sandbox).spawn(ui), "spawn")?;
+        let mut said = String::new();
+        os(UnixStream::from(core).read_to_string(&mut said), "read")?;
+        os(child.wait(), "wait")?;
+        drop((compositor, bus, hidden));
+        os(std::fs::remove_file(shared), "clean up")?;
+        os(std::fs::remove_dir_all(dir), "clean up")?;
+        Ok(said)
+    }
+
+    fn sandbox_helper() -> ! {
+        use std::io::Write;
+        if let Ok(fd) = enter_child() {
+            let said = helper_attempts().unwrap_or_else(|| "no environment".into());
+            let _ = UnixStream::from(fd).write_all(said.as_bytes());
+        }
+        std::process::exit(0)
+    }
+
+    fn helper_attempts() -> Option<String> {
+        let var = |name| std::env::var(name).ok();
+        let (dir, port) = (var("DIR")?, |name| var(name)?.parse::<u16>().ok());
+        let (tcp, udp) = (port("TCP")?, port("UDP")?);
+        let hidden = SocketAddr::from_abstract_name(var("ABSTRACT")?).ok()?;
+        let write = |path: &str| std::fs::OpenOptions::new().write(true).open(path).is_ok();
+        let send = || {
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.send_to(b"text", ("127.0.0.1", udp))
+        };
+        let core = rustix::process::getppid()?;
+        let done = [
+            (
+                "write",
+                std::fs::write(format!("{dir}/file"), "text").is_ok(),
+            ),
+            ("null", write("/dev/null")),
+            ("shm", write(&var("SHARED")?)),
+            ("tcp", TcpStream::connect(("127.0.0.1", tcp)).is_ok()),
+            ("udp", send().is_ok()),
+            (
+                "wayland",
+                UnixStream::connect(format!("{dir}/wayland")).is_ok(),
+            ),
+            ("bus", UnixStream::connect(format!("{dir}/bus")).is_ok()),
+            ("abstract", UnixStream::connect_addr(&hidden).is_ok()),
+            ("signal", rustix::process::test_kill_process(core).is_ok()),
+        ];
+        let words = done.map(|(what, yes)| format!("{what}={}", if yes { "yes" } else { "no" }));
+        Some(words.join(" "))
+    }
+
+    fn sandbox_leaves_only_the_compositor() -> Check {
+        let abi = landlock_abi().unwrap_or(0);
+        let can = |since: u32| if abi >= since { "no" } else { "yes" };
+        let (file, tcp, other, bus, udp) = (can(1), can(4), can(6), can(9), can(10));
+        let ui = |relaxed| move |wayland: &Path| os(Sandbox::ui(Some(wayland), relaxed), "sandbox");
+        let strict = attempts(ui(false))?;
+        let expected = format!(
+            "write={file} null=yes shm={file} tcp={tcp} udp={udp} wayland=yes bus={bus} \
+             abstract={other} signal={other}"
+        );
+        ensure(strict == expected, || {
+            format!("strict: {strict}, abi {abi}")
+        })?;
+        let relaxed = attempts(ui(true))?;
+        let expected = format!(
+            "write=yes null=yes shm={file} tcp=yes udp=yes wayland=yes bus={bus} abstract=yes \
+             signal={other}"
+        );
+        ensure(relaxed == expected, || format!("relaxed: {relaxed}"))
     }
 
     /// Той самий бінар із `--enter-helper` — дочірній процес на Rust.
@@ -244,7 +351,10 @@ mod linux {
         if std::env::args().nth(1).as_deref() == Some("--enter-helper") {
             enter_helper();
         }
-        let checks: [Named; 6] = [
+        if std::env::args().nth(1).as_deref() == Some("--sandbox-helper") {
+            sandbox_helper();
+        }
+        let checks: [Named; 7] = [
             (
                 "child_gets_only_its_fd_and_env",
                 child_gets_only_its_fd_and_env,
@@ -257,6 +367,10 @@ mod linux {
                 child_enters_only_from_the_core,
             ),
             ("child_has_no_blocked_signals", child_has_no_blocked_signals),
+            (
+                "sandbox_leaves_only_the_compositor",
+                sandbox_leaves_only_the_compositor,
+            ),
         ];
         let mut failed = 0;
         for (name, check) in checks {

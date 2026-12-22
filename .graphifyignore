@@ -14,6 +14,9 @@ build/
 **/frb_generated*
 **/bridge_generated*
 **/*.tl
+# Пише інструмент Flutter: реєстрація плагінів і правила збірки ембедера.
+app/linux/flutter/
+app/windows/flutter/
 # Vendored-код і сторонні рушії (рушій дзвінків, форки залежностей)
 vendor/
 third_party/

@@ -19,6 +19,9 @@ captures/
 **/android/app/release/
 **/android/app/debug/
 
+# Python: скрипти запускають і імпортують одне одного
+__pycache__/
+
 # Секрети: api_id і api_hash Telegram, ключі підпису, токени (CLAUDE.md, «Секрети»)
 .env
 .env.*

@@ -1,0 +1,33 @@
+{
+  "@@locale": "ru",
+  "appTitle": "Kilogram",
+
+  "setupTitle": "Создание хранилища",
+  "setupIntro": "Всё, что Kilogram хранит на этом устройстве, зашифровано вашим паролем. Забытый пароль восстановить невозможно.",
+  "passwordLabel": "Пароль",
+  "passwordRepeatLabel": "Повторите пароль",
+  "passwordMinChars": "{count, plural, one{Не менее {count} символа} few{Не менее {count} символов} many{Не менее {count} символов} other{Не менее {count} символа}}",
+  "passwordMismatch": "Пароли не совпадают",
+  "vaultSizeLabel": "Размер хранилища",
+  "vaultSizeHint": "Столько места на диске будет занято сразу.",
+  "vaultSizeGib": "{gib} ГиБ",
+  "vaultNoSpace": "На диске слишком мало свободного места для хранилища.",
+  "setupCreate": "Создать",
+  "setupProgress": "Создание хранилища: {fraction}",
+  "setupPasswordTooShort": "Пароль слишком короткий.",
+  "setupPasswordTooLong": "Пароль слишком длинный.",
+  "setupPasswordForbidden": "В пароле есть символ, который может не получиться ввести на другой клавиатуре. Выберите другой пароль.",
+  "setupFailed": "Не удалось создать хранилище.",
+
+  "lockTitle": "Kilogram заблокирован",
+  "lockUnlock": "Разблокировать",
+  "lockWrongPassword": "Неверный пароль.",
+  "lockWait": "Слишком много попыток. Следующая — через {time}.",
+  "lockDamaged": "Хранилище повреждено, открыть его невозможно.",
+  "lockNewer": "Хранилище записано более новой версией Kilogram. Обновите приложение.",
+  "lockFailed": "Не удалось открыть хранилище.",
+
+  "sessionEmpty": "Чатов пока нет.",
+  "sessionLock": "Заблокировать",
+  "sessionFailedAttempts": "{count, plural, one{{count} неудачная попытка разблокировки с вашего последнего входа} few{{count} неудачные попытки разблокировки с вашего последнего входа} many{{count} неудачных попыток разблокировки с вашего последнего входа} other{{count} неудачной попытки разблокировки с вашего последнего входа}}"
+}

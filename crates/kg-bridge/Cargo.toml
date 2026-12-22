@@ -1,0 +1,28 @@
+[package]
+name = "kg-bridge"
+description = "Міст Rust ↔ Dart у UI-процесі: клієнт kg-ipc і DTO показу (ARCHITECTURE.md §2, §3)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[features]
+# Нотатка живої перевірки. Ядро й міст мусять мати її обидва або не мати обидва: інакше `BUILD`
+# різний, і ядро відмовить.
+dev = ["kg-ipc/dev"]
+
+[dependencies]
+flutter_rust_bridge.workspace = true
+kg-ipc = { path = "../kg-ipc" }
+kg-secmem = { path = "../kg-secmem" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+kg-platform-linux = { path = "../kg-platform-linux" }

@@ -3,6 +3,13 @@
 
 [audits]
 
+[[trusted.addr2line]]
+criteria = "safe-to-deploy"
+user-id = 4415 # Philip Craig (philipc)
+start = "2019-05-01"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
 [[trusted.aead]]
 criteria = "safe-to-deploy"
 trusted-publisher = "github:RustCrypto/traits"
@@ -10,12 +17,33 @@ start = "2026-06-08"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
 
+[[trusted.anyhow]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-10-05"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
 [[trusted.argon2]]
 criteria = "safe-to-deploy"
 trusted-publisher = "github:RustCrypto/password-hashes"
 start = "2026-08-27"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.atomic]]
+criteria = "safe-to-deploy"
+user-id = 2915 # Amanieu d'Antras (Amanieu)
+start = "2019-02-22"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.backtrace]]
+criteria = "safe-to-deploy"
+user-id = 55123 # rust-lang-owner
+start = "2025-05-06"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
 [[trusted.base64ct]]
 criteria = "safe-to-deploy"
@@ -37,6 +65,13 @@ trusted-publisher = "github:RustCrypto/utils"
 start = "2026-02-24"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.byteorder]]
+criteria = "safe-to-deploy"
+user-id = 189 # Andrew Gallant (BurntSushi)
+start = "2019-06-09"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
 [[trusted.cc]]
 criteria = "safe-to-deploy"
@@ -89,6 +124,13 @@ notes = "Довіра публікатору, а не огляд коду: рі�
 
 [[trusted.crypto-common]]
 criteria = "safe-to-deploy"
+user-id = 5059 # Artyom Pavlov (newpavlov)
+start = "2021-02-10"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.crypto-common]]
+criteria = "safe-to-deploy"
 trusted-publisher = "github:RustCrypto/traits"
 start = "2026-02-04"
 end = "2027-12-10"
@@ -100,6 +142,13 @@ trusted-publisher = "github:RustCrypto/utils"
 start = "2026-04-02"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.digest]]
+criteria = "safe-to-deploy"
+user-id = 5059 # Artyom Pavlov (newpavlov)
+start = "2019-06-30"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
 [[trusted.digest]]
 criteria = "safe-to-deploy"
@@ -122,6 +171,20 @@ start = "2025-09-05"
 end = "2027-12-14"
 notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
 
+[[trusted.futures-task]]
+criteria = "safe-to-deploy"
+user-id = 33035 # Taiki Endo (taiki-e)
+start = "2019-07-29"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.futures-util]]
+criteria = "safe-to-deploy"
+user-id = 33035 # Taiki Endo (taiki-e)
+start = "2020-10-05"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
 [[trusted.getrandom]]
 criteria = "safe-to-deploy"
 trusted-publisher = "github:rust-random/getrandom"
@@ -143,6 +206,20 @@ start = "2026-10-14"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
 
+[[trusted.js-sys]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:wasm-bindgen/wasm-bindgen"
+start = "2026-04-28"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.lazy_static]]
+criteria = "safe-to-deploy"
+user-id = 55123 # rust-lang-owner
+start = "2026-10-01"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
 [[trusted.libc]]
 criteria = "safe-to-deploy"
 user-id = 55123 # rust-lang-owner
@@ -156,12 +233,40 @@ start = "2021-06-12"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: kg-platform-linux, вердикт dep-auditor 10/12/2026 (AUDIT.md D26); імпорти isrg, mozilla і bytecode-alliance довіряють тому ж публікатору"
 
+[[trusted.md-5]]
+criteria = "safe-to-deploy"
+user-id = 5059 # Artyom Pavlov (newpavlov)
+start = "2020-06-28"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.memchr]]
+criteria = "safe-to-deploy"
+user-id = 189 # Andrew Gallant (BurntSushi)
+start = "2019-07-07"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.object]]
+criteria = "safe-to-deploy"
+user-id = 4415 # Philip Craig (philipc)
+start = "2019-04-26"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
 [[trusted.openssl-src]]
 criteria = "safe-to-deploy"
 user-id = 1 # Alex Crichton (alexcrichton)
 start = "2019-02-25"
 end = "2027-12-14"
 notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
+
+[[trusted.pin-project-lite]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:taiki-e/pin-project-lite"
+start = "2026-02-27"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
 [[trusted.poly1305]]
 criteria = "safe-to-deploy"
@@ -191,6 +296,13 @@ start = "2019-06-13"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
 
+[[trusted.rustc-demangle]]
+criteria = "safe-to-deploy"
+user-id = 55123 # rust-lang-owner
+start = "2023-03-23"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
 [[trusted.rustix]]
 criteria = "safe-to-deploy"
 user-id = 6825 # Dan Gohman (sunfishcode)
@@ -198,12 +310,26 @@ start = "2021-10-29"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: kg-platform-linux, вердикт dep-auditor 10/12/2026 (AUDIT.md D26); імпорти isrg, mozilla і bytecode-alliance довіряють тому ж публікатору"
 
+[[trusted.rustversion]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-07-08"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
 [[trusted.sha2]]
 criteria = "safe-to-deploy"
 trusted-publisher = "github:RustCrypto/hashes"
 start = "2026-03-25"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.slab]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2021-10-13"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
 [[trusted.syn]]
 criteria = "safe-to-deploy"
@@ -226,6 +352,13 @@ start = "2019-10-09"
 end = "2027-12-14"
 notes = "Довіра публікатору, а не огляд коду; залежність kg-store (PR 5a, вердикт dep-auditor 14/12/2026, AUDIT.md D34)"
 
+[[trusted.tokio]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2020-12-25"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
 [[trusted.unicode-ident]]
 criteria = "safe-to-deploy"
 user-id = 3618 # David Tolnay (dtolnay)
@@ -239,3 +372,45 @@ trusted-publisher = "github:RustCrypto/traits"
 start = "2026-02-27"
 end = "2027-12-10"
 notes = "Довіра публікатору, а не огляд коду: рішення власника 10/12/2026 (kg-crypto, AUDIT.md D26)"
+
+[[trusted.wasm-bindgen]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:wasm-bindgen/wasm-bindgen"
+start = "2026-04-28"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.wasm-bindgen-futures]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:wasm-bindgen/wasm-bindgen"
+start = "2026-04-28"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.wasm-bindgen-macro]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:wasm-bindgen/wasm-bindgen"
+start = "2026-04-28"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.wasm-bindgen-macro-support]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:wasm-bindgen/wasm-bindgen"
+start = "2026-04-28"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.wasm-bindgen-shared]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:wasm-bindgen/wasm-bindgen"
+start = "2026-04-28"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
+
+[[trusted.web-sys]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:wasm-bindgen/wasm-bindgen"
+start = "2026-04-28"
+end = "2027-12-10"
+notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"

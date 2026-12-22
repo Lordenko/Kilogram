@@ -1,0 +1,11 @@
+# Спільне для Flutter — у кореневому .gitignore.
+
+# Пише `flutter pub get` з lib/src/l10n/*.arb (l10n.yaml).
+/lib/src/l10n/generated/
+
+/coverage/
+migrate_working_dir/
+
+# Символи обфускації й AOT: за ними читають релізний бінарник.
+app.*.symbols
+app.*.map.json

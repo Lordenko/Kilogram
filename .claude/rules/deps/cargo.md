@@ -5,6 +5,8 @@ paths:
   - "Cargo.lock"
   - "fuzz/Cargo.lock"
   - "supply-chain/**"
+  - "app/pubspec.yaml"
+  - "app/pubspec.lock"
 ---
 
 # Залежності Rust

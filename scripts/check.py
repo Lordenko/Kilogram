@@ -25,7 +25,10 @@ TAIL = 60
 # користувача (AUDIT.md S11): поруч із сховищем вони падали б випадково.
 ALONE = 'kg-secmem'
 # Процес ядра з послабленнями для розробки: лише так збирається його живий тест.
-DEV = ['-p', 'kg-core', '-p', 'kg-ipc', '--features', 'kg-core/dev']
+DEV = ['-p', 'kg-core', '-p', 'kg-ipc', '-p', 'kg-bridge', '--features', 'kg-core/dev,kg-bridge/dev']
+# Що пише `flutter_rust_bridge_codegen`: лежить у git, тож мусить збігатися з `api.rs`.
+GENERATED = [ROOT / 'crates/kg-bridge/src/frb_generated.rs', *(ROOT / 'app/lib/src/rust' / name for name in
+             ('api.dart', 'frb_generated.dart', 'frb_generated.io.dart'))]
 MARKERS = 'test-kg-core-release'
 
 failed = []
@@ -107,13 +110,25 @@ def rust(pool):
 
 
 def app():
+    # Тексти з ARB не в git, і пише їх лише `pub get`: без нього аналіз іде без них або зі старими.
+    if not run('flutter-pub-get', ['flutter', 'pub', 'get', '--enforce-lockfile'], ROOT / 'app'):
+        return
     run('dart-format', ['dart', 'format', '--output=none', '--set-exit-if-changed', '.'], ROOT / 'app')
     run('flutter-analyze', ['flutter', 'analyze'], ROOT / 'app')
     run('flutter-test', ['flutter', 'test'], ROOT / 'app')
 
 
-def lockfiles_changed():
-    diff = subprocess.run(['git', 'diff', '--name-only', 'origin/main', '--', '*Cargo.lock'],
+def bridge():
+    """Міст згенеровано з цього `api.rs`. Єдина перевірка, що пише в дерево: генератор інакше не вміє."""
+    before = [path.read_bytes() for path in GENERATED]
+    if run('bridge-codegen', ['flutter_rust_bridge_codegen', 'generate'], ROOT / 'app') \
+            and before != [path.read_bytes() for path in GENERATED]:
+        failed.append('bridge-codegen')
+        print('FAIL  bridge-codegen: згенероване було старим; тепер оновлене — додай у коміт', flush=True)
+
+
+def changed(*paths):
+    diff = subprocess.run(['git', 'diff', '--name-only', 'origin/main', '--', *paths],
                           cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     return diff.returncode != 0 or bool(diff.stdout.strip())
 
@@ -125,6 +140,9 @@ def main():
     LOGS.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
 
+    # Першим і сам: він переписує файли, які решта перевірок читає.
+    if changed('crates/kg-bridge', 'app/lib/src/rust', 'app/flutter_rust_bridge.yaml'):
+        bridge()
     with ThreadPoolExecutor(max_workers=16) as pool:
         jobs = [
             pool.submit(run, 'deny', ['cargo', 'deny', '--locked', 'check']),
@@ -132,9 +150,9 @@ def main():
             pool.submit(run, 'vet', ['cargo', 'vet', '--locked']),
             pool.submit(run, 'docs', [sys.executable, 'scripts/check-agent-docs.py']),
         ]
-        if lockfiles_changed():
+        if changed('*Cargo.lock', '*pubspec.lock'):
             jobs.append(pool.submit(run, 'dep-age', [sys.executable, 'scripts/check-dep-age.py',
-                                                     'Cargo.lock', 'fuzz/Cargo.lock']))
+                                                     'Cargo.lock', 'fuzz/Cargo.lock', 'app/pubspec.lock']))
         if (ROOT / 'app/pubspec.yaml').exists():
             jobs.append(pool.submit(app))
         rust(pool)

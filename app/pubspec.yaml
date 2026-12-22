@@ -1,0 +1,28 @@
+name: kilogram
+description: "UI-процес Kilogram: екрани без ключів і без логіки (ARCHITECTURE.md §2, §9)."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.2
+
+# Кожен пакет — з вердиктом dep-auditor (інваріант 11); нового без нього не додавати.
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  # Точна версія, а не ^: новіша має бути старша за 14 днів (правило 6 зони deps).
+  material_ui: 1.13.0
+  # Рантайм мосту: версія — та сама, що в Cargo.toml і в генератора.
+  flutter_rust_bridge: 2.13.0
+  intl: 0.20.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: 6.0.0
+
+flutter:
+  uses-material-design: true
+  generate: true

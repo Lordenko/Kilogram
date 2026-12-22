@@ -1,0 +1,25 @@
+//! Міст між ядром і Flutter (`ARCHITECTURE.md` §2; інваріанти 10 і 17). Живе в UI-процесі, тож
+//! ключів і сховища тут немає: лише канал до ядра, який дав runner, і DTO показу.
+//!
+//! - `api` — усе, що бачить Dart. Змінив — `flutter_rust_bridge_codegen generate` з `app/`.
+//! - `client` — канал: читає потік, пише команди.
+//! - `frb_generated` — згенероване, руками не правиться.
+// `cfg(frb_expand)` приходить із макроса `#[frb]`.
+#![allow(unexpected_cfgs)]
+
+/// Команда з паролем проходить через купу мосту, а процес екрана блокування живе й після хибного
+/// пароля. Купи Dart це не стосується: її закриває лише вбивство процесу.
+#[global_allocator]
+static ALLOC: kg_secmem::ZeroizingAlloc = kg_secmem::ZeroizingAlloc::system();
+
+pub mod api;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod client;
+#[allow(
+    unsafe_code,
+    clippy::unwrap_used,
+    clippy::unimplemented,
+    clippy::undocumented_unsafe_blocks
+)]
+mod frb_generated;

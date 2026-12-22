@@ -10,15 +10,16 @@
 //!   (інваріант 12; рішення власника 10/12/2026 — статус-попередження, а не відмова).
 //! - [`ipc_pair`] і [`ChildCommand`] — канал до UI-процесу й запуск UI: білий список
 //!   змінних середовища, лише один успадкований дескриптор, смерть разом із ядром
-//!   (інваріант 17). [`enter_child`] — перше, що робить дочірній процес на Rust.
+//!   (інваріант 17). [`enter_child`] — перше, що робить дочірній процес на Rust; [`Sandbox`] —
+//!   чого йому не дає саме ядро ОС.
 //! - [`Signals`] — сигнали завершення через дескриптор; [`reexec`] — свіжий образ того самого
 //!   процесу.
 //! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
 //!   клієнт D-Bus ([`dbus`]).
 //! - [`hardware_key`] — апаратного ключа на Linux поки немає (`AUDIT.md` D17).
 //!
-//! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулях `spawn`, `child` і `signals`:
-//! `pre_exec`, успадкований дескриптор і виклики `libc`, яких немає в `rustix`. Кожен блок — з
+//! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулях `spawn`, `sandbox`, `child` і
+//! `signals`: `pre_exec`, успадкований дескриптор і виклики `libc`, яких немає в `rustix`. Кожен блок — з
 //! `// SAFETY:`, по одній операції.
 //! Решта модулів — на безпечному API `rustix`.
 //!
@@ -49,13 +50,16 @@ mod ipc;
 mod logind;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
+mod sandbox;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 mod signals;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod spawn;
 
 #[cfg(target_os = "linux")]
-pub use child::{EnterError, enter_child};
+pub use child::{EnterError, claim_core_socket, enter_child};
 #[cfg(target_os = "linux")]
 pub use clock::boot_time;
 #[cfg(target_os = "linux")]
@@ -72,6 +76,8 @@ pub use install::{InstallStatus, bundle_install_status, install_status, path_ins
 pub use ipc::ipc_pair;
 #[cfg(target_os = "linux")]
 pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
+#[cfg(target_os = "linux")]
+pub use sandbox::{Sandbox, landlock_abi, wayland_socket};
 #[cfg(target_os = "linux")]
 pub use signals::{Notice, Signals};
 #[cfg(target_os = "linux")]

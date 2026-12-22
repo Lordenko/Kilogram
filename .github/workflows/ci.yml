@@ -107,7 +107,7 @@ jobs:
       - run: cargo test --workspace --locked
       # Фіча `dev` — окремо й після: workspace вище доводить, що без неї послаблень у ядрі немає.
       # Тут — живе ядро: після блокування в пам'яті й файлах немає тексту (AUDIT.md S8).
-      - run: cargo clippy -p kg-core -p kg-ipc --all-targets --features kg-core/dev --locked -- -D warnings
+      - run: cargo clippy -p kg-core -p kg-ipc -p kg-bridge --all-targets --features kg-core/dev,kg-bridge/dev --locked -- -D warnings
       - run: cargo test -p kg-core -p kg-ipc --features kg-core/dev --locked
       # Кеш пише лише main: кеш гілки PR іншим PR недоступний, а ліміт — 10 GB на репозиторій.
       - name: save cache
@@ -239,11 +239,82 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked --target aarch64-linux-android -- -D warnings
       - run: cargo build --workspace --locked --target aarch64-linux-android
 
+  # Застосунок на Flutter (ARCHITECTURE.md §9.1): формат, аналіз, тести й релізна збірка під Linux.
+  # Android і Windows — у фазах 4 і 5, коли буде що запускати.
+  app:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # Міняти разом: сума — з releases_linux.json того самого сховища, звірена 22/12/2026.
+      FLUTTER_VERSION: 3.50.2
+      FLUTTER_SHA256: 7a625ddf6a3370342e36e9a8b81092150f02455457ba81a17286e1ad0fd71462
+      FLUTTER_SUPPRESS_ANALYTICS: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: flutter
+        # Пряме завантаження, а не дія третьої сторони; щоразу, без кешу, як решта інструментів
+        # перевірок (AUDIT.md W4).
+        run: |
+          archive="$RUNNER_TEMP/flutter.tar.xz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_$FLUTTER_VERSION-stable.tar.xz"
+          echo "$FLUTTER_SHA256  $archive" | sha256sum -c -
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          rm "$archive"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: gtk toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev
+      - name: disable telemetry
+        run: flutter --disable-analytics && dart --disable-analytics
+      # Розбіжність із pubspec.lock — помилка, а не тихе оновлення. Заразом пише тексти з ARB.
+      - run: flutter pub get --enforce-lockfile
+        working-directory: app
+      - run: dart format --output=none --set-exit-if-changed .
+        working-directory: app
+      - run: flutter analyze
+        working-directory: app
+      - run: flutter test
+        working-directory: app
+      - name: toolchain
+        run: rustup toolchain install && rustc -V
+      # Релізна збірка кличе cargo для мосту (app/linux/CMakeLists.txt), тож ідуть по черзі.
+      - run: flutter build linux --release
+        working-directory: app
+      # Послаблення для розробки в реліз не потрапляють: фейкове ядро приймає будь-який пароль.
+      # Спершу — що пошук узагалі бачить назви класів.
+      - name: no development code in the release
+        working-directory: app/build/linux/x64/release/bundle/lib
+        run: |
+          grep -qa BridgeCoreClient libapp.so
+          if grep -aoE 'FakeCoreClient|NotePanel' libapp.so; then exit 1; fi
+          # Runner для розробника стартує й без сокета ядра і дозволяє трасування; релізний
+          # мусить вийти з kExitBadIpcFd ще до GTK.
+          code=0
+          env -u KG_IPC_FD timeout 10 ../kilogram-ui || code=$?
+          test "$code" = 64
+      # Міст у git мусить бути згенерований саме з цього api.rs. Версії — як у вердикті
+      # dep-auditor 22/12/2026; без кешу, як решта інструментів перевірок (AUDIT.md W4).
+      - name: bridge generator
+        run: |
+          cargo install --locked --version 2.13.0 flutter_rust_bridge_codegen
+          cargo install --locked --version 1.0.127 cargo-expand
+      - name: the bridge is generated from this api
+        run: |
+          (cd app && flutter_rust_bridge_codegen generate)
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
   # Єдиний check, який варто робити обов'язковим (AUDIT.md D19): пропущений джоб GitHub
   # рахує успіхом, тож саме тут упалий чи скасований джоб стає червоним.
   ci-ok:
     if: ${{ always() }}
-    needs: [changes, docs, linux, supply-chain, fuzz, windows, android]
+    needs: [changes, docs, linux, supply-chain, fuzz, windows, android, app]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

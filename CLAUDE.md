@@ -12,7 +12,7 @@
 |---|---|---|
 | `crates/kg-*` | Ядро: `secmem`, `crypto`, `vfs`, `store`, `vault`, `platform` і `platform-{linux,android,windows}`, `core`, `ipc`, `media`, `calls`, `theme`, `plugin`, `bridge` — `ARCHITECTURE.md` §3 | Rust |
 | `third_party/` | Наші форки: `grammers` (MTProto, назавжди), `tgcalls` з WebRTC | Rust, C++ |
-| `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin, runner Windows) | Dart |
+| `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin, runner Linux і Windows) | Dart |
 | `docs/research/` | Дослідження фази 0: ядро, UI, безпека, форки, плагіни | — |
 
 - Фаза 1 (з 10/12/2026) — фундамент безпеки на Linux, порядок PR — `ARCHITECTURE.md` §12.1. Порядок платформ: Linux → Android → Windows 11; план фаз — §12.
@@ -70,9 +70,9 @@
 
 ## Середовище
 
-- Хост — Arch Linux, Hyprland 0.56.2 (конфіг на Lua), масштаб монітора 1. Flutter 3.50.2 — у `~/.local/share/flutter`, посилання `flutter` і `dart` у `~/.local/bin`, телеметрію вимкнено. `cargo-vet` — у `~/.local/bin` (`cargo install --root ~/.local`). Rust — `rustup` з пакета Arch (самооновлення вимкнене): версію закріплює `rust-toolchain.toml`, nightly minimal — для `cargo-fuzz`. `cargo-deny`, `cargo-audit`, `cargo-fuzz` — пакети Arch. Ще не встановлено: `cargo-ndk`, `flutter_rust_bridge_codegen`, fcitx5, `tpm2-tools`. TPM є (`/dev/tpmrm0`), користувач не в групі `tss`.
+- Хост — Arch Linux, Hyprland 0.56.2 (конфіг на Lua), масштаб монітора 1. Flutter 3.50.2 — у `~/.local/share/flutter`, посилання `flutter` і `dart` у `~/.local/bin`, телеметрію вимкнено. `cargo-vet` — у `~/.local/bin` (`cargo install --root ~/.local`). Rust — `rustup` з пакета Arch (самооновлення вимкнене): версію закріплює `rust-toolchain.toml`, nightly minimal — для `cargo-fuzz`. `cargo-deny`, `cargo-audit`, `cargo-fuzz` — пакети Arch. `flutter_rust_bridge_codegen` 2.13.0 і `cargo-expand` — у `~/.local/bin`. Ще не встановлено: `cargo-ndk`, fcitx5, `tpm2-tools`. TPM є (`/dev/tpmrm0`), користувач не в групі `tss`.
 - Перевірки: `python3 scripts/check.py` — усі разом і паралельно, близько хвилини, вивід лише впалого; зачеплено розбір даних — `--fuzz 20`. Під час роботи — `cargo test -p <крейт>`. Повний фазинг, Windows і Android перевіряє CI.
-- Міст: змінив API `kg-bridge` — `flutter_rust_bridge_codegen generate`; згенероване комітиться разом зі зміною.
+- Міст: змінив API `kg-bridge` — `flutter_rust_bridge_codegen generate` з `app/`; згенероване комітиться разом зі зміною.
 - Linux: застосунок — нативний Wayland, без XWayland (`hyprctl clients` → `xwayland: 0`); IME — fcitx5. Android: `adb` — з пакета `android-tools`; `ANDROID_HOME` указує на `~/Android/Sdk`, але SDK там немає — SDK, NDK і емулятор ставимо у фазі 4. Windows 11 — окремий ПК; тут лише CI.
 - Сесію запускай із кореня: заборони `.claude/settings.json` (force push, push у `main`, публікація, секрети) діють звідти.
 
@@ -110,6 +110,8 @@
 | 10 | Звільнений блок — шум до коміту; збій запису — отруєння | `store/kg-store` |
 | 11 | Лічильник — до Argon2id, заголовок — останнім, відмова — без подробиць | `vault/kg-vault` |
 | 12 | Блокування не чекає ні на кого, UI — недовірений | `core/kg-core` |
+| 13 | Runner Linux: захист — до GTK, послаблення — лише `KG_DEV_BUILD` | `app/flutter` |
+| 14 | Екран — від ядра, пароль — лише `PasswordField` | `app/flutter` |
 
 ## Пастки
 
@@ -117,6 +119,7 @@
 |---|---|---|
 | 1 | Дочірній процес — з головного потоку | `platform/kg-platform-linux` |
 | 2 | Коротка мітка в пам'яті нічого не доводить | `core/kg-core` |
+| 3 | UI-процес не видно `strace`: перевіряй Debug із shim | `app/flutter` |
 
 ## Питання власнику
 

@@ -6,7 +6,8 @@
 //! - лише stdin/stdout/stderr і свій кінець [`crate::ipc_pair`]: решта дескрипторів ядра —
 //!   `CLOEXEC` ще до `execve`, навіть ті, які бібліотеки відкрили без нього;
 //! - `PR_SET_PDEATHSIG(SIGKILL)`: UI не переживає ядро. Прапорець переживає `execve`
-//!   (крім setuid-бінарників), тож ставить його ядро між `fork` і `execve`, а не runner.
+//!   (крім setuid-бінарників), тож ставить його ядро між `fork` і `execve`, а не runner;
+//! - пісочницю Landlock, якщо її задано ([`Sandbox`]).
 //!
 //! `PR_SET_PDEATHSIG` прив'язаний не до процесу, а до *потоку*, що створив дочірній: потік
 //! завершився — дочірній отримує сигнал, хоч ядро й живе. Тому запуск — лише з головного
@@ -27,11 +28,14 @@ use rustix::process::{
     set_parent_process_death_signal,
 };
 
+use crate::sandbox::Sandbox;
+
 /// Змінна, з якої дочірній процес дізнається номер свого дескриптора IPC.
 pub const IPC_FD_ENV: &str = "KG_IPC_FD";
 
 /// Змінні, які UI-процес отримує з середовища ядра як є. Решти UI не бачить: ні `LD_*`, ні
-/// `PATH` (бінарники запускаються за абсолютним шляхом, інваріант 12), ні `DISPLAY` (лише
+/// `PATH` (бінарники запускаються за абсолютним шляхом, інваріант 12), ні `XDG_DATA_DIRS` з
+/// `XDG_CONFIG_DIRS` (без них бібліотеки беруть системні каталоги), ні `DISPLAY` (лише
 /// нативний Wayland, без XWayland), ні змінних методу вводу на D-Bus — fcitx5 приходить через
 /// протокол Wayland `text-input`.
 pub const UI_ENV_ALLOWED: &[&str] = &[
@@ -39,8 +43,6 @@ pub const UI_ENV_ALLOWED: &[&str] = &[
     "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE",
     "XDG_CURRENT_DESKTOP",
-    "XDG_DATA_DIRS",
-    "XDG_CONFIG_DIRS",
     "HOME",
     "LANG",
     "LANGUAGE",
@@ -64,7 +66,9 @@ pub const UI_ENV_ALLOWED: &[&str] = &[
 /// - Зі зчитувачем (опція з попередженням) — справжня адреса шини, якщо вона є, і без
 ///   `NO_AT_BRIDGE`.
 ///
-/// `GDK_BACKEND=wayland` — завжди: GTK не відкотиться на XWayland.
+/// `GDK_BACKEND=wayland` — завжди: GTK не відкотиться на XWayland. Каталоги налаштувань і даних
+/// користувача — неіснуючі: звідти завантажувач Vulkan бере неявні шари, тобто чужий код у
+/// процесі, що показує чати, а писати туди може будь-яка програма користувача (інваріант 12).
 pub fn ui_environment(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
     screen_reader: bool,
@@ -78,6 +82,9 @@ pub fn ui_environment(
         }
     }
     env.push(("GDK_BACKEND".into(), "wayland".into()));
+    for dir in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+        env.push((dir.into(), "/nonexistent".into()));
+    }
     if !screen_reader {
         env.push(("NO_AT_BRIDGE".into(), "1".into()));
         env.push(("DBUS_SESSION_BUS_ADDRESS".into(), "disabled:".into()));
@@ -148,6 +155,7 @@ pub struct ChildCommand {
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
     output: Output,
+    sandbox: Option<Sandbox>,
 }
 
 impl fmt::Debug for ChildCommand {
@@ -168,6 +176,7 @@ impl ChildCommand {
             args: Vec::new(),
             env: Vec::new(),
             output: Output::Null,
+            sandbox: None,
         }
     }
 
@@ -189,6 +198,13 @@ impl ChildCommand {
     #[must_use]
     pub fn output(mut self, output: Output) -> Self {
         self.output = output;
+        self
+    }
+
+    /// Обмеження, що діють ще до `execve`.
+    #[must_use]
+    pub fn sandbox(mut self, sandbox: Sandbox) -> Self {
+        self.sandbox = Some(sandbox);
         self
     }
 
@@ -214,6 +230,7 @@ impl ChildCommand {
             return Err(SpawnError::IpcFdIsStdio);
         }
         let parent = getpid();
+        let ruleset = self.sandbox.as_ref().and_then(Sandbox::as_raw);
 
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args)
@@ -227,11 +244,15 @@ impl ChildCommand {
         };
         // SAFETY: замикання виконується в дочірньому процесі між `fork` і `execve`, де в
         // багатопотоковому батьку дозволені лише async-signal-safe виклики. Тут лише прямі
-        // syscalls (`rustix` на linux_raw, `fcntl`, `close_range`) і `io::Error` з коду
-        // `errno` — без алокацій, блокувань і доступу до стану інших потоків. Захоплене —
-        // три значення `Copy`: pid батька й номер дескриптора двома типами.
+        // syscalls (`rustix` на linux_raw, `fcntl`, `close_range`, `prctl`, Landlock) і `io::Error`
+        // з коду `errno` — без алокацій, блокувань і доступу до стану інших потоків. Захоплене —
+        // лише `Copy`: pid батька, номер дескриптора IPC двома типами й номер набору Landlock,
+        // який `self` тримає відкритим до кінця функції.
         unsafe {
-            cmd.pre_exec(move || child_setup(parent, ipc_fd, ipc_num));
+            cmd.pre_exec(move || {
+                child_setup(parent, ipc_fd, ipc_num)?;
+                ruleset.map_or(Ok(()), crate::sandbox::enter)
+            });
         }
         let inner = cmd.spawn()?;
         drop(ipc);
@@ -408,6 +429,8 @@ mod tests {
             ("GTK_IM_MODULE", "fcitx"),
             ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
             ("KG_IPC_FD", "9"),
+            ("XDG_CONFIG_HOME", "/home/user/.config"),
+            ("XDG_DATA_DIRS", "/home/user/share"),
         ]);
         let env = ui_environment(src, false);
         assert_eq!(get(&env, "WAYLAND_DISPLAY"), Some(OsStr::new("wayland-1")));
@@ -418,8 +441,12 @@ mod tests {
             "DISPLAY",
             "GTK_IM_MODULE",
             "KG_IPC_FD",
+            "XDG_DATA_DIRS",
         ] {
             assert_eq!(get(&env, gone), None, "{gone}");
+        }
+        for dir in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+            assert_eq!(get(&env, dir), Some(OsStr::new("/nonexistent")), "{dir}");
         }
         assert_eq!(get(&env, "GDK_BACKEND"), Some(OsStr::new("wayland")));
         assert_eq!(get(&env, "NO_AT_BRIDGE"), Some(OsStr::new("1")));

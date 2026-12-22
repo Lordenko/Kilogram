@@ -1,0 +1,75 @@
+{
+  "@@locale": "en",
+  "appTitle": "Kilogram",
+  "@appTitle": {"description": "Application name, window title. Not translated."},
+
+  "setupTitle": "Create the vault",
+  "@setupTitle": {"description": "Title of the first-run screen that creates the encrypted vault."},
+  "setupIntro": "Everything Kilogram stores on this device is encrypted with your password. A forgotten password cannot be recovered.",
+  "@setupIntro": {"description": "Explanation under the title of the first-run screen."},
+  "passwordLabel": "Password",
+  "@passwordLabel": {"description": "Label of the password field."},
+  "passwordRepeatLabel": "Repeat the password",
+  "@passwordRepeatLabel": {"description": "Label of the field where the new password is typed again."},
+  "passwordMinChars": "{count, plural, one{At least {count} character} other{At least {count} characters}}",
+  "@passwordMinChars": {
+    "description": "Hint under the new password field: minimum length.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "passwordMismatch": "The passwords do not match",
+  "@passwordMismatch": {"description": "The repeated password differs from the first one."},
+  "vaultSizeLabel": "Vault size",
+  "@vaultSizeLabel": {"description": "Label above the choice of the vault size."},
+  "vaultSizeHint": "This much disk space is taken at once.",
+  "@vaultSizeHint": {"description": "Hint under the choice of the vault size."},
+  "vaultSizeGib": "{gib} GiB",
+  "@vaultSizeGib": {
+    "description": "A vault size option in gibibytes.",
+    "placeholders": {"gib": {"type": "int"}}
+  },
+  "vaultNoSpace": "There is not enough free disk space for the vault.",
+  "@vaultNoSpace": {"description": "No vault size fits on the disk."},
+  "setupCreate": "Create",
+  "@setupCreate": {"description": "Button that creates the vault."},
+  "setupProgress": "Creating the vault: {fraction}",
+  "@setupProgress": {
+    "description": "Progress of the vault creation, in percent.",
+    "placeholders": {"fraction": {"type": "double", "format": "percentPattern"}}
+  },
+  "setupPasswordTooShort": "The password is too short.",
+  "@setupPasswordTooShort": {"description": "The core refused the new password: too few characters."},
+  "setupPasswordTooLong": "The password is too long.",
+  "@setupPasswordTooLong": {"description": "The core refused the new password: too many characters."},
+  "setupPasswordForbidden": "The password has a character that may be impossible to type on another keyboard. Choose a different one.",
+  "@setupPasswordForbidden": {"description": "The core refused the new password: control or unassigned character."},
+  "setupFailed": "The vault could not be created.",
+  "@setupFailed": {"description": "The vault creation failed for a reason that is not shown."},
+
+  "lockTitle": "Kilogram is locked",
+  "@lockTitle": {"description": "Title of the lock screen."},
+  "lockUnlock": "Unlock",
+  "@lockUnlock": {"description": "Button that checks the password."},
+  "lockWrongPassword": "Wrong password.",
+  "@lockWrongPassword": {"description": "The password opened nothing."},
+  "lockWait": "Too many attempts. Try again in {time}.",
+  "@lockWait": {
+    "description": "Countdown until the next attempt; time looks like 4:59.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "lockDamaged": "The vault is damaged and cannot be opened.",
+  "@lockDamaged": {"description": "The vault files are corrupted."},
+  "lockNewer": "The vault was written by a newer version of Kilogram. Update the application.",
+  "@lockNewer": {"description": "The vault format is newer than this version supports."},
+  "lockFailed": "The vault could not be opened.",
+  "@lockFailed": {"description": "Unlocking failed for a reason that is not shown."},
+
+  "sessionEmpty": "There are no chats yet.",
+  "@sessionEmpty": {"description": "Placeholder of the empty main screen."},
+  "sessionLock": "Lock",
+  "@sessionLock": {"description": "Button that locks the application."},
+  "sessionFailedAttempts": "{count, plural, one{{count} failed attempt to unlock since your last visit} other{{count} failed attempts to unlock since your last visit}}",
+  "@sessionFailedAttempts": {
+    "description": "Shown after unlocking if somebody typed wrong passwords before.",
+    "placeholders": {"count": {"type": "int"}}
+  }
+}
