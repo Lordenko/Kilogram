@@ -12,6 +12,7 @@
 //! - [`Database::namespace`] — простір імен (налаштування, дизайни, плагін) ключем із keyring:
 //!   рядок на ім'я, ім'я — лише тегом, значення — блобом `kg-crypto` (`AUDIT.md` S28).
 //! - [`Database::chats`] — чати акаунта Telegram: список, історія, черга надсилання, `pts`.
+//! - [`Ring`] — ключі, які вміють забутись: ними запечатано вміст секретних чатів (інваріант 16).
 //! - [`Database::create_media`], [`Database::media`] — медіа: рядок бази й блоки контейнера.
 //!
 //! Помилки не несуть рядків: текст SQL і повідомлення SQLite не виходять за крейт (інваріант 8).
@@ -32,6 +33,7 @@ mod error;
 mod media;
 mod migrate;
 mod ns;
+mod ring;
 mod session;
 
 pub use build::{CIPHER_VERSION, OPENSSL_VERSION, check_build};
@@ -40,6 +42,7 @@ pub use db::{CloseError, Database, Opening};
 pub use error::{BuildCheck, ContainerError, StoreError};
 pub use media::{MediaFile, MediaId, MediaUpload};
 pub use ns::{NsStore, NsUsage, NsValue};
+pub use ring::{Ring, RingKey, RingOpened, RingState};
 pub use session::Session;
 
 // Тести — з тим самим алокатором, що й ядро: звільнене стирається, і канарка в пам'яті

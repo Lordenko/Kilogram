@@ -86,6 +86,8 @@ pub enum StoreError {
     SecMem(SecMemError),
     /// У keyring немає ключа простору імен.
     NoNamespaceKey,
+    /// Кільця ключів секретних чатів не відкрито.
+    NoRing,
     /// Криптографія: значення простору імен задовге чи не відкрилось цим ключем у цьому
     /// просторі; ОС не дала випадкових байтів.
     Crypto(CryptoError),
@@ -116,6 +118,7 @@ impl fmt::Display for StoreError {
             Self::Other => f.write_str("storage error"),
             Self::SecMem(e) => e.fmt(f),
             Self::NoNamespaceKey => f.write_str("no key for the namespace"),
+            Self::NoRing => f.write_str("the ring of secret chats is not open"),
             Self::Crypto(e) => write!(f, "cryptography: {e}"),
             Self::AlreadyOpen => f.write_str("database is already open"),
             Self::Corrupt => f.write_str("database is corrupt"),

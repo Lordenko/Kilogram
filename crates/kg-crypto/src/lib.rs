@@ -25,6 +25,7 @@
 
 mod aead;
 mod attempts;
+mod cell;
 mod container;
 mod entropy;
 mod error;
@@ -42,6 +43,7 @@ mod stack;
 mod testutil;
 
 pub use attempts::{ATTEMPTS_LEN, Attempts};
+pub use cell::{CELL_EXTRA, chip_auth, open_cell, ring_kek, seal_cell};
 pub use container::{
     AnchorCopy, Anchors, BLOCK_LEN, BLOCK_PAYLOAD_LEN, BlockClass, DW_MAX_ENTRIES, DW_NONCE_LEN,
     DwEntry, DwManifest, Extent, GROUP_BLOCKS, GROUP_LEN, GROUPS_PER_GIB, Lane, MAX_GROUPS,
@@ -109,4 +111,8 @@ pub mod label {
     pub const INBOX: &[u8] = b"kg/inbox/v1";
     /// Ключ зовнішнього шару блока скриньки з її секрету.
     pub const INBOX_OUTER: &[u8] = b"kg/inbox-outer/v1";
+    /// KEK кільця ключів секретних чатів; за міткою — частина з чипа, 32 Б.
+    pub const RING: &[u8] = b"kg/ring/v1";
+    /// Пароль до комірок чипа з `cont_seed`.
+    pub const CHIP_AUTH: &[u8] = b"kg/chip-auth/v1";
 }

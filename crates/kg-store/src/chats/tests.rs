@@ -12,7 +12,7 @@ fn with(name: &str, test: impl FnOnce(&mut Chats<'_>)) {
     let dir = Dir::new(&format!("chats-{name}"));
     let arena = arena();
     let mut db = Database::create(&dir.db(), &key(&arena, 1), &arena).unwrap();
-    test(&mut db.chats(SPACE));
+    test(&mut db.chats(SPACE, None));
     db.check_integrity().unwrap();
 }
 
@@ -491,17 +491,17 @@ fn state_survives_and_spaces_do_not_mix() {
         Change::Channel(channel),
     ];
     for space in [SPACE, 3] {
-        let mut chats = db.chats(space);
+        let mut chats = db.chats(space, None);
         fresh(&mut chats, PERSON, 100, 100, 0);
         apply(&mut chats, &changes);
     }
     assert_eq!(db.chat_spaces().unwrap(), [3, SPACE]);
     db.erase_chats(SPACE).unwrap();
     assert_eq!(db.chat_spaces().unwrap(), [3]);
-    assert!(db.chats(SPACE).snapshot().unwrap().state.is_none());
+    assert!(db.chats(SPACE, None).snapshot().unwrap().state.is_none());
     db.close_for_lock().unwrap();
     let mut db = Database::open(&dir.db(), &key(&arena, 1), &arena).unwrap();
-    let chats = db.chats(3);
+    let chats = db.chats(3, None);
     let snapshot = chats.snapshot().unwrap();
     assert_eq!(snapshot.state, Some(state));
     assert!(snapshot.listed);
@@ -536,7 +536,10 @@ fn text_is_not_on_disk_in_the_clear() {
     let mark = canary("chat text");
     let mut secret = message(PERSON, 1);
     secret.text.clone_from(&mark);
-    apply(&mut db.chats(SPACE), &[peer(PERSON), Change::New(secret)]);
+    apply(
+        &mut db.chats(SPACE, None),
+        &[peer(PERSON), Change::New(secret)],
+    );
     for file in [dir.db(), dir.side("-wal")] {
         assert!(!file_has(&file, &mark));
     }

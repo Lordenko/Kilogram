@@ -1,0 +1,454 @@
+//! Секретні чати й кільце їхніх ключів: що видно без кільця, що стирається і що лишається після збою.
+
+use kg_crypto::OsEntropy;
+
+use super::*;
+use crate::chats::{Peer, Stretch};
+use crate::db::Database;
+use crate::db::tests::{Dir, canary, contains, key};
+use crate::ring::{RingKey, RingOpened};
+
+const SPACE: u32 = 5;
+const USER: i64 = 42;
+const DATE: i32 = 1_000;
+
+fn number() -> i64 {
+    secret_number(77)
+}
+
+struct Base {
+    db: Database,
+    ring: Ring,
+    arena: Arena,
+    dir: Dir,
+}
+
+const OLD: RingKey<'_> = RingKey {
+    root: &[1; 32],
+    chip: Some(&[2; 32]),
+};
+const NEW: RingKey<'_> = RingKey {
+    root: &[1; 32],
+    chip: Some(&[3; 32]),
+};
+
+fn chat_of(id: i32) -> SecretChat {
+    SecretChat {
+        chat: secret_number(id),
+        hash: 9,
+        user: USER,
+        own: true,
+        stage: 1,
+        timer: 0,
+        date: DATE,
+        print: vec![7; 36],
+    }
+}
+
+impl Base {
+    fn new(name: &str) -> Self {
+        let dir = Dir::new(&format!("secret-{name}"));
+        // Два кільця одразу: стільки треба, доки одне заступає інше.
+        let arena = Arena::new(128 * 1024).unwrap();
+        let mut db = Database::create(&dir.db(), &key(&arena, 1), &arena).unwrap();
+        let ring = db.create_ring(OLD, &mut OsEntropy, &arena).unwrap();
+        let person = Change::Peer(Peer {
+            id: USER,
+            hash: Some(1),
+            kind: 0,
+            title: "Person".to_owned(),
+            flags: 0,
+            tl: Vec::new(),
+        });
+        db.chats(SPACE, Some(&ring)).apply(1, &[person]).unwrap();
+        let mut base = Self {
+            db,
+            ring,
+            arena,
+            dir,
+        };
+        base.work(|s| {
+            s.create(&chat_of(77), 5, b"state one")?;
+            s.update(&chat_of(77), true)
+        });
+        base
+    }
+
+    fn work<T>(&mut self, work: impl FnOnce(&mut Secrets<'_, '_>) -> Result<T, StoreError>) -> T {
+        let mut chats = self.db.chats(SPACE, Some(&self.ring));
+        chats.with_secrets(&mut OsEntropy, work).unwrap().1
+    }
+
+    fn add(&mut self, random: i64, timer: i32, text: &str) -> i32 {
+        self.work(|s| s.add(&message(random, timer, text)))
+    }
+
+    fn history(&mut self) -> Stretch {
+        let chats = self.db.chats(SPACE, Some(&self.ring));
+        chats.older(number(), None, 2_000, false).unwrap()
+    }
+
+    fn texts(&mut self) -> Vec<String> {
+        let history = self.history();
+        assert!(history.done && !history.hole);
+        history.messages.into_iter().map(|m| m.text).collect()
+    }
+
+    fn dead(&self) -> u32 {
+        let sql = "SELECT count(*) FROM secret_dead";
+        self.db.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// Збій: усе, що не в базі, зникло.
+    fn crash(self) -> (Database, Arena, Dir) {
+        drop(self.ring);
+        drop(self.db);
+        let db = Database::open(&self.dir.db(), &key(&self.arena, 1), &self.arena).unwrap();
+        (db, self.arena, self.dir)
+    }
+
+    fn reopen(self, key: RingKey<'_>) -> Self {
+        let (mut db, arena, dir) = self.crash();
+        let RingOpened::Open(ring) = db.open_ring(key, &arena).unwrap() else {
+            panic!("the ring does not open");
+        };
+        Self {
+            db,
+            ring,
+            arena,
+            dir,
+        }
+    }
+
+    fn sealed(&self, id: i32) -> (u16, Vec<u8>) {
+        let sql = "SELECT cell, sealed FROM tg_message WHERE id = ?1";
+        let row = |r: &SqlRow<'_>| Ok((r.get(0)?, r.get(1)?));
+        self.db.conn().query_row(sql, [id], row).unwrap()
+    }
+}
+
+fn message(random: i64, timer: i32, text: &str) -> SecretMessage {
+    SecretMessage {
+        chat: number(),
+        random,
+        date: DATE,
+        out: true,
+        timer,
+        content: 0,
+        text: text.to_owned(),
+        detail: String::new(),
+        reply: None,
+        flags: 0,
+    }
+}
+
+fn packet(number_: u32, bytes: &[u8]) -> SecretPacket {
+    SecretPacket {
+        chat: number(),
+        number: number_,
+        seen: 0,
+        random: i64::from(number_) + 100,
+        service: false,
+        print: 55,
+        bytes: Some(bytes.to_vec()),
+    }
+}
+
+#[test]
+fn numbers_keep_clear_of_channels() {
+    for id in [i32::MIN, -1, 0, 1, i32::MAX] {
+        assert_eq!(secret_id(secret_number(id)), Some(id));
+        assert!(secret_number(id) < -1_997_852_516_352);
+    }
+    for chat in [0, 42, -7, -1_000_000_000_009, -1_997_852_516_352, i64::MIN] {
+        assert_eq!(secret_id(chat), None);
+    }
+}
+
+#[test]
+fn the_text_needs_the_ring_and_not_only_the_database() {
+    let mut base = Base::new("seal");
+    let secret = canary("SECRET");
+    base.add(1, 0, &secret);
+    let mut answer = message(2, 0, "answer");
+    answer.reply = Some(1);
+    base.work(|s| s.add(&answer));
+    let history = base.history();
+    assert_eq!(history.messages[0].text, secret);
+    let reply = history.messages[1].reply.as_ref().unwrap();
+    assert_eq!((reply.id, reply.text.as_str()), (1, secret.as_str()));
+
+    // Ключ бази є, а кільця немає: рядок у списку лишається, тексту — ні.
+    let chats = base.db.chats(SPACE, None);
+    let (total, rows) = chats.list(0, 10).unwrap();
+    assert_eq!((total, rows[0].header.title.as_str()), (1, "Person"));
+    let last = rows[0].last.as_ref().unwrap();
+    assert!(last.text.is_empty() && last.flags & message_flags::SEALED != 0);
+    let sql = "SELECT sealed || text || detail || quote FROM tg_message";
+    let conn = base.db.conn();
+    let mut s = conn.prepare(sql).unwrap();
+    let rows = s.query_map([], |r| r.get_ref(0).map(|v| v.as_bytes().unwrap().to_vec()));
+    for row in rows.unwrap() {
+        assert!(!contains(&row.unwrap(), secret.as_bytes()));
+    }
+}
+
+#[test]
+fn the_length_of_a_short_text_is_not_told() {
+    let mut base = Base::new("length");
+    let (short, long) = (base.add(1, 9, "a"), base.add(2, 9, &"b".repeat(100)));
+    assert_eq!(base.sealed(short).1.len(), base.sealed(long).1.len());
+}
+
+#[test]
+fn an_erased_message_does_not_open_with_the_next_ring() {
+    let mut base = Base::new("burn");
+    base.add(1, 30, "timer");
+    base.add(2, 0, "plain");
+    let (cell, mut sealed) = base.sealed(1);
+    base.work(|s| s.delete(number(), &[1]));
+    assert!(base.db.has_dead_cells().unwrap());
+
+    let next = base
+        .db
+        .prepare_burn(&base.ring, NEW, &mut OsEntropy, &base.arena);
+    base.ring = next.unwrap();
+    base.db.finish_burn().unwrap();
+    assert!(!base.db.has_dead_cells().unwrap());
+    let place = Place {
+        table: Table::Message,
+        space: SPACE.into(),
+        chat: number(),
+        id: 1,
+    };
+    assert!(base.ring.open_row(cell, place, &mut sealed).is_err());
+    assert_eq!(base.texts(), ["plain"]);
+
+    // Старим ключем чипа кільця вже не відкрити, новим — так.
+    let (mut db, arena, _dir) = base.crash();
+    assert!(matches!(db.open_ring(OLD, &arena), Ok(RingOpened::Lost)));
+    assert!(matches!(db.open_ring(NEW, &arena), Ok(RingOpened::Open(_))));
+}
+
+#[test]
+fn a_crash_at_any_step_of_the_change_loses_nothing() {
+    for changed in [false, true] {
+        let mut base = Base::new(&format!("crash-{changed}"));
+        base.add(1, 30, "dies");
+        base.add(2, 30, "timer");
+        base.add(3, 0, "plain");
+        base.work(|s| s.delete(number(), &[1]));
+        let next = base
+            .db
+            .prepare_burn(&base.ring, NEW, &mut OsEntropy, &base.arena);
+        drop(next.unwrap());
+        assert!(base.db.ring_state().unwrap().unwrap().half);
+        // Ключ у чипі або ще старий, або вже новий.
+        let mut base = base.reopen(if changed { NEW } else { OLD });
+        assert!(!base.db.ring_state().unwrap().unwrap().half);
+        assert_eq!(base.db.has_dead_cells().unwrap(), !changed);
+        assert_eq!(base.texts(), ["timer", "plain"]);
+        let arena = &base.arena;
+        let state = |s: &mut Secrets<'_, '_>| s.state(number(), arena);
+        let mut chats = base.db.chats(SPACE, Some(&base.ring));
+        let state = chats.with_secrets(&mut OsEntropy, state).unwrap().1;
+        assert_eq!(state.expose(), b"state one");
+    }
+}
+
+#[test]
+fn neighbours_of_an_erased_message_survive() {
+    let mut base = Base::new("crowd");
+    // Більше, ніж комірок: далі вони діляться.
+    let count = 700_i64;
+    base.work(|s| {
+        for random in 1..=count {
+            s.add(&message(random, 60, &format!("m{random}")))?;
+        }
+        Ok(())
+    });
+    let gone: Vec<i64> = (1..=count).filter(|n| n % 2 == 0).collect();
+    base.work(|s| s.delete(number(), &gone));
+    let mut times = 0;
+    while base.db.has_dead_cells().unwrap() {
+        let next = base
+            .db
+            .prepare_burn(&base.ring, NEW, &mut OsEntropy, &base.arena);
+        base.ring = next.unwrap();
+        base.db.finish_burn().unwrap();
+        times += 1;
+        assert!(times < 5);
+    }
+    let left: Vec<String> = (1..=count)
+        .filter(|n| n % 2 == 1)
+        .map(|n| format!("m{n}"))
+        .collect();
+    assert_eq!(base.texts(), left);
+}
+
+#[test]
+fn an_old_key_of_the_chat_goes_with_its_cell() {
+    let mut base = Base::new("state");
+    let state = |base: &mut Base| {
+        let arena = &base.arena;
+        let mut chats = base.db.chats(SPACE, Some(&base.ring));
+        let read = chats.with_secrets(&mut OsEntropy, |s| s.state(number(), arena));
+        read.unwrap().1.expose().to_vec()
+    };
+    base.work(|s| s.save(number(), b"state two", false));
+    assert_eq!((state(&mut base), base.dead()), (b"state two".to_vec(), 0));
+    base.work(|s| s.save(number(), &[3; STATE_MAX], true));
+    assert_eq!((state(&mut base), base.dead()), (vec![3; STATE_MAX], 1));
+}
+
+#[test]
+fn a_packet_waits_until_seen_and_dies_with_its_message() {
+    let mut base = Base::new("packets");
+    let (first, second) = (base.add(1, 30, "one"), base.add(2, 0, "two"));
+    base.work(|s| {
+        s.keep_packet(&packet(0, b"zero"), Some(first))?;
+        s.keep_packet(&packet(1, b"one"), Some(second))?;
+        s.keep_packet(&packet(2, b"service"), None)
+    });
+    assert_eq!(base.work(|s| s.unsent()).len(), 3);
+    base.work(|s| s.sent(number(), 1, DATE + 5));
+    assert_eq!(base.work(|s| s.unsent()).len(), 2);
+
+    // Стерте не повторюється: лишаються номер і відбиток ключа.
+    base.work(|s| s.delete(number(), &[1]));
+    let packets = base.work(|s| s.packets(number(), 0, 9));
+    let bytes: Vec<_> = packets.iter().map(|p| p.bytes.as_deref()).collect();
+    assert_eq!(bytes, [None, Some(&b"one"[..]), Some(&b"service"[..])]);
+    assert_eq!((packets[0].print, base.dead()), (55, 1));
+
+    // Комірка чату жива, доки є чат.
+    base.work(|s| s.delete(number(), &[2]));
+    base.work(|s| s.seen(number(), 3));
+    assert!(base.work(|s| s.packets(number(), 0, 9)).is_empty());
+    assert_eq!(base.dead(), 1);
+}
+
+#[test]
+fn an_early_letter_keeps_its_place() {
+    let mut base = Base::new("early");
+    base.work(|s| {
+        s.keep_early(number(), 4, DATE, b"first")?;
+        s.keep_early(number(), 4, DATE + 1, b"second")
+    });
+    let taken = base.work(|s| s.take_early(number(), 4));
+    assert_eq!(taken, Some((DATE, b"first".to_vec())));
+    assert_eq!(base.work(|s| s.take_early(number(), 4)), None);
+    assert_eq!(base.dead(), 1);
+}
+
+#[test]
+fn timers_start_once_and_only_for_what_is_read() {
+    let mut base = Base::new("timers");
+    let mut theirs = message(1, 10, "theirs");
+    theirs.out = false;
+    base.work(|s| s.add(&theirs));
+    base.add(2, 20, "ours");
+    base.add(3, 0, "forever");
+    let mut pending = message(4, 20, "pending");
+    pending.flags = message_flags::PENDING;
+    base.work(|s| s.add(&pending));
+
+    let here = Timers::ReadHere(i32::MAX);
+    assert_eq!(base.work(|s| s.start_timers(number(), here, 100)), [1]);
+    assert!(
+        base.work(|s| s.start_timers(number(), here, 500))
+            .is_empty()
+    );
+    // Чуже з нашого списку відліку не починає.
+    let named = Timers::Named(&[1, 2, 3, 4]);
+    assert_eq!(base.work(|s| s.start_timers(number(), named, 100)), [2]);
+
+    let ring = &base.ring;
+    let mut chats = base.db.chats(SPACE, Some(ring));
+    chats.expire(110).unwrap();
+    assert_eq!(base.texts(), ["ours", "forever", "pending"]);
+    base.db.chats(SPACE, Some(&base.ring)).expire(120).unwrap();
+    assert_eq!(base.texts(), ["forever", "pending"]);
+    assert_eq!(base.dead(), 2);
+}
+
+#[test]
+fn a_closed_chat_keeps_only_its_history() {
+    let mut base = Base::new("close");
+    let mut pending = message(1, 0, "pending");
+    pending.flags = message_flags::PENDING;
+    let id = base.work(|s| s.add(&pending));
+    base.work(|s| {
+        s.keep_packet(&packet(0, b"zero"), Some(id))?;
+        s.keep_early(number(), 4, DATE, b"early")?;
+        s.close(&chat_of(77))
+    });
+    let history = base.history();
+    assert_eq!(history.messages[0].flags, message_flags::FAILED);
+    assert!(base.work(|s| s.unsent()).is_empty());
+    let header = base
+        .db
+        .chats(SPACE, None)
+        .header(number())
+        .unwrap()
+        .unwrap();
+    assert_eq!(header.flags & peer_flags::WRITE, 0);
+
+    base.work(|s| s.forget(number()));
+    assert!(
+        base.db
+            .chats(SPACE, None)
+            .header(number())
+            .unwrap()
+            .is_none()
+    );
+    // Рання, старий стан, останній стан і вміст.
+    assert_eq!(base.dead(), 4);
+}
+
+#[test]
+fn the_list_of_the_server_does_not_touch_secret_chats() {
+    let mut base = Base::new("listed");
+    base.add(1, 0, "text");
+    let mut chats = base.db.chats(SPACE, Some(&base.ring));
+    chats.apply(1, &[Change::Listed(Some(Vec::new()))]).unwrap();
+    assert_eq!(base.texts(), ["text"]);
+    let renamed = Change::Peer(Peer {
+        id: USER,
+        hash: Some(1),
+        kind: 0,
+        title: "Renamed".to_owned(),
+        flags: 0,
+        tl: vec![1],
+    });
+    let mut chats = base.db.chats(SPACE, Some(&base.ring));
+    let touched = chats.apply(1, &[renamed]).unwrap();
+    assert!(touched.headers.contains(&number()));
+    assert_eq!(chats.header(number()).unwrap().unwrap().title, "Renamed");
+}
+
+#[test]
+fn an_erased_account_leaves_no_living_cell() {
+    let mut base = Base::new("account");
+    base.add(1, 30, "timer");
+    base.add(2, 0, "plain");
+    base.db.erase_chats(SPACE).unwrap();
+    // Стан, вміст і повідомлення з таймером.
+    assert_eq!(base.dead(), 3);
+}
+
+#[test]
+fn without_the_chip_the_ring_waits_and_a_new_one_starts_clean() {
+    let base = Base::new("chip");
+    let (mut db, arena, _dir) = base.crash();
+    let soft = RingKey { chip: None, ..OLD };
+    assert!(db.ring_state().unwrap().unwrap().hard);
+    assert!(matches!(db.open_ring(soft, &arena), Ok(RingOpened::NoChip)));
+    let ring = db.create_ring(soft, &mut OsEntropy, &arena).unwrap();
+    assert!(!db.ring_state().unwrap().unwrap().hard);
+    let chats = db.chats(SPACE, Some(&ring));
+    assert!(chats.secrets().unwrap().is_empty());
+    assert_eq!(chats.list(0, 9).unwrap().0, 0);
+    // М'яке кільце чип не заважає відкрити.
+    assert!(matches!(db.open_ring(NEW, &arena), Ok(RingOpened::Open(_))));
+}

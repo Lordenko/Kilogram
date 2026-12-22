@@ -113,7 +113,7 @@ fn base() -> Base {
 impl Base {
     fn apply(&mut self, changes: Vec<Change>) -> Answer {
         self.book
-            .apply(&mut self.db.chats(1), &changes, NOW)
+            .apply(&mut self.db.chats(1, None), &changes, NOW)
             .unwrap()
     }
 
@@ -121,7 +121,7 @@ impl Base {
         self.random += 1;
         let random = self.random;
         self.book
-            .ask(&mut self.db.chats(1), ask, Mark { now: NOW, random })
+            .ask(&mut self.db.chats(1, None), ask, Mark { now: NOW, random })
             .unwrap()
     }
 
@@ -769,7 +769,7 @@ fn an_expired_message_disappears_from_the_screen() {
     let mut short = row(PERSON, 4);
     short.expires = Some(NOW + 5);
     base.apply(vec![Change::New(short)]);
-    let mut expire = |now| base.book.expire(&mut base.db.chats(1), now).unwrap();
+    let mut expire = |now| base.book.expire(&mut base.db.chats(1, None), now).unwrap();
     let (answer, next) = expire(NOW);
     assert!(answer.tell.is_empty() && next == Some(NOW + 5));
     let (answer, next) = expire(NOW + 5);

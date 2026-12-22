@@ -221,7 +221,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
 
     /// Чати акаунта з простором `space`.
     pub fn chats(&mut self, space: u32) -> Chats<'_> {
-        self.own.db.chats(space)
+        self.own.db.chats(space, None)
     }
 
     /// Простори акаунтів, які є в профілі.

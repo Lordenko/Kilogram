@@ -336,7 +336,15 @@ impl Device for Disk {
     }
 }
 
+/// Заблокованої пам'яті процес має 8 МіБ, а тести йдуть у багато потоків: бракує — чекаємо, доки
+/// інший тест віддасть свою.
 pub(crate) fn arena() -> Arena {
+    for _ in 0..600 {
+        if let Ok(arena) = Arena::new(crate::ARENA_CAPACITY) {
+            return arena;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     Arena::new(crate::ARENA_CAPACITY).unwrap()
 }
 

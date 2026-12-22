@@ -239,6 +239,20 @@ impl Database {
         }
     }
 
+    /// Зливає журнал: стертого не лишається й у ньому.
+    pub(crate) fn truncate_wal(&self) -> Result<(), StoreError> {
+        let (busy, log): (i64, i64) =
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+        if busy == 0 && log == 0 {
+            Ok(())
+        } else {
+            Err(StoreError::Unexpected)
+        }
+    }
+
     // Лише для тестів `db::tests`, а вони — лише Unix (див. нижче).
     #[cfg(test)]
     #[cfg(unix)]

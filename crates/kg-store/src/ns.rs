@@ -114,14 +114,7 @@ impl Database {
         let erased = self
             .conn
             .execute(ERASE, params![ns.kind().code(), ns.id()])?;
-        let (busy, log): (i64, i64) =
-            self.conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?;
-        if busy != 0 || log != 0 {
-            return Err(StoreError::Unexpected);
-        }
+        self.truncate_wal()?;
         u64::try_from(erased).map_err(|_| StoreError::Other)
     }
 
