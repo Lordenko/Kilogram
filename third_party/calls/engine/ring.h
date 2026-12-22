@@ -125,10 +125,10 @@ public:
         return true;
     }
 
-    // Читач: викидає все, що чекає.
-    void Drop() {
-        if (const uint32_t ready = Available(); ready > 0) {
-            index_ += ready - 1;
+    // Читач: якщо чекає понад most комірок, викидає всі, крім keep найсвіжіших.
+    void Drop(uint32_t most = 0, uint32_t keep = 0) {
+        if (const uint32_t ready = Available(); ready > most && ready > keep) {
+            index_ += ready - keep - 1;
             Advance(header()->tail);
         }
     }

@@ -32,6 +32,10 @@ namespace {
 
 // Скільки готового звуку тримати в кільці: менше — тріск, більше — затримка.
 constexpr uint32_t kPlayoutQueue = 3;
+// Скільки сказаного терпіти в кільці мікрофона й скільки з нього лишити. Читають і пишуть його в
+// одному темпі, тож раз накопичене не розсмокталось би до кінця розмови.
+constexpr uint32_t kMicrophoneQueue = 8;
+constexpr uint32_t kMicrophoneKeep = 2;
 
 // Темп мікрофона задає інший бік кільця, а не наш таймер: годинник звукової карти інший, і розбіжність
 // накопичувалась би.
@@ -50,6 +54,7 @@ public:
     tgcalls::AudioFrame Record() override {
         const bool on = on_;
         if (on && drop_.exchange(false)) ring_->Drop();
+        ring_->Drop(kMicrophoneQueue, kMicrophoneKeep);
         ring_->WaitAvailable(20);
         const bool ready = ring_->Pop([&](std::span<const uint8_t> slot) {
             if (on) {
