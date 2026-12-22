@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Заміри прототипу екрана чату: три списки, сценарії S1–S5 (docs/research/ui.md §8).
+"""Заміри прототипу екрана чату: сценарії S1–S6 (docs/research/ui.md §8).
 
-    python3 prototypes/chat/measure.py                    # збірка profile, усі списки
-    python3 prototypes/chat/measure.py super --no-build   # один список, уже зібране
-    python3 prototypes/chat/measure.py --repeat 3         # три проходи, у таблиці — медіани
-    python3 prototypes/chat/measure.py --cycles 10        # чи насичується пам'ять
+    python3 prototypes/chat/measure.py               # збірка profile, один прохід
+    python3 prototypes/chat/measure.py --no-build    # уже зібране
+    python3 prototypes/chat/measure.py --repeat 3    # три проходи, у таблиці — медіани
+    python3 prototypes/chat/measure.py --cycles 10   # чи насичується пам'ять
 
 Запускати перед кожним оновленням Flutter (ARCHITECTURE.md §9.1) і порівнювати з таблицею в §8. Один
-прохід — хвилина-півтори на список. Таблиця, сирі рядки й знімки — у `build/measure/`.
+прохід — хвилина-півтори. Таблиця, сирі рядки й знімки — у `build/measure/`.
 
 Вікна — у вкладеному Hyprland, як у `scripts/live-app.py`: сесії власника вони не чіпають. Інші збірки
 на цій машині псують заміри, тож у звіті є навантаження на початку й у кінці.
@@ -28,8 +28,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "build/measure"
 APP = HERE / "build/linux/x64/profile/bundle/chat-prototype"
 CLASS = "io.github.lordenko.kilogram.prototype"
-LISTS = {"super": "super_sliver_list", "observer": "scrollview_observer", "center": "SDK, `center`"}
-# Застосунок довше не працює: найдовший список гортає до цілі по 12 с кілька разів.
+# Відхилені списки — у коміті 74a92c8: там і код, і повна таблиця відтворюються.
+LISTS = {"center": "SDK, `center`"}
 LIMIT = 600
 BUDGET_BOTH, BUDGET_LATE, BUDGET_GROWTH = 8.0, 1.0, 5.0
 
@@ -69,7 +69,7 @@ def measure(desktop, kind, cycles):
     env |= {"WAYLAND_DISPLAY": desktop.display, "GDK_BACKEND": "wayland"}
     lines = []
     with open(OUT / f"{kind}.log", "w") as log, open(OUT / f"{kind}.jsonl", "w", buffering=1) as raw:
-        app = subprocess.Popen([APP, kind, str(cycles)], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        app = subprocess.Popen([APP, str(cycles)], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=log, text=True)
         killer = threading.Timer(LIMIT, app.kill)
         killer.start()
@@ -164,7 +164,6 @@ def tables(results):
 
 def main():
     parser = argparse.ArgumentParser(description="Заміри прототипу екрана чату")
-    parser.add_argument("lists", nargs="*", metavar="список", help=f"з {', '.join(LISTS)}; типово — усі")
     parser.add_argument("--no-build", action="store_true", help="узяти вже зібране")
     parser.add_argument("--repeat", type=int, default=1, help="скільки проходів")
     parser.add_argument("--cycles", type=int, default=3, help="скільки разів пройти S1, від 3; "
@@ -172,21 +171,18 @@ def main():
     options = parser.parse_args()
     if options.cycles < 3:
         parser.error("циклів мало: ріст рахується за останні два")
-    if unknown := set(options.lists) - set(LISTS):
-        parser.error(f"немає такого списку: {', '.join(unknown)}")
     if not options.no_build:
         subprocess.run(["flutter", "build", "linux", "--profile"], cwd=HERE, check=True)
     OUT.mkdir(parents=True, exist_ok=True)
     # Інакше SIGTERM обходить `finally`, і вкладений композитор лишається жити.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("перервано"))
     load = [os.getloadavg()[0]]
-    results = {kind: [] for kind in options.lists or LISTS}
+    results = {kind: [] for kind in LISTS}
     # Типовий масштаб тут — 2, а на хості — 1. Лише до старту: екран, якому його змінили на ходу, далі
     # каже клієнтам старий, і вікно займає чверть своєї площі.
     live.NESTED += "hl.monitor({ output = '', mode = '1920x1080@60', position = 'auto', scale = 1 })\n"
     desktop = live.Desktop(OUT)
     try:
-        # Списки по черзі в кожному проході, а не проходи підряд: чуже навантаження ділиться на всіх.
         for turn in range(options.repeat):
             for kind, runs in results.items():
                 print(f"{turn + 1}/{options.repeat} {LISTS[kind]}…", file=sys.stderr, flush=True)

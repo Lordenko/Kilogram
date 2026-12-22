@@ -11,7 +11,7 @@
 | Каталог | Що | Мова |
 |---|---|---|
 | `crates/kg-*` | Ядро: `secmem`, `crypto`, `vfs`, `store`, `vault`, `platform` і `platform-{linux,android,windows}`, `core`, `ipc`, `media`, `calls`, `theme`, `plugin`, `bridge` — `ARCHITECTURE.md` §3 | Rust |
-| `third_party/` | Наші форки: `grammers` (MTProto, назавжди), `tgcalls` з WebRTC, `super_sliver_list` (список чату) | Rust, C++, Dart |
+| `third_party/` | Наші форки: `grammers` (MTProto, назавжди), `tgcalls` з WebRTC | Rust, C++ |
 | `prototypes/chat/` | Заміри списку чату: свій workspace, у застосунок не входить | Dart, Rust |
 | `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin, runner Linux і Windows) | Dart |
 | `docs/research/` | Дослідження фази 0: ядро, UI, безпека, форки, плагіни | — |

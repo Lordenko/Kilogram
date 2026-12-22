@@ -4,7 +4,7 @@ import 'package:flutter/widgets.dart';
 import '../bubble.dart';
 import '../history.dart';
 
-/// Список повідомлень, однаковий для сценаріїв: різниться лише тим, чим зроблено.
+/// Список повідомлень, яким його бачать сценарії: іншого кандидата досить зробити її нащадком.
 abstract class ChatList extends StatefulWidget {
   const ChatList({required this.history, required this.openAt, super.key});
 
@@ -49,10 +49,7 @@ abstract class ChatListState<T extends ChatList> extends State<T> {
   /// Прокручує до старіших на [pixels]; від'ємне — до новіших. Як колесо миші.
   void scrollUp(double pixels);
 
-  /// У списку стало на [count] новіших більше; викликається до перебудови.
-  void appended(int count);
-
-  // Усі вхідні кадру — однією зміною: `scrollview_observer` запам'ятовує опору один раз на кадр.
+  // Усі вхідні кадру — однією зміною.
   void _onIncoming() {
     if (_scheduled) {
       return;
@@ -61,9 +58,7 @@ abstract class ChatListState<T extends ChatList> extends State<T> {
     SchedulerBinding.instance.scheduleFrameCallback((_) {
       _scheduled = false;
       if (mounted) {
-        final int count = history.length - _shown;
-        appended(count);
-        setState(() => _shown += count);
+        setState(() => _shown = history.length);
       }
     });
   }

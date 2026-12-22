@@ -7,7 +7,8 @@ import 'chat_list.dart';
 
 /// Голий SDK: два списки, що ростуть у різні боки від опорного повідомлення.
 ///
-/// Стрибок — це нова опора: розкладати проміжне не треба, а висоти над опорою нікого не зсувають.
+/// Стрибок — це нова опора: розкладати проміжне не треба. Вхідні ростуть униз від неї, а старіші —
+/// вгору, тож вставка нікого не зсуває. Чому саме так — `docs/research/ui.md` §8.
 class CenterChatList extends ChatList {
   const CenterChatList({
     required super.history,
@@ -44,10 +45,6 @@ class _CenterChatListState extends ChatListState<CenterChatList> {
 
   @override
   void scrollUp(double pixels) => scroll.position.pointerScroll(-pixels);
-
-  // Нові ростуть униз від опори: зсувати нічого.
-  @override
-  void appended(int count) {}
 
   @override
   Widget build(BuildContext context) => CustomScrollView(
