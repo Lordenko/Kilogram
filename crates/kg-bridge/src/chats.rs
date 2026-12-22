@@ -1,0 +1,154 @@
+//! Чати: з типів `kg_ipc` у типи Dart.
+
+use kg_ipc::{ChatKind, ChatRefusal, Content, Delivery, Part};
+
+use crate::api;
+
+pub(crate) const fn refused(from: ChatRefusal) -> api::ChatRefusedWhy {
+    match from {
+        ChatRefusal::Offline => api::ChatRefusedWhy::Offline,
+        ChatRefusal::Forbidden => api::ChatRefusedWhy::Forbidden,
+        ChatRefusal::TooLong => api::ChatRefusedWhy::TooLong,
+        ChatRefusal::Gone => api::ChatRefusedWhy::Gone,
+        ChatRefusal::TooMany => api::ChatRefusedWhy::TooMany,
+        ChatRefusal::Failed => api::ChatRefusedWhy::Failed,
+    }
+}
+
+const fn kind(from: ChatKind) -> api::ChatKind {
+    match from {
+        ChatKind::Person => api::ChatKind::Person,
+        ChatKind::Bot => api::ChatKind::Bot,
+        ChatKind::Saved => api::ChatKind::Saved,
+        ChatKind::Group => api::ChatKind::Group,
+        ChatKind::Channel => api::ChatKind::Channel,
+    }
+}
+
+const fn delivery(from: Delivery) -> api::DeliveryState {
+    match from {
+        Delivery::Sent => api::DeliveryState::Sent,
+        Delivery::Pending => api::DeliveryState::Pending,
+        Delivery::Failed => api::DeliveryState::Failed,
+    }
+}
+
+const fn part(from: Part) -> api::HistoryPart {
+    match from {
+        Part::Opened => api::HistoryPart::Opened,
+        Part::Older => api::HistoryPart::Older,
+        Part::Newer => api::HistoryPart::Newer,
+    }
+}
+
+const fn content(from: Content) -> api::ContentKind {
+    match from {
+        Content::Text => api::ContentKind::Text,
+        Content::Photo => api::ContentKind::Photo,
+        Content::Video => api::ContentKind::Video,
+        Content::VideoNote => api::ContentKind::VideoNote,
+        Content::Voice => api::ContentKind::Voice,
+        Content::Audio => api::ContentKind::Audio,
+        Content::Animation => api::ContentKind::Animation,
+        Content::Sticker => api::ContentKind::Sticker,
+        Content::File => api::ContentKind::File,
+        Content::Contact => api::ContentKind::Contact,
+        Content::Location => api::ContentKind::Location,
+        Content::Poll => api::ContentKind::Poll,
+        Content::Story => api::ContentKind::Story,
+        Content::OneTime => api::ContentKind::OneTime,
+        Content::Unsupported => api::ContentKind::Unsupported,
+        Content::Joined => api::ContentKind::Joined,
+        Content::Left => api::ContentKind::Left,
+        Content::Created => api::ContentKind::Created,
+        Content::Renamed => api::ContentKind::Renamed,
+        Content::PhotoChanged => api::ContentKind::PhotoChanged,
+        Content::Pinned => api::ContentKind::Pinned,
+        Content::Call => api::ContentKind::Call,
+        Content::TimerChanged => api::ContentKind::TimerChanged,
+        Content::Service => api::ContentKind::Service,
+    }
+}
+
+fn row(row: kg_ipc::ChatRow) -> api::ChatRowInfo {
+    api::ChatRowInfo {
+        chat: row.chat,
+        kind: kind(row.kind),
+        title: row.title,
+        author: row.author,
+        out: row.out,
+        read: row.read,
+        delivery: delivery(row.delivery),
+        content: content(row.content),
+        text: row.text,
+        date: row.date,
+        unread: row.unread,
+        marked: row.marked,
+        pinned: row.pinned,
+        archived: row.archived,
+    }
+}
+
+pub(crate) fn list(list: kg_ipc::ChatList) -> api::ChatListInfo {
+    api::ChatListInfo {
+        first: list.first,
+        total: list.total,
+        loading: list.loading,
+        rows: list.rows.into_iter().map(row).collect(),
+    }
+}
+
+pub(crate) fn info(info: kg_ipc::ChatInfo) -> api::ChatInfo {
+    api::ChatInfo {
+        chat: info.chat,
+        kind: kind(info.kind),
+        title: info.title,
+        can_write: info.can_write,
+        protected: info.protected,
+        read_out: info.read_out,
+        read_in: info.read_in,
+        unread: info.unread,
+    }
+}
+
+fn message(message: kg_ipc::Message) -> api::MessageInfo {
+    api::MessageInfo {
+        id: message.id,
+        was: message.was,
+        date: message.date,
+        edited: message.edited,
+        out: message.out,
+        delivery: delivery(message.delivery),
+        author: message.author,
+        author_id: message.author_id,
+        content: content(message.content),
+        text: message.text,
+        detail: message.detail,
+        reply: message.reply.map(|reply| api::ReplyInfo {
+            id: reply.id,
+            author: reply.author,
+            text: reply.text,
+        }),
+        can_edit: message.can_edit,
+        can_revoke: message.can_revoke,
+        protected: message.protected,
+    }
+}
+
+pub(crate) fn messages(chat: i64, messages: Vec<kg_ipc::Message>) -> api::MessagesInfo {
+    api::MessagesInfo {
+        chat,
+        messages: messages.into_iter().map(message).collect(),
+    }
+}
+
+pub(crate) fn history(history: kg_ipc::History) -> api::HistoryInfo {
+    api::HistoryInfo {
+        chat: history.chat,
+        part: part(history.part),
+        start: history.start,
+        end: history.end,
+        at: history.at,
+        messages: history.messages.into_iter().map(message).collect(),
+    }
+}

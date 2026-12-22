@@ -33,6 +33,18 @@ pub struct FromCore {
     pub login_refused: Option<LoginRefusedInfo>,
     /// Вхід є: ім'я власника акаунта.
     pub account: Option<String>,
+    /// Вікно списку чатів.
+    pub chats: Option<ChatListInfo>,
+    /// Шапка відкритого чату.
+    pub chat: Option<ChatInfo>,
+    /// Частина історії відкритого чату.
+    pub history: Option<HistoryInfo>,
+    /// Нові чи змінені повідомлення відкритого чату.
+    pub messages: Option<MessagesInfo>,
+    /// Повідомлень більше немає.
+    pub gone: Option<GoneInfo>,
+    /// Дія в чаті не вдалась.
+    pub chat_refused: Option<ChatRefusedInfo>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -206,6 +218,272 @@ pub enum LoginRefusedWhy {
     Failed,
 }
 
+/// Те саме, що `kg_ipc::ChatKind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatKind {
+    /// Людина.
+    Person,
+    /// Бот.
+    Bot,
+    /// Збережене.
+    Saved,
+    /// Група.
+    Group,
+    /// Канал.
+    Channel,
+}
+
+/// Те саме, що `kg_ipc::Content`: що в повідомленні.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentKind {
+    /// Текст.
+    Text,
+    /// Фото.
+    Photo,
+    /// Відео.
+    Video,
+    /// Кружечок.
+    VideoNote,
+    /// Голосове.
+    Voice,
+    /// Музика; подробиця — назва.
+    Audio,
+    /// Анімація.
+    Animation,
+    /// Стікер; подробиця — емодзі.
+    Sticker,
+    /// Файл; подробиця — ім'я.
+    File,
+    /// Контакт; подробиця — ім'я.
+    Contact,
+    /// Місце.
+    Location,
+    /// Опитування; подробиця — питання.
+    Poll,
+    /// Сторіз.
+    Story,
+    /// Медіа, що зникає після перегляду.
+    OneTime,
+    /// Те, чого ця версія не показує.
+    Unsupported,
+    /// Служебне: хтось приєднався.
+    Joined,
+    /// Служебне: хтось вийшов чи вилучений.
+    Left,
+    /// Служебне: чат створено; подробиця — назва.
+    Created,
+    /// Служебне: назву змінено; подробиця — нова.
+    Renamed,
+    /// Служебне: фото чату змінено.
+    PhotoChanged,
+    /// Служебне: повідомлення закріплено.
+    Pinned,
+    /// Служебне: дзвінок.
+    Call,
+    /// Служебне: змінено автовидалення.
+    TimerChanged,
+    /// Служебне: решта.
+    Service,
+}
+
+/// Те саме, що `kg_ipc::Delivery`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryState {
+    /// На сервері.
+    Sent,
+    /// Чекає на зв'язок.
+    Pending,
+    /// Сервер відмовив.
+    Failed,
+}
+
+/// Те саме, що `kg_ipc::ChatRow`.
+#[derive(Clone)]
+pub struct ChatRowInfo {
+    /// Номер чату.
+    pub chat: i64,
+    /// З ким.
+    pub kind: ChatKind,
+    /// Назва; порожня — акаунт видалено.
+    pub title: String,
+    /// Автор останнього повідомлення групи; порожнє — не показувати.
+    pub author: String,
+    /// Чи своє останнє повідомлення.
+    pub out: bool,
+    /// Чи прочитала його інша сторона.
+    pub read: bool,
+    /// Чи дійшло.
+    pub delivery: DeliveryState,
+    /// Що в ньому.
+    pub content: ContentKind,
+    /// Уривок тексту чи подробиця.
+    pub text: String,
+    /// Час, Unix; 0 — повідомлень немає.
+    pub date: i32,
+    /// Скільки непрочитаних.
+    pub unread: u32,
+    /// Позначено непрочитаним руками.
+    pub marked: bool,
+    /// Закріплено.
+    pub pinned: bool,
+    /// В архіві.
+    pub archived: bool,
+}
+
+/// Те саме, що `kg_ipc::ChatList`.
+#[derive(Clone)]
+pub struct ChatListInfo {
+    /// Номер першого рядка.
+    pub first: u32,
+    /// Усього чатів.
+    pub total: u32,
+    /// Чи ще завантажується.
+    pub loading: bool,
+    /// Рядки.
+    pub rows: Vec<ChatRowInfo>,
+}
+
+/// Те саме, що `kg_ipc::ChatInfo`: шапка відкритого чату.
+#[derive(Clone)]
+pub struct ChatInfo {
+    /// Номер.
+    pub chat: i64,
+    /// З ким.
+    pub kind: ChatKind,
+    /// Назва; порожня — акаунт видалено.
+    pub title: String,
+    /// Чи можна сюди писати.
+    pub can_write: bool,
+    /// Копіювати звідси заборонено.
+    pub protected: bool,
+    /// До якого повідомлення прочитала інша сторона.
+    pub read_out: i64,
+    /// До якого прочитали ми.
+    pub read_in: i64,
+    /// Скільки непрочитаних.
+    pub unread: u32,
+}
+
+/// Те саме, що `kg_ipc::Message`.
+#[derive(Clone)]
+pub struct MessageInfo {
+    /// Номер: від'ємний — ще не надіслане.
+    pub id: i64,
+    /// Номер, який було, доки не дійшло; 0 — не було.
+    pub was: i64,
+    /// Час, Unix.
+    pub date: i32,
+    /// Чи редаговане.
+    pub edited: bool,
+    /// Чи своє.
+    pub out: bool,
+    /// Чи дійшло.
+    pub delivery: DeliveryState,
+    /// Хто написав; порожнє — зрозуміло й так.
+    pub author: String,
+    /// Число автора.
+    pub author_id: i64,
+    /// Що в ньому.
+    pub content: ContentKind,
+    /// Текст чи підпис.
+    pub text: String,
+    /// Подробиця вмісту.
+    pub detail: String,
+    /// На що це відповідь.
+    pub reply: Option<ReplyInfo>,
+    /// Чи можна редагувати.
+    pub can_edit: bool,
+    /// Чи можна видалити в усіх.
+    pub can_revoke: bool,
+    /// Копіювати заборонено.
+    pub protected: bool,
+}
+
+/// Те саме, що `kg_ipc::Reply`.
+#[derive(Clone)]
+pub struct ReplyInfo {
+    /// Номер у цьому ж чаті; 0 — перейти нема куди.
+    pub id: i64,
+    /// Хто його написав; порожнє — невідомо.
+    pub author: String,
+    /// Уривок; порожній — самого повідомлення тут немає.
+    pub text: String,
+}
+
+/// Те саме, що `kg_ipc::Part`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryPart {
+    /// Чат відкрито: попереднє вікно забути.
+    Opened,
+    /// Старіші за найстаріше у вікні.
+    Older,
+    /// Новіші за найновіше у вікні.
+    Newer,
+}
+
+/// Те саме, що `kg_ipc::History`.
+#[derive(Clone)]
+pub struct HistoryInfo {
+    /// Чат.
+    pub chat: i64,
+    /// Куди це.
+    pub part: HistoryPart,
+    /// Старіших немає.
+    pub start: bool,
+    /// Новіших немає.
+    pub end: bool,
+    /// До якого повідомлення прокрутити; 0 — до кінця.
+    pub at: i64,
+    /// Від старіших до новіших.
+    pub messages: Vec<MessageInfo>,
+}
+
+/// Повідомлення відкритого чату.
+#[derive(Clone)]
+pub struct MessagesInfo {
+    /// Чат.
+    pub chat: i64,
+    /// Нові чи змінені.
+    pub messages: Vec<MessageInfo>,
+}
+
+/// Яких повідомлень більше немає.
+#[derive(Clone)]
+pub struct GoneInfo {
+    /// Чат.
+    pub chat: i64,
+    /// Номери.
+    pub ids: Vec<i64>,
+}
+
+/// Дія в чаті не вдалась.
+#[derive(Clone, Copy)]
+pub struct ChatRefusedInfo {
+    /// Чат.
+    pub chat: i64,
+    /// Причина.
+    pub why: ChatRefusedWhy,
+    /// Скільки секунд чекати; 0 — не треба.
+    pub wait: u32,
+}
+
+/// Те саме, що `kg_ipc::ChatRefusal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatRefusedWhy {
+    /// Зв'язку немає.
+    Offline,
+    /// Прав немає.
+    Forbidden,
+    /// Повідомлення задовге.
+    TooLong,
+    /// Чату чи повідомлення вже немає.
+    Gone,
+    /// Забагато дій.
+    TooMany,
+    /// Інше.
+    Failed,
+}
+
 /// Скільки сховища створено.
 #[derive(Clone, Copy)]
 pub struct ProgressInfo {
@@ -340,6 +618,75 @@ pub fn login_back() {
 #[frb(sync)]
 pub fn log_out() {
     send(&kg_ipc::ToCore::LogOut);
+}
+
+/// Яке вікно списку чатів видно. Відповідь — `chats`, і далі щоразу, як воно зміниться.
+#[frb(sync)]
+pub fn show_chats(first: u32, count: u16) {
+    send(&kg_ipc::ToCore::Chats { first, count });
+}
+
+/// Відкрити чат біля повідомлення `at`; 0 — з кінця. Відповідь — `chat` і `history`.
+#[frb(sync)]
+pub fn open_chat(chat: i64, at: i64) {
+    send(&kg_ipc::ToCore::OpenChat { chat, at });
+}
+
+/// Чат закрито.
+#[frb(sync)]
+pub fn close_chat() {
+    send(&kg_ipc::ToCore::CloseChat);
+}
+
+/// Наступна частина історії: старіші чи новіші за `from`. Відповідь — `history`.
+#[frb(sync)]
+pub fn load_history(chat: i64, from: i64, newer: bool) {
+    send(&kg_ipc::ToCore::Page { chat, from, newer });
+}
+
+/// Надіслати текст; `reply` — 0 чи номер повідомлення. `false` — задовгий: ядру нічого не
+/// надіслано.
+#[frb(sync)]
+pub fn send_text(chat: i64, reply: i64, text: String) -> bool {
+    send(&kg_ipc::ToCore::Send {
+        chat,
+        reply,
+        text: &text,
+    })
+}
+
+/// Замінити текст свого повідомлення. `false` — як у [`send_text`].
+#[frb(sync)]
+pub fn edit_text(chat: i64, id: i64, text: String) -> bool {
+    send(&kg_ipc::ToCore::Edit {
+        chat,
+        id,
+        text: &text,
+    })
+}
+
+/// Видалити повідомлення чи прибрати ненадіслане.
+#[frb(sync)]
+pub fn delete_message(chat: i64, id: i64, for_all: bool) {
+    send(&kg_ipc::ToCore::Delete { chat, id, for_all });
+}
+
+/// Надіслати ще раз те, у чому сервер відмовив.
+#[frb(sync)]
+pub fn retry_message(chat: i64, id: i64) {
+    send(&kg_ipc::ToCore::Retry { chat, id });
+}
+
+/// Повідомлення до `id` показано.
+#[frb(sync)]
+pub fn read_chat(chat: i64, id: i64) {
+    send(&kg_ipc::ToCore::Read { chat, id });
+}
+
+/// Людина набирає текст.
+#[frb(sync)]
+pub fn typing(chat: i64) {
+    send(&kg_ipc::ToCore::Typing { chat });
 }
 
 /// Користувач щось зробив у вікні.

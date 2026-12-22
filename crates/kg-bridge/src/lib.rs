@@ -2,7 +2,8 @@
 //! ключів і сховища тут немає: лише канал до ядра, який дав runner, і DTO показу.
 //!
 //! - `api` — усе, що бачить Dart. Змінив — `flutter_rust_bridge_codegen generate` з `app/`.
-//! - `client` — канал: читає потік, пише команди.
+//! - `client` — канал: читає потік, пише команди;
+//! - `chats` — чати з типів `kg_ipc` у типи Dart.
 //! - `frb_generated` — згенероване, руками не правиться.
 // `cfg(frb_expand)` приходить із макроса `#[frb]`.
 #![allow(unexpected_cfgs)]
@@ -13,6 +14,8 @@
 static ALLOC: kg_secmem::ZeroizingAlloc = kg_secmem::ZeroizingAlloc::system();
 
 pub mod api;
+#[cfg(target_os = "linux")]
+mod chats;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod client;

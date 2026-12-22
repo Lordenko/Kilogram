@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -57,6 +57,67 @@ void loginBack() => RustLib.instance.api.crateApiLoginBack();
 /// Вийти з акаунта Telegram.
 void logOut() => RustLib.instance.api.crateApiLogOut();
 
+/// Яке вікно списку чатів видно. Відповідь — `chats`, і далі щоразу, як воно зміниться.
+void showChats({required int first, required int count}) =>
+    RustLib.instance.api.crateApiShowChats(first: first, count: count);
+
+/// Відкрити чат біля повідомлення `at`; 0 — з кінця. Відповідь — `chat` і `history`.
+void openChat({required PlatformInt64 chat, required PlatformInt64 at}) =>
+    RustLib.instance.api.crateApiOpenChat(chat: chat, at: at);
+
+/// Чат закрито.
+void closeChat() => RustLib.instance.api.crateApiCloseChat();
+
+/// Наступна частина історії: старіші чи новіші за `from`. Відповідь — `history`.
+void loadHistory({
+  required PlatformInt64 chat,
+  required PlatformInt64 from,
+  required bool newer,
+}) => RustLib.instance.api.crateApiLoadHistory(
+  chat: chat,
+  from: from,
+  newer: newer,
+);
+
+/// Надіслати текст; `reply` — 0 чи номер повідомлення. `false` — задовгий: ядру нічого не
+/// надіслано.
+bool sendText({
+  required PlatformInt64 chat,
+  required PlatformInt64 reply,
+  required String text,
+}) =>
+    RustLib.instance.api.crateApiSendText(chat: chat, reply: reply, text: text);
+
+/// Замінити текст свого повідомлення. `false` — як у [`send_text`].
+bool editText({
+  required PlatformInt64 chat,
+  required PlatformInt64 id,
+  required String text,
+}) => RustLib.instance.api.crateApiEditText(chat: chat, id: id, text: text);
+
+/// Видалити повідомлення чи прибрати ненадіслане.
+void deleteMessage({
+  required PlatformInt64 chat,
+  required PlatformInt64 id,
+  required bool forAll,
+}) => RustLib.instance.api.crateApiDeleteMessage(
+  chat: chat,
+  id: id,
+  forAll: forAll,
+);
+
+/// Надіслати ще раз те, у чому сервер відмовив.
+void retryMessage({required PlatformInt64 chat, required PlatformInt64 id}) =>
+    RustLib.instance.api.crateApiRetryMessage(chat: chat, id: id);
+
+/// Повідомлення до `id` показано.
+void readChat({required PlatformInt64 chat, required PlatformInt64 id}) =>
+    RustLib.instance.api.crateApiReadChat(chat: chat, id: id);
+
+/// Людина набирає текст.
+void typing({required PlatformInt64 chat}) =>
+    RustLib.instance.api.crateApiTyping(chat: chat);
+
 /// Користувач щось зробив у вікні.
 void active() => RustLib.instance.api.crateApiActive();
 
@@ -72,6 +133,273 @@ void bye() => RustLib.instance.api.crateApiBye();
 /// Записати нотатку живої перевірки. У збірці без `dev` — нічого.
 void putNote({required String text}) =>
     RustLib.instance.api.crateApiPutNote(text: text);
+
+/// Те саме, що `kg_ipc::ChatInfo`: шапка відкритого чату.
+class ChatInfo {
+  /// Номер.
+  final PlatformInt64 chat;
+
+  /// З ким.
+  final ChatKind kind;
+
+  /// Назва; порожня — акаунт видалено.
+  final String title;
+
+  /// Чи можна сюди писати.
+  final bool canWrite;
+
+  /// Копіювати звідси заборонено.
+  final bool protected;
+
+  /// До якого повідомлення прочитала інша сторона.
+  final PlatformInt64 readOut;
+
+  /// До якого прочитали ми.
+  final PlatformInt64 readIn;
+
+  /// Скільки непрочитаних.
+  final int unread;
+
+  const ChatInfo({
+    required this.chat,
+    required this.kind,
+    required this.title,
+    required this.canWrite,
+    required this.protected,
+    required this.readOut,
+    required this.readIn,
+    required this.unread,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      kind.hashCode ^
+      title.hashCode ^
+      canWrite.hashCode ^
+      protected.hashCode ^
+      readOut.hashCode ^
+      readIn.hashCode ^
+      unread.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          kind == other.kind &&
+          title == other.title &&
+          canWrite == other.canWrite &&
+          protected == other.protected &&
+          readOut == other.readOut &&
+          readIn == other.readIn &&
+          unread == other.unread;
+}
+
+/// Те саме, що `kg_ipc::ChatKind`.
+enum ChatKind {
+  /// Людина.
+  person,
+
+  /// Бот.
+  bot,
+
+  /// Збережене.
+  saved,
+
+  /// Група.
+  group,
+
+  /// Канал.
+  channel,
+}
+
+/// Те саме, що `kg_ipc::ChatList`.
+class ChatListInfo {
+  /// Номер першого рядка.
+  final int first;
+
+  /// Усього чатів.
+  final int total;
+
+  /// Чи ще завантажується.
+  final bool loading;
+
+  /// Рядки.
+  final List<ChatRowInfo> rows;
+
+  const ChatListInfo({
+    required this.first,
+    required this.total,
+    required this.loading,
+    required this.rows,
+  });
+
+  @override
+  int get hashCode =>
+      first.hashCode ^ total.hashCode ^ loading.hashCode ^ rows.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatListInfo &&
+          runtimeType == other.runtimeType &&
+          first == other.first &&
+          total == other.total &&
+          loading == other.loading &&
+          rows == other.rows;
+}
+
+/// Дія в чаті не вдалась.
+class ChatRefusedInfo {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Причина.
+  final ChatRefusedWhy why;
+
+  /// Скільки секунд чекати; 0 — не треба.
+  final int wait;
+
+  const ChatRefusedInfo({
+    required this.chat,
+    required this.why,
+    required this.wait,
+  });
+
+  @override
+  int get hashCode => chat.hashCode ^ why.hashCode ^ wait.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatRefusedInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          why == other.why &&
+          wait == other.wait;
+}
+
+/// Те саме, що `kg_ipc::ChatRefusal`.
+enum ChatRefusedWhy {
+  /// Зв'язку немає.
+  offline,
+
+  /// Прав немає.
+  forbidden,
+
+  /// Повідомлення задовге.
+  tooLong,
+
+  /// Чату чи повідомлення вже немає.
+  gone,
+
+  /// Забагато дій.
+  tooMany,
+
+  /// Інше.
+  failed,
+}
+
+/// Те саме, що `kg_ipc::ChatRow`.
+class ChatRowInfo {
+  /// Номер чату.
+  final PlatformInt64 chat;
+
+  /// З ким.
+  final ChatKind kind;
+
+  /// Назва; порожня — акаунт видалено.
+  final String title;
+
+  /// Автор останнього повідомлення групи; порожнє — не показувати.
+  final String author;
+
+  /// Чи своє останнє повідомлення.
+  final bool out;
+
+  /// Чи прочитала його інша сторона.
+  final bool read;
+
+  /// Чи дійшло.
+  final DeliveryState delivery;
+
+  /// Що в ньому.
+  final ContentKind content;
+
+  /// Уривок тексту чи подробиця.
+  final String text;
+
+  /// Час, Unix; 0 — повідомлень немає.
+  final int date;
+
+  /// Скільки непрочитаних.
+  final int unread;
+
+  /// Позначено непрочитаним руками.
+  final bool marked;
+
+  /// Закріплено.
+  final bool pinned;
+
+  /// В архіві.
+  final bool archived;
+
+  const ChatRowInfo({
+    required this.chat,
+    required this.kind,
+    required this.title,
+    required this.author,
+    required this.out,
+    required this.read,
+    required this.delivery,
+    required this.content,
+    required this.text,
+    required this.date,
+    required this.unread,
+    required this.marked,
+    required this.pinned,
+    required this.archived,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      kind.hashCode ^
+      title.hashCode ^
+      author.hashCode ^
+      out.hashCode ^
+      read.hashCode ^
+      delivery.hashCode ^
+      content.hashCode ^
+      text.hashCode ^
+      date.hashCode ^
+      unread.hashCode ^
+      marked.hashCode ^
+      pinned.hashCode ^
+      archived.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatRowInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          kind == other.kind &&
+          title == other.title &&
+          author == other.author &&
+          out == other.out &&
+          read == other.read &&
+          delivery == other.delivery &&
+          content == other.content &&
+          text == other.text &&
+          date == other.date &&
+          unread == other.unread &&
+          marked == other.marked &&
+          pinned == other.pinned &&
+          archived == other.archived;
+}
 
 /// Те саме, що `kg_ipc::CodeVia`.
 enum CodeVia {
@@ -95,6 +423,93 @@ enum CodeVia {
 
   /// Слово чи фраза з SMS.
   words,
+}
+
+/// Те саме, що `kg_ipc::Content`: що в повідомленні.
+enum ContentKind {
+  /// Текст.
+  text,
+
+  /// Фото.
+  photo,
+
+  /// Відео.
+  video,
+
+  /// Кружечок.
+  videoNote,
+
+  /// Голосове.
+  voice,
+
+  /// Музика; подробиця — назва.
+  audio,
+
+  /// Анімація.
+  animation,
+
+  /// Стікер; подробиця — емодзі.
+  sticker,
+
+  /// Файл; подробиця — ім'я.
+  file,
+
+  /// Контакт; подробиця — ім'я.
+  contact,
+
+  /// Місце.
+  location,
+
+  /// Опитування; подробиця — питання.
+  poll,
+
+  /// Сторіз.
+  story,
+
+  /// Медіа, що зникає після перегляду.
+  oneTime,
+
+  /// Те, чого ця версія не показує.
+  unsupported,
+
+  /// Служебне: хтось приєднався.
+  joined,
+
+  /// Служебне: хтось вийшов чи вилучений.
+  left,
+
+  /// Служебне: чат створено; подробиця — назва.
+  created,
+
+  /// Служебне: назву змінено; подробиця — нова.
+  renamed,
+
+  /// Служебне: фото чату змінено.
+  photoChanged,
+
+  /// Служебне: повідомлення закріплено.
+  pinned,
+
+  /// Служебне: дзвінок.
+  call,
+
+  /// Служебне: змінено автовидалення.
+  timerChanged,
+
+  /// Служебне: решта.
+  service,
+}
+
+/// Те саме, що `kg_ipc::Delivery`.
+enum DeliveryState {
+  /// На сервері.
+  sent,
+
+  /// Чекає на зв'язок.
+  pending,
+
+  /// Сервер відмовив.
+  failed,
 }
 
 /// Одне повідомлення ядра: заповнене рівно одне поле.
@@ -132,6 +547,24 @@ class FromCore {
   /// Вхід є: ім'я власника акаунта.
   final String? account;
 
+  /// Вікно списку чатів.
+  final ChatListInfo? chats;
+
+  /// Шапка відкритого чату.
+  final ChatInfo? chat;
+
+  /// Частина історії відкритого чату.
+  final HistoryInfo? history;
+
+  /// Нові чи змінені повідомлення відкритого чату.
+  final MessagesInfo? messages;
+
+  /// Повідомлень більше немає.
+  final GoneInfo? gone;
+
+  /// Дія в чаті не вдалась.
+  final ChatRefusedInfo? chatRefused;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -147,6 +580,12 @@ class FromCore {
     this.login,
     this.loginRefused,
     this.account,
+    this.chats,
+    this.chat,
+    this.history,
+    this.messages,
+    this.gone,
+    this.chatRefused,
     this.note,
   });
 
@@ -163,6 +602,12 @@ class FromCore {
       login.hashCode ^
       loginRefused.hashCode ^
       account.hashCode ^
+      chats.hashCode ^
+      chat.hashCode ^
+      history.hashCode ^
+      messages.hashCode ^
+      gone.hashCode ^
+      chatRefused.hashCode ^
       note.hashCode;
 
   @override
@@ -181,7 +626,98 @@ class FromCore {
           login == other.login &&
           loginRefused == other.loginRefused &&
           account == other.account &&
+          chats == other.chats &&
+          chat == other.chat &&
+          history == other.history &&
+          messages == other.messages &&
+          gone == other.gone &&
+          chatRefused == other.chatRefused &&
           note == other.note;
+}
+
+/// Яких повідомлень більше немає.
+class GoneInfo {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Номери.
+  final Int64List ids;
+
+  const GoneInfo({required this.chat, required this.ids});
+
+  @override
+  int get hashCode => chat.hashCode ^ ids.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GoneInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          ids == other.ids;
+}
+
+/// Те саме, що `kg_ipc::History`.
+class HistoryInfo {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Куди це.
+  final HistoryPart part_;
+
+  /// Старіших немає.
+  final bool start;
+
+  /// Новіших немає.
+  final bool end;
+
+  /// До якого повідомлення прокрутити; 0 — до кінця.
+  final PlatformInt64 at;
+
+  /// Від старіших до новіших.
+  final List<MessageInfo> messages;
+
+  const HistoryInfo({
+    required this.chat,
+    required this.part_,
+    required this.start,
+    required this.end,
+    required this.at,
+    required this.messages,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      part_.hashCode ^
+      start.hashCode ^
+      end.hashCode ^
+      at.hashCode ^
+      messages.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HistoryInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          part_ == other.part_ &&
+          start == other.start &&
+          end == other.end &&
+          at == other.at &&
+          messages == other.messages;
+}
+
+/// Те саме, що `kg_ipc::Part`.
+enum HistoryPart {
+  /// Чат відкрито: попереднє вікно забути.
+  opened,
+
+  /// Старіші за найстаріше у вікні.
+  older,
+
+  /// Новіші за найновіше у вікні.
+  newer,
 }
 
 /// Те саме, що `kg_ipc::Link`.
@@ -398,6 +934,133 @@ enum LoginStepKind {
   password,
 }
 
+/// Те саме, що `kg_ipc::Message`.
+class MessageInfo {
+  /// Номер: від'ємний — ще не надіслане.
+  final PlatformInt64 id;
+
+  /// Номер, який було, доки не дійшло; 0 — не було.
+  final PlatformInt64 was;
+
+  /// Час, Unix.
+  final int date;
+
+  /// Чи редаговане.
+  final bool edited;
+
+  /// Чи своє.
+  final bool out;
+
+  /// Чи дійшло.
+  final DeliveryState delivery;
+
+  /// Хто написав; порожнє — зрозуміло й так.
+  final String author;
+
+  /// Число автора.
+  final PlatformInt64 authorId;
+
+  /// Що в ньому.
+  final ContentKind content;
+
+  /// Текст чи підпис.
+  final String text;
+
+  /// Подробиця вмісту.
+  final String detail;
+
+  /// На що це відповідь.
+  final ReplyInfo? reply;
+
+  /// Чи можна редагувати.
+  final bool canEdit;
+
+  /// Чи можна видалити в усіх.
+  final bool canRevoke;
+
+  /// Копіювати заборонено.
+  final bool protected;
+
+  const MessageInfo({
+    required this.id,
+    required this.was,
+    required this.date,
+    required this.edited,
+    required this.out,
+    required this.delivery,
+    required this.author,
+    required this.authorId,
+    required this.content,
+    required this.text,
+    required this.detail,
+    this.reply,
+    required this.canEdit,
+    required this.canRevoke,
+    required this.protected,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      was.hashCode ^
+      date.hashCode ^
+      edited.hashCode ^
+      out.hashCode ^
+      delivery.hashCode ^
+      author.hashCode ^
+      authorId.hashCode ^
+      content.hashCode ^
+      text.hashCode ^
+      detail.hashCode ^
+      reply.hashCode ^
+      canEdit.hashCode ^
+      canRevoke.hashCode ^
+      protected.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MessageInfo &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          was == other.was &&
+          date == other.date &&
+          edited == other.edited &&
+          out == other.out &&
+          delivery == other.delivery &&
+          author == other.author &&
+          authorId == other.authorId &&
+          content == other.content &&
+          text == other.text &&
+          detail == other.detail &&
+          reply == other.reply &&
+          canEdit == other.canEdit &&
+          canRevoke == other.canRevoke &&
+          protected == other.protected;
+}
+
+/// Повідомлення відкритого чату.
+class MessagesInfo {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Нові чи змінені.
+  final List<MessageInfo> messages;
+
+  const MessagesInfo({required this.chat, required this.messages});
+
+  @override
+  int get hashCode => chat.hashCode ^ messages.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MessagesInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          messages == other.messages;
+}
+
 /// Скільки сховища створено.
 class ProgressInfo {
   /// Готово.
@@ -473,6 +1136,32 @@ enum RefusedWhy {
 
   /// Інше.
   failed,
+}
+
+/// Те саме, що `kg_ipc::Reply`.
+class ReplyInfo {
+  /// Номер у цьому ж чаті; 0 — перейти нема куди.
+  final PlatformInt64 id;
+
+  /// Хто його написав; порожнє — невідомо.
+  final String author;
+
+  /// Уривок; порожній — самого повідомлення тут немає.
+  final String text;
+
+  const ReplyInfo({required this.id, required this.author, required this.text});
+
+  @override
+  int get hashCode => id.hashCode ^ author.hashCode ^ text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReplyInfo &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          author == other.author &&
+          text == other.text;
 }
 
 /// Відкритий профіль.

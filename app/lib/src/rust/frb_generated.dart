@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1773583887;
+  int get rustContentHash => -930859104;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -85,9 +85,29 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiBye();
 
+  void crateApiCloseChat();
+
   Stream<FromCore> crateApiConnect({required int fd});
 
   bool crateApiCreate({required int gib, required String password});
+
+  void crateApiDeleteMessage({
+    required PlatformInt64 chat,
+    required PlatformInt64 id,
+    required bool forAll,
+  });
+
+  bool crateApiEditText({
+    required PlatformInt64 chat,
+    required PlatformInt64 id,
+    required String text,
+  });
+
+  void crateApiLoadHistory({
+    required PlatformInt64 chat,
+    required PlatformInt64 from,
+    required bool newer,
+  });
 
   void crateApiLock();
 
@@ -105,13 +125,38 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiLoginResend();
 
+  void crateApiOpenChat({
+    required PlatformInt64 chat,
+    required PlatformInt64 at,
+  });
+
   void crateApiPutNote({required String text});
+
+  void crateApiReadChat({
+    required PlatformInt64 chat,
+    required PlatformInt64 id,
+  });
+
+  void crateApiRetryMessage({
+    required PlatformInt64 chat,
+    required PlatformInt64 id,
+  });
 
   void crateApiSeen();
 
+  bool crateApiSendText({
+    required PlatformInt64 chat,
+    required PlatformInt64 reply,
+    required String text,
+  });
+
   void crateApiSetLock({required LockSettingsInfo settings});
 
+  void crateApiShowChats({required int first, required int count});
+
   void crateApiStartOver();
+
+  void crateApiTyping({required PlatformInt64 chat});
 
   bool crateApiUnlock({required String password});
 }
@@ -191,6 +236,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "bye", argNames: []);
 
   @override
+  void crateApiCloseChat() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiCloseChatConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCloseChatConstMeta =>
+      const TaskConstMeta(debugName: "close_chat", argNames: []);
+
+  @override
   Stream<FromCore> crateApiConnect({required int fd}) {
     final sink = RustStreamSink<FromCore>();
     handler.executeSync(
@@ -199,7 +266,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_i_32(fd, serializer);
           sse_encode_StreamSink_from_core_Sse(sink, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -224,7 +291,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(gib, serializer);
           sse_encode_String(password, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -241,12 +308,105 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "create", argNames: ["gib", "password"]);
 
   @override
+  void crateApiDeleteMessage({
+    required PlatformInt64 chat,
+    required PlatformInt64 id,
+    required bool forAll,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(chat, serializer);
+          sse_encode_i_64(id, serializer);
+          sse_encode_bool(forAll, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiDeleteMessageConstMeta,
+        argValues: [chat, id, forAll],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDeleteMessageConstMeta => const TaskConstMeta(
+    debugName: "delete_message",
+    argNames: ["chat", "id", "forAll"],
+  );
+
+  @override
+  bool crateApiEditText({
+    required PlatformInt64 chat,
+    required PlatformInt64 id,
+    required String text,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(chat, serializer);
+          sse_encode_i_64(id, serializer);
+          sse_encode_String(text, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiEditTextConstMeta,
+        argValues: [chat, id, text],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiEditTextConstMeta => const TaskConstMeta(
+    debugName: "edit_text",
+    argNames: ["chat", "id", "text"],
+  );
+
+  @override
+  void crateApiLoadHistory({
+    required PlatformInt64 chat,
+    required PlatformInt64 from,
+    required bool newer,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(chat, serializer);
+          sse_encode_i_64(from, serializer);
+          sse_encode_bool(newer, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiLoadHistoryConstMeta,
+        argValues: [chat, from, newer],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiLoadHistoryConstMeta => const TaskConstMeta(
+    debugName: "load_history",
+    argNames: ["chat", "from", "newer"],
+  );
+
+  @override
   void crateApiLock() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -268,7 +428,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -290,7 +450,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -313,7 +473,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(code, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -336,7 +496,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(password, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -359,7 +519,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(phone, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -381,7 +541,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -403,7 +563,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -420,13 +580,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "login_resend", argNames: []);
 
   @override
+  void crateApiOpenChat({
+    required PlatformInt64 chat,
+    required PlatformInt64 at,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(chat, serializer);
+          sse_encode_i_64(at, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiOpenChatConstMeta,
+        argValues: [chat, at],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOpenChatConstMeta =>
+      const TaskConstMeta(debugName: "open_chat", argNames: ["chat", "at"]);
+
+  @override
   void crateApiPutNote({required String text}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(text, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -443,12 +630,66 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "put_note", argNames: ["text"]);
 
   @override
+  void crateApiReadChat({
+    required PlatformInt64 chat,
+    required PlatformInt64 id,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(chat, serializer);
+          sse_encode_i_64(id, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiReadChatConstMeta,
+        argValues: [chat, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiReadChatConstMeta =>
+      const TaskConstMeta(debugName: "read_chat", argNames: ["chat", "id"]);
+
+  @override
+  void crateApiRetryMessage({
+    required PlatformInt64 chat,
+    required PlatformInt64 id,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(chat, serializer);
+          sse_encode_i_64(id, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiRetryMessageConstMeta,
+        argValues: [chat, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRetryMessageConstMeta =>
+      const TaskConstMeta(debugName: "retry_message", argNames: ["chat", "id"]);
+
+  @override
   void crateApiSeen() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -465,13 +706,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "seen", argNames: []);
 
   @override
+  bool crateApiSendText({
+    required PlatformInt64 chat,
+    required PlatformInt64 reply,
+    required String text,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(chat, serializer);
+          sse_encode_i_64(reply, serializer);
+          sse_encode_String(text, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSendTextConstMeta,
+        argValues: [chat, reply, text],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSendTextConstMeta => const TaskConstMeta(
+    debugName: "send_text",
+    argNames: ["chat", "reply", "text"],
+  );
+
+  @override
   void crateApiSetLock({required LockSettingsInfo settings}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_lock_settings_info(settings, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -488,12 +760,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "set_lock", argNames: ["settings"]);
 
   @override
+  void crateApiShowChats({required int first, required int count}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(first, serializer);
+          sse_encode_u_16(count, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiShowChatsConstMeta,
+        argValues: [first, count],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiShowChatsConstMeta => const TaskConstMeta(
+    debugName: "show_chats",
+    argNames: ["first", "count"],
+  );
+
+  @override
   void crateApiStartOver() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -510,13 +808,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "start_over", argNames: []);
 
   @override
+  void crateApiTyping({required PlatformInt64 chat}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(chat, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiTypingConstMeta,
+        argValues: [chat],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiTypingConstMeta =>
+      const TaskConstMeta(debugName: "typing", argNames: ["chat"]);
+
+  @override
   bool crateApiUnlock({required String password}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(password, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -557,6 +878,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatInfo dco_decode_box_autoadd_chat_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_chat_info(raw);
+  }
+
+  @protected
+  ChatListInfo dco_decode_box_autoadd_chat_list_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_chat_list_info(raw);
+  }
+
+  @protected
+  ChatRefusedInfo dco_decode_box_autoadd_chat_refused_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_chat_refused_info(raw);
+  }
+
+  @protected
+  GoneInfo dco_decode_box_autoadd_gone_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_gone_info(raw);
+  }
+
+  @protected
+  HistoryInfo dco_decode_box_autoadd_history_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_history_info(raw);
+  }
+
+  @protected
   LinkState dco_decode_box_autoadd_link_state(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_link_state(raw);
@@ -587,6 +938,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MessagesInfo dco_decode_box_autoadd_messages_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_messages_info(raw);
+  }
+
+  @protected
   ProgressInfo dco_decode_box_autoadd_progress_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_progress_info(raw);
@@ -596,6 +953,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   RefusedInfo dco_decode_box_autoadd_refused_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_refused_info(raw);
+  }
+
+  @protected
+  ReplyInfo dco_decode_box_autoadd_reply_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_reply_info(raw);
   }
 
   @protected
@@ -623,17 +986,110 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatInfo dco_decode_chat_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return ChatInfo(
+      chat: dco_decode_i_64(arr[0]),
+      kind: dco_decode_chat_kind(arr[1]),
+      title: dco_decode_String(arr[2]),
+      canWrite: dco_decode_bool(arr[3]),
+      protected: dco_decode_bool(arr[4]),
+      readOut: dco_decode_i_64(arr[5]),
+      readIn: dco_decode_i_64(arr[6]),
+      unread: dco_decode_u_32(arr[7]),
+    );
+  }
+
+  @protected
+  ChatKind dco_decode_chat_kind(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return ChatKind.values[raw as int];
+  }
+
+  @protected
+  ChatListInfo dco_decode_chat_list_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return ChatListInfo(
+      first: dco_decode_u_32(arr[0]),
+      total: dco_decode_u_32(arr[1]),
+      loading: dco_decode_bool(arr[2]),
+      rows: dco_decode_list_chat_row_info(arr[3]),
+    );
+  }
+
+  @protected
+  ChatRefusedInfo dco_decode_chat_refused_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return ChatRefusedInfo(
+      chat: dco_decode_i_64(arr[0]),
+      why: dco_decode_chat_refused_why(arr[1]),
+      wait: dco_decode_u_32(arr[2]),
+    );
+  }
+
+  @protected
+  ChatRefusedWhy dco_decode_chat_refused_why(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return ChatRefusedWhy.values[raw as int];
+  }
+
+  @protected
+  ChatRowInfo dco_decode_chat_row_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
+    return ChatRowInfo(
+      chat: dco_decode_i_64(arr[0]),
+      kind: dco_decode_chat_kind(arr[1]),
+      title: dco_decode_String(arr[2]),
+      author: dco_decode_String(arr[3]),
+      out: dco_decode_bool(arr[4]),
+      read: dco_decode_bool(arr[5]),
+      delivery: dco_decode_delivery_state(arr[6]),
+      content: dco_decode_content_kind(arr[7]),
+      text: dco_decode_String(arr[8]),
+      date: dco_decode_i_32(arr[9]),
+      unread: dco_decode_u_32(arr[10]),
+      marked: dco_decode_bool(arr[11]),
+      pinned: dco_decode_bool(arr[12]),
+      archived: dco_decode_bool(arr[13]),
+    );
+  }
+
+  @protected
   CodeVia dco_decode_code_via(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return CodeVia.values[raw as int];
   }
 
   @protected
+  ContentKind dco_decode_content_kind(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return ContentKind.values[raw as int];
+  }
+
+  @protected
+  DeliveryState dco_decode_delivery_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return DeliveryState.values[raw as int];
+  }
+
+  @protected
   FromCore dco_decode_from_core(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 18)
+      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
     return FromCore(
       setup: dco_decode_opt_box_autoadd_setup_info(arr[0]),
       lock: dco_decode_opt_box_autoadd_lock_info(arr[1]),
@@ -646,8 +1102,48 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       login: dco_decode_opt_box_autoadd_login_info(arr[8]),
       loginRefused: dco_decode_opt_box_autoadd_login_refused_info(arr[9]),
       account: dco_decode_opt_String(arr[10]),
-      note: dco_decode_opt_String(arr[11]),
+      chats: dco_decode_opt_box_autoadd_chat_list_info(arr[11]),
+      chat: dco_decode_opt_box_autoadd_chat_info(arr[12]),
+      history: dco_decode_opt_box_autoadd_history_info(arr[13]),
+      messages: dco_decode_opt_box_autoadd_messages_info(arr[14]),
+      gone: dco_decode_opt_box_autoadd_gone_info(arr[15]),
+      chatRefused: dco_decode_opt_box_autoadd_chat_refused_info(arr[16]),
+      note: dco_decode_opt_String(arr[17]),
     );
+  }
+
+  @protected
+  GoneInfo dco_decode_gone_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return GoneInfo(
+      chat: dco_decode_i_64(arr[0]),
+      ids: dco_decode_list_prim_i_64_strict(arr[1]),
+    );
+  }
+
+  @protected
+  HistoryInfo dco_decode_history_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return HistoryInfo(
+      chat: dco_decode_i_64(arr[0]),
+      part_: dco_decode_history_part(arr[1]),
+      start: dco_decode_bool(arr[2]),
+      end: dco_decode_bool(arr[3]),
+      at: dco_decode_i_64(arr[4]),
+      messages: dco_decode_list_message_info(arr[5]),
+    );
+  }
+
+  @protected
+  HistoryPart dco_decode_history_part(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return HistoryPart.values[raw as int];
   }
 
   @protected
@@ -657,9 +1153,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PlatformInt64 dco_decode_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeI64(raw);
+  }
+
+  @protected
   LinkState dco_decode_link_state(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return LinkState.values[raw as int];
+  }
+
+  @protected
+  List<ChatRowInfo> dco_decode_list_chat_row_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_chat_row_info).toList();
+  }
+
+  @protected
+  List<MessageInfo> dco_decode_list_message_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_message_info).toList();
+  }
+
+  @protected
+  Int64List dco_decode_list_prim_i_64_strict(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeInt64List(raw);
   }
 
   @protected
@@ -743,9 +1263,76 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MessageInfo dco_decode_message_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 15)
+      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    return MessageInfo(
+      id: dco_decode_i_64(arr[0]),
+      was: dco_decode_i_64(arr[1]),
+      date: dco_decode_i_32(arr[2]),
+      edited: dco_decode_bool(arr[3]),
+      out: dco_decode_bool(arr[4]),
+      delivery: dco_decode_delivery_state(arr[5]),
+      author: dco_decode_String(arr[6]),
+      authorId: dco_decode_i_64(arr[7]),
+      content: dco_decode_content_kind(arr[8]),
+      text: dco_decode_String(arr[9]),
+      detail: dco_decode_String(arr[10]),
+      reply: dco_decode_opt_box_autoadd_reply_info(arr[11]),
+      canEdit: dco_decode_bool(arr[12]),
+      canRevoke: dco_decode_bool(arr[13]),
+      protected: dco_decode_bool(arr[14]),
+    );
+  }
+
+  @protected
+  MessagesInfo dco_decode_messages_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return MessagesInfo(
+      chat: dco_decode_i_64(arr[0]),
+      messages: dco_decode_list_message_info(arr[1]),
+    );
+  }
+
+  @protected
   String? dco_decode_opt_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  ChatInfo? dco_decode_opt_box_autoadd_chat_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_chat_info(raw);
+  }
+
+  @protected
+  ChatListInfo? dco_decode_opt_box_autoadd_chat_list_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_chat_list_info(raw);
+  }
+
+  @protected
+  ChatRefusedInfo? dco_decode_opt_box_autoadd_chat_refused_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_chat_refused_info(raw);
+  }
+
+  @protected
+  GoneInfo? dco_decode_opt_box_autoadd_gone_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_gone_info(raw);
+  }
+
+  @protected
+  HistoryInfo? dco_decode_opt_box_autoadd_history_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_history_info(raw);
   }
 
   @protected
@@ -779,6 +1366,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MessagesInfo? dco_decode_opt_box_autoadd_messages_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_messages_info(raw);
+  }
+
+  @protected
   ProgressInfo? dco_decode_opt_box_autoadd_progress_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_progress_info(raw);
@@ -788,6 +1381,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   RefusedInfo? dco_decode_opt_box_autoadd_refused_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_refused_info(raw);
+  }
+
+  @protected
+  ReplyInfo? dco_decode_opt_box_autoadd_reply_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_reply_info(raw);
   }
 
   @protected
@@ -845,6 +1444,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ReplyInfo dco_decode_reply_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return ReplyInfo(
+      id: dco_decode_i_64(arr[0]),
+      author: dco_decode_String(arr[1]),
+      text: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
   SessionInfo dco_decode_session_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -870,6 +1482,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       sizes: dco_decode_list_prim_u_32_strict(arr[2]),
       headerLeft: dco_decode_bool(arr[3]),
     );
+  }
+
+  @protected
+  int dco_decode_u_16(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
   }
 
   @protected
@@ -936,6 +1554,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatInfo sse_decode_box_autoadd_chat_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_chat_info(deserializer));
+  }
+
+  @protected
+  ChatListInfo sse_decode_box_autoadd_chat_list_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_chat_list_info(deserializer));
+  }
+
+  @protected
+  ChatRefusedInfo sse_decode_box_autoadd_chat_refused_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_chat_refused_info(deserializer));
+  }
+
+  @protected
+  GoneInfo sse_decode_box_autoadd_gone_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_gone_info(deserializer));
+  }
+
+  @protected
+  HistoryInfo sse_decode_box_autoadd_history_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_history_info(deserializer));
+  }
+
+  @protected
   LinkState sse_decode_box_autoadd_link_state(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_link_state(deserializer));
@@ -970,6 +1624,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MessagesInfo sse_decode_box_autoadd_messages_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_messages_info(deserializer));
+  }
+
+  @protected
   ProgressInfo sse_decode_box_autoadd_progress_info(
     SseDeserializer deserializer,
   ) {
@@ -983,6 +1645,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_refused_info(deserializer));
+  }
+
+  @protected
+  ReplyInfo sse_decode_box_autoadd_reply_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_reply_info(deserializer));
   }
 
   @protected
@@ -1014,10 +1682,120 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatInfo sse_decode_chat_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_chat = sse_decode_i_64(deserializer);
+    var var_kind = sse_decode_chat_kind(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_canWrite = sse_decode_bool(deserializer);
+    var var_protected = sse_decode_bool(deserializer);
+    var var_readOut = sse_decode_i_64(deserializer);
+    var var_readIn = sse_decode_i_64(deserializer);
+    var var_unread = sse_decode_u_32(deserializer);
+    return ChatInfo(
+      chat: var_chat,
+      kind: var_kind,
+      title: var_title,
+      canWrite: var_canWrite,
+      protected: var_protected,
+      readOut: var_readOut,
+      readIn: var_readIn,
+      unread: var_unread,
+    );
+  }
+
+  @protected
+  ChatKind sse_decode_chat_kind(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return ChatKind.values[inner];
+  }
+
+  @protected
+  ChatListInfo sse_decode_chat_list_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_first = sse_decode_u_32(deserializer);
+    var var_total = sse_decode_u_32(deserializer);
+    var var_loading = sse_decode_bool(deserializer);
+    var var_rows = sse_decode_list_chat_row_info(deserializer);
+    return ChatListInfo(
+      first: var_first,
+      total: var_total,
+      loading: var_loading,
+      rows: var_rows,
+    );
+  }
+
+  @protected
+  ChatRefusedInfo sse_decode_chat_refused_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_chat = sse_decode_i_64(deserializer);
+    var var_why = sse_decode_chat_refused_why(deserializer);
+    var var_wait = sse_decode_u_32(deserializer);
+    return ChatRefusedInfo(chat: var_chat, why: var_why, wait: var_wait);
+  }
+
+  @protected
+  ChatRefusedWhy sse_decode_chat_refused_why(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return ChatRefusedWhy.values[inner];
+  }
+
+  @protected
+  ChatRowInfo sse_decode_chat_row_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_chat = sse_decode_i_64(deserializer);
+    var var_kind = sse_decode_chat_kind(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_author = sse_decode_String(deserializer);
+    var var_out = sse_decode_bool(deserializer);
+    var var_read = sse_decode_bool(deserializer);
+    var var_delivery = sse_decode_delivery_state(deserializer);
+    var var_content = sse_decode_content_kind(deserializer);
+    var var_text = sse_decode_String(deserializer);
+    var var_date = sse_decode_i_32(deserializer);
+    var var_unread = sse_decode_u_32(deserializer);
+    var var_marked = sse_decode_bool(deserializer);
+    var var_pinned = sse_decode_bool(deserializer);
+    var var_archived = sse_decode_bool(deserializer);
+    return ChatRowInfo(
+      chat: var_chat,
+      kind: var_kind,
+      title: var_title,
+      author: var_author,
+      out: var_out,
+      read: var_read,
+      delivery: var_delivery,
+      content: var_content,
+      text: var_text,
+      date: var_date,
+      unread: var_unread,
+      marked: var_marked,
+      pinned: var_pinned,
+      archived: var_archived,
+    );
+  }
+
+  @protected
   CodeVia sse_decode_code_via(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return CodeVia.values[inner];
+  }
+
+  @protected
+  ContentKind sse_decode_content_kind(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return ContentKind.values[inner];
+  }
+
+  @protected
+  DeliveryState sse_decode_delivery_state(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return DeliveryState.values[inner];
   }
 
   @protected
@@ -1038,6 +1816,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     var var_account = sse_decode_opt_String(deserializer);
+    var var_chats = sse_decode_opt_box_autoadd_chat_list_info(deserializer);
+    var var_chat = sse_decode_opt_box_autoadd_chat_info(deserializer);
+    var var_history = sse_decode_opt_box_autoadd_history_info(deserializer);
+    var var_messages = sse_decode_opt_box_autoadd_messages_info(deserializer);
+    var var_gone = sse_decode_opt_box_autoadd_gone_info(deserializer);
+    var var_chatRefused = sse_decode_opt_box_autoadd_chat_refused_info(
+      deserializer,
+    );
     var var_note = sse_decode_opt_String(deserializer);
     return FromCore(
       setup: var_setup,
@@ -1051,8 +1837,48 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       login: var_login,
       loginRefused: var_loginRefused,
       account: var_account,
+      chats: var_chats,
+      chat: var_chat,
+      history: var_history,
+      messages: var_messages,
+      gone: var_gone,
+      chatRefused: var_chatRefused,
       note: var_note,
     );
+  }
+
+  @protected
+  GoneInfo sse_decode_gone_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_chat = sse_decode_i_64(deserializer);
+    var var_ids = sse_decode_list_prim_i_64_strict(deserializer);
+    return GoneInfo(chat: var_chat, ids: var_ids);
+  }
+
+  @protected
+  HistoryInfo sse_decode_history_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_chat = sse_decode_i_64(deserializer);
+    var var_part_ = sse_decode_history_part(deserializer);
+    var var_start = sse_decode_bool(deserializer);
+    var var_end = sse_decode_bool(deserializer);
+    var var_at = sse_decode_i_64(deserializer);
+    var var_messages = sse_decode_list_message_info(deserializer);
+    return HistoryInfo(
+      chat: var_chat,
+      part_: var_part_,
+      start: var_start,
+      end: var_end,
+      at: var_at,
+      messages: var_messages,
+    );
+  }
+
+  @protected
+  HistoryPart sse_decode_history_part(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return HistoryPart.values[inner];
   }
 
   @protected
@@ -1062,10 +1888,49 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PlatformInt64 sse_decode_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getPlatformInt64();
+  }
+
+  @protected
   LinkState sse_decode_link_state(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return LinkState.values[inner];
+  }
+
+  @protected
+  List<ChatRowInfo> sse_decode_list_chat_row_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ChatRowInfo>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_chat_row_info(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<MessageInfo> sse_decode_list_message_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <MessageInfo>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_message_info(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var len_ = sse_decode_i_32(deserializer);
+    return deserializer.buffer.getInt64List(len_);
   }
 
   @protected
@@ -1154,11 +2019,117 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MessageInfo sse_decode_message_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_i_64(deserializer);
+    var var_was = sse_decode_i_64(deserializer);
+    var var_date = sse_decode_i_32(deserializer);
+    var var_edited = sse_decode_bool(deserializer);
+    var var_out = sse_decode_bool(deserializer);
+    var var_delivery = sse_decode_delivery_state(deserializer);
+    var var_author = sse_decode_String(deserializer);
+    var var_authorId = sse_decode_i_64(deserializer);
+    var var_content = sse_decode_content_kind(deserializer);
+    var var_text = sse_decode_String(deserializer);
+    var var_detail = sse_decode_String(deserializer);
+    var var_reply = sse_decode_opt_box_autoadd_reply_info(deserializer);
+    var var_canEdit = sse_decode_bool(deserializer);
+    var var_canRevoke = sse_decode_bool(deserializer);
+    var var_protected = sse_decode_bool(deserializer);
+    return MessageInfo(
+      id: var_id,
+      was: var_was,
+      date: var_date,
+      edited: var_edited,
+      out: var_out,
+      delivery: var_delivery,
+      author: var_author,
+      authorId: var_authorId,
+      content: var_content,
+      text: var_text,
+      detail: var_detail,
+      reply: var_reply,
+      canEdit: var_canEdit,
+      canRevoke: var_canRevoke,
+      protected: var_protected,
+    );
+  }
+
+  @protected
+  MessagesInfo sse_decode_messages_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_chat = sse_decode_i_64(deserializer);
+    var var_messages = sse_decode_list_message_info(deserializer);
+    return MessagesInfo(chat: var_chat, messages: var_messages);
+  }
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ChatInfo? sse_decode_opt_box_autoadd_chat_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_chat_info(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ChatListInfo? sse_decode_opt_box_autoadd_chat_list_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_chat_list_info(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ChatRefusedInfo? sse_decode_opt_box_autoadd_chat_refused_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_chat_refused_info(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  GoneInfo? sse_decode_opt_box_autoadd_gone_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_gone_info(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  HistoryInfo? sse_decode_opt_box_autoadd_history_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_history_info(deserializer));
     } else {
       return null;
     }
@@ -1228,6 +2199,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MessagesInfo? sse_decode_opt_box_autoadd_messages_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_messages_info(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   ProgressInfo? sse_decode_opt_box_autoadd_progress_info(
     SseDeserializer deserializer,
   ) {
@@ -1248,6 +2232,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_refused_info(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ReplyInfo? sse_decode_opt_box_autoadd_reply_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_reply_info(deserializer));
     } else {
       return null;
     }
@@ -1327,6 +2324,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ReplyInfo sse_decode_reply_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_i_64(deserializer);
+    var var_author = sse_decode_String(deserializer);
+    var var_text = sse_decode_String(deserializer);
+    return ReplyInfo(id: var_id, author: var_author, text: var_text);
+  }
+
+  @protected
   SessionInfo sse_decode_session_info(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_failedBefore = sse_decode_u_32(deserializer);
@@ -1354,6 +2360,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       sizes: var_sizes,
       headerLeft: var_headerLeft,
     );
+  }
+
+  @protected
+  int sse_decode_u_16(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getUint16();
   }
 
   @protected
@@ -1433,6 +2445,51 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_chat_info(
+    ChatInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_chat_info(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_chat_list_info(
+    ChatListInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_chat_list_info(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_chat_refused_info(
+    ChatRefusedInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_chat_refused_info(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_gone_info(
+    GoneInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_gone_info(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_history_info(
+    HistoryInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_history_info(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_link_state(
     LinkState self,
     SseSerializer serializer,
@@ -1478,6 +2535,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_messages_info(
+    MessagesInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_messages_info(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_progress_info(
     ProgressInfo self,
     SseSerializer serializer,
@@ -1493,6 +2559,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_refused_info(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_reply_info(
+    ReplyInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_reply_info(self, serializer);
   }
 
   @protected
@@ -1529,7 +2604,86 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_chat_info(ChatInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.chat, serializer);
+    sse_encode_chat_kind(self.kind, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_bool(self.canWrite, serializer);
+    sse_encode_bool(self.protected, serializer);
+    sse_encode_i_64(self.readOut, serializer);
+    sse_encode_i_64(self.readIn, serializer);
+    sse_encode_u_32(self.unread, serializer);
+  }
+
+  @protected
+  void sse_encode_chat_kind(ChatKind self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_chat_list_info(ChatListInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.first, serializer);
+    sse_encode_u_32(self.total, serializer);
+    sse_encode_bool(self.loading, serializer);
+    sse_encode_list_chat_row_info(self.rows, serializer);
+  }
+
+  @protected
+  void sse_encode_chat_refused_info(
+    ChatRefusedInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.chat, serializer);
+    sse_encode_chat_refused_why(self.why, serializer);
+    sse_encode_u_32(self.wait, serializer);
+  }
+
+  @protected
+  void sse_encode_chat_refused_why(
+    ChatRefusedWhy self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_chat_row_info(ChatRowInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.chat, serializer);
+    sse_encode_chat_kind(self.kind, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_String(self.author, serializer);
+    sse_encode_bool(self.out, serializer);
+    sse_encode_bool(self.read, serializer);
+    sse_encode_delivery_state(self.delivery, serializer);
+    sse_encode_content_kind(self.content, serializer);
+    sse_encode_String(self.text, serializer);
+    sse_encode_i_32(self.date, serializer);
+    sse_encode_u_32(self.unread, serializer);
+    sse_encode_bool(self.marked, serializer);
+    sse_encode_bool(self.pinned, serializer);
+    sse_encode_bool(self.archived, serializer);
+  }
+
+  @protected
   void sse_encode_code_via(CodeVia self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_content_kind(ContentKind self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_delivery_state(DeliveryState self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
   }
@@ -1554,7 +2708,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       serializer,
     );
     sse_encode_opt_String(self.account, serializer);
+    sse_encode_opt_box_autoadd_chat_list_info(self.chats, serializer);
+    sse_encode_opt_box_autoadd_chat_info(self.chat, serializer);
+    sse_encode_opt_box_autoadd_history_info(self.history, serializer);
+    sse_encode_opt_box_autoadd_messages_info(self.messages, serializer);
+    sse_encode_opt_box_autoadd_gone_info(self.gone, serializer);
+    sse_encode_opt_box_autoadd_chat_refused_info(self.chatRefused, serializer);
     sse_encode_opt_String(self.note, serializer);
+  }
+
+  @protected
+  void sse_encode_gone_info(GoneInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.chat, serializer);
+    sse_encode_list_prim_i_64_strict(self.ids, serializer);
+  }
+
+  @protected
+  void sse_encode_history_info(HistoryInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.chat, serializer);
+    sse_encode_history_part(self.part_, serializer);
+    sse_encode_bool(self.start, serializer);
+    sse_encode_bool(self.end, serializer);
+    sse_encode_i_64(self.at, serializer);
+    sse_encode_list_message_info(self.messages, serializer);
+  }
+
+  @protected
+  void sse_encode_history_part(HistoryPart self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected
@@ -1564,9 +2748,49 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putPlatformInt64(self);
+  }
+
+  @protected
   void sse_encode_link_state(LinkState self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_list_chat_row_info(
+    List<ChatRowInfo> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_chat_row_info(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_message_info(
+    List<MessageInfo> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_message_info(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_prim_i_64_strict(
+    Int64List self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    serializer.buffer.putInt64List(self);
   }
 
   @protected
@@ -1650,12 +2874,104 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_message_info(MessageInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.id, serializer);
+    sse_encode_i_64(self.was, serializer);
+    sse_encode_i_32(self.date, serializer);
+    sse_encode_bool(self.edited, serializer);
+    sse_encode_bool(self.out, serializer);
+    sse_encode_delivery_state(self.delivery, serializer);
+    sse_encode_String(self.author, serializer);
+    sse_encode_i_64(self.authorId, serializer);
+    sse_encode_content_kind(self.content, serializer);
+    sse_encode_String(self.text, serializer);
+    sse_encode_String(self.detail, serializer);
+    sse_encode_opt_box_autoadd_reply_info(self.reply, serializer);
+    sse_encode_bool(self.canEdit, serializer);
+    sse_encode_bool(self.canRevoke, serializer);
+    sse_encode_bool(self.protected, serializer);
+  }
+
+  @protected
+  void sse_encode_messages_info(MessagesInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.chat, serializer);
+    sse_encode_list_message_info(self.messages, serializer);
+  }
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_chat_info(
+    ChatInfo? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_chat_info(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_chat_list_info(
+    ChatListInfo? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_chat_list_info(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_chat_refused_info(
+    ChatRefusedInfo? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_chat_refused_info(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_gone_info(
+    GoneInfo? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_gone_info(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_history_info(
+    HistoryInfo? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_history_info(self, serializer);
     }
   }
 
@@ -1725,6 +3041,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_messages_info(
+    MessagesInfo? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_messages_info(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_progress_info(
     ProgressInfo? self,
     SseSerializer serializer,
@@ -1747,6 +3076,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_refused_info(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_reply_info(
+    ReplyInfo? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_reply_info(self, serializer);
     }
   }
 
@@ -1820,6 +3162,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_reply_info(ReplyInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.id, serializer);
+    sse_encode_String(self.author, serializer);
+    sse_encode_String(self.text, serializer);
+  }
+
+  @protected
   void sse_encode_session_info(SessionInfo self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self.failedBefore, serializer);
@@ -1835,6 +3185,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.suggested, serializer);
     sse_encode_list_prim_u_32_strict(self.sizes, serializer);
     sse_encode_bool(self.headerLeft, serializer);
+  }
+
+  @protected
+  void sse_encode_u_16(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putUint16(self);
   }
 
   @protected

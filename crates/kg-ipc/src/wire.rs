@@ -30,6 +30,29 @@ impl fmt::Display for WireError {
 
 impl std::error::Error for WireError {}
 
+/// Місце значення в переліку — його код на дроті.
+pub(crate) fn code<T: PartialEq>(all: &[T], one: &T) -> Result<u8, WireError> {
+    let place = all.iter().position(|x| x == one);
+    place
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or(WireError::Value)
+}
+
+pub(crate) fn by_code<T: Copy>(all: &[T], code: u8) -> Result<T, WireError> {
+    all.get(usize::from(code)).copied().ok_or(WireError::Value)
+}
+
+/// Рядок посеред повідомлення: довжина `u16`, байти.
+pub(crate) fn put_text(body: &mut Vec<u8>, text: &str, limit: usize) -> Result<(), WireError> {
+    let len = u16::try_from(text.len()).map_err(|_| WireError::Length)?;
+    if text.len() > limit {
+        return Err(WireError::Length);
+    }
+    body.extend(len.to_le_bytes());
+    body.extend_from_slice(text.as_bytes());
+    Ok(())
+}
+
 pub(crate) struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -45,6 +68,30 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn u8(&mut self) -> Result<u8, WireError> {
         self.take().map(u8::from_le_bytes)
+    }
+
+    pub(crate) fn u16(&mut self) -> Result<u16, WireError> {
+        self.take().map(u16::from_le_bytes)
+    }
+
+    pub(crate) fn i32(&mut self) -> Result<i32, WireError> {
+        self.take().map(i32::from_le_bytes)
+    }
+
+    pub(crate) fn i64(&mut self) -> Result<i64, WireError> {
+        self.take().map(i64::from_le_bytes)
+    }
+
+    /// Рядок із довжиною попереду, як пише [`put_text`].
+    pub(crate) fn string(&mut self, limit: usize) -> Result<String, WireError> {
+        let len = usize::from(self.u16()?);
+        let (text, rest) = self.0.split_at_checked(len).ok_or(WireError::Length)?;
+        if len > limit {
+            return Err(WireError::Length);
+        }
+        self.0 = rest;
+        let text = std::str::from_utf8(text).map_err(|_| WireError::Text)?;
+        Ok(text.to_owned())
     }
 
     pub(crate) fn u32(&mut self) -> Result<u32, WireError> {

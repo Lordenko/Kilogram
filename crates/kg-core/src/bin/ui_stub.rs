@@ -9,7 +9,7 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
-use kg_ipc::{BUILD, Heap, LockPrefs, LoginStep, Receiver, Status, Step, ToCore, ToUi};
+use kg_ipc::{BUILD, Heap, LockPrefs, LoginStep, Message, Receiver, Status, Step, ToCore, ToUi};
 use kg_platform_linux::enter_child;
 
 fn main() -> ExitCode {
@@ -74,6 +74,9 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             "resend" => ToCore::Resend,
             "back" => ToCore::Back,
             "log-out" => ToCore::LogOut,
+            "close-chat" => ToCore::CloseChat,
+            "chats" | "open" | "older" | "newer" | "send" | "edit" | "delete" | "revoke"
+            | "retry" | "read" | "typing" => chat_command(command, rest),
             "garbage" => {
                 core.write_all(&[0xff; 64])?;
                 continue;
@@ -82,6 +85,50 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             _ => continue,
         };
         core.write_all(&message.frame().map_err(io::Error::other)?)?;
+    }
+    Ok(())
+}
+
+/// Команда чату: до двох чисел, далі текст.
+fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
+    let (first, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (second, text) = rest.split_once(' ').unwrap_or((rest, ""));
+    let chat = first.parse().unwrap_or(0);
+    let id = second.parse().unwrap_or(0);
+    match command {
+        "chats" => ToCore::Chats {
+            first: first.parse().unwrap_or(0),
+            count: second.parse().unwrap_or(50),
+        },
+        "open" => ToCore::OpenChat { chat, at: id },
+        "older" | "newer" => ToCore::Page {
+            chat,
+            from: id,
+            newer: command == "newer",
+        },
+        "send" => ToCore::Send {
+            chat,
+            reply: id,
+            text,
+        },
+        "edit" => ToCore::Edit { chat, id, text },
+        "delete" | "revoke" => ToCore::Delete {
+            chat,
+            id,
+            for_all: command == "revoke",
+        },
+        "retry" => ToCore::Retry { chat, id },
+        "read" => ToCore::Read { chat, id },
+        _ => ToCore::Typing { chat },
+    }
+}
+
+/// Текст — останнім і одним рядком: перевірка читає рядками.
+fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> {
+    for m in messages {
+        let text = m.text.replace('\n', " ");
+        let (id, was, delivery) = (m.id, m.was, m.delivery);
+        writeln!(told, "message {id} {was} {delivery:?} {} {text}", m.edited)?;
     }
     Ok(())
 }
@@ -121,6 +168,32 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
             },
             ToUi::LoginRefused { why, wait } => writeln!(told, "login-refused {why:?} {wait}")?,
             ToUi::Account(name) => writeln!(told, "account {name}")?,
+            ToUi::Chats(list) => {
+                for row in &list.rows {
+                    let (chat, unread, title) = (row.chat, row.unread, &row.title);
+                    writeln!(told, "row {chat} {unread} {title} | {}", row.text)?;
+                }
+                let (total, loading) = (list.total, list.loading);
+                writeln!(told, "chats {total} {} {loading}", list.rows.len())?;
+            }
+            ToUi::Chat(info) => {
+                let (chat, writes, unread) = (info.chat, info.can_write, info.unread);
+                writeln!(told, "chat {chat} {writes} {unread} {}", info.title)?;
+            }
+            ToUi::History(history) => {
+                tell_messages(&mut *told, &history.messages)?;
+                let (part, start, end) = (history.part, history.start, history.end);
+                let count = history.messages.len();
+                writeln!(told, "history {part:?} {start} {end} {count}")?;
+            }
+            ToUi::Messages { chat, messages } => {
+                tell_messages(&mut *told, &messages)?;
+                writeln!(told, "messages {chat} {}", messages.len())?;
+            }
+            ToUi::Gone { chat, ids } => writeln!(told, "gone {chat} {ids:?}")?,
+            ToUi::ChatRefused { chat, why, wait } => {
+                writeln!(told, "chat-refused {chat} {why:?} {wait}")?;
+            }
             ToUi::Session {
                 failed_before,
                 lock,
