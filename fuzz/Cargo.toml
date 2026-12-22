@@ -11,6 +11,9 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+grammers-crypto = { path = "../third_party/grammers/grammers-crypto" }
+grammers-mtproto = { path = "../third_party/grammers/grammers-mtproto" }
+grammers-tl-types = { path = "../third_party/grammers/grammers-tl-types" }
 kg-crypto = { path = "../crates/kg-crypto" }
 kg-ipc = { path = "../crates/kg-ipc" }
 kg-platform-linux = { path = "../crates/kg-platform-linux" }
@@ -120,6 +123,34 @@ bench = false
 [[bin]]
 name = "ipc_message"
 path = "fuzz_targets/ipc_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mtproto_transport"
+path = "fuzz_targets/mtproto_transport.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mtproto_session"
+path = "fuzz_targets/mtproto_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mtproto_handshake"
+path = "fuzz_targets/mtproto_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tl_objects"
+path = "fuzz_targets/tl_objects.rs"
 test = false
 doc = false
 bench = false
