@@ -15,7 +15,7 @@ typedef OnceFrame = ({int texture, int width, int height, Duration? left});
 class OnceShow extends ChangeNotifier {
   OnceShow(this._core, this._tell);
 
-  /// Відповідає runner: `linux/runner/once_texture.cc`.
+  /// Відповідає runner: `linux/runner/bridge_texture.cc`.
   @visibleForTesting
   static const MethodChannel channel = MethodChannel('kilogram/once');
 

@@ -448,6 +448,74 @@ void main() {
     }
   });
 
+  test('a call keeps everything the core says about it', () {
+    CoreEvent event(FromCore message) => coreEvent(message, setup: false);
+    rust.CallInfo info(
+      rust.CallStageKind stage, {
+      rust.CallEndWhy? end,
+      rust.GearState gear = rust.GearState.off,
+    }) => rust.CallInfo(
+      chat: 7,
+      name: 'Оля',
+      outgoing: true,
+      video: true,
+      stage: stage,
+      end: end,
+      seconds: 65,
+      emoji: const <String>['1', '2', '3', '4'],
+      direct: true,
+      microphone: gear,
+      camera: rust.GearState.broken,
+      speaker: false,
+      theirMicrophone: false,
+      theirCamera: true,
+    );
+    Call call(rust.CallInfo info) =>
+        (event(FromCore(call: info)) as CallChanged).call;
+    final Call talk = call(info(rust.CallStageKind.talking));
+    expect((talk.chat, talk.name), (7, 'Оля'));
+    expect((talk.outgoing, talk.video, talk.direct), (true, true, true));
+    expect(talk.talked, const Duration(seconds: 65));
+    expect(talk.emoji, hasLength(4));
+    expect(talk.camera, Gear.broken);
+    expect(
+      (talk.speaker, talk.theirMicrophone, talk.theirCamera),
+      (false, false, true),
+    );
+    expect(talk.end, isNull);
+    for (final rust.CallStageKind stage in rust.CallStageKind.values) {
+      expect(call(info(stage)).stage.name, stage.name);
+    }
+    for (final rust.CallEndWhy why in rust.CallEndWhy.values) {
+      expect(
+        call(info(rust.CallStageKind.ended, end: why)).end!.name,
+        why == rust.CallEndWhy.failed ? 'other' : why.name,
+      );
+    }
+    for (final rust.GearState gear in rust.GearState.values) {
+      expect(
+        call(info(rust.CallStageKind.talking, gear: gear)).microphone.index,
+        gear.index,
+      );
+    }
+    for (final rust.CoveredCall covered in rust.CoveredCall.values) {
+      expect(
+        (event(FromCore(coveredCall: covered)) as CallCoveredChanged).call.name,
+        covered.name,
+      );
+    }
+    expect(
+      (event(const FromCore(callDirect: false)) as CallDirectChanged).direct,
+      isFalse,
+    );
+    final CallFrameChanged frame = event(
+      const FromCore(
+        callFrame: rust.CallFrameInfo(ours: true, width: 3, height: 4),
+      ),
+    ) as CallFrameChanged;
+    expect((frame.ours, frame.width, frame.height), (true, 3, 4));
+  });
+
   test('chat refusals keep their reason', () {
     for (final ChatRefusedWhy why in ChatRefusedWhy.values) {
       final ChatRefused refused = coreEvent(

@@ -1291,6 +1291,8 @@ void main() {
         end: true,
       ),
       info: _info(readOut: 2),
+      // Усі повідомлення разом із датою над ними.
+      size: const Size(1000, 760),
     );
     expect(find.text('22/12/2026'), findsOneWidget);
     expect(

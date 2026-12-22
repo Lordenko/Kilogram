@@ -31,19 +31,10 @@ class Countdown extends ChangeNotifier {
 
   bool get isOver => left == Duration.zero;
 
-  /// `4:59` чи `1:04:59`. Угору: «0:00», поки чекати ще треба, збивало б.
-  String get clock {
-    final int seconds = (left.inMilliseconds / Duration.millisecondsPerSecond)
-        .ceil();
-    final int hours = seconds ~/ Duration.secondsPerHour;
-    final int minutes = seconds ~/ Duration.secondsPerMinute;
-    final String rest = _two(seconds % Duration.secondsPerMinute);
-    return hours == 0
-        ? '$minutes:$rest'
-        : '$hours:${_two(minutes % Duration.minutesPerHour)}:$rest';
-  }
-
-  static String _two(int number) => number.toString().padLeft(2, '0');
+  /// Угору: «0:00», поки чекати ще треба, збивало б.
+  String get clock => durationText(
+    (left.inMilliseconds / Duration.millisecondsPerSecond).ceil(),
+  );
 
   @override
   void dispose() {
@@ -51,3 +42,15 @@ class Countdown extends ChangeNotifier {
     super.dispose();
   }
 }
+
+/// `4:59` чи `1:04:59`.
+String durationText(int seconds) {
+  final int hours = seconds ~/ Duration.secondsPerHour;
+  final int minutes = seconds ~/ Duration.secondsPerMinute;
+  final String rest = _two(seconds % Duration.secondsPerMinute);
+  return hours == 0
+      ? '$minutes:$rest'
+      : '$hours:${_two(minutes % Duration.minutesPerHour)}:$rest';
+}
+
+String _two(int number) => number.toString().padLeft(2, '0');

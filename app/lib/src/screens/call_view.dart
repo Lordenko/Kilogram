@@ -1,0 +1,363 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../calls/call_show.dart';
+import '../core/core_client.dart';
+import '../l10n/generated/app_localizations.dart';
+import '../widgets/countdown.dart' show durationText;
+import '../widgets/window_layer.dart';
+import 'chat_texts.dart';
+
+const Color _hangUp = Color(0xFFC62828);
+const Color _answer = Color(0xFF2E7D32);
+
+/// Дзвінок на все вікно. Згорнутий лишається рядком угорі ([CallBar]), тож чати доступні й під час
+/// розмови.
+class CallView extends StatelessWidget {
+  const CallView({required this.calls, super.key});
+
+  final CallShow calls;
+
+  static const double _gap = 12;
+  static const double _ownWidth = 160;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: calls,
+    builder: (BuildContext context, Widget? _) {
+      final Call? call = calls.call;
+      return call == null || !calls.isExpanded
+          ? const SizedBox.shrink()
+          : _layer(context, call);
+    },
+  );
+
+  Widget _layer(BuildContext context, Call call) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    return WindowLayer(
+      label: l10n.callTitle,
+      closeLabel: l10n.callCollapse,
+      closeIcon: Icons.close_fullscreen,
+      onClose: calls.collapse,
+      child: Column(
+        children: <Widget>[
+          Expanded(child: _picture(l10n, call)),
+          Padding(
+            padding: const EdgeInsets.all(_gap),
+            child: CallButtons(calls: calls, call: call),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _picture(AppLocalizations l10n, Call call) {
+    final CallFrame? theirs = calls.theirs;
+    final CallFrame? ours = calls.ours;
+    return Stack(
+      children: <Widget>[
+        if (theirs != null)
+          Positioned.fill(child: FittedBox(child: _frame(theirs)))
+        else
+          Positioned.fill(
+            child: _Person(call: call, status: _status(l10n)),
+          ),
+        // Поверх відео — рядком, інакше імені не було б видно зовсім.
+        if (theirs != null)
+          Positioned(
+            left: _gap,
+            top: _gap,
+            child: _shade(
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(callerName(l10n, call)),
+                  Text(_status(l10n)),
+                  if (call.emoji.isNotEmpty)
+                    Tooltip(
+                      message: l10n.callEmojiHint,
+                      child: Text(call.emoji.join(' ')),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        if (ours != null)
+          Positioned(
+            right: _gap,
+            bottom: _gap,
+            width: _ownWidth,
+            child: Semantics(
+              label: l10n.callOwnCamera,
+              // Себе людина звикла бачити як у дзеркалі.
+              child: Transform.flip(
+                flipX: true,
+                child: AspectRatio(
+                  aspectRatio: ours.width / ours.height,
+                  child: Texture(textureId: ours.texture),
+                ),
+              ),
+            ),
+          ),
+        if (_troubles(l10n, call) case final List<String> notes
+            when notes.isNotEmpty)
+          Positioned(
+            left: _gap,
+            right: _gap + (ours == null ? 0 : _ownWidth + _gap),
+            bottom: _gap,
+            child: Center(
+              child: _shade(
+                Text(notes.join('\n'), textAlign: TextAlign.center),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  String _status(AppLocalizations l10n) => callStatus(l10n, calls);
+
+  static Widget _frame(CallFrame frame) => SizedBox(
+    width: frame.width.toDouble(),
+    height: frame.height.toDouble(),
+    child: Texture(textureId: frame.texture),
+  );
+
+  static Widget _shade(Widget child) => DecoratedBox(
+    decoration: const BoxDecoration(
+      color: Colors.black87,
+      borderRadius: BorderRadius.all(Radius.circular(8)),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: child,
+    ),
+  );
+
+  /// Чому когось не чути чи не видно.
+  static List<String> _troubles(AppLocalizations l10n, Call call) =>
+      call.stage == CallStage.ended
+      ? const <String>[]
+      : <String>[
+          if (call.microphone == Gear.broken) l10n.callMicrophoneBroken,
+          if (call.camera == Gear.broken) l10n.callCameraBroken,
+          if (!call.speaker) l10n.callSpeakerBroken,
+          if (call.stage.isTalk && !call.theirMicrophone)
+            l10n.callTheirMicrophoneOff,
+        ];
+}
+
+/// Хто на тому кінці, поки відео немає.
+class _Person extends StatelessWidget {
+  const _Person({required this.call, required this.status});
+
+  final Call call;
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final TextTheme text = Theme.of(context).textTheme;
+    final String name = callerName(l10n, call);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 12,
+          children: <Widget>[
+            ExcludeSemantics(
+              child: CircleAvatar(
+                radius: 48,
+                child: Text(initialOf(name), style: text.headlineMedium),
+              ),
+            ),
+            Text(name, style: text.headlineSmall, textAlign: TextAlign.center),
+            Semantics(
+              // Відлік щосекунди зчитувач екрана не вимовляє.
+              liveRegion: call.stage != CallStage.talking,
+              child: Text(status, textAlign: TextAlign.center),
+            ),
+            if (call.emoji.isNotEmpty) ...<Widget>[
+              Text(call.emoji.join(' '), style: text.headlineMedium),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Text(
+                  l10n.callEmojiHint,
+                  textAlign: TextAlign.center,
+                  style: text.bodySmall,
+                ),
+              ),
+            ],
+            if (call.direct && call.stage != CallStage.ended)
+              Text(
+                l10n.callDirectNote,
+                textAlign: TextAlign.center,
+                style: text.bodySmall,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Кнопки дзвінка: відповісти й відхилити або мікрофон, камера й «покласти».
+class CallButtons extends StatelessWidget {
+  const CallButtons({required this.calls, required this.call, super.key});
+
+  final CallShow calls;
+  final Call call;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 12,
+      runSpacing: 8,
+      children: switch (call.stage) {
+        CallStage.incoming => <Widget>[
+          _button(
+            Icons.call,
+            l10n.callAnswer,
+            () => calls.answer(video: false),
+            color: _answer,
+          ),
+          _button(
+            Icons.videocam,
+            l10n.callAnswerVideo,
+            () => calls.answer(video: true),
+            color: _answer,
+          ),
+          _button(
+            Icons.call_end,
+            l10n.callDecline,
+            calls.hangUp,
+            color: _hangUp,
+          ),
+        ],
+        CallStage.ended => <Widget>[
+          _button(Icons.close, l10n.actionClose, calls.dismiss),
+        ],
+        _ => <Widget>[
+          _button(
+            call.microphone == Gear.off ? Icons.mic_off : Icons.mic,
+            call.microphone == Gear.off
+                ? l10n.callMicrophoneOn
+                : l10n.callMicrophoneOff,
+            calls.toggleMicrophone,
+          ),
+          _button(
+            call.camera == Gear.off ? Icons.videocam_off : Icons.videocam,
+            call.camera == Gear.off ? l10n.callCameraOn : l10n.callCameraOff,
+            calls.toggleCamera,
+          ),
+          _button(
+            Icons.call_end,
+            l10n.callHangUp,
+            calls.hangUp,
+            color: _hangUp,
+          ),
+        ],
+      },
+    );
+  }
+
+  static Widget _button(
+    IconData icon,
+    String label,
+    VoidCallback onPressed, {
+    Color? color,
+  }) => IconButton.filledTonal(
+    onPressed: onPressed,
+    tooltip: label,
+    style: color == null
+        ? null
+        : IconButton.styleFrom(
+            backgroundColor: color,
+            foregroundColor: Colors.white,
+          ),
+    icon: Icon(icon),
+  );
+}
+
+/// Згорнутий дзвінок: рядок над усіма екранами профілю. Вхідний з'являється тут, а не на все вікно.
+class CallBar extends StatelessWidget {
+  const CallBar({required this.calls, super.key});
+
+  final CallShow calls;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: calls,
+    builder: (BuildContext context, Widget? _) {
+      final Call? call = calls.call;
+      if (call == null || calls.isExpanded) {
+        return const SizedBox.shrink();
+      }
+      final AppLocalizations l10n = AppLocalizations.of(context);
+      final ColorScheme colors = Theme.of(context).colorScheme;
+      return Material(
+        color: colors.primaryContainer,
+        child: SafeArea(
+          bottom: false,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
+              children: <Widget>[
+                TextButton.icon(
+                  onPressed: call.stage == CallStage.ended
+                      ? null
+                      : calls.expand,
+                  icon: Icon(
+                    call.video ? Icons.videocam : Icons.call,
+                    semanticLabel: l10n.callExpand,
+                  ),
+                  label: Text(
+                    '${callerName(l10n, call)} · ${callStatus(l10n, calls)}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                CallButtons(calls: calls, call: call),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+String callerName(AppLocalizations l10n, Call call) =>
+    call.name.isEmpty ? l10n.callUnknown : call.name;
+
+/// Рядок під іменем.
+String callStatus(AppLocalizations l10n, CallShow calls) {
+  final Call call = calls.call!;
+  return switch (call.stage) {
+    CallStage.dialing => l10n.callDialing,
+    CallStage.ringing => l10n.callRinging,
+    CallStage.incoming =>
+      call.video ? l10n.callIncomingVideo : l10n.callIncoming,
+    CallStage.connecting => l10n.callConnecting,
+    CallStage.talking => durationText(calls.talked.inSeconds),
+    CallStage.reconnecting => l10n.callReconnecting,
+    CallStage.ended => switch (call.end ?? CallEnd.other) {
+      CallEnd.hungUp => l10n.callEnded,
+      CallEnd.busy => l10n.callEndedBusy,
+      CallEnd.missed =>
+        call.outgoing ? l10n.callEndedNoAnswer : l10n.callEndedMissed,
+      CallEnd.elsewhere => l10n.callEndedElsewhere,
+      CallEnd.forbidden => l10n.callEndedForbidden,
+      CallEnd.version => l10n.callEndedVersion,
+      CallEnd.unsafe => l10n.callEndedUnsafe,
+      CallEnd.lost => l10n.callEndedLost,
+      CallEnd.other => l10n.callEndedOther,
+    },
+  };
+}

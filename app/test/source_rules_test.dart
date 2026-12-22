@@ -38,13 +38,19 @@ const List<_Rule> _rules = <_Rule>[
   ),
   _Rule(
     r'\b(Texture|TextureLayer|TextureBox)\(',
-    'пікселі поза купою Dart малює лише екран одноразового фото (інваріант 15)',
-    except: <String>{'lib/src/screens/once_view.dart'},
+    'пікселі поза купою Dart малюють лише одноразове фото (інваріант 15) й дзвінок',
+    except: <String>{
+      'lib/src/screens/once_view.dart',
+      'lib/src/screens/call_view.dart',
+    },
   ),
   _Rule(
     r'\b(BasicMessageChannel|(Optional)?MethodChannel|EventChannel)\b',
     'свого каналу до системи не заводимо: буфер — лише через GuardedMessenger (AUDIT.md S66)',
-    except: <String>{'lib/src/chats/once_show.dart'},
+    except: <String>{
+      'lib/src/chats/once_show.dart',
+      'lib/src/calls/call_show.dart',
+    },
   ),
   _Rule(
     r'\b(loadFontFromList|FontLoader)\b',

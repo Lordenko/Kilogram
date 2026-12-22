@@ -1,7 +1,9 @@
 import 'dart:typed_data';
 
+import 'calls.dart';
 import 'chats.dart';
 
+export 'calls.dart';
 export 'chats.dart';
 
 /// Ядро очима UI-процесу: події від нього й команди до нього (`ARCHITECTURE.md` §2).
@@ -128,6 +130,23 @@ abstract interface class CoreClient {
   /// Надіслати вибрану картинку як фото: зменшене, без координат і решти метаданих; [once] —
   /// одноразове. Відповідь і `false` — як у [sendFile].
   bool sendPhoto(int chat, String text, {int reply = 0, bool once = false});
+
+  /// Подзвонити людині з чату [chat]. Відповідь — [CallChanged], і далі щоразу, як дзвінок
+  /// зміниться.
+  void dial(int chat, {required bool video});
+
+  /// Відповісти на дзвінок.
+  void answerCall({required bool video});
+
+  /// Покласти слухавку чи відхилити; можна й з екрана блокування.
+  void hangUp();
+
+  void setMicrophone({required bool on});
+
+  void setCamera({required bool on});
+
+  /// Чи можна з'єднуватись із контактами напряму. Відповідь — [CallDirectChanged].
+  void setCallDirect({required bool on});
 
   /// Заблокувати зараз. Відповіді UI не дочекається: ядро його вб'є.
   void lock();
@@ -583,6 +602,46 @@ final class FileNotPicked extends PickEvent {
   const FileNotPicked(this.trouble);
 
   final FileTrouble trouble;
+}
+
+/// Подія дзвінків.
+sealed class CallEvent extends CoreEvent {
+  const CallEvent();
+}
+
+/// Дзвінок змінився.
+final class CallChanged extends CallEvent {
+  const CallChanged(this.call);
+
+  final Call call;
+}
+
+/// Розмір кадрів камери. Самі кадри малює `Texture`: у купу Dart вони не потрапляють.
+final class CallFrameChanged extends CallEvent {
+  const CallFrameChanged({
+    required this.ours,
+    required this.width,
+    required this.height,
+  });
+
+  /// Своя камера чи співрозмовник.
+  final bool ours;
+  final int width;
+  final int height;
+}
+
+/// Дзвінок під час блокування.
+final class CallCoveredChanged extends CallEvent {
+  const CallCoveredChanged(this.call);
+
+  final CoveredCall call;
+}
+
+/// Чи можна з'єднуватись із контактами напряму: те, що діє.
+final class CallDirectChanged extends CallEvent {
+  const CallDirectChanged({required this.direct});
+
+  final bool direct;
 }
 
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).
