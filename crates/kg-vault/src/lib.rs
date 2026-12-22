@@ -45,7 +45,8 @@ pub use password::{MIN_CHARS, MIN_CHARS_WITHOUT_PEPPER, NewPassword, Password};
 pub use throttle::{ERASE_AFTER_MAX, ERASE_AFTER_MIN};
 pub use unlocked::{LockError, Unlocked};
 pub use vault::{
-    Checked, Erased, GIB_LEVELS, Opened, PasswordChanged, ServerActions, Vault, suggested_gib,
+    Checked, Erased, GIB_LEVELS, Opened, PasswordChanged, ServerActions, Vault, offered_gib,
+    suggested_gib,
 };
 
 /// Місткість арени, якої вистачає всім операціям крейта.

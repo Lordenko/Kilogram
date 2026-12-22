@@ -79,7 +79,11 @@ fn container_sizes() {
         (2 * gib, 1, Some(1)),
     ] {
         assert_eq!(suggested_gib(free, min), expected, "{free}");
+        // Рекомендований — завжди серед запропонованих.
+        assert_eq!(offered_gib(free, min).next().is_some(), expected.is_some());
+        assert!(expected.is_none_or(|gib| offered_gib(free, min).any(|o| o == gib)));
     }
+    assert!(offered_gib(9 * gib, 2).eq([2, 4, 8]));
 }
 
 #[test]

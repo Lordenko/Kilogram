@@ -240,6 +240,12 @@ impl Machine {
         matches!(self.0, State::Unlocked { .. })
     }
 
+    /// Чи нічого не триває й нічого не відкрито: процес може завершитись, нікого не обірвавши.
+    #[must_use]
+    pub const fn is_settled(&self) -> bool {
+        matches!(self.0, State::Empty | State::Locked(_) | State::Restarting)
+    }
+
     /// Подія. Та, що в цьому стані нічого не означає, нічого й не робить.
     #[must_use]
     pub fn on(&mut self, event: Event) -> Vec<Action> {
