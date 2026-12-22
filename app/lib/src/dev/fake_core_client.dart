@@ -70,9 +70,7 @@ class FakeCoreClient implements CoreClient {
       emit(UnlockFailed(UnlockFailure.wrongPassword, wait: _wait()));
       return;
     }
-    final int failed = _failures;
-    _failures = 0;
-    emit(SessionScreen(failedAttempts: failed));
+    emit(SessionScreen(failedAttempts: _failures));
   }
 
   Duration _wait() {
@@ -82,6 +80,12 @@ class FakeCoreClient implements CoreClient {
     final Duration left = throttle - _sinceFailure.elapsed;
     return left.isNegative ? Duration.zero : left;
   }
+
+  @override
+  void failedAttemptsShown() => _failures = 0;
+
+  @override
+  void putNote(String text) => emit(NoteChanged(text));
 
   @override
   void lock() => emit(LockScreen(wait: _wait()));

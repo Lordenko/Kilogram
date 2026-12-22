@@ -107,7 +107,7 @@ jobs:
       - run: cargo test --workspace --locked
       # Фіча `dev` — окремо й після: workspace вище доводить, що без неї послаблень у ядрі немає.
       # Тут — живе ядро: після блокування в пам'яті й файлах немає тексту (AUDIT.md S8).
-      - run: cargo clippy -p kg-core -p kg-ipc --all-targets --features kg-core/dev --locked -- -D warnings
+      - run: cargo clippy -p kg-core -p kg-ipc -p kg-bridge --all-targets --features kg-core/dev,kg-bridge/dev --locked -- -D warnings
       - run: cargo test -p kg-core -p kg-ipc --features kg-core/dev --locked
       # Кеш пише лише main: кеш гілки PR іншим PR недоступний, а ліміт — 10 GB на репозиторій.
       - name: save cache
@@ -245,7 +245,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # Міняти разом: сума — з releases_linux.json того самого сховища, звірена 22/12/2026.
       FLUTTER_VERSION: 3.50.2
@@ -281,8 +281,29 @@ jobs:
         working-directory: app
       - run: flutter test
         working-directory: app
+      - name: toolchain
+        run: rustup toolchain install && rustc -V
+      # Релізна збірка кличе cargo для мосту (app/linux/CMakeLists.txt), тож ідуть по черзі.
       - run: flutter build linux --release
         working-directory: app
+      # Послаблення для розробки в реліз не потрапляють: фейкове ядро приймає будь-який пароль.
+      # Спершу — що пошук узагалі бачить назви класів.
+      - name: no development code in the release
+        working-directory: app/build/linux/x64/release/bundle/lib
+        run: |
+          grep -qa BridgeCoreClient libapp.so
+          if grep -aoE 'FakeCoreClient|NotePanel' libapp.so; then exit 1; fi
+      # Міст у git мусить бути згенерований саме з цього api.rs. Версії — як у вердикті
+      # dep-auditor 22/12/2026; без кешу, як решта інструментів перевірок (AUDIT.md W4).
+      - name: bridge generator
+        run: |
+          cargo install --locked --version 2.13.0 flutter_rust_bridge_codegen
+          cargo install --locked --version 1.0.127 cargo-expand
+      - name: the bridge is generated from this api
+        run: |
+          (cd app && flutter_rust_bridge_codegen generate)
+          git status --porcelain
+          test -z "$(git status --porcelain)"
 
   # Єдиний check, який варто робити обов'язковим (AUDIT.md D19): пропущений джоб GitHub
   # рахує успіхом, тож саме тут упалий чи скасований джоб стає червоним.

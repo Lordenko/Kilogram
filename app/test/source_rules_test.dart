@@ -17,7 +17,10 @@ const List<_Rule> _rules = <_Rule>[
   _Rule(
     r'\b(TextField|TextFormField|CupertinoTextField|CupertinoTextFormFieldRow|EditableText)\b',
     'поле вводу — лише через власний віджет: голе вчить клавіатуру й дає копіювати',
-    except: <String>{'lib/src/widgets/password_field.dart'},
+    except: <String>{
+      'lib/src/widgets/password_field.dart',
+      'lib/src/dev/note_panel.dart',
+    },
   ),
   _Rule(
     r'\bImage\.(memory|network|file)\b|\b(MemoryImage|NetworkImage|FileImage)\b',
@@ -30,6 +33,10 @@ const List<_Rule> _rules = <_Rule>[
   _Rule(
     r'\b(loadFontFromList|FontLoader)\b',
     'шрифти — лише вбудовані (інваріанти 10 і 14)',
+  ),
+  _Rule(
+    r'\bRustLib\.init\((?!externalLibrary: ExternalLibrary\.open\()',
+    'міст — лише за абсолютним шляхом поруч із програмою (інваріант 12)',
   ),
   _Rule(
     r'\b(print|debugPrint\w*|debugDumpApp|stdout|stderr)\b|dart:developer',
@@ -79,7 +86,8 @@ void main() {
       ).listSync(recursive: true))
         if (file is File &&
             file.path.endsWith('.dart') &&
-            !file.path.startsWith('lib/src/l10n/generated/'))
+            !file.path.startsWith('lib/src/l10n/generated/') &&
+            !file.path.startsWith('lib/src/rust/'))
           ..._violations(file.path, file.readAsStringSync()),
     ];
     expect(found, isEmpty);
@@ -93,6 +101,7 @@ void main() {
       'Image.network(url)',
       'await instantiateImageCodec(bytes)',
       'await loadFontFromList(bytes)',
+      'await RustLib.init()',
       'print(x)',
       'debugPrint(x)',
       "import 'package:intl/intl_standalone.dart';",

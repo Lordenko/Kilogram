@@ -1,0 +1,8 @@
+# Міст (kg-bridge). Після зміни crates/kg-bridge/src/api.rs — `flutter_rust_bridge_codegen generate`
+# з app/; згенероване комітиться разом зі зміною.
+rust_input: crate::api
+rust_root: ../crates/kg-bridge
+dart_output: lib/src/rust
+web: false
+# Інакше генератор сам додав би залежності без вердикту й закріпленої версії.
+auto_upgrade_dependency: false

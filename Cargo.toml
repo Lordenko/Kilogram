@@ -54,6 +54,11 @@ zeroize = { version = "=1.9.1", default-features = false }
 # ітератор `.nfc()`: він лишає копії пароля на стеку й у купі. Wildcard-аудит mozilla — до 23/04/2027.
 unicode-normalization = { version = "=0.1.26", default-features = false }
 
+# Міст Rust ↔ Dart (kg-bridge; вердикт dep-auditor 22/12/2026). Три фічі вимагає сам згенерований
+# код; `user-utils` і `log` не вмикати: вони налаштовують журнал. tokio і backtrace у Cargo.lock —
+# свідомо 1.54.1 і 0.3.76: новіші молодші за 14 днів (правило 6).
+flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "rust-async", "dart-opaque"] }
+
 # Крейт вмикає їх рядком `[lints] workspace = true` (це перевіряє scripts/check-agent-docs.py).
 # `unsafe_code` тут лише deny: крейт поза списком CLAUDE.md («Стиль») посилює його атрибутом
 # `#![forbid(unsafe_code)]`, а крейт зі списку дозволяє `#[allow(unsafe_code)]` на своєму модулі.

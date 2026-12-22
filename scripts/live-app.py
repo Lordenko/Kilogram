@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Жива перевірка застосунку: справжнє ядро, справжнє вікно Flutter, клавіші через Hyprland.
+
+Створює сховище в тимчасовому каталозі, записує нотатку, блокує й шукає її в пам'яті ядра, у
+файлах сховища й у всьому, що змінилось у домівці. Далі розблоковує й закриває вікно. Скрипт —
+предок ядра, тож пам'ять читає без прав адміністратора.
+
+    python3 scripts/live-app.py target/live-app            # збірка розробника: нотатка й пам'ять
+    python3 scripts/live-app.py target/live-app --release  # релізна: сувора пісочниця, Argon2id
+
+Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
+для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
+пам'яті не показує нікому, тож там перевіряється лише шлях екранів і файли.
+Знімки вікна лишаються в каталозі з аргументу: подивитись очима. Каталог — на диску, не на `tmpfs`.
+
+Усе йде у вкладеному Hyprland на прихованому робочому столі, з власним віртуальним екраном: вікно
+не забирає фокуса, а знімок не бачить чужих вікон. У сесії власника так робити не можна: він міг
+перемкнути стіл, і на знімку опинилось би не те.
+"""
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BUNDLES = ROOT / "app/build/linux/x64"
+CLASS = "io.github.lordenko.kilogram"
+# Лише цифри: від розкладки вони не залежать.
+PASSWORD = "739104826517"
+NOTE = "58203917465029"
+KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {"enter": 36, "tab": 23, "space": 65}
+# Скільки поспіль байтів мітки вважати витоком.
+MARKS = [NOTE.encode(), PASSWORD.encode(), NOTE.encode("utf-16-le"), PASSWORD.encode("utf-16-le")]
+
+
+NESTED = """
+misc {
+  disable_hyprland_logo = true
+  disable_splash_rendering = true
+}
+ecosystem {
+  no_update_news = true
+  no_donation_nag = true
+}
+xwayland {
+  enabled = false
+}
+animations {
+  enabled = false
+}
+"""
+
+
+def hypr(*args, instance=None):
+    where = ["-i", instance] if instance else []
+    return subprocess.run(["hyprctl", *where, *args], capture_output=True, text=True, check=True).stdout
+
+
+class Desktop:
+    """Вкладений композитор. Змінні HYPRLAND_NO_* — щоб він не перезаписав середовища сесії."""
+
+    def __init__(self, base):
+        config, start, log = base / "hypr.conf", base / "hypr.sh", base / "hypr.log"
+        config.write_text(NESTED)
+        start.write_text("#!/bin/sh\nunset HYPRLAND_INSTANCE_SIGNATURE DISPLAY\n"
+                         "export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 "
+                         "HYPRLAND_NO_CRASHREPORTER=1 HYPRLAND_NO_RT=1\n"
+                         f"exec Hyprland -c '{config}' > '{log}' 2>&1\n")
+        start.chmod(0o755)
+        before = {i["instance"] for i in json.loads(hypr("-j", "instances"))}
+        hypr("dispatch", f"hl.dsp.exec_cmd('{start}', {{ workspace = 'special:kilogram silent' }})")
+
+        def started():
+            for i in json.loads(hypr("-j", "instances")):
+                if i["instance"] not in before:
+                    return i
+        found = wait("вкладений Hyprland", started)
+        self.instance, self.pid, self.display = found["instance"], found["pid"], found["wl_socket"]
+        time.sleep(1)
+        # Кадри прихованого вікна зупиняє зовнішній композитор, а віртуальний екран малює сам.
+        self.hypr("output", "create", "headless", "kilogram")
+        self.hypr("dispatch", "focusmonitor", "kilogram")
+
+    def hypr(self, *args):
+        return hypr(*args, instance=self.instance)
+
+    def stop(self):
+        os.kill(self.pid, signal.SIGTERM)
+
+
+def wait(what, probe, seconds=15.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if found := probe():
+            return found
+        time.sleep(0.05)
+    sys.exit(f"НЕ ДОЧЕКАВСЯ: {what}")
+
+
+class App:
+    def __init__(self, shots, desktop, release):
+        self.shots, self.desktop = shots, desktop
+        env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "XDG_RUNTIME_DIR",
+               "DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
+        env |= {"WAYLAND_DISPLAY": desktop.display, "XDG_DATA_HOME": str(shots / "data")}
+        core = ROOT / "target/debug/kilogram"
+        if release:
+            # Як у пакеті: UI — у каталозі `ui` поруч із ядром.
+            core = shots / "app/kilogram"
+            shutil.copytree(BUNDLES / "release/bundle", core.parent / "ui")
+            shutil.copy(ROOT / "target/release/kilogram", core)
+        else:
+            env |= {"KG_DEV_DUMPABLE": "1", "KG_DEV_FAST": "1",
+                    "KG_DEV_UI": str(BUNDLES / "debug/bundle/kilogram-ui")}
+        log = open(shots / "log.txt", "ab")
+        self.core = subprocess.Popen([core], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        self.window = None
+
+    def next_window(self, seconds=15.0):
+        """Нове вікно — новий процес: старий екран блокування не переживає."""
+        old = self.window["pid"] if self.window else None
+
+        def probe():
+            for c in json.loads(self.desktop.hypr("-j", "clients")):
+                if c["class"] == CLASS and c["pid"] != old:
+                    return c
+        self.window = wait("вікно", probe, seconds)
+        assert not self.window["xwayland"], "вікно через XWayland"
+        if old is not None:
+            wait("смерть старого UI", lambda: not pathlib.Path(f"/proc/{old}").exists(), 5)
+        time.sleep(2)  # перший кадр і фокус поля: раніша клавіша губиться
+
+    def keys(self, *keys, mods=""):
+        for key in keys:
+            self.desktop.hypr("dispatch", "sendshortcut",
+                              f"{mods},code:{KEYS[key]},address:{self.window['address']}")
+            time.sleep(0.03)
+
+    def shot(self, name):
+        time.sleep(0.4)
+        env = os.environ | {"WAYLAND_DISPLAY": self.desktop.display}
+        subprocess.run(["grim", "-o", "kilogram", self.shots / f"{name}.png"], check=True, env=env)
+
+    def leaks(self, pid=None):
+        """Де в пам'яті ядра лишились мітки. Арени `memfd_secret` не прочитає й предок."""
+        found = []
+        pid = pid or self.core.pid
+        with open(f"/proc/{pid}/mem", "rb", buffering=0) as mem:
+            for line in open(f"/proc/{pid}/maps"):
+                a, b, perms = re.match(r"(\w+)-(\w+) (\S+)", line).groups()
+                if not perms.startswith("r"):
+                    continue
+                try:
+                    mem.seek(int(a, 16))
+                    data = mem.read(int(b, 16) - int(a, 16))
+                except (OSError, ValueError, OverflowError):
+                    continue
+                found += [line.split()[-1] for m in MARKS if m in data]
+        return found
+
+
+def changed_files(since):
+    """Файли домівки, змінені від початку перевірки, з міткою всередині."""
+    places = [pathlib.Path.home() / p for p in (".cache", ".local/share", ".local/state", ".config")]
+    places += [pathlib.Path(os.environ["XDG_RUNTIME_DIR"]), pathlib.Path("/tmp")]
+    hits, looked = [], 0
+    for place in places:
+        listed = subprocess.run(["find", place, "-xdev", "-type", "f", "-newermt", f"@{since}",
+                                 "-size", "-64M", "-print0"], capture_output=True).stdout
+        for name in filter(None, listed.split(b"\0")):
+            try:
+                data = open(name, "rb").read()
+            except OSError:
+                continue
+            looked += 1
+            hits += [os.fsdecode(name) for m in MARKS if m in data]
+    return hits, looked
+
+
+def main():
+    release = "--release" in sys.argv[2:]
+    shots = pathlib.Path(sys.argv[1]).resolve()
+    shots.mkdir(parents=True, exist_ok=True)
+    if (shots / "data").exists():
+        sys.exit(f"{shots}/data уже є: дай порожній каталог")
+    begin = time.time()
+    desktop = Desktop(shots)
+    app = App(shots, desktop, release)
+    try:
+        assert app.leaks(os.getpid()), "пошук не бачить міток навіть у власній пам'яті"
+        app.next_window()
+        app.shot("1-setup")
+        # Найменший розмір — перший у ряду під полями.
+        app.keys(*PASSWORD, "tab", "tab", "space")
+        app.keys("tab", mods="SHIFT")
+        app.keys(*PASSWORD)
+        app.shot("1-typed")
+        app.keys("enter")
+        app.shot("1-creating")
+        app.next_window(40)
+        app.shot("2-session")
+        if not release:
+            assert not app.leaks(), "пароль у пам'яті ядра після створення"
+            app.keys("tab", "tab", *NOTE, "enter")
+            app.shot("3-note")
+        # Без цього «нічого не знайдено» нічого не доводило б.
+        header = (shots / "data/kilogram/header").exists()
+        assert header, "сховища немає"
+        app.keys("tab", "enter")
+        app.next_window()
+        app.shot("4-locked")
+        if not release:
+            print("ядро після блокування:", app.leaks() or "чисто")
+        app.keys(*PASSWORD, "enter")
+        app.next_window()
+        app.shot("5-unlocked")
+        ui = app.window["pid"]
+        desktop.hypr("dispatch", "closewindow", f"address:{app.window['address']}")
+        print("вихід після закриття вікна:", app.core.wait(10))
+        assert not pathlib.Path(f"/proc/{ui}").exists(), "UI пережив ядро"
+        hits, looked = changed_files(begin)
+        print(f"домівка, {looked} змінених файлів:", hits or "чисто")
+        data = subprocess.run(["grep", "-rlaF", "-e", NOTE, "-e", PASSWORD, shots / "data"],
+                              capture_output=True, text=True).stdout.split()
+        print("файли сховища:", data or "чисто")
+        journal = subprocess.run(["journalctl", "--user", "--since", f"@{int(begin)}", "-o", "cat"],
+                                 capture_output=True, text=True).stdout
+        print("журнал:", "ВИТІК" if NOTE in journal or PASSWORD in journal else "чисто")
+        for history in (["cliphist", "list"], ["dunstctl", "history"]):
+            if shutil.which(history[0]):
+                said = subprocess.run(history, capture_output=True).stdout
+                print(f"{history[0]}:", "ВИТІК" if any(m in said for m in MARKS) else "чисто")
+    except SystemExit:
+        app.shot("failed")
+        raise
+    finally:
+        if app.core.poll() is None:
+            app.core.send_signal(signal.SIGTERM)
+            app.core.wait(10)
+        desktop.stop()
+        shutil.rmtree(shots / "data", ignore_errors=True)
+        shutil.rmtree(shots / "app", ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

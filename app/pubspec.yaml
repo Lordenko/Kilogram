@@ -14,6 +14,8 @@ dependencies:
     sdk: flutter
   # Точна версія, а не ^: новіша має бути старша за 14 днів (правило 6 зони deps).
   material_ui: 1.13.0
+  # Рантайм мосту: версія — та сама, що в Cargo.toml і в генератора.
+  flutter_rust_bridge: 2.13.0
   intl: 0.20.3
 
 dev_dependencies:

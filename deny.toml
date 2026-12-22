@@ -42,6 +42,12 @@ unused-allowed-license = "allow"
 crate = "sqlcipher-src"
 allow = ["blessing", "WTFPL"]
 
+# Поля license у маніфесті немає, а файл LICENSE — Apache-2.0 (вердикт dep-auditor 22/12/2026).
+[[licenses.clarify]]
+crate = "allo-isolate"
+expression = "Apache-2.0"
+license-files = [{ path = "LICENSE", hash = 0x0e3feb31 }]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

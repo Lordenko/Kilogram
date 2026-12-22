@@ -16,6 +16,13 @@ abstract interface class CoreClient {
   /// процес екрана блокування й запускає новий.
   void unlock({required String password});
 
+  /// Власник побачив [SessionScreen.failedAttempts]: наступний вхід про них уже не скаже.
+  void failedAttemptsShown();
+
+  /// Записати нотатку живої перевірки; відповідь — [NoteChanged]. У release ядро й міст цього не
+  /// вміють.
+  void putNote(String text);
+
   /// Заблокувати зараз. Відповіді UI не дочекається: ядро його вб'є.
   void lock();
 
@@ -67,6 +74,13 @@ final class SessionScreen extends CoreScreen {
   /// Скільки спроб не вдалося, відколи власник бачив це число востаннє
   /// (`Opened::failed_before`).
   final int failedAttempts;
+}
+
+/// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).
+final class NoteChanged extends CoreEvent {
+  const NoteChanged(this.text);
+
+  final String text;
 }
 
 /// Скільки сховища вже створено.

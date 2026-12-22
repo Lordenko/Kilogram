@@ -19,6 +19,38 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
+[[exemptions.allo-isolate]]
+version = "0.1.27"
+criteria = "safe-to-deploy"
+
+[[exemptions.build-target]]
+version = "0.4.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.bytemuck]]
+version = "1.25.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.dart-sys]]
+version = "4.1.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.delegate-attr]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.flutter_rust_bridge]]
+version = "2.13.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.flutter_rust_bridge_macros]]
+version = "2.13.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.generic-array]]
+version = "0.14.7"
+criteria = "safe-to-deploy"
+
 [[exemptions.libsqlite3-sys]]
 version = "0.40.0"
 criteria = "safe-to-deploy"
@@ -63,6 +95,10 @@ notes = "Лише wasm (через rusqlite): на наших трьох ціл�
 version = "1.20.1"
 criteria = "safe-to-deploy"
 notes = "Лише типи на рівні компіляції: forbid(unsafe_code), без build.rs і залежностей; дельта 1.16.0→1.20.1 є в bytecode-alliance, бази 1.15.0 немає. Борг AUDIT.md D26"
+
+[[exemptions.version_check]]
+version = "0.9.5"
+criteria = "safe-to-deploy"
 
 [[exemptions.windows-sys]]
 version = "0.61.2"

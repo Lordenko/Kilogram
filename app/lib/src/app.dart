@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
 
 import 'core/core_client.dart';
+import 'dev/note_panel.dart';
 import 'l10n/generated/app_localizations.dart';
 import 'screens/lock_view.dart';
 import 'screens/session_view.dart';
@@ -29,6 +31,7 @@ class _KilogramAppState extends State<KilogramApp> {
   SetupProgress? _progress;
   SetupFailed? _setupFailure;
   UnlockFailed? _unlockFailure;
+  String _note = '';
 
   @override
   void initState() {
@@ -60,6 +63,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _progress = null;
     _setupFailure = null;
     _unlockFailure = null;
+    _note = '';
   }
 
   void _apply(CoreEvent event) {
@@ -74,6 +78,8 @@ class _KilogramAppState extends State<KilogramApp> {
         _setupFailure = event;
       case UnlockFailed():
         _unlockFailure = event;
+      case NoteChanged():
+        _note = event.text;
     }
   }
 
@@ -118,6 +124,10 @@ class _KilogramAppState extends State<KilogramApp> {
         key: ObjectKey(screen),
         screen: screen,
         onLock: widget.core.lock,
+        onShown: widget.core.failedAttemptsShown,
+        dev: kReleaseMode
+            ? null
+            : NotePanel(note: _note, onSave: widget.core.putNote),
       ),
     };
   }

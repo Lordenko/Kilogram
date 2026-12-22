@@ -12,12 +12,13 @@ void main() {
     expect(ipcFd(<String>['7', '--other=7']), isNull);
   });
 
-  test('the fake never stands in for a real core', () {
-    expect(
+  test('the fake never stands in for a real core', () async {
+    expect(await connectCore(<String>[]), isA<FakeCoreClient>());
+    // Моста поруч із flutter_tester немає: помилка, а не тихий фейк.
+    await expectLater(
       connectCore(<String>['--kg-ipc-fd=7']),
-      isNot(isA<FakeCoreClient>()),
+      throwsA(anything),
     );
-    expect(connectCore(<String>[]), isA<FakeCoreClient>());
   });
 
   test('the fake throttles and counts failures like the vault', () async {

@@ -1,0 +1,156 @@
+//! Що бачить Dart. Команди синхронні: кадр уже в сокеті, коли виклик повернувся, тож «вікно
+//! закрито» встигає до виходу з процесу.
+//!
+//! Типи — без enum із даними: їх `flutter_rust_bridge` генерує лише разом із `freezed`. Функції —
+//! лише `#[frb(sync)]`: решті потрібен пул потоків, якого в мосту немає (і `derive(Default)` теж).
+
+use flutter_rust_bridge::frb;
+
+use crate::frb_generated::StreamSink;
+
+/// Одне повідомлення ядра: заповнене рівно одне поле.
+#[derive(Clone)]
+pub struct FromCore {
+    /// Сховища немає.
+    pub setup: Option<SetupInfo>,
+    /// Екран блокування.
+    pub lock: Option<LockInfo>,
+    /// Профіль відкрито.
+    pub session: Option<SessionInfo>,
+    /// Створення триває.
+    pub progress: Option<ProgressInfo>,
+    /// Ядро відмовило.
+    pub refused: Option<RefusedInfo>,
+    /// Нотатка живої перевірки: лише збірка розробника.
+    pub note: Option<String>,
+}
+
+/// Екран створення.
+#[derive(Clone)]
+pub struct SetupInfo {
+    /// Найменша довжина нового пароля.
+    pub min_chars: u32,
+    /// Рекомендований розмір, ГіБ; 0 — не влазить жоден.
+    pub suggested: u32,
+    /// Розміри на вибір, ГіБ.
+    pub sizes: Vec<u32>,
+}
+
+/// Екран блокування.
+#[derive(Clone, Copy)]
+pub struct LockInfo {
+    /// Скільки чекати до першої спроби, мс.
+    pub wait_ms: u32,
+}
+
+/// Відкритий профіль.
+#[derive(Clone, Copy)]
+pub struct SessionInfo {
+    /// Невдалих спроб до цього входу.
+    pub failed_before: u32,
+}
+
+/// Скільки сховища створено.
+#[derive(Clone, Copy)]
+pub struct ProgressInfo {
+    /// Готово.
+    pub done: u32,
+    /// Усього.
+    pub total: u32,
+}
+
+/// Відмова.
+#[derive(Clone, Copy)]
+pub struct RefusedInfo {
+    /// Причина.
+    pub why: RefusedWhy,
+    /// Скільки чекати до наступної спроби, мс.
+    pub wait_ms: u32,
+}
+
+/// Те саме, що `kg_ipc::Refusal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusedWhy {
+    /// Пароль нічого не відкрив.
+    WrongPassword,
+    /// Зарано.
+    TooEarly,
+    /// Закороткий.
+    TooShort,
+    /// Задовгий.
+    TooLong,
+    /// Недозволений символ.
+    Forbidden,
+    /// Сховище пошкоджене.
+    Damaged,
+    /// Сховище новішої версії.
+    Newer,
+    /// Файли замінено старішими.
+    RolledBack,
+    /// Немає місця.
+    NoSpace,
+    /// Інше.
+    Failed,
+}
+
+/// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
+/// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
+#[frb(sync)]
+pub fn connect(fd: i32, sink: StreamSink<FromCore>) {
+    #[cfg(target_os = "linux")]
+    crate::client::connect(fd, sink);
+    // На Android і Windows каналу ще немає (фази 4 і 5).
+    #[cfg(not(target_os = "linux"))]
+    drop((fd, sink));
+}
+
+/// Створити сховище.
+#[frb(sync)]
+pub fn create(gib: u32, password: String) {
+    send(&kg_ipc::ToCore::Create {
+        gib,
+        password: &password,
+    });
+}
+
+/// Перевірити пароль.
+#[frb(sync)]
+pub fn unlock(password: String) {
+    send(&kg_ipc::ToCore::Unlock {
+        password: &password,
+    });
+}
+
+/// Власникові показано, скільки спроб не вдалося: наступний вхід про них уже не скаже.
+#[frb(sync)]
+pub fn seen() {
+    send(&kg_ipc::ToCore::Seen);
+}
+
+/// Заблокувати зараз.
+#[frb(sync)]
+pub fn lock() {
+    send(&kg_ipc::ToCore::Lock);
+}
+
+/// Вікно закрито.
+#[frb(sync)]
+pub fn bye() {
+    send(&kg_ipc::ToCore::Bye);
+}
+
+/// Записати нотатку живої перевірки. У збірці без `dev` — нічого.
+#[frb(sync)]
+pub fn put_note(text: String) {
+    #[cfg(feature = "dev")]
+    send(&kg_ipc::ToCore::PutNote(&text));
+    #[cfg(not(feature = "dev"))]
+    drop(text);
+}
+
+fn send(message: &kg_ipc::ToCore<'_>) {
+    #[cfg(target_os = "linux")]
+    crate::client::send(message);
+    #[cfg(not(target_os = "linux"))]
+    let _ = message;
+}

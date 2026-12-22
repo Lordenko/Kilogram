@@ -16,6 +16,7 @@ analyzer:
   exclude:
     - build/**
     - lib/src/l10n/generated/**
+    - lib/src/rust/**
     - android/**
     - windows/**
     - linux/**

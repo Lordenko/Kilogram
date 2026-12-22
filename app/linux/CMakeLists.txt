@@ -70,6 +70,30 @@ set_target_properties(${BINARY_NAME}
 )
 
 
+# Міст на Rust (crates/kg-bridge). Власний target-каталог: збірки workspace кладуть бібліотеку з
+# іншим набором фіч у те саме місце. Послаблення `dev` — лише в названих конфігураціях, як і
+# KG_DEV_BUILD: невідома збирається суворо.
+get_filename_component(KG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+set(KG_BRIDGE_TARGET "${CMAKE_BINARY_DIR}/cargo")
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(KG_BRIDGE_FLAGS --features dev)
+  set(KG_BRIDGE_DIR "debug")
+elseif(CMAKE_BUILD_TYPE STREQUAL "Profile")
+  set(KG_BRIDGE_FLAGS --release --features dev)
+  set(KG_BRIDGE_DIR "release")
+else()
+  set(KG_BRIDGE_FLAGS --release)
+  set(KG_BRIDGE_DIR "release")
+endif()
+set(KG_BRIDGE_LIBRARY "${KG_BRIDGE_TARGET}/${KG_BRIDGE_DIR}/libkg_bridge.so")
+# Що змінилось, вирішує cargo, тож кличемо його завжди.
+add_custom_target(kg_bridge ALL
+  COMMAND cargo build --package kg-bridge --locked --target-dir "${KG_BRIDGE_TARGET}" ${KG_BRIDGE_FLAGS}
+  WORKING_DIRECTORY "${KG_ROOT}"
+  BYPRODUCTS "${KG_BRIDGE_LIBRARY}"
+  VERBATIM)
+add_dependencies(${BINARY_NAME} kg_bridge)
+
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
@@ -98,6 +122,9 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
   COMPONENT Runtime)
 
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
+
+install(FILES "${KG_BRIDGE_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
 foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
