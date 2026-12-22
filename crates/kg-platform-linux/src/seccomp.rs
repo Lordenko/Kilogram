@@ -34,10 +34,17 @@ impl std::error::Error for FilterError {}
 /// «Немає такого виклику» замість кінця процесу: glibc має запасний шлях.
 /// - `openat`: число процесорів і режим пам'яті glibc читає з `/sys` і `/proc`, а без них обходиться;
 /// - `clone3`: прапорці лежать у пам'яті, фільтр їх не бачить. glibc тоді кличе `clone`, де їх видно.
-const MISSING: [c_long; 2] = [libc::SYS_openat, libc::SYS_clone3];
+/// - `sched_setscheduler`: WebRTC просить для потоків звуку реальний час, якого звичайному
+///   користувачеві однаково не дають; а чужий pid дав би зламаному рушієві сповільнити ядро
+///   Kilogram і з ним — блокування (`AUDIT.md` S91).
+const MISSING: [c_long; 3] = [
+    libc::SYS_openat,
+    libc::SYS_clone3,
+    libc::SYS_sched_setscheduler,
+];
 
 /// Дозволено з будь-якими аргументами.
-const PLAIN: [c_long; 41] = [
+const PLAIN: [c_long; 40] = [
     // Пам'ять. `mmap`, `mprotect` — нижче, без нового машинного коду.
     libc::SYS_brk,
     libc::SYS_madvise,
@@ -55,7 +62,6 @@ const PLAIN: [c_long; 41] = [
     libc::SYS_sched_get_priority_max,
     libc::SYS_sched_get_priority_min,
     libc::SYS_sched_getaffinity,
-    libc::SYS_sched_setscheduler,
     libc::SYS_sched_yield,
     libc::SYS_set_robust_list,
     // Час. Зазвичай без syscall, але не з кожним джерелом часу.

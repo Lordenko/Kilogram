@@ -243,6 +243,8 @@ pub(super) struct Link {
     sender: Sender<Intermediate, Encrypted>,
     /// Оновлення, що прийшли разом із відповідями.
     updates: Vec<UpdatesLike>,
+    /// Скільки з них уже переглянув дзвінок; чати заберуть усі разом.
+    seen: usize,
 }
 
 impl Link {
@@ -378,12 +380,20 @@ impl Link {
 
     /// Оновлення, що прийшли разом із відповідями.
     pub(super) fn take_updates(&mut self) -> Vec<UpdatesLike> {
+        self.seen = 0;
         std::mem::take(&mut self.updates)
+    }
+
+    /// Оновлення, яких тут іще не бачили. Самі вони лишаються для [`Self::take_updates`].
+    pub(super) fn unseen(&mut self) -> &[UpdatesLike] {
+        let from = std::mem::replace(&mut self.seen, self.updates.len());
+        self.updates.get(from..).unwrap_or_default()
     }
 
     /// Забуває все, що могло б видати вміст: з'єднання переживає блокування.
     pub(super) fn forget(&mut self) {
         self.updates = Vec::new();
+        self.seen = 0;
         self.sender.forget_requests();
     }
 
@@ -392,11 +402,12 @@ impl Link {
         Ok(self.sender.enqueue(body)?)
     }
 
-    /// Тримає з'єднання живим, доки щось станеться; оновлення — у [`Self::take_updates`]. Обірвати
-    /// можна будь-де.
+    /// Тримає з'єднання живим, доки щось станеться; оновлення — у [`Self::unseen`] і
+    /// [`Self::take_updates`]. Обірвати можна будь-де.
     pub(super) async fn step(&mut self) -> Result<(), CallError> {
-        if self.updates.is_empty() {
-            self.updates = self.sender.step().await?;
+        if self.updates.len() == self.seen {
+            let updates = self.sender.step().await?;
+            self.updates.extend(updates);
         }
         Ok(())
     }
@@ -407,6 +418,7 @@ impl From<Sender<Intermediate, Encrypted>> for Link {
         Self {
             sender,
             updates: Vec::new(),
+            seen: 0,
         }
     }
 }

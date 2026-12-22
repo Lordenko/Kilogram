@@ -212,6 +212,11 @@ bool Confine(const std::vector<uint8_t> &body) {
     return true;
 }
 
+#ifdef KG_CALL_DEV
+// За цією міткою test/binary.py бачить, що збірка — не для пакета (AUDIT.md S91).
+__attribute__((used)) const char kDevBuild[] = "KG_DEV_CALL_ENGINE";
+#endif
+
 // До першого рядка чужого коду: ні дампа пам'яті, ні тексту бібліотек назовні (інваріант 8).
 bool Harden() {
     const rlimit none{0, 0};

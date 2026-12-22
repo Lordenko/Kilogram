@@ -373,6 +373,8 @@ impl Online {
         while let Ok(work) = works.try_recv() {
             self.take(work);
         }
+        // Попередній оберт могли обірвати, коли оновлення вже прийшли.
+        self.hear(wire);
         let Some(link) = &mut self.link else {
             return Ok(());
         };
@@ -384,7 +386,7 @@ impl Online {
                 () = wire.asked() => {}
                 () = sleep(tick) => {}
             }
-            wire.take(link);
+            self.hear(wire);
             return Ok(());
         };
         let Some((ask, body)) = sync.next() else {
@@ -401,10 +403,9 @@ impl Online {
                 Some((epoch, work)) = works.recv() => sync.take(epoch, *work),
                 () = sleep_until(until) => {}
             }
-            sync.heard(wire.take(link));
+            self.hear(wire);
             return Ok(());
         };
-        let mut updates = Vec::new();
         let answer = match link.post(body) {
             Ok(mut answer) => {
                 let limit = later(ANSWER);
@@ -419,7 +420,7 @@ impl Online {
                         }
                         () = sleep_until(limit) => Err(CallError::Lost),
                     };
-                    updates.extend(wire.take(link));
+                    wire.look(link);
                     if let Err(error) = stepped {
                         break Err(error);
                     }
@@ -433,7 +434,7 @@ impl Online {
             Err(error) => Err(error),
         };
         // Оновлення — першими: у них уже номер щойно надісланого.
-        sync.heard(updates);
+        sync.heard(link.take_updates());
         match answer {
             Ok(body) => sync.answered(ask, Ok(body)),
             Err(error) if error.is_logged_out() => return Err(error),
@@ -455,6 +456,18 @@ impl Online {
         });
         wire.hear(&rings);
         Ok(())
+    }
+
+    /// Усе, що прийшло: дзвінкові — завжди, чатам — лише за відкритого профілю.
+    fn hear(&mut self, wire: &mut Wire) {
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        wire.look(link);
+        let updates = link.take_updates();
+        if let Some(sync) = &mut self.sync {
+            sync.heard(updates);
+        }
     }
 
     fn take(&mut self, (epoch, work): (u32, Box<Work>)) {

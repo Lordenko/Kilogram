@@ -9,22 +9,32 @@
 //! (`SECURITY.md`, «Режими блокування»).
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types::{Deserializable, RemoteCall, Serializable, enums, functions};
 use kg_calls::engine::Link as EngineLink;
 use kg_calls::machine::{Ask, Calls, Do, Shown, Stage};
 use kg_crypto::OsEntropy;
-use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::link::{Answer, CallError, Link};
 use super::sync::Sync;
 use super::{Context, News, parse};
+use crate::pace::Pace;
 
-/// Запитів дзвінка в дорозі: зламаний рушій просив би передавати без кінця.
+/// Запитів, які ще не взяло з'єднання. Сигналів рушія серед них не більше [`SIGNALS`], тож
+/// «покласти слухавку» влазить завжди.
 const WANTS: usize = 64;
+/// Сигналів рушія без відповіді сервера, разом із тими, що чекають на зв'язок.
+const SIGNALS: usize = 32;
+/// Скільки сигналів рушій може передати за [`SPAN`]. Справжній — десятки на початку розмови й
+/// одиниці потім; зламаний сипав би ними від імені людини.
+const SIGNALS_MOST: u32 = 200;
+const SPAN: Duration = Duration::from_secs(10);
 
 /// Що каже головний потік.
 pub(crate) enum Line {
@@ -44,12 +54,14 @@ pub(crate) enum Line {
 
 /// Чого автомат хоче від з'єднання.
 enum Want {
-    Ask(Ask, Vec<u8>),
-    /// Право звертатись до людини знає лише синхронізація.
-    Dial {
-        user: i64,
-        video: bool,
+    Ask {
+        ask: Ask,
+        body: Vec<u8>,
+        /// Місце серед [`SIGNALS`]: вільне, щойно запиту не стало.
+        _place: Option<OwnedSemaphorePermit>,
     },
+    /// Право звертатись до людини знає лише синхронізація. Число — котрий дзвінок.
+    Seek(u32, i64),
     /// Хто це: ім'я і чи в контактах.
     Who(i64),
 }
@@ -60,13 +72,8 @@ enum Heard {
     Refused(Ask, String),
     Update(enums::PhoneCall),
     Signal(i64, Vec<u8>),
-    Dial {
-        to: enums::InputUser,
-        user: i64,
-        video: bool,
-    },
-    /// Подзвонити цій людині не можна: ми її не знаємо.
-    Nobody,
+    /// Як звертатись до того, кому дзвонить цей дзвінок; `None` — ми його не знаємо.
+    Found(u32, Option<enums::InputUser>),
     Who {
         user: i64,
         name: String,
@@ -86,10 +93,15 @@ pub(super) struct Board {
     lines: mpsc::Receiver<Line>,
     heard: mpsc::UnboundedReceiver<Heard>,
     wants: mpsc::Sender<Want>,
+    signals: Arc<Semaphore>,
+    pace: Pace,
+    /// Число дзвінка, який іще триває: [`Wire`] не надсилає запитів скінчених.
+    current: Arc<AtomicU32>,
 }
 
 pub(super) struct Wire {
     wants: mpsc::Receiver<Want>,
+    current: Arc<AtomicU32>,
     heard: mpsc::UnboundedSender<Heard>,
     /// Поряд — чи вже надсилали.
     waiting: VecDeque<(Want, bool)>,
@@ -107,6 +119,7 @@ struct Flight {
 pub(super) fn board(context: &Context, lines: mpsc::Receiver<Line>) -> (Board, Wire) {
     let (wants, wanted) = mpsc::channel(WANTS);
     let (says, heard) = mpsc::unbounded_channel();
+    let current = Arc::new(AtomicU32::new(0));
     let board = Board {
         context: context.clone(),
         // Доки профіль не сказав інакше.
@@ -117,9 +130,13 @@ pub(super) fn board(context: &Context, lines: mpsc::Receiver<Line>) -> (Board, W
         lines,
         heard,
         wants,
+        signals: Arc::new(Semaphore::new(SIGNALS)),
+        pace: Pace::new(SIGNALS_MOST, SPAN),
+        current: Arc::clone(&current),
     };
     let wire = Wire {
         wants: wanted,
+        current,
         heard: says,
         waiting: VecDeque::new(),
         flights: Vec::new(),
@@ -161,6 +178,7 @@ impl Board {
     pub(super) fn hush(&mut self, tag: u32) {
         self.calls.forget();
         self.tag = tag;
+        self.flush();
     }
 
     /// Входу, з якого дзвонили, більше немає.
@@ -172,13 +190,16 @@ impl Board {
     fn line(&mut self, line: Line) {
         let now = Instant::now();
         match line {
-            Line::Dial { user, video } if !self.calls.is_active() => {
-                self.want(Want::Dial { user, video });
+            Line::Dial { user, video } => {
+                if self.calls.dial(user, video, now) {
+                    self.want(Want::Seek(self.calls.number(), user));
+                }
             }
-            Line::Dial { .. } => {}
             Line::Answer => self.calls.answer(now),
             Line::HangUp => self.calls.hang_up(now),
-            Line::Signal(data) => self.calls.engine_signal(data),
+            Line::Signal(data) if self.pace.allows(now) => self.calls.engine_signal(data),
+            // Стільки не каже жоден справжній рушій.
+            Line::Signal(_) => self.calls.engine_lost(now),
             Line::Link(link) => self.calls.engine_link(link, now),
             Line::EngineLost => self.calls.engine_lost(now),
             Line::Direct(direct) => self.calls.set_direct(direct),
@@ -195,10 +216,7 @@ impl Board {
             Heard::Refused(ask, why) => self.calls.refused(ask, &why, now),
             Heard::Update(call) => self.calls.update(call, &self.context.arena, now),
             Heard::Signal(id, data) => self.calls.signal(id, data),
-            Heard::Dial { to, user, video } => {
-                self.calls.dial(to, user, video, now);
-            }
-            Heard::Nobody => self.context.tell(News::NoCall(self.tag)),
+            Heard::Found(number, to) => self.calls.reach(number, to, now),
             Heard::Who {
                 user,
                 name,
@@ -216,7 +234,21 @@ impl Board {
     fn flush(&mut self) {
         while let Some(what) = self.calls.pop() {
             match what {
-                Do::Ask(ask, body) => self.want(Want::Ask(ask, body)),
+                Do::Ask(ask @ Ask::Signal(_), body) => {
+                    // Немає місця — сервер не встигає або зв'язку немає: рушій повторить сам.
+                    if let Ok(place) = Arc::clone(&self.signals).try_acquire_owned() {
+                        self.want(Want::Ask {
+                            ask,
+                            body,
+                            _place: Some(place),
+                        });
+                    }
+                }
+                Do::Ask(ask, body) => self.want(Want::Ask {
+                    ask,
+                    body,
+                    _place: None,
+                }),
                 what => {
                     if let Do::Show(shown) = &what {
                         self.meet(shown);
@@ -225,6 +257,7 @@ impl Board {
                 }
             }
         }
+        self.current.store(self.calls.number(), Ordering::Relaxed);
     }
 
     /// Питає про співрозмовника раз на дзвінок.
@@ -239,7 +272,7 @@ impl Board {
     }
 
     fn want(&self, want: Want) {
-        // Не вліз — рушій сипле без міри або зв'язку немає давно: дзвінок скінчить його ж строк.
+        // Не вліз — зв'язку немає давно: дзвінок скінчить його ж строк.
         let _ = self.wants.try_send(want);
     }
 }
@@ -263,12 +296,14 @@ impl Wire {
         }
         let mut unknown = None;
         while let Some((want, again)) = self.waiting.pop_front() {
+            if self.is_stale(&want) {
+                continue;
+            }
             let body = match &want {
-                Want::Ask(_, body) => body.clone(),
-                Want::Dial { user, video } => {
-                    let (user, video) = (*user, *video);
-                    let to = sync.and_then(|sync| sync.user(user));
-                    self.say(to.map_or(Heard::Nobody, |to| Heard::Dial { to, user, video }));
+                Want::Ask { body, .. } => body.clone(),
+                Want::Seek(number, user) => {
+                    let to = sync.and_then(|sync| sync.user(*user));
+                    self.say(Heard::Found(*number, to));
                     continue;
                 }
                 Want::Who(user) => {
@@ -288,7 +323,7 @@ impl Wire {
                 }),
                 // Завеликий: такого сервер не візьме ніколи.
                 Err(_) => {
-                    if let Want::Ask(ask, _) = want {
+                    if let Want::Ask { ask, .. } = want {
                         self.say(Heard::Refused(ask, String::new()));
                     }
                 }
@@ -297,10 +332,23 @@ impl Wire {
         self.waiting.extend(unknown);
     }
 
-    /// Забирає зі з'єднання все нове; оновлення лишаються викликачеві.
-    pub(super) fn take(&mut self, link: &mut Link) -> Vec<UpdatesLike> {
-        let updates = link.take_updates();
-        for update in &updates {
+    /// Чи це запит дзвінка, якого людина вже не хоче: після обриву він подзвонив би знову
+    /// (`AUDIT.md` S90). Прощання ([`Ask::Tell`]) іде завжди.
+    fn is_stale(&self, want: &Want) -> bool {
+        match want {
+            Want::Ask {
+                ask: Ask::Group(number) | Ask::Step(number) | Ask::Signal(number),
+                ..
+            }
+            | Want::Seek(number, _) => *number != self.current.load(Ordering::Relaxed),
+            Want::Ask { .. } | Want::Who(_) => false,
+        }
+    }
+
+    /// Дивиться все нове у з'єднанні. Самі оновлення лишаються в ньому: вони ще й для чатів, а цей
+    /// оберт можуть обірвати будь-де (`AUDIT.md` C30).
+    pub(super) fn look(&mut self, link: &mut Link) {
+        for update in link.unseen() {
             let UpdatesLike::Updates(update) = update else {
                 continue;
             };
@@ -313,7 +361,6 @@ impl Wire {
             self.hear(parts);
         }
         self.land();
-        updates
     }
 
     /// Розбирає відповіді, що прийшли.
@@ -324,9 +371,9 @@ impl Wire {
                 Ok(Ok(body)) => self.answered(flight.want, body),
                 Ok(Err(CallError::Rpc(error))) => match flight.want {
                     // Перша спроба дійшла, загубилась лише відповідь: далі скаже оновлення.
-                    Want::Ask(..) if flight.again && error.name == "CALL_ALREADY_ACCEPTED" => {}
-                    Want::Ask(ask, _) => self.say(Heard::Refused(ask, error.name)),
-                    Want::Dial { .. } | Want::Who(_) => {}
+                    Want::Ask { .. } if flight.again && error.name == "CALL_ALREADY_ACCEPTED" => {}
+                    Want::Ask { ask, .. } => self.say(Heard::Refused(ask, error.name)),
+                    Want::Seek(..) | Want::Who(_) => {}
                 },
                 Err(TryRecvError::Empty) => self.flights.push(flight),
                 Ok(Err(_)) | Err(TryRecvError::Closed) => {
@@ -358,7 +405,7 @@ impl Wire {
 
     fn answered(&self, want: Want, body: Vec<u8>) {
         match want {
-            Want::Ask(ask, _) => self.say(Heard::Answered(ask, body)),
+            Want::Ask { ask, .. } => self.say(Heard::Answered(ask, body)),
             Want::Who(user) => {
                 let users = <functions::users::GetUsers as RemoteCall>::Return::from_bytes(&body);
                 let found = users.ok().and_then(|users| users.into_iter().next());
@@ -375,7 +422,7 @@ impl Wire {
                     });
                 }
             }
-            Want::Dial { .. } => {}
+            Want::Seek(..) => {}
         }
     }
 

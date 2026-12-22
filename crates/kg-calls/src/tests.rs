@@ -62,8 +62,9 @@ impl Phone {
     }
 
     fn dial(&mut self, contact: bool) {
+        assert!(self.calls.dial(CALLEE, false, self.now));
         let to = tl::enums::InputUser::UserSelf;
-        assert!(self.calls.dial(to, CALLEE, false, self.now));
+        self.calls.reach(self.calls.number(), Some(to), self.now);
         self.calls.known(CALLEE, contact);
         self.run();
     }
@@ -286,8 +287,9 @@ fn a_call_goes_through_its_stages() {
     let (mut a, _) = talk(true);
     a.calls.engine_signal(vec![1, 2]);
     a.run();
-    let (_, sent) = a.request::<phone::SendSignalingData>();
+    let (ask, sent) = a.request::<phone::SendSignalingData>();
     assert_eq!(sent.data, [1, 2]);
+    assert!(matches!(ask, Ask::Signal(_)));
     a.calls.signal(CALL.0, vec![3]);
     a.calls.signal(CALL.0 + 1, vec![4]);
     a.run();
@@ -403,6 +405,36 @@ fn a_cancelled_call_is_cancelled_on_the_server_too() {
     assert_eq!(a.shown.len(), 2);
 }
 
+/// Без зв'язку дзвінок видно, його можна скасувати, і сам він потім не піде.
+#[test]
+fn a_call_without_the_network_does_not_wait_forever() {
+    let to = || Some(tl::enums::InputUser::UserSelf);
+    let mut a = Phone::new();
+    assert!(a.calls.dial(CALLEE, true, a.now));
+    a.run();
+    assert_eq!(a.stage(), Stage::Dialing);
+    let first = a.calls.number();
+    a.calls.hang_up(a.now);
+    a.run();
+    assert_eq!(a.stage(), Stage::Ended(End::HungUp));
+    a.calls.reach(first, to(), a.now);
+    // Другий дзвінок не бере того, що знайдено для першого.
+    assert!(a.calls.dial(CALLEE, true, a.now));
+    let second = a.calls.number();
+    a.calls.reach(first, to(), a.now);
+    a.run();
+    assert!(first != second && a.asked.is_empty());
+    a.pass(20);
+    assert_eq!(a.stage(), Stage::Ended(End::Lost));
+    a.calls.reach(second, to(), a.now);
+    // Людини, якої ми не знаємо, немає.
+    assert!(a.calls.dial(CALLEE, true, a.now));
+    a.calls.reach(a.calls.number(), None, a.now);
+    a.run();
+    assert_eq!(a.stage(), Stage::Ended(End::Failed));
+    assert!(a.asked.is_empty() && !a.calls.is_active());
+}
+
 #[test]
 fn a_second_call_hears_busy() {
     let (mut a, _) = talk(true);
@@ -410,8 +442,7 @@ fn a_second_call_hears_busy() {
     let (_, bye) = a.request::<phone::DiscardCall>();
     let tl::enums::InputPhoneCall::Call(peer) = bye.peer;
     assert_eq!((peer.id, bye.reason), (CALL.0 + 1, Reason::Busy));
-    let to = tl::enums::InputUser::UserSelf;
-    assert!(!a.calls.dial(to, CALLEE, false, a.now));
+    assert!(!a.calls.dial(CALLEE, false, a.now));
     assert_eq!(a.stage(), Stage::Connecting);
 }
 

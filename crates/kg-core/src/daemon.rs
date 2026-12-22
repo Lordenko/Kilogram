@@ -597,8 +597,11 @@ impl Daemon {
                 };
                 session.settings = saved.unwrap_or(session.settings);
                 let settings = session.settings;
+                // Уже хочуть іншого — скаже його відповідь. Чекати на запис чогось інакшого не можна:
+                // ця відповідь остання (`AUDIT.md` U26).
+                let stale = self.wanted.is_some();
                 self.save_wanted()?;
-                if self.asked {
+                if stale {
                     return Ok(());
                 }
                 // Профіль міг уже й закриватись.
@@ -609,8 +612,9 @@ impl Daemon {
             Report::Direct(saved) => {
                 self.asked = false;
                 self.direct = saved.unwrap_or(self.direct);
+                let stale = self.wanted_direct.is_some();
                 self.save_wanted()?;
-                if self.asked || self.in_force.is_none() {
+                if stale || self.in_force.is_none() {
                     return Ok(());
                 }
                 self.line(Line::Direct(self.direct));
@@ -1026,10 +1030,6 @@ impl Daemon {
                 self.talk.caller(tag, user, name);
                 return Ok(());
             }
-            News::NoCall(tag) => {
-                self.talk.nobody(tag);
-                return Ok(());
-            }
             news => news,
         };
         // Доки потік не затих, це новини профілю, якого вже закрито.
@@ -1102,7 +1102,7 @@ impl Daemon {
                 self.held = false;
                 self.stay_or_exit()
             }
-            News::Quiet { .. } | News::Call(..) | News::Caller { .. } | News::NoCall(_) => Ok(()),
+            News::Quiet { .. } | News::Call(..) | News::Caller { .. } => Ok(()),
         }
     }
 
@@ -1214,7 +1214,7 @@ impl Daemon {
     fn line(&mut self, line: Line) {
         // Стільки не прочитаного — потік мережі завис: дзвінка однаково не буде.
         if !self.net.line(line) {
-            self.net.order(Order::Hush(self.talk.hush()));
+            self.net.order(Order::Hush(self.talk.lose()));
         }
     }
 

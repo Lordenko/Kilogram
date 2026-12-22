@@ -54,6 +54,8 @@ pub enum Ask {
     Group(u32),
     /// Крок дзвінка; у відповіді — `phone.phoneCall`.
     Step(u32),
+    /// Повідомлення рушія співрозмовнику. Загублене рушій повторить сам.
+    Signal(u32),
     /// Відповідь нічого не міняє.
     Tell(u32),
 }
@@ -132,6 +134,8 @@ pub struct Shown {
 
 /// Наскільки далеко зайшов дзвінок. Секрет кожного кроку зникає разом із кроком.
 enum Step {
+    /// Людина дзвонить, а як звертатись до співрозмовника, ще не знаємо: може не бути й зв'язку.
+    Seeks,
     /// Чекаємо на групу, щоб подзвонити.
     Wants(tl::enums::InputUser),
     /// Обіцянку надіслано.
@@ -205,6 +209,12 @@ impl Calls {
         self.call.is_some()
     }
 
+    /// Котрий дзвінок зараз. Запит [`Ask::Group`], [`Ask::Step`] чи [`Ask::Signal`] з іншим числом
+    /// надсилати вже не можна: людина той дзвінок скінчила.
+    pub const fn number(&self) -> u32 {
+        self.number
+    }
+
     /// Коли прокинутись, навіть якщо нічого не станеться.
     pub fn deadline(&self) -> Option<Instant> {
         self.call.as_ref()?.until
@@ -218,8 +228,9 @@ impl Calls {
         }
     }
 
-    /// Людина дзвонить. `false` — вже є дзвінок.
-    pub fn dial(&mut self, to: tl::enums::InputUser, user: i64, video: bool, now: Instant) -> bool {
+    /// Людина дзвонить. `false` — вже є дзвінок. Далі — [`Self::reach`]; доти серверу нічого не
+    /// сказано, а дзвінок уже видно, його можна скасувати, і вічно він не чекає (`AUDIT.md` S90).
+    pub fn dial(&mut self, user: i64, video: bool, now: Instant) -> bool {
         if self.call.is_some() {
             return false;
         }
@@ -228,7 +239,7 @@ impl Calls {
             outgoing: true,
             video,
             id: None,
-            step: Step::Wants(to),
+            step: Step::Seeks,
             stage: Stage::Dialing,
             until: later(now, ANSWER),
             emoji: None,
@@ -237,8 +248,21 @@ impl Calls {
             early: Vec::new(),
             hasty: Vec::new(),
         });
-        self.ask_group();
         true
+    }
+
+    /// Як звертатись до того, кому дзвонить дзвінок `number`; `None` — ми його не знаємо.
+    pub fn reach(&mut self, number: u32, to: Option<tl::enums::InputUser>, now: Instant) {
+        let call = self.call.as_mut().filter(|_| number == self.number);
+        let Some(call) = call.filter(|call| matches!(call.step, Step::Seeks)) else {
+            return;
+        };
+        let Some(to) = to else {
+            return self.finish(End::Failed, None, now);
+        };
+        call.step = Step::Wants(to);
+        call.until = later(now, ANSWER);
+        self.ask_group();
     }
 
     /// Людина відповіла на вхідний.
@@ -266,7 +290,7 @@ impl Calls {
         };
         let reason = match call.step {
             Step::Asked { .. } => Reason::Busy,
-            Step::Wants(_) | Step::Offered(_) => Reason::Missed,
+            Step::Seeks | Step::Wants(_) | Step::Offered(_) => Reason::Missed,
             _ => Reason::Hangup,
         };
         self.finish(End::HungUp, Some(reason), now);
@@ -277,6 +301,7 @@ impl Calls {
         self.call = None;
         self.over = None;
         self.todo.clear();
+        self.number = self.number.wrapping_add(1);
     }
 
     /// Дзвінок не відбувся через те, що сталося не тут: рушій не запустився чи впав.
@@ -297,6 +322,10 @@ impl Calls {
         match call.stage {
             // Той, хто дзвонить, сам скаже серверу, що ніхто не відповів.
             Stage::Incoming => self.finish(End::Missed, None, now),
+            // Серверу ще нічого не сказано: це не «ніхто не відповів», а немає зв'язку.
+            Stage::Dialing if matches!(call.step, Step::Seeks) => {
+                self.finish(End::Lost, None, now);
+            }
             Stage::Dialing | Stage::Ringing => self.finish(End::Missed, Some(Reason::Missed), now),
             _ => self.finish(End::Lost, Some(Reason::Disconnect), now),
         }
@@ -343,7 +372,7 @@ impl Calls {
     pub fn engine_signal(&mut self, data: Vec<u8>) {
         if let Some(peer) = self.running() {
             self.ask(
-                Ask::Tell(self.number),
+                Ask::Signal(self.number),
                 &phone::SendSignalingData { peer, data },
             );
         }
@@ -421,7 +450,7 @@ impl Calls {
                     self.discard((late.id, late.access_hash), Reason::Missed, 0, late.video);
                 }
             }
-            Ask::Group(_) | Ask::Tell(_) => {}
+            Ask::Group(_) | Ask::Signal(_) | Ask::Tell(_) => {}
         }
     }
 

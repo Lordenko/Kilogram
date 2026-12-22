@@ -42,6 +42,8 @@ mod net;
 #[cfg(target_os = "linux")]
 mod outside;
 #[cfg(target_os = "linux")]
+mod pace;
+#[cfg(target_os = "linux")]
 mod phone;
 #[cfg(target_os = "linux")]
 mod process;

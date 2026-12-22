@@ -33,7 +33,8 @@ const MIRROR_FD: &str = "KG_MIRROR_FD";
 
 /// Скільки чекають на рушій. Не читає — завис.
 const QUEUE_MAX: usize = 1024 * 1024;
-/// Слів рушія за один оберт головного циклу: зламаний сипав би ними без кінця.
+/// Слів процесу звуку за один оберт головного циклу: зламаний сипав би ними без кінця, і
+/// блокування чекало б на нього (`AUDIT.md` S91).
 const WORDS: usize = 32;
 
 /// Що сталося з процесами дзвінка.
@@ -126,6 +127,17 @@ impl Phone {
         }
     }
 
+    /// Дзвінок без жодного процесу: тестам досить знати, що їм сказали б.
+    #[cfg(test)]
+    pub(crate) fn mock() -> Self {
+        Self::silent(Rings::new().unwrap())
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn tune(&self) -> Tune {
+        self.tune
+    }
+
     /// Що тепер грати й чи слухати мікрофон.
     pub(crate) fn play(&mut self, tune: Tune) {
         if self.tune != tune {
@@ -147,9 +159,8 @@ impl Phone {
         self.order(&Order::Signal(data))
     }
 
-    /// Мікрофон: і рушієві, і процесу звуку.
+    /// Мікрофон — рушієві. Процесу звуку про нього каже [`Self::play`].
     pub(crate) fn microphone(&mut self, on: bool) -> Result<(), Lost> {
-        self.play(Tune::Talk { microphone: on });
         self.order(&Order::Microphone(on))
     }
 
@@ -172,7 +183,19 @@ impl Phone {
         } else if !on {
             self.drop_camera();
         }
-        self.order(&Order::Camera(on))
+        let told = self.order(&Order::Camera(on));
+        if told.is_err() {
+            // Рушій завис, а камера вже знімає: без цього її ніхто б не вимкнув (`AUDIT.md` S91).
+            self.drop_camera();
+        }
+        told
+    }
+
+    /// Останні кадри своєї камери зникають разом зі старим кільцем: його тримали лише процес камери
+    /// й вікно, а їх уже вбито.
+    pub(crate) fn forget_mirror(&mut self) -> Result<(), Lost> {
+        self.rings.mirror = new_ring(RingKind::Video).map_err(|_| Lost)?;
+        Ok(())
     }
 
     fn drop_camera(&mut self) {
@@ -206,7 +229,10 @@ impl Phone {
             heard.push(Heard::EngineLost);
         }
         if let Some(sound) = &mut self.sound {
-            while let Some(code) = sound.next() {
+            for _ in 0..WORDS {
+                let Some(code) = sound.next() else {
+                    break;
+                };
                 match code.map(Device::from_code) {
                     Ok(Some(device)) => heard.push(Heard::Device(device)),
                     Ok(None) | Err(Lost) => {
@@ -347,11 +373,11 @@ impl Engine {
         }
         self.fill()?;
         let mut done = 0_usize;
-        for _ in 0..WORDS {
-            let rest = self.read.get(done..).unwrap_or_default();
-            let Some((word, len)) = word(rest).map_err(|_| Lost)? else {
-                break;
-            };
+        // Усе прочитане — одразу: сокет уже порожній, і про решту ніхто не нагадав би. Межа — розмір
+        // буфера у `fill`.
+        while let Some((word, len)) =
+            word(self.read.get(done..).unwrap_or_default()).map_err(|_| Lost)?
+        {
             done = done.saturating_add(len);
             match word {
                 Word::Ready(_) => self.ready(tune)?,

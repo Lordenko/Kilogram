@@ -9,14 +9,22 @@
 
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use kg_calls::machine::{Do, End, Peer, Shown, Stage};
+use kg_calls::machine::{Do, End, Shown, Stage};
 use kg_ipc::{CallAsk, CallEnd, CallInfo, CallNews, CallStage, Covered, Gear};
 use kg_platform_linux::Child;
 
 use crate::net::Line;
+use crate::pace::Pace;
 use crate::phone::sound::{Device, Tune};
 use crate::phone::{Heard, Phone};
+
+/// Скільки разів за [`SPAN`] можна подзвонити й увімкнути мікрофон чи камеру: кожен раз — нові
+/// процеси або запити до сервера. Вимкнути й покласти слухавку можна завжди.
+const DIALS: u32 = 10;
+const SWITCHES: u32 = 30;
+const SPAN: Duration = Duration::from_mins(1);
 
 /// Пристрій: чого хоче людина й чи він узагалі є. Процес звуку каже лише про зміни, тож `broken`
 /// мікрофона живе стільки, скільки сам процес, а не до наступного натискання (`AUDIT.md` U25).
@@ -43,9 +51,13 @@ pub(crate) struct Talk {
     tag: u32,
     shown: Option<Shown>,
     name: String,
-    /// Кому людина щойно подзвонила: автомат про це ще не сказав.
-    dialing: Option<i64>,
+    /// Людина щойно подзвонила, а автомат про це ще не сказав.
+    dialing: bool,
     phone: Option<Phone>,
+    /// Рушій зупинено, а «скінчено» ще в дорозі: нових процесів цьому дзвінку не треба.
+    stopped: bool,
+    dials: Pace,
+    switches: Pace,
     microphone: Wish,
     camera: Wish,
     speaker: bool,
@@ -70,8 +82,11 @@ impl Talk {
             tag: 0,
             shown: None,
             name: String::new(),
-            dialing: None,
+            dialing: false,
             phone: None,
+            stopped: false,
+            dials: Pace::new(DIALS, SPAN),
+            switches: Pace::new(SWITCHES, SPAN),
             microphone: Wish {
                 on: false,
                 broken: false,
@@ -99,26 +114,33 @@ impl Talk {
             CallAsk::HangUp => self.hang_up(),
             // Решта — лише за відкритого профілю.
             _ if self.covered => {}
-            CallAsk::Dial { chat, video } if stage.is_none() && self.dialing.is_none() => {
-                self.begin(video);
-                self.dialing = Some(chat);
-                self.lines.push(Line::Dial { user: chat, video });
+            CallAsk::Dial { chat, video } if stage.is_none() && !self.dialing => {
+                if self.dials.allows(Instant::now()) {
+                    self.begin(video);
+                    self.dialing = true;
+                    self.lines.push(Line::Dial { user: chat, video });
+                }
             }
             CallAsk::Answer { video } if stage == Some(Stage::Incoming) => {
                 self.begin(video);
                 self.lines.push(Line::Answer);
             }
             CallAsk::Microphone(on) if stage.is_some() => {
-                self.microphone.on = on;
+                self.microphone.on = on && self.may_switch();
                 self.changed = true;
             }
             CallAsk::Camera(on) if stage.is_some() => {
+                let on = on && self.may_switch();
                 self.camera = Wish { on, broken: false };
                 self.changed = true;
             }
             _ => {}
         }
         self.settle();
+    }
+
+    fn may_switch(&mut self) -> bool {
+        self.switches.allows(Instant::now())
     }
 
     /// Дзвінок почала чи прийняла людина.
@@ -133,7 +155,7 @@ impl Talk {
     }
 
     pub(crate) fn hang_up(&mut self) {
-        if self.shown.is_some() || self.dialing.is_some() {
+        if self.shown.is_some() || self.dialing {
             self.lines.push(Line::HangUp);
         }
     }
@@ -163,7 +185,10 @@ impl Talk {
                     self.lines.push(Line::EngineLost);
                 }
             }
-            Do::Stop => self.drop_phone(),
+            Do::Stop => {
+                self.drop_phone();
+                self.stopped = true;
+            }
             Do::Show(mut shown) => {
                 if self.covered {
                     hide(&mut shown);
@@ -173,7 +198,8 @@ impl Talk {
                 if rings {
                     self.begin(false);
                 }
-                self.dialing = None;
+                self.dialing = false;
+                self.stopped = false;
                 self.shown = Some(shown);
                 self.changed = true;
             }
@@ -191,39 +217,21 @@ impl Talk {
         }
     }
 
-    /// Подзвонити не вийде.
-    pub(crate) fn nobody(&mut self, tag: u32) {
-        if tag != self.tag {
-            return;
-        }
-        if let Some(user) = self.dialing.take() {
-            self.shown = Some(Shown {
-                peer: Peer {
-                    user,
-                    contact: false,
-                },
-                outgoing: true,
-                video: false,
-                stage: Stage::Ended(End::Failed),
-                emoji: None,
-                direct: false,
-                since: None,
-            });
-            self.changed = true;
-        }
-    }
-
     /// Профіль блокують: з ким розмова, тут більше не знають, а камера гасне.
     pub(crate) fn cover(&mut self) {
         self.covered = true;
         self.name = String::new();
-        self.dialing = None;
+        self.dialing = false;
         self.camera = Wish::default();
         if let Some(shown) = &mut self.shown {
             hide(shown);
             self.changed = true;
         }
         self.settle();
+        let phone = self.phone.as_mut();
+        if phone.is_some_and(|phone| phone.forget_mirror().is_err()) {
+            self.lines.push(Line::EngineLost);
+        }
     }
 
     /// Профіль відкрито. Хто співрозмовник, автомат скаже сам.
@@ -239,9 +247,23 @@ impl Talk {
         self.tag = self.tag.wrapping_add(1);
         self.changed = self.shown.take().is_some();
         self.name = String::new();
-        self.dialing = None;
+        self.dialing = false;
+        self.stopped = false;
         self.lines = Vec::new();
         self.tag
+    }
+
+    /// Те саме, але екран лишається: людина мусить побачити, що розмови вже немає.
+    pub(crate) fn lose(&mut self) -> u32 {
+        let (shown, name) = (self.shown.take(), std::mem::take(&mut self.name));
+        let tag = self.hush();
+        if let Some(mut shown) = shown {
+            shown.stage = Stage::Ended(End::Lost);
+            self.shown = Some(shown);
+            self.name = name;
+            self.changed = true;
+        }
+        tag
     }
 
     /// Свіжий процес UI ще нічого не знає.
@@ -373,6 +395,9 @@ impl Talk {
         if matches!(stage, Stage::Ended(_)) {
             return self.drop_phone();
         }
+        if self.stopped {
+            return;
+        }
         let talks = matches!(stage, Stage::Talking | Stage::Reconnecting);
         let tune = match stage {
             Stage::Ringing => Tune::Dial,
@@ -397,9 +422,9 @@ impl Talk {
         let Some(phone) = &mut self.phone else {
             return;
         };
-        if !talks {
-            phone.play(tune);
-        }
+        // Завжди, а не лише коли змінився мікрофон: вимкнений ще до розмови, він лишив би людину без
+        // звуку співрозмовника (`AUDIT.md` U26).
+        phone.play(tune);
         let microphone = talks && self.microphone.on;
         // Доки не домовились, кадрів показувати нікому.
         let asked = !matches!(stage, Stage::Incoming | Stage::Dialing | Stage::Ringing);
@@ -442,5 +467,113 @@ const fn stage(stage: Stage) -> CallStage {
             End::Lost => CallEnd::Lost,
             End::Failed => CallEnd::Failed,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kg_calls::machine::Peer;
+
+    use super::*;
+
+    /// Розмова зі співрозмовником 5, у якої всі процеси — лише на папері.
+    fn talk() -> Talk {
+        let mut talk = Talk::new(PathBuf::new());
+        talk.uncover();
+        talk.phone = Some(Phone::mock());
+        show(&mut talk, Stage::Connecting);
+        talk
+    }
+
+    fn show(talk: &mut Talk, stage: Stage) {
+        let shown = Shown {
+            peer: Peer {
+                user: 5,
+                contact: true,
+            },
+            outgoing: true,
+            video: false,
+            stage,
+            emoji: None,
+            direct: false,
+            since: None,
+        };
+        talk.news(talk.tag, Do::Show(shown));
+    }
+
+    fn said(talk: &mut Talk) -> CallInfo {
+        match talk.tell() {
+            Some(CallNews::Shown(info)) => info,
+            _ => panic!("nothing was said about the call"),
+        }
+    }
+
+    /// Мікрофон вимкнули, поки з'єднувались: співрозмовника однаково чути (`AUDIT.md` U26).
+    #[test]
+    fn a_muted_call_still_plays_the_other_side() {
+        let mut talk = talk();
+        let tune = |talk: &Talk| talk.phone.as_ref().unwrap().tune();
+        talk.ask(CallAsk::Microphone(false));
+        assert_eq!(tune(&talk), Tune::Quiet);
+        show(&mut talk, Stage::Talking);
+        assert_eq!(tune(&talk), Tune::Talk { microphone: false });
+        talk.ask(CallAsk::Microphone(true));
+        assert_eq!(tune(&talk), Tune::Talk { microphone: true });
+    }
+
+    /// Між «зупини рушій» і «скінчено» жоден процес не з'являється знову (`AUDIT.md` U26).
+    #[test]
+    fn a_stopped_call_starts_nothing() {
+        let mut talk = talk();
+        show(&mut talk, Stage::Talking);
+        talk.news(talk.tag, Do::Stop);
+        assert!(talk.phone.is_none());
+        talk.ask(CallAsk::Camera(true));
+        talk.turn();
+        assert!(talk.phone.is_none());
+        show(&mut talk, Stage::Ended(End::HungUp));
+        assert!(talk.phone.is_none());
+        assert_eq!(said(&mut talk).stage, CallStage::Ended(CallEnd::HungUp));
+    }
+
+    /// Мережа не встигає за дзвінком: розмови немає, і людина це бачить (`AUDIT.md` U26).
+    #[test]
+    fn a_lost_call_does_not_look_alive() {
+        let mut talk = talk();
+        show(&mut talk, Stage::Talking);
+        talk.caller(talk.tag, 5, "Оля".to_owned());
+        let old = talk.tag;
+        assert_ne!(talk.lose(), old);
+        assert!(talk.phone.is_none());
+        let info = said(&mut talk);
+        assert_eq!((info.name.as_str(), info.chat), ("Оля", 5));
+        assert_eq!(info.stage, CallStage::Ended(CallEnd::Lost));
+        assert!(talk.shown.is_none());
+    }
+
+    /// Зламане вікно дзвонить і клацає без упину, а процеси й сервер цього не помічають. Вимкнути
+    /// й покласти слухавку можна завжди (`AUDIT.md` S91).
+    #[test]
+    fn a_broken_window_has_a_pace() {
+        let mut talk = Talk::new(PathBuf::new());
+        talk.uncover();
+        for _ in 0..DIALS * 2 {
+            talk.ask(CallAsk::Dial {
+                chat: 5,
+                video: false,
+            });
+            talk.dialing = false;
+        }
+        assert_eq!(talk.take_lines().len(), DIALS as usize);
+
+        let mut talk = self::talk();
+        for _ in 0..SWITCHES {
+            talk.ask(CallAsk::Microphone(true));
+        }
+        assert!(talk.microphone.on);
+        talk.ask(CallAsk::Microphone(true));
+        assert!(!talk.microphone.on);
+        talk.ask(CallAsk::HangUp);
+        assert!(matches!(talk.take_lines()[..], [Line::HangUp]));
     }
 }

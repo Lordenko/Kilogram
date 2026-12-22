@@ -126,6 +126,13 @@ mod linux {
             }
         }
 
+        fn dial(&mut self, video: bool) {
+            assert!(self.calls.dial(CALLEE, video, Instant::now()));
+            let to = tl::enums::InputUser::UserSelf;
+            let number = self.calls.number();
+            self.calls.reach(number, Some(to), Instant::now());
+        }
+
         fn run(&mut self, program: &Path) {
             while let Some(what) = self.calls.pop() {
                 match what {
@@ -221,8 +228,7 @@ mod linux {
     fn call() {
         let engine = &engine();
         let (mut a, mut b) = (Side::new(), Side::new());
-        let to = tl::enums::InputUser::UserSelf;
-        assert!(a.calls.dial(to, CALLEE, true, Instant::now()));
+        a.dial(true);
         a.calls.known(CALLEE, true);
         let picture = Picture {
             width: 640,
@@ -565,8 +571,7 @@ context.objects = [
     /// Ключ і сервери без жодного рушія.
     fn key() -> Box<Start> {
         let (mut a, mut b) = (Side::new(), Side::new());
-        let to = tl::enums::InputUser::UserSelf;
-        assert!(a.calls.dial(to, CALLEE, false, Instant::now()));
+        a.dial(false);
         for _ in 0..20 {
             for side in [&mut a, &mut b] {
                 while let Some(what) = side.calls.pop() {

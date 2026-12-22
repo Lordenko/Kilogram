@@ -10,7 +10,7 @@ use kg_calls::machine::{Ask, Calls, Do, End, Shown, Stage};
 use kg_core::{CallTrial, TrialHeard};
 use kg_crypto::OsEntropy;
 use kg_platform_linux::Picture;
-use tl::Serializable;
+use tl::{Identifiable, Serializable, functions};
 
 use super::chats::{PERSON, Server, wait_chats};
 use super::exchange::Exchange;
@@ -251,11 +251,24 @@ impl Table {
         }
     }
 
+    /// Зв'язок повернувся, а в співрозмовника не дзвонить.
+    fn assert_silent(&mut self, stub: &mut Stub) {
+        self.until(stub, "link Online");
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_secs(1) {
+            self.turn();
+            assert_eq!(self.peer.stage(), None);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// Співрозмовник дзвонить.
     fn ring(&mut self) {
         self.peer.next(true);
+        let calls = &mut self.peer.calls;
+        assert!(calls.dial(ME, false, Instant::now()));
         let to = tl::enums::InputUser::UserSelf;
-        assert!(self.peer.calls.dial(to, ME, false, Instant::now()));
+        calls.reach(calls.number(), Some(to), Instant::now());
         self.peer.calls.known(ME, true);
     }
 }
@@ -293,6 +306,7 @@ pub fn run(base: &Path) {
     declined(&mut table, &mut session);
     without_engine(&mut table, &mut session);
     refused(&mut table, &mut session);
+    given_up(&mut table, &mut session);
     late(&mut table, &mut session);
     let session = covered(&mut table, &core, session);
     let session = settings(&mut table, &core, session);
@@ -335,6 +349,47 @@ fn refused(table: &mut Table, session: &mut Stub) {
     table.until(session, "call 5 Ended(Forbidden)");
     session.say("dial 999999");
     table.until(session, "call 999999 Ended(Failed)");
+}
+
+/// Людина передумала, поки зв'язку не було: сам собою дзвінок потім не піде.
+fn given_up(table: &mut Table, session: &mut Stub) {
+    // Зв'язку немає зовсім.
+    table.peer.next(false);
+    table.server.say("mute on");
+    table.server.say("drop");
+    table.until(session, "link Connecting");
+    session.say(&format!("dial {PERSON}"));
+    table.until(session, "call 5 Dialing");
+    session.say("hang-up");
+    table.until(session, "call 5 Ended(HungUp)");
+    table.server.say("mute off");
+    table.assert_silent(session);
+
+    // Зв'язок зник, коли запит уже пішов.
+    session.say(&format!("dial {PERSON}"));
+    let request = functions::phone::RequestCall::CONSTRUCTOR_ID.to_le_bytes();
+    let begin = Instant::now();
+    'sent: loop {
+        for line in table.server.said() {
+            let Some(asked) = line.strip_prefix("phone ") else {
+                continue;
+            };
+            let (id, body) = asked.split_once(' ').unwrap();
+            let body = unhex(body);
+            if body.starts_with(&request) {
+                break 'sent;
+            }
+            let (answer, _) = table.peer.exchange.answer(&body).unwrap();
+            table.server.say(&format!("reply {id} {}", hex(&answer)));
+        }
+        assert!(begin.elapsed() < LIMIT, "no request");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    session.say("hang-up");
+    table.until(session, "call 5 Ended(HungUp)");
+    table.server.say("drop");
+    table.until(session, "link Connecting");
+    table.assert_silent(session);
 }
 
 /// Подзвонили, поки не було зв'язку: про це каже різниця, а не саме з'єднання.
@@ -387,7 +442,14 @@ fn covered(table: &mut Table, core: &Core, mut session: Stub) -> Stub {
 
 /// Заборона з'єднуватись напряму переживає блокування.
 fn settings(table: &mut Table, core: &Core, mut session: Stub) -> Stub {
+    // Два налаштування поспіль: відповідь мусить бути на кожне.
+    session.say("direct on");
+    session.say("set 7");
+    assert_eq!(table.until(&mut session, "direct"), "direct true");
+    table.until(&mut session, "settings false");
+    session.say("set 5");
     session.say("direct off");
+    table.until(&mut session, "settings false");
     assert_eq!(table.until(&mut session, "direct"), "direct false");
     let screen = lock_online(core, session);
     let mut session = unlock(core, screen, 0);

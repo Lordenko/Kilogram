@@ -46,6 +46,11 @@ def main() -> int:
     print('назовні:', ' '.join(sorted(exported)))
     failures += [f'зайвий символ назовні: {name}' for name in exported if not name.startswith('kg_call_')]
 
+    # Збірка для розбору несправностей (KG_CALL_DEV) лишає рушієві stderr.
+    with open(host, 'rb') as binary:
+        if b'KG_DEV_' in binary.read():
+            failures.append(f'{host}: збірка з KG_CALL_DEV, у пакет її не можна')
+
     for failure in failures[:40]:
         print('FAIL:', failure, file=sys.stderr)
     return 1 if failures else 0
