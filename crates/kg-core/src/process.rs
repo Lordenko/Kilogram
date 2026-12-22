@@ -167,9 +167,14 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
     let ui = ui_program()?;
     let engine = call_program()?;
     let status = Status {
-        replaceable: [install_status(), bundle_install_status(&ui)]
-            .iter()
-            .any(|s| *s != InstallStatus::Protected),
+        replaceable: [
+            install_status(),
+            bundle_install_status(&ui),
+            // Підмінений рушій отримав би ключ розмови, мікрофон і мережу.
+            bundle_install_status(&engine),
+        ]
+        .iter()
+        .any(|s| *s != InstallStatus::Protected),
         weaker_memory: [&arena, &keys]
             .iter()
             .any(|arena| arena.backing() != Backing::SecretMem),
