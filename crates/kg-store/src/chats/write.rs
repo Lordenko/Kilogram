@@ -253,14 +253,7 @@ impl Writer<'_> {
                     .execute([self.space, *chat])?;
                 Ok(())
             }
-            Change::Listed(done) => {
-                // Рядка ще може не бути: стан приходить раніше за список, але окремо.
-                self.tx
-                    .prepare("UPDATE tg_sync SET listed = ?2 WHERE space = ?1")?
-                    .execute(params![self.space, done])?;
-                self.touched.list = true;
-                Ok(())
-            }
+            Change::Listed(all) => self.listed(all.as_deref()),
             Change::Peer(peer) => self.peer(peer),
             Change::Dialog(dialog) => self.told_dialog(dialog),
             Change::Top(message) => self.top(message),
@@ -330,6 +323,26 @@ impl Writer<'_> {
                 self.space, state.pts, state.qts, state.date, state.seq
             ])?;
         Ok(())
+    }
+
+    fn listed(&mut self, all: Option<&[i64]>) -> Result<(), StoreError> {
+        self.tx
+            .prepare("UPDATE tg_sync SET listed = ?2 WHERE space = ?1")?
+            .execute(params![self.space, all.is_some()])?;
+        self.touched.list = true;
+        let Some(all) = all else {
+            return Ok(());
+        };
+        let all: BTreeSet<i64> = all.iter().copied().collect();
+        let known: Vec<i64> = self
+            .tx
+            .prepare("SELECT chat FROM tg_dialog WHERE space = ?1")?
+            .query_map([self.space], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        known
+            .into_iter()
+            .filter(|chat| !all.contains(chat))
+            .try_for_each(|chat| self.drop_dialog(chat))
     }
 
     fn peer(&mut self, peer: &Peer) -> Result<(), StoreError> {

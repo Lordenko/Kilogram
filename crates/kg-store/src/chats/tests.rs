@@ -395,9 +395,12 @@ fn the_list_is_ordered_like_everywhere_else() {
         let (total, rows) = chats.list(1, 1).unwrap();
         assert_eq!((total, rows.len()), (5, 1));
         assert_eq!(rows[0].last.as_ref().unwrap().text, "чекає");
+        // Завантажений список — увесь: чого в ньому немає, те зникло, поки нас не було.
+        apply(chats, &[Change::Listed(Some(vec![1, 3, 4, 5]))]);
+        assert_eq!(order(chats), [4, 3, 5, 1]);
         // Чату, з якого вийшли, в списку немає, і його історії — на диску теж.
         apply(chats, &[dialog(5, 0, 0, 0)]);
-        assert_eq!(order(chats), [4, 3, 2, 1]);
+        assert_eq!(order(chats), [4, 3, 1]);
         assert!(chats.message(5, 50).unwrap().is_none());
     });
 }
@@ -477,7 +480,7 @@ fn state_survives_and_spaces_do_not_mix() {
     };
     let changes = [
         Change::State(state),
-        Change::Listed(true),
+        Change::Listed(Some(vec![PERSON])),
         Change::Channel(channel),
     ];
     for space in [SPACE, 3] {
