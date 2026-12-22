@@ -107,6 +107,9 @@ def rust(pool):
 
 
 def app():
+    # Тексти з ARB не в git, і пише їх лише `pub get`: без нього аналіз іде без них або зі старими.
+    if not run('flutter-pub-get', ['flutter', 'pub', 'get', '--enforce-lockfile'], ROOT / 'app'):
+        return
     run('dart-format', ['dart', 'format', '--output=none', '--set-exit-if-changed', '.'], ROOT / 'app')
     run('flutter-analyze', ['flutter', 'analyze'], ROOT / 'app')
     run('flutter-test', ['flutter', 'test'], ROOT / 'app')

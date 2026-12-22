@@ -1,0 +1,132 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+/// Чого в `lib/` бути не може (`ARCHITECTURE.md` §9.1): аналізатор таких заборон не вміє.
+/// Перегляд — за текстом без коментарів, тож правило не обійти й коментарем `ignore`.
+class _Rule {
+  const _Rule(this.pattern, this.why, {this.except = const <String>{}});
+
+  final String pattern;
+  final String why;
+  final Set<String> except;
+}
+
+const List<_Rule> _rules = <_Rule>[
+  _Rule(
+    r'\b(TextField|TextFormField|CupertinoTextField|CupertinoTextFormFieldRow|EditableText)\b',
+    'поле вводу — лише через власний віджет: голе вчить клавіатуру й дає копіювати',
+    except: <String>{'lib/src/widgets/password_field.dart'},
+  ),
+  _Rule(
+    r'\bImage\.(memory|network|file)\b|\b(MemoryImage|NetworkImage|FileImage)\b',
+    'недовірені зображення декодує Rust, а не Flutter (інваріант 10)',
+  ),
+  _Rule(
+    r'\b(instantiateImageCodec\w*|decodeImageFromList|ImageDescriptor\.encoded)\b',
+    'декодер Flutter на C++ — не для недовірених байтів (інваріант 10)',
+  ),
+  _Rule(
+    r'\b(loadFontFromList|FontLoader)\b',
+    'шрифти — лише вбудовані (інваріанти 10 і 14)',
+  ),
+  _Rule(
+    r'\b(print|debugPrint\w*|debugDumpApp|stdout|stderr)\b|dart:developer',
+    'вміст не йде в журнал (інваріант 8)',
+  ),
+  _Rule(
+    'intl_standalone.dart|file_data_reader.dart',
+    'ці файли intl читають диск і середовище',
+  ),
+  _Rule(
+    r'''\b(Text|ScreenTitle|ErrorNote)\(\s*r?['"]|\b(label|labelText|hintText|helperText|errorText|tooltip|semanticsLabel):\s*r?['"]''',
+    'текст інтерфейсу — лише в lib/src/l10n/*.arb',
+  ),
+];
+
+/// Без коментарів: у них назви заборонених класів якраз пояснюють.
+String _code(String source) => source
+    .split('\n')
+    .where((String line) => !line.trimLeft().startsWith('//'))
+    .join('\n');
+
+List<String> _violations(String path, String source) => <String>[
+  for (final _Rule rule in _rules)
+    if (!rule.except.contains(path))
+      for (final RegExpMatch match in RegExp(
+        rule.pattern,
+      ).allMatches(_code(source)))
+        '$path: ${match[0]} — ${rule.why}',
+];
+
+Map<String, Object?> _arb(String locale) =>
+    jsonDecode(File('lib/src/l10n/app_$locale.arb').readAsStringSync())
+        as Map<String, Object?>;
+
+Set<String> _placeholders(String message) => <String>{
+  for (final RegExpMatch match in RegExp(
+    r'\{(\w+)(?=[,}])',
+  ).allMatches(message))
+    match[1]!,
+};
+
+void main() {
+  test('lib/ has nothing forbidden', () {
+    final List<String> found = <String>[
+      for (final FileSystemEntity file in Directory(
+        'lib',
+      ).listSync(recursive: true))
+        if (file is File &&
+            file.path.endsWith('.dart') &&
+            !file.path.startsWith('lib/src/l10n/generated/'))
+          ..._violations(file.path, file.readAsStringSync()),
+    ];
+    expect(found, isEmpty);
+  });
+
+  test('the scanner sees each forbidden call', () {
+    const List<String> samples = <String>[
+      'TextField()',
+      'TextFormField()',
+      'Image.memory(bytes)',
+      'Image.network(url)',
+      'await instantiateImageCodec(bytes)',
+      'await loadFontFromList(bytes)',
+      'print(x)',
+      'debugPrint(x)',
+      "import 'package:intl/intl_standalone.dart';",
+      "import 'package:intl/file_data_reader.dart';",
+      "const Text('Hello')",
+      "InputDecoration(labelText: 'Password')",
+    ];
+    for (final String sample in samples) {
+      expect(_violations('lib/x.dart', sample), isNotEmpty, reason: sample);
+    }
+    expect(_violations('lib/x.dart', '/// Не TextField, а своє.'), isEmpty);
+  });
+
+  test('every message exists in every language', () {
+    final Map<String, Object?> template = _arb('en');
+    final Set<String> keys = template.keys
+        .where((String key) => !key.startsWith('@'))
+        .toSet();
+    for (final String locale in <String>['uk', 'ru']) {
+      final Map<String, Object?> arb = _arb(locale);
+      expect(
+        arb.keys.where((String key) => !key.startsWith('@')).toSet(),
+        keys,
+        reason: locale,
+      );
+      for (final String key in keys) {
+        final String message = arb[key]! as String;
+        expect(message.trim(), isNotEmpty, reason: '$locale: $key');
+        expect(
+          _placeholders(message),
+          _placeholders(template[key]! as String),
+          reason: '$locale: $key',
+        );
+      }
+    }
+  });
+}

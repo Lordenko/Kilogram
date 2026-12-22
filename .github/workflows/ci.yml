@@ -239,11 +239,56 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked --target aarch64-linux-android -- -D warnings
       - run: cargo build --workspace --locked --target aarch64-linux-android
 
+  # Застосунок на Flutter (ARCHITECTURE.md §9.1): формат, аналіз, тести й релізна збірка під Linux.
+  # Android і Windows — у фазах 4 і 5, коли буде що запускати.
+  app:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Міняти разом: сума — з releases_linux.json того самого сховища, звірена 22/12/2026.
+      FLUTTER_VERSION: 3.50.2
+      FLUTTER_SHA256: 7a625ddf6a3370342e36e9a8b81092150f02455457ba81a17286e1ad0fd71462
+      FLUTTER_SUPPRESS_ANALYTICS: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: flutter
+        # Пряме завантаження, а не дія третьої сторони; щоразу, без кешу, як решта інструментів
+        # перевірок (AUDIT.md W4).
+        run: |
+          archive="$RUNNER_TEMP/flutter.tar.xz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_$FLUTTER_VERSION-stable.tar.xz"
+          echo "$FLUTTER_SHA256  $archive" | sha256sum -c -
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          rm "$archive"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: gtk toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev
+      - name: disable telemetry
+        run: flutter --disable-analytics && dart --disable-analytics
+      # Розбіжність із pubspec.lock — помилка, а не тихе оновлення. Заразом пише тексти з ARB.
+      - run: flutter pub get --enforce-lockfile
+        working-directory: app
+      - run: dart format --output=none --set-exit-if-changed .
+        working-directory: app
+      - run: flutter analyze
+        working-directory: app
+      - run: flutter test
+        working-directory: app
+      - run: flutter build linux --release
+        working-directory: app
+
   # Єдиний check, який варто робити обов'язковим (AUDIT.md D19): пропущений джоб GitHub
   # рахує успіхом, тож саме тут упалий чи скасований джоб стає червоним.
   ci-ok:
     if: ${{ always() }}
-    needs: [changes, docs, linux, supply-chain, fuzz, windows, android]
+    needs: [changes, docs, linux, supply-chain, fuzz, windows, android, app]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

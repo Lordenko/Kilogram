@@ -12,7 +12,7 @@
 |---|---|---|
 | `crates/kg-*` | Ядро: `secmem`, `crypto`, `vfs`, `store`, `vault`, `platform` і `platform-{linux,android,windows}`, `core`, `ipc`, `media`, `calls`, `theme`, `plugin`, `bridge` — `ARCHITECTURE.md` §3 | Rust |
 | `third_party/` | Наші форки: `grammers` (MTProto, назавжди), `tgcalls` з WebRTC | Rust, C++ |
-| `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin, runner Windows) | Dart |
+| `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin, runner Linux і Windows) | Dart |
 | `docs/research/` | Дослідження фази 0: ядро, UI, безпека, форки, плагіни | — |
 
 - Фаза 1 (з 10/12/2026) — фундамент безпеки на Linux, порядок PR — `ARCHITECTURE.md` §12.1. Порядок платформ: Linux → Android → Windows 11; план фаз — §12.
@@ -110,6 +110,8 @@
 | 10 | Звільнений блок — шум до коміту; збій запису — отруєння | `store/kg-store` |
 | 11 | Лічильник — до Argon2id, заголовок — останнім, відмова — без подробиць | `vault/kg-vault` |
 | 12 | Блокування не чекає ні на кого, UI — недовірений | `core/kg-core` |
+| 13 | Runner Linux: захист — до GTK, послаблення — лише `KG_DEV_BUILD` | `app/flutter` |
+| 14 | Екран — від ядра, пароль — лише `PasswordField` | `app/flutter` |
 
 ## Пастки
 
@@ -117,6 +119,7 @@
 |---|---|---|
 | 1 | Дочірній процес — з головного потоку | `platform/kg-platform-linux` |
 | 2 | Коротка мітка в пам'яті нічого не доводить | `core/kg-core` |
+| 3 | UI-процес не видно `strace`: перевіряй Debug із shim | `app/flutter` |
 
 ## Питання власнику
 

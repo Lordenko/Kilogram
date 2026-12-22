@@ -216,7 +216,7 @@
 | `crates/kg-theme` | Формат дизайну: типи, схема (`schemars`), валідатор (JSON Pointer, WCAG), модель розкладки; CLI `kg-design` для ПК | ні |
 | `crates/kg-plugin` | Хост плагінів: `wasmtime`, WIT `kilogram:plugin`, дозволи, квоти; процес хоста | так — лише `Module::deserialize` власного кешу з AEAD-сховища |
 | `crates/kg-bridge` | API для Flutter у UI-процесі: клієнт IPC, DTO, ID текстур | так — згенерований код FRB |
-| `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin: прапорці, сповіщення, сервіси процесів; runner Windows: `WDA_EXCLUDEFROMCAPTURE`) | — |
+| `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin: прапорці, сповіщення, сервіси процесів; runner Windows: `WDA_EXCLUDEFROMCAPTURE`; runner Linux: загартування процесу й дескриптор IPC) | — |
 | `tools/call-versions/` | Щоденна перевірка версій протоколу дзвінків для CI | — |
 | `fuzz/` | Цілі `cargo-fuzz` для всіх парсерів; поза workspace, бо nightly | — |
 | `prototypes/chat/` | Прототип екрана чату з метриками (D6); його заміри повторюють перед кожним оновленням Flutter (§9.1) | — |

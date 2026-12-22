@@ -1,0 +1,124 @@
+import 'dart:async';
+import 'dart:ui' show AppExitResponse;
+
+import 'package:material_ui/material_ui.dart';
+
+import 'core/core_client.dart';
+import 'l10n/generated/app_localizations.dart';
+import 'screens/lock_view.dart';
+import 'screens/session_view.dart';
+import 'screens/setup_view.dart';
+
+/// Корінь: показує той екран, який назвало ядро.
+class KilogramApp extends StatefulWidget {
+  const KilogramApp({required this.core, super.key});
+
+  final CoreClient core;
+
+  @override
+  State<KilogramApp> createState() => _KilogramAppState();
+}
+
+class _KilogramAppState extends State<KilogramApp> {
+  static const Color _seed = Color(0xFF3D6A8A);
+
+  late final StreamSubscription<CoreEvent> _events;
+  late final AppLifecycleListener _lifecycle;
+
+  CoreScreen? _screen;
+  SetupProgress? _progress;
+  SetupFailed? _setupFailure;
+  UnlockFailed? _unlockFailure;
+
+  @override
+  void initState() {
+    super.initState();
+    _events = widget.core.events.listen(
+      (CoreEvent event) => setState(() => _apply(event)),
+      // Ядра немає: показаного не лишаємо. Причина в тексті помилки, і її ніхто не друкує
+      // (інваріант 8).
+      onError: (Object _) => setState(_forget),
+      onDone: () => setState(_forget),
+    );
+    _lifecycle = AppLifecycleListener(
+      onExitRequested: () async {
+        widget.core.close();
+        return AppExitResponse.exit;
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    unawaited(_events.cancel());
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  void _forget() {
+    _screen = null;
+    _progress = null;
+    _setupFailure = null;
+    _unlockFailure = null;
+  }
+
+  void _apply(CoreEvent event) {
+    switch (event) {
+      case CoreScreen():
+        _forget();
+        _screen = event;
+      case SetupProgress():
+        _progress = event;
+      case SetupFailed():
+        _progress = null;
+        _setupFailure = event;
+      case UnlockFailed():
+        _unlockFailure = event;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      onGenerateTitle: (BuildContext context) =>
+          AppLocalizations.of(context).appTitle,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      theme: _theme(Brightness.light),
+      darkTheme: _theme(Brightness.dark),
+      home: _home(),
+    );
+  }
+
+  ThemeData _theme(Brightness brightness) => ThemeData(
+    colorScheme: ColorScheme.fromSeed(seedColor: _seed, brightness: brightness),
+  );
+
+  // Ключ — подія ядра: новий екран того самого виду починає з порожніх полів.
+  Widget _home() {
+    final CoreScreen? screen = _screen;
+    return switch (screen) {
+      null => const Scaffold(),
+      SetupScreen() => SetupView(
+        key: ObjectKey(screen),
+        screen: screen,
+        progress: _progress?.fraction,
+        failure: _setupFailure,
+        onCreate: (String password, int gib) =>
+            widget.core.createVault(password: password, gib: gib),
+      ),
+      LockScreen() => LockView(
+        key: ObjectKey(screen),
+        screen: screen,
+        failure: _unlockFailure,
+        onUnlock: (String password) => widget.core.unlock(password: password),
+      ),
+      SessionScreen() => SessionView(
+        key: ObjectKey(screen),
+        screen: screen,
+        onLock: widget.core.lock,
+      ),
+    };
+  }
+}
