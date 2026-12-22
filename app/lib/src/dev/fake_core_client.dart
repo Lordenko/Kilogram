@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import '../core/core_client.dart';
 
@@ -47,7 +48,7 @@ class FakeCoreClient implements CoreClient {
       await Future<void>.delayed(stepDelay);
     }
     _password = password;
-    emit(const SessionScreen());
+    _session(const SessionScreen());
   }
 
   @override
@@ -70,7 +71,74 @@ class FakeCoreClient implements CoreClient {
       emit(UnlockFailed(UnlockFailure.wrongPassword, wait: _wait()));
       return;
     }
-    emit(SessionScreen(failedAttempts: _failures));
+    _session(SessionScreen(failedAttempts: _failures));
+  }
+
+  void _session(SessionScreen screen) {
+    emit(screen);
+    emit(const LinkChanged(LinkState.online));
+    emit(_account ? const AccountChanged(_name) : const LoginPhone());
+  }
+
+  /// Код входу й хмарний пароль, які приймає фейк.
+  static const String _secret = '12345';
+  static const String _name = 'Kilogram';
+  bool _account = false;
+
+  void _enter() {
+    _account = true;
+    emit(const AccountChanged(_name));
+  }
+
+  @override
+  void startOver() => emit(
+    const SetupScreen(
+      gibLevels: <int>[2, 4, 8],
+      suggestedGib: 2,
+      minPasswordChars: 12,
+    ),
+  );
+
+  @override
+  void loginWithPhone(String phone) => emit(
+    const LoginCode(
+      via: CodeVia.app,
+      digits: _secret.length,
+      resendAfter: throttle,
+    ),
+  );
+
+  // Порожня рамка: справжній код рахує ядро.
+  @override
+  void loginWithQr() =>
+      emit(LoginQr(side: 8, modules: Uint8List.fromList(_frame)));
+
+  static const List<int> _frame = <int>[
+    0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF, //
+  ];
+
+  @override
+  void loginCode(String code) => emit(
+    code == _secret
+        ? const LoginPassword(hint: _secret)
+        : const LoginRefused(LoginFailure.code),
+  );
+
+  @override
+  void loginPassword(String password) => password == _secret
+      ? _enter()
+      : emit(const LoginRefused(LoginFailure.password));
+
+  @override
+  void loginResend() => emit(const LoginCode(via: CodeVia.sms));
+
+  @override
+  void loginBack() => emit(const LoginPhone());
+
+  @override
+  void logOut() {
+    _account = false;
+    emit(const LoginPhone());
   }
 
   Duration _wait() {

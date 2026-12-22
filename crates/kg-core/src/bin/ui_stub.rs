@@ -9,7 +9,7 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
-use kg_ipc::{BUILD, Heap, LockPrefs, Receiver, Status, Step, ToCore, ToUi};
+use kg_ipc::{BUILD, Heap, LockPrefs, LoginStep, Receiver, Status, Step, ToCore, ToUi};
 use kg_platform_linux::enter_child;
 
 fn main() -> ExitCode {
@@ -66,6 +66,14 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             "active" => ToCore::Active,
             "blurred" => ToCore::Blurred,
             "note" => ToCore::PutNote(rest),
+            "start-over" => ToCore::StartOver,
+            "phone" => ToCore::Phone(rest),
+            "qr" => ToCore::Qr,
+            "code" => ToCore::Code(rest),
+            "cloud-password" => ToCore::CloudPassword(rest),
+            "resend" => ToCore::Resend,
+            "back" => ToCore::Back,
+            "log-out" => ToCore::LogOut,
             "garbage" => {
                 core.write_all(&[0xff; 64])?;
                 continue;
@@ -83,9 +91,33 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
     while let Step::Frame(kind, body) = receiver.read(core).map_err(io::Error::other)? {
         match ToUi::decode(kind, &body).map_err(io::Error::other)? {
             ToUi::Setup {
-                suggested, sizes, ..
-            } => writeln!(told, "setup {suggested} {sizes:?}")?,
-            ToUi::Locked { wait_ms } => writeln!(told, "locked {wait_ms}")?,
+                suggested,
+                header_left,
+                sizes,
+                ..
+            } => {
+                writeln!(told, "setup {suggested} {sizes:?}")?;
+                left(told, header_left)?;
+            }
+            ToUi::Locked {
+                wait_ms,
+                dead,
+                not_erased,
+            } => {
+                writeln!(told, "locked {wait_ms}{}", if dead { " dead" } else { "" })?;
+                left(told, not_erased)?;
+            }
+            ToUi::Link(link) => writeln!(told, "link {link:?}")?,
+            ToUi::Login(step) => match step {
+                LoginStep::Phone => writeln!(told, "login phone")?,
+                LoginStep::Qr { side, .. } => writeln!(told, "login qr {side}")?,
+                LoginStep::Code { via, digits, .. } => {
+                    writeln!(told, "login code {via:?} {digits}")?;
+                }
+                LoginStep::Password { .. } => writeln!(told, "login password")?,
+            },
+            ToUi::LoginRefused { why, wait } => writeln!(told, "login-refused {why:?} {wait}")?,
+            ToUi::Account(name) => writeln!(told, "account {name}")?,
             ToUi::Session {
                 failed_before,
                 lock,
@@ -111,6 +143,14 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn left(told: &mut UnixStream, something: bool) -> io::Result<()> {
+    if something {
+        writeln!(told, "left")
+    } else {
+        Ok(())
+    }
 }
 
 fn warnings(told: &mut UnixStream, status: Status) -> io::Result<()> {

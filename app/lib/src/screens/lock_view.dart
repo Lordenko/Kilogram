@@ -1,9 +1,8 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/countdown.dart';
 import '../widgets/password_field.dart';
 import '../widgets/screen_body.dart';
 
@@ -14,6 +13,7 @@ class LockView extends StatefulWidget {
     required this.screen,
     required this.failure,
     required this.onUnlock,
+    required this.onStartOver,
     super.key,
   });
 
@@ -23,6 +23,9 @@ class LockView extends StatefulWidget {
   final UnlockFailed? failure;
   final ValueChanged<String> onUnlock;
 
+  /// Стерти сховище, якого вже не відкрити.
+  final VoidCallback onStartOver;
+
   @override
   State<LockView> createState() => _LockViewState();
 }
@@ -31,15 +34,17 @@ class _LockViewState extends State<LockView> {
   final PasswordController _password = PasswordController();
   final FocusNode _focus = FocusNode();
   bool _checking = false;
-  Duration _wait = Duration.zero;
-  final Stopwatch _waited = Stopwatch();
-  Timer? _tick;
+  final Countdown _wait = Countdown();
+
+  /// Стирання — лише після другої згоди.
+  bool _confirmsStartOver = false;
 
   @override
   void initState() {
     super.initState();
     _password.addListener(_rebuild);
-    _startWait(widget.failure?.wait ?? widget.screen.wait);
+    _wait.addListener(_rebuild);
+    _wait.start(widget.failure?.wait ?? widget.screen.wait);
   }
 
   @override
@@ -49,14 +54,14 @@ class _LockViewState extends State<LockView> {
     final UnlockFailed? failure = widget.failure;
     if (failure != null && !identical(failure, old.failure)) {
       _checking = false;
-      _startWait(failure.wait);
+      _wait.start(failure.wait);
       _focusField();
     }
   }
 
   @override
   void dispose() {
-    _tick?.cancel();
+    _wait.dispose();
     _focus.dispose();
     _password.dispose();
     super.dispose();
@@ -73,29 +78,7 @@ class _LockViewState extends State<LockView> {
     });
   }
 
-  void _startWait(Duration wait) {
-    _tick?.cancel();
-    _wait = wait;
-    _waited
-      ..reset()
-      ..start();
-    if (wait > Duration.zero) {
-      _tick = Timer.periodic(const Duration(seconds: 1), (Timer timer) {
-        if (_left == Duration.zero) {
-          timer.cancel();
-        }
-        _rebuild();
-      });
-    }
-  }
-
-  Duration get _left {
-    final Duration left = _wait - _waited.elapsed;
-    return left.isNegative ? Duration.zero : left;
-  }
-
-  bool get _canSubmit =>
-      !_checking && _left == Duration.zero && _password.length > 0;
+  bool get _canSubmit => !_checking && _wait.isOver && _password.length > 0;
 
   void _submit() {
     if (!_canSubmit) {
@@ -112,6 +95,7 @@ class _LockViewState extends State<LockView> {
     return ScreenBody(
       children: <Widget>[
         ScreenTitle(l10n.lockTitle),
+        if (widget.screen.notErased) ErrorNote(l10n.lockNotErased),
         PasswordField(
           controller: _password,
           focusNode: _focus,
@@ -126,17 +110,49 @@ class _LockViewState extends State<LockView> {
           child: Text(l10n.lockUnlock),
         ),
         if (_checking) const LinearProgressIndicator(),
+        if (widget.screen.dead) ..._startOver(l10n),
       ],
     );
   }
+
+  List<Widget> _startOver(AppLocalizations l10n) => <Widget>[
+    const Divider(),
+    Text(
+      _confirmsStartOver ? l10n.lockStartOverConfirm : l10n.lockDamaged,
+      textAlign: TextAlign.center,
+    ),
+    if (_confirmsStartOver)
+      Wrap(
+        alignment: WrapAlignment.center,
+        spacing: screenGap / 2,
+        runSpacing: screenGap / 2,
+        children: <Widget>[
+          TextButton(
+            onPressed: () => setState(() => _confirmsStartOver = false),
+            child: Text(l10n.actionCancel),
+          ),
+          FilledButton(
+            onPressed: () {
+              setState(() => _confirmsStartOver = false);
+              widget.onStartOver();
+            },
+            child: Text(l10n.lockStartOver),
+          ),
+        ],
+      )
+    else
+      OutlinedButton(
+        onPressed: () => setState(() => _confirmsStartOver = true),
+        child: Text(l10n.lockStartOver),
+      ),
+  ];
 
   String? _error(AppLocalizations l10n) {
     if (_checking) {
       return null;
     }
-    final Duration left = _left;
-    if (left > Duration.zero) {
-      return l10n.lockWait(_clock(left));
+    if (!_wait.isOver) {
+      return l10n.lockWait(_wait.clock);
     }
     return switch (widget.failure?.reason) {
       UnlockFailure.wrongPassword => l10n.lockWrongPassword,
@@ -147,13 +163,4 @@ class _LockViewState extends State<LockView> {
       UnlockFailure.tooEarly || null => null,
     };
   }
-}
-
-/// `4:59`. Угору: «0:00», поки чекати ще треба, збивало б.
-String _clock(Duration left) {
-  final int seconds = (left.inMilliseconds / Duration.millisecondsPerSecond)
-      .ceil();
-  final int minutes = seconds ~/ Duration.secondsPerMinute;
-  final int rest = seconds % Duration.secondsPerMinute;
-  return '$minutes:${rest.toString().padLeft(2, '0')}';
 }

@@ -2,24 +2,26 @@
 //!
 //! Ніщо тут не чекає довго: Argon2id і база — у [`Keeper`], а вбитий UI збирається тоді, коли
 //! справді завершився. Тому тригер блокування одразу вбиває UI й стає в чергу до сховища; ключі
-//! стирає закриття бази. Не закрилась за [`CLOSE`] — ядро береться за свіжий образ.
+//! стирає закриття бази. Не закрилась за [`CLOSE`] — ядро береться за свіжий образ. Так само з
+//! потоком мережі: не забув постійного ключа за [`QUIET`] — свіжий образ.
 
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use kg_ipc::{BUILD, LockPrefs, Refusal, Status, ToCore, ToUi};
+use kg_ipc::{BUILD, Link, LockPrefs, LoginRefusal, LoginStep, Refusal, Status, ToCore, ToUi};
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
 use kg_secmem::Arena;
 use kg_vault::{
-    Action, Event, LinuxHost, LockMode, LockSettings, MIN_CHARS_WITHOUT_PEPPER, Machine,
-    NewPassword, Password, Vault, VaultError, offered_gib, suggested_gib,
+    Action, Event, Leftover, LinuxHost, LockMode, LockSettings, MIN_CHARS_WITHOUT_PEPPER, Machine,
+    NewPassword, Password, ServerActions, Vault, VaultError, offered_gib, suggested_gib,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
 use crate::keeper::{Keeper, Report, Task, Welcome, refusal};
+use crate::net::{Account, FAREWELL, Input, Net, News, Order};
 use crate::process::Fatal;
 use crate::ui::{Body, Lost, Ui};
 use crate::watch::Watch;
@@ -38,15 +40,45 @@ const STOP: Duration = Duration::from_secs(5);
 const CLOSE: Duration = Duration::from_secs(10);
 /// Скільки чекати на створення сховища, коли вікно вже закрили.
 const ABANDON: Duration = Duration::from_secs(5);
+/// Скільки чекати, доки потік мережі забуде ключі. Сервера він при цьому не чекає.
+const QUIET: Duration = Duration::from_secs(5);
+/// Скільки чекати на потік мережі перед виходом.
+const PART: Duration = Duration::from_secs(1);
+/// Відповідей на введене під час входу, яких UI може чекати разом: поки сервер думає, лишається
+/// «назад».
+const TYPED_MAX: u8 = 2;
 /// Кадрів UI за один оберт: далі — сигнали й сховище.
 const FRAMES: usize = 64;
 
 /// Чим закінчилась робота.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum End {
     Exit,
-    /// Свіжий образ процесу: суворий режим чи стирання.
-    Restart,
+    /// Свіжий образ процесу: суворий режим чи стирання, яке щось лишило.
+    Restart(Option<Leftover>),
+}
+
+/// З чим ядро починає.
+pub(crate) struct Start {
+    pub(crate) signals: Signals,
+    pub(crate) arena: Arena,
+    /// Арена потоку мережі: своя, щоб після блокування було видно, що сховище не лишило нічого.
+    pub(crate) keys: Arena,
+    pub(crate) vault: Vault<LinuxHost>,
+    pub(crate) program: PathBuf,
+    pub(crate) status: Status,
+    /// Що лишило стирання перед цим образом.
+    pub(crate) left: Option<Leftover>,
+}
+
+/// Акаунт очима UI. Після блокування не лишається.
+#[derive(Default)]
+enum Stage {
+    #[default]
+    Unknown,
+    Login(LoginStep),
+    /// Ім'я власника.
+    Account(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,7 +99,9 @@ pub(crate) struct Daemon {
     signals: Signals,
     watch: Watch,
     arena: Arena,
+    keys: Arena,
     keeper: Keeper,
+    net: Net,
     program: PathBuf,
     /// Попередження, які показує UI. Частина їх міняється: [`Self::status`].
     told: Status,
@@ -99,6 +133,29 @@ pub(crate) struct Daemon {
     close_by: Option<Instant>,
     /// Потік сховища завис: на нього не чекати.
     stuck: bool,
+    link: Link,
+    stage: Stage,
+    /// Скільки введених кроків входу ще без відповіді.
+    typed: u8,
+    /// Простір акаунта в базі.
+    space: Option<u32>,
+    /// Серверні дії останнього відкриття.
+    server: ServerActions,
+    /// Скількох [`News::Quiet`] чекаємо: доти новини — ще від попереднього стану.
+    silences: u32,
+    /// До якого часу триває прощання з сервером.
+    parting_by: Option<Instant>,
+    /// Строк, за який потік мережі мусить забути ключі.
+    quiet_by: Option<Instant>,
+    /// Потік мережі завис із ключами.
+    hung: bool,
+    /// Чи тримає заблоковане ядро зв'язок.
+    held: bool,
+    /// Вікно закрито, ядро лишилось у фоні (`ARCHITECTURE.md` §1.8).
+    away: bool,
+    /// Заголовок не прочитати ніколи (`AUDIT.md` D43).
+    dead: bool,
+    left: Option<Leftover>,
     /// Вийти, щойно нічого не лишиться відкритим; не пізніше за цей строк, якщо сховище лише
     /// створюється.
     exit_by: Option<Instant>,
@@ -108,16 +165,20 @@ pub(crate) struct Daemon {
 }
 
 impl Daemon {
-    pub(crate) fn new(
-        signals: Signals,
-        arena: Arena,
-        mut vault: Vault<LinuxHost>,
-        program: PathBuf,
-        status: Status,
-    ) -> Result<Self, Fatal> {
+    pub(crate) fn new(start: Start) -> Result<Self, Fatal> {
+        let Start {
+            signals,
+            arena,
+            keys,
+            mut vault,
+            program,
+            status,
+            left,
+        } = start;
         // Заголовок, що не читається, — це сховище, але пошкоджене: скаже про це екран
         // блокування, а не рядок у stderr, якого ніхто не побачить.
         let exists = vault.exists().unwrap_or(true);
+        let dead = vault.is_dead();
         let wait = vault.wait();
         let mut free = vault.host().dir().free_space().map_err(Fatal::Data)?;
         if !exists {
@@ -128,7 +189,9 @@ impl Daemon {
             signals,
             watch: Watch::start()?,
             arena,
-            keeper: Keeper::start(vault)?,
+            keeper: Keeper::start(vault, keys.clone())?,
+            net: Net::start(keys.clone())?,
+            keys,
             program,
             told: status,
             free,
@@ -148,6 +211,19 @@ impl Daemon {
             respawn_at: None,
             close_by: None,
             stuck: false,
+            link: Link::Off,
+            stage: Stage::Unknown,
+            typed: 0,
+            space: None,
+            server: ServerActions::NONE,
+            silences: 0,
+            parting_by: None,
+            quiet_by: None,
+            hung: false,
+            held: false,
+            away: false,
+            dead,
+            left,
             exit_by: None,
             fatal: None,
             end: None,
@@ -175,6 +251,10 @@ impl Daemon {
     }
 
     fn finished(&self) -> Option<End> {
+        // Без вікна новий образ нікому не потрібен: він лише показав би екран блокування.
+        if self.end.is_some() && self.away {
+            return Some(End::Exit);
+        }
         if self.exit_by.is_none() {
             return self.end;
         }
@@ -189,6 +269,7 @@ impl Daemon {
             match notice {
                 Notice::Exit => self.exit()?,
                 Notice::Panic => self.step(Event::Lock(LockTrigger::Panic))?,
+                Notice::Show => self.come_back()?,
             }
         }
         // Не «доки є»: композитор, що сипле подіями, не мусить тримати решту циклу.
@@ -209,6 +290,16 @@ impl Daemon {
             self.step(Event::Stuck)?;
             self.stuck = self.machine.is_settled();
         }
+        while let Some(news) = self.net.next().map_err(|_| Fatal::Net)? {
+            self.news(news)?;
+        }
+        if past(self.quiet_by) {
+            self.quiet_by = None;
+            self.hung = true;
+        }
+        if self.hung && self.machine.awaits_password() {
+            self.end = Some(End::Restart(None));
+        }
         self.serve_ui()?;
         // Не `is_settled`: перед перезапуском ключі ще можуть бути живі, і гальмо сну закриє
         // вже `execve`.
@@ -225,6 +316,9 @@ impl Daemon {
         let hopeless = self.stuck || self.busy == Some(Busy::Creating);
         self.keeper
             .stop(if hopeless { Duration::ZERO } else { STOP });
+        // Прощанню з сервером — його строк: далі ключів уже не буде.
+        let left = self.parting_by.map(|by| by.duration_since(Instant::now()));
+        self.net.stop(left.unwrap_or_default().max(PART));
         let deadline = after(REAP);
         for child in &mut self.killed {
             let left = deadline.map_or(Duration::ZERO, |d| d.duration_since(Instant::now()));
@@ -243,6 +337,7 @@ impl Daemon {
         let mut fds = vec![
             PollFd::from_borrowed_fd(self.signals.as_fd(), PollFlags::IN),
             PollFd::from_borrowed_fd(self.keeper.ready(), PollFlags::IN),
+            PollFd::from_borrowed_fd(self.net.ready(), PollFlags::IN),
         ];
         let watched = self.watch.fds();
         fds.extend(watched.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
@@ -268,6 +363,7 @@ impl Daemon {
             abandon,
             greeting,
             self.close_by,
+            self.quiet_by,
             self.idle_at,
             self.watch.deadline(),
         ];
@@ -303,14 +399,21 @@ impl Daemon {
                 }
                 Action::DropStore => self.keeper.send(Task::Abandon)?,
                 Action::EraseAll => self.keeper.send(Task::EraseAll)?,
-                Action::Restart => self.end = Some(End::Restart),
-                // Плагінів, дзвінків і мережі ще немає, тож і в онлайн-режимі ядро не тримає
-                // нічого (фаза 2).
-                Action::StopPlugins
-                | Action::StopCalls
-                | Action::StopNetwork
-                | Action::RunServer
-                | Action::WipeOnline => {}
+                Action::Tell(left) => self.left = Some(left),
+                Action::Restart => self.end = Some(End::Restart(self.left)),
+                Action::HoldNetwork => self.silence(Order::Hold),
+                Action::StopNetwork | Action::WipeOnline => self.silence(Order::Stop),
+                Action::RunServer => {
+                    if !self.server.is_empty() {
+                        self.parting_by = after(FAREWELL);
+                        self.net.order(Order::Farewell {
+                            log_out: self.server.contains(ServerActions::LOG_OUT),
+                            end_others: self.server.contains(ServerActions::END_OTHER_SESSIONS),
+                        });
+                    }
+                }
+                // Плагінів і дзвінків ще немає.
+                Action::StopPlugins | Action::StopCalls => {}
             }
         }
         Ok(())
@@ -327,28 +430,39 @@ impl Daemon {
                 self.refuse(refusal(why))
             }
             Report::CheckPassed(found) => self.step(Event::CheckPassed(found)),
-            Report::Opened(welcome) => {
+            Report::Opened(mut welcome) => {
                 self.busy = None;
                 self.wait_until = None;
                 self.crashes = 0;
                 self.unseen = true;
+                self.left = None;
+                self.dead = false;
                 let settings = welcome.settings;
+                self.server = welcome.server;
+                let account = welcome.account.take();
                 self.session = Some(welcome);
                 self.enforce(Some(settings));
-                self.step(Event::Opened(settings))
+                // Після прощання з попереднім профілем: його дії машина ставить у чергу першими.
+                self.step(Event::Opened(settings))?;
+                self.open_account(account);
+                Ok(())
             }
             Report::OpenFailed(why) => {
                 self.busy = None;
                 self.step(Event::OpenFailed)?;
                 self.refuse(refusal(why))
             }
-            Report::Gone { erase_failed } => {
+            Report::Gone {
+                erase_failed,
+                server,
+            } => {
                 self.busy = None;
+                self.server = server;
                 self.step(Event::Gone { erase_failed })
             }
             Report::Stale => {
                 self.busy = None;
-                self.end = Some(End::Restart);
+                self.end = Some(End::Restart(None));
                 Ok(())
             }
             Report::Settings(saved) => {
@@ -375,7 +489,7 @@ impl Daemon {
                 let forgotten = self.arena.in_use() != 0;
                 self.step(Event::Closed)?;
                 if forgotten && self.machine.awaits_password() {
-                    self.end = Some(End::Restart);
+                    self.end = Some(End::Restart(None));
                 }
                 Ok(())
             }
@@ -383,8 +497,21 @@ impl Daemon {
                 self.close_by = None;
                 self.step(Event::StillOpen)
             }
-            Report::Erased(true) => self.step(Event::Erased),
-            Report::Erased(false) => self.step(Event::EraseFailed),
+            Report::Erased { header_left } => self.step(Event::Erased { header_left }),
+            Report::NotErased => self.step(Event::EraseFailed),
+            Report::AccountSaved(space) => {
+                // Профіль уже закривають: потік мережі вийшов із незаписаного акаунта сам.
+                if self.in_force.is_none() {
+                    return Ok(());
+                }
+                self.net.order(Order::Saved(space.is_some()));
+                let Some((space, name)) = space else {
+                    return Ok(());
+                };
+                self.space = Some(space);
+                self.stage = Stage::Account(name.clone());
+                self.tell(&ToUi::Account(name))
+            }
             #[cfg(feature = "dev")]
             Report::Note(text) => {
                 self.asked = false;
@@ -392,6 +519,118 @@ impl Daemon {
                 self.tell(&ToUi::Note(text))
             }
         }
+    }
+
+    /// Наказ, після якого в потоці мережі не лишається постійного ключа. Не лишилось за
+    /// [`QUIET`] — ядро береться за свіжий образ.
+    fn silence(&mut self, order: Order) {
+        self.net.order(order);
+        self.silences = self.silences.saturating_add(1);
+        self.quiet_by = after(QUIET);
+        self.link = Link::Off;
+        self.stage = Stage::Unknown;
+        self.typed = 0;
+        self.space = None;
+    }
+
+    /// Профіль відкрито: мережа отримує його акаунт. Якщо його вже й блокують, акаунт не потрібен:
+    /// ключ зникає разом із ним.
+    fn open_account(&mut self, account: Option<(u32, Account)>) {
+        if self.in_force.is_none() {
+            return;
+        }
+        self.held = false;
+        let (space, account) = account.unzip();
+        self.space = space;
+        if let Some(account) = &account {
+            self.stage = Stage::Account(account.name.clone());
+        }
+        self.net.order(Order::Open(account));
+    }
+
+    fn news(&mut self, news: News) -> Result<(), Fatal> {
+        if let News::Quiet { online } = news {
+            self.silences = self.silences.saturating_sub(1);
+            self.held = online;
+            if self.silences == 0 {
+                self.quiet_by = None;
+                self.hung = false;
+            }
+            return self.stay_or_exit();
+        }
+        // Доки потік не затих, це новини профілю, якого вже закрито.
+        if self.silences > 0 {
+            return Ok(());
+        }
+        match news {
+            News::Link(link) => {
+                self.link = link;
+                self.tell(&ToUi::Link(link))
+            }
+            News::Login(step) => {
+                self.typed = 0;
+                self.stage = Stage::Login(step.clone());
+                self.tell(&ToUi::Login(step))
+            }
+            News::Refused { why, wait } => {
+                self.typed = 0;
+                self.tell(&ToUi::LoginRefused { why, wait })
+            }
+            News::LoggedIn(account) => {
+                self.typed = 0;
+                self.stage = Stage::Unknown;
+                self.keeper.send(Task::SaveAccount(account))
+            }
+            News::LoggedOut => {
+                self.typed = 0;
+                self.stage = Stage::Unknown;
+                self.space
+                    .take()
+                    .map_or(Ok(()), |space| self.keeper.send(Task::RemoveAccount(space)))
+            }
+            News::Expired => {
+                self.held = false;
+                self.stay_or_exit()
+            }
+            News::Quiet { .. } => Ok(()),
+        }
+    }
+
+    /// Ядру без вікна й без зв'язку робити нічого.
+    fn stay_or_exit(&mut self) -> Result<(), Fatal> {
+        if self.away && !self.held {
+            return self.exit();
+        }
+        Ok(())
+    }
+
+    /// Вікно закрито. Акаунт є й профіль блокується онлайн — ядро лишається у фоні, інакше не
+    /// приходили б дзвінки.
+    fn window_closed(&mut self) -> Result<(), Fatal> {
+        let online = |now: LockSettings| now.mode == LockMode::Online;
+        let stays = match self.screen {
+            Screen::Session => {
+                self.in_force.is_some_and(online) && matches!(self.stage, Stage::Account(_))
+            }
+            // Ще невідомо, чи лишився зв'язок, — вирішить `stay_or_exit`.
+            Screen::Lock => (self.held || self.silences > 0) && self.busy.is_none(),
+            Screen::Setup => false,
+        };
+        if !stays {
+            return self.exit();
+        }
+        self.away = true;
+        self.kill_ui();
+        self.respawn_at = None;
+        self.step(Event::Lock(LockTrigger::User))
+    }
+
+    /// Застосунок запустили знову.
+    fn come_back(&mut self) -> Result<(), Fatal> {
+        if !std::mem::take(&mut self.away) || self.ui.is_some() || !self.may_show() {
+            return Ok(());
+        }
+        self.show(self.screen)
     }
 
     /// Вийти, щойно профіль буде закрито.
@@ -436,7 +675,7 @@ impl Daemon {
         self.screen = screen;
         self.respawn_at = None;
         self.kill_ui();
-        if self.exit_by.is_some() || self.end.is_some() {
+        if self.exit_by.is_some() || self.end.is_some() || self.away {
             return Ok(());
         }
         match Ui::start(&self.program, &self.arena) {
@@ -546,7 +785,56 @@ impl Daemon {
                 }
             }
             Ok(ToCore::Lock) => self.step(Event::Lock(LockTrigger::User)),
-            Ok(ToCore::Bye) => self.exit(),
+            Ok(ToCore::Bye) => self.window_closed(),
+            // Лише мертве сховище: інакше стерти дані міг би кожен, хто тримає пристрій.
+            Ok(ToCore::StartOver) if self.screen == Screen::Lock && self.dead && free => {
+                self.dead = false;
+                self.step(Event::StartOver)
+            }
+            Ok(ToCore::LogOut) if matches!(self.stage, Stage::Account(_)) => {
+                self.typed(Order::LogOut);
+                Ok(())
+            }
+            Ok(
+                ToCore::Phone(_)
+                | ToCore::Qr
+                | ToCore::Code(_)
+                | ToCore::CloudPassword(_)
+                | ToCore::Resend
+                | ToCore::Back,
+            ) if !matches!(self.stage, Stage::Login(_)) => Ok(()),
+            Ok(ToCore::Phone(phone)) => {
+                self.typed(Order::Login(Input::Phone(phone.to_owned())));
+                Ok(())
+            }
+            Ok(ToCore::Qr) => {
+                self.typed(Order::Login(Input::Qr));
+                Ok(())
+            }
+            Ok(ToCore::Code(code)) => {
+                self.typed(Order::Login(Input::Code(code.to_owned())));
+                Ok(())
+            }
+            Ok(ToCore::CloudPassword(password)) => {
+                let place = self.keys.buf(password.len()).and_then(|mut place| {
+                    place.extend_from_slice(password.as_bytes())?;
+                    Ok(place)
+                });
+                let Ok(place) = place else {
+                    let why = LoginRefusal::Failed;
+                    return self.tell(&ToUi::LoginRefused { why, wait: 0 });
+                };
+                self.typed(Order::Login(Input::Password(place)));
+                Ok(())
+            }
+            Ok(ToCore::Resend) => {
+                self.typed(Order::Login(Input::Resend));
+                Ok(())
+            }
+            Ok(ToCore::Back) => {
+                self.typed(Order::Login(Input::Back));
+                Ok(())
+            }
             Ok(ToCore::SetLock(prefs)) if self.screen == Screen::Session => {
                 let Some(wanted) = settings(prefs) else {
                     return self.ui_lost();
@@ -580,6 +868,15 @@ impl Daemon {
         }
     }
 
+    /// Введене під час входу. Більше за [`TYPED_MAX`] без відповіді не береться: зламаний UI
+    /// засипав би сервер запитами від імені людини.
+    fn typed(&mut self, order: Order) {
+        if self.typed < TYPED_MAX {
+            self.typed = self.typed.saturating_add(1);
+            self.net.order(order);
+        }
+    }
+
     /// Каже новому процесу, який він екран.
     fn greet(&mut self) -> Result<(), Fatal> {
         if let Some(ui) = &mut self.ui {
@@ -590,6 +887,7 @@ impl Daemon {
             (Screen::Setup, _) => ToUi::Setup {
                 min_chars: u32::try_from(MIN_CHARS_WITHOUT_PEPPER).unwrap_or(u32::MAX),
                 suggested: suggested_gib(self.free, min_gib()).unwrap_or(0),
+                header_left: self.left.is_some(),
                 sizes: self.sizes(),
             },
             (Screen::Session, Some(session)) => ToUi::Session {
@@ -600,9 +898,19 @@ impl Daemon {
             },
             _ => ToUi::Locked {
                 wait_ms: self.wait_ms(),
+                dead: self.dead,
+                not_erased: self.left.is_some(),
             },
         };
         self.tell(&first)?;
+        if self.screen == Screen::Session {
+            self.tell(&ToUi::Link(self.link))?;
+            match &self.stage {
+                Stage::Unknown => {}
+                Stage::Login(step) => self.tell(&ToUi::Login(step.clone()))?,
+                Stage::Account(name) => self.tell(&ToUi::Account(name.clone()))?,
+            }
+        }
         #[cfg(feature = "dev")]
         if self.screen == Screen::Session
             && let Some(note) = self.session.as_mut().map(|s| std::mem::take(&mut s.note))
@@ -617,6 +925,7 @@ impl Daemon {
         Status {
             lock_unseen: !self.watch.sees_lock(),
             sleep_unheld: !self.watch.holds_sleep(),
+            keeps_old: self.session.as_ref().is_some_and(|s| s.keeps_old),
             ..self.told
         }
     }

@@ -7,7 +7,9 @@ import 'package:material_ui/material_ui.dart';
 import 'core/core_client.dart';
 import 'dev/note_panel.dart';
 import 'l10n/generated/app_localizations.dart';
+import 'screens/account_panel.dart';
 import 'screens/lock_view.dart';
+import 'screens/login_panel.dart';
 import 'screens/session_view.dart';
 import 'screens/setup_view.dart';
 
@@ -34,6 +36,13 @@ class _KilogramAppState extends State<KilogramApp> {
   LockPrefs? _lock;
   Set<SecurityWarning> _warnings = const <SecurityWarning>{};
   String _note = '';
+  LinkState _link = LinkState.off;
+  LoginStep? _login;
+  LoginRefused? _loginFailure;
+  String? _account;
+
+  /// Крок входу чи вихід надіслано, відповіді ще немає.
+  bool _loginBusy = false;
 
   /// Зміну налаштувань надіслано, відповіді ще немає.
   bool _savingLock = false;
@@ -116,6 +125,11 @@ class _KilogramAppState extends State<KilogramApp> {
     _warnings = const <SecurityWarning>{};
     _note = '';
     _savingLock = false;
+    _link = LinkState.off;
+    _login = null;
+    _loginFailure = null;
+    _account = null;
+    _loginBusy = false;
   }
 
   void _apply(CoreEvent event) {
@@ -140,6 +154,21 @@ class _KilogramAppState extends State<KilogramApp> {
         _savingLock = false;
       case WarningsChanged():
         _warnings = event.warnings;
+      case LinkChanged():
+        _link = event.link;
+      case LoginStep():
+        _login = event;
+        _loginFailure = null;
+        _account = null;
+        _loginBusy = false;
+      case LoginRefused():
+        _loginFailure = event;
+        _loginBusy = false;
+      case AccountChanged():
+        _account = event.name;
+        _login = null;
+        _loginFailure = null;
+        _loginBusy = false;
       case NoteChanged():
         _note = event.text;
     }
@@ -168,6 +197,46 @@ class _KilogramAppState extends State<KilogramApp> {
     widget.core.setLockPrefs(prefs);
   }
 
+  /// Команда входу; [send] — вона сама.
+  void _sendLogin(VoidCallback send) {
+    setState(() => _loginBusy = true);
+    send();
+  }
+
+  Widget _telegram() {
+    final CoreClient core = widget.core;
+    final LoginStep? login = _login;
+    if (_account case final String name) {
+      return AccountPanel(
+        name: name,
+        link: _link,
+        failure: _loginFailure,
+        busy: _loginBusy,
+        onLogOut: () => _sendLogin(core.logOut),
+      );
+    }
+    if (login == null) {
+      return const LinearProgressIndicator();
+    }
+    return LoginPanel(
+      // Новий крок починає з порожніх полів, а новий QR-код чи повтор того самого — ні.
+      key: ValueKey<Type>(login.runtimeType),
+      step: login,
+      failure: _loginFailure,
+      busy: _loginBusy,
+      commands: LoginCommands(
+        phone: (String phone) => _sendLogin(() => core.loginWithPhone(phone)),
+        qr: () => _sendLogin(core.loginWithQr),
+        code: (String code) => _sendLogin(() => core.loginCode(code)),
+        password: (String password) =>
+            _sendLogin(() => core.loginPassword(password)),
+        resend: () => _sendLogin(core.loginResend),
+        back: () => _sendLogin(core.loginBack),
+      ),
+      onActive: core.userActive,
+    );
+  }
+
   // Ключ — подія ядра: новий екран того самого виду починає з порожніх полів.
   Widget _home() {
     final CoreScreen? screen = _screen;
@@ -186,6 +255,7 @@ class _KilogramAppState extends State<KilogramApp> {
         screen: screen,
         failure: _unlockFailure,
         onUnlock: (String password) => widget.core.unlock(password: password),
+        onStartOver: widget.core.startOver,
       ),
       SessionScreen() => SessionView(
         key: ObjectKey(screen),
@@ -197,6 +267,7 @@ class _KilogramAppState extends State<KilogramApp> {
         warnings: _warnings,
         // Поки ядро не відповіло, наступна зміна пішла б від старих значень.
         onLockPrefs: _savingLock ? null : _setLockPrefs,
+        telegram: _telegram(),
         dev: kReleaseMode
             ? null
             : NotePanel(note: _note, onSave: widget.core.putNote),

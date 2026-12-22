@@ -105,6 +105,7 @@ class _SetupViewState extends State<SetupView> {
     return ScreenBody(
       children: <Widget>[
         ScreenTitle(l10n.setupTitle),
+        if (widget.screen.headerLeft) ErrorNote(l10n.setupHeaderLeft),
         Text(l10n.setupIntro, textAlign: TextAlign.center),
         PasswordField(
           controller: _password,

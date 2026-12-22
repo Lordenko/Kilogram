@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use kg_crypto::{KEY_LEN, Namespace, randomize_slot};
+use kg_crypto::{KEY_LEN, Namespace, PREFIX_LEN, randomize_slot};
 use kg_store::{ContainerError, StoreError};
 
 use super::*;
@@ -176,10 +176,39 @@ fn strange_records_do_not_open() {
     randomize_slot(&mut header, SlotIndex::new(0).unwrap(), &mut Rng(5)).unwrap();
     host.world().header = Some(header.to_vec());
     assert_eq!(unlock(&mut v, MAIN).unwrap_err(), WRONG);
-    host.world().header = Some(vec![0; HEADER_LEN]);
+    host.world().header = Some(vec![2; HEADER_LEN]);
     assert_eq!(unlock(&mut v, MAIN).unwrap_err(), VaultError::Newer);
-    host.world().header = Some(vec![0; 10]);
-    assert_eq!(unlock(&mut v, MAIN).unwrap_err(), VaultError::Damaged);
+    for broken in [vec![0; 10], vec![0; HEADER_LEN]] {
+        host.world().header = Some(broken);
+        assert_eq!(unlock(&mut v, MAIN).unwrap_err(), VaultError::Damaged);
+    }
+}
+
+/// Стерти без пароля можна лише те, чого вже ніхто не відкриє (`AUDIT.md` D43).
+#[test]
+fn only_an_unreadable_header_is_dead() {
+    let host = TestHost::new(17);
+    let v = vault(&host);
+    assert!(!v.is_dead(), "no vault");
+    drop(create(&host));
+    let good = host.world().header.clone().unwrap();
+    let mut no_slots = good.clone();
+    no_slots[PREFIX_LEN..].fill(7);
+    for (header, dead, what) in [
+        (good.clone(), false, "as created"),
+        // Пароль нічого не відкриє, але це видно лише з паролем.
+        (no_slots, false, "without slots"),
+        (vec![2; HEADER_LEN], false, "newer"),
+        (vec![0; HEADER_LEN], true, "wiped"),
+        (good[..HEADER_LEN - 1].to_vec(), true, "cut"),
+        (Vec::new(), true, "empty"),
+    ] {
+        host.world().header = Some(header);
+        assert_eq!(v.is_dead(), dead, "{what}");
+    }
+    // Збій диска минає, а стертого не повернути.
+    host.world().unreadable = Some(SmallFile::Header);
+    assert!(!v.is_dead(), "a failing disk");
 }
 
 #[test]
@@ -318,13 +347,13 @@ fn lost_erasure_setting_is_reported() {
     open.lock().unwrap();
     let file = host.world().attempts.clone();
 
-    host.world().attempts_unreadable = true;
+    host.world().unreadable = Some(SmallFile::Attempts);
     let mut v = vault(&host);
     assert!(v.erase_after_lost());
     host.pass(30);
     assert_eq!(unlock(&mut v, OTHER).unwrap_err(), WRONG);
     assert_eq!(host.world().attempts, file);
-    host.world().attempts_unreadable = false;
+    host.world().unreadable = None;
     host.pass(900);
     // Невдача, порахована без файла, не зникла, а чотири умовні стирання не наблизили.
     assert_eq!(unlock(&mut v, OTHER).unwrap_err(), WRONG);
@@ -401,6 +430,36 @@ fn plugin_spaces() {
     let mut open = unlock(&mut vault(&host), MAIN).unwrap();
     let left = ids(&mut open);
     assert_eq!(Namespace::new(KeyKind::PLUGIN, left[0]), Some(second));
+}
+
+/// Вихід з акаунта — криптографічне стирання: ключа його простору немає ні в keyring, ні в базі.
+#[test]
+fn account_spaces_come_and_go() {
+    let host = TestHost::new(18);
+    let mut open = create(&host);
+    let mut rng = Rng(2);
+    open.add_plugin_space(&mut rng).unwrap();
+    assert_eq!(open.account_spaces().unwrap(), []);
+    let account = open.add_account_space(&mut rng).unwrap();
+    assert_eq!(account.kind(), KeyKind::AUTH);
+    {
+        let (db, keys) = open.parts().unwrap();
+        let store = db.namespace(account, &keys).unwrap();
+        store.put(b"key", b"value", &mut Rng(3)).unwrap();
+    }
+    open.lock().unwrap();
+    let mut open = unlock(&mut vault(&host), MAIN).unwrap();
+    assert_eq!(open.account_spaces().unwrap(), [account]);
+    open.remove_account_space(account.id()).unwrap();
+    assert_eq!(open.account_spaces().unwrap(), []);
+    assert!(
+        open.database()
+            .namespace_ids(KeyKind::AUTH)
+            .unwrap()
+            .is_empty()
+    );
+    let (_, keys) = open.parts().unwrap();
+    assert_eq!(keys.ids(KeyKind::PLUGIN).count(), 1);
 }
 
 #[test]

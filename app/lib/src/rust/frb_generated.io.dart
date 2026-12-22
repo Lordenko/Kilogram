@@ -34,10 +34,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  LinkState dco_decode_box_autoadd_link_state(dynamic raw);
+
+  @protected
   LockInfo dco_decode_box_autoadd_lock_info(dynamic raw);
 
   @protected
   LockSettingsInfo dco_decode_box_autoadd_lock_settings_info(dynamic raw);
+
+  @protected
+  LoginInfo dco_decode_box_autoadd_login_info(dynamic raw);
+
+  @protected
+  LoginRefusedInfo dco_decode_box_autoadd_login_refused_info(dynamic raw);
 
   @protected
   ProgressInfo dco_decode_box_autoadd_progress_info(dynamic raw);
@@ -52,13 +61,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo dco_decode_box_autoadd_setup_info(dynamic raw);
 
   @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
   WarningsInfo dco_decode_box_autoadd_warnings_info(dynamic raw);
+
+  @protected
+  CodeVia dco_decode_code_via(dynamic raw);
 
   @protected
   FromCore dco_decode_from_core(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
+
+  @protected
+  LinkState dco_decode_link_state(dynamic raw);
 
   @protected
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
@@ -73,13 +91,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LockSettingsInfo dco_decode_lock_settings_info(dynamic raw);
 
   @protected
+  LoginInfo dco_decode_login_info(dynamic raw);
+
+  @protected
+  LoginRefusedInfo dco_decode_login_refused_info(dynamic raw);
+
+  @protected
+  LoginRefusedWhy dco_decode_login_refused_why(dynamic raw);
+
+  @protected
+  LoginStepKind dco_decode_login_step_kind(dynamic raw);
+
+  @protected
   String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  LinkState? dco_decode_opt_box_autoadd_link_state(dynamic raw);
 
   @protected
   LockInfo? dco_decode_opt_box_autoadd_lock_info(dynamic raw);
 
   @protected
   LockSettingsInfo? dco_decode_opt_box_autoadd_lock_settings_info(dynamic raw);
+
+  @protected
+  LoginInfo? dco_decode_opt_box_autoadd_login_info(dynamic raw);
+
+  @protected
+  LoginRefusedInfo? dco_decode_opt_box_autoadd_login_refused_info(dynamic raw);
 
   @protected
   ProgressInfo? dco_decode_opt_box_autoadd_progress_info(dynamic raw);
@@ -92,6 +131,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SetupInfo? dco_decode_opt_box_autoadd_setup_info(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
   WarningsInfo? dco_decode_opt_box_autoadd_warnings_info(dynamic raw);
@@ -138,10 +180,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  LinkState sse_decode_box_autoadd_link_state(SseDeserializer deserializer);
+
+  @protected
   LockInfo sse_decode_box_autoadd_lock_info(SseDeserializer deserializer);
 
   @protected
   LockSettingsInfo sse_decode_box_autoadd_lock_settings_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LoginInfo sse_decode_box_autoadd_login_info(SseDeserializer deserializer);
+
+  @protected
+  LoginRefusedInfo sse_decode_box_autoadd_login_refused_info(
     SseDeserializer deserializer,
   );
 
@@ -160,15 +213,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo sse_decode_box_autoadd_setup_info(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
   WarningsInfo sse_decode_box_autoadd_warnings_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  CodeVia sse_decode_code_via(SseDeserializer deserializer);
 
   @protected
   FromCore sse_decode_from_core(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
+
+  @protected
+  LinkState sse_decode_link_state(SseDeserializer deserializer);
 
   @protected
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
@@ -183,13 +245,40 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LockSettingsInfo sse_decode_lock_settings_info(SseDeserializer deserializer);
 
   @protected
+  LoginInfo sse_decode_login_info(SseDeserializer deserializer);
+
+  @protected
+  LoginRefusedInfo sse_decode_login_refused_info(SseDeserializer deserializer);
+
+  @protected
+  LoginRefusedWhy sse_decode_login_refused_why(SseDeserializer deserializer);
+
+  @protected
+  LoginStepKind sse_decode_login_step_kind(SseDeserializer deserializer);
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  LinkState? sse_decode_opt_box_autoadd_link_state(
+    SseDeserializer deserializer,
+  );
 
   @protected
   LockInfo? sse_decode_opt_box_autoadd_lock_info(SseDeserializer deserializer);
 
   @protected
   LockSettingsInfo? sse_decode_opt_box_autoadd_lock_settings_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LoginInfo? sse_decode_opt_box_autoadd_login_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LoginRefusedInfo? sse_decode_opt_box_autoadd_login_refused_info(
     SseDeserializer deserializer,
   );
 
@@ -212,6 +301,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo? sse_decode_opt_box_autoadd_setup_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   WarningsInfo? sse_decode_opt_box_autoadd_warnings_info(
@@ -264,6 +356,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_link_state(
+    LinkState self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_lock_info(
     LockInfo self,
     SseSerializer serializer,
@@ -272,6 +370,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_lock_settings_info(
     LockSettingsInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_login_info(
+    LoginInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_login_refused_info(
+    LoginRefusedInfo self,
     SseSerializer serializer,
   );
 
@@ -300,16 +410,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_warnings_info(
     WarningsInfo self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_code_via(CodeVia self, SseSerializer serializer);
+
+  @protected
   void sse_encode_from_core(FromCore self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_link_state(LinkState self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_prim_u_32_strict(
@@ -333,7 +452,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_login_info(LoginInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_login_refused_info(
+    LoginRefusedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_login_refused_why(
+    LoginRefusedWhy self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_login_step_kind(LoginStepKind self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_link_state(
+    LinkState? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_lock_info(
@@ -344,6 +487,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_lock_settings_info(
     LockSettingsInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_login_info(
+    LoginInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_login_refused_info(
+    LoginRefusedInfo? self,
     SseSerializer serializer,
   );
 
@@ -370,6 +525,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SetupInfo? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_warnings_info(

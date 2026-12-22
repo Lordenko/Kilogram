@@ -7,13 +7,17 @@ use std::time::Duration;
 
 use kg_crypto::{Argon2Params, CryptoError, DESKTOP_TARGET, OsEntropy, calibrate, wipe_call_stack};
 use kg_ipc::Refusal;
+use kg_platform_linux::{DataDir, Overwrite};
+use kg_secmem::Arena;
 use kg_store::{ContainerError, DeviceError, FileDevice, StoreError};
 use kg_vault::{
     Checked, Found, HostError, LinuxHost, LockSettings, NewPassword, Opened, Password,
-    PasswordError, Unlocked, Vault, VaultError,
+    PasswordError, ServerActions, Unlocked, Vault, VaultError,
 };
 
+use crate::account;
 use crate::mailbox::{Inbox, Outbox, mailbox};
+use crate::net::Account;
 use crate::process::Fatal;
 
 /// Що зробити. Нове завдання потік бере, лише закінчивши попереднє.
@@ -32,6 +36,9 @@ pub(crate) enum Task {
     SetLock(LockSettings),
     /// Власник побачив кількість невдалих спроб.
     FailuresSeen,
+    SaveAccount(Account),
+    /// Номер простору акаунта.
+    RemoveAccount(u32),
     #[cfg(feature = "dev")]
     PutNote(String),
 }
@@ -41,6 +48,12 @@ pub(crate) struct Welcome {
     pub(crate) settings: LockSettings,
     pub(crate) failed_before: u32,
     pub(crate) erase_after_lost: bool,
+    /// Акаунт і його простір.
+    pub(crate) account: Option<(u32, Account)>,
+    /// Старі копії змінених файлів лишаються на диску (`AUDIT.md` D62).
+    pub(crate) keeps_old: bool,
+    /// Що примус просить зробити на серверах. Ні в журнал, ні в UI (`AUDIT.md` S20).
+    pub(crate) server: ServerActions,
     #[cfg(feature = "dev")]
     pub(crate) note: String,
 }
@@ -60,6 +73,7 @@ pub(crate) enum Report {
     OpenFailed(VaultError),
     Gone {
         erase_failed: bool,
+        server: ServerActions,
     },
     /// Створення не вдалось, а сховище на диску є: починати спочатку.
     Stale,
@@ -67,7 +81,13 @@ pub(crate) enum Report {
     Settings(Option<LockSettings>),
     Closed,
     StillOpen,
-    Erased(bool),
+    /// Стерто; `header_left` — старий заголовок міг лишитись на диску.
+    Erased {
+        header_left: bool,
+    },
+    NotErased,
+    /// Простір нового акаунта і його ім'я; `None` — не записано.
+    AccountSaved(Option<(u32, String)>),
     #[cfg(feature = "dev")]
     Note(String),
 }
@@ -79,13 +99,15 @@ pub(crate) struct Keeper {
 }
 
 impl Keeper {
-    pub(crate) fn start(vault: Vault<LinuxHost>) -> Result<Self, Fatal> {
+    /// `keys` — арена потоку мережі: ключ акаунта з бази йде одразу туди.
+    pub(crate) fn start(vault: Vault<LinuxHost>, keys: Arena) -> Result<Self, Fatal> {
         let (tasks, inbox) = mpsc::channel();
         let (outbox, reports) = mailbox()?;
         let worker = Worker {
             vault,
             checked: None,
             profile: None,
+            keys,
             reports: outbox,
         };
         std::thread::Builder::new()
@@ -121,6 +143,7 @@ struct Worker {
     profile: Option<Unlocked<FileDevice>>,
     checked: Option<Checked>,
     vault: Vault<LinuxHost>,
+    keys: Arena,
     reports: Outbox<Report>,
 }
 
@@ -140,7 +163,7 @@ impl Worker {
     fn perform(&mut self, task: Task) -> Option<Report> {
         Some(match task {
             Task::Create { password, gib } => match self.create(&password, gib) {
-                Ok(profile) => self.welcome(profile, 0),
+                Ok(profile) => self.welcome(profile, 0, ServerActions::NONE),
                 // Заголовок міг лягти на диск і з помилкою `fsync`: на екрані створення кожна
                 // наступна спроба лише повторювала б «уже є».
                 Err(_) if !matches!(self.vault.exists(), Ok(false)) => Report::Stale,
@@ -159,8 +182,21 @@ impl Worker {
                 self.profile = None;
                 return None;
             }
-            // Стерто все, крім можливого залишку старого заголовка: повторювати однаково нічого.
-            Task::EraseAll => Report::Erased(self.vault.erase_all().is_ok()),
+            Task::EraseAll => match self.vault.erase_all() {
+                Ok(erased) => Report::Erased {
+                    header_left: !erased.header_wiped,
+                },
+                Err(_) => Report::NotErased,
+            },
+            Task::SaveAccount(new) => {
+                let profile = self.profile.as_mut();
+                let space = profile.and_then(|profile| account::save(profile, &new));
+                Report::AccountSaved(space.map(|space| (space, new.name)))
+            }
+            Task::RemoveAccount(space) => {
+                account::remove(self.profile.as_mut()?, space);
+                return None;
+            }
             // Відповідь — завжди: без неї головний потік не візьме від UI наступного завдання.
             Task::SetLock(settings) => {
                 let saved = self.profile.as_mut().is_some_and(|profile| {
@@ -202,23 +238,40 @@ impl Worker {
             return Report::OpenFailed(VaultError::Damaged);
         };
         match self.vault.open(checked) {
-            // Серверні дії примусу (`Opened::server`) виконає фаза 2: мережі ще немає.
             Ok(Opened {
                 profile: Some(profile),
                 failed_before,
+                server,
                 ..
-            }) => self.welcome(profile, failed_before),
-            Ok(Opened { erase_failed, .. }) => Report::Gone { erase_failed },
+            }) => self.welcome(profile, failed_before, server),
+            Ok(Opened {
+                erase_failed,
+                server,
+                ..
+            }) => Report::Gone {
+                erase_failed,
+                server,
+            },
             Err(e) => Report::OpenFailed(e),
         }
     }
 
-    fn welcome(&mut self, profile: Unlocked<FileDevice>, failed_before: u32) -> Report {
+    fn welcome(
+        &mut self,
+        profile: Unlocked<FileDevice>,
+        failed_before: u32,
+        server: ServerActions,
+    ) -> Report {
+        let file = self.vault.host().dir().open_container().ok().flatten();
+        let overwrite = file.and_then(|file| DataDir::container_overwrite(&file).ok());
         let profile = self.profile.insert(profile);
         Report::Opened(Welcome {
             settings: profile.lock_settings().unwrap_or(LockSettings::DOUBT),
             failed_before,
             erase_after_lost: self.vault.erase_after_lost(),
+            account: account::load(profile, &self.keys),
+            keeps_old: overwrite != Some(Overwrite::InPlace),
+            server,
             #[cfg(feature = "dev")]
             note: note::get(profile),
         })

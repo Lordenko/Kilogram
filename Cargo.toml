@@ -77,6 +77,8 @@ sha1 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 tokio = { version = "=1.54.1", default-features = false, features = ["io-util", "sync", "time", "net", "macros", "rt"] }
 # У релізі журнал бібліотек вимкнено статично (інваріант 8). Фіч `log` і `log-always` не вмикати:
 # це стереже deny.toml.
+# QR-код входу (kg-core; вердикт dep-auditor 22/12/2026): без залежностей, без unsafe.
+qrcodegen = "=1.8.0"
 tracing = { version = "=0.1.41", default-features = false, features = ["release_max_level_off"] }
 
 # Крейт вмикає їх рядком `[lints] workspace = true` (це перевіряє scripts/check-agent-docs.py).

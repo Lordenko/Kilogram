@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:ui' show AppExitResponse, FrameTiming;
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -43,6 +44,30 @@ class _Core extends FakeCoreClient {
     'set ${prefs.strict} ${prefs.panicErases} ${prefs.onBlur} '
     '${prefs.idleMinutes}',
   );
+
+  @override
+  void startOver() => commands.add('start over');
+
+  @override
+  void loginWithPhone(String phone) => commands.add('phone $phone');
+
+  @override
+  void loginWithQr() => commands.add('qr');
+
+  @override
+  void loginCode(String code) => commands.add('code $code');
+
+  @override
+  void loginPassword(String password) => commands.add('cloud $password');
+
+  @override
+  void loginResend() => commands.add('resend');
+
+  @override
+  void loginBack() => commands.add('back');
+
+  @override
+  void logOut() => commands.add('log out');
 
   @override
   void userActive() => activity++;
@@ -126,7 +151,7 @@ void main() {
         expect(find.byType(TextField), findsNothing);
 
         await _emit(tester, core, const SessionScreen());
-        expect(find.text(l10n.sessionEmpty), findsOneWidget);
+        expect(find.text(l10n.sessionLock), findsOneWidget);
       });
 
       for (final (SetupFailure reason, String text) in <(SetupFailure, String)>[
@@ -282,7 +307,7 @@ void main() {
         expect(on(l10n.lockStrict), isFalse);
 
         await _tap(tester, find.text(l10n.actionBack));
-        expect(find.text(l10n.sessionEmpty), findsOneWidget);
+        expect(find.text(l10n.sessionLock), findsOneWidget);
       });
 
       testWidgets('erasing on panic needs a second consent', (
@@ -335,12 +360,194 @@ void main() {
           l10n.warningWeakerSandbox,
           l10n.warningLockUnseen,
           l10n.warningSleepUnheld,
+          l10n.warningKeepsOld,
           l10n.warningEraseAfterLost,
         };
         expect(texts, hasLength(SecurityWarning.values.length + 1));
         for (final String text in texts) {
           expect(find.text(text), findsOneWidget);
         }
+      });
+
+      testWidgets('login by phone, code and cloud password', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _show(
+          tester,
+          const SessionScreen(),
+          locale: locale,
+        );
+        await _emit(tester, core, const LoginPhone());
+        // Умови Telegram API: на вступі сказано, що застосунок неофіційний.
+        expect(find.text(l10n.loginIntro), findsOneWidget);
+        expect(_enabled(tester), isFalse);
+        await tester.enterText(_field(0), '+380 00');
+        await tester.pump();
+        expect(core.activity, greaterThan(0));
+        await _tap(tester, _button);
+        expect(core.commands, <String>['phone +380 00']);
+        expect(_enabled(tester), isFalse, reason: 'no answer yet');
+
+        await _emit(tester, core, const LoginPhone());
+        await _emit(
+          tester,
+          core,
+          const LoginRefused(LoginFailure.tooMany, wait: Duration(hours: 2)),
+        );
+        expect(find.text(l10n.lockWait('2:00:00')), findsOneWidget);
+        expect(_enabled(tester), isFalse);
+        core.commands.clear();
+
+        await _emit(
+          tester,
+          core,
+          const LoginCode(via: CodeVia.app, resendAfter: Duration(minutes: 1)),
+        );
+        expect(find.text(l10n.loginCodeApp), findsOneWidget);
+        expect(find.text('+380 00'), findsNothing);
+        await _tap(tester, find.text(l10n.loginResendIn('1:00')));
+        expect(core.commands, isEmpty);
+        await tester.enterText(_field(0), '12345');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pump();
+        expect(core.commands, <String>['code 12345']);
+        await _emit(tester, core, const LoginRefused(LoginFailure.code));
+        expect(find.text(l10n.loginFailedCode), findsOneWidget);
+        expect(find.text('12345'), findsNothing);
+
+        await _emit(tester, core, const LoginCode(via: CodeVia.sms));
+        expect(find.text(l10n.loginCodeSms), findsOneWidget);
+        expect(find.text(l10n.loginResend), findsNothing);
+
+        await _emit(tester, core, const LoginPassword(hint: 'кіт'));
+        expect(find.text(l10n.loginPasswordHint('кіт')), findsOneWidget);
+        expect(tester.widget<TextField>(_field(0)).obscureText, isTrue);
+        await tester.enterText(_field(0), _password);
+        await tester.pump();
+        core.commands.clear();
+        await _tap(tester, _button);
+        expect(core.commands, <String>['cloud $_password']);
+        expect(find.text(_password), findsNothing);
+        // Поки сервер думає, можна передумати.
+        await _tap(tester, find.text(l10n.actionBack));
+        expect(core.commands.last, 'back');
+
+        await _emit(tester, core, const AccountChanged('Оля'));
+        await _emit(tester, core, const LinkChanged(LinkState.online));
+        expect(find.text('Оля'), findsOneWidget);
+        expect(find.text(l10n.linkOnline), findsOneWidget);
+      });
+
+      testWidgets('login by a QR code', (WidgetTester tester) async {
+        final _Core core = await _show(
+          tester,
+          const SessionScreen(),
+          locale: locale,
+        );
+        await _emit(tester, core, const LoginPhone());
+        await _tap(tester, find.text(l10n.loginByQr));
+        expect(core.commands, <String>['qr']);
+        await _emit(
+          tester,
+          core,
+          LoginQr(side: 21, modules: Uint8List(56)..[0] = 0xFF),
+        );
+        expect(find.bySemanticsLabel(l10n.loginQrLabel), findsOneWidget);
+        await _tap(tester, find.text(l10n.actionBack));
+        expect(core.commands.last, 'back');
+      });
+
+      testWidgets('logging out needs a second consent', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _show(
+          tester,
+          const SessionScreen(),
+          locale: locale,
+        );
+        await _emit(tester, core, const AccountChanged('Оля'));
+        await _tap(tester, find.text(l10n.accountLogOut));
+        expect(core.commands, isEmpty);
+        await _tap(tester, find.text(l10n.accountLogOut));
+        expect(core.commands, <String>['log out']);
+        await _emit(tester, core, const LoginRefused(LoginFailure.offline));
+        expect(find.text(l10n.loginFailedOffline), findsOneWidget);
+        expect(find.text('Оля'), findsOneWidget);
+        await _emit(tester, core, const LoginPhone());
+        expect(find.text('Оля'), findsNothing);
+      });
+
+      testWidgets('each code and each login failure has its own text', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _show(
+          tester,
+          const SessionScreen(),
+          locale: locale,
+        );
+        final List<String> where = <String>[
+          l10n.loginCodeApp,
+          l10n.loginCodeSms,
+          l10n.loginCodeCall,
+          l10n.loginCodeMissedCall(5, 'x'),
+          l10n.loginCodeEmail('x'),
+          l10n.loginCodeFragment,
+          l10n.loginCodeWords,
+        ];
+        expect(where.toSet(), hasLength(CodeVia.values.length));
+        for (final CodeVia via in CodeVia.values) {
+          await _emit(tester, core, LoginCode(via: via, digits: 5, hint: 'x'));
+          expect(find.text(where[via.index]), findsOneWidget);
+        }
+        final List<String> why = <String>[
+          l10n.loginFailedPhone,
+          l10n.loginFailedBanned,
+          l10n.loginFailedCode,
+          l10n.loginFailedCodeExpired,
+          l10n.loginFailedPassword,
+          l10n.loginFailedTooMany,
+          l10n.loginFailedNoAccount,
+          l10n.loginFailedOfficialOnly,
+          l10n.loginFailedOffline,
+          l10n.loginFailedSignedOut,
+          l10n.loginFailedNoApiId,
+          l10n.loginFailedOther,
+        ];
+        expect(why.toSet(), hasLength(LoginFailure.values.length));
+        for (final LoginFailure reason in LoginFailure.values) {
+          await _emit(tester, core, LoginRefused(reason));
+          expect(find.text(why[reason.index]), findsOneWidget);
+        }
+      });
+
+      testWidgets('only a dead vault can be thrown away, after a consent', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _show(
+          tester,
+          const LockScreen(notErased: true),
+          locale: locale,
+        );
+        expect(find.text(l10n.lockNotErased), findsOneWidget);
+        expect(find.text(l10n.lockStartOver), findsNothing);
+        await _emit(tester, core, const LockScreen(dead: true));
+        expect(find.text(l10n.lockNotErased), findsNothing);
+        await _tap(tester, find.text(l10n.lockStartOver));
+        expect(core.commands, isEmpty);
+        expect(find.text(l10n.lockStartOverConfirm), findsOneWidget);
+        await _tap(tester, find.text(l10n.lockStartOver));
+        expect(core.commands, <String>['start over']);
+        await _emit(
+          tester,
+          core,
+          const SetupScreen(
+            gibLevels: <int>[2],
+            suggestedGib: 2,
+            minPasswordChars: 12,
+            headerLeft: true,
+          ),
+        );
+        expect(find.text(l10n.setupHeaderLeft), findsOneWidget);
       });
 
       // Переповнення рядка чи стовпчика валить віджет-тест само.
@@ -364,6 +571,8 @@ void main() {
         );
         await _emit(tester, core, const LockScreen(wait: Duration(hours: 1)));
         await _emit(tester, core, const UnlockFailed(UnlockFailure.newer));
+        await _emit(tester, core, const LockScreen(dead: true));
+        await _tap(tester, find.text(l10n.lockStartOver));
         await _emit(
           tester,
           core,
@@ -373,6 +582,21 @@ void main() {
             warnings: SecurityWarning.values.toSet(),
           ),
         );
+        for (final CoreEvent event in <CoreEvent>[
+          const LoginPhone(),
+          const LoginRefused(LoginFailure.officialOnly),
+          LoginQr(side: 57, modules: Uint8List(407)),
+          LoginCode(
+            via: CodeVia.words,
+            resendAfter: const Duration(hours: 9),
+            hint: 'щ' * 60,
+          ),
+          LoginPassword(hint: 'щ' * 60),
+          AccountChanged('щ' * 60),
+        ]) {
+          await _emit(tester, core, event);
+        }
+        await _tap(tester, find.text(l10n.accountLogOut));
         await _tap(
           tester,
           find.text(l10n.securityOpen(SecurityWarning.values.length + 1)),

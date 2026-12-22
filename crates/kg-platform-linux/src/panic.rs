@@ -17,13 +17,25 @@ use crate::datadir::DataDir;
 /// # Errors
 /// Помилка ОС: `/proc/locks` не читається чи сигнал не надіслано нікому.
 pub fn send_panic() -> io::Result<bool> {
+    send(Signal::USR1)
+}
+
+/// Надсилає `SIGUSR2`: ядро, що лишилось у фоні, показує вікно. `false` — воно не працює.
+///
+/// # Errors
+/// Як [`send_panic`].
+pub fn send_show() -> io::Result<bool> {
+    send(Signal::USR2)
+}
+
+fn send(what: Signal) -> io::Result<bool> {
     let Some(lock) = DataDir::lock_file() else {
         return Ok(false);
     };
     let mut sent = false;
     let mut failed = None;
     for pid in holders(&fs::read_to_string("/proc/locks")?, lock.ino()) {
-        match signal(pid, &lock) {
+        match signal(pid, &lock, what) {
             Ok(done) => sent |= done,
             // Процес іншого користувача на іншому диску міг мати файл із тим самим номером: до
             // справжнього ядра однаково треба дійти.
@@ -37,7 +49,7 @@ pub fn send_panic() -> io::Result<bool> {
 }
 
 /// `false` — це вже не той процес чи не той файл.
-fn signal(pid: i32, lock: &fs::Metadata) -> io::Result<bool> {
+fn signal(pid: i32, lock: &fs::Metadata, what: Signal) -> io::Result<bool> {
     let Some(raw) = Pid::from_raw(pid) else {
         return Ok(false);
     };
@@ -49,7 +61,7 @@ fn signal(pid: i32, lock: &fs::Metadata) -> io::Result<bool> {
     if !still || !may_hold(pid, lock) {
         return Ok(false);
     }
-    pidfd_send_signal(&process, Signal::USR1)?;
+    pidfd_send_signal(&process, what)?;
     Ok(true)
 }
 

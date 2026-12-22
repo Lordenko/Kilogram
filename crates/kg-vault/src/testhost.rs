@@ -70,7 +70,7 @@ pub(crate) struct World {
     pub(crate) hardware_fails: bool,
     /// Видалення контейнера не вдається.
     pub(crate) fail_removal: bool,
-    pub(crate) attempts_unreadable: bool,
+    pub(crate) unreadable: Option<SmallFile>,
     pub(crate) hardware_destroyed: bool,
     seed: u64,
 }
@@ -118,7 +118,7 @@ impl TestHost {
             pepper: PepperKind::None,
             hardware_fails: false,
             fail_removal: false,
-            attempts_unreadable: false,
+            unreadable: None,
             hardware_destroyed: false,
             seed,
         })
@@ -192,7 +192,7 @@ impl Host for TestHost {
 
     fn read_small(&self, file: SmallFile, out: &mut [u8]) -> Result<bool, HostError> {
         let mut world = self.world();
-        if file == SmallFile::Attempts && world.attempts_unreadable {
+        if world.unreadable == Some(file) {
             return Err(DEAD);
         }
         let Some(bytes) = Self::file(&mut world, file) else {

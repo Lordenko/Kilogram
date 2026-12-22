@@ -59,6 +59,39 @@ class BridgeCoreClient implements CoreClient {
   }
 
   @override
+  void startOver() => rust.startOver();
+
+  @override
+  void loginWithPhone(String phone) =>
+      _loginSent(rust.loginPhone(phone: phone), LoginFailure.phone);
+
+  @override
+  void loginWithQr() => rust.loginQr();
+
+  @override
+  void loginCode(String code) =>
+      _loginSent(rust.loginCode(code: code), LoginFailure.code);
+
+  @override
+  void loginPassword(String password) =>
+      _loginSent(rust.loginPassword(password: password), LoginFailure.password);
+
+  void _loginSent(bool sent, LoginFailure tooLong) {
+    if (!sent) {
+      _events.add(LoginRefused(tooLong));
+    }
+  }
+
+  @override
+  void loginResend() => rust.loginResend();
+
+  @override
+  void loginBack() => rust.loginBack();
+
+  @override
+  void logOut() => rust.logOut();
+
+  @override
   void lock() => rust.lock();
 
   @override
@@ -101,10 +134,15 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       gibLevels: info.sizes,
       suggestedGib: info.suggested == 0 ? null : info.suggested,
       minPasswordChars: info.minChars,
+      headerLeft: info.headerLeft,
     );
   }
   if (message.lock case final rust.LockInfo info) {
-    return LockScreen(wait: Duration(milliseconds: info.waitMs));
+    return LockScreen(
+      wait: Duration(milliseconds: info.waitMs),
+      dead: info.dead,
+      notErased: info.notErased,
+    );
   }
   if (message.session case final rust.SessionInfo info) {
     return SessionScreen(
@@ -119,6 +157,25 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   }
   if (message.warnings case final rust.WarningsInfo info) {
     return WarningsChanged(_warnings(info));
+  }
+  if (message.link case final rust.LinkState link) {
+    return LinkChanged(switch (link) {
+      rust.LinkState.off => LinkState.off,
+      rust.LinkState.connecting => LinkState.connecting,
+      rust.LinkState.online => LinkState.online,
+    });
+  }
+  if (message.login case final rust.LoginInfo info) {
+    return _loginStep(info);
+  }
+  if (message.loginRefused case final rust.LoginRefusedInfo info) {
+    return LoginRefused(
+      _loginFailure(info.why),
+      wait: Duration(seconds: info.wait),
+    );
+  }
+  if (message.account case final String name) {
+    return AccountChanged(name);
   }
   if (message.progress case final rust.ProgressInfo info) {
     return SetupProgress(info.total == 0 ? 0 : info.done / info.total);
@@ -148,6 +205,45 @@ Set<SecurityWarning> _warnings(rust.WarningsInfo info) => <SecurityWarning>{
   if (info.weakerSandbox) SecurityWarning.weakerSandbox,
   if (info.lockUnseen) SecurityWarning.lockUnseen,
   if (info.sleepUnheld) SecurityWarning.sleepUnheld,
+  if (info.keepsOld) SecurityWarning.keepsOld,
+};
+
+LoginStep _loginStep(rust.LoginInfo info) => switch (info.step) {
+  rust.LoginStepKind.phone => const LoginPhone(),
+  rust.LoginStepKind.qr => LoginQr(side: info.qrSide, modules: info.qrModules),
+  rust.LoginStepKind.code => LoginCode(
+    via: switch (info.via) {
+      rust.CodeVia.app => CodeVia.app,
+      rust.CodeVia.sms => CodeVia.sms,
+      rust.CodeVia.call => CodeVia.call,
+      rust.CodeVia.missedCall => CodeVia.missedCall,
+      rust.CodeVia.email => CodeVia.email,
+      rust.CodeVia.fragment => CodeVia.fragment,
+      rust.CodeVia.words => CodeVia.words,
+    },
+    digits: info.digits,
+    resendAfter: switch (info.resendAfter) {
+      final int seconds => Duration(seconds: seconds),
+      null => null,
+    },
+    hint: info.hint,
+  ),
+  rust.LoginStepKind.password => LoginPassword(hint: info.hint),
+};
+
+LoginFailure _loginFailure(rust.LoginRefusedWhy why) => switch (why) {
+  rust.LoginRefusedWhy.phone => LoginFailure.phone,
+  rust.LoginRefusedWhy.banned => LoginFailure.banned,
+  rust.LoginRefusedWhy.code => LoginFailure.code,
+  rust.LoginRefusedWhy.codeExpired => LoginFailure.codeExpired,
+  rust.LoginRefusedWhy.password => LoginFailure.password,
+  rust.LoginRefusedWhy.tooMany => LoginFailure.tooMany,
+  rust.LoginRefusedWhy.noAccount => LoginFailure.noAccount,
+  rust.LoginRefusedWhy.officialOnly => LoginFailure.officialOnly,
+  rust.LoginRefusedWhy.offline => LoginFailure.offline,
+  rust.LoginRefusedWhy.signedOut => LoginFailure.signedOut,
+  rust.LoginRefusedWhy.noApiId => LoginFailure.noApiId,
+  rust.LoginRefusedWhy.failed => LoginFailure.other,
 };
 
 SetupFailure _setupFailure(rust.RefusedWhy why) => switch (why) {

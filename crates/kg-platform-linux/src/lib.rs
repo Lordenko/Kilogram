@@ -13,7 +13,8 @@
 //!   (інваріант 17). [`enter_child`] — перше, що робить дочірній процес на Rust; [`Sandbox`] —
 //!   чого йому не дає саме ядро ОС.
 //! - [`ScreenLockMonitor`] — блокування екрана від композитора; [`SleepWatch`] — сон за
-//!   розбіжністю годинників; [`send_panic`] — паніка ядру, що працює.
+//!   розбіжністю годинників; [`send_panic`] — паніка ядру, що працює;
+//!   [`send_show`] — показати його вікно.
 //! - [`Signals`] — сигнали завершення й паніки через дескриптор; [`reexec`] — свіжий образ того самого
 //!   процесу.
 //! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
@@ -83,7 +84,7 @@ pub use ipc::ipc_pair;
 #[cfg(target_os = "linux")]
 pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
 #[cfg(target_os = "linux")]
-pub use panic::send_panic;
+pub use panic::{send_panic, send_show};
 #[cfg(target_os = "linux")]
 pub use sandbox::{FULL_SANDBOX_ABI, Sandbox, landlock_abi, wayland_socket};
 #[cfg(target_os = "linux")]
