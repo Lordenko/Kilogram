@@ -16,7 +16,7 @@ use kg_secmem::{Arena, Backing, SecMemError};
 use kg_vault::{ARENA_CAPACITY, Leftover, LinuxHost, Vault};
 
 use crate::daemon::{Daemon, End, Start};
-use crate::net;
+use crate::{dialog, net};
 
 /// Арена: операції сховища й тіла кадрів із паролем.
 const ARENA: usize = ARENA_CAPACITY + 32 * 1024;
@@ -86,6 +86,10 @@ pub fn run() -> ExitCode {
         // Незнайоме — помилка, а не звичайний запуск: описка в `bind` паніки мусить бути видна.
         if argument == "--panic" && arguments.next().is_none() {
             return panic_now();
+        }
+        // Не для людини, тож і в підказці його немає.
+        if argument == dialog::ARGUMENT && arguments.next().is_none() {
+            return dialog::serve();
         }
         let _ = writeln!(std::io::stderr(), "usage: kilogram [--panic]");
         return ExitCode::from(2);
@@ -230,7 +234,20 @@ pub(crate) mod dev {
     /// Порт підставного сервера на петлі замість Telegram: `kilogram-fake-telegram`.
     pub(crate) const SERVER: &str = "KG_DEV_SERVER";
 
-    pub(crate) const VARIABLES: [&str; 8] = [DUMPABLE, UI, STUB, FAST, BUS, HASTE, TEST_DC, SERVER];
+    /// Сокет шини з підставним порталом замість сесійної.
+    pub(crate) const SESSION_BUS: &str = "KG_DEV_SESSION_BUS";
+
+    pub(crate) const VARIABLES: [&str; 9] = [
+        DUMPABLE,
+        UI,
+        STUB,
+        FAST,
+        BUS,
+        HASTE,
+        TEST_DC,
+        SERVER,
+        SESSION_BUS,
+    ];
 }
 
 #[cfg(test)]
