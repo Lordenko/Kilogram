@@ -748,6 +748,33 @@ void main() {
     expect(core.blurs, 2);
   });
 
+  // Після системного діалогу файлів ядро чекає на це п'ять секунд, а далі блокує.
+  testWidgets('coming back to the window counts as an action', (
+    WidgetTester tester,
+  ) async {
+    void state(AppLifecycleState state) =>
+        tester.binding.handleAppLifecycleStateChanged(state);
+    addTearDown(() => state(AppLifecycleState.resumed));
+    state(AppLifecycleState.resumed);
+    final _Core core = await _show(tester, const SessionScreen());
+    expect(core.activity, 0);
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 550)),
+    );
+    state(AppLifecycleState.inactive);
+    state(AppLifecycleState.hidden);
+    expect((core.blurs, core.activity), (1, 0));
+    state(AppLifecycleState.inactive);
+    expect(core.activity, 0, reason: 'still somewhere else');
+    state(AppLifecycleState.resumed);
+    expect((core.blurs, core.activity), (1, 1));
+
+    await _emit(tester, core, const LockScreen());
+    state(AppLifecycleState.inactive);
+    state(AppLifecycleState.resumed);
+    expect(core.activity, 1, reason: 'nothing is open');
+  });
+
   testWidgets('a session that never gets focus counts as left', (
     WidgetTester tester,
   ) async {
