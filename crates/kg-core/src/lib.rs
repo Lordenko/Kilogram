@@ -9,6 +9,7 @@
 //! - `dialog` — вибір файла людиною: окремий процес без ключів, що просить портал.
 //! - `keeper` — потік сховища: Argon2id, контейнер, база.
 //! - `net` — потік мережі: вхід у Telegram і з'єднання, зокрема заблокованого ядра.
+//! - `outside` — потік файлів людини: читає вибране, пише збережене.
 //! - `ui` — UI-процес і канал до нього.
 #![forbid(unsafe_code)]
 #![deny(
@@ -37,6 +38,12 @@ mod keeper;
 mod mailbox;
 #[cfg(target_os = "linux")]
 mod net;
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "головний потік ще не під'єднано")
+)]
+mod outside;
 #[cfg(target_os = "linux")]
 mod process;
 #[cfg(target_os = "linux")]

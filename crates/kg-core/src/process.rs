@@ -47,6 +47,8 @@ pub(crate) enum Fatal {
     Keeper,
     /// Потік мережі зник.
     Net,
+    /// Потік файлів людини зник.
+    Outside,
     /// Помилка ОС; код `errno`.
     Os(i32),
 }
@@ -62,6 +64,7 @@ impl fmt::Display for Fatal {
             Self::UiBuild => f.write_str("the UI process is from another build"),
             Self::Keeper => f.write_str("the vault thread stopped"),
             Self::Net => f.write_str("the network thread stopped"),
+            Self::Outside => f.write_str("the file thread stopped"),
             Self::Os(code) => write!(f, "system error (errno {code})"),
         }
     }
