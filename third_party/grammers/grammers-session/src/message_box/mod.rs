@@ -38,7 +38,6 @@ mod defs;
 mod tests;
 
 use std::cmp::Ordering;
-use std::time::Duration;
 #[cfg(not(test))]
 use std::time::Instant;
 
@@ -93,10 +92,14 @@ impl From<PtsInfo> for MessageBox {
 }
 
 impl LiveEntry {
-    fn effective_deadline(&self) -> Instant {
-        match &self.possible_gap {
-            Some(gap) => gap.deadline.min(self.deadline),
-            None => self.deadline,
+    /// `None` — чекати нема на що. 15 хвилин тиші — про загальну скриньку: який канал відстав,
+    /// сервер каже сам (`updateChannelTooLong` у її різниці), а питати про кожен він просить не
+    /// робити (<https://core.telegram.org/api/updates>).
+    fn effective_deadline(&self) -> Option<Instant> {
+        let gap = self.possible_gap.as_ref().map(|gap| gap.deadline);
+        match self.key {
+            Key::Channel(_) if !self.behind => gap,
+            _ => Some(gap.map_or(self.deadline, |gap| gap.min(self.deadline))),
         }
     }
 }
@@ -129,6 +132,7 @@ impl MessageBoxes {
                 pts: state.pts,
                 deadline,
                 possible_gap: None,
+                behind: false,
             });
         }
         if state.qts != NO_PTS {
@@ -137,6 +141,7 @@ impl MessageBoxes {
                 pts: state.qts,
                 deadline,
                 possible_gap: None,
+                behind: false,
             });
         }
         entries.extend(state.channels.iter().map(|c| LiveEntry {
@@ -144,10 +149,17 @@ impl MessageBoxes {
             pts: c.pts,
             deadline,
             possible_gap: None,
+            behind: c.behind,
         }));
         entries.sort_by_key(|entry| entry.key);
 
-        getting_diff_for.extend(entries.iter().map(|entry| entry.key));
+        // З каналів — лише ті, про які вже сказано: решту назве різниця загальної скриньки.
+        getting_diff_for.extend(
+            entries
+                .iter()
+                .filter(|entry| entry.behind || !matches!(entry.key, Key::Channel(_)))
+                .map(|entry| entry.key),
+        );
 
         Self {
             entries,
@@ -205,6 +217,7 @@ impl MessageBoxes {
                 pts,
                 deadline: next_updates_deadline(),
                 possible_gap: None,
+                behind: false,
             });
         }
     }
@@ -229,7 +242,13 @@ impl MessageBoxes {
                 .entries
                 .iter()
                 .filter_map(|entry| match entry.key {
-                    Key::Channel(id) => Some(ChannelState { id, pts: entry.pts }),
+                    Key::Channel(id) => Some(ChannelState {
+                        id,
+                        pts: entry.pts,
+                        behind: entry.behind
+                            || entry.possible_gap.is_some()
+                            || self.getting_diff_for.contains(&entry.key),
+                    }),
                     _ => None,
                 })
                 .collect(),
@@ -255,7 +274,7 @@ impl MessageBoxes {
         if now >= self.next_deadline {
             self.getting_diff_for
                 .extend(self.entries.iter().filter_map(|entry| {
-                    if now >= entry.effective_deadline() {
+                    if entry.effective_deadline().is_some_and(|at| now >= at) {
                         debug!(?entry, "deadline for forcibly fetching updates met");
                         Some(entry.key)
                     } else {
@@ -273,7 +292,7 @@ impl MessageBoxes {
             // if the deadline was met but there's no state to fetch,
             // advance the deadline.
             if self.getting_diff_for.is_empty() {
-                self.next_deadline = next_updates_deadline();
+                self.next_deadline = self.nearest_deadline(next_updates_deadline());
             }
         }
 
@@ -292,20 +311,16 @@ impl MessageBoxes {
             entry.deadline = deadline;
         });
         if self.next_deadline == old_deadline {
-            self.next_deadline = self
-                .entries
-                .iter()
-                .fold(deadline, |d, entry| d.min(entry.effective_deadline()));
+            self.next_deadline = self.nearest_deadline(deadline);
         }
     }
 
-    fn reset_timeout(&mut self, key: Key, timeout: Option<i32>) {
-        self.reset_deadline(
-            key,
-            timeout
-                .map(|t| Instant::now() + Duration::from_secs(t.try_into().unwrap_or(0)))
-                .unwrap_or_else(next_updates_deadline),
-        );
+    fn nearest_deadline(&self, last: Instant) -> Instant {
+        let deadlines = self
+            .entries
+            .iter()
+            .filter_map(LiveEntry::effective_deadline);
+        deadlines.fold(last, |nearest, at| nearest.min(at))
     }
 
     /// Sets the update state.
@@ -323,12 +338,14 @@ impl MessageBoxes {
             pts: state.pts,
             deadline,
             possible_gap: None,
+            behind: false,
         });
         self.set_entry(LiveEntry {
             key: Key::Secondary,
             pts: state.qts,
             deadline,
             possible_gap: None,
+            behind: false,
         });
         self.date = state.date;
         self.seq = state.seq;
@@ -346,6 +363,7 @@ impl MessageBoxes {
                 pts,
                 deadline: next_updates_deadline(),
                 possible_gap: None,
+                behind: false,
             });
         }
     }
@@ -375,6 +393,7 @@ impl MessageBoxes {
             None => return,
         };
         self.getting_diff_for.remove(i);
+        self.update_entry(key, |entry| entry.behind = false);
         self.reset_deadline(key, next_updates_deadline());
 
         debug_assert!(
@@ -513,6 +532,7 @@ impl MessageBoxes {
                     pts: info.pts.saturating_sub(info.count),
                     deadline,
                     possible_gap: None,
+                    behind: false,
                 },
                 |entry| {
                     match follows(entry.pts, info.count, info.pts) {
@@ -821,7 +841,7 @@ impl MessageBoxes {
         let tl::types::updates::ChannelDifference {
             r#final,
             pts,
-            timeout,
+            timeout: _,
             new_messages,
             other_updates: updates,
             chats,
@@ -872,8 +892,6 @@ impl MessageBoxes {
             )
         }));
 
-        self.reset_timeout(key, timeout);
-
         (result_updates, users, chats)
     }
 
@@ -887,6 +905,8 @@ impl MessageBoxes {
             PrematureEndReason::TemporaryServerIssues => {
                 self.update_entry(key, |entry| entry.possible_gap = None);
                 self.try_end_get_diff(key);
+                self.update_entry(key, |entry| entry.behind = true);
+                self.next_deadline = self.nearest_deadline(next_updates_deadline());
             }
             PrematureEndReason::Banned => {
                 self.update_entry(key, |entry| entry.possible_gap = None);

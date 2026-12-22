@@ -178,7 +178,11 @@ fn test_connect_flow_with_data() {
         qts: 34,
         date: 56,
         seq: 78,
-        channels: vec![ChannelState { id: 43, pts: 21 }],
+        channels: vec![ChannelState {
+            id: 43,
+            pts: 21,
+            behind: true,
+        }],
     };
     let message_boxes = MessageBoxes::load(state.clone());
 
@@ -230,8 +234,16 @@ fn test_iter_dialogs_flow() {
         UpdatesState {
             channels: vec![
                 // Notably: sorted, and only the first set is kept.
-                ChannelState { id: 54, pts: 32 },
-                ChannelState { id: 98, pts: 76 },
+                ChannelState {
+                    id: 54,
+                    pts: 32,
+                    behind: false
+                },
+                ChannelState {
+                    id: 98,
+                    pts: 76,
+                    behind: false
+                },
             ],
             ..message_boxes.session_state()
         }
@@ -304,8 +316,11 @@ fn test_next_raw_update_flow_channel_timeout() {
 
     advance_time_by(NO_UPDATES_TIMEOUT);
 
+    // Тиша — ще не привід питати про кожен канал: про відсталий скаже сервер.
+    message_boxes.check_deadlines();
     assert_eq!(message_boxes.get_channel_difference(), None);
-    assert_eq!(message_boxes.check_deadlines(), Instant::now());
+    assert!(!message_boxes.session_state().channels[0].behind);
+    let _ = message_boxes.process_updates(channel_too_long(12, None));
     assert_eq!(
         message_boxes.get_channel_difference(),
         Some(get_channel_difference(12, 34))
@@ -325,7 +340,11 @@ fn test_next_raw_update_flow_channel_timeout() {
     assert_eq!(
         message_boxes.session_state(),
         UpdatesState {
-            channels: vec![ChannelState { id: 12, pts: 56 }],
+            channels: vec![ChannelState {
+                id: 12,
+                pts: 56,
+                behind: false
+            }],
             ..message_boxes.session_state()
         }
     );
@@ -337,8 +356,7 @@ fn test_next_raw_update_flow_channel_issues() {
     let mut message_boxes = MessageBoxes::new();
     message_boxes.try_set_channel_state(12, 34);
 
-    advance_time_by(NO_UPDATES_TIMEOUT);
-    assert_eq!(message_boxes.check_deadlines(), Instant::now());
+    let _ = message_boxes.process_updates(channel_too_long(12, None));
     assert!(message_boxes.get_channel_difference().is_some());
 
     message_boxes.end_channel_difference(PrematureEndReason::TemporaryServerIssues);
@@ -346,10 +364,21 @@ fn test_next_raw_update_flow_channel_issues() {
     assert_eq!(
         message_boxes.session_state(),
         UpdatesState {
-            channels: vec![ChannelState { id: 12, pts: 34 }],
+            channels: vec![ChannelState {
+                id: 12,
+                pts: 34,
+                behind: true
+            }],
             ..message_boxes.session_state()
         }
     );
+
+    // Сервер про цей канал удруге не скаже, тож питаємо самі: згодом і після перезапуску.
+    advance_time_by(NO_UPDATES_TIMEOUT);
+    assert_eq!(message_boxes.check_deadlines(), Instant::now());
+    assert!(message_boxes.get_channel_difference().is_some());
+    let again = MessageBoxes::load(message_boxes.session_state());
+    assert!(again.get_channel_difference().is_some());
 }
 
 #[test]
@@ -358,8 +387,7 @@ fn test_next_raw_update_flow_channel_ban() {
     let mut message_boxes = MessageBoxes::new();
     message_boxes.try_set_channel_state(12, 34);
 
-    advance_time_by(NO_UPDATES_TIMEOUT);
-    assert_eq!(message_boxes.check_deadlines(), Instant::now());
+    let _ = message_boxes.process_updates(channel_too_long(12, None));
     assert!(message_boxes.get_channel_difference().is_some());
 
     message_boxes.end_channel_difference(PrematureEndReason::Banned);
@@ -377,42 +405,18 @@ fn test_next_raw_update_flow_channel_ban() {
 fn test_next_raw_update_flow_no_new_get_diff_if_already_fetching() {
     reset_time();
     let mut message_boxes = MessageBoxes::new();
-
-    // t(0) = first channel registers timeout at t(3)
-    message_boxes.try_set_channel_state(11, 12);
-    let expected_first_deadline = next_updates_deadline();
-
-    // t(2) = second and third channel register timeout at t(5)
-    advance_time_by(2 * (NO_UPDATES_TIMEOUT / 3));
-    message_boxes.try_set_channel_state(21, 22);
-    message_boxes.try_set_channel_state(31, 32);
-    let expected_second_deadline = next_updates_deadline();
-
-    // t(4) = first channel times out
-    advance_time_by(2 * (NO_UPDATES_TIMEOUT / 3));
-    assert_eq!(message_boxes.check_deadlines(), expected_first_deadline);
-    assert_eq!(
-        message_boxes.get_channel_difference(),
-        Some(get_channel_difference(11, 12))
-    );
-
-    // t(6) = second and third channel should have timed out by now, but didn't yet
-    advance_time_by(2 * (NO_UPDATES_TIMEOUT / 3));
-    message_boxes.end_channel_difference(PrematureEndReason::TemporaryServerIssues);
-    assert_eq!(message_boxes.get_channel_difference(), None);
-
-    // t(6) = checking deadlines now triggers difference for second and third
-    assert_eq!(message_boxes.check_deadlines(), expected_second_deadline);
-    assert_eq!(
-        message_boxes.get_channel_difference(),
-        Some(get_channel_difference(21, 22))
-    );
-    message_boxes.end_channel_difference(PrematureEndReason::TemporaryServerIssues);
-    assert_eq!(
-        message_boxes.get_channel_difference(),
-        Some(get_channel_difference(31, 32))
-    );
-    message_boxes.end_channel_difference(PrematureEndReason::TemporaryServerIssues);
+    for id in [11, 21, 31] {
+        message_boxes.try_set_channel_state(id, id as i32 + 1);
+        let _ = message_boxes.process_updates(channel_too_long(id, None));
+    }
+    // По одному, у тому порядку, у якому про них сказано.
+    for id in [11, 21, 31] {
+        assert_eq!(
+            message_boxes.get_channel_difference(),
+            Some(get_channel_difference(id, id as i32 + 1))
+        );
+        message_boxes.end_channel_difference(PrematureEndReason::TemporaryServerIssues);
+    }
     assert_eq!(message_boxes.get_channel_difference(), None);
 }
 
@@ -638,7 +642,11 @@ fn test_common_and_channel_difference_do_not_duplicate_message() {
         qts: 34,
         date: 56,
         seq: 78,
-        channels: vec![ChannelState { id: 43, pts: 21 }],
+        channels: vec![ChannelState {
+            id: 43,
+            pts: 21,
+            behind: true,
+        }],
     };
     let mut message_boxes = MessageBoxes::load(state.clone());
     let message = tl::enums::Message::Empty(tl::types::MessageEmpty {
