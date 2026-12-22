@@ -383,10 +383,11 @@ pub(super) fn adapt(updates: UpdatesLike) -> Result<tl::types::UpdatesCombined, 
     }
 }
 
+/// `None` — відповідь не за протоколом.
 pub(super) fn adapt_channel_difference(
     difference: tl::enums::updates::ChannelDifference,
-) -> tl::types::updates::ChannelDifference {
-    match difference {
+) -> Option<tl::types::updates::ChannelDifference> {
+    Some(match difference {
         tl::enums::updates::ChannelDifference::Empty(difference) => {
             tl::types::updates::ChannelDifference {
                 r#final: difference.r#final,
@@ -403,15 +404,8 @@ pub(super) fn adapt_channel_difference(
             tl::types::updates::ChannelDifference {
                 r#final: difference.r#final,
                 pts: match difference.dialog {
-                    tl::enums::Dialog::Dialog(d) => d
-                        .pts
-                        .expect("channelDifferenceTooLong dialog did not actually contain a pts"),
-                    tl::enums::Dialog::Folder(_) => {
-                        panic!("received a folder on channelDifferenceTooLong")
-                    }
-                    tl::enums::Dialog::Community(_) => {
-                        panic!("received a community on channelDifferenceTooLong")
-                    }
+                    tl::enums::Dialog::Dialog(d) => d.pts?,
+                    tl::enums::Dialog::Folder(_) | tl::enums::Dialog::Community(_) => return None,
                 },
                 timeout: difference.timeout,
                 new_messages: Vec::new(),
@@ -422,7 +416,7 @@ pub(super) fn adapt_channel_difference(
             }
         }
         tl::enums::updates::ChannelDifference::Difference(difference) => difference,
-    }
+    })
 }
 
 fn peer_from_input_peer(input_peer: &tl::enums::InputPeer) -> tl::enums::Peer {

@@ -56,11 +56,17 @@ fn next_updates_deadline() -> Instant {
     Instant::now() + defs::NO_UPDATES_TIMEOUT
 }
 
-fn update_sort_key(update: &tl::enums::Update) -> i32 {
+fn update_sort_key(update: &tl::enums::Update) -> i64 {
     match PtsInfo::from_update(update) {
-        Some(info) => info.pts - info.count,
-        None => NO_PTS,
+        Some(info) => i64::from(info.pts) - i64::from(info.count),
+        None => NO_PTS.into(),
     }
+}
+
+/// Чи лягає оновлення одразу після `local`. Числа — від сервера, тож додаємо в `i64`: у релізі
+/// переповнення — кінець усього ядра (`AUDIT.md` C4).
+fn follows(local: i32, count: i32, remote: i32) -> Ordering {
+    (i64::from(local) + i64::from(count)).cmp(&remote.into())
 }
 
 impl MessageBox {
@@ -297,7 +303,7 @@ impl MessageBoxes {
         self.reset_deadline(
             key,
             timeout
-                .map(|t| Instant::now() + Duration::from_secs(t as _))
+                .map(|t| Instant::now() + Duration::from_secs(t.try_into().unwrap_or(0)))
                 .unwrap_or_else(next_updates_deadline),
         );
     }
@@ -430,7 +436,7 @@ impl MessageBoxes {
         // > For all the other [not `updates` or `updatesCombined`] `Updates` type constructors
         // > there is no need to check `seq` or change a local state.
         if seq_start != NO_SEQ {
-            match (self.seq + 1).cmp(&seq_start) {
+            match follows(self.seq, 1, seq_start) {
                 // Apply
                 Ordering::Equal => {}
                 // Ignore
@@ -469,16 +475,12 @@ impl MessageBoxes {
         for update in updates {
             if let tl::enums::Update::ChannelTooLong(u) = update {
                 // Can skip this one early since no processing can be done for the entry.
-                let key = Key::Channel(u.channel_id);
+                // `pts` сервера — лише для каналу, якого ще не знаємо: свій старший каже, з якого
+                // місця добирати, і заміна загубила б усе між ними.
                 if let Some(pts) = u.pts {
-                    self.set_entry(LiveEntry {
-                        key,
-                        pts,
-                        deadline,
-                        possible_gap: None,
-                    });
+                    self.try_set_channel_state(u.channel_id, pts);
                 }
-                self.try_begin_get_diff(key);
+                self.try_begin_get_diff(Key::Channel(u.channel_id));
                 continue;
             }
 
@@ -508,12 +510,12 @@ impl MessageBoxes {
             self.force_update_entry(
                 LiveEntry {
                     key: info.key,
-                    pts: info.pts - info.count,
+                    pts: info.pts.saturating_sub(info.count),
                     deadline,
                     possible_gap: None,
                 },
                 |entry| {
-                    match (entry.pts + info.count).cmp(&info.pts) {
+                    match follows(entry.pts, info.count, info.pts) {
                         // Apply
                         Ordering::Equal => {
                             entry.pts = info.pts;
@@ -554,10 +556,11 @@ impl MessageBoxes {
                     if let Some(mut gap) = entry.possible_gap.take() {
                         gap.updates.sort_by_key(|u| -update_sort_key(u));
                         while let Some(gap_update) = gap.updates.pop() {
-                            let gap_info = PtsInfo::from_update(&gap_update)
-                                .expect("only updates with pts info may be stored as gaps");
+                            let Some(gap_info) = PtsInfo::from_update(&gap_update) else {
+                                continue;
+                            };
 
-                            match (entry.pts + gap_info.count).cmp(&gap_info.pts) {
+                            match follows(entry.pts, gap_info.count, gap_info.pts) {
                                 Ordering::Equal => {
                                     entry.pts = gap_info.pts;
                                     // possible gap can only be resolve if new update closed
@@ -600,10 +603,8 @@ impl MessageBoxes {
     pub fn get_difference(&self) -> Option<tl::functions::updates::GetDifference> {
         for entry in [Key::Common, Key::Secondary] {
             if self.getting_diff_for.contains(&entry) {
-                let pts = self
-                    .entry(Key::Common)
-                    .map(|entry| entry.pts)
-                    .expect("common entry to exist when getting difference for it");
+                // Оновлення з `qts` могло прийти й раніше за перший стан; тоді сервер відмовить.
+                let pts = self.entry(Key::Common).map_or(NO_PTS, |entry| entry.pts);
 
                 let gd = tl::functions::updates::GetDifference {
                     pts,
@@ -739,9 +740,8 @@ impl MessageBoxes {
 
         // It is possible that the result from `GetDifference` includes users with `min = true`.
         // TODO in that case, we will have to resort to getUsers.
-        let (mut result_updates, users, chats) = self
-            .process_updates(us)
-            .expect("gap is detected while applying difference");
+        // Пропуску тут не буває: `seq` немає, а форма — не коротка.
+        let (mut result_updates, users, chats) = self.process_updates(us).unwrap_or_default();
 
         result_updates.extend(
             new_messages
@@ -789,24 +789,20 @@ impl MessageBoxes {
     /// Both the channel hash and limit will be their default value.
     pub fn get_channel_difference(&self) -> Option<tl::functions::updates::GetChannelDifference> {
         let (key, channel_id) = self.channel_in_diff()?;
-
-        if let Some(pts) = self.entry(key).map(|entry| entry.pts) {
-            let gd = tl::functions::updates::GetChannelDifference {
-                force: false,
-                channel: tl::types::InputChannel {
-                    channel_id,
-                    access_hash: 0,
-                }
-                .into(),
-                filter: tl::enums::ChannelMessagesFilter::Empty,
-                pts,
-                limit: 0,
-            };
-            trace!(?gd, "requesting");
-            Some(gd)
-        } else {
-            panic!("Should not try to get difference for an entry {key:?} without known state");
-        }
+        let pts = self.entry(key)?.pts;
+        let gd = tl::functions::updates::GetChannelDifference {
+            force: false,
+            channel: tl::types::InputChannel {
+                channel_id,
+                access_hash: 0,
+            }
+            .into(),
+            filter: tl::enums::ChannelMessagesFilter::Empty,
+            pts,
+            limit: 0,
+        };
+        trace!(?gd, "requesting");
+        Some(gd)
     }
 
     /// Similar to [`MessageBoxes::process_updates`], but using the result from getting difference.
@@ -814,9 +810,9 @@ impl MessageBoxes {
         &mut self,
         difference: tl::enums::updates::ChannelDifference,
     ) -> UpdateAndPeers {
-        let (key, channel_id) = self
-            .channel_in_diff()
-            .expect("applying channel difference to have a channel in getting_diff_for");
+        let Some((key, channel_id)) = self.channel_in_diff() else {
+            return Default::default();
+        };
 
         trace!(channel_id, ?difference, "applying channel difference");
 
@@ -831,7 +827,14 @@ impl MessageBoxes {
             chats,
             users,
             topics: _,
-        } = adaptor::adapt_channel_difference(difference);
+        } = match adaptor::adapt_channel_difference(difference) {
+            Some(difference) => difference,
+            // Відповідь не за протоколом: стан лишається, спробуємо пізніше.
+            None => {
+                self.end_channel_difference(PrematureEndReason::TemporaryServerIssues);
+                return Default::default();
+            }
+        };
 
         if r#final {
             debug!(
@@ -851,9 +854,7 @@ impl MessageBoxes {
             date: NO_DATE,
             seq: NO_SEQ,
         }));
-        let (mut result_updates, users, chats) = self
-            .process_updates(us)
-            .expect("gap is detected while applying channel difference");
+        let (mut result_updates, users, chats) = self.process_updates(us).unwrap_or_default();
 
         result_updates.extend(new_messages.into_iter().map(|message| {
             (
@@ -877,9 +878,9 @@ impl MessageBoxes {
     }
 
     pub fn end_channel_difference(&mut self, reason: PrematureEndReason) {
-        let (key, channel_id) = self
-            .channel_in_diff()
-            .expect("ending channel difference to have a channel in getting_diff_for");
+        let Some((key, channel_id)) = self.channel_in_diff() else {
+            return;
+        };
 
         trace!(channel_id, ?reason, "ending channel difference");
         match reason {

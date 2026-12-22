@@ -5,7 +5,7 @@ paths:
 
 # Форк grammers
 
-Чому так — `AUDIT.md` C1, C3, C4, S63, S64, D7; `ARCHITECTURE.md` §7; інваріанти 3, 8 і 10. Чим відрізняється від upstream — `third_party/grammers/UPSTREAM.md`: змінив код — онови таблицю.
+Чому так — `AUDIT.md` C1, C3, C4, C6, S63, S64, D7; `ARCHITECTURE.md` §7; інваріанти 3, 8 і 10. Чим відрізняється від upstream — `third_party/grammers/UPSTREAM.md`: змінив код — онови таблицю.
 
 ## Правила
 

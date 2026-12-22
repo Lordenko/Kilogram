@@ -692,3 +692,113 @@ fn test_common_and_channel_difference_do_not_duplicate_message() {
 
     assert_eq!(updates.len(), 1);
 }
+
+fn channel_too_long(channel_id: i64, pts: Option<i32>) -> UpdatesLike {
+    UpdatesLike::Updates(tl::enums::Updates::UpdateShort(tl::types::UpdateShort {
+        update: tl::types::UpdateChannelTooLong {
+            channel_id,
+            pts,
+            last_msg_date: None,
+            last_msg_id: None,
+        }
+        .into(),
+        date: NO_DATE,
+    }))
+}
+
+/// Свій `pts` каналу старший за підказку сервера: з чужого почали б добирати вже після пропуску.
+#[test]
+fn channel_too_long_keeps_the_known_pts() {
+    reset_time();
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes.set_state(state(12, 34, 56, 78));
+    message_boxes.try_set_channel_state(5, 100);
+    assert!(
+        message_boxes
+            .process_updates(channel_too_long(5, Some(900)))
+            .is_ok()
+    );
+    assert_eq!(message_boxes.get_channel_difference().unwrap().pts, 100);
+
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes.set_state(state(12, 34, 56, 78));
+    assert!(
+        message_boxes
+            .process_updates(channel_too_long(6, Some(900)))
+            .is_ok()
+    );
+    assert_eq!(message_boxes.get_channel_difference().unwrap().pts, 900);
+    // Ні свого, ні чужого: добирати нема звідки.
+    let mut message_boxes = MessageBoxes::new();
+    assert!(
+        message_boxes
+            .process_updates(channel_too_long(7, None))
+            .is_ok()
+    );
+    assert!(message_boxes.get_channel_difference().is_none());
+}
+
+/// Крайні числа сервера — не привід зупиняти ядро.
+#[test]
+fn extreme_numbers_do_not_overflow() {
+    reset_time();
+    for pts in [i32::MIN, -1, 0, i32::MAX] {
+        for local in [i32::MIN, -1, i32::MAX] {
+            let mut message_boxes = MessageBoxes::new();
+            message_boxes.set_state(state(1, local, local, local));
+            let _ = message_boxes.process_updates(updates(1, pts, pts));
+            let _ = message_boxes.process_updates(channel_updates(1, 1, NO_SEQ, pts));
+            message_boxes.check_deadlines();
+        }
+    }
+}
+
+/// `timeout` менший за нуль і діалог без `pts` — відповіді не за протоколом.
+#[test]
+fn malformed_channel_difference_is_survived() {
+    use tl::enums::updates::ChannelDifference;
+    reset_time();
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes.set_state(state(12, 34, 56, 78));
+    let _ = message_boxes.process_updates(channel_too_long(5, Some(9)));
+    let empty = tl::types::updates::ChannelDifferenceEmpty {
+        r#final: true,
+        pts: 9,
+        timeout: Some(-1),
+    };
+    message_boxes.apply_channel_difference(ChannelDifference::Empty(empty.clone()));
+    assert!(message_boxes.get_channel_difference().is_none());
+
+    let _ = message_boxes.process_updates(channel_too_long(5, None));
+    let folder = tl::types::DialogFolder {
+        pinned: false,
+        folder: tl::types::Folder {
+            autofill_new_broadcasts: false,
+            autofill_public_groups: false,
+            autofill_new_correspondents: false,
+            id: 1,
+            title: String::new(),
+            photo: None,
+        }
+        .into(),
+        peer: tl::types::PeerUser { user_id: 1 }.into(),
+        top_message: 1,
+        unread_muted_peers_count: 0,
+        unread_unmuted_peers_count: 0,
+        unread_muted_messages_count: 0,
+        unread_unmuted_messages_count: 0,
+    };
+    let too_long = tl::types::updates::ChannelDifferenceTooLong {
+        r#final: true,
+        timeout: None,
+        dialog: folder.into(),
+        messages: Vec::new(),
+        chats: Vec::new(),
+        users: Vec::new(),
+        topics: None,
+    };
+    message_boxes.apply_channel_difference(ChannelDifference::TooLong(too_long));
+    assert!(message_boxes.get_channel_difference().is_none());
+    // Зайва відповідь — теж не аварія.
+    message_boxes.apply_channel_difference(ChannelDifference::Empty(empty));
+}
