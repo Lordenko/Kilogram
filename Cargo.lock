@@ -749,6 +749,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kg-e2e"
+version = "0.1.0"
+dependencies = [
+ "grammers-crypto",
+ "kg-crypto",
+ "kg-secmem",
+]
+
+[[package]]
 name = "kg-ipc"
 version = "0.1.0"
 
