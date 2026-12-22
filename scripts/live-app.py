@@ -40,20 +40,12 @@ MARKS = [NOTE.encode(), PASSWORD.encode(), NOTE.encode("utf-16-le"), PASSWORD.en
 
 
 NESTED = """
-misc {
-  disable_hyprland_logo = true
-  disable_splash_rendering = true
-}
-ecosystem {
-  no_update_news = true
-  no_donation_nag = true
-}
-xwayland {
-  enabled = false
-}
-animations {
-  enabled = false
-}
+hl.config({
+  misc = { disable_hyprland_logo = true, disable_splash_rendering = true, disable_watchdog_warning = true },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+  xwayland = { enabled = false },
+  animations = { enabled = false },
+})
 """
 
 
@@ -62,12 +54,18 @@ def hypr(*args, instance=None):
     return subprocess.run(["hyprctl", *where, *args], capture_output=True, text=True, check=True).stdout
 
 
+def dispatch(call, instance=None):
+    """`hyprctl` виходить із нулем і тоді, коли команди не зрозумів чи не виконав."""
+    said = hypr("dispatch", f"hl.dsp.{call}", instance=instance).strip()
+    assert said == "ok", f"{call}: {said}"
+
+
 class Desktop:
     """Вкладений композитор. Змінні HYPRLAND_NO_* — щоб він не перезаписав середовища сесії."""
 
     def __init__(self, base):
         self.base = base
-        config, start, log = base / "hypr.conf", base / "hypr.sh", base / "hypr.log"
+        config, start, log = base / "hypr.lua", base / "hypr.sh", base / "hypr.log"
         config.write_text(NESTED)
         start.write_text("#!/bin/sh\nunset HYPRLAND_INSTANCE_SIGNATURE DISPLAY\n"
                          "export HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_SD_NOTIFY=1 "
@@ -75,7 +73,7 @@ class Desktop:
                          f"exec Hyprland -c '{config}' > '{log}' 2>&1\n")
         start.chmod(0o755)
         before = {i["instance"] for i in json.loads(hypr("-j", "instances"))}
-        hypr("dispatch", f"hl.dsp.exec_cmd('{start}', {{ workspace = 'special:kilogram silent' }})")
+        dispatch(f"exec_cmd('{start}', {{ workspace = 'special:kilogram silent' }})")
 
         def started():
             for i in json.loads(hypr("-j", "instances")):
@@ -86,10 +84,13 @@ class Desktop:
         time.sleep(1)
         # Кадри прихованого вікна зупиняє зовнішній композитор, а віртуальний екран малює сам.
         self.hypr("output", "create", "headless", "kilogram")
-        self.hypr("dispatch", "focusmonitor", "kilogram")
+        self.dispatch("focus({ monitor = 'kilogram' })")
 
     def hypr(self, *args):
         return hypr(*args, instance=self.instance)
+
+    def dispatch(self, call):
+        dispatch(call, instance=self.instance)
 
     def lock_screen(self):
         """Блокує екран лише цього композитора.
@@ -154,12 +155,13 @@ class App:
         assert not self.window["xwayland"], "вікно через XWayland"
         if old is not None:
             wait("смерть старого UI", lambda: not pathlib.Path(f"/proc/{old}").exists(), 5)
-        time.sleep(2)  # перший кадр і фокус поля: раніша клавіша губиться
+        # Перший кадр і фокус поля: раніша клавіша губиться. Найперше вікно ще й читає все з диска.
+        time.sleep(2 if old else 4)
 
     def keys(self, *keys, mods=""):
         for key in keys:
-            self.desktop.hypr("dispatch", "sendshortcut",
-                              f"{mods},code:{KEYS[key]},address:{self.window['address']}")
+            self.desktop.dispatch(f"send_shortcut({{ mods = '{mods}', key = 'code:{KEYS[key]}', "
+                                  f"window = 'address:{self.window['address']}' }})")
             time.sleep(0.03)
 
     def focus(self, *tabs, mods=""):
@@ -232,7 +234,7 @@ def triggers(app, desktop):
     app.focus(*["tab"] * 6)
     app.keys("space")
     app.shot("7-on-blur")
-    desktop.hypr("dispatch", "workspace", "name:other")
+    desktop.dispatch("focus({ workspace = 'name:other' })")
     app.next_window()
     app.shot("8-blurred")
     print("втрата фокуса: заблоковано")
@@ -295,7 +297,7 @@ def main():
         app.shot("6-unlocked")
         triggers(app, desktop)
         ui = app.window["pid"]
-        desktop.hypr("dispatch", "closewindow", f"address:{app.window['address']}")
+        desktop.dispatch(f"window.close({{ window = 'address:{app.window['address']}' }})")
         print("вихід після закриття вікна:", app.core.wait(10))
         assert not pathlib.Path(f"/proc/{ui}").exists(), "UI пережив ядро"
         if not release:
