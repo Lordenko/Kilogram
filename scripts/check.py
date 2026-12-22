@@ -24,6 +24,9 @@ TAIL = 60
 # Його тести вимагають саме `memfd_secret`, а бюджет цієї пам'яті спільний для всіх процесів
 # користувача (AUDIT.md S11): поруч із сховищем вони падали б випадково.
 ALONE = 'kg-secmem'
+# Процес ядра з послабленнями для розробки: лише так збирається його живий тест.
+DEV = ['-p', 'kg-core', '-p', 'kg-ipc', '--features', 'kg-core/dev']
+MARKERS = 'test-kg-core-release'
 
 failed = []
 printing = threading.Lock()
@@ -47,9 +50,9 @@ def run(name, command, cwd=ROOT, env=None):
     return code == 0
 
 
-def test_binaries():
-    """Збирає тести workspace; `(назва, каталог крейта, файл)` або `None`, якщо не зібрались."""
-    command = ['cargo', 'test', '--workspace', '--locked', '--no-run', '--message-format=json']
+def test_binaries(what, prefix='test'):
+    """Збирає тести; `(назва, каталог крейта, файл)` або `None`, якщо не зібрались."""
+    command = ['cargo', 'test', *what, '--locked', '--no-run', '--message-format=json']
     built = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     binaries = []
     for line in built.stdout.splitlines():
@@ -58,31 +61,46 @@ def test_binaries():
             continue
         if message.get('executable'):
             crate = Path(message['manifest_path']).parent
-            binaries.append((f'test-{crate.name}-{message["target"]["name"]}', crate, message['executable']))
+            binaries.append((f'{prefix}-{crate.name}-{message["target"]["name"]}', crate, message['executable']))
     return binaries if built.returncode == 0 and binaries else None
+
+
+def test(built):
+    name, crate, binary = built
+    # Те, що дав би `cargo test`: за цією змінною тест запуску UI бачить витік середовища ядра.
+    env = {**os.environ, 'CARGO_MANIFEST_DIR': str(crate), 'CARGO_PKG_NAME': crate.name}
+    run(name, [binary], crate, env)
 
 
 def rust(pool):
     run('fmt', ['cargo', 'fmt', '--all', '--', '--check'])
-    if not run('clippy', ['cargo', 'clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings']):
+    strict = ['--all-targets', '--locked', '--', '-D', 'warnings']
+    if not run('clippy', ['cargo', 'clippy', '--workspace', *strict]):
         return
-    binaries = test_binaries()
-    if binaries is None:
+    if not run('clippy-dev', ['cargo', 'clippy', *DEV, *strict]):
+        return
+    # Обидві збірки кладуть бінарник ядра в те саме місце. Тест, що шукає в ньому послаблення, іде
+    # до збірки з `dev`, а живий тест — після: йому потрібен саме її бінарник.
+    binaries = test_binaries(['--workspace']) or []
+    for first in [b for b in binaries if b[0] == MARKERS]:
+        test(first)
+        binaries.remove(first)
+    dev = test_binaries(DEV, 'test-dev')
+    if not binaries or not dev:
         # Вдруге — заради читабельної помилки замість JSON.
         run('test-build', ['cargo', 'test', '--workspace', '--locked', '--no-run'])
+        run('test-build-dev', ['cargo', 'test', *DEV, '--locked', '--no-run'])
         with printing:
-            if 'test-build' not in failed:
+            if not {'test-build', 'test-build-dev'} & set(failed):
                 failed.append('test-build')
                 print('FAIL  test-build: тестових бінарників не знайдено', flush=True)
         return
     jobs = []
-    for name, crate, binary in sorted(binaries, key=lambda item: item[1].name != ALONE):
-        # Те, що дав би `cargo test`: за цією змінною тест запуску UI бачить витік середовища ядра.
-        env = {**os.environ, 'CARGO_MANIFEST_DIR': str(crate), 'CARGO_PKG_NAME': crate.name}
-        if crate.name == ALONE:
-            run(name, [binary], crate, env)
+    for built in sorted(binaries + dev, key=lambda item: item[1].name != ALONE):
+        if built[1].name == ALONE:
+            test(built)
         else:
-            jobs.append(pool.submit(run, name, [binary], crate, env))
+            jobs.append(pool.submit(test, built))
     jobs.append(pool.submit(run, 'test-doc', ['cargo', 'test', '--workspace', '--locked', '--doc']))
     for job in jobs:
         job.result()

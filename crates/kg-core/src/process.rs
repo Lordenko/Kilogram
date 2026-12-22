@@ -1,0 +1,174 @@
+//! Старт і кінець процесу ядра.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use kg_ipc::Status;
+use kg_platform_linux::{
+    Ancestors, Child, DataDir, DataDirError, HardenError, InstallStatus, Signals, UI_ENV_ALLOWED,
+    bundle_install_status, harden_process, install_status, reexec,
+};
+use kg_secmem::{Arena, Backing, SecMemError};
+use kg_vault::{ARENA_CAPACITY, LinuxHost, Vault, VaultError};
+
+use crate::daemon::{Daemon, End};
+
+/// Арена: операції сховища й тіла кадрів із паролем.
+const ARENA: usize = ARENA_CAPACITY + 32 * 1024;
+
+/// Змінні, які ядро лишає собі, крім тих, що йдуть UI. Решти не бачить ніхто в процесі: OpenSSL
+/// бере з оточення конфіг, а з ним і чужу бібліотеку (`AUDIT.md` D36).
+const OWN_ENV: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME"];
+
+/// Чому ядро не запрацювало чи зупинилось.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fatal {
+    Harden(HardenError),
+    Memory(SecMemError),
+    Data(DataDirError),
+    Vault(VaultError),
+    /// UI не запускається чи гине раз за разом.
+    Ui,
+    /// UI зібрано з іншої схеми IPC.
+    UiBuild,
+    /// Потік сховища зник.
+    Keeper,
+    /// Помилка ОС; код `errno`.
+    Os(i32),
+}
+
+impl fmt::Display for Fatal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Harden(e) => e.fmt(f),
+            Self::Memory(e) => e.fmt(f),
+            Self::Data(e) => e.fmt(f),
+            Self::Vault(e) => e.fmt(f),
+            Self::Ui => f.write_str("the UI process does not start"),
+            Self::UiBuild => f.write_str("the UI process is from another build"),
+            Self::Keeper => f.write_str("the vault thread stopped"),
+            Self::Os(code) => write!(f, "system error (errno {code})"),
+        }
+    }
+}
+
+impl From<std::io::Error> for Fatal {
+    fn from(e: std::io::Error) -> Self {
+        Self::Os(e.raw_os_error().unwrap_or(0))
+    }
+}
+
+impl From<rustix::io::Errno> for Fatal {
+    fn from(e: rustix::io::Errno) -> Self {
+        Self::Os(e.raw_os_error())
+    }
+}
+
+/// Уся робота процесу ядра: повертається, коли час виходити.
+pub fn run() -> ExitCode {
+    let error = match start() {
+        Ok((End::Exit, _)) => return ExitCode::SUCCESS,
+        // Усе, що ядро тримало, вже стерто; решту — стеки, буфери бібліотек — лишає старий образ.
+        Ok((End::Restart, _killed)) => Fatal::from(reexec(clean_environment())),
+        Err(e) => e,
+    };
+    // Журналу ще немає, а користувач мусить дізнатись, чому вікна не буде. Тексту ОС, шляхів і
+    // імен у помилках немає (інваріант 8).
+    let _ = writeln!(std::io::stderr(), "kilogram: {error}");
+    ExitCode::FAILURE
+}
+
+fn start() -> Result<(End, Vec<Child>), Fatal> {
+    harden_process().map_err(Fatal::Harden)?;
+    #[cfg(feature = "dev")]
+    if std::env::var_os(dev::DUMPABLE).is_some() {
+        use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+        set_dumpable_behavior(DumpableBehavior::Dumpable)?;
+    }
+    if std::env::vars_os().any(|(name, _)| !allowed(&name)) {
+        return Err(reexec(clean_environment()).into());
+    }
+    // Після `reexec` у списку процесів було б «exe».
+    rustix::thread::set_name(c"kilogram")?;
+    // Сигнали — до потоків. Арена — теж, і до першої бази (`AUDIT.md` S11, S23).
+    let signals = Signals::watch()?;
+    let arena = Arena::new(ARENA).map_err(Fatal::Memory)?;
+    let data = DataDir::open().map_err(Fatal::Data)?;
+    let ui = ui_program()?;
+    let status = Status {
+        replaceable: [install_status(), bundle_install_status(&ui)]
+            .iter()
+            .any(|s| *s != InstallStatus::Protected),
+        weaker_memory: arena.backing() != Backing::SecretMem,
+        shared_parent: data.ancestors() != Ancestors::Private,
+    };
+    let vault = Vault::new(LinuxHost::new(data), arena.clone());
+    Daemon::new(signals, arena, vault, ui, status)?.run()
+}
+
+fn allowed(name: &std::ffi::OsStr) -> bool {
+    #[cfg(feature = "dev")]
+    if dev::VARIABLES.iter().any(|v| *v == name) {
+        return true;
+    }
+    UI_ENV_ALLOWED.iter().chain(OWN_ENV).any(|v| *v == name)
+}
+
+fn clean_environment() -> Vec<(OsString, OsString)> {
+    std::env::vars_os()
+        .filter(|(name, _)| allowed(name))
+        .collect()
+}
+
+/// UI лежить поруч із ядром, у власному каталозі: разом із бібліотеками й даними бандла.
+fn ui_program() -> Result<PathBuf, Fatal> {
+    #[cfg(feature = "dev")]
+    if let Some(path) = std::env::var_os(dev::UI) {
+        return Ok(path.into());
+    }
+    let me = std::env::current_exe()?;
+    Ok(me.parent().unwrap_or(Path::new("/")).join("ui/kilogram-ui"))
+}
+
+/// Послаблення для розробки. Усі імена починаються однаково: за цим `tests/release.rs` бачить,
+/// що в релізний бінарник вони не потрапили.
+#[cfg(feature = "dev")]
+pub(crate) mod dev {
+    /// Лишити процес видимим для `/proc/<pid>/mem` предка: перевірка шукає в пам'яті мітку.
+    pub(crate) const DUMPABLE: &str = "KG_DEV_DUMPABLE";
+    /// Шлях до UI.
+    pub(crate) const UI: &str = "KG_DEV_UI";
+    /// Сокет, через який заглушка UI отримує команди. Ядро лише передає його далі.
+    pub(crate) const STUB: &str = "KG_DEV_STUB";
+    /// Найменші параметри Argon2id і контейнер від 1 ГіБ.
+    pub(crate) const FAST: &str = "KG_DEV_FAST";
+
+    pub(crate) const VARIABLES: [&str; 4] = [DUMPABLE, UI, STUB, FAST];
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    #[test]
+    fn libraries_do_not_get_their_variables() {
+        for name in [
+            "OPENSSL_CONF",
+            "OPENSSL_MODULES",
+            "OPENSSL_ENGINES",
+            "LD_PRELOAD",
+            "RUST_LOG",
+            "PATH",
+        ] {
+            assert!(!allowed(OsStr::new(name)), "{name}");
+        }
+        for name in ["HOME", "WAYLAND_DISPLAY", "XDG_DATA_HOME"] {
+            assert!(allowed(OsStr::new(name)), "{name}");
+        }
+    }
+}

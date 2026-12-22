@@ -242,6 +242,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kg-core"
+version = "0.1.0"
+dependencies = [
+ "kg-crypto",
+ "kg-ipc",
+ "kg-platform",
+ "kg-platform-linux",
+ "kg-secmem",
+ "kg-store",
+ "kg-vault",
+ "rustix",
+]
+
+[[package]]
 name = "kg-crypto"
 version = "0.1.0"
 dependencies = [
@@ -255,6 +269,10 @@ dependencies = [
  "sha2",
  "zeroize",
 ]
+
+[[package]]
+name = "kg-ipc"
+version = "0.1.0"
 
 [[package]]
 name = "kg-platform"
