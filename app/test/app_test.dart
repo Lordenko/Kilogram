@@ -69,6 +69,10 @@ class _Core extends FakeCoreClient {
   @override
   void logOut() => commands.add('log out');
 
+  // Чати перевіряє chats_test.dart: тут вони порожні.
+  @override
+  void showChats({required int first, required int count}) {}
+
   @override
   void userActive() => activity++;
 
@@ -434,8 +438,13 @@ void main() {
 
         await _emit(tester, core, const AccountChanged('Оля'));
         await _emit(tester, core, const LinkChanged(LinkState.online));
-        expect(find.text('Оля'), findsOneWidget);
+        // Головний екран — чати; акаунт — за кнопкою.
+        expect(find.text(l10n.chatsTitle), findsOneWidget);
         expect(find.text(l10n.linkOnline), findsOneWidget);
+        await _tap(tester, find.byTooltip(l10n.accountOpen));
+        expect(find.text('Оля'), findsOneWidget);
+        await _tap(tester, find.text(l10n.actionBack));
+        expect(find.text(l10n.chatsTitle), findsOneWidget);
       });
 
       testWidgets('login by a QR code', (WidgetTester tester) async {
@@ -466,6 +475,7 @@ void main() {
           locale: locale,
         );
         await _emit(tester, core, const AccountChanged('Оля'));
+        await _tap(tester, find.byTooltip(l10n.accountOpen));
         await _tap(tester, find.text(l10n.accountLogOut));
         expect(core.commands, isEmpty);
         await _tap(tester, find.text(l10n.accountLogOut));
@@ -475,6 +485,28 @@ void main() {
         expect(find.text('Оля'), findsOneWidget);
         await _emit(tester, core, const LoginPhone());
         expect(find.text('Оля'), findsNothing);
+      });
+
+      testWidgets('lock, security and failed attempts stay within reach', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _show(
+          tester,
+          const SessionScreen(failedAttempts: 3),
+          locale: locale,
+        );
+        await _emit(tester, core, const AccountChanged('Оля'));
+        expect(find.text(l10n.sessionFailedAttempts(3)), findsOneWidget);
+        await _tap(tester, find.byTooltip(l10n.actionClose));
+        expect(find.text(l10n.sessionFailedAttempts(3)), findsNothing);
+        await _tap(tester, find.byTooltip(l10n.securityOpen(0)));
+        expect(find.text(l10n.securityTitle), findsOneWidget);
+        // Примітка про метод вводу — для кожного, а не попередження.
+        expect(find.text(l10n.securityInputMethod), findsOneWidget);
+        expect(find.byIcon(Icons.warning_amber), findsNothing);
+        await _tap(tester, find.text(l10n.actionBack));
+        await _tap(tester, find.byTooltip(l10n.sessionLock));
+        expect(core.commands, <String>['lock']);
       });
 
       testWidgets('each code and each login failure has its own text', (
@@ -596,6 +628,7 @@ void main() {
         ]) {
           await _emit(tester, core, event);
         }
+        await _tap(tester, find.byTooltip(l10n.accountOpen));
         await _tap(tester, find.text(l10n.accountLogOut));
         await _tap(
           tester,

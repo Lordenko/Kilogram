@@ -5,11 +5,14 @@
 //! стирає закриття бази. Не закрилась за [`CLOSE`] — ядро береться за свіжий образ. Так само з
 //! потоком мережі: не забув постійного ключа за [`QUIET`] — свіжий образ.
 
+use std::collections::VecDeque;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use kg_ipc::{BUILD, Link, LockPrefs, LoginRefusal, LoginStep, Refusal, Status, ToCore, ToUi};
+use kg_ipc::{
+    BUILD, ChatRefusal, Link, LockPrefs, LoginRefusal, LoginStep, Refusal, Status, ToCore, ToUi,
+};
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
 use kg_secmem::Arena;
@@ -20,8 +23,9 @@ use kg_vault::{
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
-use crate::keeper::{Keeper, Report, Task, Welcome, refusal};
-use crate::net::{Account, FAREWELL, Input, Net, News, Order};
+use crate::chats::{Answer, Ask};
+use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
+use crate::net::{Account, Batch, FAREWELL, Follow, Input, Net, News, Order, Work};
 use crate::process::Fatal;
 use crate::ui::{Body, Lost, Ui};
 use crate::watch::Watch;
@@ -47,6 +51,13 @@ const PART: Duration = Duration::from_secs(1);
 /// Відповідей на введене під час входу, яких UI може чекати разом: поки сервер думає, лишається
 /// «назад».
 const TYPED_MAX: u8 = 2;
+/// Дій у чатах, що чекають на сховище. Людина стільки не встигне.
+const ASKS_MAX: usize = 16;
+/// Змін від сервера в одному записі.
+const CHANGES_MAX: usize = 500;
+/// Як часто казати серверу «набирає» і «в мережі»: перше гасне за 6 секунд, друге — за 5 хвилин.
+const TYPING: Duration = Duration::from_secs(5);
+const PRESENT: Duration = Duration::from_secs(200);
 /// Кадрів UI за один оберт: далі — сигнали й сховище.
 const FRAMES: usize = 64;
 
@@ -100,6 +111,26 @@ enum Screen {
     Session,
 }
 
+/// Чати очима головного потоку: лише те, що ще не віддано сховищу. Після блокування — порожньо.
+#[derive(Default)]
+struct Desk {
+    /// Синхронізація, якій призначені роботи.
+    epoch: Option<u32>,
+    /// Чого хоче UI, у порядку прохань.
+    asks: VecDeque<Ask>,
+    /// Яке вікно списку показано і чи воно застаріло.
+    window: Option<(u32, u16)>,
+    stale: bool,
+    /// Зміни, які сховище ще не взяло. У його черзі — не більше однієї: блокування не мусить
+    /// чекати за всіма, а незаписане сервер назве знову.
+    batches: VecDeque<Batch>,
+    applying: bool,
+    typing: Option<Instant>,
+    present: Option<Instant>,
+    /// Вікно не перед очима: сервер не мусить думати інакше.
+    blurred: bool,
+}
+
 /// Завдання сховища, поки якого нового пароля не беруть.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Busy {
@@ -151,6 +182,7 @@ pub(crate) struct Daemon {
     typed: u8,
     /// Простір акаунта в базі.
     space: Option<u32>,
+    desk: Desk,
     /// Серверні дії останнього відкриття.
     server: ServerActions,
     /// Скількох [`News::Quiet`] чекаємо: доти новини — ще від попереднього стану.
@@ -227,6 +259,7 @@ impl Daemon {
             stage: Stage::Unknown,
             typed: 0,
             space: None,
+            desk: Desk::default(),
             server: ServerActions::NONE,
             silences: 0,
             parting_by: None,
@@ -317,6 +350,7 @@ impl Daemon {
             self.end = Some(End::Restart(None));
         }
         self.serve_ui()?;
+        self.serve_chats()?;
         // Не `is_settled`: перед перезапуском ключі ще можуть бути живі, і гальмо сну закриє
         // вже `execve`. Так само поки постійний ключ може тримати потік мережі.
         if self.machine.awaits_password() && self.silences == 0 {
@@ -406,6 +440,7 @@ impl Daemon {
                 Action::Open => self.keeper.send(Task::Open)?,
                 Action::CloseStore => {
                     self.enforce(None);
+                    self.desk = Desk::default();
                     // Перемкнули й одразу заблокували: вибір мусить пережити блокування.
                     if let Some(wanted) = self.wanted.take() {
                         self.keeper.send(Task::SetLock(wanted))?;
@@ -464,11 +499,12 @@ impl Daemon {
                 let settings = welcome.settings;
                 self.server = std::mem::replace(&mut welcome.server, ServerActions::NONE);
                 let account = welcome.account.take();
+                let follow = welcome.follow.take();
                 self.session = Some(welcome);
                 self.enforce(Some(settings));
                 // Після прощання з попереднім профілем: його дії машина ставить у чергу першими.
                 self.step(Event::Opened(settings))?;
-                self.open_account(account);
+                self.open_account(account, follow);
                 Ok(())
             }
             Report::OpenFailed(why) => {
@@ -532,18 +568,46 @@ impl Daemon {
             }
             Report::Erased { header_left } => self.step(Event::Erased { header_left }),
             Report::NotErased => self.step(Event::EraseFailed),
-            Report::AccountSaved(space) => {
+            Report::AccountSaved(saved) => {
                 // Профіль уже закривають: потік мережі вийшов із незаписаного акаунта сам.
                 if self.in_force.is_none() {
                     return Ok(());
                 }
-                self.net.order(Order::Saved(space.is_some()));
-                let Some((space, name)) = space else {
+                self.net.order(Order::Saved(saved.is_some()));
+                let Some(Saved {
+                    space,
+                    name,
+                    follow,
+                }) = saved
+                else {
                     return Ok(());
                 };
                 self.space = Some(space);
                 self.stage = Stage::Account(name.clone());
+                self.follow(follow);
                 self.tell(&ToUi::Account(name))
+            }
+            Report::Chat { to, epoch, answer } => {
+                match to {
+                    Whom::Asked => self.asked = false,
+                    Whom::Applied => self.desk.applying = false,
+                    Whom::Nobody => {}
+                }
+                self.save_wanted()?;
+                self.answer(epoch, answer)
+            }
+            Report::Follow(follow, waits) => {
+                self.desk.applying = false;
+                if self.desk.epoch.is_none() {
+                    return Ok(());
+                }
+                let epoch = follow.epoch;
+                self.follow(Some(follow));
+                let answer = Answer {
+                    works: waits,
+                    ..Answer::default()
+                };
+                self.answer(epoch, answer)
             }
             #[cfg(feature = "dev")]
             Report::Note(text) => {
@@ -564,11 +628,167 @@ impl Daemon {
         self.stage = Stage::Unknown;
         self.typed = 0;
         self.space = None;
+        self.desk = Desk::default();
+    }
+
+    /// Починає чати акаунта, який мережа вже має. Не прочитались — чатів не буде, доки профіль
+    /// не відкриють знову.
+    fn follow(&mut self, follow: Option<Follow>) {
+        let Some(follow) = follow else {
+            return;
+        };
+        self.desk.epoch = Some(follow.epoch);
+        self.desk.batches.clear();
+        self.desk.present = None;
+        self.net.order(Order::Follow(follow));
+        self.present();
+    }
+
+    /// Людина тут: сервер мусить знати, але не щосекунди.
+    fn present(&mut self) {
+        let fresh = |at: Instant| at.elapsed() < PRESENT;
+        if let Some(epoch) = self.desk.epoch
+            && !self.desk.blurred
+            && !self.desk.present.is_some_and(fresh)
+        {
+            self.desk.present = Some(Instant::now());
+            let _ = self.net.work(epoch, Work::Presence(true));
+        }
+    }
+
+    /// Віддає UI й мережі те, що відповіло сховище. Профіль уже закривають — нікому: новий процес
+    /// UI — це екран блокування.
+    fn answer(&mut self, epoch: u32, answer: Answer) -> Result<(), Fatal> {
+        if self.in_force.is_none() || self.desk.epoch.is_none() {
+            return Ok(());
+        }
+        self.desk.stale |= answer.list;
+        let mut lost = false;
+        for work in answer.works {
+            let asked = match &work {
+                Work::Edit { chat, id, .. } => Some((*chat, (*id).into())),
+                Work::Delete { chat, .. } => Some((*chat, 0)),
+                _ => None,
+            };
+            if !self.net.work(epoch, work) {
+                lost = true;
+                if let Some((chat, edit)) = asked {
+                    self.refuse_chat(chat, edit)?;
+                }
+            }
+        }
+        if lost {
+            self.keeper.send(Task::Restart)?;
+        }
+        answer.tell.iter().try_for_each(|told| self.tell(told))
+    }
+
+    /// Дій забагато: ця не дійшла ні до сховища, ні до мережі.
+    fn refuse_chat(&mut self, chat: i64, edit: i64) -> Result<(), Fatal> {
+        self.tell(&ToUi::ChatRefused {
+            chat,
+            why: ChatRefusal::TooMany,
+            wait: 0,
+            edit,
+        })
+    }
+
+    /// Дає сховищу наступне: одне прохання UI й один пакет змін за раз.
+    fn serve_chats(&mut self) -> Result<(), Fatal> {
+        if self.in_force.is_none() {
+            return Ok(());
+        }
+        if !self.desk.applying
+            && let Some(batch) = self.desk.batches.pop_front()
+        {
+            self.desk.applying = true;
+            self.keeper.send(Task::Apply(batch))?;
+        }
+        if self.asked {
+            return Ok(());
+        }
+        // Новий список — коли UI прочитав попередній: у жвавому акаунті він змінюється частіше,
+        // ніж його встигають показати.
+        let reads = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
+        let ask = self.desk.asks.pop_front().or_else(|| {
+            let (first, count) = self.desk.window.filter(|_| self.desk.stale && reads)?;
+            self.desk.stale = false;
+            Some(Ask::List { first, count })
+        });
+        if let Some(ask) = ask {
+            self.asked = true;
+            self.keeper.send(Task::Chat(Box::new(ask)))?;
+        }
+        Ok(())
+    }
+
+    /// Ставить прохання в чергу. Нове того самого виду заступає старе, а дій понад
+    /// [`ASKS_MAX`] не беремо: зламаний UI засипав би пам'ять.
+    fn ask(&mut self, ask: Ask) -> Result<(), Fatal> {
+        let asks = &mut self.desk.asks;
+        match &ask {
+            Ask::Open { .. } | Ask::Close => {
+                asks.retain(|old| !matches!(old, Ask::Open { .. } | Ask::Close | Ask::Page { .. }))
+            }
+            Ask::Page { newer, .. } => {
+                asks.retain(|old| !matches!(old, Ask::Page { newer: n, .. } if n == newer));
+            }
+            Ask::Read { chat, .. } => {
+                asks.retain(|old| !matches!(old, Ask::Read { chat: c, .. } if c == chat));
+            }
+            _ => {}
+        }
+        if asks.len() < ASKS_MAX {
+            asks.push_back(ask);
+            return Ok(());
+        }
+        let edit = ask.edit();
+        ask.chat()
+            .map_or(Ok(()), |chat| self.refuse_chat(chat, edit))
+    }
+
+    /// Що UI хоче від чатів. Акаунта вже немає — нічого: повідомлення запізнилось.
+    fn chat(&mut self, message: &ToCore<'_>) -> Result<(), Fatal> {
+        let (true, Some(epoch)) = (self.screen == Screen::Session, self.desk.epoch) else {
+            return Ok(());
+        };
+        self.ask(match *message {
+            ToCore::Chats { first, count } => {
+                self.desk.window = Some((first, count));
+                self.desk.stale = true;
+                return Ok(());
+            }
+            ToCore::Typing { chat } => {
+                let fresh = |at: Instant| at.elapsed() < TYPING;
+                if !self.desk.typing.is_some_and(fresh) {
+                    self.desk.typing = Some(Instant::now());
+                    let _ = self.net.work(epoch, Work::Typing(chat));
+                }
+                return Ok(());
+            }
+            ToCore::OpenChat { chat, at } => Ask::Open { chat, at },
+            ToCore::CloseChat => Ask::Close,
+            ToCore::Page { chat, from, newer } => Ask::Page { chat, from, newer },
+            ToCore::Send { chat, reply, text } => Ask::Send {
+                chat,
+                reply,
+                text: text.to_owned(),
+            },
+            ToCore::Edit { chat, id, text } => Ask::Edit {
+                chat,
+                id,
+                text: text.to_owned(),
+            },
+            ToCore::Delete { chat, id, for_all } => Ask::Delete { chat, id, for_all },
+            ToCore::Retry { chat, id } => Ask::Retry { chat, id },
+            ToCore::Read { chat, id } => Ask::Read { chat, id },
+            _ => return Ok(()),
+        })
     }
 
     /// Профіль відкрито: мережа отримує його акаунт. Якщо його вже й блокують, акаунт не потрібен:
     /// ключ зникає разом із ним.
-    fn open_account(&mut self, account: Option<(u32, Account)>) {
+    fn open_account(&mut self, account: Option<(u32, Account)>, follow: Option<Follow>) {
         if self.in_force.is_none() {
             return;
         }
@@ -579,6 +799,7 @@ impl Daemon {
             self.stage = Stage::Account(account.name.clone());
         }
         self.net.order(Order::Open(account));
+        self.follow(follow);
     }
 
     fn news(&mut self, news: News) -> Result<(), Fatal> {
@@ -617,9 +838,27 @@ impl Daemon {
                 self.stage = Stage::Unknown;
                 self.keeper.send(Task::SaveAccount(account))
             }
+            News::Batch(batch) => {
+                if self.desk.epoch != Some(batch.epoch) {
+                    return Ok(());
+                }
+                let last = self.desk.batches.back_mut();
+                let last = last.filter(|last| last.epoch == batch.epoch);
+                match last.filter(|last| last.changes.len() < CHANGES_MAX) {
+                    // Одним записом: на диск — раз, а порядок той самий.
+                    Some(last) => last.changes.extend(batch.changes),
+                    None => self.desk.batches.push_back(batch),
+                }
+                Ok(())
+            }
+            News::Told { epoch, told } if self.desk.epoch == Some(epoch) => {
+                self.keeper.send(Task::Told(told))
+            }
+            News::Told { .. } => Ok(()),
             News::LoggedOut => {
                 self.typed = 0;
                 self.stage = Stage::Unknown;
+                self.desk = Desk::default();
                 self.space
                     .take()
                     .map_or(Ok(()), |space| self.keeper.send(Task::RemoveAccount(space)))
@@ -898,17 +1137,27 @@ impl Daemon {
             // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
             Ok(ToCore::Active) => {
                 self.enforce(self.in_force);
+                self.desk.blurred = false;
+                self.present();
                 Ok(())
             }
             Ok(ToCore::Blurred) if self.in_force.is_some_and(|now| now.on_blur) => {
                 self.step(Event::Lock(LockTrigger::Backgrounded))
+            }
+            // Вікно не перед очима: у мережі людини вже немає.
+            Ok(ToCore::Blurred) => {
+                self.desk.blurred = true;
+                if let (Some(epoch), Some(_)) = (self.desk.epoch, self.desk.present.take()) {
+                    let _ = self.net.work(epoch, Work::Presence(false));
+                }
+                Ok(())
             }
             #[cfg(feature = "dev")]
             Ok(ToCore::PutNote(text)) if self.screen == Screen::Session && !self.asked => {
                 self.asked = true;
                 self.keeper.send(Task::PutNote(text.to_owned()))
             }
-            Ok(_) => Ok(()),
+            Ok(message) => self.chat(&message),
         }
     }
 

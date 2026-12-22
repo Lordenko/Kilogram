@@ -70,6 +70,9 @@ pub(super) struct LiveEntry {
 
     /// If the entry has a gap and may soon trigger the need to get difference.
     pub(super) possible_gap: Option<PossibleGap>,
+
+    /// Різниці каналу не вдалося отримати: спробувати ще раз о `deadline`.
+    pub(super) behind: bool,
 }
 
 /// Contains all live message boxes and is able to process incoming updates for each of them.

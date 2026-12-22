@@ -58,6 +58,12 @@ class _SecurityViewState extends State<SecurityView> {
             ),
             title: Text(text),
           ),
+        // Не попередження: метод вводу звідси не видно, тож це правда для кожного й завжди
+        // (AUDIT.md D61).
+        ListTile(
+          leading: const Icon(Icons.info_outline),
+          title: Text(l10n.securityInputMethod),
+        ),
         Text(
           l10n.lockIdleLabel,
           style: Theme.of(context).textTheme.titleMedium,

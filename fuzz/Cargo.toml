@@ -13,6 +13,7 @@ cargo-fuzz = true
 [dependencies]
 grammers-crypto = { path = "../third_party/grammers/grammers-crypto" }
 grammers-mtproto = { path = "../third_party/grammers/grammers-mtproto" }
+grammers-session = { path = "../third_party/grammers/grammers-session" }
 grammers-tl-types = { path = "../third_party/grammers/grammers-tl-types" }
 kg-crypto = { path = "../crates/kg-crypto" }
 kg-ipc = { path = "../crates/kg-ipc" }
@@ -151,6 +152,13 @@ bench = false
 [[bin]]
 name = "tl_objects"
 path = "fuzz_targets/tl_objects.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "updates_state"
+path = "fuzz_targets/updates_state.rs"
 test = false
 doc = false
 bench = false

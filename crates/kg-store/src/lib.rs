@@ -11,6 +11,7 @@
 //!
 //! - [`Database::namespace`] — простір імен (налаштування, дизайни, плагін) ключем із keyring:
 //!   рядок на ім'я, ім'я — лише тегом, значення — блобом `kg-crypto` (`AUDIT.md` S28).
+//! - [`Database::chats`] — чати акаунта Telegram: список, історія, черга надсилання, `pts`.
 //! - [`Database::create_media`], [`Database::media`] — медіа: рядок бази й блоки контейнера.
 //!
 //! Помилки не несуть рядків: текст SQL і повідомлення SQLite не виходять за крейт (інваріант 8).
@@ -24,6 +25,7 @@
 )]
 
 mod build;
+pub mod chats;
 mod container;
 mod db;
 mod error;

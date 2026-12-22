@@ -3,8 +3,9 @@
 
 use std::fmt;
 
-use crate::frame::HEADER_LEN;
-use crate::wire::{Reader, WireError};
+use crate::chats::{self, ChatInfo, ChatList, ChatRefusal, History, MESSAGE_MAX, Message};
+use crate::frame::{HEADER_LEN, MAX_BODY};
+use crate::wire::{Reader, WireError, by_code, code};
 
 /// Пароль, як його ввели: до нормалізації символ може займати більше, ніж після.
 pub const PASSWORD_MAX: usize = 4096;
@@ -44,6 +45,16 @@ const CLOUD_PASSWORD: u16 = 0x13;
 const RESEND: u16 = 0x14;
 const BACK: u16 = 0x15;
 const LOG_OUT: u16 = 0x16;
+const CHATS: u16 = 0x20;
+const OPEN_CHAT: u16 = 0x21;
+const CLOSE_CHAT: u16 = 0x22;
+const PAGE: u16 = 0x23;
+const SEND: u16 = 0x24;
+const EDIT: u16 = 0x25;
+const DELETE: u16 = 0x26;
+const RETRY: u16 = 0x27;
+const READ: u16 = 0x28;
+const TYPING: u16 = 0x29;
 #[cfg(feature = "dev")]
 const PUT_NOTE: u16 = 0x7f;
 
@@ -59,6 +70,12 @@ const LINK: u16 = 0x110;
 const LOGIN: u16 = 0x111;
 const LOGIN_REFUSED: u16 = 0x112;
 const ACCOUNT: u16 = 0x113;
+const CHAT_LIST: u16 = 0x120;
+const CHAT: u16 = 0x121;
+const HISTORY: u16 = 0x122;
+const MESSAGES: u16 = 0x123;
+const GONE: u16 = 0x124;
+const CHAT_REFUSED: u16 = 0x125;
 #[cfg(feature = "dev")]
 const NOTE: u16 = 0x17f;
 
@@ -111,6 +128,78 @@ pub enum ToCore<'a> {
     Back,
     /// Вийти з акаунта Telegram.
     LogOut,
+    /// Яке вікно списку чатів видно. Відповідь — [`ToUi::Chats`], і далі щоразу, як воно
+    /// зміниться.
+    Chats {
+        /// Номер першого рядка.
+        first: u32,
+        /// Скільки рядків.
+        count: u16,
+    },
+    /// Відкрити чат. Відповідь — [`ToUi::Chat`] і [`ToUi::History`].
+    OpenChat {
+        /// Чат.
+        chat: i64,
+        /// Біля якого повідомлення; 0 — з кінця.
+        at: i64,
+    },
+    /// Чат закрито: нових повідомлень більше не слати.
+    CloseChat,
+    /// Наступна частина історії відкритого чату. Відповідь — [`ToUi::History`].
+    Page {
+        /// Чат.
+        chat: i64,
+        /// Крайнє повідомлення вікна.
+        from: i64,
+        /// Новіші за нього, а не старіші.
+        newer: bool,
+    },
+    /// Надіслати текст. Відповідь — [`ToUi::Messages`] з новим повідомленням.
+    Send {
+        /// Чат.
+        chat: i64,
+        /// На яке повідомлення відповідь; 0 — ні на яке.
+        reply: i64,
+        /// Текст.
+        text: &'a str,
+    },
+    /// Замінити текст свого повідомлення.
+    Edit {
+        /// Чат.
+        chat: i64,
+        /// Повідомлення.
+        id: i64,
+        /// Новий текст.
+        text: &'a str,
+    },
+    /// Видалити повідомлення чи прибрати ненадіслане.
+    Delete {
+        /// Чат.
+        chat: i64,
+        /// Повідомлення.
+        id: i64,
+        /// В усіх, а не лише в себе.
+        for_all: bool,
+    },
+    /// Надіслати ще раз те, у чому сервер відмовив.
+    Retry {
+        /// Чат.
+        chat: i64,
+        /// Повідомлення.
+        id: i64,
+    },
+    /// Повідомлення до цього показано.
+    Read {
+        /// Чат.
+        chat: i64,
+        /// Повідомлення.
+        id: i64,
+    },
+    /// Людина набирає текст.
+    Typing {
+        /// Чат.
+        chat: i64,
+    },
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
@@ -326,18 +415,6 @@ const LOGIN_REFUSALS: [LoginRefusal; 12] = [
     LoginRefusal::Failed,
 ];
 
-/// Місце значення в переліку — його код на дроті.
-fn code<T: PartialEq>(all: &[T], one: &T) -> Result<u8, WireError> {
-    let place = all.iter().position(|x| x == one);
-    place
-        .and_then(|n| u8::try_from(n).ok())
-        .ok_or(WireError::Value)
-}
-
-fn by_code<T: Copy>(all: &[T], code: u8) -> Result<T, WireError> {
-    all.get(usize::from(code)).copied().ok_or(WireError::Value)
-}
-
 impl LoginStep {
     const MAX: usize = 8 + if SHOWN_TEXT_MAX > QR_BYTES_MAX {
         SHOWN_TEXT_MAX
@@ -496,6 +573,37 @@ pub enum ToUi {
     },
     /// Вхід є; ім'я власника акаунта.
     Account(String),
+    /// Вікно списку чатів.
+    Chats(ChatList),
+    /// Шапка відкритого чату: одразу після відкриття й коли змінилась.
+    Chat(ChatInfo),
+    /// Частина історії відкритого чату.
+    History(History),
+    /// Нові чи змінені повідомлення відкритого чату.
+    Messages {
+        /// Чат.
+        chat: i64,
+        /// Повідомлення.
+        messages: Vec<Message>,
+    },
+    /// Повідомлень більше немає.
+    Gone {
+        /// Чат.
+        chat: i64,
+        /// Які саме.
+        ids: Vec<i64>,
+    },
+    /// Дія в чаті не вдалась.
+    ChatRefused {
+        /// Чат.
+        chat: i64,
+        /// Причина.
+        why: ChatRefusal,
+        /// Скільки секунд чекати; 0 — не треба.
+        wait: u32,
+        /// Повідомлення, якого не вдалось змінити: набране ще є в UI. 0 — відмова про інше.
+        edit: i64,
+    },
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
     Note(String),
@@ -534,6 +642,16 @@ impl<'a> ToCore<'a> {
             Self::Resend => RESEND,
             Self::Back => BACK,
             Self::LogOut => LOG_OUT,
+            Self::Chats { .. } => CHATS,
+            Self::OpenChat { .. } => OPEN_CHAT,
+            Self::CloseChat => CLOSE_CHAT,
+            Self::Page { .. } => PAGE,
+            Self::Send { .. } => SEND,
+            Self::Edit { .. } => EDIT,
+            Self::Delete { .. } => DELETE,
+            Self::Retry { .. } => RETRY,
+            Self::Read { .. } => READ,
+            Self::Typing { .. } => TYPING,
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
         }
@@ -547,9 +665,13 @@ impl<'a> ToCore<'a> {
             CREATE => Some(SECRET_BODY_MAX),
             UNLOCK | CLOUD_PASSWORD => Some(PASSWORD_MAX),
             PHONE | CODE => Some(LOGIN_TEXT_MAX),
-            LOCK | BYE | SEEN | ACTIVE | BLURRED | START_OVER | QR | RESEND | BACK | LOG_OUT => {
-                Some(0)
-            }
+            LOCK | BYE | SEEN | ACTIVE | BLURRED | START_OVER | QR | RESEND | BACK | LOG_OUT
+            | CLOSE_CHAT => Some(0),
+            CHATS => Some(6),
+            TYPING => Some(8),
+            OPEN_CHAT | RETRY | READ => Some(16),
+            PAGE | DELETE => Some(17),
+            SEND | EDIT => Some(16 + MESSAGE_MAX),
             SET_LOCK => Some(LockPrefs::LEN),
             #[cfg(feature = "dev")]
             PUT_NOTE => Some(NOTE_MAX),
@@ -595,6 +717,44 @@ impl<'a> ToCore<'a> {
             RESEND => Self::Resend,
             BACK => Self::Back,
             LOG_OUT => Self::LogOut,
+            CHATS => Self::Chats {
+                first: r.u32()?,
+                count: r.u16()?,
+            },
+            OPEN_CHAT => Self::OpenChat {
+                chat: r.i64()?,
+                at: r.i64()?,
+            },
+            CLOSE_CHAT => Self::CloseChat,
+            PAGE => Self::Page {
+                chat: r.i64()?,
+                from: r.i64()?,
+                newer: r.bool()?,
+            },
+            SEND => Self::Send {
+                chat: r.i64()?,
+                reply: r.i64()?,
+                text: r.text()?,
+            },
+            EDIT => Self::Edit {
+                chat: r.i64()?,
+                id: r.i64()?,
+                text: r.text()?,
+            },
+            DELETE => Self::Delete {
+                chat: r.i64()?,
+                id: r.i64()?,
+                for_all: r.bool()?,
+            },
+            RETRY => Self::Retry {
+                chat: r.i64()?,
+                id: r.i64()?,
+            },
+            READ => Self::Read {
+                chat: r.i64()?,
+                id: r.i64()?,
+            },
+            TYPING => Self::Typing { chat: r.i64()? },
             #[cfg(feature = "dev")]
             PUT_NOTE => Self::PutNote(r.text()?),
             _ => return Err(WireError::Kind),
@@ -609,14 +769,25 @@ impl<'a> ToCore<'a> {
     /// # Errors
     /// [`WireError::Length`] — текст задовгий.
     pub fn frame(&self) -> Result<Vec<u8>, WireError> {
-        let (number, text): ([u8; 8], &str) = match *self {
-            Self::Hello { build } => (build.to_le_bytes(), ""),
-            Self::Create { gib, password } => (u64::from(gib).to_le_bytes(), password),
-            Self::Unlock { password } => ([0; 8], password),
-            Self::Phone(text) | Self::Code(text) | Self::CloudPassword(text) => ([0; 8], text),
+        // Пароль — лише в `text`: він іде в кадр один раз, просто з рядка викликача.
+        let mut head = Vec::new();
+        let mut number = |n: i64| head.extend(n.to_le_bytes());
+        let text = match *self {
+            Self::Hello { build } => {
+                head.extend(build.to_le_bytes());
+                ""
+            }
+            Self::Create { gib, password } => {
+                head.extend(gib.to_le_bytes());
+                password
+            }
+            Self::Unlock { password: text }
+            | Self::Phone(text)
+            | Self::Code(text)
+            | Self::CloudPassword(text) => text,
             Self::SetLock(prefs) => {
-                let [a, b, c, d] = prefs.bytes();
-                ([a, b, c, d, 0, 0, 0, 0], "")
+                head.extend(prefs.bytes());
+                ""
             }
             Self::Lock
             | Self::Bye
@@ -627,21 +798,56 @@ impl<'a> ToCore<'a> {
             | Self::Qr
             | Self::Resend
             | Self::Back
-            | Self::LogOut => ([0; 8], ""),
+            | Self::LogOut
+            | Self::CloseChat => "",
+            Self::Chats { first, count } => {
+                head.extend(first.to_le_bytes());
+                head.extend(count.to_le_bytes());
+                ""
+            }
+            Self::OpenChat { chat, at: id }
+            | Self::Retry { chat, id }
+            | Self::Read { chat, id } => {
+                number(chat);
+                number(id);
+                ""
+            }
+            Self::Page {
+                chat,
+                from: id,
+                newer: flag,
+            }
+            | Self::Delete {
+                chat,
+                id,
+                for_all: flag,
+            } => {
+                number(chat);
+                number(id);
+                head.push(flag.into());
+                ""
+            }
+            Self::Send {
+                chat,
+                reply: id,
+                text,
+            }
+            | Self::Edit { chat, id, text } => {
+                number(chat);
+                number(id);
+                text
+            }
+            Self::Typing { chat } => {
+                number(chat);
+                ""
+            }
             #[cfg(feature = "dev")]
-            Self::PutNote(text) => ([0; 8], text),
+            Self::PutNote(text) => text,
         };
-        let fixed = match self {
-            Self::Hello { .. } => 8,
-            Self::Create { .. } => 4,
-            Self::SetLock(_) => LockPrefs::LEN,
-            _ => 0,
-        };
-        let numbers = number.get(..fixed).unwrap_or_default();
         build(
             self.kind(),
             Self::limit(self.kind()),
-            &[numbers, text.as_bytes()],
+            &[&head, text.as_bytes()],
         )
     }
 }
@@ -660,6 +866,12 @@ impl ToUi {
             Self::Login(_) => LOGIN,
             Self::LoginRefused { .. } => LOGIN_REFUSED,
             Self::Account(_) => ACCOUNT,
+            Self::Chats(_) => CHAT_LIST,
+            Self::Chat(_) => CHAT,
+            Self::History(_) => HISTORY,
+            Self::Messages { .. } => MESSAGES,
+            Self::Gone { .. } => GONE,
+            Self::ChatRefused { .. } => CHAT_REFUSED,
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
         }
@@ -680,6 +892,9 @@ impl ToUi {
             LOGIN => Some(LoginStep::MAX),
             LOGIN_REFUSED => Some(5),
             ACCOUNT => Some(SHOWN_TEXT_MAX),
+            CHAT_LIST | HISTORY | MESSAGES | GONE => Some(MAX_BODY),
+            CHAT => Some(ChatInfo::MAX),
+            CHAT_REFUSED => Some(21),
             #[cfg(feature = "dev")]
             NOTE => Some(NOTE_MAX),
             _ => None,
@@ -730,6 +945,23 @@ impl ToUi {
                 wait: r.u32()?,
             },
             ACCOUNT => Self::Account(r.text()?.to_owned()),
+            CHAT_LIST => Self::Chats(ChatList::read(&mut r)?),
+            CHAT => Self::Chat(ChatInfo::read(&mut r)?),
+            HISTORY => Self::History(History::read(&mut r)?),
+            MESSAGES => Self::Messages {
+                chat: r.i64()?,
+                messages: chats::read_messages(&mut r)?,
+            },
+            GONE => Self::Gone {
+                chat: r.i64()?,
+                ids: chats::read_numbers(&mut r)?,
+            },
+            CHAT_REFUSED => Self::ChatRefused {
+                chat: r.i64()?,
+                why: ChatRefusal::read(&mut r)?,
+                wait: r.u32()?,
+                edit: r.i64()?,
+            },
             #[cfg(feature = "dev")]
             NOTE => Self::Note(r.text()?.to_owned()),
             _ => return Err(WireError::Kind),
@@ -793,6 +1025,28 @@ impl ToUi {
                 body.extend_from_slice(&wait.to_le_bytes());
             }
             Self::Account(name) => body.extend_from_slice(name.as_bytes()),
+            Self::Chats(list) => list.write(&mut body)?,
+            Self::Chat(info) => info.write(&mut body)?,
+            Self::History(history) => history.write(&mut body)?,
+            Self::Messages { chat, messages } => {
+                body.extend(chat.to_le_bytes());
+                chats::write_messages(&mut body, messages)?;
+            }
+            Self::Gone { chat, ids } => {
+                body.extend(chat.to_le_bytes());
+                chats::write_numbers(&mut body, ids)?;
+            }
+            Self::ChatRefused {
+                chat,
+                why,
+                wait,
+                edit,
+            } => {
+                body.extend(chat.to_le_bytes());
+                why.write(&mut body)?;
+                body.extend(wait.to_le_bytes());
+                body.extend(edit.to_le_bytes());
+            }
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
         }
@@ -819,6 +1073,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 #[allow(clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::chats::samples;
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -861,6 +1116,38 @@ mod tests {
             ToCore::Resend,
             ToCore::Back,
             ToCore::LogOut,
+            ToCore::Chats {
+                first: 100,
+                count: 50,
+            },
+            ToCore::OpenChat {
+                chat: -1_001_234_567_890,
+                at: 9,
+            },
+            ToCore::CloseChat,
+            ToCore::Page {
+                chat: 5,
+                from: 6,
+                newer: true,
+            },
+            ToCore::Send {
+                chat: 5,
+                reply: 7,
+                text: "привіт",
+            },
+            ToCore::Edit {
+                chat: 5,
+                id: 8,
+                text: "",
+            },
+            ToCore::Delete {
+                chat: 5,
+                id: -8,
+                for_all: false,
+            },
+            ToCore::Retry { chat: 5, id: -9 },
+            ToCore::Read { chat: 5, id: 10 },
+            ToCore::Typing { chat: 5 },
             #[cfg(feature = "dev")]
             ToCore::PutNote("нотатка"),
         ]
@@ -900,6 +1187,23 @@ mod tests {
             #[cfg(feature = "dev")]
             ToUi::Note("нотатка".into()),
         ];
+        all.push(ToUi::Chat(samples::info()));
+        all.extend(samples::lists().into_iter().map(ToUi::Chats));
+        all.extend(samples::histories().into_iter().map(ToUi::History));
+        all.push(ToUi::Messages {
+            chat: 5,
+            messages: samples::messages(),
+        });
+        all.push(ToUi::Gone {
+            chat: 5,
+            ids: vec![1, -2],
+        });
+        all.extend(samples::refusals().map(|why| ToUi::ChatRefused {
+            chat: 5,
+            why,
+            wait: 6,
+            edit: 7,
+        }));
         all.extend(REFUSALS.map(|why| ToUi::Refused { why, wait_ms: 5 }));
         all.extend(LINKS.map(ToUi::Link));
         all.extend(LOGIN_REFUSALS.map(|why| ToUi::LoginRefused { why, wait: 7 }));

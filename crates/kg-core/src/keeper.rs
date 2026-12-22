@@ -2,10 +2,12 @@
 //! контейнера тривають секунди, а головний потік за цей час мусить бачити тригери.
 
 use std::os::fd::{AsFd, BorrowedFd};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime};
 
-use kg_crypto::{Argon2Params, CryptoError, DESKTOP_TARGET, OsEntropy, calibrate, wipe_call_stack};
+use kg_crypto::{
+    Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
+};
 use kg_ipc::Refusal;
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
@@ -16,8 +18,9 @@ use kg_vault::{
 };
 
 use crate::account;
+use crate::chats::{Answer, Ask, Book, Mark};
 use crate::mailbox::{Inbox, Outbox, mailbox};
-use crate::net::Account;
+use crate::net::{Account, Batch, Follow, Told, Work};
 use crate::process::Fatal;
 
 /// Що зробити. Нове завдання потік бере, лише закінчивши попереднє.
@@ -41,6 +44,15 @@ pub(crate) enum Task {
     SaveAccount(Account),
     /// Номер простору акаунта.
     RemoveAccount(u32),
+    /// Чого хоче UI від чатів. У купі: блок каналу живе довше за прохання, і номер чату лишався б
+    /// у ньому після блокування.
+    Chat(Box<Ask>),
+    /// Зміни від сервера.
+    Apply(Batch),
+    /// Чого мережа не зробила.
+    Told(Vec<Told>),
+    /// Мережа загубила роботи: почати чати знову.
+    Restart,
     #[cfg(feature = "dev")]
     PutNote(String),
 }
@@ -52,6 +64,8 @@ pub(crate) struct Welcome {
     pub(crate) erase_after_lost: bool,
     /// Акаунт і його простір.
     pub(crate) account: Option<(u32, Account)>,
+    /// З чого починати його чати.
+    pub(crate) follow: Option<Follow>,
     /// Старі копії змінених файлів лишаються на диску (`AUDIT.md` D62).
     pub(crate) keeps_old: bool,
     /// Що примус просить зробити на серверах. Ні в журнал, ні в UI (`AUDIT.md` S20).
@@ -89,11 +103,42 @@ pub(crate) enum Report {
     },
     NotErased,
     Dead(bool),
-    /// Простір нового акаунта і його ім'я; `None` — не записано.
-    AccountSaved(Option<(u32, String)>),
+    /// `None` — не записано.
+    AccountSaved(Option<Saved>),
+    /// Відповідь на [`Task::Chat`] і [`Task::Apply`], або щось змінилось саме.
+    Chat {
+        to: Whom,
+        epoch: u32,
+        answer: Answer,
+    },
+    /// Записати не вдалось або роботи загублено: почати чати знову з того, що є в базі.
+    Follow(Follow, Vec<Work>),
     #[cfg(feature = "dev")]
     Note(String),
 }
+
+/// Записаний акаунт.
+pub(crate) struct Saved {
+    pub(crate) space: u32,
+    pub(crate) name: String,
+    pub(crate) follow: Option<Follow>,
+}
+
+/// На що це відповідь.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Whom {
+    /// На [`Task::Chat`].
+    Asked,
+    /// На [`Task::Apply`].
+    Applied,
+    /// Ні на що.
+    Nobody,
+}
+
+/// Як часто дивитись на строки повідомлень: у сні таймери стоять.
+const EXPIRY: Duration = Duration::from_secs(60);
+/// Пауза після першого невдалого запису; далі — удвічі довша.
+const RETRY: Duration = Duration::from_secs(5);
 
 /// Ручка головного потоку.
 pub(crate) struct Keeper {
@@ -112,6 +157,10 @@ impl Keeper {
             profile: None,
             keys,
             reports: outbox,
+            chats: None,
+            epoch: 0,
+            failures: 0,
+            expires: None,
         };
         std::thread::Builder::new()
             .name("kg-keeper".into())
@@ -147,13 +196,30 @@ struct Worker {
     checked: Option<Checked>,
     vault: Vault<LinuxHost>,
     keys: Arena,
+    /// Простір акаунта і показане з нього.
+    chats: Option<(u32, Book)>,
+    /// Номер останньої синхронізації. Не повторюється, поки живе ядро: зміни попереднього
+    /// профілю не мусять потрапити в наступний.
+    epoch: u32,
+    /// Скільки разів поспіль зміни не записались.
+    failures: u32,
+    /// Коли дивитись, чи не минув строк якогось повідомлення.
+    expires: Option<Instant>,
     reports: Outbox<Report>,
 }
 
 impl Worker {
     fn run(mut self, inbox: &mpsc::Receiver<Task>) {
-        while let Ok(task) = inbox.recv() {
-            let report = self.perform(task);
+        loop {
+            let task = match self.expires {
+                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
+            };
+            let report = match task {
+                Ok(task) => self.perform(task),
+                Err(RecvTimeoutError::Timeout) => self.expire(),
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
             // Кадри бібліотек лишають на стеку те, що бачили (`AUDIT.md` S8).
             wipe_call_stack();
             if let Some(report) = report {
@@ -182,6 +248,7 @@ impl Worker {
             Task::Open => self.open(),
             Task::Close => self.close(),
             Task::Abandon => {
+                self.forget_chats();
                 self.profile = None;
                 return None;
             }
@@ -195,12 +262,33 @@ impl Worker {
             Task::SaveAccount(new) => {
                 let profile = self.profile.as_mut();
                 let space = profile.and_then(|profile| account::save(profile, &new));
-                Report::AccountSaved(space.map(|space| (space, new.name)))
+                Report::AccountSaved(space.map(|space| Saved {
+                    space,
+                    name: new.name,
+                    follow: self.begin(space),
+                }))
             }
             Task::RemoveAccount(space) => {
+                self.forget_chats();
                 account::remove(self.profile.as_mut()?, space);
                 return None;
             }
+            // Відповідь — завжди, як і на `SetLock`.
+            Task::Chat(ask) => Report::Chat {
+                to: Whom::Asked,
+                epoch: self.epoch,
+                answer: self.ask(*ask),
+            },
+            Task::Apply(batch) => self.apply(&batch),
+            Task::Told(told) => {
+                let (_, book) = self.chats.as_mut()?;
+                Report::Chat {
+                    to: Whom::Nobody,
+                    epoch: self.epoch,
+                    answer: book.told(told),
+                }
+            }
+            Task::Restart => self.restart()?,
             // Відповідь — завжди: без неї головний потік не візьме від UI наступного завдання.
             Task::SetLock(settings) => {
                 let saved = self.profile.as_mut().is_some_and(|profile| {
@@ -269,19 +357,124 @@ impl Worker {
         let file = self.vault.host().dir().open_container().ok().flatten();
         let overwrite = file.and_then(|file| DataDir::container_overwrite(&file).ok());
         let profile = self.profile.insert(profile);
-        Report::Opened(Welcome {
+        let account = account::load(profile, &self.keys);
+        let mut welcome = Welcome {
             settings: profile.lock_settings().unwrap_or(LockSettings::DOUBT),
             failed_before,
             erase_after_lost: self.vault.erase_after_lost(),
-            account: account::load(profile, &self.keys),
+            account,
+            follow: None,
             keeps_old: overwrite != Some(Overwrite::InPlace),
             server,
             #[cfg(feature = "dev")]
             note: note::get(profile),
+        };
+        let space = welcome.account.as_ref().map(|(space, _)| *space);
+        welcome.follow = space.and_then(|space| self.begin(space));
+        Report::Opened(welcome)
+    }
+
+    /// Чати акаунта з простором `space` — від збереженого.
+    fn begin(&mut self, space: u32) -> Option<Follow> {
+        self.chats = Some((space, Book::default()));
+        self.expires = Some(Instant::now());
+        self.follow(Duration::ZERO)
+    }
+
+    fn follow(&mut self, pause: Duration) -> Option<Follow> {
+        let (space, _) = self.chats.as_ref()?;
+        let snapshot = self.profile.as_mut()?.chats(*space).snapshot().ok()?;
+        self.epoch = self.epoch.wrapping_add(1);
+        Some(Follow {
+            epoch: self.epoch,
+            snapshot,
+            pause,
+        })
+    }
+
+    fn restart(&mut self) -> Option<Report> {
+        let doubled = RETRY.saturating_mul(1 << self.failures.min(7));
+        let pause = (self.failures > 0).then_some(doubled);
+        let follow = self.follow(pause.unwrap_or_default())?;
+        let (_, book) = self.chats.as_ref()?;
+        Some(Report::Follow(follow, book.unanswered()))
+    }
+
+    fn forget_chats(&mut self) {
+        self.chats = None;
+        self.expires = None;
+        self.failures = 0;
+    }
+
+    fn ask(&mut self, ask: Ask) -> Answer {
+        let (chat, edit) = (ask.chat(), ask.edit());
+        let done = self.profile.as_mut().zip(self.chats.as_mut());
+        let done = done.map(|(profile, (space, book))| {
+            let mut random = [0; 8];
+            OsEntropy.fill(&mut random).map_err(StoreError::from)?;
+            let mark = Mark {
+                now: now(),
+                random: i64::from_le_bytes(random),
+            };
+            book.ask(&mut profile.chats(*space), ask, mark)
+        });
+        match (done, chat) {
+            (Some(Ok(answer)), _) => answer,
+            (Some(Err(_)), Some(chat)) => Answer::failed(chat, edit),
+            _ => Answer::default(),
+        }
+    }
+
+    /// Не записалось — ні стану, ні змін: наступна синхронізація спитає про них знову.
+    fn apply(&mut self, batch: &Batch) -> Report {
+        let nothing = |epoch| Report::Chat {
+            to: Whom::Applied,
+            epoch,
+            answer: Answer::default(),
+        };
+        let current = batch.epoch == self.epoch;
+        let place = self.profile.as_mut().zip(self.chats.as_mut());
+        let Some((profile, (space, book))) = place.filter(|_| current) else {
+            return nothing(self.epoch);
+        };
+        let done = book.apply(&mut profile.chats(*space), &batch.changes, now());
+        let Ok(answer) = done else {
+            self.failures = self.failures.saturating_add(1);
+            return self.restart().unwrap_or_else(|| nothing(self.epoch));
+        };
+        self.failures = 0;
+        // Нове повідомлення могло мати строк, ближчий за решту.
+        self.expires = Some(Instant::now());
+        Report::Chat {
+            to: Whom::Applied,
+            epoch: self.epoch,
+            answer,
+        }
+    }
+
+    fn expire(&mut self) -> Option<Report> {
+        self.expires = None;
+        let profile = self.profile.as_mut()?;
+        let (space, book) = self.chats.as_mut()?;
+        let now = now();
+        let done = book.expire(&mut profile.chats(*space), now);
+        // Не вдалось — спробуємо за хвилину: повідомлення, чий строк минув, мусить зникнути.
+        let next = match &done {
+            Ok((_, next)) => next.map(|at| at.saturating_sub(now)),
+            Err(_) => Some(i32::MAX),
+        };
+        let wait = next.map(|s| Duration::from_secs(u64::try_from(s).unwrap_or(0)).min(EXPIRY));
+        self.expires = wait.and_then(|wait| Instant::now().checked_add(wait));
+        let (answer, _) = done.ok()?;
+        Some(Report::Chat {
+            to: Whom::Nobody,
+            epoch: self.epoch,
+            answer,
         })
     }
 
     fn close(&mut self) -> Report {
+        self.forget_chats();
         let Some(profile) = self.profile.take() else {
             return Report::Closed;
         };
@@ -297,6 +490,12 @@ impl Worker {
             },
         }
     }
+}
+
+/// Unix-час; годинник поза межами `i32` — крайнє значення.
+fn now() -> i32 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    i32::try_from(since.unwrap_or_default().as_secs()).unwrap_or(i32::MAX)
 }
 
 fn argon2_params() -> Result<Argon2Params, CryptoError> {

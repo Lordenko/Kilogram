@@ -1,0 +1,667 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../chats/chat_window.dart';
+import '../chats/chats.dart';
+import '../core/core_client.dart';
+import '../l10n/generated/app_localizations.dart';
+import '../widgets/anchored_scroll.dart';
+import 'chat_texts.dart';
+import 'message_bubble.dart';
+
+/// Пункт меню повідомлення.
+typedef MessageAction = ({String label, VoidCallback run});
+
+/// Повідомлення відкритого чату: два списки, що ростуть у різні боки від опори вікна. Чому саме
+/// так — `docs/research/ui.md` §8.
+///
+/// Перед кожною зміною вікна опорою стає те, що читають зверху екрана: усе старіше росте вгору
+/// від нього, новіше — вниз, тож ні вставка, ні обрізання його не зсувають.
+class MessageList extends StatefulWidget {
+  const MessageList({required this.chat, required this.actions, super.key});
+
+  final OpenChat chat;
+  final List<MessageAction> Function(Message message) actions;
+
+  @override
+  State<MessageList> createState() => MessageListState();
+}
+
+class MessageListState extends State<MessageList> {
+  static const Duration _flashTime = Duration(milliseconds: 1500);
+  static const Duration _moveTime = Duration(milliseconds: 300);
+
+  /// За скільки екранів до краю просити наступну частину.
+  static const double _ahead = 2;
+
+  final Map<int, _RowState> _rows = <int, _RowState>{};
+  final GlobalKey _area = GlobalKey();
+  late final AnchoredScrollController _scroll = AnchoredScrollController(
+    below: _below,
+    follows: () => _follows,
+  );
+  final FocusNode _focus = FocusNode();
+  final FocusNode _firstAction = FocusNode();
+  final MenuController _menu = MenuController();
+  late final AppLifecycleListener _lifecycle;
+
+  /// Список від опори вниз. Нова опора — новий ключ: старий ішов би до неї через усе проміжне.
+  GlobalKey _newer = GlobalKey();
+  late int _epoch = _window.epoch;
+
+  /// Екран стоїть на кінці чату: нові повідомлення його посувають.
+  bool _follows = true;
+
+  /// Опору вже поставлено, а розкладено ще стару: другий раз рахувати місце нема з чого.
+  bool _anchored = false;
+
+  /// Іде перехід до повідомлення: воно й є опорою.
+  bool _moving = false;
+  int _moves = 0;
+  bool _lookScheduled = false;
+  bool _shown = true;
+
+  /// Повідомлення, на якому стоїть клавіатура.
+  int? _selected;
+  int? _menuFor;
+
+  /// Повідомлення, до якого перейшли й підсвітили.
+  int? _flashed;
+
+  /// Повідомлення, заради якого попросили інше вікно.
+  int? _awaited;
+  Timer? _flash;
+
+  OpenChat get _chat => widget.chat;
+  ChatWindow get _window => _chat.window;
+  AnchoredScrollPosition get _position => _scroll.anchored;
+
+  @override
+  void initState() {
+    super.initState();
+    _chat
+      ..addListener(_onChange)
+      ..beforeChange = _anchor;
+    _scroll.addListener(_onScroll);
+    // Те, що вже на екрані, прочитано з миті, коли вікно знову у фокусі.
+    _lifecycle = AppLifecycleListener(onStateChange: (_) => _look());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _shown = Visibility.of(context);
+    // Інша ширина — інші висоти: без опори читане з'їхало б.
+    MediaQuery.sizeOf(context);
+    _anchor();
+  }
+
+  @override
+  void dispose() {
+    _chat
+      ..removeListener(_onChange)
+      ..beforeChange = null;
+    _flash?.cancel();
+    _lifecycle.dispose();
+    _scroll.dispose();
+    _focus.dispose();
+    _firstAction.dispose();
+    super.dispose();
+  }
+
+  void _onChange() {
+    setState(() {
+      if (_window.epoch != _epoch) {
+        _restart();
+      }
+      if (_menuFor != null && _window[_menuFor!] == null) {
+        _menu.close();
+        _menuFor = null;
+      }
+    });
+  }
+
+  void _restart() {
+    _epoch = _window.epoch;
+    _pivotAt(0);
+    _moving = false;
+    _moves++;
+    _follows = _window.at == 0;
+    _selected = null;
+    final int? awaited = _awaited;
+    _awaited = null;
+    if (awaited != null && _window[awaited] != null) {
+      _flashOn(awaited);
+    }
+  }
+
+  /// Нова опора вже у вікні; [pixels] — де її верх відносно верху екрана, зі знаком мінус.
+  void _pivotAt(double pixels) {
+    _newer = GlobalKey();
+    _anchored = true;
+    if (_scroll.hasClients) {
+      _position.restartAt(pixels);
+    }
+  }
+
+  void _flashOn(int id) {
+    _flashed = id;
+    _flash?.cancel();
+    _flash = Timer(_flashTime, () => setState(() => _flashed = null));
+  }
+
+  double _below() {
+    final RenderSliver? sliver =
+        _newer.currentContext?.findRenderObject() as RenderSliver?;
+    return sliver?.geometry?.scrollExtent ?? double.infinity;
+  }
+
+  /// Верх і низ повідомлення відносно екрана; `null` — його не розкладено.
+  ({double top, double bottom})? _placeOf(int id) {
+    final RenderObject? row = _rows[id]?.context.findRenderObject();
+    final RenderObject? area = _area.currentContext?.findRenderObject();
+    if (row is! RenderBox || !row.attached || !row.hasSize || area == null) {
+      return null;
+    }
+    final double top = row.localToGlobal(Offset.zero, ancestor: area).dy;
+    return (top: top, bottom: top + row.size.height);
+  }
+
+  double get _height =>
+      (_area.currentContext!.findRenderObject()! as RenderBox).size.height;
+
+  /// Прокрутка, за якої верх повідомлення збігся б із верхом екрана.
+  double? _offsetOf(int id) {
+    final RenderObject? row = _rows[id]?.context.findRenderObject();
+    return row == null || !row.attached
+        ? null
+        : RenderAbstractViewport.of(row).getOffsetToReveal(row, 0).offset;
+  }
+
+  /// Найвище повідомлення, яке хоч трохи видно.
+  int? get _firstVisible {
+    int? first;
+    final double height = _height;
+    for (final int id in _rows.keys) {
+      final ({double top, double bottom})? place = _placeOf(id);
+      if (place != null &&
+          place.bottom > 0 &&
+          place.top < height &&
+          (first == null || compareIds(id, first) < 0)) {
+        first = id;
+      }
+    }
+    return first;
+  }
+
+  void _anchor() {
+    if (_anchored || _moving || !_scroll.hasClients || _rows.isEmpty) {
+      return;
+    }
+    final int? first = _firstVisible;
+    if (first == null || first == _window.pivot || _window[first] == null) {
+      return;
+    }
+    _position.rebase(_offsetOf(first)!);
+    _window.pivot = first;
+    _newer = GlobalKey();
+    _anchored = true;
+  }
+
+  void _onScroll() {
+    _updateFollows();
+    _scheduleLook();
+  }
+
+  void _updateFollows() {
+    final bool follows = _window.end && _position.isAtEnd;
+    if (follows != _follows) {
+      setState(() => _follows = follows);
+    }
+  }
+
+  /// Після кадру: до нього повідомлення ще на старих місцях.
+  void _scheduleLook() {
+    if (!_lookScheduled) {
+      _lookScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _lookScheduled = false;
+        _anchored = false;
+        _look();
+      });
+    }
+  }
+
+  void _look() {
+    if (!mounted ||
+        !_scroll.hasClients ||
+        !_position.hasContentDimensions ||
+        _anchored) {
+      return;
+    }
+    _updateFollows();
+    final double ahead = _ahead * _position.viewportDimension;
+    if (_position.extentBefore < ahead) {
+      _chat.askOlder();
+    }
+    if (_position.extentAfter < ahead) {
+      _chat.askNewer();
+    }
+    if (_shown &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      _tellSeen();
+    }
+  }
+
+  /// Прочитане — те, чий кінець видно: довге повідомлення ще читають, доки до нього не дійшли.
+  void _tellSeen() {
+    final double height = _height;
+    int seen = 0;
+    for (final int id in _rows.keys) {
+      if (id > seen && !(_window[id]?.out ?? true)) {
+        final ({double top, double bottom})? place = _placeOf(id);
+        if (place != null && place.bottom > 0 && place.bottom <= height + 1) {
+          seen = id;
+        }
+      }
+    }
+    if (seen > 0) {
+      _chat.seen(seen);
+    }
+  }
+
+  /// До кінця чату.
+  void toEnd() {
+    if (!_window.end || _window.messages.isEmpty) {
+      _chat.openAt(0);
+      return;
+    }
+    setState(() {
+      _window.pivot = _window.messages.last.id;
+      _pivotAt(0);
+      _moving = false;
+      _moves++;
+      _follows = true;
+    });
+  }
+
+  /// До повідомлення [id]: є у вікні — плавно, немає — новим вікном.
+  void goTo(int id) {
+    if (_window[id] == null) {
+      _awaited = id;
+      _chat.openAt(id);
+      return;
+    }
+    final double page = _position.viewportDimension;
+    final double? offset = _anchored ? null : _offsetOf(id);
+    final bool older = compareIds(id, _firstVisible ?? _window.pivot) < 0;
+    setState(() {
+      _window.pivot = id;
+      // Далеке не гортаємо: воно виїжджає з того боку, де й було, за один екран.
+      _pivotAt(
+        offset != null
+            ? _position.pixels - offset
+            : older
+            ? page
+            : -page,
+      );
+      _moving = true;
+      _follows = false;
+      _selected = id;
+      _flashOn(id);
+    });
+    final int move = ++_moves;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && move == _moves) {
+        unawaited(_settle(move));
+      }
+    });
+  }
+
+  Future<void> _settle(int move) async {
+    final double goal = (-_position.viewportDimension / 4).clamp(
+      _position.minScrollExtent,
+      _position.maxScrollExtent,
+    );
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _position.jumpTo(goal);
+    } else {
+      await _position.animateTo(
+        goal,
+        duration: _moveTime,
+        curve: Curves.easeOut,
+      );
+    }
+    if (mounted && move == _moves) {
+      _moving = false;
+      _look();
+    }
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent) {
+      return KeyEventResult.ignored;
+    }
+    final double page = _scroll.hasClients
+        ? _position.viewportDimension * 0.9
+        : 0;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowUp:
+        _select(-1);
+      case LogicalKeyboardKey.arrowDown:
+        _select(1);
+      case LogicalKeyboardKey.pageUp:
+        _position.pointerScroll(-page);
+      case LogicalKeyboardKey.pageDown:
+        _position.pointerScroll(page);
+      case LogicalKeyboardKey.end:
+        toEnd();
+      case LogicalKeyboardKey.enter ||
+              LogicalKeyboardKey.space ||
+              LogicalKeyboardKey.contextMenu
+          when event is KeyDownEvent:
+        _openSelected();
+      case LogicalKeyboardKey.f10
+          when event is KeyDownEvent &&
+              HardwareKeyboard.instance.isShiftPressed:
+        _openSelected();
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  /// Останнє, що видно цілком.
+  int? get _lastVisible {
+    int? last;
+    final double height = _height;
+    for (final int id in _rows.keys) {
+      final ({double top, double bottom})? place = _placeOf(id);
+      if (place != null &&
+          place.bottom <= height + 1 &&
+          (last == null || compareIds(id, last) > 0)) {
+        last = id;
+      }
+    }
+    return last;
+  }
+
+  void _select(int step) {
+    final List<Message> messages = _window.messages;
+    if (messages.isEmpty) {
+      return;
+    }
+    final int now = messages.indexWhere((Message m) => m.id == _selected);
+    final int? next = now < 0
+        ? _lastVisible
+        : messages[(now + step).clamp(0, messages.length - 1)].id;
+    if (next == null) {
+      return;
+    }
+    setState(() => _selected = next);
+    final ({double top, double bottom})? place = _placeOf(next);
+    if (place == null) {
+      goTo(next);
+    } else if (place.top < 0) {
+      _position.pointerScroll(place.top);
+    } else if (place.bottom > _height) {
+      _position.pointerScroll(math.min(place.top, place.bottom - _height));
+    }
+  }
+
+  void _openSelected() {
+    final int? id = _selected;
+    final RenderObject? row = _rows[id]?.context.findRenderObject();
+    if (id != null && row is RenderBox && row.attached) {
+      _openMenu(id, row.localToGlobal(row.size.center(Offset.zero)));
+    }
+  }
+
+  void _openMenu(int id, Offset at) {
+    final Message? message = _window[id];
+    if (message == null || widget.actions(message).isEmpty) {
+      return;
+    }
+    setState(() {
+      _menuFor = id;
+      _selected = id;
+    });
+    _focus.requestFocus();
+    final RenderBox area =
+        _area.currentContext!.findRenderObject()! as RenderBox;
+    _menu.open(position: area.globalToLocal(at));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _firstAction.requestFocus();
+      }
+    });
+  }
+
+  List<Widget> _menuItems() {
+    final Message? message = _menuFor == null ? null : _window[_menuFor!];
+    return <Widget>[
+      if (message != null)
+        for (final (int index, MessageAction action)
+            in widget.actions(message).indexed)
+          MenuItemButton(
+            focusNode: index == 0 ? _firstAction : null,
+            onPressed: action.run,
+            child: Text(action.label),
+          ),
+    ];
+  }
+
+  bool _startsDay(int index) {
+    final List<Message> messages = _window.messages;
+    // Без початку історії не знаємо, чи не того самого дня попереднє.
+    return index == 0
+        ? _window.start
+        : !sameDay(messages[index - 1].date, messages[index].date);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _scheduleLook();
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final List<Message> messages = _window.messages;
+    if (messages.isEmpty) {
+      return Center(
+        key: _area,
+        child: Text(_window.isLoading ? l10n.chatLoading : l10n.chatEmpty),
+      );
+    }
+    final int pivot = _window.pivotIndex;
+    // День — окремий рядок, а не частина повідомлення: інакше довантажене зсувало б його.
+    final List<Widget> older = <Widget>[
+      if (_startsDay(pivot)) _Day(messages[pivot].date),
+      for (int i = pivot - 1; i >= 0; i--) ...<Widget>[
+        _row(messages[i]),
+        if (_startsDay(i)) _Day(messages[i].date),
+      ],
+      if (!_window.start) _Note(l10n.chatLoading),
+    ];
+    final List<Widget> newer = <Widget>[
+      _row(messages[pivot]),
+      for (int i = pivot + 1; i < messages.length; i++) ...<Widget>[
+        if (_startsDay(i)) _Day(messages[i].date),
+        _row(messages[i]),
+      ],
+      if (!_window.end) _Note(l10n.chatLoading),
+    ];
+    return MenuAnchor(
+      controller: _menu,
+      childFocusNode: _focus,
+      consumeOutsideTap: true,
+      semanticLabel: l10n.messageMenu,
+      menuChildren: _menuItems(),
+      child: Focus(
+        focusNode: _focus,
+        onKeyEvent: _onKey,
+        // Рамка довкола повідомлення — лише поки клавіатура тут.
+        onFocusChange: (bool focused) => setState(() {
+          if (focused) {
+            _selected ??= _lastVisible;
+          }
+        }),
+        child: Stack(
+          key: _area,
+          children: <Widget>[
+            Positioned.fill(
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: (_) {
+                  _look();
+                  return false;
+                },
+                child: ScrollConfiguration(
+                  // Смуга показувала б місце у вікні, а не в чаті, і ривок нею — U13.
+                  behavior: ScrollConfiguration.of(context)
+                      .copyWith(scrollbars: false),
+                  child: CustomScrollView(
+                    controller: _scroll,
+                    center: _newer,
+                    physics: const ClampingScrollPhysics(),
+                    slivers: <Widget>[
+                      _sliver(older, key: ObjectKey(_newer)),
+                      _sliver(newer, key: _newer),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (!_follows)
+              Positioned(
+                right: 12,
+                bottom: 12,
+                child: _ToEnd(
+                  unread: _chat.info?.unread ?? 0,
+                  onPressed: toEnd,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static Widget _sliver(List<Widget> rows, {required Key key}) =>
+      SliverList.builder(
+        key: key,
+        addAutomaticKeepAlives: false,
+        addSemanticIndexes: false,
+        itemCount: rows.length,
+        itemBuilder: (_, int index) => rows[index],
+      );
+
+  Widget _row(Message message) => _Row(
+    key: ValueKey<int>(message.id),
+    message: message,
+    selected: _selected == message.id && _focus.hasFocus,
+    flashed: _flashed == message.id,
+    list: this,
+  );
+}
+
+/// Повідомлення, яке знає список: за його місцем на екрані ставиться опора.
+class _Row extends StatefulWidget {
+  const _Row({
+    required this.message,
+    required this.selected,
+    required this.flashed,
+    required this.list,
+    super.key,
+  });
+
+  final Message message;
+  final bool selected;
+  final bool flashed;
+  final MessageListState list;
+
+  @override
+  State<_Row> createState() => _RowState();
+}
+
+class _RowState extends State<_Row> {
+  int get _id => widget.message.id;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.list._rows[_id] = this;
+  }
+
+  @override
+  void dispose() {
+    // З новою опорою новий рядок того самого повідомлення з'являється раніше, ніж зникає старий.
+    if (widget.list._rows[_id] == this) {
+      widget.list._rows.remove(_id);
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final OpenChat chat = widget.list._chat;
+    final Message message = widget.message;
+    final int quoted = message.reply?.id ?? 0;
+    return MessageBubble(
+      message: message,
+      peer: chatTitle(AppLocalizations.of(context), chat.kind, chat.title),
+      read: message.id > 0 && message.id <= (chat.info?.readOut ?? 0),
+      selected: widget.selected,
+      flashed: widget.flashed,
+      onMenu: (Offset at) => widget.list._openMenu(_id, at),
+      onQuote: quoted == 0 ? null : () => widget.list.goTo(quoted),
+    );
+  }
+}
+
+/// Рядок посередині: не повідомлення.
+class _Note extends StatelessWidget {
+  const _Note(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Text(
+      text,
+      textAlign: TextAlign.center,
+      style: Theme.of(context).textTheme.labelMedium,
+    ),
+  );
+}
+
+class _Day extends StatelessWidget {
+  const _Day(this.date);
+
+  final int date;
+
+  @override
+  Widget build(BuildContext context) =>
+      Semantics(header: true, child: _Note(dateText(date)));
+}
+
+class _ToEnd extends StatelessWidget {
+  const _ToEnd({required this.unread, required this.onPressed});
+
+  final int unread;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Badge.count(
+    count: unread,
+    isLabelVisible: unread > 0,
+    child: FloatingActionButton.small(
+      // Анімації між екранами немає, а однакова мітка двох кнопок — помилка.
+      heroTag: null,
+      onPressed: onPressed,
+      tooltip: AppLocalizations.of(context).chatToEnd(unread),
+      child: const Icon(Icons.arrow_downward),
+    ),
+  );
+}

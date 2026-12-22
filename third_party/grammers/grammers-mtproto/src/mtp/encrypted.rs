@@ -1173,7 +1173,6 @@ impl Encrypted {
         &mut self,
         message: manual_tl::Message,
     ) -> Result<(), DeserializeError> {
-        // TODO notify upper layers about the need to use getDifference
         let new_session = tl::enums::NewSession::from_bytes(&message.body)?;
         match new_session {
             tl::enums::NewSession::Created(x) => {
@@ -1185,6 +1184,11 @@ impl Encrypted {
                 });
             }
         }
+        // Сервер забув попередню сесію, а з нею й оновлення, яких не доставив. Для того, хто їх
+        // розбирає, це те саме, що `updatesTooLong`: питати різницю.
+        self.deserialization.push(Deserialization::Update(
+            tl::enums::Updates::TooLong.to_bytes(),
+        ));
         Ok(())
     }
 
@@ -1777,6 +1781,24 @@ mod tests {
         let again = container(&[message(id, &UPDATE), message(id + 4, &UPDATE)]);
         let plain = plaintext(&mtproto, id + 8, &again);
         assert_eq!(updates(receive(&mut mtproto, &plain)), 1);
+    }
+
+    #[test]
+    fn new_session_asks_for_the_difference() {
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        let body = tl::enums::NewSession::Created(tl::types::NewSessionCreated {
+            first_msg_id: 1,
+            unique_id: 2,
+            server_salt: 3,
+        });
+        let plain = plaintext(&mtproto, server_id(0), &body.to_bytes());
+        let results = receive(&mut mtproto, &plain).unwrap();
+        let [Deserialization::Update(update)] = results.as_slice() else {
+            panic!("{results:?}");
+        };
+        let update = tl::enums::Updates::from_bytes(update).unwrap();
+        assert!(matches!(update, tl::enums::Updates::TooLong));
+        assert_eq!(mtproto.salt(), 3);
     }
 
     #[test]

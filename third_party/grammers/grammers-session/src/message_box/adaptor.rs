@@ -383,10 +383,11 @@ pub(super) fn adapt(updates: UpdatesLike) -> Result<tl::types::UpdatesCombined, 
     }
 }
 
+/// `None` — відповідь не за протоколом.
 pub(super) fn adapt_channel_difference(
     difference: tl::enums::updates::ChannelDifference,
-) -> tl::types::updates::ChannelDifference {
-    match difference {
+) -> Option<tl::types::updates::ChannelDifference> {
+    Some(match difference {
         tl::enums::updates::ChannelDifference::Empty(difference) => {
             tl::types::updates::ChannelDifference {
                 r#final: difference.r#final,
@@ -403,15 +404,8 @@ pub(super) fn adapt_channel_difference(
             tl::types::updates::ChannelDifference {
                 r#final: difference.r#final,
                 pts: match difference.dialog {
-                    tl::enums::Dialog::Dialog(d) => d
-                        .pts
-                        .expect("channelDifferenceTooLong dialog did not actually contain a pts"),
-                    tl::enums::Dialog::Folder(_) => {
-                        panic!("received a folder on channelDifferenceTooLong")
-                    }
-                    tl::enums::Dialog::Community(_) => {
-                        panic!("received a community on channelDifferenceTooLong")
-                    }
+                    tl::enums::Dialog::Dialog(d) => d.pts?,
+                    tl::enums::Dialog::Folder(_) | tl::enums::Dialog::Community(_) => return None,
                 },
                 timeout: difference.timeout,
                 new_messages: Vec::new(),
@@ -422,7 +416,7 @@ pub(super) fn adapt_channel_difference(
             }
         }
         tl::enums::updates::ChannelDifference::Difference(difference) => difference,
-    }
+    })
 }
 
 fn peer_from_input_peer(input_peer: &tl::enums::InputPeer) -> tl::enums::Peer {
@@ -452,28 +446,27 @@ fn peer_from_input_peer(input_peer: &tl::enums::InputPeer) -> tl::enums::Peer {
     }
 }
 
-fn message_peer(message: &tl::enums::Message) -> Option<tl::enums::Peer> {
+fn message_peer(message: &tl::enums::Message) -> Option<&tl::enums::Peer> {
     match message {
-        tl::enums::Message::Empty(m) => m.peer_id.clone(),
-        tl::enums::Message::Message(m) => Some(m.peer_id.clone()),
-        tl::enums::Message::Service(m) => Some(m.peer_id.clone()),
+        tl::enums::Message::Empty(m) => m.peer_id.as_ref(),
+        tl::enums::Message::Message(m) => Some(&m.peer_id),
+        tl::enums::Message::Service(m) => Some(&m.peer_id),
     }
 }
 
 fn message_channel_id(message: &tl::enums::Message) -> Option<i64> {
-    match message {
-        tl::enums::Message::Empty(m) => match &m.peer_id {
-            Some(tl::enums::Peer::Channel(c)) => Some(c.channel_id),
-            _ => None,
-        },
-        tl::enums::Message::Message(m) => match &m.peer_id {
-            tl::enums::Peer::Channel(c) => Some(c.channel_id),
-            _ => None,
-        },
-        tl::enums::Message::Service(m) => match &m.peer_id {
-            tl::enums::Peer::Channel(c) => Some(c.channel_id),
-            _ => None,
-        },
+    match message_peer(message) {
+        Some(tl::enums::Peer::Channel(c)) => Some(c.channel_id),
+        _ => None,
+    }
+}
+
+/// Канал рахує свої `pts` сам, навіть коли оновлення прийшло «звичайним» видом: так ми складаємо
+/// відповідь на надсилання в канал. Upstream тут зупиняв процес.
+fn key_of(peer: Option<&tl::enums::Peer>) -> Key {
+    match peer {
+        Some(tl::enums::Peer::Channel(c)) => Key::Channel(c.channel_id),
+        _ => Key::Common,
     }
 }
 
@@ -481,17 +474,11 @@ impl PtsInfo {
     pub(super) fn from_update(update: &tl::enums::Update) -> Option<Self> {
         use tl::enums::Update::*;
         match update {
-            NewMessage(u) => {
-                assert!(!matches!(
-                    message_peer(&u.message),
-                    Some(tl::enums::Peer::Channel(_))
-                ));
-                Some(Self {
-                    key: Key::Common,
-                    pts: u.pts,
-                    count: u.pts_count,
-                })
-            }
+            NewMessage(u) => Some(Self {
+                key: key_of(message_peer(&u.message)),
+                pts: u.pts,
+                count: u.pts_count,
+            }),
             MessageId(_) => None,
             DeleteMessages(u) => Some(Self {
                 key: Key::Common,
@@ -519,22 +506,16 @@ impl PtsInfo {
             ServiceNotification(_) => None,
             Privacy(_) => None,
             UserPhone(_) => None,
-            ReadHistoryInbox(u) => {
-                assert!(!matches!(u.peer, tl::enums::Peer::Channel(_)));
-                Some(Self {
-                    key: Key::Common,
-                    pts: u.pts,
-                    count: u.pts_count,
-                })
-            }
-            ReadHistoryOutbox(u) => {
-                assert!(!matches!(u.peer, tl::enums::Peer::Channel(_)));
-                Some(Self {
-                    key: Key::Common,
-                    pts: u.pts,
-                    count: u.pts_count,
-                })
-            }
+            ReadHistoryInbox(u) => Some(Self {
+                key: key_of(Some(&u.peer)),
+                pts: u.pts,
+                count: u.pts_count,
+            }),
+            ReadHistoryOutbox(u) => Some(Self {
+                key: key_of(Some(&u.peer)),
+                pts: u.pts,
+                count: u.pts_count,
+            }),
             WebPage(u) => Some(Self {
                 key: Key::Common,
                 pts: u.pts,
@@ -585,17 +566,11 @@ impl PtsInfo {
                 count: u.pts_count,
             }),
             BotCallbackQuery(_) => None,
-            EditMessage(u) => {
-                assert!(!matches!(
-                    message_peer(&u.message),
-                    Some(tl::enums::Peer::Channel(_))
-                ));
-                Some(Self {
-                    key: Key::Common,
-                    pts: u.pts,
-                    count: u.pts_count,
-                })
-            }
+            EditMessage(u) => Some(Self {
+                key: key_of(message_peer(&u.message)),
+                pts: u.pts,
+                count: u.pts_count,
+            }),
             InlineBotCallbackQuery(_) => None,
             ReadChannelOutbox(_) => None,
             DraftMessage(_) => None,
@@ -646,14 +621,11 @@ impl PtsInfo {
             ReadChannelDiscussionOutbox(_) => None,
             PeerBlocked(_) => None,
             ChannelUserTyping(_) => None,
-            PinnedMessages(u) => {
-                assert!(!matches!(u.peer, tl::enums::Peer::Channel(_)));
-                Some(Self {
-                    key: Key::Common,
-                    pts: u.pts,
-                    count: u.pts_count,
-                })
-            }
+            PinnedMessages(u) => Some(Self {
+                key: key_of(Some(&u.peer)),
+                pts: u.pts,
+                count: u.pts_count,
+            }),
             PinnedChannelMessages(u) => Some(Self {
                 key: Key::Channel(u.channel_id),
                 pts: u.pts,

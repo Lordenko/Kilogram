@@ -32,4 +32,7 @@ pub struct ChannelState {
     pub id: i64,
     /// Persistent timestamp value.
     pub pts: i32,
+    /// Канал відстав, а різниці ще не отримано. Сервер каже про це раз, разом із загальною
+    /// різницею, тож не записати — забути.
+    pub behind: bool,
 }

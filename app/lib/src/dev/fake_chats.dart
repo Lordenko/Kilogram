@@ -1,0 +1,376 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import '../chats/chat_window.dart' show compareIds;
+import '../core/core_client.dart';
+
+/// Чати фейкового ядра: у пам'яті, з відповіддю не одразу. Кожен показує щось своє, а решта —
+/// щоб було що гортати.
+class FakeChats {
+  FakeChats(this._emit, this._delay) {
+    _add(_Chat(1, ChatKind.person, 'Оля', pinned: true), 40);
+    _add(_Chat(2, ChatKind.saved, ''), 5);
+    _add(_Chat(-3, ChatKind.group, 'Велика група'), longChat);
+    _add(_Chat(-4, ChatKind.channel, 'Новини', canWrite: false), 120);
+    _add(_Chat(-5, ChatKind.group, 'Без копіювання', protected: true), 30);
+    _add(_Chat(6, ChatKind.bot, 'Бот'), 0);
+    _add(_Chat(7, ChatKind.person, ''), 3);
+    for (int n = 0; n < 60; n++) {
+      _add(_Chat(100 + n, ChatKind.person, 'Знайомий $n', archived: n > 40), 2);
+    }
+    _chats.values.elementAt(2).readIn -= 25;
+    _addKinds(_chats[1]!);
+  }
+
+  /// Повідомлень у найдовшому чаті.
+  static const int longChat = 2500;
+
+  /// Текст, у якому «сервер» відмовить.
+  static const String refused = 'fail';
+  static const int _page = 50;
+
+  final void Function(CoreEvent) _emit;
+  final Duration _delay;
+  final Map<int, _Chat> _chats = <int, _Chat>{};
+  int _unsent = 0;
+  int _open = 0;
+  (int, int)? _shown;
+
+  void _add(_Chat chat, int count) {
+    _chats[chat.id] = chat;
+    final int now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    for (int id = 1; id <= count; id++) {
+      final bool out = chat.canWrite && id % 3 == 0;
+      chat.messages.add(
+        Message(
+          id: id,
+          date: now - (count - id) * 1800 - chat.id.abs() * 60,
+          out: out,
+          author: chat.kind == ChatKind.group && !out
+              ? 'Учасник ${id % 5}'
+              : '',
+          authorId: out ? 0 : id % 5 + 1,
+          text: 'Повідомлення $id. ${'Ще трохи тексту. ' * (id * 7 % 11)}'
+              .trimRight(),
+          reply: id % 10 == 0
+              ? Reply(id: id - 9, author: 'Хтось', text: 'Повідомлення')
+              : null,
+          edited: id % 17 == 0,
+          canEdit: out,
+          canRevoke: out,
+          canDelete: chat.kind != ChatKind.channel,
+        ),
+      );
+    }
+    chat
+      ..readIn = count
+      ..readOut = count;
+  }
+
+  /// По одному повідомленню кожного виду.
+  static void _addKinds(_Chat chat) {
+    for (final Content content in Content.values.skip(1)) {
+      final Message last = chat.messages.last;
+      chat.messages.add(
+        Message(
+          id: last.id + 1,
+          date: last.date + 1,
+          content: content,
+          author: content.isService ? 'Оля' : '',
+          detail: content == Content.file ? 'звіт.pdf' : '',
+        ),
+      );
+    }
+    chat.readIn = chat.messages.last.id;
+  }
+
+  void _later(void Function() action) =>
+      unawaited(Future<void>.delayed(_delay, action));
+
+  void show({required int first, required int count}) {
+    _shown = (first, count);
+    _later(_tellRows);
+  }
+
+  void _tellRows() {
+    if (_shown case (final int first, final int count)) {
+      final List<_Chat> all = _chats.values.toList()
+        ..sort((_Chat a, _Chat b) => a.place(b));
+      _emit(
+        ChatsChanged(
+          ChatList(
+            first: first,
+            total: all.length,
+            loading: false,
+            rows: <ChatRow>[
+              for (final _Chat chat in all.skip(first).take(count)) chat.row,
+            ],
+          ),
+        ),
+      );
+    }
+  }
+
+  void open(int id, int at) {
+    final _Chat? chat = _chats[id];
+    if (chat == null) {
+      return;
+    }
+    _open = id;
+    _later(() {
+      _emit(ChatChanged(chat.info));
+      final int count = chat.messages.length;
+      final int from = at == 0
+          ? math.max(0, count - _page)
+          : math.max(0, chat.indexOf(at) - _page ~/ 2);
+      _tell(chat, HistoryPart.opened, from, from + _page, at: at);
+    });
+  }
+
+  void close() => _open = 0;
+
+  void load(int id, {required int from, required bool newer}) => _later(() {
+    final _Chat? chat = _chats[id];
+    if (chat == null || _open != id) {
+      return;
+    }
+    final int at = chat.indexOf(from);
+    newer
+        ? _tell(chat, HistoryPart.newer, at + 1, at + 1 + _page)
+        : _tell(chat, HistoryPart.older, at - _page, at);
+  });
+
+  void _tell(_Chat chat, HistoryPart part, int from, int to, {int at = 0}) {
+    final int count = chat.messages.length;
+    final int first = from.clamp(0, count);
+    final int last = to.clamp(first, count);
+    _emit(
+      HistoryLoaded(
+        History(
+          chat: chat.id,
+          part: part,
+          start: first == 0,
+          end: last == count,
+          at: at,
+          messages: chat.messages.sublist(first, last),
+        ),
+      ),
+    );
+  }
+
+  void _put(_Chat chat, Message message) {
+    chat.messages
+      ..removeWhere((Message m) => m.id == message.id || m.id == message.was)
+      ..insert(chat.indexOf(message.id), message);
+    if (_open == chat.id) {
+      _emit(MessagesChanged(chat.id, <Message>[message]));
+      _emit(ChatChanged(chat.info));
+    }
+    _tellRows();
+  }
+
+  void send(int id, String text, int reply) {
+    final _Chat chat = _chats[id]!;
+    final Message? to = chat.find(reply);
+    final Message waiting = Message(
+      id: --_unsent,
+      date: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      out: true,
+      delivery: Delivery.pending,
+      text: text,
+      reply: to == null
+          ? null
+          : Reply(
+              id: to.id,
+              author: to.out
+                  ? 'Я'
+                  : to.author.isEmpty
+                  ? chat.title
+                  : to.author,
+              text: to.text,
+            ),
+    );
+    _put(chat, waiting);
+    _deliver(chat, waiting);
+  }
+
+  void _deliver(_Chat chat, Message waiting) => _later(() {
+    if (chat.find(waiting.id) == null) {
+      return;
+    }
+    if (waiting.text == refused) {
+      _put(chat, waiting.copyWith(delivery: Delivery.failed));
+      return;
+    }
+    final Message sent = waiting.copyWith(
+      id: chat.lastId + 1,
+      was: waiting.id,
+      delivery: Delivery.sent,
+      own: true,
+    );
+    _put(chat, sent);
+    if (chat.kind == ChatKind.person) {
+      _later(() => _answer(chat, sent));
+    }
+  });
+
+  void _answer(_Chat chat, Message to) {
+    chat.readOut = to.id;
+    _put(
+      chat,
+      Message(
+        id: chat.lastId + 1,
+        date: to.date + 1,
+        text: 'Відповідь на «${to.text}»',
+        canDelete: true,
+        reply: Reply(id: to.id, author: 'Я', text: to.text),
+      ),
+    );
+  }
+
+  void edit(int id, int message, String text) => _later(() {
+    final _Chat chat = _chats[id]!;
+    final Message? old = chat.find(message);
+    if (old == null) {
+      _emit(ChatRefused(id, ChatRefusal.gone, edit: message));
+    } else {
+      _put(chat, old.copyWith(text: text, edited: true));
+    }
+  });
+
+  void delete(int id, int message) => _later(() {
+    _chats[id]!.messages.removeWhere((Message m) => m.id == message);
+    _emit(MessagesGone(id, <int>[message]));
+    _tellRows();
+  });
+
+  void retry(int id, int message) {
+    final _Chat chat = _chats[id]!;
+    if (chat.find(message) case final Message failed) {
+      final Message waiting = failed.copyWith(delivery: Delivery.pending);
+      _put(chat, waiting);
+      _deliver(chat, waiting);
+    }
+  }
+
+  void read(int id, int message) {
+    final _Chat chat = _chats[id]!;
+    chat.readIn = math.max(chat.readIn, message);
+    _emit(ChatChanged(chat.info));
+    _tellRows();
+  }
+}
+
+class _Chat {
+  _Chat(
+    this.id,
+    this.kind,
+    this.title, {
+    this.canWrite = true,
+    this.protected = false,
+    this.pinned = false,
+    this.archived = false,
+  });
+
+  final int id;
+  final ChatKind kind;
+  final String title;
+  final bool canWrite;
+  final bool protected;
+  final bool pinned;
+  final bool archived;
+  final List<Message> messages = <Message>[];
+  int readIn = 0;
+  int readOut = 0;
+
+  int get unread =>
+      messages.where((Message m) => !m.out && m.id > readIn).length;
+
+  int get lastId => messages.fold(0, (int id, Message m) => math.max(id, m.id));
+
+  /// Де повідомлення є чи мало б бути.
+  int indexOf(int message) {
+    final int at = messages.indexWhere(
+      (Message m) => compareIds(m.id, message) >= 0,
+    );
+    return at < 0 ? messages.length : at;
+  }
+
+  Message? find(int message) =>
+      messages.where((Message m) => m.id == message).firstOrNull;
+
+  /// Порядок списку: закріплені, решта, архів; у кожному — нові спершу.
+  int place(_Chat other) {
+    int rank(_Chat chat) => chat.pinned
+        ? 0
+        : chat.archived
+        ? 2
+        : 1;
+    int date(_Chat chat) => chat.messages.lastOrNull?.date ?? 0;
+    return rank(this) != rank(other)
+        ? rank(this) - rank(other)
+        : date(other) - date(this);
+  }
+
+  ChatInfo get info => ChatInfo(
+    chat: id,
+    kind: kind,
+    title: title,
+    canWrite: canWrite,
+    protected: protected,
+    readOut: readOut,
+    readIn: readIn,
+    unread: unread,
+  );
+
+  ChatRow get row {
+    final Message? last = messages.lastOrNull;
+    return ChatRow(
+      chat: id,
+      kind: kind,
+      title: title,
+      author: last?.author ?? '',
+      out: last?.out ?? false,
+      read: (last?.id ?? 0) <= readOut,
+      delivery: last?.delivery ?? Delivery.sent,
+      content: last?.content ?? Content.text,
+      text: switch (last) {
+        null => '',
+        final Message m when m.text.isEmpty => m.detail,
+        final Message m => m.text.split('\n').join(' '),
+      },
+      date: last?.date ?? 0,
+      unread: unread,
+      pinned: pinned,
+      archived: archived,
+    );
+  }
+}
+
+extension on Message {
+  Message copyWith({
+    int? id,
+    int? was,
+    Delivery? delivery,
+    String? text,
+    bool? edited,
+    bool? own,
+  }) => Message(
+    id: id ?? this.id,
+    was: was ?? this.was,
+    date: date,
+    edited: edited ?? this.edited,
+    out: out,
+    delivery: delivery ?? this.delivery,
+    author: author,
+    authorId: authorId,
+    content: content,
+    text: text ?? this.text,
+    detail: detail,
+    reply: reply,
+    canEdit: own ?? canEdit,
+    canRevoke: own ?? canRevoke,
+    canDelete: own ?? canDelete,
+    protected: protected,
+  );
+}

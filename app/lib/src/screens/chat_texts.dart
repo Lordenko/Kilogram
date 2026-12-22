@@ -1,0 +1,104 @@
+import 'package:flutter/widgets.dart' show StringCharacters;
+
+import '../core/core_client.dart';
+import '../l10n/generated/app_localizations.dart';
+
+/// Назва чату: у збереженого й видаленого акаунта своєї немає.
+String chatTitle(AppLocalizations l10n, ChatKind kind, String title) =>
+    switch (kind) {
+      ChatKind.saved => l10n.chatSaved,
+      _ when title.isEmpty => l10n.chatDeleted,
+      _ => title,
+    };
+
+/// Літера замість фото.
+String initialOf(String title) => title.characters.first.toUpperCase();
+
+/// Що показати замість вмісту, якого ще не показуємо, і служебне повідомлення. [name] — хто це
+/// зробив, [detail] — подробиця чи підпис.
+String contentText(
+  AppLocalizations l10n,
+  Content content, {
+  required String name,
+  required String detail,
+}) {
+  final String who = name.isEmpty ? l10n.chatSomeone : name;
+  final String what = switch (content) {
+    Content.text => '',
+    Content.photo => l10n.contentPhoto,
+    Content.video => l10n.contentVideo,
+    Content.videoNote => l10n.contentVideoNote,
+    Content.voice => l10n.contentVoice,
+    Content.audio => l10n.contentAudio,
+    Content.animation => l10n.contentAnimation,
+    Content.sticker => l10n.contentSticker,
+    Content.file => l10n.contentFile,
+    Content.contact => l10n.contentContact,
+    Content.location => l10n.contentLocation,
+    Content.poll => l10n.contentPoll,
+    Content.story => l10n.contentStory,
+    Content.oneTime => l10n.contentOneTime,
+    Content.unsupported => l10n.contentUnsupported,
+    Content.joined => l10n.contentJoined(who),
+    Content.left => l10n.contentLeft(who),
+    Content.created => l10n.contentCreated,
+    Content.renamed => l10n.contentRenamed,
+    Content.photoChanged => l10n.contentPhotoChanged,
+    Content.pinned => l10n.contentPinned,
+    Content.call => l10n.contentCall,
+    Content.timerChanged => l10n.contentTimerChanged,
+    Content.service => l10n.contentService,
+  };
+  // Одноразове — без будь-якої подробиці, навіть якби ядро її дало (інваріант 15).
+  if (detail.isEmpty || content == Content.oneTime) {
+    return what;
+  }
+  return what.isEmpty ? detail : '$what: $detail';
+}
+
+/// Стан свого повідомлення.
+String deliveryText(
+  AppLocalizations l10n,
+  Delivery delivery, {
+  required bool read,
+}) => switch (delivery) {
+  Delivery.pending => l10n.messagePending,
+  Delivery.failed => l10n.messageFailed,
+  Delivery.sent => read ? l10n.messageRead : l10n.messageSent,
+};
+
+String refusalText(AppLocalizations l10n, ChatRefusal reason) =>
+    switch (reason) {
+      ChatRefusal.offline => l10n.chatFailedOffline,
+      ChatRefusal.forbidden => l10n.chatFailedForbidden,
+      ChatRefusal.tooLong => l10n.chatFailedTooLong,
+      ChatRefusal.gone => l10n.chatFailedGone,
+      ChatRefusal.tooMany => l10n.chatFailedTooMany,
+      ChatRefusal.other => l10n.chatFailedOther,
+    };
+
+/// Місцевий час за Unix.
+DateTime timeOf(int unix) =>
+    DateTime.fromMillisecondsSinceEpoch(unix * Duration.millisecondsPerSecond);
+
+bool sameDay(int a, int b) {
+  final DateTime first = timeOf(a);
+  final DateTime second = timeOf(b);
+  return first.year == second.year &&
+      first.month == second.month &&
+      first.day == second.day;
+}
+
+/// `09:05`.
+String clockText(int unix) {
+  final DateTime time = timeOf(unix);
+  return '${_two(time.hour)}:${_two(time.minute)}';
+}
+
+/// `DD/MM/YYYY`.
+String dateText(int unix) {
+  final DateTime time = timeOf(unix);
+  return '${_two(time.day)}/${_two(time.month)}/${time.year}';
+}
+
+String _two(int number) => number.toString().padLeft(2, '0');

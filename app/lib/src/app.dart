@@ -4,6 +4,7 @@ import 'dart:ui' show AppExitResponse;
 import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
 
+import 'chats/chats.dart';
 import 'core/core_client.dart';
 import 'dev/note_panel.dart';
 import 'l10n/generated/app_localizations.dart';
@@ -40,6 +41,9 @@ class _KilogramAppState extends State<KilogramApp> {
   LoginStep? _login;
   LoginRefused? _loginFailure;
   String? _account;
+
+  /// Є, поки є акаунт.
+  Chats? _chats;
 
   /// Крок входу чи вихід надіслано, відповіді ще немає.
   bool _loginBusy = false;
@@ -88,6 +92,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _unfocused?.cancel();
     unawaited(_events.cancel());
     _lifecycle.dispose();
+    _chats?.dispose();
     super.dispose();
   }
 
@@ -128,8 +133,18 @@ class _KilogramAppState extends State<KilogramApp> {
     _link = LinkState.off;
     _login = null;
     _loginFailure = null;
-    _account = null;
+    _forgetAccount();
     _loginBusy = false;
+  }
+
+  void _forgetAccount() {
+    _account = null;
+    final Chats? chats = _chats;
+    _chats = null;
+    if (chats != null) {
+      // Після кадру: екрани, що слухають, ще в дереві.
+      WidgetsBinding.instance.addPostFrameCallback((_) => chats.dispose());
+    }
   }
 
   void _apply(CoreEvent event) {
@@ -159,16 +174,19 @@ class _KilogramAppState extends State<KilogramApp> {
       case LoginStep():
         _login = event;
         _loginFailure = null;
-        _account = null;
+        _forgetAccount();
         _loginBusy = false;
       case LoginRefused():
         _loginFailure = event;
         _loginBusy = false;
       case AccountChanged():
         _account = event.name;
+        _chats ??= Chats(widget.core);
         _login = null;
         _loginFailure = null;
         _loginBusy = false;
+      case ChatEvent():
+        _chats?.apply(event);
       case NoteChanged():
         _note = event.text;
     }
@@ -268,6 +286,8 @@ class _KilogramAppState extends State<KilogramApp> {
         // Поки ядро не відповіло, наступна зміна пішла б від старих значень.
         onLockPrefs: _savingLock ? null : _setLockPrefs,
         telegram: _telegram(),
+        link: _link,
+        chats: _chats,
         dev: kReleaseMode
             ? null
             : NotePanel(note: _note, onSave: widget.core.putNote),

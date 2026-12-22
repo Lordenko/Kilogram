@@ -3,9 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
+import 'chats_view.dart' show linkText;
 import 'login_panel.dart';
 
-/// Акаунт, що увійшов. Чатів ще немає (PR B фази 2).
+/// Акаунт, що увійшов: зв'язок і вихід.
 class AccountPanel extends StatefulWidget {
   const AccountPanel({
     required this.name,
@@ -44,12 +45,7 @@ class _AccountPanelState extends State<AccountPanel> {
       spacing: screenGap,
       children: <Widget>[
         ScreenTitle(widget.name),
-        Text(switch (widget.link) {
-          LinkState.off => l10n.linkOff,
-          LinkState.connecting => l10n.linkConnecting,
-          LinkState.online => l10n.linkOnline,
-        }, textAlign: TextAlign.center),
-        Text(l10n.sessionEmpty, textAlign: TextAlign.center),
+        Text(linkText(l10n, widget.link), textAlign: TextAlign.center),
         if (failure != null && !widget.busy)
           ErrorNote(loginFailureText(l10n, failure.reason)),
         if (widget.busy) const LinearProgressIndicator(),

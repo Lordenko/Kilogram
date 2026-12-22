@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../core/core_client.dart';
+import 'fake_chats.dart';
 
 /// Ядро для розробки екранів і тестів: сховище — у пам'яті цього процесу, криптографії немає.
 /// У release не потрапляє (`core/connect.dart`).
@@ -140,6 +141,54 @@ class FakeCoreClient implements CoreClient {
     _account = false;
     emit(const LoginPhone());
   }
+
+  late final FakeChats _chats = FakeChats(_tell, stepDelay);
+
+  /// Чати відповідають згодом, а вікно тим часом могли закрити.
+  void _tell(CoreEvent event) {
+    if (!_events.isClosed) {
+      emit(event);
+    }
+  }
+
+  @override
+  void showChats({required int first, required int count}) =>
+      _chats.show(first: first, count: count);
+
+  @override
+  void openChat(int chat, {int at = 0}) => _chats.open(chat, at);
+
+  @override
+  void closeChat() => _chats.close();
+
+  @override
+  void loadHistory(int chat, {required int from, required bool newer}) =>
+      _chats.load(chat, from: from, newer: newer);
+
+  @override
+  bool sendText(int chat, String text, {int reply = 0}) {
+    _chats.send(chat, text, reply);
+    return true;
+  }
+
+  @override
+  bool editText(int chat, int id, String text) {
+    _chats.edit(chat, id, text);
+    return true;
+  }
+
+  @override
+  void deleteMessage(int chat, int id, {required bool forAll}) =>
+      _chats.delete(chat, id);
+
+  @override
+  void retryMessage(int chat, int id) => _chats.retry(chat, id);
+
+  @override
+  void readChat(int chat, int id) => _chats.read(chat, id);
+
+  @override
+  void typing(int chat) {}
 
   Duration _wait() {
     if (_failures < freeAttempts) {

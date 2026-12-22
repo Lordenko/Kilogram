@@ -1,0 +1,945 @@
+use grammers_tl_types::Identifiable;
+
+use super::*;
+
+const ME: i64 = 7;
+const PERSON: i64 = 5;
+/// Канал 3, як його бачить решта ядра.
+const CHANNEL: i64 = -1_000_000_000_003;
+const LAYERED: usize = 4;
+
+fn blank<T: Deserializable>(parts: &[&[u8]]) -> T {
+    T::from_bytes(&parts.concat()).unwrap()
+}
+
+fn person(id: i64) -> enums::User {
+    let mut user: types::User = blank(&[&[0; 8], &id.to_le_bytes()]);
+    user.access_hash = Some(id * 100);
+    user.first_name = Some(format!("Людина {id}"));
+    user.into()
+}
+
+fn channel(left: bool) -> enums::Chat {
+    let mut channel: types::Channel = blank(&[
+        &[0; 8],
+        &3_i64.to_le_bytes(),
+        &String::from("Канал").to_bytes(),
+        &enums::ChatPhoto::Empty.to_bytes(),
+        &0_i32.to_le_bytes(),
+    ]);
+    channel.access_hash = Some(300);
+    channel.broadcast = true;
+    channel.left = left;
+    channel.into()
+}
+
+fn peer(chat: i64) -> enums::Peer {
+    if chat == CHANNEL {
+        types::PeerChannel { channel_id: 3 }.into()
+    } else {
+        types::PeerUser { user_id: chat }.into()
+    }
+}
+
+fn message(chat: i64, id: i32) -> enums::Message {
+    let mut message: types::Message = blank(&[
+        &[0; 8],
+        &id.to_le_bytes(),
+        &peer(chat).to_bytes(),
+        &id.saturating_add(1000).to_le_bytes(),
+        &format!("текст {id}").to_bytes(),
+    ]);
+    message.post = chat == CHANNEL;
+    message.into()
+}
+
+fn dialog(chat: i64, top: i32) -> enums::Dialog {
+    types::Dialog {
+        pinned: false,
+        unread_mark: false,
+        view_forum_as_messages: false,
+        spam: false,
+        peer: peer(chat),
+        top_message: top,
+        read_inbox_max_id: 0,
+        read_outbox_max_id: 0,
+        unread_count: 1,
+        unread_mentions_count: 0,
+        unread_reactions_count: 0,
+        unread_poll_votes_count: 0,
+        notify_settings: enums::PeerNotifySettings::Settings(blank(&[&[0; 4]])),
+        pts: (chat == CHANNEL).then_some(50),
+        draft: None,
+        folder_id: None,
+        ttl_period: None,
+    }
+    .into()
+}
+
+fn state(pts: i32) -> types::updates::State {
+    types::updates::State {
+        pts,
+        qts: 1,
+        date: 900,
+        seq: 1,
+        unread_count: 0,
+    }
+}
+
+fn dialogs(chats: &[(i64, i32)], whole: bool) -> Vec<u8> {
+    let list = chats.iter().map(|&(chat, top)| dialog(chat, top)).collect();
+    let messages = chats.iter().map(|&(chat, id)| message(chat, id)).collect();
+    let users = vec![person(PERSON), person(ME)];
+    let chats = vec![channel(false)];
+    let answer: enums::messages::Dialogs = if whole {
+        types::messages::Dialogs {
+            topics: None,
+            dialogs: list,
+            messages,
+            chats,
+            users,
+        }
+        .into()
+    } else {
+        types::messages::DialogsSlice {
+            count: 1000,
+            topics: None,
+            dialogs: list,
+            messages,
+            chats,
+            users,
+        }
+        .into()
+    };
+    answer.to_bytes()
+}
+
+fn peer_dialogs(chats: &[(i64, i32)]) -> Vec<u8> {
+    enums::messages::PeerDialogs::Dialogs(types::messages::PeerDialogs {
+        topics: None,
+        dialogs: chats.iter().map(|&(chat, top)| dialog(chat, top)).collect(),
+        messages: chats.iter().map(|&(chat, id)| message(chat, id)).collect(),
+        chats: Vec::new(),
+        users: Vec::new(),
+        state: state(1).into(),
+    })
+    .to_bytes()
+}
+
+fn no_difference() -> Vec<u8> {
+    let empty = types::updates::DifferenceEmpty { date: 900, seq: 1 };
+    enums::updates::Difference::Empty(empty).to_bytes()
+}
+
+fn difference(new: Vec<enums::Message>, other: Vec<enums::Update>, pts: i32) -> Vec<u8> {
+    enums::updates::Difference::Difference(types::updates::Difference {
+        topics: None,
+        new_messages: new,
+        new_encrypted_messages: Vec::new(),
+        other_updates: other,
+        chats: vec![channel(false)],
+        users: vec![person(PERSON)],
+        state: state(pts).into(),
+    })
+    .to_bytes()
+}
+
+fn refused(code: i32, name: &str, value: Option<u32>) -> RpcError {
+    RpcError {
+        code,
+        name: name.into(),
+        value,
+        caused_by: None,
+    }
+}
+
+fn letter(random: i64, chat: i64) -> Outgoing {
+    Outgoing {
+        random,
+        chat,
+        text: format!("лист {random}"),
+        reply: 0,
+    }
+}
+
+/// Акаунт, який уже працював: список є, стан є.
+fn known() -> Snapshot {
+    Snapshot {
+        state: Some(SyncState {
+            pts: 10,
+            qts: 1,
+            date: 900,
+            seq: 1,
+        }),
+        listed: true,
+        channels: vec![ChannelState {
+            chat: CHANNEL,
+            pts: 50,
+            behind: false,
+        }],
+        hashes: vec![(PERSON, 500), (CHANNEL, 300), (ME, 700)],
+        outbox: Vec::new(),
+        reads: Vec::new(),
+    }
+}
+
+/// Акаунт, який наздогнав сервер.
+fn settled(snapshot: Snapshot) -> Sync {
+    let mut sync = Sync::new(ME, 1, snapshot);
+    answer(&mut sync, Ask::Difference, no_difference());
+    sync
+}
+
+/// Синхронізація питає саме це й отримує відповідь.
+fn answer(sync: &mut Sync, expected: Ask, body: Vec<u8>) {
+    let (ask, _) = sync.next().unwrap();
+    assert_eq!(ask, expected);
+    sync.answered(ask, Ok(body));
+}
+
+fn is_work(ask: Option<(Ask, Vec<u8>)>) -> (Ask, Vec<u8>) {
+    let (ask, body) = ask.unwrap();
+    assert!(matches!(ask, Ask::Work(_)), "{ask:?}");
+    (ask, body)
+}
+
+fn changes(sync: &mut Sync) -> Vec<Change> {
+    sync.flush().map_or_else(Vec::new, |batch| batch.changes)
+}
+
+fn page(sync: &mut Sync, from: i32, side: Side, answer: enums::messages::Messages) -> (i32, i32) {
+    let chat = PERSON;
+    sync.add(Work::Page(Page { chat, from, side }));
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask, Ok(answer.to_bytes()));
+    let mut found = None;
+    for change in changes(sync) {
+        if let Change::Page { chat, lo, next, .. } = change {
+            assert!(chat == PERSON && found.is_none());
+            found = Some((lo, next));
+        }
+    }
+    found.unwrap()
+}
+
+fn slice(count: i32, ids: &[i32]) -> enums::messages::Messages {
+    types::messages::MessagesSlice {
+        inexact: false,
+        count,
+        next_rate: None,
+        offset_id_offset: None,
+        search_flood: None,
+        messages: ids.iter().map(|id| message(PERSON, *id)).collect(),
+        topics: Vec::new(),
+        chats: Vec::new(),
+        users: Vec::new(),
+    }
+    .into()
+}
+
+#[test]
+fn a_new_account_loads_both_folders() {
+    let mut sync = Sync::new(ME, 1, Snapshot::default());
+    answer(
+        &mut sync,
+        Ask::State,
+        enums::updates::State::State(state(10)).to_bytes(),
+    );
+    let first = changes(&mut sync);
+    // Рядок стану — перший: за ним іде все інше.
+    assert!(matches!(first[0], Change::State(SyncState { pts: 10, .. })));
+    assert!(first.contains(&Change::Listed(None)));
+
+    answer(&mut sync, Ask::Dialogs, dialogs(&[(PERSON, 4)], false));
+    answer(
+        &mut sync,
+        Ask::Pins { archived: false },
+        peer_dialogs(&[(ME, 9)]),
+    );
+    // Друга сторінка — від останнього рядка першої.
+    let (ask, body) = sync.next().unwrap();
+    assert_eq!(ask, Ask::Dialogs);
+    let expected = functions::messages::GetDialogs {
+        exclude_pinned: true,
+        folder_id: Some(0),
+        offset_date: 1004,
+        offset_id: 4,
+        offset_peer: types::InputPeerUser {
+            user_id: PERSON,
+            access_hash: 500,
+        }
+        .into(),
+        limit: DIALOGS,
+        hash: 0,
+    };
+    assert_eq!(body, expected.to_bytes());
+    sync.answered(ask, Ok(dialogs(&[(CHANNEL, 8)], true)));
+    answer(&mut sync, Ask::Dialogs, dialogs(&[], true));
+    answer(&mut sync, Ask::Pins { archived: true }, peer_dialogs(&[]));
+    assert!(sync.next().is_none());
+
+    let all = changes(&mut sync);
+    assert!(all.contains(&Change::Pins {
+        archived: false,
+        order: vec![ME]
+    }));
+    assert!(all.contains(&Change::Listed(Some(vec![CHANNEL, PERSON, ME]))));
+    let place = ChannelState {
+        chat: CHANNEL,
+        pts: 50,
+        behind: false,
+    };
+    assert!(all.contains(&Change::Channel(place)));
+    assert!(changes(&mut sync).is_empty());
+}
+
+#[test]
+fn a_chat_that_appears_while_the_list_loads_stays() {
+    let mut sync = Sync::new(ME, 1, Snapshot::default());
+    answer(
+        &mut sync,
+        Ask::State,
+        enums::updates::State::State(state(10)).to_bytes(),
+    );
+    let new = types::UpdateNewMessage {
+        message: message(PERSON, 5),
+        pts: 11,
+        pts_count: 1,
+    };
+    sync.heard(vec![UpdatesLike::Updates(
+        types::Updates {
+            updates: vec![new.into()],
+            users: vec![person(PERSON)],
+            chats: Vec::new(),
+            date: 901,
+            seq: 0,
+        }
+        .into(),
+    )]);
+    for archived in [false, true] {
+        answer(&mut sync, Ask::Dialogs, dialogs(&[], true));
+        answer(&mut sync, Ask::Pins { archived }, peer_dialogs(&[]));
+    }
+    assert!(changes(&mut sync).contains(&Change::Listed(Some(vec![PERSON]))));
+}
+
+#[test]
+fn the_difference_comes_before_the_outbox() {
+    let outbox = vec![letter(1, PERSON), letter(2, PERSON)];
+    let mut sync = Sync::new(ME, 1, Snapshot { outbox, ..known() });
+    // Перший лист дійшов, а відповідь загубилась.
+    let sent = types::UpdateMessageId {
+        id: 20,
+        random_id: 1,
+    }
+    .into();
+    answer(
+        &mut sync,
+        Ask::Difference,
+        difference(vec![message(PERSON, 20)], vec![sent], 12),
+    );
+    let (_, body) = is_work(sync.next());
+    let text = "лист 2".to_owned().to_bytes();
+    assert!(body.windows(text.len()).any(|w| w == text));
+    let all = changes(&mut sync);
+    assert!(all.contains(&Change::Sent { random: 1, id: 20 }));
+    assert!(matches!(all[0], Change::State(SyncState { pts: 12, .. })));
+}
+
+#[test]
+fn an_interrupted_request_is_asked_again() {
+    let mut sync = Sync::new(ME, 1, known());
+    let first = sync.next().unwrap();
+    assert!(sync.next().unwrap() == first);
+    sync.answered(first.0, Ok(no_difference()));
+
+    sync.add(Work::Send(letter(1, PERSON)));
+    let first = is_work(sync.next());
+    assert!(is_work(sync.next()) == first);
+    // Лист чекає скільки завгодно, а сторінку, яка щоразу рве з'єднання, просити годі.
+    for _ in 0..10 {
+        sync.interrupted(&first.0);
+    }
+    assert!(is_work(sync.next()) == first);
+    sync.add(Work::Cancel(1));
+    let page = Page {
+        chat: PERSON,
+        from: 9,
+        side: Side::Older,
+    };
+    sync.add(Work::Page(page));
+    for _ in 0..BROKEN_MAX {
+        let (ask, _) = is_work(sync.next());
+        sync.interrupted(&ask);
+    }
+    assert!(sync.next().is_none());
+    let why = ChatRefusal::Failed;
+    assert_eq!(sync.told(), [Told::NoPage { page, why, wait: 0 }]);
+}
+
+#[test]
+fn letters_of_one_chat_keep_their_order() {
+    let mut sync = settled(known());
+    sync.add(Work::Send(letter(1, CHANNEL)));
+    sync.add(Work::Send(letter(2, CHANNEL)));
+    sync.add(Work::Send(letter(2, CHANNEL)));
+    sync.add(Work::Send(letter(3, PERSON)));
+    let (first, _) = is_work(sync.next());
+    // Повільний режим каналу: другий лист туди теж чекає, а решта — ні.
+    sync.answered(first, Err(refused(420, "SLOWMODE_WAIT", Some(30))));
+    let told = Told::Refused {
+        chat: CHANNEL,
+        why: ChatRefusal::TooMany,
+        wait: 30,
+        edit: 0,
+    };
+    assert_eq!(sync.told(), [told]);
+    let (other, body) = is_work(sync.next());
+    let text = "лист 3".to_owned().to_bytes();
+    assert!(body.windows(text.len()).any(|w| w == text));
+    sync.answered(other, Err(refused(500, "RANDOM_ID_DUPLICATE", None)));
+    assert_eq!(sync.next().unwrap().0, Ask::Difference);
+    assert_eq!(sync.works.len(), 2);
+    assert!(changes(&mut sync).is_empty());
+}
+
+#[test]
+fn a_flood_wait_stops_only_its_kind() {
+    let mut sync = settled(known());
+    sync.add(Work::Send(letter(1, PERSON)));
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask, Err(refused(420, "FLOOD_WAIT", Some(60))));
+    assert!(sync.next().is_none());
+    let left = sync.deadline().duration_since(Instant::now());
+    assert!((55..=60).contains(&left.as_secs()), "{left:?}");
+    sync.add(Work::Read {
+        chat: PERSON,
+        upto: 4,
+    });
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask, Ok(Vec::new()));
+    let told = Change::ReadTold {
+        chat: PERSON,
+        upto: 4,
+    };
+    assert!(changes(&mut sync) == [told]);
+}
+
+#[test]
+fn a_paused_difference_does_not_spin() {
+    let mut sync = Sync::new(ME, 1, known());
+    let (ask, _) = sync.next().unwrap();
+    sync.answered(ask, Err(refused(500, "INTERNAL", None)));
+    assert!(sync.next().is_none());
+    let left = sync.deadline().duration_since(Instant::now());
+    assert!(left > TROUBLE / 2, "{left:?}");
+
+    let mut sync = Sync::new(ME, 1, Snapshot::default());
+    let (ask, _) = sync.next().unwrap();
+    sync.answered(ask, Ok(b"garbage".to_vec()));
+    assert!(sync.next().is_none());
+    assert!(sync.deadline() > Instant::now() + TROUBLE);
+}
+
+#[test]
+fn a_refused_letter_is_marked_and_told() {
+    let mut sync = settled(known());
+    for (error, why) in [
+        (
+            refused(403, "CHAT_WRITE_FORBIDDEN", None),
+            ChatRefusal::Forbidden,
+        ),
+        (refused(400, "MESSAGE_TOO_LONG", None), ChatRefusal::TooLong),
+        (refused(400, "PEER_ID_INVALID", None), ChatRefusal::Gone),
+        (refused(400, "PEER_FLOOD", None), ChatRefusal::TooMany),
+        (refused(400, "SOMETHING_NEW", None), ChatRefusal::Failed),
+    ] {
+        sync.add(Work::Send(letter(1, PERSON)));
+        let (ask, _) = is_work(sync.next());
+        sync.answered(ask, Err(error));
+        assert!(changes(&mut sync) == [Change::SendFailed { random: 1 }]);
+        assert_eq!(
+            sync.told(),
+            [Told::Refused {
+                chat: PERSON,
+                why,
+                wait: 0,
+                edit: 0,
+            }]
+        );
+    }
+    // До чату, якого ми не знаємо, не звернутись.
+    sync.add(Work::Send(letter(2, 999)));
+    assert!(sync.next().is_none());
+    let why = ChatRefusal::Gone;
+    assert_eq!(
+        sync.told(),
+        [Told::Refused {
+            chat: 999,
+            why,
+            wait: 0,
+            edit: 0,
+        }]
+    );
+}
+
+#[test]
+fn a_sent_letter_leaves_the_queue_with_its_number() {
+    let mut sync = settled(known());
+    sync.add(Work::Send(letter(1, PERSON)));
+    let (ask, body) = is_work(sync.next());
+    let request = functions::messages::SendMessage::from_bytes(&body[LAYERED..]).unwrap();
+    assert_eq!(request.random_id, 1);
+    let update = types::UpdateShortSentMessage {
+        out: true,
+        id: 21,
+        pts: 11,
+        pts_count: 1,
+        date: 950,
+        media: None,
+        entities: None,
+        ttl_period: None,
+    };
+    let body = enums::Updates::from(update.clone()).to_bytes();
+    // Форк віддає це раніше за саму відповідь.
+    sync.heard(vec![UpdatesLike::ShortSentMessage { request, update }]);
+    sync.answered(ask, Ok(body));
+    let all = changes(&mut sync);
+    let sent = all
+        .iter()
+        .position(|c| *c == Change::Sent { random: 1, id: 21 });
+    let new = all.iter().position(|c| {
+        matches!(c, Change::New(m) if m.id == 21 && m.out && m.chat == PERSON && m.sender == ME)
+    });
+    assert!(sent.unwrap() < new.unwrap());
+    assert!(sync.next().is_none() && sync.told().is_empty());
+}
+
+#[test]
+fn a_stranger_in_a_short_message_is_asked_about() {
+    let mut sync = settled(known());
+    let short = |user_id, pts| {
+        let mut short: types::UpdateShortMessage = blank(&[
+            &[0; 4],
+            &5_i32.to_le_bytes(),
+            &user_id_bytes(user_id),
+            &String::from("привіт").to_bytes(),
+            &i32::to_le_bytes(pts),
+            &1_i32.to_le_bytes(),
+            &950_i32.to_le_bytes(),
+        ]);
+        short.silent = true;
+        UpdatesLike::Updates(short.into())
+    };
+    sync.heard(vec![short(PERSON, 11)]);
+    assert!(sync.next().is_none());
+    assert!(
+        changes(&mut sync)
+            .iter()
+            .any(|c| matches!(c, Change::New(m) if m.id == 5))
+    );
+    sync.heard(vec![short(12_345, 12)]);
+    assert_eq!(sync.next().unwrap().0, Ask::Difference);
+}
+
+fn user_id_bytes(id: i64) -> [u8; 8] {
+    id.to_le_bytes()
+}
+
+#[test]
+fn a_lost_history_starts_the_list_over() {
+    let mut sync = Sync::new(ME, 1, known());
+    let lost = types::updates::DifferenceTooLong { pts: 999 };
+    let lost = enums::updates::Difference::TooLong(lost).to_bytes();
+    answer(&mut sync, Ask::Difference, lost);
+    let all = changes(&mut sync);
+    assert!(all.contains(&Change::Forget(None)) && all.contains(&Change::Listed(None)));
+    // Далі — від названого місця.
+    answer(&mut sync, Ask::Difference, no_difference());
+    // Канал відстав, а його `pts` у списку це каже.
+    let mut behind = dialog(CHANNEL, 8);
+    if let enums::Dialog::Dialog(d) = &mut behind {
+        d.pts = Some(60);
+    }
+    let list = types::messages::Dialogs {
+        topics: None,
+        dialogs: vec![behind],
+        messages: vec![message(CHANNEL, 8)],
+        chats: vec![channel(false)],
+        users: Vec::new(),
+    };
+    answer(
+        &mut sync,
+        Ask::Dialogs,
+        enums::messages::Dialogs::from(list).to_bytes(),
+    );
+    let (ask, body) = sync.next().unwrap();
+    assert_eq!(ask, Ask::Channel(CHANNEL));
+    let request = functions::updates::GetChannelDifference::from_bytes(&body[LAYERED..]).unwrap();
+    assert_eq!((request.pts, request.limit), (50, CHANNEL_UPDATES));
+    let access_hash = 300;
+    assert_eq!(
+        request.channel,
+        types::InputChannel {
+            channel_id: 3,
+            access_hash
+        }
+        .into()
+    );
+}
+
+fn too_long(channel_id: i64) -> UpdatesLike {
+    let update = types::UpdateChannelTooLong {
+        channel_id,
+        pts: Some(60),
+        last_msg_id: None,
+        last_msg_date: None,
+    }
+    .into();
+    UpdatesLike::Updates(types::UpdateShort { update, date: 950 }.into())
+}
+
+#[test]
+fn a_closed_channel_leaves_the_list() {
+    let mut sync = settled(known());
+    sync.add(Work::Send(letter(1, CHANNEL)));
+    sync.pause(Kind::Send, TROUBLE);
+    sync.heard(vec![too_long(3)]);
+    let (ask, _) = sync.next().unwrap();
+    assert_eq!(ask, Ask::Channel(CHANNEL));
+    sync.answered(ask, Err(refused(400, "CHANNEL_PRIVATE", None)));
+    // І лист туди теж уже ні до чого.
+    assert!(sync.next().is_none() && sync.works.is_empty());
+    let all = changes(&mut sync);
+    assert!(all.contains(&Change::Left(CHANNEL)));
+    assert!(!all.iter().any(|c| matches!(c, Change::Channel(_))));
+    // Канал, до якого немає права звертатись, не зупиняє решти.
+    sync.heard(vec![too_long(4)]);
+    assert!(sync.next().is_none());
+}
+
+#[test]
+fn a_channel_we_left_does_not_come_back_with_a_late_message() {
+    let mut sync = settled(known());
+    let news = |updates, left| {
+        UpdatesLike::Updates(
+            types::Updates {
+                updates,
+                users: Vec::new(),
+                chats: vec![channel(left)],
+                date: 950,
+                seq: 0,
+            }
+            .into(),
+        )
+    };
+    let joined = |channel_id| enums::Update::from(types::UpdateChannel { channel_id });
+    sync.heard(vec![news(vec![joined(3)], true)]);
+    let late = types::UpdateNewChannelMessage {
+        message: message(CHANNEL, 9),
+        pts: 51,
+        pts_count: 1,
+    };
+    sync.heard(vec![news(vec![late.into()], true)]);
+    assert!(sync.next().is_none());
+    let all = changes(&mut sync);
+    assert!(all.contains(&Change::Left(CHANNEL)));
+    assert!(
+        !all.iter()
+            .any(|c| matches!(c, Change::New(_) | Change::Channel(_)))
+    );
+    // Повернулись — про нього треба спитати.
+    sync.heard(vec![news(vec![joined(3)], false)]);
+    assert_eq!(sync.next().unwrap().0, Ask::Peek(vec![CHANNEL]));
+}
+
+#[test]
+fn pages_say_exactly_what_they_cover() {
+    use Side::{Around, Newer, Older};
+    let mut sync = settled(known());
+    let sync = &mut sync;
+    // Кінець чату, його середина й початок.
+    assert_eq!(page(sync, 0, Older, slice(900, &[90, 88, 81])), (81, 91));
+    assert_eq!(page(sync, 81, Older, slice(900, &[80, 70])), (70, 81));
+    assert_eq!(page(sync, 70, Older, slice(900, &[])), (0, 70));
+    assert_eq!(page(sync, 90, Older, slice(2, &[80, 70])), (0, 90));
+    assert_eq!(page(sync, 0, Older, slice(0, &[])), (0, 1));
+    // Новіші про старіших не кажуть нічого, навіть коли сервер назвав список повним.
+    assert_eq!(page(sync, 70, Newer, slice(900, &[80, 75, 70])), (70, 81));
+    assert_eq!(page(sync, 70, Newer, slice(2, &[80, 75])), (70, 81));
+    assert_eq!(page(sync, 90, Around, slice(900, &[95, 90, 85])), (85, 96));
+    assert_eq!(page(sync, 90, Around, slice(900, &[85])), (85, 91));
+    assert!(sync.next().is_none());
+    // Новіших немає, а ми їх чекали: про останнє треба перепитати.
+    assert_eq!(page(sync, 70, Newer, slice(900, &[70])), (70, 71));
+    assert_eq!(sync.next().unwrap().0, Ask::Peek(vec![PERSON]));
+}
+
+#[test]
+fn the_edge_of_numbers_is_not_an_overflow() {
+    let mut sync = settled(known());
+    let top = i32::MAX;
+    assert_eq!(
+        page(&mut sync, top, Side::Newer, slice(9, &[top])),
+        (top, top)
+    );
+    assert_eq!(
+        page(&mut sync, 0, Side::Older, slice(9, &[top, -5, 0])),
+        (top, top)
+    );
+}
+
+#[test]
+fn a_bad_peek_costs_one_chat() {
+    let mut sync = settled(known());
+    sync.add(Work::Peek(vec![PERSON, CHANNEL, 999]));
+    let (ask, _) = sync.next().unwrap();
+    assert_eq!(ask, Ask::Peek(vec![CHANNEL, PERSON]));
+    sync.answered(ask, Err(refused(400, "CHANNEL_INVALID", None)));
+    let (ask, _) = sync.next().unwrap();
+    assert_eq!(ask, Ask::Peek(vec![CHANNEL]));
+    sync.answered(ask, Err(refused(400, "CHANNEL_INVALID", None)));
+    answer(
+        &mut sync,
+        Ask::Peek(vec![PERSON]),
+        peer_dialogs(&[(PERSON, 30)]),
+    );
+    assert!(sync.next().is_none());
+    assert!(
+        changes(&mut sync)
+            .iter()
+            .any(|c| matches!(c, Change::Top(m) if m.id == 30))
+    );
+}
+
+#[test]
+fn works_have_a_limit_and_the_last_wish_wins() {
+    let mut sync = settled(known());
+    for upto in 1..200 {
+        sync.add(Work::Read { chat: PERSON, upto });
+        sync.add(Work::Typing(PERSON));
+        sync.add(Work::Page(Page {
+            chat: PERSON,
+            from: upto,
+            side: Side::Older,
+        }));
+    }
+    assert_eq!(sync.works.len(), 3);
+    for id in 1..=200 {
+        sync.add(Work::Delete {
+            chat: PERSON,
+            id,
+            for_all: true,
+        });
+    }
+    assert_eq!(sync.works.len(), WORKS_MAX);
+    let told = Told::Refused {
+        chat: PERSON,
+        why: ChatRefusal::TooMany,
+        wait: 0,
+        edit: 0,
+    };
+    assert_eq!(sync.told(), vec![told; 200 - WORKS_MAX + 3]);
+    // Без зв'язку лишається тільки те, що може зачекати.
+    sync.offline();
+    assert_eq!(sync.works.len(), 2);
+    assert!(sync.told().iter().all(|t| matches!(
+        t,
+        Told::Refused {
+            why: ChatRefusal::Offline,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_deleted_message_is_named_by_its_chat() {
+    let mut sync = settled(known());
+    for (chat, channel) in [(PERSON, None), (CHANNEL, Some(CHANNEL))] {
+        sync.add(Work::Delete {
+            chat,
+            id: 4,
+            for_all: false,
+        });
+        let (ask, body) = is_work(sync.next());
+        let id = u32::from_le_bytes(body[..4].try_into().unwrap());
+        let in_channel = id == functions::channels::DeleteMessages::CONSTRUCTOR_ID;
+        assert_eq!(in_channel, channel.is_some());
+        sync.answered(ask, Ok(Vec::new()));
+        assert!(
+            changes(&mut sync)
+                == [Change::Deleted {
+                    channel,
+                    ids: vec![4]
+                }]
+        );
+    }
+}
+
+#[test]
+fn the_mark_is_gone_when_the_server_agrees() {
+    let mut sync = settled(known());
+    sync.flush();
+    sync.take(1, Work::Unmark(PERSON));
+    let (ask, body) = sync.next().unwrap();
+    let request = functions::messages::MarkDialogUnread::from_bytes(&body[4..]).unwrap();
+    assert!(!request.unread);
+    assert!(sync.flush().is_none());
+    sync.answered(ask, Ok(true.to_bytes()));
+    let changes = sync.flush().unwrap().changes;
+    assert!(matches!(
+        changes[..],
+        [Change::Marked {
+            chat: PERSON,
+            on: false
+        }]
+    ));
+}
+
+#[test]
+fn a_channel_that_cannot_answer_now_is_asked_again() {
+    let mut sync = settled(known());
+    sync.heard(vec![too_long(3)]);
+    let ask = |sync: &mut Sync| {
+        sync.paused.clear();
+        let (ask, _) = sync.next().unwrap();
+        assert_eq!(ask, Ask::Channel(CHANNEL));
+        ask
+    };
+    // Скільки б разів сервер не просив зачекати, канал лишається першим у черзі.
+    for _ in 0..5 {
+        let first = ask(&mut sync);
+        sync.answered(first, Err(refused(420, "FLOOD_WAIT", Some(60))));
+        assert!(sync.next().is_none());
+        let left = sync.deadline().duration_since(Instant::now());
+        assert!((55..=60).contains(&left.as_secs()), "{left:?}");
+    }
+    let first = ask(&mut sync);
+    let empty = types::updates::ChannelDifferenceEmpty {
+        r#final: true,
+        pts: 60,
+        timeout: None,
+    };
+    let empty = enums::updates::ChannelDifference::Empty(empty);
+    sync.answered(first, Ok(empty.to_bytes()));
+    assert!(sync.next().is_none());
+    // Збій лише цього каналу решти не тримає.
+    sync.heard(vec![too_long(3)]);
+    for _ in 0..BROKEN_MAX {
+        let first = ask(&mut sync);
+        sync.answered(first, Err(refused(-503, "Timeout", None)));
+    }
+    sync.paused.clear();
+    assert!(sync.next().is_none());
+    assert!(!changes(&mut sync).contains(&Change::Left(CHANNEL)));
+}
+
+#[test]
+fn a_refused_place_in_a_channel_is_not_the_loss_of_it() {
+    let mut sync = settled(known());
+    sync.heard(vec![too_long(3)]);
+    let (ask, _) = sync.next().unwrap();
+    let error = refused(400, "PERSISTENT_TIMESTAMP_INVALID", None);
+    sync.answered(ask, Err(error));
+    // Про чат питаємо знову: разом із ним сервер назве й нове місце.
+    answer(
+        &mut sync,
+        Ask::Peek(vec![CHANNEL]),
+        peer_dialogs(&[(CHANNEL, 9)]),
+    );
+    sync.paused.clear();
+    assert!(sync.next().is_none());
+    let all = changes(&mut sync);
+    assert!(all.contains(&Change::Forget(Some(CHANNEL))));
+    assert!(!all.contains(&Change::Left(CHANNEL)));
+    let place = ChannelState {
+        chat: CHANNEL,
+        pts: 50,
+        behind: false,
+    };
+    assert!(all.contains(&Change::Channel(place)));
+}
+
+#[test]
+fn pinned_chats_are_asked_until_the_server_names_them() {
+    let mut sync = settled(known());
+    sync.pins.insert(false);
+    let pins = Ask::Pins { archived: false };
+    let (ask, _) = sync.next().unwrap();
+    assert_eq!(ask, pins);
+    sync.answered(ask, Err(refused(500, "INTERNAL", None)));
+    assert!(sync.next().is_none());
+    sync.paused.clear();
+    answer(&mut sync, pins, peer_dialogs(&[(PERSON, 9)]));
+    assert!(sync.next().is_none());
+    let order = vec![PERSON];
+    let archived = false;
+    assert!(changes(&mut sync).contains(&Change::Pins { archived, order }));
+}
+
+#[test]
+fn a_server_timeout_does_not_lose_a_letter() {
+    let mut sync = settled(known());
+    sync.add(Work::Send(letter(1, PERSON)));
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask.clone(), Err(refused(-503, "Timeout", None)));
+    assert!(sync.told().is_empty() && changes(&mut sync).is_empty());
+    sync.paused.clear();
+    assert_eq!(is_work(sync.next()).0, ask);
+}
+
+#[test]
+fn pages_of_both_sides_wait_together() {
+    use Side::{Around, Newer, Older};
+    let mut sync = settled(known());
+    let add = |sync: &mut Sync, chat, from, side| {
+        sync.add(Work::Page(Page { chat, from, side }));
+        let pages = sync.works.iter().filter_map(|q| match &q.work {
+            Work::Page(page) => Some(page.from),
+            _ => None,
+        });
+        pages.collect::<Vec<_>>()
+    };
+    assert_eq!(add(&mut sync, PERSON, 50, Around), [50]);
+    assert_eq!(add(&mut sync, PERSON, 40, Older), [40]);
+    assert_eq!(add(&mut sync, PERSON, 60, Newer), [40, 60]);
+    assert_eq!(add(&mut sync, PERSON, 30, Older), [60, 30]);
+    assert_eq!(add(&mut sync, PERSON, 70, Newer), [30, 70]);
+    // Чат відкрито наново чи інший.
+    assert_eq!(add(&mut sync, PERSON, 0, Older), [0]);
+    assert_eq!(add(&mut sync, PERSON, 70, Newer), [0, 70]);
+    assert_eq!(add(&mut sync, CHANNEL, 5, Older), [5]);
+}
+
+#[test]
+fn a_refused_change_names_its_message() {
+    let mut sync = settled(known());
+    sync.add(Work::Edit {
+        chat: PERSON,
+        id: 4,
+        text: "нове".into(),
+    });
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask, Err(refused(400, "MESSAGE_EDIT_TIME_EXPIRED", None)));
+    let told = Told::Refused {
+        chat: PERSON,
+        why: ChatRefusal::Forbidden,
+        wait: 0,
+        edit: 4,
+    };
+    assert_eq!(sync.told(), [told]);
+}
+
+#[test]
+fn a_failed_record_stops_every_request() {
+    let outbox = vec![letter(1, PERSON)];
+    let mut sync = Sync::new(ME, 1, Snapshot { outbox, ..known() });
+    sync.add(Work::Typing(PERSON));
+    sync.rest(TROUBLE);
+    assert!(sync.next().is_none());
+    // Коротша пауза не скасовує довшої, а довша — діє.
+    sync.pause(Kind::Send, Duration::from_secs(60));
+    sync.rest(TROUBLE);
+    let left = sync.paused[&Kind::Send].duration_since(Instant::now());
+    assert!(left > TROUBLE, "{left:?}");
+}

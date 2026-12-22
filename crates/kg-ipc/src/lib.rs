@@ -17,10 +17,15 @@
     clippy::cast_sign_loss
 )]
 
+mod chats;
 mod frame;
 mod schema;
 mod wire;
 
+pub use chats::{
+    CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery, History,
+    LINE_MAX, MESSAGE_MAX, Message, Part, Reply, SHOWN_MESSAGE_MAX,
+};
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
@@ -34,6 +39,7 @@ pub use wire::WireError;
 pub const BUILD: u64 = {
     let mut hash = 0xcbf2_9ce4_8422_2325;
     hash = fnv(hash, include_bytes!("schema.rs"));
+    hash = fnv(hash, include_bytes!("chats.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());

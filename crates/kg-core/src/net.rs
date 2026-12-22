@@ -2,17 +2,21 @@
 //! до бази не торкається — просить головний потік, а той — потік сховища (`ARCHITECTURE.md` §1.10).
 //!
 //! Головний потік шле [`Order`] і отримує [`News`]. Наказ виконується одразу, хоч що потік
-//! робить: блокування не чекає ні на сервер, ні на з'єднання.
+//! робить: блокування не чекає ні на сервер, ні на з'єднання. Робота в чатах ([`Work`]) стає в
+//! чергу й попередньої не обриває.
 //!
 //! - `keys` — ключі в заблокованій пам'яті, строки;
 //! - `link` — одне з'єднання з датацентром;
 //! - `login` — вхід: телефон, QR-код, хмарний пароль;
-//! - `online` — з'єднання акаунта, зокрема заблокованого, 48 годин.
+//! - `online` — з'єднання акаунта, зокрема заблокованого, 48 годин;
+//! - `sync` — чати: що спитати далі й що записати; `parse` — об'єкти Telegram для бази.
 
 mod keys;
 mod link;
 mod login;
 mod online;
+mod parse;
+mod sync;
 
 use std::future::Future;
 use std::io;
@@ -24,12 +28,15 @@ use grammers_crypto::AuthKey;
 use kg_crypto::wipe_call_stack;
 use kg_ipc::{Link, LoginRefusal, LoginStep};
 use kg_secmem::Arena;
+use kg_store::chats::Snapshot;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
-use self::online::Online;
+use self::online::{Online, Works};
+pub(crate) use self::parse::{channel_number, line};
+pub(crate) use self::sync::{Batch, Page, Side, Told, Work};
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
 
 // Бібліотеки протоколу пишуть у журнал номери повідомлень і часом вміст. У релізі його вирізає
@@ -41,12 +48,18 @@ const _: () = assert!(
         .is_none()
 );
 
+/// Шар TL, у якому приходять і лежать у базі сирі об'єкти.
+pub(crate) const LAYER: i32 = grammers_tl_types::LAYER;
+
 /// Заблокована пам'ять потоку: до десятка ключів по 256 байтів і пароль 2FA.
 pub(crate) const ARENA: usize = 32 * 1024;
 
 /// Стек потоку. Розбір TL рекурсивний, до `MAX_DEPTH` рівнів, а в незоптимізованій збірці кадр
 /// одного рівня — десятки КіБ.
 const STACK: usize = 8 * 1024 * 1024;
+
+/// Робіт, які потік ще не взяв. Бере він їх щомиті, крім кількох секунд з'єднання.
+const WORKS: usize = 256;
 
 /// Скільки чекати на сервер під час виходу.
 pub(crate) const FAREWELL: Duration = Duration::from_secs(5);
@@ -69,6 +82,15 @@ pub(crate) struct Account {
     pub(crate) key: AuthKey,
 }
 
+/// З чого починати чати.
+pub(crate) struct Follow {
+    /// Номер цієї синхронізації: зміни й роботи попередніх уже не дійсні.
+    pub(crate) epoch: u32,
+    pub(crate) snapshot: Snapshot,
+    /// Скільки зачекати перед першим запитом.
+    pub(crate) pause: Duration,
+}
+
 /// Що зробити.
 pub(crate) enum Order {
     /// Профіль відкрито; `None` — акаунта в ньому немає, треба увійти. Акаунт — уже записаний.
@@ -77,6 +99,8 @@ pub(crate) enum Order {
     Login(Input),
     /// Чи записано [`News::LoggedIn`] у профіль.
     Saved(bool),
+    /// Стежити за чатами акаунта, який уже тут.
+    Follow(Follow),
     LogOut,
     /// Блокування онлайн: забути постійний ключ, лишитись на зв'язку.
     Hold,
@@ -101,6 +125,13 @@ pub(crate) enum News {
     },
     /// Вхід вдався: записати. Відповідь — [`Order::Saved`].
     LoggedIn(Account),
+    /// Зміни в чатах: записати всі разом.
+    Batch(Batch),
+    /// Чого з того, що просила людина, не буде.
+    Told {
+        epoch: u32,
+        told: Vec<Told>,
+    },
     /// Сесії на сервері більше немає: стерти акаунт із профілю, якщо він там є.
     LoggedOut,
     /// Постійного ключа в цьому потоці вже немає.
@@ -117,12 +148,16 @@ pub(crate) enum News {
 /// Ручка головного потоку.
 pub(crate) struct Net {
     orders: mpsc::UnboundedSender<Order>,
+    /// Окремо від наказів: наказ обриває запит, а робота чекає на нього.
+    /// У купі: блок каналу живе довше за роботу, і номер чату лишався б у ньому після блокування.
+    works: mpsc::Sender<(u32, Box<Work>)>,
     news: Inbox<News>,
 }
 
 impl Net {
     pub(crate) fn start(arena: Arena) -> io::Result<Self> {
         let (orders, inbox) = mpsc::unbounded_channel();
+        let (works, waiting) = mpsc::channel(WORKS);
         let (outbox, news) = mailbox()?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_io()
@@ -135,17 +170,29 @@ impl Net {
                 let worker = Worker {
                     context: Context::new(arena, outbox),
                     orders: inbox,
+                    works: waiting,
                     mode: Mode::Off,
                     parting: None,
                 };
                 runtime.block_on(Box::pin(worker.run()));
             })?;
-        Ok(Self { orders, news })
+        Ok(Self {
+            orders,
+            works,
+            news,
+        })
     }
 
     /// Потік живе, доки живе ручка, тож загубитись наказ може лише під час виходу.
     pub(crate) fn order(&self, order: Order) {
         let _ = self.orders.send(order);
+    }
+
+    /// Робота для синхронізації `epoch`. `false` — потік не встигає: роботи загублено, і чати
+    /// треба почати знову ([`Order::Follow`]).
+    #[must_use]
+    pub(crate) fn work(&self, epoch: u32, work: Work) -> bool {
+        self.works.try_send((epoch, Box::new(work))).is_ok()
     }
 
     /// Наступна новина; `None` — поки немає.
@@ -202,10 +249,17 @@ impl Context {
         );
         #[cfg(not(feature = "dev"))]
         let (hasty, test) = (false, false);
+        let api = Api::built_in();
+        // Підставному серверу байдуже, хто ми, а перевіряти треба й збірку без ключів.
+        #[cfg(feature = "dev")]
+        let api = api.or_else(|| {
+            let hash = "fake";
+            link::fake::address().map(|_| Api { id: 1, hash })
+        });
         Self {
             arena,
             news,
-            api: Api::built_in(),
+            api,
             times: if hasty { &keys::HASTY } else { &keys::TIMES },
             test,
         }
@@ -228,6 +282,7 @@ enum Mode {
 struct Worker {
     context: Context,
     orders: mpsc::UnboundedReceiver<Order>,
+    works: Works,
     mode: Mode,
     /// Акаунт, якого тут уже немає, прощається з сервером.
     parting: Option<Parting>,
@@ -244,7 +299,7 @@ impl Worker {
                 biased;
                 order = self.orders.recv() => order,
                 () = part(&mut self.parting) => continue,
-                () = self.mode.turn(&self.context) => continue,
+                () = self.mode.turn(&self.context, &mut self.works) => continue,
             };
             let Some(order) = order else {
                 self.mode = Mode::Off;
@@ -277,12 +332,18 @@ impl Worker {
                     online.saved(done);
                 }
             }
+            Order::Follow(from) => {
+                if let Mode::Online(online) = &mut self.mode {
+                    online.follow(from);
+                }
+            }
             Order::LogOut => {
                 if let Mode::Online(online) = &mut self.mode {
                     online.log_out();
                 }
             }
             Order::Hold => {
+                self.drop_works();
                 let parting = self.finish_leaving();
                 let online = match &mut self.mode {
                     Mode::Online(online) => online.hold(),
@@ -298,12 +359,18 @@ impl Worker {
                 end_others,
             } => self.part(log_out, end_others),
             Order::Stop => {
+                self.drop_works();
                 let parting = self.finish_leaving();
                 self.mode = Mode::Off;
                 let online = false;
                 self.context.tell(News::Quiet { online, parting });
             }
         }
+    }
+
+    /// У роботах — текст повідомлень: заблоковане ядро тримати його не мусить.
+    fn drop_works(&mut self) {
+        while self.works.try_recv().is_ok() {}
     }
 
     /// Вихід, якого людина вже попросила, доробить тимчасовий ключ: інакше сесія лишилась би на
@@ -348,7 +415,7 @@ impl Mode {
     }
 
     /// Робить своє, доки не зміниться режим чи не станеться подія. Обірвати можна будь-де.
-    async fn turn(&mut self, context: &Context) {
+    async fn turn(&mut self, context: &Context, works: &mut Works) {
         match self {
             Self::Off => std::future::pending().await,
             Self::Login { flow, .. } => {
@@ -358,7 +425,7 @@ impl Mode {
                 }
                 *self = Self::Online(Box::new(online));
             }
-            Self::Online(online) => match online.turn().await {
+            Self::Online(online) => match online.turn(works).await {
                 online::Turn::On => {}
                 online::Turn::Expired => {
                     *self = Self::Off;

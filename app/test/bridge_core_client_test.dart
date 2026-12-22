@@ -1,9 +1,12 @@
 import 'dart:typed_data';
 
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    as frb;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/core/bridge_core_client.dart';
 import 'package:kilogram/src/core/core_client.dart';
-import 'package:kilogram/src/rust/api.dart' hide CodeVia, LinkState;
+import 'package:kilogram/src/rust/api.dart'
+    hide ChatInfo, ChatKind, CodeVia, HistoryPart, LinkState;
 import 'package:kilogram/src/rust/api.dart' as rust;
 
 CoreEvent _refused(RefusedWhy why, {required bool setup}) => coreEvent(
@@ -172,6 +175,176 @@ void main() {
       setup: false,
     );
     expect((account as AccountChanged).name, 'Оля');
+  });
+
+  test('the chat list and the header keep their fields', () {
+    for (final rust.ChatKind kind in rust.ChatKind.values) {
+      for (final DeliveryState delivery in DeliveryState.values) {
+        final ChatList list = (coreEvent(
+          FromCore(
+            chats: ChatListInfo(
+              first: 7,
+              total: 9,
+              loading: true,
+              rows: <ChatRowInfo>[
+                ChatRowInfo(
+                  chat: -5,
+                  kind: kind,
+                  title: 'title',
+                  author: 'author',
+                  out: true,
+                  read: false,
+                  delivery: delivery,
+                  content: ContentKind.file,
+                  text: 'text',
+                  date: 100,
+                  unread: 3,
+                  marked: true,
+                  pinned: false,
+                  archived: true,
+                ),
+              ],
+            ),
+          ),
+          setup: false,
+        ) as ChatsChanged).list;
+        expect((list.first, list.total, list.loading), (7, 9, true));
+        final ChatRow row = list.rows.single;
+        expect(row.kind.name, kind.name);
+        expect(row.delivery.name, delivery.name);
+        expect(
+          (row.chat, row.title, row.author, row.text, row.content),
+          (-5, 'title', 'author', 'text', Content.file),
+        );
+        expect((row.date, row.unread), (100, 3));
+        expect(
+          (row.out, row.read, row.marked, row.pinned, row.archived),
+          (true, false, true, false, true),
+        );
+      }
+    }
+    final ChatInfo info = (coreEvent(
+      const FromCore(
+        chat: rust.ChatInfo(
+          chat: 1,
+          kind: rust.ChatKind.group,
+          title: 'title',
+          canWrite: false,
+          protected: true,
+          readOut: 2,
+          readIn: 3,
+          unread: 4,
+        ),
+      ),
+      setup: false,
+    ) as ChatChanged).info;
+    expect((info.chat, info.kind, info.title), (1, ChatKind.group, 'title'));
+    expect((info.canWrite, info.protected), (false, true));
+    expect((info.readOut, info.readIn, info.unread), (2, 3, 4));
+  });
+
+  test('messages and history keep their fields', () {
+    MessageInfo message(ContentKind content) => MessageInfo(
+      id: -3,
+      was: 4,
+      date: 5,
+      edited: true,
+      out: false,
+      delivery: DeliveryState.failed,
+      author: 'author',
+      authorId: 6,
+      content: content,
+      text: 'text',
+      detail: 'detail',
+      reply: ReplyInfo(
+        id: 7,
+        author: 'other',
+        content: content == ContentKind.text ? null : content,
+        text: 'quote',
+      ),
+      canEdit: true,
+      canRevoke: false,
+      canDelete: true,
+      protected: true,
+    );
+    for (final rust.HistoryPart part in rust.HistoryPart.values) {
+      final History history = (coreEvent(
+        FromCore(
+          history: HistoryInfo(
+            chat: 1,
+            part_: part,
+            start: true,
+            end: false,
+            at: 8,
+            messages: ContentKind.values.map(message).toList(),
+          ),
+        ),
+        setup: false,
+      ) as HistoryLoaded).history;
+      expect(history.part.name, part.name);
+      expect((history.chat, history.at), (1, 8));
+      expect((history.start, history.end), (true, false));
+      expect(
+        <String>[for (final Message m in history.messages) m.content.name],
+        <String>[for (final ContentKind kind in ContentKind.values) kind.name],
+      );
+      final Message first = history.messages.first;
+      expect((first.id, first.was, first.date), (-3, 4, 5));
+      expect((first.edited, first.out), (true, false));
+      expect(first.delivery, Delivery.failed);
+      expect((first.author, first.authorId), ('author', 6));
+      expect((first.text, first.detail), ('text', 'detail'));
+      expect(
+        (first.canEdit, first.canRevoke, first.canDelete, first.protected),
+        (true, false, true, true),
+      );
+      final Reply reply = first.reply!;
+      expect((reply.id, reply.author, reply.text), (7, 'other', 'quote'));
+      expect(
+        <String?>[
+          for (final Message m in history.messages) m.reply!.content?.name,
+        ],
+        <String?>[
+          null,
+          for (final ContentKind kind in ContentKind.values.skip(1)) kind.name,
+        ],
+      );
+    }
+    final MessagesChanged changed = coreEvent(
+      FromCore(
+        messages: MessagesInfo(
+          chat: 9,
+          messages: <MessageInfo>[message(ContentKind.text)],
+        ),
+      ),
+      setup: false,
+    ) as MessagesChanged;
+    expect((changed.chat, changed.messages.single.id), (9, -3));
+    final MessagesGone gone = coreEvent(
+      FromCore(
+        gone: GoneInfo(chat: 9, ids: frb.Int64List.fromList(<int>[1, -2])),
+      ),
+      setup: false,
+    ) as MessagesGone;
+    expect(gone.chat, 9);
+    expect(gone.ids, <int>[1, -2]);
+  });
+
+  test('chat refusals keep their reason', () {
+    for (final ChatRefusedWhy why in ChatRefusedWhy.values) {
+      final ChatRefused refused = coreEvent(
+        FromCore(
+          chatRefused: ChatRefusedInfo(chat: 2, why: why, wait: 30, edit: 7),
+        ),
+        setup: false,
+      ) as ChatRefused;
+      expect(
+        refused.reason.name,
+        why == ChatRefusedWhy.failed ? 'other' : why.name,
+      );
+      expect((refused.chat, refused.wait), (2, const Duration(seconds: 30)));
+      expect(refused.edit, 7);
+    }
   });
 
   test('a password that never reached the core is still refused', () {

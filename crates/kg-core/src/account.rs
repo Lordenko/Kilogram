@@ -46,6 +46,8 @@ pub(crate) fn remove(profile: &mut Unlocked<FileDevice>, space: u32) {
 /// входу: ключ у ньому вже нікому не потрібен.
 pub(crate) fn load(profile: &mut Unlocked<FileDevice>, arena: &Arena) -> Option<(u32, Account)> {
     let mut found = None;
+    // Вихід, обірваний між ключем і чатами: ключа вже немає, а текст лишився.
+    let _ = profile.drop_stray_chats();
     for ns in profile.account_spaces().ok()? {
         match read(profile, ns, arena) {
             Some(Read::Whole(account)) => found = found.or(Some((ns.id(), account))),

@@ -131,7 +131,10 @@ async fn dial<M: grammers_mtproto::mtp::Mtp>(
     dc: Dc,
     mtp: impl Fn() -> M,
 ) -> Result<Sender<Intermediate, M>, CallError> {
-    for address in dc.addresses().ok_or(CallError::Lost)? {
+    let addresses = dc.addresses().ok_or(CallError::Lost)?;
+    #[cfg(feature = "dev")]
+    let addresses = fake::address().map_or(addresses, |address| [address; 2]);
+    for address in addresses {
         let address = ServerAddr::Tcp { address };
         let connect = Sender::connect(Intermediate::new(), mtp(), address);
         if let Ok(Ok(sender)) = timeout(DIAL, connect).await {
@@ -153,6 +156,10 @@ async fn make_key(
     request: KeyRequest,
     context: &Context,
 ) -> Result<Made, CallError> {
+    #[cfg(feature = "dev")]
+    if fake::address().is_some() {
+        return fake::meet(sender, context).await;
+    }
     let made = timeout(ANSWER, sender.create_key(request)).await;
     let made = made.map_err(|_| CallError::Lost)??;
     let key = account_key(&context.arena, made.auth_key.expose());
@@ -163,6 +170,45 @@ async fn make_key(
     };
     wipe_call_stack();
     Ok(made)
+}
+
+/// Підставний сервер живих перевірок. Лише петля: за межі комп'ютера з ним нічого не йде.
+#[cfg(feature = "dev")]
+pub(super) mod fake {
+    use kg_crypto::{Entropy, OsEntropy};
+
+    use super::*;
+
+    pub(in crate::net) fn address() -> Option<SocketAddr> {
+        let port = std::env::var(crate::process::dev::SERVER).ok()?;
+        Some((Ipv4Addr::LOCALHOST, port.parse().ok()?).into())
+    }
+
+    /// Замість обміну ключами: сервер бере той ключ, який йому назвали.
+    pub(super) async fn meet(
+        sender: &mut Sender<Intermediate, Plain>,
+        context: &Context,
+    ) -> Result<Made, CallError> {
+        let mut key = context.arena.array::<256>().map_err(|_| CallError::Lost)?;
+        OsEntropy
+            .fill(key.expose_mut())
+            .map_err(|_| CallError::Lost)?;
+        let request = functions::ReqDhParams {
+            nonce: [0; 16],
+            server_nonce: [0; 16],
+            p: Vec::new(),
+            q: Vec::new(),
+            public_key_fingerprint: 0,
+            encrypted_data: key.expose().to_vec(),
+        };
+        sender.invoke(&request).await?;
+        let key = account_key(&context.arena, key.expose()).map_err(|_| CallError::Lost)?;
+        Ok(Made {
+            key,
+            offset: 0,
+            salt: 0,
+        })
+    }
 }
 
 /// Новий постійний ключ датацентру.
@@ -326,11 +372,22 @@ impl Link {
             .unwrap_or(Err(CallError::Lost))
     }
 
+    /// Оновлення, що прийшли разом із відповідями.
+    pub(super) fn take_updates(&mut self) -> Vec<UpdatesLike> {
+        std::mem::take(&mut self.updates)
+    }
+
+    /// Забуває все, що могло б видати вміст: з'єднання переживає блокування.
+    pub(super) fn forget(&mut self) {
+        self.updates = Vec::new();
+        self.sender.forget_requests();
+    }
+
     /// Тримає з'єднання живим і повертає оновлення, щойно вони прийдуть. Обірвати можна будь-де.
     pub(super) async fn listen(&mut self) -> Result<Vec<UpdatesLike>, CallError> {
         loop {
             if !self.updates.is_empty() {
-                return Ok(std::mem::take(&mut self.updates));
+                return Ok(self.take_updates());
             }
             self.updates = self.sender.step().await?;
         }

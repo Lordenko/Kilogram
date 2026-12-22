@@ -11,10 +11,12 @@ use kg_ipc::{
 };
 use kg_platform_linux::claim_core_socket;
 
+use crate::chats;
+
 use crate::api::{
-    self, FromCore, LinkState, LockInfo, LockSettingsInfo, LoginInfo, LoginRefusedInfo,
-    LoginRefusedWhy, LoginStepKind, ProgressInfo, RefusedInfo, RefusedWhy, SessionInfo, SetupInfo,
-    WarningsInfo,
+    self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
+    LoginRefusedInfo, LoginRefusedWhy, LoginStepKind, ProgressInfo, RefusedInfo, RefusedWhy,
+    SessionInfo, SetupInfo, WarningsInfo,
 };
 use crate::frb_generated::StreamSink;
 
@@ -81,6 +83,12 @@ const EMPTY: FromCore = FromCore {
     login: None,
     login_refused: None,
     account: None,
+    chats: None,
+    chat: None,
+    history: None,
+    messages: None,
+    gone: None,
+    chat_refused: None,
     note: None,
 };
 
@@ -142,6 +150,26 @@ fn show(message: ToUi) -> FromCore {
             });
         }
         ToUi::Account(name) => event.account = Some(name),
+        ToUi::Chats(list) => event.chats = Some(chats::list(list)),
+        ToUi::Chat(info) => event.chat = Some(chats::info(info)),
+        ToUi::History(history) => event.history = Some(chats::history(history)),
+        ToUi::Messages { chat, messages } => {
+            event.messages = Some(chats::messages(chat, messages));
+        }
+        ToUi::Gone { chat, ids } => event.gone = Some(GoneInfo { chat, ids }),
+        ToUi::ChatRefused {
+            chat,
+            why,
+            wait,
+            edit,
+        } => {
+            event.chat_refused = Some(ChatRefusedInfo {
+                chat,
+                why: chats::refused(why),
+                wait,
+                edit,
+            });
+        }
         #[cfg(feature = "dev")]
         ToUi::Note(text) => event.note = Some(text),
     }

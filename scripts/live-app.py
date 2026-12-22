@@ -8,6 +8,7 @@
 
     python3 scripts/live-app.py target/live-app            # збірка розробника: нотатка й пам'ять
     python3 scripts/live-app.py target/live-app --release  # релізна: сувора пісочниця, Argon2id
+    python3 scripts/live-app.py target/live-app --chats    # чати з підставним сервером Telegram
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
 для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
@@ -23,11 +24,13 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import queue
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -36,10 +39,13 @@ CLASS = "io.github.lordenko.kilogram"
 # Лише цифри: від розкладки вони не залежать.
 PASSWORD = "739104826517"
 NOTE = "58203917465029"
-KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {"enter": 36, "tab": 23, "space": 65}
+KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
+    "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "menu": 135}
 # Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопка QR-коду, блокування,
 # безпека й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
 LOCK, SECURITY, NOTE_FIELD = 2, 3, 4
+# За цією позначкою менеджери буфера не пишуть скопійоване в історію.
+SECRET_HINT = "x-kde-passwordManagerHint"
 # Скільки поспіль байтів мітки вважати витоком.
 MARKS = [NOTE.encode(), PASSWORD.encode(), NOTE.encode("utf-16-le"), PASSWORD.encode("utf-16-le")]
 
@@ -119,6 +125,11 @@ class Desktop:
         log = open(self.base / "hyprlock.log", "wb")
         return subprocess.Popen(["hyprlock", "-c", config, "--immediate-render", "--no-fade-in"],
                                 env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+
+    def pasted(self, *args):
+        """Що в буфері обміну цього композитора; порожньо — нічого."""
+        env = os.environ | {"WAYLAND_DISPLAY": self.display}
+        return subprocess.run(["wl-paste", *args], env=env, capture_output=True, text=True, timeout=5).stdout
 
     def stop(self):
         os.kill(self.pid, signal.SIGTERM)
@@ -208,6 +219,102 @@ class App:
         return found
 
 
+class Server:
+    """Підставний Telegram: `crates/kg-core/src/bin/fake_telegram`."""
+
+    def __init__(self):
+        self.process = subprocess.Popen([ROOT / "target/debug/kilogram-fake-telegram"], text=True,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=1)
+        self.lines = queue.Queue()
+        threading.Thread(target=lambda: [self.lines.put(line.rstrip("\n")) for line in self.process.stdout],
+                         daemon=True).start()
+        self.port = self.expect("port ")
+
+    def say(self, line):
+        print(line, file=self.process.stdin, flush=True)
+
+    def expect(self, start, seconds=15.0):
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            try:
+                line = self.lines.get(timeout=left)
+            except queue.Empty:
+                break
+            if line.startswith(start):
+                return line.removeprefix(start)
+        sys.exit(f"НЕ ДОЧЕКАВСЯ від сервера: {start}")
+
+
+def chats(app, desktop, server, report):
+    """Вхід, список, чат, надсилання, копіювання й блокування — очима людини."""
+    app.keys(*"380000000000", "enter")
+    time.sleep(1.5)
+    app.shot("c1-code")
+    app.keys(*"12345", "enter")
+    server.expect("log-in")
+    server.expect("asked dialogs Some(1)")
+    app.shot("c2-list")
+    # Перший рядок — закріплений канал, другий — Оля.
+    app.focus("down")
+    app.keys("enter")
+    server.expect("asked history 5 ")
+    app.shot("c3-chat")
+    app.keys(*NOTE, "enter")
+    assert server.expect("sent 5 ").endswith(f" {NOTE}"), "надіслано не те"
+    # Довга мітка: коротку в пам'яті стер би й сам `free` (`AUDIT.md` W8).
+    for _ in range(8):
+        server.say(f"say 5 {' '.join([NOTE] * 250)}")
+    server.say("say 5 Дякую!")
+    time.sleep(1)
+    app.shot("c4-sent")
+    assert app.leaks(), "пошук не бачить повідомлення в пам'яті ядра, поки воно на екрані"
+    # З поля — до історії, на своє повідомлення; меню — з клавіатури.
+    app.focus("tab", mods="SHIFT")
+    app.focus("up", "up")
+    app.keys("menu")
+    app.shot("c5-menu")
+    app.focus("down")
+    app.keys("enter")
+    time.sleep(0.5)
+    kinds = desktop.pasted("--list-types").split()
+    assert NOTE in desktop.pasted("--no-newline"), "у буфері не те, що скопійовано"
+    assert desktop.pasted("--no-newline", "--type", SECRET_HINT) == "secret", f"буфер без позначки: {kinds}"
+    print("буфер: з позначкою для менеджерів")
+    # Незакінчене в полі теж не мусить пережити блокування.
+    app.focus("tab")
+    app.keys(*NOTE)
+    app.shot("c6-typed")
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    app.shot("c7-locked")
+    report("ядро після блокування", app.leaks())
+    report("буфер після блокування", [kind for kind in [desktop.pasted("--no-newline")] if NOTE in kind])
+    # Заблоковане ядро лишається на зв'язку: надійшле тим часом у ньому не осідає.
+    server.say(f"say 5 {' '.join([NOTE] * 250)}")
+    server.say("say 5 Поки ви спали")
+    time.sleep(1)
+    report("ядро, поки заблоковане отримує", app.leaks())
+    app.unlock()
+    app.shot("c8-unlocked")
+    app.focus("down")
+    app.keys("enter")
+    time.sleep(1)
+    app.shot("c9-again")
+
+
+def background(app, ui, report):
+    """З акаунтом закрите вікно лишає заблоковане ядро у фоні, а другий запуск повертає екран."""
+    wait("смерть UI закритого вікна", lambda: not pathlib.Path(f"/proc/{ui}").exists(), 5)
+    time.sleep(1)
+    assert app.core.poll() is None, "ядро з акаунтом вийшло разом із вікном"
+    report("ядро у фоні", app.leaks())
+    subprocess.run([app.program], env=app.env, check=True, timeout=10)
+    app.next_window()
+    app.shot("c10-back")
+    print("закриття вікна: ядро у фоні, другий запуск показав екран")
+    app.core.send_signal(signal.SIGTERM)
+
+
 def changed_files(since):
     """Файли домівки, змінені від початку перевірки, з міткою всередині."""
     places = [pathlib.Path.home() / p for p in (".cache", ".local/share", ".local/state", ".config")]
@@ -263,10 +370,43 @@ def triggers(app, desktop):
     app.unlock()
 
 
+def session(app, desktop, shots, release, report):
+    """Екран сесії без акаунта: нотатка, блокування, хибний пароль, тригери."""
+    if not release:
+        assert not app.leaks(), "пароль у пам'яті ядра після створення"
+        app.focus(*["tab"] * NOTE_FIELD)
+        app.keys(*NOTE, "enter")
+        app.shot("3-note")
+        # Далі фокус іде по колу, знову до поля телефону.
+        app.focus("tab")
+    # Без цього «нічого не знайдено» нічого не доводило б.
+    header = (shots / "data/kilogram/header").exists()
+    assert header, "сховища немає"
+    app.focus(*["tab"] * LOCK)
+    app.keys("enter")
+    app.next_window()
+    app.shot("4-locked")
+    if not release:
+        report("ядро після блокування", app.leaks())
+    # Хибний пароль: попередження мусить бути на першому вході після нього і зникнути з другого.
+    app.keys(*PASSWORD[1:], "enter")
+    time.sleep(4)
+    app.shot("5-wrong")
+    app.unlock()
+    app.shot("5-warned")
+    app.focus(*["tab"] * LOCK)
+    app.keys("enter")
+    app.next_window()
+    app.unlock()
+    app.shot("6-unlocked")
+    triggers(app, desktop)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Жива перевірка застосунку")
     parser.add_argument("shots", type=pathlib.Path, metavar="каталог", help="для знімків і логів, на диску")
     parser.add_argument("--release", action="store_true", help="релізна збірка замість збірки розробника")
+    parser.add_argument("--chats", action="store_true", help="чати з підставним сервером; збірка розробника")
     options = parser.parse_args()
     release, shots = options.release, options.shots.resolve()
     shots.mkdir(parents=True, exist_ok=True)
@@ -285,9 +425,10 @@ def main():
             leaked.append(place)
 
     begin = time.time()
+    server = Server() if options.chats else None
     desktop, app = Desktop(shots), None
     try:
-        app = App(shots, desktop, release)
+        app = App(shots, desktop, release, **({"KG_DEV_SERVER": server.port} if server else {}))
         assert app.leaks(os.getpid()), "пошук не бачить міток навіть у власній пам'яті"
         app.next_window()
         app.shot("1-setup")
@@ -302,40 +443,18 @@ def main():
         app.shot("1-creating")
         app.next_window(40)
         app.shot("2-session")
-        if not release:
-            assert not app.leaks(), "пароль у пам'яті ядра після створення"
-            app.focus(*["tab"] * NOTE_FIELD)
-            app.keys(*NOTE, "enter")
-            app.shot("3-note")
-            # Далі фокус іде по колу, знову до поля телефону.
-            app.focus("tab")
-        # Без цього «нічого не знайдено» нічого не доводило б.
-        header = (shots / "data/kilogram/header").exists()
-        assert header, "сховища немає"
-        app.focus(*["tab"] * LOCK)
-        app.keys("enter")
-        app.next_window()
-        app.shot("4-locked")
-        if not release:
-            report("ядро після блокування", app.leaks())
-        # Хибний пароль: попередження мусить бути на першому вході після нього і зникнути з другого.
-        app.keys(*PASSWORD[1:], "enter")
-        time.sleep(4)
-        app.shot("5-wrong")
-        app.unlock()
-        app.shot("5-warned")
-        app.focus(*["tab"] * LOCK)
-        app.keys("enter")
-        app.next_window()
-        app.unlock()
-        app.shot("6-unlocked")
-        triggers(app, desktop)
+        if server:
+            chats(app, desktop, server, report)
+        else:
+            session(app, desktop, shots, release, report)
         ui = app.window["pid"]
         desktop.dispatch(f"window.close({{ window = 'address:{app.window['address']}' }})")
+        if server:
+            background(app, ui, report)
         assert app.core.wait(10) == 0, "ядро після закриття вікна вийшло з помилкою"
-        print("закриття вікна: ядро вийшло")
+        print("закриття вікна: ядро вийшло" if not server else "SIGTERM: ядро вийшло")
         assert not pathlib.Path(f"/proc/{ui}").exists(), "UI пережив ядро"
-        if not release:
+        if not release and not server:
             # П'ять хвилин із налаштувань тут — п'ять секунд.
             app = App(shots, desktop, release, KG_DEV_HASTE="1")
             app.next_window()
@@ -366,6 +485,8 @@ def main():
                 app.core.send_signal(signal.SIGTERM)
                 app.core.wait(10)
         finally:
+            if server:
+                server.process.kill()
             desktop.stop()
             shutil.rmtree(shots / "data", ignore_errors=True)
             shutil.rmtree(shots / "app", ignore_errors=True)

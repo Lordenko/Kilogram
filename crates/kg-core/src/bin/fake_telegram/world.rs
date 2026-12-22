@@ -1,0 +1,1078 @@
+//! Вигаданий акаунт: чати, повідомлення, номери подій (`pts`) і відповіді на запити ядра.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::Sender;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use grammers_crypto::AuthKey;
+use grammers_tl_types::{Deserializable, Identifiable, Serializable, enums, functions, types};
+
+use crate::say;
+
+const ME: i64 = 7;
+/// Каналам передує `-100`, як у Bot API: так їх зве й ядро.
+const CHANNELS: i64 = -1_000_000_000_000;
+/// Код входу; решту сервер відхиляє.
+const CODE: &str = "12345";
+const DAY: i32 = 86_400;
+
+pub enum Push {
+    /// Оновлення, яких ніхто не просив.
+    Updates(Vec<u8>),
+    /// Обірвати з'єднання.
+    Drop,
+}
+
+pub struct Refusal {
+    pub code: i32,
+    pub name: String,
+}
+
+type Answer = Result<Vec<u8>, Refusal>;
+type KeyId = [u8; 8];
+
+struct Chat {
+    id: i64,
+    title: String,
+    /// Людина чи супергрупа, а не канал, де пишуть лише адміністратори.
+    writes: bool,
+    pinned: bool,
+    read_in: i32,
+    read_out: i32,
+    flow: Flow,
+}
+
+struct Letter {
+    chat: i64,
+    id: i32,
+    date: i32,
+    out: bool,
+    text: String,
+    edited: bool,
+    reply: Option<i32>,
+}
+
+/// Що сталося в потоці подій, по одному `pts` на кожну.
+#[derive(Default)]
+struct Flow {
+    log: Vec<Event>,
+    last_id: i32,
+}
+
+#[derive(Clone)]
+struct Event {
+    date: i32,
+    what: What,
+}
+
+#[derive(Clone)]
+enum What {
+    New { chat: i64, id: i32 },
+    Edited { chat: i64, id: i32 },
+    Deleted { chat: i64, id: i32 },
+    Read { chat: i64, upto: i32 },
+}
+
+pub struct World {
+    pub links: Vec<Sender<Push>>,
+    pub sessions: HashSet<i64>,
+    keys: HashMap<KeyId, AuthKey>,
+    /// Тимчасовий ключ → постійний.
+    bound: HashMap<KeyId, KeyId>,
+    trusted: HashSet<KeyId>,
+    chats: Vec<Chat>,
+    letters: Vec<Letter>,
+    /// Потік людей і груп; у каналів — свої.
+    common: Flow,
+    /// Випадкове число надісланого → чат і номер.
+    randoms: HashMap<i64, (i64, i32)>,
+    refusals: VecDeque<(String, Refusal)>,
+    muted: bool,
+    too_long: bool,
+}
+
+fn now() -> i32 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    i32::try_from(now.map_or(0, |now| now.as_secs())).unwrap_or(i32::MAX)
+}
+
+/// Об'єкт, у якому немає нічого, крім обов'язкового.
+fn blank<T: Deserializable>(parts: &[&[u8]]) -> Option<T> {
+    T::from_bytes(&parts.concat()).ok()
+}
+
+/// Запит виду `R`, якщо це він.
+fn parse<R: Identifiable + Deserializable>(body: &[u8]) -> Option<R> {
+    let body = body.strip_prefix(&R::CONSTRUCTOR_ID.to_le_bytes())?;
+    R::from_bytes(body).ok()
+}
+
+fn refuse(code: i32, name: &str) -> Answer {
+    let name = name.to_owned();
+    Err(Refusal { code, name })
+}
+
+const fn is_channel(chat: i64) -> bool {
+    chat <= CHANNELS
+}
+
+const fn channel_id(chat: i64) -> i64 {
+    CHANNELS.saturating_sub(chat)
+}
+
+const fn hash(id: i64) -> i64 {
+    id.saturating_mul(7).saturating_add(1)
+}
+
+fn peer(chat: i64) -> enums::Peer {
+    if is_channel(chat) {
+        let channel_id = channel_id(chat);
+        types::PeerChannel { channel_id }.into()
+    } else if chat < 0 {
+        let chat_id = chat.saturating_neg();
+        types::PeerChat { chat_id }.into()
+    } else {
+        types::PeerUser { user_id: chat }.into()
+    }
+}
+
+/// Номер чату, якщо ядро знає його `access_hash`.
+fn number(peer: &enums::InputPeer) -> Option<i64> {
+    match peer {
+        enums::InputPeer::User(p) => (p.access_hash == hash(p.user_id)).then_some(p.user_id),
+        enums::InputPeer::Chat(p) => Some(p.chat_id.saturating_neg()),
+        enums::InputPeer::Channel(p) => {
+            let known = p.access_hash == hash(p.channel_id);
+            known.then(|| CHANNELS.saturating_sub(p.channel_id))
+        }
+        _ => None,
+    }
+}
+
+fn channel_number(channel: &enums::InputChannel) -> Option<i64> {
+    match channel {
+        enums::InputChannel::Channel(c) => {
+            let known = c.access_hash == hash(c.channel_id);
+            known.then(|| CHANNELS.saturating_sub(c.channel_id))
+        }
+        _ => None,
+    }
+}
+
+impl Flow {
+    fn pts(&self) -> i32 {
+        // Нуля в справжнього сервера не буває.
+        i32::try_from(self.log.len()).map_or(i32::MAX, |len| len.saturating_add(1))
+    }
+
+    /// Події після `pts`.
+    fn since(&self, pts: i32) -> &[Event] {
+        let from = usize::try_from(pts.saturating_sub(1)).unwrap_or(0);
+        self.log.get(from..).unwrap_or_default()
+    }
+}
+
+impl World {
+    /// Чатів — більше, ніж в одній сторінці списку, а в першому — довга історія.
+    pub fn new() -> Self {
+        let mut world = Self {
+            links: Vec::new(),
+            sessions: HashSet::new(),
+            keys: HashMap::new(),
+            bound: HashMap::new(),
+            trusted: HashSet::new(),
+            chats: Vec::new(),
+            letters: Vec::new(),
+            common: Flow::default(),
+            randoms: HashMap::new(),
+            refusals: VecDeque::new(),
+            muted: false,
+            too_long: false,
+        };
+        let from = now().saturating_sub(30 * DAY);
+        for id in 0..130 {
+            let title = format!("Знайомий {id}");
+            world.settle(
+                100 + id,
+                &title,
+                true,
+                1 + usize::try_from(id % 3).unwrap_or(0),
+                from,
+            );
+        }
+        world.settle(-6, "Родина", true, 40, from.saturating_add(10 * DAY));
+        world.settle(
+            CHANNELS - 4,
+            "Новини",
+            false,
+            120,
+            from.saturating_add(12 * DAY),
+        );
+        world.settle(
+            CHANNELS - 3,
+            "Клуб",
+            true,
+            300,
+            from.saturating_add(14 * DAY),
+        );
+        world.settle(5, "Оля", true, 400, from.saturating_add(20 * DAY));
+        if let Some(chat) = world.chat(CHANNELS - 4) {
+            chat.pinned = true;
+        }
+        world
+    }
+
+    /// Чат із `count` прочитаними повідомленнями, по одному на годину.
+    fn settle(&mut self, id: i64, title: &str, writes: bool, count: usize, from: i32) {
+        self.chats.push(Chat {
+            id,
+            title: title.to_owned(),
+            writes,
+            pinned: false,
+            read_in: 0,
+            read_out: 0,
+            flow: Flow::default(),
+        });
+        let mut date = from;
+        for n in 1..=count {
+            let long = if n % 7 == 0 {
+                " Довше речення, щоб рядків було кілька.".repeat(n % 5)
+            } else {
+                String::new()
+            };
+            let out = writes && n % 3 == 0;
+            let last = self.add(
+                id,
+                format!("{title}: повідомлення {n}.{long}"),
+                out,
+                None,
+                date,
+            );
+            date = date.saturating_add(60 * 30);
+            if let Some(chat) = self.chat(id) {
+                (chat.read_in, chat.read_out) = (last, last);
+            }
+        }
+    }
+
+    fn chat(&mut self, id: i64) -> Option<&mut Chat> {
+        self.chats.iter_mut().find(|chat| chat.id == id)
+    }
+
+    fn flow(&mut self, chat: i64) -> &mut Flow {
+        if !is_channel(chat) {
+            return &mut self.common;
+        }
+        match self.chats.iter_mut().find(|c| c.id == chat) {
+            Some(chat) => &mut chat.flow,
+            None => &mut self.common,
+        }
+    }
+
+    fn happen(&mut self, chat: i64, what: What) {
+        let date = now();
+        self.flow(chat).log.push(Event { date, what });
+    }
+
+    fn add(&mut self, chat: i64, text: String, out: bool, reply: Option<i32>, date: i32) -> i32 {
+        let flow = self.flow(chat);
+        flow.last_id = flow.last_id.saturating_add(1);
+        let id = flow.last_id;
+        self.letters.push(Letter {
+            chat,
+            id,
+            date,
+            out,
+            text,
+            edited: false,
+            reply,
+        });
+        self.happen(chat, What::New { chat, id });
+        id
+    }
+
+    fn letter(&mut self, chat: i64, id: i32) -> Option<&mut Letter> {
+        self.letters
+            .iter_mut()
+            .find(|l| l.chat == chat && l.id == id)
+    }
+
+    /// Рядок від того, хто керує; `None` — незрозумілий.
+    pub fn command(&mut self, line: &str) -> Option<()> {
+        let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let (first, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+        let chat = first.parse().unwrap_or(0);
+        match command {
+            // Нове повідомлення; `miss` — те, про яке ядру не сказали.
+            "say" | "miss" => {
+                self.chat(chat)?;
+                let id = self.add(chat, rest.to_owned(), false, None, now());
+                say(&format!("said {chat} {id}"));
+                self.push_last(chat, command == "say");
+            }
+            "edit" => {
+                let (id, text) = rest.split_once(' ')?;
+                let id = id.parse().ok()?;
+                let letter = self.letter(chat, id)?;
+                text.clone_into(&mut letter.text);
+                letter.edited = true;
+                self.happen(chat, What::Edited { chat, id });
+                self.push_last(chat, true);
+            }
+            "remove" => {
+                self.remove(chat, rest.parse().ok()?)?;
+                self.push_last(chat, true);
+            }
+            // Співрозмовник прочитав.
+            "seen" => {
+                let upto = rest.parse().ok()?;
+                self.chat(chat)?.read_out = upto;
+                self.happen(chat, What::Read { chat, upto });
+                self.push_last(chat, true);
+            }
+            "drop" => self.push(&|| Push::Drop),
+            "mute" => self.muted = first != "off",
+            // Відмовити на наступний запит `first`, як каже `rest`: «420 FLOOD_WAIT_3». Код 0 —
+            // обірвати з'єднання замість відповіді: «0 CUT».
+            "refuse" => {
+                let (code, name) = rest.split_once(' ')?;
+                let (code, name) = (code.parse().ok()?, name.to_owned());
+                let refusal = Refusal { code, name };
+                self.refusals.push_back((first.to_owned(), refusal));
+            }
+            "too-long" => self.too_long = true,
+            // Сеанс завершили з іншого пристрою.
+            "revoke" => self.trusted.clear(),
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn remove(&mut self, chat: i64, id: i32) -> Option<()> {
+        self.letter(chat, id)?;
+        self.letters.retain(|l| l.chat != chat || l.id != id);
+        self.happen(chat, What::Deleted { chat, id });
+        Some(())
+    }
+
+    fn push(&mut self, push: &dyn Fn() -> Push) {
+        self.links.retain(|link| link.send(push()).is_ok());
+    }
+
+    /// Каже ядру про останню подію в потоці цього чату.
+    fn push_last(&mut self, chat: i64, aloud: bool) {
+        if let Some(update) = self.last_update(chat).filter(|_| aloud) {
+            let body = self.updates(vec![update]).to_bytes();
+            self.push(&|| Push::Updates(body.clone()));
+        }
+    }
+
+    fn last_update(&mut self, chat: i64) -> Option<enums::Update> {
+        let flow = self.flow(chat);
+        let (pts, event) = (flow.pts(), flow.log.last()?.clone());
+        self.update(&event, pts)
+    }
+
+    fn update(&self, event: &Event, pts: i32) -> Option<enums::Update> {
+        let pts_count = 1;
+        Some(match event.what {
+            What::New { chat, id } => {
+                let message = self.raw(chat, id)?;
+                if is_channel(chat) {
+                    types::UpdateNewChannelMessage {
+                        message,
+                        pts,
+                        pts_count,
+                    }
+                    .into()
+                } else {
+                    types::UpdateNewMessage {
+                        message,
+                        pts,
+                        pts_count,
+                    }
+                    .into()
+                }
+            }
+            What::Edited { chat, id } => {
+                let message = self.raw(chat, id)?;
+                if is_channel(chat) {
+                    types::UpdateEditChannelMessage {
+                        message,
+                        pts,
+                        pts_count,
+                    }
+                    .into()
+                } else {
+                    types::UpdateEditMessage {
+                        message,
+                        pts,
+                        pts_count,
+                    }
+                    .into()
+                }
+            }
+            What::Deleted { chat, id } => {
+                let messages = vec![id];
+                if is_channel(chat) {
+                    let channel_id = channel_id(chat);
+                    types::UpdateDeleteChannelMessages {
+                        channel_id,
+                        messages,
+                        pts,
+                        pts_count,
+                    }
+                    .into()
+                } else {
+                    types::UpdateDeleteMessages {
+                        messages,
+                        pts,
+                        pts_count,
+                    }
+                    .into()
+                }
+            }
+            What::Read { chat, upto: max_id } => types::UpdateReadHistoryOutbox {
+                peer: peer(chat),
+                max_id,
+                pts,
+                pts_count,
+            }
+            .into(),
+        })
+    }
+
+    fn updates(&self, updates: Vec<enums::Update>) -> enums::Updates {
+        types::Updates {
+            updates,
+            users: self.users(),
+            chats: self.groups(),
+            date: now(),
+            seq: 0,
+        }
+        .into()
+    }
+
+    fn raw(&self, chat: i64, id: i32) -> Option<enums::Message> {
+        let letter = self.letters.iter().find(|l| l.chat == chat && l.id == id)?;
+        let mut raw: types::Message = blank(&[
+            &[0; 8],
+            &id.to_le_bytes(),
+            &peer(chat).to_bytes(),
+            &letter.date.to_le_bytes(),
+            &letter.text.to_bytes(),
+        ])?;
+        raw.out = letter.out;
+        raw.post = is_channel(chat) && !self.chats.iter().any(|c| c.id == chat && c.writes);
+        if letter.out {
+            raw.from_id = Some(peer(ME));
+        } else if chat < 0 && !raw.post {
+            raw.from_id = Some(peer(5));
+        }
+        raw.edit_date = letter.edited.then(now);
+        if let Some(to) = letter.reply {
+            let mut header: types::MessageReplyHeader = blank(&[&[0; 4]])?;
+            header.reply_to_msg_id = Some(to);
+            raw.reply_to = Some(header.into());
+        }
+        Some(raw.into())
+    }
+
+    fn me() -> Option<enums::User> {
+        let mut user: types::User = blank(&[&[0; 8], &ME.to_le_bytes()])?;
+        user.is_self = true;
+        user.access_hash = Some(hash(ME));
+        user.first_name = Some("Перевірка".to_owned());
+        Some(user.into())
+    }
+
+    fn users(&self) -> Vec<enums::User> {
+        let people = self.chats.iter().filter(|chat| chat.id > 0);
+        let people = people.filter_map(|chat| {
+            let mut user: types::User = blank(&[&[0; 8], &chat.id.to_le_bytes()])?;
+            user.access_hash = Some(hash(chat.id));
+            user.first_name = Some(chat.title.clone());
+            Some(user.into())
+        });
+        people.chain(Self::me()).collect()
+    }
+
+    fn groups(&self) -> Vec<enums::Chat> {
+        let nothing = enums::ChatPhoto::Empty.to_bytes();
+        let group = |chat: &Chat| {
+            let title = chat.title.to_bytes();
+            if !is_channel(chat.id) {
+                let id = chat.id.saturating_neg().to_le_bytes();
+                let raw = [&[0; 4][..], &id, &title, &nothing, &[0; 12]];
+                return blank::<types::Chat>(&raw).map(Into::into);
+            }
+            let id = channel_id(chat.id);
+            let raw = [&[0; 8][..], &id.to_le_bytes(), &title, &nothing, &[0; 4]];
+            let mut channel: types::Channel = blank(&raw)?;
+            channel.access_hash = Some(hash(id));
+            channel.megagroup = chat.writes;
+            channel.broadcast = !chat.writes;
+            Some(channel.into())
+        };
+        self.chats
+            .iter()
+            .filter(|chat| chat.id < 0)
+            .filter_map(group)
+            .collect()
+    }
+
+    pub fn key(&self, id: KeyId) -> Option<AuthKey> {
+        self.keys.get(&id).cloned()
+    }
+
+    pub fn meet(&mut self, key: AuthKey) {
+        self.keys.insert(key.key_id(), key);
+    }
+
+    pub fn is_trusted(&self, id: KeyId) -> bool {
+        let permanent = self.bound.get(&id);
+        permanent.is_some_and(|id| self.trusted.contains(id))
+    }
+
+    /// `None` — сервер мовчить.
+    pub fn answer(&mut self, key: KeyId, body: &[u8]) -> Option<Answer> {
+        if let Some(bind) = parse::<functions::auth::BindTempAuthKey>(body) {
+            self.bound.insert(key, bind.perm_auth_key_id.to_le_bytes());
+            return Some(Ok(true.to_bytes()));
+        }
+        if parse::<functions::help::GetConfig>(body).is_some() {
+            return Some(Ok(config()));
+        }
+        if let Some(answer) = self.log_in(key, body) {
+            return Some(answer);
+        }
+        if !self.is_trusted(key) {
+            say("asked by a stranger");
+            return Some(refuse(401, "AUTH_KEY_UNREGISTERED"));
+        }
+        let (name, answer) = self
+            .account(body)
+            .unwrap_or(("unknown", refuse(400, "METHOD_INVALID")));
+        (!self.muted || name == "bye").then_some(answer)
+    }
+
+    fn log_in(&mut self, key: KeyId, body: &[u8]) -> Option<Answer> {
+        if parse::<functions::auth::SendCode>(body).is_some() {
+            let kind = types::auth::SentCodeTypeApp { length: 5 };
+            let code: enums::auth::SentCode = types::auth::SentCode {
+                r#type: kind.into(),
+                phone_code_hash: "hash".to_owned(),
+                next_type: None,
+                timeout: None,
+            }
+            .into();
+            return Some(Ok(code.to_bytes()));
+        }
+        let typed = parse::<functions::auth::SignIn>(body)?;
+        if typed.phone_code.as_deref() != Some(CODE) {
+            return Some(refuse(400, "PHONE_CODE_INVALID"));
+        }
+        self.trusted.insert(*self.bound.get(&key)?);
+        say("log-in");
+        let done: enums::auth::Authorization = types::auth::Authorization {
+            setup_password_required: false,
+            otherwise_relogin_days: None,
+            tmp_sessions: None,
+            future_auth_token: None,
+            user: Self::me()?,
+        }
+        .into();
+        Some(Ok(done.to_bytes()))
+    }
+
+    /// Чи сказано відмовити на цей запит.
+    fn refused(&mut self, name: &str) -> Option<Answer> {
+        let place = self.refusals.iter().position(|(what, _)| what == name)?;
+        self.refusals.remove(place).map(|(_, refusal)| Err(refusal))
+    }
+
+    /// Запит того, хто ввійшов: як він зветься й що на нього відповісти.
+    fn account(&mut self, body: &[u8]) -> Option<(&'static str, Answer)> {
+        macro_rules! on {
+            ($name:literal, $kind:ty, $handle:expr) => {
+                if let Some(request) = parse::<$kind>(body) {
+                    let handle: fn(&mut Self, $kind) -> Option<Vec<u8>> = $handle;
+                    let answer = match self.refused($name) {
+                        Some(refusal) => {
+                            say(concat!("refused ", $name));
+                            refusal
+                        }
+                        None => {
+                            handle(self, request).map_or_else(|| refuse(400, "PEER_ID_INVALID"), Ok)
+                        }
+                    };
+                    return Some(($name, answer));
+                }
+            };
+        }
+        on!("log-out", functions::auth::LogOut, |world, _| {
+            say("log-out");
+            world.trusted.clear();
+            let nothing = types::auth::LoggedOut {
+                future_auth_token: None,
+            };
+            Some(enums::auth::LoggedOut::Out(nothing).to_bytes())
+        });
+        on!(
+            "end-others",
+            functions::auth::ResetAuthorizations,
+            |_, _| Some(true.to_bytes())
+        );
+        on!("who", functions::users::GetUsers, |_, _| Some(
+            vec![Self::me()?].to_bytes()
+        ));
+        on!("state", functions::updates::GetState, |world, _| {
+            say("asked state");
+            Some(world.state().to_bytes())
+        });
+        on!(
+            "difference",
+            functions::updates::GetDifference,
+            Self::difference
+        );
+        on!(
+            "channel",
+            functions::updates::GetChannelDifference,
+            Self::channel_difference
+        );
+        on!("dialogs", functions::messages::GetDialogs, Self::dialogs);
+        on!(
+            "pins",
+            functions::messages::GetPinnedDialogs,
+            |world, request| {
+                let pinned = world
+                    .chats
+                    .iter()
+                    .filter(|c| c.pinned && request.folder_id == 0);
+                let pinned = pinned.map(|chat| chat.id).collect::<Vec<_>>();
+                world.peer_dialogs(&pinned)
+            }
+        );
+        on!(
+            "peek",
+            functions::messages::GetPeerDialogs,
+            |world, request| {
+                let chats = request.peers.iter().map(|peer| match peer {
+                    enums::InputDialogPeer::Peer(peer) => number(&peer.peer),
+                    _ => None,
+                });
+                let chats: Vec<i64> = chats.collect::<Option<_>>()?;
+                say(&format!("asked peek {chats:?}"));
+                world.peer_dialogs(&chats)
+            }
+        );
+        on!("history", functions::messages::GetHistory, Self::history);
+        on!("send", functions::messages::SendMessage, Self::send);
+        on!(
+            "edit",
+            functions::messages::EditMessage,
+            |world, request| {
+                let chat = number(&request.peer)?;
+                let letter = world.letter(chat, request.id)?;
+                letter.text = request.message?;
+                letter.edited = true;
+                say(&format!("edited {chat} {} {}", request.id, letter.text));
+                world.happen(
+                    chat,
+                    What::Edited {
+                        chat,
+                        id: request.id,
+                    },
+                );
+                let update = world.last_update(chat)?;
+                Some(world.updates(vec![update]).to_bytes())
+            }
+        );
+        on!(
+            "delete",
+            functions::messages::DeleteMessages,
+            |world, request| {
+                let chats: Vec<(i64, i32)> = world
+                    .letters
+                    .iter()
+                    .filter(|l| !is_channel(l.chat))
+                    .map(|l| (l.chat, l.id))
+                    .collect();
+                let mine = chats.into_iter().filter(|(_, id)| request.id.contains(id));
+                let mut count = 0_i32;
+                for (chat, id) in mine {
+                    say(&format!("deleted {chat} {id} {}", request.revoke));
+                    world.remove(chat, id)?;
+                    count = count.saturating_add(1);
+                }
+                Some(affected(world.common.pts(), count))
+            }
+        );
+        on!(
+            "delete",
+            functions::channels::DeleteMessages,
+            |world, request| {
+                let chat = channel_number(&request.channel)?;
+                for id in &request.id {
+                    say(&format!("deleted {chat} {id} true"));
+                    world.remove(chat, *id)?;
+                }
+                let count = i32::try_from(request.id.len()).ok()?;
+                Some(affected(world.flow(chat).pts(), count))
+            }
+        );
+        on!(
+            "read",
+            functions::messages::ReadHistory,
+            |world, request| {
+                let chat = number(&request.peer)?;
+                say(&format!("read {chat} {}", request.max_id));
+                world.chat(chat)?.read_in = request.max_id;
+                Some(affected(world.common.pts(), 0))
+            }
+        );
+        on!(
+            "read",
+            functions::channels::ReadHistory,
+            |world, request| {
+                let chat = channel_number(&request.channel)?;
+                say(&format!("read {chat} {}", request.max_id));
+                world.chat(chat)?.read_in = request.max_id;
+                Some(true.to_bytes())
+            }
+        );
+        on!("typing", functions::messages::SetTyping, |_, request| {
+            say(&format!("typing {}", number(&request.peer)?));
+            Some(true.to_bytes())
+        });
+        on!("bye", functions::account::UpdateStatus, |_, request| {
+            say(if request.offline { "offline" } else { "online" });
+            Some(true.to_bytes())
+        });
+        None
+    }
+
+    fn state(&self) -> enums::updates::State {
+        types::updates::State {
+            pts: self.common.pts(),
+            qts: 1,
+            date: now(),
+            seq: 1,
+            unread_count: 0,
+        }
+        .into()
+    }
+
+    fn difference(&mut self, request: functions::updates::GetDifference) -> Option<Vec<u8>> {
+        say(&format!("asked difference {}", request.pts));
+        let pts = self.common.pts();
+        if std::mem::take(&mut self.too_long) {
+            let difference = types::updates::DifferenceTooLong { pts };
+            return Some(enums::updates::Difference::TooLong(difference).to_bytes());
+        }
+        let events = self.common.since(request.pts).to_vec();
+        // Про канали сервер каже лише, що там щось є.
+        let late = |chat: &Chat| {
+            let last = chat.flow.log.last()?;
+            (is_channel(chat.id) && last.date >= request.date).then(|| {
+                types::UpdateChannelTooLong {
+                    channel_id: channel_id(chat.id),
+                    pts: Some(chat.flow.pts()),
+                    last_msg_id: None,
+                    last_msg_date: None,
+                }
+                .into()
+            })
+        };
+        let late: Vec<enums::Update> = self.chats.iter().filter_map(late).collect();
+        if events.is_empty() && late.is_empty() {
+            let nothing = types::updates::DifferenceEmpty {
+                date: now(),
+                seq: 1,
+            };
+            return Some(enums::updates::Difference::Empty(nothing).to_bytes());
+        }
+        let (new_messages, mut other_updates) = self.split(&events, request.pts);
+        other_updates.extend(late);
+        let difference = types::updates::Difference {
+            topics: None,
+            new_messages,
+            new_encrypted_messages: Vec::new(),
+            other_updates,
+            chats: self.groups(),
+            users: self.users(),
+            state: self.state(),
+        };
+        Some(enums::updates::Difference::Difference(difference).to_bytes())
+    }
+
+    fn channel_difference(
+        &mut self,
+        request: functions::updates::GetChannelDifference,
+    ) -> Option<Vec<u8>> {
+        let chat = channel_number(&request.channel)?;
+        say(&format!("asked channel {chat} {}", request.pts));
+        let flow = &self.chats.iter().find(|c| c.id == chat)?.flow;
+        let events = flow.since(request.pts);
+        if events.is_empty() {
+            let pts = flow.pts();
+            let nothing = types::updates::ChannelDifferenceEmpty {
+                r#final: true,
+                pts,
+                timeout: Some(30),
+            };
+            return Some(enums::updates::ChannelDifference::Empty(nothing).to_bytes());
+        }
+        // По дві: щоб ядро приходило по решту.
+        let part = events.get(..2).unwrap_or(events).to_vec();
+        let last = part.len() == events.len();
+        let count = i32::try_from(part.len()).ok()?;
+        let (new_messages, other_updates) = self.split(&part, request.pts);
+        let difference = types::updates::ChannelDifference {
+            r#final: last,
+            pts: request.pts.saturating_add(count),
+            timeout: Some(30),
+            topics: None,
+            new_messages,
+            other_updates,
+            chats: self.groups(),
+            users: self.users(),
+        };
+        Some(enums::updates::ChannelDifference::Difference(difference).to_bytes())
+    }
+
+    fn split(&self, events: &[Event], from: i32) -> (Vec<enums::Message>, Vec<enums::Update>) {
+        let (mut new, mut other) = (Vec::new(), Vec::new());
+        for (event, pts) in events.iter().zip(from.saturating_add(1)..) {
+            match event.what {
+                What::New { chat, id } => {
+                    new.extend(self.raw(chat, id));
+                    // Своє ядро впізнає за числом, яке само й назвало.
+                    let own = self.randoms.iter().find(|(_, at)| **at == (chat, id));
+                    other.extend(
+                        own.map(|(&random_id, _)| types::UpdateMessageId { id, random_id }.into()),
+                    );
+                }
+                _ => other.extend(self.update(event, pts)),
+            }
+        }
+        (new, other)
+    }
+
+    /// Останнє повідомлення чату.
+    fn top(&self, chat: i64) -> Option<&Letter> {
+        let own = self.letters.iter().filter(|l| l.chat == chat);
+        own.max_by_key(|l| l.id)
+    }
+
+    fn dialog(&self, chat: &Chat) -> Option<enums::Dialog> {
+        let mut raw: types::PeerNotifySettings = blank(&[&[0; 4]])?;
+        raw.silent = None;
+        let unread = |l: &&Letter| l.chat == chat.id && !l.out && l.id > chat.read_in;
+        let unread = self.letters.iter().filter(unread).count();
+        Some(
+            types::Dialog {
+                pinned: chat.pinned,
+                unread_mark: false,
+                view_forum_as_messages: false,
+                spam: false,
+                peer: peer(chat.id),
+                top_message: self.top(chat.id).map_or(0, |l| l.id),
+                read_inbox_max_id: chat.read_in,
+                read_outbox_max_id: chat.read_out,
+                unread_count: i32::try_from(unread).ok()?,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
+                unread_poll_votes_count: 0,
+                notify_settings: raw.into(),
+                pts: is_channel(chat.id).then(|| chat.flow.pts()),
+                draft: None,
+                folder_id: None,
+                ttl_period: None,
+            }
+            .into(),
+        )
+    }
+
+    /// Діалоги й останні повідомлення.
+    fn listed(&self, chats: &[i64]) -> (Vec<enums::Dialog>, Vec<enums::Message>) {
+        let found = |id: &i64| self.chats.iter().find(|chat| chat.id == *id);
+        let dialogs = chats
+            .iter()
+            .filter_map(found)
+            .filter_map(|chat| self.dialog(chat));
+        let tops = chats.iter().filter_map(|chat| self.top(*chat));
+        let tops = tops.filter_map(|l| self.raw(l.chat, l.id));
+        (dialogs.collect(), tops.collect())
+    }
+
+    fn peer_dialogs(&self, chats: &[i64]) -> Option<Vec<u8>> {
+        let (dialogs, messages) = self.listed(chats);
+        let dialogs = types::messages::PeerDialogs {
+            topics: None,
+            dialogs,
+            messages,
+            chats: self.groups(),
+            users: self.users(),
+            state: self.state(),
+        };
+        Some(enums::messages::PeerDialogs::Dialogs(dialogs).to_bytes())
+    }
+
+    fn dialogs(&mut self, request: functions::messages::GetDialogs) -> Option<Vec<u8>> {
+        say(&format!(
+            "asked dialogs {:?} {}",
+            request.folder_id, request.offset_id
+        ));
+        let place = |chat: &Chat| {
+            let top = self.top(chat.id).map_or((0, 0), |l| (l.date, l.id));
+            (chat.pinned, top.0, top.1, chat.id)
+        };
+        let mut all: Vec<_> = self.chats.iter().map(place).collect();
+        all.sort_unstable_by(|a, b| b.cmp(a));
+        all.retain(|(pinned, ..)| {
+            request.folder_id != Some(1) && !(*pinned && request.exclude_pinned)
+        });
+        let count = i32::try_from(all.len()).ok()?;
+        if request.offset_id != 0 {
+            let from = (request.offset_date, request.offset_id);
+            all.retain(|(_, date, id, _)| (*date, *id) < from);
+        }
+        let limit = usize::try_from(request.limit).ok()?;
+        let whole = all.len() <= limit;
+        let page: Vec<i64> = all.iter().take(limit).map(|(.., chat)| *chat).collect();
+        let (dialogs, messages) = self.listed(&page);
+        let (chats, users) = (self.groups(), self.users());
+        Some(if whole {
+            let dialogs = types::messages::Dialogs {
+                topics: None,
+                dialogs,
+                messages,
+                chats,
+                users,
+            };
+            enums::messages::Dialogs::Dialogs(dialogs).to_bytes()
+        } else {
+            let slice = types::messages::DialogsSlice {
+                count,
+                topics: None,
+                dialogs,
+                messages,
+                chats,
+                users,
+            };
+            enums::messages::Dialogs::Slice(slice).to_bytes()
+        })
+    }
+
+    /// Вікно в списку від найновішого: `offset_id` — перше, старіше за яке, `add_offset` — зсув.
+    fn history(&mut self, request: functions::messages::GetHistory) -> Option<Vec<u8>> {
+        let chat = number(&request.peer)?;
+        let (from, shift, limit) = (request.offset_id, request.add_offset, request.limit);
+        say(&format!("asked history {chat} {from} {shift} {limit}"));
+        let own = self.letters.iter().filter(|l| l.chat == chat);
+        let mut ids: Vec<i32> = own.map(|l| l.id).collect();
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        let start = ids.iter().filter(|id| from != 0 && **id >= from).count();
+        let start = i32::try_from(start).ok()?.saturating_add(shift);
+        let end = usize::try_from(start.saturating_add(limit)).unwrap_or(0);
+        let start = usize::try_from(start).unwrap_or(0);
+        let page = ids.iter().take(end).skip(start);
+        let messages = page.filter_map(|id| self.raw(chat, *id)).collect();
+        let count = i32::try_from(ids.len()).ok()?;
+        let (chats, users) = (self.groups(), self.users());
+        Some(if is_channel(chat) {
+            let pts = self.flow(chat).pts();
+            let page = types::messages::ChannelMessages {
+                inexact: false,
+                pts,
+                count,
+                offset_id_offset: None,
+                messages,
+                topics: Vec::new(),
+                chats,
+                users,
+            };
+            enums::messages::Messages::ChannelMessages(page).to_bytes()
+        } else {
+            let page = types::messages::MessagesSlice {
+                inexact: false,
+                count,
+                next_rate: None,
+                offset_id_offset: None,
+                search_flood: None,
+                messages,
+                topics: Vec::new(),
+                chats,
+                users,
+            };
+            enums::messages::Messages::Slice(page).to_bytes()
+        })
+    }
+
+    fn send(&mut self, request: functions::messages::SendMessage) -> Option<Vec<u8>> {
+        let chat = number(&request.peer)?;
+        let reply = match request.reply_to {
+            Some(enums::InputReplyTo::Message(to)) => Some(to.reply_to_msg_id),
+            _ => None,
+        };
+        let random_id = request.random_id;
+        // Те саме число вдруге — те саме повідомлення.
+        let id = match self.randoms.get(&random_id) {
+            Some((_, id)) => {
+                say(&format!("sent again {chat} {id}"));
+                *id
+            }
+            None => {
+                let id = self.add(chat, request.message.clone(), true, reply, now());
+                self.randoms.insert(random_id, (chat, id));
+                say(&format!("sent {chat} {id} {}", request.message));
+                id
+            }
+        };
+        let pts = self.flow(chat).pts();
+        if chat > 0 {
+            let sent = types::UpdateShortSentMessage {
+                out: true,
+                id,
+                pts,
+                pts_count: 1,
+                date: now(),
+                media: None,
+                entities: None,
+                ttl_period: None,
+            };
+            return Some(enums::Updates::UpdateShortSentMessage(sent).to_bytes());
+        }
+        let number = types::UpdateMessageId { id, random_id }.into();
+        let new = self.update(
+            &Event {
+                date: now(),
+                what: What::New { chat, id },
+            },
+            pts,
+        )?;
+        Some(self.updates(vec![number, new]).to_bytes())
+    }
+}
+
+fn affected(pts: i32, pts_count: i32) -> Vec<u8> {
+    let affected = types::messages::AffectedMessages { pts, pts_count };
+    enums::messages::AffectedMessages::Messages(affected).to_bytes()
+}
+
+/// `help.getConfig`: ядро лише дізнається, що сервер його слухає.
+fn config() -> Vec<u8> {
+    let (no, none) = (false.to_bytes(), Vec::<enums::DcOption>::new().to_bytes());
+    let mut body = 0xcc1a_241e_u32.to_le_bytes().to_vec();
+    body.extend([0; 12]);
+    body.extend(no);
+    body.extend(2_i32.to_le_bytes());
+    body.extend(none);
+    body.extend(String::new().to_bytes());
+    // Двадцять одне число, адреса, ще три.
+    body.extend([0; 21 * 4]);
+    body.extend(String::new().to_bytes());
+    body.extend([0; 3 * 4]);
+    body
+}

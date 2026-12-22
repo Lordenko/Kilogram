@@ -2,10 +2,12 @@ import 'dart:ui' show FrameTiming;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../core/user_activity.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
+import 'chats_view.dart';
 import 'security_view.dart';
 
 /// Відкритий профіль.
@@ -19,6 +21,8 @@ class SessionView extends StatefulWidget {
     required this.warnings,
     required this.onLockPrefs,
     required this.telegram,
+    required this.link,
+    required this.chats,
     this.dev,
     super.key,
   });
@@ -40,6 +44,10 @@ class SessionView extends StatefulWidget {
 
   /// Вхід у Telegram чи акаунт.
   final Widget telegram;
+  final LinkState link;
+
+  /// Чати акаунта; `null` — вхід ще не зроблено, і головним лишається цей екран.
+  final Chats? chats;
 
   /// Лише збірка розробника.
   final Widget? dev;
@@ -51,6 +59,7 @@ class SessionView extends StatefulWidget {
 class _SessionViewState extends State<SessionView> {
   late final UserActivity _activity;
   bool _security = false;
+  bool _account = false;
 
   @override
   void initState() {
@@ -84,6 +93,15 @@ class _SessionViewState extends State<SessionView> {
   }
 
   @override
+  void didUpdateWidget(SessionView old) {
+    super.didUpdateWidget(old);
+    if (widget.chats == null) {
+      // Після виходу й нового входу головний — знову список чатів.
+      _account = false;
+    }
+  }
+
+  @override
   void dispose() {
     _stopWaiting();
     _activity.dispose();
@@ -93,37 +111,71 @@ class _SessionViewState extends State<SessionView> {
   @override
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
-    if (_security) {
-      return SecurityView(
-        lock: widget.lock,
-        warnings: widget.warnings,
-        eraseAfterLost: widget.screen.eraseAfterLost,
-        onChanged: widget.onLockPrefs,
-        onBack: () => setState(() => _security = false),
-      );
-    }
     final int warnings =
         widget.warnings.length + (widget.screen.eraseAfterLost ? 1 : 0);
-    return ScreenBody(
+    final Chats? chats = widget.chats;
+    final Widget? over = _security
+        ? SecurityView(
+            lock: widget.lock,
+            warnings: widget.warnings,
+            eraseAfterLost: widget.screen.eraseAfterLost,
+            onChanged: widget.onLockPrefs,
+            onBack: () => setState(() => _security = false),
+          )
+        : chats == null || _account
+        ? _accountScreen(l10n, warnings)
+        : null;
+    return Stack(
       children: <Widget>[
-        if (widget.screen.failedAttempts > 0)
-          ErrorNote(l10n.sessionFailedAttempts(widget.screen.failedAttempts)),
-        widget.telegram,
-        const Divider(),
-        OutlinedButton.icon(
-          onPressed: widget.onLock,
-          icon: const Icon(Icons.lock_outline),
-          label: Text(l10n.sessionLock),
-        ),
-        OutlinedButton.icon(
-          onPressed: () => setState(() => _security = true),
-          icon: Icon(
-            warnings == 0 ? Icons.shield_outlined : Icons.gpp_maybe_outlined,
+        // Чати лишаються й під іншим екраном: набране не губиться, а прочитаним, поки їх не
+        // видно, нічого не стає.
+        if (chats != null)
+          Visibility(
+            visible: over == null,
+            maintainState: true,
+            child: ChatsView(
+              key: ObjectKey(chats),
+              chats: chats,
+              link: widget.link,
+              failedAttempts: widget.screen.failedAttempts,
+              warnings: warnings,
+              onActive: widget.onActive,
+              onLock: widget.onLock,
+              onSecurity: () => setState(() => _security = true),
+              onAccount: () => setState(() => _account = true),
+            ),
           ),
-          label: Text(l10n.securityOpen(warnings)),
-        ),
-        ?widget.dev,
+        ?over,
       ],
     );
   }
+
+  /// Вхід чи акаунт, блокування й безпека.
+  Widget _accountScreen(AppLocalizations l10n, int warnings) => ScreenBody(
+    children: <Widget>[
+      // З акаунтом про них каже головний екран.
+      if (widget.chats == null && widget.screen.failedAttempts > 0)
+        ErrorNote(l10n.sessionFailedAttempts(widget.screen.failedAttempts)),
+      widget.telegram,
+      const Divider(),
+      OutlinedButton.icon(
+        onPressed: widget.onLock,
+        icon: const Icon(Icons.lock_outline),
+        label: Text(l10n.sessionLock),
+      ),
+      OutlinedButton.icon(
+        onPressed: () => setState(() => _security = true),
+        icon: Icon(
+          warnings == 0 ? Icons.shield_outlined : Icons.gpp_maybe_outlined,
+        ),
+        label: Text(l10n.securityOpen(warnings)),
+      ),
+      if (widget.chats != null)
+        OutlinedButton(
+          onPressed: () => setState(() => _account = false),
+          child: Text(l10n.actionBack),
+        ),
+      ?widget.dev,
+    ],
+  );
 }

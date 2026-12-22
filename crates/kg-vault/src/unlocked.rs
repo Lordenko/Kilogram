@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use kg_crypto::{Entropy, KEYRING_BODY_LEN, KeyKind, KeyringBody, Namespace, SlotIndex, SlotMask};
 use kg_secmem::{Arena, SecretArray};
+use kg_store::chats::Chats;
 use kg_store::{Database, Device, Session, VolumeId};
 
 use crate::{LockSettings, VaultError};
@@ -218,6 +219,11 @@ impl<D: Device + Send + 'static> Unlocked<D> {
         self.add_space(KeyKind::AUTH, rng)
     }
 
+    /// Чати акаунта з простором `space`.
+    pub fn chats(&mut self, space: u32) -> Chats<'_> {
+        self.own.db.chats(space)
+    }
+
     /// Простори акаунтів, які є в профілі.
     ///
     /// # Errors
@@ -234,7 +240,8 @@ impl<D: Device + Send + 'static> Unlocked<D> {
     /// плагіни, а від акаунта — ID Telegram (`AUDIT.md` S28).
     fn add_space(&mut self, kind: KeyKind, rng: &mut dyn Entropy) -> Result<Namespace, VaultError> {
         // Рядки без ключа — слід обірваного видалення: їхній id теж зайнятий.
-        let orphans = self.own.db.namespace_ids(kind)?;
+        let mut orphans = self.own.db.namespace_ids(kind)?;
+        orphans.extend(self.own.db.chat_spaces()?);
         let mut key = self.arena.array::<32>()?;
         rng.fill(key.expose_mut())?;
         self.update_keys(|keys| {
@@ -260,12 +267,29 @@ impl<D: Device + Send + 'static> Unlocked<D> {
         self.remove_space(space(KeyKind::PLUGIN, id)?)
     }
 
-    /// Стирає простір акаунта так само, як [`remove_plugin_space`](Self::remove_plugin_space).
+    /// Стирає простір акаунта так само, як [`remove_plugin_space`](Self::remove_plugin_space), і
+    /// його чати.
     ///
     /// # Errors
-    /// Як там.
+    /// Як там; чати, що лишились, прибирає [`drop_stray_chats`](Self::drop_stray_chats).
     pub fn remove_account_space(&mut self, id: u32) -> Result<(), VaultError> {
-        self.remove_space(space(KeyKind::AUTH, id)?)
+        self.remove_space(space(KeyKind::AUTH, id)?)?;
+        self.own.db.erase_chats(id)?;
+        Ok(())
+    }
+
+    /// Стирає чати акаунтів, яких у профілі вже немає: вихід обірвався посередині.
+    ///
+    /// # Errors
+    /// Як [`parts`](Self::parts); помилка бази.
+    pub fn drop_stray_chats(&mut self) -> Result<(), VaultError> {
+        let known = self.account_spaces()?;
+        for id in self.own.db.chat_spaces()? {
+            if !known.iter().any(|ns| ns.id() == id) {
+                self.own.db.erase_chats(id)?;
+            }
+        }
+        Ok(())
     }
 
     fn remove_space(&mut self, ns: Namespace) -> Result<(), VaultError> {
