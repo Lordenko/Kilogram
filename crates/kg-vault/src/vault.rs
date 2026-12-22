@@ -19,8 +19,11 @@ use crate::{Found, Host, HostError, NewPassword, Password, SmallFile, Unlocked, 
 
 use self::profiles::finish_erasure;
 pub use self::profiles::{Erased, ServerActions};
+pub use self::secrets::SecretKeys;
+pub(crate) use self::secrets::Secrets;
 
 mod profiles;
+mod secrets;
 
 /// Розміри контейнера на вибір, ГіБ; 1 — лише Android (рішення власника 15/12/2026).
 pub const GIB_LEVELS: [u32; 6] = [1, 2, 4, 8, 16, 32];
@@ -232,9 +235,10 @@ impl<H: Host> Vault<H> {
         let (mk, keyring, volume) = self.new_volume(&session, |_| Ok(()))?;
         let slot = SlotIndex::all().next().ok_or(VaultError::Damaged)?;
         let known_slots = SlotMask::EMPTY.with(slot);
-        let unlocked = self.open_profile(
+        let mut unlocked = self.open_profile(
             session,
             Parts {
+                place: *prefix.salt(),
                 volume,
                 keyring,
                 mk,
@@ -264,6 +268,8 @@ impl<H: Host> Vault<H> {
         self.host.replace_attempts(&self.throttle.encode())?;
         self.unread = false;
         self.host.replace_header(&header)?;
+        // Після заголовка: місце в чипі, зайняте обірваною спробою, прибрати було б нікому.
+        self.open_ring(&mut unlocked);
         Ok(unlocked)
     }
 
@@ -388,9 +394,11 @@ impl<H: Host> Vault<H> {
         let mut keyring = self.arena.array::<KEYRING_BODY_LEN>()?;
         let volume = session.open_volume(mk.expose(), keyring.expose_mut())?;
         finish_erasure(&session, volume, &mut keyring, slot)?;
-        self.open_profile(
+        let place = *read_prefix(&self.header()?)?.salt();
+        let mut unlocked = self.open_profile(
             session,
             Parts {
+                place,
                 volume,
                 keyring,
                 mk,
@@ -399,7 +407,9 @@ impl<H: Host> Vault<H> {
                 cont_seed,
                 new: false,
             },
-        )
+        )?;
+        self.open_ring(&mut unlocked);
+        Ok(unlocked)
     }
 
     /// Змінює пароль відкритого профілю. MK лишається тим самим — слот лише запечатується
@@ -678,6 +688,7 @@ impl<H: Host> Vault<H> {
         let alive = Arc::new(());
         self.open = Arc::downgrade(&alive);
         Ok(Unlocked {
+            secrets: Secrets::closed(parts.place),
             own: Profile {
                 db,
                 volume: parts.volume,
@@ -765,6 +776,8 @@ fn load_attempts<H: Host>(host: &H) -> (Throttle, bool) {
 
 /// Профіль до відкриття бази.
 struct Parts {
+    /// `hdr_salt`: з неї — місце в чипі.
+    place: [u8; 32],
     volume: VolumeId,
     keyring: SecretArray<KEYRING_BODY_LEN>,
     mk: SecretArray<32>,

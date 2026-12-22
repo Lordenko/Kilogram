@@ -22,8 +22,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::db::Database;
 use crate::error::StoreError;
 
-/// Комірок у кільці. Стільки повідомлень із таймером мають кожне свій ключ; далі вони діляться.
-pub(crate) const CELLS: u16 = 1024;
+/// Комірок у кільці. Коли повідомленням із таймером своїх уже бракує, вони діляться: стерти одне тоді
+/// означає перенести сусідів. Більше кільце — більше заблокованої пам'яті й записів на кожне
+/// стирання: воно переписується цілком.
+pub(crate) const CELLS: u16 = 512;
 const KEY_LEN: usize = 32;
 pub(crate) const NONCE_LEN: usize = 24;
 const KEYS_LEN: usize = CELLS as usize * KEY_LEN;
@@ -32,7 +34,7 @@ const AAD: &[u8] = b"ring";
 /// Скільки комірок міняє одна заміна: менше, ніж їх у повідомлень.
 const BURN_MAX: u16 = CELLS / 4;
 
-/// Відкрите кільце. Займає 32 КіБ заблокованої пам'яті, тож відкривається на місці: другої копії
+/// Відкрите кільце. Займає 16 КіБ заблокованої пам'яті, тож відкривається на місці: другої копії
 /// немає, а поруч із ключами лишаються nonce і тег.
 pub struct Ring {
     own: SecretArray<SEALED_LEN>,
@@ -246,6 +248,15 @@ impl Database {
             hard,
             half: count > 1,
         }))
+    }
+
+    /// Чи є секретні чати.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn has_secret_chats(&self) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM tg_secret)";
+        Ok(self.conn.query_row(sql, [], |r| r.get(0))?)
     }
 
     /// Нове кільце. Попереднє, якщо було, губиться разом з усім, що ним запечатано.

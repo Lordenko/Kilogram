@@ -4,7 +4,7 @@ use std::fmt;
 use std::time::Duration;
 
 use kg_crypto::CryptoError;
-use kg_platform::HardwareKeyError;
+use kg_platform::{CellsError, HardwareKeyError};
 use kg_secmem::SecMemError;
 use kg_store::StoreError;
 
@@ -84,6 +84,8 @@ pub enum VaultError {
     Size,
     /// Апаратний ключ.
     HardwareKey(HardwareKeyError),
+    /// Комірки чипа з ключами секретних чатів.
+    Chip(CellsError),
     /// Файли.
     Host(HostError),
     /// База й контейнер.
@@ -137,6 +139,7 @@ impl fmt::Display for VaultError {
             Self::RolledBack => f.write_str("the vault files were replaced with older ones"),
             Self::Size => f.write_str("unsupported container size"),
             Self::HardwareKey(e) => e.fmt(f),
+            Self::Chip(e) => e.fmt(f),
             Self::Host(e) => e.fmt(f),
             Self::Store(e) => e.fmt(f),
             Self::Crypto(e) => e.fmt(f),

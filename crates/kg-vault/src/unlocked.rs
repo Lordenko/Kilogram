@@ -8,7 +8,8 @@ use kg_secmem::{Arena, SecretArray};
 use kg_store::chats::Chats;
 use kg_store::{Database, Device, Session, VolumeId};
 
-use crate::{LockSettings, VaultError};
+use crate::vault::Secrets;
+use crate::{LockSettings, SecretKeys, VaultError};
 
 /// База профілю і її ключі.
 pub(crate) struct Profile {
@@ -59,7 +60,9 @@ impl Profile {
 /// Відкритий профіль: база, ключі й смуга контейнера. Закривають його лише через
 /// [`lock`](Self::lock): `Drop` стирає ключі, але журнал бази лишає незлитим.
 pub struct Unlocked<D> {
-    // Поля закриваються в цьому порядку: бази — перші.
+    /// Ключі секретних чатів.
+    pub(crate) secrets: Secrets,
+    // Далі поля закриваються в цьому порядку: бази — перші.
     pub(crate) own: Profile,
     /// Резервний профіль, який основний показує другим акаунтом.
     pub(crate) reserve: Option<Profile>,
@@ -221,7 +224,19 @@ impl<D: Device + Send + 'static> Unlocked<D> {
 
     /// Чати акаунта з простором `space`.
     pub fn chats(&mut self, space: u32) -> Chats<'_> {
-        self.own.db.chats(space, None)
+        self.own.db.chats(space, self.secrets.ring.as_ref())
+    }
+
+    /// Чим тримаються секретні чати.
+    #[must_use]
+    pub const fn secret_keys(&self) -> SecretKeys {
+        self.secrets.keys
+    }
+
+    /// Секретні чати були, а ключ у чипі стерто: їх більше немає.
+    #[must_use]
+    pub const fn secrets_lost(&self) -> bool {
+        self.secrets.lost
     }
 
     /// Простори акаунтів, які є в профілі.
@@ -326,6 +341,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
             result = Err(error);
         }
         let Self {
+            secrets,
             own,
             reserve,
             reserve_lost,
@@ -342,6 +358,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
                 return Err(LockError {
                     error,
                     still_open: Some(Box::new(Self {
+                        secrets,
                         own: *own,
                         reserve,
                         reserve_lost,
@@ -357,6 +374,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
             }
             result = result.and(Err(error));
         }
+        drop(secrets);
         let container = session.close().map_err(VaultError::from);
         drop(alive);
         result.and(container).map_err(|error| LockError {

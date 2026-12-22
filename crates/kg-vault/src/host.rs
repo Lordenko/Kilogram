@@ -1,7 +1,7 @@
 //! Що сховищу потрібно від платформи.
 
 use kg_crypto::{Entropy, HEADER_LEN};
-use kg_platform::{BootTime, HardwareKey};
+use kg_platform::{BootTime, HardwareCells, HardwareKey};
 use kg_store::{Device, StoreError};
 
 use crate::{HostError, VaultError};
@@ -22,6 +22,9 @@ pub trait Host {
 
     /// Апаратний ключ.
     fn hardware_key(&self) -> &dyn HardwareKey;
+
+    /// Комірки, що вміють забути: ключі секретних чатів.
+    fn cells(&self) -> &dyn HardwareCells;
 
     /// Час від завантаження системи; `None` — його не дізнатись.
     fn boot_time(&self) -> Option<BootTime>;

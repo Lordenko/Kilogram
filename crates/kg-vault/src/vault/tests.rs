@@ -3,11 +3,14 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use kg_crypto::{KEY_LEN, Namespace, PREFIX_LEN, randomize_slot};
+use kg_platform::CellsError;
 use kg_store::chats::{Change, SyncState};
 use kg_store::{ContainerError, StoreError};
 
 use super::*;
-use crate::testhost::{Disk, Rng, TestHost, World, new_password, params, password, vault};
+use crate::testhost::{
+    Disk, Rng, TestHost, World, new_password, params, password, share_arena, vault,
+};
 
 const MAIN: &str = "основний пароль";
 const OTHER: &str = "зовсім інший пароль";
@@ -510,6 +513,7 @@ fn every_crash(
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
+                share_arena();
                 loop {
                     let step = next.fetch_add(1, Ordering::Relaxed);
                     if step > steps {
@@ -646,3 +650,4 @@ fn memory_canary_after_lock() {
 }
 
 mod profiles;
+mod secrets;

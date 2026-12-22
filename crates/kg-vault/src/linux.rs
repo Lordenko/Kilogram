@@ -3,8 +3,8 @@
 use std::fmt;
 
 use kg_crypto::{Entropy, HEADER_LEN, OsEntropy};
-use kg_platform::{BootTime, HardwareKey, NoHardwareKey};
-use kg_platform_linux::{DataDir, DataDirError, Replaced, boot_time, hardware_key};
+use kg_platform::{BootTime, HardwareCells, HardwareKey, NoHardwareKey};
+use kg_platform_linux::{DataDir, DataDirError, Replaced, TpmCells, boot_time, hardware_key};
 use kg_store::{FileDevice, StoreError};
 
 use crate::{Host, HostError, SmallFile, VaultError};
@@ -61,6 +61,10 @@ impl Host for LinuxHost {
 
     fn hardware_key(&self) -> &dyn HardwareKey {
         &self.hardware_key
+    }
+
+    fn cells(&self) -> &dyn HardwareCells {
+        &TpmCells
     }
 
     fn boot_time(&self) -> Option<BootTime> {

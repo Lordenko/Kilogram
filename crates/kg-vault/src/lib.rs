@@ -45,12 +45,13 @@ pub use password::{MIN_CHARS, MIN_CHARS_WITHOUT_PEPPER, NewPassword, Password};
 pub use throttle::{ERASE_AFTER_MAX, ERASE_AFTER_MIN};
 pub use unlocked::{LockError, Unlocked};
 pub use vault::{
-    Checked, Erased, GIB_LEVELS, Opened, PasswordChanged, ServerActions, Vault, offered_gib,
-    suggested_gib,
+    Checked, Erased, GIB_LEVELS, Opened, PasswordChanged, SecretKeys, ServerActions, Vault,
+    offered_gib, suggested_gib,
 };
 
 /// Місткість арени, якої вистачає всім операціям крейта.
-pub const ARENA_CAPACITY: usize = 256 * 1024;
+/// 48 КіБ із них — кільцю секретних чатів: під час заміни їх у пам'яті два по 16 КіБ.
+pub const ARENA_CAPACITY: usize = (256 + 48) * 1024;
 
 #[cfg(test)]
 #[global_allocator]

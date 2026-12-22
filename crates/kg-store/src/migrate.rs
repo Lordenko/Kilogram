@@ -76,7 +76,7 @@ mod tests {
         // 4 — файли повідомлень, PR C фази 2.
         "99c44ad6ba05bb8052a4639313577084399a4b4f7f865262cff02c37a757ca5e",
         // 5 — секретні чати, PR D фази 2.
-        "5a632fa5c9333965cad464ca2a1fbfba09bc2d8d592e3703a10be5e0a9fc34e8",
+        "19cd76e050fcdf00279e027eacfb6a1e3fba4998b0f90b66c84c12025f1f830b",
     ];
 
     #[test]

@@ -30,7 +30,7 @@ CREATE TABLE secret_ring (
     sealed BLOB NOT NULL
 ) STRICT;
 CREATE TABLE secret_dead (
-    cell INTEGER PRIMARY KEY CHECK (cell BETWEEN 0 AND 1023),
+    cell INTEGER PRIMARY KEY CHECK (cell BETWEEN 0 AND 511),
     burning INTEGER NOT NULL CHECK (burning IN (0, 1))
 ) STRICT;
 CREATE TABLE tg_inbox (

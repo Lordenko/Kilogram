@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use kg_crypto::{Argon2Params, BLOCK_LEN, CryptoError, Entropy, HEADER_LEN};
 use kg_platform::{
-    BootTime, HardwareKey, HardwareKeyError, PASSWORD_HASH_LEN, PEPPER_LEN, PepperKind,
+    BootTime, CELL_LEN, CELLS_LEN, CellsError, CellsKey, HardwareCells, HardwareKey,
+    HardwareKeyError, PASSWORD_HASH_LEN, PEPPER_LEN, PepperKind,
 };
 use kg_secmem::Arena;
 use kg_store::{Device, DeviceError, DeviceOp, StoreError};
@@ -72,7 +73,18 @@ pub(crate) struct World {
     pub(crate) fail_removal: bool,
     pub(crate) unreadable: Option<SmallFile>,
     pub(crate) hardware_destroyed: bool,
+    pub(crate) chip: Chip,
     seed: u64,
+}
+
+/// Чип із комірками: сам диск про них не знає.
+#[derive(Clone, Default)]
+pub(crate) struct Chip {
+    pub(crate) exists: bool,
+    /// Відмовляє в записі, але читається.
+    pub(crate) stuck: bool,
+    /// Місце, пароль і комірки.
+    pub(crate) cells: Option<([u8; 32], [u8; 32], Vec<u8>)>,
 }
 
 impl World {
@@ -120,6 +132,7 @@ impl TestHost {
             fail_removal: false,
             unreadable: None,
             hardware_destroyed: false,
+            chip: Chip::default(),
             seed,
         })
     }
@@ -173,8 +186,75 @@ impl HardwareKey for TestHost {
     }
 }
 
+impl TestHost {
+    fn cell<T>(
+        &self,
+        key: CellsKey<'_>,
+        cell: u8,
+        write: bool,
+        work: impl FnOnce(&mut [u8]) -> T,
+    ) -> Result<T, CellsError> {
+        let mut world = self.world();
+        if !world.chip.exists {
+            return Err(CellsError::Unavailable);
+        }
+        if write && (!world.tick() || world.chip.stuck) {
+            return Err(CellsError::Failed);
+        }
+        let (place, auth, cells) = world.chip.cells.as_mut().ok_or(CellsError::Gone)?;
+        if place != key.place || auth != key.auth {
+            return Err(CellsError::Foreign);
+        }
+        let at = usize::from(cell) * CELL_LEN;
+        Ok(work(&mut cells[at..at + CELL_LEN]))
+    }
+}
+
+impl HardwareCells for TestHost {
+    fn create(&self, key: CellsKey<'_>, noise: &[u8; CELLS_LEN]) -> Result<(), CellsError> {
+        let mut world = self.world();
+        if !world.chip.exists {
+            return Err(CellsError::Unavailable);
+        }
+        if !world.tick() {
+            return Err(CellsError::Failed);
+        }
+        world.chip.cells = Some((*key.place, *key.auth, noise.to_vec()));
+        Ok(())
+    }
+
+    fn read(
+        &self,
+        key: CellsKey<'_>,
+        cell: u8,
+        out: &mut [u8; CELL_LEN],
+    ) -> Result<(), CellsError> {
+        self.cell(key, cell, false, |own| out.copy_from_slice(own))
+    }
+
+    fn write(&self, key: CellsKey<'_>, cell: u8, value: &[u8; CELL_LEN]) -> Result<(), CellsError> {
+        self.cell(key, cell, true, |own| own.copy_from_slice(value))
+    }
+
+    fn destroy(&self, place: &[u8; 32]) -> Result<(), CellsError> {
+        let mut world = self.world();
+        if !world.chip.exists {
+            return Err(CellsError::Unavailable);
+        }
+        if !world.tick() {
+            return Err(CellsError::Failed);
+        }
+        world.chip.cells.take_if(|(own, ..)| own == place);
+        Ok(())
+    }
+}
+
 impl Host for TestHost {
     type Device = Disk;
+
+    fn cells(&self) -> &dyn HardwareCells {
+        self
+    }
 
     fn hardware_key(&self) -> &dyn HardwareKey {
         self
@@ -336,16 +416,34 @@ impl Device for Disk {
     }
 }
 
+thread_local! {
+    /// Арена потоку, який перебирає збої: створити нову на кожному кроці — дорожче за сам крок.
+    static OWN: std::cell::RefCell<Option<Arena>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Далі всі сховища цього потоку живуть в одній арені: одночасно відкрите — лише одне.
+pub(crate) fn share_arena() {
+    let new = arena();
+    OWN.set(Some(new));
+}
+
+pub(crate) fn arena() -> Arena {
+    new_arena(crate::ARENA_CAPACITY)
+}
+
 /// Заблокованої пам'яті процес має 8 МіБ, а тести йдуть у багато потоків: бракує — чекаємо, доки
 /// інший тест віддасть свою.
-pub(crate) fn arena() -> Arena {
+fn new_arena(capacity: usize) -> Arena {
+    if let Some(own) = OWN.with_borrow(Clone::clone) {
+        return own;
+    }
     for _ in 0..600 {
-        if let Ok(arena) = Arena::new(crate::ARENA_CAPACITY) {
+        if let Ok(arena) = Arena::new(capacity) {
             return arena;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Arena::new(crate::ARENA_CAPACITY).unwrap()
+    Arena::new(capacity).unwrap()
 }
 
 pub(crate) fn vault(host: &TestHost) -> Vault<TestHost> {
@@ -357,9 +455,9 @@ pub(crate) fn params() -> Argon2Params {
     Argon2Params::new(kg_crypto::MIN_M_KIB, 2, 1).unwrap()
 }
 
-/// Арена на один пароль: тести йдуть у багато потоків, а заблокованої пам'яті — 8 МіБ.
+/// Арена на один пароль.
 fn password_arena() -> Arena {
-    Arena::new(32 * 1024).unwrap()
+    new_arena(32 * 1024)
 }
 
 pub(crate) fn password(input: &str) -> Password {
