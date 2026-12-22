@@ -1,0 +1,32 @@
+Конструктори рушіїв не вмикають журнал WebRTC (інваріант 8).
+
+Чому: LogToDebug(LS_INFO) пише адреси співрозмовника у stderr (на Android — у logcat) попри
+порожній logPath. RTC_DISABLE_LOGGING прибирає і сам журнал; цей патч — на випадок збірки, де
+define загубиться.
+
+--- a/tgcalls/v2/InstanceV2Impl.cpp
++++ b/tgcalls/v2/InstanceV2Impl.cpp
+@@ -2308,11 +2308,7 @@
+     if (descriptor.config.logPath.data.size() != 0) {
+         _logSink = std::make_unique<LogSinkImpl>(descriptor.config.logPath);
+     }
+-#ifdef DEBUG
+-    webrtc::LogMessage::LogToDebug(webrtc::LS_VERBOSE);
+-#else
+-    webrtc::LogMessage::LogToDebug(webrtc::LS_INFO);
+-#endif
++    webrtc::LogMessage::LogToDebug(webrtc::LS_NONE);
+     webrtc::LogMessage::SetLogToStderr(false);
+     if (_logSink) {
+         webrtc::LogMessage::AddLogToStream(_logSink.get(), webrtc::LS_INFO);
+--- a/tgcalls/v2/InstanceV2ReferenceImpl.cpp
++++ b/tgcalls/v2/InstanceV2ReferenceImpl.cpp
+@@ -2494,7 +2494,7 @@
+     if (descriptor.config.logPath.data.size() != 0) {
+         _logSink = std::make_unique<LogSinkImpl>(descriptor.config.logPath);
+     }
+-    webrtc::LogMessage::LogToDebug(webrtc::LS_INFO);
++    webrtc::LogMessage::LogToDebug(webrtc::LS_NONE);
+     webrtc::LogMessage::SetLogToStderr(false);
+     if (_logSink) {
+         webrtc::LogMessage::AddLogToStream(_logSink.get(), webrtc::LS_INFO);

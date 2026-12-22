@@ -1,0 +1,50 @@
+Без бібліотеки sframe (submodule cisco/sframe).
+
+Чому: це шифрування кадрів для групових дзвінків через SFU; рушії 1:1 його не вмикають. Три файли,
+що кличуть бібліотеку, замінює engine/sframe_stub.cpp: будь-який виклик повертає помилку, а не
+відкритий кадр.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -75,7 +75,6 @@
+ include(cmake/libpffft.cmake)
+ include(cmake/librnnoise.cmake)
+ include(cmake/libyuv.cmake)
+-include(cmake/libsframe.cmake)
+ if (APPLE)
+     include(cmake/libsdkmacos.cmake)
+ endif()
+@@ -139,7 +138,6 @@
+     tg_owt::librnnoise
+     tg_owt::libyuv
+ )
+-target_link_libraries(tg_owt PUBLIC tg_owt::libsframe)
+ 
+ if (is_x86 OR is_x64)
+     target_link_libraries(tg_owt
+@@ -1458,17 +1456,13 @@
+     modules/rtp_rtcp/source/rtp_packet_to_send.cc
+     modules/rtp_rtcp/source/rtp_video_header.cc
+     modules/rtp_rtcp/source/rtp_video_header.h
+-    modules/sframe/sframe_context_factory.cc
+-    modules/sframe/sframe_context_factory.h
+     modules/sframe/sframe_decrypt_error_reporter.cc
+     modules/sframe/sframe_decrypt_error_reporter.h
+     modules/sframe/sframe_decryption_config.h
+-    modules/sframe/sframe_decryptor.cc
+     modules/sframe/sframe_decryptor.h
+     modules/sframe/sframe_decryptor_handle.cc
+     modules/sframe/sframe_decryptor_handle.h
+     modules/sframe/sframe_encryption_config.h
+-    modules/sframe/sframe_encryptor.cc
+     modules/sframe/sframe_encryptor.h
+     modules/sframe/sframe_media_decryptor_interface.h
+     modules/sframe/sframe_media_encryptor_interface.h
+@@ -2663,7 +2657,6 @@
+     libpffft
+     librnnoise
+     libyuv
+-    libsframe
+ )
+ if (NOT absl_FOUND)
+     include(cmake/libabsl.cmake)
