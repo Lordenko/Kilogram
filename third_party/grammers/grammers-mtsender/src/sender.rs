@@ -168,6 +168,12 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
         self.requests.len()
     }
 
+    /// Забуває запити без відповіді: у них може бути текст повідомлень, а з'єднання переживає
+    /// блокування. Зашифроване й уже покладене на відправку однаково піде.
+    pub fn forget_requests(&mut self) {
+        self.requests = Vec::new();
+    }
+
     async fn step_until_receive(
         &mut self,
         mut rx: oneshot::Receiver<Result<Vec<u8>, InvocationError>>,
