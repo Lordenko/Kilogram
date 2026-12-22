@@ -44,10 +44,8 @@ def client(desktop, pid):
             return window
 
 
-def tell(desktop, *command):
-    """`hyprctl` виходить із нулем і тоді, коли команди не виконав."""
-    said = desktop.hypr(*command).strip()
-    assert said == "ok", f"hyprctl {' '.join(command)}: {said}"
+def size(desktop, address, width):
+    desktop.dispatch(f"window.resize({{ x = {width}, y = 800, window = 'address:{address}' }})")
 
 
 def resize(desktop, address):
@@ -55,9 +53,9 @@ def resize(desktop, address):
     переносить рядки й міняє висоту повідомлень."""
     for step in range(30):
         width = 900 - 54 * (step % 10 if step // 10 % 2 == 0 else 10 - step % 10)
-        tell(desktop, "dispatch", "resizewindowpixel", f"exact {width} 800,address:{address}")
+        size(desktop, address, width)
         time.sleep(0.13)
-    tell(desktop, "dispatch", "resizewindowpixel", f"exact 900 800,address:{address}")
+    size(desktop, address, 900)
 
 
 def shot(desktop, name):
@@ -78,9 +76,8 @@ def measure(desktop, kind, cycles):
         try:
             window = live.wait("вікно", lambda: client(desktop, app.pid))
             assert window["class"] == CLASS and not window["xwayland"], "не те вікно"
-            at = f"address:{window['address']}"
-            tell(desktop, "dispatch", "setfloating", at)
-            tell(desktop, "dispatch", "resizewindowpixel", f"exact 900 800,{at}")
+            desktop.dispatch(f"window.float({{ action = 'enable', window = 'address:{window['address']}' }})")
+            size(desktop, window["address"], 900)
             for text in app.stdout:
                 if not text.startswith("{"):
                     continue
@@ -123,7 +120,7 @@ def tables(results):
     for kind, runs in results.items():
         by_name = [{r["scenario"]: r for r in run if "scenario" in r} for run in runs]
         for name in by_name[0]:
-            if name == "S3-few":
+            if name in ("S3-few", "S6"):
                 continue
             rows = [run[name] for run in by_name]
 
@@ -139,7 +136,8 @@ def tables(results):
     out += ["", "| Список | S3: до цілі, мс / хибних кадрів / похибка, px | S3, 2 непрочитані: порожнеча внизу, px "
             "| S2: до цілі, мс / хибних кадрів / похибка, px | S1: повідомлень за с "
             "| S4: найбільший / кінцевий зсув, px | S5: найбільший зсув верху / низу, px "
-            "| Pss до S1 і після кожного циклу, МіБ | Ріст за останні два |", "|---|---|---|---|---|---|---|---|---|"]
+            "| Pss до S1 і після кожного циклу, МіБ | Ріст за останні два "
+            "| S6: найдовший кадр, мс / приріст Pss, МіБ |", "|---|---|---|---|---|---|---|---|---|---|"]
     for kind, runs in results.items():
         by_name = [{r["scenario"]: r for r in run if "scenario" in r} for run in runs]
         pss = [{r["pss"]: r["kib"] / 1024 for r in run if "pss" in r} for run in runs]
@@ -156,7 +154,8 @@ def tables(results):
         out.append(f"| {LISTS[kind]} | {reach('S3')} | {number(of('S3-few', 'gap'))} | {reach('S2')} | {number(speed, 0)} "
                    f"| {number(of('S4', 'drift'), 2)} / {number(of('S4', 'driftEnd'), 2)} "
                    f"| {number(of('S5', 'drift'))} / {number(of('S5', 'driftBottom'))} | {memory} "
-                   f"| {number(growth)}% {verdict(growth < BUDGET_GROWTH)} |")
+                   f"| {number(growth)}% {verdict(growth < BUDGET_GROWTH)} "
+                   f"| {number(of('S6', 'lurch'), 0)} / {number(of('S6', 'grown') / 1024, 0)} |")
     return "\n".join(out)
 
 
@@ -181,7 +180,7 @@ def main():
     results = {kind: [] for kind in options.lists or LISTS}
     # Типовий масштаб тут — 2, а на хості — 1. Лише до старту: екран, якому його змінили на ходу, далі
     # каже клієнтам старий, і вікно займає чверть своєї площі.
-    live.NESTED += "monitor = , 1920x1080@60, auto, 1\n"
+    live.NESTED += "hl.monitor({ output = '', mode = '1920x1080@60', position = 'auto', scale = 1 })\n"
     desktop = live.Desktop(OUT)
     try:
         # Списки по черзі в кожному проході, а не проходи підряд: чуже навантаження ділиться на всіх.

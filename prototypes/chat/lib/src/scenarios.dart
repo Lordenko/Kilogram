@@ -7,7 +7,7 @@ import 'history.dart';
 import 'lists/chat_list.dart';
 import 'metrics.dart';
 
-/// Сценарії S1–S5 з `docs/research/ui.md` §8.
+/// Сценарії S1–S6 з `docs/research/ui.md` §8.
 class Scenarios {
   Scenarios({
     required this.history,
@@ -44,6 +44,9 @@ class Scenarios {
   /// Найшвидший справжній кидок: стеля Flutter — `kMaxFlingVelocity`.
   static const double _realSpeed = 8000;
 
+  /// Зсув за один кадр: смуга прокрутки або прокрутка після зависання.
+  static const double _lurch = 100000;
+
   Future<void> run() async {
     final int unread = history.length - _far;
     await _run('S3', () => _opened(unread));
@@ -60,6 +63,8 @@ class Scenarios {
     await _run('S4', _received);
     await _list().jumpTo(unread);
     await _run('S5', _resized);
+    await _list().jumpTo(unread);
+    await _run('S6', _lurched);
   }
 
   Future<void> _run(
@@ -233,6 +238,23 @@ class Scenarios {
           .then((_) => Future<void>.delayed(const Duration(milliseconds: 200))),
     );
     return <String, Object?>{'received': history.length - before, ...drift};
+  }
+
+  /// Скільки триває кадр, у якому список зсунули одразу на [_lurch], і скільки пам'яті це лишає.
+  Future<Map<String, Object?>> _lurched() async {
+    final int before = pssKib();
+    int worst = 0;
+    for (int n = 0; n < 5; n++) {
+      await _frame();
+      final Stopwatch watch = Stopwatch()..start();
+      _list().scrollUp(_lurch);
+      await _frame();
+      worst = math.max(worst, watch.elapsedMilliseconds);
+    }
+    return <String, Object?>{
+      'lurch': worst,
+      'grown': await _settledPss() - before,
+    };
   }
 
   /// Розмір міняє `measure.py`, коли бачить початок сценарію.

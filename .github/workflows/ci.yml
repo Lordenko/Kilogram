@@ -109,6 +109,13 @@ jobs:
       # Тут — живе ядро: після блокування в пам'яті й файлах немає тексту (AUDIT.md S8).
       - run: cargo clippy -p kg-core -p kg-ipc -p kg-bridge --all-targets --features kg-core/dev,kg-bridge/dev --locked -- -D warnings
       - run: cargo test -p kg-core -p kg-ipc --features kg-core/dev --locked
+      # Прототип чату — окремий workspace: кореневі команди його не бачать.
+      - name: chat prototype
+        working-directory: prototypes/chat/rust
+        run: |
+          cargo fmt -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
       # Кеш пише лише main: кеш гілки PR іншим PR недоступний, а ліміт — 10 GB на репозиторій.
       - name: save cache
         if: github.ref == 'refs/heads/main'
@@ -147,13 +154,16 @@ jobs:
       # fuzz/ — окремий workspace, у реліз не йде: ліцензії й vet йому не потрібні (AUDIT.md D27).
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories sources
       - run: cargo audit --file fuzz/Cargo.lock
+      # Те саме для прототипу чату.
+      - run: cargo deny --manifest-path prototypes/chat/rust/Cargo.toml --locked check advisories sources
+      - run: cargo audit --file prototypes/chat/rust/Cargo.lock
       # imports.lock — знімок чужих аудитів; нові тягне лише окремий PR, а не CI.
       - run: cargo vet --locked
       # Версія, якій немає 14 днів, чекає (AUDIT.md W5). У main усе вже перевірено, коли заходило.
       # HEAD на PR — коміт злиття, тож HEAD^1 — main, куди PR зіллється.
       - name: age of new versions
         if: github.event_name == 'pull_request'
-        run: python3 scripts/check-dep-age.py --base HEAD^1 Cargo.lock fuzz/Cargo.lock app/pubspec.lock
+        run: python3 scripts/check-dep-age.py --base HEAD^1 Cargo.lock fuzz/Cargo.lock app/pubspec.lock prototypes/chat/rust/Cargo.lock prototypes/chat/pubspec.lock
 
   # Фазинг розбору недовірених даних (інваріант 10, ARCHITECTURE.md §1.5): 60 с на ціль у кожному
   # PR, щоночі — 15 хвилин, і корпус нічних прогонів росте далі. fuzz/ — окремий workspace на
@@ -306,6 +316,13 @@ jobs:
         working-directory: app
       - run: flutter test
         working-directory: app
+      # Заміри в CI не ганяємо: чужий раннер без відеокарти нічого не каже про кадри.
+      - name: chat prototype
+        working-directory: prototypes/chat
+        run: |
+          flutter pub get --enforce-lockfile
+          dart format --output=none --set-exit-if-changed .
+          flutter analyze
       - name: toolchain
         run: rustup toolchain install && rustc -V
       # Релізна збірка кличе cargo для мосту (app/linux/CMakeLists.txt), тож ідуть по черзі.
@@ -332,6 +349,7 @@ jobs:
       - name: the bridge is generated from this api
         run: |
           (cd app && flutter_rust_bridge_codegen generate)
+          (cd prototypes/chat && flutter_rust_bridge_codegen generate)
           git status --porcelain
           test -z "$(git status --porcelain)"
 
