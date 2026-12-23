@@ -402,7 +402,8 @@ def menu_row(page):
     відкривав би сусідній екран після кожного нового пункту."""
     source = pathlib.Path(__file__).parent.parent.joinpath("app/lib/src/screens/pages.dart").read_text()
     rows = source.split("appPages = <AppPage>[\n", 1)[1].split("\n];", 1)[0]
-    return re.findall(r"^  (\w*Page)\b", rows, re.M).index(page)
+    rows = re.split(r"^  (?=\w*Page\b)", rows, flags=re.M)[1:]
+    return next(place for place, row in enumerate(rows) if re.search(rf"\b{page}\b", row))
 
 
 def accounts(app, server, report):
@@ -707,11 +708,11 @@ def design(app, desktop, server, report):
         assert (share > 0.1) == expected, f"{name}: кольорів дизайну {share:.0%}"
 
     def look():
-        """«Вигляд» — другий пункт меню; у ньому три теми й два дизайни, далі побажання."""
+        """«Вигляд» з меню; у ньому три теми й два дизайни, далі побажання."""
         app.focus("tab")
         app.keys("enter")
         pause(1)
-        app.focus("tab")
+        app.focus(*["tab"] * menu_row("_look"))
         app.keys("enter")
         pause(1)
 
