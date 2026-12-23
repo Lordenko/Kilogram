@@ -261,6 +261,23 @@ pub enum ChatKind {
     Secret,
 }
 
+/// Те саме, що `kg_ipc::Once`: чи відкривали одноразове.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnceStage {
+    /// Повідомлення не одноразове.
+    No,
+    /// Чуже фото, яке можна відкрити тут.
+    Fresh,
+    /// Чуже, вже відкрите.
+    Viewed,
+    /// Чуже, ще не відкрите, але ця версія його не показує.
+    Foreign,
+    /// Своє, ще не відкрите.
+    Waiting,
+    /// Своє, відкрите співрозмовником; коли — у подробиці.
+    Seen,
+}
+
 /// Те саме, що `kg_ipc::Content`: що в повідомленні.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentKind {
@@ -471,8 +488,8 @@ pub struct MessageInfo {
     pub protected: bool,
     /// Фото чи файл, який можна забрати.
     pub media: Option<MediaInfo>,
-    /// Одноразове фото, якого ще не відкривали.
-    pub can_open: bool,
+    /// Чи відкривали одноразове.
+    pub once: OnceStage,
 }
 
 /// Те саме, що `kg_ipc::Media`; мініатюру вже декодовано.

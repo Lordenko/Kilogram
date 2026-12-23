@@ -386,6 +386,15 @@ impl World {
                 self.happen(chat, What::Read { chat, upto });
                 self.push_last(chat, true);
             }
+            // Співрозмовник відкрив одноразове: на сервері його більше немає.
+            "viewed" => {
+                let id = rest.parse().ok()?;
+                let letter = self.letter(chat, id).filter(|letter| letter.out)?;
+                let once = letter.media.as_mut().filter(|media| media.is_once())?;
+                once.open();
+                self.happen(chat, What::Opened { id });
+                self.push_last(chat, true);
+            }
             "drop" => self.push(&|| Push::Drop),
             "mute" => self.muted = first != "off",
             // Відмовити на наступний запит `first`, як каже `rest`: «420 FLOOD_WAIT_3». Код 0 —

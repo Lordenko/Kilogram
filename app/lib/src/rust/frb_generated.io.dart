@@ -256,6 +256,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OnceInfo dco_decode_once_info(dynamic raw);
 
   @protected
+  OnceStage dco_decode_once_stage(dynamic raw);
+
+  @protected
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
@@ -663,6 +666,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   OnceInfo sse_decode_once_info(SseDeserializer deserializer);
+
+  @protected
+  OnceStage sse_decode_once_stage(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
@@ -1234,6 +1240,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_once_info(OnceInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_once_stage(OnceStage self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);

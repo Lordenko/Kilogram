@@ -346,12 +346,12 @@ impl Writer<'_> {
                 }
                 Ok(())
             }
-            Change::Opened(ids) => self.opened(ids),
+            Change::Opened { ids, date } => self.opened(ids, *date),
             Change::OpenedHere(id) => {
                 self.tx
                     .prepare("INSERT OR IGNORE INTO tg_opened VALUES (?1, ?2)")?
                     .execute(params![self.space, id])?;
-                self.opened(&[*id])
+                self.opened(&[*id], None)
             }
             Change::OpenedTold(id) => {
                 self.tx
@@ -653,34 +653,48 @@ impl Writer<'_> {
         Ok(s.query_row([self.space, chat], |r| r.get(0))?)
     }
 
-    /// Прапорці для запису: бачене тут одноразове сервер, який про це ще не знає, називає новим.
-    /// Удруге воно не відкриється (`AUDIT.md` S74).
-    fn flags(&self, m: &Message) -> Result<u32, StoreError> {
-        if m.flags & message_flags::OPENABLE == 0 {
-            return Ok(m.flags);
+    /// Прапорці й подробиця для запису. Відкрите одноразове сервер, який про це ще не знає чи склав
+    /// відповідь раніше, називає новим: чуже вдруге не відкриється (`AUDIT.md` S74), а своє не
+    /// стане «ще не відкритим» (U28).
+    fn once(&self, m: &Message) -> Result<(u32, String), StoreError> {
+        let same = || (m.flags, m.detail.clone());
+        if m.flags & message_flags::ONE_TIME == 0 {
+            return Ok(same());
         }
-        let sql = "SELECT EXISTS (SELECT 1 FROM tg_opened WHERE space = ?1 AND id = ?3)
-                       OR EXISTS (SELECT 1 FROM tg_message WHERE space = ?1 AND chat = ?2
-                           AND id = ?3 AND flags & ?4 != 0 AND flags & ?5 = 0)";
-        let seen: bool = self.tx.prepare(sql)?.query_row(
-            params![
-                self.space,
-                m.chat,
-                m.id,
-                message_flags::ONE_TIME,
-                message_flags::OPENABLE
-            ],
-            |r| r.get(0),
-        )?;
+        let sql = "SELECT flags, detail FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3
+                       AND flags & ?4 != 0";
+        let known: Option<(u32, String)> = self
+            .tx
+            .prepare(sql)?
+            .query_row(
+                params![self.space, m.chat, m.id, message_flags::ONE_TIME],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if m.out {
+            return Ok(match known {
+                Some((flags, detail)) if flags & message_flags::SEEN != 0 => {
+                    (m.flags | message_flags::SEEN, detail)
+                }
+                _ => same(),
+            });
+        }
+        let closed = message_flags::OPENABLE | message_flags::FOREIGN;
+        let sql = "SELECT EXISTS (SELECT 1 FROM tg_opened WHERE space = ?1 AND id = ?2)";
+        let seen = known.is_some_and(|(flags, _)| flags & closed == 0)
+            || self
+                .tx
+                .prepare(sql)?
+                .query_row(params![self.space, m.id], |r| r.get(0))?;
         Ok(if seen {
-            m.flags & !message_flags::OPENABLE
+            (m.flags & !closed, m.detail.clone())
         } else {
-            m.flags
+            same()
         })
     }
 
     fn insert(&mut self, m: &Message, joined: bool) -> Result<(), StoreError> {
-        let (quote, flags) = (self.quote(m)?, self.flags(m)?);
+        let (quote, (flags, detail)) = (self.quote(m)?, self.once(m)?);
         let (file, place) = m.file.as_ref().map(|f| (f.id, &f.place)).unzip();
         self.tx
             .prepare(
@@ -690,7 +704,7 @@ impl Writer<'_> {
                   ?18, ?19)",
             )?
             .execute(params![
-                self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, m.detail,
+                self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, detail,
                 m.reply, quote, m.edited, m.expires, flags, joined, self.layer, m.tl, file, place,
             ])?;
         self.touch(m.chat, m.id);
@@ -698,7 +712,7 @@ impl Writer<'_> {
     }
 
     fn rewrite(&mut self, m: &Message) -> Result<(), StoreError> {
-        let (quote, flags) = (self.quote(m)?, self.flags(m)?);
+        let (quote, (flags, detail)) = (self.quote(m)?, self.once(m)?);
         let (file, place) = m.file.as_ref().map(|f| (f.id, &f.place)).unzip();
         if let Some(file) = file {
             // Своє щойно надіслане: файл уже тут, а номер йому сервер дав лише тепер.
@@ -718,7 +732,7 @@ impl Writer<'_> {
                  WHERE space = ?1 AND chat = ?2 AND id = ?3",
             )?
             .execute(params![
-                self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, m.detail,
+                self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, detail,
                 m.reply, quote, m.edited, m.expires, flags, self.layer, m.tl, file, place,
             ])?;
         self.touch(m.chat, m.id);
@@ -796,18 +810,32 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn opened(&mut self, ids: &[i32]) -> Result<(), StoreError> {
+    /// Перше слово сервера — остаточне: повторене часу не міняє.
+    fn opened(&mut self, ids: &[i32], date: Option<i32>) -> Result<(), StoreError> {
+        let date = date.map_or_else(String::new, |date| date.to_string());
+        let closed = message_flags::OPENABLE | message_flags::FOREIGN;
         for id in ids {
             let chat = self
                 .tx
                 .prepare(&format!(
-                    "UPDATE tg_message INDEXED BY tg_message_common SET flags = flags & ~?3
+                    "UPDATE tg_message INDEXED BY tg_message_common SET
+                         flags = CASE WHEN out THEN flags | ?4 ELSE flags & ~?5 END,
+                         detail = CASE WHEN out THEN ?6 ELSE detail END
                      WHERE space = ?1 AND id = ?2 AND chat > {CHANNELS_BELOW} AND flags & ?3 != 0
+                         AND CASE WHEN out THEN flags & ?4 = 0 ELSE flags & ?5 != 0 END
                      RETURNING chat"
                 ))?
-                .query_row(params![self.space, id, message_flags::OPENABLE], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    params![
+                        self.space,
+                        id,
+                        message_flags::ONE_TIME,
+                        message_flags::SEEN,
+                        closed,
+                        date
+                    ],
+                    |r| r.get(0),
+                )
                 .optional()?;
             if let Some(chat) = chat {
                 self.touch(chat, *id);

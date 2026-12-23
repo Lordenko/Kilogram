@@ -52,9 +52,9 @@ class MessageBubble extends StatelessWidget {
 
   String _text(AppLocalizations l10n) => switch (message.content) {
     Content.text => message.text,
-    // Своє чи ще не відкрите: шукати його в іншому застосунку нема чого.
-    Content.oneTime when message.canOpen || message.out => l10n.contentOneTime,
-    Content.oneTime => l10n.messageOneTime,
+    // Відкрити тут можна лише фото, решта може бути й відео.
+    Content.oneTime when message.canOpen => l10n.onceFresh,
+    Content.oneTime => l10n.contentOneTime,
     final Content content => contentText(
       l10n,
       content,
@@ -124,6 +124,8 @@ class MessageBubble extends StatelessWidget {
       if (message.file case final Media media when !media.picture)
         sizeText(l10n, media.size),
       if (_caption.isNotEmpty) _caption,
+      if (onceText(l10n, message) case final String once when once.isNotEmpty)
+        once,
       if (moving case final FileMoving moving)
         message.id > 0
             ? l10n.fileSaving(progressText(l10n, moving))
@@ -142,7 +144,7 @@ class MessageBubble extends StatelessWidget {
       switch (reply.content) {
         null => l10n.messageReplyMissing,
         // Із власним підписом назва вмісту зайва; одноразове лише називаємо (інваріант 15).
-        Content.oneTime => l10n.messageOneTime,
+        Content.oneTime => l10n.contentOneTime,
         final Content content when reply.text.isEmpty => contentText(
           l10n,
           content,
@@ -281,13 +283,16 @@ class MessageBubble extends StatelessWidget {
             : style?.copyWith(fontStyle: FontStyle.italic),
       ),
     );
-    if (!message.canOpen && moving == null) {
+    final String once = onceText(l10n, message);
+    if (!message.canOpen && moving == null && once.isEmpty) {
       return text;
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         text,
+        if (once.isNotEmpty)
+          ExcludeSemantics(child: Text(once, style: theme.textTheme.bodySmall)),
         if (message.canOpen)
           ExcludeFocus(
             child: TextButton.icon(

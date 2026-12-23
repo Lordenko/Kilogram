@@ -143,6 +143,17 @@ fn media(media: kg_ipc::Media) -> api::MediaInfo {
     }
 }
 
+const fn once(stage: kg_ipc::Once) -> api::OnceStage {
+    match stage {
+        kg_ipc::Once::No => api::OnceStage::No,
+        kg_ipc::Once::Fresh => api::OnceStage::Fresh,
+        kg_ipc::Once::Viewed => api::OnceStage::Viewed,
+        kg_ipc::Once::Foreign => api::OnceStage::Foreign,
+        kg_ipc::Once::Waiting => api::OnceStage::Waiting,
+        kg_ipc::Once::Seen => api::OnceStage::Seen,
+    }
+}
+
 fn message(message: kg_ipc::Message) -> api::MessageInfo {
     api::MessageInfo {
         id: message.id,
@@ -167,7 +178,7 @@ fn message(message: kg_ipc::Message) -> api::MessageInfo {
         can_delete: message.can_delete,
         protected: message.protected,
         media: message.media.map(media),
-        can_open: message.can_open,
+        once: once(message.once),
     }
 }
 

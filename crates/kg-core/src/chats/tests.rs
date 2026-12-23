@@ -1134,25 +1134,57 @@ fn a_one_time_photo_opens_once() {
     let mut base = base();
     let mut secret = row(PERSON, 11);
     secret.content = Content::OneTime.code();
-    secret.flags = message_flags::OPENABLE;
+    secret.flags = message_flags::ONE_TIME | message_flags::OPENABLE;
     base.filled(PERSON, 1..11, 10);
     base.apply(vec![Change::New(secret)]);
     let answer = base.ask(open(PERSON, 0));
     let last = history(&answer).messages.last().unwrap();
-    assert!(last.can_open && last.media.is_none());
+    assert!(last.once == Once::Fresh && last.media.is_none());
     let answer = base.ask(Ask::Opened {
         chat: PERSON,
         id: 11,
     });
     assert!(answer.works == [Work::Opened(11)]);
     let shown = messages(&answer);
-    assert!(shown.len() == 1 && !shown[0].can_open);
+    assert!(shown.len() == 1 && shown[0].once == Once::Viewed);
     // Відкрите на іншому пристрої — так само.
-    let mut secret = row(PERSON, 12);
-    secret.flags = message_flags::OPENABLE;
-    base.apply(vec![Change::New(secret)]);
-    let answer = base.apply(vec![Change::Opened(vec![12])]);
-    assert!(!messages(&answer)[0].can_open);
+    let told = |id| Change::Opened {
+        ids: vec![id],
+        date: Some(77),
+    };
+    for (id, flag, before) in [
+        (12, message_flags::OPENABLE, Once::Fresh),
+        (13, message_flags::FOREIGN, Once::Foreign),
+    ] {
+        let mut secret = row(PERSON, id);
+        secret.content = Content::OneTime.code();
+        secret.flags = message_flags::ONE_TIME | flag;
+        let answer = base.apply(vec![Change::New(secret)]);
+        assert_eq!(messages(&answer)[0].once, before);
+        let answer = base.apply(vec![told(id)]);
+        assert_eq!(messages(&answer)[0].once, Once::Viewed);
+    }
+}
+
+/// `AUDIT.md` U28: своє «відкрито» людина бачить, лише коли його сказав сервер.
+#[test]
+fn our_one_time_photo_tells_when_it_was_opened() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    base.ask(open(PERSON, 0));
+    let queued = base.ask(post(PERSON, Content::OneTime, ""));
+    assert_eq!(messages(&queued)[0].once, Once::Waiting);
+    let mut ours = row(PERSON, 11);
+    (ours.out, ours.content) = (true, Content::OneTime.code());
+    (ours.flags, ours.detail) = (message_flags::ONE_TIME, String::new());
+    let answer = base.apply(vec![Change::New(ours)]);
+    assert_eq!(messages(&answer)[0].once, Once::Waiting);
+    let answer = base.apply(vec![Change::Opened {
+        ids: vec![11],
+        date: Some(77),
+    }]);
+    let seen = &messages(&answer)[0];
+    assert_eq!((seen.once, seen.detail.as_str()), (Once::Seen, "77"));
 }
 
 #[test]

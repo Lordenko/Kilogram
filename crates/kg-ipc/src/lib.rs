@@ -27,8 +27,8 @@ mod wire;
 pub use calls::{CallAsk, CallEnd, CallInfo, CallNews, CallStage, Covered, EMOJI, Gear};
 pub use chats::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery, History,
-    LINE_MAX, MESSAGE_MAX, Media, Message, PRINT_LEN, Part, Reply, SHOWN_MESSAGE_MAX, SecretInfo,
-    SecretStage, TINY_MAX,
+    LINE_MAX, MESSAGE_MAX, Media, Message, Once, PRINT_LEN, Part, Reply, SHOWN_MESSAGE_MAX,
+    SecretInfo, SecretStage, TINY_MAX,
 };
 pub use files::{
     FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX,

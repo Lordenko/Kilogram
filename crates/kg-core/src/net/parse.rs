@@ -389,15 +389,36 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
         // У сирому об'єкті — мініатюра, а підпис — теж вміст (інваріант 15).
         parsed.text.clear();
         parsed.file = None;
-        parsed.flags |= message_flags::ONE_TIME;
-        // Показуємо лише фото й лише одержане: своє вже бачили, а відкрите сервер віддає порожнім.
-        let openable = matches!(raw, enums::Message::Message(m) if !m.out
-            && matches!(&m.media, Some(enums::MessageMedia::Photo(p)) if p.photo.is_some()));
-        parsed.flags |= flag(openable, message_flags::OPENABLE);
+        parsed.flags |= message_flags::ONE_TIME | once(raw, parsed.out);
     } else {
         parsed.tl = raw_bytes(raw);
     }
     Some(parsed)
+}
+
+/// Чи відкривали одноразове: відкрите сервер віддає порожнім. Показуємо лише фото й лише одержане —
+/// своє вже бачили.
+fn once(raw: &enums::Message, out: bool) -> u32 {
+    let media = match raw {
+        enums::Message::Message(m) => m.media.as_ref(),
+        _ => None,
+    };
+    let (photo, there) = match media {
+        Some(enums::MessageMedia::Photo(p)) => {
+            (true, matches!(p.photo, Some(enums::Photo::Photo(_))))
+        }
+        Some(enums::MessageMedia::Document(d)) => {
+            let there = matches!(d.document, Some(enums::Document::Document(_)));
+            (false, there)
+        }
+        _ => return 0,
+    };
+    match (out, there) {
+        (true, true) | (false, false) => 0,
+        (true, false) => message_flags::SEEN,
+        (false, true) if photo => message_flags::OPENABLE,
+        (false, true) => message_flags::FOREIGN,
+    }
 }
 
 /// Сирий об'єкт для бази — без копії того, на що він відповідає: вона могла б бути з одноразового
@@ -441,7 +462,10 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
             channel: None,
             ids: u.messages.clone(),
         },
-        U::ReadMessagesContents(u) => Change::Opened(u.messages.clone()),
+        U::ReadMessagesContents(u) => Change::Opened {
+            ids: u.messages.clone(),
+            date: u.date,
+        },
         U::DeleteChannelMessages(u) => Change::Deleted {
             channel: Some(channel_number(u.channel_id)?),
             ids: u.messages.clone(),

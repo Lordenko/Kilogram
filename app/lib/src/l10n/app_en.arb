@@ -283,8 +283,6 @@
   "@messageRead": {"description": "State of your message: the other side has read it."},
   "messageFailed": "Not sent",
   "@messageFailed": {"description": "State of your message: the server refused it."},
-  "messageOneTime": "One-time media. It was opened already, or only the official Telegram app can open it.",
-  "@messageOneTime": {"description": "Shown instead of a photo or a video that disappears after viewing."},
   "messageReplyTo": "Reply to {name}",
   "@messageReplyTo": {
     "description": "Heading of a quote; name is the author of the quoted message.",
@@ -455,6 +453,21 @@
   "@fileSizeGb": {
     "description": "File size in gigabytes.",
     "placeholders": {"size": {"type": "double", "format": "decimalPattern"}}
+  },
+  "onceFresh": "One-time photo",
+  "@onceFresh": {"description": "Shown instead of a one-time photo that can be opened here. It is always a photo."},
+  "onceViewed": "You already opened it",
+  "@onceViewed": {"description": "Under incoming one-time media: it was opened here or on another device."},
+  "onceForeign": "Kilogram can't open it yet",
+  "@onceForeign": {"description": "Under incoming one-time media that this version does not show: a video, a voice message, or media in a secret chat."},
+  "onceWaiting": "Not opened yet",
+  "@onceWaiting": {"description": "Under your one-time media: the other side has not opened it."},
+  "onceSeen": "Opened",
+  "@onceSeen": {"description": "Under your one-time media: the other side has opened it, the time is unknown."},
+  "onceSeenAt": "Opened: {time}",
+  "@onceSeenAt": {
+    "description": "Under your one-time media: when the other side opened it; time looks like 03:09, or 23/12/2026 03:09 on another day.",
+    "placeholders": {"time": {"type": "String"}}
   },
   "onceOpen": "Open",
   "@onceOpen": {"description": "Button and menu item: open a one-time photo. It can be opened only once."},

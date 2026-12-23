@@ -138,7 +138,7 @@ const Message _once = Message(
   date: 1000000,
   content: Content.oneTime,
   text: 'hidden',
-  canOpen: true,
+  once: OnceStage.fresh,
   // Такого ядро не дає, але й тоді зберегти не можна.
   media: _photoMedia,
 );
@@ -670,7 +670,7 @@ void main() {
     Future<_Core> waiting(WidgetTester tester) async {
       final _Core core = await _open(tester, <Message>[_once]);
       expect(find.textContaining('hidden'), findsNothing);
-      expect(find.text(_l10n.contentOneTime), findsOneWidget);
+      expect(find.text(_l10n.onceFresh), findsOneWidget);
       expect(find.byType(PhotoBox), findsNothing);
       expect(core.take(), isEmpty);
       await _tap(tester, find.text(_l10n.onceOpen));
@@ -678,6 +678,50 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
       return core;
     }
+
+    // AUDIT.md U28: відкрите й те, чого не показуємо, — різне, а про своє видно, коли відкрили.
+    testWidgets('tells whether it was opened', (WidgetTester tester) async {
+      final SemanticsHandle handle = tester.ensureSemantics();
+      final int sent =
+          DateTime(2026, 12, 23, 3, 7).millisecondsSinceEpoch ~/ 1000;
+      const int day = 86400;
+      Message once(
+        int id,
+        OnceStage stage, {
+        String detail = '',
+        Delivery delivery = Delivery.sent,
+      }) => Message(
+        id: id,
+        date: sent,
+        out: stage == OnceStage.waiting || stage == OnceStage.seen,
+        content: Content.oneTime,
+        detail: detail,
+        once: stage,
+        delivery: delivery,
+      );
+      final Map<Message, String?> all = <Message, String?>{
+        once(1, OnceStage.viewed): 'You already opened it',
+        once(2, OnceStage.foreign): "Kilogram can't open it yet",
+        once(3, OnceStage.waiting): 'Not opened yet',
+        once(4, OnceStage.seen): 'Opened',
+        once(5, OnceStage.seen, detail: '${sent + 120}'): 'Opened: 03:09',
+        once(6, OnceStage.seen, detail: '${sent + day}'):
+            'Opened: 24/12/2026 03:07',
+        // Ще летить: відкривати нема чого.
+        once(-1, OnceStage.waiting, delivery: Delivery.pending): null,
+      };
+      await _open(tester, all.keys.toList());
+      expect(find.text(_l10n.contentOneTime), findsNWidgets(all.length));
+      expect(find.text(_l10n.onceOpen), findsNothing);
+      for (final String text in all.values.nonNulls) {
+        expect(find.text(text), findsOneWidget);
+        expect(
+          find.bySemanticsLabel(RegExp('One-time media, $text, 03:07')),
+          findsOneWidget,
+        );
+      }
+      handle.dispose();
+    });
 
     const OnceOpened opened = OnceOpened(
       _chat,
