@@ -612,12 +612,13 @@ class MessageListState extends State<MessageList> {
     );
   }
 
-  /// Чи стоять два сусідні повідомлення однією групою: той самий автор, і між ними недовго.
+  /// Чи стоять два сусідні повідомлення однією групою: той самий автор, і між ними недовго. Свої —
+  /// від одного автора завжди: поки повідомлення в черзі, номера автора в нього ще немає.
   static bool _joins(Message before, Message after) =>
       !before.content.isService &&
       !after.content.isService &&
       before.out == after.out &&
-      before.authorId == after.authorId &&
+      (after.out || before.authorId == after.authorId) &&
       (after.date - before.date).abs() < _joinSeconds;
 }
 

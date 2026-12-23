@@ -364,6 +364,40 @@ void main() {
       expect(_layer, findsNothing);
     });
 
+    testWidgets('of your own fills the bubble in a group too', (
+      WidgetTester tester,
+    ) async {
+      Message photo(int id, String author) => Message(
+        id: id,
+        date: 1000000,
+        out: true,
+        author: author,
+        content: Content.photo,
+        media: _photoMedia,
+      );
+      final _Core core = await _open(tester, <Message>[photo(-1, '')]);
+      await _emit(
+        tester,
+        core,
+        const ChatChanged(
+          ChatInfo(
+            chat: _chat,
+            kind: ChatKind.group,
+            title: 'Група',
+            canWrite: true,
+          ),
+        ),
+      );
+      final double queued = tester.getSize(_at(-1)).height;
+      // Прийняте повідомлення ядро вже підписує іменем: у бульбашці його немає, то й місця не треба.
+      await _emit(
+        tester,
+        core,
+        MessagesChanged(_chat, <Message>[photo(40, 'Я')]),
+      );
+      expect(tester.getSize(_at(40)).height, lessThanOrEqualTo(queued));
+    });
+
     testWidgets('that is sent does not blink', (WidgetTester tester) async {
       final _Core core = await _open(tester, <Message>[
         _photo(-1, out: true, delivery: Delivery.pending),

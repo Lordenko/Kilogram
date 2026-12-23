@@ -9,8 +9,11 @@ import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/design/generated.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
+import 'package:kilogram/src/screens/chat_texts.dart';
 import 'package:kilogram/src/screens/chat_view.dart';
+import 'package:kilogram/src/screens/chats_view.dart';
 import 'package:kilogram/src/screens/message_list.dart';
+import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support.dart';
@@ -625,6 +628,24 @@ void main() {
       expect(core.take(), <String>['read 6']);
     });
 
+    testWidgets('a page over the chat takes the keyboard away from it', (
+      WidgetTester tester,
+    ) async {
+      await _open(
+        tester,
+        _history(HistoryPart.opened, _range(1, 5), start: true, end: true),
+      );
+      await tester.enterText(find.byType(TextField), 'draft');
+      await tester.pump();
+      expect(tester.testTextInput.hasAnyClients, isTrue);
+      await openPage(tester, _l10n, _l10n.securityOpen(0));
+      await tester.pump();
+      // Інакше набране на екрані «Безпека» пішло б у чат, якого не видно.
+      expect(tester.testTextInput.hasAnyClients, isFalse);
+      final BuildContext? focused = FocusManager.instance.primaryFocus?.context;
+      expect(focused?.findAncestorWidgetOfExactType<ChatsView>(), isNull);
+    });
+
     testWidgets('own and unsent messages are not read', (
       WidgetTester tester,
     ) async {
@@ -663,8 +684,12 @@ void main() {
           find.bySemanticsLabel(RegExp(RegExp.escape(_l10n.composerTo('Оля'))));
       expect(find.text(_l10n.composerTo('Оля')), findsOneWidget);
       expect(label(), findsOneWidget);
-      // Підказка зникає з першою літерою, а зчитувач екрана мусить казати й далі.
+      // Підказка зникає з першою літерою, а сказати, в який чат піде набране, треба й далі.
+      final Rect field = tester.getRect(find.byType(MessageField));
       await type(tester, 'hello');
+      expect(find.text(_l10n.composerTo('Оля')), findsOneWidget);
+      expect(find.text(_l10n.composerTo('Оля')).hitTestable(), findsOneWidget);
+      expect(tester.getRect(find.byType(MessageField)), field);
       expect(label(), findsOneWidget);
       handle.dispose();
       core.take();
@@ -1050,8 +1075,9 @@ void main() {
           said(3, 2, day + 61),
           // Той самий автор, але за чверть години.
           said(4, 2, day + 1000),
-          said(5, 0, day + 1001, out: true),
-          said(6, 0, day + 1002, out: true),
+          said(5, 9, day + 1001, out: true),
+          said(6, 9, day + 1002, out: true),
+          said(7, 0, day + 1003, out: true),
         ],
         start: true,
         end: true,
@@ -1063,10 +1089,49 @@ void main() {
         tester.getBottomLeft(find.textContaining('m${id - 1}')).dy;
     expect(between(2), lessThan(between(5)));
     expect(between(6), between(2));
+    // Поки повідомлення в черзі, номера автора в нього немає; прийняте його має.
+    expect(between(7), between(2));
     // Хвіст — в останнього з групи, ім'я — у першого.
     expect(byAppIcon(AppIcon.bubbleTail), findsNWidgets(4));
     expect(find.textContaining('Автор 1'), findsOneWidget);
     expect(find.textContaining('Автор 2'), findsNWidgets(2));
+  });
+
+  test('a day is a day of the calendar, also when the clock changes', () {
+    // Київ, Лондон, Нью-Йорк: переведення 08/03 і 29/03. У часовому поясі без нього тест нічого
+    // не доводить.
+    for (final (int month, int day) in <(int, int)>[(3, 8), (3, 29)]) {
+      final DateTime changed = DateTime(2026, month, day, 23, 59);
+      expect(daysBetween(changed, DateTime(2026, month, day + 1)), 1);
+      expect(daysBetween(changed, DateTime(2026, month, day + 7, 12)), 7);
+    }
+  });
+
+  testWidgets('a refused message is marked in the list too', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _show(tester);
+    ChatsChanged last(Delivery delivery) => ChatsChanged(
+      ChatList(
+        total: 1,
+        loading: false,
+        rows: <ChatRow>[
+          ChatRow(
+            chat: _chat,
+            kind: ChatKind.person,
+            title: 'Оля',
+            text: 'hi',
+            date: 1,
+            out: true,
+            delivery: delivery,
+          ),
+        ],
+      ),
+    );
+    await _emit(tester, core, last(Delivery.sent));
+    expect(find.textContaining(_l10n.messageFailed), findsNothing);
+    await _emit(tester, core, last(Delivery.failed));
+    expect(find.textContaining(_l10n.messageFailed), findsOneWidget);
   });
 
   group('a quote', () {

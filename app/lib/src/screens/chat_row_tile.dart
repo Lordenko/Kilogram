@@ -95,11 +95,7 @@ class _ChatRowTileState extends State<ChatRowTile> {
       return clockText(date);
     }
     final DateTime then = timeOf(date);
-    final int days = DateTime(
-      now.year,
-      now.month,
-      now.day,
-    ).difference(DateTime(then.year, then.month, then.day)).inDays;
+    final int days = daysBetween(then, now);
     return days > 0 && days < 7
         ? DateFormat.E(l10n.localeName).format(then)
         : dateText(date);
@@ -258,6 +254,12 @@ class _RowPieces extends Pieces {
       DesignNode.preview => Text.rich(
         TextSpan(
           children: <InlineSpan>[
+            // Іконки для цього немає, а без слова рядок скидався б на надіслане.
+            if (_hasState(row) && row.delivery == Delivery.failed)
+              TextSpan(
+                text: '${l10n.messageFailed} · ',
+                style: TextStyle(color: look.color(ColorRole.listDraft, tone)),
+              ),
             if (preview.who.isNotEmpty)
               TextSpan(
                 text: '${preview.who}: ',

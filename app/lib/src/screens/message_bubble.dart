@@ -221,7 +221,8 @@ class MessageBubble extends StatelessWidget {
     final Widget? reactions = reactionsOf(context, scene);
     final double x = look.metric(Metric.bubblePaddingX);
     final double y = look.metric(Metric.bubblePaddingY);
-    final bool named = inGroup && !joinedUp && message.author.isNotEmpty;
+    final bool named =
+        inGroup && !message.out && !joinedUp && message.author.isNotEmpty;
     final Reply? reply = message.reply;
     final bool headed = named || reply != null || forwarded != null;
     // Лише картинка: поля їй ні до чого.
@@ -232,7 +233,7 @@ class MessageBubble extends StatelessWidget {
       pieces: _BubblePieces(
         message: message,
         inGroup: inGroup,
-        author: named && !message.out
+        author: named
             ? _Author(id: message.authorId, name: message.author)
             : null,
         forwarded: forwarded,

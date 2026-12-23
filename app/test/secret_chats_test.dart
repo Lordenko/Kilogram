@@ -827,7 +827,14 @@ void main() {
         await _tap(tester, find.widgetWithText(MenuItemButton, action));
       }
 
-      await _tap(tester, _row(_secret));
+      // Рядок вищий за те, що лишилось від списку: торкнутись можна лише його верху.
+      await tester.ensureVisible(_row(_secret));
+      await tester.pump();
+      await tester.tapAt(
+        tester.getTopLeft(_row(_secret)) + const Offset(20, 10),
+      );
+      await tester.pump();
+      await tester.pump();
       await _emit(tester, core, _history(_secret));
       for (final SecretStage stage in SecretStage.values) {
         await _emit(tester, core, header(stage));

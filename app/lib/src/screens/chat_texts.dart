@@ -183,6 +183,14 @@ bool sameDay(int a, int b) {
       first.day == second.day;
 }
 
+/// Скільки днів календаря між датами. У UTC: за місцевим часом доба, коли переводять годинник, має
+/// 23 години, і вчорашнє стало б сьогоднішнім.
+int daysBetween(DateTime from, DateTime to) => DateTime.utc(
+  to.year,
+  to.month,
+  to.day,
+).difference(DateTime.utc(from.year, from.month, from.day)).inDays;
+
 /// Чи відкривали одноразове; порожнє — казати нічого. «Ще не відкрито» — лише про те, що дійшло.
 String onceText(AppLocalizations l10n, Message message) {
   final int at = message.seenAt;
