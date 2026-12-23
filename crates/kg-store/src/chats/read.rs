@@ -27,6 +27,8 @@ pub struct Named {
     pub kind: u8,
     /// Назва.
     pub title: String,
+    /// [`peer_flags`].
+    pub flags: u32,
 }
 
 /// Чат без повідомлень.
@@ -458,7 +460,7 @@ impl Chats<'_> {
         limit: usize,
     ) -> Result<Vec<Named>, StoreError> {
         let sql = format!(
-            "SELECT p.id, p.kind, p.title FROM tg_peer p
+            "SELECT p.id, p.kind, p.title, p.flags FROM tg_peer p
                  LEFT JOIN tg_dialog d ON d.space = p.space AND d.chat = p.id
              WHERE p.space = ?1 AND p.title <> ''
                  AND ((d.chat IS NOT NULL AND {}) OR p.flags & {} <> 0)
@@ -476,6 +478,7 @@ impl Chats<'_> {
                     chat: row.get(0)?,
                     kind: row.get(1)?,
                     title,
+                    flags: row.get(3)?,
                 });
                 if found.len() >= limit {
                     break;

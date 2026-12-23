@@ -197,7 +197,12 @@ class _SearchViewState extends State<SearchView> {
         ),
         final FoundChat chat => ChatRowTile(
           key: ValueKey<int>(chat.chat),
-          row: ChatRow(chat: chat.chat, kind: chat.kind, title: chat.title),
+          row: ChatRow(
+            chat: chat.chat,
+            kind: chat.kind,
+            title: chat.title,
+            more: ChatRowMore(trust: chat.trust),
+          ),
           about: chat.name.isEmpty ? null : '@${chat.name}',
           open: chats.open?.chat == chat.chat,
           focused: focused,

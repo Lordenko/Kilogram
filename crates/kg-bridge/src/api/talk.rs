@@ -422,6 +422,8 @@ pub struct FoundChatInfo {
     pub name: String,
     /// Свій: зі списку чатів чи контактів.
     pub known: bool,
+    /// Що про нього каже Telegram.
+    pub trust: TrustKind,
 }
 
 /// Те саме, що `kg_ipc::FoundMessage`.

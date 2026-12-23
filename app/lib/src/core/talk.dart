@@ -492,6 +492,7 @@ final class FoundChat {
     this.title = '',
     this.name = '',
     this.known = false,
+    this.trust = Trust.none,
   });
 
   final int chat;
@@ -503,6 +504,9 @@ final class FoundChat {
 
   /// Свій: зі списку чатів чи контактів.
   final bool known;
+
+  /// Що про нього каже Telegram.
+  final Trust trust;
 }
 
 /// Знайдене повідомлення.

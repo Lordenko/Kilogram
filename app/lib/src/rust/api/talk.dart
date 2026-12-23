@@ -679,12 +679,16 @@ class FoundChatInfo {
   /// Свій: зі списку чатів чи контактів.
   final bool known;
 
+  /// Що про нього каже Telegram.
+  final TrustKind trust;
+
   const FoundChatInfo({
     required this.chat,
     required this.kind,
     required this.title,
     required this.name,
     required this.known,
+    required this.trust,
   });
 
   @override
@@ -693,7 +697,8 @@ class FoundChatInfo {
       kind.hashCode ^
       title.hashCode ^
       name.hashCode ^
-      known.hashCode;
+      known.hashCode ^
+      trust.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -704,7 +709,8 @@ class FoundChatInfo {
           kind == other.kind &&
           title == other.title &&
           name == other.name &&
-          known == other.known;
+          known == other.known &&
+          trust == other.trust;
 }
 
 /// Те саме, що `kg_ipc::Found`: кожна наступна з тим самим номером додає до попередньої.

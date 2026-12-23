@@ -151,6 +151,10 @@ fn guards(server: &mut Server, session: &mut Stub) {
 
     session.say(&format!("card {LIAR}"));
     until(session, &format!("card {LIAR} false 0 Scam true "));
+    // У знайденому позначка — теж: чужий канал людина бачить уперше саме там.
+    session.say("search 1 0 0 Знайомий");
+    until(session, &format!("found-trust 1 {LIAR} Scam"));
+    session.say("search-stop");
 }
 
 fn ads(server: &mut Server, portal: &FakePortal, session: &mut Stub) {

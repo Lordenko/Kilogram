@@ -5532,12 +5532,14 @@ impl SseDecode for crate::api::talk::FoundChatInfo {
         let mut var_title = <String>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_known = <bool>::sse_decode(deserializer);
+        let mut var_trust = <crate::api::duty::TrustKind>::sse_decode(deserializer);
         return crate::api::talk::FoundChatInfo {
             chat: var_chat,
             kind: var_kind,
             title: var_title,
             name: var_name,
             known: var_known,
+            trust: var_trust,
         };
     }
 }
@@ -9573,6 +9575,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::talk::FoundChatInfo {
             self.title.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.known.into_into_dart().into_dart(),
+            self.trust.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -12050,6 +12053,7 @@ impl SseEncode for crate::api::talk::FoundChatInfo {
         <String>::sse_encode(self.title, serializer);
         <String>::sse_encode(self.name, serializer);
         <bool>::sse_encode(self.known, serializer);
+        <crate::api::duty::TrustKind>::sse_encode(self.trust, serializer);
     }
 }
 

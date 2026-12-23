@@ -315,6 +315,7 @@ void main() {
               title: 'title',
               name: 'name',
               known: true,
+              trust: duty.TrustKind.scam,
             ),
           ],
           messages: <rust.FoundMessageInfo>[
@@ -340,8 +341,8 @@ void main() {
     );
     final FoundChat chat = found.chats.single;
     expect(
-      (chat.chat, chat.kind, chat.title, chat.name, chat.known),
-      (3, ChatKind.channel, 'title', 'name', true),
+      (chat.chat, chat.kind, chat.title, chat.name, chat.known, chat.trust),
+      (3, ChatKind.channel, 'title', 'name', true, Trust.scam),
     );
     final FoundMessage message = found.messages.single;
     expect((message.chat, message.topic, message.id), (4, 5, 6));

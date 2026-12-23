@@ -229,6 +229,9 @@ fn found(told: &mut impl Write, found: &Found) -> io::Result<()> {
             "found-chat {n} {chat} {known} @{} {}",
             c.name, c.title
         )?;
+        if c.trust != kg_ipc::Trust::None {
+            writeln!(told, "found-trust {n} {chat} {:?}", c.trust)?;
+        }
     }
     for m in &found.messages {
         let (chat, topic, id) = (m.chat, m.topic, m.id);

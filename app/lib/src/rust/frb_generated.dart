@@ -5426,14 +5426,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FoundChatInfo dco_decode_found_chat_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return FoundChatInfo(
       chat: dco_decode_i_64(arr[0]),
       kind: dco_decode_chat_kind(arr[1]),
       title: dco_decode_String(arr[2]),
       name: dco_decode_String(arr[3]),
       known: dco_decode_bool(arr[4]),
+      trust: dco_decode_trust_kind(arr[5]),
     );
   }
 
@@ -8487,12 +8488,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_title = sse_decode_String(deserializer);
     var var_name = sse_decode_String(deserializer);
     var var_known = sse_decode_bool(deserializer);
+    var var_trust = sse_decode_trust_kind(deserializer);
     return FoundChatInfo(
       chat: var_chat,
       kind: var_kind,
       title: var_title,
       name: var_name,
       known: var_known,
+      trust: var_trust,
     );
   }
 
@@ -12324,6 +12327,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.title, serializer);
     sse_encode_String(self.name, serializer);
     sse_encode_bool(self.known, serializer);
+    sse_encode_trust_kind(self.trust, serializer);
   }
 
   @protected

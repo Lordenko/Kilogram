@@ -407,7 +407,12 @@ void main() {
                 title: 'Ann',
                 known: true,
               ),
-              FoundChat(chat: -50, kind: ChatKind.channel, title: 'Other'),
+              FoundChat(
+                chat: -50,
+                kind: ChatKind.channel,
+                title: 'Other',
+                trust: Trust.scam,
+              ),
             ],
           ),
         ),
@@ -433,6 +438,14 @@ void main() {
           .dy;
       expect(top('Ann'), lessThan(top('Paid')));
       expect(top('Paid'), lessThan(top('Other')));
+      // Чужий канал із позначкою — позначений ще до відкриття.
+      expect(
+        find.descendant(
+          of: find.widgetWithText(ChatRowTile, 'Other'),
+          matching: find.byType(TrustBadge),
+        ),
+        findsOneWidget,
+      );
       expect(
         find.textContaining('${_l10n.dutyAd} · Payer', findRichText: true),
         findsOneWidget,

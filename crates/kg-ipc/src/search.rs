@@ -5,6 +5,7 @@
 use crate::chats::{
     ChatKind, ChatRefusal, Content, LINE_MAX, many, put_count, read_content, write_content,
 };
+use crate::duty::{Trust, read_trust, write_trust};
 use crate::wire::{Reader, WireError, by_code, code, put_text};
 
 /// Найдовший запит, байтів.
@@ -72,6 +73,8 @@ pub struct FoundChat {
     pub name: String,
     /// Зі списку чатів чи контактів, а не зі всього Telegram.
     pub known: bool,
+    /// Що про нього каже Telegram.
+    pub trust: Trust,
 }
 
 /// Знайдене повідомлення.
@@ -210,6 +213,7 @@ impl FoundChat {
             title: r.string(LINE_MAX)?,
             name: r.string(LINE_MAX)?,
             known: r.bool()?,
+            trust: read_trust(r)?,
         })
     }
 
@@ -219,7 +223,7 @@ impl FoundChat {
         put_text(body, &self.title, LINE_MAX)?;
         put_text(body, &self.name, LINE_MAX)?;
         body.push(self.known.into());
-        Ok(())
+        write_trust(body, self.trust)
     }
 }
 
@@ -319,6 +323,7 @@ pub(crate) mod samples {
             title: "Хтось".into(),
             name: "someone".into(),
             known: false,
+            trust: Trust::Scam,
         };
         let message = FoundMessage {
             chat: -6,

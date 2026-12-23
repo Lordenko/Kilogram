@@ -401,6 +401,7 @@ Found _found(rust.FoundInfo found) => Found(
         title: chat.title,
         name: chat.name,
         known: chat.known,
+        trust: trustFrom(chat.trust),
       ),
   ],
   messages: <FoundMessage>[

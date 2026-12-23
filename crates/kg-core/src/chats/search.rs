@@ -12,7 +12,7 @@ use kg_ipc::{
 use kg_store::StoreError;
 use kg_store::chats::{Chats, Message, Peer, Room, Touched, message_flags, peer_flags};
 
-use super::{Answer, Book, content};
+use super::{Answer, Book, content, extra};
 use crate::net::{self, DutyWork, LAYER, Search, SearchWork, TalkWork, Work, line};
 use crate::secret::is_secret;
 
@@ -219,6 +219,7 @@ impl Book {
             title: chat.title,
             name: String::new(),
             known: true,
+            trust: extra::trust(chat.flags),
         });
         Ok(chats.collect())
     }
@@ -268,6 +269,8 @@ impl Book {
                     title: line(&peer.title),
                     name,
                     known: own,
+                    // Саме тут на чужий канал і натрапляють: позначка — ще до відкриття (F304).
+                    trust: extra::trust(peer.flags),
                 });
             }
         }
