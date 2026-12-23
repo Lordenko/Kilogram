@@ -31,6 +31,7 @@ mod chats;
 mod client;
 #[cfg(target_os = "linux")]
 mod designs;
+#[cfg(target_os = "linux")]
 mod films;
 #[allow(
     unsafe_code,

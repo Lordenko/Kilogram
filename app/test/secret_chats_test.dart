@@ -360,8 +360,8 @@ void main() {
       );
       await _tap(tester, find.byType(TextField));
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-      // Повз вкладення, якого тут немає, й історію — до меню в шапці.
-      for (int step = 0; step < 2; step++) {
+      // Повз вкладення й історію — до меню в шапці.
+      for (int step = 0; step < 3; step++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pump();
       }

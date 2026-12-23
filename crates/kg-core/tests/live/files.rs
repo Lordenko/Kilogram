@@ -507,10 +507,25 @@ fn secret(world: &mut World, core: &Core, mut session: Stub) -> Stub {
         assert_eq!(line, format!("picture Message {chat} {id} {len} {sum}"));
     };
 
+    // Запрошення — теж рядок історії, і вона приходить, коли захоче: лист — лише новіший за нього.
+    let mut last = 1;
+    let mut letter = |world: &mut World, session: &mut Stub, line: &str| {
+        let mut id = world.letter(session, line);
+        while id <= last {
+            id = next_message(session).0;
+        }
+        last = id;
+        id
+    };
+
     // Останній шматок — не цілий блок, і доповнення не мусить дійти до екрана.
     let photo = jpeg(8, 2 * 512 * 1024 + 77);
     let path = world.write("secret.jpg", &photo);
-    let id = world.letter(&mut session, &format!("whisper-file 0 photo:40x30 {path}"));
+    let id = letter(
+        world,
+        &mut session,
+        &format!("whisper-file 0 photo:40x30 {path}"),
+    );
     world.server.said();
     see(&mut session, id, &photo);
     assert_eq!(world.count("gave-sealed "), 3);
@@ -519,7 +534,7 @@ fn secret(world: &mut World, core: &Core, mut session: Stub) -> Stub {
 
     let bytes = content(9, MIB + 5);
     let path = world.write("таємний звіт.pdf", &bytes);
-    let id = world.letter(&mut session, &format!("whisper-file 0 file {path}"));
+    let id = letter(world, &mut session, &format!("whisper-file 0 file {path}"));
     let place = world.base.join("збережене.pdf");
     session.say(&format!("save {chat} {id}"));
     world.choose("SaveFile", place.to_str().unwrap());
@@ -529,7 +544,7 @@ fn secret(world: &mut World, core: &Core, mut session: Stub) -> Stub {
 
     // Файл із таймером не зберегти: інакше таймер нічого б не стирав.
     let path = world.write("на хвилинку.txt", &bytes);
-    let id = world.letter(&mut session, &format!("whisper-file 90 file {path}"));
+    let id = letter(world, &mut session, &format!("whisper-file 90 file {path}"));
     session.say(&format!("save {chat} {id}"));
     let moved = session.wait_for(&["moved "], LIMIT);
     assert_eq!(moved, format!("moved {chat} {id} Some(Forbidden)"));
