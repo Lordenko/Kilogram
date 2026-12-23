@@ -162,6 +162,8 @@ class _SecurityViewState extends State<SecurityView> {
           SecurityWarning.lockUnseen => l10n.warningLockUnseen,
           SecurityWarning.sleepUnheld => l10n.warningSleepUnheld,
           SecurityWarning.keepsOld => l10n.warningKeepsOld,
+          SecurityWarning.softErase => l10n.warningSoftErase,
+          SecurityWarning.secretsLost => l10n.warningSecretsLost,
         },
     if (widget.eraseAfterLost) l10n.warningEraseAfterLost,
   ];

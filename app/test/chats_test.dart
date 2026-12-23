@@ -887,7 +887,9 @@ void main() {
       await _choose(tester, _l10n.messageDelete);
       expect(core.take(), isEmpty);
       expect(find.text(_l10n.messageDeleteForAll), findsNothing);
-      await tester.tap(find.text(_l10n.actionCancel));
+      // Фокус — на «Скасувати»: випадковий Enter нічого не видаляє.
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
       expect(find.text(_l10n.messageDeleteConfirm), findsNothing);
 
@@ -1291,8 +1293,8 @@ void main() {
         end: true,
       ),
       info: _info(readOut: 2),
-      // Усі повідомлення разом із датою над ними.
-      size: const Size(1000, 760),
+      // Вище вікно: інакше рядок із датою вже за верхнім краєм.
+      size: const Size(1000, 800),
     );
     expect(find.text('22/12/2026'), findsOneWidget);
     expect(

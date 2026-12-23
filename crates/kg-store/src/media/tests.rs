@@ -14,8 +14,8 @@ const LANE: u8 = 4;
 /// Стільки ядер має раннер CI; більше впиралось би в ліміт заблокованої пам'яті (8 МіБ).
 const CRASH_WORKERS: usize = 4;
 
-fn arena() -> Arena {
-    Arena::new(256 * 1024).unwrap()
+pub(crate) fn arena() -> Arena {
+    crate::db::tests::arena_of(256 * 1024)
 }
 
 fn mk(byte: u8) -> [u8; 32] {
@@ -35,7 +35,7 @@ fn session(disk: &Disk, arena: &Arena) -> Session<Disk> {
     Session::new(Container::open(disk.clone(), &SEED, lane(LANE), arena, 16, rng).unwrap())
 }
 
-fn create(disk: &Disk, arena: &Arena) -> (Session<Disk>, VolumeId, Database) {
+pub(crate) fn create(disk: &Disk, arena: &Arena) -> (Session<Disk>, VolumeId, Database) {
     let s = session(disk, arena);
     s.allow_alloc().unwrap();
     let id = s.create_volume(&mk(1), &body(1)).unwrap();
@@ -47,7 +47,7 @@ fn create(disk: &Disk, arena: &Arena) -> (Session<Disk>, VolumeId, Database) {
     (s, id, db)
 }
 
-fn reopen(disk: &Disk, arena: &Arena) -> (Session<Disk>, Database) {
+pub(crate) fn reopen(disk: &Disk, arena: &Arena) -> (Session<Disk>, Database) {
     let s = session(disk, arena);
     let id = s.open_volume(&mk(1), &mut [0; KEYRING_BODY_LEN]).unwrap();
     let opening = s.open_database(id, &key(arena, 7), arena).unwrap();
@@ -55,18 +55,18 @@ fn reopen(disk: &Disk, arena: &Arena) -> (Session<Disk>, Database) {
     (s, opening.finish().unwrap())
 }
 
-fn lock(s: Session<Disk>, db: Database) {
+pub(crate) fn lock(s: Session<Disk>, db: Database) {
     db.close_for_lock().unwrap();
     s.close().unwrap();
 }
 
-fn bytes(seed: u64, len: usize) -> Vec<u8> {
+pub(crate) fn bytes(seed: u64, len: usize) -> Vec<u8> {
     let mut out = vec![0; len];
     Rng(seed).fill(&mut out).unwrap();
     out
 }
 
-fn upload(db: &Database, data: &[u8], arena: &Arena) -> Result<MediaId, StoreError> {
+pub(crate) fn upload(db: &Database, data: &[u8], arena: &Arena) -> Result<MediaId, StoreError> {
     let mut keys = body(1);
     let keys = KeyringBody::parse(&mut keys).unwrap();
     let mut up = db.create_media(data.len() as u64, &keys, &mut OsEntropy, arena)?;
@@ -97,7 +97,7 @@ fn rows(db: &Database) -> i64 {
 }
 
 /// Стирає видалене до кінця, як ядро, коли йому нема чого робити.
-fn erase(db: &Database) {
+pub(crate) fn erase(db: &Database) {
     while db.erase_step().unwrap() > 0 {}
 }
 
@@ -401,7 +401,7 @@ fn a_file_goes_with_its_last_message() {
     let disk = Disk::new(MIN_GROUPS);
     let (_s, _, mut db) = create(&disk, &arena);
     let new = [photo(1, 50), photo(2, 50), photo(3, 60)];
-    db.chats(1).apply(1, &new).unwrap();
+    db.chats(1, None).apply(1, &new).unwrap();
     let first = keep(&db, 50, 9000, 1, &arena);
     keep(&db, 50, 9000, 1, &arena);
     keep(&db, 60, 9000, 1, &arena);
@@ -411,20 +411,21 @@ fn a_file_goes_with_its_last_message() {
         download(&db, first, &arena).unwrap_err(),
         StoreError::NoMedia
     );
-    let here = |db: &mut Database, id| match db.chats(1).message(CHAT, id).unwrap().unwrap().file {
-        Some(Attached::There { file, here }) => (file.id, file.place[0], here),
-        _ => panic!("no file"),
-    };
+    let here =
+        |db: &mut Database, id| match db.chats(1, None).message(CHAT, id).unwrap().unwrap().file {
+            Some(Attached::There { file, here }) => (file.id, file.place[0], here),
+            _ => panic!("no file"),
+        };
     assert_eq!(here(&mut db, 1), (50, 1, true));
     let gone = |ids: &[i32]| Change::Deleted {
         channel: None,
         ids: ids.to_vec(),
     };
-    db.chats(1).apply(1, &[gone(&[1])]).unwrap();
+    db.chats(1, None).apply(1, &[gone(&[1])]).unwrap();
     sweep(&db);
     assert!(db.stored_file(1, 50, 2).unwrap().is_some());
     assert!(db.stored_file(2, 50, 2).unwrap().is_none());
-    db.chats(1).apply(1, &[gone(&[2])]).unwrap();
+    db.chats(1, None).apply(1, &[gone(&[2])]).unwrap();
     sweep(&db);
     assert!(db.stored_file(1, 50, 2).unwrap().is_none());
     assert_eq!(here(&mut db, 3), (60, 3, true));
@@ -444,14 +445,18 @@ fn a_sent_file_stays() {
     for (random, whole) in [(1, true), (2, false)] {
         let waiting = upload(&db, b"photo", &arena).unwrap();
         let out = outgoing(random, waiting, 5);
-        db.chats(1).enqueue(&out, 1).unwrap().unwrap();
+        db.chats(1, None).enqueue(&out, 1).unwrap().unwrap();
         let id = i32::try_from(random).unwrap();
         let sent = Change::Sent { random, id };
         let file = random + 50;
         if whole {
-            db.chats(1).apply(1, &[sent, photo(id, file)]).unwrap();
+            db.chats(1, None)
+                .apply(1, &[sent, photo(id, file)])
+                .unwrap();
         } else {
-            db.chats(1).apply(1, &[photo(id, file), sent]).unwrap();
+            db.chats(1, None)
+                .apply(1, &[photo(id, file), sent])
+                .unwrap();
         }
         sweep(&db);
         let stored = db.stored_file(1, file, 9).unwrap().unwrap();
@@ -460,16 +465,16 @@ fn a_sent_file_stays() {
     // Самого повідомлення ще немає, а файл уже не в черзі.
     let waiting = upload(&db, b"photo", &arena).unwrap();
     let out = outgoing(3, waiting, 5);
-    db.chats(1).enqueue(&out, 1).unwrap().unwrap();
+    db.chats(1, None).enqueue(&out, 1).unwrap().unwrap();
     let sent = Change::Sent { random: 3, id: 3 };
-    db.chats(1).apply(1, &[sent]).unwrap();
+    db.chats(1, None).apply(1, &[sent]).unwrap();
     sweep(&db);
-    let shown = db.chats(1).message(CHAT, 3).unwrap().unwrap();
+    let shown = db.chats(1, None).message(CHAT, 3).unwrap().unwrap();
     assert!(matches!(
         shown.file,
         Some(Attached::There { here: true, .. })
     ));
-    db.chats(1).apply(1, &[photo(3, 53)]).unwrap();
+    db.chats(1, None).apply(1, &[photo(3, 53)]).unwrap();
     sweep(&db);
     assert!(db.stored_file(1, 53, 9).unwrap().unwrap().media == waiting);
 }
@@ -481,14 +486,14 @@ fn space_is_taken_from_files_opened_long_ago() {
     let disk = Disk::new(MIN_GROUPS);
     let (s, _, mut db) = create(&disk, &arena);
     let new = [photo(1, 50), photo(2, 60), photo(3, 70)];
-    db.chats(1).apply(1, &new).unwrap();
+    db.chats(1, None).apply(1, &new).unwrap();
     let mut keys = body(1);
     let keys = KeyringBody::parse(&mut keys).unwrap();
     let waiting = upload(&db, b"waiting", &arena).unwrap();
     let out = outgoing(1, waiting, 7);
-    let (_, num) = db.chats(1).enqueue(&out, 5).unwrap().unwrap();
+    let (_, num) = db.chats(1, None).enqueue(&out, 5).unwrap().unwrap();
     let out = Outgoing { num, ..out };
-    assert!(num > 0 && db.chats(1).snapshot().unwrap().outbox == [out]);
+    assert!(num > 0 && db.chats(1, None).snapshot().unwrap().outbox == [out]);
     let third = s.free_blocks() as usize / 3 * 4096;
     keep(&db, 50, third, 1, &arena);
     keep(&db, 60, third, 2, &arena);
@@ -504,7 +509,7 @@ fn space_is_taken_from_files_opened_long_ago() {
     assert!(db.stored_file(1, 50, 9).unwrap().is_some());
     sweep(&db);
     assert_eq!(download(&db, waiting, &arena).unwrap(), b"waiting");
-    let shown = db.chats(1).outbox(CHAT).unwrap().pop().unwrap();
+    let shown = db.chats(1, None).outbox(CHAT).unwrap().pop().unwrap();
     assert!(shown.content == PHOTO && matches!(shown.file, Some(Attached::Queued(_))));
     assert_eq!(rows(&db), 3);
 }
@@ -743,7 +748,7 @@ fn power_loss_under_sqlite() {
             let (start, log) = (start.clone(), log.clone());
             let (fates, promised, kept) = (&fates, &promised, &kept);
             scope.spawn(move || {
-                let arena = Arena::new(256 * 1024).unwrap();
+                let arena = self::arena();
                 let mut crashes = Crashes::new(start, log);
                 for (at, &fate) in fates.iter().enumerate() {
                     if at % CRASH_WORKERS != worker {

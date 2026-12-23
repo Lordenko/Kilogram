@@ -11,7 +11,7 @@ use kg_crypto::{
 };
 use kg_platform::{HardwareKeyError, PepperKind};
 use kg_secmem::{Arena, SecretArray};
-use kg_store::{Container, ContainerError, Opening, Session, StoreError, VolumeId};
+use kg_store::{Container, ContainerError, Opening, Session, Slit, StoreError, VolumeId};
 
 use crate::throttle::Throttle;
 use crate::unlocked::Profile;
@@ -19,8 +19,12 @@ use crate::{Found, Host, HostError, NewPassword, Password, SmallFile, Unlocked, 
 
 use self::profiles::finish_erasure;
 pub use self::profiles::{Erased, ServerActions};
+pub use self::secrets::SecretKeys;
+pub(crate) use self::secrets::Secrets;
 
+mod inbox;
 mod profiles;
+mod secrets;
 
 /// Розміри контейнера на вибір, ГіБ; 1 — лише Android (рішення власника 15/12/2026).
 pub const GIB_LEVELS: [u32; 6] = [1, 2, 4, 8, 16, 32];
@@ -56,7 +60,7 @@ fn fits(gib: &u32, free: u64) -> bool {
 }
 
 /// Сховище на диску й усе, що про нього відомо без пароля.
-pub struct Vault<H> {
+pub struct Vault<H: Host> {
     host: H,
     arena: Arena,
     rng: Box<dyn Entropy + Send>,
@@ -67,9 +71,12 @@ pub struct Vault<H> {
     unseen_failures: u32,
     /// Живе, доки відкрито профіль.
     open: Weak<()>,
+    /// Скринька заблокованого профілю. Будь-що, що відкриває чи стирає сховище, спершу забирає
+    /// її: далі на тих самих блоках може лежати вже чуже.
+    slit: Option<Slit<H::Device>>,
 }
 
-impl<H> fmt::Debug for Vault<H> {
+impl<H: Host> fmt::Debug for Vault<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Vault(..)")
     }
@@ -153,6 +160,7 @@ impl<H: Host> Vault<H> {
             unread,
             unseen_failures: 0,
             open: Weak::new(),
+            slit: None,
         };
         // Після перезавантаження затримка починається від цієї миті, а не від наступного запуску.
         if vault.throttle.has_failures() && !vault.throttle.lost() {
@@ -232,9 +240,10 @@ impl<H: Host> Vault<H> {
         let (mk, keyring, volume) = self.new_volume(&session, |_| Ok(()))?;
         let slot = SlotIndex::all().next().ok_or(VaultError::Damaged)?;
         let known_slots = SlotMask::EMPTY.with(slot);
-        let unlocked = self.open_profile(
+        let mut unlocked = self.open_profile(
             session,
             Parts {
+                place: *prefix.salt(),
                 volume,
                 keyring,
                 mk,
@@ -264,6 +273,8 @@ impl<H: Host> Vault<H> {
         self.host.replace_attempts(&self.throttle.encode())?;
         self.unread = false;
         self.host.replace_header(&header)?;
+        // Після заголовка: місце в чипі, зайняте обірваною спробою, прибрати було б нікому.
+        self.open_ring(&mut unlocked);
         Ok(unlocked)
     }
 
@@ -388,9 +399,11 @@ impl<H: Host> Vault<H> {
         let mut keyring = self.arena.array::<KEYRING_BODY_LEN>()?;
         let volume = session.open_volume(mk.expose(), keyring.expose_mut())?;
         finish_erasure(&session, volume, &mut keyring, slot)?;
-        self.open_profile(
+        let place = *read_prefix(&self.header()?)?.salt();
+        let mut unlocked = self.open_profile(
             session,
             Parts {
+                place,
                 volume,
                 keyring,
                 mk,
@@ -399,7 +412,9 @@ impl<H: Host> Vault<H> {
                 cont_seed,
                 new: false,
             },
-        )
+        )?;
+        self.open_ring(&mut unlocked);
+        Ok(unlocked)
     }
 
     /// Змінює пароль відкритого профілю. MK лишається тим самим — слот лише запечатується
@@ -547,7 +562,8 @@ impl<H: Host> Vault<H> {
     }
 
     /// Дві сесії на одному контейнері мають окремі карти вільного й затерли б блоки одна одної.
-    fn must_be_closed(&self) -> Result<(), VaultError> {
+    fn must_be_closed(&mut self) -> Result<(), VaultError> {
+        self.slit = None;
         if self.open.strong_count() == 0 {
             Ok(())
         } else {
@@ -678,6 +694,7 @@ impl<H: Host> Vault<H> {
         let alive = Arc::new(());
         self.open = Arc::downgrade(&alive);
         Ok(Unlocked {
+            secrets: Secrets::closed(parts.place),
             own: Profile {
                 db,
                 volume: parts.volume,
@@ -765,6 +782,8 @@ fn load_attempts<H: Host>(host: &H) -> (Throttle, bool) {
 
 /// Профіль до відкриття бази.
 struct Parts {
+    /// `hdr_salt`: з неї — місце в чипі.
+    place: [u8; 32],
     volume: VolumeId,
     keyring: SecretArray<KEYRING_BODY_LEN>,
     mk: SecretArray<32>,

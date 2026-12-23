@@ -13,7 +13,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use kg_crypto::{Anchors, Extent, KEYRING_BODY_LEN};
+use kg_crypto::{Anchors, BLOCK_LEN, Extent, KEYRING_BODY_LEN};
 use kg_secmem::{Arena, SecretArray};
 use kg_vfs::{Backend, Fault, File, Mount};
 
@@ -205,6 +205,13 @@ pub(crate) trait MediaSpace: Send + Sync {
     fn barrier(&self) -> Result<(), StoreError>;
     fn erase(&self, extents: &[Extent]) -> Result<(), StoreError>;
     fn release(&self, extents: &[Extent]) -> Result<(), StoreError>;
+    fn numbers(&self, extents: &[Extent]) -> Result<Vec<u64>, StoreError>;
+    fn read_sealed(
+        &self,
+        extents: &[Extent],
+        page: u32,
+        out: &mut [u8; BLOCK_LEN],
+    ) -> Result<u64, StoreError>;
 }
 
 /// Том сесії очима SQLite й медіа.
@@ -278,6 +285,17 @@ impl<D: Device + Send> MediaSpace for Volume<D> {
     }
     fn release(&self, extents: &[Extent]) -> Result<(), StoreError> {
         self.shared.with(|c| c.release(extents))
+    }
+    fn numbers(&self, extents: &[Extent]) -> Result<Vec<u64>, StoreError> {
+        self.shared.with(|c| c.numbers(extents))
+    }
+    fn read_sealed(
+        &self,
+        extents: &[Extent],
+        page: u32,
+        out: &mut [u8; BLOCK_LEN],
+    ) -> Result<u64, StoreError> {
+        self.shared.with(|c| c.read_sealed(extents, page, out))
     }
 }
 

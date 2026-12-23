@@ -67,6 +67,16 @@ version = "0.7.2"
 criteria = "safe-to-deploy"
 notes = "Простота незнайомого dh_prime (форк grammers); без unsafe, вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
+[[exemptions.curve25519-dalek]]
+version = "5.1.0"
+criteria = "safe-to-deploy"
+notes = "X25519 для HPKE скриньки (kg-crypto): лише MontgomeryPoint::mul_clamped, serial-арифметика; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
+
+[[exemptions.curve25519-dalek-derive]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "Proc-macro векторного бекенду curve25519-dalek на x86_64; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
+
 [[exemptions.dart-sys]]
 version = "4.1.5"
 criteria = "safe-to-deploy"
@@ -76,11 +86,6 @@ notes = "Прив'язки Dart DL API; build.rs збирає один файл 
 version = "0.3.1"
 criteria = "safe-to-deploy"
 notes = "Макрос, лише під час збірки. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
-
-[[exemptions.fdeflate]]
-version = "0.3.7"
-criteria = "safe-to-deploy"
-notes = "Розпаковування для png: forbid(unsafe_code), одна залежність — уже аудитований simd-adler32; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.flutter_rust_bridge]]
 version = "2.13.0"

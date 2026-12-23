@@ -63,6 +63,7 @@ grammers-session = { path = "../../third_party/grammers/grammers-session" }
 grammers-tl-types = { path = "../../third_party/grammers/grammers-tl-types" }
 kg-calls = { path = "../kg-calls" }
 kg-crypto = { path = "../kg-crypto" }
+kg-e2e = { path = "../kg-e2e" }
 kg-ipc = { path = "../kg-ipc" }
 kg-platform = { path = "../kg-platform" }
 kg-secmem = { path = "../kg-secmem" }

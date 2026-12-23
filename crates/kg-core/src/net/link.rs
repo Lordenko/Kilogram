@@ -454,8 +454,6 @@ mod tests {
 /// `cargo test -p kg-core --lib live_ -- --ignored`.
 #[cfg(test)]
 mod live {
-    use kg_secmem::Arena;
-
     use super::*;
     use crate::mailbox::mailbox;
     use crate::net::keys::{HASTY, Reserve, Times};
@@ -474,7 +472,7 @@ mod live {
         static TIMES: Times = Times { first: 0, ..HASTY };
         let (news, _inbox) = mailbox().unwrap();
         let context = Context {
-            arena: Arena::new(16 * 1024).unwrap(),
+            arena: crate::test_arena(16 * 1024),
             news,
             api: None,
             times: &TIMES,

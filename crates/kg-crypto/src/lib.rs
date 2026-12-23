@@ -25,11 +25,14 @@
 
 mod aead;
 mod attempts;
+mod cell;
 mod container;
 mod entropy;
 mod error;
 mod header;
 mod hkdf;
+mod hpke;
+mod inbox;
 mod kdf;
 mod keyring;
 mod media;
@@ -40,6 +43,7 @@ mod stack;
 mod testutil;
 
 pub use attempts::{ATTEMPTS_LEN, Attempts};
+pub use cell::{CELL_EXTRA, chip_auth, open_cell, ring_kek, seal_cell};
 pub use container::{
     AnchorCopy, Anchors, BLOCK_LEN, BLOCK_PAYLOAD_LEN, BlockClass, DW_MAX_ENTRIES, DW_NONCE_LEN,
     DwEntry, DwManifest, Extent, GROUP_BLOCKS, GROUP_LEN, GROUPS_PER_GIB, Lane, MAX_GROUPS,
@@ -56,6 +60,8 @@ pub use header::{
     new_header, open_slots, parse_record, randomize_slot, read_prefix, seal_slot,
     write_duress_record, write_profile_record,
 };
+pub use hpke::{ENC_LEN, HPKE_TAG_LEN, Sealed, hpke_open, hpke_public, hpke_seal};
+pub use inbox::{INBOX_PLAIN_LEN, InboxSeal, inbox_keys, inbox_plain, open_inbox, seal_inbox};
 pub use kdf::{
     ANDROID_TARGET, Argon2Params, CalibrationTarget, DESKTOP_TARGET, MAX_M_KIB, MAX_P,
     MAX_PASSWORD_LEN, MAX_T, MAX_WORK, MIN_M_KIB, MIN_M_KIB_ONE_PASS, SALT_LEN, calibrate,
@@ -101,4 +107,12 @@ pub mod label {
     pub const CONT_ANCHOR: &[u8] = b"kg/cont-anchor/v1";
     /// Ключ блоків контейнера з MK; за міткою — клас блока, один байт.
     pub const CONT_BLOCK: &[u8] = b"kg/cont-block/v1";
+    /// `info` HPKE записів вхідної скриньки.
+    pub const INBOX: &[u8] = b"kg/inbox/v1";
+    /// Ключ зовнішнього шару блока скриньки з її секрету.
+    pub const INBOX_OUTER: &[u8] = b"kg/inbox-outer/v1";
+    /// KEK кільця ключів секретних чатів; за міткою — частина з чипа, 32 Б.
+    pub const RING: &[u8] = b"kg/ring/v1";
+    /// Пароль до комірок чипа з `cont_seed`.
+    pub const CHIP_AUTH: &[u8] = b"kg/chip-auth/v1";
 }

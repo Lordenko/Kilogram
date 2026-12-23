@@ -929,7 +929,10 @@ void main() {
     });
 
     testWidgets('one-time is only for a person', (WidgetTester tester) async {
-      for (final ChatKind kind in ChatKind.values) {
+      // У секретному чаті скріпки немає зовсім (secret_chats_test.dart).
+      for (final ChatKind kind in ChatKind.values.where(
+        (ChatKind kind) => kind != ChatKind.secret,
+      )) {
         final _Core core = await picked(tester, kind: kind);
         await preview(tester, core);
         expect(chip(_l10n.contentPhoto), findsOneWidget);

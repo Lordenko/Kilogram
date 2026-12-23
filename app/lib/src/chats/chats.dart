@@ -44,6 +44,16 @@ class Chats extends ChangeNotifier {
           once.gone(event.chat, event.ids);
         }
         open?.apply(event);
+        if (open?.isLeft ?? false) {
+          closeChat();
+        }
+      case SecretReady():
+        // Поки сервер відповідав, людина могла піти в інший чат: звідти її не забираємо.
+        if (open case final OpenChat from when from.chat == event.from) {
+          openChat(
+            ChatRow(chat: event.chat, kind: ChatKind.secret, title: from.title),
+          );
+        }
       case OnceEvent():
         once.apply(event);
       case PickEvent():
@@ -142,6 +152,19 @@ class OpenChat extends ChangeNotifier {
   /// Фото, розгорнуте на все вікно.
   Message? viewed;
 
+  /// Просили почати секретний чат, відповіді ще немає.
+  bool starting = false;
+
+  /// Запрошення прийнято тут, а ядро ще не відповіло.
+  bool accepting = false;
+
+  /// Просили закрити так, що чату може не стати.
+  bool _leaving = false;
+
+  /// Чату, з якого людина йшла сама, вже немає: лишатись у ньому нема чого.
+  bool isLeft = false;
+  bool _showsKey = false;
+
   /// Файли повідомлень у дорозі.
   final Map<int, FileMoving> _moving = <int, FileMoving>{};
 
@@ -166,7 +189,13 @@ class OpenChat extends ChangeNotifier {
   int get chat => _row.chat;
   ChatKind get kind => info?.kind ?? _row.kind;
   String get title => info?.title ?? _row.title;
-  bool get canWrite => info?.canWrite ?? false;
+  SecretInfo? get secret => info?.secret;
+  bool get canWrite =>
+      (info?.canWrite ?? false) &&
+      (secret == null || secret!.stage == SecretStage.open);
+
+  /// Ключ шифрування розгорнуто на все вікно.
+  bool get showsKey => _showsKey && (secret?.hasPrint ?? false);
 
   void apply(OneChatEvent event) {
     // Попередній чат ще може договорювати.
@@ -176,6 +205,10 @@ class OpenChat extends ChangeNotifier {
     switch (event) {
       case ChatChanged():
         info = event.info;
+        accepting = false;
+        if (secret?.stage == SecretStage.closed) {
+          _leaving = false;
+        }
       case HistoryLoaded(:final History history):
         if (history.part != HistoryPart.opened) {
           beforeChange?.call();
@@ -208,6 +241,13 @@ class OpenChat extends ChangeNotifier {
           _core.openChat(chat);
         }
       case ChatRefused():
+        starting = false;
+        accepting = false;
+        if (_leaving && event.reason == ChatRefusal.gone) {
+          isLeft = true;
+          return;
+        }
+        _leaving = false;
         forgetRefusal();
         refusal = event;
         _askLater(event.wait > _askPause ? event.wait : _askPause);
@@ -312,6 +352,49 @@ class OpenChat extends ChangeNotifier {
       pictures.close();
       notifyListeners();
     }
+  }
+
+  /// Запросити цю людину в секретний чат.
+  void startSecret() {
+    forgetRefusal();
+    starting = true;
+    _core.startSecret(chat);
+    notifyListeners();
+  }
+
+  void acceptSecret() {
+    forgetRefusal();
+    accepting = true;
+    _core.acceptSecret(chat);
+    notifyListeners();
+  }
+
+  /// Закрити секретний чат, відхилити запрошення чи прибрати історію вже закритого.
+  void closeSecret({bool forget = false, bool forAll = false}) {
+    forgetRefusal();
+    // Чату, який ще не почався, після цього немає і без [forget].
+    _leaving =
+        forget ||
+        secret?.stage == SecretStage.waiting ||
+        secret?.stage == SecretStage.invited;
+    _core.closeSecret(chat, forget: forget, forAll: forAll);
+  }
+
+  void setSecretTimer(int seconds) {
+    forgetRefusal();
+    if (seconds != secret?.timer) {
+      _core.setSecretTimer(chat, seconds);
+    }
+  }
+
+  void showKey() {
+    _showsKey = true;
+    notifyListeners();
+  }
+
+  void closeKey() {
+    _showsKey = false;
+    notifyListeners();
   }
 
   /// Що робить натиск на медіа [message].

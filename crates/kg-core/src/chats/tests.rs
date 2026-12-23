@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use kg_crypto::{GROUPS_PER_GIB, KEYRING_BODY_LEN, KeyringBody, Lane, OsEntropy, container_len};
 use kg_secmem::Arena;
 use kg_store::chats::{Dialog, Message as Row, Peer, SyncState};
-use kg_store::{Container, Database, Device, DeviceError, Session};
+use kg_store::{Container, Database, Device, DeviceError, Ring, Session};
 
 use super::*;
+
+mod secret;
 
 const PERSON: i64 = 5;
 const GROUP: i64 = -6;
@@ -62,17 +64,23 @@ impl Device for Sparse {
     }
 }
 
-/// Тести йдуть паралельно, а заблокованої пам'яті на процес — 8 МіБ.
 const ARENA: usize = 128 * 1024;
+
+fn arena() -> Arena {
+    crate::test_arena(ARENA)
+}
 
 struct Base {
     db: Database,
+    /// Кільце секретних чатів, якщо воно тут потрібне.
+    ring: Option<Ring>,
+    arena: Arena,
     book: Book,
     random: i64,
 }
 
 fn base() -> Base {
-    let arena = Arena::new(ARENA).unwrap();
+    let arena = arena();
     let disk = Sparse {
         len: container_len(GROUPS_PER_GIB).unwrap(),
         ..Sparse::default()
@@ -93,7 +101,9 @@ fn base() -> Base {
         .unwrap();
     let mut base = Base {
         db,
-        book: Book::default(),
+        ring: None,
+        book: Book::new(arena.clone()),
+        arena,
         random: 0,
     };
     base.apply(vec![
@@ -113,7 +123,7 @@ fn base() -> Base {
 impl Base {
     fn apply(&mut self, changes: Vec<Change>) -> Answer {
         self.book
-            .apply(&mut self.db.chats(1), &changes, NOW)
+            .apply(&mut self.db.chats(1, self.ring.as_ref()), &changes, NOW)
             .unwrap()
     }
 
@@ -121,8 +131,17 @@ impl Base {
         self.random += 1;
         let random = self.random;
         self.book
-            .ask(&mut self.db.chats(1), ask, Mark { now: NOW, random })
+            .ask(
+                &mut self.db.chats(1, self.ring.as_ref()),
+                ask,
+                Mark { now: NOW, random },
+            )
             .unwrap()
+    }
+
+    fn unanswered(&mut self) -> Vec<Work> {
+        self.book
+            .unanswered(&mut self.db.chats(1, self.ring.as_ref()), &[], NOW)
     }
 
     /// Чат із повідомленнями `ids`, між якими немає пропусків.
@@ -748,7 +767,7 @@ fn a_forgotten_history_is_asked_again() {
         }
     );
     // Нова синхронізація про цю сторінку не знає.
-    assert!(base.book.unanswered() == [Work::Page(asked_page(&answer))]);
+    assert!(base.unanswered() == [Work::Page(asked_page(&answer))]);
     let page = asked_page(&answer);
     let wait = 30;
     let told = Told::NoPage {
@@ -758,7 +777,7 @@ fn a_forgotten_history_is_asked_again() {
     };
     let answer = base.book.told(vec![told, told]);
     assert_eq!(answer.tell.len(), 1);
-    assert!(base.book.unanswered().is_empty());
+    assert!(base.unanswered().is_empty());
 }
 
 #[test]
@@ -769,7 +788,7 @@ fn an_expired_message_disappears_from_the_screen() {
     let mut short = row(PERSON, 4);
     short.expires = Some(NOW + 5);
     base.apply(vec![Change::New(short)]);
-    let mut expire = |now| base.book.expire(&mut base.db.chats(1), now).unwrap();
+    let mut expire = |now| base.book.expire(&mut base.db.chats(1, None), now).unwrap();
     let (answer, next) = expire(NOW);
     assert!(answer.tell.is_empty() && next == Some(NOW + 5));
     let (answer, next) = expire(NOW + 5);
@@ -892,7 +911,7 @@ fn both_sides_are_asked_and_answered_together() {
     };
     let older = asked_page(&base.ask(ask(40, false)));
     let newer = asked_page(&base.ask(ask(60, true)));
-    assert!(base.book.unanswered() == [Work::Page(older), Work::Page(newer)]);
+    assert!(base.unanswered() == [Work::Page(older), Work::Page(newer)]);
     let answer = base.apply(vec![page(PERSON, 0, 40, 30..40)]);
     let shown = history(&answer);
     assert!(shown.part == Part::Older && shown.start && shown.messages.len() == 10);
@@ -900,7 +919,7 @@ fn both_sides_are_asked_and_answered_together() {
     let shown = history(&answer);
     assert!(shown.part == Part::Newer && shown.end);
     assert_eq!(ids(&shown.messages), (61..91).collect::<Vec<i64>>());
-    assert!(base.book.unanswered().is_empty());
+    assert!(base.unanswered().is_empty());
 }
 
 /// Чат показано до кінця, а нове повідомлення прийшло з пропуском перед ним.
@@ -922,7 +941,7 @@ fn a_page_nobody_asked_for_is_not_given_up() {
     // UI про неї не знає: казати йому нічого, а сторінка чекає далі.
     let answer = base.book.told(refuse(ChatRefusal::TooMany, 30));
     assert!(answer.tell.is_empty() && answer.works == [Work::Page(page)]);
-    assert!(base.book.unanswered() == [Work::Page(page)]);
+    assert!(base.unanswered() == [Work::Page(page)]);
     // Без терміну — не по колу: ні від сервера, ні від повної черги.
     let answer = base.book.told(refuse(ChatRefusal::TooMany, 0));
     assert!(answer.tell.is_empty() && answer.works.is_empty());
@@ -1040,7 +1059,7 @@ fn a_page_does_not_push_out_the_opening_of_a_chat() {
         });
         assert!(answer.tell.is_empty() && answer.works.is_empty());
     }
-    assert!(base.book.unanswered() == [Work::Page(first)]);
+    assert!(base.unanswered() == [Work::Page(first)]);
     let answer = base.apply(vec![page(PERSON, 0, 91, 60..91)]);
     let shown = history(&answer);
     assert!(shown.part == Part::Opened && shown.end && shown.messages.len() == 31);

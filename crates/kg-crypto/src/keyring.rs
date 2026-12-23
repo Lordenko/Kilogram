@@ -49,7 +49,7 @@ impl KeyKind {
     /// `K_auth` акаунта; id — локальний номер акаунта, який дає `kg-vault`, і ніколи не ID
     /// Telegram: той не влазить в u32 і відкрито пов'язав би файл з акаунтом.
     pub const AUTH: Self = Self(3);
-    /// `sk_inbox` скриньки акаунта; id — як у [`KeyKind::AUTH`].
+    /// Не вживається: `sk_inbox` лежить під кільцем, щоб його стирав чип. Код лишається зайнятим.
     pub const INBOX: Self = Self(4);
     /// `K_prefs` — налаштування.
     pub const PREFS: Self = Self(5);
@@ -64,6 +64,8 @@ impl KeyKind {
     /// Якорі основного профілю ([`crate::Anchors::encode`]) у keyring резервного: що затерти,
     /// коли спрацює примус. Він же — позначка, що стирання не довершено (`AUDIT.md` D38).
     pub const MAIN_ANCHORS: Self = Self(10);
+    /// Корінь кільця ключів секретних чатів ([`crate::ring_kek`]).
+    pub const RING: Self = Self(11);
 
     /// Вид за кодом; 0 — порожній запис, а не вид.
     #[must_use]
@@ -559,9 +561,11 @@ mod tests {
             KeyKind::RESERVE_MK,
             KeyKind::RESERVE_CONT_SEED,
             KeyKind::DESIGNS,
+            KeyKind::MAIN_ANCHORS,
+            KeyKind::RING,
         ]
         .map(KeyKind::code);
-        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
         assert_eq!(KeyKind::new(0), None);
         assert_eq!(
             (KEYRING_LEN, KEYRING_BODY_LEN, KEYRING_CAPACITY, ENTRY_LEN),

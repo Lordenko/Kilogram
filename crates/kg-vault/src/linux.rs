@@ -3,8 +3,8 @@
 use std::fmt;
 
 use kg_crypto::{Entropy, HEADER_LEN, OsEntropy};
-use kg_platform::{BootTime, HardwareKey, NoHardwareKey};
-use kg_platform_linux::{DataDir, DataDirError, Replaced, boot_time, hardware_key};
+use kg_platform::{BootTime, HardwareCells, HardwareKey, NoHardwareCells, NoHardwareKey};
+use kg_platform_linux::{DataDir, DataDirError, Replaced, TpmCells, boot_time, hardware_key};
 use kg_store::{FileDevice, StoreError};
 
 use crate::{Host, HostError, SmallFile, VaultError};
@@ -13,6 +13,7 @@ use crate::{Host, HostError, SmallFile, VaultError};
 pub struct LinuxHost {
     dir: DataDir,
     hardware_key: NoHardwareKey,
+    chip: bool,
 }
 
 impl fmt::Debug for LinuxHost {
@@ -28,6 +29,17 @@ impl LinuxHost {
         Self {
             dir,
             hardware_key: hardware_key(),
+            chip: true,
+        }
+    }
+
+    /// Те саме, але чипа не чіпати: для сховищ, які видалять руками. Місце в чипі лишилось би
+    /// зайнятим, а на справжнє сховище його б уже не вистачило (`AUDIT.md` P18).
+    #[must_use]
+    pub fn without_chip(dir: DataDir) -> Self {
+        Self {
+            chip: false,
+            ..Self::new(dir)
         }
     }
 
@@ -61,6 +73,14 @@ impl Host for LinuxHost {
 
     fn hardware_key(&self) -> &dyn HardwareKey {
         &self.hardware_key
+    }
+
+    fn cells(&self) -> &dyn HardwareCells {
+        if self.chip {
+            &TpmCells
+        } else {
+            &NoHardwareCells
+        }
     }
 
     fn boot_time(&self) -> Option<BootTime> {

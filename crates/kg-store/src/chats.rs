@@ -18,13 +18,20 @@ use rusqlite::{Connection, OptionalExtension, Row as SqlRow, Transaction, params
 use crate::db::Database;
 use crate::error::StoreError;
 use crate::media::MediaId;
+use crate::ring::Ring;
 
 mod files;
 mod read;
+pub(crate) mod secret;
 mod write;
 
 pub use files::Stored;
 pub use read::{Attached, ChatRow, Header, Quoted, Shown, Stretch, Unread};
+pub(crate) use secret::MIGRATION_5;
+pub use secret::{
+    Hand, SecretChat, SecretMessage, SecretNews, SecretPacket, SecretState, Secrets, Timers,
+    secret_id, secret_number,
+};
 
 /// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять
 /// завантажувати історію знову. Меж на довжину тексту тут немає: провал перевірки на даних
@@ -172,6 +179,12 @@ pub mod message_flags {
     pub const ONE_TIME: u32 = 1 << 4;
     /// Одноразове, якого ще не відкривали.
     pub const OPENABLE: u32 = 1 << 5;
+    /// Своє, ще не прийняте сервером. Лише в секретних чатах: решта чекає в черзі.
+    pub const PENDING: u32 = 1 << 6;
+    /// Уже не дійде: чат закрито раніше.
+    pub const FAILED: u32 = 1 << 7;
+    /// Вміст запечатано, а кільця не відкрито. У базу не пишеться.
+    pub const SEALED: u32 = 1 << 8;
 }
 
 /// Де ми в потоці оновлень скриньки акаунта.
@@ -425,6 +438,8 @@ pub enum Change {
         /// Його число.
         random: i64,
     },
+    /// Новина секретних чатів: [`Chats::apply_with`].
+    Secret(SecretNews),
 }
 
 /// Що змінилось: за цим ядро оновлює показане.
@@ -469,6 +484,7 @@ pub struct Snapshot {
 pub struct Chats<'a> {
     conn: &'a mut Connection,
     space: i64,
+    ring: Option<&'a Ring>,
 }
 
 impl std::fmt::Debug for Chats<'_> {
@@ -477,7 +493,13 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 14] = [
+    "tg_inbox",
+    "tg_packet",
+    "tg_early",
+    "tg_secret",
+    "tg_goodbye",
+    "tg_group",
     "tg_opened",
     "tg_file",
     "tg_sync",
@@ -489,11 +511,13 @@ const TABLES: [&str; 8] = [
 ];
 
 impl Database {
-    /// Чати акаунта з простором `space`.
-    pub fn chats(&mut self, space: u32) -> Chats<'_> {
+    /// Чати акаунта з простором `space`. `ring` — кільце ключів секретних чатів: без нього вони є в
+    /// списку, але прочитати їх не можна.
+    pub fn chats<'a>(&'a mut self, space: u32, ring: Option<&'a Ring>) -> Chats<'a> {
         Chats {
             conn: &mut self.conn,
             space: space.into(),
+            ring,
         }
     }
 
@@ -519,20 +543,13 @@ impl Database {
     /// # Errors
     /// Помилка SQLite; журнал не злився — [`StoreError::Unexpected`].
     pub fn erase_chats(&mut self, space: u32) -> Result<(), StoreError> {
+        self.drop_inbox(space)?;
         let tx = self.conn.transaction()?;
         for table in TABLES {
             tx.execute(&format!("DELETE FROM {table} WHERE space = ?1"), [space])?;
         }
         tx.commit()?;
-        let (busy, log): (i64, i64) =
-            self.conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?;
-        if busy != 0 || log != 0 {
-            return Err(StoreError::Unexpected);
-        }
-        Ok(())
+        self.truncate_wal()
     }
 }
 

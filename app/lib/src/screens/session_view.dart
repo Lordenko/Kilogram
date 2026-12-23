@@ -124,6 +124,9 @@ class _SessionViewState extends State<SessionView> {
     final int warnings =
         widget.warnings.length + (widget.screen.eraseAfterLost ? 1 : 0);
     final Chats? chats = widget.chats;
+    final bool secretsLost = widget.warnings.contains(
+      SecurityWarning.secretsLost,
+    );
     final Widget? over = _security
         ? SecurityView(
             lock: widget.lock,
@@ -135,7 +138,7 @@ class _SessionViewState extends State<SessionView> {
             onBack: () => setState(() => _security = false),
           )
         : chats == null || _account
-        ? _accountScreen(l10n, warnings)
+        ? _accountScreen(l10n, warnings, secretsLost: secretsLost)
         : null;
     final Widget screens = Stack(
       children: <Widget>[
@@ -151,6 +154,8 @@ class _SessionViewState extends State<SessionView> {
               link: widget.link,
               failedAttempts: widget.screen.failedAttempts,
               warnings: warnings,
+              softErase: widget.warnings.contains(SecurityWarning.softErase),
+              secretsLost: secretsLost,
               onActive: widget.onActive,
               onLock: widget.onLock,
               onSecurity: () => setState(() => _security = true),
@@ -171,11 +176,17 @@ class _SessionViewState extends State<SessionView> {
   }
 
   /// Вхід чи акаунт, блокування й безпека.
-  Widget _accountScreen(AppLocalizations l10n, int warnings) => ScreenBody(
+  Widget _accountScreen(
+    AppLocalizations l10n,
+    int warnings, {
+    required bool secretsLost,
+  }) => ScreenBody(
     children: <Widget>[
       // З акаунтом про них каже головний екран.
       if (widget.chats == null && widget.screen.failedAttempts > 0)
         ErrorNote(l10n.sessionFailedAttempts(widget.screen.failedAttempts)),
+      if (widget.chats == null && secretsLost)
+        ErrorNote(l10n.warningSecretsLost),
       widget.telegram,
       const Divider(),
       OutlinedButton.icon(

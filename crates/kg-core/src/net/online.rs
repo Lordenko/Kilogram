@@ -15,6 +15,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use super::calls::Wire;
 use super::files::Home;
 use super::keys::{Reserve, Temporary, server_now};
+use super::letters::Letters;
 use super::link::{ANSWER, CallError, Link, spare_key};
 use super::sync::{Pauses, Sync, Work};
 use super::{Account, Context, Dc, FAREWELL, Follow, News};
@@ -25,6 +26,8 @@ const PAUSE_MAX: Duration = Duration::from_secs(60);
 const RENEW_PAUSE: Duration = Duration::from_secs(60);
 /// Пауза, коли до сервера не достукались.
 const REACH_PAUSE: Duration = Duration::from_secs(5);
+/// Пауза, коли сервер відмовив у листах. Поспішати нікуди: він тримає їх 7 днів.
+const LETTERS_PAUSE: Duration = Duration::from_secs(60);
 /// Скільки разів поспіль сервер мусить сказати, що ключа не знає, щоб заблоковане ядро в це
 /// повірило. Відповідь `-404` не підписано: раз підставити її може будь-хто на шляху, а нового
 /// ключа без постійного вже не прив'язати.
@@ -82,8 +85,11 @@ pub(super) struct Online {
     flood_until: Instant,
     /// Коли востаннє дивились на обидва годинники.
     seen: (Instant, SystemTime),
-    /// Чати: лише поки профіль відкрито. Заблоковане ядро оновлень не розбирає.
+    /// Чати: лише поки профіль відкрито.
     sync: Option<Sync>,
+    /// Секретні листи: лише поки заблоковано і є куди їх класти. Решти оновлень заблоковане ядро
+    /// не розбирає.
+    letters: Option<Letters>,
     /// Паузи від останньої синхронізації, поки нової немає.
     pauses: Pauses,
     /// Сервер вважає, що людина в мережі, а профіль уже заблоковано.
@@ -142,6 +148,7 @@ impl Online {
             flood_until: now,
             seen: (now, SystemTime::now()),
             sync: None,
+            letters: None,
             pauses: Pauses::new(),
             goodbye: false,
             shown,
@@ -186,10 +193,26 @@ impl Online {
             self.pauses = old.into_pauses();
         }
         let mut sync = Sync::new(self.user_id, from.epoch, from.snapshot);
+        for work in from.works {
+            sync.take(from.epoch, work);
+        }
         sync.inherit(std::mem::take(&mut self.pauses));
         sync.rest(from.pause);
         self.sync = Some(sync);
         self.goodbye = false;
+    }
+
+    /// Слухати листи секретних чатів, поки профіль заблоковано; `None` — перестати.
+    pub(super) fn mind_letters(&mut self, place: Option<(i32, i32)>) {
+        let place = place.filter(|_| self.permanent.is_none());
+        self.letters = place.map(|place| Letters::new(place, self.soon()));
+    }
+
+    /// Листи, які віддали, вже на диску.
+    pub(super) fn kept(&mut self) {
+        if let Some(letters) = &mut self.letters {
+            letters.kept();
+        }
     }
 
     /// Чим возити файли; `None` — зв'язку немає.
@@ -210,6 +233,7 @@ impl Online {
     /// відповість. Інакше відразу «на зв'язку» відрізняло б цей профіль від резервного, який
     /// після примусу з'єднується з нуля.
     pub(super) fn unlock(&mut self, account: Account) {
+        self.letters = None;
         self.name = account.name;
         self.permanent = Some(account.key);
         // Ключа, який сервер, може, вже прив'язав, удруге не прив'язати: `renew` зробить новий.
@@ -251,6 +275,7 @@ impl Online {
     /// Разом із профілем закриваються й чати: ні тексту, ні прав звертатись не лишається.
     fn forget_chats(&mut self) {
         self.goodbye = false;
+        self.letters = None;
         if let Some(sync) = self.sync.take() {
             self.goodbye = sync.is_present();
             self.pauses = sync.into_pauses();
@@ -379,15 +404,7 @@ impl Online {
             return Ok(());
         };
         let Some(sync) = &mut self.sync else {
-            // Заблоковано: з'єднання живе, а з прочитаного йдуть далі лише дзвінки.
-            wire.post(link, None);
-            tokio::select! {
-                stepped = link.step() => stepped?,
-                () = wire.asked() => {}
-                () = sleep(tick) => {}
-            }
-            self.hear(wire);
-            return Ok(());
+            return self.follow_locked(wire, tick).await;
         };
         let Some((ask, body)) = sync.next() else {
             // Зміни, які щойно знайшла сама `next`, не мусять чекати на сервер.
@@ -458,7 +475,72 @@ impl Online {
         Ok(())
     }
 
-    /// Усе, що прийшло: дзвінкові — завжди, чатам — лише за відкритого профілю.
+    /// Заблоковано: з'єднання живе, а з прочитаного йдуть далі лише дзвінки й листи секретних чатів,
+    /// та й листи — не для нас. Обірвати можна будь-де, як і [`Self::follow_chats`].
+    async fn follow_locked(&mut self, wire: &mut Wire, tick: Duration) -> Result<(), CallError> {
+        let Some(link) = &mut self.link else {
+            return Ok(());
+        };
+        let asked = self.letters.as_mut().and_then(|letters| {
+            if let Some(batch) = letters.batch() {
+                self.context.tell(News::Letters(batch));
+            }
+            letters.next(Instant::now())
+        });
+        let Some((ask, body)) = asked else {
+            wire.post(link, None);
+            tokio::select! {
+                stepped = link.step() => stepped?,
+                () = wire.asked() => {}
+                () = sleep(tick) => {}
+            }
+            self.hear(wire);
+            return Ok(());
+        };
+        let mut answer = link.post(body)?;
+        let limit = later(ANSWER);
+        // Подзвонити можуть і тоді, коли сервер мовчить про листи.
+        let answer = loop {
+            wire.post(link, None);
+            let stepped = tokio::select! {
+                stepped = link.step() => stepped,
+                () = wire.asked() => Ok(()),
+                () = sleep_until(limit) => Err(CallError::Lost),
+            };
+            wire.look(link);
+            if let Err(error) = stepped {
+                break Err(error);
+            }
+            match answer.try_recv() {
+                Ok(answer) => break answer.map_err(CallError::from),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Closed) => break Err(CallError::Lost),
+            }
+        };
+        self.hear(wire);
+        match answer {
+            Ok(body) => {
+                if self
+                    .letters
+                    .as_mut()
+                    .is_some_and(|l| !l.answered(ask, &body))
+                {
+                    self.letters = None;
+                }
+            }
+            Err(error @ CallError::Rpc(_)) if !error.is_logged_out() => {
+                let after = self.after_refusal(&error, LETTERS_PAUSE);
+                if let Some(letters) = &mut self.letters {
+                    letters.after = after;
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    /// Усе, що прийшло: дзвінкові — завжди, чатам — лише за відкритого профілю, а за закритого —
+    /// тільки листи для скриньки.
     fn hear(&mut self, wire: &mut Wire) {
         let Some(link) = &mut self.link else {
             return;
@@ -467,6 +549,8 @@ impl Online {
         let updates = link.take_updates();
         if let Some(sync) = &mut self.sync {
             sync.heard(updates);
+        } else if let Some(letters) = &mut self.letters {
+            letters.heard(updates);
         }
     }
 
@@ -660,6 +744,9 @@ impl Online {
         self.link = Some(link);
         if let Some(sync) = &mut self.sync {
             sync.reconnected();
+        }
+        if let Some(letters) = &mut self.letters {
+            letters.reconnected();
         }
         self.unproven = false;
         self.failures = 0;

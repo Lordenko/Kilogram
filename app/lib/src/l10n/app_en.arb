@@ -494,6 +494,129 @@
   "fileFailedOther": "It did not work with this file. Try again.",
   "@fileFailedOther": {"description": "An action with a file failed for a reason that is not shown."},
 
+  "warningSoftErase": "This device has no TPM chip, the chip does not respond, or it has no free space, so what is erased in secret chats can be recovered by anyone who has an old copy of the disk and your password.",
+  "@warningSoftErase": {"description": "Warning on the security screen and in a secret chat: erased messages are not protected by the hardware."},
+  "warningSecretsLost": "The TPM chip was cleared or replaced: old secret chats can no longer be read.",
+  "@warningSecretsLost": {"description": "Warning on the security screen and above the chat list: the key of secret chats is gone for good."},
+  "chatActions": "Chat actions",
+  "@chatActions": {"description": "Button in the header of a chat that opens a menu."},
+  "secretChat": "Secret chat",
+  "@secretChat": {"description": "For screen readers: the lock next to the name of a secret chat, in the list and in the header."},
+  "secretStart": "Start a secret chat",
+  "@secretStart": {"description": "Menu item in a chat with a person."},
+  "secretStartNote": "A secret chat exists on two devices only: this one and the one where {name} accepts the invitation. Telegram cannot read it, and your other devices will not show it. You will be able to write as soon as the invitation is accepted.",
+  "@secretStartNote": {
+    "description": "Explanation shown before a secret chat is started; name is the other person.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "secretInvite": "Invite",
+  "@secretInvite": {"description": "Button under the explanation: start the secret chat."},
+  "secretStarting": "Creating the secret chat…",
+  "@secretStarting": {"description": "Shown until the new secret chat opens."},
+  "secretWaiting": "Waiting for {name} to accept the invitation.",
+  "@secretWaiting": {
+    "description": "State of a secret chat, in place of the message field.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "secretInvited": "{name} invites you to a secret chat. If you accept, {name} will see that you are online.",
+  "@secretInvited": {
+    "description": "State of a secret chat, in place of the message field. It must say that accepting reveals the presence.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "secretAccept": "Accept",
+  "@secretAccept": {"description": "Button: accept the invitation to a secret chat."},
+  "secretDecline": "Decline",
+  "@secretDecline": {"description": "Button: decline the invitation to a secret chat."},
+  "secretJoining": "Invitation accepted. Waiting for Telegram to confirm…",
+  "@secretJoining": {"description": "State of a secret chat, in place of the message field."},
+  "secretClosed": "This secret chat is closed for good. Only its history is left.",
+  "@secretClosed": {"description": "State of a secret chat, in place of the message field."},
+  "secretForget": "Delete the history",
+  "@secretForget": {"description": "Button in a closed secret chat."},
+  "secretForgetNote": "The history will be erased on this device, and the chat will disappear from the list. The other person may still have theirs.",
+  "@secretForgetNote": {"description": "Shown before the history of a closed secret chat is deleted."},
+  "secretKey": "Encryption key",
+  "@secretKey": {"description": "Menu item in a secret chat and the title of the screen with the picture of the key."},
+  "secretKeyPicture": "Picture of the encryption key; the text below says the same",
+  "@secretKeyPicture": {"description": "For screen readers: the picture made of colored squares."},
+  "secretKeyNote": "Compare this picture and this text with what {name} sees in the same place. If they are the same, there is nobody in the middle.",
+  "@secretKeyNote": {
+    "description": "Under the picture of the key; name is the other person.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "secretKeyNotHere": "Do not compare them through this chat: someone in the middle could replace them. Meet in person or call.",
+  "@secretKeyNotHere": {"description": "Under the picture of the key."},
+  "secretTimer": "Timer",
+  "@secretTimer": {"description": "Menu item in a secret chat: how long new messages live."},
+  "secretTimerNow": "Timer: {time}",
+  "@secretTimerNow": {
+    "description": "In the header of a secret chat; time looks like: 5 seconds.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "secretTimerNote": "How long new messages stay after they are read. Messages already sent do not change.",
+  "@secretTimerNote": {"description": "Above the choice of the timer."},
+  "secretTimerOff": "Off",
+  "@secretTimerOff": {"description": "Choice of the timer: messages do not disappear."},
+  "secretClose": "Close the chat",
+  "@secretClose": {"description": "Menu item and button: close a secret chat for good."},
+  "secretCloseNote": "A closed secret chat cannot be opened for writing again: only a new one can be started.",
+  "@secretCloseNote": {"description": "Shown before a secret chat is closed."},
+  "secretCloseKeep": "Only close",
+  "@secretCloseKeep": {"description": "Choice when closing a secret chat: the history stays."},
+  "secretCloseForget": "Close and delete the history on this device",
+  "@secretCloseForget": {"description": "Choice when closing a secret chat."},
+  "secretCloseForAll": "Ask to delete it for the other person too",
+  "@secretCloseForAll": {"description": "Checkbox under the choice to delete the history."},
+  "composerToSecret": "To the secret chat: {name}",
+  "@composerToSecret": {
+    "description": "Label of the message field in a secret chat.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "contentSecretInviteOut": "You sent an invitation to a secret chat",
+  "@contentSecretInviteOut": {"description": "Service message."},
+  "contentSecretInvite": "{name} invites you to a secret chat",
+  "@contentSecretInvite": {
+    "description": "Service message.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "contentScreenshot": "{name}: a screenshot of the chat was taken",
+  "@contentScreenshot": {
+    "description": "Service message: who took a screenshot of a secret chat.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "contentTimerSet": "Timer for new messages: {time}",
+  "@contentTimerSet": {
+    "description": "Service message in a secret chat; time looks like: 5 seconds.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "contentTimerOff": "The timer for new messages is off",
+  "@contentTimerOff": {"description": "Service message in a secret chat."},
+  "durationSeconds": "{count, plural, one{{count} second} other{{count} seconds}}",
+  "@durationSeconds": {
+    "description": "How long messages of a secret chat live, in seconds.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "durationMinutes": "{count, plural, one{{count} minute} other{{count} minutes}}",
+  "@durationMinutes": {
+    "description": "How long messages of a secret chat live, in minutes.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "durationHours": "{count, plural, one{{count} hour} other{{count} hours}}",
+  "@durationHours": {
+    "description": "How long messages of a secret chat live, in hours.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "durationDays": "{count, plural, one{{count} day} other{{count} days}}",
+  "@durationDays": {
+    "description": "How long messages of a secret chat live, in days.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "durationWeeks": "{count, plural, one{{count} week} other{{count} weeks}}",
+  "@durationWeeks": {
+    "description": "How long messages of a secret chat live, in weeks.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+
   "callVoice": "Call",
   "@callVoice": {"description": "Button in the header of a chat with a person: a voice call."},
   "callVideo": "Video call",

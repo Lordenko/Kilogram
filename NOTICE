@@ -4,3 +4,7 @@ Copyright (C) 2026 Lordenko
 Released under the GNU General Public License, version 3 or later: see LICENSE.
 
 This software is based in part on the work of the Independent JPEG Group.
+
+The schema of secret chats, crates/kg-e2e/tl/secret_api.tl, comes from TDLib, Copyright Aliaksei
+Levin, Arseny Smirnov 2014-2026, distributed under the Boost Software License, version 1.0: see
+crates/kg-e2e/tl/LICENSE_1_0.txt.

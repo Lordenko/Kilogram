@@ -5,10 +5,12 @@
 //! питає сервер, а відповідь приходить UI, коли сторінка лягла в базу. Чекаємо по одній сторінці в
 //! кожен бік: наступна в той самий бік заступає попередню.
 
+use kg_crypto::OsEntropy;
 use kg_ipc::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery,
     FileTrouble, History, Media, Message, Part, Reply, ToUi,
 };
+use kg_secmem::Arena;
 use kg_store::chats::{
     self, Attached, Change, Chats, Header, Load, Outgoing, Shown, Stretch, Touched, Unread,
     message_flags, peer_flags,
@@ -16,7 +18,8 @@ use kg_store::chats::{
 use kg_store::{MediaId, StoreError};
 
 use crate::files::Letter;
-use crate::net::{LAYER, Page, Remote, Side, Told, Work, channel_number, line};
+use crate::net::{LAYER, Page, Remote, SecretWork, Side, Told, Work, channel_number, line};
+use crate::secret::{self, Outcome, Whisper, Wish, is_secret};
 
 /// Скільки тексту везе один кадр: менше за найбільший кадр IPC, і UI встигає показати.
 const FRAME: usize = 512 * 1024;
@@ -83,6 +86,18 @@ pub(crate) enum Ask {
         chat: i64,
         id: i64,
     },
+    /// Почати секретний чат із людиною.
+    StartSecret(i64),
+    AcceptSecret(i64),
+    CloseSecret {
+        chat: i64,
+        forget: bool,
+        for_all: bool,
+    },
+    SecretTimer {
+        chat: i64,
+        seconds: u32,
+    },
 }
 
 /// Файл, що надсилається.
@@ -106,7 +121,11 @@ impl Ask {
             | Self::Edit { chat, .. }
             | Self::Delete { chat, .. }
             | Self::Retry { chat, .. }
-            | Self::Read { chat, .. } => Some(*chat),
+            | Self::Read { chat, .. }
+            | Self::StartSecret(chat)
+            | Self::AcceptSecret(chat)
+            | Self::CloseSecret { chat, .. }
+            | Self::SecretTimer { chat, .. } => Some(*chat),
         }
     }
 
@@ -162,6 +181,20 @@ impl Answer {
         })
     }
 
+    fn add(&mut self, out: Outcome) {
+        self.works.extend(out.works);
+        self.tell.extend(out.tell);
+    }
+
+    /// Номери повідомлень, про які вже сказано.
+    fn told(&self) -> Vec<i64> {
+        let messages = self.tell.iter().filter_map(|told| match told {
+            ToUi::Messages { messages, .. } => Some(messages),
+            _ => None,
+        });
+        messages.flatten().map(|m| m.id).collect()
+    }
+
     /// Відмова — про зміну повідомлення `id`.
     fn about(mut self, id: i64) -> Self {
         for told in &mut self.tell {
@@ -178,6 +211,12 @@ impl Answer {
 pub(crate) struct Mark {
     pub(crate) now: i32,
     pub(crate) random: i64,
+}
+
+/// Чим стало прохання про секретний чат.
+enum Asked {
+    Wish(Wish),
+    Refused(i64, ChatRefusal),
 }
 
 /// Відкритий чат.
@@ -217,18 +256,34 @@ impl Wait {
 }
 
 /// Що саме показано UI одного акаунта.
-#[derive(Default)]
 pub(crate) struct Book {
     open: Option<Open>,
+    whisper: Whisper,
+    /// Кому відмовити, коли базі знову вдасться записати.
+    stumbled: Vec<ToUi>,
 }
 
 impl Book {
+    /// `arena` — ключам секретного чату, поки над ним працюють.
+    pub(crate) const fn new(arena: Arena) -> Self {
+        Self {
+            open: None,
+            whisper: Whisper::new(arena),
+            stumbled: Vec::new(),
+        }
+    }
+
     pub(crate) fn ask(
         &mut self,
         db: &mut Chats<'_>,
         ask: Ask,
         mark: Mark,
     ) -> Result<Answer, StoreError> {
+        let ask = match self.wish(db, ask, mark)? {
+            Ok(ask) => ask,
+            Err(Asked::Wish(wish)) => return self.grant(db, wish, mark.now),
+            Err(Asked::Refused(chat, why)) => return Ok(Answer::refuse(chat, why)),
+        };
         match ask {
             Ask::List { first, count } => list(db, first, count),
             Ask::Open { chat, at } => self.open(db, chat, at, mark.now),
@@ -285,7 +340,111 @@ impl Book {
                 }
                 Ok(answer)
             }
+            // Ці виконує `grant`.
+            Ask::StartSecret(_)
+            | Ask::AcceptSecret(_)
+            | Ask::CloseSecret { .. }
+            | Ask::SecretTimer { .. } => Ok(Answer::default()),
         }
+    }
+
+    /// Чи це про секретний чат: його повідомлень сервер не знає, тож і роблять із ними інше.
+    /// `Ok` — ні, звичайне прохання.
+    fn wish(&self, db: &Chats<'_>, ask: Ask, mark: Mark) -> Result<Result<Ask, Asked>, StoreError> {
+        let wish = match ask {
+            Ask::StartSecret(user) => {
+                let person = db.header(user)?.map(|header| kind(&header));
+                if person != Some(ChatKind::Person) {
+                    return Ok(Err(Asked::Refused(user, ChatRefusal::Forbidden)));
+                }
+                Wish::Start(user)
+            }
+            Ask::AcceptSecret(chat) => Wish::Accept(chat),
+            Ask::CloseSecret {
+                chat,
+                forget,
+                for_all,
+            } => Wish::Close {
+                chat,
+                forget,
+                for_all,
+            },
+            Ask::SecretTimer { chat, seconds } => Wish::Timer { chat, seconds },
+            ask if !ask.chat().is_some_and(is_secret) => return Ok(Ok(ask)),
+            Ask::Send { chat, reply, text } => match clean(&text, TEXT_MAX) {
+                Ok(text) if text.is_empty() => {
+                    return Ok(Err(Asked::Refused(chat, ChatRefusal::Failed)));
+                }
+                Ok(text) => Wish::Send {
+                    chat,
+                    reply,
+                    text,
+                    random: mark.random,
+                    instead: None,
+                },
+                Err(why) => return Ok(Err(Asked::Refused(chat, why))),
+            },
+            Ask::Delete { chat, id, .. } => match i32::try_from(id) {
+                Ok(id) => Wish::Delete { chat, id },
+                Err(_) => return Ok(Err(Asked::Refused(chat, ChatRefusal::Gone))),
+            },
+            Ask::Retry { chat, id } => {
+                let failed = |shown: &Shown| shown.flags & message_flags::FAILED != 0;
+                let (Some(shown), Ok(id)) = (db.message(chat, id)?, i32::try_from(id)) else {
+                    return Ok(Err(Asked::Refused(chat, ChatRefusal::Gone)));
+                };
+                if !failed(&shown) {
+                    return Ok(Err(Asked::Refused(chat, ChatRefusal::Gone)));
+                }
+                Wish::Send {
+                    chat,
+                    reply: shown.reply.as_ref().map_or(0, |reply| reply.id.into()),
+                    text: shown.text,
+                    random: mark.random,
+                    instead: Some(id),
+                }
+            }
+            Ask::Read { chat, id } => {
+                let top = db.header(chat)?.map_or(0, |header| header.top);
+                Wish::Read {
+                    chat,
+                    upto: i32::try_from(id).unwrap_or(top).min(top),
+                }
+            }
+            // Файлів секретні чати поки не мають (`AUDIT.md` D70).
+            Ask::Post { letter, .. } => {
+                return Ok(Err(Asked::Refused(letter.chat, ChatRefusal::Forbidden)));
+            }
+            ask => return Ok(Ok(ask)),
+        };
+        Ok(Err(Asked::Wish(wish)))
+    }
+
+    fn grant(&mut self, db: &mut Chats<'_>, wish: Wish, now: i32) -> Result<Answer, StoreError> {
+        let chat = wish.chat();
+        if !db.has_ring() {
+            return Ok(Answer::refuse(chat, ChatRefusal::Failed));
+        }
+        let (touched, out, done) = self.whisper.grant(db, wish, now)?;
+        let mut answer = self.show_all(db, touched, now)?;
+        answer.add(out);
+        if let Err(why) = done {
+            join(&mut answer, Answer::refuse(chat, why));
+        }
+        Ok(answer)
+    }
+
+    /// Показує зміни разом із тим, що додалось у кінці відкритого чату.
+    fn show_all(
+        &mut self,
+        db: &Chats<'_>,
+        touched: Touched,
+        now: i32,
+    ) -> Result<Answer, StoreError> {
+        let mut answer = self.show(db, touched, now)?;
+        let more = self.catch_up(db, &answer.told(), now)?;
+        join(&mut answer, more);
+        Ok(answer)
     }
 
     /// Записує зміни від сервера.
@@ -295,8 +454,31 @@ impl Book {
         changes: &[Change],
         now: i32,
     ) -> Result<Answer, StoreError> {
-        let touched = db.apply(LAYER, changes)?;
+        let mut out = Outcome::default();
+        let whisper = &mut self.whisper;
+        let touched = db.apply_with(LAYER, changes, &mut OsEntropy, &mut |s, news| {
+            whisper.hear(s, news, now, &mut out)
+        });
+        let touched = match touched {
+            Ok(touched) => {
+                self.whisper.settle();
+                touched
+            }
+            Err(error) => {
+                self.stumbled = self.whisper.give_up(ChatRefusal::Failed, 0);
+                return Err(error);
+            }
+        };
+        // Повідомлення вже в базі: тепер серверу можна його забути.
+        let qts = changes.iter().find_map(|change| match change {
+            Change::State(state) if out.letters => Some(state.qts),
+            _ => None,
+        });
+        out.works
+            .extend(qts.map(|qts| Work::Secret(SecretWork::Received(qts))));
         let mut answer = self.show(db, touched, now)?;
+        answer.add(out);
+        answer.tell.append(&mut self.stumbled);
         let came = |wait: &mut Wait| {
             changes.iter().any(|change| {
                 matches!(change, Change::Page { chat, lo, next, .. } if wait.is(*chat, *lo, *next))
@@ -320,17 +502,7 @@ impl Book {
                 open.nothing = Some((open.last, top));
             }
         }
-        let told: Vec<i64> = answer
-            .tell
-            .iter()
-            .filter_map(|told| match told {
-                ToUi::Messages { messages, .. } => Some(messages),
-                _ => None,
-            })
-            .flatten()
-            .map(|m| m.id)
-            .collect();
-        let more = self.catch_up(db, &told, now)?;
+        let more = self.catch_up(db, &answer.told(), now)?;
         join(&mut answer, more);
         Ok(answer)
     }
@@ -352,6 +524,10 @@ impl Book {
             let (chat, why, wait, edit) = match told {
                 // Про файли знає головний потік: сюди воно не доходить.
                 Told::Again(_) => continue,
+                Told::NoGroup { why, wait } => {
+                    answer.tell.extend(self.whisper.give_up(why, wait));
+                    continue;
+                }
                 Told::Refused {
                     chat,
                     why,
@@ -392,10 +568,19 @@ impl Book {
         answer
     }
 
-    /// Чого чекали від попередньої синхронізації: нова про це не знає.
-    pub(crate) fn unanswered(&self) -> Vec<Work> {
+    /// Чого чекали від попередньої синхронізації: нова про це не знає. `reads` — прочитане в
+    /// секретних чатах, про яке сервер ще не чув.
+    pub(crate) fn unanswered(
+        &mut self,
+        db: &mut Chats<'_>,
+        reads: &[(i64, i32)],
+        now: i32,
+    ) -> Vec<Work> {
         let waits = self.open.iter().flat_map(|open| [open.older, open.newer]);
-        waits.flatten().map(|wait| Work::Page(wait.page)).collect()
+        let mut works: Vec<_> = waits.flatten().map(|wait| Work::Page(wait.page)).collect();
+        // Не прочиталось — спробує наступна синхронізація, а звичайні чати чекати не мусять.
+        works.extend(self.whisper.resume(db, reads, now).unwrap_or_default());
+        works
     }
 
     fn open(&mut self, db: &Chats<'_>, chat: i64, at: i64, now: i32) -> Result<Answer, StoreError> {
@@ -413,10 +598,10 @@ impl Book {
             nothing: None,
         });
         let mut answer = Answer::default();
-        answer.tell.push(ToUi::Chat(info(&header)));
+        answer.tell.push(ToUi::Chat(info(db, &header)?));
         // Прочитаним чат із непрочитаними робить показане, а позначку, поставлену руками, — вже
         // те, що його відкрили.
-        if header.marked {
+        if header.marked && !is_secret(chat) {
             answer.works.push(Work::Unmark(chat));
         }
         let more = self.around(db, chat, at, false, now)?;
@@ -434,6 +619,8 @@ impl Book {
         fetched: bool,
         now: i32,
     ) -> Result<Answer, StoreError> {
+        // Секретний чат увесь у базі: сервер про нього нічого не додасть.
+        let fetched = fetched || is_secret(chat);
         let Some(header) = db.header(chat)? else {
             return Ok(Answer::default());
         };
@@ -518,6 +705,7 @@ impl Book {
         fetched: bool,
         now: i32,
     ) -> Result<Answer, StoreError> {
+        let fetched = fetched || is_secret(chat);
         let Some(header) = db.header(chat)? else {
             return Ok(Answer::default());
         };
@@ -661,7 +849,7 @@ impl Book {
             return Ok(answer);
         }
         if touched.headers.contains(&chat) {
-            answer.tell.push(ToUi::Chat(info(&header)));
+            answer.tell.push(ToUi::Chat(info(db, &header)?));
         }
         let ids: Vec<i64> = touched
             .gone
@@ -703,6 +891,9 @@ impl Book {
         let newer = db.newer(chat, from, PART, false)?;
         let (mut messages, done) = View::new(&header, now).after(&newer, FRAME);
         let Some(last) = messages.last().map(|m| m.id) else {
+            if is_secret(chat) {
+                return Ok(Answer::default());
+            }
             // Між показаним і новим пропуск.
             let answer = self.fetch(chat, from, Side::Newer, Part::Newer, 0);
             if let Some(wait) = self.open.as_mut().and_then(|open| open.newer.as_mut()) {
@@ -931,8 +1122,22 @@ fn content(code: u8) -> Content {
     Content::from_code(code).unwrap_or(Content::Unsupported)
 }
 
+/// Вміст повідомлення; запечатаного без кільця не прочитати.
+fn content_of(shown: &Shown) -> Content {
+    if shown.flags & message_flags::SEALED != 0 {
+        Content::Unsupported
+    } else {
+        content(shown.content)
+    }
+}
+
 fn delivery(shown: &Shown) -> Delivery {
-    if shown.id > 0 {
+    // У секретному чаті номер є одразу, а дійшло воно чи ні, кажуть прапорці.
+    if shown.flags & message_flags::PENDING != 0 {
+        Delivery::Pending
+    } else if shown.flags & message_flags::FAILED != 0 {
+        Delivery::Failed
+    } else if shown.id > 0 {
         Delivery::Sent
     } else if shown.failed {
         Delivery::Failed
@@ -941,8 +1146,13 @@ fn delivery(shown: &Shown) -> Delivery {
     }
 }
 
-fn info(header: &Header) -> ChatInfo {
-    ChatInfo {
+fn info(db: &Chats<'_>, header: &Header) -> Result<ChatInfo, StoreError> {
+    let secret = if is_secret(header.chat) {
+        db.secret(header.chat)?.map(secret::info)
+    } else {
+        None
+    };
+    Ok(ChatInfo {
         chat: header.chat,
         kind: kind(header),
         title: header.title.clone(),
@@ -951,7 +1161,8 @@ fn info(header: &Header) -> ChatInfo {
         read_out: header.read_out.into(),
         read_in: header.read_in.into(),
         unread: header.unread,
-    }
+        secret,
+    })
 }
 
 fn row(row: &chats::ChatRow) -> ChatRow {
@@ -979,7 +1190,7 @@ fn row(row: &chats::ChatRow) -> ChatRow {
         shown.out = last.out;
         shown.read = last.id > 0 && last.id <= header.read_out.into();
         shown.delivery = delivery(last);
-        shown.content = content(last.content);
+        shown.content = content_of(last);
         shown.text = line(if last.text.is_empty() {
             &last.detail
         } else {
@@ -1004,7 +1215,8 @@ impl View {
         Self {
             kind: kind(header),
             flags: header.flags,
-            shared: channel_number(1).is_some_and(|first| header.chat <= first),
+            shared: channel_number(1).is_some_and(|first| header.chat <= first)
+                && !is_secret(header.chat),
             now,
         }
     }
@@ -1031,7 +1243,7 @@ impl View {
     }
 
     fn message(&self, shown: &Shown) -> Message {
-        let content = content(shown.content);
+        let content = content_of(shown);
         let service = shown.flags & message_flags::SERVICE != 0;
         let may = |flag| self.flags & flag != 0;
         let sent = shown.id > 0;
@@ -1050,7 +1262,11 @@ impl View {
         let fresh = age < EDITABLE || self.kind == ChatKind::Saved;
         let protected = shown.flags & message_flags::PROTECTED != 0 || may(peer_flags::PROTECTED);
         let whole = shown.flags & (message_flags::FORWARDED | message_flags::FORMATTED) == 0;
+        let delivery = delivery(shown);
+        let secret = self.kind == ChatKind::Secret;
         let can_revoke = match self.kind {
+            // Видалене в секретному чаті зникає в обох: інакше навіщо він.
+            ChatKind::Secret => delivery == Delivery::Sent && !service && may(peer_flags::WRITE),
             ChatKind::Person | ChatKind::Bot => true,
             ChatKind::Saved => false,
             ChatKind::Group | ChatKind::Channel => shown.out || may(peer_flags::DELETE),
@@ -1061,7 +1277,7 @@ impl View {
             date: shown.date,
             edited: shown.edited,
             out: shown.out,
-            delivery: delivery(shown),
+            delivery,
             author: if named {
                 shown.author.clone()
             } else {
@@ -1086,6 +1302,7 @@ impl View {
                 }
             }),
             can_edit: sent
+                && !secret
                 && !service
                 && texts
                 && whole
@@ -1093,7 +1310,7 @@ impl View {
             can_revoke: sent && can_revoke,
             // У каналі й великій групі повідомлення одне на всіх: видалити його лише в себе не
             // можна, сервер видалив би в усіх.
-            can_delete: !sent || !self.shared,
+            can_delete: !(sent && self.shared || secret && can_revoke),
             protected,
             media: shown.file.as_ref().and_then(|file| media(file, protected)),
             can_open: sent && shown.flags & message_flags::OPENABLE != 0,

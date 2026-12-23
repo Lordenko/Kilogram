@@ -108,7 +108,7 @@ impl Gate for Script {
 fn desk(inputs: Vec<Input>) -> (Desk, Inbox<News>, UnboundedSender<Input>) {
     let (outbox, news) = mailbox().unwrap();
     let context = Context {
-        arena: Arena::new(16 * 1024).unwrap(),
+        arena: crate::test_arena(16 * 1024),
         news: outbox,
         api: Some(Api {
             id: 1,
@@ -227,7 +227,7 @@ fn password(srp_id: i64) -> enums::account::Password {
 }
 
 fn typed(text: &str) -> Input {
-    let arena = Arena::new(4096).unwrap();
+    let arena = crate::test_arena(4096);
     let mut place = arena.buf(text.len()).unwrap();
     place.extend_from_slice(text.as_bytes()).unwrap();
     Input::Password(place)
@@ -485,7 +485,7 @@ fn back_does_not_wait_for_the_server() {
 /// Параметри 2FA, з яких сервер міг би дізнатись про пароль, — не в роботу.
 #[test]
 fn unsafe_password_parameters_are_refused() {
-    let arena = Arena::new(4096).unwrap();
+    let arena = crate::test_arena(4096);
     let Input::Password(typed) = typed("пароль") else {
         unreachable!();
     };

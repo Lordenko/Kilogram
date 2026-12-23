@@ -677,6 +677,37 @@ impl<D: Device> Container<D> {
         Ok(())
     }
 
+    /// Де на пристрої лежать ці сторінки. Потрібно лише вхідній скриньці: у неї пише заблоковане
+    /// ядро, а ключа, з якого рахуються місця, у нього немає.
+    ///
+    /// # Errors
+    /// Як [`write_pages`](Self::write_pages).
+    pub fn numbers(&mut self, extents: &[Extent]) -> Result<Vec<u64>, StoreError> {
+        self.check()?;
+        let indexes = all_pages(extents)?;
+        self.check_media(&indexes)?;
+        self.io.numbers(indexes.into_iter())
+    }
+
+    /// Читає сторінку `page` як є, нічим не відкриваючи, і повертає її номер на пристрої.
+    ///
+    /// # Errors
+    /// Як [`write_pages`](Self::write_pages).
+    pub fn read_sealed(
+        &mut self,
+        extents: &[Extent],
+        page: u32,
+        out: &mut [u8; BLOCK_LEN],
+    ) -> Result<u64, StoreError> {
+        self.check()?;
+        let indexes = media_pages(extents, page, 1)?;
+        self.check_media(&indexes)?;
+        let numbers = self.io.numbers(indexes.into_iter())?;
+        let number = *numbers.first().ok_or(ContainerError::OutOfRange)?;
+        self.io.read_sealed(number, out)?;
+        Ok(number)
+    }
+
     /// Дописує незаписане й закриває. Ключі стираються завжди, і після помилки теж.
     ///
     /// # Errors

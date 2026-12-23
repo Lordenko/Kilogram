@@ -20,7 +20,8 @@ use kg_secmem::Arena;
 use kg_store::chats::Change;
 use kg_vault::{
     Action, Event, Leftover, LinuxHost, LockMode, LockSettings, MIN_CHARS_WITHOUT_PEPPER, Machine,
-    NewPassword, Password, ServerActions, Vault, VaultError, offered_gib, suggested_gib,
+    NewPassword, Password, SecretKeys, ServerActions, Vault, VaultError, offered_gib,
+    suggested_gib,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -221,6 +222,8 @@ pub(crate) struct Daemon {
     hung: bool,
     /// Чи тримає заблоковане ядро зв'язок.
     held: bool,
+    /// Чи блокуємось онлайн, тобто чи буде кому слухати листи секретних чатів.
+    listens: bool,
     /// Вікно закрито, ядро лишилось у фоні (`ARCHITECTURE.md` §1.8).
     away: bool,
     /// Заголовок не прочитати ніколи (`AUDIT.md` D43).
@@ -300,6 +303,7 @@ impl Daemon {
             quiet_by: None,
             hung: false,
             held: false,
+            listens: false,
             away: false,
             dead,
             left,
@@ -508,7 +512,7 @@ impl Daemon {
                         self.keeper.send(Task::SetDirect(wanted))?;
                     }
                     self.close_by = after(CLOSE);
-                    self.keeper.send(Task::Close)?;
+                    self.keeper.send(Task::Close(self.listens))?;
                 }
                 Action::DropStore => self.keeper.send(Task::Abandon)?,
                 Action::EraseAll => {
@@ -517,8 +521,14 @@ impl Daemon {
                 }
                 Action::Tell(left) => self.left = Some(left),
                 Action::Restart => self.end = Some(End::Restart(self.left)),
-                Action::HoldNetwork => self.silence(Order::Hold),
-                Action::StopNetwork | Action::WipeOnline => self.silence(Order::Stop),
+                Action::HoldNetwork => {
+                    self.listens = true;
+                    self.silence(Order::Hold);
+                }
+                Action::StopNetwork | Action::WipeOnline => {
+                    self.shut_slit()?;
+                    self.silence(Order::Stop);
+                }
                 Action::RunServer => {
                     // Не лишати в пам'яті: дії бувають лише в примусу.
                     let server = std::mem::replace(&mut self.server, ServerActions::NONE);
@@ -609,6 +619,12 @@ impl Daemon {
                 self.step(Event::Settings(settings))?;
                 self.tell(&ToUi::LockSettings(prefs(settings)))
             }
+            Report::SecretKeys(keys) => {
+                if let Some(session) = &mut self.session {
+                    session.secret_keys = keys;
+                }
+                self.tell_status()
+            }
             Report::Direct(saved) => {
                 self.asked = false;
                 self.direct = saved.unwrap_or(self.direct);
@@ -622,7 +638,12 @@ impl Daemon {
                     direct: self.direct,
                 }))
             }
-            Report::Closed => {
+            Report::Closed(place) => {
+                if self.listens && place.is_some() {
+                    self.net.order(Order::Letters(place));
+                } else {
+                    self.shut_slit()?;
+                }
                 self.session = None;
                 self.close_by = None;
                 // Секретів у закритого ядра немає. Є — хтось забув їх відпустити, і стерти їх
@@ -632,6 +653,14 @@ impl Daemon {
                 if forgotten && self.machine.awaits_password() {
                     self.end = Some(End::Restart(None));
                 }
+                Ok(())
+            }
+            Report::Letters(kept) => {
+                self.net.order(if kept {
+                    Order::Kept
+                } else {
+                    Order::Letters(None)
+                });
                 Ok(())
             }
             Report::StillOpen => {
@@ -682,18 +711,12 @@ impl Daemon {
                 self.files.shelved(job, shelved);
                 Ok(())
             }
-            Report::Follow(follow, waits) => {
+            Report::Follow(follow) => {
                 self.desk.applying = false;
-                if self.desk.epoch.is_none() {
-                    return Ok(());
+                if self.desk.epoch.is_some() {
+                    self.follow(Some(follow));
                 }
-                let epoch = follow.epoch;
-                self.follow(Some(follow));
-                let answer = Answer {
-                    works: waits,
-                    ..Answer::default()
-                };
-                self.answer(epoch, answer)
+                Ok(())
             }
             #[cfg(feature = "dev")]
             Report::Note(text) => {
@@ -975,6 +998,18 @@ impl Daemon {
             ToCore::Delete { chat, id, for_all } => Ask::Delete { chat, id, for_all },
             ToCore::Retry { chat, id } => Ask::Retry { chat, id },
             ToCore::Read { chat, id } => Ask::Read { chat, id },
+            ToCore::StartSecret { chat } => Ask::StartSecret(chat),
+            ToCore::AcceptSecret { chat } => Ask::AcceptSecret(chat),
+            ToCore::CloseSecret {
+                chat,
+                forget,
+                for_all,
+            } => Ask::CloseSecret {
+                chat,
+                forget,
+                for_all,
+            },
+            ToCore::SecretTimer { chat, seconds } => Ask::SecretTimer { chat, seconds },
             ToCore::File(ask) => {
                 self.files.ask(ask);
                 return Ok(());
@@ -1016,6 +1051,9 @@ impl Daemon {
             if self.silences == 0 {
                 self.quiet_by = None;
                 self.hung = false;
+                if !online {
+                    self.shut_slit()?;
+                }
             }
             return self.stay_or_exit();
         }
@@ -1098,12 +1136,20 @@ impl Daemon {
             News::Line(dc, key) => self.space.map_or(Ok(()), |space| {
                 self.keeper.send(Task::SaveLine(space, dc, key))
             }),
+            News::Letters(letters) => self.keeper.send(Task::Letters(letters)),
             News::Expired => {
                 self.held = false;
+                self.shut_slit()?;
                 self.stay_or_exit()
             }
             News::Quiet { .. } | News::Call(..) | News::Caller { .. } => Ok(()),
         }
+    }
+
+    /// Листів більше не буде: заблоковане ядро не мусить пам'ятати, де на диску скринька.
+    fn shut_slit(&mut self) -> Result<(), Fatal> {
+        self.listens = false;
+        self.keeper.send(Task::ShutSlit)
     }
 
     /// Ядру без вікна й без зв'язку робити нічого.
@@ -1526,6 +1572,11 @@ impl Daemon {
             lock_unseen: !self.watch.sees_lock(),
             sleep_unheld: !self.watch.holds_sleep(),
             keeps_old: self.session.as_ref().is_some_and(|s| s.keeps_old),
+            soft_erase: self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.secret_keys != SecretKeys::Hard),
+            secrets_lost: self.session.as_ref().is_some_and(|s| s.secrets_lost),
             ..self.told
         }
     }

@@ -6,7 +6,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/core/bridge_core_client.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/rust/api.dart'
-    hide ChatInfo, ChatKind, CodeVia, HistoryPart, LinkState;
+    hide
+        ChatInfo,
+        ChatKind,
+        CodeVia,
+        HistoryPart,
+        LinkState,
+        SecretInfo,
+        SecretStage;
 import 'package:kilogram/src/rust/api.dart' as rust;
 
 CoreEvent _refused(RefusedWhy why, {required bool setup}) => coreEvent(
@@ -22,6 +29,8 @@ const WarningsInfo _noWarnings = WarningsInfo(
   lockUnseen: false,
   sleepUnheld: false,
   keepsOld: false,
+  softErase: false,
+  secretsLost: false,
 );
 
 Set<SecurityWarning> _warnings(WarningsInfo info) => (coreEvent(
@@ -41,6 +50,8 @@ void main() {
         lockUnseen: warning == SecurityWarning.lockUnseen,
         sleepUnheld: warning == SecurityWarning.sleepUnheld,
         keepsOld: warning == SecurityWarning.keepsOld,
+        softErase: warning == SecurityWarning.softErase,
+        secretsLost: warning == SecurityWarning.secretsLost,
       );
       expect(_warnings(only), <SecurityWarning>{warning});
     }
@@ -241,6 +252,39 @@ void main() {
     expect((info.chat, info.kind, info.title), (1, ChatKind.group, 'title'));
     expect((info.canWrite, info.protected), (false, true));
     expect((info.readOut, info.readIn, info.unread), (2, 3, 4));
+    expect(info.secret, isNull);
+  });
+
+  test('a secret chat keeps its step, timer and key print', () {
+    final Uint8List print = Uint8List.fromList(
+      List<int>.generate(SecretInfo.printLength, (int n) => n),
+    );
+    for (final rust.SecretStage stage in rust.SecretStage.values) {
+      final SecretInfo secret = (coreEvent(
+        FromCore(
+          chat: rust.ChatInfo(
+            chat: 1,
+            kind: rust.ChatKind.secret,
+            title: 'title',
+            canWrite: true,
+            protected: false,
+            readOut: 0,
+            readIn: 0,
+            unread: 0,
+            secret: rust.SecretInfo(stage: stage, timer: 30, keyPrint: print),
+          ),
+        ),
+        setup: false,
+      ) as ChatChanged).info.secret!;
+      expect(secret.stage.name, stage.name);
+      expect((secret.timer, secret.keyPrint), (30, print));
+      expect(secret.hasPrint, isTrue);
+    }
+    final SecretReady ready = coreEvent(
+      const FromCore(secretReady: SecretReadyInfo(with_: 7, chat: -8)),
+      setup: false,
+    ) as SecretReady;
+    expect((ready.from, ready.chat), (7, -8));
   });
 
   test('messages and history keep their fields', () {

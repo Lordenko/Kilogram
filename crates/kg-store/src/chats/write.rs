@@ -3,7 +3,7 @@
 use super::{
     BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, File, Load, MediaId, Message,
     OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Snapshot, StoreError, SyncState, Touched,
-    Transaction, message_flags, params,
+    Transaction, message_flags, params, secret_id,
 };
 
 /// Стільки повідомлень зі строком стирає одна транзакція.
@@ -177,25 +177,33 @@ impl Chats<'_> {
         Ok((touched, next(self)?))
     }
 
+    /// Де ми в потоці подій; `None` — акаунт ще нічого не чув.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn sync_state(&self) -> Result<Option<SyncState>, StoreError> {
+        let sql = "SELECT pts, qts, date, seq FROM tg_sync WHERE space = ?1";
+        let state = self.conn.query_row(sql, [self.space], |r| {
+            Ok(SyncState {
+                pts: r.get(0)?,
+                qts: r.get(1)?,
+                date: r.get(2)?,
+                seq: r.get(3)?,
+            })
+        });
+        Ok(state.optional()?)
+    }
+
     /// Усе, з чого починає мережа.
     ///
     /// # Errors
     /// Помилка SQLite.
     pub fn snapshot(&self) -> Result<Snapshot, StoreError> {
-        let sync = "SELECT pts, qts, date, seq, listed FROM tg_sync WHERE space = ?1";
-        let sync = self.conn.query_row(sync, [self.space], |r| {
-            let state = SyncState {
-                pts: r.get(0)?,
-                qts: r.get(1)?,
-                date: r.get(2)?,
-                seq: r.get(3)?,
-            };
-            Ok((state, r.get(4)?))
-        });
-        let (state, listed) = sync.optional()?.unzip();
+        let listed = "SELECT listed FROM tg_sync WHERE space = ?1";
+        let listed = self.conn.query_row(listed, [self.space], |r| r.get(0));
         Ok(Snapshot {
-            state,
-            listed: listed.unwrap_or(false),
+            state: self.sync_state()?,
+            listed: listed.optional()?.unwrap_or(false),
             channels: self.all(
                 "SELECT id, pts, behind FROM tg_channel WHERE space = ?1",
                 |r| {
@@ -232,7 +240,7 @@ impl Chats<'_> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn write(
+    pub(super) fn write(
         &mut self,
         layer: i32,
         work: impl FnOnce(&mut Writer<'_>) -> Result<(), StoreError>,
@@ -278,24 +286,24 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
 }
 
 /// Рядок `tg_dialog`, скільки треба для рішень.
-struct Known {
+pub(super) struct Known {
     top: i32,
     counted: i32,
     read_in: i32,
-    unread: u32,
+    pub(super) unread: u32,
 }
 
-struct Writer<'a> {
-    tx: &'a Transaction<'a>,
-    space: i64,
+pub(super) struct Writer<'a> {
+    pub(super) tx: &'a Transaction<'a>,
+    pub(super) space: i64,
     layer: i32,
-    touched: Touched,
+    pub(super) touched: Touched,
     /// Чати, де наприкінці треба звести час і лічильник.
-    settling: BTreeSet<i64>,
+    pub(super) settling: BTreeSet<i64>,
 }
 
 impl Writer<'_> {
-    fn one(&mut self, change: &Change) -> Result<(), StoreError> {
+    pub(super) fn one(&mut self, change: &Change) -> Result<(), StoreError> {
         match change {
             Change::State(state) => self.state(*state),
             Change::Channel(state) => {
@@ -383,6 +391,8 @@ impl Writer<'_> {
                 }
                 Ok(())
             }
+            // Лише `apply_with`: протоколу секретних чатів база не знає.
+            Change::Secret(_) => Ok(()),
         }
     }
 
@@ -396,6 +406,17 @@ impl Writer<'_> {
             .execute(params![
                 self.space, state.pts, state.qts, state.date, state.seq
             ])?;
+        Ok(())
+    }
+
+    /// Як [`state`](Self::state), але без того, за чим сервер шле новини секретних чатів: згода на
+    /// чат приходить раз, і лише `date` каже, що її ще не бачили.
+    pub(super) fn state_but_secrets(&self, state: SyncState) -> Result<(), StoreError> {
+        let sql = "UPDATE tg_sync SET pts = ?2, seq = ?3 WHERE space = ?1";
+        let mut s = self.tx.prepare(sql)?;
+        if s.execute(params![self.space, state.pts, state.seq])? == 0 {
+            self.state(state)?;
+        }
         Ok(())
     }
 
@@ -413,9 +434,10 @@ impl Writer<'_> {
             .prepare("SELECT chat FROM tg_dialog WHERE space = ?1")?
             .query_map([self.space], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
+        // Про секретні чати сервер у списку не каже: вони живуть лише тут.
         known
             .into_iter()
-            .filter(|chat| !all.contains(chat))
+            .filter(|chat| !all.contains(chat) && secret_id(*chat).is_none())
             .try_for_each(|chat| self.drop_dialog(chat))
     }
 
@@ -436,11 +458,25 @@ impl Writer<'_> {
         if changed != 0 {
             self.touched.headers.insert(peer.id);
             self.touched.list = true;
+            self.rename_secrets(peer)?;
         }
         Ok(())
     }
 
-    fn known(&self, chat: i64) -> Result<Option<Known>, StoreError> {
+    /// Секретний чат зветься так само, як співрозмовник.
+    fn rename_secrets(&mut self, peer: &Peer) -> Result<(), StoreError> {
+        let sql = "UPDATE tg_peer SET title = ?3 WHERE space = ?1 AND title <> ?3 AND id IN
+                       (SELECT chat FROM tg_secret WHERE space = ?1 AND user = ?2)
+                   RETURNING id";
+        let mut s = self.tx.prepare(sql)?;
+        let rows = s.query_map(params![self.space, peer.id, peer.title], |r| r.get(0))?;
+        for chat in rows {
+            self.touched.headers.insert(chat?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn known(&self, chat: i64) -> Result<Option<Known>, StoreError> {
         let mut s = self.tx.prepare(
             "SELECT top, counted, read_in, unread FROM tg_dialog WHERE space = ?1 AND chat = ?2",
         )?;
@@ -474,7 +510,7 @@ impl Writer<'_> {
     }
 
     /// `false` — чату немає.
-    fn update(&self, set: &str, chat: i64, value: i32) -> Result<bool, StoreError> {
+    pub(super) fn update(&self, set: &str, chat: i64, value: i32) -> Result<bool, StoreError> {
         let sql = format!("UPDATE tg_dialog SET {set} WHERE space = ?1 AND chat = ?2");
         let mut s = self.tx.prepare(&sql)?;
         Ok(s.execute(params![self.space, chat, value])? != 0)
@@ -648,8 +684,9 @@ impl Writer<'_> {
         let (file, place) = m.file.as_ref().map(|f| (f.id, &f.place)).unzip();
         self.tx
             .prepare(
-                "INSERT INTO tg_message VALUES
-                 (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                "INSERT INTO tg_message (space, chat, id, date, sender, out, content, text,
+                     detail, reply, quote, edited, expires, flags, joined, layer, tl, file, place)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                   ?18, ?19)",
             )?
             .execute(params![
@@ -688,7 +725,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn touch(&mut self, chat: i64, id: i32) {
+    pub(super) fn touch(&mut self, chat: i64, id: i32) {
         self.touched.messages.entry((chat, id.into())).or_insert(0);
         self.touched.gone.remove(&(chat, id.into()));
         self.touched.list = true;
@@ -730,7 +767,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn set_unread(&mut self, chat: i64, unread: u32) -> Result<(), StoreError> {
+    pub(super) fn set_unread(&mut self, chat: i64, unread: u32) -> Result<(), StoreError> {
         let sql = "UPDATE tg_dialog SET unread = ?3 WHERE space = ?1 AND chat = ?2";
         let mut s = self.tx.prepare(sql)?;
         s.execute(params![self.space, chat, unread])?;
@@ -779,7 +816,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn remove(&mut self, chat: i64, id: i32) -> Result<(), StoreError> {
+    pub(super) fn remove(&mut self, chat: i64, id: i32) -> Result<(), StoreError> {
         let next = self.next(chat, id)?;
         let row: Option<(bool, bool)> = self
             .tx
@@ -811,7 +848,7 @@ impl Writer<'_> {
             let highest = self.highest(chat)?;
             self.update("top = ?3", chat, highest.unwrap_or(0))?;
             // Що тепер останнє, знаємо напевно, лише якщо пропуску перед видаленим не було.
-            if !joined || highest.is_none() {
+            if (!joined || highest.is_none()) && secret_id(chat).is_none() {
                 self.touched.unsure.insert(chat);
             }
         }
@@ -834,7 +871,7 @@ impl Writer<'_> {
         Ok(s.query_row(params![self.space, chat, after, upto], |r| r.get(0))?)
     }
 
-    fn read_here(&mut self, chat: i64, upto: i32) -> Result<bool, StoreError> {
+    pub(super) fn read_here(&mut self, chat: i64, upto: i32) -> Result<bool, StoreError> {
         let Some(dialog) = self.known(chat)? else {
             return Ok(false);
         };
@@ -916,7 +953,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn forget(&mut self, chat: Option<i64>) -> Result<(), StoreError> {
+    pub(super) fn forget(&mut self, chat: Option<i64>) -> Result<(), StoreError> {
         match chat {
             Some(chat) => {
                 let sql = "DELETE FROM tg_message WHERE space = ?1 AND chat = ?2";
@@ -1018,7 +1055,9 @@ impl Writer<'_> {
                          coalesce((SELECT m.date FROM tg_message m WHERE m.space = ?1
                              AND m.chat = ?2 AND m.id = tg_dialog.top), 0),
                          coalesce((SELECT max(o.date) FROM tg_outbox o WHERE o.space = ?1
-                             AND o.chat = ?2), 0))
+                             AND o.chat = ?2), 0),
+                         coalesce((SELECT s.date FROM tg_secret s WHERE s.space = ?1
+                             AND s.chat = ?2), 0))
                      WHERE space = ?1 AND chat = ?2",
                 )?
                 .execute([self.space, chat])?;

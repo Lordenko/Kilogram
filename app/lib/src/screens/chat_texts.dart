@@ -15,14 +15,26 @@ String chatTitle(AppLocalizations l10n, ChatKind kind, String title) =>
 String initialOf(String title) => title.characters.first.toUpperCase();
 
 /// Що показати замість вмісту, якого ще не показуємо, і служебне повідомлення. [name] — хто це
-/// зробив, [detail] — подробиця чи підпис.
+/// зробив, [detail] — подробиця чи підпис. У секретному чаті ядро автора не називає: це або ми
+/// ([out]), або [peer].
 String contentText(
   AppLocalizations l10n,
   Content content, {
   required String name,
   required String detail,
+  bool out = false,
+  String peer = '',
 }) {
+  if (content == Content.timerChanged) {
+    // Число є лише в секретного чату.
+    if (int.tryParse(detail) case final int seconds) {
+      return seconds > 0
+          ? l10n.contentTimerSet(timerText(l10n, seconds))
+          : l10n.contentTimerOff;
+    }
+  }
   final String who = name.isEmpty ? l10n.chatSomeone : name;
+  final String other = peer.isEmpty ? l10n.chatSomeone : peer;
   final String what = switch (content) {
     Content.text => '',
     Content.photo => l10n.contentPhoto,
@@ -48,12 +60,31 @@ String contentText(
     Content.call => l10n.contentCall,
     Content.timerChanged => l10n.contentTimerChanged,
     Content.service => l10n.contentService,
+    Content.secretInvite =>
+      out ? l10n.contentSecretInviteOut : l10n.contentSecretInvite(other),
+    Content.screenshot => l10n.contentScreenshot(out ? l10n.chatYou : other),
   };
   // Одноразове — без будь-якої подробиці, навіть якби ядро її дало (інваріант 15).
   if (detail.isEmpty || content == Content.oneTime) {
     return what;
   }
   return what.isEmpty ? detail : '$what: $detail';
+}
+
+/// `5 хвилин`: найбільшою одиницею, яка вкладається без остачі. Округлене число збрехало б про те,
+/// коли повідомлення зникне.
+String timerText(AppLocalizations l10n, int seconds) {
+  const int minute = 60;
+  const int hour = 60 * minute;
+  const int day = 24 * hour;
+  const int week = 7 * day;
+  return switch (seconds) {
+    _ when seconds % week == 0 => l10n.durationWeeks(seconds ~/ week),
+    _ when seconds % day == 0 => l10n.durationDays(seconds ~/ day),
+    _ when seconds % hour == 0 => l10n.durationHours(seconds ~/ hour),
+    _ when seconds % minute == 0 => l10n.durationMinutes(seconds ~/ minute),
+    _ => l10n.durationSeconds(seconds),
+  };
 }
 
 /// Стан свого повідомлення.

@@ -10,6 +10,7 @@
 //! - `files` — шматки файлів, окремими з'єднаннями;
 //! - `login` — вхід: телефон, QR-код, хмарний пароль;
 //! - `online` — з'єднання акаунта, зокрема заблокованого, 48 годин;
+//! - `letters` — листи секретних чатів для скриньки, поки профіль заблоковано;
 //! - `calls` — дзвінок: автомат і його запити;
 //! - `sync` — чати: що спитати далі й що записати; `parse` — об'єкти Telegram для бази;
 //! - `remote` — файл на сервері.
@@ -17,11 +18,13 @@
 mod calls;
 mod files;
 mod keys;
+mod letters;
 mod link;
 mod login;
 mod online;
 mod parse;
 mod remote;
+mod secret;
 mod sync;
 
 use std::future::Future;
@@ -35,6 +38,7 @@ use kg_calls::machine::Do as CallDo;
 use kg_crypto::wipe_call_stack;
 use kg_ipc::{Link, LoginRefusal, LoginStep};
 use kg_secmem::Arena;
+use kg_store::Letter;
 use kg_store::chats::Snapshot;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -46,8 +50,9 @@ pub(crate) use self::files::{Passed, Piece, Spot, Uploaded};
 pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
 use self::online::{Online, Works};
-pub(crate) use self::parse::{bare, channel_number, line};
+pub(crate) use self::parse::{bare, channel_number, cut, line};
 pub(crate) use self::remote::Remote;
+pub(crate) use self::secret::{Parcel, SecretWork};
 pub(crate) use self::sync::{Batch, Page, Side, Told, Work};
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
 
@@ -63,8 +68,10 @@ const _: () = assert!(
 /// Шар TL, у якому приходять і лежать у базі сирі об'єкти.
 pub(crate) const LAYER: i32 = grammers_tl_types::LAYER;
 
-/// Заблокована пам'ять потоку: до десятка ключів по 256 байтів і пароль 2FA.
-pub(crate) const ARENA: usize = 32 * 1024;
+/// Заблокована пам'ять потоку: до десятка ключів по 256 байтів і пароль 2FA. Тут же потік сховища
+/// тримає ключі одного секретного чату, поки над ним працює, а після блокування — щілину скриньки:
+/// 4 КіБ номерів блоків і ключ зовнішнього шару.
+pub(crate) const ARENA: usize = 48 * 1024;
 
 /// Стек потоку. Розбір TL рекурсивний, до `MAX_DEPTH` рівнів, а в незоптимізованій збірці кадр
 /// одного рівня — десятки КіБ.
@@ -103,6 +110,8 @@ pub(crate) struct Follow {
     /// Номер цієї синхронізації: зміни й роботи попередніх уже не дійсні.
     pub(crate) epoch: u32,
     pub(crate) snapshot: Snapshot,
+    /// Що ще треба зробити: чого чекали від попередньої синхронізації й чого не знає знімок.
+    pub(crate) works: Vec<Work>,
     /// Скільки зачекати перед першим запитом.
     pub(crate) pause: Duration,
 }
@@ -122,6 +131,11 @@ pub(crate) enum Order {
     LogOut,
     /// Блокування онлайн: забути постійний ключ, лишитись на зв'язку.
     Hold,
+    /// Слухати листи секретних чатів, поки заблоковано: `qts` і час, до яких усе вже в базі.
+    /// `None` — класти їх більше нікуди.
+    Letters(Option<(i32, i32)>),
+    /// [`News::Letters`] уже на диску.
+    Kept,
     /// Серверні дії примусу тимчасовим ключем — збоку: ні наступний наказ, ні новий вхід на них не
     /// чекають, інакше затримка видала б примус. Триває не довше за [`FAREWELL`].
     Farewell {
@@ -152,6 +166,9 @@ pub(crate) enum News {
         epoch: u32,
         told: Vec<Told>,
     },
+    /// Листи до заблокованого ядра: у скриньку. Відповідь — [`Order::Kept`] чи
+    /// [`Order::Letters`]; доти наступних не буде.
+    Letters(Vec<Letter>),
     /// Шматок файла, про який просив [`Piece`] з таким самим номером роботи.
     Passed(u32, Passed),
     /// Новий постійний ключ чужого датацентру: записати в профіль.
@@ -484,6 +501,16 @@ impl Worker {
                     self.cut_off();
                 }
                 self.context.tell(News::Quiet { online, parting });
+            }
+            Order::Letters(place) => {
+                if let Mode::Online(online) = &mut self.mode {
+                    online.mind_letters(place);
+                }
+            }
+            Order::Kept => {
+                if let Mode::Online(online) = &mut self.mode {
+                    online.kept();
+                }
             }
             Order::Farewell {
                 log_out,

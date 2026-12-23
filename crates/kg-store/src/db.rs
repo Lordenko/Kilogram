@@ -148,6 +148,9 @@ pub(crate) fn open_mounted(
         if version >= crate::media::SINCE {
             media = db.media_extents()?;
         }
+        if version >= crate::inbox::SINCE {
+            media.extend(db.all_inbox_extents()?);
+        }
     }
     db.space()?.claim(&media)?;
     Ok(Opening { db, new: empty })
@@ -236,6 +239,20 @@ impl Database {
                 }),
             }),
             Ok(()) => checkpoint.map_err(|error| CloseError { error, db: None }),
+        }
+    }
+
+    /// Зливає журнал: стертого не лишається й у ньому.
+    pub(crate) fn truncate_wal(&self) -> Result<(), StoreError> {
+        let (busy, log): (i64, i64) =
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+        if busy == 0 && log == 0 {
+            Ok(())
+        } else {
+            Err(StoreError::Unexpected)
         }
     }
 

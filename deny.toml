@@ -88,6 +88,12 @@ deny = ["x86", "neon", "portable_simd", "log", "default"]
 crate = "zune-core"
 deny = ["log"]
 
+# Потрібне лише множення на кривій Монтгомері; без таблиць у нашому шляху немає `unsafe`
+# (вердикт dep-auditor 22/12/2026).
+[[bans.features]]
+crate = "curve25519-dalek"
+deny = ["default", "alloc", "precomputed-tables", "digest", "rand_core", "group", "lizard", "legacy_compatibility"]
+
 [[bans.features]]
 crate = "jpeg-encoder"
 deny = ["simd"]

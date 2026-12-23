@@ -62,7 +62,8 @@ impl ServerActions {
 /// Усе стерто.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Erased {
-    /// Чи знищено апаратний ключ (немає його — теж `true`).
+    /// Чи знищено апаратний ключ і комірки секретних чатів. Немає чипа — теж `true`, а немає
+    /// доступу до нього — `false`: чи були вони там, уже не дізнатись.
     pub hardware_key: bool,
     /// Чи затерто всі старі заголовки.
     pub header_wiped: bool,
@@ -235,10 +236,21 @@ impl<H: Host> Vault<H> {
             &mut *self.rng,
         )?;
         let last = self.publish(&header)?;
+        self.forget_deeper(unlocked);
         // Не затерто хоч один старий заголовок — у ньому живі слоти старого ланцюжка.
         Ok(PasswordChanged {
             old_wiped: first.old_wiped && last.old_wiped,
         })
+    }
+
+    /// Забуває комірки чипа. `false` — він відмовив або до нього не дістатись: чи цілі вони,
+    /// невідомо. Немає самого чипа — нема чого й забувати.
+    fn destroy_cells(&self) -> bool {
+        let Ok(header) = self.header() else {
+            // Без заголовка не дізнатись, де вони, але й відкрити ними вже нічого.
+            return true;
+        };
+        read_prefix(&header).is_ok_and(|prefix| self.host.cells().destroy(prefix.salt()).is_ok())
     }
 
     /// Стирає все: апаратний ключ → заголовок → контейнер → лічильник (інваріант 5). Збій одного
@@ -250,6 +262,7 @@ impl<H: Host> Vault<H> {
     pub fn erase_all(&mut self) -> Result<Erased, VaultError> {
         self.must_be_closed()?;
         let hardware_key = self.host.hardware_key().destroy().is_ok();
+        let hardware_key = self.destroy_cells() && hardware_key;
         let header = self.host.remove_header().or_else(|_| {
             // Не видалився — хоча б слоти в ньому нехай будуть випадкові.
             let mut random = self.header()?;
@@ -280,6 +293,9 @@ impl<H: Host> Vault<H> {
         kek: &SecretArray<32>,
         reserve: Option<&ReserveProfile<'_>>,
     ) -> Result<Option<Unlocked<H::Device>>, VaultError> {
+        // Чип — перший (інваріант 5): секретних чатів не повернути вже й тоді, коли далі зникне
+        // живлення. Відмовив — решта стирання однаково триває.
+        self.destroy_cells();
         if let Some(reserve) = reserve
             && let Ok(unlocked) = self.open_reserve_only(kek, reserve)
         {

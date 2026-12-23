@@ -9,6 +9,7 @@ import 'chat_list_view.dart';
 import 'chat_view.dart';
 import 'once_view.dart';
 import 'photo_view.dart';
+import 'secret_key_view.dart';
 
 /// Головний екран: список чатів і відкритий чат. Широке вікно показує обидва, вузьке — один.
 class ChatsView extends StatefulWidget {
@@ -17,6 +18,8 @@ class ChatsView extends StatefulWidget {
     required this.link,
     required this.failedAttempts,
     required this.warnings,
+    required this.softErase,
+    required this.secretsLost,
     required this.onActive,
     required this.onLock,
     required this.onSecurity,
@@ -36,6 +39,12 @@ class ChatsView extends StatefulWidget {
 
   /// Скільки попереджень на екрані «Безпека».
   final int warnings;
+
+  /// Стерте в секретних чатах можна відновити зі старої копії диска.
+  final bool softErase;
+
+  /// Старі секретні чати втрачено.
+  final bool secretsLost;
   final VoidCallback onActive;
   final VoidCallback onLock;
   final VoidCallback onSecurity;
@@ -51,6 +60,11 @@ class _ChatsViewState extends State<ChatsView> {
 
   /// Власник закрив повідомлення про невдалі спроби.
   bool _attemptsClosed = false;
+
+  /// Так само — про секретні чати: сказаного раз досить до наступного входу, а далі про це каже
+  /// екран «Безпека».
+  bool _lostClosed = false;
+  bool _softClosed = false;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -100,6 +114,9 @@ class _ChatsViewState extends State<ChatsView> {
                   chat: open,
                   calls: widget.calls,
                   onActive: widget.onActive,
+                  onSoftEraseClosed: widget.softErase && !_softClosed
+                      ? () => setState(() => _softClosed = true)
+                      : null,
                   onBack: wide ? null : widget.chats.closeChat,
                 ),
         ),
@@ -108,6 +125,11 @@ class _ChatsViewState extends State<ChatsView> {
           Positioned.fill(
             key: ObjectKey(open.pictures),
             child: PhotoView(chat: open),
+          ),
+        if (open != null)
+          Positioned.fill(
+            key: ValueKey<int>(open.chat),
+            child: SecretKeyView(chat: open),
           ),
         Positioned.fill(
           key: const ValueKey<String>('once'),
@@ -132,13 +154,46 @@ class _ChatsViewState extends State<ChatsView> {
     child: Visibility(
       visible: visible,
       maintainState: true,
-      child: SizedBox(width: width, child: child),
+      // Tab обходить частини по черзі: за самим розташуванням меню чату стояло б між кнопками
+      // списку й самим списком (AUDIT.md U17).
+      child: FocusTraversalGroup(
+        child: SizedBox(width: width, child: child),
+      ),
     ),
+  );
+
+  static Widget _note(
+    AppLocalizations l10n,
+    String text, {
+    required VoidCallback onClose,
+  }) => Row(
+    children: <Widget>[
+      Expanded(child: ErrorNote(text)),
+      IconButton(
+        onPressed: onClose,
+        tooltip: l10n.actionClose,
+        icon: const Icon(Icons.close),
+      ),
+    ],
   );
 
   Widget _list(BuildContext context, double height) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final TextTheme text = Theme.of(context).textTheme;
+    final List<Widget> notes = <Widget>[
+      if (widget.failedAttempts > 0 && !_attemptsClosed)
+        _note(
+          l10n,
+          l10n.sessionFailedAttempts(widget.failedAttempts),
+          onClose: () => setState(() => _attemptsClosed = true),
+        ),
+      if (widget.secretsLost && !_lostClosed)
+        _note(
+          l10n,
+          l10n.warningSecretsLost,
+          onClose: () => setState(() => _lostClosed = true),
+        ),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -188,26 +243,11 @@ class _ChatsViewState extends State<ChatsView> {
           ),
         ),
         const Divider(height: 1),
-        if (widget.failedAttempts > 0 && !_attemptsClosed)
+        if (notes.isNotEmpty)
           // Не більше за третину: у малому вікні з великим шрифтом витіснило б сам список.
           ConstrainedBox(
             constraints: BoxConstraints(maxHeight: height / 3),
-            child: SingleChildScrollView(
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: ErrorNote(
-                      l10n.sessionFailedAttempts(widget.failedAttempts),
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => setState(() => _attemptsClosed = true),
-                    tooltip: l10n.actionClose,
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-            ),
+            child: SingleChildScrollView(child: Column(children: notes)),
           ),
         Expanded(child: ChatListView(chats: widget.chats)),
       ],

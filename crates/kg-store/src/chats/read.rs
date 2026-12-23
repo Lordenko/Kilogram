@@ -1,7 +1,9 @@
 //! Читання: рядки списку, шапка, суцільні шматки історії.
 
+use super::secret::{Body, SealedBody, open_body};
 use super::{
-    Chats, File, Load, MediaId, OptionalExtension, SqlRow, StoreError, params, peer_flags,
+    Chats, File, Load, MediaId, OptionalExtension, SqlRow, StoreError, message_flags, params,
+    peer_flags,
 };
 
 /// Рядок списку чатів.
@@ -125,7 +127,7 @@ const EXCERPT: u32 = 256;
 
 const SHOWN: &str = "SELECT m.id, m.date, m.sender, coalesce(p.title, ''), m.out, m.content,
         substr(m.text, 1, ?4), m.detail, m.reply, m.quote, m.edited, m.flags, m.joined, m.file,
-        m.place, f.media IS NOT NULL
+        m.place, f.media IS NOT NULL, m.cell, m.sealed
     FROM tg_message m LEFT JOIN tg_peer p ON p.space = m.space AND p.id = m.sender
         LEFT JOIN tg_file f ON f.space = m.space AND f.file = m.file
     WHERE m.space = ?1 AND m.chat = ?2 AND";
@@ -133,7 +135,15 @@ const SHOWN: &str = "SELECT m.id, m.date, m.sender, coalesce(p.title, ''), m.out
 /// Скільки символів тексту брати: для показу — весь.
 const WHOLE: u32 = u32::MAX;
 
-fn shown(r: &SqlRow<'_>) -> rusqlite::Result<(Shown, bool)> {
+/// Рядок історії, як він лежить у базі.
+struct Row {
+    message: Shown,
+    joined: bool,
+    /// Вміст секретного чату: у самому `message` його ще немає.
+    sealed: Option<SealedBody>,
+}
+
+fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
     let reply: Option<i32> = r.get(8)?;
     let quote: String = r.get(9)?;
     let message = Shown {
@@ -165,7 +175,18 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<(Shown, bool)> {
             None => None,
         },
     };
-    Ok((message, r.get(12)?))
+    let cell: Option<u16> = r.get(16)?;
+    Ok(Row {
+        message,
+        joined: r.get(12)?,
+        sealed: match cell {
+            Some(cell) => Some(SealedBody {
+                cell,
+                bytes: r.get(17)?,
+            }),
+            None => None,
+        },
+    })
 }
 
 const HEADER: &str = "SELECT d.chat, p.kind, p.title, p.flags, d.top, d.read_in, d.read_out,
@@ -238,7 +259,53 @@ impl Chats<'_> {
     fn row(&self, chat: i64, id: i32, length: u32) -> Result<Option<Shown>, StoreError> {
         let mut s = self.conn.prepare(&format!("{SHOWN} m.id = ?3"))?;
         let row = s.query_row(params![self.space, chat, id, length], shown);
-        Ok(row.optional()?.map(|(message, _)| message))
+        let row = row.optional()?;
+        row.map(|row| self.unseal(chat, row, length)).transpose()
+    }
+
+    /// Вміст секретного повідомлення — на місце.
+    fn unseal(&self, chat: i64, row: Row, length: u32) -> Result<Shown, StoreError> {
+        let mut message = row.message;
+        if let Some(sealed) = row.sealed {
+            let Some(ring) = self.ring else {
+                // Список чатів мусить показатись і тоді, коли чип мовчить.
+                message.flags |= message_flags::SEALED;
+                return Ok(message);
+            };
+            let place = (self.space, chat, message.id);
+            let body = match open_body(ring, place, sealed) {
+                // Зіпсований рядок — ще не привід сховати решту чату чи весь список.
+                Err(StoreError::Crypto(_) | StoreError::Corrupt) => {
+                    message.flags |= message_flags::SEALED;
+                    return Ok(message);
+                }
+                body => body?,
+            };
+            let Body {
+                content,
+                mut text,
+                detail,
+                reply,
+                file,
+            } = body;
+            if let Some((end, _)) = usize::try_from(length)
+                .ok()
+                .and_then(|length| text.char_indices().nth(length))
+            {
+                text.truncate(end);
+            }
+            message.content = content;
+            message.text = text;
+            message.detail = detail;
+            message.reply = reply.map(|id| Quoted {
+                id,
+                author: String::new(),
+                content: None,
+                text: String::new(),
+            });
+            message.file = file.map(|file| Attached::There { file, here: false });
+        }
+        Ok(message)
     }
 
     /// Шапка чату; `None` — такого чату в списку немає.
@@ -358,7 +425,9 @@ impl Chats<'_> {
         let rows = s.query_map(params![self.space, chat, from, WHOLE, limit], shown)?;
         let mut stretch = Stretch::default();
         for row in rows {
-            let (message, joined) = row?;
+            let row = row?;
+            let joined = row.joined;
+            let message = self.unseal(chat, row, WHOLE)?;
             stretch.messages.push(self.quoted(chat, message)?);
             if !joined {
                 stretch.hole = true;
@@ -388,11 +457,12 @@ impl Chats<'_> {
         let rows = s.query_map(params![self.space, chat, from, WHOLE, limit], shown)?;
         let mut stretch = Stretch::default();
         for row in rows {
-            let (message, joined) = row?;
-            if !joined && !(fetched && stretch.messages.is_empty()) {
+            let row = row?;
+            if !row.joined && !(fetched && stretch.messages.is_empty()) {
                 stretch.hole = true;
                 return Ok(stretch);
             }
+            let message = self.unseal(chat, row, WHOLE)?;
             stretch.messages.push(self.quoted(chat, message)?);
         }
         let last = stretch.messages.last().map_or(from.into(), |m| m.id);

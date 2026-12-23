@@ -17,7 +17,7 @@ use crate::{calls, chats, screens};
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
     LoginRefusedInfo, LoginRefusedWhy, LoginStepKind, ProgressInfo, RefusedInfo, RefusedWhy,
-    SessionInfo, SetupInfo, WarningsInfo,
+    SecretReadyInfo, SessionInfo, SetupInfo, WarningsInfo,
 };
 use crate::frb_generated::StreamSink;
 
@@ -109,6 +109,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     messages: None,
     gone: None,
     chat_refused: None,
+    secret_ready: None,
     picture: None,
     once: None,
     moving: None,
@@ -200,6 +201,9 @@ fn show(message: ToUi) -> FromCore {
                 edit,
             });
         }
+        ToUi::SecretReady { with, chat } => {
+            event.secret_ready = Some(SecretReadyInfo { with, chat });
+        }
         // Їх забирає `Pictures`.
         ToUi::File(_) => {}
         ToUi::Call(news) => match news {
@@ -233,6 +237,8 @@ const fn warnings(status: Status) -> WarningsInfo {
         lock_unseen: status.lock_unseen,
         sleep_unheld: status.sleep_unheld,
         keeps_old: status.keeps_old,
+        soft_erase: status.soft_erase,
+        secrets_lost: status.secrets_lost,
     }
 }
 

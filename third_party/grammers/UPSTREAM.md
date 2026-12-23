@@ -20,6 +20,7 @@
 | Усі | Фіч і необов'язкових залежностей немає (`proxy`, `sqlite-storage`, `serde`); версії — з кореневого `Cargo.toml` | Менше коду поруч із ключами (`AUDIT.md` D26) |
 | `crypto` | `crypto-bigint` і `crypto-primes` замість `num-bigint` і `glass_pumpkin`; власний PBKDF2-HMAC-SHA512; `dh.rs` | Показники — секретні, один похідний від пароля 2FA (S63) |
 | `crypto` | `AuthKey` тримає ключ там, де скаже викликач (`KeyBytes`), і не віддає копій | Ключ живе в заблокованій пам'яті ядра |
+| `crypto` | `seal_v2` і `open_v2` — серце MTProto 2.0 з ключем і стороною від викликача; `encrypt_data_v2` і `decrypt_data_v2` кличуть їх | Секретні чати шифрують тим самим способом, але ключем, якого сервер не знає |
 | `crypto` | `factorize` повертає `None`, а не паніку чи нескінченний цикл; `msg_key` порівнюється за сталий час; `encrypt_data_v1` | C4; прив'язка ключа |
 | `mtproto` | Перевірки Security Guidelines: парність, вікно й повтори `msg_id`, `session_id`, padding, g_a і g_b, один рівень вкладення, межі gzip і контейнера | D7 |
 | `mtproto` | `pfs.rs`, `KeyRequest`: тимчасові ключі й прив'язка, підписана наперед | `ARCHITECTURE.md` §1.10 |
@@ -35,6 +36,7 @@
 | `session` | Різницю каналу питаємо, лише коли про нього сказав сервер (`updateChannelTooLong`), а не про кожен канал на старті й після 15 хв тиші; хто відстав, зберігається в стані (`ChannelState::behind`) | Так просить [api/updates](https://core.telegram.org/api/updates): сотні каналів — сотні запитів і `FLOOD_WAIT`. Сервер каже про відсталий канал раз |
 | `session` | «Звичайне» оновлення про канал (`updateNewMessage`, `updateEditMessage`, `updateReadHistoryInbox`, `updateReadHistoryOutbox`, `updatePinnedMessages`) рахується за `pts` каналу, а не зупиняє процес `assert!` | Так виглядає й наша відповідь на надсилання в канал (C6) |
 | `tl-types`, `tl-gen` | Глибина вкладення — не більше `MAX_DEPTH` | C4 |
+| `tl-types` | `Buffer`, `Cursor::enter` і `Cursor::leave` — `pub` | Типи секретних чатів генеруються в `kg-e2e` тим самим `tl-gen`, з тією самою межею глибини |
 
 ## Як злити новий upstream
 

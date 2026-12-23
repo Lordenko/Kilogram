@@ -31,6 +31,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_4,
     },
+    // 5 — секретні чати, кільце їхніх ключів і вхідна скринька (PR D фази 2).
+    Migration {
+        sql: crate::chats::MIGRATION_5,
+    },
 ];
 
 /// Доводить схему до `list.len()`.
@@ -71,6 +75,8 @@ mod tests {
         "7f723e198290f9dbffdd2023fcf811c7ab33ecb2792e520316b54242e7d2ae65",
         // 4 — файли повідомлень, PR C фази 2.
         "99c44ad6ba05bb8052a4639313577084399a4b4f7f865262cff02c37a757ca5e",
+        // 5 — секретні чати, PR D фази 2.
+        "aea1ef988933c7695d0d5afe4a96166990673a249554baccb114817e63e2e901",
     ];
 
     #[test]

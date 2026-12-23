@@ -20,6 +20,7 @@
 //! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
 //!   клієнт D-Bus ([`dbus`]).
 //! - [`FileDialog`] — вибір файла через портал робочого столу: шлях називає людина, а не UI.
+//! - [`TpmCells`] — комірки TPM, які чип забуває: ключі секретних чатів (інваріант 16б).
 //! - [`call_engine_filter`] — фільтр syscalls для рушія дзвінків (лише x86-64).
 //! - [`new_ring`], [`RingWriter`], [`RingReader`] — звук і кадри дзвінка в спільній пам'яті.
 //! - [`Camera`] — кадри камери через V4L2.
@@ -79,6 +80,8 @@ mod signals;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod spawn;
+#[cfg(target_os = "linux")]
+mod tpm;
 
 #[cfg(target_os = "linux")]
 pub use camera::{Camera, CameraError};
@@ -123,6 +126,8 @@ pub use signals::{Notice, Signals};
 pub use spawn::{
     Child, ChildCommand, IPC_FD_ENV, Output, SpawnError, UI_ENV_ALLOWED, ui_environment,
 };
+#[cfg(target_os = "linux")]
+pub use tpm::{NvPublic, TpmCells, TpmError, answer_body, nv_data, nv_public};
 
 use kg_platform::NoHardwareKey;
 

@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -113,6 +113,30 @@ void retryMessage({required PlatformInt64 chat, required PlatformInt64 id}) =>
 /// Повідомлення до `id` показано.
 void readChat({required PlatformInt64 chat, required PlatformInt64 id}) =>
     RustLib.instance.api.crateApiReadChat(chat: chat, id: id);
+
+/// Почати секретний чат із людиною. Відповідь — `secret_ready` чи `chat_refused`.
+void startSecret({required PlatformInt64 chat}) =>
+    RustLib.instance.api.crateApiStartSecret(chat: chat);
+
+/// Прийняти запрошення в секретний чат.
+void acceptSecret({required PlatformInt64 chat}) =>
+    RustLib.instance.api.crateApiAcceptSecret(chat: chat);
+
+/// Закрити секретний чат чи відхилити запрошення; `forget` — стерти й історію, `for_all` — і в
+/// співрозмовника.
+void closeSecret({
+  required PlatformInt64 chat,
+  required bool forget,
+  required bool forAll,
+}) => RustLib.instance.api.crateApiCloseSecret(
+  chat: chat,
+  forget: forget,
+  forAll: forAll,
+);
+
+/// Скільки секунд житимуть нові повідомлення секретного чату після прочитання; 0 — завжди.
+void setSecretTimer({required PlatformInt64 chat, required int seconds}) =>
+    RustLib.instance.api.crateApiSetSecretTimer(chat: chat, seconds: seconds);
 
 /// Людина набирає текст.
 void typing({required PlatformInt64 chat}) =>
@@ -422,6 +446,9 @@ class ChatInfo {
   /// Скільки непрочитаних.
   final int unread;
 
+  /// Лише в секретного чату.
+  final SecretInfo? secret;
+
   const ChatInfo({
     required this.chat,
     required this.kind,
@@ -431,6 +458,7 @@ class ChatInfo {
     required this.readOut,
     required this.readIn,
     required this.unread,
+    this.secret,
   });
 
   @override
@@ -442,7 +470,8 @@ class ChatInfo {
       protected.hashCode ^
       readOut.hashCode ^
       readIn.hashCode ^
-      unread.hashCode;
+      unread.hashCode ^
+      secret.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -456,7 +485,8 @@ class ChatInfo {
           protected == other.protected &&
           readOut == other.readOut &&
           readIn == other.readIn &&
-          unread == other.unread;
+          unread == other.unread &&
+          secret == other.secret;
 }
 
 /// Те саме, що `kg_ipc::ChatKind`.
@@ -475,6 +505,9 @@ enum ChatKind {
 
   /// Канал.
   channel,
+
+  /// Секретний чат із людиною.
+  secret,
 }
 
 /// Те саме, що `kg_ipc::ChatList`.
@@ -766,6 +799,12 @@ enum ContentKind {
 
   /// Служебне: решта.
   service,
+
+  /// Служебне: запрошення в секретний чат.
+  secretInvite,
+
+  /// Служебне: у секретному чаті зробили знімок екрана.
+  screenshot,
 }
 
 /// Те саме, що `kg_ipc::Covered`: дзвінок очима екрана блокування.
@@ -881,6 +920,9 @@ class FromCore {
   /// Дія в чаті не вдалась.
   final ChatRefusedInfo? chatRefused;
 
+  /// Розпочатий секретний чат уже є.
+  final SecretReadyInfo? secretReady;
+
   /// Картинка чи звістка, що її не буде.
   final PictureInfo? picture;
 
@@ -932,6 +974,7 @@ class FromCore {
     this.messages,
     this.gone,
     this.chatRefused,
+    this.secretReady,
     this.picture,
     this.once,
     this.moving,
@@ -964,6 +1007,7 @@ class FromCore {
       messages.hashCode ^
       gone.hashCode ^
       chatRefused.hashCode ^
+      secretReady.hashCode ^
       picture.hashCode ^
       once.hashCode ^
       moving.hashCode ^
@@ -998,6 +1042,7 @@ class FromCore {
           messages == other.messages &&
           gone == other.gone &&
           chatRefused == other.chatRefused &&
+          secretReady == other.secretReady &&
           picture == other.picture &&
           once == other.once &&
           moving == other.moving &&
@@ -1864,6 +1909,77 @@ class ReplyInfo {
           text == other.text;
 }
 
+/// Те саме, що `kg_ipc::SecretInfo`.
+class SecretInfo {
+  /// Крок.
+  final SecretStage stage;
+
+  /// Скільки секунд живуть нові повідомлення після прочитання; 0 — завжди.
+  final int timer;
+
+  /// Відбиток ключа, 36 байтів; порожній — ключа ще немає. Не ключ: за ним двоє лише звіряють,
+  /// що посередині нікого.
+  final Uint8List keyPrint;
+
+  const SecretInfo({
+    required this.stage,
+    required this.timer,
+    required this.keyPrint,
+  });
+
+  @override
+  int get hashCode => stage.hashCode ^ timer.hashCode ^ keyPrint.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SecretInfo &&
+          runtimeType == other.runtimeType &&
+          stage == other.stage &&
+          timer == other.timer &&
+          keyPrint == other.keyPrint;
+}
+
+/// Розпочатий секретний чат.
+class SecretReadyInfo {
+  /// З ким просили.
+  final PlatformInt64 with_;
+
+  /// Номер нового чату.
+  final PlatformInt64 chat;
+
+  const SecretReadyInfo({required this.with_, required this.chat});
+
+  @override
+  int get hashCode => with_.hashCode ^ chat.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SecretReadyInfo &&
+          runtimeType == other.runtimeType &&
+          with_ == other.with_ &&
+          chat == other.chat;
+}
+
+/// Те саме, що `kg_ipc::SecretStage`.
+enum SecretStage {
+  /// Ми запросили й чекаємо на згоду.
+  waiting,
+
+  /// Запросили нас: прийняти чи відхилити.
+  invited,
+
+  /// Ми згодились, а сервер ще не підтвердив.
+  joining,
+
+  /// Можна писати.
+  open,
+
+  /// Закрито назавжди: лишилась історія.
+  closed,
+}
+
 /// Відкритий профіль.
 class SessionInfo {
   /// Невдалих спроб до цього входу.
@@ -1965,6 +2081,12 @@ class WarningsInfo {
   /// Файлова система тримає старі копії змінених файлів.
   final bool keepsOld;
 
+  /// Стерте в секретних чатах може відкрити той, хто знає пароль і має стару копію диска.
+  final bool softErase;
+
+  /// Секретні чати втрачено: чип забув їхній ключ.
+  final bool secretsLost;
+
   const WarningsInfo({
     required this.replaceable,
     required this.weakerMemory,
@@ -1973,6 +2095,8 @@ class WarningsInfo {
     required this.lockUnseen,
     required this.sleepUnheld,
     required this.keepsOld,
+    required this.softErase,
+    required this.secretsLost,
   });
 
   @override
@@ -1983,7 +2107,9 @@ class WarningsInfo {
       weakerSandbox.hashCode ^
       lockUnseen.hashCode ^
       sleepUnheld.hashCode ^
-      keepsOld.hashCode;
+      keepsOld.hashCode ^
+      softErase.hashCode ^
+      secretsLost.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1996,5 +2122,7 @@ class WarningsInfo {
           weakerSandbox == other.weakerSandbox &&
           lockUnseen == other.lockUnseen &&
           sleepUnheld == other.sleepUnheld &&
-          keepsOld == other.keepsOld;
+          keepsOld == other.keepsOld &&
+          softErase == other.softErase &&
+          secretsLost == other.secretsLost;
 }

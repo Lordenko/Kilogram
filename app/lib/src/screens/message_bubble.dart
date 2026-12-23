@@ -60,6 +60,8 @@ class MessageBubble extends StatelessWidget {
       content,
       name: message.out ? l10n.chatYou : message.author,
       detail: message.detail,
+      out: message.out,
+      peer: peer,
     ),
   };
 

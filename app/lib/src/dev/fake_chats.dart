@@ -12,13 +12,14 @@ class FakeChats {
     _add(_Chat(1, ChatKind.person, 'Оля', pinned: true), 40);
     _add(_Chat(2, ChatKind.saved, ''), 5);
     _add(_Chat(-3, ChatKind.group, 'Велика група'), longChat);
-    _add(_Chat(-4, ChatKind.channel, 'Новини', canWrite: false), 120);
+    _add(_Chat(-4, ChatKind.channel, 'Новини', writable: false), 120);
     _add(_Chat(-5, ChatKind.group, 'Без копіювання', protected: true), 30);
     _add(_Chat(6, ChatKind.bot, 'Бот'), 0);
     _add(_Chat(7, ChatKind.person, ''), 3);
     for (int n = 0; n < 60; n++) {
       _add(_Chat(100 + n, ChatKind.person, 'Знайомий $n', archived: n > 40), 2);
     }
+    _invite(_Chat(_secrets--, ChatKind.secret, 'Петро'), out: false);
     _chats.values.elementAt(2).readIn -= 25;
     _addKinds(_chats[1]!);
   }
@@ -29,6 +30,9 @@ class FakeChats {
   /// Текст, у якому «сервер» відмовить.
   static const String refused = 'fail';
   static const int _page = 50;
+
+  /// Номер наступного секретного чату.
+  int _secrets = -9001;
 
   final void Function(CoreEvent) _emit;
   final Duration _delay;
@@ -98,7 +102,14 @@ class FakeChats {
 
   /// По одному повідомленню кожного виду.
   static void _addKinds(_Chat chat) {
-    for (final Content content in Content.values.skip(1)) {
+    for (final Content content
+        in Content.values
+            .skip(1)
+            .where(
+              (Content content) =>
+                  content != Content.secretInvite &&
+                  content != Content.screenshot,
+            )) {
       final Message last = chat.messages.last;
       chat.messages.add(
         Message(
@@ -213,7 +224,11 @@ class FakeChats {
     Content content = Content.text,
     FilePicked? file,
   }) {
-    final _Chat chat = _chats[id]!;
+    final _Chat? chat = _chats[id];
+    if (chat == null || !chat.canWrite) {
+      _emit(ChatRefused(id, ChatRefusal.gone));
+      return;
+    }
     final Message? to = chat.find(reply);
     final Message waiting = Message(
       id: --_unsent,
@@ -373,19 +388,25 @@ class FakeChats {
       _put(chat, waiting.copyWith(delivery: Delivery.failed));
       return;
     }
+    final bool secret = chat.kind == ChatKind.secret;
     final Message sent = waiting.copyWith(
       id: chat.lastId + 1,
       was: waiting.id,
       delivery: Delivery.sent,
-      own: true,
+      canEdit: !secret,
+      canRevoke: true,
+      canDelete: !secret,
     );
     _put(chat, sent);
-    if (chat.kind == ChatKind.person) {
+    if (chat.kind == ChatKind.person || secret) {
       _later(() => _answer(chat, sent));
     }
   });
 
   void _answer(_Chat chat, Message to) {
+    if (!chat.canWrite) {
+      return;
+    }
     chat.readOut = to.id;
     _put(
       chat,
@@ -393,7 +414,8 @@ class FakeChats {
         id: chat.lastId + 1,
         date: to.date + 1,
         text: 'Відповідь на «${to.text}»',
-        canDelete: true,
+        canRevoke: chat.kind == ChatKind.secret,
+        canDelete: chat.kind != ChatKind.secret,
         reply: Reply(id: to.id, author: 'Я', text: to.text),
       ),
     );
@@ -410,7 +432,7 @@ class FakeChats {
   });
 
   void delete(int id, int message) => _later(() {
-    _chats[id]!.messages.removeWhere((Message m) => m.id == message);
+    _chats[id]?.messages.removeWhere((Message m) => m.id == message);
     _emit(MessagesGone(id, <int>[message]));
     _tellRows();
   });
@@ -424,8 +446,106 @@ class FakeChats {
     }
   }
 
+  void _invite(_Chat chat, {required bool out}) {
+    chat
+      ..secret = SecretInfo(
+        stage: out ? SecretStage.waiting : SecretStage.invited,
+      )
+      ..messages.add(_note(chat, Content.secretInvite, out: out));
+    _chats[chat.id] = chat;
+  }
+
+  static Message _note(
+    _Chat chat,
+    Content content, {
+    String detail = '',
+    bool out = true,
+  }) => Message(
+    id: chat.lastId + 1,
+    date: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    out: out,
+    content: content,
+    detail: detail,
+    canDelete: true,
+  );
+
+  void startSecret(int id) => _later(() {
+    final _Chat? person = _chats[id];
+    if (person?.kind != ChatKind.person) {
+      _emit(ChatRefused(id, ChatRefusal.forbidden));
+      return;
+    }
+    final _Chat chat = _Chat(_secrets--, ChatKind.secret, person!.title);
+    _invite(chat, out: true);
+    _emit(SecretReady(from: id, chat: chat.id));
+    _tellRows();
+    // Відкрити новий чат треба встигнути: доти співрозмовник не відповідає.
+    _later(() => _later(() => _step(chat, SecretStage.open)));
+  });
+
+  void acceptSecret(int id) => _later(() {
+    final _Chat? chat = _chats[id];
+    if (chat?.secret?.stage != SecretStage.invited) {
+      _emit(ChatRefused(id, ChatRefusal.gone));
+      return;
+    }
+    _step(chat!, SecretStage.joining);
+    _later(() => _step(chat, SecretStage.open));
+  });
+
+  void closeSecret(int id, {required bool forget}) => _later(() {
+    final _Chat? chat = _chats[id];
+    final SecretStage? stage = chat?.secret?.stage;
+    if (chat == null ||
+        forget ||
+        stage == SecretStage.waiting ||
+        stage == SecretStage.invited) {
+      _chats.remove(id);
+      _emit(ChatRefused(id, ChatRefusal.gone));
+      _tellRows();
+    } else {
+      _step(chat, SecretStage.closed);
+    }
+  });
+
+  void setSecretTimer(int id, int seconds) => _later(() {
+    final _Chat? chat = _chats[id];
+    if (chat == null || !chat.canWrite) {
+      _emit(ChatRefused(id, ChatRefusal.gone));
+      return;
+    }
+    chat.secret = SecretInfo(
+      stage: SecretStage.open,
+      timer: seconds,
+      keyPrint: chat.secret!.keyPrint,
+    );
+    _put(chat, _note(chat, Content.timerChanged, detail: '$seconds'));
+  });
+
+  /// Чат, якого вже немає чи який закрили, далі не йде.
+  void _step(_Chat chat, SecretStage stage) {
+    if (_chats[chat.id] != chat || chat.secret!.stage == SecretStage.closed) {
+      return;
+    }
+    chat.secret = SecretInfo(
+      stage: stage,
+      timer: chat.secret!.timer,
+      keyPrint: <int>[
+        for (int n = 0; n < SecretInfo.printLength; n++)
+          (n * 73 + chat.id) & 0xFF,
+      ],
+    );
+    if (_open == chat.id) {
+      _emit(ChatChanged(chat.info));
+    }
+    _tellRows();
+  }
+
   void read(int id, int message) {
-    final _Chat chat = _chats[id]!;
+    final _Chat? chat = _chats[id];
+    if (chat == null) {
+      return;
+    }
     chat.readIn = math.max(chat.readIn, message);
     _emit(ChatChanged(chat.info));
     _tellRows();
@@ -437,7 +557,7 @@ class _Chat {
     this.id,
     this.kind,
     this.title, {
-    this.canWrite = true,
+    this.writable = true,
     this.protected = false,
     this.pinned = false,
     this.archived = false,
@@ -446,13 +566,19 @@ class _Chat {
   final int id;
   final ChatKind kind;
   final String title;
-  final bool canWrite;
+  final bool writable;
   final bool protected;
   final bool pinned;
   final bool archived;
   final List<Message> messages = <Message>[];
   int readIn = 0;
   int readOut = 0;
+
+  /// Лише в секретного чату.
+  SecretInfo? secret;
+
+  bool get canWrite =>
+      writable && (secret == null || secret!.stage == SecretStage.open);
 
   int get unread =>
       messages.where((Message m) => !m.out && m.id > readIn).length;
@@ -492,6 +618,7 @@ class _Chat {
     readOut: readOut,
     readIn: readIn,
     unread: unread,
+    secret: secret,
   );
 
   ChatRow get row {
@@ -525,7 +652,9 @@ extension on Message {
     Delivery? delivery,
     String? text,
     bool? edited,
-    bool? own,
+    bool? canEdit,
+    bool? canRevoke,
+    bool? canDelete,
     bool? canOpen,
   }) => Message(
     id: id ?? this.id,
@@ -540,9 +669,9 @@ extension on Message {
     text: text ?? this.text,
     detail: detail,
     reply: reply,
-    canEdit: own ?? canEdit,
-    canRevoke: own ?? canRevoke,
-    canDelete: own ?? canDelete,
+    canEdit: canEdit ?? this.canEdit,
+    canRevoke: canRevoke ?? this.canRevoke,
+    canDelete: canDelete ?? this.canDelete,
     protected: protected,
     media: media,
     canOpen: canOpen ?? this.canOpen,

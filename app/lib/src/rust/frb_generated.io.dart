@@ -115,6 +115,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReplyInfo dco_decode_box_autoadd_reply_info(dynamic raw);
 
   @protected
+  SecretInfo dco_decode_box_autoadd_secret_info(dynamic raw);
+
+  @protected
+  SecretReadyInfo dco_decode_box_autoadd_secret_ready_info(dynamic raw);
+
+  @protected
   SessionInfo dco_decode_box_autoadd_session_info(dynamic raw);
 
   @protected
@@ -334,6 +340,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReplyInfo? dco_decode_opt_box_autoadd_reply_info(dynamic raw);
 
   @protected
+  SecretInfo? dco_decode_opt_box_autoadd_secret_info(dynamic raw);
+
+  @protected
+  SecretReadyInfo? dco_decode_opt_box_autoadd_secret_ready_info(dynamic raw);
+
+  @protected
   SessionInfo? dco_decode_opt_box_autoadd_session_info(dynamic raw);
 
   @protected
@@ -365,6 +377,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReplyInfo dco_decode_reply_info(dynamic raw);
+
+  @protected
+  SecretInfo dco_decode_secret_info(dynamic raw);
+
+  @protected
+  SecretReadyInfo dco_decode_secret_ready_info(dynamic raw);
+
+  @protected
+  SecretStage dco_decode_secret_stage(dynamic raw);
 
   @protected
   SessionInfo dco_decode_session_info(dynamic raw);
@@ -497,6 +518,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReplyInfo sse_decode_box_autoadd_reply_info(SseDeserializer deserializer);
+
+  @protected
+  SecretInfo sse_decode_box_autoadd_secret_info(SseDeserializer deserializer);
+
+  @protected
+  SecretReadyInfo sse_decode_box_autoadd_secret_ready_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SessionInfo sse_decode_box_autoadd_session_info(SseDeserializer deserializer);
@@ -762,6 +791,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SecretInfo? sse_decode_opt_box_autoadd_secret_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SecretReadyInfo? sse_decode_opt_box_autoadd_secret_ready_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SessionInfo? sse_decode_opt_box_autoadd_session_info(
     SseDeserializer deserializer,
   );
@@ -799,6 +838,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReplyInfo sse_decode_reply_info(SseDeserializer deserializer);
+
+  @protected
+  SecretInfo sse_decode_secret_info(SseDeserializer deserializer);
+
+  @protected
+  SecretReadyInfo sse_decode_secret_ready_info(SseDeserializer deserializer);
+
+  @protected
+  SecretStage sse_decode_secret_stage(SseDeserializer deserializer);
 
   @protected
   SessionInfo sse_decode_session_info(SseDeserializer deserializer);
@@ -995,6 +1043,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_reply_info(
     ReplyInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_secret_info(
+    SecretInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_secret_ready_info(
+    SecretReadyInfo self,
     SseSerializer serializer,
   );
 
@@ -1338,6 +1398,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_secret_info(
+    SecretInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_secret_ready_info(
+    SecretReadyInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_session_info(
     SessionInfo? self,
     SseSerializer serializer,
@@ -1378,6 +1450,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_reply_info(ReplyInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_secret_info(SecretInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_secret_ready_info(
+    SecretReadyInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_secret_stage(SecretStage self, SseSerializer serializer);
 
   @protected
   void sse_encode_session_info(SessionInfo self, SseSerializer serializer);

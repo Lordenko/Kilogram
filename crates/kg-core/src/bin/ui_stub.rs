@@ -79,6 +79,12 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             "back" => ToCore::Back,
             "log-out" => ToCore::LogOut,
             "close-chat" => ToCore::CloseChat,
+            "secret" => ToCore::StartSecret {
+                chat: rest.parse().unwrap_or(0),
+            },
+            "accept" => ToCore::AcceptSecret {
+                chat: rest.parse().unwrap_or(0),
+            },
             "chats" | "open" | "older" | "newer" | "send" | "edit" | "delete" | "revoke"
             | "retry" | "read" | "typing" => chat_command(command, rest),
             "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick" | "send-file" => {
@@ -331,6 +337,9 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
             ToUi::Chat(info) => {
                 let (chat, writes, unread) = (info.chat, info.can_write, info.unread);
                 writeln!(told, "chat {chat} {writes} {unread} {}", info.title)?;
+                if let Some(secret) = info.secret {
+                    writeln!(told, "secret {chat} {:?}", secret.stage)?;
+                }
             }
             ToUi::History(history) => {
                 tell_messages(&mut *told, &history.messages)?;
@@ -370,6 +379,7 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
             )?,
             ToUi::Status(status) => warnings(told, status)?,
             ToUi::File(news) => tell_file(told, news, &mut picture)?,
+            ToUi::SecretReady { with, chat } => writeln!(told, "secret-ready {with} {chat}")?,
             ToUi::Call(CallNews::Pictures) => {
                 let rings: [_; 2] = core.given().ok_or(io::ErrorKind::InvalidData)?;
                 for (name, ring) in ["theirs", "ours"].into_iter().zip(rings) {

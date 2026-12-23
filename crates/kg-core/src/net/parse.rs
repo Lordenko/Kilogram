@@ -34,7 +34,7 @@ pub(crate) fn bare(chat: i64) -> Option<i64> {
 }
 
 /// Обрізає не посеред символу.
-fn cut(mut text: String, max: usize) -> String {
+pub(crate) fn cut(mut text: String, max: usize) -> String {
     text.truncate(text.floor_char_boundary(max));
     text
 }

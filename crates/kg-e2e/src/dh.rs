@@ -111,6 +111,30 @@ impl Secret {
         &self.public
     }
 
+    /// Секрет, записаний раніше: на відповідь чекають і години.
+    ///
+    /// # Errors
+    /// [`E2eError::Range`], [`E2eError::Memory`].
+    pub fn from_bytes(
+        group: &Group,
+        arena: &Arena,
+        bytes: &[u8; DH_LEN],
+    ) -> Result<Self, E2eError> {
+        let mut exponent = arena.array::<DH_LEN>().map_err(|_| E2eError::Memory)?;
+        exponent.expose_mut().copy_from_slice(bytes);
+        let public = *group.modulus.pow(&group.g, exponent.expose());
+        wipe_call_stack();
+        if !check_dh_range(&public, &group.p) {
+            return Err(E2eError::Range);
+        }
+        Ok(Self { exponent, public })
+    }
+
+    /// Сам секрет — лише щоб записати його під ключем чату.
+    pub fn expose(&self) -> &[u8; DH_LEN] {
+        self.exponent.expose()
+    }
+
     /// Спільний ключ із числом співрозмовника.
     ///
     /// # Errors
@@ -133,6 +157,16 @@ impl Secret {
 pub struct SharedKey(SecretArray<DH_LEN>);
 
 impl SharedKey {
+    /// Ключ, записаний раніше.
+    ///
+    /// # Errors
+    /// [`E2eError::Memory`].
+    pub fn from_bytes(arena: &Arena, bytes: &[u8; DH_LEN]) -> Result<Self, E2eError> {
+        let mut key = arena.array::<DH_LEN>().map_err(|_| E2eError::Memory)?;
+        key.expose_mut().copy_from_slice(bytes);
+        Ok(Self(key))
+    }
+
     /// Байти ключа — на місці, без копії.
     pub fn expose(&self) -> &[u8; DH_LEN] {
         self.0.expose()

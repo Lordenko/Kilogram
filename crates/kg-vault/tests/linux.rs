@@ -29,7 +29,7 @@ fn text(n: u64) -> String {
 
 fn vault(base: &Path) -> (Vault<LinuxHost>, Arena) {
     let arena = Arena::new(ARENA_CAPACITY).unwrap();
-    let host = LinuxHost::new(DataDir::open_in(base).unwrap());
+    let host = LinuxHost::without_chip(DataDir::open_in(base).unwrap());
     (Vault::new(host, arena.clone()), arena)
 }
 

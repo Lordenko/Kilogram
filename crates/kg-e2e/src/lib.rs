@@ -2,6 +2,7 @@
 //! (<https://core.telegram.org/api/end-to-end>).
 //!
 //! - [`dh`] — спільний ключ двох людей: його беруть і дзвінки, і секретні чати;
+//! - [`chat`] — секретний чат: шифр, номери повідомлень, зміна ключів;
 //! - [`call`] — ключ одного дзвінка й чотири емодзі, якими його звіряють голосом.
 //!
 //! Сервер тут — суперник: кожне його число перевіряється, а помилка означає «далі не йти», а не
@@ -17,6 +18,12 @@
 )]
 
 pub mod call;
+pub mod chat;
 pub mod dh;
+mod tl;
+
+// Згенерований код шукає їх у корені крейта.
+pub(crate) use grammers_tl_types::{Deserializable, Identifiable, Serializable, deserialize};
+pub(crate) use tl::{enums, types};
 
 pub use dh::{E2eError, Group, Secret, SharedKey};
