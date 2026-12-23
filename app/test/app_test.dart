@@ -9,6 +9,8 @@ import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 const SetupScreen _setup = SetupScreen(
   gibLevels: <int>[2, 4, 8, 16, 32],
   suggestedGib: 8,
@@ -568,10 +570,13 @@ void main() {
 
         await _emit(tester, core, const AccountChanged('Оля'));
         await _emit(tester, core, const LinkChanged(LinkState.online));
-        // Головний екран — чати; акаунт — за кнопкою.
+        // Головний екран — чати; акаунт — у меню.
         expect(find.text(l10n.chatsTitle), findsOneWidget);
+        await openMenu(tester, l10n);
         expect(find.text(l10n.linkOnline), findsOneWidget);
-        await _tap(tester, find.byTooltip(l10n.accountOpen(0)));
+        expect(find.text('Оля'), findsOneWidget);
+        await _tap(tester, find.text(l10n.accountOpen(0)));
+        expect(find.text(l10n.menuOpen), findsNothing);
         expect(find.text('Оля'), findsOneWidget);
         await _tap(tester, find.text(l10n.actionBack));
         expect(find.text(l10n.chatsTitle), findsOneWidget);
@@ -605,7 +610,7 @@ void main() {
           locale: locale,
         );
         await _emit(tester, core, const AccountChanged('Оля'));
-        await _tap(tester, find.byTooltip(l10n.accountOpen(0)));
+        await openPage(tester, l10n, l10n.accountOpen(0));
         await _tap(tester, find.text(l10n.accountLogOut));
         expect(core.commands, isEmpty);
         await _tap(tester, find.text(l10n.accountLogOut));
@@ -629,7 +634,7 @@ void main() {
         expect(find.text(l10n.sessionFailedAttempts(3)), findsOneWidget);
         await _tap(tester, find.byTooltip(l10n.actionClose));
         expect(find.text(l10n.sessionFailedAttempts(3)), findsNothing);
-        await _tap(tester, find.byTooltip(l10n.securityOpen(0)));
+        await openPage(tester, l10n, l10n.securityOpen(0));
         expect(find.text(l10n.securityTitle), findsOneWidget);
         // Примітка про метод вводу — для кожного, а не попередження.
         expect(find.text(l10n.securityInputMethod), findsOneWidget);
@@ -767,8 +772,11 @@ void main() {
         ]) {
           await _emit(tester, core, event);
         }
-        await _tap(tester, find.byTooltip(l10n.accountOpen(0)));
+        await openPage(tester, l10n, l10n.accountOpen(0));
         await _tap(tester, find.text(l10n.accountLogOut));
+        await tester.ensureVisible(
+          find.text(l10n.securityOpen(SecurityWarning.values.length + 1)),
+        );
         await _tap(
           tester,
           find.text(l10n.securityOpen(SecurityWarning.values.length + 1)),

@@ -22,6 +22,7 @@ mod chats;
 mod files;
 mod frame;
 mod guard;
+mod look;
 mod schema;
 mod system;
 mod wire;
@@ -41,6 +42,7 @@ pub use guard::{
     ACCOUNTS_MAX, AccountEvent, AccountRow, Accounts, DEVICE_TEXT_MAX, DEVICES_MAX, Device,
     DeviceRefusal, Entering, GuardAsk, GuardDone, GuardNews, GuardRefusal,
 };
+pub use look::{LookAsk, LookNews, ThemeChoice};
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
@@ -59,6 +61,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("calls.rs"));
     hash = fnv(hash, include_bytes!("guard.rs"));
     hash = fnv(hash, include_bytes!("system.rs"));
+    hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());

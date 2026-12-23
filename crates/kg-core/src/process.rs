@@ -17,7 +17,7 @@ use kg_vault::{ARENA_CAPACITY, Leftover, LinuxHost, Vault};
 
 use crate::daemon::{Daemon, End, Start};
 use crate::phone::{camera, sound};
-use crate::{dialog, net};
+use crate::{dialog, net, scheme};
 
 /// Арена: операції сховища й тіла кадрів із паролем.
 const ARENA: usize = ARENA_CAPACITY + 32 * 1024;
@@ -99,6 +99,9 @@ pub fn run() -> ExitCode {
         // Не для людини, тож і в підказці його немає.
         if argument == dialog::ARGUMENT && arguments.next().is_none() {
             return dialog::serve();
+        }
+        if argument == scheme::ARGUMENT && arguments.next().is_none() {
+            return scheme::serve();
         }
         if argument == sound::ARGUMENT && arguments.next().is_none() {
             return sound::serve();

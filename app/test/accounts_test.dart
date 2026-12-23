@@ -1,11 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/core/core_client.dart';
+import 'package:kilogram/src/design/parts/icon_action.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/chat_view.dart';
 import 'package:kilogram/src/screens/security_view.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support.dart';
 
 /// Фейк, що записує команди про акаунти й чати: відповіді шле тест.
 class _Core extends FakeCoreClient {
@@ -91,6 +94,12 @@ Future<_Core> _show(WidgetTester tester, AppLocalizations l10n) async {
   return core;
 }
 
+/// Крапка на кнопці меню: в іншому акаунті є що подивитись.
+bool _menuDot(WidgetTester tester, AppLocalizations l10n) => tester
+    .widgetList<IconAction>(find.byType(IconAction))
+    .singleWhere((IconAction action) => action.tip == l10n.menuOpen)
+    .dot;
+
 void main() {
   for (final String locale in <String>['en', 'uk', 'ru']) {
     final AppLocalizations l10n = lookupAppLocalizations(Locale(locale));
@@ -101,7 +110,7 @@ void main() {
       ) async {
         final _Core core = await _show(tester, l10n);
         expect(find.text('Друг'), findsOneWidget);
-        await _tap(tester, find.byTooltip(l10n.accountOpen(3)));
+        await openPage(tester, l10n, l10n.accountOpen(3));
         core.commands.clear();
         await _tap(tester, find.text('Петро'));
         expect(core.commands, <String>['close', 'switch 2']);
@@ -121,7 +130,7 @@ void main() {
         // Про чати — лише після відповіді: раніше ядро їх не слухає.
         expect(core.commands.sublist(2), <String>['arrived', 'chats']);
         expect(find.text('Друг'), findsNothing);
-        expect(find.byTooltip(l10n.accountOpen(0)), findsOneWidget);
+        expect(_menuDot(tester, l10n), isFalse);
         await _emit(tester, core, const <CoreEvent>[_chats]);
         expect(find.text('Друг'), findsOneWidget);
       });
@@ -167,7 +176,7 @@ void main() {
         WidgetTester tester,
       ) async {
         final _Core core = await _show(tester, l10n);
-        await _tap(tester, find.byTooltip(l10n.accountOpen(3)));
+        await openPage(tester, l10n, l10n.accountOpen(3));
         await _tap(tester, find.text(l10n.accountAdd));
         expect(core.commands.last, 'add');
         await _emit(tester, core, const <CoreEvent>[
@@ -191,7 +200,7 @@ void main() {
         ]);
         await tester.pump();
         expect(find.text(l10n.accountSame), findsOneWidget);
-        expect(find.byTooltip(l10n.accountOpen(3)), findsOneWidget);
+        expect(_menuDot(tester, l10n), isTrue);
       });
 
       testWidgets('a full profile says why nothing more can be added', (
@@ -209,11 +218,8 @@ void main() {
             full: true,
           ),
         ]);
-        expect(
-          find.byIcon(Icons.notification_important_outlined),
-          findsOneWidget,
-        );
-        await _tap(tester, find.byTooltip(l10n.accountOpen(5)));
+        expect(_menuDot(tester, l10n), isTrue);
+        await openPage(tester, l10n, l10n.accountOpen(5));
         expect(find.text(l10n.accountFull), findsOneWidget);
         expect(find.text(l10n.accountAlert), findsOneWidget);
         expect(
@@ -241,7 +247,7 @@ void main() {
           AccountsChanged(rows, shown: 1, full: true),
           AccountNotice(AccountTrouble.lost, name: long),
         ]);
-        await _tap(tester, find.byTooltip(l10n.accountOpen(12345 * 6)));
+        await openPage(tester, l10n, l10n.accountOpen(12345 * 6));
         expect(find.text(l10n.accountFull), findsOneWidget);
         await _emit(tester, core, <CoreEvent>[
           const AccountSwitched(),
@@ -251,11 +257,49 @@ void main() {
         expect(find.text(l10n.reserveEnter), findsOneWidget);
       });
 
+      testWidgets('a fresh window knows which account is entered', (
+        WidgetTester tester,
+      ) async {
+        tester.platformDispatcher.localesTestValue = <Locale>[
+          Locale(l10n.localeName),
+        ];
+        addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+        final _Core core = _Core();
+        await tester.pumpWidget(KilogramApp(core: core));
+        // Усе це приходить разом, до першого кадру з екраном.
+        const <CoreEvent>[
+          SessionScreen(),
+          GuardSucceeded(GuardDeed.reserveReady),
+          AccountsChanged(
+            <AccountRow>[_olia],
+            shown: 3,
+            entering: Entering.reserve,
+          ),
+          LoginPhone(),
+        ].forEach(core.emit);
+        await tester.pump();
+        await tester.pump();
+        expect(find.text(l10n.reserveEnter), findsOneWidget);
+        // Увійшли — просити ввійти більше нема чого, і на екрані безпеки теж.
+        await _emit(tester, core, const <CoreEvent>[
+          AccountsChanged(<AccountRow>[
+            _olia,
+            AccountRow(slot: 3, name: 'Запасна'),
+          ], shown: 3),
+          AccountChanged('Запасна'),
+          ReserveChanged('Запасна'),
+          _chats,
+        ]);
+        await openPage(tester, l10n, l10n.securityOpen(0));
+        expect(find.text(l10n.reserveEnter), findsNothing);
+        expect(find.text(l10n.changePasswordTitle), findsOneWidget);
+      });
+
       testWidgets('the reserve account is entered from the security screen', (
         WidgetTester tester,
       ) async {
         final _Core core = await _show(tester, l10n);
-        await _tap(tester, find.byTooltip(l10n.securityOpen(0)));
+        await openPage(tester, l10n, l10n.securityOpen(0));
         await _tap(tester, find.text(l10n.reserveTitle));
         await tester.enterText(find.byType(TextField), 'correct horse');
         await tester.pump();
@@ -284,7 +328,7 @@ void main() {
           AccountChanged('Запасна'),
           ReserveChanged('Запасна'),
         ]);
-        await _tap(tester, find.byTooltip(l10n.securityOpen(0)));
+        await openPage(tester, l10n, l10n.securityOpen(0));
         await _tap(tester, find.text(l10n.reserveTitle));
         expect(find.text(l10n.reserveIs('Запасна')), findsOneWidget);
         expect(find.byType(TextField), findsNothing);

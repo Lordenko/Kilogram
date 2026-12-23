@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/core_client.dart';
+import '../design/generated.dart';
+import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
 import '../widgets/countdown.dart';
@@ -244,8 +246,8 @@ class WarningTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListTile(
-    leading: Icon(
-      Icons.warning_amber,
+    leading: AppIconView(
+      AppIcon.report,
       color: Theme.of(context).colorScheme.error,
     ),
     title: Text(text),

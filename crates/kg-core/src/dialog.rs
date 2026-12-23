@@ -73,24 +73,11 @@ pub(crate) struct Dialog {
 impl Dialog {
     /// Лише з головного потоку (пастка 1 зони `kg-platform-linux`).
     pub(crate) fn open(want: &Want<'_>) -> Result<Self, Lost> {
-        let (ours, theirs) = ipc_pair().map_err(|_| Lost)?;
-        let mut socket = UnixStream::from(ours);
-        socket.set_nonblocking(true).map_err(|_| Lost)?;
+        let (child, mut socket) = ask_portal(ARGUMENT)?;
         // Кілобайт у порожній буфер свіжого сокета влазить завжди.
         socket
             .write_all(&request(want, &Titles::of(Tongue::ours())))
             .map_err(|_| Lost)?;
-        let sandbox = Sandbox::dialog(&bus()).map_err(|_| Lost)?;
-        // Той самий файл, що вже працює, а не те, що тепер лежить за його шляхом. Середовище
-        // порожнє: усе потрібне — у проханні.
-        let command = ChildCommand::new("/proc/self/exe").arg(ARGUMENT);
-        #[cfg(feature = "dev")]
-        let command = command.env(
-            std::env::vars_os()
-                .filter(|(name, _)| name == dev::SESSION_BUS)
-                .collect(),
-        );
-        let child = command.sandbox(sandbox).spawn(theirs).map_err(|_| Lost)?;
         Ok(Self {
             child,
             answer: Answer::from(socket),
@@ -115,6 +102,25 @@ impl Dialog {
         let _ = self.child.signal_kill();
         self.child
     }
+}
+
+/// Свіжий образ цього бінарника, якому портал відповість, і неблокувальний канал до нього.
+pub(crate) fn ask_portal(argument: &str) -> Result<(Child, UnixStream), Lost> {
+    let (ours, theirs) = ipc_pair().map_err(|_| Lost)?;
+    let socket = UnixStream::from(ours);
+    socket.set_nonblocking(true).map_err(|_| Lost)?;
+    let sandbox = Sandbox::dialog(&bus()).map_err(|_| Lost)?;
+    // Той самий файл, що вже працює, а не те, що тепер лежить за його шляхом. Середовище порожнє:
+    // усе потрібне — у проханні.
+    let command = ChildCommand::new("/proc/self/exe").arg(argument);
+    #[cfg(feature = "dev")]
+    let command = command.env(
+        std::env::vars_os()
+            .filter(|(name, _)| name == dev::SESSION_BUS)
+            .collect(),
+    );
+    let child = command.sandbox(sandbox).spawn(theirs).map_err(|_| Lost)?;
+    Ok((child, socket))
 }
 
 /// Відповідь дитини, що приходить частинами.

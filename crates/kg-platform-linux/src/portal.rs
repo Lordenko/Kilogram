@@ -28,8 +28,8 @@ use crate::dbus::service::{ServiceError, TIMEOUT, add_match, attach, options, ow
 use crate::dbus::wire::{Kind, Message, NO_REPLY_EXPECTED, Value};
 use crate::logind::MAX_PER_POLL;
 
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+pub(crate) const PORTAL: &str = "org.freedesktop.portal.Desktop";
+pub(crate) const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 
@@ -105,6 +105,19 @@ impl From<ServiceError> for PortalError {
             ServiceError::Unavailable => Self::Unavailable,
             ServiceError::NotOurs => Self::NotOurs,
             ServiceError::Bus(e) => Self::Bus(e),
+        }
+    }
+}
+
+impl PortalError {
+    /// Чи може та сама розмова вдатись згодом. Повільний портал на старті сесії — не відповідь; а
+    /// що порталу немає чи він такого не вміє, вже сказано.
+    #[must_use]
+    pub const fn may_pass(self) -> bool {
+        match self {
+            Self::OwnerChanged => true,
+            Self::Bus(error) => !matches!(error, BusError::Call | BusError::Auth),
+            Self::Unavailable | Self::NotOurs | Self::BadAnswer => false,
         }
     }
 }
@@ -417,6 +430,22 @@ mod tests {
 
     const OWNER: &str = ":1.7";
     const HANDLE: &str = "/org/freedesktop/portal/desktop/request/1_9/t";
+
+    #[test]
+    fn only_a_passing_trouble_is_worth_a_retry() {
+        for error in [BusError::Timeout, BusError::Closed, BusError::NoOwner] {
+            assert!(PortalError::from(error).may_pass(), "{error}");
+        }
+        assert!(PortalError::OwnerChanged.may_pass());
+        for error in [
+            PortalError::Unavailable,
+            PortalError::NotOurs,
+            PortalError::BadAnswer,
+            BusError::Call.into(),
+        ] {
+            assert!(!error.may_pass(), "{error}");
+        }
+    }
 
     #[test]
     fn file_uris_become_raw_paths() {

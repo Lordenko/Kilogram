@@ -1,0 +1,19 @@
+[package]
+name = "kg-theme"
+description = "Формат дизайну: розбір, перевірки, розкладка для рендерера (ARCHITECTURE.md §3, §9.2)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kg-design"
+path = "src/bin/kg-design.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+kg-media = { path = "../kg-media" }

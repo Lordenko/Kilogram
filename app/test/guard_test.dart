@@ -6,6 +6,8 @@ import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/security_view.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 const String _password = 'correct horse battery';
 const String _fresh = 'another long password';
 
@@ -109,7 +111,7 @@ Future<_Core> _security(
   final _Core core = await _start(tester, l10n);
   if (account) {
     await _emit(tester, core, const AccountChanged('Оля'));
-    await _tap(tester, find.byTooltip(l10n.securityOpen(0)));
+    await openPage(tester, l10n, l10n.securityOpen(0));
   } else {
     await _tap(tester, find.text(l10n.securityOpen(0)));
   }
@@ -406,7 +408,7 @@ void main() {
         );
         expect(find.text(l10n.twoFactorMissing), findsNothing);
         // На екрані безпеки про це видно й далі.
-        await _tap(tester, find.byTooltip(l10n.securityOpen(0)));
+        await openPage(tester, l10n, l10n.securityOpen(0));
         expect(find.text(l10n.twoFactorMissing), findsOneWidget);
       });
     });

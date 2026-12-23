@@ -440,6 +440,9 @@ class FakeCoreClient implements CoreClient {
   @override
   void setNotify(NotifyMode mode) => _tell(NotifyChanged(mode));
 
+  @override
+  void setTheme(ThemeChoice theme) => emit(ThemeChanged(theme));
+
   Duration _wait() {
     if (_failures < freeAttempts) {
       return Duration.zero;

@@ -8,6 +8,7 @@ use crate::chats::{self, ChatInfo, ChatList, ChatRefusal, History, MESSAGE_MAX, 
 use crate::files::{FileAsk, FileNews};
 use crate::frame::{HEADER_LEN, MAX_BODY};
 use crate::guard::{GuardAsk, GuardNews, TWO_PASSWORDS_MAX};
+use crate::look::{LookAsk, LookNews};
 use crate::system::{SystemAsk, SystemNews};
 use crate::wire::{Reader, WireError, by_code, code};
 
@@ -252,6 +253,8 @@ pub enum ToCore<'a> {
     Guard(GuardAsk<'a>),
     /// Про проксі й сповіщення.
     System(SystemAsk<'a>),
+    /// Вигляд.
+    Look(LookAsk),
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
@@ -691,6 +694,8 @@ pub enum ToUi {
     Guard(GuardNews),
     /// Про проксі й сповіщення.
     System(SystemNews),
+    /// Вигляд.
+    Look(LookNews),
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
     Note(String),
@@ -749,6 +754,7 @@ impl<'a> ToCore<'a> {
             Self::Call(ask) => ask.kind(),
             Self::Guard(ask) => ask.kind(),
             Self::System(ask) => ask.kind(),
+            Self::Look(ask) => ask.kind(),
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
         }
@@ -777,6 +783,7 @@ impl<'a> ToCore<'a> {
             0x40..=0x4f => CallAsk::limit(kind),
             0x77 | 0x79 => SystemAsk::limit(kind),
             0x70..=0x7e => GuardAsk::limit(kind),
+            0x80..=0x8f => LookAsk::limit(kind),
             _ => FileAsk::limit(kind),
         }
     }
@@ -876,6 +883,7 @@ impl<'a> ToCore<'a> {
             0x40..=0x4f => Self::Call(CallAsk::read(kind, &mut r)?),
             0x77 | 0x79 => Self::System(SystemAsk::read(kind, &mut r)?),
             0x70..=0x7e => Self::Guard(GuardAsk::read(kind, &mut r)?),
+            0x80..=0x8f => Self::Look(LookAsk::read(kind, &mut r)?),
             _ => Self::File(FileAsk::read(kind, &mut r)?),
         };
         r.end()?;
@@ -995,6 +1003,10 @@ impl<'a> ToCore<'a> {
                 return build(ask.kind(), Self::limit(ask.kind()), &parts);
             }
             Self::System(ask) => ask.write(&mut head)?,
+            Self::Look(ask) => {
+                ask.write(&mut head)?;
+                ""
+            }
             #[cfg(feature = "dev")]
             Self::PutNote(text) => text,
         };
@@ -1031,6 +1043,7 @@ impl ToUi {
             Self::Call(news) => news.kind(),
             Self::Guard(news) => news.kind(),
             Self::System(news) => news.kind(),
+            Self::Look(news) => news.kind(),
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
         }
@@ -1060,6 +1073,7 @@ impl ToUi {
             0x140..=0x14f => CallNews::limit(kind),
             0x17a..=0x17e => SystemNews::limit(kind),
             0x170..=0x179 => GuardNews::limit(kind),
+            0x180..=0x18f => LookNews::limit(kind),
             _ => FileNews::limit(kind),
         }
     }
@@ -1135,6 +1149,7 @@ impl ToUi {
             0x140..=0x14f => Self::Call(CallNews::read(kind, &mut r)?),
             0x17a..=0x17e => Self::System(SystemNews::read(kind, &mut r)?),
             0x170..=0x179 => Self::Guard(GuardNews::read(kind, &mut r)?),
+            0x180..=0x18f => Self::Look(LookNews::read(kind, &mut r)?),
             _ => Self::File(FileNews::read(kind, &mut r)?),
         };
         r.end()?;
@@ -1228,6 +1243,7 @@ impl ToUi {
             Self::Call(news) => news.write(&mut body)?,
             Self::Guard(news) => news.write(&mut body)?,
             Self::System(news) => news.write(&mut body)?,
+            Self::Look(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
         }
@@ -1255,7 +1271,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::{calls, files, guard, system};
+    use crate::{calls, files, guard, look, system};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1353,6 +1369,7 @@ mod tests {
         all.extend(calls::samples::asks().into_iter().map(ToCore::Call));
         all.extend(guard::samples::asks().into_iter().map(ToCore::Guard));
         all.extend(system::samples::asks().into_iter().map(ToCore::System));
+        all.extend(look::samples::asks().into_iter().map(ToCore::Look));
         all
     }
 
@@ -1415,6 +1432,7 @@ mod tests {
         all.extend(calls::samples::news().into_iter().map(ToUi::Call));
         all.extend(guard::samples::news().into_iter().map(ToUi::Guard));
         all.extend(system::samples::news().into_iter().map(ToUi::System));
+        all.extend(look::samples::news().into_iter().map(ToUi::Look));
         all.extend(LINKS.map(ToUi::Link));
         all.extend(LOGIN_REFUSALS.map(|why| ToUi::LoginRefused { why, wait: 7 }));
         all.extend(CODE_VIAS.map(|via| {
@@ -1498,6 +1516,7 @@ mod tests {
                             | GuardAsk::RemoveDuress { .. }
                             | GuardAsk::CreateHidden { .. }
                             | GuardAsk::Reserve { .. }
+                            | GuardAsk::EraseAfter { .. }
                     )
             );
             assert_eq!(ToCore::is_secret(message.kind()), carries);

@@ -20,6 +20,7 @@ kg-crypto = { path = "../crates/kg-crypto" }
 kg-e2e = { path = "../crates/kg-e2e" }
 kg-ipc = { path = "../crates/kg-ipc" }
 kg-media = { path = "../crates/kg-media" }
+kg-theme = { path = "../crates/kg-theme" }
 kg-platform-linux = { path = "../crates/kg-platform-linux" }
 kg-secmem = { path = "../crates/kg-secmem" }
 libfuzzer-sys = "=0.4.13"
@@ -212,6 +213,13 @@ bench = false
 [[bin]]
 name = "dns_answer"
 path = "fuzz_targets/dns_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "design"
+path = "fuzz_targets/design.rs"
 test = false
 doc = false
 bench = false

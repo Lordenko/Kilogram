@@ -2,6 +2,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../chats/attachment.dart';
 import '../core/core_client.dart';
+import '../design/generated.dart';
+import '../design/look.dart';
+import '../design/parts/app_icon.dart';
+import '../design/parts/icon_action.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
 import 'chat_texts.dart';
@@ -34,7 +38,8 @@ class AttachPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
-    final TextTheme text = Theme.of(context).textTheme;
+    final Look look = Look.of(context);
+    final TextStyle small = look.text(TextRole.small, ColorRole.windowSubFg);
     final FileMoving? moving = attachment.moving;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -46,7 +51,12 @@ class AttachPanel extends StatelessWidget {
             SizedBox.square(
               dimension: _preview,
               child: attachment.preview == null
-                  ? const Icon(Icons.insert_drive_file_outlined)
+                  ? Center(
+                      child: AppIconView(
+                        AppIcon.file,
+                        color: look.color(ColorRole.composerIcon),
+                      ),
+                    )
                   : Semantics(
                       image: true,
                       label: l10n.contentPhoto,
@@ -65,7 +75,7 @@ class AttachPanel extends StatelessWidget {
                     file.name,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: text.bodyLarge,
+                    style: look.text(TextRole.body, ColorRole.windowBoldFg),
                   ),
                   Text(
                     attachment.isChecking
@@ -73,18 +83,18 @@ class AttachPanel extends StatelessWidget {
                         : moving == null
                         ? sizeText(l10n, file.size)
                         : progressText(l10n, moving),
-                    style: text.bodySmall,
+                    style: small,
                   ),
                 ],
               ),
             ),
-            IconButton(
+            IconAction(
+              icon: AppIcon.close,
+              tip: l10n.attachRemove,
               onPressed: () {
                 attachment.cancel();
                 onChanged();
               },
-              tooltip: l10n.attachRemove,
-              icon: const Icon(Icons.close),
             ),
           ],
         ),
@@ -99,10 +109,10 @@ class AttachPanel extends StatelessWidget {
           _choices(l10n),
         // Інваріант 15: сказати до надсилання, а не після.
         if (attachment.once)
-          Text(l10n.attachOneTimeNote, style: text.bodySmall)
+          Text(l10n.attachOneTimeNote, style: small)
         // Фото ми перекодовуємо без метаданих, а файл іде байт у байт.
         else if (attachment.preview != null && !attachment.asPhoto)
-          Text(l10n.attachPhotoAsFileNote, style: text.bodySmall),
+          Text(l10n.attachPhotoAsFileNote, style: small),
         if (tooLong) ErrorNote(l10n.attachCaptionTooLong(captionMax)),
       ],
     );

@@ -974,5 +974,17 @@
   "notifyOffHint": "Kilogram shows nothing",
   "@notifyOffHint": {"description": "Under the choice notifyOff."},
   "notifyNamesConfirm": "Anyone looking at the screen will see the chat names. The notification program may keep them in its history, and Kilogram will not erase them from there.",
-  "@notifyNamesConfirm": {"description": "Consent text before turning on chat names in notifications."}
+  "@notifyNamesConfirm": {"description": "Consent text before turning on chat names in notifications."},
+  "menuOpen": "Menu",
+  "@menuOpen": {"description": "Button that opens the main menu, and the name of that menu."},
+  "lookTitle": "Appearance",
+  "@lookTitle": {"description": "Screen with the theme and, later, designs."},
+  "lookTheme": "Theme",
+  "@lookTheme": {"description": "Heading over the choice of a theme."},
+  "lookThemeSystem": "Same as the system",
+  "@lookThemeSystem": {"description": "The application is dark when the system is."},
+  "lookThemeLight": "Light",
+  "@lookThemeLight": {"description": "Light theme."},
+  "lookThemeDark": "Dark",
+  "@lookThemeDark": {"description": "Dark theme."}
 }

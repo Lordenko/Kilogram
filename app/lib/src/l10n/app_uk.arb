@@ -410,5 +410,11 @@
   "notifyNamesHint": "Видно, де написали, але не що",
   "notifyOff": "Вимкнено",
   "notifyOffHint": "Kilogram не показує нічого",
-  "notifyNamesConfirm": "Назви чатів побачить кожен, хто дивиться на екран. Програма сповіщень може зберегти їх у своїй історії, і звідти Kilogram їх не зітре."
+  "notifyNamesConfirm": "Назви чатів побачить кожен, хто дивиться на екран. Програма сповіщень може зберегти їх у своїй історії, і звідти Kilogram їх не зітре.",
+  "menuOpen": "Меню",
+  "lookTitle": "Вигляд",
+  "lookTheme": "Тема",
+  "lookThemeSystem": "Як у системі",
+  "lookThemeLight": "Світла",
+  "lookThemeDark": "Темна"
 }

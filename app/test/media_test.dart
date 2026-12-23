@@ -5,12 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/chats/once_show.dart';
+import 'package:kilogram/src/content/file.dart';
+import 'package:kilogram/src/content/photo.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/chat_texts.dart';
 import 'package:kilogram/src/screens/message_list.dart';
-import 'package:kilogram/src/screens/message_media.dart';
 import 'package:kilogram/src/screens/once_view.dart';
 import 'package:kilogram/src/screens/photo_view.dart';
 import 'package:kilogram/src/widgets/window_layer.dart';
@@ -180,6 +181,7 @@ Future<_Core> _open(
   await tester.pumpWidget(KilogramApp(core: core));
   await tester.pump();
   await _emit(tester, core, const AccountChanged('Я'));
+  await _emit(tester, core, const LinkChanged(LinkState.online));
   await _emit(
     tester,
     core,
@@ -360,6 +362,41 @@ void main() {
       expect(core.take(), <String>['show 1']);
       expect(find.text(_l10n.photoRetry), findsNothing);
       expect(_layer, findsNothing);
+    });
+
+    testWidgets('of your own fills the bubble in a group too', (
+      WidgetTester tester,
+    ) async {
+      Message photo(int id, String author, {int was = 0}) => Message(
+        id: id,
+        was: was,
+        date: 1000000,
+        out: true,
+        author: author,
+        content: Content.photo,
+        media: _photoMedia,
+      );
+      final _Core core = await _open(tester, <Message>[photo(-1, '')]);
+      await _emit(
+        tester,
+        core,
+        const ChatChanged(
+          ChatInfo(
+            chat: _chat,
+            kind: ChatKind.group,
+            title: 'Група',
+            canWrite: true,
+          ),
+        ),
+      );
+      final double queued = tester.getSize(_at(-1)).height;
+      // Прийняте повідомлення ядро вже підписує іменем: у бульбашці його немає, то й місця не треба.
+      await _emit(
+        tester,
+        core,
+        MessagesChanged(_chat, <Message>[photo(40, 'Я', was: -1)]),
+      );
+      expect(tester.getSize(_at(40)).height, lessThanOrEqualTo(queued));
     });
 
     testWidgets('that is sent does not blink', (WidgetTester tester) async {
