@@ -10,6 +10,9 @@ import 'package:flutter/foundation.dart';
 import 'chats.dart';
 import 'talk.dart';
 
+/// Дата «щойно людина з'явиться в мережі» (`api/scheduled-messages`).
+const int whenOnline = 0x7ffffffe;
+
 /// Команди. Відмову ядро каже подією `ChatRefused`; про своє без чату — з чатом 0.
 abstract interface class DutyClient {
   /// Чим можна відреагувати на повідомлення. Відповідь — [ReactionChoice].
@@ -72,8 +75,8 @@ abstract interface class DutyClient {
   /// Прибрати бізнес-бота з чату назовсім.
   void removeBot(int chat);
 
-  /// Відкрити керування ботом. Відповідь — [LinkFollowed].
-  void manageBot(int chat);
+  /// Відкрити керування ботом; [sure] — людина вже бачила адресу. Відповідь — [LinkFollowed].
+  void manageBot(int chat, {bool sure = false});
 
   /// Підключені бізнес-боти. Відповідь — [BotsChanged].
   void askBots();

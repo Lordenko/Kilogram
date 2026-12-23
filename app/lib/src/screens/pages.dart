@@ -5,6 +5,7 @@ import '../design/generated.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
+import 'bots_view.dart';
 import 'look_view.dart';
 import 'security_view.dart';
 import 'session_view.dart';
@@ -50,6 +51,7 @@ class AppPage {
 const List<AppPage> appPages = <AppPage>[
   AppPage(icon: AppIcon.contacts, label: _accountLabel, build: _account),
   talkPage,
+  AppPage(icon: AppIcon.bot, label: _botsLabel, build: _bots),
   AppPage(icon: AppIcon.palette, label: _lookLabel, build: _look),
   securityPage,
 ];
@@ -67,6 +69,14 @@ Widget _talk(BuildContext context, PageScene scene) =>
     switch (scene.session.chats) {
       null => AccountView(scene: scene),
       final Chats chats => TalkView(chats: chats, onBack: scene.onBack),
+    };
+
+String _botsLabel(AppLocalizations l10n, PageScene _) => l10n.dutyBots;
+
+Widget _bots(BuildContext context, PageScene scene) =>
+    switch (scene.session.chats) {
+      null => AccountView(scene: scene),
+      final Chats chats => BotsView(chats: chats, onBack: scene.onBack),
     };
 
 const AppPage securityPage = AppPage(

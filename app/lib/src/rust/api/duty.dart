@@ -141,8 +141,8 @@ void removeBot({required PlatformInt64 chat}) =>
     RustLib.instance.api.crateApiDutyRemoveBot(chat: chat);
 
 /// Відкрити керування ботом. Відповідь — `duty.link`.
-void manageBot({required PlatformInt64 chat}) =>
-    RustLib.instance.api.crateApiDutyManageBot(chat: chat);
+void manageBot({required PlatformInt64 chat, required bool sure}) =>
+    RustLib.instance.api.crateApiDutyManageBot(chat: chat, sure: sure);
 
 /// Підключені бізнес-боти. Відповідь — `duty.bots`.
 void askBots() => RustLib.instance.api.crateApiDutyAskBots();

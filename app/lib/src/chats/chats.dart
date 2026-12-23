@@ -5,8 +5,11 @@ import 'package:flutter/foundation.dart';
 
 import '../core/core_client.dart';
 import 'attachment.dart';
+import 'business.dart';
 import 'chat_rows.dart';
 import 'chat_window.dart';
+import 'duties.dart';
+import 'following.dart';
 import 'forwarding.dart';
 import 'marks.dart';
 import 'once_show.dart';
@@ -57,6 +60,8 @@ class Chats extends ChangeNotifier {
   Topics? topics;
   late final Search search = Search(_core);
   final Typists typists = Typists();
+  late final Business business = Business(_core.duty);
+  late final Following following = Following(_core.duty, _follow);
   ChatPrefs prefs = const ChatPrefs();
 
   /// Що пересилають: чат для цього вибирають у звичайному списку.
@@ -100,6 +105,9 @@ class Chats extends ChangeNotifier {
             once.gone(event.chat, event.ids);
           case MessagesChanged():
             _stopTyping(event);
+          case ChatRefused() when business.refused(event):
+            // Про бота каже його екран.
+            return;
           case ChatRefused(chat: 0):
             // Чат 0 — папки (`TalkClient`).
             _moves = null;
@@ -129,7 +137,7 @@ class Chats extends ChangeNotifier {
       case TalkChanged():
         _applyTalk(event.news);
       case DutyChanged():
-        break;
+        _applyDuty(event.news);
       case SecretReady():
         // Поки сервер відповідав, людина могла піти в інший чат: звідти її не забираємо.
         if (open case final OpenChat from when from.chat == event.from) {
@@ -182,6 +190,39 @@ class Chats extends ChangeNotifier {
         prefs = news.prefs;
         notifyListeners();
     }
+  }
+
+  void _applyDuty(DutyNews news) {
+    switch (news) {
+      case AdsChanged(chat: 0):
+        search.advertise(news.ads);
+      case BotsChanged():
+        business.apply(news);
+      case LinkFollowed() || AdReported():
+        following.apply(news);
+      default:
+        open?.applyDuty(news);
+    }
+  }
+
+  void _follow(LinkFollowed link, {required bool starts}) {
+    goToChat(link.chat, topic: link.topic, at: link.at);
+    if (starts && open?.chat == link.chat) {
+      open?.duties.offerStart();
+    }
+  }
+
+  /// Перейти в чат, про який відомо лише номер: який він насправді, ядро скаже за мить.
+  void goToChat(int chat, {String title = '', int topic = 0, int at = 0}) {
+    final ChatRow row = list.rows.firstWhere(
+      (ChatRow row) => row.chat == chat,
+      orElse: () => ChatRow(
+        chat: chat,
+        kind: chat > 0 ? ChatKind.person : ChatKind.group,
+        title: title,
+      ),
+    );
+    openChat(row, topic: topic, at: at);
   }
 
   void _stopTyping(MessagesChanged event) {
@@ -263,6 +304,7 @@ class Chats extends ChangeNotifier {
       _core,
       row,
       once: once,
+      following: following,
       topic: topic,
       topicName: name,
       at: at,
@@ -465,6 +507,8 @@ class Chats extends ChangeNotifier {
     topics?.dispose();
     search.dispose();
     typists.dispose();
+    business.dispose();
+    following.dispose();
     once.dispose();
     open?.dispose();
     super.dispose();
@@ -477,10 +521,13 @@ class OpenChat extends ChangeNotifier {
     this._core,
     this._row, {
     required this.once,
+    required this.following,
     this.topic = 0,
     this._topicName = '',
     this._at = 0,
-  });
+  }) {
+    duties.addListener(notifyListeners);
+  }
 
   static const Duration _readPause = Duration(milliseconds: 300);
   static const Duration _typingPause = Duration(seconds: 5);
@@ -506,6 +553,8 @@ class OpenChat extends ChangeNotifier {
   final String _topicName;
   final ChatWindow window = ChatWindow();
   final OnceShow once;
+  final Following following;
+  late final Duties duties = Duties(_core.duty, chat);
   late final Pictures pictures = Pictures(
     (int id, {required bool full}) => _core.showPicture(chat, id, full: full),
   );
@@ -564,6 +613,9 @@ class OpenChat extends ChangeNotifier {
 
   /// Чернетка, якою її знає ядро; `null` — ще не сказало.
   Draft? draft;
+
+  /// Відкласти набране до дати; `null` — доки людина не з'явиться в мережі.
+  void Function(int? date)? onDelay;
 
   /// Чернетка прийшла: її місце в полі, коли людина ще нічого не набрала.
   void Function(Draft draft)? onDraft;
@@ -637,6 +689,20 @@ class OpenChat extends ChangeNotifier {
         }
       default:
     }
+  }
+
+  void applyDuty(DutyNews news) {
+    if (news is AdsChanged) {
+      // Реклама стає рядком історії: читане вона зсунула б.
+      beforeChange?.call();
+    }
+    duties.apply(news);
+  }
+
+  /// Розгорнути щось поверх чату; відмова на попереднє там була б чужою.
+  void openSheet(ChatSheet sheet) {
+    forgetRefusal();
+    duties.open(sheet);
   }
 
   /// Що мусить стояти в полі щойно показаного чату: чернетку ядро каже раніше, ніж поле з'явиться.
@@ -1121,6 +1187,7 @@ class OpenChat extends ChangeNotifier {
     _savedTimer?.cancel();
     pictures.dispose();
     attachment.dispose();
+    duties.dispose();
     super.dispose();
   }
 }

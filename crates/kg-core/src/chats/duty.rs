@@ -103,7 +103,10 @@ pub(crate) enum Errand {
         on: bool,
     },
     Unmanage(i64),
-    Manage(i64),
+    Manage {
+        chat: i64,
+        sure: bool,
+    },
     Bots,
     FindBot(String),
     Connect(Box<Connection>),
@@ -136,7 +139,7 @@ impl Errand {
             | Self::Later(chat)
             | Self::Card(chat)
             | Self::Unmanage(chat)
-            | Self::Manage(chat)
+            | Self::Manage { chat, .. }
             | Self::Disconnect(chat)
             | Self::Start(chat) => *chat,
             Self::NewPoll(_)
@@ -243,7 +246,7 @@ fn about(ask: AboutAsk<'_>) -> Errand {
         AboutAsk::Unprotect { chat, id, yes } => Errand::Unprotect { chat, id, yes },
         AboutAsk::Pause { chat, on } => Errand::Pause { chat, on },
         AboutAsk::Unmanage(chat) => Errand::Unmanage(chat),
-        AboutAsk::Manage(chat) => Errand::Manage(chat),
+        AboutAsk::Manage { chat, sure } => Errand::Manage { chat, sure },
         AboutAsk::Bots => Errand::Bots,
         AboutAsk::FindBot(name) => Errand::FindBot(line(name)),
         AboutAsk::Connect {
@@ -460,11 +463,11 @@ impl Book {
                 let managed = self.manages(chat);
                 Ok(Answer::may(chat, managed, || DutyWork::Unmanage(chat)))
             }
-            Errand::Manage(chat) => {
+            Errand::Manage { chat, sure } => {
                 let full = self.duties.fulls.get(&chat);
                 let url = full.and_then(|full| Some(full.manager.as_ref()?.url.clone()));
                 match url {
-                    Some(url) => Ok(self.follow(db, &url, 0, links::is_own(&url))?),
+                    Some(url) => Ok(self.follow(db, &url, 0, sure || links::is_own(&url))?),
                     None => Ok(Answer::refuse(chat, ChatRefusal::Gone)),
                 }
             }

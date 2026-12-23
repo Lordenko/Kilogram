@@ -10,18 +10,32 @@ import '../design/look.dart';
 import '../design/parts/icon_action.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/row_list.dart';
+import '../widgets/row_menu.dart';
 import '../widgets/screen_body.dart';
+import '../widgets/whole_seen.dart';
+import 'ad_view.dart';
 import 'chat_row_tile.dart';
 import 'chat_texts.dart';
 
 /// Знайдене — на місці списку чатів.
-class SearchView extends StatelessWidget {
+class SearchView extends StatefulWidget {
   const SearchView({required this.chats, required this.rows, super.key});
 
   final Chats chats;
 
   /// Щоб поле пошуку віддавало стрілки сюди.
   final GlobalKey<RowListState> rows;
+
+  @override
+  State<SearchView> createState() => _SearchViewState();
+}
+
+class _SearchViewState extends State<SearchView> {
+  /// Меню реклами: хто рекламодавець і скарга.
+  final GlobalKey<RowMenuState> menu = GlobalKey<RowMenuState>();
+
+  Chats get chats => widget.chats;
+  GlobalKey<RowListState> get rows => widget.rows;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -131,6 +145,9 @@ class SearchView extends StatelessWidget {
     ];
     final List<Object> items = <Object>[
       ...own,
+      // Заплачене — між своїми й чужими, під своєю назвою (F300).
+      if (search.ads.isNotEmpty) l10n.dutyAd,
+      ...search.ads,
       if (others.isNotEmpty) l10n.talkFoundPublic,
       ...others,
       if (search.messages.isNotEmpty)
@@ -152,9 +169,10 @@ class SearchView extends StatelessWidget {
     void open(int index) => switch (items[index]) {
       final FoundChat chat => chats.openFoundChat(chat),
       final FoundMessage message => chats.openFound(message),
+      final Ad ad => chats.following.openAd(ad),
       _ => null,
     };
-    return RowList(
+    final Widget list = RowList(
       key: rows,
       count: items.length,
       extentOf: (int index) => items[index] is String ? heading : height,
@@ -192,8 +210,36 @@ class SearchView extends StatelessWidget {
           focused: focused,
           onTap: () => open(index),
         ),
+        final Ad ad => WholeSeen(
+          key: ValueKey<(String, int)>(('ad', ad.ad)),
+          onSeen: () => chats.following.seen(ad),
+          child: ChatRowTile(
+            row: ChatRow(
+              chat: ad.chat,
+              kind: ad.chat > 0 ? ChatKind.bot : ChatKind.channel,
+              title: ad.title,
+            ),
+            about: <String>[
+              adLabel(l10n, ad),
+              if (ad.sponsor.isNotEmpty) ad.sponsor,
+            ].join(' · '),
+            open: false,
+            focused: focused,
+            onTap: () => open(index),
+            onMenu: (Offset at) => menu.currentState?.open(ad, at),
+          ),
+        ),
         _ => const SizedBox.shrink(),
       },
+      onMenu: (int index, Offset at) =>
+          menu.currentState?.open(items[index], at),
+    );
+    return RowMenu(
+      key: menu,
+      label: l10n.dutyAdMenu,
+      items: (Object row) =>
+          row is Ad ? adMenu(l10n, chats.following, row) : const <Widget>[],
+      child: list,
     );
   }
 

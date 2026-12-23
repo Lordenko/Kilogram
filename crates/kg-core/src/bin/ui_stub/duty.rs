@@ -145,7 +145,10 @@ fn about<'a>(command: &str, w: &mut Words<'a>) -> Option<AboutAsk<'a>> {
             on: w.on(),
         },
         "unmanage" => AboutAsk::Unmanage(w.number()),
-        "manage" => AboutAsk::Manage(w.number()),
+        "manage" => AboutAsk::Manage {
+            chat: w.number(),
+            sure: w.next() == "sure",
+        },
         "bots" => AboutAsk::Bots,
         "find-bot" => AboutAsk::FindBot(w.0),
         "disconnect-bot" => AboutAsk::Disconnect(w.number()),

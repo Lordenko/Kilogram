@@ -268,5 +268,6 @@ void main() {
       field.hideToolbar();
       await tester.pumpAndSettle();
     }
-  });
+    // Меню Android ховає останні пункти під «ще».
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 }

@@ -247,7 +247,7 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiLoginResend();
 
-  void crateApiDutyManageBot({required PlatformInt64 chat});
+  void crateApiDutyManageBot({required PlatformInt64 chat, required bool sure});
 
   void crateApiTalkMoreFound({required int number});
 
@@ -1836,12 +1836,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "login_resend", argNames: []);
 
   @override
-  void crateApiDutyManageBot({required PlatformInt64 chat}) {
+  void crateApiDutyManageBot({
+    required PlatformInt64 chat,
+    required bool sure,
+  }) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_i_64(chat, serializer);
+          sse_encode_bool(sure, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 53)!;
         },
         codec: SseCodec(
@@ -1849,14 +1853,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiDutyManageBotConstMeta,
-        argValues: [chat],
+        argValues: [chat, sure],
         apiImpl: this,
       ),
     );
   }
 
   TaskConstMeta get kCrateApiDutyManageBotConstMeta =>
-      const TaskConstMeta(debugName: "manage_bot", argNames: ["chat"]);
+      const TaskConstMeta(debugName: "manage_bot", argNames: ["chat", "sure"]);
 
   @override
   void crateApiTalkMoreFound({required int number}) {

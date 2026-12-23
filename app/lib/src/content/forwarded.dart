@@ -1,14 +1,23 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/chats.dart';
 import '../core/talk.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
 import 'scene.dart';
 
-/// Дає вмісту бульбашки перейти в інший чат: сам він знає лише своє повідомлення.
+/// Дає вмісту бульбашки дістатись чату: сам він знає лише своє повідомлення.
 class ChatLinks extends InheritedWidget {
-  const ChatLinks({required this.onChat, required super.child, super.key});
+  const ChatLinks({
+    required this.chat,
+    required this.onChat,
+    required super.child,
+    super.key,
+  });
+
+  /// Відкритий чат: реакції, голоси й посилання — через нього.
+  final OpenChat chat;
 
   final void Function(int chat, String title) onChat;
 
@@ -16,7 +25,7 @@ class ChatLinks extends InheritedWidget {
       context.dependOnInheritedWidgetOfExactType<ChatLinks>();
 
   @override
-  bool updateShouldNotify(ChatLinks old) => false;
+  bool updateShouldNotify(ChatLinks old) => old.chat != chat;
 }
 
 String originText(AppLocalizations l10n, Origin origin) => l10n

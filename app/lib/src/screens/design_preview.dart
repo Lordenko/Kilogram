@@ -206,6 +206,17 @@ class _DemoCore implements CoreClient {
   TalkClient get talk => const _DemoTalk();
 
   @override
+  DutyClient get duty => const _DemoDuty();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => false;
+}
+
+@immutable
+class _DemoDuty implements DutyClient {
+  const _DemoDuty();
+
+  @override
   Object? noSuchMethod(Invocation invocation) => false;
 }
 

@@ -17,6 +17,7 @@ import '../widgets/row_list.dart';
 import '../widgets/screen_body.dart';
 import '../widgets/search_field.dart';
 import 'chat_list_view.dart';
+import 'chat_sheets.dart';
 import 'chat_texts.dart';
 import 'chat_view.dart';
 import 'folder_places.dart';
@@ -235,6 +236,15 @@ class _ChatsViewState extends State<ChatsView> {
             key: ValueKey<int>(open.chat),
             child: SecretKeyView(chat: open),
           ),
+        if (open != null)
+          Positioned.fill(
+            key: ObjectKey(open.duties),
+            child: ChatSheets(chat: open),
+          ),
+        Positioned.fill(
+          key: const ValueKey<String>('following'),
+          child: FollowingSheet(following: widget.chats.following),
+        ),
         Positioned.fill(
           key: const ValueKey<String>('once'),
           child: OnceView(once: widget.chats.once),

@@ -47,6 +47,9 @@ PASSWORD = "739104826517"
 NOTE = "58203917465029"
 # Лише всередині одноразового фото.
 ONCE = "71940385526174"
+# Закріплений канал і чат, який Telegram позначив шахрайським.
+NEWS = -1_000_000_000_004
+LIAR = -1_000_000_000_003
 # Група з темами.
 CLUB = -1_000_000_000_050
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
@@ -328,6 +331,7 @@ def enter(app, server, row=1):
 
 def chats(app, desktop, server, report):
     """Надсилання, копіювання й блокування — очима людини."""
+    server.say(f"scam {LIAR}")
     server.say(f"forum {CLUB} Гурток")
     server.say(f"topic {CLUB} Книжки")
     books = server.expect(f"topic {CLUB} ")
@@ -380,6 +384,7 @@ def chats(app, desktop, server, report):
     app.shot("c9-again")
     secret(app, server, report)
     talks(app, server, report, books)
+    duties(app, server, report)
 
 
 def talks(app, server, report, books):
@@ -429,6 +434,38 @@ def talks(app, server, report, books):
     app.unlock()
 
 
+def duties(app, server, report):
+    """Реклама, опитування з реакцією й картка чату."""
+    server.say(f"ad {NEWS} https://example.org/ Купіть слона {' '.join([NOTE] * 60)}")
+    app.focus("down", "up")
+    app.keys("enter")
+    # Показано цілою — і це пораховано раз.
+    server.expect("ad-seen ")
+    pause(1)
+    app.shot("d1-ad")
+    assert app.leaks(), "пошук не бачить реклами в пам'яті ядра"
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    report("ядро після блокування з рекламою", app.leaks())
+    app.unlock()
+    server.say("poll 5 Підете в гори?|так|ні|ще не знаю")
+    server.say(f"react 5 {server.expect('said 5 ')} 🔥")
+    pause(1)
+    app.focus("down")
+    app.keys("enter")
+    pause(1.5)
+    app.shot("d2-poll")
+    # З поля повз кнопку вкладення й історію — до меню в шапці; перший пункт — картка.
+    app.focus("tab", "tab", "tab", mods="SHIFT")
+    app.keys("enter")
+    pause(0.4)
+    app.focus("down")
+    app.keys("enter")
+    pause(1)
+    app.shot("d3-card")
+    app.focus("esc")
+
+
 def secret(app, server, report):
     """Секретний чат із відкритого звичайного: ключ, листування й листи до заблокованого ядра."""
     def menu(*before):
@@ -445,6 +482,8 @@ def secret(app, server, report):
     time.sleep(2)
     # Дорогою ще кнопка вкладення: у секретному чаті її немає.
     menu("tab")
+    # Перша — картка чату.
+    app.focus("down")
     app.shot("s1-menu")
     app.keys("enter")
     time.sleep(0.5)

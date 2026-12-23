@@ -552,6 +552,13 @@ final class ChatPrefs {
 
   /// Просити Telegram показати, що за посиланням: тоді він ходить туди сам (F28).
   final bool previews;
+
+  ChatPrefs copyWith({bool? confirm, bool? forAll, bool? previews}) =>
+      ChatPrefs(
+        confirm: confirm ?? this.confirm,
+        forAll: forAll ?? this.forAll,
+        previews: previews ?? this.previews,
+      );
 }
 
 /// Новина про розмови.

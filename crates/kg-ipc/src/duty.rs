@@ -252,7 +252,12 @@ pub enum AboutAsk<'a> {
     /// Прибрати бізнес-бота з чату назовсім.
     Unmanage(i64),
     /// Відкрити керування ботом: адресу знає ядро.
-    Manage(i64),
+    Manage {
+        /// Чат.
+        chat: i64,
+        /// Адресу людина вже бачила.
+        sure: bool,
+    },
     /// Підключені боти.
     Bots,
     /// Знайти бота за @ім'ям.
@@ -882,7 +887,10 @@ impl<'a> AboutAsk<'a> {
                 on: r.bool()?,
             },
             5 => Self::Unmanage(r.i64()?),
-            6 => Self::Manage(r.i64()?),
+            6 => Self::Manage {
+                chat: r.i64()?,
+                sure: r.bool()?,
+            },
             7 => Self::Bots,
             8 => Self::FindBot(r.text()?),
             9 => {
@@ -931,7 +939,10 @@ impl<'a> AboutAsk<'a> {
                 body.push(on.into());
             }
             Self::Unmanage(chat) => one(body, 5, chat),
-            Self::Manage(chat) => one(body, 6, chat),
+            Self::Manage { chat, sure } => {
+                one(body, 6, chat);
+                body.push(sure.into());
+            }
             Self::Bots => body.push(7),
             Self::FindBot(name) => {
                 if name.len() > LINE_MAX {
@@ -1460,7 +1471,10 @@ pub(crate) mod samples {
             },
             AboutAsk::Pause { chat: 5, on: true },
             AboutAsk::Unmanage(5),
-            AboutAsk::Manage(5),
+            AboutAsk::Manage {
+                chat: 5,
+                sure: true,
+            },
             AboutAsk::Bots,
             AboutAsk::FindBot("some_bot"),
             AboutAsk::Connect {

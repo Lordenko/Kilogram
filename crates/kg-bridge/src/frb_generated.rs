@@ -1738,10 +1738,11 @@ fn wire__crate__api__duty__manage_bot_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_chat = <i64>::sse_decode(&mut deserializer);
+            let api_sure = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>({
-                    crate::api::duty::manage_bot(api_chat);
+                    crate::api::duty::manage_bot(api_chat, api_sure);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())

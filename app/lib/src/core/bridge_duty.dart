@@ -55,7 +55,7 @@ class BridgeDuty implements DutyClient {
     chat: message.chat,
     topic: message.topic,
     reply: message.reply,
-    date: date ?? rust.whenOnline(),
+    date: date ?? whenOnline,
     text: message.text,
     marks: marksTo(message.marks),
   );
@@ -105,7 +105,8 @@ class BridgeDuty implements DutyClient {
   void removeBot(int chat) => rust.removeBot(chat: chat);
 
   @override
-  void manageBot(int chat) => rust.manageBot(chat: chat);
+  void manageBot(int chat, {bool sure = false}) =>
+      rust.manageBot(chat: chat, sure: sure);
 
   @override
   void askBots() => rust.askBots();

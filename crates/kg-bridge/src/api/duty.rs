@@ -536,7 +536,7 @@ pub fn watch_later(chat: i64) {
     later(kg_ipc::LaterAsk::Watch(chat));
 }
 
-/// Відкласти повідомлення до `date`; [`when_online`] — доки людина не з'явиться в мережі. `false`
+/// Відкласти повідомлення до `date`; [`kg_ipc::WHEN_ONLINE`] — доки людина не з'явиться в мережі. `false`
 /// — текст задовгий.
 #[frb(sync)]
 pub fn send_later(
@@ -555,12 +555,6 @@ pub fn send_later(
         marks: &pack(&text, marks),
         text: &text,
     })
-}
-
-/// Дата «коли людина буде в мережі».
-#[frb(sync)]
-pub fn when_online() -> i32 {
-    kg_ipc::WHEN_ONLINE
 }
 
 /// Перенести відкладене на інший час.
@@ -644,8 +638,8 @@ pub fn remove_bot(chat: i64) {
 
 /// Відкрити керування ботом. Відповідь — `duty.link`.
 #[frb(sync)]
-pub fn manage_bot(chat: i64) {
-    about(kg_ipc::AboutAsk::Manage(chat));
+pub fn manage_bot(chat: i64, sure: bool) {
+    about(kg_ipc::AboutAsk::Manage { chat, sure });
 }
 
 /// Підключені бізнес-боти. Відповідь — `duty.bots`.

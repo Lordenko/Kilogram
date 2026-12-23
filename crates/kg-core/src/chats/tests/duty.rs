@@ -711,8 +711,32 @@ fn a_bot_that_runs_the_chat_is_always_named() {
         },
     );
     assert!(card(&answer).bot.as_ref().unwrap().paused);
-    let answer = duty(&mut base, DutyAsk::About(AboutAsk::Manage(PERSON)));
+    let manage = |base: &mut Base, sure| {
+        let chat = PERSON;
+        duty(base, DutyAsk::About(AboutAsk::Manage { chat, sure }))
+    };
+    let answer = manage(&mut base, false);
     assert!(matches!(only(&answer), DutyWork::Resolve(_, name) if name == "some_bot"));
+    // Чуже місце — лише з відома людини.
+    let foreign = manager(false).map(|manager| Manager {
+        url: "https://bots.example/x".into(),
+        ..manager
+    });
+    let _ = told(
+        &mut base,
+        DutyTold::Managed {
+            chat,
+            manager: foreign,
+        },
+    );
+    let answer = manage(&mut base, false);
+    assert!(answer.open.is_none() && link(&answer).step == LinkStep::Confirm);
+    let answer = manage(&mut base, true);
+    assert!(
+        answer
+            .open
+            .is_some_and(|link| link.url == "https://bots.example/x")
+    );
     let manager = None;
     let answer = told(&mut base, DutyTold::Managed { chat, manager });
     assert!(card(&answer).bot.is_none());

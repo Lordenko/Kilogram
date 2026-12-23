@@ -48,7 +48,7 @@ class _Core extends FakeCoreClient {
     required int first,
     required int count,
     ChatPlace place = ChatPlace.all,
-  }) => commands.add('chats ${HeardTalk.wordOf(place)}');
+  }) => commands.add('chats ${Heard.wordOf(place)}');
 
   @override
   void openChat(int chat, {int at = 0}) => commands.add('open $chat $at');
