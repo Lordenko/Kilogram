@@ -324,17 +324,17 @@ class FakeCoreClient implements CoreClient {
   void unpickFile() => _chats.unpick();
 
   @override
-  bool sendFile(int chat, String text, {int reply = 0}) =>
-      _chats.sendPicked(chat, text, reply, Content.file);
-
-  @override
-  bool sendPhoto(int chat, String text, {int reply = 0, bool once = false}) =>
-      _chats.sendPicked(
-        chat,
-        text,
-        reply,
-        once ? Content.oneTime : Content.photo,
-      );
+  bool sendPicked(
+    int chat,
+    String text, {
+    int reply = 0,
+    bool asPhoto = false,
+    bool once = false,
+  }) => _chats.sendPicked(chat, text, reply, switch ((asPhoto, once)) {
+    (false, _) => Content.file,
+    (true, false) => Content.photo,
+    (true, true) => Content.oneTime,
+  });
 
   late final FakeCalls _calls = FakeCalls(_tell, stepDelay);
 

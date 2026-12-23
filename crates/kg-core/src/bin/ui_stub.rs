@@ -4,7 +4,9 @@
 //! UI.
 #![forbid(unsafe_code)]
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
@@ -12,8 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, FileAsk, FileNews, GuardAsk, GuardNews, Heap, LockPrefs, LoginStep,
-    LookAsk, LookNews, Message, Once, Receiver, Status, Step, ThemeChoice, ToCore, ToUi,
+    BUILD, CacheLimit, CallAsk, CallNews, FileAsk, FileNews, GuardAsk, GuardNews, Heap, LockPrefs,
+    LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor, PlayAsk, PlayNews, Receiver,
+    Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
 use kg_ipc::{Notify, SystemAsk, SystemNews};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
@@ -133,23 +136,22 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 "names" => Notify::Names,
                 _ => Notify::Plain,
             })),
-            "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick" | "send-file" => {
-                file_command(command, rest)
+            "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick"
+            | "send-picked" | "send-once" | "cache" => file_command(command, rest),
+            "clip" | "voice" | "hush" | "record" | "send-record" | "drop-record" => {
+                play_command(command, rest)
             }
-            // Фото — байтами з файла: мосту, який стискає вибране, тут немає.
-            "photo" | "once-photo" => {
-                let (chat, path) = rest.split_once(' ').unwrap_or((rest, ""));
+            // Фото замість вибраного файла — байтами: мосту, який стискає, тут немає.
+            "as-photo" => {
+                let (place, path) = rest.split_once(' ').unwrap_or((rest, ""));
                 for part in std::fs::read(path)?.chunks(kg_ipc::PART_MAX) {
                     let part = ToCore::File(FileAsk::PhotoPart(part));
                     send(&core, &part)?;
                 }
-                ToCore::File(FileAsk::SendPhoto {
-                    chat: chat.parse().unwrap_or(0),
-                    reply: 0,
+                ToCore::File(FileAsk::Photo {
+                    place: place.parse().unwrap_or(0),
                     width: 40,
                     height: 30,
-                    once: command == "once-photo",
-                    text: "",
                 })
             }
             "garbage" => {
@@ -179,14 +181,102 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
         "close-once" => FileAsk::CloseOnce,
         "save" => FileAsk::SaveFile { chat, id },
         "stop" => FileAsk::StopFile { chat, id },
-        "pick" => FileAsk::Pick,
+        "pick" => FileAsk::Pick {
+            many: first == "many",
+        },
         "unpick" => FileAsk::Unpick,
-        _ => FileAsk::SendFile {
+        "cache" => match first {
+            "clear" => FileAsk::ClearCache,
+            "256" => FileAsk::SetCache(CacheLimit::Mib256),
+            "all" => FileAsk::SetCache(CacheLimit::Whole),
+            _ => FileAsk::AskCache,
+        },
+        // Друге слово — не відповідь, а строк.
+        "send-once" => FileAsk::SendPicked {
+            chat,
+            reply: 0,
+            once: Some(match second {
+                "3" => OnceFor::Three,
+                "10" => OnceFor::Ten,
+                "30" => OnceFor::Thirty,
+                _ => OnceFor::View,
+            }),
+            text,
+        },
+        _ => FileAsk::SendPicked {
             chat,
             reply: id,
+            once: None,
             text,
         },
     })
+}
+
+/// Чат, повідомлення (чи відповідь), місце в мілісекундах і швидкість у відсотках.
+fn play_command(command: &str, rest: &str) -> ToCore<'static> {
+    let mut words = rest.split(' ');
+    let mut number = || words.next().and_then(|word| word.parse::<i64>().ok());
+    let (chat, id) = (number().unwrap_or(0), number().unwrap_or(0));
+    ToCore::Play(match command {
+        "clip" => PlayAsk::ShowClip { chat, id },
+        "voice" => PlayAsk::Voice {
+            chat,
+            id,
+            from: number().and_then(|from| from.try_into().ok()).unwrap_or(0),
+            speed: match number() {
+                Some(200) => Speed::Double,
+                Some(150) => Speed::Fast,
+                _ => Speed::Usual,
+            },
+        },
+        "hush" => PlayAsk::Stop,
+        "record" => PlayAsk::Record,
+        "send-record" => PlayAsk::SendRecord { chat, reply: id },
+        _ => PlayAsk::DropRecord,
+    })
+}
+
+fn tell_play(told: &mut UnixStream, news: PlayNews, frames: Option<OwnedFd>) -> io::Result<()> {
+    match news {
+        PlayNews::Clip {
+            chat,
+            id,
+            width,
+            height,
+        } => {
+            let frames = frames.ok_or(io::ErrorKind::InvalidData)?;
+            let mut told = told.try_clone()?;
+            std::thread::spawn(move || {
+                let mut pixels = Vec::new();
+                let read = File::from(frames).read_to_end(&mut pixels);
+                let frame = usize::from(width) * usize::from(height) * 4;
+                let whole = read.is_ok_and(|read| read % frame == 0);
+                let count = pixels.len() / frame;
+                let corner = pixels.get(..4).unwrap_or_default();
+                let _ = writeln!(
+                    told,
+                    "clip {chat} {id} {width}x{height} {count} {whole} {corner:?}"
+                );
+            });
+            Ok(())
+        }
+        PlayNews::NoClip { chat, id, why } => writeln!(told, "no-clip {chat} {id} {why:?}"),
+        PlayNews::Playing {
+            chat,
+            id,
+            at,
+            speed,
+        } => writeln!(told, "playing {chat} {id} {at} {speed:?}"),
+        PlayNews::Silent {
+            chat,
+            id,
+            at,
+            trouble,
+        } => writeln!(told, "silent {chat} {id} {at} {trouble:?}"),
+        PlayNews::Recording { at, level } => writeln!(told, "recording {at} {level}"),
+        PlayNews::Recorded { at } => writeln!(told, "recorded {at}"),
+        PlayNews::NotRecording(why) => writeln!(told, "not-recording {why:?}"),
+    }
 }
 
 /// Картинка — довжиною й сумою: перевірка звіряє їх зі своїми.
@@ -225,10 +315,13 @@ fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io
         } => writeln!(told, "moving {chat} {id} {done} {total}"),
         FileNews::Moved { chat, id, trouble } => writeln!(told, "moved {chat} {id} {trouble:?}"),
         FileNews::Picked {
+            place,
+            count,
             name,
             size,
             picture,
-        } => writeln!(told, "picked {size} {picture} {name}"),
+        } => writeln!(told, "picked {place}/{count} {size} {picture} {name}"),
+        FileNews::Cache { used, limit } => writeln!(told, "cache {used} {limit:?}"),
         FileNews::NotPicked(why) => writeln!(told, "not-picked {why:?}"),
     }
 }
@@ -342,6 +435,21 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
         let text = m.text.replace('\n', " ");
         let (id, was, delivery) = (m.id, m.was, m.delivery);
         writeln!(told, "message {id} {was} {delivery:?} {} {text}", m.edited)?;
+        if m.album != 0 {
+            writeln!(told, "album {id} {}", m.album)?;
+        }
+        if let Some(media) = m
+            .media
+            .as_ref()
+            .filter(|media| media.kind != MediaKind::File)
+        {
+            let (kind, seconds, wave) = (media.kind, media.seconds, media.wave.len());
+            writeln!(
+                told,
+                "media {id} {kind:?} {seconds} {wave} {}",
+                media.unheard
+            )?;
+        }
         if m.once != Once::No {
             writeln!(told, "stage {id} {:?} {}", m.once, m.detail)?;
         }
@@ -502,6 +610,11 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
             ToUi::Status(status) => warnings(told, status)?,
             ToUi::File(news) => tell_file(told, news, &mut picture)?,
             ToUi::SecretReady { with, chat } => writeln!(told, "secret-ready {with} {chat}")?,
+            ToUi::Play(news) => {
+                let frames = matches!(news, PlayNews::Clip { .. }).then(|| core.given::<1>());
+                let frames = frames.flatten().map(|[frames]| frames);
+                tell_play(told, news, frames)?;
+            }
             ToUi::Call(CallNews::Pictures) => {
                 let rings: [_; 2] = core.given().ok_or(io::ErrorKind::InvalidData)?;
                 for (name, ring) in ["theirs", "ours"].into_iter().zip(rings) {

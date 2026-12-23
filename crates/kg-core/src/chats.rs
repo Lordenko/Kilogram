@@ -8,7 +8,7 @@
 use kg_crypto::OsEntropy;
 use kg_ipc::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery,
-    FileTrouble, History, Media, Message, Once, Part, Reply, ToUi,
+    FileTrouble, History, Media, MediaKind, Message, Once, Part, Reply, ToUi,
 };
 use kg_secmem::Arena;
 use kg_store::chats::{
@@ -17,7 +17,7 @@ use kg_store::chats::{
 };
 use kg_store::{MediaId, StoreError};
 
-use crate::files::Letter;
+use crate::files::{Envelope, Letter};
 use crate::net::{LAYER, Page, Remote, SecretWork, Side, Told, Work, channel_number, line};
 use crate::secret::{self, Outcome, Whisper, Wish, is_secret};
 
@@ -76,13 +76,18 @@ pub(crate) enum Ask {
         chat: i64,
         id: i64,
     },
-    /// Повідомлення з файлом.
+    /// Повідомлення з файлами: усі або жодного.
     Post {
-        letter: Box<Letter>,
-        cargo: Cargo,
+        envelope: Envelope,
+        parcels: Vec<Parcel>,
     },
     /// Одноразове показано.
     Opened {
+        chat: i64,
+        id: i64,
+    },
+    /// Голосове грає.
+    Heard {
         chat: i64,
         id: i64,
     },
@@ -100,6 +105,15 @@ pub(crate) enum Ask {
     },
 }
 
+/// Повідомлення з файлом.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Parcel {
+    pub(crate) letter: Letter,
+    pub(crate) cargo: Cargo,
+    /// Число, за яким сервер впізнає повтор.
+    pub(crate) random: i64,
+}
+
 /// Файл, що надсилається.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Cargo {
@@ -113,8 +127,8 @@ impl Ask {
     /// Про який чат, якщо UI чекає на відповідь саме про нього.
     pub(crate) const fn chat(&self) -> Option<i64> {
         match self {
-            Self::List { .. } | Self::Close | Self::Opened { .. } => None,
-            Self::Post { letter, .. } => Some(letter.chat),
+            Self::List { .. } | Self::Close | Self::Opened { .. } | Self::Heard { .. } => None,
+            Self::Post { envelope, .. } => Some(envelope.chat),
             Self::Open { chat, .. }
             | Self::Page { chat, .. }
             | Self::Send { chat, .. }
@@ -319,10 +333,21 @@ impl Book {
             }
             Ask::Send { chat, reply, text } => match clean(&text, TEXT_MAX) {
                 Ok(text) if text.is_empty() => Ok(Answer::refuse(chat, ChatRefusal::Failed)),
-                Ok(text) => self.send(db, (chat, reply), text, None, mark),
+                Ok(text) => {
+                    let one = Outgoing {
+                        num: 0,
+                        random: mark.random,
+                        chat,
+                        text,
+                        reply: reply_to(reply),
+                        load: None,
+                        album: None,
+                    };
+                    self.send(db, chat, vec![one], mark.now)
+                }
                 Err(why) => Ok(Answer::refuse(chat, why)),
             },
-            Ask::Post { letter, cargo } => self.post(db, *letter, cargo, mark),
+            Ask::Post { envelope, parcels } => self.post(db, envelope, parcels, mark),
             Ask::Opened { chat, id } => {
                 let Ok(id) = i32::try_from(id) else {
                     return Ok(Answer::refuse(chat, ChatRefusal::Gone));
@@ -330,6 +355,19 @@ impl Book {
                 let touched = db.apply(LAYER, &[Change::OpenedHere(id)])?;
                 let mut answer = self.show(db, touched, mark.now)?;
                 answer.works.push(Work::Opened(id));
+                Ok(answer)
+            }
+            Ask::Heard { chat, id } => {
+                // Своє, ще не надіслане: слухати його можна, а сказати нікому.
+                let Some(id) = i32::try_from(id).ok().filter(|id| *id > 0) else {
+                    return Ok(Answer::default());
+                };
+                let touched = db.apply(LAYER, &[Change::HeardHere { chat, id }])?;
+                let fresh = touched.messages.contains_key(&(chat, id.into()));
+                let mut answer = self.show(db, touched, mark.now)?;
+                answer
+                    .works
+                    .extend(fresh.then_some(Work::Heard { chat, id }));
                 Ok(answer)
             }
             Ask::Edit { chat, id, text } => edit(db, chat, id, &text, mark.now),
@@ -424,8 +462,8 @@ impl Book {
                 }
             }
             // Файлів секретні чати поки не мають (`AUDIT.md` D70).
-            Ask::Post { letter, .. } => {
-                return Ok(Err(Asked::Refused(letter.chat, ChatRefusal::Forbidden)));
+            Ask::Post { envelope, .. } => {
+                return Ok(Err(Asked::Refused(envelope.chat, ChatRefusal::Forbidden)));
             }
             ask => return Ok(Ok(ask)),
         };
@@ -855,12 +893,14 @@ impl Book {
         };
         // Нові — лише підряд за показаними (`catch_up`), старіші — лише частиною історії.
         let seen = |id: i64, was: i64| was != 0 || id < 0 || shown.contains(&id);
-        let changed: Vec<(i64, i64)> = touched
+        let mut changed: Vec<(i64, i64)> = touched
             .messages
             .iter()
             .filter(|((c, id), was)| *c == chat && seen(*id, **was))
             .map(|((_, id), was)| (*id, *was))
             .collect();
+        // Як у чаті: ненадіслані — після решти, і що менший номер, то новіше.
+        changed.sort_unstable_by_key(|(id, _)| (*id < 0, id.unsigned_abs()));
         if forgotten || changed.len() > CHANGED_MAX {
             let more = self.open(db, chat, 0, now)?;
             join(&mut answer, more);
@@ -940,13 +980,13 @@ impl Book {
         Ok(answer)
     }
 
+    /// Ставить у чергу повідомлення одного чату, усі або жодного.
     fn send(
         &mut self,
         db: &mut Chats<'_>,
-        (chat, reply): (i64, i64),
-        text: String,
-        load: Option<Load>,
-        mark: Mark,
+        chat: i64,
+        mut all: Vec<Outgoing>,
+        now: i32,
     ) -> Result<Answer, StoreError> {
         let Some(header) = db.header(chat)? else {
             return Ok(Answer::refuse(chat, ChatRefusal::Gone));
@@ -955,55 +995,99 @@ impl Book {
             return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
         }
         // Самознищення фото Telegram має лише в чатах удвох; «збережене» — не співрозмовник.
-        let once = |load: &Load| load.content == Content::OneTime.code();
-        if load.as_ref().is_some_and(once) && kind(&header) != ChatKind::Person {
+        let once = |out: &Outgoing| {
+            let load = out.load.as_ref();
+            load.is_some_and(|load| load.content == Content::OneTime.code())
+        };
+        if all.iter().any(once) && kind(&header) != ChatKind::Person {
             return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
         }
-        let mut out = Outgoing {
-            num: 0,
-            random: mark.random,
-            chat,
-            text,
-            reply: i32::try_from(reply).unwrap_or(0).max(0),
-            load,
-        };
         // Підпис до одноразового — теж його вміст: у базі порожньо, а справжній їде далі пам'яттю
         // (інваріант 15, `AUDIT.md` S73).
-        let caption = out.load.as_ref().is_some_and(once);
-        let caption = caption.then(|| std::mem::take(&mut out.text));
-        let Some((touched, num)) = db.enqueue(&out, mark.now)? else {
+        let captions: Vec<_> = all
+            .iter_mut()
+            .map(|out| once(out).then(|| std::mem::take(&mut out.text)))
+            .collect();
+        let Some((touched, nums)) = db.enqueue(&all, now)? else {
             return Ok(Answer::refuse(chat, ChatRefusal::TooMany));
         };
-        (out.num, out.text) = (num, caption.unwrap_or(out.text));
-        let mut answer = self.show(db, touched, mark.now)?;
-        answer.works.push(Work::Send(out));
+        let mut answer = self.show(db, touched, now)?;
+        for ((mut out, num), caption) in all.into_iter().zip(nums).zip(captions) {
+            out.num = num;
+            out.text = caption.unwrap_or(out.text);
+            answer.works.push(Work::Send(out));
+        }
         Ok(answer)
     }
 
+    /// Надсилає вибране. Фото йдуть одним альбомом, файли — іншим: разом Telegram їх не показує.
     fn post(
         &mut self,
         db: &mut Chats<'_>,
-        letter: Letter,
-        cargo: Cargo,
+        envelope: Envelope,
+        parcels: Vec<Parcel>,
         mark: Mark,
     ) -> Result<Answer, StoreError> {
-        let text = match clean(&letter.text, CAPTION_MAX) {
+        let Envelope { chat, reply, text } = envelope;
+        let mut text = match clean(&text, CAPTION_MAX) {
             Ok(text) => text,
-            Err(why) => return Ok(Answer::refuse(letter.chat, why)),
+            Err(why) => return Ok(Answer::refuse(chat, why)),
         };
-        let (media, once) = match cargo {
-            Cargo::Stored(media) => (Some(media), None),
-            Cargo::Once(bytes) => (None, Some((mark.random, bytes))),
+        let is_file = |parcel: &Parcel| parcel.letter.content == Content::File;
+        let (files, photos): (Vec<_>, Vec<_>) = parcels.into_iter().partition(is_file);
+        // Під фото підпис видно при першому, а під стосом файлів — при останньому.
+        let captioned = if photos.is_empty() {
+            files.len().saturating_sub(1)
+        } else {
+            0
         };
-        let load = Load {
-            content: letter.content.code(),
-            name: letter.name,
-            media,
-            size: letter.size,
-            sides: letter.sides,
-        };
-        let place = (letter.chat, letter.reply);
-        let mut answer = self.send(db, place, text, Some(load), mark)?;
+        let mut reply = reply_to(reply);
+        let mut once = None;
+        let mut all = Vec::with_capacity(photos.len().saturating_add(files.len()));
+        for group in [photos, files]
+            .into_iter()
+            .filter(|group| !group.is_empty())
+        {
+            // Число першого — своє в кожного альбому, а від'ємним його не сплутати з серверним.
+            let album = group.first().filter(|_| group.len() > 1);
+            let album = album.map(|first| first.random | i64::MIN);
+            for parcel in group {
+                let (letter, random) = (parcel.letter, parcel.random);
+                let media = match parcel.cargo {
+                    Cargo::Stored(media) => Some(media),
+                    Cargo::Once(bytes) => {
+                        once = Some((random, bytes));
+                        None
+                    }
+                };
+                let text = if all.len() == captioned {
+                    std::mem::take(&mut text)
+                } else {
+                    String::new()
+                };
+                all.push(Outgoing {
+                    num: 0,
+                    random,
+                    chat,
+                    text,
+                    reply,
+                    load: Some(Load {
+                        content: letter.content.code(),
+                        name: letter.name,
+                        media,
+                        size: letter.size,
+                        sides: letter.sides,
+                        seconds: letter.seconds,
+                        length: letter.length,
+                        wave: letter.wave,
+                    }),
+                    album,
+                });
+            }
+            // Відповідь — одна, хай навіть груп дві.
+            reply = 0;
+        }
+        let mut answer = self.send(db, chat, all, mark.now)?;
         answer.once = once.filter(|_| answer.trouble().is_none());
         Ok(answer)
     }
@@ -1364,10 +1448,19 @@ impl View {
             // можна, сервер видалив би в усіх.
             can_delete: !(sent && self.shared || secret && can_revoke),
             protected,
-            media: shown.file.as_ref().and_then(|file| media(file, protected)),
+            media: shown
+                .file
+                .as_ref()
+                .and_then(|file| media(file, protected, shown.flags)),
+            album: shown.album.unwrap_or(0),
             once: once(content, secret, shown.out, shown.flags),
         }
     }
+}
+
+/// На яке повідомлення відповідь; 0 — ні на яке.
+fn reply_to(id: i64) -> i32 {
+    i32::try_from(id).unwrap_or(0).max(0)
 }
 
 /// Чи відкривали одноразове. Своє «відкрито» — лише за словом сервера (`AUDIT.md` U28).
@@ -1388,8 +1481,17 @@ const fn once(content: Content, secret: bool, out: bool, flags: u32) -> Once {
     }
 }
 
+/// Чим для екрана є власний файл, який ще не дійшов.
+pub(crate) fn queued_kind(content: u8) -> MediaKind {
+    match Content::from_code(content) {
+        Some(Content::Photo) => MediaKind::Picture,
+        Some(Content::Voice) => MediaKind::Voice,
+        _ => MediaKind::File,
+    }
+}
+
 /// Файл повідомлення очима UI: лише те, що треба, щоб намалювати місце під нього.
-fn media(file: &Attached, protected: bool) -> Option<Media> {
+fn media(file: &Attached, protected: bool, flags: u32) -> Option<Media> {
     match file {
         Attached::There { file, .. } => {
             let remote = Remote::decode(file.id, &file.place)?;
@@ -1397,7 +1499,10 @@ fn media(file: &Attached, protected: bool) -> Option<Media> {
                 width: remote.sides.0,
                 height: remote.sides.1,
                 size: remote.size,
-                picture: remote.picture,
+                kind: remote.kind,
+                seconds: remote.seconds,
+                wave: remote.wave,
+                unheard: flags & message_flags::UNHEARD != 0,
                 save: !protected,
                 tiny: remote.tiny,
             })
@@ -1407,7 +1512,10 @@ fn media(file: &Attached, protected: bool) -> Option<Media> {
             width: load.sides.0,
             height: load.sides.1,
             size: load.size,
-            picture: load.content == Content::Photo.code(),
+            kind: queued_kind(load.content),
+            seconds: load.length,
+            wave: load.wave.clone(),
+            unheard: false,
             save: false,
             tiny: Vec::new(),
         }),

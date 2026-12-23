@@ -189,6 +189,8 @@ impl Daemon {
 
     /// Профіль закривають: ні чатів, ні файлів, ні входу. Мережа забуває своє сама.
     pub(super) fn forget_accounts(&mut self) {
+        self.player.hush();
+        self.killed.extend(self.player.take_killed());
         for seat in self.seats() {
             self.outside.send((seat, 0), Errand::Close);
             self.outside.send((seat, 0), Errand::Abandon);
@@ -277,11 +279,18 @@ impl Daemon {
         desk.asks.retain(|old| !view(old));
         desk.asks.push_back(Ask::Close);
         self.me.files.leave();
+        self.player.leave();
+        self.killed.extend(self.player.take_killed());
     }
 
     /// Акаунта більше немає ні тут, ні в мережі.
     fn leave(&mut self) {
         let seat = std::mem::replace(&mut self.me, Tenant::nobody()).seat;
+        if seat == self.shown {
+            self.player.leave();
+        }
+        self.player.forget(seat);
+        self.killed.extend(self.player.take_killed());
         self.outside.send((seat, 0), Errand::Close);
         self.outside.send((seat, 0), Errand::Abandon);
         self.net.leave(seat);

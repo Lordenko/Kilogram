@@ -27,7 +27,7 @@ pub(crate) mod secret;
 mod write;
 
 pub use files::Stored;
-pub(crate) use mute::MIGRATION_6;
+pub(crate) use mute::MIGRATION_7;
 pub use mute::{Hush, Rings};
 pub use read::{Attached, ChatRow, Header, Quoted, Shown, Stretch, Unread};
 pub(crate) use secret::MIGRATION_5;
@@ -147,6 +147,24 @@ CREATE TABLE tg_opened (
     PRIMARY KEY (space, id)
 ) STRICT, WITHOUT ROWID;";
 
+/// Міграція 6: альбоми й строк одноразового. `album` повідомлення — номер, який дав альбому
+/// сервер, а в черзі — свій: усі його частини стають у неї однією транзакцією. `seconds` — скільки
+/// показувати одноразове; самого його в базі немає (інваріант 15). `length` і `wave` — довжина й
+/// хвиля голосового. `tg_heard` — голосові, які вже прослухали, а сервер про це ще не знає; чат тут
+/// потрібен, бо в каналів своя нумерація.
+pub(crate) const MIGRATION_6: &str = "\
+ALTER TABLE tg_message ADD COLUMN album INTEGER;
+ALTER TABLE tg_outbox ADD COLUMN album INTEGER;
+ALTER TABLE tg_outbox ADD COLUMN seconds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tg_outbox ADD COLUMN length INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tg_outbox ADD COLUMN wave BLOB NOT NULL DEFAULT x'';
+CREATE TABLE tg_heard (
+    space INTEGER NOT NULL,
+    chat INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    PRIMARY KEY (space, chat, id)
+) STRICT, WITHOUT ROWID;";
+
 /// Канали й супергрупи мають номери, менші за цей; повідомлення решти чатів ділять одну
 /// нумерацію, і видалення називає лише номер.
 const CHANNELS_BELOW: i64 = -1_000_000_000_000;
@@ -195,6 +213,8 @@ pub mod message_flags {
     /// Одноразове ще не відкрито, але тут його й не відкрити: своє або те, чого ця версія не
     /// показує. Немає жодної з трьох позначок — невідомо, і екран мовчить.
     pub const WHOLE: u32 = 1 << 10;
+    /// Голосове, якого ще не слухали: чуже — ми, своє — співрозмовник.
+    pub const UNHEARD: u32 = 1 << 11;
     /// Усе, з чого видно вид вмісту. У рядку секретного чату прапорці — відкрита колонка, тож туди
     /// вони не пишуться: вид знає лише запечатане (інваріант 16, `AUDIT.md` S83).
     pub(super) const KIND: u32 = ONE_TIME | OPENABLE | SPENT | WHOLE;
@@ -293,6 +313,8 @@ pub struct Message {
     pub flags: u32,
     /// Фото чи документ, який можна забрати.
     pub file: Option<File>,
+    /// Альбом, частиною якого воно є: у всіх його повідомлень номер той самий.
+    pub album: Option<i64>,
     /// Сирий об'єкт.
     pub tl: Vec<u8>,
 }
@@ -321,6 +343,8 @@ pub struct Outgoing {
     pub reply: i32,
     /// Що надсилається разом із текстом.
     pub load: Option<Load>,
+    /// Альбом: його частини йдуть на сервер одним запитом.
+    pub album: Option<i64>,
 }
 
 /// Файл, що чекає на надсилання.
@@ -336,6 +360,12 @@ pub struct Load {
     pub size: u64,
     /// Ширина й висота фото; 0 — не фото.
     pub sides: (u32, u32),
+    /// Скільки секунд показувати одноразове; 0 — не одноразове.
+    pub seconds: u32,
+    /// Скільки секунд триває голосове; 0 — не голосове.
+    pub length: u32,
+    /// Хвиля голосового, як її бере сервер.
+    pub wave: Vec<u8>,
 }
 
 /// Одна зміна від сервера.
@@ -419,6 +449,27 @@ pub enum Change {
     OpenedHere(i32),
     /// Сервер прийняв наше «відкрито».
     OpenedTold(i32),
+    /// Те саме, що [`Self::Opened`], але про канал: там своя нумерація.
+    Heard {
+        /// Чат.
+        chat: i64,
+        /// Номери.
+        ids: Vec<i32>,
+    },
+    /// Чуже голосове прослухано тут, і сервер про це ще не знає.
+    HeardHere {
+        /// Чат.
+        chat: i64,
+        /// Номер.
+        id: i32,
+    },
+    /// Сервер прийняв наше «прослухано» або відмовив назавжди.
+    HeardTold {
+        /// Чат.
+        chat: i64,
+        /// Номер.
+        id: i32,
+    },
     /// Позначку «непрочитано» змінено.
     Marked {
         /// Чат.
@@ -517,6 +568,8 @@ pub struct Snapshot {
     pub opened: Vec<i32>,
     /// Чиї спільні налаштування сповіщень треба спитати.
     pub unhushed: Vec<Hush>,
+    /// Те саме про голосові: чат і номер.
+    pub heard: Vec<(i64, i32)>,
 }
 
 /// Чати одного акаунта у відкритій базі.
@@ -532,7 +585,7 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 15] = [
+const TABLES: [&str; 16] = [
     "tg_mute",
     "tg_inbox",
     "tg_packet",
@@ -541,6 +594,7 @@ const TABLES: [&str; 15] = [
     "tg_goodbye",
     "tg_group",
     "tg_opened",
+    "tg_heard",
     "tg_file",
     "tg_sync",
     "tg_channel",

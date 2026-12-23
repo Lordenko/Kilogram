@@ -238,6 +238,46 @@ fn photos_are_fetched_and_one_time_ones_are_opened() {
     assert!(!openable(&once(whole(), true)) && !openable(&once(None, false)));
 }
 
+/// Стікер — і емодзі для списку, і файл для екрана; голосове, якого не слухали, — нове.
+#[test]
+fn stickers_and_voices_are_files_too() {
+    let with = |mime: &str, attributes, unread| {
+        let mut media: types::MessageMediaDocument = blank(&[&[0; 4]]);
+        let mut document = whole_document(attributes);
+        (document.mime_type, document.file_reference) = (mime.into(), vec![1]);
+        media.document = Some(document.into());
+        let mut raw = blank_message(1, &person(5));
+        (raw.media, raw.media_unread) = (Some(media.into()), unread);
+        parsed(raw)
+    };
+    let kind = |m: &Message| {
+        let file = m.file.as_ref().unwrap();
+        Remote::decode(file.id, &file.place).unwrap().kind
+    };
+    let alt = types::DocumentAttributeSticker {
+        mask: false,
+        alt: "🙂".into(),
+        stickerset: enums::InputStickerSet::Empty,
+        mask_coords: None,
+    };
+    let sticker = with("image/webp", vec![alt.into()], true);
+    assert_eq!((sticker.detail.as_str(), sticker.flags), ("🙂", 0));
+    assert_eq!(kind(&sticker), kg_ipc::MediaKind::Sticker);
+    let sound = |voice| types::DocumentAttributeAudio {
+        voice,
+        duration: 3,
+        title: None,
+        performer: None,
+        waveform: None,
+    };
+    let voice = |unread| with("audio/ogg", vec![sound(true).into()], unread);
+    assert_eq!(kind(&voice(true)), kg_ipc::MediaKind::Voice);
+    assert_eq!(voice(true).flags, message_flags::UNHEARD);
+    assert_eq!(voice(false).flags, 0);
+    // Музиці позначка ні до чого.
+    assert_eq!(with("audio/ogg", vec![sound(false).into()], true).flags, 0);
+}
+
 /// `AUDIT.md` U28: своє «відкрито» — лише коли сервер віддав його порожнім.
 #[test]
 fn one_time_media_tells_whether_it_was_opened() {

@@ -4,9 +4,9 @@
 use super::write::Writer;
 use super::{Chats, OptionalExtension, StoreError, params};
 
-/// Міграція 6: до якого часу чат мовчить. Завантажені раніше списки цього не мають, тож сервер
+/// Міграція 7: до якого часу чат мовчить. Завантажені раніше списки цього не мають, тож сервер
 /// мусить назвати чати ще раз.
-pub(crate) const MIGRATION_6: &str = "\
+pub(crate) const MIGRATION_7: &str = "\
 CREATE TABLE tg_mute (
     space INTEGER NOT NULL,
     scope INTEGER NOT NULL,

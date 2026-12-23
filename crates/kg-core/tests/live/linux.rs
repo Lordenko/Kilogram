@@ -13,6 +13,8 @@ mod fake_portal;
 mod files;
 mod guard;
 mod notes;
+mod pipewire;
+mod play;
 mod proxy;
 mod secret;
 
@@ -386,11 +388,12 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 16] = [
+    let scenarios: [(&str, Scenario); 17] = [
         ("session", session),
         ("chats", chats::run),
         ("secret", secret::run),
         ("files", files::run),
+        ("play", play::run),
         ("calls", calls::run),
         ("guard", guard::run),
         ("accounts", accounts::run),

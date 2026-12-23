@@ -59,7 +59,7 @@ pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
 use self::online::Works;
 pub(crate) use self::parse::{bare, channel_number, cut, line};
-pub(crate) use self::remote::Remote;
+pub(crate) use self::remote::{Remote, played_max};
 use self::route::Road;
 pub(crate) use self::route::Route;
 pub(crate) use self::secret::{Parcel, SecretWork};
@@ -181,7 +181,7 @@ pub(crate) enum Act {
     /// Чи записано [`News::LoggedIn`] у профіль.
     Saved(bool),
     /// Стежити за чатами акаунта, який уже тут.
-    Follow(Follow),
+    Follow(Box<Follow>),
     /// Возити файли цього акаунта: шматки — цим каналом.
     Files(mpsc::UnboundedReceiver<Piece>, Vec<(i32, AuthKey)>),
     LogOut,

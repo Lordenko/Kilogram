@@ -1,0 +1,332 @@
+//! Чужі звук і відео: декодує їх системний FFmpeg в окремому процесі без мережі, запису на диск і
+//! ключів (рішення власника 23/12/2026, `ARCHITECTURE.md` §1.11 і §1.13; інваріанти 1, 10 і 17).
+//!
+//! Чужа програма, а не бібліотека: прив'язка до `libav*` — це `unsafe` і перезбірка з кожною мажорною
+//! версією, а захисту вона не додає. Виходимо з того, що декодер колись зламають, тож обмеження діють
+//! ще до його першої інструкції: Landlock ([`Sandbox::decoder`]), фільтр syscalls, межі пам'яті й
+//! часу. Усе, що він може, — прочитати свій вхід і написати щось у свій вихід.
+//!
+//! Що FFmpeg розбирає, кажемо ми, а не файл: контейнер, кодек, потік і розмір кадру задано явно, тож
+//! сотні інших його декодерів чужим байтам недосяжні.
+//!
+//! Усе між процесами йде сокетами ([`channel`]): `pipe` чи файл у пам'яті програма того самого
+//! користувача відкрила б через `/proc/<pid>/fd` і прочитала б голосове, а сокет так не відкрити.
+//! Чужа програма, на відміну від нас, сховатись від `/proc` не може (`AUDIT.md` S140).
+//!
+//! З PipeWire говорить `pw-cat`, як і в дзвінках: він чужих байтів не розбирає, лише грає готовий
+//! звук ([`speaker`]) або пише з мікрофона ([`microphone`]).
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use rustix::io::Errno;
+use rustix::net::{RecvFlags, recv};
+
+use crate::sandbox::{Sandbox, pipewire_socket};
+use crate::spawn::{Child, ChildCommand, Limits, SpawnError};
+
+const FFMPEG: &str = "/usr/bin/ffmpeg";
+const PLAYER: &str = "/usr/bin/pw-cat";
+
+/// Адресного простору: 512 МіБ вистачає на VP9 512×512 (dep-auditor, 23/12/2026), запас — на нові
+/// версії бібліотек.
+const MEMORY: u64 = 1 << 30;
+/// Часу процесора: три секунди відеостікера — частки секунди, година голосового — кілька секунд.
+const CPU: u64 = 60;
+/// Кодувальнику — більше: година запису коштує 16 с і на швидкому процесорі, а вбитий посеред неї
+/// забрав би її всю. Чужих байтів він не розбирає, а живе не довше за мікрофон.
+const CPU_RECORD: u64 = 60 * 60;
+/// Семплів за секунду: моно, 16 біт.
+const RATE: &str = "48000";
+
+/// Що зробити з байтами.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decode {
+    /// Голосове (Ogg Opus) → звук: моно, 16 біт, 48 кГц.
+    Voice {
+        /// Від якого місця.
+        from: Duration,
+        /// Як швидко, у відсотках: 50–200.
+        tempo: u16,
+    },
+    /// Звук, такий самий, → голосове.
+    Record,
+    /// Відеостікер (WebM, VP9) → кадри RGBA, [`rate`](Self::Clip::rate) за секунду. Кадр завжди саме
+    /// такого розміру, хоч би що казав файл.
+    Clip {
+        /// Ширина кадру.
+        width: u16,
+        /// Висота кадру.
+        height: u16,
+        /// Кадрів за секунду.
+        rate: u32,
+        /// Не більше за стільки кадрів.
+        frames: u32,
+    },
+}
+
+impl Decode {
+    fn arguments(self) -> Vec<String> {
+        let mut all = words("-nostdin -hide_banner -nostats -v quiet -max_alloc 67108864");
+        match self {
+            Self::Voice { from, tempo } => {
+                all.extend(words(
+                    "-filter_threads 1 -protocol_whitelist pipe -format_whitelist ogg \
+                     -codec_whitelist libopus,opus -probesize 262144 -analyzeduration 0 \
+                     -max_streams 1 -threads 1 -f ogg -c:a libopus -i pipe:0 -map 0:a:0 -vn -sn \
+                     -dn",
+                ));
+                // Сокет не перемотати, тож декодер іде від початку й зайве відкидає: година — це
+                // чотири секунди, звичайне голосове — частки секунди.
+                let from = from.as_millis();
+                let mut filter = format!("atrim=start={from}ms,asetpts=PTS-STARTPTS");
+                if tempo != 100 {
+                    let (whole, rest) = (tempo / 100, tempo % 100);
+                    filter = format!("{filter},atempo={whole}.{rest:02}");
+                }
+                all.extend(["-af".to_owned(), filter]);
+                all.extend(words("-ac 1 -c:a pcm_s16le -f s16le pipe:1"));
+                let last = all.len().saturating_sub(5);
+                all.splice(last..last, ["-ar".to_owned(), RATE.to_owned()]);
+            }
+            Self::Record => {
+                all.extend(words(
+                    "-filter_threads 1 -protocol_whitelist pipe -f s16le -ch_layout mono",
+                ));
+                all.extend(["-ar".to_owned(), RATE.to_owned()]);
+                all.extend(words(
+                    "-i pipe:0 -map 0:a:0 -c:a libopus -b:a 32k -application voip \
+                     -map_metadata -1 -flags:a +bitexact -fflags +bitexact -f ogg pipe:1",
+                ));
+            }
+            Self::Clip {
+                width,
+                height,
+                rate,
+                frames,
+            } => {
+                all.extend(words(
+                    "-protocol_whitelist pipe -format_whitelist matroska,webm \
+                     -codec_whitelist libvpx-vp9 -max_pixels 262144 -max_streams 2 -threads 1 \
+                     -f matroska -c:v libvpx-vp9 -i pipe:0 -filter_threads 1 -map 0:v:0 \
+                     -an -sn -dn",
+                ));
+                all.extend(["-frames:v".to_owned(), frames.to_string()]);
+                let shape = format!("fps={rate},scale={width}:{height},format=rgba");
+                all.extend(["-vf".to_owned(), shape]);
+                all.extend(words("-pix_fmt rgba -f rawvideo pipe:1"));
+            }
+        }
+        all
+    }
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_ascii_whitespace().map(str::to_owned).collect()
+}
+
+/// Канал в один бік: звідки читати й куди писати. Чужий процес його не успадкує й не відкриє.
+///
+/// # Errors
+/// Помилка ОС.
+pub fn channel() -> io::Result<(OwnedFd, OwnedFd)> {
+    let (from, to) = UnixStream::pair()?;
+    from.shutdown(Shutdown::Write)?;
+    Ok((from.into(), to.into()))
+}
+
+/// Канал, у який окремий потік пише ці байти: увесь файл у буфер не влізе, а чекати на декодер
+/// головному потоку не можна. Декодера вбили — потік забуває байти й виходить.
+///
+/// # Errors
+/// Помилка ОС.
+pub fn feed(bytes: Vec<u8>) -> io::Result<OwnedFd> {
+    let (from, to) = channel()?;
+    let thread = std::thread::Builder::new().name("kg-feed".into());
+    // Не дописав — декодер уже скінчив або вбитий, і чим, скаже його вихід.
+    thread.spawn(move || File::from(to).write_all(&bytes))?;
+    Ok(from)
+}
+
+/// Чи є що читати з каналу: `None` — ще невідомо, `Some(false)` — нічого й не буде. Не чекає.
+#[must_use]
+pub fn has_bytes(channel: &OwnedFd) -> Option<bool> {
+    let flags = RecvFlags::PEEK | RecvFlags::DONTWAIT;
+    match recv(channel, &mut [0_u8; 1], flags) {
+        Ok((read, _)) => Some(read > 0),
+        Err(Errno::AGAIN | Errno::INTR) => None,
+        Err(_) => Some(false),
+    }
+}
+
+/// Запускає декодер: читає `input` ([`feed`], а для [`Decode::Record`] — [`channel`]), пише в
+/// `output`. Лише з головного потоку.
+///
+/// # Errors
+/// [`SpawnError::Os`] з `ENOENT` — FFmpeg не встановлено.
+pub fn decode(what: Decode, input: OwnedFd, output: OwnedFd) -> Result<Child, SpawnError> {
+    let filter = crate::seccomp::decoder_filter().map_err(|_| SpawnError::NoFilter)?;
+    let limits = Limits {
+        memory: MEMORY,
+        cpu: if what == Decode::Record {
+            CPU_RECORD
+        } else {
+            CPU
+        },
+    };
+    let command = ChildCommand::new(FFMPEG).sandbox(Sandbox::decoder(FFMPEG.as_ref())?);
+    let arguments = what.arguments().into_iter();
+    let command = arguments.fold(command, ChildCommand::arg);
+    command
+        .confine(limits, filter)
+        .pipes(input, output)
+        .launch()
+}
+
+/// Грає звук із `input` — моно, 16 біт, 48 кГц — і завершується, коли той скінчився й дограв. Лише з
+/// головного потоку.
+///
+/// # Errors
+/// [`SpawnError`].
+pub fn speaker(input: OwnedFd) -> Result<Child, SpawnError> {
+    sound("--playback", "Music", input, null(true)?)
+}
+
+/// Пише звук мікрофона в `output`, доки процес живий. Лише з головного потоку.
+///
+/// # Errors
+/// [`SpawnError`].
+pub fn microphone(output: OwnedFd) -> Result<Child, SpawnError> {
+    sound("--record", "Communication", null(false)?, output)
+}
+
+fn null(write: bool) -> Result<OwnedFd, SpawnError> {
+    let file = File::options()
+        .read(!write)
+        .write(write)
+        .open("/dev/null")?;
+    Ok(file.into())
+}
+
+fn sound(mode: &str, role: &str, input: OwnedFd, output: OwnedFd) -> Result<Child, SpawnError> {
+    let server = pipewire_socket().unwrap_or_else(|| "/nonexistent".into());
+    let player = Path::new(PLAYER);
+    let command = ChildCommand::new(player)
+        .sandbox(Sandbox::sound(&server, player)?)
+        .env(
+            std::env::vars_os()
+                .filter(|(name, _)| name == "XDG_RUNTIME_DIR")
+                .collect(),
+        );
+    let arguments = [
+        mode,
+        "--raw",
+        "--format",
+        "s16",
+        "--channels",
+        "1",
+        "--rate",
+        RATE,
+        "--media-role",
+        role,
+        "--properties",
+        // Інакше в налаштуваннях звуку стояло б «pw-cat».
+        r#"{ application.name = "Kilogram" node.description = "Kilogram" }"#,
+        "-",
+    ];
+    let command = arguments.into_iter().fold(command, ChildCommand::arg);
+    command.pipes(input, output).launch()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    /// Кожен параметр входу стоїть до `-i`: після нього він стосувався б виходу, і контейнер із
+    /// кодеком вибирав би вже файл.
+    #[test]
+    fn the_file_chooses_nothing() {
+        for what in [
+            Decode::Voice {
+                from: Duration::from_millis(1500),
+                tempo: 150,
+            },
+            Decode::Record,
+            Decode::Clip {
+                width: 512,
+                height: 300,
+                rate: 30,
+                frames: 180,
+            },
+        ] {
+            let all = what.arguments();
+            let at = |name: &str| all.iter().position(|a| a == name);
+            let input = at("-i").unwrap();
+            for name in ["-protocol_whitelist", "-f"] {
+                assert!(at(name).unwrap() < input, "{what:?}: {name}");
+            }
+            if what != Decode::Record {
+                for name in ["-format_whitelist", "-codec_whitelist", "-max_streams"] {
+                    assert!(at(name).unwrap() < input, "{what:?}: {name}");
+                }
+            }
+            assert_eq!(all.last().unwrap(), "pipe:1");
+            assert!(all.iter().all(|a| !a.contains('/')), "{all:?}");
+        }
+    }
+
+    #[test]
+    fn a_channel_goes_one_way() {
+        let (from, to) = channel().unwrap();
+        assert_eq!(has_bytes(&from), None);
+        File::from(to.try_clone().unwrap()).write_all(b"x").unwrap();
+        assert_eq!(
+            (has_bytes(&from), has_bytes(&from)),
+            (Some(true), Some(true))
+        );
+        assert!(
+            File::from(from.try_clone().unwrap())
+                .write_all(b"x")
+                .is_err()
+        );
+        let mut read = [0; 1];
+        File::from(from.try_clone().unwrap())
+            .read_exact(&mut read)
+            .unwrap();
+        drop(to);
+        assert_eq!(has_bytes(&from), Some(false));
+        // Файл більший за буфер чекає в потоці, а не в нас; ніхто не читає — потік виходить.
+        drop(feed(vec![1; 1 << 20]).unwrap());
+        let mut all = Vec::new();
+        File::from(feed(vec![1; 1 << 20]).unwrap())
+            .read_to_end(&mut all)
+            .unwrap();
+        assert_eq!(all.len(), 1 << 20);
+    }
+
+    #[test]
+    fn numbers_reach_the_decoder() {
+        let voice = |from, tempo| {
+            let from = Duration::from_millis(from);
+            Decode::Voice { from, tempo }.arguments().join(" ")
+        };
+        let cut = " -af atrim=start=61500ms,asetpts=PTS-STARTPTS";
+        assert!(voice(61_500, 100).contains(&format!("{cut} -ac 1 -ar 48000 -c:a pcm_s16le ")));
+        assert!(voice(61_500, 150).contains(&format!("{cut},atempo=1.50 -ac 1 ")));
+        let clip = Decode::Clip {
+            width: 512,
+            height: 300,
+            rate: 30,
+            frames: 180,
+        };
+        let clip = clip.arguments().join(" ");
+        assert!(clip.contains("-frames:v 180 -vf fps=30,scale=512:300,format=rgba "));
+    }
+}
