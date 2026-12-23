@@ -3,6 +3,7 @@
 
 use grammers_tl_types::deserialize::Cursor;
 
+use super::file::FileKey;
 use crate::enums::{
     DecryptedMessage as Tl, DecryptedMessageAction as TlAction, DecryptedMessageMedia as TlMedia,
     DocumentAttribute as Attribute,
@@ -17,15 +18,6 @@ const RANDOM_LEN: usize = 31;
 
 /// Фото й відео з таймером до стількох секунд — одноразові.
 pub const ONCE_MAX: i32 = 60;
-
-/// Ключ файла. У повідомленні його бачить лише співрозмовник, а сервер — лише шифротекст.
-#[derive(Clone, PartialEq, Eq)]
-pub struct FileKey {
-    /// Ключ AES-256-IGE.
-    pub key: [u8; 32],
-    /// Початковий вектор.
-    pub iv: [u8; 32],
-}
 
 /// Що за файл.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +55,10 @@ pub struct FileNote {
     pub mime: String,
     /// Сторони, якщо відправник їх сказав.
     pub sides: (i32, i32),
+    /// Скільки триває, секунд; 0 — не триває чи не сказав.
+    pub seconds: i32,
+    /// Хвиля голосового.
+    pub wave: Vec<u8>,
     /// Мініатюра: стиснутий JPEG.
     pub thumb: Vec<u8>,
 }
@@ -216,6 +212,8 @@ impl Layer {
             name: String::new(),
             mime: String::new(),
             sides: (0, 0),
+            seconds: 0,
+            wave: Vec::new(),
             thumb: Vec::new(),
         };
         let body = Body::Message(Message {
@@ -372,6 +370,7 @@ struct Raw {
     iv: Vec<u8>,
     mime: String,
     sides: (i32, i32),
+    seconds: i32,
     thumb: Vec<u8>,
     attributes: Vec<Attribute>,
 }
@@ -386,6 +385,7 @@ impl Media {
             iv,
             mime: mime.into(),
             sides,
+            seconds: 0,
             thumb,
             attributes: Vec::new(),
         };
@@ -409,27 +409,32 @@ impl Media {
             }
             TlMedia::Video8(m) => {
                 let (size, sides) = (i64::from(m.size), (m.w, m.h));
-                let raw = raw(Kind::Video, size, m.key, m.iv, "video/mp4", sides, m.thumb);
+                let mut raw = raw(Kind::Video, size, m.key, m.iv, "video/mp4", sides, m.thumb);
+                raw.seconds = m.duration;
                 (raw, String::new())
             }
             TlMedia::Video23(m) => {
                 let (size, sides) = (i64::from(m.size), (m.w, m.h));
-                let raw = raw(Kind::Video, size, m.key, m.iv, &m.mime_type, sides, m.thumb);
+                let mut raw = raw(Kind::Video, size, m.key, m.iv, &m.mime_type, sides, m.thumb);
+                raw.seconds = m.duration;
                 (raw, String::new())
             }
             TlMedia::Video(m) => {
                 let (size, sides) = (i64::from(m.size), (m.w, m.h));
-                let raw = raw(Kind::Video, size, m.key, m.iv, &m.mime_type, sides, m.thumb);
+                let mut raw = raw(Kind::Video, size, m.key, m.iv, &m.mime_type, sides, m.thumb);
+                raw.seconds = m.duration;
                 (raw, m.caption)
             }
             TlMedia::Audio8(m) => {
                 let size = i64::from(m.size);
-                let raw = raw(Kind::Voice, size, m.key, m.iv, "audio/ogg", (0, 0), vec![]);
+                let mut raw = raw(Kind::Voice, size, m.key, m.iv, "audio/ogg", (0, 0), vec![]);
+                raw.seconds = m.duration;
                 (raw, String::new())
             }
             TlMedia::Audio(m) => {
                 let size = i64::from(m.size);
-                let raw = raw(Kind::Voice, size, m.key, m.iv, &m.mime_type, (0, 0), vec![]);
+                let mut raw = raw(Kind::Voice, size, m.key, m.iv, &m.mime_type, (0, 0), vec![]);
+                raw.seconds = m.duration;
                 (raw, String::new())
             }
             TlMedia::Document8(m) => {
@@ -468,6 +473,7 @@ impl Media {
             return None;
         };
         let (w, h) = note.sides;
+        let attributes = note.attributes();
         let size = i32::try_from(note.size).ok();
         Some(match (note.kind, size) {
             (Kind::Photo, Some(size)) => types::DecryptedMessageMediaPhoto {
@@ -490,16 +496,55 @@ impl Media {
                 size: note.size,
                 key: note.key.key.to_vec(),
                 iv: note.key.iv.to_vec(),
-                attributes: vec![
-                    types::DocumentAttributeFilename {
-                        file_name: note.name,
-                    }
-                    .into(),
-                ],
+                attributes,
                 caption: String::new(),
             }
             .into(),
         })
+    }
+}
+
+impl FileNote {
+    /// Подробиці, з яких інші застосунки бачать, що це.
+    fn attributes(&self) -> Vec<Attribute> {
+        let ((w, h), duration) = (self.sides, self.seconds);
+        let mut attributes = Vec::new();
+        if !self.name.is_empty() {
+            let file_name = self.name.clone();
+            attributes.push(types::DocumentAttributeFilename { file_name }.into());
+        }
+        match self.kind {
+            Kind::Voice | Kind::Audio => attributes.push(
+                types::DocumentAttributeAudio {
+                    voice: self.kind == Kind::Voice,
+                    duration,
+                    title: None,
+                    performer: None,
+                    waveform: (!self.wave.is_empty()).then(|| self.wave.clone()),
+                }
+                .into(),
+            ),
+            Kind::Video | Kind::Round | Kind::Animation => {
+                let round_message = self.kind == Kind::Round;
+                attributes.push(
+                    types::DocumentAttributeVideo {
+                        round_message,
+                        duration,
+                        w,
+                        h,
+                    }
+                    .into(),
+                );
+                if self.kind == Kind::Animation {
+                    attributes.push(Attribute::Animated);
+                }
+            }
+            _ if w > 0 && h > 0 => {
+                attributes.push(types::DocumentAttributeImageSize { w, h }.into());
+            }
+            _ => {}
+        }
+        attributes
     }
 }
 
@@ -516,6 +561,8 @@ impl Raw {
             name: String::new(),
             mime: self.mime,
             sides: self.sides,
+            seconds: self.seconds,
+            wave: Vec::new(),
             thumb: self.thumb,
         };
         (note.size >= 0).then_some(())?;
@@ -525,6 +572,7 @@ impl Raw {
                 Attribute::ImageSize(a) => note.sides = (a.w, a.h),
                 Attribute::Video(a) => {
                     note.sides = (a.w, a.h);
+                    note.seconds = a.duration;
                     note.kind = if a.round_message {
                         Kind::Round
                     } else {
@@ -533,9 +581,14 @@ impl Raw {
                 }
                 Attribute::Video23(a) => {
                     note.sides = (a.w, a.h);
+                    note.seconds = a.duration;
                     note.kind = Kind::Video;
                 }
-                Attribute::Audio(a) if a.voice => note.kind = Kind::Voice,
+                Attribute::Audio(a) if a.voice => {
+                    note.kind = Kind::Voice;
+                    note.seconds = a.duration;
+                    note.wave = a.waveform.unwrap_or_default();
+                }
                 Attribute::Audio(_) | Attribute::Audio45(_) | Attribute::Audio23(_) => {
                     note.kind = Kind::Audio;
                 }

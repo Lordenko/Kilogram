@@ -289,6 +289,13 @@ start = "2020-06-28"
 end = "2027-12-10"
 notes = "довіра публікатору, а не огляд коду: kg-bridge (FRB), вердикт dep-auditor 22/12/2026"
 
+[[trusted.md-5]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/hashes"
+start = "2026-03-27"
+end = "2027-12-10"
+notes = "Довіра публікатору, а не огляд коду: відбиток ключа файла в секретних чатах, вердикт dep-auditor 23/12/2026 (AUDIT.md D26)"
+
 [[trusted.memchr]]
 criteria = "safe-to-deploy"
 user-id = 189 # Andrew Gallant (BurntSushi)

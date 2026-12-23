@@ -490,6 +490,8 @@ fn files_and_actions_survive_the_trip() {
         name: "звіт.pdf".into(),
         mime: "application/pdf".into(),
         sides: (0, 0),
+        seconds: 0,
+        wave: Vec::new(),
         thumb: vec![9; 3],
     };
     let photo = FileNote {
@@ -504,7 +506,18 @@ fn files_and_actions_survive_the_trip() {
         let bytes = cipher::open(&b.chat.key, Side::Client, &packet.bytes).unwrap();
         Layer::read(&bytes).unwrap().body
     };
-    for note in [note(Kind::File), photo] {
+    let voice = FileNote {
+        seconds: 7,
+        wave: vec![0b0110_1001; 63],
+        ..note(Kind::Voice)
+    };
+    let film = |kind| FileNote {
+        seconds: 12,
+        sides: (640, 480),
+        ..note(kind)
+    };
+    let films = [Kind::Video, Kind::Round, Kind::Animation].map(film);
+    for note in [note(Kind::File), photo, voice].into_iter().chain(films) {
         let sent = Body::Message(Message {
             ttl: 30,
             media: Media::File(Box::new(note)),
@@ -585,6 +598,8 @@ fn a_one_time_photo_waits_without_its_content() {
             name: String::new(),
             mime: "image/jpeg".into(),
             sides: (4, 3),
+            seconds: 0,
+            wave: Vec::new(),
             thumb: vec![0xc9; 64],
         }));
         message

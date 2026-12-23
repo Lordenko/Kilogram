@@ -12,6 +12,7 @@
 //! - Ключ міняється після 100 повідомлень або за тиждень (PFS): старі пакети новим не відкрити.
 
 mod cipher;
+mod file;
 mod state;
 #[cfg(test)]
 // Заблокованої пам'яті на Windows іще немає (`kg-secmem`).
@@ -25,7 +26,8 @@ use grammers_crypto::{Side, sha1, sha256};
 use kg_crypto::Entropy;
 use kg_secmem::Arena;
 
-pub use self::wire::{Action, FileKey, FileNote, Kind, LAYER, Media, Message, ONCE_MAX};
+pub use self::file::{FILE_BLOCK, FileKey};
+pub use self::wire::{Action, FileNote, Kind, LAYER, Media, Message, ONCE_MAX};
 use self::wire::{Body, Layer};
 use crate::dh::{E2eError, Group, Secret, SharedKey};
 
