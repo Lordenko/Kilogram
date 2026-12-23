@@ -58,7 +58,8 @@ class LookView extends StatelessWidget {
               ),
           ],
         ),
-        DesignPanel(designs: designs),
+        // Сам «Вигляд» дизайн не міняє, тож пробу видно лише на чатах.
+        DesignPanel(designs: designs, onTrial: onBack),
         OutlinedButton(onPressed: onBack, child: Text(l10n.actionBack)),
       ],
     );

@@ -18,9 +18,12 @@ import 'design_preview.dart';
 /// Вибір дизайну і цикл із нейронкою: побажання — запит — відповідь — перевірка — приклад — проба.
 /// Нейронку людина відкриває сама: у мережу звідси не йде нічого (`ARCHITECTURE.md` §9.2).
 class DesignPanel extends StatefulWidget {
-  const DesignPanel({required this.designs, super.key});
+  const DesignPanel({required this.designs, required this.onTrial, super.key});
 
   final DesignShow designs;
+
+  /// Дизайн пішов на пробу: показати, на чому.
+  final VoidCallback onTrial;
 
   @override
   State<DesignPanel> createState() => _DesignPanelState();
@@ -43,6 +46,10 @@ class _DesignPanelState extends State<DesignPanel> {
   String? _copied;
   bool _nothingToPaste = false;
 
+  /// Відповідь перевірки, до якої екран уже прокручено, і де вона починається.
+  DesignFile? _followed;
+  final GlobalKey _answer = GlobalKey();
+
   @override
   void dispose() {
     _wish.dispose();
@@ -54,7 +61,31 @@ class _DesignPanelState extends State<DesignPanel> {
     setState(() => _copied = what);
   }
 
+  /// Відповідь з'являється під кнопками, і в невеликому вікні її не було б видно.
+  void _follow(DesignFile? checked) {
+    if (identical(_followed, checked)) {
+      return;
+    }
+    _followed = checked;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_answer.currentContext case final BuildContext answer) {
+        unawaited(
+          Scrollable.ensureVisible(
+            answer,
+            duration: MediaQuery.disableAnimationsOf(answer)
+                ? Duration.zero
+                : const Duration(milliseconds: 200),
+          ),
+        );
+      }
+    });
+  }
+
+  /// Поки перевірка йде, кнопка лишається ввімкненою: вимкнена губить фокус клавіатури.
   Future<void> _paste() async {
+    if (widget.designs.isChecking) {
+      return;
+    }
     final ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) {
       return;
@@ -70,6 +101,9 @@ class _DesignPanelState extends State<DesignPanel> {
   }
 
   void _pick() {
+    if (widget.designs.isChecking) {
+      return;
+    }
     setState(() {
       _copied = null;
       _nothingToPaste = false;
@@ -184,7 +218,8 @@ class _DesignPanelState extends State<DesignPanel> {
 
   List<Widget> _maker(AppLocalizations l10n) {
     final DesignShow designs = widget.designs;
-    final bool free = !designs.isChecking && designs.state != DesignState.trial;
+    final bool free = designs.state != DesignState.trial;
+    _follow(designs.checked);
     return <Widget>[
       SettingsSection(
         title: l10n.designNew,
@@ -233,6 +268,7 @@ class _DesignPanelState extends State<DesignPanel> {
 
   List<Widget> _refused(AppLocalizations l10n, DesignFile file) => <Widget>[
     ErrorNote(
+      key: _answer,
       file.problems.isEmpty
           ? l10n.designUnreadable
           : l10n.designRefused(file.problems.length),
@@ -251,7 +287,11 @@ class _DesignPanelState extends State<DesignPanel> {
     final DesignShow designs = widget.designs;
     final LookPair looks = designs.preview!;
     return <Widget>[
-      ScreenTitle(l10n.designPreview(file.name)),
+      Semantics(
+        key: _answer,
+        liveRegion: true,
+        child: ScreenTitle(l10n.designPreview(file.name)),
+      ),
       DesignPreview(look: looks.light, label: l10n.designPreviewLight),
       DesignPreview(look: looks.dark, label: l10n.designPreviewDark),
       if (file.problems.isNotEmpty) ...<Widget>[
@@ -266,7 +306,10 @@ class _DesignPanelState extends State<DesignPanel> {
       if (designs.file.kind == DesignKind.own && designs.file.text != file.text)
         Text(l10n.designReplaceLater, textAlign: TextAlign.center),
       FilledButton(
-        onPressed: () => designs.tryOut(file),
+        onPressed: () {
+          designs.tryOut(file);
+          widget.onTrial();
+        },
         child: Text(l10n.designTry),
       ),
       Text(

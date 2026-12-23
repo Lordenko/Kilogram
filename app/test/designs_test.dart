@@ -359,7 +359,36 @@ void main() {
     expect(tester.takeException(), isNull);
     await _tap(tester, _l10n.designTry);
     expect(core.commands, <String>['try file New']);
-    expect(find.byType(DesignPreview), findsNothing);
+    // Проба — на чатах, а не на екрані, якого дизайн не міняє.
+    expect(find.byType(LookView), findsNothing);
+  });
+
+  testWidgets('an answer below the edge is scrolled to, the focus stays', (
+    WidgetTester tester,
+  ) async {
+    _clipboard(tester, text: '{answer}');
+    final _Core core = await _show(tester, size: const Size(1000, 700));
+    await openPage(tester, _l10n, _l10n.lookTitle);
+    final Finder paste = find.widgetWithText(OutlinedButton, _l10n.designPaste);
+    await tester.ensureVisible(paste);
+    Focus.of(tester.element(find.text(_l10n.designPaste))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    // Друга відповідь, поки перевіряється перша, ні до чого.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(core.commands, <String>['check {answer}']);
+    await _emit(tester, core, DesignChecked(_own(name: 'New')));
+    await tester.pumpAndSettle();
+    final Offset title = tester.getTopLeft(
+      find.text(_l10n.designPreview('New')),
+    );
+    expect(title.dy, inInclusiveRange(0, 100));
+    expect(
+      Focus.of(tester.element(find.text(_l10n.designPaste))).hasFocus,
+      isTrue,
+    );
   });
 
   testWidgets('says why there is nothing to check', (
