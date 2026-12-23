@@ -504,11 +504,12 @@ fn loud_films(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut
     println!("    play: 3 s of a loud film took {long} ms");
     assert!((2900..4300).contains(&long), "{long}");
     // Друге зі звуком спиняє перше, голосове — друге, а беззвучне не заважає нікому.
-    for take in [31, 32] {
-        session.say(&format!("film {PERSON} {id} 0 {take} 1 640"));
-        session.wait_for(&[&format!("film {take} ")], LIMIT);
-    }
+    session.say(&format!("film {PERSON} {id} 0 31 1 640"));
+    session.wait_for(&["film 31 "], LIMIT);
+    session.say(&format!("film {PERSON} {id} 0 32 1 640"));
+    // Про спинене ядро каже раніше, ніж про нове.
     assert_eq!(over(session, 31), "Some(File(Cancelled))");
+    session.wait_for(&["film 32 "], LIMIT);
     let voice = world.voice("after.ogg", 2);
     let (voice, _) = world.letter(session, &format!("2 audio/ogg 2 {voice}"));
     session.say(&format!("voice {PERSON} {voice} 0 100"));
