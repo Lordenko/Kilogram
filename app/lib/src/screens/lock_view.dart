@@ -5,6 +5,7 @@ import '../l10n/generated/app_localizations.dart';
 import '../widgets/countdown.dart';
 import '../widgets/password_field.dart';
 import '../widgets/screen_body.dart';
+import 'lock_scene.dart';
 
 /// Екран блокування. Відповіді ядра показує як є: здогадок про те, що за пароль, тут немає
 /// (інваріант 6).
@@ -98,7 +99,9 @@ class _LockViewState extends State<LockView> {
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final String? error = _error(l10n);
-    return ScreenBody(
+    return LockScene(
+      checking: _checking,
+      refusal: widget.failure,
       children: <Widget>[
         ScreenTitle(l10n.lockTitle),
         if (widget.call != CoveredCall.nothing) ..._call(l10n),
@@ -111,12 +114,12 @@ class _LockViewState extends State<LockView> {
           autofocus: true,
           onSubmitted: _submit,
         ),
-        if (error != null) ErrorNote(error),
         FilledButton(
           onPressed: _canSubmit ? _submit : null,
           child: Text(l10n.lockUnlock),
         ),
-        if (_checking) const LinearProgressIndicator(),
+        // Місце під відповідь є завжди: інакше поле підстрибувало б під руками.
+        if (error != null || !widget.screen.dead) ErrorNote(error ?? ''),
         if (widget.screen.dead) ..._startOver(l10n),
       ],
     );

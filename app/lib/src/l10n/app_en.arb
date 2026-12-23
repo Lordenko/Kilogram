@@ -913,6 +913,8 @@
 
   "design": "Chat design",
   "@design": {"description": "Heading over the choice of a design: colours, sizes and layout of the chat list and the chat."},
+  "designScope": "Changes the chat list and the chat. The lock screen has a look of its own, and Security, the account and this page are always standard: your design does not change them.",
+  "@designScope": {"description": "Under the heading of the choice of a design: what it changes and what it never does."},
   "designStandard": "Standard",
   "@designStandard": {"description": "The built-in design."},
   "designContrast": "High contrast",

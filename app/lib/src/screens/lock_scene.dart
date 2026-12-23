@@ -1,0 +1,257 @@
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../design/generated.dart';
+import '../design/look.dart';
+import '../widgets/screen_body.dart';
+
+/// Сцена екрана блокування: гиря із замковою щілиною, а під нею — те, що дав екран.
+///
+/// Вигляд свій і завжди однаковий: ні дизайну, ні теми, ні того, який профіль був відкрито, з нього
+/// не видно (інваріанти 6 і 14). Рух — теж: гиря гойдається від будь-якої відмови однаково.
+class LockScene extends StatefulWidget {
+  const LockScene({
+    required this.checking,
+    required this.refusal,
+    required this.children,
+    super.key,
+  });
+
+  /// Пароль перевіряється: світиться кільце довкола гирі.
+  final bool checking;
+
+  /// Остання відмова; нова — за екземпляром.
+  final Object? refusal;
+  final List<Widget> children;
+
+  @override
+  State<LockScene> createState() => _LockSceneState();
+}
+
+class _LockSceneState extends State<LockScene>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _swing = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  );
+
+  @override
+  void didUpdateWidget(LockScene old) {
+    super.didUpdateWidget(old);
+    if (widget.refusal != null &&
+        !identical(widget.refusal, old.refusal) &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      _swing.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _swing.dispose();
+    super.dispose();
+  }
+
+  /// Маятник, який заспокоюється: тричі туди й назад.
+  double get _angle {
+    final double left = 1 - _swing.value;
+    return math.sin(_swing.value * 6 * math.pi) * 0.2 * left * left;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Look look = Look.lock;
+    return LookScope(
+      look: look,
+      child: Theme(
+        data: look.theme.copyWith(inputDecorationTheme: _field(look)),
+        child: ScreenBody(
+          maxWidth: 340,
+          children: <Widget>[
+            Center(child: _weight(context, look)),
+            ...widget.children,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _weight(BuildContext context, Look look) {
+    // У низькому вікні головне — поле, а не гиря.
+    final double side = (MediaQuery.sizeOf(context).height * 0.24).clamp(
+      110,
+      190,
+    );
+    return ExcludeSemantics(
+      child: SizedBox.square(
+        dimension: side,
+        child: Stack(
+          alignment: Alignment.center,
+          children: <Widget>[
+            Positioned.fill(child: CustomPaint(painter: _HaloPainter(look))),
+            if (widget.checking)
+              const Positioned.fill(
+                child: CircularProgressIndicator(
+                  strokeWidth: 3,
+                  backgroundColor: Colors.transparent,
+                ),
+              ),
+            AnimatedBuilder(
+              animation: _swing,
+              builder: (BuildContext context, Widget? child) =>
+                  Transform.rotate(
+                    angle: _swing.isAnimating ? _angle : 0,
+                    alignment: Alignment.topCenter,
+                    child: child,
+                  ),
+              child: SizedBox.square(
+                dimension: side * 0.62,
+                child: CustomPaint(painter: _WeightPainter(look)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static InputDecorationThemeData _field(Look look) {
+    OutlineInputBorder border(ColorRole role, [double width = 1]) =>
+        OutlineInputBorder(
+          borderRadius: BorderRadius.circular(look.metric(Metric.buttonRadius)),
+          borderSide: BorderSide(color: look.color(role), width: width),
+        );
+    return look.theme.inputDecorationTheme.copyWith(
+      filled: true,
+      // Над рамкою Flutter зменшує підпис на чверть.
+      floatingLabelStyle: look.text(TextRole.title, ColorRole.linkFg),
+      fillColor: look.color(ColorRole.searchBg),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      enabledBorder: border(ColorRole.inputLine),
+      disabledBorder: border(ColorRole.windowBgRipple),
+      focusedBorder: border(ColorRole.inputLineActive, 2),
+    );
+  }
+}
+
+/// Світло за гирею й кільця, як на дисках штанги. Виходить за свої межі: далі нічого немає.
+class _HaloPainter extends CustomPainter {
+  const _HaloPainter(this.look);
+
+  final Look look;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Offset center = size.center(Offset.zero);
+    final double side = size.shortestSide;
+    final Color glow = look.color(ColorRole.windowBgOver);
+    final Rect wide = Rect.fromCircle(center: center, radius: side * 2.4);
+    canvas.drawRect(
+      wide,
+      Paint()
+        ..shader = RadialGradient(colors: <Color>[glow, glow.withAlpha(0)])
+            .createShader(wide),
+    );
+    final Color line = look.color(ColorRole.line);
+    for (int ring = 0; ring < _rings; ring++) {
+      canvas.drawCircle(
+        center,
+        side * (0.5 + ring * 0.34),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = ring == 0 ? 2 : 1
+          ..color = line.withValues(alpha: line.a * (1 - ring / _rings)),
+      );
+    }
+  }
+
+  static const int _rings = 5;
+
+  @override
+  bool shouldRepaint(_HaloPainter old) => !identical(look, old.look);
+}
+
+/// Чавунна гиря, крізь щілину якої світить.
+class _WeightPainter extends CustomPainter {
+  const _WeightPainter(this.look);
+
+  final Look look;
+
+  static const Size _drawn = Size(120, 126);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double scale = math.min(
+      size.width / _drawn.width,
+      size.height / _drawn.height,
+    );
+    canvas
+      ..save()
+      ..translate((size.width - _drawn.width * scale) / 2, 0)
+      ..scale(scale);
+    final Paint iron = Paint()
+      ..isAntiAlias = true
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[
+          look.color(ColorRole.iconFg),
+          look.color(ColorRole.windowBgRipple),
+        ],
+        stops: const <double>[0, 0.72],
+      ).createShader(Offset.zero & _drawn);
+
+    final Path handle = Path()
+      ..moveTo(33, 62)
+      ..cubicTo(20, 34, 26, 9, 46, 9)
+      ..lineTo(74, 9)
+      ..cubicTo(94, 9, 100, 34, 87, 62);
+    canvas.drawPath(
+      handle,
+      Paint()
+        ..shader = iron.shader
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 14,
+    );
+
+    // Знизу зрізано: гиря стоїть.
+    final Path body = Path.combine(
+      PathOperation.intersect,
+      Path()
+        ..addOval(Rect.fromCircle(center: const Offset(60, 84), radius: 44)),
+      Path()
+        ..addRRect(RRect.fromLTRBR(0, 0, 120, 122, const Radius.circular(18))),
+    );
+    canvas
+      ..drawPath(body, iron)
+      ..drawPath(
+        body,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1
+          ..color = look.color(ColorRole.iconFgOver).withAlpha(36),
+      );
+
+    final Path keyhole = Path()
+      ..addOval(Rect.fromCircle(center: const Offset(60, 76), radius: 9.5))
+      ..addPolygon(const <Offset>[
+        Offset(56, 80),
+        Offset(64, 80),
+        Offset(69, 104),
+        Offset(51, 104),
+      ], true);
+    final Color light = look.color(ColorRole.accentBg);
+    canvas
+      ..drawPath(
+        keyhole,
+        Paint()
+          ..color = light.withAlpha(150)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9),
+      )
+      ..drawPath(keyhole, Paint()..color = light)
+      ..restore();
+  }
+
+  @override
+  bool shouldRepaint(_WeightPainter old) => !identical(look, old.look);
+}
