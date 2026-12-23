@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `call`, `file`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `call`, `file`, `look`, `send`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -232,6 +232,33 @@ void setCallDirect({required bool on_}) =>
 /// Вибрати тему. Відповідь — `theme`.
 void setTheme({required ThemeChoice theme}) =>
     RustLib.instance.api.crateApiSetTheme(theme: theme);
+
+/// Запит до нейронки з побажанням людини. Нікуди не йде: його копіює сама людина.
+String designPrompt({required String wish}) =>
+    RustLib.instance.api.crateApiDesignPrompt(wish: wish);
+
+/// Перевірити відповідь нейронки. Відповідь — `design_checked`.
+void checkDesign({required String answer}) =>
+    RustLib.instance.api.crateApiCheckDesign(answer: answer);
+
+/// Вибрати файл дизайну. Відповідь — `design_checked` чи `design_not_picked`.
+void pickDesign() => RustLib.instance.api.crateApiPickDesign();
+
+/// Показати дизайн на пробу; `false` — задовгий. Відповідь — `design`.
+bool tryDesign({required String text}) =>
+    RustLib.instance.api.crateApiTryDesign(text: text);
+
+/// Лишити дизайн, що на пробі.
+void keepDesign() => RustLib.instance.api.crateApiKeepDesign();
+
+/// Повернути попередній, не чекаючи кінця проби.
+void dropDesign() => RustLib.instance.api.crateApiDropDesign();
+
+/// Стандартний дизайн замість будь-якого.
+void resetDesign() => RustLib.instance.api.crateApiResetDesign();
+
+/// Вбудований контрастний дизайн.
+void useContrastDesign() => RustLib.instance.api.crateApiUseContrastDesign();
 
 /// Заблокувати зараз.
 void lock() => RustLib.instance.api.crateApiLock();
@@ -838,6 +865,183 @@ enum DeliveryState {
   failed,
 }
 
+/// Файл дизайну після перевірки.
+class DesignInfo {
+  /// Чий.
+  final DesignKind kind;
+
+  /// Назва, яку дав автор.
+  final String name;
+
+  /// Сам файл: його й застосовують.
+  final String text;
+
+  /// Перевірений дизайн числами (`kg_theme::encode`); порожньо — не прийнято або стандартний.
+  final Int32List cells;
+
+  /// Зображення: номери — у числах.
+  final List<DesignPicture> pictures;
+
+  /// Помилки, а в прийнятого — попередження.
+  final List<DesignProblem> problems;
+
+  /// Що сказати нейронці про помилки.
+  final String retry;
+
+  const DesignInfo({
+    required this.kind,
+    required this.name,
+    required this.text,
+    required this.cells,
+    required this.pictures,
+    required this.problems,
+    required this.retry,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      name.hashCode ^
+      text.hashCode ^
+      cells.hashCode ^
+      pictures.hashCode ^
+      problems.hashCode ^
+      retry.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DesignInfo &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          name == other.name &&
+          text == other.text &&
+          cells == other.cells &&
+          pictures == other.pictures &&
+          problems == other.problems &&
+          retry == other.retry;
+}
+
+/// Чий це дизайн.
+enum DesignKind {
+  /// Вбудований стандартний.
+  standard,
+
+  /// Вбудований контрастний.
+  contrast,
+
+  /// Людини.
+  own,
+}
+
+/// Зображення дизайну.
+class DesignPicture {
+  /// Ширина.
+  final int width;
+
+  /// Висота.
+  final int height;
+
+  /// RGBA, непрозорі.
+  final Uint8List pixels;
+
+  const DesignPicture({
+    required this.width,
+    required this.height,
+    required this.pixels,
+  });
+
+  @override
+  int get hashCode => width.hashCode ^ height.hashCode ^ pixels.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DesignPicture &&
+          runtimeType == other.runtimeType &&
+          width == other.width &&
+          height == other.height &&
+          pixels == other.pixels;
+}
+
+/// Що не так у файлі.
+class DesignProblem {
+  /// Де: JSON Pointer; порожньо — весь файл.
+  final String pointer;
+
+  /// Рядок файла; 0 — не про місце.
+  final int line;
+
+  /// Чого чекали.
+  final String expected;
+
+  /// Що там є.
+  final String got;
+
+  const DesignProblem({
+    required this.pointer,
+    required this.line,
+    required this.expected,
+    required this.got,
+  });
+
+  @override
+  int get hashCode =>
+      pointer.hashCode ^ line.hashCode ^ expected.hashCode ^ got.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DesignProblem &&
+          runtimeType == other.runtimeType &&
+          pointer == other.pointer &&
+          line == other.line &&
+          expected == other.expected &&
+          got == other.got;
+}
+
+/// Дизайн, який назвало ядро.
+class DesignShown {
+  /// Чому саме він.
+  final DesignState state;
+
+  /// Скільки ще триває проба, мс.
+  final int leftMs;
+
+  /// Сам дизайн.
+  final DesignInfo design;
+
+  const DesignShown({
+    required this.state,
+    required this.leftMs,
+    required this.design,
+  });
+
+  @override
+  int get hashCode => state.hashCode ^ leftMs.hashCode ^ design.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DesignShown &&
+          runtimeType == other.runtimeType &&
+          state == other.state &&
+          leftMs == other.leftMs &&
+          design == other.design;
+}
+
+/// Чому діє саме цей дизайн: те саме, що `kg_ipc::DesignState`.
+enum DesignState {
+  /// Його лишила людина.
+  kept,
+
+  /// Він на пробі.
+  trial,
+
+  /// З ним упало вікно: діє стандартний, доки людина не вирішить.
+  paused,
+}
+
 /// Те саме, що `kg_ipc::FileTrouble`.
 enum FileTroubleWhy {
   /// Людина передумала.
@@ -966,6 +1170,15 @@ class FromCore {
   /// Чи просить система темне.
   final bool? systemDark;
 
+  /// Дизайн, що діє.
+  final DesignShown? design;
+
+  /// Що показала перевірка дизайну, який дала людина.
+  final DesignInfo? designChecked;
+
+  /// Файл дизайну не вибрано.
+  final FileTroubleWhy? designNotPicked;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -1000,6 +1213,9 @@ class FromCore {
     this.callDirect,
     this.theme,
     this.systemDark,
+    this.design,
+    this.designChecked,
+    this.designNotPicked,
     this.note,
   });
 
@@ -1035,6 +1251,9 @@ class FromCore {
       callDirect.hashCode ^
       theme.hashCode ^
       systemDark.hashCode ^
+      design.hashCode ^
+      designChecked.hashCode ^
+      designNotPicked.hashCode ^
       note.hashCode;
 
   @override
@@ -1072,6 +1291,9 @@ class FromCore {
           callDirect == other.callDirect &&
           theme == other.theme &&
           systemDark == other.systemDark &&
+          design == other.design &&
+          designChecked == other.designChecked &&
+          designNotPicked == other.designNotPicked &&
           note == other.note;
 }
 

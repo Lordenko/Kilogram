@@ -740,6 +740,7 @@ dependencies = [
  "kg-media",
  "kg-platform-linux",
  "kg-secmem",
+ "kg-theme",
 ]
 
 [[package]]

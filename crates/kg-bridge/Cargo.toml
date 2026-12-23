@@ -24,6 +24,7 @@ flutter_rust_bridge.workspace = true
 kg-ipc = { path = "../kg-ipc" }
 kg-media = { path = "../kg-media" }
 kg-secmem = { path = "../kg-secmem" }
+kg-theme = { path = "../kg-theme" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 kg-platform-linux = { path = "../kg-platform-linux" }
