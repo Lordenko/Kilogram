@@ -114,7 +114,7 @@ const Ad _ad = Ad(
   canReport: true,
 );
 
-/// Номер, з яким востаннє надіслано відкладене чи опитування.
+/// Номер, з яким востаннє надіслано відкладене чи опитування. Питати до `take`: той забуває виклики.
 int _posted(_Core core) =>
     core.duty.calls
             .lastWhere(
@@ -764,13 +764,13 @@ void main() {
       await _press(tester, find.text(_l10n.dutyQuiz));
       await _press(tester, find.widgetWithText(RadioListTile<int>, 'no'));
       await create();
+      final int first = _posted(core);
       expect(core.duty.take(), <String>[
-        'createPoll(${_posted(core)}, poll "Tea?" yes/no false false 1)',
+        'createPoll($first, poll "Tea?" yes/no false false 1)',
       ]);
       // Доки сервер не відповів, другого не створити, а набране — на місці.
       await create();
       expect(core.duty.take(), isEmpty);
-      final int first = _posted(core);
       await _tell(tester, core, PostAnswered(first - 1));
       expect(find.byType(SheetLayer), findsOneWidget);
       await _tell(
@@ -803,8 +803,9 @@ void main() {
       }
 
       await delay('tomorrow');
+      final int tomorrow = _posted(core);
       expect(core.duty.take(), <String>[
-        'sendLater(${_posted(core)}, draft 0 0 "tomorrow", date: null)',
+        'sendLater($tomorrow, draft 0 0 "tomorrow", date: null)',
         'watchLater($_ann)',
       ]);
       expect(_typed(tester), '');
@@ -820,7 +821,7 @@ void main() {
       // Відмова на щось інше в цьому ж чаті його не вертає.
       await _emit(tester, core, const ChatRefused(_ann, ChatRefusal.other));
       expect(_typed(tester), '');
-      await _tell(tester, core, PostAnswered(_posted(core)));
+      await _tell(tester, core, PostAnswered(tomorrow));
       await _emit(tester, core, const ChatRefused(_ann, ChatRefusal.other));
       expect(_typed(tester), '');
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
