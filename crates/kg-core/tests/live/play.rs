@@ -107,6 +107,7 @@ pub fn run(base: &Path) {
     if let Some(pipewire) = &pipewire {
         playing(&mut world, pipewire, &core, &mut session, id);
         recording(&mut world, pipewire, &core, &mut session);
+        leaving(&mut world, pipewire, &core, &mut session);
         session = locking(&mut world, pipewire, &core, session);
     } else {
         println!("    play: немає PipeWire з pw-cat --raw, звук пропущено");
@@ -330,6 +331,61 @@ fn recording(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut 
     quiet(core);
     source.kill().unwrap();
     source.wait().unwrap();
+}
+
+/// На екрані інший акаунт: тиша одразу, мікрофон ніхто не слухає, а вже надіслане голосове йде від
+/// того, хто його записав.
+fn leaving(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut Stub) {
+    let there = |session: &mut Stub| {
+        session.say("add-account");
+        session.wait_for(&["switched"], LIMIT);
+    };
+    let back = |session: &mut Stub| {
+        session.say("switch 1");
+        session.wait_for(&["switched"], LIMIT);
+        session.wait_for(&["account "], LIMIT);
+        // Одна частина, без гортання: посеред нього голосове могло б стати надісланим.
+        open_chat(session, PERSON, 1)
+    };
+    let long = world.voice("left.ogg", 30);
+    let (id, _) = world.letter(session, &format!("2 audio/ogg 30 {long}"));
+    session.say(&format!("voice {PERSON} {id} 0 100"));
+    session.wait_for(&["playing "], LIMIT);
+    within("nothing plays", || pipewire.players() == 1);
+    there(session);
+    quiet(core);
+    within("still playing", || pipewire.players() == 0);
+    back(session);
+
+    world.server.said();
+    for sent in [false, true] {
+        session.say("record");
+        let mut at = 0;
+        while at < 1000 {
+            let line = session.wait_for(&["recording ", "not-recording "], LIMIT);
+            let line = line.strip_prefix("recording ").expect(&line);
+            at = line.split(' ').next().unwrap().parse().unwrap();
+        }
+        if sent {
+            session.say(&format!("send-record {PERSON} 0"));
+        }
+        there(session);
+        within("still listening", || pipewire.listeners() == 0);
+        quiet(core);
+        if sent {
+            world.server.expect("media voice ");
+        } else {
+            let said = world.server.said();
+            let took = said.iter().any(|line| line.starts_with("took"));
+            assert!(!took, "{said:?}");
+        }
+        // Відповідь сервера могла ще не дійти, але надісланим голосове стати мусить.
+        let last = back(session).last().copied();
+        if let Some(queued) = last.filter(|id| *id < 0) {
+            assert!(sent, "a voice nobody sent is in the chat");
+            while next_message(session).1 != queued {}
+        }
+    }
 }
 
 /// Блокування посеред голосового й посеред запису: тиша одразу, а в пам'яті й на диску — нічого.

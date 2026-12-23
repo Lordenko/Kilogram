@@ -5,6 +5,7 @@ import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../security/safety.dart';
 import 'chats_view.dart';
 import 'main_menu.dart';
 
@@ -29,6 +30,7 @@ class _DesignPreviewState extends State<DesignPreview> {
   static const _DemoCore _core = _DemoCore();
   final Chats _chats = Chats(_core);
   final CallShow _calls = CallShow(_core);
+  final Safety _safety = Safety(_core);
   AppLocalizations? _l10n;
 
   @override
@@ -151,6 +153,7 @@ class _DesignPreviewState extends State<DesignPreview> {
   void dispose() {
     _chats.dispose();
     _calls.dispose();
+    _safety.dispose();
     super.dispose();
   }
 
@@ -171,6 +174,7 @@ class _DesignPreviewState extends State<DesignPreview> {
                   look: widget.look,
                   child: ChatsView(
                     chats: _chats,
+                    safety: _safety,
                     link: LinkState.online,
                     failedAttempts: 0,
                     warnings: 0,

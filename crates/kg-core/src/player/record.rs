@@ -125,6 +125,11 @@ impl Recording {
         }
     }
 
+    /// Чи людина вже натиснула «надіслати».
+    pub(super) const fn is_sent(&self) -> bool {
+        self.envelope.is_some()
+    }
+
     fn deafen(&self) {
         // Помилка тут — лише «такого pidfd немає», а він наш.
         let _ = self.microphone.signal_kill();

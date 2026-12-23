@@ -38,6 +38,8 @@ mod dialog;
 #[cfg(target_os = "linux")]
 mod files;
 #[cfg(target_os = "linux")]
+mod guard;
+#[cfg(target_os = "linux")]
 mod keeper;
 #[cfg(target_os = "linux")]
 mod mailbox;
@@ -55,6 +57,8 @@ mod player;
 mod process;
 #[cfg(target_os = "linux")]
 mod scheme;
+#[cfg(target_os = "linux")]
+mod seat;
 #[cfg(target_os = "linux")]
 mod secret;
 #[cfg(target_os = "linux")]

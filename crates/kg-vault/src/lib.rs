@@ -43,9 +43,9 @@ pub use linux::LinuxHost;
 pub use machine::{Action, Event, Found, Leftover, LockMode, LockSettings, Machine};
 pub use password::{MIN_CHARS, MIN_CHARS_WITHOUT_PEPPER, NewPassword, Password};
 pub use throttle::{ERASE_AFTER_MAX, ERASE_AFTER_MIN};
-pub use unlocked::{LockError, Unlocked};
+pub use unlocked::{Accounts, LockError, Unlocked};
 pub use vault::{
-    Checked, Erased, GIB_LEVELS, Opened, PasswordChanged, SecretKeys, ServerActions, Vault,
+    Checked, Erased, GIB_LEVELS, Halt, Opened, PasswordChanged, SecretKeys, ServerActions, Vault,
     offered_gib, suggested_gib,
 };
 

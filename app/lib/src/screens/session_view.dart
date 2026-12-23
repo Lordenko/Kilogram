@@ -3,6 +3,7 @@ import 'dart:ui' show FrameTiming;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../accounts/accounts.dart';
 import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
@@ -10,6 +11,8 @@ import '../core/user_activity.dart';
 import '../design/design_show.dart';
 import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../security/safety.dart';
+import 'accounts_view.dart';
 import 'call_view.dart';
 import 'chats_view.dart';
 import 'design_trial.dart';
@@ -28,6 +31,9 @@ class SessionView extends StatefulWidget {
     required this.lock,
     required this.warnings,
     required this.onLockPrefs,
+    required this.safety,
+    required this.accounts,
+    required this.onSwitch,
     required this.telegram,
     required this.account,
     required this.themeMode,
@@ -56,6 +62,15 @@ class SessionView extends StatefulWidget {
 
   /// `null` — попередня зміна ще записується.
   final ValueChanged<LockPrefs>? onLockPrefs;
+
+  /// Паролі, резервний акаунт і пристрої.
+  final Safety safety;
+
+  /// Акаунти профілю.
+  final Accounts accounts;
+
+  /// Показати інший.
+  final ValueChanged<AccountRow> onSwitch;
 
   /// Вхід у Telegram чи акаунт.
   final Widget telegram;
@@ -93,10 +108,22 @@ class _SessionViewState extends State<SessionView> {
   /// Екран поверх чатів.
   AppPage? _page;
 
+  /// Дію з паролем зроблено: вікно після неї вже інше, а відповіді чекають на екрані безпеки. Про
+  /// резервний акаунт каже сам вхід у нього.
+  bool get _answered => switch (widget.safety.answer) {
+    null => false,
+    GuardSucceeded(:final GuardDeed deed) => deed != GuardDeed.reserveReady,
+    GuardRefused() => true,
+  };
+
   @override
   void initState() {
     super.initState();
     _activity = UserActivity(widget.onActive);
+    _page = _answered ? securityPage : null;
+    _entering = widget.accounts.entering;
+    widget.accounts.addListener(_onAccounts);
+    widget.safety.addListener(_onSafety);
     HardwareKeyboard.instance.addHandler(_onKey);
     // Кадр, лише зібраний, ще не видно: процес міг би впасти в драйвері, нічого не показавши.
     // Тому чекаємо звіту про кадр, а він приходить уже після малювання (AUDIT.md S49).
@@ -115,6 +142,25 @@ class _SessionViewState extends State<SessionView> {
     if (frames.last.frameNumber >= _frame!) {
       _stopWaiting();
       widget.onShown();
+    }
+  }
+
+  /// Екран свіжого вікна буває зібраний уже після того, як ядро сказало про вхід
+  /// (AUDIT.md U160).
+  late Entering _entering;
+
+  /// Вхід у резервний акаунт починають з екрана безпеки, а йде він під ним.
+  void _onAccounts() => setState(() {
+    final Entering entering = widget.accounts.entering;
+    if (entering != _entering && entering == Entering.reserve) {
+      _page = null;
+    }
+    _entering = entering;
+  });
+
+  void _onSafety() {
+    if (_answered && _page != securityPage) {
+      _open(securityPage);
     }
   }
 
@@ -153,6 +199,8 @@ class _SessionViewState extends State<SessionView> {
   @override
   void dispose() {
     _stopWaiting();
+    widget.accounts.removeListener(_onAccounts);
+    widget.safety.removeListener(_onSafety);
     HardwareKeyboard.instance.removeHandler(_onKey);
     _activity.dispose();
     super.dispose();
@@ -185,6 +233,7 @@ class _SessionViewState extends State<SessionView> {
               ChatsView(
                 key: ObjectKey(chats),
                 chats: chats,
+                safety: widget.safety,
                 link: widget.link,
                 failedAttempts: widget.screen.failedAttempts,
                 warnings: warnings,
@@ -215,6 +264,7 @@ class _SessionViewState extends State<SessionView> {
       children: <Widget>[
         DesignTrial(designs: widget.designs),
         CallBar(calls: widget.calls),
+        AccountNoticeBar(accounts: widget.accounts),
         Expanded(child: screens),
       ],
     );

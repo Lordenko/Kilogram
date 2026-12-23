@@ -11,7 +11,7 @@ fn with_reserve(host: &TestHost) -> Unlocked<Disk> {
     let mut v = vault(host);
     let mut open = create(host);
     put(&mut open, b"whose", b"main");
-    v.create_reserve(&mut open).unwrap();
+    v.create_reserve(&mut open, &password(MAIN)).unwrap();
     put_reserve(&mut open, b"whose", b"reserve");
     v.add_duress(
         &mut open,
@@ -47,7 +47,7 @@ fn reserve_is_a_second_account_of_the_main_profile() {
     let host = TestHost::new(40);
     let mut open = with_reserve(&host);
     let mut v = vault(&host);
-    let again = v.create_reserve(&mut open);
+    let again = v.create_reserve(&mut open, &password(MAIN));
     assert_eq!(again.unwrap_err(), VaultError::ReserveExists);
     open.lock().unwrap();
     let mut open = unlock(&mut v, MAIN).unwrap();
@@ -93,7 +93,7 @@ fn duress_opens_the_reserve_and_the_main_profile_is_gone() {
     assert_eq!(opened.failed_before, 2);
     let mut open = opened.profile.unwrap();
     assert_eq!(get(&mut open, b"after").unwrap(), b"duress");
-    v.create_reserve(&mut open).unwrap();
+    v.create_reserve(&mut open, &password(DURESS)).unwrap();
     open.lock().unwrap();
 }
 
@@ -106,7 +106,7 @@ fn duress_without_a_reserve_erases_everything() {
     v.add_duress(&mut open, &password(MAIN), &new_password(DURESS), both)
         .unwrap();
     // Старий пароль-примус про резервний не знав би, тож спершу його прибирають.
-    let refused = v.create_reserve(&mut open);
+    let refused = v.create_reserve(&mut open, &password(MAIN));
     assert_eq!(refused.unwrap_err(), VaultError::DuressExists);
     open.lock().unwrap();
     let opened = enter(&mut v, DURESS).unwrap();
@@ -175,7 +175,7 @@ fn duress_passwords_fill_the_main_region_and_go_together() {
         assert_eq!(gone.unwrap_err(), WRONG);
     }
     let mut open = unlock(&mut v, OTHER).unwrap();
-    v.create_reserve(&mut open).unwrap();
+    v.create_reserve(&mut open, &password(OTHER)).unwrap();
 }
 
 #[test]
@@ -203,12 +203,22 @@ fn hidden_profiles_form_a_chain() {
     let current = password(HIDDEN);
     let new = new_password(DEEPER);
     let refused = [
-        v.create_reserve(&mut hidden).unwrap_err(),
+        v.create_reserve(&mut hidden, &current).unwrap_err(),
         v.add_duress(&mut hidden, &current, &new, ServerActions::NONE)
             .unwrap_err(),
         v.remove_duress(&mut hidden, &current).unwrap_err(),
     ];
     assert_eq!(refused, [VaultError::NotMain; 3]);
+    // Без пароля відмова та сама, що й в основному: хто тримає відкритий пристрій, з неї не
+    // дізнається, що профіль прихований (`AUDIT.md` S160).
+    let stranger = password("пароль ні від чого");
+    let blind = [
+        v.create_reserve(&mut hidden, &stranger).unwrap_err(),
+        v.add_duress(&mut hidden, &stranger, &new, ServerActions::NONE)
+            .unwrap_err(),
+        v.remove_duress(&mut hidden, &stranger).unwrap_err(),
+    ];
+    assert_eq!(blind, [WRONG; 3]);
     // Предка він знає.
     let used = v.create_hidden(&hidden, &password(HIDDEN), &new_password(MAIN));
     assert_eq!(used.unwrap_err(), VaultError::PasswordInUse);
@@ -235,6 +245,33 @@ fn hidden_profiles_form_a_chain() {
     let mut open = unlock(&mut v, OTHER).unwrap();
     assert_eq!(get(&mut open, b"whose"), None);
     open.lock().unwrap();
+}
+
+/// Блокування спиняє дію з паролем: заголовок лишається, яким був, а без зупинки та сама дія
+/// проходить.
+#[test]
+fn halt_stops_a_password_action_before_it_writes() {
+    let host = TestHost::new(48);
+    let mut v = vault(&host);
+    let mut open = create(&host);
+    let before = host.world().header.clone();
+    let halt = v.halt();
+    halt.set(true);
+    let (current, new) = (password(MAIN), new_password(DURESS));
+    let stopped = [
+        v.change_password(&open, &current, &new).unwrap_err(),
+        v.add_duress(&mut open, &current, &new, ServerActions::NONE)
+            .unwrap_err(),
+        v.create_hidden(&open, &current, &new).unwrap_err(),
+        v.create_reserve(&mut open, &current).unwrap_err(),
+    ];
+    assert_eq!(stopped, [VaultError::Interrupted; 4]);
+    assert_eq!(host.world().header, before);
+    assert!(open.reserve().is_none());
+    halt.set(false);
+    v.create_reserve(&mut open, &current).unwrap();
+    v.add_duress(&mut open, &current, &new, ServerActions::NONE)
+        .unwrap();
 }
 
 #[test]
@@ -316,7 +353,7 @@ fn power_loss_while_adding_profiles_keeps_the_main_one() {
             let Ok(mut open) = unlock(&mut v, MAIN) else {
                 return;
             };
-            let _ = v.create_reserve(&mut open);
+            let _ = v.create_reserve(&mut open, &password(MAIN));
             let duress = new_password(DURESS);
             let _ = v.add_duress(&mut open, &password(MAIN), &duress, ServerActions::NONE);
             let _ = v.create_hidden(&open, &password(MAIN), &new_password(HIDDEN));

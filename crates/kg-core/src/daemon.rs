@@ -5,6 +5,9 @@
 //! стирає закриття бази. Не закрилась за [`CLOSE`] — ядро береться за свіжий образ. Так само з
 //! потоком мережі: не забув постійного ключа за [`QUIET`] — свіжий образ.
 
+mod accounts;
+mod guard;
+
 use std::collections::VecDeque;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
@@ -12,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use kg_ipc::{
     BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, DESIGN_MAX, FileAsk, FileNews, FileTrouble,
-    Link, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, Refusal, Status, ThemeChoice,
+    GuardAsk, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, Refusal, Status, ThemeChoice,
     ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
@@ -27,17 +30,21 @@ use kg_vault::{
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
+use self::accounts::Tenant;
+use self::guard::Safety;
 use crate::call::Talk;
 use crate::chats::{Answer, Ask};
 use crate::designs::Designs;
 use crate::dialog::{Choice, Dialog, Want};
-use crate::files::{DIALOG_REST, Do, Files, Wish, trouble};
+use crate::files::{DIALOG_REST, Do, Wish, trouble};
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
-use crate::net::{Account, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
+use crate::net::{Act, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::{Errand, Outcome, Outside};
-use crate::player::{Act, Player};
+use crate::pace::Pace;
+use crate::player::{self, Player};
 use crate::process::Fatal;
 use crate::scheme::Scheme;
+use crate::seat::{Seat, Seats};
 use crate::ui::{Body, Lost, Ui};
 use crate::watch::Watch;
 
@@ -62,6 +69,11 @@ const PART: Duration = Duration::from_secs(1);
 /// Відповідей на введене під час входу, яких UI може чекати разом: поки сервер думає, лишається
 /// «назад».
 const TYPED_MAX: u8 = 2;
+
+/// Найменша довжина нового пароля, поки сховище — без апаратного перцю.
+fn min_chars() -> u32 {
+    u32::try_from(MIN_CHARS_WITHOUT_PEPPER).unwrap_or(u32::MAX)
+}
 /// Дій у чатах, що чекають на сховище. Людина стільки не встигне.
 const ASKS_MAX: usize = 16;
 /// Змін від сервера в одному записі.
@@ -74,13 +86,14 @@ const PRESENT: Duration = Duration::from_secs(200);
 const CHOOSING: Duration = Duration::from_secs(120);
 /// І скільки вікно має, щоб повернути фокус, коли діалог закрито.
 const RETURN: Duration = Duration::from_secs(5);
+/// Скільки разів за [`SPAN`] людина може змінити акаунт на екрані.
+const TURNS: u32 = 30;
+const SPAN: Duration = Duration::from_secs(10);
 /// Кадрів UI за один оберт: далі — сигнали й сховище.
 const FRAMES: usize = 64;
 
-/// Доручення потоку файлів від дизайну: номери з верхньої половини, у [`Files`] — з нижньої.
-const DESIGN_JOBS: u32 = 1 << 31;
-
-/// На чому вибір файла дизайну.
+/// На чому вибір файла дизайну. Він один на профіль, а не на акаунт, тож і читають його від
+/// [`Seat::NOBODY`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Dialog,
@@ -147,7 +160,7 @@ struct Caching {
     clear: bool,
 }
 
-/// Чати очима головного потоку: лише те, що ще не віддано сховищу. Після блокування — порожньо.
+/// Чати акаунта очима головного потоку: лише те, що ще не віддано сховищу. Після блокування — порожньо.
 #[derive(Default)]
 struct Desk {
     /// Синхронізація, якій призначені роботи.
@@ -163,8 +176,6 @@ struct Desk {
     applying: bool,
     typing: Option<Instant>,
     present: Option<Instant>,
-    /// Вікно не перед очима: сервер не мусить думати інакше.
-    blurred: bool,
 }
 
 /// Завдання сховища, поки якого нового пароля не беруть.
@@ -202,6 +213,8 @@ pub(crate) struct Daemon {
     wanted_direct: Option<bool>,
     wanted_cache: Option<Caching>,
     direct: bool,
+    /// Екран безпеки: паролі й пристрої.
+    safety: Safety,
     /// І яка тема.
     wanted_theme: Option<ThemeChoice>,
     theme: ThemeChoice,
@@ -228,15 +241,27 @@ pub(crate) struct Daemon {
     close_by: Option<Instant>,
     /// Потік сховища завис: на нього не чекати.
     stuck: bool,
-    link: Link,
-    stage: Stage,
-    /// Скільки введених кроків входу ще без відповіді.
-    typed: u8,
-    /// Простір акаунта в базі.
-    space: Option<u32>,
-    desk: Desk,
-    /// Файли в дорозі.
-    files: Files,
+    /// Акаунт, для якого ядро працює цієї миті. Поза [`Self::at`] — той, що на екрані.
+    me: Tenant,
+    others: Vec<Tenant>,
+    /// Хто на екрані. Решта йому не каже нічого.
+    shown: Seat,
+    /// Хто був на ньому перед входом, який триває.
+    before: Seat,
+    seats: Seats,
+    /// Скільки разів UI ще не відповів, що побачив інший акаунт: доти його прохання — про
+    /// попередній (`AUDIT.md` S163).
+    arriving: u32,
+    /// Скільки разів людина міняла акаунт на екрані останнім часом.
+    turns: Pace,
+    /// З кого починати наступного разу і що про це вже записано.
+    active: (Option<Seat>, Option<Seat>),
+    /// Чи вводили в цьому вікні пароль від хмари.
+    typed_secret: bool,
+    /// Чи застарів показаний список акаунтів.
+    stale: bool,
+    /// Вікно не перед очима: сервер не мусить думати інакше.
+    blurred: bool,
     /// Файли людини: окремий потік, бо диск може й не відповісти.
     outside: Outside,
     /// Діалог вибору файла на екрані.
@@ -257,8 +282,10 @@ pub(crate) struct Daemon {
     quiet_by: Option<Instant>,
     /// Потік мережі завис із ключами.
     hung: bool,
-    /// Чи тримає заблоковане ядро зв'язок.
-    held: bool,
+    /// Чиї акаунти заблоковане ядро тримає на зв'язку.
+    held: Vec<Seat>,
+    /// Чиї щілини для листів воно ще має.
+    slits: Vec<Seat>,
     /// Чи блокуємось онлайн, тобто чи буде кому слухати листи секретних чатів.
     listens: bool,
     /// Вікно закрито, ядро лишилось у фоні (`ARCHITECTURE.md` §1.8).
@@ -291,15 +318,17 @@ impl Daemon {
         let exists = vault.exists().unwrap_or(true);
         let dead = vault.is_dead();
         let wait = vault.wait();
+        let safety = Safety::new(vault.halt());
         let mut free = vault.host().dir().free_space().map_err(Fatal::Data)?;
         if !exists {
             free = free.saturating_add(unfinished(vault.host().dir()));
         }
         let (machine, actions) = Machine::new(exists);
+        let seats = Seats::default();
         let mut daemon = Self {
             signals,
             watch: Watch::start()?,
-            keeper: Keeper::start(vault, arena.clone(), keys.clone())?,
+            keeper: Keeper::start(vault, arena.clone(), keys.clone(), seats.clone())?,
             net: Net::start(keys.clone())?,
             outside: Outside::start()?,
             arena,
@@ -318,12 +347,13 @@ impl Daemon {
             wanted_direct: None,
             wanted_cache: None,
             direct: false,
+            safety,
             wanted_theme: None,
             theme: ThemeChoice::default(),
             designs: Designs::default(),
             dialog_rest: None,
             design_pick: None,
-            design_job: DESIGN_JOBS,
+            design_job: 0,
             // Не запустився — діє світла.
             scheme: Scheme::start().ok(),
             system_dark: false,
@@ -335,12 +365,17 @@ impl Daemon {
             respawn_at: None,
             close_by: None,
             stuck: false,
-            link: Link::Off,
-            stage: Stage::Unknown,
-            typed: 0,
-            space: None,
-            desk: Desk::default(),
-            files: Files::default(),
+            me: Tenant::nobody(),
+            others: Vec::new(),
+            shown: Seat::NOBODY,
+            before: Seat::NOBODY,
+            seats,
+            arriving: 0,
+            turns: Pace::new(TURNS, SPAN),
+            active: (None, None),
+            typed_secret: false,
+            stale: false,
+            blurred: false,
             dialog: None,
             talk: Talk::new(engine),
             player: Player::new(),
@@ -350,7 +385,8 @@ impl Daemon {
             parting_by: None,
             quiet_by: None,
             hung: false,
-            held: false,
+            held: Vec::new(),
+            slits: Vec::new(),
             listens: false,
             away: false,
             dead,
@@ -430,7 +466,8 @@ impl Daemon {
             self.stuck = self.machine.is_settled();
         }
         while let Some(news) = self.net.next().map_err(|_| Fatal::Net)? {
-            self.news(news)?;
+            let (seat, news) = news;
+            self.news(seat, news)?;
         }
         if past(self.quiet_by) {
             self.quiet_by = None;
@@ -466,7 +503,7 @@ impl Daemon {
         self.talk.hush();
         self.killed.extend(self.talk.take_killed());
         let hopeless = self.stuck || self.busy == Some(Busy::Creating);
-        self.drop_files();
+        self.forget_accounts();
         self.keeper
             .stop(if hopeless { Duration::ZERO } else { STOP });
         // Прибрати недописане; диск, що завис, вихід не тримає.
@@ -535,7 +572,7 @@ impl Daemon {
             self.quiet_by,
             self.idle_at,
             self.blur_by,
-            self.files.deadline().filter(|_| self.desk.epoch.is_some()),
+            self.files_deadline(),
             self.designs.until(),
             self.player.deadline(),
             self.watch.deadline(),
@@ -563,8 +600,8 @@ impl Daemon {
                 Action::Open => self.keeper.send(Task::Open)?,
                 Action::CloseStore => {
                     self.enforce(None);
-                    self.desk = Desk::default();
-                    self.drop_files();
+                    let active = self.take_active();
+                    self.forget_accounts();
                     self.talk.cover();
                     // Перемкнули й одразу заблокували: вибір мусить пережити блокування.
                     if let Some(wanted) = self.wanted.take() {
@@ -572,6 +609,12 @@ impl Daemon {
                     }
                     if let Some(wanted) = self.wanted_direct.take() {
                         self.keeper.send(Task::SetDirect(wanted))?;
+                    }
+                    if let Some(wanted) = self.safety.close() {
+                        self.keeper.send(wanted)?;
+                    }
+                    if let Some(active) = active {
+                        self.keeper.send(active)?;
                     }
                     if let Some(wanted) = self.wanted_theme.take() {
                         self.keeper.send(Task::SetTheme(wanted))?;
@@ -599,11 +642,11 @@ impl Daemon {
                 Action::Restart => self.end = Some(End::Restart(self.left)),
                 Action::HoldNetwork => {
                     self.listens = true;
-                    self.silence(Order::Hold);
+                    self.silence(true);
                 }
                 Action::StopNetwork | Action::WipeOnline => {
-                    self.shut_slit()?;
-                    self.silence(Order::Stop);
+                    self.shut_slits()?;
+                    self.silence(false);
                 }
                 Action::RunServer => {
                     // Не лишати в пам'яті: дії бувають лише в примусу.
@@ -648,18 +691,22 @@ impl Daemon {
                 self.dead = false;
                 let settings = welcome.settings;
                 self.server = std::mem::replace(&mut welcome.server, ServerActions::NONE);
-                let account = welcome.account.take();
-                let follow = welcome.follow.take();
+                let residents = std::mem::take(&mut welcome.accounts);
+                let active = welcome.active.take();
                 self.direct = welcome.direct;
+                self.safety.erase_after = welcome.erase_after;
+                self.safety.reminds = welcome.reminds;
                 self.theme = welcome.theme;
                 let design = std::mem::take(&mut welcome.design);
                 self.designs = Designs::opened(&design, welcome.design_paused);
                 self.session = Some(welcome);
                 self.enforce(Some(settings));
+                let who = residents.iter().filter(|own| !own.reserve);
+                let who = who.map(|own| (own.seat, (own.account.dc, own.account.user_id)));
+                self.net.reseat(who.collect());
                 // Після прощання з попереднім профілем: його дії машина ставить у чергу першими.
                 self.step(Event::Opened(settings))?;
-                self.open_account(account, follow);
-                Ok(())
+                self.open_accounts(residents, active)
             }
             Report::OpenFailed(why) => {
                 self.busy = None;
@@ -698,6 +745,8 @@ impl Daemon {
                 self.step(Event::Settings(settings))?;
                 self.tell(&ToUi::LockSettings(prefs(settings)))
             }
+            Report::Guarded(done) => self.guarded(done),
+            Report::ErasesAfter(after) => self.erases_after(after),
             Report::SecretKeys(keys) => {
                 if let Some(session) = &mut self.session {
                     session.secret_keys = keys;
@@ -745,12 +794,14 @@ impl Daemon {
                 }
                 Ok(())
             }
-            Report::Closed(place) => {
-                if self.listens && place.is_some() {
-                    self.net.order(Order::Letters(place));
-                } else {
-                    self.shut_slit()?;
+            Report::Closed(places) => {
+                for (seat, place) in places {
+                    self.slits.push(seat);
+                    if self.listens {
+                        self.net.at(seat, Act::Letters(Some(place)));
+                    }
                 }
+                self.match_slits()?;
                 self.session = None;
                 self.close_by = None;
                 // Вибір — теж із профілю: екран пароля його не показує.
@@ -764,12 +815,9 @@ impl Daemon {
                 }
                 Ok(())
             }
-            Report::Letters(kept) => {
-                self.net.order(if kept {
-                    Order::Kept
-                } else {
-                    Order::Letters(None)
-                });
+            Report::Letters(seat, kept) => {
+                let act = if kept { Act::Kept } else { Act::Letters(None) };
+                self.net.at(seat, act);
                 Ok(())
             }
             Report::StillOpen => {
@@ -787,46 +835,45 @@ impl Daemon {
             }
             Report::Erased { header_left } => self.step(Event::Erased { header_left }),
             Report::NotErased => self.step(Event::EraseFailed),
-            Report::AccountSaved(saved) => {
-                // Профіль уже закривають: потік мережі вийшов із незаписаного акаунта сам.
-                if self.in_force.is_none() {
-                    return Ok(());
-                }
-                self.net.order(Order::Saved(saved.is_some()));
-                let Some(Saved {
-                    space,
-                    name,
-                    follow,
-                }) = saved
-                else {
-                    return Ok(());
-                };
-                self.space = Some(space);
-                self.stage = Stage::Account(name.clone());
-                self.net.carry(Vec::new());
-                self.follow(follow);
-                self.tell(&ToUi::Account(name))
+            // Профіль уже закривають — нема й кому: потік мережі вийшов із незаписаного сам.
+            Report::AccountSaved(..) if self.in_force.is_none() => Ok(()),
+            // Людина пішла з входу, поки він записувався: мережа вийшла, тож і запису не місце.
+            Report::AccountSaved(seat, Saved::Done(..)) if !self.seats().contains(&seat) => {
+                self.keeper.send(Task::RemoveAccount(seat))
             }
-            Report::Chat { to, epoch, answer } => {
-                match to {
-                    Whom::Asked => self.asked = false,
-                    Whom::Applied => self.desk.applying = false,
-                    Whom::Nobody => {}
+            Report::AccountSaved(seat, saved) => self.at(seat, |own| own.account_saved(saved)),
+            Report::Chat {
+                seat,
+                to,
+                epoch,
+                answer,
+                unread,
+            } => {
+                if to == Whom::Asked {
+                    self.asked = false;
                 }
                 self.save_wanted()?;
-                self.answer(epoch, answer)
+                self.at(seat, |own| {
+                    if to == Whom::Applied {
+                        own.me.desk.applying = false;
+                    }
+                    if let Some(unread) = unread {
+                        own.counted(unread);
+                    }
+                    own.answer(epoch, answer)
+                })
             }
-            Report::File(job, shelved) => {
-                self.files.shelved(job, shelved);
+            Report::File((seat, job), shelved) => self.at(seat, |own| {
+                own.me.files.shelved(job, shelved);
                 Ok(())
-            }
-            Report::Follow(follow) => {
-                self.desk.applying = false;
-                if self.desk.epoch.is_some() {
-                    self.follow(Some(follow));
+            }),
+            Report::Follow(seat, follow) => self.at(seat, |own| {
+                own.me.desk.applying = false;
+                if own.me.desk.epoch.is_some() {
+                    own.follow(Some(follow));
                 }
                 Ok(())
-            }
+            }),
             #[cfg(feature = "dev")]
             Report::Note(text) => {
                 self.asked = false;
@@ -836,39 +883,13 @@ impl Daemon {
         }
     }
 
-    /// Наказ, після якого в потоці мережі не лишається постійного ключа. Не лишилось за
-    /// [`QUIET`] — ядро береться за свіжий образ.
-    fn silence(&mut self, order: Order) {
-        self.net.order(order);
+    /// Після цього в потоці мережі не лишається постійних ключів; `online` — хто може, лишається на
+    /// зв'язку. Не сталося за [`QUIET`] — ядро береться за свіжий образ.
+    fn silence(&mut self, online: bool) {
+        self.net.hush(online);
         self.silences = self.silences.saturating_add(1);
         self.quiet_by = after(QUIET);
-        self.link = Link::Off;
-        self.stage = Stage::Unknown;
-        self.typed = 0;
-        self.space = None;
-        self.desk = Desk::default();
-        self.drop_files();
-    }
-
-    /// Усе, що було в дорозі, кинуто: і шматки, і діалог на екрані, і те, що звучить чи пишеться.
-    fn drop_files(&mut self) {
-        self.player.hush();
-        self.killed.extend(self.player.take_killed());
-        self.files.forget();
-        self.net.drop_files();
-        self.outside.send(0, Errand::Close);
-        self.outside.send(0, Errand::Abandon);
-        self.close_dialog();
-        // Акаунт вийшов, а профіль відкрито: екран дизайну чекав би на файл вічно. Вікно, якому
-        // не сказати, зникло, і це побачить `serve_ui`.
-        if self.design_pick.take().is_some()
-            && self.in_force.is_some()
-            && let Some(ui) = self.ui.as_mut().filter(|ui| ui.greeted)
-        {
-            let cancelled = LookNews::NotPicked(FileTrouble::Cancelled);
-            let _ = ui.send(&ToUi::Look(cancelled));
-        }
-        self.blur_by = None;
+        self.forget_accounts();
     }
 
     fn end_dialog(&mut self) {
@@ -884,54 +905,59 @@ impl Daemon {
         }
     }
 
-    /// Починає чати акаунта, який мережа вже має. Не прочитались — чатів не буде, доки профіль
+    /// Починає чати акаунта, якого мережа вже має. Не прочитались — чатів не буде, доки профіль
     /// не відкриють знову.
     fn follow(&mut self, follow: Option<Follow>) {
         let Some(mut follow) = follow else {
             return;
         };
-        self.desk.epoch = Some(follow.epoch);
-        self.desk.batches.clear();
-        self.desk.present = None;
-        self.files.follow(&mut follow.snapshot.outbox);
-        self.net.order(Order::Follow(follow));
+        let Tenant {
+            seat, desk, files, ..
+        } = &mut self.me;
+        desk.epoch = Some(follow.epoch);
+        desk.batches.clear();
+        desk.present = None;
+        files.follow(&mut follow.snapshot.outbox);
+        self.net.at(*seat, Act::Follow(follow));
         self.present();
     }
 
     fn active(&mut self) {
         self.enforce(self.in_force);
-        self.desk.blurred = false;
+        self.blurred = false;
         self.present();
     }
 
-    /// Людина тут: сервер мусить знати, але не щосекунди.
+    /// Людина тут, у показаному акаунті: сервер мусить знати, але не щосекунди. В інших її немає.
     fn present(&mut self) {
         let fresh = |at: Instant| at.elapsed() < PRESENT;
-        if let Some(epoch) = self.desk.epoch
-            && !self.desk.blurred
-            && !self.desk.present.is_some_and(fresh)
+        let desk = &mut self.me.desk;
+        if let Some(epoch) = desk.epoch
+            && self.me.seat == self.shown
+            && !self.blurred
+            && !desk.present.is_some_and(fresh)
         {
-            self.desk.present = Some(Instant::now());
-            let _ = self.net.work(epoch, Work::Presence(true));
+            desk.present = Some(Instant::now());
+            let _ = self.net.work(self.me.seat, epoch, Work::Presence(true));
         }
     }
 
     /// Віддає UI й мережі те, що відповіло сховище. Профіль уже закривають — нікому: новий процес
     /// UI — це екран блокування.
     fn answer(&mut self, epoch: u32, answer: Answer) -> Result<(), Fatal> {
-        if self.in_force.is_none() || self.desk.epoch.is_none() {
+        if self.in_force.is_none() || self.me.desk.epoch.is_none() {
             return Ok(());
         }
-        self.desk.stale |= answer.list;
+        self.me.desk.stale |= answer.list;
         let mut once = answer.once;
         let mut lost = false;
         for work in answer.works {
             match &work {
                 Work::Send(out) => {
                     let once = once.take_if(|(random, _)| *random == out.random);
-                    self.files.send(out, once.map(|(_, bytes)| bytes));
+                    self.me.files.send(out, once.map(|(_, bytes)| bytes));
                 }
-                Work::Cancel(random) => self.files.settled(*random),
+                Work::Cancel(random) => self.me.files.settled(*random),
                 _ => {}
             }
             let asked = match &work {
@@ -939,7 +965,7 @@ impl Daemon {
                 Work::Delete { chat, .. } => Some((*chat, 0)),
                 _ => None,
             };
-            if !self.net.work(epoch, work) {
+            if !self.net.work(self.me.seat, epoch, work) {
                 lost = true;
                 if let Some((chat, edit)) = asked {
                     self.refuse_chat(chat, edit)?;
@@ -947,7 +973,7 @@ impl Daemon {
             }
         }
         if lost {
-            self.keeper.send(Task::Restart)?;
+            self.keeper.send(Task::Restart(self.me.seat))?;
         }
         answer.tell.iter().try_for_each(|told| self.tell(told))
     }
@@ -962,16 +988,25 @@ impl Daemon {
         })
     }
 
-    /// Дає сховищу наступне: одне прохання UI й один пакет змін за раз.
+    /// Дає сховищу наступне: одне прохання UI на всіх і по одному пакету змін на акаунт.
     fn serve_chats(&mut self) -> Result<(), Fatal> {
         if self.in_force.is_none() {
             return Ok(());
         }
-        if !self.desk.applying
-            && let Some(batch) = self.desk.batches.pop_front()
+        for seat in self.seats() {
+            self.at(seat, Self::serve_desk)?;
+        }
+        self.serve_list()
+    }
+
+    fn serve_desk(&mut self) -> Result<(), Fatal> {
+        let seat = self.me.seat;
+        let desk = &mut self.me.desk;
+        if !desk.applying
+            && let Some(batch) = desk.batches.pop_front()
         {
-            self.desk.applying = true;
-            self.keeper.send(Task::Apply(batch))?;
+            desk.applying = true;
+            self.keeper.send(Task::Apply(seat, batch))?;
         }
         if self.asked {
             return Ok(());
@@ -979,14 +1014,14 @@ impl Daemon {
         // Новий список — коли UI прочитав попередній: у жвавому акаунті він змінюється частіше,
         // ніж його встигають показати.
         let reads = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
-        let ask = self.desk.asks.pop_front().or_else(|| {
-            let (first, count) = self.desk.window.filter(|_| self.desk.stale && reads)?;
-            self.desk.stale = false;
+        let ask = desk.asks.pop_front().or_else(|| {
+            let (first, count) = desk.window.filter(|_| desk.stale && reads)?;
+            desk.stale = false;
             Some(Ask::List { first, count })
         });
         if let Some(ask) = ask {
             self.asked = true;
-            self.keeper.send(Task::Chat(Box::new(ask)))?;
+            self.keeper.send(Task::Chat(seat, Box::new(ask)))?;
         }
         Ok(())
     }
@@ -998,66 +1033,79 @@ impl Daemon {
         self.act()
     }
 
-    /// Робить усе, що просить програвач.
+    /// Робить усе, що просить програвач. Лише для акаунта на екрані: грає й пише тільки він.
     fn act(&mut self) -> Result<(), Fatal> {
+        if self.me.seat != self.shown {
+            return Ok(());
+        }
         while let Some(act) = self.player.next() {
             match act {
-                Act::Fetch { chat, id } => self.files.play(chat, id),
-                Act::Leave { chat, id } => self.files.unplay(chat, id),
-                Act::Tell(news) => self.tell(&ToUi::Play(news))?,
-                Act::Show(news, frames) => {
+                player::Act::Fetch { chat, id } => self.me.files.play(chat, id),
+                player::Act::Leave { chat, id } => self.me.files.unplay(chat, id),
+                player::Act::Tell(news) => self.tell(&ToUi::Play(news))?,
+                player::Act::Show(news, frames) => {
                     let news = ToUi::Play(news);
                     let failed = |ui: &mut Ui| ui.give(&news, vec![frames]).is_err();
                     if self.ui.as_mut().is_some_and(failed) {
                         self.ui_lost()?;
                     }
                 }
-                Act::Heard { chat, id } => self.ask(Ask::Heard { chat, id })?,
+                player::Act::Heard { chat, id } => self.ask(Ask::Heard { chat, id })?,
             }
         }
         self.killed.extend(self.player.take_killed());
         Ok(())
     }
 
-    /// Записане голосове — у чергу. Дорогу туди може тримати попередній файл: тоді — згодом.
-    fn post_voice(&mut self) -> Result<(), Fatal> {
-        let Some((envelope, voice)) = self.player.ready() else {
-            return Ok(());
-        };
-        if let Err(voice) = self.files.send_voice(envelope.clone(), voice) {
-            self.player.keep(envelope, voice);
+    /// Записане голосове — у чергу того акаунта, де його записали. Дорогу туди може тримати
+    /// попередній файл: тоді — згодом.
+    fn post_voice(&mut self) {
+        let seat = self.me.seat;
+        if let Some((envelope, voice)) = self.player.ready(seat)
+            && let Err(voice) = self.me.files.send_voice(envelope.clone(), voice)
+        {
+            self.player.keep(seat, envelope, voice);
         }
-        Ok(())
     }
 
     /// Робить усе, що просять файли в дорозі: по шматку на роботу, далі — чекати на відповіді.
     fn serve_files(&mut self) -> Result<(), Fatal> {
-        while let Some((job, outcome)) = self.outside.next()? {
-            if job >= DESIGN_JOBS {
+        while let Some(((seat, job), outcome)) = self.outside.next()? {
+            if seat == Seat::NOBODY {
                 self.design_read(job, outcome)?;
-            } else {
-                self.files.outcome(job, outcome);
+                continue;
             }
+            self.at(seat, |own| {
+                own.me.files.outcome(job, outcome);
+                Ok(())
+            })?;
         }
+        // Діалог — про того, хто на екрані, або про дизайн: разом з акаунтом зникає й він.
         if let Some(choice) = self.dialog.as_mut().and_then(Dialog::next) {
             self.end_dialog();
             if self.design_pick == Some(Pick::Dialog) {
                 self.design_chosen(choice)?;
             } else {
-                self.files.chosen(choice);
+                self.me.files.chosen(choice);
             }
         }
-        if self.in_force.is_none() || self.desk.epoch.is_none() {
-            return Ok(());
-        }
+        self.seats()
+            .into_iter()
+            .try_for_each(|seat| self.at(seat, Self::serve_jobs))
+    }
+
+    fn serve_jobs(&mut self) -> Result<(), Fatal> {
         loop {
-            self.post_voice()?;
+            if self.in_force.is_none() || self.me.desk.epoch.is_none() {
+                return Ok(());
+            }
+            self.post_voice();
             // Шматок картинки — лише коли UI прочитав попередній: інакше черга росла б, скільки
             // важить картинка.
             let free = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
-            self.files.turn(free);
+            self.me.files.turn(free);
             let mut idle = true;
-            while let Some(what) = self.files.next() {
+            while let Some(what) = self.me.files.next() {
                 idle = false;
                 self.carry_out(what)?;
             }
@@ -1068,17 +1116,27 @@ impl Daemon {
     }
 
     fn carry_out(&mut self, what: Do) -> Result<(), Fatal> {
+        let seat = self.me.seat;
         match what {
-            Do::Shelf(job, shelf) => self.keeper.send(Task::File(job, Box::new(shelf))),
+            Do::Shelf(job, shelf) => {
+                let task = Task::File((seat, job), Box::new(shelf));
+                self.keeper.send(task)
+            }
             Do::Net(piece) => {
-                self.net.piece(piece);
+                self.net.piece(seat, piece);
                 Ok(())
             }
             Do::Outside(job, errand) => {
-                self.outside.send(job, errand);
+                self.outside.send((seat, job), errand);
                 Ok(())
             }
             Do::Tell(news) => self.tell(&ToUi::File(news)),
+            Do::VoiceSent(trouble) => {
+                self.player.sent(seat, seat == self.shown, trouble);
+                self.act()
+            }
+            // Номери чатів у різних акаунтів однакові: чуже програвач узяв би за своє.
+            Do::Play(_) | Do::NotPlayed { .. } if seat != self.shown => Ok(()),
             Do::Play(reel) => {
                 self.player.take(*reel);
                 self.act()
@@ -1087,17 +1145,14 @@ impl Daemon {
                 self.player.no_file(chat, id, why);
                 self.act()
             }
-            Do::VoiceSent(trouble) => {
-                self.player.sent(trouble);
-                self.act()
-            }
             Do::Work(work) => {
-                let sent = self.desk.epoch.is_some_and(|e| self.net.work(e, work));
+                let epoch = self.me.desk.epoch;
+                let sent = epoch.is_some_and(|epoch| self.net.work(seat, epoch, work));
                 // Без цього повідомлення чекало б на свій файл вічно.
                 if sent {
                     Ok(())
                 } else {
-                    self.keeper.send(Task::Restart)
+                    self.keeper.send(Task::Restart(seat))
                 }
             }
             Do::CloseDialog => {
@@ -1108,20 +1163,14 @@ impl Daemon {
             }
             Do::Dialog(wish) => {
                 self.close_dialog();
-                if self
-                    .design_pick
-                    .take_if(|pick| *pick == Pick::Dialog)
-                    .is_some()
-                {
-                    self.no_design(FileTrouble::Cancelled)?;
-                }
+                self.miss_design()?;
                 let want = match &wish {
                     Wish::Save(name) => Want::Save { name },
                     Wish::Open { many } => Want::Open { many: *many },
                 };
                 match Dialog::open(&want) {
                     Ok(dialog) => self.dialog = Some(dialog),
-                    Err(Lost) => self.files.chosen(Choice::Failed),
+                    Err(Lost) => self.me.files.chosen(Choice::Failed),
                 }
                 Ok(())
             }
@@ -1131,7 +1180,7 @@ impl Daemon {
     /// Ставить прохання в чергу. Нове того самого виду заступає старе, а дій понад
     /// [`ASKS_MAX`] не беремо: зламаний UI засипав би пам'ять.
     fn ask(&mut self, ask: Ask) -> Result<(), Fatal> {
-        let asks = &mut self.desk.asks;
+        let asks = &mut self.me.desk.asks;
         match &ask {
             Ask::Open { .. } | Ask::Close => {
                 asks.retain(|old| !matches!(old, Ask::Open { .. } | Ask::Close | Ask::Page { .. }))
@@ -1155,20 +1204,20 @@ impl Daemon {
 
     /// Що UI хоче від чатів. Акаунта вже немає — нічого: повідомлення запізнилось.
     fn chat(&mut self, message: &ToCore<'_>) -> Result<(), Fatal> {
-        let (true, Some(epoch)) = (self.screen == Screen::Session, self.desk.epoch) else {
+        let (true, Some(epoch)) = (self.screen == Screen::Session, self.me.desk.epoch) else {
             return Ok(());
         };
         self.ask(match *message {
             ToCore::Chats { first, count } => {
-                self.desk.window = Some((first, count));
-                self.desk.stale = true;
+                self.me.desk.window = Some((first, count));
+                self.me.desk.stale = true;
                 return Ok(());
             }
             ToCore::Typing { chat } => {
                 let fresh = |at: Instant| at.elapsed() < TYPING;
-                if !self.desk.typing.is_some_and(fresh) {
-                    self.desk.typing = Some(Instant::now());
-                    let _ = self.net.work(epoch, Work::Typing(chat));
+                if !self.me.desk.typing.is_some_and(fresh) {
+                    self.me.desk.typing = Some(Instant::now());
+                    let _ = self.net.work(self.me.seat, epoch, Work::Typing(chat));
                 }
                 return Ok(());
             }
@@ -1204,58 +1253,33 @@ impl Daemon {
             ToCore::File(FileAsk::ClearCache) => return self.cache(None, true),
             ToCore::File(FileAsk::AskCache) => return self.cache(None, false),
             ToCore::File(ask) => {
-                self.files.ask(ask);
+                self.me.files.ask(ask);
                 return Ok(());
             }
             ToCore::Play(ask) => {
-                self.player.ask(ask);
+                self.player.ask(self.me.seat, ask);
                 return self.act();
             }
             _ => return Ok(()),
         })
     }
 
-    /// Профіль відкрито: мережа отримує його акаунт. Якщо його вже й блокують, акаунт не потрібен:
-    /// ключ зникає разом із ним.
-    fn open_account(&mut self, account: Option<(u32, Account)>, follow: Option<Follow>) {
-        if self.in_force.is_none() {
-            return;
-        }
-        self.held = false;
-        self.talk.uncover();
-        self.line(Line::Direct(self.direct));
-        let (space, mut account) = account.unzip();
-        self.space = space;
-        let mut lines = None;
-        if let Some(account) = &mut account {
-            self.stage = Stage::Account(account.name.clone());
-            lines = Some(std::mem::take(&mut account.lines));
-        }
-        self.net.order(Order::Open(account));
-        if let Some(lines) = lines {
-            self.net.carry(lines);
-        }
-        self.follow(follow);
-    }
-
-    fn news(&mut self, news: News) -> Result<(), Fatal> {
-        if let News::Quiet { online, parting } = news {
-            self.silences = self.silences.saturating_sub(1);
-            self.held = online;
-            if parting {
-                self.parting_by = after(FAREWELL);
-            }
-            if self.silences == 0 {
-                self.quiet_by = None;
-                self.hung = false;
-                if !online {
-                    self.shut_slit()?;
-                }
-            }
-            return self.stay_or_exit();
-        }
-        // Розмова триває й тоді, коли профіль закривають, а новини вбитої мають стару мітку.
+    fn news(&mut self, seat: Seat, news: News) -> Result<(), Fatal> {
         let news = match news {
+            News::Quiet { held, parting } => {
+                self.silences = self.silences.saturating_sub(1);
+                self.held = held;
+                if parting {
+                    self.parting_by = after(FAREWELL);
+                }
+                if self.silences == 0 {
+                    self.quiet_by = None;
+                    self.hung = false;
+                }
+                self.match_slits()?;
+                return self.stay_or_exit();
+            }
+            // Розмова триває й тоді, коли профіль закривають, а новини вбитої мають стару мітку.
             News::Call(tag, what) => {
                 let rings = self.talk.news(tag, *what);
                 // Вікно закрито, а дзвонять: показати хоча б екран блокування.
@@ -1272,86 +1296,111 @@ impl Daemon {
             return Ok(());
         }
         match news {
+            News::Letters(letters) => self.keeper.send(Task::Letters(seat, letters)),
+            News::Expired => {
+                self.held.retain(|own| *own != seat);
+                self.match_slits()?;
+                self.stay_or_exit()
+            }
+            // Акаунт, якого тут не лишили ([`crate::keeper::Saved::Same`]), нарешті вийшов.
+            News::LoggedOut(_) if !self.seats().contains(&seat) => {
+                self.net.leave(seat);
+                Ok(())
+            }
+            news => self.at(seat, |own| own.account_news(news)),
+        }
+    }
+
+    /// Новина про акаунт, для якого ядро зараз працює.
+    fn account_news(&mut self, news: News) -> Result<(), Fatal> {
+        match news {
             News::Link(link) => {
-                self.link = link;
+                self.me.link = link;
                 self.tell(&ToUi::Link(link))
             }
             News::Login(step) => {
-                self.typed = 0;
-                self.stage = Stage::Login(step.clone());
+                self.me.typed = 0;
+                self.me.stage = Stage::Login(step.clone());
                 self.tell(&ToUi::Login(step))
             }
             News::Refused { why, wait } => {
-                self.typed = 0;
+                self.me.typed = 0;
                 self.tell(&ToUi::LoginRefused { why, wait })
             }
-            News::LoggedIn(account) => {
-                self.typed = 0;
-                self.stage = Stage::Unknown;
-                self.keeper.send(Task::SaveAccount(account))
-            }
+            News::LoggedIn(account) => self.logged_in(account),
             News::Batch(batch) => {
-                if self.desk.epoch != Some(batch.epoch) {
+                let Tenant { desk, files, .. } = &mut self.me;
+                if desk.epoch != Some(batch.epoch) {
                     return Ok(());
                 }
                 for change in &batch.changes {
                     if let Change::Sent { random, .. } | Change::SendFailed { random } = change {
-                        self.files.settled(*random);
+                        files.settled(*random);
                     }
                 }
-                let last = self.desk.batches.back_mut();
+                let last = desk.batches.back_mut();
                 let last = last.filter(|last| last.epoch == batch.epoch);
                 match last.filter(|last| last.changes.len() < CHANGES_MAX) {
                     // Одним записом: на диск — раз, а порядок той самий.
                     Some(last) => last.changes.extend(batch.changes),
-                    None => self.desk.batches.push_back(batch),
+                    None => desk.batches.push_back(batch),
                 }
                 Ok(())
             }
-            News::Told { epoch, told } if self.desk.epoch == Some(epoch) => {
+            News::Told { epoch, told } if self.me.desk.epoch == Some(epoch) => {
                 for told in &told {
                     if let Told::Again(random) = told {
-                        self.files.again(*random);
+                        self.me.files.again(*random);
                     }
                 }
-                self.keeper.send(Task::Told(told))
+                self.keeper.send(Task::Told(self.me.seat, told))
             }
             News::Told { .. } => Ok(()),
-            News::LoggedOut => {
-                self.typed = 0;
-                self.stage = Stage::Unknown;
-                self.desk = Desk::default();
-                self.drop_files();
-                self.space
-                    .take()
-                    .map_or(Ok(()), |space| self.keeper.send(Task::RemoveAccount(space)))
-            }
+            News::Devices(devices) => self.devices(devices),
+            News::DeviceRefused { why, wait } => self.devices_refused(why, wait),
+            News::TwoFactor { missing } => self.two_factor(missing),
+            News::Me { name, premium } => self.renamed(name, premium),
+            News::LoggedOut(why) => self.signed_out(why),
             News::Passed(job, passed) => {
-                self.files.passed(job, passed);
+                self.me.files.passed(job, passed);
                 Ok(())
             }
-            News::Line(dc, key) => self.space.map_or(Ok(()), |space| {
-                self.keeper.send(Task::SaveLine(space, dc, key))
-            }),
-            News::Letters(letters) => self.keeper.send(Task::Letters(letters)),
-            News::Expired => {
-                self.held = false;
-                self.shut_slit()?;
-                self.stay_or_exit()
+            News::Line(dc, key) if self.me.saved => {
+                self.keeper.send(Task::SaveLine(self.me.seat, dc, key))
             }
-            News::Quiet { .. } | News::Call(..) | News::Caller { .. } => Ok(()),
+            News::Line(..)
+            | News::Letters(_)
+            | News::Expired
+            | News::Quiet { .. }
+            | News::Call(..)
+            | News::Caller { .. } => Ok(()),
         }
     }
 
-    /// Листів більше не буде: заблоковане ядро не мусить пам'ятати, де на диску скринька.
-    fn shut_slit(&mut self) -> Result<(), Fatal> {
+    /// Листів більше не буде: заблоковане ядро не мусить пам'ятати, де на диску скриньки.
+    fn shut_slits(&mut self) -> Result<(), Fatal> {
         self.listens = false;
-        self.keeper.send(Task::ShutSlit)
+        self.slits.clear();
+        self.keeper.send(Task::ShutSlit(None))
+    }
+
+    /// Те саме про тих, хто на зв'язку не лишився. Хто лишився, відомо, лише коли потік мережі
+    /// затих.
+    fn match_slits(&mut self) -> Result<(), Fatal> {
+        if self.silences > 0 {
+            return Ok(());
+        }
+        let (held, listens) = (&self.held, self.listens);
+        let gone = |seat: &mut Seat| !listens || !held.contains(seat);
+        for seat in self.slits.extract_if(.., gone) {
+            self.keeper.send(Task::ShutSlit(Some(seat)))?;
+        }
+        Ok(())
     }
 
     /// Ядру без вікна й без зв'язку робити нічого.
     fn stay_or_exit(&mut self) -> Result<(), Fatal> {
-        if self.away && !self.held {
+        if self.away && self.held.is_empty() {
             return self.exit();
         }
         Ok(())
@@ -1362,11 +1411,9 @@ impl Daemon {
     fn window_closed(&mut self) -> Result<(), Fatal> {
         let online = |now: LockSettings| now.mode == LockMode::Online;
         let stays = match self.screen {
-            Screen::Session => {
-                self.in_force.is_some_and(online) && matches!(self.stage, Stage::Account(_))
-            }
+            Screen::Session => self.in_force.is_some_and(online) && self.has_account(),
             // Ще невідомо, чи лишився зв'язок, — вирішить `stay_or_exit`.
-            Screen::Lock => (self.held || self.silences > 0) && self.busy.is_none(),
+            Screen::Lock => (!self.held.is_empty() || self.silences > 0) && self.busy.is_none(),
             Screen::Setup => false,
         };
         if !stays {
@@ -1431,6 +1478,7 @@ impl Daemon {
                 let Caching { limit, clear } = self.wanted_cache.take()?;
                 Some(Task::Cache { limit, clear })
             });
+        let task = task.or_else(|| self.safety.next());
         let Some(task) = task else {
             return Ok(());
         };
@@ -1440,7 +1488,7 @@ impl Daemon {
 
     fn tell_design(&mut self) -> Result<(), Fatal> {
         let news = self.designs.news(Instant::now());
-        self.tell(&ToUi::Look(news))
+        self.tell_all(&ToUi::Look(news))
     }
 
     /// Прохання про вигляд від екрана відкритого профілю.
@@ -1483,7 +1531,13 @@ impl Daemon {
     }
 
     fn no_design(&mut self, why: FileTrouble) -> Result<(), Fatal> {
-        self.tell(&ToUi::Look(LookNews::NotPicked(why)))
+        self.tell_all(&ToUi::Look(LookNews::NotPicked(why)))
+    }
+
+    /// Діалог закрили ми самі: екран дизайну чекав би на файл вічно.
+    fn miss_design(&mut self) -> Result<(), Fatal> {
+        let asked = self.design_pick.take_if(|pick| *pick == Pick::Dialog);
+        asked.map_or(Ok(()), |_| self.no_design(FileTrouble::Cancelled))
     }
 
     fn design_chosen(&mut self, choice: Choice) -> Result<(), Fatal> {
@@ -1494,11 +1548,11 @@ impl Daemon {
                 let Some(path) = paths.into_iter().next() else {
                     return self.no_design(FileTrouble::Failed);
                 };
-                self.design_job = self.design_job.wrapping_add(1) | DESIGN_JOBS;
+                self.design_job = self.design_job.wrapping_add(1);
                 self.design_pick = Some(Pick::Reading(self.design_job));
                 let most = DESIGN_MAX;
-                self.outside
-                    .send(self.design_job, Errand::Take { path, most });
+                let job = (Seat::NOBODY, self.design_job);
+                self.outside.send(job, Errand::Take { path, most });
                 Ok(())
             }
             Choice::Cancelled => self.no_design(FileTrouble::Cancelled),
@@ -1514,7 +1568,7 @@ impl Daemon {
         }
         self.design_pick = None;
         match outcome {
-            Outcome::Read(bytes) => self.tell(&ToUi::Look(LookNews::Picked(bytes))),
+            Outcome::Read(bytes) => self.tell_all(&ToUi::Look(LookNews::Picked(bytes))),
             Outcome::Failed(why) => self.no_design(trouble(why)),
             _ => Ok(()),
         }
@@ -1572,7 +1626,7 @@ impl Daemon {
 
     fn line(&mut self, line: Line) {
         // Стільки не прочитаного — потік мережі завис: дзвінка однаково не буде.
-        if !self.net.line(line) {
+        if !self.net.line(self.shown, line) {
             self.net.order(Order::Hush(self.talk.lose()));
         }
     }
@@ -1589,9 +1643,13 @@ impl Daemon {
             }
             CallAsk::Direct(_) => Ok(()),
             // Дзвонити нема звідки, доки акаунта немає.
-            CallAsk::Dial { chat, .. } if self.desk.epoch.is_none() || chat <= 0 => Ok(()),
+            CallAsk::Dial { chat, .. } if self.me.desk.epoch.is_none() || chat <= 0 => Ok(()),
             ask => {
                 self.talk.ask(ask);
+                // Одразу: дзвонять із того акаунта, що на екрані зараз, а не після перемикання.
+                for line in self.talk.take_lines() {
+                    self.line(line);
+                }
                 Ok(())
             }
         }
@@ -1600,6 +1658,7 @@ impl Daemon {
     fn show(&mut self, screen: Screen) -> Result<(), Fatal> {
         self.screen = screen;
         self.respawn_at = None;
+        self.typed_secret = false;
         self.kill_ui();
         if self.exit_by.is_some() || self.end.is_some() || self.away {
             return Ok(());
@@ -1687,6 +1746,8 @@ impl Daemon {
             }
             Err(_) | Ok(ToCore::Hello { .. }) => self.ui_lost(),
             Ok(_) if !greeted => self.ui_lost(),
+            // Ні текст, ні вихід не мусять дістатись акаунту, якого людина ще не бачила.
+            Ok(message) if self.arriving > 0 && is_about_account(&message) => Ok(()),
             // Відповідь однакова для будь-якого пароля, бо перевірки не було.
             Ok(ToCore::Create { .. } | ToCore::Unlock { .. })
                 if free && self.watch.falling_asleep() =>
@@ -1724,8 +1785,8 @@ impl Daemon {
                 self.busy = Some(Busy::Checking);
                 self.keeper.send(Task::IsDead)
             }
-            Ok(ToCore::LogOut) if matches!(self.stage, Stage::Account(_)) => {
-                self.typed(Order::LogOut);
+            Ok(ToCore::LogOut) if matches!(self.me.stage, Stage::Account(_)) => {
+                self.typed(Act::LogOut);
                 Ok(())
             }
             Ok(
@@ -1735,17 +1796,17 @@ impl Daemon {
                 | ToCore::CloudPassword(_)
                 | ToCore::Resend
                 | ToCore::Back,
-            ) if !matches!(self.stage, Stage::Login(_)) => Ok(()),
+            ) if !matches!(self.me.stage, Stage::Login(_)) => Ok(()),
             Ok(ToCore::Phone(phone)) => {
-                self.typed(Order::Login(Input::Phone(phone.to_owned())));
+                self.typed(Act::Login(Input::Phone(phone.to_owned())));
                 Ok(())
             }
             Ok(ToCore::Qr) => {
-                self.typed(Order::Login(Input::Qr));
+                self.typed(Act::Login(Input::Qr));
                 Ok(())
             }
             Ok(ToCore::Code(code)) => {
-                self.typed(Order::Login(Input::Code(code.to_owned())));
+                self.typed(Act::Login(Input::Code(code.to_owned())));
                 Ok(())
             }
             Ok(ToCore::CloudPassword(password)) => {
@@ -1757,15 +1818,16 @@ impl Daemon {
                     let why = LoginRefusal::Failed;
                     return self.tell(&ToUi::LoginRefused { why, wait: 0 });
                 };
-                self.typed(Order::Login(Input::Password(place)));
+                self.typed(Act::Login(Input::Password(place)));
+                self.typed_secret = true;
                 Ok(())
             }
             Ok(ToCore::Resend) => {
-                self.typed(Order::Login(Input::Resend));
+                self.typed(Act::Login(Input::Resend));
                 Ok(())
             }
             Ok(ToCore::Back) => {
-                self.typed(Order::Login(Input::Back));
+                self.typed(Act::Login(Input::Back));
                 Ok(())
             }
             Ok(ToCore::SetLock(prefs)) if self.screen == Screen::Session => {
@@ -1782,6 +1844,10 @@ impl Daemon {
             // Раз на вхід: зламаний UI не мусить засипати цим чергу сховища.
             Ok(ToCore::Seen) if self.screen == Screen::Session && self.unseen => {
                 self.unseen = false;
+                // Свіжому вікну того самого профілю казати про них удруге нічого.
+                if let Some(session) = &mut self.session {
+                    session.failed_before = 0;
+                }
                 self.keeper.send(Task::FailuresSeen)
             }
             // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
@@ -1818,10 +1884,8 @@ impl Daemon {
             }
             // Вікно не перед очима: у мережі людини вже немає.
             Ok(ToCore::Blurred) => {
-                self.desk.blurred = true;
-                if let (Some(epoch), Some(_)) = (self.desk.epoch, self.desk.present.take()) {
-                    let _ = self.net.work(epoch, Work::Presence(false));
-                }
+                self.blurred = true;
+                self.absent();
                 Ok(())
             }
             #[cfg(feature = "dev")]
@@ -1830,6 +1894,7 @@ impl Daemon {
                 self.keeper.send(Task::PutNote(text.to_owned()))
             }
             Ok(ToCore::Call(ask)) => self.call(ask),
+            Ok(ToCore::Guard(ask)) => self.guard(ask),
             // Закритому профілю писати нікуди.
             Ok(ToCore::Look(_)) if self.in_force.is_none() => Ok(()),
             Ok(ToCore::Look(ask)) => self.look(ask),
@@ -1839,10 +1904,10 @@ impl Daemon {
 
     /// Введене під час входу. Більше за [`TYPED_MAX`] без відповіді не береться: зламаний UI
     /// засипав би сервер запитами від імені людини.
-    fn typed(&mut self, order: Order) {
-        if self.typed < TYPED_MAX {
-            self.typed = self.typed.saturating_add(1);
-            self.net.order(order);
+    fn typed(&mut self, act: Act) {
+        if self.me.typed < TYPED_MAX {
+            self.me.typed = self.me.typed.saturating_add(1);
+            self.net.at(self.me.seat, act);
         }
     }
 
@@ -1851,10 +1916,11 @@ impl Daemon {
         if let Some(ui) = &mut self.ui {
             ui.greeted = true;
         }
+        self.arriving = 0;
         self.told = self.status();
         let first = match (self.screen, &self.session) {
             (Screen::Setup, _) => ToUi::Setup {
-                min_chars: u32::try_from(MIN_CHARS_WITHOUT_PEPPER).unwrap_or(u32::MAX),
+                min_chars: min_chars(),
                 suggested: suggested_gib(self.free, min_gib()).unwrap_or(0),
                 header_left: self.left.is_some(),
                 sizes: self.sizes(),
@@ -1862,6 +1928,7 @@ impl Daemon {
             (Screen::Session, Some(session)) => ToUi::Session {
                 failed_before: session.failed_before,
                 erase_after_lost: session.erase_after_lost,
+                min_chars: min_chars(),
                 lock: prefs(session.settings),
                 status: self.told,
             },
@@ -1883,12 +1950,9 @@ impl Daemon {
             self.tell(&ToUi::Call(CallNews::Settings {
                 direct: self.direct,
             }))?;
-            self.tell(&ToUi::Link(self.link))?;
-            match &self.stage {
-                Stage::Unknown => {}
-                Stage::Login(step) => self.tell(&ToUi::Login(step.clone()))?,
-                Stage::Account(name) => self.tell(&ToUi::Account(name.clone()))?,
-            }
+            self.greet_safety()?;
+            self.greet_account()?;
+            self.greet_outcome()?;
         }
         #[cfg(feature = "dev")]
         if self.screen == Screen::Session
@@ -1929,8 +1993,16 @@ impl Daemon {
         self.tell(&ToUi::Refused { why, wait_ms })
     }
 
-    /// Каже UI, якщо він є: відповідь, що запізнилась до нового екрана, нікому не потрібна.
+    /// Каже UI про акаунт, для якого ядро зараз працює. Не він на екрані — нічого.
     fn tell(&mut self, message: &ToUi) -> Result<(), Fatal> {
+        if self.me.seat != self.shown {
+            return Ok(());
+        }
+        self.tell_all(message)
+    }
+
+    /// Каже UI, якщо він є: відповідь, що запізнилась до нового екрана, нікому не потрібна.
+    fn tell_all(&mut self, message: &ToUi) -> Result<(), Fatal> {
         let failed = |ui: &mut Ui| ui.greeted && ui.send(message).is_err();
         if self.ui.as_mut().is_some_and(failed) {
             self.ui_lost()?;
@@ -1948,6 +2020,52 @@ impl Daemon {
             .map_or(Duration::ZERO, |at| at.duration_since(Instant::now()));
         u32::try_from(left.as_millis()).unwrap_or(u32::MAX)
     }
+}
+
+/// Чи стосується прохання того акаунта, що на екрані. Нове повідомлення — про нього, доки тут не
+/// сказано інакше.
+const fn is_about_account(message: &ToCore<'_>) -> bool {
+    #[cfg(feature = "dev")]
+    if matches!(message, ToCore::PutNote(_)) {
+        return false;
+    }
+    !matches!(
+        message,
+        ToCore::Hello { .. }
+            | ToCore::Create { .. }
+            | ToCore::Unlock { .. }
+            | ToCore::StartOver
+            | ToCore::Lock
+            | ToCore::Bye
+            | ToCore::SetLock(_)
+            | ToCore::Seen
+            | ToCore::Look(_)
+            | ToCore::Active
+            | ToCore::Filming
+            | ToCore::Focused
+            | ToCore::Blurred
+            // Розмова одна на всіх, і лише новий дзвінок — від когось.
+            | ToCore::Call(
+                CallAsk::Answer { .. }
+                    | CallAsk::HangUp
+                    | CallAsk::Microphone(_)
+                    | CallAsk::Camera(_)
+                    | CallAsk::Direct(_)
+            )
+            | ToCore::Guard(
+                GuardAsk::ChangePassword { .. }
+                    | GuardAsk::AddDuress { .. }
+                    | GuardAsk::RemoveDuress { .. }
+                    | GuardAsk::CreateHidden { .. }
+                    | GuardAsk::Reserve { .. }
+                    | GuardAsk::Switch(_)
+                    | GuardAsk::AddAccount
+                    | GuardAsk::Arrived
+                    | GuardAsk::Left
+                    | GuardAsk::EraseAfter { .. }
+                    | GuardAsk::RemindLater
+            )
+    )
 }
 
 /// Скільки місця віддасть недороблений контейнер: створення його прибере. Сам він тут не

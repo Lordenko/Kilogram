@@ -473,7 +473,7 @@ fn a_recorded_voice_is_queued() {
 /// Дорога у сховище одна, але вибране через це не губиться.
 #[test]
 fn picked_files_wait_for_a_voice() {
-    for unpicked in [false, true] {
+    for (unpicked, left) in [(false, false), (true, false), (false, true)] {
         let mut bench = Bench {
             source: bytes(20),
             ..Bench::default()
@@ -501,6 +501,10 @@ fn picked_files_wait_for_a_voice() {
             let log = bench.ask(FileAsk::Unpick);
             assert_eq!(log, ["moved 0 Some(Cancelled)", "close"]);
             expected.truncate(1);
+        }
+        if left {
+            // На екрані вже інший акаунт, а «надіслати» людина натиснула раніше.
+            bench.files.leave();
         }
         while let Some((job, shelf)) = bench.stuck.as_mut().unwrap().pop() {
             // Наступне голосове не обганяє вибраного.
@@ -883,11 +887,11 @@ fn lies_about_the_length_are_noticed() {
     assert_eq!(bench.log, ["get 0", "drop", "no picture Message Changed"]);
 }
 
-/// Після блокування запізнілі відповіді нікому не потрібні, а нова робота їхнього номера не має.
+/// Акаунта вже немає на екрані: картинок і вибраного файла теж, а надсилання їде далі.
 #[test]
-fn nothing_survives_a_lock() {
+fn an_account_off_the_screen_goes_on_sending() {
     let mut bench = Bench {
-        flood: true,
+        offline: true,
         ..Bench::default()
     };
     bench.shelf.insert(5, (true, false, false, None));
@@ -896,12 +900,21 @@ fn nothing_survives_a_lock() {
     bench.files.ask(FileAsk::PhotoPart(&bytes(10)));
     bench.files.send(&out(1, 1, None, 10), Some(bytes(10)));
     bench.run();
-    let last = bench.files.last;
-    bench.files.forget();
-    assert!(bench.files.photo.is_empty() && bench.files.deadline().is_none());
-    bench.files.passed(last, Passed::Taken);
-    bench.files.shelved(last, Shelved::Ready);
-    assert!(bench.run().is_empty());
-    bench.ask(show(5));
-    assert!(bench.files.jobs.keys().all(|number| *number > last));
+    let fetch = bench.files.find(Lane::Fetch).unwrap();
+    let upload = bench.files.find(Lane::Upload).unwrap();
+    bench.files.leave();
+    assert!(bench.files.photo.is_empty());
+    let left: Vec<_> = bench.files.jobs.keys().copied().collect();
+    assert_eq!(left, [upload]);
+    // Запізніла картинка нікому не потрібна.
+    let late = Passed::Got {
+        bytes: bytes(10),
+        fresh: None,
+        seconds: 0,
+    };
+    bench.files.passed(fetch, late);
+    bench.files.passed(upload, Passed::Taken);
+    let told = bench.run();
+    assert!(told.contains(&"uploaded 1 1 false".into()), "{told:?}");
+    assert!(bench.picture.is_empty() && bench.drafts.is_empty());
 }

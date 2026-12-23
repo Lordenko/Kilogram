@@ -12,7 +12,7 @@ use kg_ipc::{
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
 use crate::pictures::Pictures;
-use crate::{calls, chats, designs, moving, play, screens};
+use crate::{calls, chats, designs, guard, moving, play, screens};
 
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
@@ -140,6 +140,16 @@ pub(crate) const EMPTY: FromCore = FromCore {
     call_frame: None,
     covered_call: None,
     call_direct: None,
+    guard_done: None,
+    guard_refused: None,
+    reserve: None,
+    accounts: None,
+    switched: None,
+    account_notice: None,
+    erases_after: None,
+    devices: None,
+    device_refused: None,
+    two_factor: None,
     sticker: None,
     voice: None,
     record: None,
@@ -181,12 +191,14 @@ fn show(message: ToUi) -> FromCore {
         ToUi::Session {
             failed_before,
             erase_after_lost,
+            min_chars,
             lock,
             status,
         } => {
             event.session = Some(SessionInfo {
                 failed_before,
                 erase_after_lost,
+                min_chars,
                 lock: lock_settings(lock),
                 warnings: warnings(status),
             });
@@ -241,6 +253,7 @@ fn show(message: ToUi) -> FromCore {
             // Їх забирає `screens`.
             CallNews::Pictures => {}
         },
+        ToUi::Guard(news) => guard::show(news, &mut event),
         ToUi::Play(news) => play::show(news, &mut event),
         ToUi::Look(news) => match news {
             LookNews::Theme(theme) => event.theme = Some(theme_choice(theme)),
@@ -387,5 +400,16 @@ mod tests {
             password: &long
         }));
         assert!(unlock("коротший"));
+        // Два паролі вміщаються, навіть коли обидва — найдовші, а довший — ні.
+        let whole = "я".repeat(kg_ipc::PASSWORD_MAX / 2);
+        let change = |new| {
+            let current = &whole;
+            send(&ToCore::Guard(kg_ipc::GuardAsk::ChangePassword {
+                current,
+                new,
+            }))
+        };
+        assert!(change(&whole));
+        assert!(!change(&long));
     }
 }

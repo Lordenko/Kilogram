@@ -138,6 +138,7 @@ pub(super) async fn run(
 struct User {
     id: i64,
     name: String,
+    premium: bool,
 }
 
 /// Чому спроба закінчилась нічим.
@@ -601,21 +602,32 @@ fn known(user: enums::User) -> Result<User, Stop> {
     let enums::User::User(user) = user else {
         return Err(Stop::Refused(LoginRefusal::Failed, 0));
     };
-    let names = [user.first_name, user.last_name].into_iter().flatten();
-    let name = names.collect::<Vec<_>>().join(" ");
     Ok(User {
         id: user.id,
-        name: shown(name.trim()),
+        premium: user.premium,
+        name: full_name(&user),
     })
+}
+
+/// Ім'я людини, яке можна показати.
+pub(super) fn full_name(user: &types::User) -> String {
+    let names = [&user.first_name, &user.last_name].into_iter().flatten();
+    let name = names.map(String::as_str).collect::<Vec<_>>().join(" ");
+    shown(name.trim())
 }
 
 /// Чужий текст для екрана: без керівних символів і не довший за межу протоколу. Знаки, що
 /// повертають рядок задом наперед, — теж геть: ними підробляють адреси й імена.
 fn shown(text: &str) -> String {
+    clean(text, SHOWN_TEXT_MAX)
+}
+
+/// Так само, але не довший за `max` байтів.
+pub(super) fn clean(text: &str, max: usize) -> String {
     let turns = |c| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let mut out = String::new();
     for c in text.chars().filter(|c| !c.is_control() && !turns(*c)) {
-        if out.len().saturating_add(c.len_utf8()) > SHOWN_TEXT_MAX {
+        if out.len().saturating_add(c.len_utf8()) > max {
             break;
         }
         out.push(c);
@@ -694,6 +706,7 @@ impl Lobby {
             dc: self.dc,
             user_id: user.id,
             name: user.name,
+            premium: user.premium,
             key,
             lines: Vec::new(),
         };

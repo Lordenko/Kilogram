@@ -10,24 +10,26 @@ use grammers_crypto::AuthKey;
 use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
-use kg_ipc::{CacheLimit, FileTrouble, Refusal, ThemeChoice};
+use kg_ipc::{CacheLimit, FileTrouble, GuardDone, Refusal, ThemeChoice};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
 use kg_store::chats::{Change, SyncState};
 use kg_store::{ContainerError, DeviceError, FileDevice, StoreError};
 use kg_vault::{
-    Checked, Found, HostError, LinuxHost, LockSettings, NewPassword, Opened, Password,
+    Accounts, Checked, Found, HostError, LinuxHost, LockSettings, NewPassword, Opened, Password,
     PasswordError, SecretKeys, ServerActions, Unlocked, Vault, VaultError,
 };
 
 use crate::account;
 use crate::chats::{Answer, Ask, Book, Cargo, Mark, Parcel};
 use crate::files::{Envelope, Letter, Shelf, Shelved};
+use crate::guard::{self, Deed, Failed};
 use crate::mailbox::{Inbox, Outbox, mailbox};
 use crate::net::{Account, Batch, Follow, Told};
 use crate::process::Fatal;
+use crate::seat::{Seat, Seats};
 use crate::secret::is_secret;
-use crate::shelf::{Fault, Shelves};
+use crate::shelf::{Fault, Job, Shelves};
 
 /// Що зробити. Нове завдання потік бере, лише закінчивши попереднє.
 pub(crate) enum Task {
@@ -38,12 +40,12 @@ pub(crate) enum Task {
     Check(Password),
     /// Відкрити те, що знайшла остання перевірка.
     Open,
-    /// `true` — ядро лишається на зв'язку: лишити щілину, куди класти листи секретних чатів.
+    /// `true` — ядро лишається на зв'язку: лишити щілини, куди класти листи секретних чатів.
     Close(bool),
-    /// Листи, що прийшли до заблокованого ядра: у скриньку.
-    Letters(Vec<kg_store::Letter>),
-    /// Класти в скриньку більше нікому.
-    ShutSlit,
+    /// Листи, що прийшли до заблокованого ядра на ім'я цього акаунта: у його скриньку.
+    Letters(Seat, Vec<kg_store::Letter>),
+    /// Класти в скриньку цього акаунта більше нікому; `None` — ні в чию.
+    ShutSlit(Option<Seat>),
     /// Кинути профіль, що не закривається.
     Abandon,
     EraseAll,
@@ -52,6 +54,12 @@ pub(crate) enum Task {
     SetLock(LockSettings),
     /// Чи можна дзвонити контактам напряму.
     SetDirect(bool),
+    /// Змінити слоти. У купі: паролі — в арені, а блок каналу живе довше за завдання.
+    Guard(Box<Deed>),
+    /// Після скількох невдалих спроб стирати все.
+    SetEraseAfter(Option<u32>),
+    /// Про хмарний пароль нагадати пізніше.
+    RemindLater,
     /// Межа забраних файлів, якщо її міняють, і чи забути їх усі.
     Cache {
         limit: Option<CacheLimit>,
@@ -65,22 +73,35 @@ pub(crate) enum Task {
     PauseDesign,
     /// Власник побачив кількість невдалих спроб.
     FailuresSeen,
-    SaveAccount(Account),
-    /// Номер простору акаунта.
-    RemoveAccount(u32),
-    /// Простір акаунта, датацентр і постійний ключ до нього.
-    SaveLine(u32, i32, AuthKey),
+    /// Записати акаунт, у який увійшли. `reserve` — у резервний профіль.
+    SaveAccount {
+        seat: Seat,
+        reserve: bool,
+        account: Account,
+    },
+    /// Стерти акаунт.
+    RemoveAccount(Seat),
+    /// Як він зветься тепер і чи має Premium.
+    Rename {
+        seat: Seat,
+        name: String,
+        premium: bool,
+    },
+    /// Його й показувати першим наступного разу.
+    Active(Seat),
+    /// Датацентр і постійний ключ акаунта до нього.
+    SaveLine(Seat, i32, AuthKey),
     /// Робота з файлами і що для неї зробити.
-    File(u32, Box<Shelf>),
+    File(Job, Box<Shelf>),
     /// Чого хоче UI від чатів. У купі: блок каналу живе довше за прохання, і номер чату лишався б
     /// у ньому після блокування.
-    Chat(Box<Ask>),
+    Chat(Seat, Box<Ask>),
     /// Зміни від сервера.
-    Apply(Batch),
+    Apply(Seat, Batch),
     /// Чого мережа не зробила.
-    Told(Vec<Told>),
+    Told(Seat, Vec<Told>),
     /// Мережа загубила роботи: почати чати знову.
-    Restart,
+    Restart(Seat),
     #[cfg(feature = "dev")]
     PutNote(String),
 }
@@ -90,10 +111,14 @@ pub(crate) struct Welcome {
     pub(crate) settings: LockSettings,
     pub(crate) failed_before: u32,
     pub(crate) erase_after_lost: bool,
-    /// Акаунт і його простір.
-    pub(crate) account: Option<(u32, Account)>,
-    /// З чого починати його чати.
-    pub(crate) follow: Option<Follow>,
+    /// Після скількох невдалих спроб стирається все.
+    pub(crate) erase_after: Option<u32>,
+    /// Чи час нагадати про хмарний пароль, якщо його немає.
+    pub(crate) reminds: bool,
+    /// Акаунти, від доданого першим; резервний — останнім.
+    pub(crate) accounts: Vec<Resident>,
+    /// Який із них був на екрані востаннє.
+    pub(crate) active: Option<Seat>,
     /// Старі копії змінених файлів лишаються на диску (`AUDIT.md` D62).
     pub(crate) keeps_old: bool,
     /// Чим тримаються секретні чати і чи не втрачено їх (інваріант 16).
@@ -110,6 +135,17 @@ pub(crate) struct Welcome {
     pub(crate) server: ServerActions,
     #[cfg(feature = "dev")]
     pub(crate) note: String,
+}
+
+/// Акаунт відкритого профілю.
+pub(crate) struct Resident {
+    pub(crate) seat: Seat,
+    /// Той, який відкриє пароль-примус.
+    pub(crate) reserve: bool,
+    pub(crate) account: Account,
+    pub(crate) unread: u32,
+    /// З чого починати його чати.
+    pub(crate) follow: Option<Follow>,
 }
 
 /// Що вийшло.
@@ -135,6 +171,10 @@ pub(crate) enum Report {
     Settings(Option<LockSettings>),
     /// Так само: `None` — діє попереднє.
     Direct(Option<bool>),
+    /// Що зроблено і чи міг старий заголовок лишитись на диску.
+    Guarded(Result<(GuardDone, bool), Failed>),
+    /// Що діє тепер.
+    ErasesAfter(Option<u32>),
     /// Скільки займають забрані файли і скільки їм можна.
     Cache {
         used: u64,
@@ -146,10 +186,10 @@ pub(crate) enum Report {
     Design(bool),
     /// Чим секретні чати тримаються тепер: чип міг зникнути чи відмовляти посеред сесії.
     SecretKeys(SecretKeys),
-    /// Є щілина для листів — то `qts` і час, до яких усе вже в базі.
-    Closed(Option<(i32, i32)>),
+    /// В кого є щілина для листів — `qts` і час, до яких усе вже в базі.
+    Closed(Vec<(Seat, (i32, i32))>),
     /// Чи листи з [`Task::Letters`] переживуть збій живлення. `false` — щілини вже немає.
-    Letters(bool),
+    Letters(Seat, bool),
     StillOpen,
     /// Стерто; `header_left` — старий заголовок міг лишитись на диску.
     Erased {
@@ -157,27 +197,31 @@ pub(crate) enum Report {
     },
     NotErased,
     Dead(bool),
-    /// `None` — не записано.
-    AccountSaved(Option<Saved>),
+    AccountSaved(Seat, Saved),
     /// Відповідь на [`Task::Chat`] і [`Task::Apply`], або щось змінилось саме.
     Chat {
+        seat: Seat,
         to: Whom,
         epoch: u32,
         answer: Answer,
+        /// Скільки в акаунті непрочитаного; `None` — список чатів не змінився.
+        unread: Option<u32>,
     },
     /// Відповідь на [`Task::File`].
-    File(u32, Shelved),
+    File(Job, Shelved),
     /// Записати не вдалось або роботи загублено: почати чати знову з того, що є в базі.
-    Follow(Follow),
+    Follow(Seat, Follow),
     #[cfg(feature = "dev")]
     Note(String),
 }
 
-/// Записаний акаунт.
-pub(crate) struct Saved {
-    pub(crate) space: u32,
-    pub(crate) name: String,
-    pub(crate) follow: Option<Follow>,
+/// Чи записано акаунт.
+pub(crate) enum Saved {
+    Done(String, Box<Option<Follow>>),
+    /// Цей акаунт у профілі вже є, а два входи однієї людини тут ні до чого. У резервному він ще й
+    /// показав би під примусом те, що ховають.
+    Same,
+    Failed,
 }
 
 /// На що це відповідь.
@@ -211,7 +255,12 @@ pub(crate) struct Keeper {
 impl Keeper {
     /// `arena` — та сама, що в сховища; `keys` — арена потоку мережі: ключ акаунта з бази йде
     /// одразу туди.
-    pub(crate) fn start(vault: Vault<LinuxHost>, arena: Arena, keys: Arena) -> Result<Self, Fatal> {
+    pub(crate) fn start(
+        vault: Vault<LinuxHost>,
+        arena: Arena,
+        keys: Arena,
+        seats: Seats,
+    ) -> Result<Self, Fatal> {
         let (tasks, inbox) = mpsc::channel();
         let (outbox, reports) = mailbox()?;
         let worker = Worker {
@@ -220,18 +269,17 @@ impl Keeper {
             checked: None,
             profile: None,
             keys,
+            seats,
             reports: outbox,
-            chats: None,
+            tenants: Vec::new(),
+            slits: Vec::new(),
             epoch: 0,
-            failures: 0,
-            expires: None,
             burns: None,
             burnt: None,
             refusals: 0,
             told_keys: SecretKeys::Hard,
-            sweep: false,
-            erase: false,
-            trim: false,
+            own: Chores::default(),
+            reserve: Chores::default(),
             limit: CacheLimit::Gib1,
         };
         std::thread::Builder::new()
@@ -269,6 +317,50 @@ const fn held(keys: SecretKeys, refusals: u32) -> SecretKeys {
     }
 }
 
+/// Акаунт відкритого профілю очима сховища.
+struct Tenant {
+    seat: Seat,
+    /// У якій він базі: своїй чи резервного профілю.
+    reserve: bool,
+    space: u32,
+    /// Чий: сервер тестовий чи справжній і номер людини.
+    who: (bool, i64),
+    /// Показане з його чатів.
+    book: Book,
+    /// Номер його останньої синхронізації.
+    epoch: u32,
+    /// Скільки разів поспіль зміни не записались.
+    failures: u32,
+    /// Коли дивитись, чи не минув строк якогось повідомлення.
+    expires: Option<Instant>,
+}
+
+/// Прибирання однієї бази.
+#[derive(Clone, Copy, Default)]
+struct Chores {
+    /// Чи шукати файли, чиїх повідомлень уже немає.
+    sweep: bool,
+    /// Чи лишились видалені файли, на місці яких ще не шум.
+    erase: bool,
+    /// Чи дивитись, що забраних файлів не більше за межу.
+    trim: bool,
+}
+
+impl Chores {
+    const fn any(self) -> bool {
+        self.sweep || self.erase || self.trim
+    }
+}
+
+/// Акаунти тієї бази, де живе акаунт: своєї чи резервного профілю.
+fn accounts(profile: &mut Unlocked<FileDevice>, reserve: bool) -> Option<Accounts<'_, FileDevice>> {
+    if reserve {
+        profile.reserve_accounts()
+    } else {
+        Some(profile.accounts())
+    }
+}
+
 struct Worker {
     // Порядок полів — порядок закриття: файли, профіль, сховище, і лише тоді канал, за яким головний
     // потік бачить, що все відпущено.
@@ -277,15 +369,13 @@ struct Worker {
     checked: Option<Checked>,
     vault: Vault<LinuxHost>,
     keys: Arena,
-    /// Простір акаунта і показане з нього.
-    chats: Option<(u32, Book)>,
-    /// Номер останньої синхронізації. Не повторюється, поки живе ядро: зміни попереднього
-    /// профілю не мусять потрапити в наступний.
+    seats: Seats,
+    tenants: Vec<Tenant>,
+    /// Чиї щілини лишились після блокування і простір кожного.
+    slits: Vec<(Seat, u32)>,
+    /// Номер останньої синхронізації — спільний для всіх акаунтів. Не повторюється, поки живе ядро:
+    /// зміни одного не мусять потрапити в іншого, а попереднього профілю — в наступний.
     epoch: u32,
-    /// Скільки разів поспіль зміни не записались.
-    failures: u32,
-    /// Коли дивитись, чи не минув строк якогось повідомлення.
-    expires: Option<Instant>,
     /// Коли стирати ключі видалених секретних повідомлень.
     burns: Option<Instant>,
     /// Коли це робили востаннє.
@@ -294,12 +384,10 @@ struct Worker {
     refusals: u32,
     /// Що про ключі секретних чатів уже знає головний потік.
     told_keys: SecretKeys,
-    /// Чи шукати файли, чиїх повідомлень уже немає.
-    sweep: bool,
-    /// Чи лишились видалені файли, на місці яких ще не шум.
-    erase: bool,
-    /// Чи дивитись, що забраних файлів не більше за межу, і сама вона.
-    trim: bool,
+    /// Що прибрати у своїй базі й у базі резервного профілю.
+    own: Chores,
+    reserve: Chores,
+    /// Скільки місця можуть займати забрані файли в кожній із них.
     limit: CacheLimit,
     reports: Outbox<Report>,
 }
@@ -307,7 +395,7 @@ struct Worker {
 impl Worker {
     fn run(mut self, inbox: &mpsc::Receiver<Task>) {
         loop {
-            if self.sweep || self.trim || self.erase || self.shelves.awaits_room() {
+            if self.is_untidy() {
                 match inbox.try_recv() {
                     Ok(task) => self.obey(task),
                     // Потроху й лише без діла: шум на місці великого файла — це секунди, а
@@ -317,7 +405,8 @@ impl Worker {
                 }
                 continue;
             }
-            let next = [self.expires, self.burns].into_iter().flatten().min();
+            let expires = self.tenants.iter().map(|tenant| tenant.expires);
+            let next = expires.chain([self.burns]).flatten().min();
             let task = match next {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
@@ -326,8 +415,9 @@ impl Worker {
             match task {
                 Ok(task) => self.obey(task),
                 Err(RecvTimeoutError::Timeout) => {
-                    if past(self.expires) {
-                        let report = self.expire();
+                    let due = self.tenants.iter().filter(|tenant| past(tenant.expires));
+                    for seat in due.map(|tenant| tenant.seat).collect::<Vec<_>>() {
+                        let report = self.expire(seat);
                         self.report(report);
                         self.plan_burn();
                     }
@@ -394,31 +484,65 @@ impl Worker {
         }
     }
 
+    fn is_untidy(&self) -> bool {
+        self.own.any() || self.reserve.any() || self.shelves.awaits_room().is_some()
+    }
+
+    const fn chores(&mut self, reserve: bool) -> &mut Chores {
+        if reserve {
+            &mut self.reserve
+        } else {
+            &mut self.own
+        }
+    }
+
     /// Один крок прибирання. Не вдалось — спробує наступне.
     fn tidy(&mut self) {
-        let sweep = std::mem::take(&mut self.sweep);
-        let erase = std::mem::take(&mut self.erase);
-        let Some(profile) = self.profile.as_mut() else {
+        if self.profile.is_none() {
+            (self.own, self.reserve) = (Chores::default(), Chores::default());
             return self.shelves.forget();
-        };
-        if self.shelves.awaits_room() {
-            // Решта — після того, хто чекає.
-            (self.sweep, self.erase) = (sweep, erase);
-            let done = self.shelves.make_room(profile);
-            return self.report(done.map(|(job, done)| Report::File(job, done)));
         }
-        let Ok((db, _)) = profile.parts() else {
-            return;
-        };
-        if sweep {
-            let _ = db.delete_lost_files();
-            self.erase = true;
-        } else if self.trim {
-            self.trim = db.trim_files(self.limit.bytes()).unwrap_or(false);
-            self.erase = true;
-        } else {
-            self.erase = db.erase_step().is_ok_and(|pages| pages > 0);
+        // Решта — після того, хто чекає.
+        if let Some(job) = self.shelves.awaits_room() {
+            let reserve = self.tenant(job.0).is_some_and(|tenant| tenant.reserve);
+            let rooms = self.profile.as_mut().and_then(|p| accounts(p, reserve));
+            let done = rooms.and_then(|mut rooms| self.shelves.make_room(&mut rooms, job));
+            return self.report(done.map(|done| Report::File(job, done)));
         }
+        let reserve = !self.own.any();
+        let Chores { sweep, trim, .. } = std::mem::take(self.chores(reserve));
+        let limit = self.limit.bytes();
+        let rooms = self.profile.as_mut().and_then(|p| accounts(p, reserve));
+        let left = rooms.map(|mut rooms| {
+            let Ok((db, _)) = rooms.parts() else {
+                return Chores::default();
+            };
+            let mut left = Chores {
+                sweep: false,
+                erase: true,
+                trim,
+            };
+            if sweep {
+                let _ = db.delete_lost_files();
+            } else if trim {
+                left.trim = db.trim_files(limit).unwrap_or(false);
+            } else {
+                left.erase = db.erase_step().is_ok_and(|pages| pages > 0);
+            }
+            left
+        });
+        *self.chores(reserve) = left.unwrap_or_default();
+    }
+
+    fn tenant(&self, seat: Seat) -> Option<&Tenant> {
+        self.tenants.iter().find(|tenant| tenant.seat == seat)
+    }
+
+    /// Акаунт на місці `seat` разом із базою, де він живе.
+    fn at(&mut self, seat: Seat) -> Option<(Accounts<'_, FileDevice>, &mut Tenant)> {
+        let tenant = self.tenants.iter_mut().find(|tenant| tenant.seat == seat)?;
+        let rooms = accounts(self.profile.as_mut()?, tenant.reserve)?;
+        Some((rooms, tenant))
     }
 
     #[inline(never)]
@@ -440,9 +564,17 @@ impl Worker {
             },
             Task::Open => self.open(),
             Task::Close(online) => self.close(online),
-            Task::Letters(letters) => Report::Letters(self.vault.put_letters(&letters).is_ok()),
-            Task::ShutSlit => {
-                self.vault.close_slit();
+            Task::Letters(seat, letters) => {
+                let slit = self.slits.iter().find(|(own, _)| *own == seat);
+                let kept =
+                    slit.is_some_and(|(_, space)| self.vault.put_letters(*space, &letters).is_ok());
+                Report::Letters(seat, kept)
+            }
+            Task::ShutSlit(whose) => {
+                let gone = |(seat, _): &mut (Seat, u32)| whose.is_none_or(|own| own == *seat);
+                for (_, space) in self.slits.extract_if(.., gone) {
+                    self.vault.close_slit(space);
+                }
                 return None;
             }
             Task::Abandon => {
@@ -457,47 +589,52 @@ impl Worker {
                 Err(_) => Report::NotErased,
             },
             Task::IsDead => Report::Dead(self.vault.is_dead()),
-            Task::SaveAccount(new) => {
-                let profile = self.profile.as_mut();
-                let space = profile.and_then(|profile| account::save(profile, &new));
-                Report::AccountSaved(space.map(|space| Saved {
-                    space,
-                    name: new.name,
-                    follow: self.begin(space),
-                }))
-            }
-            Task::RemoveAccount(space) => {
-                self.forget_chats();
-                let profile = self.profile.as_mut()?;
-                account::remove(profile, space);
-                // І те, що саме забирали чи копіювали (`AUDIT.md` S72).
-                if let Ok((db, _)) = profile.parts() {
-                    let _ = db.delete_unfinished();
-                }
-                self.sweep = true;
+            Task::SaveAccount {
+                seat,
+                reserve,
+                account,
+            } => Report::AccountSaved(seat, self.save(seat, reserve, &account)),
+            Task::RemoveAccount(seat) => {
+                let place = self.tenants.iter().position(|tenant| tenant.seat == seat)?;
+                let Tenant { reserve, space, .. } = self.tenants.remove(place);
+                let mut rooms = accounts(self.profile.as_mut()?, reserve)?;
+                self.shelves.abandon(&mut rooms, seat);
+                account::remove(rooms, space);
+                self.chores(reserve).sweep = true;
                 return None;
             }
-            Task::SaveLine(space, dc, key) => {
-                account::save_line(self.profile.as_mut()?, space, dc, &key);
+            Task::Rename {
+                seat,
+                name,
+                premium,
+            } => {
+                let (rooms, tenant) = self.at(seat)?;
+                account::rename(rooms, tenant.space, &name, premium);
+                return None;
+            }
+            Task::Active(seat) => {
+                let space = self.tenant(seat).filter(|own| !own.reserve)?.space;
+                account::active::put(self.profile.as_mut()?, space);
+                return None;
+            }
+            Task::SaveLine(seat, dc, key) => {
+                let (rooms, tenant) = self.at(seat)?;
+                account::save_line(rooms, tenant.space, dc, &key);
                 return None;
             }
             Task::File(job, shelf) => Report::File(job, self.file(job, *shelf)?),
             // Відповідь — завжди, як і на `SetLock`.
-            Task::Chat(ask) => Report::Chat {
-                to: Whom::Asked,
-                epoch: self.epoch,
-                answer: self.ask(*ask),
-            },
-            Task::Apply(batch) => self.apply(&batch),
-            Task::Told(told) => {
-                let (_, book) = self.chats.as_mut()?;
-                Report::Chat {
-                    to: Whom::Nobody,
-                    epoch: self.epoch,
-                    answer: book.told(told),
-                }
+            Task::Chat(seat, ask) => {
+                let answer = self.ask(seat, *ask);
+                self.answered(seat, Whom::Asked, answer)
             }
-            Task::Restart => self.restart()?,
+            Task::Apply(seat, batch) => self.apply(seat, &batch),
+            Task::Told(seat, told) => {
+                let (_, tenant) = self.at(seat)?;
+                let answer = tenant.book.told(told);
+                self.answered(seat, Whom::Nobody, answer)
+            }
+            Task::Restart(seat) => self.restart(seat)?,
             // Відповідь — завжди: без неї головний потік не візьме від UI наступного завдання.
             Task::SetLock(settings) => {
                 let saved = self.profile.as_mut().is_some_and(|profile| {
@@ -508,6 +645,21 @@ impl Worker {
             Task::SetDirect(on) => {
                 let saved = self.profile.as_mut().and_then(|p| direct::put(p, on));
                 Report::Direct(saved.map(|()| on))
+            }
+            // Відповідь — завжди, як і на `SetLock`.
+            Task::Guard(deed) => Report::Guarded(match self.profile.as_mut() {
+                Some(profile) => deed.perform(&mut self.vault, profile),
+                None => Err(Failed::closed()),
+            }),
+            Task::SetEraseAfter(after) => {
+                if let Some(profile) = &self.profile {
+                    let _ = self.vault.set_erase_after(profile, after, None);
+                }
+                Report::ErasesAfter(self.vault.erase_after())
+            }
+            Task::RemindLater => {
+                guard::remind_later(self.profile.as_mut()?);
+                return None;
             }
             Task::Cache { limit, clear } => self.cache(limit, clear),
             Task::SetTheme(theme) => {
@@ -537,25 +689,31 @@ impl Worker {
         })
     }
 
+    /// Акаунтів у базі може бути кілька, і межа в них спільна; у бази резервного — така сама своя.
     fn cache(&mut self, limit: Option<CacheLimit>, clear: bool) -> Report {
-        let mut used = 0;
-        if let Some(profile) = self.profile.as_mut() {
-            if let Some(limit) = limit
-                && cache::put(profile, limit).is_some()
-            {
-                self.limit = limit;
-                self.trim = true;
-            }
-            if let Ok((db, _)) = profile.parts() {
-                if clear && db.forget_files().is_ok() {
-                    self.erase = true;
-                }
-                used = db.files_size().unwrap_or(0);
-            }
+        if let (Some(profile), Some(limit)) = (self.profile.as_mut(), limit)
+            && cache::put(profile, limit).is_some()
+        {
+            self.limit = limit;
+            (self.own.trim, self.reserve.trim) = (true, true);
         }
-        // Зайве за новою межею піде потроху, а людина бачить, скільки лишиться.
+        let mut all = 0_u64;
+        for reserve in [false, true] {
+            let rooms = self.profile.as_mut().and_then(|p| accounts(p, reserve));
+            let Some(mut rooms) = rooms else {
+                continue;
+            };
+            let Ok((db, _)) = rooms.parts() else {
+                continue;
+            };
+            let cleared = clear && db.forget_files().is_ok();
+            let used = db.files_size().unwrap_or(0);
+            self.chores(reserve).erase |= cleared;
+            // Зайве за новою межею піде потроху, а людина бачить, скільки лишиться.
+            all = all.saturating_add(used.min(self.limit.bytes()));
+        }
         Report::Cache {
-            used: used.min(self.limit.bytes()),
+            used: all,
             limit: self.limit,
         }
     }
@@ -606,13 +764,23 @@ impl Worker {
         let file = self.vault.host().dir().open_container().ok().flatten();
         let overwrite = file.and_then(|file| DataDir::container_overwrite(&file).ok());
         let profile = self.profile.insert(profile);
-        let account = account::load(profile, &self.keys);
+        let mut found: Vec<_> = account::load(profile.accounts(), &self.keys)
+            .into_iter()
+            .map(|(space, account)| (false, space, account))
+            .collect();
+        let active = account::active::get(profile);
+        if let Some(reserve) = profile.reserve_accounts() {
+            let there = account::load(reserve, &self.keys).into_iter();
+            found.extend(there.map(|(space, account)| (true, space, account)));
+        }
         let mut welcome = Welcome {
             settings: profile.lock_settings().unwrap_or(LockSettings::DOUBT),
             failed_before,
             erase_after_lost: self.vault.erase_after_lost(),
-            account,
-            follow: None,
+            erase_after: self.vault.erase_after(),
+            reminds: guard::reminds(profile),
+            accounts: Vec::new(),
+            active: None,
             keeps_old: overwrite != Some(Overwrite::InPlace),
             secret_keys: profile.secret_keys(),
             secrets_lost: profile.secrets_lost(),
@@ -625,33 +793,93 @@ impl Worker {
             note: note::get(profile),
         };
         self.limit = cache::get(profile);
-        self.trim = true;
+        (self.own.trim, self.reserve.trim) = (true, true);
         self.told_keys = welcome.secret_keys;
         self.refusals = 0;
         // І без акаунта: вихід із нього міг обірватись до стирання (`AUDIT.md` S72).
-        self.sweep = true;
+        (self.own.sweep, self.reserve.sweep) = (true, true);
         // Недороблене до попереднього блокування.
         self.burns = Some(Instant::now());
-        let space = welcome.account.as_ref().map(|(space, _)| *space);
-        welcome.follow = space.and_then(|space| self.begin(space));
+        for (reserve, space, account) in found {
+            let seat = self.seats.next();
+            if !reserve && active == Some(space) {
+                welcome.active = Some(seat);
+            }
+            let follow = self.begin(seat, reserve, space, &account);
+            welcome.accounts.push(Resident {
+                seat,
+                reserve,
+                account,
+                unread: self.count_unread(seat).unwrap_or(0),
+                follow,
+            });
+        }
         Report::Opened(welcome)
     }
 
-    /// Чати акаунта з простором `space` — від збереженого.
-    fn begin(&mut self, space: u32) -> Option<Follow> {
+    /// Записує акаунт, у який щойно ввійшли.
+    fn save(&mut self, seat: Seat, reserve: bool, account: &Account) -> Saved {
+        let who = (account.dc.test, account.user_id);
+        if self.tenants.iter().any(|tenant| tenant.who == who) {
+            return Saved::Same;
+        }
+        let rooms = self.profile.as_mut().and_then(|p| accounts(p, reserve));
+        let Some(space) = rooms.and_then(|rooms| account::save(rooms, account)) else {
+            return Saved::Failed;
+        };
+        let follow = self.begin(seat, reserve, space, account);
+        Saved::Done(account.name.clone(), Box::new(follow))
+    }
+
+    /// Чати акаунта — від збереженого.
+    fn begin(
+        &mut self,
+        seat: Seat,
+        reserve: bool,
+        space: u32,
+        account: &Account,
+    ) -> Option<Follow> {
+        self.tenants.push(Tenant {
+            seat,
+            reserve,
+            space,
+            who: (account.dc.test, account.user_id),
+            book: Book::new(self.keys.clone()),
+            epoch: 0,
+            failures: 0,
+            expires: Some(Instant::now()),
+        });
+        let (mut rooms, _) = self.at(seat)?;
         // Одноразове жило лише в пам'яті попереднього розблокування.
-        let _ = self.profile.as_mut()?.chats(space).fail_lost();
-        self.chats = Some((space, Book::new(self.keys.clone())));
-        self.read_inbox();
-        self.expires = Some(Instant::now());
-        self.follow(Duration::ZERO)
+        let _ = rooms.chats(space).fail_lost();
+        self.read_inbox(seat);
+        self.follow(seat, Duration::ZERO)
+    }
+
+    fn count_unread(&mut self, seat: Seat) -> Option<u32> {
+        let (mut rooms, tenant) = self.at(seat)?;
+        rooms.chats(tenant.space).count_unread().ok()
+    }
+
+    fn answered(&mut self, seat: Seat, to: Whom, answer: Answer) -> Report {
+        let unread = answer.list.then(|| self.count_unread(seat)).flatten();
+        Report::Chat {
+            seat,
+            to,
+            epoch: self.tenant(seat).map_or(0, |tenant| tenant.epoch),
+            answer,
+            unread,
+        }
     }
 
     /// Листи, що прийшли, поки профіль було заблоковано: у базу, а тоді — геть зі скриньки. Не
     /// вдалось — лишаються: на сервері їх уже немає, а запрошення чи згоди вдруге ніхто не пришле.
     /// Нові ляжуть за ними, а прочитане двічі протокол відкине сам.
-    fn read_inbox(&mut self) {
-        let Some((profile, (space, book))) = self.profile.as_mut().zip(self.chats.as_mut()) else {
+    fn read_inbox(&mut self, seat: Seat) {
+        // Резервного після блокування на зв'язку немає, тож і скриньки в нього немає.
+        let tenant = self.tenants.iter_mut().find(|own| own.seat == seat);
+        let tenant = tenant.filter(|own| !own.reserve);
+        let Some((profile, Tenant { space, book, .. })) = self.profile.as_mut().zip(tenant) else {
             return;
         };
         // Немає місця чи кільця — немає й скриньки: нові листи чекатимуть на сервері, а ті, що вже в
@@ -679,62 +907,62 @@ impl Worker {
         let _ = profile.empty_inbox(*space, used, &mut OsEntropy);
     }
 
-    fn follow(&mut self, pause: Duration) -> Option<Follow> {
-        let (space, book) = self.chats.as_mut()?;
-        let mut chats = self.profile.as_mut()?.chats(*space);
+    fn follow(&mut self, seat: Seat, pause: Duration) -> Option<Follow> {
+        let epoch = self.epoch.wrapping_add(1);
+        let (mut rooms, tenant) = self.at(seat)?;
+        let mut chats = rooms.chats(tenant.space);
         let mut snapshot = chats.snapshot().ok()?;
         // Секретному чату «прочитано» кажуть часом, а не номером.
         let secret = |(chat, _): &mut (i64, i32)| is_secret(*chat);
         let reads: Vec<_> = snapshot.reads.extract_if(.., secret).collect();
-        let works = book.unanswered(&mut chats, &reads, now());
-        self.epoch = self.epoch.wrapping_add(1);
+        let works = tenant.book.unanswered(&mut chats, &reads, now());
+        tenant.epoch = epoch;
+        self.epoch = epoch;
         Some(Follow {
-            epoch: self.epoch,
+            epoch,
             snapshot,
             works,
             pause,
         })
     }
 
-    fn restart(&mut self) -> Option<Report> {
+    fn restart(&mut self, seat: Seat) -> Option<Report> {
         // Не вдалось на початку — може вдатись тепер.
-        self.read_inbox();
-        let doubled = RETRY.saturating_mul(1 << self.failures.min(7));
-        let pause = (self.failures > 0).then_some(doubled);
-        self.follow(pause.unwrap_or_default()).map(Report::Follow)
+        self.read_inbox(seat);
+        let failures = self.tenant(seat)?.failures;
+        let doubled = RETRY.saturating_mul(1 << failures.min(7));
+        let pause = (failures > 0).then_some(doubled);
+        let follow = self.follow(seat, pause.unwrap_or_default());
+        follow.map(|follow| Report::Follow(seat, follow))
     }
 
     fn forget_chats(&mut self) {
         self.shelves.forget();
-        self.sweep = false;
-        self.trim = false;
-        self.erase = false;
-        self.chats = None;
-        self.expires = None;
-        self.failures = 0;
+        (self.own, self.reserve) = (Chores::default(), Chores::default());
+        self.tenants.clear();
     }
 
-    fn ask(&mut self, ask: Ask) -> Answer {
+    fn ask(&mut self, seat: Seat, ask: Ask) -> Answer {
         let (chat, edit) = (ask.chat(), ask.edit());
         let reads = matches!(ask, Ask::Read { .. });
-        let done = self.profile.as_mut().zip(self.chats.as_mut());
-        let done = done.map(|(profile, (space, book))| {
+        let done = self.at(seat).map(|(mut rooms, tenant)| {
             let mut random = [0; 8];
             OsEntropy.fill(&mut random).map_err(StoreError::from)?;
             let mark = Mark {
                 now: now(),
                 random: i64::from_le_bytes(random),
             };
-            book.ask(&mut profile.chats(*space), ask, mark)
+            let answer = tenant.book.ask(&mut rooms.chats(tenant.space), ask, mark)?;
+            if reads {
+                // Прочитане з таймером почало відлік: зв'язку, який би про це нагадав, може не
+                // бути.
+                tenant.expires = Some(Instant::now());
+            }
+            Ok::<_, StoreError>((tenant.reserve, answer))
         });
         match (done, chat) {
-            (Some(Ok(answer)), _) => {
-                if reads {
-                    // Прочитане з таймером почало відлік: зв'язку, який би про це нагадав, може не
-                    // бути.
-                    self.expires = Some(Instant::now());
-                }
-                self.sweep |= answer.litter;
+            (Some(Ok((reserve, answer))), _) => {
+                self.chores(reserve).sweep |= answer.litter;
                 answer
             }
             (Some(Err(_)), Some(chat)) => Answer::failed(chat, edit),
@@ -742,47 +970,54 @@ impl Worker {
         }
     }
 
-    fn file(&mut self, job: u32, shelf: Shelf) -> Option<Shelved> {
-        let Some((profile, (space, _))) = self.profile.as_mut().zip(self.chats.as_ref()) else {
+    fn file(&mut self, job: Job, shelf: Shelf) -> Option<Shelved> {
+        let (seat, _) = job;
+        let place = self.tenant(seat).map(|own| (own.reserve, own.space));
+        let rooms = place.and_then(|(reserve, space)| {
+            Some((reserve, space, accounts(self.profile.as_mut()?, reserve)?))
+        });
+        let Some((reserve, space, mut rooms)) = rooms else {
             return Some(Shelved::Failed(FileTrouble::Gone));
         };
         match shelf {
             Shelf::Send(envelope, letters) => {
                 // Усі до одного, хай навіть котрийсь не вдався: недописане інакше лишилось би.
                 let done = letters.into_iter().map(|(number, letter)| {
-                    let media = self.shelves.finish(profile, number)?;
+                    let media = self.shelves.finish(&mut rooms, (seat, number))?;
                     Ok((letter, Cargo::Stored(media)))
                 });
                 let done: Vec<Result<_, Fault>> = done.collect();
                 match done.into_iter().collect() {
-                    Ok(files) => Some(self.post(*envelope, files)),
+                    Ok(files) => Some(self.post(seat, *envelope, files)),
                     Err(Fault(why)) => {
-                        self.sweep = true;
+                        self.chores(reserve).sweep = true;
                         Some(Shelved::Failed(why))
                     }
                 }
             }
             Shelf::SendOnce(envelope, letter, bytes) => {
-                Some(self.post(*envelope, vec![(letter, Cargo::Once(bytes))]))
+                Some(self.post(seat, *envelope, vec![(letter, Cargo::Once(bytes))]))
             }
-            Shelf::Opened { chat, id } => Some(self.opened(chat, id)),
+            Shelf::Opened { chat, id } => Some(self.opened(seat, chat, id)),
             shelf => {
-                let done = self.shelves.perform(profile, *space, job, shelf, now());
+                let done = self.shelves.perform(&mut rooms, space, job, shelf, now());
                 // Кинуте чи обірване вже видалене, лишилось стерти.
-                self.erase |= matches!(done, None | Some(Shelved::Failed(_)));
-                self.trim |= matches!(done, Some(Shelved::Kept(_)));
+                let chores = self.chores(reserve);
+                chores.erase |= matches!(done, None | Some(Shelved::Failed(_)));
+                chores.trim |= matches!(done, Some(Shelved::Kept(_)));
                 done
             }
         }
     }
 
     /// Ставить у чергу повідомлення з файлами.
-    fn post(&mut self, envelope: Envelope, files: Vec<(Letter, Cargo)>) -> Shelved {
+    fn post(&mut self, seat: Seat, envelope: Envelope, files: Vec<(Letter, Cargo)>) -> Shelved {
+        let reserve = self.tenant(seat).is_some_and(|tenant| tenant.reserve);
         let mut parcels = Vec::with_capacity(files.len());
         for (letter, cargo) in files {
             let mut random = [0; 8];
             if OsEntropy.fill(&mut random).is_err() {
-                self.sweep = true;
+                self.chores(reserve).sweep = true;
                 return Shelved::Failed(FileTrouble::Failed);
             }
             parcels.push(Parcel {
@@ -791,102 +1026,99 @@ impl Worker {
                 random: i64::from_le_bytes(random),
             });
         }
-        let answer = self.ask(Ask::Post { envelope, parcels });
+        let answer = self.ask(seat, Ask::Post { envelope, parcels });
         if let Some(why) = answer.trouble() {
             // На файл ніхто не посилається.
-            self.sweep = true;
+            let reserve = self.tenant(seat).is_some_and(|tenant| tenant.reserve);
+            self.chores(reserve).sweep = true;
             return Shelved::Failed(why);
         }
-        self.tell(answer);
+        self.tell(seat, answer);
         Shelved::Sent
     }
 
     /// Записує, що одноразове бачили. Не записалось — і показувати не можна: після розблокування
     /// воно відкрилось би вдруге (`AUDIT.md` S74).
-    fn opened(&mut self, chat: i64, id: i64) -> Shelved {
-        let answer = self.ask(Ask::Opened { chat, id });
+    fn opened(&mut self, seat: Seat, chat: i64, id: i64) -> Shelved {
+        let answer = self.ask(seat, Ask::Opened { chat, id });
         if answer.works.is_empty() {
             return Shelved::Failed(FileTrouble::Failed);
         }
-        self.tell(answer);
+        self.tell(seat, answer);
         Shelved::Ready
     }
 
-    fn tell(&self, answer: Answer) {
-        self.reports.send(Report::Chat {
-            to: Whom::Nobody,
-            epoch: self.epoch,
-            answer,
-        });
+    fn tell(&mut self, seat: Seat, answer: Answer) {
+        let report = self.answered(seat, Whom::Nobody, answer);
+        self.reports.send(report);
     }
 
     /// Не записалось — ні стану, ні змін: наступна синхронізація спитає про них знову.
-    fn apply(&mut self, batch: &Batch) -> Report {
-        let nothing = |epoch| Report::Chat {
-            to: Whom::Applied,
-            epoch,
-            answer: Answer::default(),
+    fn apply(&mut self, seat: Seat, batch: &Batch) -> Report {
+        // Відповідь — завжди: без неї головний потік не дав би цьому акаунту наступних змін.
+        let place = self.at(seat).filter(|(_, own)| own.epoch == batch.epoch);
+        let Some((mut rooms, tenant)) = place else {
+            return self.answered(seat, Whom::Applied, Answer::default());
         };
-        let current = batch.epoch == self.epoch;
-        let place = self.profile.as_mut().zip(self.chats.as_mut());
-        let Some((profile, (space, book))) = place.filter(|_| current) else {
-            return nothing(self.epoch);
+        let mut chats = rooms.chats(tenant.space);
+        let Ok(answer) = tenant.book.apply(&mut chats, &batch.changes, now()) else {
+            tenant.failures = tenant.failures.saturating_add(1);
+            let again = self.restart(seat);
+            return again.unwrap_or_else(|| self.answered(seat, Whom::Applied, Answer::default()));
         };
-        let done = book.apply(&mut profile.chats(*space), &batch.changes, now());
-        let Ok(answer) = done else {
-            self.failures = self.failures.saturating_add(1);
-            return self.restart().unwrap_or_else(|| nothing(self.epoch));
-        };
-        self.failures = 0;
-        self.sweep |= answer.litter;
+        tenant.failures = 0;
         // Нове повідомлення могло мати строк, ближчий за решту.
-        self.expires = Some(Instant::now());
-        Report::Chat {
-            to: Whom::Applied,
-            epoch: self.epoch,
-            answer,
-        }
+        tenant.expires = Some(Instant::now());
+        let reserve = tenant.reserve;
+        self.chores(reserve).sweep |= answer.litter;
+        self.answered(seat, Whom::Applied, answer)
     }
 
-    fn expire(&mut self) -> Option<Report> {
-        self.expires = None;
-        let profile = self.profile.as_mut()?;
-        let (space, book) = self.chats.as_mut()?;
+    fn expire(&mut self, seat: Seat) -> Option<Report> {
+        let (mut rooms, tenant) = self.at(seat)?;
         let now = now();
-        let done = book.expire(&mut profile.chats(*space), now);
+        let done = tenant.book.expire(&mut rooms.chats(tenant.space), now);
         // Не вдалось — спробуємо за хвилину: повідомлення, чий строк минув, мусить зникнути.
         let next = match &done {
             Ok((_, next)) => next.map(|at| at.saturating_sub(now)),
             Err(_) => Some(i32::MAX),
         };
         let wait = next.map(|s| Duration::from_secs(u64::try_from(s).unwrap_or(0)).min(EXPIRY));
-        self.expires = wait.and_then(|wait| Instant::now().checked_add(wait));
+        tenant.expires = wait.and_then(|wait| Instant::now().checked_add(wait));
+        let reserve = tenant.reserve;
         let (answer, _) = done.ok()?;
-        self.sweep |= answer.litter;
-        Some(Report::Chat {
-            to: Whom::Nobody,
-            epoch: self.epoch,
-            answer,
-        })
+        self.chores(reserve).sweep |= answer.litter;
+        Some(self.answered(seat, Whom::Nobody, answer))
     }
 
     fn close(&mut self, online: bool) -> Report {
-        let space = self.chats.as_ref().map(|(space, _)| *space);
+        // Дію, яку він спиняв, уже кинуто, а наступний профіль працює без нього.
+        self.vault.halt().set(false);
+        // Резервного після блокування на зв'язку немає.
+        let own = self
+            .tenants
+            .iter()
+            .filter(|tenant| online && !tenant.reserve);
+        let own: Vec<_> = own.map(|tenant| (tenant.seat, tenant.space)).collect();
         self.forget_chats();
         let Some(mut profile) = self.profile.take() else {
-            return Report::Closed(None);
+            return Report::Closed(Vec::new());
         };
-        let space = space.filter(|_| online);
         // До першої синхронізації листів ще не було, і рахувати їх нема від чого.
-        let place = space.and_then(|space| profile.chats(space).sync_state().ok().flatten());
-        let slit = space.filter(|_| place.is_some());
-        match self
-            .vault
-            .lock(profile, slit.map(|space| (space, &self.keys)))
-        {
+        let places = own.into_iter().filter_map(|(seat, space)| {
+            let state = profile.chats(space).sync_state().ok().flatten()?;
+            Some((seat, space, (state.qts, state.date)))
+        });
+        let mut places: Vec<_> = places.collect();
+        let spaces: Vec<_> = places.iter().map(|(_, space, _)| *space).collect();
+        match self.vault.lock(profile, &spaces, &self.keys) {
             Ok(()) => {
-                let place = place.filter(|_| self.vault.has_slit());
-                Report::Closed(place.map(|state| (state.qts, state.date)))
+                places.retain(|(_, space, _)| self.vault.has_slit(*space));
+                self.slits = places
+                    .iter()
+                    .map(|(seat, space, _)| (*seat, *space))
+                    .collect();
+                Report::Closed(places.into_iter().map(|(seat, _, at)| (seat, at)).collect())
             }
             Err(e) => match e.still_open {
                 Some(profile) => {
@@ -894,7 +1126,7 @@ impl Worker {
                     Report::StillOpen
                 }
                 // Ключів уже немає, а незлитий журнал доробить наступне відкриття.
-                None => Report::Closed(None),
+                None => Report::Closed(Vec::new()),
             },
         }
     }
