@@ -59,7 +59,8 @@ class MessageField extends StatefulWidget {
 
   final MessageController controller;
 
-  /// Видно завжди: кому пишеш.
+  /// Кому пишеш. Зразок каже лише «Написати повідомлення», а тут адресат обов'язковий: дизайн його
+  /// не ховає (ARCHITECTURE.md §9.2).
   final String label;
 
   /// Символів UTF-16, як їх рахує сервер.
@@ -181,7 +182,9 @@ class _MessageFieldState extends State<MessageField> {
         onSubmitted: _onEnter,
         decoration: InputDecoration(
           isDense: true,
-          contentPadding: const EdgeInsets.symmetric(vertical: 14),
+          // Ущільнення теми підсунуло б текст униз.
+          visualDensity: VisualDensity.standard,
+          contentPadding: const EdgeInsets.symmetric(vertical: 12),
           hintText: widget.label,
           hintMaxLines: 1,
           hintStyle: look.text(TextRole.composer, ColorRole.placeholderFg),
@@ -196,10 +199,14 @@ class _MessageFieldState extends State<MessageField> {
     );
     return ConstrainedBox(
       constraints: BoxConstraints(
+        minHeight: look.metric(Metric.composerMinHeight),
         maxHeight: look.metric(Metric.composerMaxHeight),
       ),
-      // Підказка зникає з першою літерою, а кому пишуть, зчитувач екрана мусить казати й далі.
-      child: Semantics(label: length == 0 ? null : widget.label, child: field),
+      // Один рядок — посередині, хоч би який шрифт і розмір задав дизайн.
+      child: Align(
+        heightFactor: 1,
+        child: Semantics(label: widget.label, child: field),
+      ),
     );
   }
 }

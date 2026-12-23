@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../design/generated.dart';
+import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
 import 'look_view.dart';
@@ -109,16 +110,12 @@ class AccountView extends StatelessWidget {
         const Divider(),
         OutlinedButton.icon(
           onPressed: session.onLock,
-          icon: const Icon(Icons.lock_outline),
+          icon: const AppIconView(AppIcon.lock),
           label: Text(l10n.sessionLock),
         ),
         OutlinedButton.icon(
           onPressed: scene.onSecurity,
-          icon: Icon(
-            scene.warnings == 0
-                ? Icons.shield_outlined
-                : Icons.gpp_maybe_outlined,
-          ),
+          icon: const AppIconView(AppIcon.twoStep),
           label: Text(l10n.securityOpen(scene.warnings)),
         ),
         if (!main)

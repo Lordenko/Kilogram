@@ -5,6 +5,8 @@ import '../chats/pictures.dart';
 import '../content/file.dart';
 import '../content/photo.dart';
 import '../core/core_client.dart';
+import '../design/generated.dart';
+import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/window_layer.dart';
 
@@ -59,7 +61,7 @@ class PhotoView extends StatelessWidget {
                   ? CircularProgressIndicator(semanticsLabel: l10n.photoLoading)
                   : FilledButton.tonalIcon(
                       onPressed: () => pictures.retry(id),
-                      icon: const Icon(Icons.refresh),
+                      icon: const AppIconView(AppIcon.restart),
                       label: Text(l10n.photoRetry),
                     ),
             ),

@@ -74,6 +74,25 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('one line stands in the middle, more lines grow to a limit', (
+    WidgetTester tester,
+  ) async {
+    await show(tester, maxLength: 4096);
+    final Finder field = find.byType(MessageField);
+    final Finder text = find.byType(EditableText);
+    expect(tester.getSize(field).height, 46);
+    expect(
+      tester.getCenter(text).dy,
+      closeTo(tester.getCenter(field).dy, 0.51),
+    );
+    controller.text = 'x\n' * 3;
+    await tester.pump();
+    expect(tester.getSize(field).height, greaterThan(70));
+    controller.text = 'x\n' * 60;
+    await tester.pump();
+    expect(tester.getSize(field).height, 224);
+  });
+
   testWidgets('enter sends, shift and enter starts a new line', (
     WidgetTester tester,
   ) async {

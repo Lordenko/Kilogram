@@ -657,9 +657,15 @@ void main() {
         tester,
         _history(HistoryPart.opened, _range(1, 5), start: true, end: true),
       );
+      final SemanticsHandle handle = tester.ensureSemantics();
+      Finder label() =>
+          find.bySemanticsLabel(RegExp(RegExp.escape(_l10n.composerTo('Оля'))));
       expect(find.text(_l10n.composerTo('Оля')), findsOneWidget);
+      expect(label(), findsOneWidget);
+      // Підказка зникає з першою літерою, а зчитувач екрана мусить казати й далі.
       await type(tester, 'hello');
-      expect(find.text(_l10n.composerTo('Оля')), findsOneWidget);
+      expect(label(), findsOneWidget);
+      handle.dispose();
       core.take();
       await _enter(tester);
       expect(core.take(), <String>['send 0 hello']);

@@ -8,7 +8,7 @@ const Map<String, (double, double)> iconSizes = <String, (double, double)>{
   'search': (32, 32),
   'more': (32, 32),
   'call': (32, 32),
-  'video_call': (24, 24),
+  'video_call': (36, 36),
   'down': (52, 52),
   'arrow_right': (24, 24),
   'lock': (24, 24),
