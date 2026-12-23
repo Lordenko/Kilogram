@@ -2,6 +2,7 @@ import 'dart:ui' show FrameTiming;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../accounts/accounts.dart';
 import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
@@ -9,6 +10,7 @@ import '../core/user_activity.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
 import '../widgets/screen_body.dart';
+import 'accounts_view.dart';
 import 'call_view.dart';
 import 'chats_view.dart';
 import 'security_view.dart';
@@ -21,6 +23,8 @@ class SessionView extends StatefulWidget {
     required this.onShown,
     required this.onActive,
     required this.safety,
+    required this.accounts,
+    required this.onSwitch,
     required this.lock,
     required this.warnings,
     required this.onLockPrefs,
@@ -44,6 +48,10 @@ class SessionView extends StatefulWidget {
   final VoidCallback onActive;
 
   final Safety safety;
+  final Accounts accounts;
+
+  /// Показати інший акаунт.
+  final ValueChanged<AccountRow> onSwitch;
   final LockPrefs lock;
   final Set<SecurityWarning> warnings;
 
@@ -78,6 +86,7 @@ class _SessionViewState extends State<SessionView> {
   void initState() {
     super.initState();
     _activity = UserActivity(widget.onActive);
+    widget.accounts.addListener(_onAccounts);
     // Кадр, лише зібраний, ще не видно: процес міг би впасти в драйвері, нічого не показавши.
     // Тому чекаємо звіту про кадр, а він приходить уже після малювання (AUDIT.md S49).
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -95,6 +104,19 @@ class _SessionViewState extends State<SessionView> {
     if (frames.last.frameNumber >= _frame!) {
       _stopWaiting();
       widget.onShown();
+    }
+  }
+
+  Entering _entering = Entering.nobody;
+
+  /// Вхід у резервний акаунт починають з екрана безпеки, а йде він під ним.
+  void _onAccounts() {
+    final Entering entering = widget.accounts.entering;
+    if (entering != _entering) {
+      setState(() {
+        _entering = entering;
+        _security = _security && entering != Entering.reserve;
+      });
     }
   }
 
@@ -117,6 +139,7 @@ class _SessionViewState extends State<SessionView> {
   @override
   void dispose() {
     _stopWaiting();
+    widget.accounts.removeListener(_onAccounts);
     _activity.dispose();
     super.dispose();
   }
@@ -158,6 +181,7 @@ class _SessionViewState extends State<SessionView> {
               key: ObjectKey(chats),
               chats: chats,
               safety: widget.safety,
+              accounts: widget.accounts,
               link: widget.link,
               failedAttempts: widget.screen.failedAttempts,
               warnings: warnings,
@@ -177,6 +201,7 @@ class _SessionViewState extends State<SessionView> {
     return Column(
       children: <Widget>[
         CallBar(calls: widget.calls),
+        AccountNoticeBar(accounts: widget.accounts),
         Expanded(child: screens),
       ],
     );
@@ -194,7 +219,19 @@ class _SessionViewState extends State<SessionView> {
         ErrorNote(l10n.sessionFailedAttempts(widget.screen.failedAttempts)),
       if (widget.chats == null && secretsLost)
         ErrorNote(l10n.warningSecretsLost),
+      if (_entering == Entering.reserve) ...<Widget>[
+        ScreenTitle(l10n.reserveTitle),
+        Text(l10n.reserveEnter, textAlign: TextAlign.center),
+      ],
       widget.telegram,
+      // Однаково в кожному профілі: про інші він не знає, а сказати мусить (інваріант 6).
+      if (widget.chats == null)
+        Text(
+          l10n.accountNewSession,
+          style: Theme.of(context).textTheme.bodySmall,
+          textAlign: TextAlign.center,
+        ),
+      AccountsList(accounts: widget.accounts, onSwitch: widget.onSwitch),
       const Divider(),
       OutlinedButton.icon(
         onPressed: widget.onLock,

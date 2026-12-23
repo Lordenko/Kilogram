@@ -195,7 +195,6 @@ class _GuardFormState extends State<GuardForm> {
         GuardFailure.inUse => l10n.guardFailedInUse,
         GuardFailure.unavailable => l10n.guardFailedUnavailable,
         GuardFailure.duressFirst => l10n.guardFailedDuressFirst,
-        GuardFailure.onCall => l10n.guardFailedOnCall,
         GuardFailure.noSpace => l10n.guardFailedNoSpace,
         GuardFailure.other => l10n.guardFailedOther,
         // Час минув — можна пробувати.
@@ -211,6 +210,7 @@ class _GuardFormState extends State<GuardForm> {
         GuardDeed.duressAdded => l10n.duressAdded,
         GuardDeed.duressRemoved => l10n.duressRemoved,
         GuardDeed.hiddenCreated => l10n.hiddenCreated,
+        GuardDeed.reserveReady => l10n.reserveEnter,
       };
 }
 

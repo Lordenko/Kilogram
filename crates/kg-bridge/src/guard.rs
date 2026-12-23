@@ -1,10 +1,13 @@
 //! Екран безпеки з типів `kg_ipc` у типи Dart.
 
-use kg_ipc::{Device, DeviceRefusal, GuardDone, GuardNews, GuardRefusal, ReserveStage};
+use kg_ipc::{
+    AccountEvent, Accounts, Device, DeviceRefusal, Entering, GuardDone, GuardNews, GuardRefusal,
+};
 
 use crate::api::{
-    DeviceInfo, DeviceRefusedInfo, DeviceRefusedWhy, FromCore, GuardDoneInfo, GuardDoneWhat,
-    GuardRefusedInfo, GuardRefusedWhy, ReserveInfo, ReserveStep, TwoFactorInfo,
+    AccountInfo, AccountNoticeInfo, AccountNoticeWhat, AccountsInfo, DeviceInfo, DeviceRefusedInfo,
+    DeviceRefusedWhy, EnteringWhere, FromCore, GuardDoneInfo, GuardDoneWhat, GuardRefusedInfo,
+    GuardRefusedWhy, ReserveInfo, TwoFactorInfo,
 };
 
 pub(crate) fn show(news: GuardNews, event: &mut FromCore) {
@@ -21,7 +24,15 @@ pub(crate) fn show(news: GuardNews, event: &mut FromCore) {
                 wait_ms,
             });
         }
-        GuardNews::Reserve(stage) => event.reserve = Some(reserve(stage)),
+        GuardNews::Reserve(name) => event.reserve = Some(ReserveInfo { name }),
+        GuardNews::Accounts(all) => event.accounts = Some(accounts(all)),
+        GuardNews::Switched => event.switched = Some(true),
+        GuardNews::Notice { what, name } => {
+            event.account_notice = Some(AccountNoticeInfo {
+                what: notice(what),
+                name,
+            });
+        }
         GuardNews::ErasesAfter(times) => event.erases_after = Some(times),
         GuardNews::Devices(devices) => {
             event.devices = Some(devices.into_iter().map(device).collect());
@@ -44,6 +55,7 @@ const fn done(what: GuardDone) -> GuardDoneWhat {
         GuardDone::DuressAdded => GuardDoneWhat::DuressAdded,
         GuardDone::DuressRemoved => GuardDoneWhat::DuressRemoved,
         GuardDone::HiddenCreated => GuardDoneWhat::HiddenCreated,
+        GuardDone::ReserveReady => GuardDoneWhat::ReserveReady,
     }
 }
 
@@ -57,20 +69,36 @@ const fn refused(why: GuardRefusal) -> GuardRefusedWhy {
         GuardRefusal::InUse => GuardRefusedWhy::InUse,
         GuardRefusal::Unavailable => GuardRefusedWhy::Unavailable,
         GuardRefusal::DuressFirst => GuardRefusedWhy::DuressFirst,
-        GuardRefusal::OnCall => GuardRefusedWhy::OnCall,
         GuardRefusal::NoSpace => GuardRefusedWhy::NoSpace,
         GuardRefusal::Failed => GuardRefusedWhy::Failed,
     }
 }
 
-fn reserve(stage: ReserveStage) -> ReserveInfo {
-    let (step, name) = match stage {
-        ReserveStage::Login => (ReserveStep::Login, String::new()),
-        ReserveStage::Ready { name } => (ReserveStep::Ready, name),
-        ReserveStage::Same => (ReserveStep::Same, String::new()),
-        ReserveStage::Left => (ReserveStep::Left, String::new()),
+fn accounts(all: Accounts) -> AccountsInfo {
+    let row = |row: kg_ipc::AccountRow| AccountInfo {
+        slot: row.slot,
+        unread: row.unread,
+        alert: row.alert,
+        name: row.name,
     };
-    ReserveInfo { step, name }
+    AccountsInfo {
+        shown: all.shown,
+        entering: match all.entering {
+            Entering::Nobody => EnteringWhere::Nobody,
+            Entering::Own => EnteringWhere::Own,
+            Entering::Reserve => EnteringWhere::Reserve,
+        },
+        full: all.full,
+        rows: all.rows.into_iter().map(row).collect(),
+    }
+}
+
+const fn notice(what: AccountEvent) -> AccountNoticeWhat {
+    match what {
+        AccountEvent::Full => AccountNoticeWhat::Full,
+        AccountEvent::Same => AccountNoticeWhat::Same,
+        AccountEvent::Lost => AccountNoticeWhat::Lost,
+    }
 }
 
 fn device(device: Device) -> DeviceInfo {

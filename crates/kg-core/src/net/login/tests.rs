@@ -11,6 +11,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::*;
 use crate::mailbox::{Inbox, mailbox};
 use crate::net::keys;
+use crate::seat::Seat;
 
 /// Відповідь на запит із таким конструктором.
 type Answer = (u32, Result<Vec<u8>, CallError>);
@@ -105,11 +106,12 @@ impl Gate for Script {
 }
 
 /// Третій — канал введеного: закритий означав би, що вхід уже кинули.
-fn desk(inputs: Vec<Input>) -> (Desk, Inbox<News>, UnboundedSender<Input>) {
+fn desk(inputs: Vec<Input>) -> (Desk, Inbox<(Seat, News)>, UnboundedSender<Input>) {
     let (outbox, news) = mailbox().unwrap();
     let context = Context {
         arena: crate::test_arena(16 * 1024),
         news: outbox,
+        seat: std::rc::Rc::default(),
         api: Some(Api {
             id: 1,
             hash: "hash",
@@ -145,9 +147,9 @@ fn play(script: &mut Script, desk: &mut Desk) -> Option<User> {
 }
 
 /// Що побачила людина: кроки й відмови коротко.
-fn seen(news: &Inbox<News>) -> Vec<String> {
+fn seen(news: &Inbox<(Seat, News)>) -> Vec<String> {
     let mut out = Vec::new();
-    while let Ok(Some(news)) = news.next() {
+    while let Ok(Some((_, news))) = news.next() {
         out.push(match news {
             News::Login(LoginStep::Phone) => "phone".into(),
             News::Login(LoginStep::Qr { .. }) => "qr".into(),

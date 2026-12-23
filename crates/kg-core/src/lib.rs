@@ -50,6 +50,8 @@ mod phone;
 #[cfg(target_os = "linux")]
 mod process;
 #[cfg(target_os = "linux")]
+mod seat;
+#[cfg(target_os = "linux")]
 mod secret;
 #[cfg(target_os = "linux")]
 mod shelf;

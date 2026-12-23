@@ -1,3 +1,4 @@
+mod accounts;
 #[path = "../../../kg-platform-linux/tests/support/bus.rs"]
 mod bus;
 pub mod calls;
@@ -274,6 +275,10 @@ impl Stub {
                 "device",
                 "devices",
                 "two-factor",
+                "accounts",
+                "switched",
+                "reserve",
+                "notice",
             ];
             if unasked.contains(&first) && word != first {
                 continue;
@@ -370,13 +375,14 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 13] = [
+    let scenarios: [(&str, Scenario); 14] = [
         ("session", session),
         ("chats", chats::run),
         ("secret", secret::run),
         ("files", files::run),
         ("calls", calls::run),
         ("guard", guard::run),
+        ("accounts", accounts::run),
         ("duress", duress),
         ("triggers", triggers),
         ("leftover", leftover),

@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../accounts/accounts.dart';
 import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
+import '../widgets/closable_note.dart';
 import '../widgets/screen_body.dart';
 import 'chat_list_view.dart';
 import 'chat_view.dart';
@@ -18,6 +20,7 @@ class ChatsView extends StatefulWidget {
   const ChatsView({
     required this.chats,
     required this.safety,
+    required this.accounts,
     required this.link,
     required this.failedAttempts,
     required this.warnings,
@@ -38,6 +41,9 @@ class ChatsView extends StatefulWidget {
 
   /// Нові входи й хмарний пароль.
   final Safety safety;
+
+  /// Акаунти, яких на екрані немає.
+  final Accounts accounts;
   final LinkState link;
 
   /// Невдалі спроби входу до цього; 0 — не було чи вже закрито.
@@ -76,7 +82,11 @@ class _ChatsViewState extends State<ChatsView> {
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(
       child: ListenableBuilder(
-        listenable: Listenable.merge(<Listenable>[widget.chats, widget.safety]),
+        listenable: Listenable.merge(<Listenable>[
+          widget.chats,
+          widget.safety,
+          widget.accounts,
+        ]),
         builder: (BuildContext context, Widget? child) => LayoutBuilder(
           builder: (BuildContext context, BoxConstraints box) =>
               _panes(context, box.biggest),
@@ -168,22 +178,6 @@ class _ChatsViewState extends State<ChatsView> {
     ),
   );
 
-  static Widget _note(
-    AppLocalizations l10n,
-    String text, {
-    required VoidCallback onClose,
-    String? tooltip,
-  }) => Row(
-    children: <Widget>[
-      Expanded(child: ErrorNote(text)),
-      IconButton(
-        onPressed: onClose,
-        tooltip: tooltip ?? l10n.actionClose,
-        icon: const Icon(Icons.close),
-      ),
-    ],
-  );
-
   /// Новий вхід чужим лишитись не мусить: рядок не закрити, доки людина не скаже, чий він
   /// (<https://core.telegram.org/api/auth#confirming-login>).
   Widget _newLogin(AppLocalizations l10n, Device device) {
@@ -226,20 +220,17 @@ class _ChatsViewState extends State<ChatsView> {
       if (safety.newLogins.firstOrNull case final Device device)
         _newLogin(l10n, device),
       if (widget.failedAttempts > 0 && !_attemptsClosed)
-        _note(
-          l10n,
+        ClosableNote(
           l10n.sessionFailedAttempts(widget.failedAttempts),
           onClose: () => setState(() => _attemptsClosed = true),
         ),
       if (widget.secretsLost && !_lostClosed)
-        _note(
-          l10n,
+        ClosableNote(
           l10n.warningSecretsLost,
           onClose: () => setState(() => _lostClosed = true),
         ),
       if (safety.remindsCloudPassword)
-        _note(
-          l10n,
+        ClosableNote(
           l10n.twoFactorMissing,
           onClose: safety.remindLater,
           tooltip: l10n.twoFactorLater,
@@ -273,8 +264,16 @@ class _ChatsViewState extends State<ChatsView> {
               ),
               IconButton(
                 onPressed: widget.onAccount,
-                tooltip: l10n.accountOpen,
-                icon: const Icon(Icons.account_circle_outlined),
+                tooltip: l10n.accountOpen(widget.accounts.unreadElsewhere),
+                icon: Badge.count(
+                  count: widget.accounts.unreadElsewhere,
+                  isLabelVisible: widget.accounts.unreadElsewhere > 0,
+                  child: Icon(
+                    widget.accounts.alertElsewhere
+                        ? Icons.notification_important_outlined
+                        : Icons.account_circle_outlined,
+                  ),
+                ),
               ),
               IconButton(
                 onPressed: widget.onSecurity,

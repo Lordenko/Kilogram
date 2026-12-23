@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
+import '../widgets/screen_body.dart';
 import 'guard_form.dart';
 
 /// Зміна пароля профілю.
@@ -110,6 +111,43 @@ class _DuressPageState extends State<DuressPage> {
           child: Text(l10n.duressRemove),
         ),
       ],
+    );
+  }
+}
+
+/// Резервний акаунт: увійти в нього або побачити, чий він. Видно його лише з основного профілю, а
+/// решта каже те саме, що й основний, у якому його ще немає (інваріант 6).
+class ReservePage extends StatelessWidget {
+  const ReservePage({required this.safety, required this.onBack, super.key});
+
+  final Safety safety;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    if (safety.reserve case final String name) {
+      return ScreenBody(
+        children: <Widget>[
+          ScreenTitle(l10n.reserveTitle),
+          Text(l10n.reserveIs(name), textAlign: TextAlign.center),
+          Text(l10n.reserveIsHint, textAlign: TextAlign.center),
+          FilledButton(
+            autofocus: true,
+            onPressed: onBack,
+            child: Text(l10n.actionBack),
+          ),
+        ],
+      );
+    }
+    return GuardForm(
+      safety: safety,
+      title: l10n.reserveTitle,
+      intro: l10n.reserveIntro,
+      warnings: <String>[l10n.reserveBeforeDuress, l10n.reserveShows],
+      submitLabel: l10n.reserveSubmit,
+      onSubmit: (String current, _) => safety.enterReserve(current: current),
+      onBack: onBack,
     );
   }
 }

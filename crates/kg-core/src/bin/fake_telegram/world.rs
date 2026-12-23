@@ -1,23 +1,19 @@
 //! Вигаданий акаунт: чати, повідомлення, номери подій (`pts`) і відповіді на запити ядра.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use grammers_crypto::AuthKey;
 use grammers_tl_types::{Deserializable, Identifiable, Serializable, enums, functions, types};
 
 use crate::files::{Files, HOME, Media};
 use crate::friend::Friend;
 use crate::say;
 
-pub const ME: i64 = 7;
 /// Каналам передує `-100`, як у Bot API: так їх зве й ядро.
 const CHANNELS: i64 = -1_000_000_000_000;
-/// Код входу; решту сервер відхиляє.
-const CODE: &str = "12345";
 const DAY: i32 = 86_400;
 
+#[derive(Clone)]
 pub enum Push {
     /// Оновлення, яких ніхто не просив.
     Updates(Vec<u8>),
@@ -33,7 +29,7 @@ pub struct Refusal {
 }
 
 pub type Answer = Result<Vec<u8>, Refusal>;
-type KeyId = [u8; 8];
+pub type KeyId = [u8; 8];
 
 struct Chat {
     id: i64,
@@ -80,14 +76,17 @@ enum What {
 }
 
 pub struct World {
-    pub links: Vec<Sender<Push>>,
-    pub sessions: HashSet<i64>,
-    keys: HashMap<KeyId, AuthKey>,
-    /// Тимчасовий ключ → постійний.
-    bound: HashMap<KeyId, KeyId>,
-    trusted: HashSet<KeyId>,
+    /// Чий це акаунт.
+    pub me: i64,
+    name: &'static str,
+    /// Те, що мають почути всі його з'єднання.
+    pub pushes: Vec<Push>,
+    /// Чий запит саме обробляємо.
+    caller: KeyId,
+    /// Постійні ключі, якими ввійшли.
+    pub trusted: HashSet<KeyId>,
     /// Постійні ключі чужих датацентрів, куди перенесли вхід.
-    guests: HashMap<KeyId, i32>,
+    pub guests: HashMap<KeyId, i32>,
     files: Files,
     chats: Vec<Chat>,
     letters: Vec<Letter>,
@@ -119,7 +118,7 @@ fn blank<T: Deserializable>(parts: &[&[u8]]) -> Option<T> {
 }
 
 /// Запит виду `R`, якщо це він.
-fn parse<R: Identifiable + Deserializable>(body: &[u8]) -> Option<R> {
+pub fn parse<R: Identifiable + Deserializable>(body: &[u8]) -> Option<R> {
     let body = body.strip_prefix(&R::CONSTRUCTOR_ID.to_le_bytes())?;
     R::from_bytes(body).ok()
 }
@@ -197,13 +196,12 @@ impl Flow {
 }
 
 impl World {
-    /// Чатів — більше, ніж в одній сторінці списку, а в першому — довга історія.
-    pub fn new() -> Self {
-        let mut world = Self {
-            links: Vec::new(),
-            sessions: HashSet::new(),
-            keys: HashMap::new(),
-            bound: HashMap::new(),
+    fn new(me: i64, name: &'static str) -> Self {
+        Self {
+            me,
+            name,
+            pushes: Vec::new(),
+            caller: [0; 8],
             trusted: HashSet::new(),
             guests: HashMap::new(),
             files: Files::default(),
@@ -212,13 +210,27 @@ impl World {
             common: Flow::default(),
             randoms: HashMap::new(),
             refusals: VecDeque::new(),
-            friend: Friend::new(),
+            friend: Friend::new(me),
             later: Vec::new(),
             muted: false,
             too_long: false,
             devices: vec![(11, false)],
             guarded: false,
-        };
+        }
+    }
+
+    /// Кілька чатів, один із них — із тією самою людиною, що й у першому акаунті.
+    pub fn quiet(me: i64, name: &'static str) -> Self {
+        let mut world = Self::new(me, name);
+        let from = now().saturating_sub(3 * DAY);
+        world.settle(200, "Сусід", true, 3, from);
+        world.settle(5, "Оля", true, 5, from.saturating_add(DAY));
+        world
+    }
+
+    /// Чатів — більше, ніж в одній сторінці списку, а в першому — довга історія.
+    pub fn crowded() -> Self {
+        let mut world = Self::new(7, "Перевірка");
         let from = now().saturating_sub(30 * DAY);
         for id in 0..130 {
             let title = format!("Знайомий {id}");
@@ -401,7 +413,7 @@ impl World {
                 self.happen(chat, What::Opened { id });
                 self.push_last(chat, true);
             }
-            "drop" => self.push(&|| Push::Drop),
+            "drop" => self.pushes.push(Push::Drop),
             "mute" => self.muted = first != "off",
             // Відмовити на наступний запит `first`, як каже `rest`: «420 FLOOD_WAIT_3». Код 0 —
             // обірвати з'єднання замість відповіді: «0 CUT».
@@ -415,12 +427,12 @@ impl World {
             // Дзвінки: відповідь на `phone <номер> <запит>` і оновлення, обидва — байтами.
             "reply" => {
                 let (id, answer) = (first.parse().ok()?, unhex(rest)?);
-                self.push(&|| Push::Reply(id, answer.clone()));
+                self.pushes.push(Push::Reply(id, answer));
             }
             "update" => {
                 let update = enums::Update::from_bytes(&unhex(first)?).ok()?;
                 let body = self.updates(vec![update]).to_bytes();
-                self.push(&|| Push::Updates(body.clone()));
+                self.pushes.push(Push::Updates(body));
             }
             "later" => {
                 let update = enums::Update::from_bytes(&unhex(first)?).ok()?;
@@ -455,14 +467,10 @@ impl World {
         Some(())
     }
 
-    fn push(&mut self, push: &dyn Fn() -> Push) {
-        self.links.retain(|link| link.send(push()).is_ok());
-    }
-
     fn push_updates(&mut self, updates: Vec<enums::Update>) {
         if !updates.is_empty() {
             let body = self.updates(updates).to_bytes();
-            self.push(&|| Push::Updates(body.clone()));
+            self.pushes.push(Push::Updates(body));
         }
     }
 
@@ -578,7 +586,7 @@ impl World {
         raw.out = letter.out;
         raw.post = is_channel(chat) && !self.chats.iter().any(|c| c.id == chat && c.writes);
         if letter.out {
-            raw.from_id = Some(peer(ME));
+            raw.from_id = Some(peer(self.me));
         } else if chat < 0 && !raw.post {
             raw.from_id = Some(peer(5));
         }
@@ -592,11 +600,11 @@ impl World {
         Some(raw.into())
     }
 
-    fn me() -> Option<enums::User> {
-        let mut user: types::User = blank(&[&[0; 8], &ME.to_le_bytes()])?;
+    fn me(&self) -> Option<enums::User> {
+        let mut user: types::User = blank(&[&[0; 8], &self.me.to_le_bytes()])?;
         user.is_self = true;
-        user.access_hash = Some(hash(ME));
-        user.first_name = Some("Перевірка".to_owned());
+        user.access_hash = Some(hash(self.me));
+        user.first_name = Some(self.name.to_owned());
         Some(user.into())
     }
 
@@ -609,7 +617,7 @@ impl World {
             user.contact = true;
             Some(user.into())
         });
-        people.chain(Self::me()).collect()
+        people.chain(self.me()).collect()
     }
 
     fn groups(&self) -> Vec<enums::Chat> {
@@ -636,44 +644,10 @@ impl World {
             .collect()
     }
 
-    pub fn key(&self, id: KeyId) -> Option<AuthKey> {
-        self.keys.get(&id).cloned()
-    }
-
-    pub fn meet(&mut self, key: AuthKey) {
-        self.keys.insert(key.key_id(), key);
-    }
-
-    pub fn is_trusted(&self, id: KeyId) -> bool {
-        let permanent = self.bound.get(&id);
-        permanent.is_some_and(|id| self.trusted.contains(id))
-    }
-
-    /// `None` — сервер мовчить.
-    pub fn answer(&mut self, key: KeyId, body: &[u8]) -> Option<Answer> {
-        if let Some(bind) = parse::<functions::auth::BindTempAuthKey>(body) {
-            self.bound.insert(key, bind.perm_auth_key_id.to_le_bytes());
-            return Some(Ok(true.to_bytes()));
-        }
-        if parse::<functions::help::GetConfig>(body).is_some() {
-            return Some(Ok(config()));
-        }
-        if parse::<functions::help::GetNearestDc>(body).is_some() {
-            let nearest = types::NearestDc {
-                country: "UA".to_owned(),
-                this_dc: HOME,
-                nearest_dc: HOME,
-            };
-            return Some(Ok(enums::NearestDc::Dc(nearest).to_bytes()));
-        }
-        if let Some(answer) = self.log_in(key, body) {
-            return Some(answer);
-        }
-        if !self.is_trusted(key) {
-            say("asked by a stranger");
-            return Some(refuse(401, "AUTH_KEY_UNREGISTERED"));
-        }
-        if let Some(answer) = self.file(key, body) {
+    /// Відповідь тому, хто ввійшов цим постійним ключем. `None` — сервер мовчить.
+    pub fn answer(&mut self, permanent: KeyId, body: &[u8]) -> Option<Answer> {
+        self.caller = permanent;
+        if let Some(answer) = self.file(permanent, body) {
             return (!self.muted).then_some(answer);
         }
         let (name, answer) = self
@@ -682,38 +656,8 @@ impl World {
         (!self.muted || name == "bye").then_some(answer)
     }
 
-    fn log_in(&mut self, key: KeyId, body: &[u8]) -> Option<Answer> {
-        if parse::<functions::auth::SendCode>(body).is_some() {
-            let kind = types::auth::SentCodeTypeApp { length: 5 };
-            let code: enums::auth::SentCode = types::auth::SentCode {
-                r#type: kind.into(),
-                phone_code_hash: "hash".to_owned(),
-                next_type: None,
-                timeout: None,
-            }
-            .into();
-            return Some(Ok(code.to_bytes()));
-        }
-        if let Some(guest) = parse::<functions::auth::ImportAuthorization>(body) {
-            // У квитку — лише номер датацентру.
-            let dc = i32::from_le_bytes(*guest.bytes.first_chunk()?);
-            let permanent = *self.bound.get(&key)?;
-            say(&format!("imported {dc}"));
-            self.trusted.insert(permanent);
-            self.guests.insert(permanent, dc);
-            return Some(self.welcome());
-        }
-        let typed = parse::<functions::auth::SignIn>(body)?;
-        if typed.phone_code.as_deref() != Some(CODE) {
-            return Some(refuse(400, "PHONE_CODE_INVALID"));
-        }
-        self.trusted.insert(*self.bound.get(&key)?);
-        say("log-in");
-        Some(self.welcome())
-    }
-
-    fn welcome(&self) -> Answer {
-        let Some(user) = Self::me() else {
+    pub fn welcome(&self) -> Answer {
+        let Some(user) = self.me() else {
             return refuse(500, "NO_USER");
         };
         let done: enums::auth::Authorization = types::auth::Authorization {
@@ -794,8 +738,7 @@ impl World {
     }
 
     /// Запит про файли: на них відповідає й чужий датацентр.
-    fn file(&mut self, key: KeyId, body: &[u8]) -> Option<Answer> {
-        let permanent = self.bound.get(&key).copied().unwrap_or_default();
+    fn file(&mut self, permanent: KeyId, body: &[u8]) -> Option<Answer> {
         let dc = self.guests.get(&permanent).copied().unwrap_or(HOME);
         if let Some(request) = parse::<functions::upload::GetFile>(body) {
             let refused = self.refused("get");
@@ -864,7 +807,8 @@ impl World {
         }
         on!("log-out", functions::auth::LogOut, |world, _| {
             say("log-out");
-            world.trusted.clear();
+            // Лише цей пристрій: решта сесій акаунта живуть далі.
+            world.trusted.remove(&world.caller);
             let nothing = types::auth::LoggedOut {
                 future_auth_token: None,
             };
@@ -924,7 +868,7 @@ impl World {
                     let mut users = world.users().into_iter();
                     users.find(|user| known && user.id() == asked.user_id)?
                 }
-                _ => Self::me()?,
+                _ => world.me()?,
             };
             Some(vec![found].to_bytes())
         });
@@ -1024,10 +968,10 @@ impl World {
         on!(
             "export",
             functions::auth::ExportAuthorization,
-            |_, request| {
+            |world, request| {
                 say(&format!("exported {}", request.dc_id));
                 let ticket = types::auth::ExportedAuthorization {
-                    id: ME,
+                    id: world.me,
                     bytes: request.dc_id.to_le_bytes().to_vec(),
                 };
                 Some(enums::auth::ExportedAuthorization::Authorization(ticket).to_bytes())
@@ -1514,7 +1458,7 @@ fn affected(pts: i32, pts_count: i32) -> Vec<u8> {
 }
 
 /// `help.getConfig`: ядро лише дізнається, що сервер його слухає.
-fn config() -> Vec<u8> {
+pub fn config() -> Vec<u8> {
     let (no, none) = (false.to_bytes(), Vec::<enums::DcOption>::new().to_bytes());
     let mut body = 0xcc1a_241e_u32.to_le_bytes().to_vec();
     body.extend([0; 12]);

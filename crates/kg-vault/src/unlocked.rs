@@ -6,7 +6,7 @@ use std::sync::Arc;
 use kg_crypto::{Entropy, KEYRING_BODY_LEN, KeyKind, KeyringBody, Namespace, SlotIndex, SlotMask};
 use kg_secmem::{Arena, SecretArray};
 use kg_store::chats::Chats;
-use kg_store::{Database, Device, Session, VolumeId};
+use kg_store::{Database, Device, Ring, Session, VolumeId};
 
 use crate::vault::Secrets;
 use crate::{LockSettings, SecretKeys, VaultError};
@@ -61,6 +61,9 @@ impl Profile {
 /// своїм ключем: вихід з акаунта стає криптографічним стиранням (інваріант 5).
 pub struct Accounts<'a, D> {
     profile: &'a mut Profile,
+    /// Кільце секретних чатів. У резервного, поки відкрито основний, його немає: комірка чипа одна
+    /// на регіон, і зараз вона — основного.
+    ring: Option<&'a Ring>,
     session: &'a Session<D>,
     arena: &'a Arena,
 }
@@ -72,6 +75,11 @@ impl<D: Device + Send + 'static> Accounts<'_, D> {
     /// Як там.
     pub fn parts(&mut self) -> Result<(&Database, KeyringBody<'_>), VaultError> {
         self.profile.parts()
+    }
+
+    /// Чати акаунта з простором `space`.
+    pub fn chats(&mut self, space: u32) -> Chats<'_> {
+        self.profile.db.chats(space, self.ring)
     }
 
     /// Простори, які є в профілі.
@@ -302,6 +310,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
     pub const fn accounts(&mut self) -> Accounts<'_, D> {
         Accounts {
             profile: &mut self.own,
+            ring: self.secrets.ring.as_ref(),
             session: &self.session,
             arena: &self.arena,
         }
@@ -312,6 +321,7 @@ impl<D: Device + Send + 'static> Unlocked<D> {
     pub fn reserve_accounts(&mut self) -> Option<Accounts<'_, D>> {
         Some(Accounts {
             profile: self.reserve.as_mut()?,
+            ring: None,
             session: &self.session,
             arena: &self.arena,
         })

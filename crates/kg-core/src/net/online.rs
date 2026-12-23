@@ -65,6 +65,7 @@ pub(super) struct Online {
     /// Строк, до якого треба вийти.
     leave_by: Option<Instant>,
     name: String,
+    premium: bool,
     /// `None` — профіль заблоковано.
     permanent: Option<AuthKey>,
     working: Option<Temporary>,
@@ -137,6 +138,7 @@ impl Online {
             saved,
             leave_by: None,
             name: account.name,
+            premium: account.premium,
             permanent: Some(account.key),
             working,
             spare: None,
@@ -159,8 +161,8 @@ impl Online {
         }
     }
 
-    pub(super) fn is(&self, account: &Account) -> bool {
-        (self.dc, self.user_id) == (account.dc, account.user_id)
+    pub(super) const fn who(&self) -> (Dc, i64) {
+        (self.dc, self.user_id)
     }
 
     /// Для запису в профіль; `None` — ключа вже немає.
@@ -169,6 +171,7 @@ impl Online {
             dc: self.dc,
             user_id: self.user_id,
             name: self.name.clone(),
+            premium: self.premium,
             key: self.permanent.clone()?,
             lines: Vec::new(),
         })

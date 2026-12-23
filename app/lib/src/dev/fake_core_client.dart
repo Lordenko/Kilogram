@@ -79,11 +79,78 @@ class FakeCoreClient implements CoreClient {
 
   void _session(SessionScreen screen) {
     emit(screen);
-    emit(const LinkChanged(LinkState.online));
     emit(const CallDirectChanged(direct: true));
-    emit(_account ? const AccountChanged(_name) : const LoginPhone());
+    _greet();
     _guard.greet(account: _account);
   }
+
+  void _greet() {
+    _listAccounts();
+    emit(const LinkChanged(LinkState.online));
+    emit(
+      _account ? AccountChanged(_names[_shown] ?? _name) : const LoginPhone(),
+    );
+  }
+
+  /// Номер → ім'я. Той, що на екрані, під час входу в списку ще немає.
+  final Map<int, String> _names = <int, String>{};
+  int _shown = 1;
+  int _last = 1;
+  bool _entersReserve = false;
+  String? _reserve;
+
+  void _listAccounts() => emit(
+    AccountsChanged(
+      <AccountRow>[
+        for (final MapEntry<int, String> own in _names.entries)
+          AccountRow(
+            slot: own.key,
+            name: own.value,
+            unread: own.key == _shown ? 0 : own.key,
+          ),
+      ],
+      shown: _shown,
+      entering: _account
+          ? Entering.nobody
+          : _entersReserve
+          ? Entering.reserve
+          : Entering.own,
+      full: _names.length >= 3,
+    ),
+  );
+
+  /// Показує акаунт [slot]; такого немає — вхід.
+  void _show(int slot) {
+    _shown = slot;
+    _account = _names.containsKey(slot);
+    _chats.close();
+    emit(const AccountSwitched());
+    _greet();
+  }
+
+  @override
+  void switchAccount(int slot) =>
+      _show(_names.containsKey(slot) ? slot : _shown);
+
+  @override
+  void addAccount() {
+    _entersReserve = false;
+    _show(++_last);
+  }
+
+  @override
+  void accountArrived() {}
+
+  @override
+  void enterReserve({required String current}) => _guard.check(
+    current == _password,
+    GuardDeed.reserveReady,
+    then: () {
+      addAccount();
+      _entersReserve = true;
+      _listAccounts();
+    },
+  );
 
   /// Код входу й хмарний пароль, які приймає фейк.
   static const String _secret = '12345';
@@ -92,7 +159,15 @@ class FakeCoreClient implements CoreClient {
 
   void _enter() {
     _account = true;
-    emit(const AccountChanged(_name));
+    final String name = _names.isEmpty ? _name : '$_name $_shown';
+    _names[_shown] = name;
+    if (_entersReserve) {
+      _entersReserve = false;
+      _reserve = name;
+    }
+    _listAccounts();
+    emit(AccountChanged(name));
+    emit(ReserveChanged(_reserve));
     _guard.greet(account: true);
   }
 
@@ -143,8 +218,8 @@ class FakeCoreClient implements CoreClient {
 
   @override
   void logOut() {
-    _account = false;
-    emit(const LoginPhone());
+    _names.remove(_shown);
+    _show(_names.keys.firstOrNull ?? ++_last);
   }
 
   late final FakeChats _chats = FakeChats(_tell, stepDelay);

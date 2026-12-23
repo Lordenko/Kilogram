@@ -454,7 +454,7 @@ void main() {
         // Головний екран — чати; акаунт — за кнопкою.
         expect(find.text(l10n.chatsTitle), findsOneWidget);
         expect(find.text(l10n.linkOnline), findsOneWidget);
-        await _tap(tester, find.byTooltip(l10n.accountOpen));
+        await _tap(tester, find.byTooltip(l10n.accountOpen(0)));
         expect(find.text('Оля'), findsOneWidget);
         await _tap(tester, find.text(l10n.actionBack));
         expect(find.text(l10n.chatsTitle), findsOneWidget);
@@ -488,7 +488,7 @@ void main() {
           locale: locale,
         );
         await _emit(tester, core, const AccountChanged('Оля'));
-        await _tap(tester, find.byTooltip(l10n.accountOpen));
+        await _tap(tester, find.byTooltip(l10n.accountOpen(0)));
         await _tap(tester, find.text(l10n.accountLogOut));
         expect(core.commands, isEmpty);
         await _tap(tester, find.text(l10n.accountLogOut));
@@ -641,7 +641,7 @@ void main() {
         ]) {
           await _emit(tester, core, event);
         }
-        await _tap(tester, find.byTooltip(l10n.accountOpen));
+        await _tap(tester, find.byTooltip(l10n.accountOpen(0)));
         await _tap(tester, find.text(l10n.accountLogOut));
         await _tap(
           tester,

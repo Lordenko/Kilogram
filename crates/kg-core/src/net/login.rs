@@ -138,6 +138,7 @@ pub(super) async fn run(
 struct User {
     id: i64,
     name: String,
+    premium: bool,
 }
 
 /// Чому спроба закінчилась нічим.
@@ -601,12 +602,18 @@ fn known(user: enums::User) -> Result<User, Stop> {
     let enums::User::User(user) = user else {
         return Err(Stop::Refused(LoginRefusal::Failed, 0));
     };
-    let names = [user.first_name, user.last_name].into_iter().flatten();
-    let name = names.collect::<Vec<_>>().join(" ");
     Ok(User {
         id: user.id,
-        name: shown(name.trim()),
+        premium: user.premium,
+        name: full_name(&user),
     })
+}
+
+/// Ім'я людини, яке можна показати.
+pub(super) fn full_name(user: &types::User) -> String {
+    let names = [&user.first_name, &user.last_name].into_iter().flatten();
+    let name = names.map(String::as_str).collect::<Vec<_>>().join(" ");
+    shown(name.trim())
 }
 
 /// Чужий текст для екрана: без керівних символів і не довший за межу протоколу. Знаки, що
@@ -699,6 +706,7 @@ impl Lobby {
             dc: self.dc,
             user_id: user.id,
             name: user.name,
+            premium: user.premium,
             key,
             lines: Vec::new(),
         };

@@ -1,14 +1,19 @@
 //! Дзвінок очима мережі: автомат [`Calls`], його запити й оновлення (`ARCHITECTURE.md` §1.10).
 //!
-//! [`Board`] живе поруч із з'єднанням, а не в ньому: слухавку кладуть одразу, хоч зв'язку саме й
-//! немає. [`Wire`] — його кінець у з'єднанні: запити дзвінка йдуть разом із запитами чатів, а не
-//! після них.
+//! [`Board`] живе поруч із з'єднаннями, а не в них: слухавку кладуть одразу, хоч зв'язку саме й
+//! немає. [`Wire`] — його кінець у з'єднанні одного акаунта: запити дзвінка йдуть разом із запитами
+//! чатів, а не після них.
+//!
+//! Рушій один, тож і розмова одна на всі акаунти. Поки вона триває, дзвінок на інший акаунт — це
+//! пропущений: слова його сервера сюди не доходять.
 //!
 //! Блокування онлайн розмови не обриває. Тоді тут лишається номер співрозмовника, номер дзвінка й
 //! числа обміну — ті в арені; ні імені, ні права звертатись до когось іще
 //! (`SECURITY.md`, «Режими блокування»).
 
+use std::cell::Cell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -25,6 +30,7 @@ use super::link::{Answer, CallError, Link};
 use super::sync::Sync;
 use super::{Context, News, parse};
 use crate::pace::Pace;
+use crate::seat::Seat;
 
 /// Запитів, які ще не взяло з'єднання. Сигналів рушія серед них не більше [`SIGNALS`], тож
 /// «покласти слухавку» влазить завжди.
@@ -79,6 +85,17 @@ enum Heard {
         name: String,
         contact: bool,
     },
+    /// Цього входу вже немає.
+    Gone,
+}
+
+/// Акаунт очима дзвінків. Місце в нього міняється з кожним розблокуванням, а сам він — той самий.
+type Whose = Rc<Cell<Seat>>;
+
+/// Кінець [`Wire`] одного акаунта.
+struct End {
+    whose: Whose,
+    wants: mpsc::Sender<Want>,
 }
 
 pub(super) struct Board {
@@ -90,9 +107,13 @@ pub(super) struct Board {
     open: bool,
     /// Про кого вже спитали.
     asked: Option<i64>,
-    lines: mpsc::Receiver<Line>,
-    heard: mpsc::UnboundedReceiver<Heard>,
-    wants: mpsc::Sender<Want>,
+    lines: mpsc::Receiver<(Seat, Line)>,
+    heard: mpsc::UnboundedReceiver<(Whose, Heard)>,
+    /// Для нових [`Wire`].
+    says: mpsc::UnboundedSender<(Whose, Heard)>,
+    ends: Vec<End>,
+    /// Чий останній дзвінок.
+    owner: Option<Whose>,
     signals: Arc<Semaphore>,
     pace: Pace,
     /// Число дзвінка, який іще триває: [`Wire`] не надсилає запитів скінчених.
@@ -100,9 +121,10 @@ pub(super) struct Board {
 }
 
 pub(super) struct Wire {
+    whose: Whose,
     wants: mpsc::Receiver<Want>,
     current: Arc<AtomicU32>,
-    heard: mpsc::UnboundedSender<Heard>,
+    heard: mpsc::UnboundedSender<(Whose, Heard)>,
     /// Поряд — чи вже надсилали.
     waiting: VecDeque<(Want, bool)>,
     flights: Vec<Flight>,
@@ -116,35 +138,45 @@ struct Flight {
     answer: Answer,
 }
 
-pub(super) fn board(context: &Context, lines: mpsc::Receiver<Line>) -> (Board, Wire) {
-    let (wants, wanted) = mpsc::channel(WANTS);
-    let (says, heard) = mpsc::unbounded_channel();
-    let current = Arc::new(AtomicU32::new(0));
-    let board = Board {
-        context: context.clone(),
-        // Доки профіль не сказав інакше.
-        calls: Calls::new(false),
-        tag: 0,
-        open: false,
-        asked: None,
-        lines,
-        heard,
-        wants,
-        signals: Arc::new(Semaphore::new(SIGNALS)),
-        pace: Pace::new(SIGNALS_MOST, SPAN),
-        current: Arc::clone(&current),
-    };
-    let wire = Wire {
-        wants: wanted,
-        current,
-        heard: says,
-        waiting: VecDeque::new(),
-        flights: Vec::new(),
-    };
-    (board, wire)
-}
-
 impl Board {
+    pub(super) fn new(context: &Context, lines: mpsc::Receiver<(Seat, Line)>) -> Self {
+        let (says, heard) = mpsc::unbounded_channel();
+        Self {
+            context: context.clone(),
+            // Доки профіль не сказав інакше.
+            calls: Calls::new(false),
+            tag: 0,
+            open: false,
+            asked: None,
+            lines,
+            heard,
+            says,
+            ends: Vec::new(),
+            owner: None,
+            signals: Arc::new(Semaphore::new(SIGNALS)),
+            pace: Pace::new(SIGNALS_MOST, SPAN),
+            current: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    /// Дзвінки ще одного акаунта.
+    pub(super) fn wire(&mut self, context: &Context) -> Wire {
+        let (wants, wanted) = mpsc::channel(WANTS);
+        let whose = Rc::clone(&context.seat);
+        self.ends.push(End {
+            whose: Rc::clone(&whose),
+            wants,
+        });
+        Wire {
+            whose,
+            wants: wanted,
+            current: Arc::clone(&self.current),
+            heard: self.says.clone(),
+            waiting: VecDeque::new(),
+            flights: Vec::new(),
+        }
+    }
+
     /// Один крок. Обірвати можна будь-де.
     pub(super) async fn turn(&mut self) {
         let deadline = self.calls.deadline().map(tokio::time::Instant::from_std);
@@ -155,8 +187,8 @@ impl Board {
             }
         };
         tokio::select! {
-            Some(line) = self.lines.recv() => self.line(line),
-            Some(heard) = self.heard.recv() => self.hear(heard),
+            Some((seat, line)) = self.lines.recv() => self.line(seat, line),
+            Some((whose, heard)) = self.heard.recv() => self.hear(&whose, heard),
             () = late => self.calls.tick(Instant::now()),
         }
         self.flush();
@@ -181,17 +213,14 @@ impl Board {
         self.flush();
     }
 
-    /// Входу, з якого дзвонили, більше немає.
-    pub(super) fn cut_off(&mut self) {
-        self.calls.engine_lost(Instant::now());
-        self.flush();
-    }
-
-    fn line(&mut self, line: Line) {
+    fn line(&mut self, seat: Seat, line: Line) {
         let now = Instant::now();
         match line {
             Line::Dial { user, video } => {
-                if self.calls.dial(user, video, now) {
+                let end = self.ends.iter().find(|end| end.whose.get() == seat);
+                let whose = end.map(|end| Rc::clone(&end.whose));
+                if whose.is_some() && self.calls.dial(user, video, now) {
+                    self.owner = whose;
                     self.want(Want::Seek(self.calls.number(), user));
                 }
             }
@@ -206,9 +235,26 @@ impl Board {
         }
     }
 
-    fn hear(&mut self, heard: Heard) {
+    fn hear(&mut self, whose: &Whose, heard: Heard) {
         let now = Instant::now();
+        let mut ours = self.is_owner(whose);
+        if let Heard::Update(enums::PhoneCall::Requested(_)) = &heard
+            && !self.calls.is_active()
+        {
+            self.owner = Some(Rc::clone(whose));
+            ours = true;
+        }
+        if let Heard::Gone = &heard {
+            self.ends.retain(|end| !Rc::ptr_eq(&end.whose, whose));
+        }
+        if !ours {
+            return;
+        }
         match heard {
+            Heard::Gone => {
+                self.calls.engine_lost(now);
+                self.owner = None;
+            }
             Heard::Answered(ask, body) => {
                 let arena = &self.context.arena;
                 self.calls.answered(ask, &body, arena, &mut OsEntropy, now);
@@ -229,6 +275,12 @@ impl Board {
                 }
             }
         }
+    }
+
+    fn is_owner(&self, whose: &Whose) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|own| Rc::ptr_eq(own, whose))
     }
 
     fn flush(&mut self) {
@@ -272,8 +324,9 @@ impl Board {
     }
 
     fn want(&self, want: Want) {
+        let end = self.ends.iter().find(|end| self.is_owner(&end.whose));
         // Не вліз — зв'язку немає давно: дзвінок скінчить його ж строк.
-        let _ = self.wants.try_send(want);
+        let _ = end.map(|end| end.wants.try_send(want));
     }
 }
 
@@ -396,11 +449,12 @@ impl Wire {
         }
     }
 
-    /// Кидає все: цього входу вже немає.
-    pub(super) fn forget(&mut self) {
+    /// Цього входу вже немає. Сказати про це двічі не шкодить.
+    pub(super) fn cut_off(&mut self) {
         while self.wants.try_recv().is_ok() {}
         self.waiting.clear();
         self.flights.clear();
+        self.say(Heard::Gone);
     }
 
     fn answered(&self, want: Want, body: Vec<u8>) {
@@ -428,6 +482,6 @@ impl Wire {
 
     fn say(&self, heard: Heard) {
         // Не дійде, лише коли потік уже закінчується.
-        let _ = self.heard.send(heard);
+        let _ = self.heard.send((Rc::clone(&self.whose), heard));
     }
 }

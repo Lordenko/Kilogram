@@ -8,10 +8,11 @@ use kg_vault::{ERASE_AFTER_MAX, ERASE_AFTER_MIN, Event, Halt};
 use super::{Daemon, Screen, Stage, after};
 use crate::guard::{Deed, Failed};
 use crate::keeper::Task;
-use crate::net::{DeviceAsk, Order};
+use crate::net::{Act, DeviceAsk};
 use crate::process::Fatal;
 
-/// Що ядро знає для екрана безпеки. Після блокування лишаються тільки `halt` і `erase_after`.
+/// Що ядро знає для екрана безпеки про сам профіль. Після блокування лишаються тільки `halt` і
+/// `erase_after`.
 pub(super) struct Safety {
     /// Чим блокування спиняє дію з паролем (`AUDIT.md` S162).
     halt: Halt,
@@ -21,6 +22,13 @@ pub(super) struct Safety {
     /// Межа невдалих спроб, якої сховище ще не взяло, і та, що діє.
     wanted: Option<Option<u32>>,
     pub(super) erase_after: Option<u32>,
+    /// Чи час нагадати про хмарний пароль.
+    pub(super) reminds: bool,
+}
+
+/// Те саме про один акаунт.
+#[derive(Default)]
+pub(super) struct Known {
     devices: Option<Vec<Device>>,
     /// Чи чекає UI на список або на дію з пристроєм: по одному, інакше зламаний UI засипав би
     /// сервер від імені людини.
@@ -28,8 +36,14 @@ pub(super) struct Safety {
     acting: bool,
     /// Чи немає хмарного пароля; `None` — сервер ще не сказав.
     missing: Option<bool>,
-    /// Чи час про нього нагадати.
-    pub(super) reminds: bool,
+}
+
+impl Known {
+    /// Чи є вхід, якого ніхто не підтвердив.
+    pub(super) fn alarms(&self) -> bool {
+        let new = |device: &Device| device.unconfirmed && !device.current;
+        self.devices.iter().flatten().any(new)
+    }
 }
 
 impl Safety {
@@ -40,10 +54,6 @@ impl Safety {
             busy: false,
             wanted: None,
             erase_after: None,
-            devices: None,
-            listing: false,
-            acting: false,
-            missing: None,
             reminds: false,
         }
     }
@@ -54,14 +64,6 @@ impl Safety {
         self.deed = None;
         self.busy = false;
         self.wanted.take().map(Task::SetEraseAfter)
-    }
-
-    /// Акаунта в мережі більше немає.
-    pub(super) fn forget_account(&mut self) {
-        self.devices = None;
-        self.listing = false;
-        self.acting = false;
-        self.missing = None;
     }
 
     /// Наступне завдання сховищу.
@@ -85,6 +87,9 @@ impl Daemon {
         }
         if let Some(deed) = Deed::new(&ask, &self.arena) {
             return match deed {
+                Ok(_) if matches!(ask, GuardAsk::Reserve { .. }) && self.has_reserve() => {
+                    self.refuse_deed(GuardRefusal::Unavailable)
+                }
                 Ok(_) if self.safety.busy => self.refuse_deed(GuardRefusal::Failed),
                 Ok(deed) => {
                     self.safety.busy = true;
@@ -103,6 +108,12 @@ impl Daemon {
                 self.safety.wanted = Some(after);
                 self.save_wanted()
             }
+            GuardAsk::Switch(slot) => self.switch(slot),
+            GuardAsk::AddAccount => self.add_account(),
+            GuardAsk::Arrived => {
+                self.arriving = self.arriving.saturating_sub(1);
+                Ok(())
+            }
             GuardAsk::Devices => self.ask_devices(DeviceAsk::List),
             // Нуль — цей пристрій: для нього є вихід з акаунта.
             GuardAsk::EndDevice(0) | GuardAsk::ConfirmDevice(0) => Ok(()),
@@ -119,23 +130,23 @@ impl Daemon {
     }
 
     fn ask_devices(&mut self, ask: DeviceAsk) -> Result<(), Fatal> {
-        if !matches!(self.stage, Stage::Account(_)) || self.desk.epoch.is_none() {
+        if !matches!(self.me.stage, Stage::Account(_)) || self.me.desk.epoch.is_none() {
             return Ok(());
         }
         if ask == DeviceAsk::List {
             // На цей список уже чекають: він і буде відповіддю.
-            if !std::mem::replace(&mut self.safety.listing, true) {
-                self.net.order(Order::Devices(ask));
+            if !std::mem::replace(&mut self.me.known.listing, true) {
+                self.net.at(self.me.seat, Act::Devices(ask));
             }
             return Ok(());
         }
-        let why = if self.link != Link::Online {
+        let why = if self.me.link != Link::Online {
             DeviceRefusal::Offline
-        } else if self.safety.acting {
+        } else if self.me.known.acting {
             DeviceRefusal::TooMany
         } else {
-            self.safety.acting = true;
-            self.net.order(Order::Devices(ask));
+            self.me.known.acting = true;
+            self.net.at(self.me.seat, Act::Devices(ask));
             return Ok(());
         };
         self.tell(&ToUi::Guard(GuardNews::DeviceRefused { why, wait: 0 }))
@@ -152,7 +163,12 @@ impl Daemon {
                 if self.in_force.is_none() {
                     return Ok(());
                 }
-                return self.tell(&ToUi::Guard(GuardNews::Done { what, old_left }));
+                self.tell(&ToUi::Guard(GuardNews::Done { what, old_left }))?;
+                return if what == GuardDone::ReserveReady {
+                    self.enter(true, None)
+                } else {
+                    Ok(())
+                };
             }
             Err(failed) => failed,
         };
@@ -187,36 +203,40 @@ impl Daemon {
     }
 
     pub(super) fn devices(&mut self, devices: Vec<Device>) -> Result<(), Fatal> {
-        self.safety.listing = false;
-        self.safety.acting = false;
         let news = ToUi::Guard(GuardNews::Devices(devices.clone()));
-        self.safety.devices = Some(devices);
+        let alarmed = self.me.known.alarms();
+        (self.me.known.listing, self.me.known.acting) = (false, false);
+        self.me.known.devices = Some(devices);
+        self.stale |= self.me.known.alarms() != alarmed;
         self.tell(&news)
     }
 
     pub(super) fn devices_refused(&mut self, why: DeviceRefusal, wait: u32) -> Result<(), Fatal> {
-        self.safety.listing = false;
-        self.safety.acting = false;
+        (self.me.known.listing, self.me.known.acting) = (false, false);
         self.tell(&ToUi::Guard(GuardNews::DeviceRefused { why, wait }))
     }
 
     pub(super) fn two_factor(&mut self, missing: bool) -> Result<(), Fatal> {
-        self.safety.missing = Some(missing);
+        self.me.known.missing = Some(missing);
         self.tell_two_factor()
     }
 
     fn tell_two_factor(&mut self) -> Result<(), Fatal> {
-        let Some(missing) = self.safety.missing else {
+        let Some(missing) = self.me.known.missing else {
             return Ok(());
         };
         let remind = missing && self.safety.reminds;
         self.tell(&ToUi::Guard(GuardNews::TwoFactor { missing, remind }))
     }
 
-    /// Новому екрану — те, що вже відомо.
+    /// Новому екрану — межу невдалих спроб.
     pub(super) fn greet_safety(&mut self) -> Result<(), Fatal> {
-        self.tell(&ToUi::Guard(shown(self.safety.erase_after)))?;
-        if let Some(devices) = &self.safety.devices {
+        self.tell(&ToUi::Guard(shown(self.safety.erase_after)))
+    }
+
+    /// Екрану — що вже відомо про акаунт на ньому.
+    pub(super) fn greet_known(&mut self) -> Result<(), Fatal> {
+        if let Some(devices) = &self.me.known.devices {
             let news = GuardNews::Devices(devices.clone());
             self.tell(&ToUi::Guard(news))?;
         }

@@ -1,5 +1,13 @@
 /// Дія з поточним паролем, яку зробило ядро.
-enum GuardDeed { passwordChanged, duressAdded, duressRemoved, hiddenCreated }
+enum GuardDeed {
+  passwordChanged,
+  duressAdded,
+  duressRemoved,
+  hiddenCreated,
+
+  /// Місце для резервного акаунта є: далі ядро покаже вхід у нього.
+  reserveReady,
+}
 
 /// Чому дії з паролем не зроблено.
 enum GuardFailure {
@@ -15,24 +23,10 @@ enum GuardFailure {
 
   /// Спершу прибрати паролі-примуси.
   duressFirst,
-  onCall,
   noSpace,
 
   /// Решта — без подробиць (інваріант 8).
   other,
-}
-
-/// Де зараз резервний акаунт.
-enum ReserveStage {
-  /// Триває вхід у нього.
-  login,
-  ready,
-
-  /// Той самий акаунт, що й основний.
-  same,
-
-  /// Повернулись до свого акаунта.
-  left,
 }
 
 /// Чому з пристроями не вийшло.

@@ -4,6 +4,7 @@
 //! його лише цей потік, а головний тільки чекає на поштову скриньку. Шлях сюди приходить від
 //! порталу (`dialog`), тобто від людини, а не від UI.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
@@ -19,12 +20,15 @@ use rustix::io::Errno;
 
 use crate::mailbox::{Inbox, Outbox, mailbox};
 use crate::process::Fatal;
+use crate::seat::Seat;
 
 /// Найбільший файл, який приймає Telegram: 4000 частин по 512 КіБ.
 const SIZE_MAX: u64 = 4000 * 512 * 1024;
 
 /// Доручення. На кожне, крім [`Errand::Close`] й [`Errand::Abandon`], — рівно одна [`Outcome`].
-/// Відкритих файлів — не більше одного на читання й одного на запис: новий кидає попередній.
+/// Відкритих файлів у кожного акаунта — не більше одного на читання й одного на запис: новий кидає
+/// попередній. Чужих він не чіпає: надсилання й збереження тривають і тоді, коли на екрані вже
+/// інший акаунт.
 pub(crate) enum Errand {
     /// Відкрити, щоб читати.
     Open(PathBuf),
@@ -86,10 +90,13 @@ impl From<Errno> for Trouble {
     }
 }
 
+/// Чия робота і її номер.
+type Job = (Seat, u32);
+
 /// Ручка головного потоку.
 pub(crate) struct Outside {
-    errands: mpsc::Sender<(u32, Errand)>,
-    outcomes: Inbox<(u32, Outcome)>,
+    errands: mpsc::Sender<(Job, Errand)>,
+    outcomes: Inbox<(Job, Outcome)>,
 }
 
 impl Outside {
@@ -98,17 +105,17 @@ impl Outside {
         let (outbox, outcomes) = mailbox()?;
         std::thread::Builder::new()
             .name("kg-outside".into())
-            .spawn(move || Worker::default().run(&inbox, &outbox))?;
+            .spawn(move || run(&inbox, &outbox))?;
         Ok(Self { errands, outcomes })
     }
 
-    /// `number` повертається з відповіддю. Зниклий потік покаже [`Self::next`].
-    pub(crate) fn send(&self, number: u32, errand: Errand) {
-        let _ = self.errands.send((number, errand));
+    /// `job` повертається з відповіддю. Зниклий потік покаже [`Self::next`].
+    pub(crate) fn send(&self, job: Job, errand: Errand) {
+        let _ = self.errands.send((job, errand));
     }
 
     /// Наступна відповідь; `None` — поки немає.
-    pub(crate) fn next(&self) -> Result<Option<(u32, Outcome)>, Fatal> {
+    pub(crate) fn next(&self) -> Result<Option<(Job, Outcome)>, Fatal> {
         self.outcomes.next().map_err(|_| Fatal::Outside)
     }
 
@@ -126,24 +133,30 @@ impl Outside {
     }
 }
 
+/// Відкрите одним акаунтом.
 #[derive(Default)]
 struct Worker {
     source: Option<Source>,
     draft: Option<Draft>,
 }
 
-impl Worker {
-    fn run(mut self, inbox: &mpsc::Receiver<(u32, Errand)>, outbox: &Outbox<(u32, Outcome)>) {
-        while let Ok((number, errand)) = inbox.recv() {
-            let outcome = self.perform(errand);
-            // Кадри бібліотек лишають на стеку те, що бачили (`AUDIT.md` S8).
-            wipe_call_stack();
-            if let Some(outcome) = outcome {
-                outbox.send((number, outcome));
-            }
+fn run(inbox: &mpsc::Receiver<(Job, Errand)>, outbox: &Outbox<(Job, Outcome)>) {
+    let mut open: BTreeMap<Seat, Worker> = BTreeMap::new();
+    while let Ok((job, errand)) = inbox.recv() {
+        let worker = open.entry(job.0).or_default();
+        let outcome = worker.perform(errand);
+        if worker.source.is_none() && worker.draft.is_none() {
+            open.remove(&job.0);
+        }
+        // Кадри бібліотек лишають на стеку те, що бачили (`AUDIT.md` S8).
+        wipe_call_stack();
+        if let Some(outcome) = outcome {
+            outbox.send((job, outcome));
         }
     }
+}
 
+impl Worker {
     #[inline(never)]
     fn perform(&mut self, errand: Errand) -> Option<Outcome> {
         let done = match errand {
@@ -374,7 +387,7 @@ mod tests {
     fn answer(outside: &Outside) -> (u32, String) {
         let begin = Instant::now();
         loop {
-            if let Some((number, outcome)) = outside.next().unwrap() {
+            if let Some(((_, number), outcome)) = outside.next().unwrap() {
                 return (number, told(outcome));
             }
             assert!(begin.elapsed() < LIMIT, "the thread is silent");
@@ -388,7 +401,7 @@ mod tests {
     }
 
     fn ask(outside: &Outside, errand: Errand) -> String {
-        outside.send(7, errand);
+        outside.send((Seat::NOBODY, 7), errand);
         let (number, told) = answer(outside);
         assert_eq!(number, 7);
         told
@@ -497,9 +510,9 @@ mod tests {
         ask(&outside, Errand::Open(source));
         begin();
         // На ці двоє відповіді немає: наступна — вже на читання, і файла для нього теж.
-        outside.send(1, Errand::Close);
-        outside.send(1, Errand::Abandon);
-        outside.send(2, Errand::Read { from: 0, len: 1 });
+        outside.send((Seat::NOBODY, 1), Errand::Close);
+        outside.send((Seat::NOBODY, 1), Errand::Abandon);
+        outside.send((Seat::NOBODY, 2), Errand::Read { from: 0, len: 1 });
         assert_eq!(answer(&outside), (2, "Failed".into()));
         assert_eq!(dir.names(), ["source"]);
         // Нове збереження кидає попереднє.
@@ -513,6 +526,28 @@ mod tests {
         begin();
         outside.stop(LIMIT);
         assert_eq!(dir.names(), ["source"]);
+    }
+
+    /// Акаунт, який вибрав файл чи зберігає свій, не кидає того, що ще робить інший.
+    #[test]
+    fn accounts_do_not_touch_the_files_of_each_other() {
+        let dir = Dir::new("two");
+        let seats = crate::seat::Seats::default();
+        let (one, two) = (seats.next(), seats.next());
+        let outside = Outside::start().unwrap();
+        let ask = |seat, errand| {
+            outside.send((seat, 7), errand);
+            answer(&outside).1
+        };
+        ask(one, Errand::Open(dir.file("one", b"first")));
+        ask(one, Errand::Create(dir.0.join("saved")));
+        ask(two, Errand::Open(dir.file("two", b"other")));
+        ask(two, Errand::Create(dir.0.join("thrown")));
+        outside.send((two, 0), Errand::Close);
+        outside.send((two, 0), Errand::Abandon);
+        assert_eq!(ask(one, Errand::Read { from: 0, len: 5 }), "read first");
+        assert_eq!(ask(one, Errand::Finish), "finished");
+        assert_eq!(dir.names(), ["one", "saved", "two"]);
     }
 
     #[test]

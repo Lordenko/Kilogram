@@ -1,4 +1,4 @@
-//! Пристрої акаунта й хмарний пароль: список сесій, новий вхід, завершення чужих
+//! Сам акаунт: пристрої, хмарний пароль, ім'я й Premium. Список сесій, новий вхід, завершення чужих
 //! (<https://core.telegram.org/api/auth#confirming-login>, `FEATURES.md` F316).
 //!
 //! Живе, лише поки профіль відкрито: заблоковане ядро про пристрої не питає. Запити йдуть поруч із
@@ -16,7 +16,7 @@ use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::Instant;
 
 use super::link::{ANSWER, Answer, CallError, Link};
-use super::login::clean;
+use super::login::{clean, full_name};
 use super::{Context, News};
 
 /// Пауза після відмови, коли сервер не сказав своєї.
@@ -37,6 +37,8 @@ enum Want {
     Ask(DeviceAsk),
     /// Чи є хмарний пароль.
     Password,
+    /// Як звуть людину і чи має вона Premium: від цього — рядок у списку й межа акаунтів.
+    Me,
 }
 
 struct Flight {
@@ -59,7 +61,7 @@ impl Devices {
     pub(super) fn new(context: &Context) -> Self {
         Self {
             context: context.clone(),
-            waiting: [Want::Ask(DeviceAsk::List), Want::Password].into(),
+            waiting: [Want::Ask(DeviceAsk::List), Want::Password, Want::Me].into(),
             flights: Vec::new(),
             after: Instant::now(),
         }
@@ -132,7 +134,7 @@ impl Devices {
     /// сам. Але людина чекає, тож її дію — раз, а далі хай вирішує вона.
     fn lost(&mut self, want: Want) {
         match want {
-            Want::Ask(DeviceAsk::List) | Want::Password => self.want(want),
+            Want::Ask(DeviceAsk::List) | Want::Password | Want::Me => self.want(want),
             Want::Ask(_) => {
                 self.refuse(DeviceRefusal::Offline, Duration::ZERO);
                 // Дійшло чи ні, видно зі списку.
@@ -162,6 +164,18 @@ impl Devices {
                     });
                 }
             }
+            Want::Me => {
+                let users = <functions::users::GetUsers as RemoteCall>::Return::from_bytes(body);
+                let me = users.ok().and_then(|users| users.into_iter().next());
+                if let Some(enums::User::User(me)) = me
+                    && me.is_self
+                {
+                    self.context.tell(News::Me {
+                        name: full_name(&me),
+                        premium: me.premium,
+                    });
+                }
+            }
         }
     }
 
@@ -175,7 +189,7 @@ impl Devices {
         let pause = flood.unwrap_or(PAUSE);
         match want {
             // Про це людина не просила: спитаємо згодом самі.
-            Want::Password => {
+            Want::Password | Want::Me => {
                 self.rest(pause);
                 self.want(want);
             }
@@ -218,6 +232,10 @@ fn request(want: Want) -> Vec<u8> {
         }
         .to_bytes(),
         Want::Password => functions::account::GetPassword {}.to_bytes(),
+        Want::Me => functions::users::GetUsers {
+            id: vec![enums::InputUser::UserSelf],
+        }
+        .to_bytes(),
     }
 }
 

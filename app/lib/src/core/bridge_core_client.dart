@@ -216,6 +216,19 @@ class BridgeCoreClient implements CoreClient {
   void createHidden({required String current, required String fresh}) =>
       _guardSent(rust.createHidden(current: current, fresh: fresh));
 
+  @override
+  void enterReserve({required String current}) =>
+      _guardSent(rust.enterReserve(current: current));
+
+  @override
+  void switchAccount(int slot) => rust.switchAccount(slot: slot);
+
+  @override
+  void addAccount() => rust.addAccount();
+
+  @override
+  void accountArrived() => rust.accountArrived();
+
   /// Як у [_sent].
   void _guardSent(bool sent) {
     if (!sent) {
@@ -458,6 +471,9 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
     return FileNotPicked(_trouble(why));
   }
   if (_guardEvent(message) case final GuardEvent event) {
+    return event;
+  }
+  if (_accountsEvent(message) case final AccountsEvent event) {
     return event;
   }
   if (message.progress case final rust.ProgressInfo info) {
@@ -767,6 +783,41 @@ Gear _gear(rust.GearState gear) => switch (gear) {
   rust.GearState.broken => Gear.broken,
 };
 
+/// Повідомлення про акаунти; `null` — це не воно.
+AccountsEvent? _accountsEvent(rust.FromCore message) {
+  if (message.accounts case final rust.AccountsInfo info) {
+    return AccountsChanged(
+      <AccountRow>[
+        for (final rust.AccountInfo row in info.rows)
+          AccountRow(
+            slot: row.slot,
+            name: row.name,
+            unread: row.unread,
+            alert: row.alert,
+          ),
+      ],
+      shown: info.shown,
+      entering: switch (info.entering) {
+        rust.EnteringWhere.nobody => Entering.nobody,
+        rust.EnteringWhere.own => Entering.own,
+        rust.EnteringWhere.reserve => Entering.reserve,
+      },
+      full: info.full,
+    );
+  }
+  if (message.switched != null) {
+    return const AccountSwitched();
+  }
+  if (message.accountNotice case final rust.AccountNoticeInfo info) {
+    return AccountNotice(switch (info.what) {
+      rust.AccountNoticeWhat.full => AccountTrouble.full,
+      rust.AccountNoticeWhat.same => AccountTrouble.same,
+      rust.AccountNoticeWhat.lost => AccountTrouble.lost,
+    }, name: info.name);
+  }
+  return null;
+}
+
 /// Повідомлення екрана безпеки; `null` — це не воно.
 GuardEvent? _guardEvent(rust.FromCore message) {
   if (message.guardDone case final rust.GuardDoneInfo info) {
@@ -775,6 +826,7 @@ GuardEvent? _guardEvent(rust.FromCore message) {
       rust.GuardDoneWhat.duressAdded => GuardDeed.duressAdded,
       rust.GuardDoneWhat.duressRemoved => GuardDeed.duressRemoved,
       rust.GuardDoneWhat.hiddenCreated => GuardDeed.hiddenCreated,
+      rust.GuardDoneWhat.reserveReady => GuardDeed.reserveReady,
     }, oldLeft: info.oldLeft);
   }
   if (message.guardRefused case final rust.GuardRefusedInfo info) {
@@ -784,12 +836,7 @@ GuardEvent? _guardEvent(rust.FromCore message) {
     );
   }
   if (message.reserve case final rust.ReserveInfo info) {
-    return ReserveChanged(switch (info.step) {
-      rust.ReserveStep.login => ReserveStage.login,
-      rust.ReserveStep.ready => ReserveStage.ready,
-      rust.ReserveStep.same => ReserveStage.same,
-      rust.ReserveStep.left => ReserveStage.left,
-    }, name: info.name);
+    return ReserveChanged(info.name);
   }
   if (message.erasesAfter case final int times) {
     return EraseAfterChanged(times);
@@ -820,7 +867,6 @@ GuardFailure _guardFailure(rust.GuardRefusedWhy why) => switch (why) {
   rust.GuardRefusedWhy.inUse => GuardFailure.inUse,
   rust.GuardRefusedWhy.unavailable => GuardFailure.unavailable,
   rust.GuardRefusedWhy.duressFirst => GuardFailure.duressFirst,
-  rust.GuardRefusedWhy.onCall => GuardFailure.onCall,
   rust.GuardRefusedWhy.noSpace => GuardFailure.noSpace,
   rust.GuardRefusedWhy.failed => GuardFailure.other,
 };

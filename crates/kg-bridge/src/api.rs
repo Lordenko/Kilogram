@@ -71,8 +71,14 @@ pub struct FromCore {
     pub guard_done: Option<GuardDoneInfo>,
     /// Дії з паролем не зроблено.
     pub guard_refused: Option<GuardRefusedInfo>,
-    /// Де зараз резервний акаунт.
+    /// Резервний акаунт.
     pub reserve: Option<ReserveInfo>,
+    /// Акаунти профілю.
+    pub accounts: Option<AccountsInfo>,
+    /// На екрані інший акаунт: усе показане про чати — вже не про нього.
+    pub switched: Option<bool>,
+    /// Що сталось з акаунтом.
+    pub account_notice: Option<AccountNoticeInfo>,
     /// Після скількох невдалих спроб усе стирається; 0 — ніколи.
     pub erases_after: Option<u8>,
     /// Пристрої акаунта.
@@ -901,6 +907,8 @@ pub enum GuardDoneWhat {
     DuressRemoved,
     /// Прихований профіль створено.
     HiddenCreated,
+    /// Місце для резервного акаунта є: далі — вхід у нього.
+    ReserveReady,
 }
 
 /// Дії з паролем не зроблено, і нічого не змінилось.
@@ -931,8 +939,6 @@ pub enum GuardRefusedWhy {
     Unavailable,
     /// Спершу прибрати паролі-примуси.
     DuressFirst,
-    /// Триває дзвінок.
-    OnCall,
     /// На диску немає місця.
     NoSpace,
     /// Інше.
@@ -942,23 +948,65 @@ pub enum GuardRefusedWhy {
 /// Резервний акаунт.
 #[derive(Clone)]
 pub struct ReserveInfo {
-    /// Де він зараз.
-    pub step: ReserveStep,
-    /// Ім'я власника, коли акаунт є.
+    /// Ім'я власника; `None` — у нього ще не ввійшли або звідси його не видно.
+    pub name: Option<String>,
+}
+
+/// Акаунти профілю.
+#[derive(Clone)]
+pub struct AccountsInfo {
+    /// Номер того, що на екрані.
+    pub shown: u8,
+    /// Чи триває вхід і куди.
+    pub entering: EnteringWhere,
+    /// Більше не додати.
+    pub full: bool,
+    /// Записані, в порядку показу.
+    pub rows: Vec<AccountInfo>,
+}
+
+/// Рядок у списку акаунтів.
+#[derive(Clone)]
+pub struct AccountInfo {
+    /// Номер, яким його просять показати.
+    pub slot: u8,
+    /// Скільки чатів із непрочитаним.
+    pub unread: u32,
+    /// Новий вхід, якого ніхто не підтвердив.
+    pub alert: bool,
+    /// Ім'я власника.
     pub name: String,
 }
 
-/// Те саме, що `kg_ipc::ReserveStage`.
+/// Те саме, що `kg_ipc::Entering`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReserveStep {
-    /// Вхід у нього: далі кроки входу — про нього.
-    Login,
-    /// Він є.
-    Ready,
-    /// Той самий акаунт, що й основний.
+pub enum EnteringWhere {
+    /// Входу немає.
+    Nobody,
+    /// Ще один свій акаунт.
+    Own,
+    /// Резервний.
+    Reserve,
+}
+
+/// Подія з акаунтом.
+#[derive(Clone)]
+pub struct AccountNoticeInfo {
+    /// Що сталось.
+    pub what: AccountNoticeWhat,
+    /// Ім'я власника; може бути порожнє.
+    pub name: String,
+}
+
+/// Те саме, що `kg_ipc::AccountEvent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountNoticeWhat {
+    /// Більше акаунтів не додати.
+    Full,
+    /// Цей акаунт уже є.
     Same,
-    /// Повернулись до свого акаунта.
-    Left,
+    /// Сеанс завершили не тут.
+    Lost,
 }
 
 /// Те саме, що `kg_ipc::Device`.
@@ -1389,20 +1437,28 @@ pub fn create_hidden(current: String, fresh: String) -> bool {
     })
 }
 
-/// Відкрити резервний акаунт чи почати вхід у нього; `again` — в інший, хоч один уже є.
-/// Відповідь — `reserve` чи `guard_refused`.
+/// Увійти в резервний акаунт. Відповідь — `guard_done` і `switched` чи `guard_refused`.
 #[frb(sync)]
-pub fn open_reserve(again: bool, current: String) -> bool {
-    guard(kg_ipc::GuardAsk::Reserve {
-        again,
-        current: &current,
-    })
+pub fn enter_reserve(current: String) -> bool {
+    guard(kg_ipc::GuardAsk::Reserve { current: &current })
 }
 
-/// Кинути вхід у резервний акаунт.
+/// Показати інший акаунт. Відповідь — завжди `switched`.
 #[frb(sync)]
-pub fn leave_reserve() {
-    guard(kg_ipc::GuardAsk::LeaveReserve);
+pub fn switch_account(slot: u8) {
+    guard(kg_ipc::GuardAsk::Switch(slot));
+}
+
+/// Увійти ще в один акаунт. Відповідь — `switched` чи `account_notice`.
+#[frb(sync)]
+pub fn add_account() {
+    guard(kg_ipc::GuardAsk::AddAccount);
+}
+
+/// Відповідь на кожне `switched`: попереднього акаунта на екрані вже немає.
+#[frb(sync)]
+pub fn account_arrived() {
+    guard(kg_ipc::GuardAsk::Arrived);
 }
 
 /// Після скількох невдалих спроб стирати все; 0 — ніколи. Відповідь — `erases_after`.

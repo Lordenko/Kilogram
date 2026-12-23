@@ -1,4 +1,8 @@
-//! Екран безпеки: паролі, інші профілі, пристрої акаунта.
+//! Екран безпеки — паролі, інші профілі, пристрої акаунта — і список акаунтів.
+//!
+//! UI бачить один акаунт. Номера акаунта немає в жодному іншому повідомленні: усе, що UI сказав до
+//! [`GuardAsk::Switch`], — про попередній, а все, що ядро сказало після [`GuardNews::Switched`], —
+//! про новий (`ARCHITECTURE.md` §12.3).
 //!
 //! Чи є паролі-примуси, резервний чи прихований профіль, ядро саме не каже: лише у відповідь на дію
 //! з поточним паролем (інваріант 6, `ARCHITECTURE.md` §1.14).
@@ -12,27 +16,34 @@ pub(crate) const TWO_PASSWORDS_MAX: usize = 2 + 2 + 2 * PASSWORD_MAX;
 pub const DEVICES_MAX: usize = 100;
 /// Рядок про пристрій. Довші обрізає ядро.
 pub const DEVICE_TEXT_MAX: usize = 128;
+/// Скільки рядків у списку акаунтів: шість своїх і резервний.
+pub const ACCOUNTS_MAX: usize = 7;
 
 const CHANGE_PASSWORD: u16 = 0x70;
 const ADD_DURESS: u16 = 0x71;
 const REMOVE_DURESS: u16 = 0x72;
 const CREATE_HIDDEN: u16 = 0x73;
 const RESERVE: u16 = 0x74;
-const LEAVE_RESERVE: u16 = 0x75;
+const SWITCH: u16 = 0x75;
 const ERASE_AFTER: u16 = 0x76;
 const DEVICES: u16 = 0x77;
 const END_DEVICE: u16 = 0x78;
 const END_OTHERS: u16 = 0x79;
 const CONFIRM_DEVICE: u16 = 0x7a;
 const REMIND_LATER: u16 = 0x7b;
+const ADD_ACCOUNT: u16 = 0x7c;
+const ARRIVED: u16 = 0x7d;
 
 const DONE: u16 = 0x170;
 const REFUSED: u16 = 0x171;
-const RESERVE_STAGE: u16 = 0x172;
+const RESERVE_NAME: u16 = 0x172;
 const ERASES_AFTER: u16 = 0x173;
 const DEVICE_LIST: u16 = 0x174;
 const DEVICE_REFUSED: u16 = 0x175;
 const TWO_FACTOR: u16 = 0x176;
+const ACCOUNTS: u16 = 0x177;
+const SWITCHED: u16 = 0x178;
+const ACCOUNT_NOTICE: u16 = 0x179;
 
 /// Чого UI хоче від безпеки. Паролі — поточний і, де треба, новий.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,16 +78,21 @@ pub enum GuardAsk<'a> {
         /// Пароль нового профілю.
         new: &'a str,
     },
-    /// Відкрити резервний акаунт; профілю для нього ще немає — створити. Відповідь —
-    /// [`GuardNews::Reserve`].
+    /// Увійти в резервний акаунт; профілю для нього ще немає — створити. Після
+    /// [`GuardDone::ReserveReady`] — [`GuardNews::Switched`] і вхід.
     Reserve {
-        /// Увійти в інший акаунт, хоч один уже є.
-        again: bool,
         /// Поточний.
         current: &'a str,
     },
-    /// Кинути вхід у резервний акаунт і повернутись до свого.
-    LeaveReserve,
+    /// Показати інший акаунт: номер — із [`GuardNews::Accounts`]. Вхід, який на екрані, при цьому
+    /// кидають. Відповідь — завжди [`GuardNews::Switched`], хоч би такого акаунта вже й не було.
+    Switch(u8),
+    /// Увійти ще в один акаунт. Відповідь — [`GuardNews::Switched`] чи [`GuardNews::Notice`].
+    AddAccount,
+    /// Відповідь на кожне [`GuardNews::Switched`]: попередній акаунт забуто, і все далі — про
+    /// новий. Доти прохання про акаунт ядро не бере: UI міг послати їх, ще не знаючи, що на екрані
+    /// вже інший.
+    Arrived,
     /// Після скількох невдалих спроб стирати все; 0 — не стирати. Відповідь —
     /// [`GuardNews::ErasesAfter`].
     EraseAfter(u8),
@@ -103,13 +119,16 @@ pub enum GuardDone {
     DuressRemoved,
     /// Прихований профіль створено.
     HiddenCreated,
+    /// Резервний профіль є: далі — вхід у його акаунт.
+    ReserveReady,
 }
 
-const DEEDS: [GuardDone; 4] = [
+const DEEDS: [GuardDone; 5] = [
     GuardDone::PasswordChanged,
     GuardDone::DuressAdded,
     GuardDone::DuressRemoved,
     GuardDone::HiddenCreated,
+    GuardDone::ReserveReady,
 ];
 
 /// Чому дії з паролем не зроблено. Нічого не змінилось.
@@ -131,15 +150,13 @@ pub enum GuardRefusal {
     Unavailable,
     /// Спершу прибрати паролі-примуси: про резервний акаунт вони не знають.
     DuressFirst,
-    /// Триває дзвінок.
-    OnCall,
     /// На диску немає місця.
     NoSpace,
     /// Інше.
     Failed,
 }
 
-const REFUSALS: [GuardRefusal; 11] = [
+const REFUSALS: [GuardRefusal; 10] = [
     GuardRefusal::WrongPassword,
     GuardRefusal::TooEarly,
     GuardRefusal::TooShort,
@@ -148,26 +165,63 @@ const REFUSALS: [GuardRefusal; 11] = [
     GuardRefusal::InUse,
     GuardRefusal::Unavailable,
     GuardRefusal::DuressFirst,
-    GuardRefusal::OnCall,
     GuardRefusal::NoSpace,
     GuardRefusal::Failed,
 ];
 
-/// Де зараз резервний акаунт.
-#[derive(Clone, PartialEq, Eq)]
-pub enum ReserveStage {
-    /// Вхід у нього: далі кроки [`crate::LoginStep`] — про нього.
-    Login,
-    /// Він є.
-    Ready {
-        /// Ім'я власника.
-        name: String,
-    },
-    /// Той самий акаунт, що й основний: під примусом він показав би те, що ховають. Вхід — спочатку.
-    Same,
-    /// Повернулись до свого акаунта.
-    Left,
+/// Хто входить зараз.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entering {
+    /// Ніхто: на екрані акаунт.
+    Nobody,
+    /// Людина — у свій акаунт.
+    Own,
+    /// У резервний.
+    Reserve,
 }
+
+const ENTERINGS: [Entering; 3] = [Entering::Nobody, Entering::Own, Entering::Reserve];
+
+/// Рядок списку акаунтів.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccountRow {
+    /// Номер для [`GuardAsk::Switch`]. Діє, поки профіль відкрито.
+    pub slot: u8,
+    /// Скільки непрочитаного поза архівом.
+    pub unread: u32,
+    /// Є вхід, якого ніхто не підтвердив.
+    pub alert: bool,
+    /// Ім'я власника.
+    pub name: String,
+}
+
+/// Акаунти відкритого профілю. Резервний серед них нічим не позначено: чий він, каже лише екран
+/// безпеки — [`GuardNews::Reserve`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct Accounts {
+    /// Який на екрані. Під час входу такого номера в `rows` ще немає.
+    pub shown: u8,
+    /// Чий вхід на екрані.
+    pub entering: Entering,
+    /// Більше не додати.
+    pub full: bool,
+    /// Самі акаунти.
+    pub rows: Vec<AccountRow>,
+}
+
+/// Що сталося з акаунтом.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountEvent {
+    /// Акаунтів уже стільки, скільки можна.
+    Full,
+    /// Цей акаунт тут уже є: другий вхід скасовано.
+    Same,
+    /// Сесію завершено — з іншого пристрою чи самим Telegram: акаунт звідси зник.
+    Lost,
+}
+
+const ACCOUNT_EVENTS: [AccountEvent; 3] =
+    [AccountEvent::Full, AccountEvent::Same, AccountEvent::Lost];
 
 /// Пристрій, з якого ввійшли в акаунт. Рядки — від сервера.
 #[derive(Clone, PartialEq, Eq)]
@@ -231,8 +285,8 @@ pub enum GuardNews {
         /// Скільки мілісекунд до наступної спроби.
         wait_ms: u32,
     },
-    /// Резервний акаунт.
-    Reserve(ReserveStage),
+    /// Чий резервний акаунт; `None` — у нього ще не ввійшли.
+    Reserve(Option<String>),
     /// Після скількох невдалих спроб усе стирається; 0 — ніколи.
     ErasesAfter(u8),
     /// Пристрої акаунта: на прохання й щоразу, як вони зміняться.
@@ -251,6 +305,17 @@ pub enum GuardNews {
         /// Нагадати зараз.
         remind: bool,
     },
+    /// Список акаунтів: щоразу, як він зміниться.
+    Accounts(Accounts),
+    /// На екрані інший акаунт або вхід: далі все — про нього, а все про попередній забути.
+    Switched,
+    /// Що сталося з акаунтом.
+    Notice {
+        /// Що саме.
+        what: AccountEvent,
+        /// Чий він, якщо відомо.
+        name: String,
+    },
 }
 
 impl<'a> GuardAsk<'a> {
@@ -261,7 +326,9 @@ impl<'a> GuardAsk<'a> {
             Self::RemoveDuress { .. } => REMOVE_DURESS,
             Self::CreateHidden { .. } => CREATE_HIDDEN,
             Self::Reserve { .. } => RESERVE,
-            Self::LeaveReserve => LEAVE_RESERVE,
+            Self::Switch(_) => SWITCH,
+            Self::AddAccount => ADD_ACCOUNT,
+            Self::Arrived => ARRIVED,
             Self::EraseAfter(_) => ERASE_AFTER,
             Self::Devices => DEVICES,
             Self::EndDevice(_) => END_DEVICE,
@@ -274,11 +341,10 @@ impl<'a> GuardAsk<'a> {
     pub(crate) const fn limit(kind: u16) -> Option<usize> {
         match kind {
             CHANGE_PASSWORD | ADD_DURESS | CREATE_HIDDEN => Some(TWO_PASSWORDS_MAX),
-            REMOVE_DURESS => Some(PASSWORD_MAX),
-            RESERVE => Some(1 + PASSWORD_MAX),
-            ERASE_AFTER => Some(1),
+            REMOVE_DURESS | RESERVE => Some(PASSWORD_MAX),
+            ERASE_AFTER | SWITCH => Some(1),
             END_DEVICE | CONFIRM_DEVICE => Some(8),
-            LEAVE_RESERVE | DEVICES | END_OTHERS | REMIND_LATER => Some(0),
+            ADD_ACCOUNT | ARRIVED | DEVICES | END_OTHERS | REMIND_LATER => Some(0),
             _ => None,
         }
     }
@@ -311,11 +377,10 @@ impl<'a> GuardAsk<'a> {
                 let (current, new) = passwords(r)?;
                 Self::CreateHidden { current, new }
             }
-            RESERVE => Self::Reserve {
-                again: r.bool()?,
-                current: r.text()?,
-            },
-            LEAVE_RESERVE => Self::LeaveReserve,
+            RESERVE => Self::Reserve { current: r.text()? },
+            SWITCH => Self::Switch(r.u8()?),
+            ADD_ACCOUNT => Self::AddAccount,
+            ARRIVED => Self::Arrived,
             ERASE_AFTER => Self::EraseAfter(r.u8()?),
             DEVICES => Self::Devices,
             END_DEVICE => Self::EndDevice(r.i64()?),
@@ -342,20 +407,20 @@ impl<'a> GuardAsk<'a> {
             Self::ChangePassword { current, new } | Self::CreateHidden { current, new } => {
                 two(&mut head, current, new)?
             }
-            Self::RemoveDuress { current } => [current, ""],
-            Self::Reserve { again, current } => {
-                head.push(again.into());
-                [current, ""]
-            }
-            Self::EraseAfter(times) => {
-                head.push(times);
+            Self::RemoveDuress { current } | Self::Reserve { current } => [current, ""],
+            Self::EraseAfter(byte) | Self::Switch(byte) => {
+                head.push(byte);
                 ["", ""]
             }
             Self::EndDevice(id) | Self::ConfirmDevice(id) => {
                 head.extend(id.to_le_bytes());
                 ["", ""]
             }
-            Self::LeaveReserve | Self::Devices | Self::EndOthers | Self::RemindLater => ["", ""],
+            Self::AddAccount
+            | Self::Arrived
+            | Self::Devices
+            | Self::EndOthers
+            | Self::RemindLater => ["", ""],
         };
         Ok((head, texts))
     }
@@ -380,28 +445,47 @@ fn two<'a>(head: &mut Vec<u8>, current: &'a str, new: &'a str) -> Result<[&'a st
     Ok([current, new])
 }
 
-impl ReserveStage {
+impl Accounts {
+    /// Прапорці, скільки рядків і самі рядки: номер, лічильник, позначка й ім'я.
+    const MAX: usize = 4 + ACCOUNTS_MAX * (1 + 4 + 1 + 2 + SHOWN_TEXT_MAX);
+
     fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
-        Ok(match r.u8()? {
-            0 => Self::Login,
-            1 => Self::Ready {
-                name: r.text()?.to_owned(),
-            },
-            2 => Self::Same,
-            3 => Self::Left,
-            _ => return Err(WireError::Value),
+        let shown = r.u8()?;
+        let entering = by_code(&ENTERINGS, r.u8()?)?;
+        let full = r.bool()?;
+        let count = r.u8()?;
+        if usize::from(count) > ACCOUNTS_MAX {
+            return Err(WireError::Length);
+        }
+        let row = |_| {
+            Ok(AccountRow {
+                slot: r.u8()?,
+                unread: r.u32()?,
+                alert: r.bool()?,
+                name: r.string(SHOWN_TEXT_MAX)?,
+            })
+        };
+        Ok(Self {
+            shown,
+            entering,
+            full,
+            rows: (0..count).map(row).collect::<Result<_, _>>()?,
         })
     }
 
-    fn write(&self, body: &mut Vec<u8>) {
-        let (stage, name) = match self {
-            Self::Login => (0, ""),
-            Self::Ready { name } => (1, name.as_str()),
-            Self::Same => (2, ""),
-            Self::Left => (3, ""),
-        };
-        body.push(stage);
-        body.extend(name.as_bytes());
+    fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
+        let count = u8::try_from(self.rows.len()).map_err(|_| WireError::Length)?;
+        if self.rows.len() > ACCOUNTS_MAX {
+            return Err(WireError::Length);
+        }
+        let entering = code(&ENTERINGS, &self.entering)?;
+        body.extend([self.shown, entering, u8::from(self.full), count]);
+        self.rows.iter().try_for_each(|row| {
+            body.push(row.slot);
+            body.extend(row.unread.to_le_bytes());
+            body.push(row.alert.into());
+            put_text(body, &row.name, SHOWN_TEXT_MAX)
+        })
     }
 }
 
@@ -445,11 +529,14 @@ impl GuardNews {
         match self {
             Self::Done { .. } => DONE,
             Self::Refused { .. } => REFUSED,
-            Self::Reserve(_) => RESERVE_STAGE,
+            Self::Reserve(_) => RESERVE_NAME,
             Self::ErasesAfter(_) => ERASES_AFTER,
             Self::Devices(_) => DEVICE_LIST,
             Self::DeviceRefused { .. } => DEVICE_REFUSED,
             Self::TwoFactor { .. } => TWO_FACTOR,
+            Self::Accounts(_) => ACCOUNTS,
+            Self::Switched => SWITCHED,
+            Self::Notice { .. } => ACCOUNT_NOTICE,
         }
     }
 
@@ -457,9 +544,11 @@ impl GuardNews {
         match kind {
             DONE | TWO_FACTOR => Some(2),
             REFUSED | DEVICE_REFUSED => Some(5),
-            RESERVE_STAGE => Some(1 + SHOWN_TEXT_MAX),
+            RESERVE_NAME | ACCOUNT_NOTICE => Some(1 + SHOWN_TEXT_MAX),
             ERASES_AFTER => Some(1),
             DEVICE_LIST => Some(1 + DEVICES_MAX * Device::MAX),
+            ACCOUNTS => Some(Accounts::MAX),
+            SWITCHED => Some(0),
             _ => None,
         }
     }
@@ -474,7 +563,14 @@ impl GuardNews {
                 why: by_code(&REFUSALS, r.u8()?)?,
                 wait_ms: r.u32()?,
             },
-            RESERVE_STAGE => Self::Reserve(ReserveStage::read(r)?),
+            RESERVE_NAME => {
+                let there = r.bool()?;
+                Self::Reserve(if there {
+                    Some(r.text()?.to_owned())
+                } else {
+                    None
+                })
+            }
             ERASES_AFTER => Self::ErasesAfter(r.u8()?),
             DEVICE_LIST => {
                 let count = r.u8()?;
@@ -492,6 +588,12 @@ impl GuardNews {
                 missing: r.bool()?,
                 remind: r.bool()?,
             },
+            ACCOUNTS => Self::Accounts(Accounts::read(r)?),
+            SWITCHED => Self::Switched,
+            ACCOUNT_NOTICE => Self::Notice {
+                what: by_code(&ACCOUNT_EVENTS, r.u8()?)?,
+                name: r.text()?.to_owned(),
+            },
             _ => return Err(WireError::Kind),
         })
     }
@@ -505,7 +607,10 @@ impl GuardNews {
                 body.push(code(&REFUSALS, why)?);
                 body.extend(wait_ms.to_le_bytes());
             }
-            Self::Reserve(stage) => stage.write(body),
+            Self::Reserve(name) => {
+                body.push(name.is_some().into());
+                body.extend(name.iter().flat_map(|name| name.bytes()));
+            }
             Self::ErasesAfter(times) => body.push(*times),
             Self::Devices(devices) => {
                 let count = u8::try_from(devices.len()).map_err(|_| WireError::Length)?;
@@ -521,6 +626,12 @@ impl GuardNews {
             }
             Self::TwoFactor { missing, remind } => {
                 body.extend([*missing, *remind].map(u8::from));
+            }
+            Self::Accounts(accounts) => accounts.write(body)?,
+            Self::Switched => {}
+            Self::Notice { what, name } => {
+                body.push(code(&ACCOUNT_EVENTS, what)?);
+                body.extend(name.as_bytes());
             }
         }
         Ok(())
@@ -543,11 +654,10 @@ pub(crate) mod samples {
             },
             GuardAsk::RemoveDuress { current },
             GuardAsk::CreateHidden { current, new },
-            GuardAsk::Reserve {
-                again: true,
-                current,
-            },
-            GuardAsk::LeaveReserve,
+            GuardAsk::Reserve { current },
+            GuardAsk::Switch(3),
+            GuardAsk::AddAccount,
+            GuardAsk::Arrived,
             GuardAsk::EraseAfter(10),
             GuardAsk::Devices,
             GuardAsk::EndDevice(-5),
@@ -582,17 +692,24 @@ pub(crate) mod samples {
             })
             .into();
         all.extend(REFUSALS.map(|why| GuardNews::Refused { why, wait_ms: 5 }));
-        all.extend(
-            [
-                ReserveStage::Login,
-                ReserveStage::Ready {
-                    name: "x".repeat(SHOWN_TEXT_MAX),
-                },
-                ReserveStage::Same,
-                ReserveStage::Left,
-            ]
-            .map(GuardNews::Reserve),
-        );
+        let name = || "x".repeat(SHOWN_TEXT_MAX);
+        all.extend([None, Some(name())].map(GuardNews::Reserve));
+        all.push(GuardNews::Switched);
+        all.extend(ACCOUNT_EVENTS.map(|what| GuardNews::Notice { what, name: name() }));
+        all.extend(ENTERINGS.map(|entering| {
+            let row = |slot| AccountRow {
+                slot,
+                unread: 1_000_000,
+                alert: slot % 2 == 0,
+                name: name(),
+            };
+            GuardNews::Accounts(Accounts {
+                shown: 3,
+                entering,
+                full: true,
+                rows: (0..7).map(row).collect(),
+            })
+        }));
         all.extend(DEVICE_REFUSALS.map(|why| GuardNews::DeviceRefused { why, wait: 6 }));
         all.push(GuardNews::ErasesAfter(10));
         all.push(GuardNews::Devices(Vec::new()));
@@ -628,12 +745,33 @@ mod tests {
     }
 
     #[test]
-    fn a_reserve_stage_without_a_name_carries_none() {
+    fn no_reserve_carries_no_name() {
         let mut body = Vec::new();
-        ReserveStage::Left.write(&mut body);
+        GuardNews::Reserve(None).write(&mut body).unwrap();
         body.push(b'x');
         let mut r = Reader::new(&body);
         // Зайвий байт лишається, і кадр не приймуть.
-        assert!(ReserveStage::read(&mut r).is_ok() && r.end().is_err());
+        assert!(GuardNews::read(RESERVE_NAME, &mut r).is_ok() && r.end().is_err());
+    }
+
+    /// Рядків більше, ніж акаунтів буває, не прийме жоден бік.
+    #[test]
+    fn the_list_of_accounts_has_a_limit() {
+        let row = AccountRow {
+            slot: 1,
+            unread: 0,
+            alert: false,
+            name: String::new(),
+        };
+        let accounts = Accounts {
+            shown: 1,
+            entering: Entering::Nobody,
+            full: false,
+            rows: vec![row; ACCOUNTS_MAX + 1],
+        };
+        assert!(accounts.write(&mut Vec::new()).is_err());
+        let body = [1, 0, 0, 8];
+        let read = Accounts::read(&mut Reader::new(&body));
+        assert!(matches!(read, Err(WireError::Length)));
     }
 }

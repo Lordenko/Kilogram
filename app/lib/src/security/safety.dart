@@ -23,6 +23,11 @@ class Safety extends ChangeNotifier {
     remind: false,
   );
 
+  String? _reserve;
+
+  /// Чий резервний акаунт; `null` — у нього ще не ввійшли або звідси його не видно.
+  String? get reserve => _reserve;
+
   /// `null` — ядро ще не сказало або зміна ще записується.
   int? get eraseAfter => _savingEraseAfter ? null : _eraseAfter;
 
@@ -69,7 +74,7 @@ class Safety extends ChangeNotifier {
       case TwoFactorChanged():
         _twoFactor = event;
       case ReserveChanged():
-        break;
+        _reserve = event.name;
     }
     notifyListeners();
   }
@@ -108,6 +113,9 @@ class Safety extends ChangeNotifier {
 
   void createHidden({required String current, required String fresh}) =>
       _check(() => _core.createHidden(current: current, fresh: fresh));
+
+  void enterReserve({required String current}) =>
+      _check(() => _core.enterReserve(current: current));
 
   void _check(VoidCallback send) {
     _answer = null;

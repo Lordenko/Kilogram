@@ -4,6 +4,7 @@ import 'dart:ui' show AppExitResponse;
 import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
 
+import 'accounts/accounts.dart';
 import 'calls/call_show.dart';
 import 'chats/chats.dart';
 import 'core/core_client.dart';
@@ -50,6 +51,10 @@ class _KilogramAppState extends State<KilogramApp> {
   /// Є, поки профіль відкрито.
   CallShow? _calls;
   Safety? _safety;
+  Accounts? _accounts;
+
+  /// Акаунт на екрані щойно став іншим, а чати попереднього ще в дереві.
+  bool _arriving = false;
   CoveredCall _covered = CoveredCall.nothing;
   bool? _callsDirect;
 
@@ -109,6 +114,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _chats?.dispose();
     _calls?.dispose();
     _safety?.dispose();
+    _accounts?.dispose();
     super.dispose();
   }
 
@@ -159,11 +165,10 @@ class _KilogramAppState extends State<KilogramApp> {
     _warnings = const <SecurityWarning>{};
     _note = '';
     _savingLock = false;
-    _link = LinkState.off;
-    _login = null;
-    _loginFailure = null;
-    _forgetAccount();
-    _loginBusy = false;
+    _forgetShown();
+    _arriving = false;
+    _disposeLater(_accounts);
+    _accounts = null;
     _disposeLater(_calls);
     _calls = null;
     _disposeLater(_safety);
@@ -172,6 +177,60 @@ class _KilogramAppState extends State<KilogramApp> {
     _callsDirect = null;
     _savingDirect = false;
   }
+
+  /// Усе про той акаунт, що був на екрані.
+  void _forgetShown() {
+    _link = LinkState.off;
+    _login = null;
+    _loginFailure = null;
+    _loginBusy = false;
+    _forgetAccount();
+  }
+
+  /// Ядро показує інший акаунт. Каже про це йому лише тоді, коли старі чати вже закрито: вони
+  /// шлють «прочитано» і наостанок, а дістатись новому воно не мусить (AUDIT.md S163).
+  void _arrive() {
+    _forgetShown();
+    _arriving = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      widget.core.accountArrived();
+      setState(() {
+        _arriving = false;
+        _openChats();
+      });
+    });
+  }
+
+  void _openChats() {
+    if (_account != null && !_arriving) {
+      _chats ??= Chats(widget.core);
+    }
+  }
+
+  void _switchTo(AccountRow row) {
+    // Поки ядро ще слухає про цей акаунт: прочитане лишиться прочитаним.
+    _chats?.closeChat();
+    setState(() {
+      _accounts?.switchTo(row);
+      _forgetShown();
+    });
+  }
+
+  /// Подія про акаунт на екрані, а не про вікно чи профіль.
+  static bool _isAboutShown(CoreEvent event) => switch (event) {
+    LinkChanged() ||
+    LoginStep() ||
+    LoginRefused() ||
+    AccountChanged() ||
+    ChatEvent() ||
+    DevicesChanged() ||
+    DevicesRefused() ||
+    TwoFactorChanged() => true,
+    _ => false,
+  };
 
   void _forgetAccount() {
     _account = null;
@@ -188,6 +247,9 @@ class _KilogramAppState extends State<KilogramApp> {
   }
 
   void _apply(CoreEvent event) {
+    if ((_accounts?.isSwitching ?? false) && _isAboutShown(event)) {
+      return;
+    }
     switch (event) {
       case CoreScreen():
         _forget();
@@ -197,6 +259,7 @@ class _KilogramAppState extends State<KilogramApp> {
           _warnings = event.warnings;
           _calls = CallShow(widget.core);
           _safety = Safety(widget.core);
+          _accounts = Accounts(widget.core);
           _expectFocus();
         }
       case SetupProgress():
@@ -223,7 +286,7 @@ class _KilogramAppState extends State<KilogramApp> {
         _loginBusy = false;
       case AccountChanged():
         _account = event.name;
-        _chats ??= Chats(widget.core);
+        _openChats();
         _login = null;
         _loginFailure = null;
         _loginBusy = false;
@@ -238,6 +301,11 @@ class _KilogramAppState extends State<KilogramApp> {
         _calls?.apply(event);
       case GuardEvent():
         _safety?.apply(event);
+      case AccountsEvent():
+        _accounts?.apply(event);
+        if (event is AccountSwitched && _accounts != null) {
+          _arrive();
+        }
       case NoteChanged():
         _note = event.text;
     }
@@ -282,6 +350,9 @@ class _KilogramAppState extends State<KilogramApp> {
   Widget _telegram() {
     final CoreClient core = widget.core;
     final LoginStep? login = _login;
+    if (_arriving) {
+      return const LinearProgressIndicator();
+    }
     if (_account case final String name) {
       return AccountPanel(
         name: name,
@@ -342,6 +413,8 @@ class _KilogramAppState extends State<KilogramApp> {
         onShown: widget.core.failedAttemptsShown,
         onActive: widget.core.userActive,
         safety: _safety!,
+        accounts: _accounts!,
+        onSwitch: _switchTo,
         lock: _lock ?? screen.lock,
         warnings: _warnings,
         // Поки ядро не відповіло, наступна зміна пішла б від старих значень.

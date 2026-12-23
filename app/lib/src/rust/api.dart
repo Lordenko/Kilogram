@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -256,13 +256,19 @@ bool removeDuress({required String current}) =>
 bool createHidden({required String current, required String fresh}) =>
     RustLib.instance.api.crateApiCreateHidden(current: current, fresh: fresh);
 
-/// Відкрити резервний акаунт чи почати вхід у нього; `again` — в інший, хоч один уже є.
-/// Відповідь — `reserve` чи `guard_refused`.
-bool openReserve({required bool again, required String current}) =>
-    RustLib.instance.api.crateApiOpenReserve(again: again, current: current);
+/// Увійти в резервний акаунт. Відповідь — `guard_done` і `switched` чи `guard_refused`.
+bool enterReserve({required String current}) =>
+    RustLib.instance.api.crateApiEnterReserve(current: current);
 
-/// Кинути вхід у резервний акаунт.
-void leaveReserve() => RustLib.instance.api.crateApiLeaveReserve();
+/// Показати інший акаунт. Відповідь — завжди `switched`.
+void switchAccount({required int slot}) =>
+    RustLib.instance.api.crateApiSwitchAccount(slot: slot);
+
+/// Увійти ще в один акаунт. Відповідь — `switched` чи `account_notice`.
+void addAccount() => RustLib.instance.api.crateApiAddAccount();
+
+/// Відповідь на кожне `switched`: попереднього акаунта на екрані вже немає.
+void accountArrived() => RustLib.instance.api.crateApiAccountArrived();
 
 /// Після скількох невдалих спроб стирати все; 0 — ніколи. Відповідь — `erases_after`.
 void eraseAfter({required int times}) =>
@@ -294,6 +300,112 @@ void bye() => RustLib.instance.api.crateApiBye();
 /// Записати нотатку живої перевірки. У збірці без `dev` — нічого.
 void putNote({required String text}) =>
     RustLib.instance.api.crateApiPutNote(text: text);
+
+/// Рядок у списку акаунтів.
+class AccountInfo {
+  /// Номер, яким його просять показати.
+  final int slot;
+
+  /// Скільки чатів із непрочитаним.
+  final int unread;
+
+  /// Новий вхід, якого ніхто не підтвердив.
+  final bool alert;
+
+  /// Ім'я власника.
+  final String name;
+
+  const AccountInfo({
+    required this.slot,
+    required this.unread,
+    required this.alert,
+    required this.name,
+  });
+
+  @override
+  int get hashCode =>
+      slot.hashCode ^ unread.hashCode ^ alert.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AccountInfo &&
+          runtimeType == other.runtimeType &&
+          slot == other.slot &&
+          unread == other.unread &&
+          alert == other.alert &&
+          name == other.name;
+}
+
+/// Подія з акаунтом.
+class AccountNoticeInfo {
+  /// Що сталось.
+  final AccountNoticeWhat what;
+
+  /// Ім'я власника; може бути порожнє.
+  final String name;
+
+  const AccountNoticeInfo({required this.what, required this.name});
+
+  @override
+  int get hashCode => what.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AccountNoticeInfo &&
+          runtimeType == other.runtimeType &&
+          what == other.what &&
+          name == other.name;
+}
+
+/// Те саме, що `kg_ipc::AccountEvent`.
+enum AccountNoticeWhat {
+  /// Більше акаунтів не додати.
+  full,
+
+  /// Цей акаунт уже є.
+  same,
+
+  /// Сеанс завершили не тут.
+  lost,
+}
+
+/// Акаунти профілю.
+class AccountsInfo {
+  /// Номер того, що на екрані.
+  final int shown;
+
+  /// Чи триває вхід і куди.
+  final EnteringWhere entering;
+
+  /// Більше не додати.
+  final bool full;
+
+  /// Записані, в порядку показу.
+  final List<AccountInfo> rows;
+
+  const AccountsInfo({
+    required this.shown,
+    required this.entering,
+    required this.full,
+    required this.rows,
+  });
+
+  @override
+  int get hashCode =>
+      shown.hashCode ^ entering.hashCode ^ full.hashCode ^ rows.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AccountsInfo &&
+          runtimeType == other.runtimeType &&
+          shown == other.shown &&
+          entering == other.entering &&
+          full == other.full &&
+          rows == other.rows;
+}
 
 /// Те саме, що `kg_ipc::CallEnd`.
 enum CallEndWhy {
@@ -1002,6 +1114,18 @@ enum DeviceRefusedWhy {
   failed,
 }
 
+/// Те саме, що `kg_ipc::Entering`.
+enum EnteringWhere {
+  /// Входу немає.
+  nobody,
+
+  /// Ще один свій акаунт.
+  own,
+
+  /// Резервний.
+  reserve,
+}
+
 /// Те саме, що `kg_ipc::FileTrouble`.
 enum FileTroubleWhy {
   /// Людина передумала.
@@ -1130,8 +1254,17 @@ class FromCore {
   /// Дії з паролем не зроблено.
   final GuardRefusedInfo? guardRefused;
 
-  /// Де зараз резервний акаунт.
+  /// Резервний акаунт.
   final ReserveInfo? reserve;
+
+  /// Акаунти профілю.
+  final AccountsInfo? accounts;
+
+  /// На екрані інший акаунт: усе показане про чати — вже не про нього.
+  final bool? switched;
+
+  /// Що сталось з акаунтом.
+  final AccountNoticeInfo? accountNotice;
 
   /// Після скількох невдалих спроб усе стирається; 0 — ніколи.
   final int? erasesAfter;
@@ -1180,6 +1313,9 @@ class FromCore {
     this.guardDone,
     this.guardRefused,
     this.reserve,
+    this.accounts,
+    this.switched,
+    this.accountNotice,
     this.erasesAfter,
     this.devices,
     this.deviceRefused,
@@ -1220,6 +1356,9 @@ class FromCore {
       guardDone.hashCode ^
       guardRefused.hashCode ^
       reserve.hashCode ^
+      accounts.hashCode ^
+      switched.hashCode ^
+      accountNotice.hashCode ^
       erasesAfter.hashCode ^
       devices.hashCode ^
       deviceRefused.hashCode ^
@@ -1262,6 +1401,9 @@ class FromCore {
           guardDone == other.guardDone &&
           guardRefused == other.guardRefused &&
           reserve == other.reserve &&
+          accounts == other.accounts &&
+          switched == other.switched &&
+          accountNotice == other.accountNotice &&
           erasesAfter == other.erasesAfter &&
           devices == other.devices &&
           deviceRefused == other.deviceRefused &&
@@ -1338,6 +1480,9 @@ enum GuardDoneWhat {
 
   /// Прихований профіль створено.
   hiddenCreated,
+
+  /// Місце для резервного акаунта є: далі — вхід у нього.
+  reserveReady,
 }
 
 /// Дії з паролем не зроблено, і нічого не змінилось.
@@ -1387,9 +1532,6 @@ enum GuardRefusedWhy {
 
   /// Спершу прибрати паролі-примуси.
   duressFirst,
-
-  /// Триває дзвінок.
-  onCall,
 
   /// На диску немає місця.
   noSpace,
@@ -2240,39 +2382,20 @@ class ReplyInfo {
 
 /// Резервний акаунт.
 class ReserveInfo {
-  /// Де він зараз.
-  final ReserveStep step;
+  /// Ім'я власника; `None` — у нього ще не ввійшли або звідси його не видно.
+  final String? name;
 
-  /// Ім'я власника, коли акаунт є.
-  final String name;
-
-  const ReserveInfo({required this.step, required this.name});
+  const ReserveInfo({this.name});
 
   @override
-  int get hashCode => step.hashCode ^ name.hashCode;
+  int get hashCode => name.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is ReserveInfo &&
           runtimeType == other.runtimeType &&
-          step == other.step &&
           name == other.name;
-}
-
-/// Те саме, що `kg_ipc::ReserveStage`.
-enum ReserveStep {
-  /// Вхід у нього: далі кроки входу — про нього.
-  login,
-
-  /// Він є.
-  ready,
-
-  /// Той самий акаунт, що й основний.
-  same,
-
-  /// Повернулись до свого акаунта.
-  left,
 }
 
 /// Те саме, що `kg_ipc::SecretInfo`.

@@ -98,9 +98,9 @@ pub struct Vault<H: Host> {
     unseen_failures: u32,
     /// Живе, доки відкрито профіль.
     open: Weak<()>,
-    /// Скринька заблокованого профілю. Будь-що, що відкриває чи стирає сховище, спершу забирає
-    /// її: далі на тих самих блоках може лежати вже чуже.
-    slit: Option<Slit<H::Device>>,
+    /// Скриньки заблокованого профілю, за простором акаунта. Будь-що, що відкриває чи стирає
+    /// сховище, спершу забирає їх: далі на тих самих блоках може лежати вже чуже.
+    slits: Vec<(u32, Slit<H::Device>)>,
     halt: Halt,
 }
 
@@ -188,7 +188,7 @@ impl<H: Host> Vault<H> {
             unread,
             unseen_failures: 0,
             open: Weak::new(),
-            slit: None,
+            slits: Vec::new(),
             halt: Halt::default(),
         };
         // Після перезавантаження затримка починається від цієї миті, а не від наступного запуску.
@@ -603,7 +603,7 @@ impl<H: Host> Vault<H> {
 
     /// Дві сесії на одному контейнері мають окремі карти вільного й затерли б блоки одна одної.
     fn must_be_closed(&mut self) -> Result<(), VaultError> {
-        self.slit = None;
+        self.slits.clear();
         if self.open.strong_count() == 0 {
             Ok(())
         } else {

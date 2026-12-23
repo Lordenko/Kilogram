@@ -129,11 +129,16 @@ fn part(session: &mut Stub) -> (Vec<(i64, i64, String, String)>, String) {
 
 /// Вхід вигаданим акаунтом.
 pub fn log_in(session: &mut Stub) {
+    type_in(session, 0);
+    session.wait_for(&["account Перевірка"], LIMIT);
+}
+
+/// Номер і код акаунта `number`.
+pub fn type_in(session: &mut Stub, number: u8) {
     session.wait_for(&["login phone"], LIMIT);
-    session.say("phone +380 00 000 00 00");
+    session.say(&format!("phone +380 00 000 00 0{number}"));
     session.wait_for(&["login code"], LIMIT);
     session.say("code 12345");
-    session.wait_for(&["account Перевірка"], LIMIT);
 }
 
 pub fn wait_chats(session: &mut Stub) {

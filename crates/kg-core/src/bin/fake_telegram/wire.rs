@@ -27,8 +27,9 @@ const TICK: Duration = Duration::from_millis(5);
 
 pub struct Connection {
     stream: TcpStream,
-    world: Shared,
-    pushes: Receiver<Push>,
+    server: Shared,
+    /// Новини всіх акаунтів: свої кожне з'єднання відбирає саме.
+    pushes: Receiver<(usize, Push)>,
     /// Прочитане, але ще не розібране.
     input: Vec<u8>,
     greeted: bool,
@@ -40,12 +41,12 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn new(stream: TcpStream, world: Shared) -> Self {
+    pub fn new(stream: TcpStream, server: Shared) -> Self {
         let (outbox, pushes) = channel();
-        lock(&world).links.push(outbox);
+        lock(&server).link(outbox);
         Self {
             stream,
-            world,
+            server,
             pushes,
             input: Vec::new(),
             greeted: false,
@@ -76,17 +77,15 @@ impl Connection {
             while let Some(packet) = self.packet() {
                 self.take(&packet)?;
             }
-            while let Ok(push) = self.pushes.try_recv() {
+            while let Ok((number, push)) = self.pushes.try_recv() {
+                let owner = self.owner();
+                let own = owner == Some(number) && !self.quiet;
                 match push {
-                    Push::Drop => return Ok(()),
-                    Push::Updates(body) if self.is_trusted() && !self.quiet => {
-                        self.send(&body, 3)?;
-                    }
-                    Push::Updates(_) => {}
-                    Push::Reply(id, answer) if self.is_trusted() && !self.quiet => {
-                        self.reply(id, &answer)?;
-                    }
-                    Push::Reply(..) => {}
+                    // Обрив стосується й того, хто ще не ввійшов.
+                    Push::Drop if owner.is_none_or(|owner| owner == number) => return Ok(()),
+                    Push::Updates(body) if own => self.send(&body, 3)?,
+                    Push::Reply(id, answer) if own => self.reply(id, &answer)?,
+                    _ => {}
                 }
             }
         }
@@ -115,7 +114,7 @@ impl Connection {
         if *id == [0; 8] {
             return self.meet(rest.get(12..).ok_or_else(broken)?);
         }
-        let known = lock(&self.world).key(*id);
+        let known = lock(&self.server).key(*id);
         let Some(key) = known else {
             say("unknown key");
             return self.write(&(-404_i32).to_le_bytes());
@@ -126,7 +125,7 @@ impl Connection {
         let (session, first) = number(8).zip(number(16)).ok_or_else(broken)?;
         if self.session != session {
             self.session = session;
-            if lock(&self.world).sessions.insert(session) {
+            if lock(&self.server).sessions.insert(session) {
                 let mut body = NEW_SESSION.to_le_bytes().to_vec();
                 for part in [first, session, 0] {
                     body.extend(part.to_le_bytes());
@@ -144,7 +143,7 @@ impl Connection {
         let body = body.get(4..).unwrap_or_default();
         let request = functions::ReqDhParams::from_bytes(body).map_err(broken)?;
         let key = request.encrypted_data.as_slice().try_into();
-        lock(&self.world).meet(AuthKey::from_bytes(key.map_err(io::Error::other)?));
+        lock(&self.server).meet(AuthKey::from_bytes(key.map_err(io::Error::other)?));
         let answer: enums::ServerDhParams = types::ServerDhParamsFail {
             nonce: request.nonce,
             server_nonce: request.server_nonce,
@@ -211,8 +210,11 @@ impl Connection {
             say("asked aloud");
         }
         // Дзвінки веде той, хто керує сервером: відповідь прийде рядком `reply`.
-        if self.is_trusted() && World::is_about_calls(asked.unwrap_or(body)) {
-            let refused = lock(&self.world).refused("phone");
+        let owner = self.owner();
+        if let Some(number) = owner.filter(|_| World::is_about_calls(asked.unwrap_or(body))) {
+            let mut server = lock(&self.server);
+            let refused = server.world(number).and_then(|own| own.refused("phone"));
+            drop(server);
             let Some(Err(Refusal { code, name })) = refused else {
                 let hex: String = body.iter().map(|b| format!("{b:02x}")).collect();
                 say(&format!("phone {id} {hex}"));
@@ -221,7 +223,7 @@ impl Connection {
             return self.reply(id, &rpc_error(code, &name));
         }
         // Сам собі новин не слати: їх несе відповідь.
-        let answer = lock(&self.world).answer(key, asked.unwrap_or(body));
+        let answer = lock(&self.server).answer(key, asked.unwrap_or(body));
         let answer = match answer {
             Some(Ok(answer)) => answer,
             // Не відповідь, а обрив саме на цьому запиті.
@@ -240,9 +242,10 @@ impl Connection {
         self.send(&result, 1)
     }
 
-    fn is_trusted(&self) -> bool {
-        let id = self.key.as_ref().map(AuthKey::key_id);
-        id.is_some_and(|id| lock(&self.world).is_trusted(id))
+    /// Чиє це з'єднання.
+    fn owner(&self) -> Option<usize> {
+        let id = self.key.as_ref().map(AuthKey::key_id)?;
+        lock(&self.server).owner(id)
     }
 
     /// Номер повідомлення сервера: `kind` — 1 для відповіді, 3 для решти.

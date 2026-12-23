@@ -1,9 +1,11 @@
 import 'dart:typed_data';
 
+import 'accounts.dart';
 import 'calls.dart';
 import 'chats.dart';
 import 'guard.dart';
 
+export 'accounts.dart';
 export 'calls.dart';
 export 'chats.dart';
 export 'guard.dart';
@@ -186,6 +188,21 @@ abstract interface class CoreClient {
 
   /// Створити прихований профіль.
   void createHidden({required String current, required String fresh});
+
+  /// Увійти в резервний акаунт. Відповідь — [GuardAnswer], а за нею [AccountSwitched] і кроки
+  /// входу.
+  void enterReserve({required String current});
+
+  /// Показати інший акаунт. Відповідь — завжди [AccountSwitched]; доти все про чати — ще про
+  /// попередній.
+  void switchAccount(int slot);
+
+  /// Увійти ще в один акаунт. Відповідь — [AccountSwitched] чи [AccountNotice].
+  void addAccount();
+
+  /// Відповідь на кожне [AccountSwitched]: попереднього акаунта на екрані вже немає. Доти ядро не
+  /// бере нічого про чати (AUDIT.md S163).
+  void accountArrived();
 
   /// Після скількох невдалих спроб поспіль стирати все; 0 — ніколи. Відповідь —
   /// [EraseAfterChanged].
@@ -755,11 +772,48 @@ final class GuardRefused extends GuardAnswer {
 
 /// Резервний акаунт змінився.
 final class ReserveChanged extends GuardEvent {
-  const ReserveChanged(this.stage, {this.name = ''});
+  const ReserveChanged(this.name);
 
-  final ReserveStage stage;
+  /// Ім'я власника; `null` — у нього ще не ввійшли або звідси його не видно.
+  final String? name;
+}
 
-  /// Ім'я власника; порожнє — його немає або акаунта ще немає.
+/// Акаунти профілю.
+sealed class AccountsEvent extends CoreEvent {
+  const AccountsEvent();
+}
+
+/// Список акаунтів. Замінює попередній.
+final class AccountsChanged extends AccountsEvent {
+  const AccountsChanged(
+    this.rows, {
+    required this.shown,
+    this.entering = Entering.nobody,
+    this.full = false,
+  });
+
+  final List<AccountRow> rows;
+
+  /// Номер того, що на екрані; під час входу такого в списку немає.
+  final int shown;
+  final Entering entering;
+
+  /// Більше не додати.
+  final bool full;
+}
+
+/// На екрані інший акаунт. Усе, що було сказано про попередній, забути, а тоді —
+/// [CoreClient.accountArrived].
+final class AccountSwitched extends AccountsEvent {
+  const AccountSwitched();
+}
+
+final class AccountNotice extends AccountsEvent {
+  const AccountNotice(this.what, {this.name = ''});
+
+  final AccountTrouble what;
+
+  /// Ім'я власника; порожнє — невідоме.
   final String name;
 }
 

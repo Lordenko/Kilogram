@@ -30,6 +30,7 @@ enum What {
     AddDuress(NewPassword, ServerActions),
     RemoveDuress,
     CreateHidden(NewPassword),
+    MakeReserve,
 }
 
 /// Чому не зроблено. `erase` — невдач стільки, що час стирати все.
@@ -78,6 +79,7 @@ impl Deed {
             GuardAsk::CreateHidden { current, new } => {
                 (current, fresh(new).map(What::CreateHidden))
             }
+            GuardAsk::Reserve { current } => (current, Ok(What::MakeReserve)),
             _ => return None,
         };
         let deed = what.and_then(|what| {
@@ -107,6 +109,13 @@ impl Deed {
             What::CreateHidden(new) => vault
                 .create_hidden(profile, current, new)
                 .map(|done| (GuardDone::HiddenCreated, done)),
+            What::MakeReserve => match vault.create_reserve(profile, current) {
+                // Уже є — теж добре: минулого разу до акаунта не дійшло. Заголовка це не міняє.
+                Ok(()) | Err(VaultError::ReserveExists) => {
+                    return Ok((GuardDone::ReserveReady, false));
+                }
+                Err(why) => Err(why),
+            },
         };
         match done {
             Ok((what, done)) => Ok((what, !done.old_wiped)),

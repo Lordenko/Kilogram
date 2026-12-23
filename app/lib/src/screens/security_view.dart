@@ -50,7 +50,7 @@ class SecurityView extends StatefulWidget {
   State<SecurityView> createState() => _SecurityViewState();
 }
 
-enum _Page { password, duress, hidden, devices }
+enum _Page { password, reserve, duress, hidden, devices }
 
 class _SecurityViewState extends State<SecurityView> {
   static const List<int> _idleMinutes = <int>[1, 5, 15, 30, 60];
@@ -94,6 +94,7 @@ class _SecurityViewState extends State<SecurityView> {
         minChars: widget.minPasswordChars,
         onBack: _back,
       ),
+      _Page.reserve => ReservePage(safety: widget.safety, onBack: _back),
       _Page.duress => DuressPage(
         safety: widget.safety,
         minChars: widget.minPasswordChars,
@@ -117,6 +118,12 @@ class _SecurityViewState extends State<SecurityView> {
             Icons.password,
             l10n.changePasswordTitle,
             l10n.changePasswordHint,
+          ),
+          (
+            _Page.reserve,
+            Icons.switch_account_outlined,
+            l10n.reserveTitle,
+            l10n.reserveHint,
           ),
           (
             _Page.duress,
