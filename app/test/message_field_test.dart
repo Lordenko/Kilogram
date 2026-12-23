@@ -236,6 +236,10 @@ void main() {
   testWidgets('no spoiler is promised where only words are sent', (
     WidgetTester tester,
   ) async {
+    // У вузькому вікні меню ховає останні пункти під «ще».
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(2400, 900);
+    addTearDown(tester.view.reset);
     for (final bool canMark in <bool>[true, false]) {
       await show(tester, canMark: canMark);
       controller.text = 'secret';
@@ -268,6 +272,5 @@ void main() {
       field.hideToolbar();
       await tester.pumpAndSettle();
     }
-    // Меню Android ховає останні пункти під «ще».
-  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  });
 }
