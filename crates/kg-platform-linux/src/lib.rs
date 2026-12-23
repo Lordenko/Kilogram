@@ -20,12 +20,15 @@
 //! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
 //!   клієнт D-Bus ([`dbus`]).
 //! - [`FileDialog`] — вибір файла через портал робочого столу: шлях називає людина, а не UI.
+//! - [`hyprland`] — на якому столі наше вікно і як повернути його туди.
+//! - [`Notifier`] — системні сповіщення: показати, закрити й прибрати з історії.
+//! - [`dns`] — запит і відповідь DNS: `getaddrinfo` у процес із ключами не пускаємо.
 //! - [`TpmCells`] — комірки TPM, які чип забуває: ключі секретних чатів (інваріант 16б).
 //! - [`call_engine_filter`] — фільтр syscalls для рушія дзвінків (лише x86-64).
 //! - [`new_ring`], [`RingWriter`], [`RingReader`] — звук і кадри дзвінка в спільній пам'яті.
 //! - [`Camera`] — кадри камери через V4L2.
 //! - [`decode`], [`speaker`], [`microphone`] — голосові й відеостікери: FFmpeg у пісочниці й `pw-cat`.
-//! - [`hardware_key`] — апаратного ключа на Linux поки немає (`AUDIT.md` D17).
+//! - [`TpmKey`] — перець для пароля, який рахує TPM (`AUDIT.md` D17).
 //!
 //! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулях `spawn`, `sandbox`, `child`,
 //! `signals`, `ring` і `camera`: `pre_exec`, успадкований дескриптор, спільна пам'ять, буфери
@@ -48,21 +51,28 @@ mod container;
 #[cfg(target_os = "linux")]
 mod datadir;
 /// Кодек і з'єднання D-Bus. Публічний, щоб ціль фазингу `dbus_message` бачила розбір;
-/// ядру потрібні лише [`LogindMonitor`] і [`FileDialog`].
+/// ядру потрібні лише [`LogindMonitor`], [`FileDialog`] і [`Notifier`].
 #[cfg(target_os = "linux")]
 pub mod dbus;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod decoder;
+/// Адреса сервера проксі за іменем. Надсилає й чекає потік мережі ядра.
+#[cfg(target_os = "linux")]
+pub mod dns;
 #[cfg(target_os = "linux")]
 mod exec;
 #[cfg(target_os = "linux")]
 mod harden;
+#[cfg(target_os = "linux")]
+pub mod hyprland;
 #[cfg(target_os = "linux")]
 mod install;
 #[cfg(target_os = "linux")]
 mod ipc;
 #[cfg(target_os = "linux")]
 mod logind;
+#[cfg(target_os = "linux")]
+mod notify;
 #[cfg(target_os = "linux")]
 mod panic;
 #[cfg(target_os = "linux")]
@@ -111,6 +121,8 @@ pub use ipc::{GivenReader, ipc_pair, send_with};
 #[cfg(target_os = "linux")]
 pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
 #[cfg(target_os = "linux")]
+pub use notify::{Note, NoteEvent, Notifier, NotifyError, safe_title};
+#[cfg(target_os = "linux")]
 pub use panic::{send_panic, send_show};
 #[cfg(target_os = "linux")]
 pub use portal::{
@@ -136,16 +148,9 @@ pub use spawn::{
     Child, ChildCommand, IPC_FD_ENV, Output, SpawnError, UI_ENV_ALLOWED, ui_environment,
 };
 #[cfg(target_os = "linux")]
-pub use tpm::{NvPublic, TpmCells, TpmError, answer_body, nv_data, nv_public};
-
-use kg_platform::NoHardwareKey;
-
-/// Апаратний ключ на цьому пристрої. TPM на Linux у фазі 1 — лише трейт (`ARCHITECTURE.md`
-/// §1.5): перець TPM — до першого релізу (`AUDIT.md` D17), тож поки — завжди
-/// [`NoHardwareKey`], і сховище створюється з вищими параметрами Argon2id.
-pub fn hardware_key() -> NoHardwareKey {
-    NoHardwareKey
-}
+pub use tpm::key::{TpmKey, handles, hmac_data, permanent, primary_handle};
+#[cfg(target_os = "linux")]
+pub use tpm::{Mark, NvPublic, TpmCells, TpmError, answer_body, nv_data, nv_public};
 
 /// Код помилки ОС без подробиць: номер `errno` у журналі не описує ні пристрою, ні
 /// користувача, а шлях описав би (інваріант 8).

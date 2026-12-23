@@ -13,6 +13,8 @@ grammers-crypto = { path = "../grammers-crypto" }
 grammers-mtproto = { path = "../grammers-mtproto" }
 grammers-session = { path = "../grammers-session" }
 grammers-tl-types = { path = "../grammers-tl-types", features = ["tl-mtproto", "deserializable-functions"] }
+curve25519-dalek.workspace = true
+getrandom.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

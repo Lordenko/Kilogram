@@ -6,6 +6,7 @@ import 'chats.dart';
 import 'designs.dart';
 import 'guard.dart';
 import 'media.dart';
+import 'system.dart';
 
 export 'accounts.dart';
 export 'calls.dart';
@@ -13,6 +14,7 @@ export 'chats.dart';
 export 'designs.dart';
 export 'guard.dart';
 export 'media.dart';
+export 'system.dart';
 
 /// Ядро очима UI-процесу: події від нього й команди до нього (`ARCHITECTURE.md` §2).
 ///
@@ -26,7 +28,16 @@ abstract interface class CoreClient {
   Stream<CoreEvent> get events;
 
   /// Створити сховище. Далі — [SetupProgress], потім екран від ядра або [SetupFailed].
-  void createVault({required String password, required int gib});
+  /// [bind] — прив'язати до чипа; можна, лише коли [ChipChanged.canBind].
+  void createVault({
+    required String password,
+    required int gib,
+    required bool bind,
+  });
+
+  /// Звільнити в чипі місця сховищ Kilogram: ті більше не відкриються ніколи. Лише поки
+  /// сховища тут немає. Відповідь — [ChipChanged].
+  void freeChip(int places);
 
   /// Перевірити пароль. Невдача — [UnlockFailed]; успіх окремої події не має: ядро вбиває
   /// процес екрана блокування й запускає новий.
@@ -54,7 +65,8 @@ abstract interface class CoreClient {
   /// вміють.
   void putNote(String text);
 
-  /// Стерти сховище, якого вже не відкрити ([LockScreen.dead]), і почати спочатку.
+  /// Стерти сховище, якого вже не відкрити ([LockScreen.dead], [UnlockFailure.chipGone]), і
+  /// почати спочатку.
   void startOver();
 
   /// Увійти в Telegram за номером. На кожен крок входу ядро відповідає новим [LoginStep],
@@ -293,6 +305,27 @@ abstract interface class CoreClient {
   /// Про хмарний пароль нагадати пізніше. Відповідь — [TwoFactorChanged].
   void remindLater();
 
+  /// З'єднуватись через проксі з цього посилання. Відповідь на це й далі до [forgetProxy] —
+  /// [ProxyChanged].
+  void setProxy(String link);
+
+  /// Увімкнути чи вимкнути записаний проксі.
+  void useProxy({required bool on});
+
+  void forgetProxy();
+
+  /// Які сповіщення показувати. Відповідь — [NotifyChanged].
+  void setNotify(NotifyMode mode);
+
+  /// Показати приватність акаунта. Відповідь на це й далі до [hideRead] — [PrivacyChanged].
+  void showPrivacy();
+
+  /// Хто бачить, коли людина востаннє була в мережі.
+  void setLastSeen(LastSeen seen);
+
+  /// Чи ховати час прочитання.
+  void hideRead({required bool hide});
+
   /// Світла, темна чи як у системі. Відповідь — [ThemeChanged].
   void setTheme(ThemeChoice theme);
 
@@ -329,6 +362,9 @@ abstract interface class CoreClient {
   void close();
 }
 
+/// Найдовше посилання на проксі, байтів (`PROXY_LINK_MAX` у `kg-ipc`).
+const int proxyLinkMax = 1024;
+
 /// Рядків списку чатів в одному вікні (`CHAT_ROWS_MAX` у `kg-ipc`).
 const int chatRowsMax = 200;
 
@@ -363,8 +399,8 @@ final class SetupScreen extends CoreScreen {
   /// Рекомендований із [gibLevels] (`suggested_gib`); `null`, лише коли той порожній.
   final int? suggestedGib;
 
-  /// Найменша довжина нового пароля: залежить від апаратного ключа, а про нього знає ядро
-  /// (`MIN_CHARS_WITHOUT_PEPPER` або `MIN_CHARS` у `kg-vault`).
+  /// Найменша довжина нового пароля без прив'язки до чипа (`MIN_CHARS_WITHOUT_PEPPER` у
+  /// `kg-vault`); з нею — [ChipChanged.minPasswordChars].
   final int minPasswordChars;
 
   /// Старе сховище стерто, але перезаписати його заголовок не вдалось (AUDIT.md D62).
@@ -606,6 +642,13 @@ final class SecretReady extends ChatEvent {
   final int from;
 
   /// Сам секретний чат.
+  final int chat;
+}
+
+/// Людина натиснула на сповіщення про цей чат.
+final class NoteOpened extends ChatEvent {
+  const NoteOpened(this.chat);
+
   final int chat;
 }
 
@@ -1117,6 +1160,53 @@ final class TwoFactorChanged extends GuardEvent {
   final bool remind;
 }
 
+/// Проксі й сповіщення профілю.
+sealed class SystemEvent extends CoreEvent {
+  const SystemEvent();
+}
+
+/// Записаний проксі: те, що діє.
+final class ProxyChanged extends SystemEvent {
+  const ProxyChanged(this.saved, {this.failure});
+
+  /// `null` — його немає.
+  final ProxyServer? saved;
+
+  /// Чому останню зміну не записано; `null` — записано.
+  final ProxyFailure? failure;
+}
+
+/// Які сповіщення показуються: те, що діє.
+final class NotifyChanged extends SystemEvent {
+  const NotifyChanged(this.mode);
+
+  final NotifyMode mode;
+}
+
+/// Приватність акаунта на екрані.
+final class PrivacyChanged extends SystemEvent {
+  const PrivacyChanged(this.now, {this.failure});
+
+  /// `null` — ще не відома.
+  final AccountPrivacy? now;
+
+  /// Чому прохання не виконано; `null` — виконано.
+  final PrivacyFailure? failure;
+}
+
+/// Чип цього комп'ютера. Приходить після [SetupScreen]: відповідає він не одразу.
+final class ChipChanged extends CoreEvent {
+  const ChipChanged({this.minPasswordChars, this.places = 0});
+
+  /// Найменша довжина пароля прив'язаного сховища; `null` — прив'язати не вийде.
+  final int? minPasswordChars;
+
+  /// Скільки місць у ньому займають сховища Kilogram.
+  final int places;
+
+  bool get canBind => minPasswordChars != null;
+}
+
 /// Яку тему вибрала людина.
 enum ThemeChoice { system, light, dark }
 
@@ -1195,6 +1285,10 @@ enum SetupFailure {
   passwordForbidden,
   noSpace,
 
+  /// Чип не відповів.
+  chip,
+  chipFull,
+
   /// Решта — без подробиць (інваріант 8).
   other,
 }
@@ -1217,6 +1311,12 @@ enum UnlockFailure {
   tooEarly,
   damaged,
   newer,
+
+  /// Чип не відповідає: можна пробувати ще.
+  chip,
+
+  /// Чип відповів, що ключа цього сховища в ньому немає: лишається [CoreClient.startOver].
+  chipGone,
 
   /// Решта — без подробиць (інваріант 8).
   other,

@@ -1,6 +1,6 @@
 //! Приватний `dbus-daemon` і підставний logind на ньому: власник імені `org.freedesktop.login1` —
-//! потік тесту, що відповідає на `GetSession` і `Inhibit` і шле сигнали. Системна шина хоста не
-//! чіпається. Файл спільний: ним користується й живий тест `kg-core`.
+//! потік тесту, що відповідає на `GetSession`, `LockedHint` і `Inhibit` і шле сигнали. Системна шина
+//! хоста не чіпається. Файл спільний: ним користується й живий тест `kg-core`.
 
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use kg_platform_linux::dbus::conn::Connection;
-use kg_platform_linux::dbus::wire::{Kind, Message, Value};
+use kg_platform_linux::dbus::wire::{Kind, Message, Type, Value};
 
 // Модуль оголошує сам тест: одному треба обидва підставні сервіси, а шина в них спільна.
 pub use super::bus::{Bus, STEP, wait_readable};
@@ -19,6 +19,7 @@ const LOGIND: &str = "org.freedesktop.login1";
 
 enum Cmd {
     Signal(Message),
+    Locked(bool),
     Quit,
 }
 
@@ -53,10 +54,15 @@ impl FakeLogind {
                 .unwrap();
             assert_eq!(r.message.body, vec![Value::U32(1)]);
             ready_tx.send(()).unwrap();
+            let mut locked = false;
             loop {
                 match rx.try_recv() {
                     Ok(Cmd::Signal(m)) => {
                         c.send(m, &[]).unwrap();
+                    }
+                    Ok(Cmd::Locked(now)) => {
+                        locked = now;
+                        c.send(hint_signal(now), &[]).unwrap();
                     }
                     Ok(Cmd::Quit) | Err(mpsc::TryRecvError::Disconnected) => return,
                     Err(mpsc::TryRecvError::Empty) => {}
@@ -74,6 +80,11 @@ impl FakeLogind {
                                 &[],
                             )
                             .unwrap();
+                        }
+                        Some("Get") => {
+                            let value = Value::Variant(Box::new(Value::Bool(locked)));
+                            c.send(Message::method_return(&m, vec![value]), &[])
+                                .unwrap();
                         }
                         Some("Inhibit") => {
                             let (ours, theirs) = kg_platform_linux::ipc_pair().unwrap();
@@ -101,6 +112,12 @@ impl FakeLogind {
         self.cmds.send(Cmd::Signal(m)).unwrap();
     }
 
+    /// Екран блокування каже logind про себе сам: `SetLockedHint`.
+    #[allow(dead_code)] // Потрібне не кожному тесту, що бере цей файл.
+    pub fn hint(&self, locked: bool) {
+        self.cmds.send(Cmd::Locked(locked)).unwrap();
+    }
+
     pub fn stop(&mut self) {
         let _ = self.cmds.send(Cmd::Quit);
         if let Some(t) = self.thread.take() {
@@ -117,6 +134,28 @@ impl Drop for FakeLogind {
 
 pub fn lock_signal() -> Message {
     Message::signal(SESSION, "org.freedesktop.login1.Session", "Lock", vec![])
+}
+
+/// Те, що шле справжній logind: інтерфейс, змінене зі значеннями, змінене без них.
+pub fn hint_signal(locked: bool) -> Message {
+    let entry = |name: &str, value| {
+        Value::DictEntry(
+            Box::new(Value::Str(name.into())),
+            Box::new(Value::Variant(Box::new(value))),
+        )
+    };
+    let idle = entry("IdleHint", Value::Bool(true));
+    let hint = entry("LockedHint", Value::Bool(locked));
+    Message::signal(
+        SESSION,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        vec![
+            Value::Str("org.freedesktop.login1.Session".into()),
+            Value::Array(idle.ty(), vec![idle, hint]),
+            Value::Array(Type::Basic(b's'), Vec::new()),
+        ],
+    )
 }
 
 pub fn sleep_signal(start: bool) -> Message {

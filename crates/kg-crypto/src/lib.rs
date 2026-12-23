@@ -57,8 +57,8 @@ pub use error::CryptoError;
 pub use header::{
     DuressRecord, HEADER_LEN, HeaderPrefix, PREFIX_LEN, ProfileRecord, RECORD_LEN, ReserveProfile,
     SLOT_COUNT, SLOT_LEN, SlotIndex, SlotMask, SlotMatch, SlotRecord, TAIL_LEN, derive_kek,
-    new_header, open_slots, parse_record, randomize_slot, read_prefix, seal_slot,
-    write_duress_record, write_profile_record,
+    new_header, open_slots, parse_record, pepper_input, randomize_slot, read_prefix, seal_slot,
+    switch_half, write_duress_record, write_profile_record,
 };
 pub use hpke::{ENC_LEN, HPKE_TAG_LEN, Sealed, hpke_open, hpke_public, hpke_seal};
 pub use inbox::{INBOX_PLAIN_LEN, InboxSeal, inbox_keys, inbox_plain, open_inbox, seal_inbox};
@@ -92,6 +92,8 @@ pub mod label {
     pub const MEDIA: &[u8] = b"kg/media/v1";
     /// KEK із хешу пароля й перцю (ARCHITECTURE.md §4.1).
     pub const KEK: &[u8] = b"kg/kek/v1";
+    /// Те, з чого залізо рахує перець.
+    pub const PEPPER: &[u8] = b"kg/pepper/v1";
     /// Ключ слота заголовка; за міткою — номер слота, один байт.
     pub const SLOT: &[u8] = b"kg/slot/v1";
     /// Ключ `keyring.bin` з MK.

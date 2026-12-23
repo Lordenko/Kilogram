@@ -21,17 +21,20 @@ use crate::media::MediaId;
 use crate::ring::Ring;
 
 mod files;
+mod mute;
 mod read;
 pub(crate) mod secret;
 mod write;
 
 pub use files::Stored;
+pub(crate) use mute::MIGRATION_7;
+pub use mute::{Hush, Rings};
 pub use read::{Attached, ChatRow, Header, Quoted, Shown, Stretch, Unread};
 pub use secret::{
     Early, Hand, SecretChat, SecretMessage, SecretNews, SecretPacket, SecretState, Secrets, Timers,
     Unsent, secret_id, secret_number,
 };
-pub(crate) use secret::{MIGRATION_5, MIGRATION_7};
+pub(crate) use secret::{MIGRATION_5, MIGRATION_8};
 
 /// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять
 /// завантажувати історію знову. Меж на довжину тексту тут немає: провал перевірки на даних
@@ -162,9 +165,9 @@ CREATE TABLE tg_heard (
     PRIMARY KEY (space, chat, id)
 ) STRICT, WITHOUT ROWID;";
 
-/// Міграція 8: обкладинка відео, яке чекає на надсилання. Робиться вона, коли файл вибирають, а
+/// Міграція 9: обкладинка відео, яке чекає на надсилання. Робиться вона, коли файл вибирають, а
 /// піти відео може й після перезапуску.
-pub(crate) const MIGRATION_8: &str =
+pub(crate) const MIGRATION_9: &str =
     "ALTER TABLE tg_outbox ADD COLUMN cover BLOB NOT NULL DEFAULT x'';";
 
 /// Канали й супергрупи мають номери, менші за цей; повідомлення решти чатів ділять одну
@@ -393,6 +396,22 @@ pub enum Change {
     Top(Message),
     /// Нове повідомлення з потоку оновлень: між ним і попереднім пропусків немає.
     New(Message),
+    /// Нове повідомлення `id`, уже записане, — не наше, і про нього варто сказати людині.
+    Ring {
+        /// Чат.
+        chat: i64,
+        /// Номер.
+        id: i32,
+        /// Як саме.
+        how: Rings,
+    },
+    /// До якого часу мовчать сповіщення, Unix; `None` — свого налаштування немає, діє спільне.
+    Hush {
+        /// Чиї.
+        whom: Hush,
+        /// До якого.
+        until: Option<i32>,
+    },
     /// Повідомлення змінено.
     Edited(Message),
     /// Видалено. `channel` — чат, якщо це канал: у решти номери спільні.
@@ -533,6 +552,8 @@ pub struct Touched {
     pub pages: BTreeSet<i64>,
     /// Чати, чию історію забуто; `None` — усі, крім каналів.
     pub forgotten: BTreeSet<Option<i64>>,
+    /// Чати, у яких є нове для людини.
+    pub rings: BTreeMap<i64, Rings>,
 }
 
 /// З чого мережі починати.
@@ -552,6 +573,8 @@ pub struct Snapshot {
     pub reads: Vec<(i64, i32)>,
     /// Відкриті одноразові, про які сервер ще не знає.
     pub opened: Vec<i32>,
+    /// Чиї спільні налаштування сповіщень треба спитати.
+    pub unhushed: Vec<Hush>,
     /// Те саме про голосові: чат і номер.
     pub heard: Vec<(i64, i32)>,
 }
@@ -569,7 +592,8 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 15] = [
+const TABLES: [&str; 16] = [
+    "tg_mute",
     "tg_inbox",
     "tg_packet",
     "tg_early",

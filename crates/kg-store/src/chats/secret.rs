@@ -128,11 +128,11 @@ CREATE TRIGGER tg_inbox_gone AFTER DELETE ON tg_inbox WHEN OLD.cell IS NOT NULL 
     INSERT OR IGNORE INTO secret_dead VALUES (OLD.cell, 0);
 END;";
 
-/// Міграція 7: файли секретних чатів. `carries` — разом із пакетом запечатано й файл, який їде з
+/// Міграція 8: файли секретних чатів. `carries` — разом із пакетом запечатано й файл, який їде з
 /// ним: на що він посилається на сервері (сирий `InputEncryptedFile`), а в того, що прийшло зарано, —
 /// сирий `EncryptedFile`. У відкритій колонці ці номери пережили б стерте повідомлення.
 /// `tg_file.held` — файла на сервері ще немає.
-pub(crate) const MIGRATION_7: &str = "\
+pub(crate) const MIGRATION_8: &str = "\
 ALTER TABLE tg_file ADD COLUMN held INTEGER NOT NULL DEFAULT 0 CHECK (held IN (0, 1));
 ALTER TABLE tg_packet ADD COLUMN carries INTEGER NOT NULL DEFAULT 0 CHECK (carries IN (0, 1));
 ALTER TABLE tg_early ADD COLUMN carries INTEGER NOT NULL DEFAULT 0 CHECK (carries IN (0, 1));";
@@ -869,6 +869,8 @@ impl Secrets<'_, '_> {
         if !m.out {
             let unread = self.w.known(m.chat)?.map_or(0, |known| known.unread);
             self.w.set_unread(m.chat, unread.saturating_add(1))?;
+            let ring = self.w.touched.rings.entry(m.chat).or_default();
+            ring.loud = true;
         }
         Ok(id)
     }

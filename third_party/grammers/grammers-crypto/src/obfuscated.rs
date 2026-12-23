@@ -20,17 +20,33 @@ pub struct ObfuscatedCipher {
 
 impl ObfuscatedCipher {
     pub fn new(init: &[u8; 64]) -> Self {
-        let init_rev = init.iter().copied().rev().collect::<Vec<_>>();
-        #[allow(deprecated)] // see https://github.com/RustCrypto/block-ciphers/issues/509
+        Self::with(init, |key| key)
+    }
+
+    /// Те саме для MTProxy: без його секрету ключів не вивести.
+    pub fn with_secret(init: &[u8; 64], secret: &[u8; 16]) -> Self {
+        Self::with(init, |key| crate::sha256!(key, secret))
+    }
+
+    fn with(init: &[u8; 64], fix: impl Fn([u8; 32]) -> [u8; 32]) -> Self {
+        let cipher = |init: &[u8; 64]| {
+            let key: [u8; 32] = init[8..40].try_into().unwrap();
+            let iv: [u8; 16] = init[40..56].try_into().unwrap();
+            ctr::Ctr128BE::<aes::Aes256>::new(&fix(key).into(), &iv.into())
+        };
+        let mut reversed = *init;
+        reversed.reverse();
         Self {
-            rx: ctr::Ctr128BE::<aes::Aes256>::new(
-                init_rev[8..40].try_into().unwrap(),
-                init_rev[40..56].try_into().unwrap(),
-            ),
-            tx: ctr::Ctr128BE::<aes::Aes256>::new(
-                init[8..40].try_into().unwrap(),
-                init[40..56].try_into().unwrap(),
-            ),
+            rx: cipher(&reversed),
+            tx: cipher(init),
+        }
+    }
+
+    /// Другий бік того самого з'єднання: чим пише один, тим читає інший.
+    pub fn other_side(self) -> Self {
+        Self {
+            rx: self.tx,
+            tx: self.rx,
         }
     }
 

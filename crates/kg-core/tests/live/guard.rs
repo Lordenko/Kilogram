@@ -24,6 +24,8 @@ pub fn run(base: &Path) {
     chats::log_in(&mut session);
     session = devices(&mut server, &core, session);
     done("sessions, a new login and the cloud password are shown");
+    session = privacy(&mut server, session);
+    done("privacy changes only what was asked, and exceptions stay");
     limit(&core, session, base);
     done("the limit of failures erases an open profile");
 }
@@ -179,6 +181,39 @@ fn devices(server: &mut Server, core: &Core, mut session: Stub) -> Stub {
     session.say("devices");
     session.wait_for(&["two-factor false false"], LIMIT);
     session
+}
+
+/// Офіційна приватність: міняється лише те, про що просить людина, а виняток, заданий в іншому
+/// застосунку, лишається (`FEATURES.md` F09, F10).
+fn privacy(server: &mut Server, mut session: Stub) -> Stub {
+    assert_eq!(settle(&mut session, "privacy"), "privacy Everybody");
+    // Виняток, якого екран ще не бачив: його задали з телефона, поки екран був відкритий.
+    server.say("hide-from 5");
+    server.expect("hidden");
+    for (ask, expected) in [
+        ("privacy contacts", "privacy Contacts except"),
+        // Ніхто — то й той, від кого сховались окремо.
+        ("privacy nobody", "privacy Nobody"),
+        ("privacy everybody", "privacy Everybody except"),
+        ("privacy hide-read", "privacy Everybody except hidden"),
+        ("privacy show-read", "privacy Everybody except"),
+    ] {
+        assert_eq!(settle(&mut session, ask), expected, "{ask}");
+    }
+    server.say("refuse set-privacy 420 FLOOD_WAIT_300");
+    for _ in 0..2 {
+        let refused = settle(&mut session, "privacy nobody");
+        assert_eq!(refused, "privacy-refused TooMany Everybody except");
+    }
+    // Пауза — лише для того запиту, про який сказав сервер.
+    let hidden = settle(&mut session, "privacy hide-read");
+    assert_eq!(hidden, "privacy Everybody except hidden");
+    session
+}
+
+fn settle(session: &mut Stub, ask: &str) -> String {
+    session.say(ask);
+    session.wait_for(&["privacy ", "privacy-refused "], LIMIT)
 }
 
 /// Пароль відкритого профілю теж можна перебирати, і межа діє й тут (`AUDIT.md` S161).

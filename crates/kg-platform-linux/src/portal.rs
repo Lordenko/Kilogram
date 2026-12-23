@@ -19,23 +19,19 @@ use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::process::geteuid;
 
-use crate::dbus::conn::{BUS_NAME, BusError, Connection, Received};
-use crate::dbus::wire::{Kind, Message, NO_REPLY_EXPECTED, Type, Value};
+use crate::dbus::conn::{BusError, Connection};
+use crate::dbus::service::{ServiceError, TIMEOUT, add_match, attach, options, owner_changed};
+use crate::dbus::wire::{Kind, Message, NO_REPLY_EXPECTED, Value};
 use crate::logind::MAX_PER_POLL;
 
 pub(crate) const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub(crate) const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
 const REQUEST: &str = "org.freedesktop.portal.Request";
-const BUS_PATH: &str = "/org/freedesktop/DBus";
-
-/// Скільки чекати на кожен крок: автентифікацію, запуск порталу, його відповідь на виклик.
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Найдовше запропоноване ім'я в байтах: межа файлових систем — 255, решта — на « (1)» чи
 /// тимчасовий суфікс того, хто пише.
@@ -103,6 +99,16 @@ impl fmt::Display for PortalError {
 
 impl std::error::Error for PortalError {}
 
+impl From<ServiceError> for PortalError {
+    fn from(e: ServiceError) -> Self {
+        match e {
+            ServiceError::Unavailable => Self::Unavailable,
+            ServiceError::NotOurs => Self::NotOurs,
+            ServiceError::Bus(e) => Self::Bus(e),
+        }
+    }
+}
+
 impl PortalError {
     /// Чи може та сама розмова вдатись згодом. Повільний портал на старті сесії — не відповідь; а
     /// що порталу немає чи він такого не вміє, вже сказано.
@@ -160,7 +166,7 @@ impl FileDialog {
 
     /// Те саме на шині за шляхом сокета: для тестів із приватним `dbus-daemon`.
     pub fn open_at(bus: &Path, request: &FileRequest<'_>) -> Result<Self, PortalError> {
-        let (mut conn, owner) = connect(bus)?;
+        let (mut conn, owner) = attach(bus, PORTAL)?;
         let token = random_token()?;
         let handle = request_path(conn.unique_name(), &token);
         // До виклику: відповідь може прийти раніше, ніж ми дізнаємось шлях із нього.
@@ -242,11 +248,11 @@ fn judge(
     handle: &str,
     many: bool,
 ) -> Option<Result<FileChoice, PortalError>> {
+    if owner_changed(m, PORTAL, owner) {
+        return Some(Err(PortalError::OwnerChanged));
+    }
     if m.kind != Kind::Signal {
         return None;
-    }
-    if owner_changed(m, owner) {
-        return Some(Err(PortalError::OwnerChanged));
     }
     // Підписка вже фільтрує, але сигнал можна надіслати й адресно, повз неї.
     if m.sender() != Some(owner)
@@ -367,7 +373,7 @@ fn cut(name: &str) -> String {
 }
 
 /// Символи, що міняють напрямок тексту.
-const fn is_direction_mark(c: char) -> bool {
+pub(crate) const fn is_direction_mark(c: char) -> bool {
     matches!(
         c,
         '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
@@ -377,34 +383,26 @@ const fn is_direction_mark(c: char) -> bool {
 /// Метод `FileChooser` і його аргументи: вікно-власник, заголовок, параметри. Вікна не
 /// називаємо: воно належить UI-процесу, і ядро не має чим його описати.
 fn chooser_call(request: &FileRequest<'_>, token: &str) -> (&'static str, Vec<Value>) {
-    let mut options = vec![
-        option("handle_token", Value::Str(token.into())),
-        option("modal", Value::Bool(true)),
+    let mut chosen = vec![
+        ("handle_token", Value::Str(token.into())),
+        ("modal", Value::Bool(true)),
     ];
     let (member, title) = match *request {
         FileRequest::Open { title, many } => {
-            options.push(option("multiple", Value::Bool(many)));
+            chosen.push(("multiple", Value::Bool(many)));
             ("OpenFile", title)
         }
         FileRequest::Save { title, name } => {
-            options.push(option("current_name", Value::Str(safe_file_name(name))));
+            chosen.push(("current_name", Value::Str(safe_file_name(name))));
             ("SaveFile", title)
         }
     };
-    let entry = Type::DictEntry(Box::new(Type::Basic(b's')), Box::new(Type::Variant));
     let body = vec![
         Value::Str(String::new()),
         Value::Str(title.into()),
-        Value::Array(entry, options),
+        options(chosen),
     ];
     (member, body)
-}
-
-fn option(key: &str, value: Value) -> Value {
-    Value::DictEntry(
-        Box::new(Value::Str(key.into())),
-        Box::new(Value::Variant(Box::new(value))),
-    )
 }
 
 /// Шлях запиту, який портал складе сам: `:1.42` і токен → `…/request/1_42/токен`.
@@ -423,64 +421,6 @@ fn random_token() -> Result<String, BusError> {
     Ok(format!("kilogram_{:032x}", u128::from_ne_bytes(bytes)))
 }
 
-/// З'єднання з порталом на шині `bus` і унікальне ім'я його власника. Про зміну власника скаже
-/// сигнал, який упізнає [`owner_changed`].
-pub(crate) fn connect(bus: &Path) -> Result<(Connection, String), PortalError> {
-    let mut conn = Connection::connect(bus, TIMEOUT).map_err(|e| match e {
-        BusError::Os(c)
-            if c == Errno::NOENT.raw_os_error() || c == Errno::CONNREFUSED.raw_os_error() =>
-        {
-            PortalError::Unavailable
-        }
-        e => PortalError::Bus(e),
-    })?;
-    if conn.peer_uid()? != geteuid().as_raw() {
-        return Err(PortalError::NotOurs);
-    }
-    // Портал запускає сама шина, коли він уперше потрібен. Робимо це до підписки на зміну
-    // власника, щоб його поява не виглядала підміною.
-    if portal_owner(&mut conn) == Err(BusError::NoOwner) {
-        let start = vec![Value::Str(PORTAL.into()), Value::U32(0)];
-        match call_bus(&mut conn, "StartServiceByName", start) {
-            Ok(_) => {}
-            Err(BusError::Call) => return Err(PortalError::Unavailable),
-            Err(e) => return Err(e.into()),
-        }
-    }
-    // Спершу підписка, потім питання: так зміна власника між ними не загубиться.
-    add_match(
-        &mut conn,
-        &format!(
-            "type='signal',sender='{BUS_NAME}',interface='{BUS_NAME}',member='NameOwnerChanged',arg0='{PORTAL}'"
-        ),
-    )?;
-    let owner = portal_owner(&mut conn).map_err(|e| match e {
-        BusError::NoOwner => PortalError::Unavailable,
-        e => PortalError::Bus(e),
-    })?;
-    Ok((conn, owner))
-}
-
-/// Чи каже шина, що ім'ям порталу володіє вже не `owner`.
-pub(crate) fn owner_changed(m: &Message, owner: &str) -> bool {
-    m.sender() == Some(BUS_NAME)
-        && m.interface() == Some(BUS_NAME)
-        && m.member() == Some("NameOwnerChanged")
-        && matches!(
-            m.body.as_slice(),
-            [Value::Str(name), Value::Str(_), Value::Str(new)] if name == PORTAL && new != owner
-        )
-}
-
-/// Унікальне ім'я поточного власника порталу.
-fn portal_owner(conn: &mut Connection) -> Result<String, BusError> {
-    let r = call_bus(conn, "GetNameOwner", vec![Value::Str(PORTAL.into())])?;
-    match r.message.body.as_slice() {
-        [Value::Str(owner)] => Ok(owner.clone()),
-        _ => Err(BusError::Unexpected),
-    }
-}
-
 /// Підписка на відповідь за шляхом запиту.
 fn subscribe(conn: &mut Connection, handle: &str) -> Result<(), BusError> {
     add_match(
@@ -491,26 +431,14 @@ fn subscribe(conn: &mut Connection, handle: &str) -> Result<(), BusError> {
     )
 }
 
-pub(crate) fn add_match(conn: &mut Connection, rule: &str) -> Result<(), BusError> {
-    call_bus(conn, "AddMatch", vec![Value::Str(rule.into())]).map(|_| ())
-}
-
-/// Виклик самої шини.
-fn call_bus(conn: &mut Connection, member: &str, body: Vec<Value>) -> Result<Received, BusError> {
-    conn.call(
-        Message::method_call(BUS_NAME, BUS_PATH, BUS_NAME, member, body),
-        BUS_NAME,
-        TIMEOUT,
-    )
-}
-
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod tests {
     use std::os::unix::ffi::OsStrExt;
 
     use super::*;
-    use crate::dbus::wire::field;
+    use crate::dbus::conn::BUS_NAME;
+    use crate::dbus::wire::{Type, field};
 
     const OWNER: &str = ":1.7";
     const HANDLE: &str = "/org/freedesktop/portal/desktop/request/1_9/t";
@@ -636,8 +564,7 @@ mod tests {
     }
 
     fn results(uris: Value) -> Value {
-        let entry = Type::DictEntry(Box::new(Type::Basic(b's')), Box::new(Type::Variant));
-        Value::Array(entry, vec![option("uris", uris)])
+        options(vec![("uris", uris)])
     }
 
     fn strings(uris: &[&str]) -> Value {
@@ -681,7 +608,8 @@ mod tests {
                 Value::Str(OWNER.into()),
                 Value::Str(new.into()),
             ];
-            let mut m = Message::signal(BUS_PATH, BUS_NAME, "NameOwnerChanged", body);
+            let mut m =
+                Message::signal("/org/freedesktop/DBus", BUS_NAME, "NameOwnerChanged", body);
             m.fields.push((field::SENDER, Value::Str(sender.into())));
             judge(&m, OWNER, HANDLE, false)
         };
