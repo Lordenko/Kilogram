@@ -19,17 +19,41 @@ Message _photo(int id, {int was = 0, Pixels? tiny, bool picture = true}) =>
       media: Media(width: 10, height: 10, picture: picture, tiny: tiny),
     );
 
+/// Декодер, на який можна дочекатись: на зайнятому ПК стала пауза буває закороткою.
+class _Decoder {
+  _Decoder([this._decode = imageOf]);
+
+  final PictureDecoder _decode;
+  final List<Future<void>> _going = <Future<void>>[];
+
+  Future<ui.Image> call(Pixels pixels) {
+    final Future<ui.Image> image = _decode(pixels);
+    _going.add(image.then((_) {}, onError: (_) {}));
+    return image;
+  }
+
+  Future<void> settle() async {
+    while (_going.isNotEmpty) {
+      await _going.removeLast();
+    }
+    // Сховок дізнається про готове наступним.
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
 /// Сховок, що записує прохання; декодування — справжнє.
 class _Store {
-  _Store({int limit = 1 << 20, PictureDecoder decode = imageOf}) {
+  _Store({int limit = 1 << 20, PictureDecoder decode = imageOf})
+    : decoder = _Decoder(decode) {
     pictures = Pictures(
       (int id, {required bool full}) => asked.add('$id${full ? ' full' : ''}'),
-      decode: decode,
+      decode: decoder.call,
       limit: limit,
     );
     addTearDown(pictures.dispose);
   }
 
+  final _Decoder decoder;
   late final Pictures pictures;
   final List<String> asked = <String>[];
 
@@ -41,16 +65,13 @@ class _Store {
 
   Future<ui.Image?> give(int id, {int side = 10, bool full = false}) async {
     pictures.arrived(PictureArrived(_chat, id, _pixels(side), full: full));
-    await _settle();
+    await decoder.settle();
     return small(id);
   }
 
   ui.Image? small(int id) => pictures[(id, PictureSize.small)];
   ui.Image? full(int id) => pictures[(id, PictureSize.full)];
 }
-
-Future<void> _settle() =>
-    Future<void>.delayed(const Duration(milliseconds: 30));
 
 void main() {
   test('asks once for what is on the screen, and only for pictures', () async {
@@ -77,7 +98,7 @@ void main() {
   test('the thumbnail is there before the picture', () async {
     final _Store store = _Store();
     store.pictures.show(<Message>[_photo(1, tiny: _pixels(2))]);
-    await _settle();
+    await store.decoder.settle();
     expect(store.pictures[(1, PictureSize.tiny)]?.width, 2);
     expect(store.small(1), isNull);
   });
@@ -129,7 +150,7 @@ void main() {
     store.take();
     store.pictures.failed(const PictureFailed(_chat, -3, FileTrouble.gone));
     expect(store.take(), <String>['53'], reason: 'the old number is unknown');
-    await _settle();
+    await store.decoder.settle();
     expect(store.small(51), isNotNull);
     expect(store.small(52), isNotNull);
     expect(store.pictures.troubleOf(53), isNull);
@@ -195,27 +216,28 @@ void main() {
     'nothing is left of a message that is gone or of a closed chat',
     () async {
       final List<ui.Image> made = <ui.Image>[];
+      final _Decoder decoder = _Decoder((Pixels pixels) async {
+        made.add(await imageOf(pixels));
+        return made.last;
+      });
       final Pictures pictures = Pictures(
         (int id, {required bool full}) {},
-        decode: (Pixels pixels) async {
-          made.add(await imageOf(pixels));
-          return made.last;
-        },
+        decode: decoder.call,
       );
       for (int id = 1; id <= 3; id++) {
         pictures.arrived(PictureArrived(_chat, id, _pixels(4), full: false));
         if (id == 1) {
-          await _settle();
+          await decoder.settle();
         }
       }
       pictures
         ..forget(1)
         ..forget(2);
-      await _settle();
+      await decoder.settle();
       expect(pictures[(2, PictureSize.small)], isNull);
       pictures.arrived(PictureArrived(_chat, 4, _pixels(4), full: false));
       pictures.dispose();
-      await _settle();
+      await decoder.settle();
       expect(made, hasLength(4));
       expect(made.every((ui.Image image) => image.debugDisposed), isTrue);
     },

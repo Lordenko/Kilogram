@@ -64,8 +64,19 @@ impl Device for Sparse {
     }
 }
 
-/// Тести йдуть паралельно, а заблокованої пам'яті на процес — 8 МіБ.
 const ARENA: usize = 128 * 1024;
+
+/// Тести йдуть паралельно, а заблокованої пам'яті на процес — 8 МіБ: немає — інший її ось-ось
+/// віддасть.
+fn arena() -> Arena {
+    for _ in 0..600 {
+        if let Ok(arena) = Arena::new(ARENA) {
+            return arena;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Arena::new(ARENA).unwrap()
+}
 
 struct Base {
     db: Database,
@@ -77,7 +88,7 @@ struct Base {
 }
 
 fn base() -> Base {
-    let arena = Arena::new(ARENA).unwrap();
+    let arena = arena();
     let disk = Sparse {
         len: container_len(GROUPS_PER_GIB).unwrap(),
         ..Sparse::default()

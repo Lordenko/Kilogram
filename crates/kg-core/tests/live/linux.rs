@@ -16,6 +16,7 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -357,36 +358,46 @@ pub fn main() {
     }
     let scenarios: [(&str, Scenario); 11] = [
         ("session", session),
+        ("chats", chats::run),
+        ("secret", secret::run),
+        ("files", files::run),
         ("duress", duress),
+        ("triggers", triggers),
         ("leftover", leftover),
         ("crashes", crashes),
+        ("other-build", other_build),
         ("broken", broken),
         ("damaged", damaged),
-        ("other-build", other_build),
-        ("triggers", triggers),
-        ("chats", chats::run),
-        ("files", files::run),
-        ("secret", secret::run),
     ];
     // Один сценарій — поки його правиш: `KG_LIVE_ONLY=chats`.
     let only = std::env::var("KG_LIVE_ONLY").ok();
-    // Разом: кожен сценарій має своє ядро, каталог і сокет.
-    let running = scenarios.map(|(name, scenario)| {
-        let skipped = only.as_ref().is_some_and(|only| only != name);
-        std::thread::spawn(move || {
-            if skipped {
-                return true;
-            }
+    let wanted = |name: &str| only.as_ref().is_none_or(|only| only == name);
+    let queue = Mutex::new(scenarios.into_iter().filter(|(name, _)| wanted(name)));
+    let failed = Mutex::new(Vec::new());
+    let run = || {
+        loop {
+            let Some((name, scenario)) = queue.lock().unwrap().next() else {
+                return;
+            };
             let base = format!("live-{name}-{}", std::process::id());
             let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(base);
             std::fs::create_dir_all(&base).unwrap();
             let result = std::panic::catch_unwind(|| scenario(&base));
             std::fs::remove_dir_all(&base).unwrap();
-            result.is_ok()
-        })
+            if result.is_err() {
+                failed.lock().unwrap().push(name);
+            }
+        }
+    };
+    // Кожен сценарій має своє ядро, каталог і сокет, але й сховище на гігабайт: усі разом чекали б
+    // на диск, а не на ядро.
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(run);
+        }
     });
-    let passed = running.map(|thread| thread.join().unwrap());
-    assert_eq!(passed, [true; 11]);
+    let failed = failed.into_inner().unwrap();
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 /// Сховище з паролем-примусом і без резервного профілю.
