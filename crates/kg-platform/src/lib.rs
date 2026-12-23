@@ -53,12 +53,73 @@ impl PepperKind {
     }
 }
 
+/// Довжина зерна одного апаратного ключа: 128 випадкових бітів не підібрати й тому, хто має чип.
+pub const SEED_LEN: usize = 16;
+
+/// Зерна обох ключів разом.
+pub const SEEDS_LEN: usize = 2 * SEED_LEN;
+
+/// Котрий із двох апаратних ключів сховища діє. Другий завжди є й завжди випадковий: на нього
+/// переходить примус, а старий забувається (`AUDIT.md` D42). Котрий із них перший, вибирає
+/// випадок, тож із номера не видно, чи примус уже був.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Half {
+    /// Перший.
+    First,
+    /// Другий.
+    Second,
+}
+
+impl Half {
+    /// Інший із двох.
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            Self::First => Self::Second,
+            Self::Second => Self::First,
+        }
+    }
+
+    /// Код для префікса заголовка.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::First => 0,
+            Self::Second => 1,
+        }
+    }
+
+    /// Ключ за кодом.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::First),
+            1 => Some(Self::Second),
+            _ => None,
+        }
+    }
+
+    /// Де його зерно серед обох.
+    #[must_use]
+    pub const fn offset(self) -> usize {
+        match self {
+            Self::First => 0,
+            Self::Second => SEED_LEN,
+        }
+    }
+}
+
 /// Помилка апаратного ключа. Подробиць від ОС тут немає навмисно: помилка може
 /// потрапити в журнал, а журнал не повинен описувати пристрій (інваріант 8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HardwareKeyError {
-    /// Ключа немає або до нього немає доступу (наприклад, користувач не в групі `tss`).
+    /// Заліза немає або до нього немає доступу (наприклад, користувач не в групі `tss`). Чи цілий
+    /// сам ключ, невідомо.
     Unavailable,
+    /// Залізо є, а ключа цього сховища в ньому немає: чип скинули, замінили, або це інший пристрій.
+    Gone,
+    /// Залізо є, а місця на ще один ключ немає.
+    Full,
     /// Залізо відмовило в операції.
     Failed,
 }
@@ -67,6 +128,8 @@ impl fmt::Display for HardwareKeyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unavailable => "hardware key unavailable",
+            Self::Gone => "hardware key gone",
+            Self::Full => "no room for a hardware key",
             Self::Failed => "hardware key operation failed",
         })
     }
@@ -77,31 +140,77 @@ impl std::error::Error for HardwareKeyError {}
 /// Апаратний ключ `K_hw`: перець `H_hw = HMAC(K_hw, P)` рахує залізо, і `K_hw`
 /// назовні не виходить ніколи (`ARCHITECTURE.md` §4, інваріант 2).
 ///
-/// Один `K_hw` служить усім слотам заголовка, тож ротувати його не можна, поки є слоти,
-/// яких основний профіль не знає: прихованих без їхніх паролів не переобгорнути
-/// (`AUDIT.md` S5).
+/// Один `K_hw` служить усім слотам заголовка, тож при зміні пароля його не ротувати: слотів
+/// прихованих профілів основний без їхніх паролів не переобгорне (`AUDIT.md` S5). Міняє його лише
+/// примус, після якого інших слотів немає ([`Half`]).
+///
+/// Ключ виводиться із секрету самого заліза й зерна, яке лежить у його ж пам'яті: забути зерно
+/// означає забути ключ. `place` — сіль заголовка: не секрет, але в кожного сховища своя.
 ///
 /// Реалізація не тримає копій `p` чи перцю і не має `Debug` чи `Clone` на полях із
 /// секретами (дескриптор TPM з auth value, розгорнутий `s_hw` на Windows): `p` — уже
 /// похідне пароля (інваріант 3).
 pub trait HardwareKey {
-    /// Вид ключа. Сховище звіряє його з видом у префіксі заголовка, і розбіжність —
-    /// помилка, а не спроба без перцю.
+    /// Який вид ключа вміє цей пристрій. Сховище звіряє його з видом у префіксі заголовка, і
+    /// розбіжність — помилка, а не спроба без перцю.
     fn kind(&self) -> PepperKind;
 
-    /// Пише в `out` перець для `p`. Викликають лише для сховища, вид якого не
+    /// Чи справді залізо тут може дати ключ новому сховищу. Довго: питає в нього самого.
+    fn is_ready(&self) -> bool;
+
+    /// Займає місце під обидва ключі сховища.
+    ///
+    /// # Errors
+    /// [`HardwareKeyError`]; після помилки місця не зайнято.
+    fn create(&self, place: &[u8; 32], seeds: &[u8; SEEDS_LEN]) -> Result<(), HardwareKeyError>;
+
+    /// Пише в `out` перець ключа `half` для `p`. Викликають лише для сховища, вид якого не
     /// [`PepperKind::None`]: «перцю немає» — властивість сховища, записана при створенні,
     /// а не відповідь заліза. Тому збій — лише `Err`, і розблокування на ньому
     /// зупиняється; тихо дати «без перцю» реалізація не може (`AUDIT.md` S10).
+    ///
+    /// # Errors
+    /// [`HardwareKeyError`].
     fn pepper(
         &self,
+        place: &[u8; 32],
+        half: Half,
         p: &[u8; PASSWORD_HASH_LEN],
         out: &mut [u8; PEPPER_LEN],
     ) -> Result<(), HardwareKeyError>;
 
-    /// Знищує `K_hw`: стирання починається саме з цього (інваріант 5). Збій тут не
-    /// зупиняє стирання слотів і файлів — викликач іде далі й лише повідомляє про нього.
-    fn destroy(&self) -> Result<(), HardwareKeyError>;
+    /// Забуває один ключ: на місці його зерна — `noise`, тобто вже інший ключ, якого ще ніхто не
+    /// вживав.
+    ///
+    /// # Errors
+    /// [`HardwareKeyError`]; після [`HardwareKeyError::Failed`] діє старий або новий.
+    fn forget(
+        &self,
+        place: &[u8; 32],
+        half: Half,
+        noise: &[u8; SEED_LEN],
+    ) -> Result<(), HardwareKeyError>;
+
+    /// Скільки місць у чипі займають сховища Kilogram: це, інших користувачів і видалені руками.
+    ///
+    /// # Errors
+    /// [`HardwareKeyError`].
+    fn places(&self) -> Result<usize, HardwareKeyError>;
+
+    /// Звільняє їх усі: живе сховище, якому таке місце належало, прив'язане до чипа, далі не
+    /// відкрити. Лише зі згоди людини (`AUDIT.md` D71).
+    ///
+    /// # Errors
+    /// [`HardwareKeyError`]; частину могло бути вже звільнено.
+    fn free_places(&self) -> Result<(), HardwareKeyError>;
+
+    /// Знищує обидва ключі сховища: стирання починається саме з цього (інваріант 5). Збій тут не
+    /// зупиняє стирання слотів і файлів — викликач іде далі й лише повідомляє про нього. Немає
+    /// ключів чи самого заліза — не помилка.
+    ///
+    /// # Errors
+    /// [`HardwareKeyError`].
+    fn destroy(&self, place: &[u8; 32]) -> Result<(), HardwareKeyError>;
 }
 
 /// Час від завантаження системи: затримка спроб пароля не залежить від переведення годинника.
@@ -155,15 +264,37 @@ impl HardwareKey for NoHardwareKey {
         PepperKind::None
     }
 
+    fn is_ready(&self) -> bool {
+        false
+    }
+
+    fn create(&self, _: &[u8; 32], _: &[u8; SEEDS_LEN]) -> Result<(), HardwareKeyError> {
+        Err(HardwareKeyError::Unavailable)
+    }
+
     fn pepper(
         &self,
-        _p: &[u8; PASSWORD_HASH_LEN],
-        _out: &mut [u8; PEPPER_LEN],
+        _: &[u8; 32],
+        _: Half,
+        _: &[u8; PASSWORD_HASH_LEN],
+        _: &mut [u8; PEPPER_LEN],
     ) -> Result<(), HardwareKeyError> {
         Err(HardwareKeyError::Unavailable)
     }
 
-    fn destroy(&self) -> Result<(), HardwareKeyError> {
+    fn forget(&self, _: &[u8; 32], _: Half, _: &[u8; SEED_LEN]) -> Result<(), HardwareKeyError> {
+        Err(HardwareKeyError::Unavailable)
+    }
+
+    fn places(&self) -> Result<usize, HardwareKeyError> {
+        Ok(0)
+    }
+
+    fn free_places(&self) -> Result<(), HardwareKeyError> {
+        Ok(())
+    }
+
+    fn destroy(&self, _: &[u8; 32]) -> Result<(), HardwareKeyError> {
         Ok(())
     }
 }
@@ -171,9 +302,9 @@ impl HardwareKey for NoHardwareKey {
 /// Довжина однієї комірки [`HardwareCells`].
 pub const CELL_LEN: usize = 32;
 
-/// Скільки комірок на встановлення: 0 — основний профіль, 1–8 — приховані за глибиною. Решта — про
-/// запас: інша кількість — це нове місце в чипі.
-pub const CELLS: usize = 16;
+/// Скільки комірок на встановлення: 0 — основний профіль, 1–8 — приховані за глибиною. Зайвих
+/// немає: у чипі поруч мусить уміститись іще й ключ перцю (`AUDIT.md` P18).
+pub const CELLS: usize = 9;
 
 /// Усі комірки разом.
 pub const CELLS_LEN: usize = CELLS * CELL_LEN;
@@ -310,10 +441,11 @@ mod tests {
         let mut out = [0xA5; PEPPER_LEN];
         assert_eq!(key.kind(), PepperKind::None);
         assert_eq!(
-            key.pepper(&[7; PASSWORD_HASH_LEN], &mut out),
+            key.pepper(&[1; 32], Half::First, &[7; PASSWORD_HASH_LEN], &mut out),
             Err(HardwareKeyError::Unavailable)
         );
         assert_eq!(out, [0xA5; PEPPER_LEN]);
-        assert_eq!(key.destroy(), Ok(()));
+        assert!(!key.is_ready());
+        assert_eq!(key.destroy(&[1; 32]), Ok(()));
     }
 }

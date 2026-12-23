@@ -5,9 +5,10 @@ use std::fmt;
 
 use kg_crypto::{
     Anchors, HEADER_LEN, KEYRING_BODY_LEN, KeyKind, KeyringBody, Lane, RECORD_LEN, ReserveProfile,
-    SlotIndex, SlotMask, anchors, randomize_slot, read_prefix, seal_slot, write_duress_record,
-    write_profile_record,
+    SlotIndex, SlotMask, anchors, randomize_slot, read_prefix, seal_slot, switch_half,
+    write_duress_record, write_profile_record,
 };
+use kg_platform::PepperKind;
 use kg_secmem::SecretArray;
 use kg_store::{Device, Session, VolumeId};
 
@@ -264,6 +265,17 @@ impl<H: Host> Vault<H> {
         read_prefix(&header).is_ok_and(|prefix| self.host.cells().destroy(prefix.salt()).is_ok())
     }
 
+    /// Забуває ключ перцю: далі сховища не відкрити й паролем. `false` — чип відмовив.
+    fn destroy_key(&self) -> bool {
+        let Ok(header) = self.header() else {
+            return true;
+        };
+        read_prefix(&header).is_ok_and(|prefix| {
+            prefix.pepper() == PepperKind::None
+                || self.host.hardware_key().destroy(prefix.salt()).is_ok()
+        })
+    }
+
     /// Стирає все: апаратний ключ → заголовок → контейнер → лічильник (інваріант 5). Збій одного
     /// кроку решти не спиняє. Профіль має бути вже закрито.
     ///
@@ -272,7 +284,7 @@ impl<H: Host> Vault<H> {
     /// повторює.
     pub fn erase_all(&mut self) -> Result<Erased, VaultError> {
         self.must_be_closed()?;
-        let hardware_key = self.host.hardware_key().destroy().is_ok();
+        let hardware_key = self.destroy_key();
         let hardware_key = self.destroy_cells() && hardware_key;
         let header = self.host.remove_header().or_else(|_| {
             // Не видалився — хоча б слоти в ньому нехай будуть випадкові.
@@ -299,16 +311,20 @@ impl<H: Host> Vault<H> {
     /// Примус. Спершу заголовок: після нього основного й прихованих уже немає, і пароль-примус —
     /// звичайний пароль резервного. Якорі стирає [`finish_erasure`] — тут чи, після збою, при
     /// наступному вході. `None` — стерто все.
+    ///
+    /// Сховище, прив'язане до чипа, переходить на другий апаратний ключ (`AUDIT.md` D42): старий
+    /// забувається одразу після нового заголовка, і копія старого з основним паролем нічого не
+    /// відкриє. Другий KEK пораховано ще під час перевірки пароля.
     pub(super) fn run_duress(
         &mut self,
-        kek: &SecretArray<32>,
+        keks: (&SecretArray<32>, Option<&SecretArray<32>>),
         reserve: Option<&ReserveProfile<'_>>,
     ) -> Result<Option<Unlocked<H::Device>>, VaultError> {
         // Чип — перший (інваріант 5): секретних чатів не повернути вже й тоді, коли далі зникне
         // живлення. Відмовив — решта стирання однаково триває.
         self.destroy_cells();
         if let Some(reserve) = reserve
-            && let Ok(unlocked) = self.open_reserve_only(kek, reserve)
+            && let Ok(unlocked) = self.open_reserve_only(keks, reserve)
         {
             return Ok(Some(unlocked));
         }
@@ -318,7 +334,7 @@ impl<H: Host> Vault<H> {
 
     fn open_reserve_only(
         &mut self,
-        kek: &SecretArray<32>,
+        (kek, next): (&SecretArray<32>, Option<&SecretArray<32>>),
         reserve: &ReserveProfile<'_>,
     ) -> Result<Unlocked<H::Device>, VaultError> {
         let mk = self.copy(reserve.mk)?;
@@ -328,6 +344,10 @@ impl<H: Host> Vault<H> {
         for slot in SlotIndex::all() {
             randomize_slot(&mut header, slot, &mut *self.rng)?;
         }
+        if next.is_some() {
+            switch_half(&mut header)?;
+        }
+        let kek = next.unwrap_or(kek);
         let slot = SlotIndex::all().next().ok_or(VaultError::Damaged)?;
         let known = SlotMask::EMPTY.with(slot);
         let mut record = self.arena.array::<RECORD_LEN>()?;
@@ -369,6 +389,14 @@ impl<H: Host> Vault<H> {
         )?;
         Ok(())
     }
+}
+
+/// Чи пам'ятає keyring якорі основного: примус ще не довершено.
+pub(super) fn is_erasure_pending(
+    keyring: &mut SecretArray<KEYRING_BODY_LEN>,
+) -> Result<bool, VaultError> {
+    let keys = KeyringBody::parse(keyring.expose_mut())?;
+    Ok(keys.get(KeyKind::MAIN_ANCHORS, 0).is_some())
 }
 
 /// Довершує примус: якщо keyring ще пам'ятає якорі основного, затирає їх і забуває. До першого

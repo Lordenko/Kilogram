@@ -52,6 +52,14 @@ impl System {
 
 impl Daemon {
     pub(super) fn system(&mut self, ask: SystemAsk<'_>) -> Result<(), Fatal> {
+        if ask == SystemAsk::FreeChip {
+            // Поза екраном створення сховище є, а разом із чужими місцями зникло б і його.
+            return if self.screen == Screen::Setup && self.busy.is_none() {
+                self.look_at_chip(Task::FreeChip)
+            } else {
+                Ok(())
+            };
+        }
         // Запізніле: профіль уже закривають.
         if self.screen != Screen::Session || self.in_force.is_none() {
             return Ok(());
@@ -77,8 +85,18 @@ impl Daemon {
             }
             SystemAsk::ForgetProxy => self.system.proxy = Some(Setting::Proxy(None)),
             SystemAsk::Notify(mode) => self.system.notify = Some(Setting::Notify(mode)),
+            SystemAsk::FreeChip => return Ok(()),
         }
         self.save_wanted()
+    }
+
+    /// Питання до чипа — по одному: зламаний UI засипав би ними чергу сховища.
+    pub(super) fn look_at_chip(&mut self, task: Task) -> Result<(), Fatal> {
+        if self.asked {
+            return Ok(());
+        }
+        self.asked = true;
+        self.keeper.send(task)
     }
 
     /// Що вийшло із записом; `None` — нічого.

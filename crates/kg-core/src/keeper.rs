@@ -10,6 +10,7 @@ use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
 use kg_ipc::{FileTrouble, GuardDone, Refusal};
+use kg_platform::{HardwareKeyError, PepperKind};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
 use kg_store::chats::{Change, SyncState};
@@ -22,7 +23,7 @@ use kg_vault::{
 use crate::account;
 use crate::chats::{Answer, Ask, Book, Cargo, Mark};
 use crate::files::{Letter, Shelf, Shelved};
-use crate::guard::{self, Deed, Failed};
+use crate::guard::{self, Deed, Failed, min_chars};
 use crate::mailbox::{Inbox, Outbox, mailbox};
 use crate::net::{Account, Batch, Follow, Told};
 use crate::process::Fatal;
@@ -36,7 +37,13 @@ pub(crate) enum Task {
     Create {
         password: NewPassword,
         gib: u32,
+        /// Прив'язати до чипа.
+        bind: bool,
     },
+    /// Чи можна прив'язати нове сховище до чипа.
+    LookAtChip,
+    /// Звільнити в чипі місця сховищ Kilogram. Лише поки тут сховища немає.
+    FreeChip,
     Check(Password),
     /// Відкрити те, що знайшла остання перевірка.
     Open,
@@ -104,6 +111,8 @@ pub(crate) struct Welcome {
     pub(crate) erase_after_lost: bool,
     /// Після скількох невдалих спроб стирається все.
     pub(crate) erase_after: Option<u32>,
+    /// Від нього залежить найменша довжина нового пароля.
+    pub(crate) pepper: PepperKind,
     /// Чи час нагадати про хмарний пароль, якщо його немає.
     pub(crate) reminds: bool,
     /// Акаунти, від доданого першим; резервний — останнім.
@@ -177,6 +186,12 @@ pub(crate) enum Report {
         header_left: bool,
     },
     NotErased,
+    /// Чи може прив'язати нове сховище чип: найменша довжина пароля (0 — ні) і скільки місць у
+    /// ньому займають сховища Kilogram.
+    Chip {
+        min_chars: u32,
+        places: u32,
+    },
     Dead(bool),
     AccountSaved(Seat, Saved),
     /// Відповідь на [`Task::Chat`] і [`Task::Apply`], або щось змінилось саме.
@@ -511,7 +526,11 @@ impl Worker {
     #[inline(never)]
     fn perform(&mut self, task: Task) -> Option<Report> {
         Some(match task {
-            Task::Create { password, gib } => match self.create(&password, gib) {
+            Task::Create {
+                password,
+                gib,
+                bind,
+            } => match self.create(&password, gib, bind) {
                 Ok(profile) => self.welcome(profile, 0, ServerActions::NONE),
                 // Заголовок міг лягти на диск і з помилкою `fsync`: на екрані створення кожна
                 // наступна спроба лише повторювала б «уже є».
@@ -551,7 +570,13 @@ impl Worker {
                 },
                 Err(_) => Report::NotErased,
             },
-            Task::IsDead => Report::Dead(self.vault.is_dead()),
+            Task::IsDead => Report::Dead(self.vault.is_dead() || self.vault.is_key_gone()),
+            Task::LookAtChip => self.look_at_chip(),
+            Task::FreeChip => {
+                // Не вийшло — скаже число місць: воно лишилось тим самим.
+                let _ = self.vault.free_chip();
+                self.look_at_chip()
+            }
             Task::SaveAccount {
                 seat,
                 reserve,
@@ -647,6 +672,7 @@ impl Worker {
         &mut self,
         password: &NewPassword,
         gib: u32,
+        bind: bool,
     ) -> Result<Unlocked<FileDevice>, VaultError> {
         let reports = &self.reports;
         let progress = |done| reports.send(Report::Progress { done, total: gib });
@@ -654,7 +680,19 @@ impl Worker {
         progress(0);
         let params = argon2_params()?;
         self.vault
-            .create(password, params, gib, &mut |done| progress(done))
+            .create(password, params, gib, bind, &mut |done| progress(done))
+    }
+
+    fn look_at_chip(&self) -> Report {
+        let places = self.vault.chip_places();
+        Report::Chip {
+            min_chars: if self.vault.can_bind() {
+                min_chars(PepperKind::Tpm2)
+            } else {
+                0
+            },
+            places: u32::try_from(places).unwrap_or(u32::MAX),
+        }
     }
 
     fn open(&mut self) -> Report {
@@ -703,6 +741,7 @@ impl Worker {
             failed_before,
             erase_after_lost: self.vault.erase_after_lost(),
             erase_after: self.vault.erase_after(),
+            pepper: self.vault.pepper().unwrap_or(PepperKind::None),
             reminds: guard::reminds(profile),
             accounts: Vec::new(),
             active: None,
@@ -1065,6 +1104,9 @@ pub(crate) const fn refusal(e: VaultError) -> Refusal {
             code: ENOSPC | EDQUOT,
             ..
         })) => Refusal::NoSpace,
+        VaultError::HardwareKey(HardwareKeyError::Gone) => Refusal::ChipGone,
+        VaultError::HardwareKey(HardwareKeyError::Full) => Refusal::ChipFull,
+        VaultError::HardwareKey(_) => Refusal::Chip,
         _ => Refusal::Failed,
     }
 }

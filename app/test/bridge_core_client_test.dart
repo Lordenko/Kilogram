@@ -75,6 +75,14 @@ void main() {
     expect(setup.minPasswordChars, 8);
     expect(setup.headerLeft, isTrue);
 
+    for (final (int min, int? chars) in <(int, int?)>[(0, null), (8, 8)]) {
+      final ChipChanged chip = coreEvent(
+        FromCore(chip: ChipInfo(minChars: min, places: 2)),
+        setup: true,
+      ) as ChipChanged;
+      expect((chip.minPasswordChars, chip.places), (chars, 2));
+    }
+
     final LockScreen lock = coreEvent(
       const FromCore(
         lock: LockInfo(waitMs: 30000, dead: true, notErased: false),
@@ -702,6 +710,14 @@ void main() {
     expect(
       (_refused(RefusedWhy.damaged, setup: false) as UnlockFailed).reason,
       UnlockFailure.damaged,
+    );
+    expect(
+      (_refused(RefusedWhy.chipGone, setup: false) as UnlockFailed).reason,
+      UnlockFailure.chipGone,
+    );
+    expect(
+      (_refused(RefusedWhy.chipFull, setup: true) as SetupFailed).reason,
+      SetupFailure.chipFull,
     );
     // Підміна старішою копією (інваріант 6): окремого тексту ще немає, але й «хибний пароль» —
     // неправда.

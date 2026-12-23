@@ -175,7 +175,6 @@ fn opened(scene: &mut Scene, session: &mut Stub) {
     scene.gone(id);
 
     session.say("add-account");
-    session.wait_for(&["login phone"], LIMIT);
     type_in(session, 1);
     session.wait_for(&["account Друга"], LIMIT);
     // Перший уже не на екрані, тож каже й тоді, коли вікно перед очима.

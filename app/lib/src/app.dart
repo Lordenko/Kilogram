@@ -37,6 +37,7 @@ class _KilogramAppState extends State<KilogramApp> {
   CoreScreen? _screen;
   SetupProgress? _progress;
   SetupFailed? _setupFailure;
+  ChipChanged? _chip;
   UnlockFailed? _unlockFailure;
   LockPrefs? _lock;
   Set<SecurityWarning> _warnings = const <SecurityWarning>{};
@@ -166,6 +167,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _screen = null;
     _progress = null;
     _setupFailure = null;
+    _chip = null;
     _unlockFailure = null;
     _lock = null;
     _warnings = const <SecurityWarning>{};
@@ -313,6 +315,8 @@ class _KilogramAppState extends State<KilogramApp> {
         _calls?.apply(event);
       case GuardEvent():
         _safety?.apply(event);
+      case ChipChanged():
+        _chip = event;
       case SystemEvent():
         _system?.apply(event);
       case AccountsEvent():
@@ -408,8 +412,10 @@ class _KilogramAppState extends State<KilogramApp> {
         screen: screen,
         progress: _progress?.fraction,
         failure: _setupFailure,
-        onCreate: (String password, int gib) =>
-            widget.core.createVault(password: password, gib: gib),
+        chip: _chip,
+        onCreate: (String password, int gib, {required bool bind}) =>
+            widget.core.createVault(password: password, gib: gib, bind: bind),
+        onFreeChip: widget.core.freeChip,
       ),
       LockScreen() => LockView(
         key: ObjectKey(screen),

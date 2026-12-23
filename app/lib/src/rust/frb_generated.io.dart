@@ -73,6 +73,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatRefusedInfo dco_decode_box_autoadd_chat_refused_info(dynamic raw);
 
   @protected
+  ChipInfo dco_decode_box_autoadd_chip_info(dynamic raw);
+
+  @protected
   ContentKind dco_decode_box_autoadd_content_kind(dynamic raw);
 
   @protected
@@ -212,6 +215,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChatRowInfo dco_decode_chat_row_info(dynamic raw);
+
+  @protected
+  ChipInfo dco_decode_chip_info(dynamic raw);
 
   @protected
   CodeVia dco_decode_code_via(dynamic raw);
@@ -373,6 +379,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChatRefusedInfo? dco_decode_opt_box_autoadd_chat_refused_info(dynamic raw);
+
+  @protected
+  ChipInfo? dco_decode_opt_box_autoadd_chip_info(dynamic raw);
 
   @protected
   ContentKind? dco_decode_opt_box_autoadd_content_kind(dynamic raw);
@@ -624,6 +633,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChipInfo sse_decode_box_autoadd_chip_info(SseDeserializer deserializer);
+
+  @protected
   ContentKind sse_decode_box_autoadd_content_kind(SseDeserializer deserializer);
 
   @protected
@@ -787,6 +799,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChatRowInfo sse_decode_chat_row_info(SseDeserializer deserializer);
+
+  @protected
+  ChipInfo sse_decode_chip_info(SseDeserializer deserializer);
 
   @protected
   CodeVia sse_decode_code_via(SseDeserializer deserializer);
@@ -960,6 +975,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatRefusedInfo? sse_decode_opt_box_autoadd_chat_refused_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  ChipInfo? sse_decode_opt_box_autoadd_chip_info(SseDeserializer deserializer);
 
   @protected
   ContentKind? sse_decode_opt_box_autoadd_content_kind(
@@ -1293,6 +1311,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_chip_info(
+    ChipInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_content_kind(
     ContentKind self,
     SseSerializer serializer,
@@ -1545,6 +1569,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_chat_row_info(ChatRowInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_chip_info(ChipInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_code_via(CodeVia self, SseSerializer serializer);
 
   @protected
@@ -1769,6 +1796,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_chat_refused_info(
     ChatRefusedInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_chip_info(
+    ChipInfo? self,
     SseSerializer serializer,
   );
 

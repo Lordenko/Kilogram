@@ -43,8 +43,14 @@ class BridgeCoreClient implements CoreClient {
   Stream<CoreEvent> get events => _events.stream;
 
   @override
-  void createVault({required String password, required int gib}) =>
-      _sent(rust.create(gib: gib, password: password));
+  void createVault({
+    required String password,
+    required int gib,
+    required bool bind,
+  }) => _sent(rust.create(gib: gib, bind: bind, password: password));
+
+  @override
+  void freeChip() => rust.freeChip();
 
   @override
   void unlock({required String password}) =>
@@ -749,11 +755,14 @@ SetupFailure _setupFailure(rust.RefusedWhy why) => switch (why) {
   rust.RefusedWhy.tooLong => SetupFailure.passwordTooLong,
   rust.RefusedWhy.forbidden => SetupFailure.passwordForbidden,
   rust.RefusedWhy.noSpace => SetupFailure.noSpace,
+  rust.RefusedWhy.chip => SetupFailure.chip,
+  rust.RefusedWhy.chipFull => SetupFailure.chipFull,
   rust.RefusedWhy.wrongPassword ||
   rust.RefusedWhy.tooEarly ||
   rust.RefusedWhy.damaged ||
   rust.RefusedWhy.newer ||
   rust.RefusedWhy.rolledBack ||
+  rust.RefusedWhy.chipGone ||
   rust.RefusedWhy.failed => SetupFailure.other,
 };
 
@@ -766,8 +775,11 @@ UnlockFailure _unlockFailure(rust.RefusedWhy why) => switch (why) {
   rust.RefusedWhy.tooEarly => UnlockFailure.tooEarly,
   rust.RefusedWhy.damaged => UnlockFailure.damaged,
   rust.RefusedWhy.newer => UnlockFailure.newer,
+  rust.RefusedWhy.chip => UnlockFailure.chip,
+  rust.RefusedWhy.chipGone => UnlockFailure.chipGone,
   rust.RefusedWhy.rolledBack ||
   rust.RefusedWhy.noSpace ||
+  rust.RefusedWhy.chipFull ||
   rust.RefusedWhy.failed => UnlockFailure.other,
 };
 
@@ -902,6 +914,12 @@ CoreEvent? _systemEvent(rust.FromCore message) {
         rust.ProxyRefusedWhy.link => ProxyFailure.link,
         rust.ProxyRefusedWhy.failed => ProxyFailure.other,
       },
+    );
+  }
+  if (message.chip case final rust.ChipInfo info) {
+    return ChipChanged(
+      minPasswordChars: info.minChars == 0 ? null : info.minChars,
+      places: info.places,
     );
   }
   if (message.notify case final rust.NotifyMode mode) {

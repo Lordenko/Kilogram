@@ -1,8 +1,8 @@
-//! Проксі й сповіщення: з протоколу — в DTO.
+//! Проксі, сповіщення й чип: з протоколу — в DTO.
 
 use kg_ipc::{Notify, ProxyRefusal, SystemNews};
 
-use crate::api::{FromCore, NotifyMode, ProxyInfo, ProxyNews, ProxyRefusedWhy};
+use crate::api::{ChipInfo, FromCore, NotifyMode, ProxyInfo, ProxyNews, ProxyRefusedWhy};
 
 pub(crate) fn show(news: SystemNews, event: &mut FromCore) {
     match news {
@@ -20,6 +20,9 @@ pub(crate) fn show(news: SystemNews, event: &mut FromCore) {
             });
         }
         SystemNews::Open(chat) => event.open = Some(chat),
+        SystemNews::Chip { min_chars, places } => {
+            event.chip = Some(ChipInfo { min_chars, places });
+        }
         SystemNews::Notify(mode) => {
             event.notify = Some(match mode {
                 Notify::Off => NotifyMode::Off,

@@ -1,7 +1,7 @@
 //! Вхід і зв'язок через MTProxy (`FEATURES.md` F131): жодного з'єднання повз нього, хоч би що
 //! сталося, доки людина його не вимкнула.
 
-use super::chats::{PERSON, Server, log_in, next_message, open_chat};
+use super::chats::{PERSON, Server, next_message, open_chat, type_number};
 use super::*;
 
 /// `kilogram-proxy-1`.
@@ -32,7 +32,9 @@ pub fn run(base: &Path) {
     session.say(&format!("proxy {}", link(&format!("ee{SECRET}{SITE}"))));
     session.wait_for(&[&on], LIMIT);
     server.expect("proxy tls dd 2");
-    log_in(&mut session);
+    // Номер питали ще до проксі, і той рядок уже минув.
+    type_number(&mut session, 0);
+    session.wait_for(&["account Перевірка"], LIMIT);
     session.wait_online();
     done("a login goes through a proxy that looks like a site");
 

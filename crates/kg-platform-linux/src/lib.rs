@@ -27,7 +27,7 @@
 //! - [`call_engine_filter`] — фільтр syscalls для рушія дзвінків (лише x86-64).
 //! - [`new_ring`], [`RingWriter`], [`RingReader`] — звук і кадри дзвінка в спільній пам'яті.
 //! - [`Camera`] — кадри камери через V4L2.
-//! - [`hardware_key`] — апаратного ключа на Linux поки немає (`AUDIT.md` D17).
+//! - [`TpmKey`] — перець для пароля, який рахує TPM (`AUDIT.md` D17).
 //!
 //! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулях `spawn`, `sandbox`, `child`,
 //! `signals`, `ring` і `camera`: `pre_exec`, успадкований дескриптор, спільна пам'ять, буфери
@@ -139,16 +139,9 @@ pub use spawn::{
     Child, ChildCommand, IPC_FD_ENV, Output, SpawnError, UI_ENV_ALLOWED, ui_environment,
 };
 #[cfg(target_os = "linux")]
-pub use tpm::{NvPublic, TpmCells, TpmError, answer_body, nv_data, nv_public};
-
-use kg_platform::NoHardwareKey;
-
-/// Апаратний ключ на цьому пристрої. TPM на Linux у фазі 1 — лише трейт (`ARCHITECTURE.md`
-/// §1.5): перець TPM — до першого релізу (`AUDIT.md` D17), тож поки — завжди
-/// [`NoHardwareKey`], і сховище створюється з вищими параметрами Argon2id.
-pub fn hardware_key() -> NoHardwareKey {
-    NoHardwareKey
-}
+pub use tpm::key::{TpmKey, handles, hmac_data, permanent, primary_handle};
+#[cfg(target_os = "linux")]
+pub use tpm::{Mark, NvPublic, TpmCells, TpmError, answer_body, nv_data, nv_public};
 
 /// Код помилки ОС без подробиць: номер `errno` у журналі не описує ні пристрою, ні
 /// користувача, а шлях описав би (інваріант 8).

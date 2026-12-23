@@ -18,16 +18,15 @@ use std::time::{Duration, Instant};
 use kg_calls::machine::{Do as CallDo, Stage as CallStage};
 use kg_ipc::{
     BUILD, CallAsk, CallNews, ChatRefusal, GuardAsk, LockPrefs, LoginRefusal, LoginStep, Refusal,
-    Status, ToCore, ToUi,
+    Status, SystemNews, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
 use kg_secmem::Arena;
 use kg_store::chats::Change;
 use kg_vault::{
-    Action, Event, Leftover, LinuxHost, LockMode, LockSettings, MIN_CHARS_WITHOUT_PEPPER, Machine,
-    NewPassword, Password, SecretKeys, ServerActions, Vault, VaultError, offered_gib,
-    suggested_gib,
+    Action, Event, Leftover, LinuxHost, LockMode, LockSettings, Machine, NewPassword, Password,
+    SecretKeys, ServerActions, Vault, VaultError, offered_gib, suggested_gib,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -40,6 +39,7 @@ use crate::call::Talk;
 use crate::chats::{Answer, Ask};
 use crate::dialog::{Choice, Dialog, Want};
 use crate::files::Do;
+use crate::guard::min_chars;
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{Act, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::Outside;
@@ -73,10 +73,6 @@ const PART: Duration = Duration::from_secs(1);
 /// «назад».
 const TYPED_MAX: u8 = 2;
 
-/// Найменша довжина нового пароля, поки сховище — без апаратного перцю.
-fn min_chars() -> u32 {
-    u32::try_from(MIN_CHARS_WITHOUT_PEPPER).unwrap_or(u32::MAX)
-}
 /// Дій у чатах, що чекають на сховище. Людина стільки не встигне.
 const ASKS_MAX: usize = 16;
 /// Змін від сервера в одному записі.
@@ -271,6 +267,8 @@ pub(crate) struct Daemon {
     away: bool,
     /// Заголовок не прочитати ніколи (`AUDIT.md` D43).
     dead: bool,
+    /// Чип відповів, що ключа цього сховища в ньому немає.
+    key_gone: bool,
     left: Option<Leftover>,
     /// Вийти, щойно нічого не лишиться відкритим; не пізніше за цей строк, якщо сховище лише
     /// створюється.
@@ -361,6 +359,7 @@ impl Daemon {
             listens: false,
             away: false,
             dead,
+            key_gone: false,
             left,
             exit_by: None,
             fatal: None,
@@ -630,6 +629,7 @@ impl Daemon {
                 self.busy = None;
                 self.wait_until = after(wait);
                 let erase = matches!(why, VaultError::WrongPassword { erase: true });
+                self.key_gone = refusal(why) == Refusal::ChipGone;
                 self.step(Event::CheckFailed { erase })?;
                 self.refuse(refusal(why))
             }
@@ -643,7 +643,7 @@ impl Daemon {
                 self.wait_until = None;
                 self.crashes = 0;
                 self.unseen = true;
-                self.dead = false;
+                (self.dead, self.key_gone) = (false, false);
                 self.notes.clear();
                 // Пароль щойно ввели: людина перед вікном, доки воно не скаже інакше.
                 self.blurred = false;
@@ -759,6 +759,13 @@ impl Daemon {
                 // Заголовок повернули, поки екран був відкритий: стирати вже є що.
                 self.end = Some(End::Restart(None));
                 Ok(())
+            }
+            Report::Chip { min_chars, places } => {
+                self.asked = false;
+                if self.screen != Screen::Setup {
+                    return Ok(());
+                }
+                self.tell(&ToUi::System(SystemNews::Chip { min_chars, places }))
             }
             Report::Erased { header_left } => self.step(Event::Erased { header_left }),
             Report::NotErased => self.step(Event::EraseFailed),
@@ -1511,15 +1518,28 @@ impl Daemon {
             {
                 self.refuse(Refusal::Failed)
             }
-            Ok(ToCore::Create { gib, password }) if self.screen == Screen::Setup && free => {
+            Ok(ToCore::Create {
+                gib,
+                bind,
+                password,
+            }) if self.screen == Screen::Setup && free => {
                 if !self.sizes().contains(&gib) {
                     return self.ui_lost();
                 }
-                match NewPassword::new(&self.arena, password, PepperKind::None) {
+                let pepper = if bind {
+                    PepperKind::Tpm2
+                } else {
+                    PepperKind::None
+                };
+                match NewPassword::new(&self.arena, password, pepper) {
                     Ok(password) => {
                         self.busy = Some(Busy::Creating);
                         self.step(Event::Password)?;
-                        self.keeper.send(Task::Create { password, gib })
+                        self.keeper.send(Task::Create {
+                            password,
+                            gib,
+                            bind,
+                        })
                     }
                     Err(e) => self.refuse(refusal(e.into())),
                 }
@@ -1537,8 +1557,10 @@ impl Daemon {
             Ok(ToCore::Lock) => self.step(Event::Lock(LockTrigger::User)),
             Ok(ToCore::Bye) => self.window_closed(),
             // Лише мертве сховище: інакше стерти дані міг би кожен, хто тримає пристрій.
-            Ok(ToCore::StartOver) if self.screen == Screen::Lock && self.dead && free => {
-                self.dead = false;
+            Ok(ToCore::StartOver)
+                if self.screen == Screen::Lock && (self.dead || self.key_gone) && free =>
+            {
+                (self.dead, self.key_gone) = (false, false);
                 self.busy = Some(Busy::Checking);
                 self.keeper.send(Task::IsDead)
             }
@@ -1679,7 +1701,7 @@ impl Daemon {
         self.told = self.status();
         let first = match (self.screen, &self.session) {
             (Screen::Setup, _) => ToUi::Setup {
-                min_chars: min_chars(),
+                min_chars: min_chars(PepperKind::None),
                 suggested: suggested_gib(self.free, min_gib()).unwrap_or(0),
                 header_left: self.left.is_some(),
                 sizes: self.sizes(),
@@ -1687,7 +1709,7 @@ impl Daemon {
             (Screen::Session, Some(session)) => ToUi::Session {
                 failed_before: session.failed_before,
                 erase_after_lost: session.erase_after_lost,
-                min_chars: min_chars(),
+                min_chars: min_chars(session.pepper),
                 lock: prefs(session.settings),
                 status: self.told,
             },
@@ -1698,6 +1720,10 @@ impl Daemon {
             },
         };
         self.tell(&first)?;
+        if self.screen == Screen::Setup {
+            // Чип відповідає не одразу, а екран чекати не мусить.
+            self.look_at_chip(Task::LookAtChip)?;
+        }
         self.talk.greet();
         if self.screen == Screen::Session {
             self.tell(&ToUi::Call(CallNews::Settings {

@@ -63,11 +63,15 @@ fn serve(core: UnixStream) -> io::Result<()> {
         let line = line?;
         let (command, rest) = line.split_once(' ').unwrap_or((&line, ""));
         let message = match command {
-            "create" => {
+            "create" | "create-bound" => {
                 let (gib, password) = rest.split_once(' ').unwrap_or_default();
-                let gib = gib.parse().unwrap_or(0);
-                ToCore::Create { gib, password }
+                ToCore::Create {
+                    gib: gib.parse().unwrap_or(0),
+                    bind: command == "create-bound",
+                    password,
+                }
             }
+            "free-chip" => ToCore::System(SystemAsk::FreeChip),
             "unlock" => ToCore::Unlock { password: rest },
             "lock" => ToCore::Lock,
             "bye" => ToCore::Bye,
@@ -519,6 +523,9 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
             }
             ToUi::System(SystemNews::Notify(mode)) => writeln!(told, "notify {mode:?}")?,
             ToUi::System(SystemNews::Open(chat)) => writeln!(told, "open-note {chat}")?,
+            ToUi::System(SystemNews::Chip { min_chars, places }) => {
+                writeln!(told, "chip {min_chars} {places}")?;
+            }
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }

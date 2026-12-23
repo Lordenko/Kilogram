@@ -17,7 +17,7 @@ class FakeCoreClient implements CoreClient {
     ),
     this.stepDelay = const Duration(milliseconds: 150),
   }) {
-    _events.add(first);
+    _open(first);
   }
 
   /// Вільних спроб до затримки й сама затримка — як у `kg-vault` (`throttle.rs`), лише без
@@ -37,11 +37,26 @@ class FakeCoreClient implements CoreClient {
   @override
   Stream<CoreEvent> get events => _events.stream;
 
+  /// Чипа у фейка немає, але екран створення на відповідь про нього чекає.
+  void _open(CoreScreen screen) {
+    emit(screen);
+    if (screen is SetupScreen) {
+      emit(const ChipChanged());
+    }
+  }
+
+  @override
+  void freeChip() => emit(const ChipChanged());
+
   /// Подія, якої сам фейк не дасть: пошкоджене сховище, збій створення.
   void emit(CoreEvent event) => _events.add(event);
 
   @override
-  void createVault({required String password, required int gib}) {
+  void createVault({
+    required String password,
+    required int gib,
+    required bool bind,
+  }) {
     unawaited(_create(password, gib));
   }
 
@@ -174,7 +189,7 @@ class FakeCoreClient implements CoreClient {
   }
 
   @override
-  void startOver() => emit(
+  void startOver() => _open(
     const SetupScreen(
       gibLevels: <int>[2, 4, 8],
       suggestedGib: 2,

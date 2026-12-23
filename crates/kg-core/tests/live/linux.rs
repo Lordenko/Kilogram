@@ -441,7 +441,7 @@ fn vault_with_duress(base: &Path) {
         let new = |text| NewPassword::new(&arena, text, PepperKind::None).unwrap();
         let params = Argon2Params::new(MIN_M_KIB, 2, 1).unwrap();
         let first = new(PASSWORD);
-        let mut open = vault.create(&first, params, 1, &mut |_| ()).unwrap();
+        let mut open = vault.create(&first, params, 1, false, &mut |_| ()).unwrap();
         let current = Password::new(&arena, PASSWORD).unwrap();
         let actions = ServerActions::NONE;
         vault

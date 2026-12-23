@@ -93,6 +93,8 @@ pub struct FromCore {
     pub notify: Option<NotifyMode>,
     /// Людина натиснула на сповіщення про цей чат: відкрити його.
     pub open: Option<i64>,
+    /// Чи можна прив'язати нове сховище до чипа.
+    pub chip: Option<ChipInfo>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -889,8 +891,23 @@ pub enum RefusedWhy {
     RolledBack,
     /// Немає місця.
     NoSpace,
+    /// Чип не відповідає.
+    Chip,
+    /// Ключа цього сховища в чипі вже немає.
+    ChipGone,
+    /// У чипі немає місця.
+    ChipFull,
     /// Інше.
     Failed,
+}
+
+/// Чип, до якого можна прив'язати нове сховище.
+#[derive(Clone, Copy)]
+pub struct ChipInfo {
+    /// Найменша довжина пароля прив'язаного сховища; 0 — прив'язати не вийде.
+    pub min_chars: u32,
+    /// Скільки місць у ньому займають сховища Kilogram.
+    pub places: u32,
 }
 
 /// Записаний проксі й чому останню зміну не записано.
@@ -1128,9 +1145,10 @@ pub fn connect(fd: i32, sink: StreamSink<FromCore>) {
 
 /// Створити сховище. `false` — пароль задовгий: ядру нічого не надіслано, відповіді не буде.
 #[frb(sync)]
-pub fn create(gib: u32, password: String) -> bool {
+pub fn create(gib: u32, bind: bool, password: String) -> bool {
     send(&kg_ipc::ToCore::Create {
         gib,
+        bind,
         password: &password,
     })
 }
@@ -1544,6 +1562,12 @@ pub fn use_proxy(on: bool) {
 #[frb(sync)]
 pub fn forget_proxy() {
     system(kg_ipc::SystemAsk::ForgetProxy);
+}
+
+/// Звільнити в чипі місця сховищ Kilogram. Лише екран створення. Відповідь — `chip`.
+#[frb(sync)]
+pub fn free_chip() {
+    system(kg_ipc::SystemAsk::FreeChip);
 }
 
 /// Які сповіщення показувати. Відповідь — `notify`.

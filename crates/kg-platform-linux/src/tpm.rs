@@ -1,6 +1,6 @@
-//! Комірки в пам'яті TPM 2.0 ([`HardwareCells`]): один NV-індекс на встановлення. Команди пишемо
-//! самі, просто в `/dev/tpmrm0`: потрібно їх п'ять, а `tpm2-tss` — це сотні тисяч рядків C у процесі з
-//! ключами. Розкладка — TPM 2.0 Library, частини 2 і 3; числа там — big-endian.
+//! Комірки в пам'яті TPM 2.0 ([`HardwareCells`]): один NV-індекс на встановлення. Перець для пароля —
+//! поруч, у [`key`]. Команди пишемо самі, просто в `/dev/tpmrm0`: потрібно їх дев'ять, а `tpm2-tss` —
+//! це сотні тисяч рядків C у процесі з ключами. Розкладка — TPM 2.0 Library, частини 2 і 3; числа там — big-endian.
 //!
 //! - **Чужого не чіпаємо.** Індекс наш, лише якщо в нього наші властивості й розмір; усе інше на
 //!   цьому місці — [`CellsError::Foreign`].
@@ -18,6 +18,8 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 
 use kg_platform::{CELL_LEN, CELLS, CELLS_LEN, CellsError, CellsKey, HardwareCells};
 use rustix::fs::OFlags;
+
+pub mod key;
 
 /// Пристрій із власним менеджером ресурсів: чужі сесії нам не заважають, а наші — чужим.
 const DEVICE: &str = "/dev/tpmrm0";
@@ -79,20 +81,58 @@ pub struct NvPublic {
     pub attributes: u32,
     /// Довжина.
     pub size: u16,
+    /// Чия політика доступу в нього записана.
+    pub mark: Mark,
 }
 
+/// Позначка індексу.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Політики немає.
+    None,
+    /// Kilogram.
+    Ours,
+    /// Чужа.
+    Other,
+}
+
+/// Позначка наших індексів: лежить на місці політики доступу, яку за нашими властивостями ніхто не
+/// перевіряє. Без неї покинуте місце не відрізнити від чужого такої самої довжини (`AUDIT.md`
+/// D71); самої присутності Kilogram вона не видає більше, ніж тека з його даними.
+const MARK: &[u8; 32] = b"A place that belongs to Kilogram";
+
+/// Довжина комірок сховищ, створених до 24/12/2026: їх було шістнадцять, і без позначки.
+const OLD_CELLS_LEN: usize = 512;
+
 impl NvPublic {
-    const fn is_ours(self, index: u32) -> bool {
+    /// Наш, якщо в нього наші властивості, позначка й довжина `size`.
+    fn is_ours(self, index: u32, size: usize) -> bool {
+        let len = usize::from(self.size);
         self.index == index
             && self.attributes & !WRITTEN == ATTRIBUTES
-            && self.size as usize == CELLS_LEN
+            && match self.mark {
+                Mark::Ours => len == size,
+                Mark::None => size == CELLS_LEN && len == OLD_CELLS_LEN,
+                Mark::Other => false,
+            }
     }
+
+    /// Місце якогось сховища Kilogram. Старих, без позначки, тут немає: довжина й властивості — ще
+    /// не доказ, що воно не чуже.
+    fn is_marked(self) -> bool {
+        self.mark == Mark::Ours && self.attributes & !WRITTEN == ATTRIBUTES
+    }
+}
+
+/// Індекс власника за чотирма байтами солі.
+fn owner_index(bytes: [u8; 4]) -> u32 {
+    FIRST_HANDLE | (u32::from_be_bytes(bytes) & HANDLE_MASK)
 }
 
 /// Де індекс із місцем `place`.
 fn handle(place: &[u8; 32]) -> u32 {
     let [a, b, c, d, ..] = *place;
-    FIRST_HANDLE | (u32::from_be_bytes([a, b, c, d]) & HANDLE_MASK)
+    owner_index([a, b, c, d])
 }
 
 /// Команда, що складається.
@@ -214,7 +254,11 @@ pub fn nv_public(answer: &[u8]) -> Result<NvPublic, TpmError> {
     let index = public.u32()?;
     let _name_hash = public.u16()?;
     let attributes = public.u32()?;
-    let _policy = public.sized()?;
+    let mark = match public.sized()?.0 {
+        [] => Mark::None,
+        policy if policy == MARK => Mark::Ours,
+        _ => Mark::Other,
+    };
     let size = public.u16()?;
     if !public.0.is_empty() {
         return Err(TpmError::Malformed);
@@ -223,6 +267,7 @@ pub fn nv_public(answer: &[u8]) -> Result<NvPublic, TpmError> {
         index,
         attributes,
         size,
+        mark,
     })
 }
 
@@ -284,10 +329,10 @@ fn open() -> Result<File, CellsError> {
 }
 
 /// Чий індекс на цьому місці: `Ok(true)` — наш, `Ok(false)` — нічий.
-fn look(chip: &mut impl Chip, index: u32) -> Result<bool, CellsError> {
+fn look(chip: &mut impl Chip, index: u32, size: usize) -> Result<bool, CellsError> {
     let answer = chip.run(&Command::new(NV_READ_PUBLIC, &[index], None).finish())?;
     match nv_public(&answer) {
-        Ok(public) if public.is_ours(index) => Ok(true),
+        Ok(public) if public.is_ours(index, size) => Ok(true),
         Ok(_) => Err(CellsError::Foreign),
         Err(TpmError::Refused(RC_HANDLE)) => Ok(false),
         Err(_) => Err(CellsError::Failed),
@@ -324,22 +369,38 @@ fn offset(cell: u8) -> Result<usize, CellsError> {
     place.ok_or(CellsError::Failed)
 }
 
+/// Займає індекс завдовжки `size` із паролем `auth`.
+fn define(
+    chip: &mut impl Chip,
+    index: u32,
+    auth: &[u8; CELL_LEN],
+    size: usize,
+) -> Result<(), CellsError> {
+    let mut public = Command(Vec::new());
+    public.u32(index).u16(SHA256).u32(ATTRIBUTES).sized(MARK);
+    public.u16(u16::try_from(size).map_err(|_| CellsError::Failed)?);
+    let mut command = Command::new(NV_DEFINE_SPACE, &[OWNER], Some(&[]));
+    command.sized(auth).sized(&public.0);
+    done(chip, command)
+}
+
+/// Звільняє індекс, про який [`look`] сказав, що він наш.
+fn undefine(chip: &mut impl Chip, index: u32) -> Result<(), CellsError> {
+    let command = Command::new(NV_UNDEFINE_SPACE, &[OWNER, index], Some(&[]));
+    done(chip, command)
+}
+
 fn create(
     chip: &mut impl Chip,
     key: CellsKey<'_>,
     noise: &[u8; CELLS_LEN],
 ) -> Result<(), CellsError> {
     let index = handle(key.place);
-    if look(chip, index)? {
+    if look(chip, index, CELLS_LEN)? {
         // Збій живлення посеред створення: індекс є, а шуму в ньому ще немає. Чий він, каже пароль.
         return fill(chip, index, key.auth, noise).map_err(|_| CellsError::Foreign);
     }
-    let mut public = Command(Vec::new());
-    public.u32(index).u16(SHA256).u32(ATTRIBUTES).sized(&[]);
-    public.u16(u16::try_from(CELLS_LEN).map_err(|_| CellsError::Failed)?);
-    let mut command = Command::new(NV_DEFINE_SPACE, &[OWNER], Some(&[]));
-    command.sized(key.auth).sized(&public.0);
-    done(chip, command)?;
+    define(chip, index, key.auth, CELLS_LEN)?;
     fill(chip, index, key.auth, noise)
 }
 
@@ -375,7 +436,7 @@ fn read(
         Err(TpmError::Refused(RC_HANDLE | RC_NV_UNINITIALIZED)) => Err(CellsError::Gone),
         Err(_) => {
             // Чужий індекс може відмовити в паролі, і тоді «спробуйте ще» — неправда.
-            look(chip, index)?;
+            look(chip, index, CELLS_LEN)?;
             Err(CellsError::Failed)
         }
     }
@@ -389,7 +450,7 @@ fn replace(
 ) -> Result<(), CellsError> {
     let index = handle(key.place);
     // Перед записом, а не після відмови: у чужий індекс без пароля він міг би й вдатись.
-    if !look(chip, index)? {
+    if !look(chip, index, CELLS_LEN)? {
         return Err(CellsError::Gone);
     }
     write(chip, index, key.auth, offset(cell)?, value)
@@ -397,11 +458,8 @@ fn replace(
 
 fn destroy(chip: &mut impl Chip, place: &[u8; 32]) -> Result<(), CellsError> {
     let index = handle(place);
-    if look(chip, index)? {
-        done(
-            chip,
-            Command::new(NV_UNDEFINE_SPACE, &[OWNER, index], Some(&[])),
-        )?;
+    if look(chip, index, CELLS_LEN)? {
+        undefine(chip, index)?;
     }
     Ok(())
 }

@@ -102,6 +102,8 @@ pub enum ToCore<'a> {
     Create {
         /// Розмір контейнера з запропонованих.
         gib: u32,
+        /// Прив'язати до чипа цього пристрою.
+        bind: bool,
         /// Новий пароль.
         password: &'a str,
     },
@@ -276,11 +278,17 @@ pub enum Refusal {
     RolledBack,
     /// На диску немає місця.
     NoSpace,
+    /// Чип, до якого прив'язане сховище, не відповідає.
+    Chip,
+    /// Чип є, а ключа цього сховища в ньому немає: далі — лише почати спочатку.
+    ChipGone,
+    /// У чипі немає місця.
+    ChipFull,
     /// Інше: подробиці — лише в коді помилки ядра.
     Failed,
 }
 
-const REFUSALS: [Refusal; 10] = [
+const REFUSALS: [Refusal; 13] = [
     Refusal::WrongPassword,
     Refusal::TooEarly,
     Refusal::TooShort,
@@ -290,6 +298,9 @@ const REFUSALS: [Refusal; 10] = [
     Refusal::Newer,
     Refusal::RolledBack,
     Refusal::NoSpace,
+    Refusal::Chip,
+    Refusal::ChipGone,
+    Refusal::ChipFull,
     Refusal::Failed,
 ];
 
@@ -789,6 +800,7 @@ impl<'a> ToCore<'a> {
             HELLO => Self::Hello { build: r.u64()? },
             CREATE => Self::Create {
                 gib: r.u32()?,
+                bind: r.bool()?,
                 password: r.text()?,
             },
             UNLOCK => Self::Unlock {
@@ -884,8 +896,13 @@ impl<'a> ToCore<'a> {
                 head.extend(build.to_le_bytes());
                 ""
             }
-            Self::Create { gib, password } => {
+            Self::Create {
+                gib,
+                bind,
+                password,
+            } => {
                 head.extend(gib.to_le_bytes());
+                head.push(bind.into());
                 password
             }
             Self::Unlock { password: text }
@@ -1266,6 +1283,7 @@ mod tests {
             },
             ToCore::Create {
                 gib: 4,
+                bind: true,
                 password: "довгий пароль",
             },
             ToCore::Unlock { password: "" },
@@ -1443,7 +1461,7 @@ mod tests {
         );
         assert_eq!(ToCore::decode(SET_LOCK, &[1, 0]), Err(WireError::Length));
         assert_eq!(ToCore::decode(UNLOCK, &[0xff]), Err(WireError::Text));
-        assert_eq!(ToUi::decode(REFUSED, &[10; 5]), Err(WireError::Value));
+        assert_eq!(ToUi::decode(REFUSED, &[99; 5]), Err(WireError::Value));
         assert_eq!(ToUi::decode(SETUP, &[0; 10]), Err(WireError::Length));
         // Сторона QR-коду й кількість модулів мусять збігатись: інакше їх малював би UI.
         assert_eq!(ToUi::decode(LOGIN, &[1, 21, 0]), Err(WireError::Value));

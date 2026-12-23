@@ -24,7 +24,16 @@ abstract interface class CoreClient {
   Stream<CoreEvent> get events;
 
   /// Створити сховище. Далі — [SetupProgress], потім екран від ядра або [SetupFailed].
-  void createVault({required String password, required int gib});
+  /// [bind] — прив'язати до чипа; можна, лише коли [ChipChanged.canBind].
+  void createVault({
+    required String password,
+    required int gib,
+    required bool bind,
+  });
+
+  /// Звільнити в чипі місця сховищ Kilogram: ті більше не відкриються ніколи. Лише поки
+  /// сховища тут немає. Відповідь — [ChipChanged].
+  void freeChip();
 
   /// Перевірити пароль. Невдача — [UnlockFailed]; успіх окремої події не має: ядро вбиває
   /// процес екрана блокування й запускає новий.
@@ -52,7 +61,8 @@ abstract interface class CoreClient {
   /// вміють.
   void putNote(String text);
 
-  /// Стерти сховище, якого вже не відкрити ([LockScreen.dead]), і почати спочатку.
+  /// Стерти сховище, якого вже не відкрити ([LockScreen.dead], [UnlockFailure.chipGone]), і
+  /// почати спочатку.
   void startOver();
 
   /// Увійти в Telegram за номером. На кожен крок входу ядро відповідає новим [LoginStep],
@@ -285,8 +295,8 @@ final class SetupScreen extends CoreScreen {
   /// Рекомендований із [gibLevels] (`suggested_gib`); `null`, лише коли той порожній.
   final int? suggestedGib;
 
-  /// Найменша довжина нового пароля: залежить від апаратного ключа, а про нього знає ядро
-  /// (`MIN_CHARS_WITHOUT_PEPPER` або `MIN_CHARS` у `kg-vault`).
+  /// Найменша довжина нового пароля без прив'язки до чипа (`MIN_CHARS_WITHOUT_PEPPER` у
+  /// `kg-vault`); з нею — [ChipChanged.minPasswordChars].
   final int minPasswordChars;
 
   /// Старе сховище стерто, але перезаписати його заголовок не вдалось (AUDIT.md D62).
@@ -902,6 +912,19 @@ final class NotifyChanged extends SystemEvent {
   final NotifyMode mode;
 }
 
+/// Чип цього комп'ютера. Приходить після [SetupScreen]: відповідає він не одразу.
+final class ChipChanged extends CoreEvent {
+  const ChipChanged({this.minPasswordChars, this.places = 0});
+
+  /// Найменша довжина пароля прив'язаного сховища; `null` — прив'язати не вийде.
+  final int? minPasswordChars;
+
+  /// Скільки місць у ньому займають сховища Kilogram.
+  final int places;
+
+  bool get canBind => minPasswordChars != null;
+}
+
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).
 final class NoteChanged extends CoreEvent {
   const NoteChanged(this.text);
@@ -933,6 +956,10 @@ enum SetupFailure {
   passwordForbidden,
   noSpace,
 
+  /// Чип не відповів.
+  chip,
+  chipFull,
+
   /// Решта — без подробиць (інваріант 8).
   other,
 }
@@ -955,6 +982,12 @@ enum UnlockFailure {
   tooEarly,
   damaged,
   newer,
+
+  /// Чип не відповідає: можна пробувати ще.
+  chip,
+
+  /// Чип відповів, що ключа цього сховища в ньому немає: лишається [CoreClient.startOver].
+  chipGone,
 
   /// Решта — без подробиць (інваріант 8).
   other,

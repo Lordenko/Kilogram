@@ -117,7 +117,11 @@ class _LockViewState extends State<LockView> {
           child: Text(l10n.lockUnlock),
         ),
         if (_checking) const LinearProgressIndicator(),
-        if (widget.screen.dead) ..._startOver(l10n),
+        if (widget.screen.dead)
+          ..._startOver(l10n, l10n.lockDamaged)
+        else if (error != null &&
+            widget.failure?.reason == UnlockFailure.chipGone)
+          ..._startOver(l10n, null),
       ],
     );
   }
@@ -141,12 +145,12 @@ class _LockViewState extends State<LockView> {
     ];
   }
 
-  List<Widget> _startOver(AppLocalizations l10n) => <Widget>[
+  /// [why] — чому без цього ніяк; `null` — уже сказано вище.
+  List<Widget> _startOver(AppLocalizations l10n, String? why) => <Widget>[
     const Divider(),
-    Text(
-      _confirmsStartOver ? l10n.lockStartOverConfirm : l10n.lockDamaged,
-      textAlign: TextAlign.center,
-    ),
+    if (_confirmsStartOver ? l10n.lockStartOverConfirm : why
+        case final String text)
+      Text(text, textAlign: TextAlign.center),
     if (_confirmsStartOver)
       Wrap(
         alignment: WrapAlignment.center,
@@ -184,6 +188,8 @@ class _LockViewState extends State<LockView> {
       UnlockFailure.wrongPassword => l10n.lockWrongPassword,
       UnlockFailure.damaged => l10n.lockDamaged,
       UnlockFailure.newer => l10n.lockNewer,
+      UnlockFailure.chip => l10n.lockChip,
+      UnlockFailure.chipGone => l10n.lockChipGone,
       UnlockFailure.other => l10n.lockFailed,
       // Час минув — можна пробувати.
       UnlockFailure.tooEarly || null => null,

@@ -133,6 +133,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     proxy: None,
     notify: None,
     open: None,
+    chip: None,
     note: None,
 };
 
@@ -344,6 +345,9 @@ const fn refused(why: Refusal) -> RefusedWhy {
         Refusal::Newer => RefusedWhy::Newer,
         Refusal::RolledBack => RefusedWhy::RolledBack,
         Refusal::NoSpace => RefusedWhy::NoSpace,
+        Refusal::Chip => RefusedWhy::Chip,
+        Refusal::ChipGone => RefusedWhy::ChipGone,
+        Refusal::ChipFull => RefusedWhy::ChipFull,
         Refusal::Failed => RefusedWhy::Failed,
     }
 }
@@ -358,6 +362,7 @@ mod tests {
         let unlock = |password| send(&ToCore::Unlock { password });
         assert!(!unlock(&long));
         assert!(!send(&ToCore::Create {
+            bind: false,
             gib: 2,
             password: &long
         }));

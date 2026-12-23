@@ -1,5 +1,5 @@
-//! Налаштування, які стосуються системи, а не чатів: дорога до серверів і сповіщення
-//! (`ARCHITECTURE.md` §1.14).
+//! Те, що стосується системи, а не чатів: дорога до серверів, сповіщення й чип, до якого
+//! прив'язують сховище (`ARCHITECTURE.md` §1.14).
 
 use crate::wire::{Reader, WireError, by_code, code, put_text};
 
@@ -15,6 +15,7 @@ const PLAIN: u16 = 0x79;
 const PROXY: u16 = 0x17a;
 const NOTIFY: u16 = 0x17b;
 const OPEN: u16 = 0x17c;
+const CHIP: u16 = 0x17d;
 
 /// Що показувати про нове повідомлення поза вікном.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,15 +40,18 @@ pub enum SystemAsk<'a> {
     ForgetProxy,
     /// Які сповіщення показувати.
     Notify(Notify),
+    /// Звільнити в чипі місця, зайняті сховищами Kilogram. Лише екран створення.
+    FreeChip,
 }
 
-const PLAINS: [SystemAsk<'static>; 6] = [
+const PLAINS: [SystemAsk<'static>; 7] = [
     SystemAsk::UseProxy(false),
     SystemAsk::UseProxy(true),
     SystemAsk::ForgetProxy,
     SystemAsk::Notify(Notify::Off),
     SystemAsk::Notify(Notify::Plain),
     SystemAsk::Notify(Notify::Names),
+    SystemAsk::FreeChip,
 ];
 
 const NOTIFIES: [Notify; 3] = [Notify::Off, Notify::Plain, Notify::Names];
@@ -76,7 +80,7 @@ pub enum ProxyRefusal {
 const PROXY_REFUSALS: [Option<ProxyRefusal>; 3] =
     [None, Some(ProxyRefusal::Link), Some(ProxyRefusal::Failed)];
 
-/// Що ядро каже про них. Лише екрану відкритого профілю.
+/// Що ядро каже про них. Екрану відкритого профілю, а про чип — екрану створення.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SystemNews {
     /// Який проксі записано і чому прохання не виконано.
@@ -90,13 +94,20 @@ pub enum SystemNews {
     Notify(Notify),
     /// Людина натиснула на сповіщення про цей чат: відкрити його.
     Open(i64),
+    /// Чи можна прив'язати нове сховище до чипа.
+    Chip {
+        /// Найменша довжина пароля прив'язаного; 0 — чипа немає, або ключа він не дасть.
+        min_chars: u32,
+        /// Скільки місць у ньому вже займають сховища Kilogram.
+        places: u32,
+    },
 }
 
 impl<'a> SystemAsk<'a> {
     pub(crate) const fn kind(self) -> u16 {
         match self {
             Self::SetProxy(_) => SET_PROXY,
-            Self::UseProxy(_) | Self::ForgetProxy | Self::Notify(_) => PLAIN,
+            Self::UseProxy(_) | Self::ForgetProxy | Self::Notify(_) | Self::FreeChip => PLAIN,
         }
     }
 
@@ -119,7 +130,7 @@ impl<'a> SystemAsk<'a> {
     pub(crate) fn write(self, head: &mut Vec<u8>) -> Result<&'a str, WireError> {
         match self {
             Self::SetProxy(link) => return Ok(link),
-            Self::UseProxy(_) | Self::ForgetProxy | Self::Notify(_) => {
+            Self::UseProxy(_) | Self::ForgetProxy | Self::Notify(_) | Self::FreeChip => {
                 head.push(code(&PLAINS, &self)?);
             }
         }
@@ -133,6 +144,7 @@ impl SystemNews {
             Self::Proxy { .. } => PROXY,
             Self::Notify(_) => NOTIFY,
             Self::Open(_) => OPEN,
+            Self::Chip { .. } => CHIP,
         }
     }
 
@@ -140,7 +152,7 @@ impl SystemNews {
         match kind {
             PROXY => Some(2 + 2 + 1 + 2 + HOST_MAX),
             NOTIFY => Some(1),
-            OPEN => Some(8),
+            OPEN | CHIP => Some(8),
             _ => None,
         }
     }
@@ -162,6 +174,10 @@ impl SystemNews {
             }
             NOTIFY => Ok(Self::Notify(by_code(&NOTIFIES, r.u8()?)?)),
             OPEN => Ok(Self::Open(r.i64()?)),
+            CHIP => Ok(Self::Chip {
+                min_chars: r.u32()?,
+                places: r.u32()?,
+            }),
             _ => Err(WireError::Kind),
         }
     }
@@ -179,6 +195,10 @@ impl SystemNews {
             }
             Self::Notify(mode) => body.push(code(&NOTIFIES, mode)?),
             Self::Open(chat) => body.extend(chat.to_le_bytes()),
+            Self::Chip { min_chars, places } => {
+                body.extend(min_chars.to_le_bytes());
+                body.extend(places.to_le_bytes());
+            }
         }
         Ok(())
     }
@@ -197,6 +217,10 @@ pub(crate) mod samples {
     pub(crate) fn news() -> Vec<SystemNews> {
         let mut all: Vec<_> = NOTIFIES.map(SystemNews::Notify).into();
         all.push(SystemNews::Open(-1_000_000_000_009));
+        all.push(SystemNews::Chip {
+            min_chars: 8,
+            places: 2,
+        });
         for refused in PROXY_REFUSALS {
             for on in [false, true] {
                 let host = "h".repeat(HOST_MAX);

@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `send`, `system`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -16,8 +16,12 @@ Stream<FromCore> connect({required int fd}) =>
     RustLib.instance.api.crateApiConnect(fd: fd);
 
 /// Створити сховище. `false` — пароль задовгий: ядру нічого не надіслано, відповіді не буде.
-bool create({required int gib, required String password}) =>
-    RustLib.instance.api.crateApiCreate(gib: gib, password: password);
+bool create({required int gib, required bool bind, required String password}) =>
+    RustLib.instance.api.crateApiCreate(
+      gib: gib,
+      bind: bind,
+      password: password,
+    );
 
 /// Перевірити пароль. `false` — як у [`create`].
 bool unlock({required String password}) =>
@@ -289,6 +293,9 @@ void useProxy({required bool on_}) =>
 
 /// Забути проксі.
 void forgetProxy() => RustLib.instance.api.crateApiForgetProxy();
+
+/// Звільнити в чипі місця сховищ Kilogram. Лише екран створення. Відповідь — `chip`.
+void freeChip() => RustLib.instance.api.crateApiFreeChip();
 
 /// Які сповіщення показувати. Відповідь — `notify`.
 void setNotify({required NotifyMode mode}) =>
@@ -893,6 +900,28 @@ class ChatRowInfo {
           archived == other.archived;
 }
 
+/// Чип, до якого можна прив'язати нове сховище.
+class ChipInfo {
+  /// Найменша довжина пароля прив'язаного сховища; 0 — прив'язати не вийде.
+  final int minChars;
+
+  /// Скільки місць у ньому займають сховища Kilogram.
+  final int places;
+
+  const ChipInfo({required this.minChars, required this.places});
+
+  @override
+  int get hashCode => minChars.hashCode ^ places.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChipInfo &&
+          runtimeType == other.runtimeType &&
+          minChars == other.minChars &&
+          places == other.places;
+}
+
 /// Те саме, що `kg_ipc::CodeVia`.
 enum CodeVia {
   /// Повідомлення в Telegram на іншому пристрої.
@@ -1307,6 +1336,9 @@ class FromCore {
   /// Людина натиснула на сповіщення про цей чат: відкрити його.
   final PlatformInt64? open;
 
+  /// Чи можна прив'язати нове сховище до чипа.
+  final ChipInfo? chip;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -1352,6 +1384,7 @@ class FromCore {
     this.proxy,
     this.notify,
     this.open,
+    this.chip,
     this.note,
   });
 
@@ -1398,6 +1431,7 @@ class FromCore {
       proxy.hashCode ^
       notify.hashCode ^
       open.hashCode ^
+      chip.hashCode ^
       note.hashCode;
 
   @override
@@ -1446,6 +1480,7 @@ class FromCore {
           proxy == other.proxy &&
           notify == other.notify &&
           open == other.open &&
+          chip == other.chip &&
           note == other.note;
 }
 
@@ -2452,6 +2487,15 @@ enum RefusedWhy {
 
   /// Немає місця.
   noSpace,
+
+  /// Чип не відповідає.
+  chip,
+
+  /// Ключа цього сховища в чипі вже немає.
+  chipGone,
+
+  /// У чипі немає місця.
+  chipFull,
 
   /// Інше.
   failed,
