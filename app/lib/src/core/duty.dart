@@ -27,16 +27,17 @@ abstract interface class DutyClient {
   /// Закрити своє опитування.
   void closePoll(int chat, int id);
 
-  /// `false` — питання чи відповідь порожні або задовгі, відповідей замало чи забагато.
-  bool createPoll(NewPoll poll);
+  /// Відповідь — [PostAnswered] із тим самим [number]. `false` — питання чи відповідь порожні або
+  /// задовгі, відповідей замало чи забагато.
+  bool createPoll(int number, NewPoll poll);
 
   /// Показувати відкладені повідомлення чату; 0 — вже ні. Відповідь — [LaterChanged], і далі
   /// щоразу, як вони зміняться.
   void watchLater(int chat);
 
-  /// Відкласти повідомлення до [date], Unix; `null` — доки людина не з'явиться в мережі.
-  /// `false` — текст задовгий.
-  bool sendLater(Draft message, {required int? date});
+  /// Відкласти повідомлення до [date], Unix; `null` — доки людина не з'явиться в мережі. Відповідь —
+  /// [PostAnswered] із тим самим [number]. `false` — текст задовгий.
+  bool sendLater(int number, Draft message, {required int? date});
 
   void moveLater(int chat, int id, int date);
 
@@ -271,6 +272,7 @@ final class Ad {
     this.more = '',
     this.color = -1,
     this.chat = 0,
+    this.trust = Trust.none,
   });
 
   final int ad;
@@ -296,6 +298,7 @@ final class Ad {
 
   /// Знайдений чат; 0 — це не пошук.
   final int chat;
+  final Trust trust;
 }
 
 /// Крок скарги на рекламу.
@@ -486,10 +489,12 @@ final class BusinessBot {
   const BusinessBot({
     required this.bot,
     this.name = '',
+    this.trust = Trust.none,
     this.rights = const <BotRight>{},
     this.reach = const BotReach(),
     this.chosen = const <NamedChat>[],
     this.except = const <NamedChat>[],
+    this.whole = true,
     this.date = 0,
     this.device = '',
     this.location = '',
@@ -497,6 +502,7 @@ final class BusinessBot {
 
   final int bot;
   final String name;
+  final Trust trust;
   final Set<BotRight> rights;
   final BotReach reach;
 
@@ -506,6 +512,9 @@ final class BusinessBot {
   /// Вилучені.
   final List<NamedChat> except;
 
+  /// Названо всіх. Урізаний перелік не зберегти: кого в ньому немає, того бот побачив би.
+  final bool whole;
+
   /// Коли підключено; 0 — невідомо.
   final int date;
   final String device;
@@ -514,11 +523,17 @@ final class BusinessBot {
 
 /// Бот, знайдений за @ім'ям.
 final class FoundBot {
-  const FoundBot({required this.bot, this.name = '', this.business = false});
+  const FoundBot({
+    required this.bot,
+    this.name = '',
+    this.trust = Trust.none,
+    this.business = false,
+  });
 
   /// 0 — такого немає.
   final int bot;
   final String name;
+  final Trust trust;
 
   /// Його можна підключити.
   final bool business;
@@ -582,6 +597,17 @@ final class LaterChanged extends DutyNews {
   /// Сервер ще не відповів.
   final bool loading;
   final List<Message> messages;
+}
+
+/// Чи взяв сервер нове відкладене чи опитування.
+final class PostAnswered extends DutyNews {
+  const PostAnswered(this.number, {this.reason});
+
+  /// Номер, з яким його надсилали.
+  final int number;
+
+  /// Чому не взяв; `null` — узяв.
+  final ChatRefusal? reason;
 }
 
 /// Реклама чату чи пошуку: замінює попередню.

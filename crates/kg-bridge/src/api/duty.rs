@@ -7,7 +7,7 @@
 use flutter_rust_bridge::frb;
 
 use super::talk::MarkInfo;
-use super::{ChatKind, MessageInfo, send};
+use super::{ChatKind, ChatRefusedWhy, MessageInfo, send};
 use crate::marks::pack;
 
 /// Новина: заповнено рівно одне поле.
@@ -17,6 +17,8 @@ pub struct DutyInfo {
     pub choice: Option<ReactionChoiceInfo>,
     /// Відкладені повідомлення.
     pub later: Option<LaterListInfo>,
+    /// Відповідь на нове відкладене чи опитування.
+    pub posted: Option<PostedInfo>,
     /// Реклама.
     pub ads: Option<AdListInfo>,
     /// Хід скарги на неї.
@@ -140,6 +142,15 @@ pub struct LaterListInfo {
     pub messages: Vec<MessageInfo>,
 }
 
+/// Те саме, що `kg_ipc::Posted`: чи взяв сервер відкладене чи опитування.
+#[derive(Clone)]
+pub struct PostedInfo {
+    /// Номер, з яким його надсилали.
+    pub number: u32,
+    /// Чому не взяв; `None` — узяв.
+    pub why: Option<ChatRefusedWhy>,
+}
+
 /// Те саме, що `kg_ipc::AdPlace`: де показувати рекламу.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdPlace {
@@ -176,6 +187,8 @@ pub struct AdInfo {
     pub color: i32,
     /// Знайдений чат; 0 — це не пошук.
     pub chat: i64,
+    /// Позначка Telegram.
+    pub trust: TrustKind,
 }
 
 /// Те саме, що `kg_ipc::AdList`.
@@ -377,6 +390,8 @@ pub struct BusinessBotInfo {
     pub bot: i64,
     /// Його ім'я.
     pub name: String,
+    /// Позначка Telegram.
+    pub trust: TrustKind,
     /// Що йому можна.
     pub rights: Vec<BotRight>,
     /// З ким.
@@ -385,6 +400,8 @@ pub struct BusinessBotInfo {
     pub chosen: Vec<NamedChatInfo>,
     /// Вилучені.
     pub except: Vec<NamedChatInfo>,
+    /// Названо всіх: урізаний перелік зберігати не можна.
+    pub whole: bool,
     /// Коли підключено; 0 — невідомо.
     pub date: i32,
     /// З якого пристрою.
@@ -400,6 +417,8 @@ pub struct FoundBotInfo {
     pub bot: i64,
     /// Ім'я.
     pub name: String,
+    /// Позначка Telegram.
+    pub trust: TrustKind,
     /// Його можна підключити.
     pub business: bool,
 }
@@ -452,6 +471,8 @@ pub struct LinkInfo {
 /// Нове опитування.
 #[derive(Clone)]
 pub struct NewPollInfo {
+    /// Номер, з яким прийде [`PostedInfo`].
+    pub number: u32,
     /// Куди.
     pub chat: i64,
     /// Тема; 0 — без теми.
@@ -520,6 +541,7 @@ pub fn create_poll(new: NewPollInfo) -> bool {
         (new.correct.is_some(), bits::QUIZ),
     ];
     poll(kg_ipc::PollAsk::New(kg_ipc::NewPoll {
+        number: new.number,
         chat: new.chat,
         topic: new.topic,
         flags: gather(flags),
@@ -540,6 +562,7 @@ pub fn watch_later(chat: i64) {
 /// — текст задовгий.
 #[frb(sync)]
 pub fn send_later(
+    number: u32,
     chat: i64,
     topic: i32,
     reply: i64,
@@ -548,6 +571,7 @@ pub fn send_later(
     marks: Vec<MarkInfo>,
 ) -> bool {
     later(kg_ipc::LaterAsk::Send {
+        number,
         chat,
         topic,
         reply,

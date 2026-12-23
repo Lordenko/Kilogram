@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use kg_ipc::{
     ChatKind, ChatRefusal, Content, Found, FoundChat, FoundMessage, QUERY_MAX, SearchAsk,
-    SearchFilter, TalkNews, ToUi, cover,
+    SearchFilter, TalkNews, ToUi, Trust, cover,
 };
 use kg_store::StoreError;
 use kg_store::chats::{Chats, Message, Peer, Room, Touched, message_flags, peer_flags};
@@ -306,6 +306,15 @@ impl Book {
             .header(id)?
             .map_or(ChatKind::Person, |header| super::kind(&header));
         Ok((kind, line(&db.title(id)?)))
+    }
+
+    /// Що про нього каже Telegram.
+    pub(super) fn trusted(&self, db: &Chats<'_>, id: i64) -> Result<Trust, StoreError> {
+        let flags = match self.seeking.met.get(&id) {
+            Some(peer) => peer.flags,
+            None => db.flags(id)?,
+        };
+        Ok(extra::trust(flags))
     }
 
     fn hit(

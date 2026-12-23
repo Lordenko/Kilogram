@@ -1,6 +1,6 @@
 //! Реакції, голоси, відкладене, реклама, картка чату, боти й посилання.
 
-use kg_ipc::{AdStep, bot_chats, bot_rights, poll_bits};
+use kg_ipc::{AdStep, BOT_CHATS_MAX, bot_chats, bot_rights, poll_bits};
 use kg_store::chats::Mark;
 
 use super::*;
@@ -283,7 +283,10 @@ fn ads_are_taken_whole_and_counted_even_after_a_break() {
     sync.add(Work::Duty(DutyWork::Bots));
     sync.offline();
     let told = sync.told();
-    let bots = DutyTold::Bots(None);
+    let bots = DutyTold::Bots {
+        bots: None,
+        peers: Vec::new(),
+    };
     assert!(told == [Told::Duty(Box::new(bots))]);
     let (_, body) = is_work(sync.next());
     let random_id = vec![1, 2];
@@ -370,6 +373,7 @@ fn postponed_messages_never_reach_the_base() {
     assert!(changes(&mut sync).is_empty());
 
     let postponed = Postponed {
+        number: 9,
         chat: PERSON,
         topic: 0,
         reply: 4,
@@ -402,6 +406,7 @@ fn previews_are_asked_for_only_when_turned_on() {
 fn a_quiz_names_its_right_answer() {
     let mut sync = settled(known());
     let new = Ballot {
+        number: 9,
         chat: PERSON,
         topic: 0,
         random: 6,
@@ -488,10 +493,16 @@ fn a_connected_bot_gets_exactly_the_chosen_rights() {
     let body = enums::account::ConnectedBots::Bots(all).to_bytes();
     let work = sync.next().unwrap().0;
     sync.answered(work, Ok(body));
-    let DutyTold::Bots(Some(bots)) = told(&mut sync) else {
+    let DutyTold::Bots {
+        bots: Some(bots),
+        peers,
+    } = told(&mut sync)
+    else {
         panic!();
     };
-    assert!(bots[0].how == how && bots[0].device == "Linux");
+    assert!(bots[0].how == how && bots[0].device == "Linux" && bots[0].whole);
+    // Ім'я їде з новиною: у базі цієї людини ще немає.
+    assert_eq!(peers[0].id, 8);
 
     // Виняток, якого ми не знаємо, — відмова, а не бот у чаті, який людина закрила.
     let except = vec![12345];
@@ -499,6 +510,102 @@ fn a_connected_bot_gets_exactly_the_chosen_rights() {
     sync.add(Work::Duty(DutyWork::Connect(Box::new(unknown))));
     assert!(sync.next().is_none());
     assert!(matches!(sync.told()[..], [Told::Refused { chat: 8, .. }]));
+}
+
+#[test]
+fn a_bot_with_more_exceptions_than_fit_is_not_whole() {
+    let recipients = |count: i64| types::BusinessBotRecipients {
+        existing_chats: true,
+        new_chats: false,
+        contacts: false,
+        non_contacts: false,
+        exclude_selected: false,
+        users: None,
+        exclude_users: Some((1..=count).collect()),
+    };
+    let most = i64::try_from(BOT_CHATS_MAX).unwrap();
+    for (count, whole) in [(most, true), (most + 1, false)] {
+        let mut sync = settled(known());
+        let bot = types::ConnectedBot {
+            bot_id: 8,
+            recipients: recipients(count).into(),
+            rights: crate::net::sync::duty::no_rights().into(),
+            device: None,
+            date: None,
+            location: None,
+        };
+        let all = types::account::ConnectedBots {
+            connected_bots: vec![bot.into()],
+            users: vec![person(8)],
+        };
+        let body = enums::account::ConnectedBots::Bots(all).to_bytes();
+        let DutyTold::Bots {
+            bots: Some(bots), ..
+        } = done(&mut sync, DutyWork::Bots, body)
+        else {
+            panic!();
+        };
+        assert!(bots[0].whole == whole && bots[0].how.except.len() == BOT_CHATS_MAX);
+    }
+}
+
+#[test]
+fn a_pause_of_the_card_does_not_hold_what_a_person_does() {
+    let mut sync = settled(known());
+    for work in [
+        DutyWork::Full(PERSON),
+        DutyWork::Resolve(1, "someone".into()),
+    ] {
+        let (ask, _) = ask(&mut sync, work);
+        sync.answered(ask, Err(refused(420, "FLOOD_WAIT", Some(600))));
+    }
+    sync.told();
+    let (chat, id, marks) = (PERSON, 4, Vec::new());
+    sync.add(Work::Duty(DutyWork::Full(CHANNEL)));
+    sync.add(Work::Duty(DutyWork::FindBot("someone".into())));
+    sync.add(Work::Duty(DutyWork::React { chat, id, marks }));
+    let (_, body) = is_work(sync.next());
+    assert!(functions::messages::SendReaction::from_bytes(&body[4..]).is_ok());
+}
+
+#[test]
+fn whatever_was_typed_gets_its_answer() {
+    let postponed = || {
+        DutyWork::SendLater(Box::new(Postponed {
+            number: 9,
+            chat: PERSON,
+            topic: 0,
+            reply: 0,
+            random: 77,
+            date: 5000,
+            text: "потім".into(),
+            marks: Vec::new(),
+        }))
+    };
+    let mut sync = settled(known());
+    let taken = done(&mut sync, postponed(), enums::Updates::TooLong.to_bytes());
+    let number = 9;
+    assert!(taken == DutyTold::Posted { number, why: None });
+    let posted = |sync: &mut Sync| {
+        let all = sync.told();
+        let [Told::Duty(posted), Told::Refused { chat: PERSON, .. }] = all.as_slice() else {
+            panic!();
+        };
+        DutyTold::clone(posted)
+    };
+    let (ask, _) = ask(&mut sync, postponed());
+    sync.answered(ask, Err(refused(400, "SCHEDULE_TOO_MUCH", None)));
+    let DutyTold::Posted { why: Some(_), .. } = posted(&mut sync) else {
+        panic!();
+    };
+    sync.add(Work::Duty(postponed()));
+    sync.offline();
+    let why = Some(ChatRefusal::Offline);
+    assert!(posted(&mut sync) == DutyTold::Posted { number, why });
+    // Синхронізацію почали наново: зі знімка бази вона про це не дізнається.
+    sync.add(Work::Duty(postponed()));
+    sync.add(Work::Duty(DutyWork::Bots));
+    assert!(sync.posted() == [Work::Duty(postponed())]);
 }
 
 #[test]
@@ -536,6 +643,11 @@ fn a_link_resolves_to_someone_it_can_open() {
 #[test]
 fn a_new_question_replaces_the_old_one() {
     let mut sync = settled(known());
+    let click = |random| DutyWork::AdClick {
+        random: vec![random],
+        media: false,
+        full: false,
+    };
     for work in [
         DutyWork::Resolve(1, "a".into()),
         DutyWork::Resolve(2, "b".into()),
@@ -544,8 +656,12 @@ fn a_new_question_replaces_the_old_one() {
         DutyWork::Full(PERSON),
         DutyWork::AdSeen(vec![1]),
         DutyWork::AdSeen(vec![2]),
+        // Без зв'язку натискання чекають, але по одному на рекламу.
+        click(1),
+        click(2),
+        click(1),
     ] {
         sync.add(Work::Duty(work));
     }
-    assert_eq!(sync.works.len(), 5);
+    assert_eq!(sync.works.len(), 7);
 }

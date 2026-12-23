@@ -7,13 +7,13 @@
 //! UI називає рекламу, відповіді й посилання лише номером: чим їх називає сервер і яка в них
 //! адреса, він не знає (інваріант 17).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use kg_ipc::{
     AboutAsk, AdAct, AdInfo, AdList, AdPlace, AdReport, AdStep, BotBar, BotInfo, BotList, CardInfo,
     ChatKind, ChatRefusal, Content, DutyAsk, DutyNews, FactsInfo, FoundBot, Guard, LaterAsk,
-    LaterList, LinkAsk, LinkInfo, LinkStep, MarkKind, Named, POLL_TEXT_MAX, PollAsk, ReactAct,
-    Reacting, ReactionChoice, ToUi, WHEN_ONLINE, unpack,
+    LaterList, LinkAsk, LinkInfo, LinkStep, MarkKind, Named, POLL_TEXT_MAX, PollAsk, Posted,
+    ReactAct, Reacting, ReactionChoice, ToUi, Trust, WHEN_ONLINE, unpack,
 };
 use kg_store::StoreError;
 use kg_store::chats::{
@@ -122,7 +122,7 @@ pub(crate) enum Errand {
 
 impl Errand {
     /// Кому сказати про відмову; 0 — чату тут немає.
-    pub(super) const fn chat(&self) -> i64 {
+    pub(super) fn chat(&self) -> i64 {
         match self {
             Self::Choice { chat, .. }
             | Self::React { chat, .. }
@@ -142,12 +142,19 @@ impl Errand {
             | Self::Manage { chat, .. }
             | Self::Disconnect(chat)
             | Self::Start(chat) => *chat,
-            Self::NewPoll(_)
-            | Self::SendLater(_)
-            | Self::Ad(..)
-            | Self::Bots
-            | Self::FindBot(_)
-            | Self::Connect(_) => 0,
+            Self::NewPoll(new) => new.chat,
+            Self::SendLater(new) => new.chat,
+            Self::Connect(how) => how.bot,
+            Self::Ad(..) | Self::Bots | Self::FindBot(_) => 0,
+        }
+    }
+
+    /// Під яким номером UI чекає, чи взяв це сервер.
+    pub(super) fn posting(&self) -> Option<u32> {
+        match self {
+            Self::NewPoll(new) => Some(new.number),
+            Self::SendLater(new) => Some(new.number),
+            _ => None,
         }
     }
 
@@ -195,6 +202,7 @@ impl From<DutyAsk<'_>> for Errand {
                     let whole = |text: &str| one_line(text, POLL_TEXT_MAX);
                     let mut lines = new.text.split('\n').map(whole);
                     Self::NewPoll(Box::new(Ballot {
+                        number: new.number,
                         chat: new.chat,
                         topic: new.topic,
                         random: 0,
@@ -209,6 +217,7 @@ impl From<DutyAsk<'_>> for Errand {
             DutyAsk::Later(ask) => match ask {
                 LaterAsk::Watch(chat) => Self::Later(chat),
                 LaterAsk::Send {
+                    number,
                     chat,
                     topic,
                     reply,
@@ -216,6 +225,7 @@ impl From<DutyAsk<'_>> for Errand {
                     marks,
                     text,
                 } => Self::SendLater(Box::new(Postponed {
+                    number,
                     chat,
                     topic,
                     reply: i32::try_from(reply).unwrap_or(0).max(0),
@@ -298,6 +308,10 @@ struct Following {
 #[derive(Default)]
 pub(super) struct Duties {
     fulls: HashMap<i64, Full>,
+    /// Чати, повних відомостей про які сервер не дав: більше їх не чекаємо.
+    lost: HashSet<i64>,
+    /// Чия картка чекає на них: про невдачу людина мусить почути.
+    waits: Option<i64>,
     /// Чат, чию картку попросив UI, хоч сам чат і не відкритий.
     asked: Option<i64>,
     /// Що про картки вже сказано.
@@ -306,6 +320,9 @@ pub(super) struct Duties {
     marks: Option<Vec<(Mark, bool)>>,
     /// Кому показати вибір, коли сервер назве реакції.
     choice: Option<(i64, i64)>,
+    /// Реакції, про які сервер ще не відповів. Наступна додається до них, а не до записаних
+    /// (`AUDIT.md` C136).
+    reacting: HashMap<(i64, i32), Vec<Mark>>,
     later: Option<(i64, Option<Vec<Message>>)>,
     bots: Option<Vec<Connected>>,
     ads: HashMap<i64, Ads>,
@@ -316,6 +333,8 @@ pub(super) struct Duties {
     /// Варіанти скарги, як їх назвав сервер.
     options: Option<(u32, Vec<Vec<u8>>)>,
     following: Option<Following>,
+    /// Адреса, про яку людину щойно спитали: її «так» — лише про цю (`AUDIT.md` S130).
+    confirm: Option<String>,
     /// Мережа перепитує про реакції відкритого чату.
     watched: bool,
     /// Бот, якому посилання щось передає.
@@ -341,6 +360,27 @@ impl Duties {
     fn forget(&mut self, numbers: &[u32]) {
         for number in numbers {
             self.known.remove(number);
+        }
+    }
+}
+
+/// Чому адресу можна відкрити.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Consent {
+    /// Її й так видно, або веде вона до самого Telegram.
+    Plain,
+    /// UI каже, що людина бачила її в питанні. Чи саме її — звіримо.
+    Seen,
+    /// Спершу спитати.
+    None,
+}
+
+impl Consent {
+    const fn of(plain: bool, sure: bool) -> Self {
+        match (plain, sure) {
+            (true, _) => Self::Plain,
+            (false, true) => Self::Seen,
+            (false, false) => Self::None,
         }
     }
 }
@@ -405,6 +445,19 @@ impl Book {
         errand: Errand,
         stamp: Stamp,
     ) -> Result<Answer, StoreError> {
+        let posting = errand.posting();
+        let answer = self.perform(db, errand, stamp)?;
+        // Пішло до мережі — скаже вона.
+        let kept = answer.works.is_empty();
+        Ok(answer.about_post(posting.filter(|_| kept)))
+    }
+
+    fn perform(
+        &mut self,
+        db: &mut Chats<'_>,
+        errand: Errand,
+        stamp: Stamp,
+    ) -> Result<Answer, StoreError> {
         match errand {
             Errand::Choice { chat, id } => self.choose(db, chat, id, stamp.now),
             Errand::React { chat, id, on, mark } => self.react(db, (chat, id), on, mark, stamp.now),
@@ -431,6 +484,7 @@ impl Book {
                     return Ok(Answer::refuse(chat, ChatRefusal::Gone));
                 }
                 self.duties.asked = Some(chat);
+                self.duties.waits = Some(chat);
                 self.duties.told.remove(&chat);
                 self.look_up(db, chat)
             }
@@ -467,7 +521,10 @@ impl Book {
                 let full = self.duties.fulls.get(&chat);
                 let url = full.and_then(|full| Some(full.manager.as_ref()?.url.clone()));
                 match url {
-                    Some(url) => Ok(self.follow(db, &url, 0, sure || links::is_own(&url))?),
+                    Some(url) => {
+                        let consent = Consent::of(links::is_own(&url), sure);
+                        self.follow(db, &url, 0, consent)
+                    }
                     None => Ok(Answer::refuse(chat, ChatRefusal::Gone)),
                 }
             }
@@ -488,7 +545,7 @@ impl Book {
                 }
                 Ok(answer)
             }
-            Errand::Connect(how) => connect(db, *how),
+            Errand::Connect(how) => self.connect(db, *how),
             Errand::Disconnect(bot) => {
                 let connected = |bots: &Vec<Connected>| bots.iter().any(|one| one.how.bot == bot);
                 let known = self.duties.bots.as_ref().is_some_and(connected);
@@ -553,6 +610,7 @@ impl Book {
     fn look_up(&mut self, db: &Chats<'_>, chat: i64) -> Result<Answer, StoreError> {
         let mut answer = Answer::from(DutyWork::Full(chat));
         self.duties.told.remove(&chat);
+        self.duties.lost.remove(&chat);
         answer.tell.extend(self.tell_card(db, chat)?);
         Ok(answer)
     }
@@ -610,7 +668,7 @@ impl Book {
         Ok(Some(CardInfo {
             chat,
             kind,
-            loading: full.is_none(),
+            loading: full.is_none() && !self.duties.lost.contains(&chat),
             name: known.name,
             about: full.map_or_else(String::new, |full| full.about.clone()),
             members: full
@@ -732,7 +790,7 @@ impl Book {
 
     /// Нова — в кінець: сервер чекає їх у тому порядку, у якому їх ставили.
     fn react(
-        &self,
+        &mut self,
         db: &Chats<'_>,
         (chat, id): (i64, i64),
         on: bool,
@@ -743,19 +801,10 @@ impl Book {
         let Some((id, shown)) = there(db, chat, id, now)? else {
             return refuse(ChatRefusal::Gone);
         };
-        let mut mine: Vec<_> = shown
-            .extra
-            .reactions
-            .iter()
-            .filter_map(|one| Some((one.mine?, one.mark.clone())))
-            .collect();
-        mine.sort_by_key(|(order, _)| *order);
-        // Зірок ця версія не ставить і не забирає: це гроші.
-        let mut mine: Vec<Mark> = mine
-            .into_iter()
-            .map(|(_, mark)| mark)
-            .filter(|mark| *mark != Mark::Paid)
-            .collect();
+        let mut mine = match self.duties.reacting.get(&(chat, id)) {
+            Some(asked) => asked.clone(),
+            None => own_reactions(&shown),
+        };
         if mine.contains(&mark) == on {
             return Ok(Answer::default());
         }
@@ -772,6 +821,7 @@ impl Book {
         } else {
             mine.retain(|own| *own != mark);
         }
+        self.duties.reacting.insert((chat, id), mine.clone());
         let marks = mine;
         Ok(Answer::from(DutyWork::React { chat, id, marks }))
     }
@@ -807,7 +857,7 @@ impl Book {
                 can_pin: false,
                 ..view.message(&later_shown(db, m)?)
             };
-            if !fits(&message, &mut size, super::FRAME) {
+            if !fits(message.wire_len(), &mut size, super::FRAME) {
                 break;
             }
             shown.push(message);
@@ -858,13 +908,23 @@ impl Book {
             more: ad.more.clone(),
             color: ad.color,
             chat: ad.chat,
+            trust: match ad.chat {
+                0 => Trust::None,
+                chat => self.trusted(db, chat)?,
+            },
         }))
     }
 
     fn ad_infos(&self, db: &Chats<'_>, numbers: &[u32]) -> Result<Vec<AdInfo>, StoreError> {
-        let mut infos = Vec::with_capacity(numbers.len());
+        let (mut infos, mut size) = (Vec::with_capacity(numbers.len()), 0);
         for number in numbers {
-            infos.extend(self.ad_info(db, *number)?);
+            let Some(info) = self.ad_info(db, *number)? else {
+                continue;
+            };
+            if !fits(info.wire_len(), &mut size, super::FRAME) {
+                break;
+            }
+            infos.push(info);
         }
         Ok(infos)
     }
@@ -917,8 +977,8 @@ impl Book {
                 }));
                 let (chat, url) = (known.ad.chat, known.ad.url.clone());
                 if chat == 0 {
-                    let sure = links::is_own(&url);
-                    join(&mut answer, self.go(&url, number, sure));
+                    let consent = Consent::of(links::is_own(&url), false);
+                    join(&mut answer, self.go(&url, number, consent));
                 } else {
                     let step = LinkStep::Chat;
                     let there = LinkInfo {
@@ -930,7 +990,7 @@ impl Book {
             }
             AdAct::Go => {
                 let url = known.ad.url.clone();
-                return self.go(&url, number, true);
+                return self.go(&url, number, Consent::Seen);
             }
             AdAct::Report(option) => {
                 if !known.ad.can_report {
@@ -984,19 +1044,20 @@ impl Book {
             MarkKind::Link => {
                 let same = links::target(&text) == links::target(&mark.detail);
                 let own = !matches!(links::target(&mark.detail), Target::Site(_));
-                let sure = sure || own || (same && links::is_plain(&mark.detail));
-                self.follow(db, &mark.detail, 0, sure)
+                let plain = own || (same && links::is_plain(&mark.detail));
+                self.follow(db, &mark.detail, 0, Consent::of(plain, sure))
             }
             MarkKind::Url => {
                 let site = match links::target(&text) {
                     Target::Site(url) => links::is_plain(&url),
                     _ => true,
                 };
-                self.follow(db, &text, 0, sure || site)
+                self.follow(db, &text, 0, Consent::of(site, sure))
             }
             MarkKind::Mention => {
                 let name = text.trim_start_matches('@');
-                self.follow(db, &format!("https://t.me/{name}"), 0, true)
+                let url = format!("https://t.me/{name}");
+                self.follow(db, &url, 0, Consent::Plain)
             }
             MarkKind::Person => {
                 let mut answer = Answer::default();
@@ -1017,7 +1078,7 @@ impl Book {
         db: &Chats<'_>,
         url: &str,
         ad: u32,
-        sure: bool,
+        consent: Consent,
     ) -> Result<Answer, StoreError> {
         if let Target::Private {
             channel,
@@ -1044,17 +1105,23 @@ impl Book {
             })));
             return Ok(answer);
         }
-        Ok(self.go(url, ad, sure))
+        Ok(self.go(url, ad, consent))
     }
 
-    fn go(&mut self, url: &str, ad: u32, sure: bool) -> Answer {
+    fn go(&mut self, url: &str, ad: u32, consent: Consent) -> Answer {
         let mut answer = Answer::default();
+        // Доки людина думала, повідомлення могли відредагувати: тоді питаємо про нову адресу.
+        let asked = self.duties.confirm.take().is_some_and(|asked| asked == url);
+        let sure = consent == Consent::Plain || (consent == Consent::Seen && asked);
         let step = match links::target(url) {
             Target::Site(url) if sure => {
                 answer.open = Some(link(LinkStep::Opened, ad, &url));
                 return answer;
             }
-            Target::Site(_) => LinkStep::Confirm,
+            Target::Site(_) => {
+                self.duties.confirm = Some(url.to_owned());
+                LinkStep::Confirm
+            }
             Target::Name {
                 name,
                 topic,
@@ -1090,7 +1157,7 @@ impl Book {
                 .map(|chat| {
                     Ok(Named {
                         chat: *chat,
-                        title: line(&db.title(*chat)?),
+                        title: self.named(db, *chat)?.1,
                     })
                 })
                 .collect()
@@ -1099,11 +1166,13 @@ impl Book {
         for one in self.duties.bots.iter().flatten() {
             bots.push(BotInfo {
                 bot: one.how.bot,
-                name: line(&db.title(one.how.bot)?),
+                name: self.named(db, one.how.bot)?.1,
+                trust: self.trusted(db, one.how.bot)?,
                 rights: one.how.rights,
                 who: one.how.who,
                 chosen: named(&one.how.chosen)?,
                 except: named(&one.how.except)?,
+                whole: one.whole,
                 date: one.date,
                 device: one.device.clone(),
                 location: one.location.clone(),
@@ -1112,7 +1181,8 @@ impl Book {
         let found = match found {
             Some((bot, business)) => Some(FoundBot {
                 bot,
-                name: line(&db.title(bot)?),
+                name: self.named(db, bot)?.1,
+                trust: self.trusted(db, bot)?,
                 business,
             }),
             None => None,
@@ -1122,6 +1192,15 @@ impl Book {
             bots,
             found,
         })))
+    }
+
+    /// Кого бот не бачить, ядро знає не завжди: урізаний перелік прибрав би решту з винятків.
+    fn connect(&self, db: &Chats<'_>, how: Connection) -> Result<Answer, StoreError> {
+        let mut bots = self.duties.bots.iter().flatten();
+        if bots.any(|one| one.how.bot == how.bot && !one.whole) {
+            return Ok(Answer::refuse(how.bot, ChatRefusal::TooMany));
+        }
+        connect(db, how)
     }
 
     /// Відповідь сервера, якої в базі немає.
@@ -1134,12 +1213,15 @@ impl Book {
         let mut answer = Answer::default();
         match news {
             DutyTold::Marks(marks) => {
-                // Порожнє — збій: наступного разу спитаємо знову, а цей вибір лишиться порожнім.
-                let failed = marks.is_empty();
-                self.duties.marks = Some(marks);
-                answer.tell.extend(self.chosen(db, now)?);
-                if failed {
-                    self.duties.marks = None;
+                // Порожнє — збій: наступного разу спитаємо знову, а цей вибір лишиться порожнім, хоч би
+                // чого чат дозволяв.
+                if marks.is_empty() {
+                    if let Some((chat, id)) = self.duties.choice.take() {
+                        answer.tell.push(self.choice(db, chat, id, now)?);
+                    }
+                } else {
+                    self.duties.marks = Some(marks);
+                    answer.tell.extend(self.chosen(db, now)?);
                 }
             }
             DutyTold::Stale(chat) => {
@@ -1151,6 +1233,17 @@ impl Book {
                     }
                 }
             }
+            DutyTold::Reacted { chat, id, marks } => {
+                // Відповідь на попереднє прохання: новіше ще в дорозі.
+                if self.duties.reacting.get(&(chat, id)) == Some(&marks) {
+                    self.duties.reacting.remove(&(chat, id));
+                }
+            }
+            DutyTold::Posted { number, why } => {
+                answer
+                    .tell
+                    .push(told(DutyNews::Posted(Posted { number, why })));
+            }
             DutyTold::Later { chat, messages } => {
                 if let Some((shown, list)) = &mut self.duties.later
                     && *shown == chat
@@ -1158,7 +1251,10 @@ impl Book {
                     if messages.is_none() {
                         answer = Answer::refuse(chat, ChatRefusal::Failed);
                     }
-                    *list = Some(messages.unwrap_or_default());
+                    let mut messages = messages.unwrap_or_default();
+                    // Порядку сервер не обіцяє, а нове стає в чергу за часом.
+                    messages.sort_by_key(|m| (m.date, m.id));
+                    *list = Some(messages);
                     answer.tell.extend(self.later_list(db, now)?);
                 }
             }
@@ -1187,6 +1283,7 @@ impl Book {
                 answer.tell.extend(self.retell(db, chat)?);
             }
             DutyTold::Full { chat, full } => {
+                let waits = self.duties.waits.take_if(|waits| *waits == chat).is_some();
                 if let Some(full) = full {
                     if self.duties.fulls.len() >= FULLS_MAX {
                         self.duties.fulls.clear();
@@ -1194,10 +1291,19 @@ impl Book {
                     self.duties.fulls.insert(chat, *full);
                     answer.tell.extend(self.retell(db, chat)?);
                     answer.tell.extend(self.chosen(db, now)?);
-                } else if let Some((chat, id)) =
-                    self.duties.choice.take_if(|(waits, _)| *waits == chat)
-                {
-                    answer.tell.push(self.choice(db, chat, id, now)?);
+                } else {
+                    if waits {
+                        answer = Answer::refuse(chat, ChatRefusal::Failed);
+                    }
+                    if self.duties.lost.len() >= FULLS_MAX {
+                        self.duties.lost.clear();
+                    }
+                    self.duties.lost.insert(chat);
+                    answer.tell.extend(self.retell(db, chat)?);
+                    let ours = |(waits, _): &mut (i64, i64)| *waits == chat;
+                    if let Some((chat, id)) = self.duties.choice.take_if(ours) {
+                        answer.tell.push(self.choice(db, chat, id, now)?);
+                    }
                 }
             }
             DutyTold::Managed { chat, manager } => {
@@ -1211,14 +1317,20 @@ impl Book {
                     answer.works.push(duty(DutyWork::Full(chat)));
                 }
             }
-            DutyTold::Bots(bots) => {
+            DutyTold::Bots { bots, peers } => {
+                self.meet_all(peers);
                 if bots.is_none() {
                     answer = Answer::refuse(0, ChatRefusal::Failed);
                 }
                 self.duties.bots = bots.or_else(|| self.duties.bots.take());
                 answer.tell.push(self.bot_list(db, false, None)?);
             }
-            DutyTold::FoundBot { bot, business } => {
+            DutyTold::FoundBot {
+                bot,
+                business,
+                peers,
+            } => {
+                self.meet_all(peers);
                 let found = Some((bot, business));
                 answer.tell.push(self.bot_list(db, false, found)?);
             }
@@ -1340,7 +1452,9 @@ impl Book {
     }
 
     /// Чого чекали від попередньої синхронізації.
-    pub(super) fn unanswered_duty(&self) -> Vec<Work> {
+    pub(super) fn unanswered_duty(&mut self) -> Vec<Work> {
+        // Прохання пропали разом із нею: рахувати їх зробленими не можна.
+        self.duties.reacting.clear();
         let mut works = Vec::new();
         if let Some(open) = &self.open {
             let chat = open.room.chat;
@@ -1524,6 +1638,16 @@ fn send_later(db: &Chats<'_>, mut new: Postponed, stamp: Stamp) -> Result<Answer
     new.topic = room.topic;
     new.random = stamp.random;
     Ok(Answer::from(DutyWork::SendLater(Box::new(new))))
+}
+
+/// Свої реакції в тому порядку, у якому їх ставили. Зірок ця версія не ставить і не забирає: це
+/// гроші.
+fn own_reactions(shown: &Shown) -> Vec<Mark> {
+    let all = shown.extra.reactions.iter();
+    let mut mine: Vec<_> = all.filter_map(|one| Some((one.mine?, &one.mark))).collect();
+    mine.sort_by_key(|(order, _)| *order);
+    let mine = mine.into_iter().map(|(_, mark)| mark);
+    mine.filter(|mark| **mark != Mark::Paid).cloned().collect()
 }
 
 /// Права називає людина, і всі до одного: чого ядро не розуміє, того не підключить.

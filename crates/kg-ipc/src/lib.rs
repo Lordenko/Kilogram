@@ -42,8 +42,8 @@ pub use chats::{
 pub use duty::{
     AboutAsk, AdAct, AdInfo, AdList, AdPlace, AdReport, AdStep, BOT_CHATS_MAX, BotBar, BotInfo,
     BotList, CHOICE_MAX, CardInfo, DutyAsk, DutyNews, FactsInfo, FoundBot, Guard, LaterAsk,
-    LaterList, LinkAsk, LinkInfo, LinkStep, Named, NewPoll, PollAsk, ReactAct, Reacting,
-    ReactionChoice, Trust, WHEN_ONLINE, bot_chats, bot_rights,
+    LaterList, LinkAsk, LinkInfo, LinkStep, Named, NewPoll, PollAsk, Posted, ReactAct, Reacting,
+    ReactionChoice, SPONSOR_MAX, Trust, WHEN_ONLINE, bot_chats, bot_rights,
 };
 pub use extra::{
     ANSWERS_MAX, AnswerInfo, MessageExtra, POLL_TEXT_MAX, PollInfo, REACTIONS_MAX, ReactionInfo,

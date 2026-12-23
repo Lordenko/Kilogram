@@ -231,10 +231,14 @@ pub(super) enum Kind {
     Refresh,
     /// Реклама й облік її показів.
     Ads,
+    /// Відомості про чат, які ядро питає саме.
+    Card,
+    /// Хто ховається за @ім'ям.
+    Names,
     Other,
 }
 
-const KINDS: [Kind; 15] = [
+const KINDS: [Kind; 17] = [
     Kind::State,
     Kind::Difference,
     Kind::Channel,
@@ -249,6 +253,8 @@ const KINDS: [Kind; 15] = [
     Kind::Search,
     Kind::Refresh,
     Kind::Ads,
+    Kind::Card,
+    Kind::Names,
     Kind::Other,
 ];
 
@@ -468,6 +474,15 @@ impl Sync {
 
     pub(super) fn into_pauses(self) -> Pauses {
         self.paused
+    }
+
+    /// Те, чого нова синхронізація зі знімка бази не дізнається, а UI чекає на відповідь: набране
+    /// відкладене й опитування (`AUDIT.md` C138). Сервер упізнає повтор за їхнім числом.
+    pub(super) fn posted(&self) -> Vec<Work> {
+        let works = self.works.iter().map(|q| &q.work);
+        let posted =
+            works.filter(|work| matches!(work, Work::Duty(work) if work.posting().is_some()));
+        posted.cloned().collect()
     }
 
     /// Право звертатись до людини; `None` — ми її не знаємо.
@@ -1770,7 +1785,7 @@ impl Sync {
                 }
             }
             Work::Duty(work) => {
-                self.duty_failed(work);
+                self.duty_failed(work, why);
                 match work.blamed() {
                     Some(chat) => (chat, 0),
                     None => return,

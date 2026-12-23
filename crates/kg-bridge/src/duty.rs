@@ -4,13 +4,14 @@
 use kg_ipc::{DutyNews, ReactionMark, bot_chats, poll_bits};
 
 use crate::api::duty as to;
-use crate::chats::{kind, message};
+use crate::chats::{kind, message, refused};
 use crate::marks::shown;
 use crate::pictures;
 
 const EMPTY: to::DutyInfo = to::DutyInfo {
     choice: None,
     later: None,
+    posted: None,
     ads: None,
     report: None,
     card: None,
@@ -35,6 +36,12 @@ pub(crate) fn info(news: DutyNews) -> to::DutyInfo {
                 chat: list.chat,
                 loading: list.loading,
                 messages: list.messages.into_iter().map(message).collect(),
+            });
+        }
+        DutyNews::Posted(posted) => {
+            info.posted = Some(to::PostedInfo {
+                number: posted.number,
+                why: posted.why.map(refused),
             });
         }
         DutyNews::Ads(list) => {
@@ -160,6 +167,7 @@ fn ad(ad: kg_ipc::AdInfo) -> to::AdInfo {
         more: ad.more,
         color: ad.color,
         chat: ad.chat,
+        trust: trust(ad.trust),
     }
 }
 
@@ -225,6 +233,7 @@ fn bots(list: kg_ipc::BotList) -> to::BotListInfo {
         to::BusinessBotInfo {
             bot: bot.bot,
             name: bot.name,
+            trust: trust(bot.trust),
             rights: allowed.map(|(right, _)| *right).collect(),
             reach: to::BotReach {
                 existing: bot.who & bot_chats::EXISTING != 0,
@@ -235,6 +244,7 @@ fn bots(list: kg_ipc::BotList) -> to::BotListInfo {
             },
             chosen: named(bot.chosen),
             except: named(bot.except),
+            whole: bot.whole,
             date: bot.date,
             device: bot.device,
             location: bot.location,
@@ -246,6 +256,7 @@ fn bots(list: kg_ipc::BotList) -> to::BotListInfo {
         found: list.found.map(|found| to::FoundBotInfo {
             bot: found.bot,
             name: found.name,
+            trust: trust(found.trust),
             business: found.business,
         }),
     }

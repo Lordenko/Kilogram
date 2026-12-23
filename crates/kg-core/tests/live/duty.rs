@@ -85,11 +85,17 @@ fn polls(server: &mut Server, session: &mut Stub) {
     session.say(&format!("new-poll {PERSON} 0 0 0 Куди?|гори|море"));
     let made = server.expect(&format!("polled {PERSON} "));
     let id = made.strip_suffix(" Куди? 2 None").expect(&made);
-    until(session, &format!("poll {id} "));
+    both(session, &format!("poll {id} "), "posted 1 None");
     session.say(&format!("close-poll {PERSON} {id}"));
     server.expect(&format!("closed-poll {PERSON} {id}"));
     let shown = until(session, &format!("poll {id} "));
     assert!(shown.ends_with(" 0 Куди? | гори=0, море=0"), "{shown}");
+}
+
+/// Дві новини, порядок яких нічого не значить.
+fn both(session: &mut Stub, one: &str, other: &str) {
+    let first = session.wait_for(&[one, other], LIMIT);
+    until(session, if first.starts_with(one) { other } else { one });
 }
 
 fn later(server: &mut Server, session: &mut Stub) {
@@ -97,8 +103,11 @@ fn later(server: &mut Server, session: &mut Stub) {
     until(session, &format!("later {PERSON} false 0"));
     session.say(&format!("postpone {PERSON} 0 {DATE} прийду потім"));
     server.expect(&format!("postponed {PERSON} 1 прийду потім"));
-    until(session, &format!("postponed 1 {DATE} прийду потім"));
-    until(session, &format!("later {PERSON} false 1"));
+    let shown = format!("later {PERSON} false 1");
+    both(session, &shown, "posted 2 None");
+    // Набране досі лише в UI: про те, що не пішло, він чує завжди.
+    session.say(&format!("postpone 999 0 {DATE} нікому"));
+    until(session, "posted 2 Some(Gone)");
     let date = DATE + 60;
     session.say(&format!("move-later {PERSON} 1 {date}"));
     server.expect(&format!("moved-later {PERSON} 1 {date}"));
@@ -184,6 +193,10 @@ fn ads(server: &mut Server, portal: &FakePortal, session: &mut Stub) {
     assert_eq!(call.body[1], Value::Str("https://example.org/".into()));
     portal.emit(chosen(&handle_of(&call), &[]));
     until(session, &format!("led Opened {ad} "));
+    // Згода — на один раз.
+    session.say(&format!("ad-go {ad}"));
+    until(session, &format!("led Confirm {ad} "));
+    assert!(portal.calls.try_recv().is_err());
 
     session.say(&format!("ad-report {ad} "));
     until(
@@ -235,7 +248,7 @@ fn bots(server: &mut Server, session: &mut Stub) {
     until(session, &format!("bar {PERSON} none"));
 
     session.say("find-bot @helper_bot");
-    until(session, &format!("found-bot {BOT} true Помічник"));
+    until(session, &format!("found-bot {BOT} true None Помічник"));
     session.say(&format!("connect-bot {BOT} 3 1 1 {PERSON},{LIAR}"));
     server.expect(&format!("bot-connected {BOT} true true"));
     let bot = until(session, &format!("bot {BOT} 3 1 "));

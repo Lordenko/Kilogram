@@ -499,6 +499,17 @@ impl Chats<'_> {
         Ok(row.optional()?.unwrap_or_default())
     }
 
+    /// Прапорці людини чи чату; 0 — такого не знаємо.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn flags(&self, id: i64) -> Result<u32, StoreError> {
+        let sql = "SELECT flags FROM tg_peer WHERE space = ?1 AND id = ?2";
+        let mut s = self.conn.prepare(sql)?;
+        let row = s.query_row([self.space, id], |r| r.get(0));
+        Ok(row.optional()?.unwrap_or(0))
+    }
+
     /// Одне повідомлення; від'ємний номер — із черги.
     ///
     /// # Errors

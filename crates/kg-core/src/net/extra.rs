@@ -13,8 +13,10 @@ const OPTION_MAX: usize = 100;
 
 fn mark(reaction: &enums::Reaction) -> Option<Mark> {
     match reaction {
-        enums::Reaction::Emoji(e) if !e.emoticon.is_empty() && e.emoticon.len() <= EMOJI_MAX => {
-            Some(Mark::Emoji(one_line(&e.emoticon, EMOJI_MAX)))
+        enums::Reaction::Emoji(e) if e.emoticon.len() <= EMOJI_MAX => {
+            // Порожнім емодзі стає й після чистки: протокол до UI такого не везе (`AUDIT.md` C135).
+            let emoji = one_line(&e.emoticon, EMOJI_MAX);
+            (!emoji.trim().is_empty()).then_some(Mark::Emoji(emoji))
         }
         enums::Reaction::CustomEmoji(e) if e.document_id != 0 => Some(Mark::Custom(e.document_id)),
         enums::Reaction::Paid => Some(Mark::Paid),
@@ -108,5 +110,21 @@ pub(super) fn votes(raw: &enums::PollResults) -> Votes {
             .as_ref()
             .map(|text| cut(text.clone(), SOLUTION_MAX)),
         answers: answers.take(ANSWERS_MAX).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grammers_tl_types::types;
+
+    use super::*;
+
+    #[test]
+    fn a_reaction_of_nothing_visible_is_dropped() {
+        let one = |emoticon: &str| types::ReactionEmoji {
+            emoticon: emoticon.into(),
+        };
+        let all = [one("👍"), one(""), one(" \n"), one("\u{0}")].map(enums::Reaction::from);
+        assert!(marks(&all) == [Mark::Emoji("👍".into())]);
     }
 }

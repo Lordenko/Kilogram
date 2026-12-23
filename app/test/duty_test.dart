@@ -114,6 +114,18 @@ const Ad _ad = Ad(
   canReport: true,
 );
 
+/// Номер, з яким востаннє надіслано відкладене чи опитування.
+int _posted(_Core core) =>
+    core.duty.calls
+            .lastWhere(
+              (Invocation call) =>
+                  call.memberName == #sendLater ||
+                  call.memberName == #createPoll,
+            )
+            .positionalArguments
+            .first
+        as int;
+
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
   await tester.pump();
@@ -753,8 +765,24 @@ void main() {
       await _press(tester, find.widgetWithText(RadioListTile<int>, 'no'));
       await create();
       expect(core.duty.take(), <String>[
-        'createPoll(poll "Tea?" yes/no false false 1)',
+        'createPoll(${_posted(core)}, poll "Tea?" yes/no false false 1)',
       ]);
+      // Доки сервер не відповів, другого не створити, а набране — на місці.
+      await create();
+      expect(core.duty.take(), isEmpty);
+      final int first = _posted(core);
+      await _tell(tester, core, PostAnswered(first - 1));
+      expect(find.byType(SheetLayer), findsOneWidget);
+      await _tell(
+        tester,
+        core,
+        PostAnswered(first, reason: ChatRefusal.tooLong),
+      );
+      expect(find.text(_l10n.chatFailedTooLong), findsOneWidget);
+      expect(find.text('Tea?'), findsOneWidget);
+      await create();
+      expect(_posted(core), isNot(first));
+      await _tell(tester, core, PostAnswered(_posted(core)));
       expect(find.byType(SheetLayer), findsNothing);
     });
   });
@@ -776,7 +804,7 @@ void main() {
 
       await delay('tomorrow');
       expect(core.duty.take(), <String>[
-        'sendLater(draft 0 0 "tomorrow", date: null)',
+        'sendLater(${_posted(core)}, draft 0 0 "tomorrow", date: null)',
         'watchLater($_ann)',
       ]);
       expect(_typed(tester), '');
@@ -789,7 +817,10 @@ void main() {
       );
       expect(find.text('tomorrow'), findsOneWidget);
       expect(find.text(_l10n.dutyWhenOnline), findsOneWidget);
-      // Прийняте назад не вертається, хоч би що стало з наступним.
+      // Відмова на щось інше в цьому ж чаті його не вертає.
+      await _emit(tester, core, const ChatRefused(_ann, ChatRefusal.other));
+      expect(_typed(tester), '');
+      await _tell(tester, core, PostAnswered(_posted(core)));
       await _emit(tester, core, const ChatRefused(_ann, ChatRefusal.other));
       expect(_typed(tester), '');
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -797,9 +828,31 @@ void main() {
       expect(core.duty.take(), <String>['watchLater(0)']);
 
       await delay('never');
-      await _emit(tester, core, const ChatRefused(_ann, ChatRefusal.offline));
+      final int never = _posted(core);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settle(tester);
+      await delay('again');
+      final int again = _posted(core);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settle(tester);
+      Future<void> refuse(int number) async {
+        await _tell(
+          tester,
+          core,
+          PostAnswered(number, reason: ChatRefusal.offline),
+        );
+        await _emit(tester, core, const ChatRefused(_ann, ChatRefusal.offline));
+      }
+
+      await refuse(never);
       expect(_typed(tester), 'never');
       expect(find.text(_l10n.chatFailedOffline), findsWidgets);
+      // Поле зайняте — друге чекає, а не зникає.
+      await refuse(again);
+      expect(_typed(tester), 'never');
+      await tester.enterText(_field, '');
+      await _emit(tester, core, const ChatRefused(_ann, ChatRefusal.offline));
+      expect(_typed(tester), 'again');
     });
 
     testWidgets('waiting messages are sent, moved and thrown away', (
@@ -1090,6 +1143,64 @@ void main() {
       await _press(tester, find.text(_l10n.dutyBotRights(1)));
       await _press(tester, find.text(_l10n.dutyBotDisconnect));
       expect(core.duty.take(), isEmpty);
+      await _press(
+        tester,
+        find.widgetWithText(FilledButton, _l10n.dutyBotDisconnect),
+      );
+      expect(core.duty.take(), <String>['disconnectBot($_bot)']);
+    });
+  });
+
+  group('a connected bot', () {
+    Future<_Core> edit(WidgetTester tester, BusinessBot bot) async {
+      final _Core core = await _show(tester);
+      await openPage(tester, _l10n, _l10n.dutyBots);
+      await _tell(tester, core, BotsChanged(bots: <BusinessBot>[bot]));
+      core.duty.take();
+      await _press(tester, find.text(_l10n.dutyBotRights(bot.rights.length)));
+      return core;
+    }
+
+    Finder save() => find.widgetWithText(FilledButton, _l10n.composerSave);
+
+    testWidgets('never sees the hidden ones after a change of the mode', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await edit(
+        tester,
+        const BusinessBot(
+          bot: _bot,
+          name: 'Helper',
+          reach: BotReach(except: true),
+          chosen: <NamedChat>[NamedChat(_ann, title: 'Ann')],
+        ),
+      );
+      await _press(tester, find.text(_l10n.dutyReachExcept));
+      await _press(tester, find.text(_l10n.dutyReachFresh));
+      await _press(tester, save());
+      expect(core.duty.take(), <String>[
+        'connectBot(bot $_bot  new true except false ()/($_ann))',
+      ]);
+    });
+
+    testWidgets('keeps its settings when they did not fit', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await edit(
+        tester,
+        const BusinessBot(
+          bot: _bot,
+          name: 'Helper',
+          trust: Trust.scam,
+          reach: BotReach(existing: true),
+          except: <NamedChat>[NamedChat(_ann, title: 'Ann')],
+          whole: false,
+        ),
+      );
+      expect(find.text(_l10n.dutyBotCut), findsOneWidget);
+      expect(find.text(_l10n.dutyScamHint), findsOneWidget);
+      expect(tester.widget<FilledButton>(save()).onPressed, isNull);
+      await _press(tester, find.text(_l10n.dutyBotDisconnect));
       await _press(
         tester,
         find.widgetWithText(FilledButton, _l10n.dutyBotDisconnect),

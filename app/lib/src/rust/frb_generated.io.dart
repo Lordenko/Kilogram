@@ -258,6 +258,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PollInfo dco_decode_box_autoadd_poll_info(dynamic raw);
 
   @protected
+  PostedInfo dco_decode_box_autoadd_posted_info(dynamic raw);
+
+  @protected
   PrivacyInfo dco_decode_box_autoadd_privacy_info(dynamic raw);
 
   @protected
@@ -865,6 +868,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PollInfo? dco_decode_opt_box_autoadd_poll_info(dynamic raw);
 
   @protected
+  PostedInfo? dco_decode_opt_box_autoadd_posted_info(dynamic raw);
+
+  @protected
   PrivacyInfo? dco_decode_opt_box_autoadd_privacy_info(dynamic raw);
 
   @protected
@@ -978,6 +984,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PollInfo dco_decode_poll_info(dynamic raw);
+
+  @protected
+  PostedInfo dco_decode_posted_info(dynamic raw);
 
   @protected
   PrivacyInfo dco_decode_privacy_info(dynamic raw);
@@ -1385,6 +1394,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PollInfo sse_decode_box_autoadd_poll_info(SseDeserializer deserializer);
+
+  @protected
+  PostedInfo sse_decode_box_autoadd_posted_info(SseDeserializer deserializer);
 
   @protected
   PrivacyInfo sse_decode_box_autoadd_privacy_info(SseDeserializer deserializer);
@@ -2122,6 +2134,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PollInfo? sse_decode_opt_box_autoadd_poll_info(SseDeserializer deserializer);
 
   @protected
+  PostedInfo? sse_decode_opt_box_autoadd_posted_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PrivacyInfo? sse_decode_opt_box_autoadd_privacy_info(
     SseDeserializer deserializer,
   );
@@ -2285,6 +2302,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PollInfo sse_decode_poll_info(SseDeserializer deserializer);
+
+  @protected
+  PostedInfo sse_decode_posted_info(SseDeserializer deserializer);
 
   @protected
   PrivacyInfo sse_decode_privacy_info(SseDeserializer deserializer);
@@ -2827,6 +2847,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_poll_info(
     PollInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_posted_info(
+    PostedInfo self,
     SseSerializer serializer,
   );
 
@@ -3797,6 +3823,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_posted_info(
+    PostedInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_privacy_info(
     PrivacyInfo? self,
     SseSerializer serializer,
@@ -3993,6 +4025,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_poll_info(PollInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_posted_info(PostedInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_privacy_info(PrivacyInfo self, SseSerializer serializer);

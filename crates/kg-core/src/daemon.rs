@@ -19,8 +19,8 @@ use kg_calls::machine::{Do as CallDo, Stage as CallStage};
 use kg_ipc::{
     BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView, DESIGN_MAX, DutyNews, FileAsk,
     FileNews, FileTrouble, GuardAsk, LinkInfo, LinkStep, LockPrefs, LoginRefusal, LoginStep,
-    LookAsk, LookNews, PlayAsk, Refusal, Status, SystemAsk, SystemNews, TalkNews, ThemeChoice,
-    ToCore, ToUi,
+    LookAsk, LookNews, PlayAsk, Posted, Refusal, Status, SystemAsk, SystemNews, TalkNews,
+    ThemeChoice, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
@@ -295,6 +295,8 @@ pub(crate) struct Daemon {
     /// Сайт, який саме відкриває портал. На відміну від вибору файла, блокування при втраті
     /// фокуса він не відкладає: людина пішла в браузер.
     opener: Option<(Dialog, LinkInfo)>,
+    /// Раніше за цей час наступного посилання не відкриваємо.
+    opener_rest: Option<Instant>,
     /// Дзвінок. Блокування онлайн його не обриває.
     talk: Talk,
     /// Голосові, запис і відеостікери.
@@ -412,6 +414,7 @@ impl Daemon {
             blurred: false,
             dialog: None,
             opener: None,
+            opener_rest: None,
             talk: Talk::new(engine),
             player: Player::new(),
             blur_by: None,
@@ -971,6 +974,11 @@ impl Daemon {
     /// Просить портал відкрити сайт. Попереднє, на яке він ще не відповів, кидає: одного вікна
     /// вибору браузера досить.
     fn open_link(&mut self, link: LinkInfo) -> Result<(), Fatal> {
+        // Це новий процес і вікно браузера: зламаний UI засипав би ними екран (`AUDIT.md` S131).
+        if self.opener_rest.is_some_and(|rest| Instant::now() < rest) {
+            return self.tell_link(link, LinkStep::Failed);
+        }
+        self.opener_rest = after(DIALOG_REST);
         self.close_opener();
         match Dialog::open(&Want::Link { url: &link.url }) {
             Ok(dialog) => {
@@ -1310,6 +1318,10 @@ impl Daemon {
         if asks.len() < ASKS_MAX {
             asks.push_back(ask);
             return Ok(());
+        }
+        if let Some(number) = ask.posting() {
+            let why = Some(ChatRefusal::TooMany);
+            self.tell(&ToUi::Duty(DutyNews::Posted(Posted { number, why })))?;
         }
         let edit = ask.edit();
         ask.chat()

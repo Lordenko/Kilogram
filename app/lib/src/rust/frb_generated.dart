@@ -430,6 +430,7 @@ abstract class RustLibApi extends BaseApi {
   void crateApiSeen();
 
   bool crateApiDutySendLater({
+    required int number,
     required PlatformInt64 chat,
     required int topic,
     required PlatformInt64 reply,
@@ -3166,6 +3167,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   bool crateApiDutySendLater({
+    required int number,
     required PlatformInt64 chat,
     required int topic,
     required PlatformInt64 reply,
@@ -3177,6 +3179,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(number, serializer);
           sse_encode_i_64(chat, serializer);
           sse_encode_i_32(topic, serializer);
           sse_encode_i_64(reply, serializer);
@@ -3194,7 +3197,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiDutySendLaterConstMeta,
-        argValues: [chat, topic, reply, date, text, marks],
+        argValues: [number, chat, topic, reply, date, text, marks],
         apiImpl: this,
       ),
     );
@@ -3202,7 +3205,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiDutySendLaterConstMeta => const TaskConstMeta(
     debugName: "send_later",
-    argNames: ["chat", "topic", "reply", "date", "text", "marks"],
+    argNames: ["number", "chat", "topic", "reply", "date", "text", "marks"],
   );
 
   @override
@@ -4526,8 +4529,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   AdInfo dco_decode_ad_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
     return AdInfo(
       ad: dco_decode_u_32(arr[0]),
       recommended: dco_decode_bool(arr[1]),
@@ -4540,6 +4543,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       more: dco_decode_String(arr[8]),
       color: dco_decode_i_32(arr[9]),
       chat: dco_decode_i_64(arr[10]),
+      trust: dco_decode_trust_kind(arr[11]),
     );
   }
 
@@ -5012,6 +5016,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PostedInfo dco_decode_box_autoadd_posted_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_posted_info(raw);
+  }
+
+  @protected
   PrivacyInfo dco_decode_box_autoadd_privacy_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_privacy_info(raw);
@@ -5195,18 +5205,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BusinessBotInfo dco_decode_business_bot_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
     return BusinessBotInfo(
       bot: dco_decode_i_64(arr[0]),
       name: dco_decode_String(arr[1]),
-      rights: dco_decode_list_bot_right(arr[2]),
-      reach: dco_decode_bot_reach(arr[3]),
-      chosen: dco_decode_list_named_chat_info(arr[4]),
-      except: dco_decode_list_named_chat_info(arr[5]),
-      date: dco_decode_i_32(arr[6]),
-      device: dco_decode_String(arr[7]),
-      location: dco_decode_String(arr[8]),
+      trust: dco_decode_trust_kind(arr[2]),
+      rights: dco_decode_list_bot_right(arr[3]),
+      reach: dco_decode_bot_reach(arr[4]),
+      chosen: dco_decode_list_named_chat_info(arr[5]),
+      except: dco_decode_list_named_chat_info(arr[6]),
+      whole: dco_decode_bool(arr[7]),
+      date: dco_decode_i_32(arr[8]),
+      device: dco_decode_String(arr[9]),
+      location: dco_decode_String(arr[10]),
     );
   }
 
@@ -5610,17 +5622,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DutyInfo dco_decode_duty_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return DutyInfo(
       choice: dco_decode_opt_box_autoadd_reaction_choice_info(arr[0]),
       later: dco_decode_opt_box_autoadd_later_list_info(arr[1]),
-      ads: dco_decode_opt_box_autoadd_ad_list_info(arr[2]),
-      report: dco_decode_opt_box_autoadd_ad_report_info(arr[3]),
-      card: dco_decode_opt_box_autoadd_chat_card_info(arr[4]),
-      facts: dco_decode_opt_box_autoadd_message_facts_info(arr[5]),
-      bots: dco_decode_opt_box_autoadd_bot_list_info(arr[6]),
-      link: dco_decode_opt_box_autoadd_link_info(arr[7]),
+      posted: dco_decode_opt_box_autoadd_posted_info(arr[2]),
+      ads: dco_decode_opt_box_autoadd_ad_list_info(arr[3]),
+      report: dco_decode_opt_box_autoadd_ad_report_info(arr[4]),
+      card: dco_decode_opt_box_autoadd_chat_card_info(arr[5]),
+      facts: dco_decode_opt_box_autoadd_message_facts_info(arr[6]),
+      bots: dco_decode_opt_box_autoadd_bot_list_info(arr[7]),
+      link: dco_decode_opt_box_autoadd_link_info(arr[8]),
     );
   }
 
@@ -5720,12 +5733,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FoundBotInfo dco_decode_found_bot_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return FoundBotInfo(
       bot: dco_decode_i_64(arr[0]),
       name: dco_decode_String(arr[1]),
-      business: dco_decode_bool(arr[2]),
+      trust: dco_decode_trust_kind(arr[2]),
+      business: dco_decode_bool(arr[3]),
     );
   }
 
@@ -6390,17 +6404,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   NewPollInfo dco_decode_new_poll_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return NewPollInfo(
-      chat: dco_decode_i_64(arr[0]),
-      topic: dco_decode_i_32(arr[1]),
-      question: dco_decode_String(arr[2]),
-      answers: dco_decode_list_String(arr[3]),
-      publicVotes: dco_decode_bool(arr[4]),
-      multiple: dco_decode_bool(arr[5]),
-      correct: dco_decode_opt_box_autoadd_u_8(arr[6]),
-      solution: dco_decode_String(arr[7]),
+      number: dco_decode_u_32(arr[0]),
+      chat: dco_decode_i_64(arr[1]),
+      topic: dco_decode_i_32(arr[2]),
+      question: dco_decode_String(arr[3]),
+      answers: dco_decode_list_String(arr[4]),
+      publicVotes: dco_decode_bool(arr[5]),
+      multiple: dco_decode_bool(arr[6]),
+      correct: dco_decode_opt_box_autoadd_u_8(arr[7]),
+      solution: dco_decode_String(arr[8]),
     );
   }
 
@@ -6805,6 +6820,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PostedInfo? dco_decode_opt_box_autoadd_posted_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_posted_info(raw);
+  }
+
+  @protected
   PrivacyInfo? dco_decode_opt_box_autoadd_privacy_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_privacy_info(raw);
@@ -7084,6 +7105,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       total: dco_decode_u_32(arr[13]),
       solution: dco_decode_String(arr[14]),
       answers: dco_decode_list_answer_info(arr[15]),
+    );
+  }
+
+  @protected
+  PostedInfo dco_decode_posted_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return PostedInfo(
+      number: dco_decode_u_32(arr[0]),
+      why: dco_decode_opt_box_autoadd_chat_refused_why(arr[1]),
     );
   }
 
@@ -7620,6 +7653,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_more = sse_decode_String(deserializer);
     var var_color = sse_decode_i_32(deserializer);
     var var_chat = sse_decode_i_64(deserializer);
+    var var_trust = sse_decode_trust_kind(deserializer);
     return AdInfo(
       ad: var_ad,
       recommended: var_recommended,
@@ -7632,6 +7666,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       more: var_more,
       color: var_color,
       chat: var_chat,
+      trust: var_trust,
     );
   }
 
@@ -8169,6 +8204,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PostedInfo sse_decode_box_autoadd_posted_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_posted_info(deserializer));
+  }
+
+  @protected
   PrivacyInfo sse_decode_box_autoadd_privacy_info(
     SseDeserializer deserializer,
   ) {
@@ -8385,20 +8426,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_bot = sse_decode_i_64(deserializer);
     var var_name = sse_decode_String(deserializer);
+    var var_trust = sse_decode_trust_kind(deserializer);
     var var_rights = sse_decode_list_bot_right(deserializer);
     var var_reach = sse_decode_bot_reach(deserializer);
     var var_chosen = sse_decode_list_named_chat_info(deserializer);
     var var_except = sse_decode_list_named_chat_info(deserializer);
+    var var_whole = sse_decode_bool(deserializer);
     var var_date = sse_decode_i_32(deserializer);
     var var_device = sse_decode_String(deserializer);
     var var_location = sse_decode_String(deserializer);
     return BusinessBotInfo(
       bot: var_bot,
       name: var_name,
+      trust: var_trust,
       rights: var_rights,
       reach: var_reach,
       chosen: var_chosen,
       except: var_except,
+      whole: var_whole,
       date: var_date,
       device: var_device,
       location: var_location,
@@ -8865,6 +8910,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     var var_later = sse_decode_opt_box_autoadd_later_list_info(deserializer);
+    var var_posted = sse_decode_opt_box_autoadd_posted_info(deserializer);
     var var_ads = sse_decode_opt_box_autoadd_ad_list_info(deserializer);
     var var_report = sse_decode_opt_box_autoadd_ad_report_info(deserializer);
     var var_card = sse_decode_opt_box_autoadd_chat_card_info(deserializer);
@@ -8874,6 +8920,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return DutyInfo(
       choice: var_choice,
       later: var_later,
+      posted: var_posted,
       ads: var_ads,
       report: var_report,
       card: var_card,
@@ -8988,8 +9035,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_bot = sse_decode_i_64(deserializer);
     var var_name = sse_decode_String(deserializer);
+    var var_trust = sse_decode_trust_kind(deserializer);
     var var_business = sse_decode_bool(deserializer);
-    return FoundBotInfo(bot: var_bot, name: var_name, business: var_business);
+    return FoundBotInfo(
+      bot: var_bot,
+      name: var_name,
+      trust: var_trust,
+      business: var_business,
+    );
   }
 
   @protected
@@ -9937,6 +9990,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   NewPollInfo sse_decode_new_poll_info(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_number = sse_decode_u_32(deserializer);
     var var_chat = sse_decode_i_64(deserializer);
     var var_topic = sse_decode_i_32(deserializer);
     var var_question = sse_decode_String(deserializer);
@@ -9946,6 +10000,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_correct = sse_decode_opt_box_autoadd_u_8(deserializer);
     var var_solution = sse_decode_String(deserializer);
     return NewPollInfo(
+      number: var_number,
       chat: var_chat,
       topic: var_topic,
       question: var_question,
@@ -10739,6 +10794,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PostedInfo? sse_decode_opt_box_autoadd_posted_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_posted_info(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   PrivacyInfo? sse_decode_opt_box_autoadd_privacy_info(
     SseDeserializer deserializer,
   ) {
@@ -11236,6 +11304,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       solution: var_solution,
       answers: var_answers,
     );
+  }
+
+  @protected
+  PostedInfo sse_decode_posted_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_number = sse_decode_u_32(deserializer);
+    var var_why = sse_decode_opt_box_autoadd_chat_refused_why(deserializer);
+    return PostedInfo(number: var_number, why: var_why);
   }
 
   @protected
@@ -11793,6 +11869,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.more, serializer);
     sse_encode_i_32(self.color, serializer);
     sse_encode_i_64(self.chat, serializer);
+    sse_encode_trust_kind(self.trust, serializer);
   }
 
   @protected
@@ -12411,6 +12488,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_posted_info(
+    PostedInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_posted_info(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_privacy_info(
     PrivacyInfo self,
     SseSerializer serializer,
@@ -12682,10 +12768,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_64(self.bot, serializer);
     sse_encode_String(self.name, serializer);
+    sse_encode_trust_kind(self.trust, serializer);
     sse_encode_list_bot_right(self.rights, serializer);
     sse_encode_bot_reach(self.reach, serializer);
     sse_encode_list_named_chat_info(self.chosen, serializer);
     sse_encode_list_named_chat_info(self.except, serializer);
+    sse_encode_bool(self.whole, serializer);
     sse_encode_i_32(self.date, serializer);
     sse_encode_String(self.device, serializer);
     sse_encode_String(self.location, serializer);
@@ -13016,6 +13104,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_opt_box_autoadd_reaction_choice_info(self.choice, serializer);
     sse_encode_opt_box_autoadd_later_list_info(self.later, serializer);
+    sse_encode_opt_box_autoadd_posted_info(self.posted, serializer);
     sse_encode_opt_box_autoadd_ad_list_info(self.ads, serializer);
     sse_encode_opt_box_autoadd_ad_report_info(self.report, serializer);
     sse_encode_opt_box_autoadd_chat_card_info(self.card, serializer);
@@ -13108,6 +13197,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_64(self.bot, serializer);
     sse_encode_String(self.name, serializer);
+    sse_encode_trust_kind(self.trust, serializer);
     sse_encode_bool(self.business, serializer);
   }
 
@@ -13855,6 +13945,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_encode_new_poll_info(NewPollInfo self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.number, serializer);
     sse_encode_i_64(self.chat, serializer);
     sse_encode_i_32(self.topic, serializer);
     sse_encode_String(self.question, serializer);
@@ -14652,6 +14743,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_posted_info(
+    PostedInfo? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_posted_info(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_privacy_info(
     PrivacyInfo? self,
     SseSerializer serializer,
@@ -15108,6 +15212,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.total, serializer);
     sse_encode_String(self.solution, serializer);
     sse_encode_list_answer_info(self.answers, serializer);
+  }
+
+  @protected
+  void sse_encode_posted_info(PostedInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.number, serializer);
+    sse_encode_opt_box_autoadd_chat_refused_why(self.why, serializer);
   }
 
   @protected

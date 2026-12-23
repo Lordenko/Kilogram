@@ -1004,7 +1004,7 @@ impl Worker {
         if let Ask::Talk(Talking::Prefs(new)) = ask {
             return self.prefs(seat, new);
         }
-        let (chat, edit) = (ask.chat(), ask.edit());
+        let (chat, edit, posting) = (ask.chat(), ask.edit(), ask.posting());
         let reads = matches!(ask, Ask::Read { .. });
         let done = self.at(seat).map(|(mut rooms, tenant)| {
             let mut random = [0; 8];
@@ -1028,7 +1028,7 @@ impl Worker {
                 self.chores(reserve).sweep |= answer.litter;
                 answer
             }
-            (Some(Err(_)), Some(chat)) => Answer::failed(chat, edit),
+            (Some(Err(_)), Some(chat)) => Answer::failed(chat, edit).about_post(posting),
             _ => Answer::default(),
         }
     }

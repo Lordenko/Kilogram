@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use grammers_mtsender::RpcError;
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 use kg_ipc::{
-    AdStep, BOT_CHATS_MAX, CHOICE_MAX, Content, LINE_MAX, SHOWN_MESSAGE_MAX, URL_MAX, bot_chats,
-    bot_rights, poll_bits,
+    AdStep, BOT_CHATS_MAX, CHOICE_MAX, ChatRefusal, Content, LINE_MAX, SHOWN_MESSAGE_MAX,
+    SPONSOR_MAX, URL_MAX, bot_chats, bot_rights, poll_bits,
 };
 use kg_store::chats::{Change, Mark, Message, Peer};
 
@@ -30,10 +30,14 @@ const OPTIONS_MAX: usize = 50;
 const TOKEN_MAX: usize = 256;
 /// Відкладених в одному чаті: більше сервер не приймає (`api/scheduled-messages`).
 const LATER_MAX: usize = 100;
+/// Підключених ботів: сервер бере одного, а кожен везе до двохсот імен.
+const BOTS_MAX: usize = 5;
 
 /// Нове опитування.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Ballot {
+    /// Під яким номером UI чекає на відповідь.
+    pub(crate) number: u32,
     pub(crate) chat: i64,
     pub(crate) topic: i32,
     pub(crate) random: i64,
@@ -48,6 +52,8 @@ pub(crate) struct Ballot {
 /// Повідомлення на потім.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Postponed {
+    /// Під яким номером UI чекає на відповідь.
+    pub(crate) number: u32,
     pub(crate) chat: i64,
     pub(crate) topic: i32,
     pub(crate) reply: i32,
@@ -210,6 +216,8 @@ pub(crate) struct Ad {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Connected {
     pub(crate) how: Connection,
+    /// Названо всіх, кого назвав сервер.
+    pub(crate) whole: bool,
     pub(crate) date: i32,
     pub(crate) device: String,
     pub(crate) location: String,
@@ -222,6 +230,17 @@ pub(crate) enum DutyTold {
     Marks(Vec<(Mark, bool)>),
     /// Час перепитати про реакції цього чату.
     Stale(i64),
+    /// На це прохання сервер відповів, хоч би як.
+    Reacted {
+        chat: i64,
+        id: i32,
+        marks: Vec<Mark>,
+    },
+    /// Чи взяв сервер те, на що UI чекає під цим номером.
+    Posted {
+        number: u32,
+        why: Option<ChatRefusal>,
+    },
     Later {
         chat: i64,
         /// `None` — не вийшло.
@@ -242,10 +261,16 @@ pub(crate) enum DutyTold {
     },
     /// Захист чату міняли: що тепер, скаже сервер.
     Guarded(i64),
-    Bots(Option<Vec<Connected>>),
+    /// Людей із відповіді, як і нижче, везе сама новина: у базу вони лягають згодом (`AUDIT.md` C137).
+    Bots {
+        /// `None` — не вийшло.
+        bots: Option<Vec<Connected>>,
+        peers: Vec<Peer>,
+    },
     FoundBot {
         bot: i64,
         business: bool,
+        peers: Vec<Peer>,
     },
     Ads {
         chat: i64,
@@ -301,6 +326,10 @@ impl DutyWork {
         match self {
             // Нагадує про них таймер, а не людина: їхня пауза решті заважати не мусить.
             Self::Reacted { .. } => Kind::Refresh,
+            // Це ядро питає саме, щойно чат відкрили.
+            Self::Full(_) | Self::Marks => Kind::Card,
+            // На імена сервер скупий: пауза буває й на години.
+            Self::Resolve(..) | Self::FindBot(_) => Kind::Names,
             Self::Ads(_) | Self::AdPeers(..) | Self::AdSeen(_) => Kind::Ads,
             Self::AdClick { .. } | Self::AdReport { .. } => Kind::Ads,
             _ => Kind::Other,
@@ -324,10 +353,21 @@ impl DutyWork {
             (Self::React { chat, id, .. }, Self::React { chat: c, id: i, .. }) => {
                 (chat, id) == (c, i)
             }
+            // Без зв'язку натискання чекають: досить одного на рекламу.
+            (Self::AdClick { random, .. }, Self::AdClick { random: old, .. }) => random == old,
             (Self::Full(new), Self::Full(old))
             | (Self::Ads(new), Self::Ads(old))
             | (Self::Later(new), Self::Later(old)) => new == old,
             _ => false,
+        }
+    }
+
+    /// Під яким номером UI чекає, чи взяв це сервер.
+    pub(super) fn posting(&self) -> Option<u32> {
+        match self {
+            Self::NewPoll(new) => Some(new.number),
+            Self::SendLater(new) => Some(new.number),
+            _ => None,
         }
     }
 
@@ -366,8 +406,8 @@ fn token(bytes: &[u8]) -> Option<Vec<u8>> {
     (!bytes.is_empty() && bytes.len() <= TOKEN_MAX).then(|| bytes.to_vec())
 }
 
-fn long(text: Option<&String>) -> String {
-    let text = text.map(|text| parse::cut(text.clone(), SHOWN_MESSAGE_MAX));
+fn long(text: Option<&String>, max: usize) -> String {
+    let text = text.map(|text| parse::cut(text.clone(), max));
     text.unwrap_or_default()
 }
 
@@ -388,8 +428,8 @@ fn ad(raw: &enums::SponsoredMessage) -> Option<Ad> {
         text,
         marks,
         button: line(&raw.button_text),
-        sponsor: long(raw.sponsor_info.as_ref()),
-        more: long(raw.additional_info.as_ref()),
+        sponsor: long(raw.sponsor_info.as_ref(), SPONSOR_MAX),
+        more: long(raw.additional_info.as_ref(), SPONSOR_MAX),
         color: color.unwrap_or(-1),
         chat: 0,
     })
@@ -406,8 +446,8 @@ fn ad_peer(raw: &enums::SponsoredPeer) -> Option<Ad> {
         text: String::new(),
         marks: Vec::new(),
         button: String::new(),
-        sponsor: long(raw.sponsor_info.as_ref()),
-        more: long(raw.additional_info.as_ref()),
+        sponsor: long(raw.sponsor_info.as_ref(), SPONSOR_MAX),
+        more: long(raw.additional_info.as_ref(), SPONSOR_MAX),
         color: -1,
         chat: parse::number(&raw.peer)?,
     })
@@ -532,7 +572,9 @@ fn connected(raw: &enums::ConnectedBot) -> Connected {
         all.take(BOT_CHATS_MAX).collect()
     };
     let text = |text: Option<&String>| text.map(|text| line(text)).unwrap_or_default();
+    let fits = |all: Option<&Vec<i64>>| all.is_none_or(|all| all.len() <= BOT_CHATS_MAX);
     Connected {
+        whole: fits(who.users.as_ref()) && fits(who.exclude_users.as_ref()),
         how: Connection {
             bot: raw.bot_id,
             rights,
@@ -741,7 +783,7 @@ impl Sync {
             }
             .to_bytes(),
             DutyWork::MoveLater { chat, id, date } => messages::EditMessage {
-                no_webpage: false,
+                no_webpage: !self.duty.previews,
                 invert_media: false,
                 peer: self.input(*chat)?,
                 id: *id,
@@ -889,7 +931,7 @@ impl Sync {
             DutyWork::Marks => {
                 use enums::messages::AvailableReactions as A;
                 let Ok(A::Reactions(all)) = A::from_bytes(body) else {
-                    return self.duty_failed(work);
+                    return self.duty_failed(work, ChatRefusal::Failed);
                 };
                 let active = all.reactions.iter().filter_map(|one| {
                     let enums::AvailableReaction::Reaction(one) = one;
@@ -901,7 +943,7 @@ impl Sync {
             }
             DutyWork::Later(chat) => {
                 let Ok(found) = enums::messages::Messages::from_bytes(body) else {
-                    return self.duty_failed(work);
+                    return self.duty_failed(work, ChatRefusal::Failed);
                 };
                 let me = self.me;
                 let messages = self.unpacked(found).map(|(messages, _)| messages);
@@ -925,7 +967,7 @@ impl Sync {
                         full: Some(Box::new(full)),
                     }
                 }
-                None => return self.duty_failed(work),
+                None => return self.duty_failed(work, ChatRefusal::Failed),
             },
             // Нових полів сервер у відповіді не каже.
             DutyWork::Protect { chat, .. } => DutyTold::Guarded(*chat),
@@ -936,18 +978,21 @@ impl Sync {
                 let Ok(enums::account::ConnectedBots::Bots(all)) =
                     enums::account::ConnectedBots::from_bytes(body)
                 else {
-                    return self.duty_failed(work);
+                    return self.duty_failed(work, ChatRefusal::Failed);
                 };
                 self.peers(&all.users, &[]);
-                let bots = all.connected_bots.iter().take(BOT_CHATS_MAX);
-                DutyTold::Bots(Some(bots.map(connected).collect()))
+                let bots = all.connected_bots.iter().take(BOTS_MAX);
+                DutyTold::Bots {
+                    bots: Some(bots.map(connected).collect()),
+                    peers: self.met(&all.users, &[]),
+                }
             }
             DutyWork::Connect(_) | DutyWork::Disconnect(_) => {
                 return self.add(Work::Duty(DutyWork::Bots));
             }
             DutyWork::FindBot(_) => {
                 let Some(found) = resolved(body) else {
-                    return self.duty_failed(work);
+                    return self.duty_failed(work, ChatRefusal::Failed);
                 };
                 let business = found.users.iter().find_map(|user| match user {
                     enums::User::User(u) if u.bot => Some((u.id, u.bot_business)),
@@ -956,11 +1001,15 @@ impl Sync {
                 // Підключити можна лише того, до кого вміємо звернутись.
                 self.peers(&found.users, &[]);
                 let (bot, business) = business.unwrap_or((0, false));
-                DutyTold::FoundBot { bot, business }
+                DutyTold::FoundBot {
+                    bot,
+                    business,
+                    peers: self.met(&found.users, &[]),
+                }
             }
             DutyWork::Resolve(number, _) => {
                 let Some(found) = resolved(body) else {
-                    return self.duty_failed(work);
+                    return self.duty_failed(work, ChatRefusal::Failed);
                 };
                 DutyTold::Resolved {
                     number: *number,
@@ -1008,18 +1057,24 @@ impl Sync {
             DutyWork::AdReport { ad, .. } => {
                 match enums::channels::SponsoredMessageReportResult::from_bytes(body) {
                     Ok(raw) => report(*ad, raw),
-                    Err(_) => return self.duty_failed(work),
+                    Err(_) => return self.duty_failed(work, ChatRefusal::Failed),
                 }
             }
+            DutyWork::React { chat, id, marks } => DutyTold::Reacted {
+                chat: *chat,
+                id: *id,
+                marks: marks.clone(),
+            },
+            DutyWork::NewPoll(_) | DutyWork::SendLater(_) => match work.posting() {
+                Some(number) => DutyTold::Posted { number, why: None },
+                None => return,
+            },
             // Решту скажуть оновлення з відповіді.
             DutyWork::Previews(_)
             | DutyWork::Watch(_)
-            | DutyWork::React { .. }
             | DutyWork::Reacted { .. }
             | DutyWork::Vote { .. }
             | DutyWork::ClosePoll { .. }
-            | DutyWork::NewPoll(_)
-            | DutyWork::SendLater(_)
             | DutyWork::MoveLater { .. }
             | DutyWork::SendNow { .. }
             | DutyWork::DropLater { .. }
@@ -1041,7 +1096,7 @@ impl Sync {
             ];
             let photo = photos.into_iter().flatten().next();
             return Some(Full {
-                about: long(user.about.as_ref()),
+                about: long(user.about.as_ref(), SHOWN_MESSAGE_MAX),
                 members: 0,
                 dc: photo_dc(photo),
                 risk: user.unofficial_security_risk,
@@ -1064,7 +1119,7 @@ impl Sync {
                     enums::ChatParticipants::Forbidden(_) => 0,
                 };
                 Full {
-                    about: long(Some(&chat.about)),
+                    about: long(Some(&chat.about), SHOWN_MESSAGE_MAX),
                     members: u32::try_from(members).unwrap_or(0),
                     dc: photo_dc(chat.chat_photo.as_ref()),
                     risk: false,
@@ -1076,7 +1131,7 @@ impl Sync {
                 }
             }
             enums::ChatFull::ChannelFull(chat) => Full {
-                about: long(Some(&chat.about)),
+                about: long(Some(&chat.about), SHOWN_MESSAGE_MAX),
                 members: chat
                     .participants_count
                     .and_then(|n| u32::try_from(n).ok())
@@ -1094,8 +1149,20 @@ impl Sync {
     }
 
     /// Не вийшло, а UI чекає на відповідь саме про це.
-    pub(super) fn duty_failed(&mut self, work: &DutyWork) {
+    pub(super) fn duty_failed(&mut self, work: &DutyWork, why: ChatRefusal) {
         let told = match work {
+            DutyWork::React { chat, id, marks } => DutyTold::Reacted {
+                chat: *chat,
+                id: *id,
+                marks: marks.clone(),
+            },
+            DutyWork::NewPoll(_) | DutyWork::SendLater(_) => match work.posting() {
+                Some(number) => DutyTold::Posted {
+                    number,
+                    why: Some(why),
+                },
+                None => return,
+            },
             DutyWork::Later(chat) => DutyTold::Later {
                 chat: *chat,
                 messages: None,
@@ -1104,10 +1171,14 @@ impl Sync {
                 chat: *chat,
                 full: None,
             },
-            DutyWork::Bots => DutyTold::Bots(None),
+            DutyWork::Bots => DutyTold::Bots {
+                bots: None,
+                peers: Vec::new(),
+            },
             DutyWork::FindBot(_) => DutyTold::FoundBot {
                 bot: 0,
                 business: false,
+                peers: Vec::new(),
             },
             DutyWork::Resolve(number, _) => DutyTold::Resolved {
                 number: *number,

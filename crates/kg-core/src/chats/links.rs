@@ -45,6 +45,8 @@ pub(super) enum Target {
 /// Адреса, розрізана на частини.
 struct Parts<'a> {
     scheme: &'a str,
+    /// Перед хостом є ім'я: «paypal.com@evil.example».
+    named: bool,
     host: String,
     path: &'a str,
     query: &'a str,
@@ -58,9 +60,17 @@ fn scheme(url: &str) -> Option<(&str, &str)> {
         .then_some((scheme, rest))
 }
 
+/// Невидимі знаки напрямку: з ними адреса на екрані читається не так, як її зрозуміє браузер.
+const fn turns(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// `None` — браузер зрозумів би цю адресу не так, як ми, тож і довіряти хосту не можна.
 fn parts(url: &str) -> Option<Parts<'_>> {
-    let odd = |c: char| c.is_control() || c.is_whitespace() || c == '\\';
+    let odd = |c: char| c.is_control() || c.is_whitespace() || c == '\\' || turns(c);
     if url.is_empty() || url.len() > URL_MAX || url.contains(odd) {
         return None;
     }
@@ -70,6 +80,7 @@ fn parts(url: &str) -> Option<Parts<'_>> {
     let rest = rest.split('#').next().unwrap_or_default();
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     // «t.me@evil.example» веде на evil.example.
+    let named = authority.contains('@');
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
@@ -77,6 +88,7 @@ fn parts(url: &str) -> Option<Parts<'_>> {
     let host = host.trim_end_matches('.').to_lowercase();
     (!host.is_empty()).then_some(Parts {
         scheme,
+        named,
         host,
         path,
         query,
@@ -101,10 +113,13 @@ pub(super) fn is_own(url: &str) -> bool {
 }
 
 /// Чи можна відкрити видиму в тексті адресу, не показуючи її ще раз. Хост не з латинських літер
-/// буває схожим на чужий, тож про нього питаємо завжди.
+/// буває схожим на чужий, а з іменем перед ним людина прочитає за хост саме ім'я: про такі питаємо
+/// завжди (`AUDIT.md` S130).
 pub(super) fn is_plain(url: &str) -> bool {
     parts(url).is_some_and(|parts| {
-        parts.host.is_ascii() && !parts.host.split('.').any(|part| part.starts_with("xn--"))
+        !parts.named
+            && parts.host.is_ascii()
+            && !parts.host.split('.').any(|part| part.starts_with("xn--"))
     })
 }
 
@@ -305,6 +320,26 @@ mod tests {
             topic,
             post,
             start: start.into(),
+        }
+    }
+
+    #[test]
+    fn an_address_that_only_looks_right_is_never_plain() {
+        for url in ["https://example.org/a?b=c", "http://example.org:80/"] {
+            assert!(is_plain(url), "{url}");
+        }
+        for url in [
+            "https://www.paypal.com@evil.example/login",
+            "https://a:b@evil.example/",
+            "https://ex\u{430}mple.org/",
+            "https://xn--exmple-4nf.org/",
+        ] {
+            assert!(!is_plain(url), "{url}");
+        }
+        // Знак напрямку показав би адресу навпаки: такої не відкриваємо зовсім.
+        for turn in ['\u{202E}', '\u{2066}', '\u{200F}', '\u{061C}'] {
+            let url = format!("https://evil.example/{turn}gro.elpmaxe");
+            assert_eq!(target(&url), Target::Bad, "{turn:?}");
         }
     }
 

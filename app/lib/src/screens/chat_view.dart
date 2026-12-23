@@ -148,10 +148,9 @@ class _ChatViewState extends State<ChatView> {
     if (!identical(refusal, _refusal)) {
       _refusal = refusal;
       _flood.start(refusal?.wait ?? Duration.zero);
-      _settleDelayed(refused: refusal != null);
       _restoreEdit(refusal?.edit ?? 0);
     }
-    _settleDelayed(refused: false);
+    _settleDelayed();
     _onCover();
     if (!_fits(_question)) {
       // Співрозмовник прийняв чи закрив чат, поки людина думала: питання вже не про те.
@@ -442,12 +441,15 @@ class _ChatViewState extends State<ChatView> {
 
   void _askDelay() => _chat.openSheet(const DelaySheet());
 
-  /// Відкладене, про яке сервер ще не сказав свого.
-  (Marked, int)? _delayed;
+  /// Відкладене, про яке сервер ще не сказав свого, — за номером прохання.
+  final Map<int, (Marked, int)> _delayed = <int, (Marked, int)>{};
+
+  /// Відкладене, якого сервер не взяв: у поле — щойно воно вільне.
+  final List<(Marked, int)> _returned = <(Marked, int)>[];
 
   void _delay(int? date) {
     final (Marked, int) what = (_text.value, _replyId);
-    final bool taken = _chat.duties.sendLater(
+    final int? number = _chat.duties.sendLater(
       Draft(
         chat: _chat.chat,
         topic: _chat.topic,
@@ -457,39 +459,38 @@ class _ChatViewState extends State<ChatView> {
       ),
       date: date,
     );
-    if (!taken) {
+    if (number == null) {
       _chat.duties.close();
       _tooLong();
       return;
     }
-    _delayed = what;
+    _delayed[number] = what;
     _text.text = '';
     _setReply(null);
     // Там видно, що воно справді чекає, — або чому ні.
     _chat.openSheet(const LaterSheet());
   }
 
-  /// Відкладене, якого сервер не взяв, вертається в поле.
-  void _settleDelayed({required bool refused}) {
-    final (Marked, int)? delayed = _delayed;
-    if (delayed == null) {
+  /// Відкладене, якого сервер не взяв, вертається в поле. Чия відмова, каже номер: інша відмова в
+  /// цьому ж чаті його не стосується (AUDIT.md U120).
+  void _settleDelayed() {
+    if (_chat.duties.posted case PostAnswered(
+      :final int number,
+      :final ChatRefusal? reason,
+    )) {
+      final (Marked, int)? what = _delayed.remove(number);
+      if (what != null && reason != null) {
+        _returned.add(what);
+      }
+    }
+    if (_returned.isEmpty || _text.text.isNotEmpty || _editing != null) {
       return;
     }
-    final (Marked text, int reply) = delayed;
-    if (refused) {
-      _delayed = null;
-      if (_text.text.isEmpty && _editing == null) {
-        _text.value = text;
-        _reply = _chat.window[reply];
-        _draftReply = _reply == null ? reply : 0;
-        _keepDraft();
-      }
-    } else if (_chat.duties.later?.messages.any(
-          (Message message) => message.text == text.text.trim(),
-        ) ??
-        false) {
-      _delayed = null;
-    }
+    final (Marked text, int reply) = _returned.removeAt(0);
+    _text.value = text;
+    _reply = _chat.window[reply];
+    _draftReply = _reply == null ? reply : 0;
+    _keepDraft();
   }
 
   void _stopEditing() {

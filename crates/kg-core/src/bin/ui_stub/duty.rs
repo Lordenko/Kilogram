@@ -50,6 +50,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
             let (flags, correct) = (w.number(), w.number());
             text = w.0.replace('|', "\n");
             DutyAsk::Poll(PollAsk::New(NewPoll {
+                number: 1,
                 chat,
                 topic,
                 flags,
@@ -63,6 +64,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
             let (chat, topic, date) = (w.number(), w.number(), w.number());
             marks = bold(w.0);
             DutyAsk::Later(LaterAsk::Send {
+                number: 2,
                 chat,
                 topic,
                 reply: 0,
@@ -229,8 +231,8 @@ fn bots(told: &mut impl Write, list: &BotList) -> io::Result<()> {
         )?;
     }
     if let Some(found) = &list.found {
-        let (bot, business) = (found.bot, found.business);
-        writeln!(told, "found-bot {bot} {business} {}", found.name)?;
+        let (bot, business, trust) = (found.bot, found.business, found.trust);
+        writeln!(told, "found-bot {bot} {business} {trust:?} {}", found.name)?;
     }
     writeln!(told, "bots {} {}", list.bots.len(), list.loading)
 }
@@ -249,6 +251,7 @@ pub fn tell(told: &mut impl Write, news: &DutyNews) -> io::Result<()> {
             let (chat, count) = (list.chat, list.messages.len());
             writeln!(told, "later {chat} {} {count}", list.loading)
         }
+        DutyNews::Posted(posted) => writeln!(told, "posted {} {:?}", posted.number, posted.why),
         DutyNews::Ads(list) => {
             list.ads.iter().try_for_each(|one| ad(told, one))?;
             let (chat, place, count) = (list.chat, list.place, list.ads.len());

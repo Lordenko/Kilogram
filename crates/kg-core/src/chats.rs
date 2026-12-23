@@ -11,8 +11,8 @@
 use kg_crypto::OsEntropy;
 use kg_ipc::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, ChatView, Content, Delivery,
-    FileTrouble, History, LinkInfo, Mark, Media, MediaKind, Message, Once, Origin, Part, Reply,
-    ToUi, cover, pack, unpack,
+    DutyNews, FileTrouble, History, LinkInfo, Mark, Media, MediaKind, Message, Once, Origin, Part,
+    Posted, Reply, ToUi, cover, pack, unpack,
 };
 use kg_secmem::Arena;
 use kg_store::chats::{
@@ -150,7 +150,7 @@ pub(crate) enum Cargo {
 
 impl Ask {
     /// Про який чат, якщо UI чекає на відповідь саме про нього.
-    pub(crate) const fn chat(&self) -> Option<i64> {
+    pub(crate) fn chat(&self) -> Option<i64> {
         match self {
             Self::List { .. } | Self::Close | Self::Opened { .. } | Self::Heard { .. } => None,
             Self::Post { envelope, .. } => Some(envelope.chat),
@@ -174,6 +174,14 @@ impl Ask {
         match self {
             Self::Edit { id, .. } => *id,
             _ => 0,
+        }
+    }
+
+    /// Під яким номером UI чекає, чи взяв це сервер.
+    pub(crate) fn posting(&self) -> Option<u32> {
+        match self {
+            Self::Duty(errand) => errand.posting(),
+            _ => None,
         }
     }
 }
@@ -209,6 +217,19 @@ impl Answer {
     /// База не змогла.
     pub(crate) fn failed(chat: i64, edit: i64) -> Self {
         Self::refuse(chat, ChatRefusal::Failed).about(edit)
+    }
+
+    /// Додає відповідь на те, що UI просив надіслати під номером `posting`: набране лишилось у нього.
+    pub(crate) fn about_post(mut self, posting: Option<u32>) -> Self {
+        if let Some(number) = posting {
+            let why = self.tell.iter().find_map(|told| match told {
+                ToUi::ChatRefused { why, .. } => Some(*why),
+                _ => None,
+            });
+            self.tell
+                .push(ToUi::Duty(DutyNews::Posted(Posted { number, why })));
+        }
+        self
     }
 
     fn refuse(chat: i64, why: ChatRefusal) -> Self {
@@ -1420,7 +1441,7 @@ fn tell_history(answer: &mut Answer, view: &View, mut history: History, queued: 
     let mut size = lens.fold(0, usize::saturating_add);
     let (mut rest, mut full) = (Vec::new(), false);
     for message in queued.iter().map(|m| view.message(m)) {
-        full = full || !fits(&message, &mut size, FRAME);
+        full = full || !fits(message.wire_len(), &mut size, FRAME);
         if full {
             rest.push(message);
         } else {
@@ -1632,7 +1653,7 @@ impl View {
         let mut size = 0;
         let newest_first = older.messages.iter().rev().map(|m| self.message(m));
         let mut messages: Vec<_> = newest_first
-            .take_while(|m| fits(m, &mut size, limit))
+            .take_while(|m| fits(m.wire_len(), &mut size, limit))
             .collect();
         messages.reverse();
         let whole = messages.len() == older.messages.len();
@@ -1643,7 +1664,9 @@ impl View {
     fn after(&self, newer: &Stretch, limit: usize) -> (Vec<Message>, bool) {
         let mut size = 0;
         let messages = newer.messages.iter().map(|m| self.message(m));
-        let messages: Vec<_> = messages.take_while(|m| fits(m, &mut size, limit)).collect();
+        let messages: Vec<_> = messages
+            .take_while(|m| fits(m.wire_len(), &mut size, limit))
+            .collect();
         let whole = messages.len() == newer.messages.len();
         (messages, newer.done && whole)
     }
@@ -1808,8 +1831,8 @@ fn media(file: &Attached, protected: bool, flags: u32) -> Option<Media> {
 }
 
 /// Рахує кадр; `false` — далі не влазить. Одне повідомлення влазить завжди.
-fn fits(message: &Message, size: &mut usize, limit: usize) -> bool {
-    *size = size.saturating_add(message.wire_len());
+fn fits(len: usize, size: &mut usize, limit: usize) -> bool {
+    *size = size.saturating_add(len);
     *size <= limit
 }
 

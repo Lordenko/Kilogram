@@ -11,7 +11,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'talk.dart';
 
 // These functions are ignored because they are not marked as `pub`: `about_ad`, `about`, `duty`, `gather`, `later`, `poll`, `reach_bits`, `react`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Чим можна відреагувати на повідомлення. Відповідь — `duty.choice`.
 void askReactions({required PlatformInt64 chat, required PlatformInt64 id}) =>
@@ -58,6 +58,7 @@ void watchLater({required PlatformInt64 chat}) =>
 /// Відкласти повідомлення до `date`; [`kg_ipc::WHEN_ONLINE`] — доки людина не з'явиться в мережі. `false`
 /// — текст задовгий.
 bool sendLater({
+  required int number,
   required PlatformInt64 chat,
   required int topic,
   required PlatformInt64 reply,
@@ -65,6 +66,7 @@ bool sendLater({
   required String text,
   required List<MarkInfo> marks,
 }) => RustLib.instance.api.crateApiDutySendLater(
+  number: number,
   chat: chat,
   topic: topic,
   reply: reply,
@@ -221,6 +223,9 @@ class AdInfo {
   /// Знайдений чат; 0 — це не пошук.
   final PlatformInt64 chat;
 
+  /// Позначка Telegram.
+  final TrustKind trust;
+
   const AdInfo({
     required this.ad,
     required this.recommended,
@@ -233,6 +238,7 @@ class AdInfo {
     required this.more,
     required this.color,
     required this.chat,
+    required this.trust,
   });
 
   @override
@@ -247,7 +253,8 @@ class AdInfo {
       sponsor.hashCode ^
       more.hashCode ^
       color.hashCode ^
-      chat.hashCode;
+      chat.hashCode ^
+      trust.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -264,7 +271,8 @@ class AdInfo {
           sponsor == other.sponsor &&
           more == other.more &&
           color == other.color &&
-          chat == other.chat;
+          chat == other.chat &&
+          trust == other.trust;
 }
 
 /// Те саме, що `kg_ipc::AdList`.
@@ -568,6 +576,9 @@ class BusinessBotInfo {
   /// Його ім'я.
   final String name;
 
+  /// Позначка Telegram.
+  final TrustKind trust;
+
   /// Що йому можна.
   final List<BotRight> rights;
 
@@ -579,6 +590,9 @@ class BusinessBotInfo {
 
   /// Вилучені.
   final List<NamedChatInfo> except;
+
+  /// Названо всіх: урізаний перелік зберігати не можна.
+  final bool whole;
 
   /// Коли підключено; 0 — невідомо.
   final int date;
@@ -592,10 +606,12 @@ class BusinessBotInfo {
   const BusinessBotInfo({
     required this.bot,
     required this.name,
+    required this.trust,
     required this.rights,
     required this.reach,
     required this.chosen,
     required this.except,
+    required this.whole,
     required this.date,
     required this.device,
     required this.location,
@@ -605,10 +621,12 @@ class BusinessBotInfo {
   int get hashCode =>
       bot.hashCode ^
       name.hashCode ^
+      trust.hashCode ^
       rights.hashCode ^
       reach.hashCode ^
       chosen.hashCode ^
       except.hashCode ^
+      whole.hashCode ^
       date.hashCode ^
       device.hashCode ^
       location.hashCode;
@@ -620,10 +638,12 @@ class BusinessBotInfo {
           runtimeType == other.runtimeType &&
           bot == other.bot &&
           name == other.name &&
+          trust == other.trust &&
           rights == other.rights &&
           reach == other.reach &&
           chosen == other.chosen &&
           except == other.except &&
+          whole == other.whole &&
           date == other.date &&
           device == other.device &&
           location == other.location;
@@ -730,6 +750,9 @@ class DutyInfo {
   /// Відкладені повідомлення.
   final LaterListInfo? later;
 
+  /// Відповідь на нове відкладене чи опитування.
+  final PostedInfo? posted;
+
   /// Реклама.
   final AdListInfo? ads;
 
@@ -751,6 +774,7 @@ class DutyInfo {
   const DutyInfo({
     this.choice,
     this.later,
+    this.posted,
     this.ads,
     this.report,
     this.card,
@@ -763,6 +787,7 @@ class DutyInfo {
   int get hashCode =>
       choice.hashCode ^
       later.hashCode ^
+      posted.hashCode ^
       ads.hashCode ^
       report.hashCode ^
       card.hashCode ^
@@ -777,6 +802,7 @@ class DutyInfo {
           runtimeType == other.runtimeType &&
           choice == other.choice &&
           later == other.later &&
+          posted == other.posted &&
           ads == other.ads &&
           report == other.report &&
           card == other.card &&
@@ -793,17 +819,22 @@ class FoundBotInfo {
   /// Ім'я.
   final String name;
 
+  /// Позначка Telegram.
+  final TrustKind trust;
+
   /// Його можна підключити.
   final bool business;
 
   const FoundBotInfo({
     required this.bot,
     required this.name,
+    required this.trust,
     required this.business,
   });
 
   @override
-  int get hashCode => bot.hashCode ^ name.hashCode ^ business.hashCode;
+  int get hashCode =>
+      bot.hashCode ^ name.hashCode ^ trust.hashCode ^ business.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -812,6 +843,7 @@ class FoundBotInfo {
           runtimeType == other.runtimeType &&
           bot == other.bot &&
           name == other.name &&
+          trust == other.trust &&
           business == other.business;
 }
 
@@ -1061,6 +1093,9 @@ class NamedChatInfo {
 
 /// Нове опитування.
 class NewPollInfo {
+  /// Номер, з яким прийде [`PostedInfo`].
+  final int number;
+
   /// Куди.
   final PlatformInt64 chat;
 
@@ -1086,6 +1121,7 @@ class NewPollInfo {
   final String solution;
 
   const NewPollInfo({
+    required this.number,
     required this.chat,
     required this.topic,
     required this.question,
@@ -1098,6 +1134,7 @@ class NewPollInfo {
 
   @override
   int get hashCode =>
+      number.hashCode ^
       chat.hashCode ^
       topic.hashCode ^
       question.hashCode ^
@@ -1112,6 +1149,7 @@ class NewPollInfo {
       identical(this, other) ||
       other is NewPollInfo &&
           runtimeType == other.runtimeType &&
+          number == other.number &&
           chat == other.chat &&
           topic == other.topic &&
           question == other.question &&
@@ -1231,6 +1269,28 @@ class PollInfo {
           total == other.total &&
           solution == other.solution &&
           answers == other.answers;
+}
+
+/// Те саме, що `kg_ipc::Posted`: чи взяв сервер відкладене чи опитування.
+class PostedInfo {
+  /// Номер, з яким його надсилали.
+  final int number;
+
+  /// Чому не взяв; `None` — узяв.
+  final ChatRefusedWhy? why;
+
+  const PostedInfo({required this.number, this.why});
+
+  @override
+  int get hashCode => number.hashCode ^ why.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PostedInfo &&
+          runtimeType == other.runtimeType &&
+          number == other.number &&
+          why == other.why;
 }
 
 /// Те саме, що `kg_ipc::ReactionChoice`.

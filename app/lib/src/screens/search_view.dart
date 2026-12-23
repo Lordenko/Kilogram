@@ -223,6 +223,7 @@ class _SearchViewState extends State<SearchView> {
               chat: ad.chat,
               kind: ad.chat > 0 ? ChatKind.bot : ChatKind.channel,
               title: ad.title,
+              more: ChatRowMore(trust: ad.trust),
             ),
             about: <String>[
               adLabel(l10n, ad),

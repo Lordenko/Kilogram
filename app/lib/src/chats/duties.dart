@@ -70,6 +70,12 @@ class Duties extends ChangeNotifier {
   MessageFacts? facts;
   LaterChanged? later;
 
+  /// Що сервер сказав про останнє відкладене чи опитування.
+  PostAnswered? posted;
+
+  /// Номер на все вікно: відповідь на прохання з попереднього чату не мусить збігтися з цим.
+  static int _number = 0;
+
   /// Посилання привело до бота, якому є що передати: параметр іде лише з кнопкою «Почати».
   bool starts = false;
 
@@ -98,6 +104,8 @@ class Duties extends ChangeNotifier {
       case LaterChanged(:final int chat)
           when chat == this.chat && sheet is LaterSheet:
         later = news;
+      case PostAnswered():
+        posted = news;
       default:
         return false;
     }
@@ -153,11 +161,13 @@ class Duties extends ChangeNotifier {
 
   void closePoll(int id) => _core.closePoll(chat, id);
 
-  bool createPoll(NewPoll poll) => _core.createPoll(poll);
+  /// Номер, з яким прийде [posted]; `null` — ядро й не взялось: текст задовгий.
+  int? createPoll(NewPoll poll) =>
+      _core.createPoll(++_number, poll) ? _number : null;
 
-  /// `null` — щойно людина з'явиться в мережі.
-  bool sendLater(Draft message, {required int? date}) =>
-      _core.sendLater(message, date: date);
+  /// Так само; без [date] — щойно людина з'явиться в мережі.
+  int? sendLater(Draft message, {required int? date}) =>
+      _core.sendLater(++_number, message, date: date) ? _number : null;
 
   void moveLater(int id, int date) => _core.moveLater(chat, id, date);
 

@@ -416,6 +416,8 @@ impl Daemon {
         }
         if shown {
             self.end_dialog();
+            // Браузер відповів би вже наступному акаунту.
+            self.close_opener();
             self.miss_design()?;
         }
         self.leave();

@@ -2,15 +2,16 @@
 //!
 //! Чого UI не називає сам: адреси посилань, рекламу й варіанти відповідей. Він каже лише «друга
 //! мітка цього повідомлення» чи «третя відповідь», а решту ядро бере з бази: UI-процес мережі не
-//! має, і довільна адреса в браузері була б їй заміною (інваріант 17).
+//! має, і довільна адреса в браузері була б їй заміною (інваріант 17). Попросити відкрити котресь
+//! із надісланих людині посилань зламаний UI може й сам: цього звідси не видно.
 
 use crate::chats::{
-    ChatKind, LINE_MAX, MESSAGE_MAX, Message, SHOWN_MESSAGE_MAX, many, put_count, read_messages,
-    write_messages,
+    ChatKind, ChatRefusal, LINE_MAX, MESSAGE_MAX, Message, SHOWN_MESSAGE_MAX, many, put_count,
+    read_messages, write_messages,
 };
 use crate::extra::{ANSWERS_MAX, POLL_TEXT_MAX, ReactionMark, SOLUTION_MAX, poll_bits};
 use crate::frame::MAX_BODY;
-use crate::marks::{MARKS_BYTES_MAX, Mark, URL_MAX, put_marks, read_marks, unpack};
+use crate::marks::{MARKS_BYTES_MAX, Mark, URL_MAX, marks_len, put_marks, read_marks, unpack};
 use crate::talk::Numbers;
 use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
 
@@ -18,6 +19,8 @@ use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
 pub const CHOICE_MAX: usize = 200;
 /// Скільки людей назвати боту прямо — і дозволених, і вилучених.
 pub const BOT_CHATS_MAX: usize = 100;
+/// Що реклама каже про рекламодавця, байтів.
+pub const SPONSOR_MAX: usize = 2048;
 /// Дата «коли людина буде в мережі»: так її називає сервер.
 pub const WHEN_ONLINE: i32 = 0x7fff_fffe;
 
@@ -114,6 +117,8 @@ pub enum ReactAct<'a> {
 /// Нове опитування.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct NewPoll<'a> {
+    /// Номер, який вигадав UI: з ним прийде [`DutyNews::Posted`].
+    pub number: u32,
     /// Куди.
     pub chat: i64,
     /// Тема; 0 — без теми.
@@ -158,6 +163,8 @@ pub enum LaterAsk<'a> {
     Watch(i64),
     /// Відкласти нове.
     Send {
+        /// Номер, який вигадав UI: з ним прийде [`DutyNews::Posted`].
+        number: u32,
         /// Куди.
         chat: i64,
         /// Тема; 0 — без теми.
@@ -350,6 +357,16 @@ pub struct LaterList {
     pub messages: Vec<Message>,
 }
 
+/// Що сервер сказав про відкладене чи опитування: набране досі в UI, і вернути його в поле може лише
+/// він.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Posted {
+    /// Номер із прохання.
+    pub number: u32,
+    /// Чому не взяв; `None` — узяв.
+    pub why: Option<ChatRefusal>,
+}
+
 /// Де показувати рекламу.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdPlace {
@@ -388,6 +405,8 @@ pub struct AdInfo {
     pub color: i32,
     /// Знайдений чат; 0 — це не пошук.
     pub chat: i64,
+    /// Що про нього каже Telegram.
+    pub trust: Trust,
 }
 
 /// Реклама чату чи пошуку.
@@ -568,6 +587,8 @@ pub struct BotInfo {
     pub bot: i64,
     /// Його ім'я.
     pub name: String,
+    /// Що про нього каже Telegram.
+    pub trust: Trust,
     /// [`bot_rights`].
     pub rights: u32,
     /// [`bot_chats`].
@@ -576,6 +597,8 @@ pub struct BotInfo {
     pub chosen: Vec<Named>,
     /// Вилучені.
     pub except: Vec<Named>,
+    /// Названо всіх. Урізаний перелік зберігати не можна: кого в ньому немає, того бот побачив би.
+    pub whole: bool,
     /// Коли підключено; 0 — невідомо.
     pub date: i32,
     /// З якого пристрою.
@@ -591,6 +614,8 @@ pub struct FoundBot {
     pub bot: i64,
     /// Ім'я.
     pub name: String,
+    /// Що про нього каже Telegram.
+    pub trust: Trust,
     /// Його можна підключити.
     pub business: bool,
 }
@@ -656,6 +681,8 @@ pub enum DutyNews {
     Choice(ReactionChoice),
     /// Відкладене.
     Later(LaterList),
+    /// Відповідь на нове відкладене чи опитування.
+    Posted(Posted),
     /// Реклама.
     Ads(AdList),
     /// Хід скарги на неї.
@@ -713,6 +740,7 @@ impl<'a> PollAsk<'a> {
             },
             2 => {
                 let poll = NewPoll {
+                    number: r.u32()?,
                     chat: r.i64()?,
                     topic: r.i32()?,
                     flags: r.u32()?,
@@ -749,6 +777,7 @@ impl<'a> PollAsk<'a> {
                     return Err(WireError::Value);
                 }
                 body.push(2);
+                body.extend(poll.number.to_le_bytes());
                 put_later(body, poll.chat, poll.topic);
                 body.extend(poll.flags.to_le_bytes());
                 body.push(poll.correct);
@@ -765,12 +794,13 @@ impl<'a> LaterAsk<'a> {
         Ok(match r.u8()? {
             0 => Self::Watch(r.i64()?),
             1 => {
-                let (chat, topic) = (r.i64()?, r.i32()?);
+                let (number, chat, topic) = (r.u32()?, r.i64()?, r.i32()?);
                 let (reply, date) = (r.i64()?, r.i32()?);
                 let marks = r.part(MARKS_BYTES_MAX)?;
                 let text = r.text()?;
                 unpack(text, marks)?;
                 Self::Send {
+                    number,
                     chat,
                     topic,
                     reply,
@@ -803,6 +833,7 @@ impl<'a> LaterAsk<'a> {
                 body.extend(chat.to_le_bytes());
             }
             Self::Send {
+                number,
                 chat,
                 topic,
                 reply,
@@ -812,6 +843,7 @@ impl<'a> LaterAsk<'a> {
             } => {
                 unpack(text, marks)?;
                 body.push(1);
+                body.extend(number.to_le_bytes());
                 put_later(body, chat, topic);
                 body.extend(reply.to_le_bytes());
                 body.extend(date.to_le_bytes());
@@ -989,8 +1021,8 @@ impl<'a> DutyAsk<'a> {
     pub(crate) const fn limit(kind: u16) -> Option<usize> {
         match kind {
             REACT => Some(16 + 2 + 1 + LINE_MAX),
-            POLL => Some(1 + 17 + 2 + SOLUTION_MAX + POLL_MAX),
-            LATER => Some(1 + 24 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
+            POLL => Some(1 + 21 + 2 + SOLUTION_MAX + POLL_MAX),
+            LATER => Some(1 + 28 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
             AD => Some(7),
             ABOUT => Some(1 + 18 + 8 * BOT_CHATS_MAX),
             LINK => Some(20),
@@ -1099,6 +1131,23 @@ pub(crate) fn write_trust(body: &mut Vec<u8>, trust: Trust) -> Result<(), WireEr
 }
 
 impl AdInfo {
+    /// Скільки байтів займе в кадрі: ядро складає список, доки влазить.
+    #[must_use]
+    pub fn wire_len(&self) -> usize {
+        let texts = [
+            &self.title,
+            &self.text,
+            &self.button,
+            &self.sponsor,
+            &self.more,
+        ];
+        let base = marks_len(&self.marks).saturating_add(64);
+        texts
+            .map(String::len)
+            .into_iter()
+            .fold(base, usize::saturating_add)
+    }
+
     fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         let (ad, recommended, can_report) = (r.u32()?, r.bool()?, r.bool()?);
         let title = r.string(LINE_MAX)?;
@@ -1112,10 +1161,11 @@ impl AdInfo {
             text,
             marks,
             button: r.string(LINE_MAX)?,
-            sponsor: r.string(SHOWN_MESSAGE_MAX)?,
-            more: r.string(SHOWN_MESSAGE_MAX)?,
+            sponsor: r.string(SPONSOR_MAX)?,
+            more: r.string(SPONSOR_MAX)?,
             color: r.i32()?,
             chat: r.i64()?,
+            trust: read_trust(r)?,
         })
     }
 
@@ -1126,11 +1176,11 @@ impl AdInfo {
         put_text(body, &self.text, SHOWN_MESSAGE_MAX)?;
         put_marks(body, &self.text, &self.marks)?;
         put_text(body, &self.button, LINE_MAX)?;
-        put_text(body, &self.sponsor, SHOWN_MESSAGE_MAX)?;
-        put_text(body, &self.more, SHOWN_MESSAGE_MAX)?;
+        put_text(body, &self.sponsor, SPONSOR_MAX)?;
+        put_text(body, &self.more, SPONSOR_MAX)?;
         body.extend(self.color.to_le_bytes());
         body.extend(self.chat.to_le_bytes());
-        Ok(())
+        write_trust(body, self.trust)
     }
 }
 
@@ -1279,10 +1329,12 @@ impl BotInfo {
         let bot = Self {
             bot: r.i64()?,
             name: r.string(LINE_MAX)?,
+            trust: read_trust(r)?,
             rights: r.u32()?,
             who: r.u32()?,
             chosen: read_named(r)?,
             except: read_named(r)?,
+            whole: r.bool()?,
             date: r.i32()?,
             device: r.string(LINE_MAX)?,
             location: r.string(LINE_MAX)?,
@@ -1299,10 +1351,12 @@ impl BotInfo {
         }
         body.extend(self.bot.to_le_bytes());
         put_text(body, &self.name, LINE_MAX)?;
+        write_trust(body, self.trust)?;
         body.extend(self.rights.to_le_bytes());
         body.extend(self.who.to_le_bytes());
         write_named(body, &self.chosen)?;
         write_named(body, &self.except)?;
+        body.push(self.whole.into());
         body.extend(self.date.to_le_bytes());
         put_text(body, &self.device, LINE_MAX)?;
         put_text(body, &self.location, LINE_MAX)
@@ -1313,7 +1367,7 @@ impl DutyNews {
     pub(crate) const fn kind(&self) -> u16 {
         match self {
             Self::Choice(_) => CHOICE,
-            Self::Later(_) => LATER_LIST,
+            Self::Later(_) | Self::Posted(_) => LATER_LIST,
             Self::Ads(_) | Self::Report(_) => ADS,
             Self::Card(_) => CARD,
             Self::Facts(_) => FACTS,
@@ -1347,11 +1401,22 @@ impl DutyNews {
                 }
                 Self::Choice(choice)
             }
-            LATER_LIST => Self::Later(LaterList {
-                chat: r.i64()?,
-                loading: r.bool()?,
-                messages: read_messages(r)?,
-            }),
+            LATER_LIST => match r.u8()? {
+                0 => Self::Later(LaterList {
+                    chat: r.i64()?,
+                    loading: r.bool()?,
+                    messages: read_messages(r)?,
+                }),
+                1 => Self::Posted(Posted {
+                    number: r.u32()?,
+                    why: if r.bool()? {
+                        Some(ChatRefusal::read(r)?)
+                    } else {
+                        None
+                    },
+                }),
+                _ => return Err(WireError::Value),
+            },
             ADS => match r.u8()? {
                 0 => Self::Ads(AdList::read(r)?),
                 1 => Self::Report(AdReport {
@@ -1371,6 +1436,7 @@ impl DutyNews {
                     Some(FoundBot {
                         bot: r.i64()?,
                         name: r.string(LINE_MAX)?,
+                        trust: read_trust(r)?,
                         business: r.bool()?,
                     })
                 } else {
@@ -1401,9 +1467,16 @@ impl DutyNews {
                 choice.marks.iter().try_for_each(|mark| mark.write(body))
             }
             Self::Later(list) => {
+                body.push(0);
                 body.extend(list.chat.to_le_bytes());
                 body.push(list.loading.into());
                 write_messages(body, &list.messages)
+            }
+            Self::Posted(posted) => {
+                body.push(1);
+                body.extend(posted.number.to_le_bytes());
+                body.push(posted.why.is_some().into());
+                posted.why.map_or(Ok(()), |why| why.write(body))
             }
             Self::Ads(list) => {
                 body.push(0);
@@ -1428,6 +1501,7 @@ impl DutyNews {
                 if let Some(found) = &list.found {
                     body.extend(found.bot.to_le_bytes());
                     put_text(body, &found.name, LINE_MAX)?;
+                    write_trust(body, found.trust)?;
                     body.push(found.business.into());
                 }
                 Ok(())
@@ -1494,6 +1568,7 @@ pub(crate) mod samples {
             },
             PollAsk::Close { chat: -5, id: 6 },
             PollAsk::New(NewPoll {
+                number: 4,
                 chat: -5,
                 topic: 6,
                 flags: poll_bits::QUIZ,
@@ -1505,6 +1580,7 @@ pub(crate) mod samples {
         let later = [
             LaterAsk::Watch(-5),
             LaterAsk::Send {
+                number: 4,
                 chat: -5,
                 topic: 6,
                 reply: 7,
@@ -1595,6 +1671,7 @@ pub(crate) mod samples {
                     more: "І що".into(),
                     color: -1,
                     chat: 9,
+                    trust: Trust::Fake,
                 }],
             })
         };
@@ -1628,6 +1705,14 @@ pub(crate) mod samples {
                 loading: true,
                 messages: messages(),
             }),
+            DutyNews::Posted(Posted {
+                number: 4,
+                why: None,
+            }),
+            DutyNews::Posted(Posted {
+                number: 5,
+                why: Some(ChatRefusal::TooLong),
+            }),
             DutyNews::Facts(FactsInfo {
                 chat: -5,
                 id: 6,
@@ -1650,10 +1735,12 @@ pub(crate) mod samples {
                 bots: vec![BotInfo {
                     bot: 5,
                     name: "Бот".into(),
+                    trust: Trust::Verified,
                     rights: bot_rights::REPLY | bot_rights::STORIES,
                     who: bot_chats::NEW,
                     chosen: vec![named(6)],
                     except: vec![named(7), named(8)],
+                    whole: false,
                     date: 9,
                     device: "Телефон".into(),
                     location: "Київ".into(),
@@ -1661,6 +1748,7 @@ pub(crate) mod samples {
                 found: Some(FoundBot {
                     bot: 10,
                     name: "Інший".into(),
+                    trust: Trust::Scam,
                     business: true,
                 }),
             }),
@@ -1679,6 +1767,7 @@ mod tests {
 
     fn poll(flags: u32, correct: u8, solution: &'static str, text: &'static str) -> bool {
         is_poll(&NewPoll {
+            number: 1,
             chat: 1,
             topic: 0,
             flags,
@@ -1700,6 +1789,19 @@ mod tests {
         assert!(!poll(poll_bits::QUIZ, 2, "бо", "Що?\nа\nб"));
         // Решту властивостей каже лише сервер.
         assert!(!poll(poll_bits::CLOSED, 0, "", "Що?\nа\nб"));
+    }
+
+    #[test]
+    fn an_ad_is_never_longer_than_it_says() {
+        let ads = samples::news().into_iter().filter_map(|news| match news {
+            DutyNews::Ads(list) => Some(list.ads),
+            _ => None,
+        });
+        for ad in ads.flatten() {
+            let mut body = Vec::new();
+            ad.write(&mut body).unwrap();
+            assert!(ad.wire_len() >= body.len());
+        }
     }
 
     #[test]

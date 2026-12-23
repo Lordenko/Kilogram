@@ -36,6 +36,7 @@ rust.AdInfo _ad({bool recommended = false}) => rust.AdInfo(
   more: 'more',
   color: 5,
   chat: 9,
+  trust: rust.TrustKind.scam,
 );
 
 rust.ChatCardInfo _card(rust.GuardKind guard, {rust.BotBarInfo? bot}) =>
@@ -283,6 +284,7 @@ void main() {
             const rust.BusinessBotInfo(
               bot: 1,
               name: 'name',
+              trust: rust.TrustKind.verified,
               rights: rust.BotRight.values,
               reach: rust.BotReach(
                 existing: true,
@@ -297,12 +299,18 @@ void main() {
               except: <rust.NamedChatInfo>[
                 rust.NamedChatInfo(chat: 3, title: 'three'),
               ],
+              whole: false,
               date: 4,
               device: 'device',
               location: 'location',
             ),
           ],
-          found: const rust.FoundBotInfo(bot: 5, name: 'found', business: true),
+          found: const rust.FoundBotInfo(
+            bot: 5,
+            name: 'found',
+            trust: rust.TrustKind.fake,
+            business: true,
+          ),
         ),
       ),
     );
@@ -321,11 +329,23 @@ void main() {
     );
     expect((bot.chosen.single.chat, bot.chosen.single.title), (2, 'two'));
     expect((bot.except.single.chat, bot.except.single.title), (3, 'three'));
+    expect((bot.trust, bot.whole), (Trust.verified, false));
     expect((bot.date, bot.device, bot.location), (4, 'device', 'location'));
     expect(
       (bots.found!.bot, bots.found!.name, bots.found!.business),
       (5, 'found', true),
     );
+    expect(bots.found!.trust, Trust.fake);
+    final PostAnswered taken = _news(
+      const rust.DutyInfo(posted: rust.PostedInfo(number: 6)),
+    );
+    expect((taken.number, taken.reason), (6, null));
+    final PostAnswered refused = _news(
+      const rust.DutyInfo(
+        posted: rust.PostedInfo(number: 7, why: api.ChatRefusedWhy.offline),
+      ),
+    );
+    expect((refused.number, refused.reason), (7, ChatRefusal.offline));
   });
 
   test('a changed protection is told without its flag', () {

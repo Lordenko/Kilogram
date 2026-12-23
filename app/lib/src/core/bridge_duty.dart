@@ -1,5 +1,6 @@
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+import '../rust/api.dart' as rust show ChatRefusedWhy;
 import '../rust/api/duty.dart' as rust;
 import 'bridge_core_client.dart';
 import 'bridge_talk.dart';
@@ -34,8 +35,9 @@ class BridgeDuty implements DutyClient {
   void closePoll(int chat, int id) => rust.closePoll(chat: chat, id: id);
 
   @override
-  bool createPoll(NewPoll poll) => rust.createPoll(
+  bool createPoll(int number, NewPoll poll) => rust.createPoll(
     new_: rust.NewPollInfo(
+      number: number,
       chat: poll.chat,
       topic: poll.topic,
       question: poll.question,
@@ -51,14 +53,16 @@ class BridgeDuty implements DutyClient {
   void watchLater(int chat) => rust.watchLater(chat: chat);
 
   @override
-  bool sendLater(Draft message, {required int? date}) => rust.sendLater(
-    chat: message.chat,
-    topic: message.topic,
-    reply: message.reply,
-    date: date ?? whenOnline,
-    text: message.text,
-    marks: marksTo(message.marks),
-  );
+  bool sendLater(int number, Draft message, {required int? date}) =>
+      rust.sendLater(
+        number: number,
+        chat: message.chat,
+        topic: message.topic,
+        reply: message.reply,
+        date: date ?? whenOnline,
+        text: message.text,
+        marks: marksTo(message.marks),
+      );
 
   @override
   void moveLater(int chat, int id, int date) =>
@@ -160,6 +164,15 @@ DutyNews? dutyNews(rust.DutyInfo info) {
       messages: list.messages.map(messageFrom).toList(growable: false),
     );
   }
+  if (info.posted case final rust.PostedInfo posted) {
+    return PostAnswered(
+      posted.number,
+      reason: switch (posted.why) {
+        final rust.ChatRefusedWhy why => refusalFrom(why),
+        null => null,
+      },
+    );
+  }
   if (info.ads case final rust.AdListInfo list) {
     return AdsChanged(
       chat: list.chat,
@@ -201,6 +214,7 @@ DutyNews? dutyNews(rust.DutyInfo info) {
         final rust.FoundBotInfo found => FoundBot(
           bot: found.bot,
           name: found.name,
+          trust: trustFrom(found.trust),
           business: found.business,
         ),
         null => null,
@@ -287,6 +301,7 @@ Ad _ad(rust.AdInfo ad) => Ad(
   more: ad.more,
   color: ad.color,
   chat: ad.chat,
+  trust: trustFrom(ad.trust),
 );
 
 ChatCard _card(rust.ChatCardInfo card) => ChatCard(
@@ -344,6 +359,7 @@ List<NamedChat> _named(List<rust.NamedChatInfo> all) => <NamedChat>[
 BusinessBot _bot(rust.BusinessBotInfo bot) => BusinessBot(
   bot: bot.bot,
   name: bot.name,
+  trust: trustFrom(bot.trust),
   rights: bot.rights.map(_rightFrom).toSet(),
   reach: BotReach(
     existing: bot.reach.existing,
@@ -354,6 +370,7 @@ BusinessBot _bot(rust.BusinessBotInfo bot) => BusinessBot(
   ),
   chosen: _named(bot.chosen),
   except: _named(bot.except),
+  whole: bot.whole,
   date: bot.date,
   device: bot.device,
   location: bot.location,

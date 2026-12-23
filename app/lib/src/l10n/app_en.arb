@@ -1665,6 +1665,8 @@
   "@dutyBotExcept": {"description": "Heading above the people a bot must not see."},
   "dutyBotAdd": "Add from chats",
   "@dutyBotAdd": {"description": "Row that opens the choice of people."},
+  "dutyBotCut": "This bot has more exceptions than this version can show. Changes can’t be saved here, because the bot would start seeing the rest. You can still disconnect it.",
+  "@dutyBotCut": {"description": "Warning above the settings of a bot whose list of people did not fit."},
   "dutyBotForget": "Remove {name}",
   "@dutyBotForget": {"description": "Button next to a named person.", "placeholders": {"name": {"type": "String"}}},
   "dutyBotDisconnect": "Disconnect the bot",

@@ -57,6 +57,14 @@ fn link(answer: &Answer) -> &LinkInfo {
     found.unwrap()
 }
 
+/// Номер нового відкладеного чи опитування і чому його не взято.
+fn posted(answer: &Answer) -> Option<(u32, Option<ChatRefusal>)> {
+    news(answer).into_iter().find_map(|news| match news {
+        DutyNews::Posted(posted) => Some((posted.number, posted.why)),
+        _ => None,
+    })
+}
+
 fn told(base: &mut Base, told: DutyTold) -> Answer {
     base.told(vec![Told::Duty(Box::new(told))])
 }
@@ -112,6 +120,12 @@ fn react<'a>(chat: i64, id: i64, on: bool, emoji: &'a str) -> DutyAsk<'a> {
     DutyAsk::React { chat, id, act }
 }
 
+/// Сервер відповів на прохання про ці реакції.
+fn settle(base: &mut Base, id: i32, marks: &[&str]) {
+    let (chat, marks) = (GROUP, marks.iter().map(|one| emoji(one)).collect());
+    told(base, DutyTold::Reacted { chat, id, marks });
+}
+
 fn reacted(base: &mut Base, id: i32, all: &[(&str, Option<i32>)]) -> Answer {
     let one = |(mark, mine): &(&str, _)| Reaction {
         mark: emoji(mark),
@@ -159,6 +173,7 @@ fn a_reaction_joins_the_ones_the_server_named() {
     assert!(only(&answer) == &DutyWork::React { chat, id, marks });
     // Нічого не показуємо, доки сервер не погодився.
     assert!(answer.tell.is_empty());
+    settle(&mut base, id, &["👍"]);
     let answer = reacted(&mut base, 3, &[("👍", Some(0)), ("❤", None)]);
     let shown = &messages(&answer)[0].extra.reactions;
     assert!(shown.len() == 2 && shown[0].mine && !shown[1].mine);
@@ -167,6 +182,7 @@ fn a_reaction_joins_the_ones_the_server_named() {
     let answer = duty(&mut base, react(GROUP, 3, true, "❤"));
     let marks = vec![emoji("❤")];
     assert!(only(&answer) == &DutyWork::React { chat, id, marks });
+    settle(&mut base, id, &["❤"]);
     let answer = duty(&mut base, react(GROUP, 3, false, "👍"));
     let marks = Vec::new();
     assert!(only(&answer) == &DutyWork::React { chat, id, marks });
@@ -203,6 +219,74 @@ fn premium_reacts_with_three() {
 }
 
 #[test]
+fn a_reaction_in_flight_is_not_lost_to_the_next_one() {
+    let mut base = base();
+    base.apply(vec![Change::Peer(user(SAVED, |me| me.premium = true))]);
+    base.filled(GROUP, 1..4, 3);
+    base.ask(open(GROUP, 0));
+    know(&mut base, GROUP, full());
+    let all = ["1", "2", "3"].map(|mark| (emoji(mark), false));
+    told(&mut base, DutyTold::Marks(all.to_vec()));
+    let (chat, id) = (GROUP, 3);
+    let marks = |all: &[&str]| all.iter().map(|one| emoji(one)).collect::<Vec<_>>();
+    let sent = |answer: &Answer| match only(answer) {
+        DutyWork::React { marks, .. } => marks.clone(),
+        _ => panic!(),
+    };
+    let answer = duty(&mut base, react(chat, 3, true, "1"));
+    assert!(sent(&answer) == marks(&["1"]));
+    // Сервер ще мовчить, а людина вже ставить другу.
+    let answer = duty(&mut base, react(chat, 3, true, "2"));
+    assert!(sent(&answer) == marks(&["1", "2"]));
+    // Відповідь на перше прохання другого не скасовує.
+    settle(&mut base, id, &["1"]);
+    reacted(&mut base, id, &[("1", Some(0))]);
+    let answer = duty(&mut base, react(chat, 3, true, "3"));
+    assert!(sent(&answer) == marks(&["1", "2", "3"]));
+    // Не взяв — і рахуємо знову від того, що в нього є.
+    settle(&mut base, id, &["1", "2", "3"]);
+    let answer = duty(&mut base, react(chat, 3, true, "2"));
+    assert!(sent(&answer) == marks(&["1", "2"]));
+}
+
+#[test]
+fn a_choice_without_the_list_ends_empty() {
+    let mut base = base();
+    base.filled(GROUP, 1..4, 3);
+    base.ask(open(GROUP, 0));
+    let act = ReactAct::Choice;
+    let (chat, id) = (GROUP, 3);
+    let ask = || DutyAsk::React { chat, id, act };
+    let empty = |answer: &Answer| {
+        let choice = |news: &DutyNews| matches!(news, DutyNews::Choice(c) if c.marks.is_empty());
+        news(answer).into_iter().any(choice)
+    };
+    duty(&mut base, ask());
+    // Списку немає, а відомості про чат ще в дорозі: чекати більше нема чого.
+    assert!(empty(&told(&mut base, DutyTold::Marks(Vec::new()))));
+    know(&mut base, GROUP, full());
+    // Наступного разу питаємо знову.
+    let answer = duty(&mut base, ask());
+    assert!(only(&answer) == &DutyWork::Marks);
+}
+
+#[test]
+fn a_card_the_server_did_not_send_stops_loading() {
+    let mut base = base();
+    base.filled(PERSON, 1..4, 3);
+    let chat = PERSON;
+    let failed = || DutyTold::Full { chat, full: None };
+    base.ask(open(PERSON, 0));
+    // Ядро питало саме: людина нічого не просила.
+    let answer = told(&mut base, failed());
+    assert!(!card(&answer).loading && refusal(&answer).is_none());
+    let answer = duty(&mut base, DutyAsk::About(AboutAsk::Card(chat)));
+    assert!(card(&answer).loading);
+    let answer = told(&mut base, failed());
+    assert!(!card(&answer).loading && refusal(&answer) == Some(ChatRefusal::Failed));
+}
+
+#[test]
 fn a_chat_that_forbids_reactions_offers_none() {
     let mut base = base();
     base.filled(GROUP, 1..4, 3);
@@ -222,6 +306,7 @@ fn a_chat_that_forbids_reactions_offers_none() {
     };
     know(&mut base, GROUP, limited);
     assert!(works(&duty(&mut base, react(GROUP, 3, true, "🎃"))).len() == 1);
+    settle(&mut base, 3, &["🎃"]);
     // Різних уже стільки, скільки чат дозволяє.
     reacted(&mut base, 3, &[("❤", None)]);
     let answer = duty(&mut base, react(GROUP, 3, true, "🎃"));
@@ -318,6 +403,7 @@ fn a_new_poll_is_checked_before_it_leaves() {
     base.filled(GROUP, 1..4, 3);
     let ask = |base: &mut Base, chat, text: &str| {
         let new = NewPoll {
+            number: 3,
             chat,
             topic: 0,
             flags: poll_bits::QUIZ,
@@ -334,7 +420,7 @@ fn a_new_poll_is_checked_before_it_leaves() {
     assert_eq!(new.question, "Коли?");
     assert_eq!(new.answers, ["Зараз", "Потім"]);
     assert_eq!((new.solution.as_str(), new.correct), ("бо так", 1));
-    assert!(new.random != 0);
+    assert!(new.random != 0 && posted(&answer).is_none());
     let long = format!("{}\nа\nб", "а".repeat(256));
     for (chat, text, why) in [
         (GROUP, "Коли?\nЗараз\n ", ChatRefusal::Failed),
@@ -342,7 +428,10 @@ fn a_new_poll_is_checked_before_it_leaves() {
         (PERSON, "Коли?\nа\nб", ChatRefusal::Forbidden),
         (CHANNEL, "Коли?\nа\nб", ChatRefusal::Gone),
     ] {
-        assert_eq!(refusal(&ask(&mut base, chat, text)), Some(why));
+        let answer = ask(&mut base, chat, text);
+        assert_eq!(refusal(&answer), Some(why));
+        // Написане лишилось у UI: він мусить знати, що воно не пішло.
+        assert!(posted(&answer) == Some((3, Some(why))));
     }
 }
 
@@ -383,7 +472,8 @@ fn postponed_messages_live_only_while_they_are_shown() {
         date,
         ..row(PERSON, id)
     };
-    let (chat, messages) = (PERSON, Some(vec![post(1, NOW + 10), post(2, NOW + 30)]));
+    // Порядку сервер не обіцяє.
+    let (chat, messages) = (PERSON, Some(vec![post(2, NOW + 30), post(1, NOW + 10)]));
     let answer = told(&mut base, DutyTold::Later { chat, messages });
     assert_eq!(shown(&answer), Some((false, vec![1, 2])));
     // Нове стає за часом надсилання.
@@ -423,6 +513,7 @@ fn a_message_for_later_needs_a_time_and_a_place() {
         duty(
             base,
             DutyAsk::Later(LaterAsk::Send {
+                number: 4,
                 chat,
                 topic,
                 reply,
@@ -448,7 +539,8 @@ fn a_message_for_later_needs_a_time_and_a_place() {
         (PERSON, NOW, "а"),
         (PERSON, NOW + 60, "  "),
     ] {
-        assert!(refusal(&ask(&mut base, chat, date, text)).is_some());
+        let answer = ask(&mut base, chat, date, text);
+        assert!(posted(&answer) == Some((4, refusal(&answer))));
     }
 }
 
@@ -778,15 +870,61 @@ fn a_bot_is_connected_only_with_the_named_rights() {
 
     let bots = Some(vec![Connected {
         how,
+        whole: true,
         date: 5,
         device: "Linux".into(),
         location: "Київ".into(),
     }]);
-    let answer = told(&mut base, DutyTold::Bots(bots));
+    let answer = told(
+        &mut base,
+        DutyTold::Bots {
+            bots,
+            peers: Vec::new(),
+        },
+    );
     let [DutyNews::Bots(list)] = news(&answer)[..] else {
         panic!();
     };
     assert!(list.bots[0].name == "Людина 8" && list.bots[0].except[0].title == "Людина 5");
+    // Перелік, у якому є не всі, не зберігаємо: кого немає, того бот побачив би.
+    let part = Some(vec![Connected {
+        how: Connection {
+            bot: BOT,
+            rights: 0,
+            who: bot_chats::EXISTING,
+            chosen: Vec::new(),
+            except: vec![PERSON],
+        },
+        whole: false,
+        date: 0,
+        device: String::new(),
+        location: String::new(),
+    }]);
+    // Ім'я й позначка — з самої новини: у базу людина з неї лягає згодом.
+    let far = Peer {
+        flags: peer_flags::SCAM,
+        ..user(77, |bot| (bot.bot, bot.bot_business) = (true, true))
+    };
+    let part = DutyTold::Bots {
+        bots: part,
+        peers: vec![far],
+    };
+    told(&mut base, part);
+    assert_eq!(
+        refusal(&ask(&mut base, BOT, &[PERSON])),
+        Some(ChatRefusal::TooMany)
+    );
+    let found = DutyTold::FoundBot {
+        bot: 77,
+        business: true,
+        peers: Vec::new(),
+    };
+    let answer = told(&mut base, found);
+    let [DutyNews::Bots(list)] = news(&answer)[..] else {
+        panic!();
+    };
+    let found = list.found.as_ref().unwrap();
+    assert!(found.name == "Людина 77" && found.trust == Trust::Scam);
     let off = |bot| DutyAsk::About(AboutAsk::Disconnect(bot));
     assert!(only(&duty(&mut base, off(BOT))) == &DutyWork::Disconnect(BOT));
     assert!(refusal(&duty(&mut base, off(PERSON))).is_some());
@@ -821,12 +959,35 @@ fn a_hidden_address_is_shown_before_it_is_opened() {
     assert_eq!(click(&mut base, 0, true).open.unwrap().url, site);
     assert_eq!(link(&click(&mut base, 1, true)).step, LinkStep::Failed);
 
+    // «Так» — лише про ту адресу, яку показали, а не про ту, що в повідомленні тепер.
+    let marked = |site: &str| kg_ipc::Mark {
+        detail: site.into(),
+        ..kg_ipc::Mark::plain(MarkKind::Link, 0, 7)
+    };
+    linked(&mut base, "bank.ua", &[marked("https://good.example/")]);
+    assert_eq!(link(&click(&mut base, 0, false)).step, LinkStep::Confirm);
+    linked(&mut base, "bank.ua", &[marked(site)]);
+    let answer = click(&mut base, 0, true);
+    assert!(answer.open.is_none());
+    assert!((link(&answer).step, link(&answer).url.as_str()) == (LinkStep::Confirm, site));
+    assert_eq!(click(&mut base, 0, true).open.unwrap().url, site);
+    // І лише раз.
+    assert!(click(&mut base, 0, true).open.is_none());
+
     // Видиму адресу відкриваємо одразу, крім схожої на чужу.
     let url = kg_ipc::Mark::plain(MarkKind::Url, 0, 12);
     linked(&mut base, "example.org/", std::slice::from_ref(&url));
     let answer = click(&mut base, 0, false);
     assert_eq!(answer.open.unwrap().url, "https://example.org/");
     linked(&mut base, "ex\u{430}mple.org/", &[url]);
+    assert_eq!(link(&click(&mut base, 0, false)).step, LinkStep::Confirm);
+    let text = "https://bank.ua@evil.example/";
+    let len = u16::try_from(text.len()).unwrap();
+    linked(
+        &mut base,
+        text,
+        &[kg_ipc::Mark::plain(MarkKind::Url, 0, len)],
+    );
     assert_eq!(link(&click(&mut base, 0, false)).step, LinkStep::Confirm);
 
     let mention = kg_ipc::Mark::plain(MarkKind::Mention, 0, 9);

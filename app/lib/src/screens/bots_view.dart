@@ -6,11 +6,13 @@ import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/parts/icon_action.dart';
 import '../design/parts/settings.dart';
+import '../design/parts/trust_badge.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/entry_field.dart';
 import '../widgets/screen_body.dart';
 import 'ask_panel.dart';
 import 'chat_texts.dart';
+import 'duty_strips.dart';
 
 /// Право бота словами: людина мусить бачити, що саме дозволяє (F315).
 String rightText(AppLocalizations l10n, BotRight right) => switch (right) {
@@ -118,6 +120,7 @@ class _BotsViewState extends State<BotsView> {
           icon: AppIcon.bot,
           label: bot.name.isEmpty ? l10n.chatDeleted : bot.name,
           value: l10n.dutyBotRights(bot.rights.length),
+          trailing: TrustBadge.of(bot.trust),
           onTap: () => setState(() => _editing = bot),
         ),
       EntryField(
@@ -141,10 +144,12 @@ class _BotsViewState extends State<BotsView> {
             icon: AppIcon.bot,
             label: found.name,
             value: l10n.dutyBotConnect,
+            trailing: TrustBadge.of(found.trust),
             onTap: () => setState(
               () => _editing = BusinessBot(
                 bot: found.bot,
                 name: found.name,
+                trust: found.trust,
                 // Без жодного права: дозволяє людина, а не ми.
                 reach: const BotReach(),
               ),
@@ -182,8 +187,16 @@ class BotEditor extends StatefulWidget {
 class _BotEditorState extends State<BotEditor> {
   late Set<BotRight> _rights = <BotRight>{...widget.bot.rights};
   late BotReach _reach = widget.bot.reach;
-  late List<NamedChat> _chosen = widget.bot.chosen;
-  late List<NamedChat> _except = widget.bot.except;
+
+  /// Кого бот бачитиме також і кого — ніколи. Це різні переліки, хоч сервер і кладе їх у режимі
+  /// «усі, крім» в один: інакше перемикач зробив би з прихованих видимих (AUDIT.md S132).
+  late List<NamedChat> _seen = widget.bot.reach.except
+      ? const <NamedChat>[]
+      : widget.bot.chosen;
+  late List<NamedChat> _hidden = <NamedChat>[
+    if (widget.bot.reach.except) ...widget.bot.chosen,
+    ...widget.bot.except,
+  ];
   bool _removing = false;
 
   /// Прохання пішло: відповідь закриє сторінку, відмова — лишить.
@@ -222,7 +235,7 @@ class _BotEditorState extends State<BotEditor> {
       _reach.fresh ||
       _reach.contacts ||
       _reach.strangers ||
-      _chosen.isNotEmpty;
+      _seen.isNotEmpty;
 
   void _connect() {
     _sent = true;
@@ -232,9 +245,9 @@ class _BotEditorState extends State<BotEditor> {
         name: widget.bot.name,
         rights: _rights,
         reach: _reach,
-        chosen: _chosen,
         // Навпаки — і вилучені стають названими: окремого переліку там немає.
-        except: _reach.except ? const <NamedChat>[] : _except,
+        chosen: _reach.except ? _hidden : _seen,
+        except: _reach.except ? const <NamedChat>[] : _hidden,
       ),
     );
   }
@@ -259,6 +272,9 @@ class _BotEditorState extends State<BotEditor> {
             ),
             textAlign: TextAlign.center,
           ),
+        if (trustWarning(l10n, bot.trust) case final String warning)
+          ErrorNote(warning),
+        if (!bot.whole) ErrorNote(l10n.dutyBotCut),
         SettingsSection(
           title: l10n.dutyBotMay,
           about: l10n.dutyBotMayHint,
@@ -322,23 +338,24 @@ class _BotEditorState extends State<BotEditor> {
               ),
           ],
         ),
-        _People(
-          title: _reach.except ? l10n.dutyBotNotWith : l10n.dutyBotChosen,
-          people: _chosen,
-          chats: widget.chats,
-          taken: _except,
-          onChanged: (List<NamedChat> people) =>
-              setState(() => _chosen = people),
-        ),
         if (!_reach.except)
           _People(
-            title: l10n.dutyBotExcept,
-            people: _except,
+            title: l10n.dutyBotChosen,
+            people: _seen,
             chats: widget.chats,
-            taken: _chosen,
+            taken: _hidden,
             onChanged: (List<NamedChat> people) =>
-                setState(() => _except = people),
+                setState(() => _seen = people),
           ),
+        _People(
+          key: const ValueKey<String>('hidden'),
+          title: _reach.except ? l10n.dutyBotNotWith : l10n.dutyBotExcept,
+          people: _hidden,
+          chats: widget.chats,
+          taken: _reach.except ? const <NamedChat>[] : _seen,
+          onChanged: (List<NamedChat> people) =>
+              setState(() => _hidden = people),
+        ),
         if (_business.trouble case final ChatRefusal trouble)
           ErrorNote(refusalText(l10n, trouble)),
         if (_removing)
@@ -354,7 +371,9 @@ class _BotEditorState extends State<BotEditor> {
           )
         else ...<Widget>[
           FilledButton(
-            onPressed: _isFull && !_business.saving ? _connect : null,
+            onPressed: _isFull && bot.whole && !_business.saving
+                ? _connect
+                : null,
             child: Text(widget.known ? l10n.composerSave : l10n.dutyBotConnect),
           ),
           if (widget.known)
@@ -394,6 +413,7 @@ class _People extends StatefulWidget {
     required this.taken,
     required this.chats,
     required this.onChanged,
+    super.key,
   });
 
   final String title;

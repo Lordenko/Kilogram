@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../chats/chats.dart';
+import '../chats/duties.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/parts/icon_action.dart';
@@ -8,6 +9,7 @@ import '../l10n/generated/app_localizations.dart';
 import '../widgets/entry_field.dart';
 import '../widgets/screen_body.dart';
 import '../widgets/sheet_layer.dart';
+import 'chat_texts.dart';
 
 /// Нове опитування: питання, відповіді й чи видно, хто голосує.
 class PollMaker extends StatefulWidget {
@@ -40,10 +42,37 @@ class _PollMakerState extends State<PollMaker> {
 
   /// Правильна відповідь вікторини.
   int _correct = 0;
-  bool _refused = false;
+
+  /// Номер прохання, на яке ще не відповіли.
+  int? _sent;
+
+  /// Чому не вийшло. Набране лишається тут: удруге його ніхто не введе (AUDIT.md U121).
+  ChatRefusal? _trouble;
+
+  Duties get _duties => widget.chat.duties;
+
+  @override
+  void initState() {
+    super.initState();
+    _duties.addListener(_onAnswer);
+  }
+
+  void _onAnswer() {
+    final PostAnswered? posted = _duties.posted;
+    if (posted == null || posted.number != _sent) {
+      return;
+    }
+    _sent = null;
+    if (posted.reason case final ChatRefusal reason) {
+      setState(() => _trouble = reason);
+    } else {
+      _duties.close();
+    }
+  }
 
   @override
   void dispose() {
+    _duties.removeListener(_onAnswer);
     _question.dispose();
     _solution.dispose();
     for (final TextEditingController answer in _answers) {
@@ -58,7 +87,7 @@ class _PollMakerState extends State<PollMaker> {
         (TextEditingController answer) => answer.text.trim().isNotEmpty,
       );
 
-  void _changed() => setState(() => _refused = false);
+  void _changed() => setState(() => _trouble = null);
 
   void _remove(int index) {
     final TextEditingController gone = _answers.removeAt(index);
@@ -73,11 +102,11 @@ class _PollMakerState extends State<PollMaker> {
   }
 
   void _send() {
-    if (!_isFull) {
+    if (!_isFull || _sent != null) {
       return;
     }
     final OpenChat chat = widget.chat;
-    final bool taken = chat.duties.createPoll(
+    final int? number = chat.duties.createPoll(
       NewPoll(
         chat: chat.chat,
         topic: chat.topic,
@@ -93,11 +122,10 @@ class _PollMakerState extends State<PollMaker> {
         solution: _quiz ? _solution.text.trim() : '',
       ),
     );
-    if (taken) {
-      chat.duties.close();
-    } else {
-      setState(() => _refused = true);
-    }
+    setState(() {
+      _sent = number;
+      _trouble = number == null ? ChatRefusal.tooLong : null;
+    });
   }
 
   @override
@@ -196,9 +224,10 @@ class _PollMakerState extends State<PollMaker> {
             onSubmitted: () {},
           ),
         ],
-        if (_refused) ErrorNote(l10n.chatFailedTooLong),
+        if (_trouble case final ChatRefusal trouble)
+          ErrorNote(refusalText(l10n, trouble)),
         FilledButton(
-          onPressed: _isFull ? _send : null,
+          onPressed: _isFull && _sent == null ? _send : null,
           child: Text(l10n.dutyPollCreate),
         ),
       ],

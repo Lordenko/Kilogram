@@ -3300,6 +3300,7 @@ fn wire__crate__api__duty__send_later_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_number = <u32>::sse_decode(&mut deserializer);
             let api_chat = <i64>::sse_decode(&mut deserializer);
             let api_topic = <i32>::sse_decode(&mut deserializer);
             let api_reply = <i64>::sse_decode(&mut deserializer);
@@ -3309,7 +3310,7 @@ fn wire__crate__api__duty__send_later_impl(
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>(crate::api::duty::send_later(
-                    api_chat, api_topic, api_reply, api_date, api_text, api_marks,
+                    api_number, api_chat, api_topic, api_reply, api_date, api_text, api_marks,
                 ))?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -4802,6 +4803,7 @@ impl SseDecode for crate::api::duty::AdInfo {
         let mut var_more = <String>::sse_decode(deserializer);
         let mut var_color = <i32>::sse_decode(deserializer);
         let mut var_chat = <i64>::sse_decode(deserializer);
+        let mut var_trust = <crate::api::duty::TrustKind>::sse_decode(deserializer);
         return crate::api::duty::AdInfo {
             ad: var_ad,
             recommended: var_recommended,
@@ -4814,6 +4816,7 @@ impl SseDecode for crate::api::duty::AdInfo {
             more: var_more,
             color: var_color,
             chat: var_chat,
+            trust: var_trust,
         };
     }
 }
@@ -4979,20 +4982,24 @@ impl SseDecode for crate::api::duty::BusinessBotInfo {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_bot = <i64>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_trust = <crate::api::duty::TrustKind>::sse_decode(deserializer);
         let mut var_rights = <Vec<crate::api::duty::BotRight>>::sse_decode(deserializer);
         let mut var_reach = <crate::api::duty::BotReach>::sse_decode(deserializer);
         let mut var_chosen = <Vec<crate::api::duty::NamedChatInfo>>::sse_decode(deserializer);
         let mut var_except = <Vec<crate::api::duty::NamedChatInfo>>::sse_decode(deserializer);
+        let mut var_whole = <bool>::sse_decode(deserializer);
         let mut var_date = <i32>::sse_decode(deserializer);
         let mut var_device = <String>::sse_decode(deserializer);
         let mut var_location = <String>::sse_decode(deserializer);
         return crate::api::duty::BusinessBotInfo {
             bot: var_bot,
             name: var_name,
+            trust: var_trust,
             rights: var_rights,
             reach: var_reach,
             chosen: var_chosen,
             except: var_except,
+            whole: var_whole,
             date: var_date,
             device: var_device,
             location: var_location,
@@ -5620,6 +5627,7 @@ impl SseDecode for crate::api::duty::DutyInfo {
         let mut var_choice =
             <Option<crate::api::duty::ReactionChoiceInfo>>::sse_decode(deserializer);
         let mut var_later = <Option<crate::api::duty::LaterListInfo>>::sse_decode(deserializer);
+        let mut var_posted = <Option<crate::api::duty::PostedInfo>>::sse_decode(deserializer);
         let mut var_ads = <Option<crate::api::duty::AdListInfo>>::sse_decode(deserializer);
         let mut var_report = <Option<crate::api::duty::AdReportInfo>>::sse_decode(deserializer);
         let mut var_card = <Option<crate::api::duty::ChatCardInfo>>::sse_decode(deserializer);
@@ -5629,6 +5637,7 @@ impl SseDecode for crate::api::duty::DutyInfo {
         return crate::api::duty::DutyInfo {
             choice: var_choice,
             later: var_later,
+            posted: var_posted,
             ads: var_ads,
             report: var_report,
             card: var_card,
@@ -5780,10 +5789,12 @@ impl SseDecode for crate::api::duty::FoundBotInfo {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_bot = <i64>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_trust = <crate::api::duty::TrustKind>::sse_decode(deserializer);
         let mut var_business = <bool>::sse_decode(deserializer);
         return crate::api::duty::FoundBotInfo {
             bot: var_bot,
             name: var_name,
+            trust: var_trust,
             business: var_business,
         };
     }
@@ -6862,6 +6873,7 @@ impl SseDecode for crate::api::duty::NamedChatInfo {
 impl SseDecode for crate::api::duty::NewPollInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_number = <u32>::sse_decode(deserializer);
         let mut var_chat = <i64>::sse_decode(deserializer);
         let mut var_topic = <i32>::sse_decode(deserializer);
         let mut var_question = <String>::sse_decode(deserializer);
@@ -6871,6 +6883,7 @@ impl SseDecode for crate::api::duty::NewPollInfo {
         let mut var_correct = <Option<u8>>::sse_decode(deserializer);
         let mut var_solution = <String>::sse_decode(deserializer);
         return crate::api::duty::NewPollInfo {
+            number: var_number,
             chat: var_chat,
             topic: var_topic,
             question: var_question,
@@ -7602,6 +7615,17 @@ impl SseDecode for Option<crate::api::duty::PollInfo> {
     }
 }
 
+impl SseDecode for Option<crate::api::duty::PostedInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::duty::PostedInfo>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::PrivacyInfo> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -8070,6 +8094,18 @@ impl SseDecode for crate::api::duty::PollInfo {
             total: var_total,
             solution: var_solution,
             answers: var_answers,
+        };
+    }
+}
+
+impl SseDecode for crate::api::duty::PostedInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_number = <u32>::sse_decode(deserializer);
+        let mut var_why = <Option<crate::api::ChatRefusedWhy>>::sse_decode(deserializer);
+        return crate::api::duty::PostedInfo {
+            number: var_number,
+            why: var_why,
         };
     }
 }
@@ -8927,6 +8963,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::duty::AdInfo {
             self.more.into_into_dart().into_dart(),
             self.color.into_into_dart().into_dart(),
             self.chat.into_into_dart().into_dart(),
+            self.trust.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9134,10 +9171,12 @@ impl flutter_rust_bridge::IntoDart for crate::api::duty::BusinessBotInfo {
         [
             self.bot.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
+            self.trust.into_into_dart().into_dart(),
             self.rights.into_into_dart().into_dart(),
             self.reach.into_into_dart().into_dart(),
             self.chosen.into_into_dart().into_dart(),
             self.except.into_into_dart().into_dart(),
+            self.whole.into_into_dart().into_dart(),
             self.date.into_into_dart().into_dart(),
             self.device.into_into_dart().into_dart(),
             self.location.into_into_dart().into_dart(),
@@ -9857,6 +9896,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::duty::DutyInfo {
         [
             self.choice.into_into_dart().into_dart(),
             self.later.into_into_dart().into_dart(),
+            self.posted.into_into_dart().into_dart(),
             self.ads.into_into_dart().into_dart(),
             self.report.into_into_dart().into_dart(),
             self.card.into_into_dart().into_dart(),
@@ -10054,6 +10094,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::duty::FoundBotInfo {
         [
             self.bot.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
+            self.trust.into_into_dart().into_dart(),
             self.business.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -10873,6 +10914,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::duty::NamedChatInfo>
 impl flutter_rust_bridge::IntoDart for crate::api::duty::NewPollInfo {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.number.into_into_dart().into_dart(),
             self.chat.into_into_dart().into_dart(),
             self.topic.into_into_dart().into_dart(),
             self.question.into_into_dart().into_dart(),
@@ -11132,6 +11174,24 @@ impl flutter_rust_bridge::IntoDart for crate::api::duty::PollInfo {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::duty::PollInfo {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::duty::PollInfo> for crate::api::duty::PollInfo {
     fn into_into_dart(self) -> crate::api::duty::PollInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::duty::PostedInfo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.number.into_into_dart().into_dart(),
+            self.why.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::duty::PostedInfo {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::duty::PostedInfo>
+    for crate::api::duty::PostedInfo
+{
+    fn into_into_dart(self) -> crate::api::duty::PostedInfo {
         self
     }
 }
@@ -11907,6 +11967,7 @@ impl SseEncode for crate::api::duty::AdInfo {
         <String>::sse_encode(self.more, serializer);
         <i32>::sse_encode(self.color, serializer);
         <i64>::sse_encode(self.chat, serializer);
+        <crate::api::duty::TrustKind>::sse_encode(self.trust, serializer);
     }
 }
 
@@ -12047,10 +12108,12 @@ impl SseEncode for crate::api::duty::BusinessBotInfo {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i64>::sse_encode(self.bot, serializer);
         <String>::sse_encode(self.name, serializer);
+        <crate::api::duty::TrustKind>::sse_encode(self.trust, serializer);
         <Vec<crate::api::duty::BotRight>>::sse_encode(self.rights, serializer);
         <crate::api::duty::BotReach>::sse_encode(self.reach, serializer);
         <Vec<crate::api::duty::NamedChatInfo>>::sse_encode(self.chosen, serializer);
         <Vec<crate::api::duty::NamedChatInfo>>::sse_encode(self.except, serializer);
+        <bool>::sse_encode(self.whole, serializer);
         <i32>::sse_encode(self.date, serializer);
         <String>::sse_encode(self.device, serializer);
         <String>::sse_encode(self.location, serializer);
@@ -12570,6 +12633,7 @@ impl SseEncode for crate::api::duty::DutyInfo {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <Option<crate::api::duty::ReactionChoiceInfo>>::sse_encode(self.choice, serializer);
         <Option<crate::api::duty::LaterListInfo>>::sse_encode(self.later, serializer);
+        <Option<crate::api::duty::PostedInfo>>::sse_encode(self.posted, serializer);
         <Option<crate::api::duty::AdListInfo>>::sse_encode(self.ads, serializer);
         <Option<crate::api::duty::AdReportInfo>>::sse_encode(self.report, serializer);
         <Option<crate::api::duty::ChatCardInfo>>::sse_encode(self.card, serializer);
@@ -12698,6 +12762,7 @@ impl SseEncode for crate::api::duty::FoundBotInfo {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i64>::sse_encode(self.bot, serializer);
         <String>::sse_encode(self.name, serializer);
+        <crate::api::duty::TrustKind>::sse_encode(self.trust, serializer);
         <bool>::sse_encode(self.business, serializer);
     }
 }
@@ -13533,6 +13598,7 @@ impl SseEncode for crate::api::duty::NamedChatInfo {
 impl SseEncode for crate::api::duty::NewPollInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.number, serializer);
         <i64>::sse_encode(self.chat, serializer);
         <i32>::sse_encode(self.topic, serializer);
         <String>::sse_encode(self.question, serializer);
@@ -14201,6 +14267,16 @@ impl SseEncode for Option<crate::api::duty::PollInfo> {
     }
 }
 
+impl SseEncode for Option<crate::api::duty::PostedInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::duty::PostedInfo>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::PrivacyInfo> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -14601,6 +14677,14 @@ impl SseEncode for crate::api::duty::PollInfo {
         <u32>::sse_encode(self.total, serializer);
         <String>::sse_encode(self.solution, serializer);
         <Vec<crate::api::duty::AnswerInfo>>::sse_encode(self.answers, serializer);
+    }
+}
+
+impl SseEncode for crate::api::duty::PostedInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.number, serializer);
+        <Option<crate::api::ChatRefusedWhy>>::sse_encode(self.why, serializer);
     }
 }
 
