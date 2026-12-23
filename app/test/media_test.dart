@@ -1302,7 +1302,7 @@ void main() {
         FilePicked(name: 'щ' * 90, size: 1 << 40, picture: true),
       );
       await _emit(tester, core, PickedPicture(_pixels(30, 20)));
-      await _decoded(tester);
+      await _decoded(tester, find.text(l10n.attachOneTime));
       await _type(tester, 'щ' * (captionMax + 1));
       expect(find.text(l10n.attachOneTime), findsOneWidget);
     });
