@@ -823,6 +823,8 @@ fn session(base: &Path) {
     screen.say(&format!("unlock {PASSWORD}"));
     session = core.ui();
     assert_eq!(session.expect("design"), "Paused first");
+    session.expect("session");
+    session.expect("note");
     session.say("standard");
     assert_eq!(session.expect("design"), "Kept ");
     let mut screen = lock_online(&core, session);
