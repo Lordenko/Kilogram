@@ -27,6 +27,9 @@ pub enum Script {
     /// Свій шлях, як у порталу до 0.9.
     Handle(&'static str),
     Refuse,
+    /// На `ReadOne` — таке число теми.
+    #[allow(dead_code)] // Не всі тести, що беруть файл, питають про тему.
+    Scheme(u32),
 }
 
 enum Cmd {
@@ -121,6 +124,12 @@ pub fn serve(c: &mut Connection, call: &Message, script: Script) {
     if call.member() == Some("Close") {
         return;
     }
+    if let Script::Scheme(number) = script {
+        let scheme = Value::Variant(Box::new(Value::U32(number)));
+        c.send(Message::method_return(call, vec![scheme]), &[])
+            .unwrap();
+        return;
+    }
     let handle = match script {
         Script::Handle(h) => h.to_owned(),
         _ => handle_of(call),
@@ -172,6 +181,21 @@ pub fn response(handle: &str, code: u32, uris: &[&str]) -> Message {
         )],
     );
     Message::signal(handle, REQUEST, "Response", vec![Value::U32(code), results])
+}
+
+/// Система перемкнулась на тему `number`.
+#[allow(dead_code)] // Як і `Script::Scheme`.
+pub fn scheme_changed(number: u32) -> Message {
+    Message::signal(
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings",
+        "SettingChanged",
+        vec![
+            Value::Str("org.freedesktop.appearance".into()),
+            Value::Str("color-scheme".into()),
+            Value::Variant(Box::new(Value::U32(number))),
+        ],
+    )
 }
 
 /// Лише тому, хто просив: так сигнал доходить і до того, хто ще не підписався на шлях, про який

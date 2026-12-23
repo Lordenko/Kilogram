@@ -71,6 +71,8 @@ mod ring;
 #[allow(unsafe_code)]
 mod sandbox;
 #[cfg(target_os = "linux")]
+mod scheme;
+#[cfg(target_os = "linux")]
 mod screenlock;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod seccomp;
@@ -116,6 +118,8 @@ pub use ring::{
 };
 #[cfg(target_os = "linux")]
 pub use sandbox::{FULL_SANDBOX_ABI, Sandbox, landlock_abi, pipewire_socket, wayland_socket};
+#[cfg(target_os = "linux")]
+pub use scheme::SchemeWatch;
 #[cfg(target_os = "linux")]
 pub use screenlock::{ScreenLockError, ScreenLockMonitor, parse_events};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

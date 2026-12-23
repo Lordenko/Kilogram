@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -228,6 +228,10 @@ void setCamera({required bool on_}) =>
 /// Чи можна з'єднуватись із контактами напряму. Відповідь — `call_direct`.
 void setCallDirect({required bool on_}) =>
     RustLib.instance.api.crateApiSetCallDirect(on_: on_);
+
+/// Вибрати тему. Відповідь — `theme`.
+void setTheme({required ThemeChoice theme}) =>
+    RustLib.instance.api.crateApiSetTheme(theme: theme);
 
 /// Заблокувати зараз.
 void lock() => RustLib.instance.api.crateApiLock();
@@ -956,6 +960,12 @@ class FromCore {
   /// Чи можна з'єднуватись із контактами напряму.
   final bool? callDirect;
 
+  /// Яку тему вибрала людина.
+  final ThemeChoice? theme;
+
+  /// Чи просить система темне.
+  final bool? systemDark;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -988,6 +998,8 @@ class FromCore {
     this.callFrame,
     this.coveredCall,
     this.callDirect,
+    this.theme,
+    this.systemDark,
     this.note,
   });
 
@@ -1021,6 +1033,8 @@ class FromCore {
       callFrame.hashCode ^
       coveredCall.hashCode ^
       callDirect.hashCode ^
+      theme.hashCode ^
+      systemDark.hashCode ^
       note.hashCode;
 
   @override
@@ -1056,6 +1070,8 @@ class FromCore {
           callFrame == other.callFrame &&
           coveredCall == other.coveredCall &&
           callDirect == other.callDirect &&
+          theme == other.theme &&
+          systemDark == other.systemDark &&
           note == other.note;
 }
 
@@ -2080,6 +2096,14 @@ class SetupInfo {
           suggested == other.suggested &&
           sizes == other.sizes &&
           headerLeft == other.headerLeft;
+}
+
+/// Вибір теми.
+enum ThemeChoice {
+  /// Як у системі.
+  system,
+  light,
+  dark,
 }
 
 /// Те саме, що `kg_ipc::Status`: що на цьому пристрої слабше, ніж мало б бути.

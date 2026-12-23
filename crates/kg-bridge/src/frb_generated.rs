@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -466544934;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -605698968;
 
 // Section: executor
 
@@ -1357,6 +1357,38 @@ fn wire__crate__api__set_secret_timer_impl(
         },
     )
 }
+fn wire__crate__api__set_theme_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_theme",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_theme = <crate::api::ThemeChoice>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::set_theme(api_theme);
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__show_chats_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1990,6 +2022,8 @@ impl SseDecode for crate::api::FromCore {
         let mut var_callFrame = <Option<crate::api::CallFrameInfo>>::sse_decode(deserializer);
         let mut var_coveredCall = <Option<crate::api::CoveredCall>>::sse_decode(deserializer);
         let mut var_callDirect = <Option<bool>>::sse_decode(deserializer);
+        let mut var_theme = <Option<crate::api::ThemeChoice>>::sse_decode(deserializer);
+        let mut var_systemDark = <Option<bool>>::sse_decode(deserializer);
         let mut var_note = <Option<String>>::sse_decode(deserializer);
         return crate::api::FromCore {
             setup: var_setup,
@@ -2020,6 +2054,8 @@ impl SseDecode for crate::api::FromCore {
             call_frame: var_callFrame,
             covered_call: var_coveredCall,
             call_direct: var_callDirect,
+            theme: var_theme,
+            system_dark: var_systemDark,
             note: var_note,
         };
     }
@@ -2782,6 +2818,17 @@ impl SseDecode for Option<crate::api::SetupInfo> {
     }
 }
 
+impl SseDecode for Option<crate::api::ThemeChoice> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::ThemeChoice>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2987,6 +3034,19 @@ impl SseDecode for crate::api::SetupInfo {
     }
 }
 
+impl SseDecode for crate::api::ThemeChoice {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::ThemeChoice::System,
+            1 => crate::api::ThemeChoice::Light,
+            2 => crate::api::ThemeChoice::Dark,
+            _ => unreachable!("Invalid variant for ThemeChoice: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for u16 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3101,14 +3161,15 @@ fn pde_ffi_dispatcher_sync_impl(
         39 => wire__crate__api__set_lock_impl(ptr, rust_vec_len, data_len),
         40 => wire__crate__api__set_microphone_impl(ptr, rust_vec_len, data_len),
         41 => wire__crate__api__set_secret_timer_impl(ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__show_chats_impl(ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__unpick_file_impl(ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__set_theme_impl(ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__show_chats_impl(ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__unpick_file_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3485,6 +3546,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::FromCore {
             self.call_frame.into_into_dart().into_dart(),
             self.covered_call.into_into_dart().into_dart(),
             self.call_direct.into_into_dart().into_dart(),
+            self.theme.into_into_dart().into_dart(),
+            self.system_dark.into_into_dart().into_dart(),
             self.note.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -4071,6 +4134,23 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::SetupInfo> for crate::api::Se
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::ThemeChoice {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::System => 0.into_dart(),
+            Self::Light => 1.into_dart(),
+            Self::Dark => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::ThemeChoice {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::ThemeChoice> for crate::api::ThemeChoice {
+    fn into_into_dart(self) -> crate::api::ThemeChoice {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::WarningsInfo {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -4441,6 +4521,8 @@ impl SseEncode for crate::api::FromCore {
         <Option<crate::api::CallFrameInfo>>::sse_encode(self.call_frame, serializer);
         <Option<crate::api::CoveredCall>>::sse_encode(self.covered_call, serializer);
         <Option<bool>>::sse_encode(self.call_direct, serializer);
+        <Option<crate::api::ThemeChoice>>::sse_encode(self.theme, serializer);
+        <Option<bool>>::sse_encode(self.system_dark, serializer);
         <Option<String>>::sse_encode(self.note, serializer);
     }
 }
@@ -5092,6 +5174,16 @@ impl SseEncode for Option<crate::api::SetupInfo> {
     }
 }
 
+impl SseEncode for Option<crate::api::ThemeChoice> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::ThemeChoice>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -5254,6 +5346,23 @@ impl SseEncode for crate::api::SetupInfo {
         <u32>::sse_encode(self.suggested, serializer);
         <Vec<u32>>::sse_encode(self.sizes, serializer);
         <bool>::sse_encode(self.header_left, serializer);
+    }
+}
+
+impl SseEncode for crate::api::ThemeChoice {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::ThemeChoice::System => 0,
+                crate::api::ThemeChoice::Light => 1,
+                crate::api::ThemeChoice::Dark => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 
