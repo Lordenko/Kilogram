@@ -5,7 +5,7 @@
 
 use kg_platform_linux::dbus::wire::{Message, Value};
 
-use super::chats::{PERSON, Server, message, next_message, open_chat, wait_chats};
+use super::chats::{PERSON, Server, message, next_message, open_chat, wait_chats, wait_more_chats};
 use super::fake_portal::{
     Bus as SessionBus, FakePortal, Script, addressed, chosen, handle_of, option,
 };
@@ -598,7 +598,7 @@ fn secret(world: &mut World, core: &Core, mut session: Stub) -> Stub {
         "our own photo was downloaded"
     );
     session.wait_online();
-    wait_chats(&mut session);
+    wait_more_chats(&mut session, 1);
     open_chat(&mut session, PERSON, 1);
     session
 }
