@@ -190,12 +190,14 @@ bool sendPicked({
   required PlatformInt64 chat,
   required PlatformInt64 reply,
   required String text,
+  required List<MarkInfo> marks,
   required List<int> photos,
   OnceLimit? once,
 }) => RustLib.instance.api.crateApiSendPicked(
   chat: chat,
   reply: reply,
   text: text,
+  marks: marks,
   photos: photos,
   once: once,
 );

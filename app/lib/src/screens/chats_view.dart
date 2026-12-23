@@ -176,7 +176,7 @@ class _ChatsViewState extends State<ChatsView> {
         size.width >= pair + look.metric(Metric.windowFoldersWidth);
     // У вузькому вікні список виходить наперед і тоді, коли без нього не обійтись.
     final bool needsList =
-        open == null || widget.chats.isAiming || _search.place != null;
+        open == null || widget.chats.isAiming || widget.chats.looksFor;
     // Tab обходить частини по черзі: за самим розташуванням меню чату стояло б між кнопками
     // списку й самим списком (AUDIT.md U17).
     final Widget list = FocusTraversalGroup(

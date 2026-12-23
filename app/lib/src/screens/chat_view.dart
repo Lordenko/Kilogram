@@ -285,9 +285,12 @@ class _ChatViewState extends State<ChatView> {
     if (_sendsFile) {
       _sentText = _text.text;
       _sentReply = _reply;
-      if (_chat.sendAttachment(_sentText, reply: _replyId)) {
-        _forward();
-      } else {
+      final Marked text = _text.value;
+      if (!_chat.sendAttachment(
+        text.text,
+        marks: text.marks,
+        reply: _replyId,
+      )) {
         _tooLong();
       }
       return;
@@ -339,6 +342,8 @@ class _ChatViewState extends State<ChatView> {
       }
     });
     _keepDraft();
+    // Лише тепер: переслане не мусить випередити файл, із яким його надсилають.
+    _forward();
     if (_chat.window.end) {
       _list.currentState?.toEnd();
     }

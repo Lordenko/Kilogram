@@ -106,6 +106,7 @@ class _Core extends FakeCoreClient {
     int reply = 0,
     bool asPhoto = false,
     bool once = false,
+    List<Mark> marks = const <Mark>[],
   }) {
     final String what = asPhoto ? 'photo' : 'file';
     commands.add('$what $reply $text${once ? ' once' : ''}');

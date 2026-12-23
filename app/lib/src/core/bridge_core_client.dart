@@ -192,10 +192,12 @@ class BridgeCoreClient implements CoreClient {
     int reply = 0,
     bool asPhoto = false,
     bool once = false,
+    List<Mark> marks = const <Mark>[],
   }) => rust.sendPicked(
     chat: chat,
     reply: reply,
     text: text,
+    marks: marksTo(marks),
     // Вибирають поки по одному, тож і фото — перше.
     photos: asPhoto ? const <int>[0] : const <int>[],
     once: once ? rust.OnceLimit.view : null,

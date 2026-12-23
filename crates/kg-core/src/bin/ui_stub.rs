@@ -163,12 +163,14 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
                 "30" => OnceFor::Thirty,
                 _ => OnceFor::View,
             }),
+            marks: &[],
             text,
         },
         _ => FileAsk::SendPicked {
             chat,
             reply: id,
             once: None,
+            marks: &[],
             text,
         },
     })

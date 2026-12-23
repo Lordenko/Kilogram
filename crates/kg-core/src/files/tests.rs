@@ -323,6 +323,7 @@ fn send(once: Option<OnceFor>) -> FileAsk<'static> {
         chat: CHAT,
         reply: 4,
         once,
+        marks: &[],
         text: "підпис",
     }
 }
@@ -444,6 +445,7 @@ fn a_recorded_voice_is_queued() {
         topic: 0,
         reply: 4,
         text: String::new(),
+        marks: Vec::new(),
     };
     let mut bench = Bench {
         source: bytes(20),
@@ -494,6 +496,7 @@ fn picked_files_wait_for_a_voice() {
             topic: 0,
             reply: 0,
             text: String::new(),
+            marks: Vec::new(),
         };
         let post = |bench: &mut Bench| bench.files.send_voice(envelope.clone(), voice.clone());
         assert!(post(&mut bench).is_ok());

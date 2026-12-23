@@ -1186,9 +1186,10 @@ impl Book {
             topic,
             reply,
             text,
+            marks,
         } = envelope;
-        let mut text = match clean(&text, &[], CAPTION_MAX) {
-            Ok((text, _)) => text,
+        let mut caption = match clean(&text, &marks, CAPTION_MAX) {
+            Ok(caption) => caption,
             Err(why) => return Ok(Answer::refuse(chat, why)),
         };
         let is_file = |parcel: &Parcel| parcel.letter.content == Content::File;
@@ -1218,10 +1219,10 @@ impl Book {
                         None
                     }
                 };
-                let text = if all.len() == captioned {
-                    std::mem::take(&mut text)
+                let (text, marks) = if all.len() == captioned {
+                    std::mem::take(&mut caption)
                 } else {
-                    String::new()
+                    Default::default()
                 };
                 all.push(Outgoing {
                     num: 0,
@@ -1229,7 +1230,7 @@ impl Book {
                     chat,
                     topic,
                     text,
-                    marks: Vec::new(),
+                    marks,
                     reply,
                     load: Some(Load {
                         content: letter.content.code(),

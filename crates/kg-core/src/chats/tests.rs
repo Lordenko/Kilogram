@@ -1101,6 +1101,7 @@ fn post(chat: i64, content: Content, text: &str) -> Ask {
         topic: 0,
         reply: 0,
         text: text.into(),
+        marks: Vec::new(),
     };
     let parcels = vec![parcel(content, 1)];
     Ask::Post { envelope, parcels }
@@ -1134,6 +1135,11 @@ fn picked_files_become_albums() {
     base.filled(PERSON, 1..11, 10);
     base.ask(open(PERSON, 0));
     let mut last = 0;
+    let bold = kg_ipc::pack(
+        "підпис",
+        vec![kg_ipc::Mark::plain(kg_ipc::MarkKind::Bold, 0, 6)],
+    )
+    .0;
     let mut sent = |contents: &[Content]| {
         let parcels = contents.iter().map(|one| {
             last += 1;
@@ -1146,6 +1152,7 @@ fn picked_files_become_albums() {
                 topic: 0,
                 reply,
                 text,
+                marks: bold.clone(),
             },
             parcels: parcels.collect(),
         });
@@ -1164,6 +1171,9 @@ fn picked_files_become_albums() {
     assert!(albums.iter().all(|album| *album < 0) && shown == albums);
     let texts: Vec<_> = works.iter().map(|out| out.text.as_str()).collect();
     assert_eq!(texts, ["підпис", "", "", ""]);
+    // Оформлення — там само, де й підпис.
+    let marks: Vec<_> = works.iter().map(|out| out.marks.is_empty()).collect();
+    assert_eq!(marks, [false, true, true, true]);
     let replies: Vec<_> = works.iter().map(|out| out.reply).collect();
     assert_eq!(replies, [7, 7, 0, 0]);
     // Самі файли: підпис — під останнім.

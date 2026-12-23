@@ -279,6 +279,7 @@ impl Player {
                     topic,
                     reply,
                     text: String::new(),
+                    marks: Vec::new(),
                 };
                 // Немає — мікрофон зник раніше, ніж людина натиснула: про це вже сказано.
                 if let Some(recording) = &mut self.recording {

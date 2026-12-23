@@ -309,6 +309,7 @@ abstract class RustLibApi extends BaseApi {
     required PlatformInt64 chat,
     required PlatformInt64 reply,
     required String text,
+    required List<MarkInfo> marks,
     required List<int> photos,
     OnceLimit? once,
   });
@@ -1960,6 +1961,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required PlatformInt64 chat,
     required PlatformInt64 reply,
     required String text,
+    required List<MarkInfo> marks,
     required List<int> photos,
     OnceLimit? once,
   }) {
@@ -1970,6 +1972,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_i_64(chat, serializer);
           sse_encode_i_64(reply, serializer);
           sse_encode_String(text, serializer);
+          sse_encode_list_mark_info(marks, serializer);
           sse_encode_list_prim_u_8_loose(photos, serializer);
           sse_encode_opt_box_autoadd_once_limit(once, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 60)!;
@@ -1979,7 +1982,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiSendPickedConstMeta,
-        argValues: [chat, reply, text, photos, once],
+        argValues: [chat, reply, text, marks, photos, once],
         apiImpl: this,
       ),
     );
@@ -1987,7 +1990,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiSendPickedConstMeta => const TaskConstMeta(
     debugName: "send_picked",
-    argNames: ["chat", "reply", "text", "photos", "once"],
+    argNames: ["chat", "reply", "text", "marks", "photos", "once"],
   );
 
   @override

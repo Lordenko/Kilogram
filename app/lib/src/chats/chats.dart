@@ -59,6 +59,9 @@ class Chats extends ChangeNotifier {
   /// Чат для пересилання вже вибрано.
   bool _aimed = false;
 
+  /// Людина шукає у відкритому чаті: у вузькому вікні знайдене стає перед ним, доки не виберуть.
+  bool looksFor = false;
+
   /// Чи вибирають зараз чат для пересилання.
   bool get isAiming => forwarding != null && !_aimed;
 
@@ -96,7 +99,9 @@ class Chats extends ChangeNotifier {
             _moves = null;
             folderTrouble = event.reason;
             notifyListeners();
-          case ChatRefused() when event.chat == _acted:
+          // Відкритий чат скаже це сам.
+          case ChatRefused()
+              when event.chat == _acted && event.chat != open?.chat:
             _acted = 0;
             rowTrouble = event.reason;
             notifyListeners();
@@ -221,6 +226,7 @@ class Chats extends ChangeNotifier {
       }
       _aimed = true;
     }
+    looksFor = false;
     final OpenChat? now = open;
     if (now != null && now.chat == row.chat && now.topic == topic) {
       if (at != 0) {
@@ -261,6 +267,7 @@ class Chats extends ChangeNotifier {
   /// Шукати у відкритому чаті.
   void searchHere() {
     if (open case final OpenChat open) {
+      looksFor = true;
       search.within(
         SearchPlace(open.chat, topic: open.topic, title: open.title),
       );
@@ -269,6 +276,7 @@ class Chats extends ChangeNotifier {
   }
 
   void closeSearch() {
+    looksFor = false;
     search.close();
     notifyListeners();
   }
@@ -968,9 +976,13 @@ class OpenChat extends ChangeNotifier {
 
   /// Надіслати вибраний файл із підписом [text]. `false` — задовгий. Прийняте ще не надіслане:
   /// чим скінчилось, каже [onSent].
-  bool sendAttachment(String text, {int reply = 0}) {
+  bool sendAttachment(
+    String text, {
+    List<Mark> marks = const <Mark>[],
+    int reply = 0,
+  }) {
     _beforeSend();
-    return attachment.send(chat, text, reply: reply);
+    return attachment.send(chat, text, reply: reply, marks: marks);
   }
 
   void _beforeSend() {

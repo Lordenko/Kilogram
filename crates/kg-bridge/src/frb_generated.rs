@@ -1988,12 +1988,13 @@ fn wire__crate__api__send_picked_impl(
             let api_chat = <i64>::sse_decode(&mut deserializer);
             let api_reply = <i64>::sse_decode(&mut deserializer);
             let api_text = <String>::sse_decode(&mut deserializer);
+            let api_marks = <Vec<crate::api::talk::MarkInfo>>::sse_decode(&mut deserializer);
             let api_photos = <Vec<u8>>::sse_decode(&mut deserializer);
             let api_once = <Option<crate::api::OnceLimit>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>(crate::api::send_picked(
-                    api_chat, api_reply, api_text, api_photos, api_once,
+                    api_chat, api_reply, api_text, api_marks, api_photos, api_once,
                 ))?;
                 std::result::Result::Ok(output_ok)
             })())

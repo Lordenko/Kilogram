@@ -1296,6 +1296,7 @@ pub fn send_picked(
     chat: i64,
     reply: i64,
     text: String,
+    marks: Vec<MarkInfo>,
     photos: Vec<u8>,
     once: Option<OnceLimit>,
 ) -> bool {
@@ -1306,10 +1307,13 @@ pub fn send_picked(
         OnceLimit::Thirty => kg_ipc::OnceFor::Thirty,
     });
     #[cfg(target_os = "linux")]
-    return crate::pictures::send_picked(chat, reply, text, photos, once);
+    {
+        let caption = (crate::marks::pack(&text, marks), text);
+        crate::pictures::send_picked(chat, reply, caption, photos, once)
+    }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (chat, reply, text, photos, once);
+        let _ = (chat, reply, text, marks, photos, once);
         false
     }
 }

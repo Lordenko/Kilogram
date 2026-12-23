@@ -72,7 +72,8 @@ enum Job {
 struct Sending {
     chat: i64,
     reply: i64,
-    text: String,
+    /// Оформлення підпису й сам підпис.
+    caption: (Vec<u8>, String),
     /// Котрі з вибраних — фото: решта йде файлами, і людина це бачить.
     photos: Vec<u8>,
     once: Option<OnceFor>,
@@ -86,7 +87,8 @@ impl Sending {
             chat: self.chat,
             reply: self.reply,
             once: self.once,
-            text: &self.text,
+            marks: &self.caption.0,
+            text: &self.caption.1,
         }
     }
 }
@@ -162,14 +164,14 @@ pub(crate) fn unpick() {
 pub(crate) fn send_picked(
     chat: i64,
     reply: i64,
-    text: String,
+    caption: (Vec<u8>, String),
     photos: Vec<u8>,
     once: Option<OnceFor>,
 ) -> bool {
     let sending = Sending {
         chat,
         reply,
-        text,
+        caption,
         photos,
         once,
         unpicked: *lock(&UNPICKED),

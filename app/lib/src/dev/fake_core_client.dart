@@ -253,6 +253,7 @@ class FakeCoreClient implements CoreClient {
     int reply = 0,
     bool asPhoto = false,
     bool once = false,
+    List<Mark> marks = const <Mark>[],
   }) => _chats.sendPicked(chat, text, reply, switch ((asPhoto, once)) {
     (false, _) => Content.file,
     (true, false) => Content.photo,

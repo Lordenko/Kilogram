@@ -159,6 +159,8 @@ pub(crate) struct Envelope {
     pub(crate) topic: i32,
     pub(crate) reply: i64,
     pub(crate) text: String,
+    /// Оформлення тексту: [`kg_ipc::pack`].
+    pub(crate) marks: Vec<u8>,
 }
 
 /// Файл, який ще треба поставити в чергу: кожен — окреме повідомлення.
@@ -544,14 +546,16 @@ impl Files {
                 chat,
                 reply,
                 once,
+                marks,
                 text,
             } => {
-                let text = text.to_owned();
+                let (text, marks) = (text.to_owned(), marks.to_vec());
                 let envelope = Envelope {
                     chat,
                     topic,
                     reply,
                     text,
+                    marks,
                 };
                 if self.voice_goes() {
                     // Друге натискання нічого не міняє.

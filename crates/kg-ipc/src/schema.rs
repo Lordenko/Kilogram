@@ -1013,7 +1013,7 @@ impl<'a> ToCore<'a> {
                 ""
             }
             Self::File(ask) => {
-                let (head, tail) = ask.write();
+                let (head, tail) = ask.write()?;
                 return build(ask.kind(), Self::limit(ask.kind()), &[&head, tail]);
             }
             Self::Play(ask) => {
@@ -1280,7 +1280,7 @@ impl ToUi {
 }
 
 /// Мітки й текст за ними, до кінця тіла. Чужі мітки далі не йдуть: меж там уже не перевіряють.
-fn marked<'a>(r: &mut Reader<'a>) -> Result<(&'a [u8], &'a str), WireError> {
+pub(crate) fn marked<'a>(r: &mut Reader<'a>) -> Result<(&'a [u8], &'a str), WireError> {
     let marks = r.part(MARKS_BYTES_MAX)?;
     let text = r.text()?;
     unpack(text, marks)?;

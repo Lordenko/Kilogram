@@ -868,7 +868,7 @@ impl Sync {
 
     /// Увесь альбом одним запитом: сервер бере всі його частини або жодної.
     fn multi(&self, album: &[&Queued]) -> Option<Vec<u8>> {
-        let (mut peer, mut reply) = (None, None);
+        let (mut peer, mut reply, mut clear_draft) = (None, None, false);
         let mut multi_media = Vec::with_capacity(album.len());
         for queued in album {
             let Work::Send(out) = &queued.work else {
@@ -881,14 +881,16 @@ impl Sync {
                 media: media(out.load.as_ref()?, queued.file.clone()?),
                 random_id: out.random,
                 message: out.text.clone(),
-                entities: None,
+                entities: marks::said(&out.text, &out.marks, |user| self.user(user)),
             };
+            // Підпис набрано в полі вводу: інакше сервер вернув би його чернеткою (C125).
+            clear_draft |= out.is_typed();
             multi_media.push(single.into());
         }
         let request = functions::messages::SendMultiMedia {
             silent: false,
             background: false,
-            clear_draft: false,
+            clear_draft,
             noforwards: false,
             update_stickersets_order: false,
             invert_media: false,

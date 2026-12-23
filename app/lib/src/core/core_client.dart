@@ -170,6 +170,7 @@ abstract interface class CoreClient {
     int reply = 0,
     bool asPhoto = false,
     bool once = false,
+    List<Mark> marks = const <Mark>[],
   });
 
   /// Подзвонити людині з чату [chat]. Відповідь — [CallChanged], і далі щоразу, як дзвінок
