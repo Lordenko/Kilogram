@@ -114,7 +114,9 @@ fn two(server: &mut Server, mut session: Stub) -> Stub {
     // Чи ходити Telegram за посиланнями — одне на профіль: вимкнене тут не діє й там.
     let mut link = |session: &mut Stub| {
         session.say(&format!("send {PERSON} 0 https://example.org/"));
-        server.expect("visits ")
+        let visits = server.expect("visits ");
+        server.expect("sent ");
+        visits
     };
     session.say("prefs previews for-all");
     session.wait_for(&["prefs false true true"], LIMIT);

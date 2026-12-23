@@ -6,7 +6,7 @@
 
 use kg_platform_linux::dbus::wire::Value;
 
-use super::chats::{PERSON, Server, log_in, next_message, open_chat};
+use super::chats::{GROUP, PERSON, Server, log_in, next_message, open_chat};
 use super::fake_portal::{Bus as SessionBus, FakePortal, Script, chosen, handle_of};
 use super::talk::until;
 use super::*;
@@ -82,14 +82,19 @@ fn polls(server: &mut Server, session: &mut Stub) {
     let shown = until(session, &format!("poll {id} "));
     assert!(shown.ends_with(" 0 Прийдеш? | так=?, ні=?"), "{shown}");
 
+    // Удвох із людиною опитувань сервер не бере: про це ядро каже, не питаючи його.
     session.say(&format!("new-poll {PERSON} 0 0 0 Куди?|гори|море"));
-    let made = server.expect(&format!("polled {PERSON} "));
+    until(session, "posted 1 Some(Forbidden)");
+    open_chat(session, GROUP, 1);
+    session.say(&format!("new-poll {GROUP} 0 0 0 Куди?|гори|море"));
+    let made = server.expect(&format!("polled {GROUP} "));
     let id = made.strip_suffix(" Куди? 2 None").expect(&made);
     both(session, &format!("poll {id} "), "posted 1 None");
-    session.say(&format!("close-poll {PERSON} {id}"));
-    server.expect(&format!("closed-poll {PERSON} {id}"));
+    session.say(&format!("close-poll {GROUP} {id}"));
+    server.expect(&format!("closed-poll {GROUP} {id}"));
     let shown = until(session, &format!("poll {id} "));
     assert!(shown.ends_with(" 0 Куди? | гори=0, море=0"), "{shown}");
+    open_chat(session, PERSON, 1);
 }
 
 /// Дві новини, порядок яких нічого не значить.
