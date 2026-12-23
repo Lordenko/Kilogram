@@ -4,6 +4,7 @@
 //! - `api` — усе, що бачить Dart. Змінив — `flutter_rust_bridge_codegen generate` з `app/`.
 //! - `marks` — оформлення тексту, `talk` — теми, папки, чернетки й пошук: так само в типи Dart
 //!   (`api::talk`);
+//! - `duty` — реакції, опитування, відкладене, реклама, картки, боти й посилання (`api::duty`);
 //! - `client` — канал: читає потік, пише команди;
 //! - `chats` — чати з типів `kg_ipc` у типи Dart;
 //! - `pictures` — картинки: зі шматків у пікселі, окремим потоком;
@@ -27,6 +28,8 @@ mod chats;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod client;
+#[cfg(target_os = "linux")]
+mod duty;
 #[allow(
     unsafe_code,
     clippy::unwrap_used,

@@ -62,6 +62,7 @@ pub(crate) fn info(news: TalkNews) -> to::TalkInfo {
             info.prefs = Some(to::ChatPrefsInfo {
                 confirm: prefs.confirm,
                 for_all: prefs.for_all,
+                previews: prefs.previews,
             });
         }
     }

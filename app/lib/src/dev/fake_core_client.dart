@@ -158,6 +158,9 @@ class FakeCoreClient implements CoreClient {
   TalkClient get talk => const _SilentTalk();
 
   @override
+  DutyClient get duty => const _SilentDuty();
+
+  @override
   void showChats({
     required int first,
     required int count,
@@ -319,6 +322,13 @@ class FakeCoreClient implements CoreClient {
 /// Бере всі команди й мовчить.
 class _SilentTalk implements TalkClient {
   const _SilentTalk();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => true;
+}
+
+class _SilentDuty implements DutyClient {
+  const _SilentDuty();
 
   @override
   Object? noSuchMethod(Invocation invocation) => true;

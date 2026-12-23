@@ -9,6 +9,8 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
+#[path = "ui_stub/duty.rs"]
+mod duty;
 #[path = "ui_stub/talk.rs"]
 mod talk;
 
@@ -118,7 +120,11 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             _ => match call_command(command, rest) {
                 Some(message) => message,
                 None => {
-                    if let Some(frame) = talk::command(command, rest)? {
+                    let frame = match talk::command(command, rest)? {
+                        None => duty::command(command, rest)?,
+                        frame => frame,
+                    };
+                    if let Some(frame) = frame {
                         core.write_all(&frame)?;
                     }
                     continue;
@@ -306,6 +312,7 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
             writeln!(told, "stage {id} {:?} {}", m.once, m.detail)?;
         }
         talk::tell_more(told, m)?;
+        duty::tell_more(told, m)?;
     }
     Ok(())
 }
@@ -369,6 +376,7 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
                 }
             }
             ToUi::Talk(news) => talk::tell(told, &news)?,
+            ToUi::Duty(news) => duty::tell(told, &news)?,
             ToUi::History(history) => {
                 tell_messages(&mut *told, &history.messages)?;
                 let (part, start, end) = (history.part, history.start, history.end);

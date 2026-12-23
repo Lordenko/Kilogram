@@ -2,10 +2,12 @@ import 'dart:typed_data';
 
 import 'calls.dart';
 import 'chats.dart';
+import 'duty.dart';
 import 'talk.dart';
 
 export 'calls.dart';
 export 'chats.dart';
+export 'duty.dart';
 export 'talk.dart';
 
 /// Ядро очима UI-процесу: події від нього й команди до нього (`ARCHITECTURE.md` §2).
@@ -75,6 +77,10 @@ abstract interface class CoreClient {
 
   /// Теми, папки, закріплене, чернетки, пересилання й пошук. Відповідь — [TalkChanged].
   TalkClient get talk;
+
+  /// Реакції, опитування, відкладене, реклама, картки, боти й посилання. Відповідь —
+  /// [DutyChanged].
+  DutyClient get duty;
 
   /// Які рядки списку чатів [place] видно, до [chatRowsMax]. Відповідь — [ChatsChanged], і далі
   /// щоразу, як вони зміняться.
@@ -463,6 +469,13 @@ final class TalkChanged extends ChatEvent {
   const TalkChanged(this.news);
 
   final TalkNews news;
+}
+
+/// Новина про реакції, відкладене, рекламу, картку чату, ботів чи посилання.
+final class DutyChanged extends ChatEvent {
+  const DutyChanged(this.news);
+
+  final DutyNews news;
 }
 
 /// Секретний чат створено: його вже можна відкрити.

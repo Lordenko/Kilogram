@@ -5,8 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../rust/api.dart' as rust;
+import '../rust/api/duty.dart' as rust show DutyInfo;
 import '../rust/api/talk.dart' as rust show TalkInfo, showChats;
 import '../rust/frb_generated.dart';
+import 'bridge_duty.dart';
 import 'bridge_talk.dart';
 import 'core_client.dart';
 
@@ -95,6 +97,9 @@ class BridgeCoreClient implements CoreClient {
 
   @override
   TalkClient get talk => const BridgeTalk();
+
+  @override
+  DutyClient get duty => const BridgeDuty();
 
   @override
   void showChats({
@@ -377,6 +382,11 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       return TalkChanged(news);
     }
   }
+  if (message.duty case final rust.DutyInfo info) {
+    if (dutyNews(info) case final DutyNews news) {
+      return DutyChanged(news);
+    }
+  }
   if (message.secretReady case final rust.SecretReadyInfo info) {
     return SecretReady(from: info.with_, chat: info.chat);
   }
@@ -639,6 +649,8 @@ Content contentFrom(rust.ContentKind kind) => switch (kind) {
   rust.ContentKind.service => Content.service,
   rust.ContentKind.secretInvite => Content.secretInvite,
   rust.ContentKind.screenshot => Content.screenshot,
+  rust.ContentKind.guarded => Content.guarded,
+  rust.ContentKind.guardAsked => Content.guardAsked,
 };
 
 LoginStep _loginStep(rust.LoginInfo info) => switch (info.step) {

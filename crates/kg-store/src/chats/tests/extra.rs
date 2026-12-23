@@ -181,3 +181,125 @@ fn one_poll_lives_in_many_chats() {
         assert_eq!(rows(chats, "tg_poll"), 0);
     });
 }
+
+#[test]
+fn a_protection_outlives_a_new_object() {
+    with("guarded", |chats| {
+        fresh(chats, PERSON, 10, 10, 0);
+        let flags = |chats: &Chats<'_>| chats.header(PERSON).unwrap().unwrap().flags;
+        let guarded = |on| Change::Guarded { chat: PERSON, on };
+        let both = peer_flags::PROTECTED | peer_flags::GUARDED;
+        assert_eq!(flags(chats), peer_flags::WRITE);
+        let touched = apply(chats, &[guarded(true)]);
+        assert!(touched.headers.contains(&PERSON));
+        assert_eq!(flags(chats), peer_flags::WRITE | both);
+        // Те саме вдруге нічого не міняє.
+        assert!(apply(chats, &[guarded(true)]).headers.is_empty());
+        // Об'єкт людини про захист не каже, тож і зняти його не може.
+        assert!(apply(chats, &[peer(PERSON)]).headers.is_empty());
+        let named = Change::Peer(Peer {
+            id: PERSON,
+            hash: Some(1),
+            kind: 0,
+            title: "Інше ім'я".into(),
+            flags: 0,
+            tl: vec![9],
+        });
+        apply(chats, &[named]);
+        assert_eq!(flags(chats), both);
+        apply(chats, &[guarded(false)]);
+        assert_eq!(flags(chats), 0);
+        // Невідомого чату прапорець не створює.
+        let unknown = Change::Guarded {
+            chat: 777,
+            on: true,
+        };
+        assert!(apply(chats, &[unknown]).headers.is_empty());
+        assert!(chats.header(777).unwrap().is_none());
+    });
+}
+
+#[test]
+fn a_detail_changes_only_in_its_own_kind() {
+    with("detail", |chats| {
+        fresh(chats, PERSON, 10, 10, 0);
+        let asked = Message {
+            content: 27,
+            detail: "0".into(),
+            ..message(PERSON, 11)
+        };
+        apply(chats, &[Change::New(asked), new(PERSON, 12)]);
+        let told = |id| Change::Detail {
+            chat: PERSON,
+            id,
+            content: 27,
+            detail: "1".into(),
+        };
+        let detail = |chats: &Chats<'_>, id| chats.message(PERSON, id).unwrap().unwrap().detail;
+        let touched = apply(chats, &[told(11)]);
+        assert!(touched.messages.contains_key(&(PERSON, 11)));
+        assert_eq!(detail(chats, 11), "1");
+        for id in [11, 12, 500] {
+            assert!(apply(chats, &[told(id)]).messages.is_empty(), "{id}");
+        }
+        assert_eq!(detail(chats, 12), "");
+    });
+}
+
+#[test]
+fn what_the_server_sent_is_at_hand() {
+    with("raw", |chats| {
+        fresh(chats, PERSON, 10, 10, 0);
+        let sent = |chat, id, out, tl: &[u8]| {
+            let reactions = vec![emoji("👍", 1, None)];
+            Change::New(Message {
+                out,
+                tl: tl.to_vec(),
+                ..with_extra(
+                    chat,
+                    id,
+                    Extra {
+                        reactions,
+                        ..Extra::default()
+                    },
+                )
+            })
+        };
+        let all = [
+            sent(PERSON, 11, false, &[1]),
+            sent(PERSON, 12, true, &[2]),
+            sent(PERSON, 13, false, &[3]),
+            new(PERSON, 14),
+        ];
+        apply(chats, &all);
+        let raw = |chats: &Chats<'_>, id| chats.raw(PERSON, id).unwrap().map(|(_, tl)| tl);
+        assert_eq!(
+            (raw(chats, 11), raw(chats, 12)),
+            (Some(vec![1]), Some(vec![2]))
+        );
+        assert_eq!(raw(chats, 500), None);
+        let peer = |chats: &Chats<'_>, id| chats.raw_peer(id).unwrap().map(|(_, tl)| tl);
+        assert_eq!(
+            (peer(chats, PERSON), peer(chats, 500)),
+            (Some(vec![1, 2, 3]), None)
+        );
+        // Себе впізнаємо за видом чату, а не за номером.
+        assert!(chats.raw_own(2).unwrap().is_none());
+        let me = Change::Peer(Peer {
+            id: 7,
+            hash: None,
+            kind: 2,
+            title: String::new(),
+            flags: 0,
+            tl: vec![7],
+        });
+        apply(chats, &[me]);
+        assert!(chats.raw_own(2).unwrap().is_some_and(|(_, tl)| tl == [7]));
+        // Перепитують лише про чужі й лише про ті, де реакції вже є.
+        let reacted =
+            |chats: &Chats<'_>, place, limit| chats.reacted(PERSON, place, limit).unwrap();
+        assert_eq!(reacted(chats, (0, 100), 10), [13, 11]);
+        assert_eq!(reacted(chats, (0, 100), 1), [13]);
+        assert_eq!(reacted(chats, (0, 12), 10), [11]);
+    });
+}

@@ -2,6 +2,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../rust/api/talk.dart' as rust;
 import 'bridge_core_client.dart';
+import 'bridge_duty.dart';
 import 'talk.dart';
 
 /// Команди розмов справжньому ядру.
@@ -171,7 +172,11 @@ class BridgeTalk implements TalkClient {
 
   @override
   void setChatPrefs(ChatPrefs prefs) => rust.setChatPrefs(
-    prefs: rust.ChatPrefsInfo(confirm: prefs.confirm, forAll: prefs.forAll),
+    prefs: rust.ChatPrefsInfo(
+      confirm: prefs.confirm,
+      forAll: prefs.forAll,
+      previews: prefs.previews,
+    ),
   );
 }
 
@@ -221,7 +226,7 @@ TalkNews? talkNews(rust.TalkInfo info) {
         topic: draft.topic,
         reply: draft.reply,
         text: draft.text,
-        marks: _marks(draft.marks),
+        marks: marksFrom(draft.marks),
       ),
     );
   }
@@ -237,7 +242,7 @@ TalkNews? talkNews(rust.TalkInfo info) {
   if (info.notice case final rust.NoticeInfo notice) {
     return NoticeArrived(
       notice.text,
-      marks: _marks(notice.marks),
+      marks: marksFrom(notice.marks),
       popup: notice.popup,
     );
   }
@@ -246,7 +251,11 @@ TalkNews? talkNews(rust.TalkInfo info) {
   }
   if (info.prefs case final rust.ChatPrefsInfo prefs) {
     return ChatPrefsChanged(
-      ChatPrefs(confirm: prefs.confirm, forAll: prefs.forAll),
+      ChatPrefs(
+        confirm: prefs.confirm,
+        forAll: prefs.forAll,
+        previews: prefs.previews,
+      ),
     );
   }
   return null;
@@ -269,8 +278,12 @@ rust.ChatPlace placeTo(ChatPlace place) => rust.ChatPlace(
   folder: place.folder,
 );
 
-ChatRowMore rowMoreFrom(rust.ChatRowMore more) =>
-    ChatRowMore(forum: more.forum, muted: more.muted, draft: more.draft);
+ChatRowMore rowMoreFrom(rust.ChatRowMore more) => ChatRowMore(
+  forum: more.forum,
+  muted: more.muted,
+  draft: more.draft,
+  trust: trustFrom(more.trust),
+);
 
 ChatMore chatMoreFrom(rust.ChatMore more) => ChatMore(
   forum: more.forum,
@@ -282,11 +295,12 @@ ChatMore chatMoreFrom(rust.ChatMore more) => ChatMore(
   muted: more.muted,
   canJoin: more.canJoin,
   canLeave: more.canLeave,
+  trust: trustFrom(more.trust),
 );
 
 MessageMore messageMoreFrom(rust.MessageMore more) => MessageMore(
   topic: more.topic,
-  marks: _marks(more.marks),
+  marks: marksFrom(more.marks),
   origin: switch (more.origin) {
     final rust.OriginInfo origin => Origin(
       name: origin.name,
@@ -297,9 +311,12 @@ MessageMore messageMoreFrom(rust.MessageMore more) => MessageMore(
   pinned: more.pinned,
   canForward: more.canForward,
   canPin: more.canPin,
+  rank: more.rank,
+  reactions: reactionsFrom(more.reactions),
+  poll: pollFrom(more.poll),
 );
 
-List<Mark> _marks(List<rust.MarkInfo> marks) => <Mark>[
+List<Mark> marksFrom(List<rust.MarkInfo> marks) => <Mark>[
   for (final rust.MarkInfo mark in marks)
     Mark(
       _markFrom(mark.kind),

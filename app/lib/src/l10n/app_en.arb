@@ -720,5 +720,20 @@
   "lockCallGoing": "A call is going on, and your microphone may be on. The camera is off.",
   "@lockCallGoing": {"description": "On the lock screen: it does not say with whom."},
   "talkJoinRequested": "Request sent. Wait for an administrator to approve it.",
-  "@talkJoinRequested": {"description": "A channel or a group approves new members by hand: the request to join is sent."}
+  "@talkJoinRequested": {"description": "A channel or a group approves new members by hand: the request to join is sent."},
+  "dutyGuardOn": "{name}: copying and forwarding from this chat is now off",
+  "@dutyGuardOn": {
+    "description": "Service message: who did it, then what changed about copying from the chat.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "dutyGuardOff": "{name}: copying and forwarding from this chat is allowed again",
+  "@dutyGuardOff": {
+    "description": "Service message: who did it, then what changed about copying from the chat.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "dutyGuardAsked": "{name}: a request to allow copying and forwarding again",
+  "@dutyGuardAsked": {
+    "description": "Service message: who did it, then what changed about copying from the chat.",
+    "placeholders": {"name": {"type": "String"}}
+  }
 }

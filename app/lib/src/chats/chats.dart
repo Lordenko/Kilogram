@@ -48,8 +48,8 @@ class Chats extends ChangeNotifier {
         if (open?.isLeft ?? false) {
           closeChat();
         }
-      case TalkChanged():
-        // Екранів тем, папок і пошуку ще немає (AUDIT.md D86): показати нікому.
+      case TalkChanged() || DutyChanged():
+        // Екранів тем, папок, пошуку й реклами ще немає (AUDIT.md D86): показати нікому.
         break;
       case SecretReady():
         // Поки сервер відповідав, людина могла піти в інший чат: звідти її не забираємо.

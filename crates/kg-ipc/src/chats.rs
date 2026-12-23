@@ -1090,10 +1090,12 @@ mod tests {
         assert_eq!(Content::Unsupported.code(), 14);
         assert_eq!(Content::Service.code(), 23);
         assert_eq!(Content::Screenshot.code(), 25);
-        for code in 0..26 {
+        assert_eq!(Content::Guarded.code(), 26);
+        assert_eq!(Content::GuardAsked.code(), 27);
+        for code in 0..28 {
             assert_eq!(Content::from_code(code).map(Content::code), Some(code));
         }
-        assert_eq!(Content::from_code(26), None);
+        assert_eq!(Content::from_code(28), None);
         let kinds = [
             ChatKind::Person,
             ChatKind::Bot,

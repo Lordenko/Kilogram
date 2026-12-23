@@ -3,6 +3,7 @@
 
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
+import 'api/duty.dart';
 import 'api/talk.dart';
 import 'frb_generated.dart';
 
@@ -842,6 +843,12 @@ enum ContentKind {
 
   /// Служебне: у секретному чаті зробили знімок екрана.
   screenshot,
+
+  /// Служебне: копіювати заборонено чи знову можна; подробиця — `1` чи `0`.
+  guarded,
+
+  /// Служебне: просять знову дозволити копіювати; подробиця `1` — відповіді вже не треба.
+  guardAsked,
 }
 
 /// Те саме, що `kg_ipc::Covered`: дзвінок очима екрана блокування.
@@ -993,6 +1000,9 @@ class FromCore {
   /// Теми, папки, чернетки, знайдене.
   final TalkInfo? talk;
 
+  /// Реакції, відкладене, реклама, картки, боти, посилання.
+  final DutyInfo? duty;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -1026,6 +1036,7 @@ class FromCore {
     this.coveredCall,
     this.callDirect,
     this.talk,
+    this.duty,
     this.note,
   });
 
@@ -1060,6 +1071,7 @@ class FromCore {
       coveredCall.hashCode ^
       callDirect.hashCode ^
       talk.hashCode ^
+      duty.hashCode ^
       note.hashCode;
 
   @override
@@ -1096,6 +1108,7 @@ class FromCore {
           coveredCall == other.coveredCall &&
           callDirect == other.callDirect &&
           talk == other.talk &&
+          duty == other.duty &&
           note == other.note;
 }
 

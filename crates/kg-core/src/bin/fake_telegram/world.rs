@@ -11,8 +11,10 @@ use crate::files::{Files, HOME, Media};
 use crate::friend::Friend;
 use crate::say;
 
+mod duty;
 mod talk;
 
+use self::duty::{ChatDuty, Duty};
 use self::talk::{ChatTalk, LetterTalk};
 
 pub const ME: i64 = 7;
@@ -49,6 +51,7 @@ struct Chat {
     read_out: i32,
     flow: Flow,
     talk: ChatTalk,
+    duty: ChatDuty,
 }
 
 struct Letter {
@@ -111,6 +114,7 @@ pub struct World {
     muted: bool,
     too_long: bool,
     folders: Vec<(i32, enums::DialogFilter)>,
+    duty: Duty,
 }
 
 pub fn now() -> i32 {
@@ -222,6 +226,7 @@ impl World {
             muted: false,
             too_long: false,
             folders: Vec::new(),
+            duty: Duty::default(),
         };
         let from = now().saturating_sub(30 * DAY);
         for id in 0..130 {
@@ -267,6 +272,7 @@ impl World {
             read_out: 0,
             flow: Flow::default(),
             talk: ChatTalk::default(),
+            duty: ChatDuty::default(),
         });
         let mut date = from;
         for n in 1..=count {
@@ -436,7 +442,10 @@ impl World {
             // Сеанс завершили з іншого пристрою.
             "revoke" => self.trusted.clear(),
             "notice" => self.notice(line.split_once(' ')?.1),
-            _ => return self.talk_command(command, chat, rest),
+            _ => {
+                let done = self.talk_command(command, chat, rest);
+                return done.or_else(|| self.duty_command(command, chat, rest));
+            }
         }
         Some(())
     }
@@ -587,12 +596,14 @@ impl World {
             raw.reply_to = Some(header.into());
         }
         self.dress(&mut raw, letter)?;
+        self.adorn(&mut raw, letter)?;
         Some(raw.into())
     }
 
-    fn me() -> Option<enums::User> {
+    fn me(&self) -> Option<enums::User> {
         let mut user: types::User = blank(&[&[0; 8], &ME.to_le_bytes()])?;
         user.is_self = true;
+        user.premium = self.duty.premium;
         user.access_hash = Some(hash(ME));
         user.first_name = Some("Перевірка".to_owned());
         Some(user.into())
@@ -604,10 +615,16 @@ impl World {
             let mut user: types::User = blank(&[&[0; 8], &chat.id.to_le_bytes()])?;
             user.access_hash = Some(hash(chat.id));
             user.first_name = Some(chat.title.clone());
-            user.contact = true;
+            user.contact = !chat.duty.bot;
+            if chat.duty.bot {
+                (user.bot, user.bot_business) = (true, true);
+                user.bot_info_version = Some(1);
+            }
+            user.scam = chat.duty.scam;
+            user.username.clone_from(&chat.talk.name);
             Some(user.into())
         });
-        people.chain(Self::me()).collect()
+        people.chain(self.me()).collect()
     }
 
     fn groups(&self) -> Vec<enums::Chat> {
@@ -675,6 +692,9 @@ impl World {
             say("asked by a stranger");
             return Some(refuse(401, "AUTH_KEY_UNREGISTERED"));
         }
+        if let Some((_, answer)) = self.aside(body) {
+            return (!self.muted).then_some(answer);
+        }
         if let Some(answer) = self.file(key, body) {
             return (!self.muted).then_some(answer);
         }
@@ -715,7 +735,7 @@ impl World {
     }
 
     fn welcome(&self) -> Answer {
-        let Some(user) = Self::me() else {
+        let Some(user) = self.me() else {
             return refuse(500, "NO_USER");
         };
         let done: enums::auth::Authorization = types::auth::Authorization {
@@ -853,7 +873,7 @@ impl World {
                     let mut users = world.users().into_iter();
                     users.find(|user| known && user.id() == asked.user_id)?
                 }
-                _ => Self::me()?,
+                _ => world.me()?,
             };
             Some(vec![found].to_bytes())
         });
@@ -1044,7 +1064,9 @@ impl World {
             say(if request.offline { "offline" } else { "online" });
             Some(true.to_bytes())
         });
-        self.talk(body).or_else(|| self.secret(body))
+        self.talk(body)
+            .or_else(|| self.duty(body))
+            .or_else(|| self.secret(body))
     }
 
     /// Секретний чат: сервер лише переносить.

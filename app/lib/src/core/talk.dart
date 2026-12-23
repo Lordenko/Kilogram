@@ -5,6 +5,7 @@ library;
 import 'package:flutter/foundation.dart';
 
 import 'chats.dart';
+import 'duty.dart';
 
 /// Команди розмов. Відмову ядро каже подією `ChatRefused`; про папки — з чатом 0.
 abstract interface class TalkClient {
@@ -208,6 +209,9 @@ final class MessageMore {
     this.pinned = false,
     this.canForward = false,
     this.canPin = false,
+    this.rank = '',
+    this.reactions = const <Reaction>[],
+    this.poll,
   });
 
   /// 0 — без теми.
@@ -221,6 +225,11 @@ final class MessageMore {
 
   /// Закріпити чи відкріпити.
   final bool canPin;
+
+  /// Звання автора в групі; порожнє — немає (F73).
+  final String rank;
+  final List<Reaction> reactions;
+  final Poll? poll;
 }
 
 /// Подробиці відкритого чату.
@@ -232,6 +241,7 @@ final class ChatMore {
     this.muted = false,
     this.canJoin = false,
     this.canLeave = false,
+    this.trust = Trust.none,
   });
 
   /// Група з темами.
@@ -245,11 +255,17 @@ final class ChatMore {
   /// Нас тут немає, але приєднатись можна.
   final bool canJoin;
   final bool canLeave;
+  final Trust trust;
 }
 
 /// Подробиці рядка списку чатів.
 final class ChatRowMore {
-  const ChatRowMore({this.forum = false, this.muted = false, this.draft = ''});
+  const ChatRowMore({
+    this.forum = false,
+    this.muted = false,
+    this.draft = '',
+    this.trust = Trust.none,
+  });
 
   /// Група з темами: відкривати список тем, а не історію.
   final bool forum;
@@ -257,6 +273,7 @@ final class ChatRowMore {
 
   /// Уривок чернетки; порожній — її немає.
   final String draft;
+  final Trust trust;
 }
 
 /// Тема групи.
@@ -498,13 +515,20 @@ final class FoundMessage {
 
 /// Про що перепитувати.
 final class ChatPrefs {
-  const ChatPrefs({this.confirm = false, this.forAll = true});
+  const ChatPrefs({
+    this.confirm = false,
+    this.forAll = true,
+    this.previews = false,
+  });
 
   /// Перед надсиланням.
   final bool confirm;
 
   /// «Видалити в усіх» вибрано одразу.
   final bool forAll;
+
+  /// Просити Telegram показати, що за посиланням: тоді він ходить туди сам (F28).
+  final bool previews;
 }
 
 /// Новина про розмови.

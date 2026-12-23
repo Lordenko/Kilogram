@@ -5,6 +5,7 @@
 
 import '../api.dart';
 import '../frb_generated.dart';
+import 'duty.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
@@ -253,6 +254,9 @@ class ChatMore {
   /// Можна вийти.
   final bool canLeave;
 
+  /// Що про чат каже Telegram: шахрайство й підробку показувати завжди.
+  final TrustKind trust;
+
   const ChatMore({
     required this.forum,
     this.topic,
@@ -260,6 +264,7 @@ class ChatMore {
     required this.muted,
     required this.canJoin,
     required this.canLeave,
+    required this.trust,
   });
 
   @override
@@ -269,7 +274,8 @@ class ChatMore {
       canPin.hashCode ^
       muted.hashCode ^
       canJoin.hashCode ^
-      canLeave.hashCode;
+      canLeave.hashCode ^
+      trust.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -281,7 +287,8 @@ class ChatMore {
           canPin == other.canPin &&
           muted == other.muted &&
           canJoin == other.canJoin &&
-          canLeave == other.canLeave;
+          canLeave == other.canLeave &&
+          trust == other.trust;
 }
 
 /// Те саме, що `kg_ipc::ChatView`: який список чатів.
@@ -329,10 +336,17 @@ class ChatPrefsInfo {
   /// «Видалити в усіх» вибрано одразу.
   final bool forAll;
 
-  const ChatPrefsInfo({required this.confirm, required this.forAll});
+  /// Просити Telegram показати, що за посиланням: тоді він ходить туди сам.
+  final bool previews;
+
+  const ChatPrefsInfo({
+    required this.confirm,
+    required this.forAll,
+    required this.previews,
+  });
 
   @override
-  int get hashCode => confirm.hashCode ^ forAll.hashCode;
+  int get hashCode => confirm.hashCode ^ forAll.hashCode ^ previews.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -340,7 +354,8 @@ class ChatPrefsInfo {
       other is ChatPrefsInfo &&
           runtimeType == other.runtimeType &&
           confirm == other.confirm &&
-          forAll == other.forAll;
+          forAll == other.forAll &&
+          previews == other.previews;
 }
 
 /// Подробиці рядка списку чатів.
@@ -354,14 +369,19 @@ class ChatRowMore {
   /// Уривок чернетки; порожній — її немає.
   final String draft;
 
+  /// Як у [`ChatMore`].
+  final TrustKind trust;
+
   const ChatRowMore({
     required this.forum,
     required this.muted,
     required this.draft,
+    required this.trust,
   });
 
   @override
-  int get hashCode => forum.hashCode ^ muted.hashCode ^ draft.hashCode;
+  int get hashCode =>
+      forum.hashCode ^ muted.hashCode ^ draft.hashCode ^ trust.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -370,7 +390,8 @@ class ChatRowMore {
           runtimeType == other.runtimeType &&
           forum == other.forum &&
           muted == other.muted &&
-          draft == other.draft;
+          draft == other.draft &&
+          trust == other.trust;
 }
 
 /// Те саме, що `kg_ipc::DraftInfo`.
@@ -946,6 +967,15 @@ class MessageMore {
   /// Можна закріпити чи відкріпити.
   final bool canPin;
 
+  /// Звання автора в групі; порожнє — немає.
+  final String rank;
+
+  /// Реакції.
+  final List<ReactionInfo> reactions;
+
+  /// Опитування.
+  final PollInfo? poll;
+
   const MessageMore({
     required this.topic,
     required this.marks,
@@ -953,6 +983,9 @@ class MessageMore {
     required this.pinned,
     required this.canForward,
     required this.canPin,
+    required this.rank,
+    required this.reactions,
+    this.poll,
   });
 
   @override
@@ -962,7 +995,10 @@ class MessageMore {
       origin.hashCode ^
       pinned.hashCode ^
       canForward.hashCode ^
-      canPin.hashCode;
+      canPin.hashCode ^
+      rank.hashCode ^
+      reactions.hashCode ^
+      poll.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -974,7 +1010,10 @@ class MessageMore {
           origin == other.origin &&
           pinned == other.pinned &&
           canForward == other.canForward &&
-          canPin == other.canPin;
+          canPin == other.canPin &&
+          rank == other.rank &&
+          reactions == other.reactions &&
+          poll == other.poll;
 }
 
 /// Те саме, що `kg_ipc::Notice`.

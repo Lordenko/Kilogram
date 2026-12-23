@@ -2,6 +2,7 @@
 
 use flutter_rust_bridge::frb;
 
+use super::duty::{PollInfo, ReactionInfo, TrustKind};
 use super::{ChatKind, ChatRefusedWhy, ContentKind, DeliveryState, MessageInfo, send};
 use crate::marks::pack;
 
@@ -125,6 +126,12 @@ pub struct MessageMore {
     pub can_forward: bool,
     /// Можна закріпити чи відкріпити.
     pub can_pin: bool,
+    /// Звання автора в групі; порожнє — немає.
+    pub rank: String,
+    /// Реакції.
+    pub reactions: Vec<ReactionInfo>,
+    /// Опитування.
+    pub poll: Option<PollInfo>,
 }
 
 /// Те саме, що `kg_ipc::Origin`.
@@ -151,6 +158,8 @@ pub struct ChatMore {
     pub can_join: bool,
     /// Можна вийти.
     pub can_leave: bool,
+    /// Що про чат каже Telegram: шахрайство й підробку показувати завжди.
+    pub trust: TrustKind,
 }
 
 /// Подробиці рядка списку чатів.
@@ -162,6 +171,8 @@ pub struct ChatRowMore {
     pub muted: bool,
     /// Уривок чернетки; порожній — її немає.
     pub draft: String,
+    /// Як у [`ChatMore`].
+    pub trust: TrustKind,
 }
 
 /// Те саме, що `kg_ipc::TopicInfo`.
@@ -464,6 +475,8 @@ pub struct ChatPrefsInfo {
     pub confirm: bool,
     /// «Видалити в усіх» вибрано одразу.
     pub for_all: bool,
+    /// Просити Telegram показати, що за посиланням: тоді він ходить туди сам.
+    pub previews: bool,
 }
 
 /// Те саме, що `kg_ipc::Bare`: що прибрати з пересланого.
@@ -704,9 +717,11 @@ pub fn ask_chat_prefs() {
 /// Змінити це. Відповідь — `talk.prefs`: показувати слід її.
 #[frb(sync)]
 pub fn set_chat_prefs(prefs: ChatPrefsInfo) {
-    let ChatPrefsInfo { confirm, for_all } = prefs;
-    let prefs = kg_ipc::ChatPrefs { confirm, for_all };
-    talk(kg_ipc::TalkAsk::Prefs(Some(prefs)));
+    talk(kg_ipc::TalkAsk::Prefs(Some(kg_ipc::ChatPrefs {
+        confirm: prefs.confirm,
+        for_all: prefs.for_all,
+        previews: prefs.previews,
+    })));
 }
 
 fn talk(ask: kg_ipc::TalkAsk<'_>) -> bool {

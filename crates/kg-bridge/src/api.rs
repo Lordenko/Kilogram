@@ -6,9 +6,11 @@
 
 use flutter_rust_bridge::frb;
 
+use self::duty::DutyInfo;
 use self::talk::{ChatMore, ChatPlace, ChatRowMore, MarkInfo, MessageMore, TalkInfo};
 use crate::frb_generated::StreamSink;
 
+pub mod duty;
 pub mod talk;
 
 /// Одне повідомлення ядра: заповнене рівно одне поле.
@@ -72,6 +74,8 @@ pub struct FromCore {
     pub call_direct: Option<bool>,
     /// Теми, папки, чернетки, знайдене.
     pub talk: Option<TalkInfo>,
+    /// Реакції, відкладене, реклама, картки, боти, посилання.
+    pub duty: Option<DutyInfo>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -338,6 +342,10 @@ pub enum ContentKind {
     SecretInvite,
     /// Служебне: у секретному чаті зробили знімок екрана.
     Screenshot,
+    /// Служебне: копіювати заборонено чи знову можна; подробиця — `1` чи `0`.
+    Guarded,
+    /// Служебне: просять знову дозволити копіювати; подробиця `1` — відповіді вже не треба.
+    GuardAsked,
 }
 
 /// Те саме, що `kg_ipc::Delivery`.
