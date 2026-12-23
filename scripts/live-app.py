@@ -393,6 +393,14 @@ def log_in(app, server, account):
     pause(1.5)
 
 
+def menu_row(page):
+    """Котрий рядок головного меню веде на `page`. Порядок — зі списку екранів: лічений тут руками
+    відкривав би сусідній екран після кожного нового пункту."""
+    source = pathlib.Path(__file__).parent.parent.joinpath("app/lib/src/screens/pages.dart").read_text()
+    rows = source.split("appPages = <AppPage>[\n", 1)[1].split("\n];", 1)[0]
+    return re.findall(r"^  (\w*Page)\b", rows, re.M).index(page)
+
+
 def accounts(app, server, report):
     """Два акаунти, резервний, пароль-примус — і від решти не лишилось нічого."""
     def page(place):
@@ -409,7 +417,7 @@ def accounts(app, server, report):
     def security(place):
         """Рядок екрана безпеки. Екран довгий, і збірка розробника малює його довше за решту:
         клавіша, що випередила перший кадр, губиться."""
-        page(3)
+        page(menu_row("securityPage"))
         pause(2)
         for _ in range(place):
             app.focus("tab")
