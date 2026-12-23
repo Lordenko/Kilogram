@@ -1,0 +1,38 @@
+{
+  "kilogram_design": 1,
+  "name": "Compact",
+  "base": "standard",
+  "components": {
+    "avatar": {"shape": "rounded"},
+    "list": {"row_height": 44, "row_radius": 8, "row_inset": 4},
+    "bubble": {"radius": 6, "radius_joined": 2, "tail": false}
+  },
+  "screens": {
+    "chat_row": {"type": "pad", "left": 8, "right": 8, "child":
+      {"type": "row", "gap": 8, "align": "center", "children": [
+        {"type": "avatar", "size": 32},
+        {"type": "column", "flex": 1, "align": "stretch", "justify": "center", "children": [
+          {"type": "row", "gap": 4, "align": "center", "children": [
+            {"type": "secret_badge"},
+            {"type": "text", "field": "title", "style": "list_name", "color": "list_name", "flex": 1},
+            {"type": "peer_badges"},
+            {"type": "text", "field": "time", "style": "list_date", "color": "list_date"}
+          ]},
+          {"type": "row", "gap": 4, "align": "center", "children": [
+            {"type": "preview", "flex": 1},
+            {"type": "delivery"},
+            {"type": "unread"},
+            {"type": "pin", "hide_if": "has_unread"}
+          ]}
+        ]}
+      ]}
+    },
+    "composer": {"type": "row", "align": "end", "children": [
+      {"type": "size", "width": 12, "child": {"type": "gap"}},
+      {"type": "message_field", "flex": 1},
+      {"type": "button", "action": "attach", "color": "composer_icon", "width": 40, "height": 46},
+      {"type": "button", "action": "emoji", "color": "composer_icon", "width": 40, "height": 46},
+      {"type": "send_button"}
+    ]}
+  }
+}

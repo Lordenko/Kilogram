@@ -13,7 +13,8 @@ use crate::{FILE_MAX, NONE, TEXT_MAX, base64, check};
 /// Версія формату.
 const VERSION: f64 = 1.0;
 /// Вбудовані дизайни: назва для `base` і файл.
-const BUILT_IN: &[(&str, &str)] = &[("standard", include_str!("../designs/standard.json"))];
+pub(crate) const BUILT_IN: &[(&str, &str)] =
+    &[("standard", include_str!("../designs/standard.json"))];
 
 const NAME_MAX: usize = 64;
 /// Скільки помилок показуємо: більше не вміщається ні на екран, ні в запит до нейронки.

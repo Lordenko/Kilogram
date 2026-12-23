@@ -21,6 +21,7 @@ mod dart;
 mod design;
 mod encode;
 mod json;
+mod kit;
 mod near;
 mod problem;
 mod schema;
@@ -28,8 +29,10 @@ pub mod words;
 
 pub use color::Color;
 pub use dart::dart;
+pub(crate) use design::BUILT_IN;
 pub use design::{Design, Image, read, standard};
 pub use encode::{NONE, encode};
+pub use kit::{EXAMPLES, WISH_MAX, kit, prompt, retry};
 pub use problem::Problem;
 pub use schema::schema;
 
