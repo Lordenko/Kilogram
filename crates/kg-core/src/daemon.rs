@@ -14,8 +14,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, FileAsk, FileNews, GuardAsk, LockPrefs,
-    LoginRefusal, LoginStep, LookAsk, LookNews, Refusal, Status, ThemeChoice, ToCore, ToUi,
+    BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, DESIGN_MAX, FileAsk, FileNews, FileTrouble,
+    GuardAsk, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, Refusal, Status, ThemeChoice,
+    ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
@@ -33,11 +34,12 @@ use self::accounts::Tenant;
 use self::guard::Safety;
 use crate::call::Talk;
 use crate::chats::{Answer, Ask};
+use crate::designs::Designs;
 use crate::dialog::{Choice, Dialog, Want};
-use crate::files::{Do, Wish};
+use crate::files::{DIALOG_REST, Do, Wish, trouble};
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{Act, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
-use crate::outside::Outside;
+use crate::outside::{Errand, Outcome, Outside};
 use crate::pace::Pace;
 use crate::player::{self, Player};
 use crate::process::Fatal;
@@ -89,6 +91,15 @@ const TURNS: u32 = 30;
 const SPAN: Duration = Duration::from_secs(10);
 /// Кадрів UI за один оберт: далі — сигнали й сховище.
 const FRAMES: usize = 64;
+
+/// На чому вибір файла дизайну. Він один на профіль, а не на акаунт, тож і читають його від
+/// [`Seat::NOBODY`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Dialog,
+    /// Номер доручення.
+    Reading(u32),
+}
 
 /// Чим закінчилась робота.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -207,6 +218,12 @@ pub(crate) struct Daemon {
     /// І яка тема.
     wanted_theme: Option<ThemeChoice>,
     theme: ThemeChoice,
+    designs: Designs,
+    /// Раніше за цей час дизайну не вибирають: щойно на екрані був інший діалог.
+    dialog_rest: Option<Instant>,
+    /// Файл дизайну, який людина вибирає, і номер доручення прочитати його.
+    design_pick: Option<Pick>,
+    design_job: u32,
     /// Процес, що стежить за темою системи, і чого вона просить.
     scheme: Option<Scheme>,
     system_dark: bool,
@@ -333,6 +350,10 @@ impl Daemon {
             safety,
             wanted_theme: None,
             theme: ThemeChoice::default(),
+            designs: Designs::default(),
+            dialog_rest: None,
+            design_pick: None,
+            design_job: 0,
             // Не запустився — діє світла.
             scheme: Scheme::start().ok(),
             system_dark: false,
@@ -456,6 +477,9 @@ impl Daemon {
             self.end = Some(End::Restart(None));
         }
         self.serve_scheme()?;
+        if self.designs.expire(Instant::now()) {
+            self.tell_design()?;
+        }
         self.serve_ui()?;
         self.serve_call()?;
         // Перед файлами: програвачу потрібні саме вони.
@@ -549,6 +573,7 @@ impl Daemon {
             self.idle_at,
             self.blur_by,
             self.files_deadline(),
+            self.designs.until(),
             self.player.deadline(),
             self.watch.deadline(),
         ];
@@ -597,6 +622,13 @@ impl Daemon {
                     // «Очистити» й одразу заблокувати — теж очистити.
                     if let Some(Caching { limit, clear }) = self.wanted_cache.take() {
                         self.keeper.send(Task::Cache { limit, clear })?;
+                    }
+                    let mut designs = std::mem::take(&mut self.designs);
+                    if let Some(wanted) = designs.take_wanted() {
+                        self.keeper.send(Task::SetDesign(wanted))?;
+                    }
+                    if designs.has_fallen() {
+                        self.keeper.send(Task::PauseDesign)?;
                     }
                     self.close_by = after(CLOSE);
                     self.keeper.send(Task::Close(self.listens))?;
@@ -665,6 +697,8 @@ impl Daemon {
                 self.safety.erase_after = welcome.erase_after;
                 self.safety.reminds = welcome.reminds;
                 self.theme = welcome.theme;
+                let design = std::mem::take(&mut welcome.design);
+                self.designs = Designs::opened(&design, welcome.design_paused);
                 self.session = Some(welcome);
                 self.enforce(Some(settings));
                 let who = residents.iter().filter(|own| !own.reserve);
@@ -750,6 +784,15 @@ impl Daemon {
                     return Ok(());
                 }
                 self.tell(&ToUi::Look(LookNews::Theme(self.theme)))
+            }
+            Report::Design(saved) => {
+                self.asked = false;
+                let undone = self.designs.saved(saved);
+                self.save_wanted()?;
+                if undone && self.in_force.is_some() {
+                    return self.tell_design();
+                }
+                Ok(())
             }
             Report::Closed(places) => {
                 for (seat, place) in places {
@@ -857,6 +900,7 @@ impl Daemon {
 
     fn close_dialog(&mut self) {
         if let Some(dialog) = self.dialog.take() {
+            self.dialog_rest = after(DIALOG_REST);
             self.killed.push(dialog.kill());
         }
     }
@@ -1027,15 +1071,23 @@ impl Daemon {
     /// Робить усе, що просять файли в дорозі: по шматку на роботу, далі — чекати на відповіді.
     fn serve_files(&mut self) -> Result<(), Fatal> {
         while let Some(((seat, job), outcome)) = self.outside.next()? {
+            if seat == Seat::NOBODY {
+                self.design_read(job, outcome)?;
+                continue;
+            }
             self.at(seat, |own| {
                 own.me.files.outcome(job, outcome);
                 Ok(())
             })?;
         }
-        // Діалог завжди про того, хто на екрані: разом із ним і зникає.
+        // Діалог — про того, хто на екрані, або про дизайн: разом з акаунтом зникає й він.
         if let Some(choice) = self.dialog.as_mut().and_then(Dialog::next) {
             self.end_dialog();
-            self.me.files.chosen(choice);
+            if self.design_pick == Some(Pick::Dialog) {
+                self.design_chosen(choice)?;
+            } else {
+                self.me.files.chosen(choice);
+            }
         }
         self.seats()
             .into_iter()
@@ -1104,11 +1156,14 @@ impl Daemon {
                 }
             }
             Do::CloseDialog => {
-                self.end_dialog();
+                if self.design_pick != Some(Pick::Dialog) {
+                    self.end_dialog();
+                }
                 Ok(())
             }
             Do::Dialog(wish) => {
                 self.close_dialog();
+                self.miss_design()?;
                 let want = match &wish {
                     Wish::Save(name) => Want::Save { name },
                     Wish::Open { many } => Want::Open { many: *many },
@@ -1418,6 +1473,7 @@ impl Daemon {
         let task = lock
             .or_else(|| self.wanted_direct.take().map(Task::SetDirect))
             .or_else(|| self.wanted_theme.take().map(Task::SetTheme))
+            .or_else(|| self.designs.take_wanted().map(Task::SetDesign))
             .or_else(|| {
                 let Caching { limit, clear } = self.wanted_cache.take()?;
                 Some(Task::Cache { limit, clear })
@@ -1428,6 +1484,94 @@ impl Daemon {
         };
         self.asked = true;
         self.keeper.send(task)
+    }
+
+    fn tell_design(&mut self) -> Result<(), Fatal> {
+        let news = self.designs.news(Instant::now());
+        self.tell_all(&ToUi::Look(news))
+    }
+
+    /// Прохання про вигляд від екрана відкритого профілю.
+    fn look(&mut self, ask: LookAsk<'_>) -> Result<(), Fatal> {
+        match ask {
+            LookAsk::Theme(theme) => {
+                self.wanted_theme = Some(theme);
+                return self.save_wanted();
+            }
+            LookAsk::Try(text) => self.designs.start(text, Instant::now()),
+            // Час вийшов раніше за натискання: діє попередній, і про це вже сказано.
+            LookAsk::Keep if !self.designs.keep() => return Ok(()),
+            LookAsk::Back if !self.designs.back() => return Ok(()),
+            LookAsk::Keep | LookAsk::Back => {}
+            LookAsk::Use(text) => self.designs.choose(text.into()),
+            LookAsk::Reset => self.designs.reset(),
+            LookAsk::Pick => return self.pick_design(),
+        }
+        self.tell_design()?;
+        self.save_wanted()
+    }
+
+    /// Показує діалог вибору дизайну. Діалог на екрані один, тож файлу для чату не заважаємо.
+    fn pick_design(&mut self) -> Result<(), Fatal> {
+        let rests = |until: Instant| Instant::now() < until;
+        if self.dialog.is_some()
+            || self.design_pick.is_some()
+            || self.dialog_rest.is_some_and(rests)
+        {
+            return self.no_design(FileTrouble::Busy);
+        }
+        match Dialog::open(&Want::Design) {
+            Ok(dialog) => {
+                self.dialog = Some(dialog);
+                self.design_pick = Some(Pick::Dialog);
+                Ok(())
+            }
+            Err(Lost) => self.no_design(FileTrouble::NoDialog),
+        }
+    }
+
+    fn no_design(&mut self, why: FileTrouble) -> Result<(), Fatal> {
+        self.tell_all(&ToUi::Look(LookNews::NotPicked(why)))
+    }
+
+    /// Діалог закрили ми самі: екран дизайну чекав би на файл вічно.
+    fn miss_design(&mut self) -> Result<(), Fatal> {
+        let asked = self.design_pick.take_if(|pick| *pick == Pick::Dialog);
+        asked.map_or(Ok(()), |_| self.no_design(FileTrouble::Cancelled))
+    }
+
+    fn design_chosen(&mut self, choice: Choice) -> Result<(), Fatal> {
+        self.design_pick = None;
+        match choice {
+            // Кількох портал тут не пропонує.
+            Choice::Chosen(paths) => {
+                let Some(path) = paths.into_iter().next() else {
+                    return self.no_design(FileTrouble::Failed);
+                };
+                self.design_job = self.design_job.wrapping_add(1);
+                self.design_pick = Some(Pick::Reading(self.design_job));
+                let most = DESIGN_MAX;
+                let job = (Seat::NOBODY, self.design_job);
+                self.outside.send(job, Errand::Take { path, most });
+                Ok(())
+            }
+            Choice::Cancelled => self.no_design(FileTrouble::Cancelled),
+            Choice::TooMany => self.no_design(FileTrouble::TooMany),
+            Choice::Failed => self.no_design(FileTrouble::NoDialog),
+        }
+    }
+
+    /// Прочитане для профілю, який уже закрито, не чекає ніхто.
+    fn design_read(&mut self, job: u32, outcome: Outcome) -> Result<(), Fatal> {
+        if self.design_pick != Some(Pick::Reading(job)) {
+            return Ok(());
+        }
+        self.design_pick = None;
+        match outcome {
+            Outcome::Read(bytes) => self.tell_all(&ToUi::Look(LookNews::Picked(bytes))),
+            Outcome::Failed(why) => self.no_design(trouble(why)),
+            _ => Ok(()),
+        }
     }
 
     /// Прохання про забрані файли: поки сховище зайняте, наступні додаються до того, що чекає.
@@ -1545,6 +1689,7 @@ impl Daemon {
     /// UI зник не за нашою волею: відкритий профіль — заблокувати, а екран — показати знову.
     fn ui_lost(&mut self) -> Result<(), Fatal> {
         self.kill_ui();
+        self.designs.window_fell();
         self.step(Event::Lock(LockTrigger::UiLost))?;
         // Після відкритого профілю екран блокування запустить машина, коли база закриється.
         if self.screen != Screen::Session && self.ui.is_none() {
@@ -1752,10 +1897,7 @@ impl Daemon {
             Ok(ToCore::Guard(ask)) => self.guard(ask),
             // Закритому профілю писати нікуди.
             Ok(ToCore::Look(_)) if self.in_force.is_none() => Ok(()),
-            Ok(ToCore::Look(LookAsk::Theme(theme))) => {
-                self.wanted_theme = Some(theme);
-                self.save_wanted()
-            }
+            Ok(ToCore::Look(ask)) => self.look(ask),
             Ok(message) => self.chat(&message),
         }
     }
@@ -1800,6 +1942,7 @@ impl Daemon {
         self.tell(&ToUi::Look(LookNews::SystemDark(self.system_dark)))?;
         if self.screen == Screen::Session {
             self.tell(&ToUi::Look(LookNews::Theme(self.theme)))?;
+            self.tell_design()?;
         }
         self.tell(&first)?;
         self.talk.greet();

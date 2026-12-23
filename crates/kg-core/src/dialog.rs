@@ -54,8 +54,10 @@ const ANSWER_MAX: usize = 2 + PATHS_MAX * (PATH_LIMIT + 1);
 
 /// Чого хочемо.
 pub(crate) enum Want<'a> {
-    /// Файл, щоб прочитати; `many` — чи можна кілька.
+    /// Файл, щоб надіслати; `many` — чи можна кілька.
     Open { many: bool },
+    /// Файл дизайну. Заголовок свій: зламаний UI не сміє видати одне за інше.
+    Design,
     /// Місце, куди записати; `name` — що запропонувати, хоч би хто це ім'я вигадав.
     Save { name: &'a str },
 }
@@ -202,6 +204,7 @@ fn is_path(path: &[u8]) -> bool {
 /// Заголовки вікна мовою людини.
 struct Titles {
     open: &'static str,
+    design: &'static str,
     open_many: &'static str,
     save: &'static str,
 }
@@ -216,13 +219,29 @@ impl Titles {
     fn of(locales: [String; 3]) -> Self {
         let locale = locales.into_iter().find(|locale| !locale.is_empty());
         let locale = locale.unwrap_or_default();
-        let (open, open_many, save) = match locale.split(['_', '.', '@']).next() {
-            Some("uk") => ("Виберіть файл", "Виберіть файли", "Зберегти файл"),
-            Some("ru") => ("Выберите файл", "Выберите файлы", "Сохранить файл"),
-            _ => ("Choose a file", "Choose files", "Save the file"),
+        let (open, design, open_many, save) = match locale.split(['_', '.', '@']).next() {
+            Some("uk") => (
+                "Виберіть файл",
+                "Виберіть файл дизайну",
+                "Виберіть файли",
+                "Зберегти файл",
+            ),
+            Some("ru") => (
+                "Выберите файл",
+                "Выберите файл дизайна",
+                "Выберите файлы",
+                "Сохранить файл",
+            ),
+            _ => (
+                "Choose a file",
+                "Choose a design file",
+                "Choose files",
+                "Save the file",
+            ),
         };
         Self {
             open,
+            design,
             open_many,
             save,
         }
@@ -240,6 +259,10 @@ fn request(want: &Want<'_>, titles: &Titles) -> Vec<u8> {
     let kind = match want {
         Want::Open { many: false } => {
             text(titles.open);
+            OPEN
+        }
+        Want::Design => {
+            text(titles.design);
             OPEN
         }
         Want::Open { many: true } => {
@@ -468,6 +491,8 @@ mod tests {
         assert_eq!(saved, b"\x02\x0d\0Save the file\x01\0a");
         let opened = request(&Want::Open { many: false }, &titles);
         assert_eq!(opened, b"\x01\x0d\0Choose a file");
+        let design = request(&Want::Design, &titles);
+        assert_eq!(design, b"\x01\x14\0Choose a design file");
         let opened = request(&Want::Open { many: true }, &titles);
         assert_eq!(opened, b"\x03\x0c\0Choose files");
         let long = "a".repeat(100_000);

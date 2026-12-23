@@ -42,7 +42,7 @@ pub use guard::{
     ACCOUNTS_MAX, AccountEvent, AccountRow, Accounts, DEVICE_TEXT_MAX, DEVICES_MAX, Device,
     DeviceRefusal, Entering, GuardAsk, GuardDone, GuardNews, GuardRefusal,
 };
-pub use look::{LookAsk, LookNews, ThemeChoice};
+pub use look::{DESIGN_MAX, DesignState, LookAsk, LookNews, ThemeChoice};
 pub use play::{
     CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, LEVEL_MAX, MediaKind, PlayAsk, PlayNews,
     PlayTrouble, Speed, WAVE_COLUMNS, WAVE_MAX, pack_wave, unpack_wave,

@@ -276,6 +276,31 @@ class BridgeCoreClient implements CoreClient {
   );
 
   @override
+  String designPrompt(String wish) => rust.designPrompt(wish: wish);
+
+  @override
+  void checkDesign(String answer) => rust.checkDesign(answer: answer);
+
+  @override
+  void pickDesign() => rust.pickDesign();
+
+  // Задовгого перевірка не прийняла б.
+  @override
+  void tryDesign(DesignFile file) => rust.tryDesign(text: file.text);
+
+  @override
+  void keepDesign() => rust.keepDesign();
+
+  @override
+  void dropDesign() => rust.dropDesign();
+
+  @override
+  void resetDesign() => rust.resetDesign();
+
+  @override
+  void useContrastDesign() => rust.useContrastDesign();
+
+  @override
   void lock() => rust.lock();
 
   @override
@@ -472,6 +497,23 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   if (message.systemDark case final bool dark) {
     return SystemThemeChanged(dark: dark);
   }
+  if (message.design case final rust.DesignShown shown) {
+    return DesignChanged(
+      switch (shown.state) {
+        rust.DesignState.kept => DesignState.kept,
+        rust.DesignState.trial => DesignState.trial,
+        rust.DesignState.paused => DesignState.paused,
+      },
+      _design(shown.design),
+      left: Duration(milliseconds: shown.leftMs),
+    );
+  }
+  if (message.designChecked case final rust.DesignInfo info) {
+    return DesignChecked(_design(info));
+  }
+  if (message.designNotPicked case final rust.FileTroubleWhy why) {
+    return DesignNotPicked(_trouble(why));
+  }
   if (message.callDirect case final bool direct) {
     return CallDirectChanged(direct: direct);
   }
@@ -598,6 +640,35 @@ Message _message(rust.MessageInfo info) => Message(
     null => null,
   },
   once: _once(info.once),
+);
+
+DesignFile _design(rust.DesignInfo info) => DesignFile(
+  kind: switch (info.kind) {
+    rust.DesignKind.standard => DesignKind.standard,
+    rust.DesignKind.contrast => DesignKind.contrast,
+    rust.DesignKind.own => DesignKind.own,
+  },
+  name: info.name,
+  text: info.text,
+  cells: info.cells,
+  pictures: <Pixels>[
+    for (final rust.DesignPicture picture in info.pictures)
+      Pixels(
+        width: picture.width,
+        height: picture.height,
+        rgba: picture.pixels,
+      ),
+  ],
+  problems: <DesignProblem>[
+    for (final rust.DesignProblem problem in info.problems)
+      DesignProblem(
+        pointer: problem.pointer,
+        line: problem.line,
+        expected: problem.expected,
+        got: problem.got,
+      ),
+  ],
+  retry: info.retry,
 );
 
 Media _media(rust.MediaInfo info) => Media(

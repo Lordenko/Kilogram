@@ -14,6 +14,7 @@
     clippy::cast_sign_loss
 )]
 
+mod adapt;
 mod base64;
 mod check;
 mod color;
@@ -21,6 +22,7 @@ mod dart;
 mod design;
 mod encode;
 mod json;
+mod kit;
 mod near;
 mod problem;
 mod schema;
@@ -28,12 +30,13 @@ pub mod words;
 
 pub use color::Color;
 pub use dart::dart;
-pub use design::{Design, Image, read, standard};
+pub use design::{BUILT_IN, Design, Image, read, standard};
 pub use encode::{NONE, encode};
+pub use kit::{EXAMPLES, WISH_MAX, extract, kit, prompt, retry};
 pub use problem::Problem;
 pub use schema::schema;
 
 /// Байтів у файлі без зображень.
 pub const TEXT_MAX: usize = 256 << 10;
 /// Байтів у файлі разом: зображення лежать у ньому як base64.
-pub const FILE_MAX: usize = 4 << 20;
+pub const FILE_MAX: usize = 1000 << 10;

@@ -196,6 +196,7 @@ impl Daemon {
             self.outside.send((seat, 0), Errand::Abandon);
         }
         self.close_dialog();
+        self.design_pick = None;
         self.blur_by = None;
         self.others.clear();
         self.me = Tenant::nobody();
@@ -231,7 +232,7 @@ impl Daemon {
                 if self.me.saved {
                     self.before = self.shown;
                 }
-                self.hide();
+                self.hide()?;
             }
             self.shown = seat;
             self.serve(seat);
@@ -257,13 +258,14 @@ impl Daemon {
     }
 
     /// Те, що було на екрані, туди більше не йде. Вхід, якого не скінчили, кидаємо.
-    fn hide(&mut self) {
+    fn hide(&mut self) -> Result<(), Fatal> {
         self.end_dialog();
         if !self.me.saved {
             self.leave();
         } else {
             self.close_view();
         }
+        self.miss_design()
     }
 
     /// Вікна, яке показувало цей акаунт, більше немає.
@@ -407,6 +409,7 @@ impl Daemon {
         }
         if shown {
             self.end_dialog();
+            self.miss_design()?;
         }
         self.leave();
         // Вхід, якого не вийшло записати: ще раз, із поясненням.

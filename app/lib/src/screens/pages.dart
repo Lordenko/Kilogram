@@ -83,6 +83,7 @@ String _lookLabel(AppLocalizations l10n, PageScene _) => l10n.lookTitle;
 Widget _look(BuildContext context, PageScene scene) => LookView(
   mode: scene.session.themeMode,
   onMode: scene.session.onThemeMode,
+  designs: scene.session.designs,
   onBack: scene.onBack,
 );
 
@@ -103,6 +104,7 @@ Widget _security(BuildContext context, PageScene scene) {
     onChanged: session.onLockPrefs,
     callsDirect: session.callsDirect,
     onCallsDirect: session.onCallsDirect,
+    onDesignReset: session.designs.reset,
     onBack: scene.onBack,
   );
 }

@@ -252,7 +252,7 @@ pub enum ToCore<'a> {
     /// Голосові й відеостікери.
     Play(PlayAsk),
     /// Вигляд.
-    Look(LookAsk),
+    Look(LookAsk<'a>),
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
