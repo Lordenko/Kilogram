@@ -78,16 +78,13 @@ final class Design {
 
   /// Вбудований: з нього починається застосунок і до нього вертається. Не `static final`: гаряче
   /// перезавантаження міняє константу, а обчисленого вже не чіпає (F202).
-  static Design get standard {
-    if (!identical(_from, standardDesign)) {
-      _from = standardDesign;
-      _standard = Design.decode(standardDesign);
-    }
-    return _standard;
-  }
+  static Design get standard => _standard.of(standardDesign);
 
-  static List<int>? _from;
-  static late Design _standard;
+  /// Вигляд екрана блокування: від дизайну людини й від теми системи не залежить.
+  static Design get lock => _lock.of(lockDesign);
+
+  static final _BuiltIn _standard = _BuiltIn();
+  static final _BuiltIn _lock = _BuiltIn();
 
   final List<Color> light;
   final List<Color> dark;
@@ -98,6 +95,20 @@ final class Design {
   /// Числа, помножені на 100, прапорці й номери.
   final List<int> metrics;
   final List<Spec> screens;
+}
+
+/// Обчислене з константи — доти, доки константа та сама.
+class _BuiltIn {
+  List<int>? _from;
+  late Design _design;
+
+  Design of(List<int> cells) {
+    if (!identical(_from, cells)) {
+      _from = cells;
+      _design = Design.decode(cells);
+    }
+    return _design;
+  }
 }
 
 class _Reader {

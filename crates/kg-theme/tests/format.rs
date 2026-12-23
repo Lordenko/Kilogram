@@ -829,7 +829,10 @@ fn generated_dart_is_fresh() {
             .replace(",}", "}")
             .replace(",;", ";")
     };
-    let fresh = kg_theme::dart(&standard().expect("the standard design"));
+    let fresh = kg_theme::dart(
+        &standard().expect("the standard design"),
+        &kg_theme::lock().expect("the look of the lock screen"),
+    );
     assert!(
         squeeze(&saved) == squeeze(&fresh),
         "run: python3 scripts/design.py"

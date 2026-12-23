@@ -644,6 +644,11 @@ void main() {
       await _tap(tester, find.byTooltip(_l10n.recordStart));
       expect(core.take(), <String>['silence', 'record']);
       expect(find.byType(RecordPanel), findsOneWidget);
+      // Кнопки — біля краю, хай який короткий час перед ними.
+      expect(
+        tester.getRect(find.byTooltip(_l10n.recordSend)).right,
+        closeTo(tester.getRect(find.byType(RecordPanel)).right, 1),
+      );
       await _emit(
         tester,
         core,
