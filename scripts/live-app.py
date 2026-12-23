@@ -1134,11 +1134,11 @@ def media(app, server, sound, report):
     voice = made(app.shots / "voice.ogg", "-f lavfi -i sine=frequency=440:duration=30 -c:a libopus -ac 1")
     server.say(f"special 5 2 audio/ogg 30 {voice}")
     last()
-    # Меню чужого голосового: зберегти, відповісти, прослухати.
+    # Меню чужого голосового: зберегти, відповісти, переслати, у збережене, закріпити, прослухати.
     app.keys("menu")
     time.sleep(0.4)
     app.shot("m5-menu")
-    app.focus("down", "down")
+    app.focus(*["down"] * 5)
     app.keys("enter")
     wait("звук голосового", sound.plays)
     server.expect("heard 5 ")
