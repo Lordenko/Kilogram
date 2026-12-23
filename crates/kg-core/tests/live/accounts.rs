@@ -111,6 +111,21 @@ fn two(server: &mut Server, mut session: Stub) -> Stub {
     sent.sort_by_key(|line| line.ends_with("від другого"));
     assert!(sent[0].ends_with("від першого"), "{sent:?}");
     assert_eq!(sent[1], format!("{PERSON} 11 від другого"));
+    // Чи ходити Telegram за посиланнями — одне на профіль: вимкнене тут не діє й там.
+    let mut link = |session: &mut Stub| {
+        session.say(&format!("send {PERSON} 0 https://example.org/"));
+        let visits = server.expect("visits ");
+        server.expect("sent ");
+        visits
+    };
+    session.say("prefs previews for-all");
+    session.wait_for(&["prefs false true true"], LIMIT);
+    switch(&mut session, 1, "Перевірка");
+    assert_eq!(link(&mut session), "true");
+    session.say("prefs for-all");
+    session.wait_for(&["prefs false true false"], LIMIT);
+    switch(&mut session, 2, "Друга");
+    assert_eq!(link(&mut session), "false");
     session
 }
 

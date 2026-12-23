@@ -941,6 +941,8 @@ void main() {
       expect(await _menu(tester, 9), <String>[
         _l10n.onceOpen,
         _l10n.messageReply,
+        _l10n.dutyReact,
+        _l10n.dutyFacts,
       ]);
       await _tap(tester, find.widgetWithText(MenuItemButton, _l10n.onceOpen));
       expect(core.take(), <String>['once 9']);
@@ -1300,7 +1302,7 @@ void main() {
         FilePicked(name: 'щ' * 90, size: 1 << 40, picture: true),
       );
       await _emit(tester, core, PickedPicture(_pixels(30, 20)));
-      await _decoded(tester);
+      await _decoded(tester, find.text(l10n.attachOneTime));
       await _type(tester, 'щ' * (captionMax + 1));
       expect(find.text(l10n.attachOneTime), findsOneWidget);
     });

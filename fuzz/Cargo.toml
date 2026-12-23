@@ -215,6 +215,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "link_target"
+path = "fuzz_targets/link_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "proxy_link"
 path = "fuzz_targets/proxy_link.rs"
 test = false

@@ -24,6 +24,7 @@ use crate::error::StoreError;
 use crate::media::MediaId;
 use crate::ring::Ring;
 
+mod extra;
 mod files;
 mod folders;
 mod mute;
@@ -32,6 +33,8 @@ pub(crate) mod secret;
 mod topics;
 mod write;
 
+pub(crate) use extra::MIGRATION as MIGRATION_9;
+pub use extra::{Answer, Extra, Mark, Poll, Reaction, Votes, answer_flags, poll_flags};
 pub use files::Stored;
 pub use folders::{Folder, FolderRow, Shelf, folder_flags};
 pub(crate) use mute::MIGRATION_7;
@@ -281,6 +284,17 @@ pub mod peer_flags {
     pub const TOPICS: u32 = 1 << 7;
     /// Керувати чужими темами.
     pub const ALL_TOPICS: u32 = 1 << 8;
+    /// Telegram позначив шахраєм.
+    pub const SCAM: u32 = 1 << 9;
+    /// Видає себе за іншого.
+    pub const FAKE: u32 = 1 << 10;
+    /// Telegram підтвердив, хто це.
+    pub const VERIFIED: u32 = 1 << 11;
+    /// Створили ми.
+    pub const OWNER: u32 = 1 << 12;
+    /// Копіювати й пересилати заборонив хтось із двох (F301). Про це каже не сам об'єкт людини, а
+    /// окрема відповідь, тож новий об'єкт прапорця не знімає. Читається разом із [`PROTECTED`].
+    pub const GUARDED: u32 = 1 << 13;
     /// Контакт. Цей і наступні чотири кажуть, у які папки чат потрапляє сам, і стоять на тих самих
     /// місцях, що й у [`folder_flags`](super::folder_flags).
     pub const CONTACT: u32 = 1 << 16;
@@ -489,6 +503,8 @@ pub struct Message {
     pub flags: u32,
     /// Фото чи документ, який можна забрати.
     pub file: Option<File>,
+    /// Реакції, опитування, звання автора.
+    pub extra: Extra,
     /// Альбом, частиною якого воно є: у всіх його повідомлень номер той самий.
     pub album: Option<i64>,
     /// Сирий об'єкт.
@@ -806,6 +822,44 @@ pub enum Change {
         /// До якого.
         upto: i32,
     },
+    /// Реакції на повідомлення змінились.
+    Reactions {
+        /// Чат.
+        chat: i64,
+        /// Повідомлення.
+        id: i32,
+        /// Котрі з них наші, сервер не сказав.
+        min: bool,
+        /// Усі.
+        all: Vec<Reaction>,
+    },
+    /// Копіювати й пересилати з приватного чату заборонено чи знову можна.
+    Guarded {
+        /// Чат.
+        chat: i64,
+        /// Заборонено.
+        on: bool,
+    },
+    /// У службового повідомлення нова подробиця.
+    Detail {
+        /// Чат.
+        chat: i64,
+        /// Повідомлення.
+        id: i32,
+        /// Вид, який воно мусить мати.
+        content: u8,
+        /// Подробиця.
+        detail: String,
+    },
+    /// Новина про опитування.
+    Poll {
+        /// Номер.
+        id: i64,
+        /// Воно саме, якщо сервер його назвав.
+        poll: Option<Poll>,
+        /// Голоси.
+        votes: Votes,
+    },
     /// Чернетка від сервера; порожня — її там немає.
     Draft(Draft),
     /// Сервер прийняв нашу чернетку, набрану о `date`.
@@ -919,7 +973,7 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 20] = [
+const TABLES: [&str; 24] = [
     "tg_mute",
     "tg_inbox",
     "tg_packet",
@@ -940,6 +994,10 @@ const TABLES: [&str; 20] = [
     "tg_draft",
     "tg_folder_chat",
     "tg_folder",
+    "tg_extra",
+    "tg_reaction",
+    "tg_poll",
+    "tg_answer",
 ];
 
 impl Database {

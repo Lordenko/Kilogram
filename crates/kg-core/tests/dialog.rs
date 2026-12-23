@@ -240,8 +240,10 @@ mod linux {
     fn broken_requests_are_refused() {
         let bus = Bus::start("dialog-broken");
         let portal = FakePortal::start(&bus.socket, Script::Early);
-        let long = [&b"\x01\x01\x04"[..], &[b'a'; 1025]].concat();
-        for request in [b"\x04\x01\0t", &b"\x01\x01\0\xff"[..], &long] {
+        // На байт довше за найдовшу адресу.
+        let long = [&b"\x01\x01\x08"[..], &[b'a'; 0x801]].concat();
+        let file = b"\x04\x0c\0file:///etc/";
+        for request in [b"\x05\x01\0t", &file[..], b"\x01\x01\0\xff", &long] {
             let (ours, theirs) = ipc_pair().unwrap();
             let mut ours = UnixStream::from(ours);
             ours.write_all(request).unwrap();

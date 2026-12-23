@@ -47,6 +47,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_8,
     },
+    // 9 — реакції, опитування, звання (фаза 3, потік «чати»).
+    Migration {
+        sql: crate::chats::MIGRATION_9,
+    },
 ];
 
 /// Доводить схему до `list.len()`.
@@ -93,6 +97,8 @@ mod tests {
         // 7 — вимкнені чати, Безпека-2 фази 3.
         "4e825337edaf319449c850f1b650fc5f33ea74218fe986b05e75a7498f8e58c3",
         "7d299747f57b388c7d13312875f6235ea36eafed5023e5857910c024e4d33929",
+        // 9 — реакції, опитування, звання, PR «Чати-2» фази 3.
+        "db46287db99b38a2126401cfa397f8324112bf5f8ee2e3739c4ce05c4e8a116b",
     ];
 
     #[test]

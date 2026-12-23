@@ -11,8 +11,8 @@
 use kg_crypto::OsEntropy;
 use kg_ipc::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, ChatView, Content, Delivery,
-    FileTrouble, History, Mark, Media, MediaKind, Message, Once, Origin, Part, Reply, ToUi, cover,
-    pack, unpack,
+    DutyNews, FileTrouble, History, LinkInfo, Mark, Media, MediaKind, Message, Once, Origin, Part,
+    Posted, Reply, ToUi, cover, pack, unpack,
 };
 use kg_secmem::Arena;
 use kg_store::chats::{
@@ -21,6 +21,7 @@ use kg_store::chats::{
 };
 use kg_store::{MediaId, StoreError};
 
+use self::duty::Duties;
 use self::search::Seeking;
 use self::talk::{Watching, place, room_of};
 use crate::files::{Envelope, Letter};
@@ -29,9 +30,13 @@ use crate::net::{
 };
 use crate::secret::{self, Outcome, Whisper, Wish, is_secret};
 
+mod duty;
+mod extra;
+mod links;
 mod search;
 mod talk;
 
+pub(crate) use self::duty::Errand;
 pub(crate) use self::talk::Talking;
 
 /// Скільки тексту везе один кадр: менше за найбільший кадр IPC, і UI встигає показати.
@@ -121,6 +126,8 @@ pub(crate) enum Ask {
     },
     /// Теми, папки, закріплене, пересилання й чернетки.
     Talk(Talking),
+    /// Реакції, опитування, відкладене, реклама, картка чату, боти й посилання.
+    Duty(Box<Errand>),
 }
 
 /// Повідомлення з файлом.
@@ -143,12 +150,13 @@ pub(crate) enum Cargo {
 
 impl Ask {
     /// Про який чат, якщо UI чекає на відповідь саме про нього.
-    pub(crate) const fn chat(&self) -> Option<i64> {
+    pub(crate) fn chat(&self) -> Option<i64> {
         match self {
             Self::List { .. } | Self::Close | Self::Opened { .. } | Self::Heard { .. } => None,
             Self::Post { envelope, .. } => Some(envelope.chat),
             Self::Open { room, .. } | Self::Send { room, .. } => Some(room.chat),
             Self::Talk(talking) => Some(talking.chat()),
+            Self::Duty(errand) => Some(errand.chat()),
             Self::Page { chat, .. }
             | Self::Edit { chat, .. }
             | Self::Delete { chat, .. }
@@ -168,6 +176,14 @@ impl Ask {
             _ => 0,
         }
     }
+
+    /// Під яким номером UI чекає, чи взяв це сервер.
+    pub(crate) fn posting(&self) -> Option<u32> {
+        match self {
+            Self::Duty(errand) => errand.posting(),
+            _ => None,
+        }
+    }
 }
 
 /// Що сказати UI й мережі.
@@ -181,6 +197,8 @@ pub(crate) struct Answer {
     pub(crate) litter: bool,
     /// Одноразове, яке щойно стало в чергу: число повідомлення і саме фото.
     pub(crate) once: Option<(i64, Vec<u8>)>,
+    /// Сайт, який треба відкрити в браузері: сказати UI, що відкрито, можна лише після цього.
+    pub(crate) open: Option<LinkInfo>,
     /// Про що сповістити людину.
     pub(crate) rings: Vec<Ring>,
     /// Чати, у яких непрочитаного вже немає: і сповіщати ні про що.
@@ -199,6 +217,19 @@ impl Answer {
     /// База не змогла.
     pub(crate) fn failed(chat: i64, edit: i64) -> Self {
         Self::refuse(chat, ChatRefusal::Failed).about(edit)
+    }
+
+    /// Додає відповідь на те, що UI просив надіслати під номером `posting`: набране лишилось у нього.
+    pub(crate) fn about_post(mut self, posting: Option<u32>) -> Self {
+        if let Some(number) = posting {
+            let why = self.tell.iter().find_map(|told| match told {
+                ToUi::ChatRefused { why, .. } => Some(*why),
+                _ => None,
+            });
+            self.tell
+                .push(ToUi::Duty(DutyNews::Posted(Posted { number, why })));
+        }
+        self
     }
 
     fn refuse(chat: i64, why: ChatRefusal) -> Self {
@@ -307,6 +338,7 @@ pub(crate) struct Book {
     whisper: Whisper,
     watching: Watching,
     seeking: Seeking,
+    duties: Duties,
     /// Кому відмовити, коли базі знову вдасться записати.
     stumbled: Vec<ToUi>,
 }
@@ -319,6 +351,7 @@ impl Book {
             whisper: Whisper::new(arena),
             watching: Watching::default(),
             seeking: Seeking::default(),
+            duties: Duties::default(),
             stumbled: Vec::new(),
         }
     }
@@ -347,7 +380,7 @@ impl Book {
             }
             Ask::Close => {
                 self.open = None;
-                Ok(Answer::default())
+                Ok(self.closed_duty())
             }
             Ask::Page { chat, from, newer } => {
                 // Запізніле: чат уже закрито.
@@ -445,6 +478,7 @@ impl Book {
                 Ok(answer)
             }
             Ask::Talk(talking) => self.talk(db, talking, stamp),
+            Ask::Duty(errand) => self.errand(db, *errand, stamp),
             // Ці виконує `grant`.
             Ask::StartSecret(_)
             | Ask::AcceptSecret(_)
@@ -637,7 +671,12 @@ impl Book {
     ///
     /// # Errors
     /// Помилка бази.
-    pub(crate) fn told(&mut self, db: &Chats<'_>, told: Vec<Told>) -> Result<Answer, StoreError> {
+    pub(crate) fn told(
+        &mut self,
+        db: &Chats<'_>,
+        told: Vec<Told>,
+        now: i32,
+    ) -> Result<Answer, StoreError> {
         let mut answer = Answer::default();
         for told in told {
             let (chat, why, wait, edit) = match told {
@@ -657,6 +696,11 @@ impl Book {
                 }
                 Told::Contacts => {
                     answer.tell.extend(self.contacts_came(db)?);
+                    continue;
+                }
+                Told::Duty(news) => {
+                    let more = self.heard_duty(db, *news, now)?;
+                    join(&mut answer, more);
                     continue;
                 }
                 Told::NoGroup { why, wait } => {
@@ -716,6 +760,7 @@ impl Book {
         // Не прочиталось — спробує наступна синхронізація, а звичайні чати чекати не мусять.
         works.extend(self.whisper.resume(db, reads, now).unwrap_or_default());
         works.extend(self.unanswered_talk(db).unwrap_or_default());
+        works.extend(self.unanswered_duty());
         works
     }
 
@@ -750,6 +795,7 @@ impl Book {
             answer.works.push(Work::Unmark(chat));
         }
         join(&mut answer, self.opened_talk(db, &header, room, now)?);
+        join(&mut answer, self.opened_duty(db, &header, now)?);
         let more = self.around(db, room, at, false, now)?;
         join(&mut answer, more);
         Ok(answer)
@@ -789,6 +835,7 @@ impl Book {
             muted: header.muted > now,
             can_join: talk::can_join(&header),
             can_leave: talk::can_leave(&header),
+            trust: extra::trust(header.flags),
         })))
     }
 
@@ -1015,6 +1062,7 @@ impl Book {
         }
         let more = self.show_talk(db, &touched, now)?;
         join(&mut answer, more);
+        answer.tell.extend(self.show_duty(db, &touched)?);
         let rung = touched.rings.keys().map(|room| &room.chat);
         for chat in touched.headers.iter().chain(rung) {
             if db.header(*chat)?.is_none_or(|header| header.unread == 0) {
@@ -1345,6 +1393,9 @@ fn join(answer: &mut Answer, more: Answer) {
     answer.works.extend(more.works);
     answer.list |= more.list;
     answer.litter |= more.litter;
+    if more.open.is_some() {
+        answer.open = more.open;
+    }
     answer.rings.extend(more.rings);
     answer.calm.extend(more.calm);
 }
@@ -1390,7 +1441,7 @@ fn tell_history(answer: &mut Answer, view: &View, mut history: History, queued: 
     let mut size = lens.fold(0, usize::saturating_add);
     let (mut rest, mut full) = (Vec::new(), false);
     for message in queued.iter().map(|m| view.message(m)) {
-        full = full || !fits(&message, &mut size, FRAME);
+        full = full || !fits(message.wire_len(), &mut size, FRAME);
         if full {
             rest.push(message);
         } else {
@@ -1544,6 +1595,7 @@ fn row(row: &chats::ChatRow, now: i32) -> ChatRow {
     let mut shown = ChatRow {
         chat: header.chat,
         kind: kind(header),
+        trust: extra::trust(header.flags),
         title: header.title.clone(),
         author: String::new(),
         out: false,
@@ -1601,7 +1653,7 @@ impl View {
         let mut size = 0;
         let newest_first = older.messages.iter().rev().map(|m| self.message(m));
         let mut messages: Vec<_> = newest_first
-            .take_while(|m| fits(m, &mut size, limit))
+            .take_while(|m| fits(m.wire_len(), &mut size, limit))
             .collect();
         messages.reverse();
         let whole = messages.len() == older.messages.len();
@@ -1612,7 +1664,9 @@ impl View {
     fn after(&self, newer: &Stretch, limit: usize) -> (Vec<Message>, bool) {
         let mut size = 0;
         let messages = newer.messages.iter().map(|m| self.message(m));
-        let messages: Vec<_> = messages.take_while(|m| fits(m, &mut size, limit)).collect();
+        let messages: Vec<_> = messages
+            .take_while(|m| fits(m.wire_len(), &mut size, limit))
+            .collect();
         let whole = messages.len() == newer.messages.len();
         (messages, newer.done && whole)
     }
@@ -1707,6 +1761,7 @@ impl View {
             pinned: shown.flags & message_flags::PINNED != 0,
             can_forward: sent && !secret && !service && !protected && content != Content::OneTime,
             can_pin: sent && !secret && !service && may(peer_flags::PIN),
+            extra: extra::extra(&shown.extra, self.now),
         }
     }
 }
@@ -1776,8 +1831,8 @@ fn media(file: &Attached, protected: bool, flags: u32) -> Option<Media> {
 }
 
 /// Рахує кадр; `false` — далі не влазить. Одне повідомлення влазить завжди.
-fn fits(message: &Message, size: &mut usize, limit: usize) -> bool {
-    *size = size.saturating_add(message.wire_len());
+fn fits(len: usize, size: &mut usize, limit: usize) -> bool {
+    *size = size.saturating_add(len);
     *size <= limit
 }
 
