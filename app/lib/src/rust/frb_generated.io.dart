@@ -85,6 +85,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CoveredCall dco_decode_box_autoadd_covered_call(dynamic raw);
 
   @protected
+  DesignInfo dco_decode_box_autoadd_design_info(dynamic raw);
+
+  @protected
+  DesignShown dco_decode_box_autoadd_design_shown(dynamic raw);
+
+  @protected
   DeviceRefusedInfo dco_decode_box_autoadd_device_refused_info(dynamic raw);
 
   @protected
@@ -274,6 +280,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeliveryState dco_decode_delivery_state(dynamic raw);
 
   @protected
+  DesignInfo dco_decode_design_info(dynamic raw);
+
+  @protected
+  DesignKind dco_decode_design_kind(dynamic raw);
+
+  @protected
+  DesignPicture dco_decode_design_picture(dynamic raw);
+
+  @protected
+  DesignProblem dco_decode_design_problem(dynamic raw);
+
+  @protected
+  DesignShown dco_decode_design_shown(dynamic raw);
+
+  @protected
+  DesignState dco_decode_design_state(dynamic raw);
+
+  @protected
   DeviceInfo dco_decode_device_info(dynamic raw);
 
   @protected
@@ -337,10 +361,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChatRowInfo> dco_decode_list_chat_row_info(dynamic raw);
 
   @protected
+  List<DesignPicture> dco_decode_list_design_picture(dynamic raw);
+
+  @protected
+  List<DesignProblem> dco_decode_list_design_problem(dynamic raw);
+
+  @protected
   List<DeviceInfo> dco_decode_list_device_info(dynamic raw);
 
   @protected
   List<MessageInfo> dco_decode_list_message_info(dynamic raw);
+
+  @protected
+  Int32List dco_decode_list_prim_i_32_strict(dynamic raw);
 
   @protected
   Int64List dco_decode_list_prim_i_64_strict(dynamic raw);
@@ -445,6 +478,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoveredCall? dco_decode_opt_box_autoadd_covered_call(dynamic raw);
+
+  @protected
+  DesignInfo? dco_decode_opt_box_autoadd_design_info(dynamic raw);
+
+  @protected
+  DesignShown? dco_decode_opt_box_autoadd_design_shown(dynamic raw);
 
   @protected
   DeviceRefusedInfo? dco_decode_opt_box_autoadd_device_refused_info(
@@ -767,6 +806,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CoveredCall sse_decode_box_autoadd_covered_call(SseDeserializer deserializer);
 
   @protected
+  DesignInfo sse_decode_box_autoadd_design_info(SseDeserializer deserializer);
+
+  @protected
+  DesignShown sse_decode_box_autoadd_design_shown(SseDeserializer deserializer);
+
+  @protected
   DeviceRefusedInfo sse_decode_box_autoadd_device_refused_info(
     SseDeserializer deserializer,
   );
@@ -984,6 +1029,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeliveryState sse_decode_delivery_state(SseDeserializer deserializer);
 
   @protected
+  DesignInfo sse_decode_design_info(SseDeserializer deserializer);
+
+  @protected
+  DesignKind sse_decode_design_kind(SseDeserializer deserializer);
+
+  @protected
+  DesignPicture sse_decode_design_picture(SseDeserializer deserializer);
+
+  @protected
+  DesignProblem sse_decode_design_problem(SseDeserializer deserializer);
+
+  @protected
+  DesignShown sse_decode_design_shown(SseDeserializer deserializer);
+
+  @protected
+  DesignState sse_decode_design_state(SseDeserializer deserializer);
+
+  @protected
   DeviceInfo sse_decode_device_info(SseDeserializer deserializer);
 
   @protected
@@ -1049,10 +1112,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChatRowInfo> sse_decode_list_chat_row_info(SseDeserializer deserializer);
 
   @protected
+  List<DesignPicture> sse_decode_list_design_picture(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<DesignProblem> sse_decode_list_design_problem(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<DeviceInfo> sse_decode_list_device_info(SseDeserializer deserializer);
 
   @protected
   List<MessageInfo> sse_decode_list_message_info(SseDeserializer deserializer);
+
+  @protected
+  Int32List sse_decode_list_prim_i_32_strict(SseDeserializer deserializer);
 
   @protected
   Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer);
@@ -1171,6 +1247,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CoveredCall? sse_decode_opt_box_autoadd_covered_call(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DesignInfo? sse_decode_opt_box_autoadd_design_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DesignShown? sse_decode_opt_box_autoadd_design_shown(
     SseDeserializer deserializer,
   );
 
@@ -1607,6 +1693,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_design_info(
+    DesignInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_design_shown(
+    DesignShown self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_device_refused_info(
     DeviceRefusedInfo self,
     SseSerializer serializer,
@@ -1934,6 +2032,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_delivery_state(DeliveryState self, SseSerializer serializer);
 
   @protected
+  void sse_encode_design_info(DesignInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_design_kind(DesignKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_design_picture(DesignPicture self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_design_problem(DesignProblem self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_design_shown(DesignShown self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_design_state(DesignState self, SseSerializer serializer);
+
+  @protected
   void sse_encode_device_info(DeviceInfo self, SseSerializer serializer);
 
   @protected
@@ -2018,6 +2134,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_design_picture(
+    List<DesignPicture> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_design_problem(
+    List<DesignProblem> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_device_info(
     List<DeviceInfo> self,
     SseSerializer serializer,
@@ -2026,6 +2154,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_message_info(
     List<MessageInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_i_32_strict(
+    Int32List self,
     SseSerializer serializer,
   );
 
@@ -2182,6 +2316,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_covered_call(
     CoveredCall? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_design_info(
+    DesignInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_design_shown(
+    DesignShown? self,
     SseSerializer serializer,
   );
 

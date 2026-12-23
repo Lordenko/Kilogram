@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
@@ -6,6 +8,7 @@ import 'look.dart';
 import 'parts/app_icon.dart';
 import 'parts/avatar.dart';
 import 'parts/icon_action.dart';
+import 'parts/picture_painter.dart';
 
 /// Дія кнопки дерева: іконку й підпис знає застосунок, а не дизайн.
 @immutable
@@ -161,23 +164,42 @@ class _Painter {
         spec,
         (Widget child) => Align(alignment: _places[spec[0] ?? 4], child: child),
       ),
-      DesignNode.surface => _wrap(
-        spec,
-        (Widget child) => DecoratedBox(
-          decoration: BoxDecoration(
-            color: _color(spec[0]),
-            borderRadius: switch (spec.pixels(1)) {
-              final double radius => BorderRadius.circular(radius),
-              null => null,
-            },
-            border: switch (_color(spec[2])) {
-              final Color color => Border.all(color: color),
-              null => null,
-            },
+      DesignNode.surface => _wrap(spec, (Widget child) {
+        final double radius = spec.pixels(1) ?? 0;
+        final BorderRadius corners = BorderRadius.circular(radius);
+        final BoxBorder? border = switch (_color(spec[2])) {
+          final Color color => Border.all(color: color),
+          null => null,
+        };
+        // Колір, над ним картинка, над нею рамка: саме так рахує контраст `kg-theme`.
+        // Обрізається лише картинка: у куті могла б стояти позначка секретного чату.
+        return switch (look.picture(spec[3])) {
+          null => DecoratedBox(
+            decoration: BoxDecoration(
+              color: _color(spec[0]),
+              borderRadius: corners,
+              border: border,
+            ),
+            child: child,
           ),
-          child: child,
-        ),
-      ),
+          final ui.Image image => DecoratedBox(
+            decoration: BoxDecoration(
+              color: _color(spec[0]),
+              borderRadius: corners,
+            ),
+            child: CustomPaint(
+              painter: PicturePainter(image, radius: radius),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: corners,
+                  border: border,
+                ),
+                child: child,
+              ),
+            ),
+          ),
+        };
+      }),
       DesignNode.gap => SizedBox(
         width: along == Axis.horizontal ? spec.pixels(0) ?? 0 : null,
         height: along == Axis.vertical ? spec.pixels(0) ?? 0 : null,
@@ -194,10 +216,15 @@ class _Painter {
         color: _color(spec[1]),
         size: spec.pixels(2),
       ),
-      // Зображення дизайну приходять разом із мостом (`feature/design-loop`).
-      DesignNode.image => SizedBox(
-        width: spec.pixels(1),
-        height: spec.pixels(2),
+      DesignNode.image => CustomPaint(
+        size: Size(spec.pixels(1)!, spec.pixels(2)!),
+        painter: switch (look.picture(spec[0])) {
+          final ui.Image image => PicturePainter(
+            image,
+            radius: spec.pixels(3) ?? 0,
+          ),
+          null => null,
+        },
       ),
       DesignNode.avatar => switch (pieces.face) {
         final AvatarFace face => Avatar(face: face, size: spec.pixels(0)!),

@@ -262,6 +262,8 @@ impl Daemon {
     pub(super) fn renew_ui(&mut self, outcome: Option<GuardNews>) -> Result<(), Fatal> {
         self.safety.outcome = outcome;
         self.end_dialog();
+        // Свіже вікно файла дизайну не просило.
+        self.design_pick = None;
         if self.me.saved {
             self.close_view();
         }

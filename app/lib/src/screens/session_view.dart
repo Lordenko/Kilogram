@@ -1,5 +1,6 @@
 import 'dart:ui' show FrameTiming;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../accounts/accounts.dart';
@@ -7,12 +8,15 @@ import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../core/user_activity.dart';
+import '../design/design_show.dart';
+import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
 import '../system/system_settings.dart';
 import 'accounts_view.dart';
 import 'call_view.dart';
 import 'chats_view.dart';
+import 'design_trial.dart';
 import 'look_view.dart';
 import 'main_menu.dart';
 import 'pages.dart';
@@ -36,6 +40,7 @@ class SessionView extends StatefulWidget {
     required this.account,
     required this.themeMode,
     required this.onThemeMode,
+    required this.designs,
     required this.link,
     required this.chats,
     required this.noted,
@@ -82,6 +87,7 @@ class SessionView extends StatefulWidget {
   /// Як у [LookView].
   final ThemeChoice? themeMode;
   final ValueChanged<ThemeChoice>? onThemeMode;
+  final DesignShow designs;
   final LinkState link;
 
   /// Чати акаунта; `null` — вхід ще не зроблено, і головним лишається цей екран.
@@ -127,6 +133,7 @@ class _SessionViewState extends State<SessionView> {
     _entering = widget.accounts.entering;
     widget.accounts.addListener(_onAccounts);
     widget.safety.addListener(_onSafety);
+    HardwareKeyboard.instance.addHandler(_onKey);
     // Кадр, лише зібраний, ще не видно: процес міг би впасти в драйвері, нічого не показавши.
     // Тому чекаємо звіту про кадр, а він приходить уже після малювання (AUDIT.md S49).
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -173,6 +180,22 @@ class _SessionViewState extends State<SessionView> {
     }
   }
 
+  /// Ctrl+Alt+Shift+D — стандартний дизайн: у невдалому кнопки можна й не знайти. За місцем
+  /// клавіші, а не за літерою: в українській розкладці там «В».
+  bool _onKey(KeyEvent event) {
+    final HardwareKeyboard keyboard = HardwareKeyboard.instance;
+    final bool reset =
+        event is KeyDownEvent &&
+        event.physicalKey == PhysicalKeyboardKey.keyD &&
+        keyboard.isControlPressed &&
+        keyboard.isAltPressed &&
+        keyboard.isShiftPressed;
+    if (reset) {
+      widget.designs.reset();
+    }
+    return reset;
+  }
+
   @override
   void didUpdateWidget(SessionView old) {
     super.didUpdateWidget(old);
@@ -191,6 +214,7 @@ class _SessionViewState extends State<SessionView> {
     _stopWaiting();
     widget.accounts.removeListener(_onAccounts);
     widget.safety.removeListener(_onSafety);
+    HardwareKeyboard.instance.removeHandler(_onKey);
     _activity.dispose();
     super.dispose();
   }
@@ -219,29 +243,31 @@ class _SessionViewState extends State<SessionView> {
           Visibility(
             visible: over == null,
             maintainState: true,
-            child: ChatsView(
-              key: ObjectKey(chats),
-              chats: chats,
-              safety: widget.safety,
-              link: widget.link,
-              failedAttempts: widget.screen.failedAttempts,
-              warnings: warnings,
-              softErase: widget.warnings.contains(SecurityWarning.softErase),
-              secretsLost: widget.secretsLost,
-              onActive: widget.onActive,
-              onLock: widget.onLock,
-              onSecurity: scene.onSecurity,
-              account: widget.account,
-              menu: <MainMenuEntry>[
-                for (final AppPage page in appPages)
-                  (
-                    icon: page.icon,
-                    label: page.label(l10n, scene),
-                    dot: page.warns?.call(scene) ?? false,
-                    run: () => _open(page),
-                  ),
-              ],
-              calls: widget.calls,
+            child: _designed(
+              ChatsView(
+                key: ObjectKey(chats),
+                chats: chats,
+                safety: widget.safety,
+                link: widget.link,
+                failedAttempts: widget.screen.failedAttempts,
+                warnings: warnings,
+                softErase: widget.warnings.contains(SecurityWarning.softErase),
+                secretsLost: widget.secretsLost,
+                onActive: widget.onActive,
+                onLock: widget.onLock,
+                onSecurity: scene.onSecurity,
+                account: widget.account,
+                menu: <MainMenuEntry>[
+                  for (final AppPage page in appPages)
+                    (
+                      icon: page.icon,
+                      label: page.label(l10n, scene),
+                      dot: page.warns?.call(scene) ?? false,
+                      run: () => _open(page),
+                    ),
+                ],
+                calls: widget.calls,
+              ),
             ),
           ),
         ?over,
@@ -250,12 +276,23 @@ class _SessionViewState extends State<SessionView> {
     );
     return Column(
       children: <Widget>[
+        DesignTrial(designs: widget.designs),
         CallBar(calls: widget.calls),
         AccountNoticeBar(accounts: widget.accounts),
         Expanded(child: screens),
       ],
     );
   }
+
+  /// Дизайн діє лише на чати: безпека, акаунт і сам «Вигляд» — завжди стандартні (інваріант 14).
+  Widget _designed(Widget chats) => ListenableBuilder(
+    listenable: widget.designs,
+    builder: (BuildContext context, Widget? chats) => LookScope(
+      look: widget.designs.looks.of(Theme.of(context).brightness),
+      child: chats!,
+    ),
+    child: chats,
+  );
 
   void _open(AppPage? page) => setState(() => _page = page);
 }

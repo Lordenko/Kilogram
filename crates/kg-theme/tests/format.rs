@@ -83,8 +83,8 @@ fn a_problem_says_where_it_is() {
     for (body, pointer, says) in [
         (", \"tokenz\": {}", "/tokenz", "did you mean \"tokens\"?"),
         (
-            ",\n\"tokens\": {\"light\": {\n\"list_bgg\": \"#ffffff\"}}",
-            "/tokens/light/list_bgg",
+            ",\n\"components\": {\"list\": {\n\"row_heigth\": 60}}",
+            "/components/list/row_heigth",
             "(line 3)",
         ),
         (
@@ -459,7 +459,7 @@ fn many_warnings(composer: &str) -> String {
     let mut icons = over.iter().flat_map(|over| {
         UNDER.iter().map(move |under| {
             format!(
-                r#"{{"type":"surface","color":"{under}","child":{{"type":"icon","name":"lock","color":"{over}","size":8}}}}"#
+                r#"{{"type":"surface","color":"{under}","child":{{"type":"icon","name":"group","color":"{over}","size":8}}}}"#
             )
         })
     });
@@ -596,6 +596,50 @@ fn text_must_differ_from_what_is_under_it() {
     assert!(text.contains("#00000020"), "{text}");
 }
 
+/// Нейронка називає не всі ролі, що лежать на зміненому тлі.
+#[test]
+fn a_colour_nobody_named_is_moved_to_a_readable_one() {
+    let slot = |name: &str| words::slot_keys().position(|key| key == name).unwrap();
+    // `service_fg` іде за `accent_fg`, а тло під ним — з основи.
+    let body = r##", "tokens": {"dark": {"accent_fg": "#121018", "accent_bg": "#b48ead"}}"##;
+    let (design, problems) = read(&with(body));
+    let design = design.expect("a design");
+    assert!(problems.iter().all(|problem| problem.warning));
+    let moved = |name: &str| {
+        let at = format!("/tokens/dark/{name}");
+        let found = problems.iter().find(|problem| problem.pointer == at);
+        found.map(ToString::to_string).unwrap_or_default()
+    };
+    assert!(moved("service_fg").contains("#121018 from the base, changed to"));
+    let named = design.dark.colors[slot("accent_fg")];
+    assert_eq!(named.to_string(), "#121018");
+    let service = design.dark.colors[slot("service_fg")];
+    let under = design.dark.colors[slot("service_bg")];
+    let seen = |color: kg_theme::Color| color.over(kg_theme::Color::BLACK);
+    assert!(seen(service).contrast(seen(under)) >= 4.5);
+
+    // Назване — слово автора: не читається, то й не приймається, а в помилці — його колір.
+    let (at, text) =
+        first(r##", "tokens": {"dark": {"service_fg": "#121018", "service_bg": "#1e2c3b"}}"##);
+    assert!(
+        at.ends_with("service_fg") && text.contains("#121018"),
+        "{text}"
+    );
+    // Головного тла за текстом не міняємо.
+    says(
+        r##", "tokens": {"light": {"window_fg": "#ffffff"}}"##,
+        "with window_bg #ffffff",
+    );
+    // Вигадана роль дизайну не псує.
+    let found = problems_of(r##", "tokens": {"light": {"list_bgg": "#ffffff"}}"##);
+    assert!(found.contains("did you mean \"list_bg\"?, got \"list_bgg\", ignored"));
+}
+
+fn problems_of(body: &str) -> String {
+    let all = problems(body);
+    all.iter().map(ToString::to_string).collect()
+}
+
 /// На картинці є не лише найтемніше й найсвітліше, а й усе між ними.
 #[test]
 fn a_picture_is_every_colour_in_it() {
@@ -611,12 +655,75 @@ fn a_picture_is_every_colour_in_it() {
     says(&body(gray, "#000000"), "the picture");
     // Крізь прозоре видно біле тло списку: чорне на ньому читається, а біле ні.
     says(&body(clear, "#ffffff"), "the picture");
+    // Колір тієї самої поверхні — під картинкою, а не над нею.
+    let both = body(gray, "#000000").replace(
+        r#""type":"surface","image""#,
+        r#""type":"surface","color":"list_bg","image""#,
+    );
+    assert!(both.contains(r#""color":"list_bg","image""#));
+    says(&both, "the picture");
+}
+
+/// Чорна картинка впівсили на білому — сіра, і сірого напису на ній не видно, хоч він і читався б
+/// на кожному з них.
+#[test]
+fn a_faint_picture_is_mixed_with_what_is_under_it() {
+    let black = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+    let body = |opacity: f64| {
+        format!(
+            r##", "tokens": {{"light": {{"chat_bg_1": "#ffffff", "chat_bg_2": "#ffffff", "chat_bg_3": "#ffffff", "chat_bg_4": "#ffffff", "service_bg": "#00000000", "service_fg": "#808080"}}}}, "components": {{"chat": {{"image": "ink", "image_opacity": {opacity}}}}}, "images": {{"ink": "{black}"}}"##
+        )
+    };
+    let blamed = |opacity: f64| problems_of(&body(opacity)).contains("/tokens/light/service_fg");
+    assert!(blamed(0.5) && !problems(&body(0.0)).iter().any(|p| !p.warning));
+}
+
+/// Знаки захисту й справжності малює лише застосунок: дизайн поставив би їх біля будь-кого.
+#[test]
+fn signs_of_trust_are_not_drawn_by_a_design() {
+    for sign in ["lock", "unlock", "verified_star", "verified_check"] {
+        let icon = format!(r#"{{"type":"icon","name":"{sign}","color":"list_name","size":12}}"#);
+        says(
+            &row(&format!(
+                r#"{{"type":"row","children":[{BADGES},{TITLE},{icon}]}}"#
+            )),
+            "only the application itself draws this one",
+        );
+        let kit = kg_theme::kit();
+        let icons = kit.lines().find(|line| line.contains("Icons: "));
+        assert!(
+            !icons
+                .unwrap()
+                .replace('.', ",")
+                .contains(&format!(" {sign},"))
+        );
+    }
+}
+
+/// Кут поверхні її кольору не має: позначка в ньому лежить на тлі батька.
+#[test]
+fn a_rounded_corner_shows_what_is_under_the_surface() {
+    let body = |inside: &str| {
+        row(&format!(
+            r#"{{"type":"surface","color":"list_name","radius":20,"child":{inside}}}"#
+        ))
+    };
+    let white = r#""type":"text","field":"title","style":"list_name","color":"list_bg","flex":1"#;
+    let line = |around: &str| {
+        let badges = r#"{"type":"surface","color":"list_bg","child":{"type":"secret_badge"}},{"type":"surface","color":"list_bg","child":{"type":"peer_badges"}}"#;
+        let line = format!(r#"{{"type":"row","children":[{badges},{{{white}}}]}}"#);
+        body(&around.replace("LINE", &line))
+    };
+    says(&line("LINE"), "list_bg");
+    let deep = r#"{"type":"pad","left":8,"right":8,"top":8,"bottom":8,"child":LINE}"#;
+    let found = problems(&line(deep));
+    assert!(found.iter().all(|problem| problem.warning), "{found:?}");
 }
 
 #[test]
 fn a_foreign_key_is_shown_short_and_plain() {
     let (at, text) = first(&format!(
-        ", \"tokens\": {{\"light\": {{\"a\\u202eb{}\": \"#ffffff\"}}}}",
+        ", \"tokens\": {{\"text\": {{\"a\\u202eb{}\": {{}}}}}}",
         "x".repeat(500)
     ));
     assert!(!text.contains('\u{202e}') && at.len() < 100, "{text}");
@@ -655,6 +762,16 @@ fn limits_hold() {
         "x".repeat(300_000)
     )));
     assert!(design.is_none());
+}
+
+/// Кожне зображення — у межах, а разом — удвічі більше пам'яті, ніж дизайнові можна.
+#[test]
+fn pictures_share_one_limit() {
+    let file = include_str!("../../../fuzz/seeds/design/two_large_pictures.json");
+    let (design, problems) = read(file);
+    assert!(design.is_none());
+    let found: Vec<_> = problems.iter().map(|p| p.pointer.as_str()).collect();
+    assert_eq!(found, ["/images/two"], "{problems:?}");
 }
 
 #[test]

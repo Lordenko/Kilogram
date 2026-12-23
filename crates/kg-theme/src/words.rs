@@ -482,6 +482,16 @@ const fn icon(key: &'static str, from: &'static str) -> Icon {
     Icon { key, from }
 }
 
+/// Знаки, якими застосунок каже про захист і справжність. Вузлом `icon` їх не малюють: дизайн
+/// поставив би замок біля звичайного чату чи галочку біля шахрая (`SECURITY.md`, інваріант 14).
+pub const SIGNS: &[&str] = &["lock", "unlock", "verified_star", "verified_check"];
+
+/// Іконки для вузла `icon`.
+pub fn free_icons() -> impl Iterator<Item = &'static str> + Clone {
+    let icons = ICONS.iter().map(|icon| icon.key);
+    icons.filter(|key| !SIGNS.contains(key))
+}
+
 pub const ICONS: &[Icon] = &[
     // Навігація й шапки.
     icon("menu", "dialogs/dialogs_menu"),
@@ -749,7 +759,11 @@ pub const WIDGETS: &[Widget] = &[
             COLOR,
             number("radius", 0.0, 40.0, "corner radius"),
             prop("border", Kind::Paint, "colour role of a border 1 px wide"),
-            prop("image", Kind::Image, "picture behind the child"),
+            prop(
+                "image",
+                Kind::Image,
+                "picture over that colour, behind the child",
+            ),
         ],
         about: "background under the child",
     },
@@ -1415,7 +1429,8 @@ pub const CONTRASTS: &[Contrast] = &[
     vital("window_bold_fg", "window_bg"),
     soft("window_sub_fg", "window_bg"),
     soft("link_fg", "window_bg"),
-    soft("danger_fg", "window_bg"),
+    // Ним пише й про невдалі спроби входу та втрачені секретні чати.
+    mark("danger_fg", "window_bg"),
     soft("good_fg", "window_bg"),
     shape("icon_fg", "window_bg"),
     soft("accent_fg", "accent_bg"),

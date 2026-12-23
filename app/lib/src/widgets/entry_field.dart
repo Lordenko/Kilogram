@@ -1,7 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Поле для номера телефону, коду й посилання на проксі. Паролі — лише в `PasswordField`.
+/// Поле для номера телефону, коду, посилання на проксі й побажання до дизайну. Паролі — лише в
+/// `PasswordField`.
 ///
 /// Клавіатура не вчиться на введеному й нічого не підказує (інваріант 7), але вставити код із
 /// буфера можна.
@@ -15,9 +16,14 @@ class EntryField extends StatelessWidget {
     this.helperText,
     this.keyboardType = TextInputType.text,
     this.enabled = true,
-    this.maxLength = 128,
+    this.autofocus = true,
+    this.maxLength = _codeMax,
+    this.maxLines = 1,
     super.key,
   });
+
+  /// Довше за найдовшу фразу з SMS; решту ядро однаково не взяло б.
+  static const int _codeMax = 128;
 
   final TextEditingController controller;
   final String label;
@@ -29,6 +35,10 @@ class EntryField extends StatelessWidget {
   final String? helperText;
   final TextInputType keyboardType;
   final bool enabled;
+  final bool autofocus;
+
+  /// Більше за один — Enter починає новий рядок.
+  final int maxLines;
 
   /// Типова — довша за найдовшу фразу з SMS; решту ядро однаково не взяло б.
   final int maxLength;
@@ -38,8 +48,10 @@ class EntryField extends StatelessWidget {
     controller: controller,
     focusNode: focusNode,
     enabled: enabled,
-    autofocus: true,
-    keyboardType: keyboardType,
+    autofocus: autofocus,
+    minLines: 1,
+    maxLines: maxLines,
+    keyboardType: maxLines > 1 ? TextInputType.multiline : keyboardType,
     autocorrect: false,
     enableSuggestions: false,
     enableIMEPersonalizedLearning: false,
@@ -48,7 +60,9 @@ class EntryField extends StatelessWidget {
     inputFormatters: <TextInputFormatter>[
       LengthLimitingTextInputFormatter(maxLength),
     ],
-    textInputAction: TextInputAction.done,
+    textInputAction: maxLines > 1
+        ? TextInputAction.newline
+        : TextInputAction.done,
     onChanged: (_) => onChanged(),
     // Власний обробник і тоді, коли робити нічого: типовий забрав би фокус.
     onEditingComplete: () {},

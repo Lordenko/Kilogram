@@ -12,6 +12,7 @@
     python3 scripts/live-app.py target/live-app --chats --chip  # те саме зі справжнім TPM
     python3 scripts/live-app.py target/live-app --notes    # сповіщення зі справжнім dunst, стіл вікна
     python3 scripts/live-app.py target/live-app --accounts # кілька акаунтів, резервний і примус
+    python3 scripts/live-app.py target/live-app --design   # дизайн із буфера: приклад, проба, скидання
     python3 scripts/live-app.py target/live-app --calls    # дзвінок зі справжнім рушієм з обох боків
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
@@ -51,7 +52,7 @@ NOTE = "58203917465029"
 # Лише всередині одноразового фото.
 ONCE = "71940385526174"
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
-    "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "menu": 135, "esc": 9}
+    "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "menu": 135, "esc": 9, "d": 40}
 # Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопка QR-коду, блокування,
 # безпека й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
 LOCK, SECURITY, NOTE_FIELD = 2, 3, 4
@@ -142,6 +143,11 @@ class Desktop:
         env = os.environ | {"WAYLAND_DISPLAY": self.display}
         return subprocess.run(["wl-paste", *args], env=env, capture_output=True, text=True, timeout=5).stdout
 
+    def copy(self, text):
+        """Кладе текст у буфер обміну цього композитора."""
+        subprocess.run(["wl-copy"], input=text, text=True, check=True, timeout=5,
+                       env=os.environ | {"WAYLAND_DISPLAY": self.display})
+
     def stop(self):
         os.kill(self.pid, signal.SIGTERM)
 
@@ -225,6 +231,16 @@ class App:
         time.sleep(0.4)
         env = os.environ | {"WAYLAND_DISPLAY": self.desktop.display}
         subprocess.run(["grim", "-o", "kilogram", self.shots / f"{name}.png"], check=True, env=env)
+
+    def share(self, *colors):
+        """Яка частка вікна точно одного з кольорів `#rrggbb`."""
+        env = os.environ | {"WAYLAND_DISPLAY": self.desktop.display}
+        ppm = subprocess.run(["grim", "-t", "ppm", "-o", "kilogram", "-"], capture_output=True, check=True,
+                             env=env).stdout
+        pixels = ppm.split(b"\n", 3)[3]
+        wanted = {bytes.fromhex(color[1:]) for color in colors}
+        count = sum(pixels[i:i + 3] in wanted for i in range(0, len(pixels), 3))
+        return count / (len(pixels) // 3)
 
     def leaks(self, pid=None, marks=MARKS):
         """Де в пам'яті ядра лишились мітки. Арени `memfd_secret` не прочитає й предок."""
@@ -436,6 +452,8 @@ def accounts(app, server, report):
     app.focus("tab", mods="SHIFT")
     app.keys("enter")
     pause(1)
+    # Вікно свіже, і списку в ньому ще не торкались: фокус спершу треба туди поставити.
+    app.focus("tab", mods="SHIFT")
     account()
     app.shot("a5-accounts")
     # Вийти, перший у списку.
@@ -562,6 +580,67 @@ def secret(app, server, report):
     app.keys("enter")
     time.sleep(1)
     app.shot("s5-unlocked")
+
+
+def design(app, desktop, server, report):
+    """Дизайн від «нейронки»: приклад, проба, яку ніхто не підтвердив, лишений — і після блокування."""
+    file = json.loads((ROOT / "crates/kg-theme/designs/examples/sand.json").read_text())
+    # Мітка — у назві: файл цілим лежить у пам'яті ядра, доки профіль відкрито.
+    file["name"] = " ".join([NOTE] * 4)
+    backs = [file["tokens"][theme]["window_bg"] for theme in ("light", "dark")]
+    app.keys(*"380000000000", "enter")
+    pause(1.5)
+    app.keys(*"12345", "enter")
+    server.expect("asked dialogs Some(1)")
+    pause(1.5)
+
+    def shown(name, expected):
+        app.shot(name)
+        share = app.share(*backs)
+        assert (share > 0.1) == expected, f"{name}: кольорів дизайну {share:.0%}"
+
+    def look():
+        """«Вигляд» — другий пункт меню; у ньому три теми й два дизайни, далі побажання."""
+        app.focus("tab")
+        app.keys("enter")
+        pause(1)
+        app.focus("tab")
+        app.keys("enter")
+        pause(1)
+
+    def attempt():
+        desktop.copy("Ось ваш дизайн:\n```json\n" + json.dumps(file) + "\n```\nГарного дня!")
+        look()
+        app.focus(*["tab"] * 8)
+        app.keys("enter")
+        pause(2)
+        app.shot("d2-preview")
+        app.focus("tab", "tab")
+        app.shot("d3-try")
+        app.keys("enter")
+        pause(1)
+        shown("d4-trial", True)
+
+    shown("d1-standard", False)
+    attempt()
+    assert app.leaks(), "пошук не бачить дизайну в пам'яті ядра, поки він на пробі"
+    time.sleep(15)
+    shown("d5-expired", False)
+    attempt()
+    # Питання — перше у вікні, і «Лишити» в ньому — перша кнопка.
+    app.focus("tab")
+    app.keys("enter")
+    time.sleep(16)
+    shown("d6-kept", True)
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    shown("d7-locked", False)
+    report("ядро після блокування", app.leaks())
+    app.unlock()
+    shown("d8-unlocked", True)
+    app.keys("d", mods="CTRL ALT SHIFT")
+    pause(1)
+    shown("d9-reset", False)
 
 
 def calls(app, desktop, server):
@@ -908,6 +987,7 @@ def main():
     parser.add_argument("--chats", action="store_true", help="чати з підставним сервером; збірка розробника")
     parser.add_argument("--notes", action="store_true", help="сповіщення зі справжнім dunst; збірка розробника")
     parser.add_argument("--accounts", action="store_true", help="кілька акаунтів і примус; збірка розробника")
+    parser.add_argument("--design", action="store_true", help="дизайн із буфера; збірка розробника")
     parser.add_argument("--chip", action="store_true", help="зі справжнім TPM; збірка розробника")
     parser.add_argument("--calls", action="store_true", help="дзвінок із рушієм target/calls; збірка розробника")
     options = parser.parse_args()
@@ -928,9 +1008,8 @@ def main():
             leaked.append(place)
 
     begin = time.time()
-    server = None
-    if options.chats or options.accounts or options.calls or options.notes:
-        server = Server(shots / "server.txt", options.calls)
+    talks = options.chats or options.accounts or options.design or options.calls or options.notes
+    server = Server(shots / "server.txt", options.calls) if talks else None
     desktop, app, room, notices, more = Desktop(shots), None, None, None, {}
     if server:
         more["KG_DEV_SERVER"] = server.port
@@ -970,6 +1049,8 @@ def main():
             notes(app, desktop, server, notices, report)
         elif options.accounts:
             accounts(app, server, report)
+        elif options.design:
+            design(app, desktop, server, report)
         elif server:
             chats(app, desktop, server, report)
         else:

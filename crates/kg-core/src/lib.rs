@@ -6,6 +6,7 @@
 //!   [`kg_vault::Machine`]. Ніколи не блокується надовго.
 //! - `account` — акаунт Telegram у базі профілю.
 //! - `chats` — чати очима UI: що показати з бази і що спитати в сервера.
+//! - `designs` — дизайн профілю: вибраний, проба й повернення.
 //! - `dialog` — вибір файла людиною: окремий процес без ключів, що просить портал; `scheme` — такий
 //!   самий, що питає в порталу тему системи.
 //! - `keeper` — потік сховища: Argon2id, контейнер, база.
@@ -33,6 +34,8 @@ mod call;
 mod chats;
 #[cfg(target_os = "linux")]
 mod daemon;
+#[cfg(target_os = "linux")]
+mod designs;
 #[cfg(target_os = "linux")]
 mod dialog;
 #[cfg(target_os = "linux")]

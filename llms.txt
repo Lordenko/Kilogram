@@ -1,0 +1,15 @@
+# Kilogram
+
+> Unofficial Telegram client for Linux, Android and Windows: a Rust core that protects data on the device and a Flutter interface whose look is a JSON file.
+
+## Designs
+
+- [Design kit](docs/design-kit.md): the whole format in one document — rules, colour roles, sizes, layout and examples. Read it before writing a design.
+- [Standard design](crates/kg-theme/designs/standard.json): the file every design changes.
+- [Contrast design](crates/kg-theme/designs/contrast.json): the built-in design for people who see poorly.
+
+A design is checked with `cargo run -p kg-theme --bin kg-design -- check file.json`; the JSON Schema is printed by the same tool with `schema`.
+
+## Code
+
+- [Architecture](ARCHITECTURE.md) and [threat model](SECURITY.md), in Ukrainian.
