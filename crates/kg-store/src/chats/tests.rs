@@ -3,6 +3,7 @@
 use super::*;
 use crate::db::tests::{Dir, arena, canary, file_has, key};
 
+mod extra;
 mod rooms;
 
 const SPACE: u32 = 0xfeed_beef;
@@ -48,6 +49,7 @@ fn message(chat: i64, id: i32) -> Message {
         expires: None,
         flags: 0,
         file: None,
+        extra: Extra::default(),
         tl: vec![9],
     }
 }

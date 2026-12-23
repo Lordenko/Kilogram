@@ -1,9 +1,9 @@
 //! Запис: зміни від сервера, черга надсилання, строки.
 
 use super::{
-    BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, File, Forward, Load, MediaId,
-    Message, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Room, Snapshot, StoreError, SyncState,
-    Touched, Transaction, message_flags, params, secret_id,
+    BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, Extra, File, Forward, Load,
+    MediaId, Message, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Room, Snapshot, StoreError,
+    SyncState, Touched, Transaction, message_flags, params, secret_id,
 };
 
 /// Стільки повідомлень зі строком стирає одна транзакція.
@@ -441,6 +441,8 @@ impl Writer<'_> {
                 }
                 Ok(())
             }
+            Change::Reactions { chat, id, min, all } => self.reacted(*chat, *id, *min, all),
+            Change::Poll { id, poll, votes } => self.polled(*id, poll.as_ref(), votes),
             Change::Draft(draft) => self.server_draft(draft),
             Change::DraftTold { room, date } => self.draft_told(*room, *date),
             Change::PinnedMessages { chat, ids, on } => self.pinned_messages(*chat, ids, *on),
@@ -763,7 +765,7 @@ impl Writer<'_> {
     }
 
     /// Чи збережено таке повідомлення.
-    fn has(&self, chat: i64, id: i32) -> Result<bool, StoreError> {
+    pub(super) fn has(&self, chat: i64, id: i32) -> Result<bool, StoreError> {
         let sql =
             "SELECT EXISTS (SELECT 1 FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3)";
         let mut s = self.tx.prepare(sql)?;
@@ -861,6 +863,7 @@ impl Writer<'_> {
                 m.reply, quote, m.edited, m.expires, flags, joined, self.layer, m.tl, file, place,
                 topic, threaded, m.marks, origin, name,
             ])?;
+        self.extra(m)?;
         if flags & message_flags::PINNED != 0 {
             self.touched.pins.insert(m.chat);
         }
@@ -902,6 +905,7 @@ impl Writer<'_> {
                 m.reply, quote, m.edited, m.expires, flags, self.layer, m.tl, file, place, m.marks,
                 origin, name,
             ])?;
+        self.extra(m)?;
         self.touch(m.chat, m.id);
         let topic = self.rooms(m)?.1.map_or(0, |room| room.topic);
         self.settle_topic(m.chat, topic);
@@ -1403,6 +1407,7 @@ impl Writer<'_> {
                     id: media.saturating_neg(),
                     place: Vec::new(),
                 }),
+                extra: Extra::default(),
                 tl: Vec::new(),
             };
             let load: Option<(i64, i64)> = media.zip(r.get(8)?);

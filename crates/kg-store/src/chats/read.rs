@@ -3,7 +3,7 @@
 use super::folders::MUTED;
 use super::secret::{Body, SealedBody, open_body};
 use super::{
-    Chats, File, Load, MediaId, OptionalExtension, Origin, Room, Shelf, SqlRow, StoreError,
+    Chats, Extra, File, Load, MediaId, OptionalExtension, Origin, Room, Shelf, SqlRow, StoreError,
     message_flags, params, peer_flags,
 };
 
@@ -93,6 +93,8 @@ pub struct Shown {
     pub failed: bool,
     /// Фото чи документ.
     pub file: Option<Attached>,
+    /// Реакції, опитування, звання автора; у списку чатів — порожнє.
+    pub extra: Extra,
 }
 
 /// Файл повідомлення.
@@ -225,6 +227,7 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
             }),
             None => None,
         },
+        extra: Extra::default(),
     };
     let cell: Option<u16> = r.get(16)?;
     Ok(Row {
@@ -521,12 +524,13 @@ impl Chats<'_> {
                 },
                 failed: r.get(4)?,
                 file: (content != 0 && !forwarded).then_some(Attached::Queued(load)),
+                extra: Extra::default(),
             })
         })?;
         rows.map(|m| self.quoted(room.chat, m?)).collect()
     }
 
-    /// Додає уривок повідомлення, на яке відповідають, якщо воно тут є.
+    /// Додає уривок повідомлення, на яке відповідають, якщо воно тут є, реакції й опитування.
     fn quoted(&self, chat: i64, mut message: Shown) -> Result<Shown, StoreError> {
         if let Some(reply) = &mut message.reply
             && reply.id != 0
@@ -543,7 +547,7 @@ impl Chats<'_> {
                 };
             }
         }
-        Ok(message)
+        self.dress(chat, message)
     }
 
     /// Кінець розмови на сервері; 0 — повідомлень немає чи про неї нічого не відомо.
