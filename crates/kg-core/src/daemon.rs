@@ -22,6 +22,7 @@ use kg_ipc::{
     SystemNews, ThemeChoice, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
+use kg_platform_linux::hyprland::Workspace;
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
 use kg_secmem::Arena;
 use kg_store::chats::Change;
@@ -139,6 +140,18 @@ pub(crate) struct Start {
     pub(crate) status: Status,
     /// Що лишило стирання перед цим образом.
     pub(crate) left: Option<Leftover>,
+    /// Де стояло вікно попереднього образу.
+    pub(crate) place: Option<Workspace>,
+}
+
+/// Що лишилось від роботи.
+pub(crate) struct Ended {
+    pub(crate) end: End,
+    /// Вбиті, але ще не зібрані процеси: `Drop` для них чекає, тож викликач тримає їх, доки новий
+    /// образ не замінить цей.
+    pub(crate) killed: Vec<Child>,
+    /// Де стояло вікно; `None` — ніде або людина закрила його сама.
+    pub(crate) place: Option<Workspace>,
 }
 
 /// Акаунт очима UI. Після блокування не лишається.
@@ -324,6 +337,7 @@ impl Daemon {
             engine,
             status,
             left,
+            place,
         } = start;
         // Заголовок, що не читається, — це сховище, але пошкоджене: скаже про це екран
         // блокування, а не рядок у stderr, якого ніхто не побачить.
@@ -359,7 +373,7 @@ impl Daemon {
             wanted_direct: None,
             system: System::new(),
             notes: Notes::new(),
-            place: (Place::start()?, Pace::new(LOOKS, SPAN)),
+            place: (Place::start(place)?, Pace::new(LOOKS, SPAN)),
             wanted_cache: None,
             direct: false,
             safety,
@@ -415,9 +429,7 @@ impl Daemon {
         Ok(daemon)
     }
 
-    /// Другим — вбиті, але ще не зібрані процеси: `Drop` для них чекає, тож викликач тримає їх,
-    /// доки новий образ не замінить цей.
-    pub(crate) fn run(mut self) -> Result<(End, Vec<Child>), Fatal> {
+    pub(crate) fn run(mut self) -> Result<Ended, Fatal> {
         let (end, broken) = loop {
             if let Some(end) = self.finished() {
                 break (end, None);
@@ -514,8 +526,10 @@ impl Daemon {
         self.keep_ui()
     }
 
-    fn finish(mut self, end: End) -> (End, Vec<Child>) {
+    fn finish(mut self, end: End) -> Ended {
         self.kill_ui();
+        // Вікно, яке закрила людина, на старе місце не повертають.
+        let place = self.place.0.last().filter(|_| !self.away);
         // Свіжий образ номерів сповіщень не знатиме: не прибрані зараз, лишились би на екрані.
         if let Some(bell) = self.notes.take_bell() {
             bell.stop(PART);
@@ -542,7 +556,11 @@ impl Daemon {
             );
             let _ = child.try_wait();
         }
-        (end, self.killed)
+        Ended {
+            end,
+            killed: self.killed,
+            place,
+        }
     }
 
     /// Чекає, доки щось станеться чи настане найближчий строк.

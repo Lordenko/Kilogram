@@ -7,6 +7,7 @@
 
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use kg_platform_linux::hyprland::{Hyprland, Workspace};
@@ -27,30 +28,48 @@ enum Order {
     Forget,
 }
 
+/// Де стояло останнє вікно. Лише в пам'яті: з диска було б видно, де людина його тримає. Замок
+/// тримають на саме присвоєння, а не на розмову з композитором: головний потік на неї не чекає.
+#[derive(Clone)]
+struct Last(Arc<Mutex<Option<Workspace>>>);
+
+impl Last {
+    fn lock(&self) -> MutexGuard<'_, Option<Workspace>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Ручка головного потоку. Композитор не той або потоку немає — тиша: вікно тоді стоїть там, де
 /// з'явилось.
-pub(crate) struct Place(Option<mpsc::Sender<Order>>);
+pub(crate) struct Place(Option<(mpsc::Sender<Order>, Last)>);
 
 impl Place {
-    pub(crate) fn start() -> io::Result<Self> {
+    /// `last` — стіл, який передав попередній образ ядра.
+    pub(crate) fn start(last: Option<Workspace>) -> io::Result<Self> {
         let Some(hyprland) = Hyprland::ours() else {
             return Ok(Self(None));
         };
         let (to, orders) = mpsc::channel();
+        let last = Last(Arc::new(Mutex::new(last)));
         let keeper = Keeper {
             hyprland,
-            place: None,
+            last: last.clone(),
         };
         std::thread::Builder::new()
             .name("kg-place".into())
             .spawn(move || keeper.run(&orders))?;
-        Ok(Self(Some(to)))
+        Ok(Self(Some((to, last))))
     }
 
     fn send(&self, order: Order) {
-        if let Some(to) = &self.0 {
+        if let Some((to, _)) = &self.0 {
             let _ = to.send(order);
         }
+    }
+
+    /// Стіл для наступного образу ядра.
+    pub(crate) fn last(&self) -> Option<Workspace> {
+        self.0.as_ref().and_then(|(_, last)| last.lock().clone())
     }
 
     pub(crate) fn look(&self, pid: u32) {
@@ -72,12 +91,11 @@ impl Place {
 
 struct Keeper {
     hyprland: Hyprland,
-    /// Де стояло останнє вікно. Лише в пам'яті: з диска було б видно, де людина його тримає.
-    place: Option<Workspace>,
+    last: Last,
 }
 
 impl Keeper {
-    fn run(mut self, orders: &Receiver<Order>) {
+    fn run(self, orders: &Receiver<Order>) {
         let mut next = orders.recv().ok();
         while let Some(order) = next.take() {
             next = self.obey(&order, orders);
@@ -86,33 +104,34 @@ impl Keeper {
     }
 
     /// Повертає прохання, яке прийшло, поки чекали на вікно.
-    fn obey(&mut self, order: &Order, orders: &Receiver<Order>) -> Option<Order> {
+    fn obey(&self, order: &Order, orders: &Receiver<Order>) -> Option<Order> {
         match *order {
             Order::Look(pid) => {
                 // Не відповів чи вікна вже немає — останнє відоме ближче до правди.
                 if let Ok(Some(place)) = self.hyprland.workspace_of(pid) {
-                    self.place = Some(place);
+                    *self.last.lock() = Some(place);
                 }
             }
             Order::Put(pid) => return self.put(pid, orders),
             Order::Raise(pid) => {
                 let _ = self.hyprland.raise(pid);
             }
-            Order::Forget => self.place = None,
+            Order::Forget => *self.last.lock() = None,
         }
         None
     }
 
-    fn put(&mut self, pid: u32, orders: &Receiver<Order>) -> Option<Order> {
+    fn put(&self, pid: u32, orders: &Receiver<Order>) -> Option<Order> {
         let begin = Instant::now();
         while begin.elapsed() < APPEARS {
             match self.hyprland.workspace_of(pid) {
                 Ok(Some(now)) => {
-                    match &self.place {
-                        Some(place) if *place != now => {
-                            let _ = self.hyprland.send(pid, place);
+                    let last = self.last.lock().clone();
+                    match last {
+                        Some(place) if place != now => {
+                            let _ = self.hyprland.send(pid, &place);
                         }
-                        _ => self.place = Some(now),
+                        _ => *self.last.lock() = Some(now),
                     }
                     return None;
                 }
