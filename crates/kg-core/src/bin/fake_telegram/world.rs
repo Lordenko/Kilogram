@@ -796,7 +796,10 @@ impl World {
                 refused.unwrap_or_else(|| self.files.save(r.file_id, r.file_part, r.bytes)),
             );
         }
-        if let Some(request) = parse::<functions::messages::SendMedia>(body) {
+        // Опитування — теж «медіа», але без файла: його бере `duty`.
+        if let Some(request) = parse::<functions::messages::SendMedia>(body)
+            && !matches!(request.media, enums::InputMedia::Poll(_))
+        {
             if let Some(refusal) = self.refused("send") {
                 return Some(refusal);
             }
