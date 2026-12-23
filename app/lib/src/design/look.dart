@@ -70,6 +70,9 @@ class Look {
     fontFamilyFallback: fallback,
     fontSize: design.sizes[role.index],
     fontWeight: design.weights[role.index],
+    // Інакше Material додав би свої: літери рідші, а рядки вищі, ніж у зразка.
+    letterSpacing: 0,
+    height: kTextHeightNone,
     color: this.color(color, tone),
   );
 
