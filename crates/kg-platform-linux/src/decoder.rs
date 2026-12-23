@@ -83,6 +83,9 @@ pub enum Decode {
     Film {
         /// Від якого місця.
         from: Duration,
+        /// Перемотати до нього: воно лежить далі за перші дані. `false` — читати підряд, а зайве
+        /// відкинути: на місце, яке вже прочитано, FFmpeg у каналі не вернеться — і не скаже про це.
+        jump: bool,
         /// Скільки триває все відео: від цього залежить, скільки декодер може працювати.
         length: Duration,
         /// Ширина кадру.
@@ -101,6 +104,8 @@ pub enum Decode {
     Track {
         /// Від якого місця.
         from: Duration,
+        /// Те саме, що й у [`Film`](Self::Film::jump).
+        jump: bool,
         /// Скільки триває все відео.
         length: Duration,
     },
@@ -110,7 +115,7 @@ pub enum Decode {
 /// декодерів чужим байтам недосяжна.
 const FILM: &str = "-filter_threads 1 -protocol_whitelist pipe -format_whitelist mov \
                     -codec_whitelist h264,hevc,aac,mp3float,mp3 -max_streams 8 \
-                    -probesize 524288 -analyzeduration 0";
+                    -probesize 262144 -analyzeduration 0";
 
 impl Decode {
     fn arguments(self) -> Vec<String> {
@@ -165,6 +170,7 @@ impl Decode {
             }
             Self::Film {
                 from,
+                jump,
                 width,
                 height,
                 rate,
@@ -181,9 +187,14 @@ impl Decode {
                 all.extend(["-max_pixels".to_owned(), pixels.to_string()]);
                 all.extend(["-threads".to_owned(), threads.to_string()]);
                 all.extend(words("-f mov"));
-                all.extend(["-ss".to_owned(), seconds(from)]);
+                all.extend(seek(from, jump));
                 all.extend(words("-i pipe:0 -map 0:v:0 -an -sn -dn"));
                 let mut shape = format!("fps={rate},scale={width}:{height}");
+                if !jump {
+                    // Час — знову від нуля: інакше порожнє місце на початку заповнили б копії кадру.
+                    let from = seconds(from);
+                    shape = format!("trim=start={from},setpts=PTS-STARTPTS,{shape}");
+                }
                 if let Some(frames) = again {
                     // Повторюємо вже зменшене й ще не розгорнуте в RGBA: так його втричі менше.
                     shape = format!("{shape},format=yuv420p,loop=loop=-1:size={frames}");
@@ -191,11 +202,17 @@ impl Decode {
                 all.extend(["-vf".to_owned(), format!("{shape},format=rgba")]);
                 all.extend(words("-pix_fmt rgba -f rawvideo pipe:1"));
             }
-            Self::Track { from, .. } => {
+            Self::Track { from, jump, .. } => {
                 all.extend(words(FILM));
                 all.extend(words("-threads 1 -f mov"));
-                all.extend(["-ss".to_owned(), seconds(from)]);
-                all.extend(words("-i pipe:0 -map 0:a:0 -vn -sn -dn -ac 1"));
+                all.extend(seek(from, jump));
+                all.extend(words("-i pipe:0 -map 0:a:0 -vn -sn -dn"));
+                if !jump {
+                    let from = seconds(from);
+                    let cut = format!("atrim=start={from},asetpts=PTS-STARTPTS");
+                    all.extend(["-af".to_owned(), cut]);
+                }
+                all.extend(words("-ac 1"));
                 all.extend(["-ar".to_owned(), RATE.to_owned()]);
                 all.extend(words("-c:a pcm_s16le -f s16le pipe:1"));
             }
@@ -225,6 +242,11 @@ impl Decode {
             _ => CPU,
         }
     }
+}
+
+fn seek(from: Duration, jump: bool) -> Vec<String> {
+    let seek = jump.then(|| ["-ss".to_owned(), seconds(from)]);
+    seek.into_iter().flatten().collect()
 }
 
 fn seconds(from: Duration) -> String {
@@ -377,6 +399,7 @@ mod tests {
             FILM_AT_41,
             Decode::Track {
                 from: Duration::from_millis(41_500),
+                jump: false,
                 length: Duration::from_secs(600),
             },
         ] {
@@ -398,6 +421,7 @@ mod tests {
 
     const FILM_AT_41: Decode = Decode::Film {
         from: Duration::from_millis(41_050),
+        jump: true,
         length: Duration::from_secs(600),
         width: 640,
         height: 360,
@@ -409,13 +433,19 @@ mod tests {
     #[test]
     fn a_long_film_has_time_to_play() {
         assert_eq!(FILM_AT_41.limits().cpu, 60 + 8 * 600);
-        assert!(FILM_AT_41.arguments().join(" ").contains(" -ss 41.050 -i "));
+        let far = FILM_AT_41.arguments().join(" ");
+        assert!(far.contains(" -ss 41.050 -i ") && !far.contains("trim"));
         let mut gif = FILM_AT_41;
-        if let Decode::Film { again, alone, .. } = &mut gif {
-            (*again, *alone) = (Some(90), true);
+        if let Decode::Film {
+            again, alone, jump, ..
+        } = &mut gif
+        {
+            (*again, *alone, *jump) = (Some(90), true, false);
         }
         let gif = gif.arguments().join(" ");
         assert!(gif.contains(" -max_pixels 4194304 "));
+        assert!(gif.contains(" trim=start=41.050,setpts=PTS-STARTPTS,fps=30,"));
+        assert!(!gif.contains(" -ss "));
         assert!(gif.contains("scale=640:360,format=yuv420p,loop=loop=-1:size=90,format=rgba "));
     }
 

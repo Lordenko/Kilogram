@@ -258,6 +258,7 @@ impl Stub {
     }
 
     /// Наступний рядок, не пізніше ніж за `limit`.
+    #[track_caller]
     fn line(&mut self, limit: Duration) -> String {
         let begin = Instant::now();
         let mut line = String::new();
@@ -281,6 +282,7 @@ impl Stub {
     }
 
     /// Наступний рядок, крім прогресу й попереджень; мусить починатись із `word`. Повертає решту.
+    #[track_caller]
     fn expect(&mut self, word: &str) -> String {
         loop {
             let line = self.line(LIMIT);
@@ -294,6 +296,7 @@ impl Stub {
     }
 
     /// Перший рядок, що починається з одного зі слів; решту минає.
+    #[track_caller]
     fn wait_for(&mut self, words: &[&str], limit: Duration) -> String {
         let begin = Instant::now();
         loop {

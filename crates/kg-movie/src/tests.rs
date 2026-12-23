@@ -149,13 +149,14 @@ fn every_place_plays_from_its_own_key_frame() {
         assert_eq!(movie.picture_length(), 3_000_000);
 
         let whole = movie.from(0).unwrap();
-        assert_eq!(whole.ranges.len(), 1);
+        assert!(whole.ranges.len() == 1 && !whole.jump);
         let all = fed(&file, &whole);
         assert_eq!(mark(&all, true, 0).unwrap(), "v0000");
         assert_eq!(mark(&all, false, 5999).unwrap(), "s5999");
 
         // 2000,7 с: ключовий кадр — о 2000 с, а це шматок 4000; звук — на півсекунди раніше.
         let feed = movie.from(2_000_700).unwrap();
+        assert!(feed.jump);
         let all = fed(&file, &feed);
         assert_eq!(mark(&all, true, 4000).unwrap(), "v4000");
         assert_eq!(mark(&all, false, 3999).unwrap(), "s3999");
@@ -185,8 +186,34 @@ fn a_short_one_goes_whole() {
     };
     let file = reel.file();
     let feed = find(&file).unwrap().from(9000).unwrap();
-    assert_eq!(feed.ranges.len(), 1);
+    // Усе поруч: перемотка почала б із того, що декодер уже прочитав.
+    assert!(feed.ranges.len() == 1 && !feed.jump);
     assert_eq!(mark(&fed(&file, &feed), true, 18).unwrap(), "v0018");
+}
+
+/// Кадр 4K більший за весь початок, а читає його декодер цілим: перемотуємо лише далі за нього.
+#[test]
+fn the_beginning_ends_after_a_whole_sample() {
+    let reel = Reel {
+        chunks: 6000,
+        late: false,
+        wide: false,
+    };
+    let mut file = reel.file();
+    let first = find(&file).unwrap().from(2_000_700).unwrap();
+    let edge = first.ranges[0].start + PROBE;
+    // Семпл — двадцять байтів, і останній закінчується не раніше за межу.
+    assert!((edge..edge + 20).contains(&first.ranges[0].end));
+    // Ті самі шматки, але кожен семпл — сто тисяч байтів.
+    let video = file.windows(4).position(|word| word == b"stsz").unwrap();
+    file[video + 8..video + 12].copy_from_slice(&100_000_u32.to_be_bytes());
+    let movie = find(&file).unwrap();
+    let far = movie.from(2_900_000).unwrap();
+    let end = far.ranges[0].end;
+    assert!(far.jump && (edge + 99_000..edge + 100_000).contains(&end));
+    // Місце одразу за межею — уже не далеке.
+    let near = movie.from(1_500_000).unwrap();
+    assert!(near.ranges.len() == 1 && !near.jump);
 }
 
 /// Доріжка, якої не граємо, лишилась би зі старими зміщеннями й повела б декодер туди, куди в каналі
