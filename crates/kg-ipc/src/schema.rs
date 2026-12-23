@@ -1465,6 +1465,7 @@ mod tests {
                             | GuardAsk::RemoveDuress { .. }
                             | GuardAsk::CreateHidden { .. }
                             | GuardAsk::Reserve { .. }
+                            | GuardAsk::EraseAfter { .. }
                     )
             );
             assert_eq!(ToCore::is_secret(message.kind()), carries);
