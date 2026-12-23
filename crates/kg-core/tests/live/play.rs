@@ -1,4 +1,4 @@
-//! Стікери, голосові й запис: декодує справжній FFmpeg у пісочниці, грає й слухає справжній `pw-cat`,
+//! Стікери, голосові, відео й запис: декодує справжній FFmpeg у пісочниці, грає й слухає справжній `pw-cat`,
 //! але карта — віртуальна, у власному PipeWire: мікрофона людини перевірка не чіпає.
 //!
 //! У файлах — мітки: після блокування їх не мусить бути ні в пам'яті ядра, ні на диску, а процесів
@@ -36,6 +36,22 @@ impl World {
              -c:a libopus -f ogg"
         );
         self.made(name, &what)
+    }
+
+    /// Відео з тоном; у кожному кадрі рухається щось своє.
+    fn film(&self, name: &str, seconds: u32, more: &str) -> String {
+        let what = format!(
+            "-f lavfi -i testsrc2=s=128x72:r=30:d={seconds} \
+             -f lavfi -i sine=frequency=440:duration={seconds} -c:v libx264 -preset ultrafast \
+             -bf 2 -g 30 -pix_fmt yuv420p -c:a aac -f mp4 {more}"
+        );
+        self.made(name, &what)
+    }
+
+    /// Одноразове: про файл у ньому UI не знає нічого.
+    fn once(&mut self, session: &mut Stub, line: &str) -> (i64, String) {
+        self.server.say(&format!("special {PERSON} {line}"));
+        (next_message(session).0, "none".to_owned())
     }
 
     /// Повідомлення зі стікером чи голосовим; повертає номер і те, чим його бачить UI.
@@ -100,12 +116,15 @@ pub fn run(base: &Path) {
 
     stickers(&mut world, &mut session);
     clips(&mut world, &core, &mut session);
+    films(&mut world, &core, &mut session);
+    once(&mut world, &core, &mut session);
     let voice = world.voice("voice.ogg", 2);
     let line = format!("2 audio/ogg 2 {voice}");
     let (id, media) = world.letter(&mut session, &line);
     assert_eq!(media, "Voice 2 63 true");
     if let Some(pipewire) = &pipewire {
         playing(&mut world, pipewire, &core, &mut session, id);
+        loud_films(&mut world, pipewire, &core, &mut session);
         recording(&mut world, pipewire, &core, &mut session);
         session = locking(&mut world, pipewire, &core, session);
     } else {
@@ -119,6 +138,13 @@ pub fn run(base: &Path) {
     session.say(&format!("voice {PERSON} {id} 0 100"));
     let silent = session.wait_for(&["silent "], LIMIT);
     assert!(silent.ends_with("Some(NoDevice)"), "{silent}");
+    // А відео йде й без звуку: лише каже, що його немає.
+    let film = world.film("mute.mp4", 1, "");
+    let (id, _) = world.letter(&mut session, &format!("2 video/mp4 film:128x72:1 {film}"));
+    session.say(&format!("film {PERSON} {id} 0 90 1 640"));
+    session.wait_for(&["film 90 128x72 "], LIMIT);
+    session.wait_for(&["film-mute 90"], LIMIT);
+    assert_eq!(over(&mut session, 90), "None");
     session.say("record");
     let refused = session.wait_for(&["not-recording "], LIMIT);
     assert_eq!(refused, "not-recording Some(NoDevice)");
@@ -196,6 +222,188 @@ fn clips(world: &mut World, core: &Core, session: &mut Stub) {
         assert!(helpers(core).len() <= 2);
     }
     quiet(core);
+}
+
+fn over(session: &mut Stub, take: u32) -> String {
+    let line = session.wait_for(&["film-over "], LIMIT);
+    let trouble = line.strip_prefix(&format!("film-over {take} "));
+    trouble.expect(&line).to_owned()
+}
+
+/// Відео дограло саме: скільки кадрів прийшло. Кінець каналу й слово ядра йдуть різними дорогами.
+fn played(session: &mut Stub, take: u32) -> u32 {
+    let (mut over, mut frames) = (false, None);
+    while !over || frames.is_none() {
+        let line = session.wait_for(&["film-over ", "last-frame "], LIMIT);
+        if let Some(count) = line.strip_prefix(&format!("last-frame {take} ")) {
+            frames = Some(count.parse().unwrap());
+        } else {
+            assert_eq!(line, format!("film-over {take} None"));
+            over = true;
+        }
+    }
+    frames.unwrap()
+}
+
+/// Відео грає з будь-якого місця, велике — не чекаючи всього файла, анімація — по колу, а водночас
+/// їх не більше трьох.
+fn films(world: &mut World, core: &Core, session: &mut Stub) {
+    let path = world.film("film.mp4", 2, "-movflags +faststart");
+    let cover = format!("{path}.jpg");
+    std::fs::write(&cover, vec![0xab; 700]).unwrap();
+    let line = format!("2 video/mp4 film:128x72:2 {path}");
+    let (id, media) = world.letter(session, &line);
+    assert_eq!(media, "Video 2 0 false");
+    // Обкладинка — без самого відео.
+    world.server.said();
+    session.say(&format!("show {PERSON} {id}"));
+    let shown = session.wait_for(&["picture ", "no-picture "], LIMIT);
+    let right = format!("picture Message {PERSON} {id} 700 ");
+    assert!(shown.starts_with(&right), "{shown}");
+    let gave = |world: &mut World| {
+        let said = world.server.said().into_iter();
+        said.filter(|line| line.starts_with("gave ")).count()
+    };
+    assert_eq!(gave(world), 0);
+    for round in 0..2 {
+        session.say(&format!("film {PERSON} {id} 0 1 0 64"));
+        session.wait_for(&["film 1 64x36 2000 false"], LIMIT);
+        assert_eq!(played(session, 1), 60);
+        // Удруге — вже зі сховища.
+        assert_eq!(gave(world) > 0, round == 0);
+    }
+    session.say(&format!("film {PERSON} {id} 1500 2 0 1280"));
+    session.wait_for(&["film 2 128x72 2000 false"], LIMIT);
+    assert_eq!(played(session, 2), 15);
+    session.say(&format!("film {PERSON} {id} 5000 3 0 640"));
+    assert_eq!(over(session, 3), "None");
+
+    // Індекс у кінці, а перед ним — 30 МіБ, які не потрібні: їх сервер і не віддає.
+    let big = world.base.join("big.mp4");
+    let late = std::fs::read(world.film("late.mp4", 2, "")).unwrap();
+    let index = late.windows(4).rposition(|word| word == b"moov").unwrap() - 4;
+    let hole = 30_u32 << 20;
+    let mut bytes = late[..index].to_vec();
+    bytes.extend(hole.to_be_bytes());
+    bytes.extend(b"free");
+    bytes.resize(index + hole as usize, 0);
+    bytes.extend(&late[index..]);
+    std::fs::write(&big, bytes).unwrap();
+    let line = format!("2 video/mp4 film:128x72:2 {}", big.display());
+    let (big, _) = world.letter(session, &line);
+    world.server.said();
+    let begin = Instant::now();
+    session.say(&format!("film {PERSON} {big} 0 4 0 640"));
+    session.wait_for(&["film 4 128x72 2000 false"], LIMIT);
+    println!(
+        "    play: a film from the server began in {} ms",
+        begin.elapsed().as_millis()
+    );
+    assert_eq!(played(session, 4), 60);
+    let parts = gave(world);
+    assert!((1..8).contains(&parts), "{parts}");
+
+    let line = format!("2 video/mp4 gif:128x72:2 {path}");
+    let (gif, media) = world.letter(session, &line);
+    assert_eq!(media, "Gif 2 0 false");
+    session.say(&format!("film {PERSON} {gif} 0 5 0 640"));
+    session.wait_for(&["frames 5 300"], LIMIT);
+    // Четверте — ні, і про це кажуть; два однакові — будь ласка.
+    session.say(&format!("film {PERSON} {gif} 0 6 0 640"));
+    session.say(&format!("film {PERSON} {gif} 0 7 0 640"));
+    session.wait_for(&["frames 7 100"], LIMIT);
+    session.say(&format!("film {PERSON} {id} 0 8 0 640"));
+    assert_eq!(over(session, 8), "Some(File(Busy))");
+    assert_eq!(helpers(core).len(), 3);
+    for take in 5..8 {
+        session.say(&format!("stop-film {take}"));
+        assert_eq!(over(session, take), "Some(File(Cancelled))");
+    }
+    quiet(core);
+
+    for (name, bytes) in [
+        ("noise.mp4", vec![0x1a; 5000]),
+        ("cut.mp4", late[..late.len() / 2].to_vec()),
+    ] {
+        let broken = world.base.join(name);
+        std::fs::write(&broken, bytes).unwrap();
+        let line = format!("2 video/mp4 film:128x72:2 {}", broken.display());
+        let (id, _) = world.letter(session, &line);
+        session.say(&format!("film {PERSON} {id} 0 9 1 640"));
+        assert_eq!(over(session, 9), "Some(File(Unreadable))");
+    }
+    quiet(core);
+}
+
+/// Одноразові відео й голосове: лише з пам'яті, лише доки їх не закрили, і вдруге — вже ні.
+fn once(world: &mut World, core: &Core, session: &mut Stub) {
+    let path = world.film("once.mp4", 2, "");
+    let line = format!("2 video/mp4 round:128x128:2:30 {path}");
+    let (id, media) = world.once(session, &line);
+    assert_eq!(media, "none");
+    // Не відкрите — не показується нічим.
+    session.say(&format!("film {PERSON} {id} 0 20 0 640"));
+    assert_eq!(over(session, 20), "Some(File(Gone))");
+    session.say(&format!("once {PERSON} {id}"));
+    session.wait_for(&[&format!("once {PERSON} {id} 30 Round 2")], LIMIT);
+    for take in [21, 22] {
+        session.say(&format!("film {PERSON} {id} 0 {take} 0 640"));
+        session.wait_for(&[&format!("film {take} 128x128 2000 false")], LIMIT);
+        assert_eq!(over(session, take), "None");
+    }
+    session.say(&format!("film {PERSON} {id} 0 23 0 640"));
+    session.wait_for(&["film 23 "], LIMIT);
+    session.say("close-once");
+    assert_eq!(over(session, 23), "Some(File(Cancelled))");
+    session.say(&format!("film {PERSON} {id} 0 24 0 640"));
+    assert_eq!(over(session, 24), "Some(File(Gone))");
+    session.say(&format!("once {PERSON} {id}"));
+    session.wait_for(&["no-picture Once "], LIMIT);
+    quiet(core);
+    core.assert_files_clean();
+}
+
+/// Відео зі звуком триває стільки, скільки мусить, а звучить завжди щось одне.
+fn loud_films(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut Stub) {
+    let path = world.film("loud.mp4", 3, "");
+    let line = format!("2 video/mp4 round:128x128:3 {path}");
+    let (id, media) = world.letter(session, &line);
+    assert_eq!(media, "Round 3 0 true");
+    world.server.said();
+    session.say(&format!("film {PERSON} {id} 0 30 1 640"));
+    session.wait_for(&["film 30 128x128 3000 true"], LIMIT);
+    let begin = Instant::now();
+    within("nothing plays", || pipewire.players() == 1);
+    assert_eq!(world.server.expect("heard "), format!("{PERSON} {id}"));
+    assert_eq!(over(session, 30), "None");
+    let long = begin.elapsed().as_millis();
+    println!("    play: 3 s of a loud film took {long} ms");
+    assert!((2900..4300).contains(&long), "{long}");
+    // Друге зі звуком спиняє перше, голосове — друге, а беззвучне не заважає нікому.
+    for take in [31, 32] {
+        session.say(&format!("film {PERSON} {id} 0 {take} 1 640"));
+        session.wait_for(&[&format!("film {take} ")], LIMIT);
+    }
+    assert_eq!(over(session, 31), "Some(File(Cancelled))");
+    let voice = world.voice("after.ogg", 2);
+    let (voice, _) = world.letter(session, &format!("2 audio/ogg 2 {voice}"));
+    session.say(&format!("voice {PERSON} {voice} 0 100"));
+    assert_eq!(over(session, 32), "Some(File(Cancelled))");
+    session.wait_for(&["playing "], LIMIT);
+    session.say(&format!("film {PERSON} {id} 0 33 0 640"));
+    assert_eq!(over(session, 33), "None");
+    assert_eq!(silent(session, voice), (0, "None".into()));
+    // Одноразове голосове замовкає разом зі своїм екраном.
+    let voice = world.voice("once.ogg", 9);
+    let (id, _) = world.once(session, &format!("2 audio/ogg 9:30 {voice}"));
+    session.say(&format!("once {PERSON} {id}"));
+    session.wait_for(&[&format!("once {PERSON} {id} 30 Voice 9")], LIMIT);
+    session.say(&format!("voice {PERSON} {id} 0 100"));
+    session.wait_for(&["playing "], LIMIT);
+    session.say("close-once");
+    silent(session, id);
+    quiet(core);
+    core.assert_files_clean();
 }
 
 fn silent(session: &mut Stub, id: i64) -> (u32, String) {
@@ -343,6 +551,22 @@ fn locking(world: &mut World, pipewire: &PipeWire, core: &Core, mut session: Stu
     quiet(core);
     within("still playing", || pipewire.players() == 0);
     core.assert_clean("a voice was playing");
+    core.assert_files_clean();
+
+    // І посеред відео, з одноразовим у пам'яті.
+    let mut session = unlock(core, screen, 0);
+    open_chat(&mut session, PERSON, 60);
+    let path = world.film("locked.mp4", 20, "");
+    let line = format!("2 video/mp4 round:128x128:20:30 {path}");
+    let (id, _) = world.once(&mut session, &line);
+    session.say(&format!("once {PERSON} {id}"));
+    session.wait_for(&["once "], LIMIT);
+    session.say(&format!("film {PERSON} {id} 0 40 1 640"));
+    session.wait_for(&["film 40 "], LIMIT);
+    let screen = lock_online(core, session);
+    quiet(core);
+    within("still playing", || pipewire.players() == 0);
+    core.assert_clean("a one-time film was playing");
     core.assert_files_clean();
 
     let mut session = unlock(core, screen, 0);

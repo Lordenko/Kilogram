@@ -39,8 +39,9 @@ pub use files::{
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
 pub use look::{LookAsk, LookNews, ThemeChoice};
 pub use play::{
-    CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, LEVEL_MAX, MediaKind, PlayAsk, PlayNews,
-    PlayTrouble, Speed, WAVE_COLUMNS, WAVE_MAX, pack_wave, unpack_wave,
+    CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILM_RATE, FILM_SIDE_MAX, FILMS, LEVEL_MAX,
+    MediaKind, PlayAsk, PlayNews, PlayTrouble, Speed, WAVE_COLUMNS, WAVE_MAX, pack_wave,
+    unpack_wave,
 };
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,

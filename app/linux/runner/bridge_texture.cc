@@ -17,13 +17,17 @@ constexpr const char* kChannels[] = {"kilogram/once", "kilogram/call/theirs",
 // Рухомі стікери: `kilogram/sticker/<місце>`. Місць — `moving::PLACES`.
 constexpr uint32_t kStickers = G_N_ELEMENTS(kChannels);
 constexpr uint32_t kPlaces = 8;
+// Відео: `kilogram/film/<місце>`. Місць — `kg_ipc::FILMS`.
+constexpr uint32_t kFilms = kStickers + kPlaces;
+constexpr uint32_t kFilmPlaces = 3;
 
 constexpr size_t kPixelBytes = 4;
 // Стільки разів розмір кадру дзвінка може змінитись між двома викликами, і це ще не порожній екран.
 constexpr int kTries = 3;
 // Замість кадру, якого вже немає: порожню `Texture` рушій лишив би з попереднім кадром.
 constexpr uint8_t kBlack[kPixelBytes] = {0, 0, 0, 255};
-// Стікер лежить на бульбашці: чорний квадрат блимав би, доки кадр не прийшов.
+// Стікер лежить на бульбашці, а відео — на своїй обкладинці: чорний квадрат блимав би, доки кадр не
+// прийшов.
 constexpr uint8_t kClear[kPixelBytes] = {0, 0, 0, 0};
 
 }  // namespace
@@ -158,7 +162,7 @@ gboolean CopyPixels(FlPixelBufferTexture* texture, const uint8_t** out,
   return TRUE;
 }
 
-// Кадри дзвінка й стікерів приходять самі: малювати треба, коли є новий. Іде лише, поки вікно видно.
+// Кадри дзвінка, стікерів і відео приходять самі: малювати треба, коли є новий. Іде лише, поки вікно видно.
 gboolean OnTick(GtkWidget* view, GdkFrameClock* clock, gpointer data) {
   BridgeTexture* self = KG_BRIDGE_TEXTURE(data);
   const uint32_t fresh = self->fresh(self->which);
@@ -198,7 +202,8 @@ void Show(BridgeTexture* self, FlMethodCall* call) {
   fl_method_call_respond_success(call, id, nullptr);
 }
 
-void Hide(BridgeTexture* self, FlMethodCall* call) {
+// `blacken` — замалювати останній кадр чорним, перш ніж сховати: він одноразовий.
+void Hide(BridgeTexture* self, FlMethodCall* call, bool blacken) {
   if (!self->registered || self->hiding != nullptr) {
     fl_method_call_respond_success(call, nullptr, nullptr);
     return;
@@ -209,10 +214,11 @@ void Hide(BridgeTexture* self, FlMethodCall* call) {
   // буфер саме може йти у відеокарту.
   Wipe(self);
   g_mutex_unlock(&self->mutex);
-  if (self->which != kOnce) {
-    // Розмова чи стікер — не одноразове фото: замальовувати останній кадр не чекаємо.
+  if (self->tick != 0) {
     gtk_widget_remove_tick_callback(self->view, self->tick);
     self->tick = 0;
+  }
+  if (!blacken) {
     fl_texture_registrar_unregister_texture(self->registrar, FL_TEXTURE(self));
     self->registered = false;
     fl_method_call_respond_success(call, nullptr, nullptr);
@@ -248,7 +254,11 @@ void OnCall(FlMethodChannel* channel, FlMethodCall* call, gpointer data) {
   BridgeTexture* self = KG_BRIDGE_TEXTURE(data);
   const gchar* name = fl_method_call_get_name(call);
   if (strcmp(name, "hide") == 0) {
-    Hide(self, call);
+    Hide(self, call, self->which == kOnce);
+    return;
+  }
+  if (strcmp(name, "blacken") == 0) {
+    Hide(self, call, true);
     return;
   }
   const auto found = [self] {
@@ -277,11 +287,15 @@ void RegisterBridgeTextures(FlBinaryMessenger* messenger,
                             FlTextureRegistrar* registrar, GtkWidget* view) {
   // Живуть разом із процесом, як і канали: зі смертю об'єкта рушій прибирав би текстуру з головного
   // потоку, де контексту GL немає.
-  for (uint32_t which = 0; which < kStickers + kPlaces; which++) {
-    g_autofree gchar* name =
-        which < kStickers
-            ? g_strdup(kChannels[which])
-            : g_strdup_printf("kilogram/sticker/%u", which - kStickers);
+  for (uint32_t which = 0; which < kFilms + kFilmPlaces; which++) {
+    g_autofree gchar* name = nullptr;
+    if (which < kStickers) {
+      name = g_strdup(kChannels[which]);
+    } else if (which < kFilms) {
+      name = g_strdup_printf("kilogram/sticker/%u", which - kStickers);
+    } else {
+      name = g_strdup_printf("kilogram/film/%u", which - kFilms);
+    }
     BridgeTexture* self =
         KG_BRIDGE_TEXTURE(g_object_new(bridge_texture_get_type(), nullptr));
     self->registrar = FL_TEXTURE_REGISTRAR(g_object_ref(registrar));

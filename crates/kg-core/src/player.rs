@@ -1,4 +1,4 @@
-//! Те, що триває: голосові, запис із мікрофона й відеостікери (`ARCHITECTURE.md` §1.13; інваріанти 1,
+//! Те, що триває: голосові, відео, запис із мікрофона й відеостікери (`ARCHITECTURE.md` §1.13; інваріанти 1,
 //! 10 і 17).
 //!
 //! Чужі байти розбирає лише окремий процес у пісочниці ([`kg_platform_linux::decode`]), з PipeWire
@@ -9,6 +9,7 @@
 //! [`Player::next`]. Усе, що звучить чи пишеться, живе не довше за відкритий профіль: блокування
 //! вбиває процеси й забуває записане ([`Player::hush`]).
 
+mod film;
 mod record;
 
 use std::collections::VecDeque;
@@ -16,13 +17,15 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FileTrouble, MediaKind, PlayAsk, PlayNews,
+    CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILMS, FileTrouble, MediaKind, PlayAsk, PlayNews,
     PlayTrouble, Speed,
 };
 use kg_platform_linux::{Child, Decode, SpawnError, channel, decode, feed, has_bytes, speaker};
 
-use crate::files::{Envelope, Reel};
+use crate::files::{Envelope, Print, Reel, Tape};
+use crate::net::Remote;
 use crate::pace::Pace;
+use film::{Asked, Film, Turn};
 use record::{End, Recording};
 
 pub(crate) use record::Recorded;
@@ -40,6 +43,10 @@ const CLIP_GAP: Duration = Duration::from_millis(30);
 const HEARD: Duration = Duration::from_millis(700);
 /// Нових процесів звуку на секунду. Людина стільки не натисне (`AUDIT.md` S91).
 const STARTS: u32 = 8;
+/// Те саме про відео: перемотує людина частіше.
+const FILM_STARTS: u32 = 15;
+/// Відео спинили, а не воно скінчилось.
+const CANCELLED: PlayTrouble = PlayTrouble::File(FileTrouble::Cancelled);
 
 /// Що зробити головному потоку.
 pub(crate) enum Act {
@@ -61,6 +68,29 @@ pub(crate) enum Act {
         chat: i64,
         id: i64,
     },
+    /// Знайти відео повідомлення: [`Player::film`] чи [`Player::no_film`].
+    Film {
+        chat: i64,
+        id: i64,
+    },
+    /// Уже не треба.
+    Unfilm {
+        chat: i64,
+        id: i64,
+    },
+    /// Прочитати шматок відео: [`Player::part`].
+    Read {
+        film: u32,
+        tape: Tape,
+        from: u64,
+        len: usize,
+    },
+    /// Шматки цього відео вже ні до чого.
+    Unread {
+        film: u32,
+    },
+    /// Убити й зібрати процес, який більше не потрібен.
+    Bury(Child),
 }
 
 /// Голосове, яке замовили.
@@ -75,6 +105,7 @@ struct Wish {
 /// Голосове, яке звучить чи от-от зазвучить.
 struct Voice {
     wish: Wish,
+    once: bool,
     decoder: Child,
     stage: Stage,
 }
@@ -102,6 +133,9 @@ pub(crate) struct Player {
     voice: Option<Voice>,
     clips: Vec<Clip>,
     waiting: VecDeque<Reel>,
+    films: Vec<Film>,
+    /// Номер останнього відео.
+    last_film: u32,
     /// Коли можна запустити наступний відеостікер.
     next_clip: Option<Instant>,
     /// UI прочитав усе, що йому надіслано. Ні — нових відеостікерів не починаємо: канали їхніх кадрів
@@ -113,6 +147,7 @@ pub(crate) struct Player {
     /// Записане вже дорогою в чергу.
     posting: bool,
     pace: Pace,
+    film_pace: Pace,
     /// Убиті, але ще не зібрані: їх забирає викликач.
     killed: Vec<Child>,
     todo: VecDeque<Act>,
@@ -136,9 +171,9 @@ const fn tempo(speed: Speed) -> u16 {
 }
 
 impl Voice {
-    fn start(wish: Wish, bytes: Vec<u8>) -> Result<Self, PlayTrouble> {
+    fn start(wish: Wish, reel: Reel) -> Result<Self, PlayTrouble> {
         let failed = PlayTrouble::File(FileTrouble::Failed);
-        let input = feed(bytes).map_err(|_| failed)?;
+        let input = feed(reel.bytes).map_err(|_| failed)?;
         let (sound, to) = channel().map_err(|_| failed)?;
         let what = Decode::Voice {
             from: Duration::from_millis(wish.from.into()),
@@ -146,6 +181,7 @@ impl Voice {
         };
         Ok(Self {
             wish,
+            once: reel.once,
             decoder: decode(what, input, to).map_err(no_decoder)?,
             stage: Stage::Quiet(sound),
         })
@@ -180,12 +216,15 @@ impl Player {
             voice: None,
             clips: Vec::new(),
             waiting: VecDeque::new(),
+            films: Vec::new(),
+            last_film: 0,
             next_clip: None,
             free: false,
             recording: None,
             ready: None,
             posting: false,
             pace: Pace::new(STARTS, Duration::from_secs(1)),
+            film_pace: Pace::new(FILM_STARTS, Duration::from_secs(1)),
             killed: Vec::new(),
             todo: VecDeque::new(),
         }
@@ -201,6 +240,11 @@ impl Player {
             self.kill(clip.decoder);
         }
         self.waiting.clear();
+        for film in std::mem::take(&mut self.films) {
+            for child in film.into_children() {
+                self.kill(child);
+            }
+        }
         self.drop_recording();
         (self.ready, self.posting) = (None, false);
         self.todo.clear();
@@ -224,15 +268,21 @@ impl Player {
     }
 
     pub(crate) fn next(&mut self) -> Option<Act> {
-        self.todo.pop_front()
+        loop {
+            match self.todo.pop_front()? {
+                Act::Bury(child) => self.kill(child),
+                act => return Some(act),
+            }
+        }
     }
 
-    /// На що чекати.
-    pub(crate) fn fds(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
+    /// На що чекати; `true` — доки можна писати.
+    pub(crate) fn fds(&self) -> impl Iterator<Item = (BorrowedFd<'_>, bool)> {
         let voice = self.voice.iter().map(Voice::ready);
         let clips = self.clips.iter().map(|clip| clip.decoder.pidfd());
         let recording = self.recording.iter().map(Recording::ready);
-        voice.chain(clips).chain(recording)
+        let read = voice.chain(clips).chain(recording).map(|fd| (fd, false));
+        read.chain(self.films.iter().flat_map(Film::fds))
     }
 
     /// Коли прокинутись, навіть якщо ніщо не станеться.
@@ -263,6 +313,7 @@ impl Player {
                     speed,
                 };
                 self.stop();
+                self.stop_films(|film| film.asked.loud);
                 if self.recording.is_some() || !self.pace.allows(Instant::now()) {
                     let busy = PlayTrouble::File(FileTrouble::Busy);
                     return self.silent(wish, from, Some(busy));
@@ -287,6 +338,133 @@ impl Player {
                 if self.drop_recording() {
                     self.not_recording(None);
                 }
+            }
+            PlayAsk::ShowFilm {
+                take,
+                chat,
+                id,
+                from,
+                loud,
+                side,
+            } => self.show_film(Asked {
+                take,
+                chat,
+                id,
+                from,
+                loud,
+                side,
+            }),
+            PlayAsk::StopFilm { take } => self.stop_films(|film| film.asked.take == take),
+        }
+    }
+
+    fn show_film(&mut self, asked: Asked) {
+        self.stop_films(|film| film.asked.take == asked.take);
+        if asked.loud {
+            // Звучить завжди щось одне.
+            self.stop();
+            self.stop_films(|film| film.asked.loud);
+        }
+        let deaf = asked.loud && self.recording.is_some();
+        if deaf || self.films.len() >= FILMS || !self.film_pace.allows(Instant::now()) {
+            let busy = PlayTrouble::File(FileTrouble::Busy);
+            return self.film_over(asked.take, Some(busy));
+        }
+        self.last_film = self.last_film.wrapping_add(1);
+        self.films.push(Film::new(asked, self.last_film));
+        let Asked { chat, id, .. } = asked;
+        self.todo.push_back(Act::Film { chat, id });
+    }
+
+    fn film_over(&mut self, take: u32, trouble: Option<PlayTrouble>) {
+        let news = PlayNews::FilmOver { take, trouble };
+        self.todo.push_back(Act::Tell(news));
+    }
+
+    /// Спиняє відео: їхні процеси — у `killed`, а те, що ще в дорозі, — забути.
+    fn stop_films(&mut self, which: impl Fn(&Film) -> bool) {
+        while let Some(place) = self.films.iter().position(&which) {
+            let film = self.films.swap_remove(place);
+            self.end_film(film, Some(CANCELLED));
+        }
+    }
+
+    fn end_film(&mut self, film: Film, trouble: Option<PlayTrouble>) {
+        let Asked { take, chat, id, .. } = film.asked;
+        let same = |other: &Film| (other.asked.chat, other.asked.id) == (chat, id);
+        if !film.is_waiting() {
+            self.todo.push_back(Act::Unread { film: film.number });
+        } else if !self
+            .films
+            .iter()
+            .any(|other| other.is_waiting() && same(other))
+        {
+            self.todo.push_back(Act::Unfilm { chat, id });
+        }
+        for child in film.into_children() {
+            self.kill(child);
+        }
+        self.film_over(take, trouble);
+    }
+
+    /// Одноразове закрито.
+    pub(crate) fn close_once(&mut self) {
+        if self.voice.as_ref().is_some_and(|voice| voice.once) {
+            self.stop();
+        }
+        self.stop_films(Film::is_once);
+    }
+
+    /// Відео є звідки читати. Його можуть показувати й двічі: у чаті й на все вікно.
+    pub(crate) fn film(&mut self, print: &Print) {
+        let mine = |film: &Film| {
+            film.is_waiting() && (film.asked.chat, film.asked.id) == (print.chat, print.id)
+        };
+        while let Some(place) = self.films.iter().position(mine) {
+            let mut film = self.films.swap_remove(place);
+            match film.open(print.clone()) {
+                Ok(()) => self.films.push(film),
+                Err(why) => self.end_film(film, Some(why)),
+            }
+        }
+        self.turn_films();
+    }
+
+    /// Відео не буде.
+    pub(crate) fn no_film(&mut self, chat: i64, id: i64, why: FileTrouble) {
+        let mine =
+            |film: &Film| film.is_waiting() && (film.asked.chat, film.asked.id) == (chat, id);
+        while let Some(place) = self.films.iter().position(mine) {
+            let film = self.films.swap_remove(place);
+            self.film_over(film.asked.take, Some(PlayTrouble::File(why)));
+        }
+    }
+
+    /// Шматок відео прочитано.
+    pub(crate) fn part(
+        &mut self,
+        number: u32,
+        from: u64,
+        part: Result<Vec<u8>, FileTrouble>,
+        fresh: Option<Box<Remote>>,
+    ) {
+        let Some(place) = self.films.iter().position(|film| film.number == number) else {
+            return;
+        };
+        let mut film = self.films.swap_remove(place);
+        match film.part(from, part, fresh) {
+            Ok(()) => self.films.push(film),
+            Err(why) => self.end_film(film, Some(why)),
+        }
+        self.turn_films();
+    }
+
+    fn turn_films(&mut self) {
+        for mut film in std::mem::take(&mut self.films) {
+            match film.turn(self.free, &mut self.todo) {
+                Ok(Turn::Goes) => self.films.push(film),
+                Ok(Turn::Over) => self.end_film(film, None),
+                Err(why) => self.end_film(film, Some(why)),
             }
         }
     }
@@ -329,7 +507,7 @@ impl Player {
         let Some(wish) = self.wish.take_if(mine) else {
             return;
         };
-        match Voice::start(wish, reel.bytes) {
+        match Voice::start(wish, reel) {
             Ok(voice) => self.voice = Some(voice),
             Err(why) => self.silent(wish, wish.from, Some(why)),
         }
@@ -395,6 +573,7 @@ impl Player {
             }
         }
         self.start_clips();
+        self.turn_films();
         self.turn_recording();
     }
 
@@ -503,6 +682,7 @@ impl Player {
         }
         // Динамік у мікрофоні нікому не потрібен.
         self.stop();
+        self.stop_films(|film| film.asked.loud);
         match Recording::start() {
             Ok(recording) => self.recording = Some(recording),
             Err((why, encoder)) => {

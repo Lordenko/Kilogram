@@ -24,16 +24,29 @@ pub(crate) const PICTURE_MAX: u64 = 20 * 1024 * 1024;
 const STICKER_MAX: u64 = 1024 * 1024;
 const STICKER_SIDE: u32 = 512;
 const VOICE_MAX: u64 = 32 * 1024 * 1024;
+/// Анімація, більша за стільки, — уже відео: сама вона не грає.
+const GIF_MAX: u64 = PICTURE_MAX;
+/// Сторона відео: більшого декодеру не дамо (8K).
+const FILM_SIDE: u32 = 8192;
+/// Обкладинка відео в Telegram — до 320 пікселів; запас — на чужі застосунки.
+const COVER_SIDE: i32 = 1280;
+const COVER_MAX: u64 = 1024 * 1024;
+/// Одноразове відео лежить у пам'яті цілим. Хвилина з телефона — десятки мегабайтів.
+pub(crate) const ONCE_MAX: u64 = 64 * 1024 * 1024;
 
 /// Скільки байтів такого виду можна віддати програвачу.
 pub(crate) const fn played_max(kind: MediaKind) -> u64 {
     match kind {
         MediaKind::Voice => VOICE_MAX,
+        MediaKind::Video | MediaKind::Round | MediaKind::Gif => ONCE_MAX,
+        MediaKind::Picture => PICTURE_MAX,
         _ => STICKER_MAX,
     }
 }
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
+/// До відео: обкладинки немає.
+const NO_COVER: u8 = 2;
 /// До голосових і стікерів: замість виду — чи це картинка, а тривалості й хвилі немає.
 const OLD: u8 = 1;
 
@@ -59,6 +72,34 @@ pub(crate) struct Remote {
     reference: Vec<u8>,
     /// Який із розмірів фото; порожньо — документ.
     thumb: String,
+    /// Обкладинка відео.
+    cover: Option<Cover>,
+    /// Це й є обкладинка документа, а не він сам ([`Remote::cover`]).
+    is_cover: bool,
+}
+
+/// Кадр із відео, який сервер зробив сам.
+#[derive(Clone, PartialEq, Eq)]
+struct Cover {
+    thumb: String,
+    size: u32,
+    sides: (u32, u32),
+}
+
+impl Cover {
+    fn of(sizes: &[enums::PhotoSize]) -> Option<Self> {
+        let sizes = sizes.iter().filter_map(photo_size);
+        let fits = |&(_, w, h, size): &(&str, i32, i32, i32)| {
+            let small = u64::try_from(size).is_ok_and(|size| (1..=COVER_MAX).contains(&size));
+            small && w.min(h) > 0 && w.max(h) <= COVER_SIDE
+        };
+        let (thumb, w, h, size) = sizes.filter(fits).max_by_key(|(_, w, h, _)| *w.max(h))?;
+        Some(Self {
+            thumb: short(thumb)?,
+            size: u32::try_from(size).ok()?,
+            sides: (side(w), side(h)),
+        })
+    }
 }
 
 /// Розмір фото: назва, сторони, байти.
@@ -121,6 +162,8 @@ impl Remote {
             hash: photo.access_hash,
             reference: photo.file_reference.clone(),
             thumb: short(thumb)?,
+            cover: None,
+            is_cover: false,
         })
     }
 
@@ -131,6 +174,8 @@ impl Remote {
         let size = u64::try_from(document.size).ok()?;
         let (mut sides, mut name) = ((0, 0), String::new());
         let (mut sticker, mut voice) = (false, false);
+        let mut film = None;
+        let mut animated = false;
         let (mut seconds, mut wave) = (0, Vec::new());
         for attribute in &document.attributes {
             match attribute {
@@ -143,7 +188,16 @@ impl Remote {
                     wave.truncate(WAVE_MAX);
                 }
                 enums::DocumentAttribute::ImageSize(a) => sides = (side(a.w), side(a.h)),
-                enums::DocumentAttribute::Video(a) => sides = (side(a.w), side(a.h)),
+                enums::DocumentAttribute::Video(a) => {
+                    sides = (side(a.w), side(a.h));
+                    seconds = whole(a.duration);
+                    film = Some(if a.round_message {
+                        MediaKind::Round
+                    } else {
+                        MediaKind::Video
+                    });
+                }
+                enums::DocumentAttribute::Animated => animated = true,
                 enums::DocumentAttribute::Filename(a) if name.is_empty() => {
                     name = line(&a.file_name);
                 }
@@ -154,6 +208,9 @@ impl Remote {
         // яка ніколи не відкриється (`AUDIT.md` P15).
         let area = u64::from(sides.0).saturating_mul(sides.1.into());
         let long = sides.0.max(sides.1);
+        // Без сторін не сказати, якого розміру кадри просити; формат — той, чию розкладку ми знаємо
+        // (`kg-movie`).
+        let film = film.filter(|_| area > 0 && long <= FILM_SIDE);
         let kind = match document.mime_type.as_str() {
             "audio/ogg" if voice && size <= VOICE_MAX => MediaKind::Voice,
             _ if sticker && (size > STICKER_MAX || long > STICKER_SIDE) => MediaKind::File,
@@ -168,8 +225,14 @@ impl Remote {
             {
                 MediaKind::Picture
             }
+            "video/mp4" | "video/quicktime" => match film {
+                Some(_) if animated && size <= GIF_MAX => MediaKind::Gif,
+                Some(film) => film,
+                None => MediaKind::File,
+            },
             _ => MediaKind::File,
         };
+        let thumbs = document.thumbs.as_deref().unwrap_or_default();
         Some(Self {
             file: document.id,
             dc: document.dc_id,
@@ -179,20 +242,48 @@ impl Remote {
             seconds,
             wave,
             name,
-            tiny: tiny(document.thumbs.as_deref().unwrap_or_default()),
+            tiny: tiny(thumbs),
             hash: document.access_hash,
             reference: document.file_reference.clone(),
             thumb: String::new(),
+            cover: Cover::of(thumbs).filter(|_| kind.is_film()),
+            is_cover: false,
         })
     }
 
+    /// Обкладинка — окремий файл: у сховищі вона лежить сама, бо саме відео можуть і не забрати.
+    pub(crate) fn cover(&self) -> Option<Self> {
+        let cover = self.cover.as_ref()?;
+        Some(Self {
+            // Номери в Telegram додатні, тож чужого цей не заступить.
+            file: !self.file,
+            dc: self.dc,
+            size: cover.size.into(),
+            sides: cover.sides,
+            kind: MediaKind::Picture,
+            seconds: 0,
+            wave: Vec::new(),
+            name: String::new(),
+            tiny: Vec::new(),
+            hash: self.hash,
+            reference: self.reference.clone(),
+            thumb: cover.thumb.clone(),
+            cover: None,
+            is_cover: true,
+        })
+    }
+
+    pub(super) const fn is_cover(&self) -> bool {
+        self.is_cover
+    }
+
     pub(super) fn location(&self) -> enums::InputFileLocation {
-        if self.thumb.is_empty() {
+        if self.thumb.is_empty() || self.is_cover {
             types::InputDocumentFileLocation {
-                id: self.file,
+                id: if self.is_cover { !self.file } else { self.file },
                 access_hash: self.hash,
                 file_reference: self.reference.clone(),
-                thumb_size: String::new(),
+                thumb_size: self.thumb.clone(),
             }
             .into()
         } else {
@@ -214,12 +305,22 @@ impl Remote {
         out.extend(self.sides.0.to_le_bytes());
         out.extend(self.sides.1.to_le_bytes());
         out.extend(self.seconds.to_le_bytes());
+        let none = Cover {
+            thumb: String::new(),
+            size: 0,
+            sides: (0, 0),
+        };
+        let cover = self.cover.as_ref().unwrap_or(&none);
+        for number in [cover.size, cover.sides.0, cover.sides.1] {
+            out.extend(number.to_le_bytes());
+        }
         let parts = [
             self.reference.as_slice(),
             self.thumb.as_bytes(),
             self.name.as_bytes(),
             &self.tiny,
             &self.wave,
+            cover.thumb.as_bytes(),
         ];
         for part in parts {
             out.extend(u16::try_from(part.len()).ok()?.to_le_bytes());
@@ -230,7 +331,7 @@ impl Remote {
 
     /// `None` — запису немає або він новішої версії.
     pub(crate) fn decode(file: i64, place: &[u8]) -> Option<Self> {
-        let (&[version @ (OLD | VERSION), dc, kind], rest) = place.split_first_chunk()? else {
+        let (&[version @ OLD..=VERSION, dc, kind], rest) = place.split_first_chunk()? else {
             return None;
         };
         let kind = match (version, kind) {
@@ -247,6 +348,13 @@ impl Remote {
         if version != OLD {
             (seconds, rest) = rest.split_first_chunk()?;
         }
+        let mut cover = [0; 3];
+        if version == VERSION {
+            for number in &mut cover {
+                let (bytes, tail) = rest.split_first_chunk()?;
+                (*number, rest) = (u32::from_le_bytes(*bytes), tail);
+            }
+        }
         let mut part = || {
             let (len, tail) = rest.split_first_chunk()?;
             let (part, tail) = tail.split_at_checked(u16::from_le_bytes(*len).into())?;
@@ -255,6 +363,12 @@ impl Remote {
         };
         let (reference, thumb, name, tiny) = (part()?, part()?, part()?, part()?);
         let wave = if version == OLD { Vec::new() } else { part()? };
+        let covers = if matches!(version, OLD | NO_COVER) {
+            Vec::new()
+        } else {
+            part()?
+        };
+        let [cover_size, width_of, height_of] = cover;
         rest.is_empty().then_some(())?;
         Some(Self {
             file,
@@ -269,6 +383,15 @@ impl Remote {
             hash: i64::from_le_bytes(*hash),
             reference,
             thumb: String::from_utf8(thumb).ok()?,
+            cover: match String::from_utf8(covers).ok()? {
+                none if none.is_empty() => None,
+                thumb => Some(Cover {
+                    thumb,
+                    size: cover_size,
+                    sides: (width_of, height_of),
+                }),
+            },
+            is_cover: false,
         })
     }
 }
@@ -290,8 +413,36 @@ impl Remote {
             hash: 1,
             reference: vec![1],
             thumb: "y".into(),
+            cover: None,
+            is_cover: false,
         }
     }
+
+    /// Відео з обкладинкою.
+    pub(crate) fn film(file: i64, size: u64, kind: MediaKind) -> Self {
+        Self {
+            kind,
+            sides: (640, 360),
+            seconds: 12,
+            thumb: String::new(),
+            cover: Some(Cover {
+                thumb: "m".into(),
+                size: 700,
+                sides: (320, 180),
+            }),
+            ..Self::sample(file, size)
+        }
+    }
+}
+
+/// Секунди з чужого числа: воно дробове, а буває й не числом зовсім.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "обрізання — це і є намір, а NaN стає нулем"
+)]
+fn whole(seconds: f64) -> u32 {
+    seconds.ceil().clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
 /// Назва розміру — одна літера.
@@ -517,6 +668,11 @@ pub(super) mod tests {
         let remote = Remote::of(&media(photo(sizes())).into()).unwrap();
         let mut bytes = remote.encode().unwrap();
         // Заголовок 3, хеш і розмір 16, сторони 8; далі тривалість, а в кінці — порожня хвиля.
+        // За тривалістю — обкладинка: три числа тут і порожня назва наприкінці.
+        bytes.drain(31..43);
+        bytes.truncate(bytes.len() - 2);
+        bytes[0] = NO_COVER;
+        assert!(Remote::decode(remote.file, &bytes).unwrap() == remote);
         bytes.drain(27..31);
         bytes.truncate(bytes.len() - 2);
         bytes[0] = OLD;
@@ -526,6 +682,85 @@ pub(super) mod tests {
         assert_eq!(file.kind, MediaKind::File);
         bytes[2] = 2;
         assert!(Remote::decode(remote.file, &bytes).is_none());
+    }
+
+    fn video(w: i32, h: i32, duration: f64, round: bool) -> types::DocumentAttributeVideo {
+        types::DocumentAttributeVideo {
+            round_message: round,
+            supports_streaming: true,
+            nosound: false,
+            duration,
+            w,
+            h,
+            preload_prefix_size: None,
+            video_start_ts: None,
+            video_codec: None,
+        }
+    }
+
+    #[test]
+    fn a_film_is_known_by_what_we_can_play() {
+        let of = |mime, size, attributes| with(mime, size, attributes).unwrap();
+        let plain = of(
+            "video/mp4",
+            9 << 30 >> 3,
+            vec![video(1920, 1080, 61.2, false).into()],
+        );
+        assert_eq!(
+            (plain.kind, plain.seconds, plain.sides),
+            (MediaKind::Video, 62, (1920, 1080))
+        );
+        let round = of("video/mp4", 9000, vec![video(384, 384, 5.0, true).into()]);
+        assert_eq!(round.kind, MediaKind::Round);
+        let animated = || {
+            vec![
+                video(320, 240, 2.5, false).into(),
+                enums::DocumentAttribute::Animated,
+            ]
+        };
+        assert_eq!(of("video/mp4", 9000, animated()).kind, MediaKind::Gif);
+        // Сама вона не грає: качати стільки без прохання не можна.
+        assert_eq!(of("video/mp4", 64 << 20, animated()).kind, MediaKind::Video);
+        for (mime, w, h, duration) in [
+            ("video/x-matroska", 640, 360, 5.0),
+            ("video/mp4", 0, 360, 5.0),
+            ("video/mp4", 640, 9000, 5.0),
+        ] {
+            let file = of(mime, 9000, vec![video(w, h, duration, false).into()]);
+            assert_eq!(file.kind, MediaKind::File, "{mime} {w} {h}");
+        }
+        for (duration, seconds) in [(f64::NAN, 0), (-1.0, 0), (f64::INFINITY, u32::MAX)] {
+            let odd = of("video/mp4", 9000, vec![video(4, 4, duration, false).into()]);
+            assert_eq!(odd.seconds, seconds);
+        }
+    }
+
+    #[test]
+    fn a_cover_is_a_file_of_its_own() {
+        let mut film = document("video/mp4", 9000);
+        if let enums::MessageMedia::Document(m) = &mut film
+            && let Some(enums::Document::Document(d)) = &mut m.document
+        {
+            d.attributes = vec![video(640, 360, 5.0, false).into()];
+            d.thumbs = Some(sizes());
+        }
+        let film = Remote::of(&film).unwrap();
+        assert_eq!(film.tiny, [1, 30, 40, 7]);
+        let bytes = film.encode().unwrap();
+        let read = Remote::decode(601, &bytes).unwrap();
+        assert!(read == film);
+        assert!((0..bytes.len()).all(|end| Remote::decode(1, &bytes[..end]).is_none()));
+        let cover = read.cover().unwrap();
+        assert_eq!((cover.kind, cover.size), (MediaKind::Picture, 120_000));
+        assert_eq!((cover.file, cover.sides), (!601, (1280, 960)));
+        let enums::InputFileLocation::InputDocumentFileLocation(place) = cover.location() else {
+            panic!("not a document");
+        };
+        assert_eq!((place.id, place.thumb_size.as_str()), (601, "y"));
+        assert!(cover.cover().is_none());
+        // Без мініатюр — без обкладинки.
+        let bare = with("video/mp4", 9000, vec![video(4, 4, 1.0, false).into()]).unwrap();
+        assert!(bare.cover().is_none());
     }
 
     #[test]
@@ -558,7 +793,7 @@ pub(super) mod tests {
             more.push(0);
             assert!(Remote::decode(1, &more).is_none());
             more = bytes;
-            *more.first_mut().unwrap() = 3;
+            *more.first_mut().unwrap() = VERSION + 1;
             assert!(Remote::decode(1, &more).is_none());
         }
     }

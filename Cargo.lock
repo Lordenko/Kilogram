@@ -796,6 +796,7 @@ dependencies = [
  "kg-crypto",
  "kg-e2e",
  "kg-ipc",
+ "kg-movie",
  "kg-platform",
  "kg-platform-linux",
  "kg-secmem",

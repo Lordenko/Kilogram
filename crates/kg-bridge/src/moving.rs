@@ -54,7 +54,7 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             last: Mutex::new(((0, 0), Vec::new())),
             fresh: AtomicU32::new(0),
@@ -73,7 +73,7 @@ impl Screen {
         look(&lock(&self.last).1)
     }
 
-    fn put(&self, size: (u32, u32), rgba: Vec<u8>) {
+    pub(crate) fn put(&self, size: (u32, u32), rgba: Vec<u8>) {
         *lock(&self.last) = (size, rgba);
         self.fresh.fetch_add(1, Ordering::Relaxed);
     }

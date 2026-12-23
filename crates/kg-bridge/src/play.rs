@@ -1,10 +1,12 @@
-//! Голосові й запис: з типів `kg_ipc` у типи Dart. Самого звуку UI не бачить.
+//! Голосові, відео й запис: з типів `kg_ipc` у типи Dart. Самого звуку UI не бачить.
 
 use kg_ipc::{FileTrouble, PlayNews, PlayTrouble, Speed, WAVE_MAX, unpack_wave};
 
 use crate::api::{
-    FromCore, MediaKind, PlayTroubleWhy, RecordInfo, StickerInfo, VoiceInfo, VoicePlay, VoiceSpeed,
+    FilmInfo, FilmStage, FromCore, MediaKind, PlayTroubleWhy, RecordInfo, StickerInfo, VoiceInfo,
+    VoicePlay, VoiceSpeed,
 };
+use crate::films;
 use crate::moving::{News, leave};
 
 pub(crate) const fn kind(from: kg_ipc::MediaKind) -> MediaKind {
@@ -15,6 +17,9 @@ pub(crate) const fn kind(from: kg_ipc::MediaKind) -> MediaKind {
         kg_ipc::MediaKind::Vector => MediaKind::Vector,
         kg_ipc::MediaKind::Clip => MediaKind::Clip,
         kg_ipc::MediaKind::Voice => MediaKind::Voice,
+        kg_ipc::MediaKind::Video => MediaKind::Video,
+        kg_ipc::MediaKind::Round => MediaKind::Round,
+        kg_ipc::MediaKind::Gif => MediaKind::Gif,
     }
 }
 
@@ -74,8 +79,56 @@ pub(crate) fn sticker(((chat, id), news): News, event: &mut FromCore) {
     });
 }
 
+const fn film(take: u32, stage: FilmStage) -> FilmInfo {
+    FilmInfo {
+        take,
+        stage,
+        width: 0,
+        height: 0,
+        length: 0,
+        at: 0,
+        loud: false,
+        trouble: None,
+    }
+}
+
+/// Байти не встигають: починати треба з місця `at`.
+pub(crate) const fn stalled(take: u32, at: u32, event: &mut FromCore) {
+    let mut film = film(take, FilmStage::Stalled);
+    film.at = at;
+    event.film = Some(film);
+}
+
 pub(crate) fn show(news: PlayNews, event: &mut FromCore) {
     match news {
+        PlayNews::Film {
+            take,
+            width,
+            height,
+            length,
+            loud,
+        } => {
+            event.film = Some(FilmInfo {
+                width: width.into(),
+                height: height.into(),
+                length,
+                loud,
+                ..film(take, FilmStage::Shown)
+            });
+        }
+        PlayNews::FilmMute { take } => event.film = Some(film(take, FilmStage::Muted)),
+        // Спинене тут — не новина: про це вже знають.
+        PlayNews::FilmOver { take, trouble } if films::ended(take) => {
+            event.film = Some(match trouble {
+                None => film(take, FilmStage::Over),
+                Some(PlayTrouble::File(FileTrouble::Cancelled)) => film(take, FilmStage::Stopped),
+                Some(why) => FilmInfo {
+                    trouble: Some(self::trouble(why)),
+                    ..film(take, FilmStage::Over)
+                },
+            });
+        }
+        PlayNews::FilmOver { .. } => {}
         // Канал із кадрами забирає `client`.
         PlayNews::Clip { .. } => {}
         PlayNews::NoClip { chat, id, why } => {

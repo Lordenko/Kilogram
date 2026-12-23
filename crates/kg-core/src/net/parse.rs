@@ -7,7 +7,8 @@ use grammers_tl_types::{Serializable, enums, types};
 use kg_ipc::{ChatKind, Content, LINE_MAX, SHOWN_MESSAGE_MAX};
 use kg_store::chats::{Change, Dialog, File, Message, Peer, message_flags, peer_flags};
 
-use super::remote::Remote;
+use super::remote::{ONCE_MAX, Remote, played_max};
+use crate::files::shown_once;
 
 /// Службові повідомлення Telegram: писати туди нема кому.
 const TELEGRAM: i64 = 777_000;
@@ -391,28 +392,42 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
         parsed.flags |= message_flags::ONE_TIME | once(raw, parsed.out);
     } else {
         let unread = matches!(raw, enums::Message::Message(m) if m.media_unread);
-        let voice = parsed.content == Content::Voice.code();
+        // Кружечок теж «не прослухано», доки його не ввімкнули.
+        let voice = [Content::Voice, Content::VideoNote].map(Content::code);
+        let voice = voice.contains(&parsed.content);
         parsed.flags |= flag(unread && voice, message_flags::UNHEARD);
         parsed.tl = raw_bytes(raw);
     }
     Some(parsed)
 }
 
-/// Чи відкривали одноразове: відкрите сервер віддає порожнім. Показуємо лише фото й лише одержане —
-/// своє вже бачили.
-fn once(raw: &enums::Message, out: bool) -> u32 {
-    let media = match raw {
+const fn raw_media(raw: &enums::Message) -> Option<&enums::MessageMedia> {
+    match raw {
         enums::Message::Message(m) => m.media.as_ref(),
         _ => None,
-    };
-    match media {
+    }
+}
+
+/// Чи відкривали одноразове: відкрите сервер віддає порожнім. Показуємо лише одержане — своє вже
+/// бачили — і лише те, що вміємо й що вміститься в пам'ять.
+fn once(raw: &enums::Message, out: bool) -> u32 {
+    match raw_media(raw) {
         Some(enums::MessageMedia::Photo(p)) => match p.photo {
             Some(enums::Photo::Photo(_)) if !out => message_flags::OPENABLE,
             Some(enums::Photo::Photo(_)) => message_flags::WHOLE,
             _ => message_flags::SPENT,
         },
         Some(enums::MessageMedia::Document(d)) => match d.document {
-            Some(enums::Document::Document(_)) => message_flags::WHOLE,
+            Some(enums::Document::Document(_)) => {
+                let remote = raw_media(raw).and_then(Remote::of);
+                let fits =
+                    |r: &Remote| shown_once(r.kind) && r.size <= ONCE_MAX.min(played_max(r.kind));
+                if !out && remote.as_ref().is_some_and(fits) {
+                    message_flags::OPENABLE
+                } else {
+                    message_flags::WHOLE
+                }
+            }
             _ => message_flags::SPENT,
         },
         _ => 0,

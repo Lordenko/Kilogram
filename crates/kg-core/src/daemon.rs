@@ -497,7 +497,14 @@ impl Daemon {
             fds.push(PollFd::from_borrowed_fd(socket, flags));
         }
         let played = self.player.fds();
-        fds.extend(played.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
+        fds.extend(played.map(|(fd, writes)| {
+            let flags = if writes {
+                PollFlags::OUT
+            } else {
+                PollFlags::IN
+            };
+            PollFd::from_borrowed_fd(fd, flags)
+        }));
         for child in &self.killed {
             fds.push(PollFd::from_borrowed_fd(child.pidfd(), PollFlags::IN));
         }
@@ -958,6 +965,17 @@ impl Daemon {
                     }
                 }
                 Act::Heard { chat, id } => self.ask(Ask::Heard { chat, id })?,
+                Act::Film { chat, id } => self.files.film(chat, id),
+                Act::Unfilm { chat, id } => self.files.unfilm(chat, id),
+                Act::Read {
+                    film,
+                    tape,
+                    from,
+                    len,
+                } => self.files.read(film, tape, from, len),
+                Act::Unread { film } => self.files.unread(film),
+                // Цього програвач назовні не віддає: убиває сам.
+                Act::Bury(child) => self.killed.push(child),
             }
         }
         self.killed.extend(self.player.take_killed());
@@ -1022,6 +1040,23 @@ impl Daemon {
             }
             Do::NotPlayed { chat, id, why } => {
                 self.player.no_file(chat, id, why);
+                self.act()
+            }
+            Do::Film(print) => {
+                self.player.film(&print);
+                self.act()
+            }
+            Do::NotFilmed { chat, id, why } => {
+                self.player.no_film(chat, id, why);
+                self.act()
+            }
+            Do::Part {
+                film,
+                from,
+                part,
+                fresh,
+            } => {
+                self.player.part(film, from, part, fresh);
                 self.act()
             }
             Do::VoiceSent(trouble) => {
@@ -1132,6 +1167,10 @@ impl Daemon {
             ToCore::File(FileAsk::ClearCache) => return self.cache(None, true),
             ToCore::File(FileAsk::AskCache) => return self.cache(None, false),
             ToCore::File(ask) => {
+                if matches!(ask, FileAsk::OpenOnce { .. } | FileAsk::CloseOnce) {
+                    self.player.close_once();
+                    self.act()?;
+                }
                 self.files.ask(ask);
                 return Ok(());
             }

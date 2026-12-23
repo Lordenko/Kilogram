@@ -65,6 +65,7 @@ kg-calls = { path = "../kg-calls" }
 kg-crypto = { path = "../kg-crypto" }
 kg-e2e = { path = "../kg-e2e" }
 kg-ipc = { path = "../kg-ipc" }
+kg-movie = { path = "../kg-movie" }
 kg-platform = { path = "../kg-platform" }
 kg-secmem = { path = "../kg-secmem" }
 kg-store = { path = "../kg-store" }

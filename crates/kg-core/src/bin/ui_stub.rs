@@ -93,9 +93,8 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             | "retry" | "read" | "typing" => chat_command(command, rest),
             "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick"
             | "send-picked" | "send-once" | "cache" => file_command(command, rest),
-            "clip" | "voice" | "hush" | "record" | "send-record" | "drop-record" => {
-                play_command(command, rest)
-            }
+            "clip" | "voice" | "hush" | "record" | "send-record" | "drop-record" | "film"
+            | "stop-film" => play_command(command, rest),
             // Фото замість вибраного файла — байтами: мосту, який стискає, тут немає.
             "as-photo" => {
                 let (place, path) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -166,7 +165,8 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
     })
 }
 
-/// Чат, повідомлення (чи відповідь), місце в мілісекундах і швидкість у відсотках.
+/// Чат, повідомлення (чи відповідь), місце в мілісекундах і швидкість у відсотках. Відео — ще й
+/// номер прохання, чи зі звуком (1) і довша сторона.
 fn play_command(command: &str, rest: &str) -> ToCore<'static> {
     let mut words = rest.split(' ');
     let mut number = || words.next().and_then(|word| word.parse::<i64>().ok());
@@ -182,6 +182,21 @@ fn play_command(command: &str, rest: &str) -> ToCore<'static> {
                 Some(150) => Speed::Fast,
                 _ => Speed::Usual,
             },
+        },
+        "film" => {
+            let mut small = || number().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+            let (from, take, loud, side) = (small(), small(), small() == 1, small());
+            PlayAsk::ShowFilm {
+                take,
+                chat,
+                id,
+                from,
+                loud,
+                side: side.try_into().unwrap_or(0).max(1),
+            }
+        }
+        "stop-film" => PlayAsk::StopFilm {
+            take: chat.try_into().unwrap_or(0),
         },
         "hush" => PlayAsk::Stop,
         "record" => PlayAsk::Record,
@@ -214,6 +229,32 @@ fn tell_play(told: &mut UnixStream, news: PlayNews, frames: Option<OwnedFd>) -> 
             });
             Ok(())
         }
+        PlayNews::Film {
+            take,
+            width,
+            height,
+            length,
+            loud,
+        } => {
+            let frames = frames.ok_or(io::ErrorKind::InvalidData)?;
+            writeln!(told, "film {take} {width}x{height} {length} {loud}")?;
+            let mut told = told.try_clone()?;
+            std::thread::spawn(move || {
+                let mut frames = File::from(frames);
+                let mut frame = vec![0; usize::from(width) * usize::from(height) * 4];
+                let mut count = 0_u32;
+                while frames.read_exact(&mut frame).is_ok() {
+                    count = count.saturating_add(1);
+                    if count.is_multiple_of(100) {
+                        let _ = writeln!(told, "frames {take} {count}");
+                    }
+                }
+                let _ = writeln!(told, "last-frame {take} {count}");
+            });
+            Ok(())
+        }
+        PlayNews::FilmMute { take } => writeln!(told, "film-mute {take}"),
+        PlayNews::FilmOver { take, trouble } => writeln!(told, "film-over {take} {trouble:?}"),
         PlayNews::NoClip { chat, id, why } => writeln!(told, "no-clip {chat} {id} {why:?}"),
         PlayNews::Playing {
             chat,
@@ -260,7 +301,13 @@ fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io
         FileNews::NoPicture { of, chat, id, why } => {
             writeln!(told, "no-picture {of:?} {chat} {id} {why:?}")
         }
-        FileNews::Once { chat, id, seconds } => writeln!(told, "once {chat} {id} {seconds}"),
+        FileNews::Once {
+            chat,
+            id,
+            seconds,
+            kind,
+            length,
+        } => writeln!(told, "once {chat} {id} {seconds} {kind:?} {length}"),
         FileNews::Moving {
             chat,
             id,
@@ -503,7 +550,8 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
             ToUi::File(news) => tell_file(told, news, &mut picture)?,
             ToUi::SecretReady { with, chat } => writeln!(told, "secret-ready {with} {chat}")?,
             ToUi::Play(news) => {
-                let frames = matches!(news, PlayNews::Clip { .. }).then(|| core.given::<1>());
+                let frames = matches!(news, PlayNews::Clip { .. } | PlayNews::Film { .. });
+                let frames = frames.then(|| core.given::<1>());
                 let frames = frames.flatten().map(|[frames]| frames);
                 tell_play(told, news, frames)?;
             }
