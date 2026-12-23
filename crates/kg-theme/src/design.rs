@@ -2,6 +2,7 @@
 
 use kg_media::Limits;
 
+use crate::adapt::adapt;
 use crate::color::Color;
 use crate::json::{self, Node, Value};
 use crate::near::nearest;
@@ -63,6 +64,8 @@ pub struct Palette {
     pub colors: Vec<Color>,
     /// Рядок файла, де колір задано; 0 — узятий з основи.
     pub lines: Vec<u32>,
+    /// Чи назвав цю саму роль файл: інакше колір — з основи чи з ролі, за якою вона йде.
+    pub named: Vec<bool>,
 }
 
 /// Зображення: файл уже перевірено декодером.
@@ -137,9 +140,11 @@ pub fn read(text: &str) -> (Option<Design>, Vec<Problem>) {
         .map(|draft| draft.finish(&mut reader))
         .filter(|_| !reader.failed())
         .flatten();
-    if let Some(design) = &design {
-        check::check(design, &mut reader.problems);
-    }
+    let design = design.map(|mut design| {
+        adapt(&mut design, &mut reader.problems);
+        check::check(&design, &mut reader.problems);
+        design
+    });
     let failed = reader.failed();
     let mut problems = reader.problems;
     // Помилки — наперед: за попередженнями їх не було б видно.
@@ -496,8 +501,17 @@ impl Reader {
                     self.problems
                         .push(Problem::error(&at, node.line, &expected, &got));
                 } else {
-                    let known = keys.iter().map(String::as_str);
-                    self.unknown(&at, node.line, "a colour role", key, known);
+                    // Не помилка: решті дизайну вигадана роль не заважає, а в новішій версії вона
+                    // могла й бути.
+                    let near = nearest(key, keys.iter().map(String::as_str));
+                    let hint =
+                        near.map_or_else(String::new, |near| format!("; did you mean \"{near}\"?"));
+                    self.add(Problem::warning(
+                        &at,
+                        node.line,
+                        &format!("a colour role{hint}"),
+                        &format!("\"{}\", ignored", json::shorten(key)),
+                    ));
                 }
                 continue;
             };
@@ -854,6 +868,7 @@ fn resolve(theme: &str, shades: &[Option<(Shade, u32)>], reader: &mut Reader) ->
     let mut palette = Palette {
         colors: Vec::with_capacity(shades.len()),
         lines: Vec::with_capacity(shades.len()),
+        named: Vec::with_capacity(shades.len()),
     };
     for (key, shade) in words::slot_keys().zip(shades) {
         let at = format!("/tokens/{theme}/{key}");
@@ -884,6 +899,7 @@ fn resolve(theme: &str, shades: &[Option<(Shade, u32)>], reader: &mut Reader) ->
         }
         palette.colors.push(color.unwrap_or(Color::BLACK));
         palette.lines.push(line);
+        palette.named.push(shade.is_some_and(|(_, line)| line > 0));
     }
     palette
 }

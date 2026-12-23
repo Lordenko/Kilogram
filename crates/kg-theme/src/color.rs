@@ -30,6 +30,15 @@ impl Color {
         self.0 >> 24 == 0xff
     }
 
+    /// Частку шляху до `other`: 0 — цей колір, 1 — той. Напівпрозорий дорогою густішає.
+    pub fn towards(self, other: Self, share: f64) -> Self {
+        let mut mixed = [0_u8; 4];
+        for ((mixed, from), to) in mixed.iter_mut().zip(self.parts()).zip(other.parts()) {
+            *mixed = byte(from + (to - from) * share);
+        }
+        Self(u32::from_be_bytes(mixed))
+    }
+
     /// Те, що видно, коли цей колір лежить на непрозорому `under`.
     pub fn over(self, under: Self) -> Seen {
         let [alpha, top @ ..] = self.parts();
@@ -39,6 +48,14 @@ impl Color {
             *seen = top.mul_add(alpha, bottom * (1.0 - alpha));
         }
         Seen(seen)
+    }
+}
+
+fn byte(part: f64) -> u8 {
+    // Від 0 до 255: межі вже є.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        (part.clamp(0.0, 1.0) * 255.0).round() as u8
     }
 }
 
@@ -78,13 +95,7 @@ impl Seen {
 
     /// Знову колір: на нього кладуть наступний.
     pub fn color(self) -> Color {
-        let [red, green, blue] = self.0.map(|part| {
-            // Від 0 до 255: межі вже є.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            {
-                (part.clamp(0.0, 1.0) * 255.0).round() as u8
-            }
-        });
+        let [red, green, blue] = self.0.map(byte);
         Color(u32::from_be_bytes([0xff, red, green, blue]))
     }
 }

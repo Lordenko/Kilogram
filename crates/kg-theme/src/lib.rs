@@ -14,6 +14,7 @@
     clippy::cast_sign_loss
 )]
 
+mod adapt;
 mod base64;
 mod check;
 mod color;

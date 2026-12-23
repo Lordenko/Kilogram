@@ -41,7 +41,11 @@ const AVATAR_GAP: f64 = 7.0;
 const GROUNDS_MOST: usize = 32;
 
 pub fn check(design: &Design, problems: &mut Vec<Problem>) {
-    let mut checker = Checker { design, problems };
+    let mut checker = Checker {
+        design,
+        problems,
+        faults: None,
+    };
     for (theme, palette) in [("light", &design.light), ("dark", &design.dark)] {
         checker.solid(theme, palette);
         checker.pairs(theme, palette);
@@ -51,9 +55,42 @@ pub fn check(design: &Design, problems: &mut Vec<Problem>) {
     }
 }
 
+/// Кольори теми, яких одне на одному не розгледіти.
+pub fn faults(design: &Design, dark: bool) -> Vec<Fault> {
+    let mut checker = Checker {
+        design,
+        problems: &mut Vec::new(),
+        faults: Some(Vec::new()),
+    };
+    let (theme, palette) = if dark {
+        ("dark", &design.dark)
+    } else {
+        ("light", &design.light)
+    };
+    checker.pairs(theme, palette);
+    for (screen, tree) in SCREENS.iter().zip(&design.screens) {
+        checker.painted(screen, tree, theme, palette);
+    }
+    checker.faults.unwrap_or_default()
+}
+
+/// Кольору `over` на `ground` не видно.
+pub struct Fault {
+    pub over: usize,
+    pub ground: Ground,
+    /// Менше — помилка.
+    pub least: f64,
+    /// Менше — попередження.
+    pub good: f64,
+    /// Чого бракує, словами.
+    pub pair: String,
+}
+
 struct Checker<'a> {
     design: &'a Design,
     problems: &'a mut Vec<Problem>,
+    /// Замість помилок про контраст — їхній перелік для `adapt`.
+    faults: Option<Vec<Fault>>,
 }
 
 /// Одне поєднання умов: біт — номер у `Screen::flags`.
@@ -197,21 +234,31 @@ impl Checker<'_> {
         }
 
         for (theme, palette) in [("light", &self.design.light), ("dark", &self.design.dark)] {
-            // Стани, які міняють кольори: рядок списку, чия бульбашка.
-            let looks: &[(usize, usize)] = match screen.key {
-                "chat_row" => &[(0, 0), (1, 0), (2, 0)],
-                "bubble" => &[(0, 0), (0, 1)],
-                _ => &[(0, 0)],
+            self.painted(screen, tree, theme, palette);
+        }
+    }
+
+    fn painted(
+        &mut self,
+        screen: &'static Screen,
+        tree: &Branch,
+        theme: &'static str,
+        palette: &Palette,
+    ) {
+        // Стани, які міняють кольори: рядок списку, чия бульбашка.
+        let looks: &[(usize, usize)] = match screen.key {
+            "chat_row" => &[(0, 0), (1, 0), (2, 0)],
+            "bubble" => &[(0, 0), (0, 1)],
+            _ => &[(0, 0)],
+        };
+        for look in looks {
+            let light = Light {
+                theme,
+                palette,
+                look: *look,
             };
-            for look in looks {
-                let light = Light {
-                    theme,
-                    palette,
-                    look: *look,
-                };
-                let under = self.grounds(&light, screen.under);
-                self.colors(screen, tree, &light, &under);
-            }
+            let under = self.grounds(&light, screen.under);
+            self.colors(screen, tree, &light, &under);
         }
     }
 
@@ -751,6 +798,18 @@ impl Checker<'_> {
         };
         let at = format!("/tokens/{}/{}", light.theme, key(over_slot));
         let expected = format!("contrast at least {good}:1 with {below}");
+        if let Some(faults) = &mut self.faults {
+            if !warning && faults.len() < PROBLEMS_ENOUGH {
+                faults.push(Fault {
+                    over: over_slot,
+                    ground: *ground,
+                    least,
+                    good,
+                    pair: expected,
+                });
+            }
+            return;
+        }
         let got = format!("{top} with {seen:.2}:1");
         let line = if over_line == 0 {
             under_line
@@ -767,11 +826,11 @@ impl Checker<'_> {
 
 /// Колір, на якому лежить інший, і його роль.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Ground {
+pub struct Ground {
     /// Найтемніше й найсвітліше, що там буває, обидва непрозорі. Різні — це картинка: на ній є й
     /// усе між ними.
     ends: [Color; 2],
-    slot: Option<usize>,
+    pub slot: Option<usize>,
 }
 
 impl Ground {
@@ -789,7 +848,15 @@ impl Ground {
         }
     }
 
-    fn contrast(self, top: Color) -> f64 {
+    /// Те саме місце, якби тло було непрозорим кольором `color`.
+    pub fn painted(self, color: Color) -> Self {
+        Self {
+            ends: [color; 2],
+            ..self
+        }
+    }
+
+    pub fn contrast(self, top: Color) -> f64 {
         let seen = self.ends.map(|end| {
             let (above, below) = (top.over(end), end.over(end));
             (above.contrast(below), above.luminance() - below.luminance())

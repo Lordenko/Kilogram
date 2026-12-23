@@ -83,8 +83,8 @@ fn a_problem_says_where_it_is() {
     for (body, pointer, says) in [
         (", \"tokenz\": {}", "/tokenz", "did you mean \"tokens\"?"),
         (
-            ",\n\"tokens\": {\"light\": {\n\"list_bgg\": \"#ffffff\"}}",
-            "/tokens/light/list_bgg",
+            ",\n\"components\": {\"list\": {\n\"row_heigth\": 60}}",
+            "/components/list/row_heigth",
             "(line 3)",
         ),
         (
@@ -596,6 +596,50 @@ fn text_must_differ_from_what_is_under_it() {
     assert!(text.contains("#00000020"), "{text}");
 }
 
+/// Нейронка називає не всі ролі, що лежать на зміненому тлі.
+#[test]
+fn a_colour_nobody_named_is_moved_to_a_readable_one() {
+    let slot = |name: &str| words::slot_keys().position(|key| key == name).unwrap();
+    // `service_fg` іде за `accent_fg`, а тло під ним — з основи.
+    let body = r##", "tokens": {"dark": {"accent_fg": "#121018", "accent_bg": "#b48ead"}}"##;
+    let (design, problems) = read(&with(body));
+    let design = design.expect("a design");
+    assert!(problems.iter().all(|problem| problem.warning));
+    let moved = |name: &str| {
+        let at = format!("/tokens/dark/{name}");
+        let found = problems.iter().find(|problem| problem.pointer == at);
+        found.map(ToString::to_string).unwrap_or_default()
+    };
+    assert!(moved("service_fg").contains("#121018 from the base, changed to"));
+    let named = design.dark.colors[slot("accent_fg")];
+    assert_eq!(named.to_string(), "#121018");
+    let service = design.dark.colors[slot("service_fg")];
+    let under = design.dark.colors[slot("service_bg")];
+    let seen = |color: kg_theme::Color| color.over(kg_theme::Color::BLACK);
+    assert!(seen(service).contrast(seen(under)) >= 4.5);
+
+    // Назване — слово автора: не читається, то й не приймається, а в помилці — його колір.
+    let (at, text) =
+        first(r##", "tokens": {"dark": {"service_fg": "#121018", "service_bg": "#1e2c3b"}}"##);
+    assert!(
+        at.ends_with("service_fg") && text.contains("#121018"),
+        "{text}"
+    );
+    // Головного тла за текстом не міняємо.
+    says(
+        r##", "tokens": {"light": {"window_fg": "#ffffff"}}"##,
+        "with window_bg #ffffff",
+    );
+    // Вигадана роль дизайну не псує.
+    let found = problems_of(r##", "tokens": {"light": {"list_bgg": "#ffffff"}}"##);
+    assert!(found.contains("did you mean \"list_bg\"?, got \"list_bgg\", ignored"));
+}
+
+fn problems_of(body: &str) -> String {
+    let all = problems(body);
+    all.iter().map(ToString::to_string).collect()
+}
+
 /// На картинці є не лише найтемніше й найсвітліше, а й усе між ними.
 #[test]
 fn a_picture_is_every_colour_in_it() {
@@ -616,7 +660,7 @@ fn a_picture_is_every_colour_in_it() {
 #[test]
 fn a_foreign_key_is_shown_short_and_plain() {
     let (at, text) = first(&format!(
-        ", \"tokens\": {{\"light\": {{\"a\\u202eb{}\": \"#ffffff\"}}}}",
+        ", \"tokens\": {{\"text\": {{\"a\\u202eb{}\": {{}}}}}}",
         "x".repeat(500)
     ));
     assert!(!text.contains('\u{202e}') && at.len() < 100, "{text}");

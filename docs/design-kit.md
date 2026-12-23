@@ -32,10 +32,10 @@ second is made for people who see poorly.
 
 ## What gets a design rejected
 
-- **Contrast.** Message text, chat titles, the message field and the name of the recipient: at least 4.5:1 with what is under them. Marks of a secret chat and of scam: at least 3:1. Everything else: at least 1.9:1, and below 4.5:1 for text or 3:1 for icons you get a warning. Text straight on a picture, an avatar or other text is rejected: put a `surface` between.
+- **Contrast.** Message text, chat titles, the message field and the name of the recipient: at least 4.5:1 with what is under them. Marks of a secret chat and of scam: at least 3:1. Everything else: at least 1.9:1, and below 4.5:1 for text or 3:1 for icons you get a warning. Text straight on a picture, an avatar or other text is rejected: put a `surface` between. A role you did not name is moved to a readable shade by itself; a pair you named is not.
 - **Solid backgrounds.** These cannot be transparent, because nothing is under them: window_bg, header_bg, list_bg, folders_bg, composer_bg, bubble_bg, chat_bg_1, chat_bg_2, chat_bg_3, chat_bg_4.
 - **Required parts** are visible in every state, exactly once, and nothing lies above them: in a `stack` they are inside the last child.
-- **Room.** Everything fits: the chat list is as wide as `window.list_width`, a chat may be only 360 px wide and the window 400 px high. Gaps, paddings and the share by `flex` count.
+- **Room.** Everything fits: the chat list is as wide as `window.list_width`, a chat may be only 360 px wide and the window 400 px high. Gaps, paddings and the share by `flex` count. The standard `chat_row` fills its 62 px, so a lower `list.row_height` needs your own `chat_row` with a smaller avatar and paddings: see the example "Compact".
 - **Unknown size.** A part marked "own size" takes what it needs: no `size` and no `flex` around it. A part marked "grows" needs `flex` along that direction.
 - **Long text** in a row needs `flex`: 1.
 - **Size of the file:** 256 KiB, 16 levels, 200 widgets on a screen, 1000 in the file.
