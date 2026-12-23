@@ -305,6 +305,15 @@ fn ask(mut core: UnixStream) -> Result<(), Lost> {
         [SAVE] => Some(text(&mut core)?),
         _ => return Err(Lost),
     };
+    // Адресу ядро вже перевірило; тут — щоб помилка в ньому не відкрила файл чи чужу програму.
+    let starts = |scheme: &str| {
+        let start = title.get(..scheme.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    };
+    let site = starts("https://") || starts("http://");
+    if kind == [LINK] && !site {
+        return Err(Lost);
+    }
     let request = match &name {
         None if kind == [LINK] => FileRequest::Link { url: &title },
         None => FileRequest::Open {
