@@ -127,7 +127,7 @@
 
 ### 3. Ключі — лише в пам'яті й лише поки розблоковано
 
-Ключі живуть у заблокованій пам'яті (`memfd_secret` чи `mlock` + `MADV_DONTDUMP`; запасний шлях позначено в налаштуваннях), купа процесу ядра обнуляється при звільненні (перевірено на живому процесі: `AUDIT.md` S8), його середовище — лише білий список змінних (`AUDIT.md` D36), процес без core dump (`PR_SET_DUMPABLE(0)` **і** `RLIMIT_CORE = 0` на Linux; `WerRegisterExcludedMemoryBlock` на Windows). Перевірено на хості з `fs.suid_dumpable = 2` (`AUDIT.md` S13): `PR_SET_DUMPABLE(0)` сам зупиняє дамп ще в ядрі, а один `RLIMIT_CORE = 0` лишає в журналі systemd-coredump запис про аварію, хоч і без дампа. При блокуванні — `zeroize`. Типи секретів не мають `Debug`, `Display` і зайвого `Clone`. Перевірено на хості (PR 2 фази 1): сторінок арени — і на `memfd_secret`, і на `mlock` — немає ні в `gcore`, ні в core dump ядра, а дочірній процес після `fork` їх не бачить.
+Ключі живуть у заблокованій пам'яті (`memfd_secret` чи `mlock` + `MADV_DONTDUMP`; запасний шлях позначено в налаштуваннях), купа процесу ядра обнуляється при звільненні (перевірено на живому процесі: `AUDIT.md` S8), його середовище — лише білий список змінних (`AUDIT.md` D36), процес без core dump (`PR_SET_DUMPABLE(0)` **і** `RLIMIT_CORE = 1` на Linux: 0 не спиняє `systemd-coredump`, `AUDIT.md` P141; `WerRegisterExcludedMemoryBlock` на Windows). Перевірено на хості з `fs.suid_dumpable = 2` (`AUDIT.md` S13): `PR_SET_DUMPABLE(0)` сам зупиняє дамп ще в ядрі, а один `RLIMIT_CORE = 0` лишає в журналі systemd-coredump запис про аварію, хоч і без дампа. При блокуванні — `zeroize`. Типи секретів не мають `Debug`, `Display` і зайвого `Clone`. Перевірено на хості (PR 2 фази 1): сторінок арени — і на `memfd_secret`, і на `mlock` — немає ні в `gcore`, ні в core dump ядра, а дочірній процес після `fork` їх не бачить.
 
 Єдиний виняток — режим «онлайн при блокуванні» (за замовчуванням): у процесі ядра лишаються **лише** елементи з переліку розділу «Режими блокування» (з 15/12/2026 до нього входять проксі й два біти — «загальне сповіщення» та «паніка стирає»), MK і ключі сховища стерто, UI-процес убито. У суворому режимі винятку немає: у пам'яті нічого, процеси вбито.
 
@@ -217,7 +217,7 @@ Linux. Час рахує ядро, а UI лише каже «користува�
 | Буфер обміну | `ClipDescription.EXTRA_IS_SENSITIVE` | `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0` | MIME `x-kde-passwordManagerHint` = `secret` (його поважає `cliphist`) — для всього, що копіює застосунок; з блокуванням скопійоване зникає разом з UI-процесом |
 | Клавіатура | `enableIMEPersonalizedLearning: false` (`IME_FLAG_NO_PERSONALIZED_LEARNING`) — прохання, не гарантія | `InputScope` `IS_PRIVATE` для пароля — чи ставить його Flutter, не перевірено | Поле пароля — `TextInputType.visiblePassword` + `obscureText`: лише так GTK3 шле `sensitive_data`; для звичайних полів підказки немає |
 | Доступність | `setAccessibilityDataSensitive` | — | AT-SPI вимкнено: UI-процес — з `NO_AT_BRIDGE=1` і мертвою адресою сесійної шини; опція «Зчитувач екрана» з попередженням вмикає обидва (рішення власника 10/12/2026; живцем не перевірено — `AUDIT.md` D29) |
-| Дампи процесу | tombstones — без ключів (не перевірено) | `WerRegisterExcludedMemoryBlock` | `RLIMIT_CORE = 0` + `PR_SET_DUMPABLE(0)` |
+| Дампи процесу | tombstones — без ключів (не перевірено) | `WerRegisterExcludedMemoryBlock` | `RLIMIT_CORE = 1` + `PR_SET_DUMPABLE(0)` |
 
 ## Як повідомити про вразливість
 

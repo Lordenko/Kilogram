@@ -29,6 +29,8 @@ use rustix::process::{
     set_parent_process_death_signal,
 };
 
+use seccompiler::sock_filter;
+
 use crate::sandbox::Sandbox;
 
 /// Змінна, з якої дочірній процес дізнається номер свого дескриптора IPC.
@@ -122,6 +124,8 @@ pub enum SpawnError {
     /// `PR_SET_PDEATHSIG`, а сигнал від ядра їй може не дійти — UI пережив би ядро
     /// (`AUDIT.md` P7).
     PrivilegedProgram,
+    /// Фільтр syscalls не склався: помилка в його таблицях.
+    NoFilter,
     /// Помилка ОС; код `errno`. `ESRCH` — ядро-батько змінилось до `execve`.
     Os(i32),
 }
@@ -136,6 +140,7 @@ impl fmt::Display for SpawnError {
             Self::PrivilegedProgram => {
                 f.write_str("child program is setuid, setgid or has file capabilities")
             }
+            Self::NoFilter => f.write_str("the syscall filter is broken"),
             Self::Os(code) => write!(f, "cannot start the child process (errno {code})"),
         }
     }
@@ -163,7 +168,19 @@ pub struct ChildCommand {
     env: Vec<(OsString, OsString)>,
     given: Vec<(&'static str, OwnedFd)>,
     output: Output,
+    pipes: Option<(OwnedFd, OwnedFd)>,
     sandbox: Option<Sandbox>,
+    limits: Option<Limits>,
+    filter: Option<&'static [sock_filter]>,
+}
+
+/// Межі процесу, який розбирає чуже.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Limits {
+    /// Адресного простору, байтів.
+    pub(crate) memory: u64,
+    /// Часу процесора, секунд.
+    pub(crate) cpu: u64,
 }
 
 impl fmt::Debug for ChildCommand {
@@ -185,7 +202,10 @@ impl ChildCommand {
             env: Vec::new(),
             given: Vec::new(),
             output: Output::Null,
+            pipes: None,
             sandbox: None,
+            limits: None,
+            filter: None,
         }
     }
 
@@ -218,6 +238,22 @@ impl ChildCommand {
         self
     }
 
+    /// Звідки процес читає і куди пише: для програм, які знають лише stdin і stdout. Помилок однаково
+    /// не чути. Копії ядра закриваються після запуску.
+    #[must_use]
+    pub fn pipes(mut self, stdin: OwnedFd, stdout: OwnedFd) -> Self {
+        self.pipes = Some((stdin, stdout));
+        self
+    }
+
+    /// Межі й фільтр syscalls, що діють ще до `execve`.
+    #[must_use]
+    pub(crate) fn confine(mut self, limits: Limits, filter: &'static [sock_filter]) -> Self {
+        self.limits = Some(limits);
+        self.filter = Some(filter);
+        self
+    }
+
     /// Обмеження, що діють ще до `execve`.
     #[must_use]
     pub fn sandbox(mut self, sandbox: Sandbox) -> Self {
@@ -231,7 +267,13 @@ impl ChildCommand {
     /// Номер дескриптора в дочірньому той самий, що в ядрі, і приходить у `KG_IPC_FD`. Його не
     /// переносять `dup2` на фіксований номер: на тому номері між `fork` і `execve` може
     /// лежати службовий pipe `std::process`, яким він повідомляє про збій `execve`.
-    pub fn spawn(self, ipc: OwnedFd) -> Result<Child, SpawnError> {
+    pub fn spawn(mut self, ipc: OwnedFd) -> Result<Child, SpawnError> {
+        self.given.insert(0, (IPC_FD_ENV, ipc));
+        self.launch()
+    }
+
+    /// Запускає програму, яка про канал до ядра нічого не знає.
+    pub fn launch(self) -> Result<Child, SpawnError> {
         if rustix::thread::gettid() != getpid() {
             return Err(SpawnError::NotMainThread);
         }
@@ -243,16 +285,14 @@ impl ChildCommand {
         }
         // Масив, а не `Vec`: замикання нижче сміє захопити лише `Copy`.
         let mut kept = [None; KEPT_MAX];
-        let all =
-            std::iter::once((IPC_FD_ENV, &ipc)).chain(self.given.iter().map(|(n, f)| (*n, f)));
         let mut numbers = Vec::new();
-        for (at, (name, fd)) in all.enumerate() {
+        for (at, (name, fd)) in self.given.iter().enumerate() {
             let number = fd.as_raw_fd();
             if number <= 2 {
                 return Err(SpawnError::IpcFdIsStdio);
             }
             *kept.get_mut(at).ok_or(SpawnError::TooManyFds)? = Some(number);
-            numbers.push((name, number.to_string()));
+            numbers.push((*name, number.to_string()));
         }
         let parent = getpid();
         let ruleset = self.sandbox.as_ref().and_then(Sandbox::as_raw);
@@ -267,20 +307,30 @@ impl ChildCommand {
             Output::Null => cmd.stdout(Stdio::null()).stderr(Stdio::null()),
             Output::Inherit => cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit()),
         };
+        if let Some((stdin, stdout)) = self.pipes {
+            cmd.stdin(stdin).stdout(stdout);
+        }
+        let (limits, filter) = (self.limits, self.filter);
         // SAFETY: замикання виконується в дочірньому процесі між `fork` і `execve`, де в
         // багатопотоковому батьку дозволені лише async-signal-safe виклики. Тут лише прямі
         // syscalls (`rustix` на linux_raw, `fcntl`, `close_range`, `prctl`, Landlock) і `io::Error`
         // з коду `errno` — без алокацій, блокувань і доступу до стану інших потоків. Захоплене —
-        // лише `Copy`: pid батька, номери дескрипторів і номер набору Landlock; усі вони відкриті
-        // до кінця функції (`ipc`, `self`).
+        // лише `Copy`: pid батька, номери дескрипторів і номер набору Landlock — усі вони відкриті
+        // до кінця функції (`self`), — межі й фільтр, що живе, доки живе ядро.
         unsafe {
             cmd.pre_exec(move || {
                 child_setup(parent, kept)?;
-                ruleset.map_or(Ok(()), crate::sandbox::enter)
+                ruleset.map_or(Ok(()), crate::sandbox::enter)?;
+                // Після Landlock: він відкриває власний `/proc`, а дескриптори батька тут іще
+                // відкриті, і їх більше, ніж дозволено дочірньому.
+                limits.map_or(Ok(()), limit)?;
+                // Останнім: Landlock і межі фільтр уже не пропустив би.
+                filter.map_or(Ok(()), install)
             });
         }
         let inner = cmd.spawn()?;
-        drop(ipc);
+        // Копії дочірнього: доки відкриті в нас, він не побачив би кінця входу, а ми — його кінця.
+        drop((cmd, self.given));
 
         // pid не перевикористається, поки процес не зібрано `wait`: pidfd вказує саме на нього.
         // Припущення: ядро не ставить `SIGCHLD` у `SIG_IGN` чи `SA_NOCLDWAIT` і не кличе
@@ -338,6 +388,61 @@ fn child_setup(parent: Pid, kept: [Option<RawFd>; KEPT_MAX]) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Межі дочірнього: між `fork` і `execve`.
+fn limit(limits: Limits) -> io::Result<()> {
+    for (what, most) in [
+        (libc::RLIMIT_AS, limits.memory),
+        (libc::RLIMIT_CPU, limits.cpu),
+        // Бібліотеки відкриває по одній, а своїх у нього — лише вхід і вихід.
+        (libc::RLIMIT_NOFILE, 16),
+        // Файлів не пише ніяких; на канали це не поширюється.
+        (libc::RLIMIT_FSIZE, 0),
+        // Дамп пам'яті — той самий вміст, але на диску.
+        (libc::RLIMIT_CORE, crate::harden::NO_CORE),
+    ] {
+        let limit = libc::rlimit {
+            rlim_cur: most,
+            rlim_max: most,
+        };
+        // SAFETY: `limit` живе протягом виклику, який лише читає його. Async-signal-safe.
+        if unsafe { libc::setrlimit(what, &raw const limit) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Ставить фільтр syscalls на себе: між `fork` і `execve`. Своє, а не `seccompiler::apply_filter`:
+/// там помилка — чужий тип, і чи не алокує він, довелося б перевіряти з кожною версією.
+fn install(filter: &'static [sock_filter]) -> io::Result<()> {
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).unwrap_or(0),
+        filter: filter.as_ptr().cast::<libc::sock_filter>().cast_mut(),
+    };
+    // SAFETY: прапорець процесу, пам'яті виклик не чіпає. Landlock міг його й не поставити.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `program` вказує на незмінні інструкції зі `static`, кількість — саме їхня, а
+    // `sock_filter` seccompiler і libc — та сама структура ядра ОС (`repr(C)`, 8 байтів). Виклик лише
+    // читає їх і звужує права цього процесу.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            0 as libc::c_uint,
+            std::ptr::from_ref(&program),
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+const _: () = assert!(size_of::<sock_filter>() == size_of::<libc::sock_filter>());
 
 fn clear_signal_mask() -> io::Result<()> {
     let mut empty = MaybeUninit::<libc::sigset_t>::uninit();

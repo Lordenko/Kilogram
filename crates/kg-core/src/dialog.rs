@@ -285,7 +285,7 @@ fn ask(mut core: UnixStream) -> Result<(), Lost> {
     // Без цього портал відмовить: `/proc/<pid>/root` незагартованого процесу він прочитає, а
     // нашого — ні. Відкривати тут нічого: образ свіжий, ключів і листування в ньому не було, а
     // канал дає лише назвати файл — те саме, що може й підставний портал на шині користувача.
-    // Дампа на диск однаково не буде: `RLIMIT_CORE = 0` лишається.
+    // Дампа на диск однаково не буде: `RLIMIT_CORE = 1` лишається.
     set_dumpable_behavior(DumpableBehavior::Dumpable).map_err(|_| Lost)?;
     let mut dialog = FileDialog::open_at(&bus(), &request).map_err(|_| Lost)?;
     let answer = loop {
