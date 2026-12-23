@@ -14,7 +14,8 @@ use super::*;
 const FAR: i64 = -1_000_000_000_060;
 const NEWS: i64 = -1_000_000_000_004;
 const BOT: i64 = 900;
-const LIAR: i64 = 101;
+/// «Знайомий 35»: назва, якою не починається жодна інша.
+const LIAR: i64 = 135;
 /// Далеко в майбутньому: 01/01/2035.
 const DATE: i32 = 2_051_222_400;
 
@@ -166,7 +167,7 @@ fn guards(server: &mut Server, session: &mut Stub) {
     session.say(&format!("card {LIAR}"));
     until(session, &format!("card {LIAR} false 0 Scam true "));
     // У знайденому позначка — теж: чужий канал людина бачить уперше саме там.
-    session.say("search 1 0 0 Знайомий");
+    session.say("search 1 0 0 Знайомий 35");
     until(session, &format!("found-trust 1 {LIAR} Scam"));
     session.say("search-stop");
 }
