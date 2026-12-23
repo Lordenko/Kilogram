@@ -51,9 +51,10 @@ pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
 use self::online::{Online, Works};
 pub(crate) use self::parse::{bare, channel_number, cut, line};
-pub(crate) use self::remote::{Remote, played_max};
+pub(crate) use self::remote::{Keys, Remote, played_max};
 pub(crate) use self::secret::{Parcel, SecretWork};
-pub(crate) use self::sync::{Batch, Page, Side, Told, Work};
+pub(crate) use self::sync::{Batch, Page, Side, Told, Work, mime};
+use crate::files::Unloaded;
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
 
 // Бібліотеки протоколу пишуть у журнал номери повідомлень і часом вміст. У релізі його вирізає
@@ -112,6 +113,8 @@ pub(crate) struct Follow {
     pub(crate) snapshot: Snapshot,
     /// Що ще треба зробити: чого чекали від попередньої синхронізації й чого не знає знімок.
     pub(crate) works: Vec<Work>,
+    /// Чиї файли сервер мусить дістати раніше за саме повідомлення.
+    pub(crate) loads: Vec<Unloaded>,
     /// Скільки зачекати перед першим запитом.
     pub(crate) pause: Duration,
 }

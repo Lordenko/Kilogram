@@ -900,7 +900,8 @@ impl Daemon {
         self.desk.epoch = Some(follow.epoch);
         self.desk.batches.clear();
         self.desk.present = None;
-        self.files.follow(&mut follow.snapshot.outbox);
+        let loads = std::mem::take(&mut follow.loads);
+        self.files.follow(&mut follow.snapshot.outbox, loads);
         self.net.order(Order::Follow(follow));
         self.present();
     }
@@ -931,6 +932,9 @@ impl Daemon {
         }
         self.desk.stale |= answer.list;
         let mut once = answer.once;
+        for new in answer.loads {
+            self.files.load(new);
+        }
         let mut lost = false;
         for work in answer.works {
             match &work {

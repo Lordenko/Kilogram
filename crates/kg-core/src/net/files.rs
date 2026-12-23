@@ -280,7 +280,8 @@ impl Runner {
                 remote.dc = dc;
                 fresh = Some(remote.clone());
                 spot.remote = Some(remote);
-            } else if !error.name.starts_with("FILE_REFERENCE_") {
+            } else if remote.is_secret() || !error.name.starts_with("FILE_REFERENCE_") {
+                // Номера повідомлення секретного чату сервер не знає: під ним лежало б чуже.
                 return Err(CallError::Rpc(error).into());
             }
         }

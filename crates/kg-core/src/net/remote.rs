@@ -5,7 +5,9 @@
 //! файли старих повідомлень стали б недосяжні.
 
 use grammers_tl_types::{enums, types};
+use kg_e2e::chat::{FILE_BLOCK, FileKey, FileNote, Kind};
 use kg_ipc::{MediaKind, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, WAVE_MAX};
+use kg_store::Lock;
 
 use super::parse::line;
 
@@ -46,7 +48,9 @@ pub(crate) const fn played_max(kind: MediaKind) -> u64 {
     }
 }
 
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
+/// До файлів секретних чатів.
+const NO_KEYS: u8 = 3;
 /// До відео: обкладинки немає.
 const NO_COVER: u8 = 2;
 /// До голосових і стікерів: замість виду — чи це картинка, а тривалості й хвилі немає.
@@ -78,6 +82,88 @@ pub(crate) struct Remote {
     cover: Option<Cover>,
     /// Це й є обкладинка документа, а не він сам ([`Remote::cover`]).
     is_cover: bool,
+    /// Номер на сервері файла секретного чату; 0 — файл хмарний або ще не там. `file` у такого —
+    /// свій: серверний у відкритій колонці видав би, що це за файл.
+    server: i64,
+    /// Чим відкрити файл секретного чату.
+    pub(crate) keys: Option<Box<Keys>>,
+}
+
+/// Ключі файла секретного чату.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Keys {
+    /// Від шифротексту на сервері.
+    pub(crate) file: FileKey,
+    /// Від того, що в сховищі (`AUDIT.md` S145).
+    pub(crate) lock: Lock,
+}
+
+const KEYS_LEN: usize = 8 + 32 + 32 + 32;
+
+impl Keys {
+    fn encode(&self, server: i64) -> Vec<u8> {
+        let FileKey { key, iv } = &self.file;
+        [&server.to_le_bytes()[..], key, iv, &self.lock].concat()
+    }
+
+    fn decode(bytes: &[u8]) -> Option<(i64, Self)> {
+        let bytes: &[u8; KEYS_LEN] = bytes.try_into().ok()?;
+        let (server, rest) = bytes.split_first_chunk()?;
+        let (key, rest) = rest.split_first_chunk()?;
+        let (iv, lock) = rest.split_first_chunk()?;
+        let keys = Self {
+            file: FileKey { key: *key, iv: *iv },
+            lock: *lock.first_chunk()?,
+        };
+        Some((i64::from_le_bytes(*server), keys))
+    }
+}
+
+/// Що каже про файл його відправник: із цього видно, чим він буде для екрана.
+#[derive(Clone, Copy)]
+struct Look<'a> {
+    mime: &'a str,
+    size: u64,
+    sides: (u32, u32),
+    sticker: bool,
+    voice: bool,
+    animated: bool,
+    /// Відео чи кружечок, якщо він назвав сторони.
+    film: Option<MediaKind>,
+}
+
+impl Look<'_> {
+    fn kind(self) -> MediaKind {
+        let Self { size, sides, .. } = self;
+        // Знімок камери, надісланий файлом, декодеру завеликий: краще рядок файла, ніж картинка,
+        // яка ніколи не відкриється (`AUDIT.md` P15).
+        let area = u64::from(sides.0).saturating_mul(sides.1.into());
+        let long = sides.0.max(sides.1);
+        // Без сторін не сказати, якого розміру кадри просити; формат — той, чию розкладку ми знаємо
+        // (`kg-movie`).
+        let film = self.film.filter(|_| area > 0 && long <= FILM_SIDE);
+        match self.mime {
+            "audio/ogg" if self.voice && size <= VOICE_MAX => MediaKind::Voice,
+            _ if self.sticker && (size > STICKER_MAX || long > STICKER_SIDE) => MediaKind::File,
+            "image/webp" if self.sticker => MediaKind::Sticker,
+            "application/x-tgsticker" if self.sticker => MediaKind::Vector,
+            // Без сторін не сказати, якого розміру кадри просити.
+            "video/webm" if self.sticker && area > 0 => MediaKind::Clip,
+            "image/jpeg" | "image/png"
+                if long <= SHOWN_SIDE_MAX
+                    && (1..=SHOWN_PIXELS_MAX).contains(&area)
+                    && size <= PICTURE_MAX =>
+            {
+                MediaKind::Picture
+            }
+            "video/mp4" | "video/quicktime" => match film {
+                Some(_) if self.animated && size <= GIF_MAX && area <= GIF_AREA => MediaKind::Gif,
+                Some(film) => film,
+                None => MediaKind::File,
+            },
+            _ => MediaKind::File,
+        }
+    }
 }
 
 /// Кадр із відео, який сервер зробив сам.
@@ -166,7 +252,81 @@ impl Remote {
             thumb: short(thumb)?,
             cover: None,
             is_cover: false,
+            server: 0,
+            keys: None,
         })
+    }
+
+    /// Файл із повідомлення секретного чату. `number` — номер, який дамо йому ми. `None` — без нього
+    /// обійдемось: розмір неможливий.
+    pub(crate) fn secret(note: FileNote, number: i64, lock: Lock) -> Option<Self> {
+        let size = u64::try_from(note.size).ok();
+        let size = size.filter(|size| (1..=SIZE_MAX).contains(size))?;
+        let sides = (side(note.sides.0), side(note.sides.1));
+        let mut wave = note.wave;
+        wave.truncate(WAVE_MAX);
+        let look = Look {
+            // Фото — завжди JPEG, що б не було написано поруч.
+            mime: if note.kind == Kind::Photo {
+                "image/jpeg"
+            } else {
+                &note.mime
+            },
+            size,
+            sides,
+            sticker: note.kind == Kind::Sticker,
+            voice: note.kind == Kind::Voice,
+            animated: note.kind == Kind::Animation,
+            film: match note.kind {
+                Kind::Video | Kind::Animation => Some(MediaKind::Video),
+                Kind::Round => Some(MediaKind::Round),
+                _ => None,
+            },
+        };
+        Some(Self {
+            file: number,
+            dc: 0,
+            size,
+            sides,
+            kind: look.kind(),
+            seconds: side(note.seconds),
+            wave,
+            name: line(&note.name),
+            tiny: Vec::new(),
+            hash: 0,
+            reference: Vec::new(),
+            thumb: String::new(),
+            cover: None,
+            is_cover: false,
+            server: 0,
+            keys: Some(Box::new(Keys {
+                file: note.key,
+                lock,
+            })),
+        })
+    }
+
+    /// Тепер файл секретного чату лежить на сервері тут. `false` — це не він: ключ чужий чи файл
+    /// коротший, ніж обіцяно.
+    #[must_use]
+    pub(crate) fn settle(&mut self, at: &types::EncryptedFile) -> bool {
+        let whole = self.size.checked_next_multiple_of(FILE_BLOCK as u64);
+        let size = u64::try_from(at.size).ok();
+        let ours = self.keys.as_ref().is_some_and(|keys| {
+            keys.file.fingerprint() == at.key_fingerprint
+                && size >= whole
+                && at.id != 0
+                && u8::try_from(at.dc_id).is_ok()
+        });
+        if ours {
+            (self.server, self.hash, self.dc) = (at.id, at.access_hash, at.dc_id);
+        }
+        ours
+    }
+
+    /// Чи сервер його має.
+    pub(crate) const fn is_there(&self) -> bool {
+        self.keys.is_none() || self.server != 0
     }
 
     fn document(document: &enums::Document) -> Option<Self> {
@@ -206,34 +366,16 @@ impl Remote {
                 _ => {}
             }
         }
-        // Знімок камери, надісланий файлом, декодеру завеликий: краще рядок файла, ніж картинка,
-        // яка ніколи не відкриється (`AUDIT.md` P15).
-        let area = u64::from(sides.0).saturating_mul(sides.1.into());
-        let long = sides.0.max(sides.1);
-        // Без сторін не сказати, якого розміру кадри просити; формат — той, чию розкладку ми знаємо
-        // (`kg-movie`).
-        let film = film.filter(|_| area > 0 && long <= FILM_SIDE);
-        let kind = match document.mime_type.as_str() {
-            "audio/ogg" if voice && size <= VOICE_MAX => MediaKind::Voice,
-            _ if sticker && (size > STICKER_MAX || long > STICKER_SIDE) => MediaKind::File,
-            "image/webp" if sticker => MediaKind::Sticker,
-            "application/x-tgsticker" if sticker => MediaKind::Vector,
-            // Без сторін не сказати, якого розміру кадри просити.
-            "video/webm" if sticker && area > 0 => MediaKind::Clip,
-            "image/jpeg" | "image/png"
-                if long <= SHOWN_SIDE_MAX
-                    && (1..=SHOWN_PIXELS_MAX).contains(&area)
-                    && size <= PICTURE_MAX =>
-            {
-                MediaKind::Picture
-            }
-            "video/mp4" | "video/quicktime" => match film {
-                Some(_) if animated && size <= GIF_MAX && area <= GIF_AREA => MediaKind::Gif,
-                Some(film) => film,
-                None => MediaKind::File,
-            },
-            _ => MediaKind::File,
+        let look = Look {
+            mime: &document.mime_type,
+            size,
+            sides,
+            sticker,
+            voice,
+            animated,
+            film,
         };
+        let kind = look.kind();
         let thumbs = document.thumbs.as_deref().unwrap_or_default();
         Some(Self {
             file: document.id,
@@ -250,6 +392,8 @@ impl Remote {
             thumb: String::new(),
             cover: Cover::of(thumbs).filter(|_| kind.is_film()),
             is_cover: false,
+            server: 0,
+            keys: None,
         })
     }
 
@@ -272,6 +416,8 @@ impl Remote {
             thumb: cover.thumb.clone(),
             cover: None,
             is_cover: true,
+            server: 0,
+            keys: None,
         })
     }
 
@@ -279,8 +425,19 @@ impl Remote {
         self.is_cover
     }
 
+    /// Чи лежить він серед зашифрованих: посилання на такий не застаріває, і питати про нього нема де.
+    pub(super) const fn is_secret(&self) -> bool {
+        self.server != 0
+    }
+
     pub(super) fn location(&self) -> enums::InputFileLocation {
-        if self.thumb.is_empty() || self.is_cover {
+        if self.server != 0 {
+            types::InputEncryptedFileLocation {
+                id: self.server,
+                access_hash: self.hash,
+            }
+            .into()
+        } else if self.thumb.is_empty() || self.is_cover {
             types::InputDocumentFileLocation {
                 id: if self.is_cover { !self.file } else { self.file },
                 access_hash: self.hash,
@@ -313,6 +470,7 @@ impl Remote {
             sides: (0, 0),
         };
         let cover = self.cover.as_ref().unwrap_or(&none);
+        let keys = self.keys.as_ref().map(|keys| keys.encode(self.server));
         for number in [cover.size, cover.sides.0, cover.sides.1] {
             out.extend(number.to_le_bytes());
         }
@@ -323,6 +481,7 @@ impl Remote {
             &self.tiny,
             &self.wave,
             cover.thumb.as_bytes(),
+            &keys.unwrap_or_default(),
         ];
         for part in parts {
             out.extend(u16::try_from(part.len()).ok()?.to_le_bytes());
@@ -351,7 +510,7 @@ impl Remote {
             (seconds, rest) = rest.split_first_chunk()?;
         }
         let mut cover = [0; 3];
-        if version == VERSION {
+        if version >= NO_KEYS {
             for number in &mut cover {
                 let (bytes, tail) = rest.split_first_chunk()?;
                 (*number, rest) = (u32::from_le_bytes(*bytes), tail);
@@ -369,6 +528,15 @@ impl Remote {
             Vec::new()
         } else {
             part()?
+        };
+        let keys = if version == VERSION {
+            Some(part()?).filter(|keys| !keys.is_empty())
+        } else {
+            None
+        };
+        let (server, keys) = match keys {
+            Some(keys) => Keys::decode(&keys).map(|(at, keys)| (at, Some(Box::new(keys))))?,
+            None => (0, None),
         };
         let [cover_size, width_of, height_of] = cover;
         rest.is_empty().then_some(())?;
@@ -394,6 +562,8 @@ impl Remote {
                 }),
             },
             is_cover: false,
+            server,
+            keys,
         })
     }
 }
@@ -417,6 +587,8 @@ impl Remote {
             thumb: "y".into(),
             cover: None,
             is_cover: false,
+            server: 0,
+            keys: None,
         }
     }
 
@@ -669,6 +841,10 @@ pub(super) mod tests {
     fn an_older_record_is_still_read() {
         let remote = Remote::of(&media(photo(sizes())).into()).unwrap();
         let mut bytes = remote.encode().unwrap();
+        // Останньою частиною — ключі: у хмарного файла їх немає.
+        bytes.truncate(bytes.len() - 2);
+        bytes[0] = NO_KEYS;
+        assert!(Remote::decode(remote.file, &bytes).unwrap() == remote);
         // Заголовок 3, хеш і розмір 16, сторони 8; далі тривалість, а в кінці — порожня хвиля.
         // За тривалістю — обкладинка: три числа тут і порожня назва наприкінці.
         bytes.drain(31..43);
@@ -684,6 +860,96 @@ pub(super) mod tests {
         assert_eq!(file.kind, MediaKind::File);
         bytes[2] = 2;
         assert!(Remote::decode(remote.file, &bytes).is_none());
+    }
+
+    fn note(kind: Kind, mime: &str) -> FileNote {
+        FileNote {
+            kind,
+            size: 1_000,
+            key: FileKey {
+                key: [1; 32],
+                iv: [2; 32],
+            },
+            name: "звіт.pdf".to_owned(),
+            mime: mime.to_owned(),
+            sides: (40, 30),
+            seconds: 7,
+            wave: vec![9; WAVE_MAX + 1],
+            thumb: vec![1, 2, 3],
+        }
+    }
+
+    fn on_server(key: &FileKey) -> types::EncryptedFile {
+        types::EncryptedFile {
+            id: 900,
+            access_hash: 6,
+            size: 1_008,
+            dc_id: 4,
+            key_fingerprint: key.fingerprint(),
+        }
+    }
+
+    /// Що це за файл, каже співрозмовник, а де він — сервер: сходитись мусить і те, й те.
+    #[test]
+    fn a_secret_file_is_found_where_the_server_says() {
+        let note = note(Kind::Photo, "image/jpeg");
+        let at = on_server(&note.key);
+        let mut remote = Remote::secret(note, -5, [3; 32]).unwrap();
+        assert!(!remote.is_there() && !remote.is_secret());
+        assert!(remote.kind == MediaKind::Picture && remote.sides == (40, 30));
+        // Мініатюра чужого кодування: декодувати її нема чим, та й місце їй — не в рядку.
+        assert!(remote.tiny.is_empty() && remote.cover().is_none());
+        let wrong = [
+            types::EncryptedFile {
+                key_fingerprint: at.key_fingerprint ^ 1,
+                ..at.clone()
+            },
+            types::EncryptedFile {
+                size: 1_000,
+                ..at.clone()
+            },
+            types::EncryptedFile {
+                size: -1,
+                ..at.clone()
+            },
+            types::EncryptedFile {
+                dc_id: 300,
+                ..at.clone()
+            },
+        ];
+        for at in wrong {
+            assert!(!remote.settle(&at) && !remote.is_there());
+        }
+        assert!(remote.settle(&at) && remote.is_there() && remote.is_secret());
+        let bytes = remote.encode().unwrap();
+        assert!(Remote::decode(-5, &bytes).unwrap() == remote);
+        assert!((0..bytes.len()).all(|end| Remote::decode(-5, &bytes[..end]).is_none()));
+        let place = types::InputEncryptedFileLocation {
+            id: 900,
+            access_hash: 6,
+        };
+        assert!(remote.location() == place.into());
+        assert!(remote.dc == 4 && remote.file == -5);
+    }
+
+    #[test]
+    fn a_secret_file_is_what_we_can_show() {
+        let kind = |note| Remote::secret(note, -5, [3; 32]).unwrap().kind;
+        assert_eq!(kind(note(Kind::Voice, "audio/ogg")), MediaKind::Voice);
+        assert_eq!(kind(note(Kind::Video, "video/mp4")), MediaKind::Video);
+        assert_eq!(kind(note(Kind::Round, "video/mp4")), MediaKind::Round);
+        assert_eq!(kind(note(Kind::Animation, "video/mp4")), MediaKind::Gif);
+        assert_eq!(kind(note(Kind::File, "application/pdf")), MediaKind::File);
+        // Слово «голосове» ще не робить голосовим того, чого не програти.
+        assert_eq!(kind(note(Kind::Voice, "audio/mpeg")), MediaKind::File);
+        let mut huge = note(Kind::Photo, "image/jpeg");
+        huge.sides = (60_000, 60_000);
+        assert_eq!(kind(huge), MediaKind::File);
+        for size in [-1, 0, i64::MAX] {
+            let mut odd = note(Kind::File, "");
+            odd.size = size;
+            let _ = Remote::secret(odd, -5, [3; 32]);
+        }
     }
 
     fn video(w: i32, h: i32, duration: f64, round: bool) -> types::DocumentAttributeVideo {

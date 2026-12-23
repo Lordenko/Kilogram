@@ -686,12 +686,13 @@ impl Worker {
         // Секретному чату «прочитано» кажуть часом, а не номером.
         let secret = |(chat, _): &mut (i64, i32)| is_secret(*chat);
         let reads: Vec<_> = snapshot.reads.extract_if(.., secret).collect();
-        let works = book.unanswered(&mut chats, &reads, now());
+        let (works, loads) = book.unanswered(&mut chats, &reads, now());
         self.epoch = self.epoch.wrapping_add(1);
         Some(Follow {
             epoch: self.epoch,
             snapshot,
             works,
+            loads,
             pause,
         })
     }
@@ -750,8 +751,8 @@ impl Worker {
             Shelf::Send(envelope, letters) => {
                 // Усі до одного, хай навіть котрийсь не вдався: недописане інакше лишилось би.
                 let done = letters.into_iter().map(|(number, letter)| {
-                    let media = self.shelves.finish(profile, number)?;
-                    Ok((letter, Cargo::Stored(media)))
+                    let stash = self.shelves.finish(profile, number)?;
+                    Ok((letter, Cargo::Stored(stash)))
                 });
                 let done: Vec<Result<_, Fault>> = done.collect();
                 match done.into_iter().collect() {
@@ -766,6 +767,14 @@ impl Worker {
                 Some(self.post(*envelope, vec![(letter, Cargo::Once(bytes))]))
             }
             Shelf::Opened { chat, id } => Some(self.opened(chat, id)),
+            Shelf::Loaded { chat, id, upload } => {
+                let answer = self.ask(Ask::Loaded { chat, id, upload });
+                if let Some(why) = answer.trouble() {
+                    return Some(Shelved::Failed(why));
+                }
+                self.tell(answer);
+                Some(Shelved::Sent)
+            }
             shelf => {
                 let done = self.shelves.perform(profile, *space, job, shelf, now());
                 // Кинуте чи обірване вже видалене, лишилось стерти.

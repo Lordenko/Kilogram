@@ -54,6 +54,7 @@ fn parcel(number: u32) -> Work {
         random: number.into(),
         service: false,
         bytes: vec![u8::try_from(number).unwrap(); 8],
+        file: None,
     }))
 }
 
@@ -166,6 +167,51 @@ fn parcels_keep_their_order_and_a_new_one_takes_the_place_of_its_old() {
     ));
 }
 
+/// Файл їде окремим запитом, а відповідь каже, де він тепер лежить.
+#[test]
+fn a_parcel_with_a_file_brings_its_place_back() {
+    let mut sync = open();
+    let Work::Secret(SecretWork::Send(mut with)) = parcel(0) else {
+        unreachable!();
+    };
+    let input: enums::InputEncryptedFile = types::InputEncryptedFile {
+        id: 5,
+        access_hash: 6,
+    }
+    .into();
+    with.file = Some(input.to_bytes());
+    sync.add(Work::Secret(SecretWork::Send(with)));
+    let (ask, body) = is_work(sync.next());
+    let sent = functions::messages::SendEncryptedFile::from_bytes(&body[4..]).unwrap();
+    assert!(sent.file == input && sent.data == [0; 8] && sent.random_id == 0);
+    let file: enums::EncryptedFile = types::EncryptedFile {
+        id: 5,
+        access_hash: 6,
+        size: 32,
+        dc_id: 2,
+        key_fingerprint: 7,
+    }
+    .into();
+    let answer = types::messages::SentEncryptedFile {
+        date: 950,
+        file: file.clone(),
+    };
+    let answer = enums::messages::SentEncryptedMessage::from(answer);
+    sync.answered(ask, Ok(answer.to_bytes()));
+    let sent = news(changes(&mut sync));
+    let [
+        SecretNews::Sent {
+            file: told,
+            date: 950,
+            ..
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("не надіслано");
+    };
+    assert_eq!(*told, Some(file.to_bytes()));
+}
+
 #[test]
 fn a_closed_chat_takes_its_parcels_away() {
     let mut sync = open();
@@ -237,6 +283,7 @@ fn a_refusal_says_what_became_of_the_chat() {
         chat: chat(),
         number: 0,
         date: 0,
+        file: None,
     };
     let failed = SecretNews::Refused {
         chat: chat(),

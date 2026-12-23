@@ -1796,7 +1796,7 @@ fn media(load: &Load, file: Held) -> enums::InputMedia {
 }
 
 /// Вид файла — за іменем, як у решти клієнтів: чужому застосунку це підказка, чим відкрити.
-fn mime(name: &str) -> &'static str {
+pub(crate) fn mime(name: &str) -> &'static str {
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     match extension.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" => "image/jpeg",

@@ -4,10 +4,11 @@
 use std::collections::VecDeque;
 
 use grammers_crypto::dh::TELEGRAM_PRIME;
-use grammers_tl_types::{Serializable, enums, types};
+use grammers_tl_types::{Deserializable, Serializable, enums, types};
+use kg_crypto::{Entropy, KeyKind};
 use kg_ipc::{SecretInfo, SecretStage};
-use kg_store::RingKey;
 use kg_store::chats::{SecretNews, secret_id, secret_number};
+use kg_store::{Lock, RingKey};
 
 use super::*;
 use crate::net::Parcel;
@@ -20,6 +21,9 @@ const PEOPLE: [i64; 2] = [71, 72];
 struct Side {
     base: Base,
     works: VecDeque<SecretWork>,
+    /// Файли, які чекають на сервер, і ті, яких він уже не дістане.
+    loads: VecDeque<Unloaded>,
+    stopped: Vec<i64>,
     tell: Vec<ToUi>,
     qts: i32,
     /// Щоб числа повідомлень двох сторін не збігались.
@@ -49,6 +53,8 @@ fn side(friend: i64) -> Side {
     Side {
         base,
         works: VecDeque::new(),
+        loads: VecDeque::new(),
+        stopped: Vec::new(),
         tell: Vec::new(),
         qts: 1,
         friend,
@@ -60,16 +66,55 @@ impl Side {
         for work in answer.works {
             match work {
                 Work::Secret(work) => self.works.push_back(work),
+                Work::Cancel(random) => {
+                    self.loads.retain(|load| load.random != random);
+                    self.stopped.push(random);
+                }
                 // Про секретний чат серверу немає чого сказати більше.
                 _ => panic!("звичайна робота"),
             }
         }
+        self.loads.extend(answer.loads);
         self.tell.extend(answer.tell);
     }
 
-    fn ask(&mut self, ask: Ask, now: i32) {
+    /// Файл у сховищі, під новим замком.
+    fn stash(&self, content: &[u8]) -> Stash {
+        let mut lock = Lock::default();
+        OsEntropy.fill(&mut lock).unwrap();
+        let mut keyring = [0; KEYRING_BODY_LEN];
+        KeyringBody::init_empty(&mut keyring)
+            .insert(KeyKind::MEDIA, 0, &[6; 32])
+            .unwrap();
+        let keys = KeyringBody::parse(&mut keyring).unwrap();
+        let db = &self.base.db;
+        let (len, arena) = (content.len() as u64, &self.base.arena);
+        let upload = db.create_file(len, Some(&lock), &keys, &mut OsEntropy, arena);
+        let mut upload = upload.unwrap().unwrap();
+        upload.write(db, content).unwrap();
+        let media = upload.finish(db).unwrap();
+        Stash {
+            media,
+            lock: Some(lock),
+        }
+    }
+
+    fn random(&mut self) -> i64 {
         self.base.random += 1;
-        let random = self.base.random * 1_000 + self.friend;
+        self.base.random * 1_000 + self.friend
+    }
+
+    /// Де файл повідомлення й чим його відкрити.
+    fn file(&mut self, chat: i64, id: i64) -> Option<Remote> {
+        let chats = self.base.db.chats(1, self.base.ring.as_ref());
+        match chats.message(chat, id).unwrap().unwrap().file {
+            Some(chats::Attached::There { file, .. }) => Remote::decode(file.id, &file.place),
+            _ => None,
+        }
+    }
+
+    fn ask(&mut self, ask: Ask, now: i32) {
+        let random = self.random();
         let mut chats = self.base.db.chats(1, self.base.ring.as_ref());
         let answer = self.base.book.ask(&mut chats, ask, Mark { now, random });
         self.take(answer.unwrap());
@@ -95,10 +140,13 @@ impl Side {
     /// Профіль заблоковано й відкрито знову: пам'яті немає, лишилась база.
     fn reopen(&mut self, now: i32) {
         self.works.clear();
+        self.loads.clear();
         self.base.book = Book::new(self.base.arena.clone());
         let mut chats = self.base.db.chats(1, self.base.ring.as_ref());
         let reads = chats.snapshot().unwrap().reads;
-        for work in self.base.book.unanswered(&mut chats, &reads, now) {
+        let (works, loads) = self.base.book.unanswered(&mut chats, &reads, now);
+        self.loads.extend(loads);
+        for work in works {
             if let Work::Secret(work) = work {
                 self.works.push_back(work);
             }
@@ -152,18 +200,73 @@ fn chat_news(chat: impl Into<enums::EncryptedChat>) -> Change {
 }
 
 fn letter(chat: i64, date: i32, parcel: Parcel) -> Change {
+    let file = parcel.file.as_deref().map(on_server);
     let message = types::EncryptedMessage {
         random_id: parcel.random,
         chat_id: secret_id(chat).unwrap(),
         date,
         bytes: parcel.bytes,
-        file: enums::EncryptedFile::Empty,
+        file: file.unwrap_or(enums::EncryptedFile::Empty),
     };
     let message = enums::EncryptedMessage::from(message);
     Change::Secret(SecretNews::Letter(message.to_bytes()))
 }
 
+/// Довжина файла в цих тестах: не цілий блок.
+const LEN: usize = 1_000;
+
+/// Чим сервер запише вивантажений файл.
+fn on_server(input: &[u8]) -> enums::EncryptedFile {
+    let input = enums::InputEncryptedFile::from_bytes(input).unwrap();
+    let (id, key_fingerprint) = match input {
+        enums::InputEncryptedFile::Uploaded(file) => (file.id, file.key_fingerprint),
+        enums::InputEncryptedFile::BigUploaded(file) => (file.id, file.key_fingerprint),
+        _ => panic!("не вивантажений"),
+    };
+    types::EncryptedFile {
+        id: id + 5_000,
+        access_hash: 6,
+        size: i64::try_from(LEN.next_multiple_of(16)).unwrap(),
+        dc_id: 2,
+        key_fingerprint,
+    }
+    .into()
+}
+
 impl World {
+    /// Надсилає файли; сервер їх ще не має.
+    fn post(&mut self, who: usize, chat: i64, contents: &[Content], text: &str) {
+        let side = &mut self.sides[who];
+        let parcels = contents.iter().map(|content| {
+            let mut parcel = super::parcel(*content, side.random());
+            parcel.letter.size = LEN as u64;
+            if *content == Content::Voice {
+                (parcel.letter.length, parcel.letter.wave) = (7, vec![5; 63]);
+            }
+            if *content != Content::OneTime {
+                parcel.cargo = Cargo::Stored(side.stash(&[4; LEN]));
+            }
+            parcel
+        });
+        let parcels = parcels.collect();
+        let (reply, text) = (0, text.to_owned());
+        let envelope = Envelope { chat, reply, text };
+        self.ask(who, Ask::Post { envelope, parcels });
+    }
+
+    /// Файл, який чекав найдовше, вивантажено чи не вийшло.
+    fn load(&mut self, who: usize, there: bool) -> Unloaded {
+        let load = self.sides[who].loads.pop_front().unwrap();
+        let upload = there.then_some(Uploaded {
+            file: load.random,
+            parts: 1,
+            big: load.id % 2 == 0,
+        });
+        let (chat, id) = (load.chat, load.id);
+        self.ask(who, Ask::Loaded { chat, id, upload });
+        load
+    }
+
     fn new() -> Self {
         Self {
             sides: [side(PEOPLE[B]), side(PEOPLE[A])],
@@ -288,7 +391,13 @@ impl World {
             }
             SecretWork::Send(parcel) => {
                 let (chat, number) = (parcel.chat, parcel.number);
-                let sent = SecretNews::Sent { chat, number, date };
+                let file = parcel.file.as_deref().map(on_server);
+                let sent = SecretNews::Sent {
+                    chat,
+                    number,
+                    date,
+                    file: file.map(|file| file.to_bytes()),
+                };
                 self.hear(who, Change::Secret(sent));
                 let news = letter(chat, date, parcel);
                 match &mut self.held {
@@ -630,6 +739,7 @@ fn garbage_is_ignored_and_a_wrong_key_closes() {
             random: 1,
             service: false,
             bytes,
+            file: None,
         };
         world.hear(B, letter(chat, NOW, parcel));
     }
@@ -673,6 +783,7 @@ fn letters_to_nowhere_close_the_chat_once() {
         random,
         service: false,
         bytes: vec![1; 300],
+        file: None,
     };
     let base = &mut world.sides[A].base;
     let changes = [letter(chat, NOW, parcel(1)), letter(chat, NOW, parcel(2))];
@@ -833,6 +944,7 @@ fn without_a_ring_nothing_starts_and_nothing_breaks() {
         random: 1,
         service: false,
         bytes: vec![1; 300],
+        file: None,
     };
     world.hear(A, letter(secret_number(1), NOW, parcel));
     // Серверу не кажемо, що отримали: воно не записане.
@@ -921,4 +1033,179 @@ fn a_chat_that_was_not_written_is_told_about() {
     let answer = side.base.book.apply(&mut chats, &[], NOW).unwrap();
     side.take(answer);
     assert_eq!(side.refusals(), [ChatRefusal::Failed]);
+}
+
+/// Файл доходить тим самим файлом: той самий ключ, та сама довжина, свій замок із кожного боку.
+#[test]
+fn files_reach_the_other_side() {
+    let (mut world, chat) = World::open();
+    let contents = [Content::File, Content::Photo, Content::Voice];
+    world.post(A, chat, &contents, "підпис");
+    // Доки файл не на сервері, пакета немає: у ньому мусить бути його номер.
+    assert!(world.sides[A].works.is_empty() && world.sides[A].loads.len() == 3);
+    // Написане після файла на нього не чекає.
+    world.send(A, chat, "вже тут");
+    world.settle();
+    assert_eq!(world.sides[B].texts(chat), said(&[(false, "вже тут")]));
+    for _ in 0..3 {
+        world.load(A, true);
+    }
+    world.settle();
+    let came = world.sides[B].shown(chat);
+    let came: Vec<_> = came.iter().filter(|m| m.media.is_some()).collect();
+    // Фото й голосові — раніше за файли, а підпис — при першому.
+    let kinds: Vec<_> = came.iter().map(|m| (m.content, m.text.as_str())).collect();
+    let expected = [
+        (Content::Photo, "підпис"),
+        (Content::Voice, ""),
+        (Content::File, ""),
+    ];
+    assert!(kinds == expected);
+    let media = |n: usize| came[n].media.as_ref().unwrap();
+    assert!(media(0).kind == MediaKind::Picture && (media(0).width, media(0).height) == (4, 3));
+    assert!(media(1).kind == MediaKind::Voice && media(1).seconds == 7);
+    assert!(media(1).wave == [5; 63] && came[2].detail == "звіт.pdf");
+    assert!(came.iter().all(|m| m.media.as_ref().unwrap().save));
+
+    let ids: Vec<_> = came.iter().map(|m| m.id).collect();
+    let sent = world.sides[A].shown(chat);
+    let sent = sent.iter().filter(|m| m.media.is_some());
+    let sent: Vec<_> = sent.map(|m| (m.id, m.delivery)).collect();
+    for ((id, delivery), theirs) in sent.into_iter().zip(ids) {
+        assert!(delivery == Delivery::Sent);
+        let ours = world.sides[A].file(chat, id).unwrap();
+        let theirs = world.sides[B].file(chat, theirs).unwrap();
+        assert!(ours.is_there() && theirs.is_there() && ours.size == LEN as u64);
+        assert!(ours.size == theirs.size && ours.file != theirs.file);
+        // Номер у відкритій колонці — свій, а не серверний.
+        assert!(ours.file < 0 && theirs.file < 0);
+        let (ours, theirs) = (ours.keys.unwrap(), theirs.keys.unwrap());
+        assert!(ours.file == theirs.file && ours.lock != theirs.lock);
+    }
+}
+
+/// Блокування посеред вивантаження: після відкриття чекають ті самі файли.
+#[test]
+fn an_unloaded_file_survives_a_lock() {
+    let (mut world, chat) = World::open();
+    world.post(A, chat, &[Content::Photo, Content::Photo], "");
+    let randoms = |side: &Side| side.loads.iter().map(|l| l.random).collect::<Vec<_>>();
+    let before = randoms(&world.sides[A]);
+    let now = world.now;
+    world.sides[A].reopen(now);
+    assert!(randoms(&world.sides[A]) == before && before.len() == 2);
+    // Перший дійшов до пакета, але не до сервера: удруге його вивантажувати не треба.
+    world.load(A, true);
+    world.sides[A].reopen(now);
+    assert_eq!(randoms(&world.sides[A]), before[1..]);
+    let sends = |work: &&SecretWork| matches!(work, SecretWork::Send(p) if p.file.is_some());
+    assert_eq!(world.sides[A].works.iter().filter(sends).count(), 1);
+    world.load(A, true);
+    // Запізніле слово про той самий файл — нічого не міняє.
+    let (id, upload) = (1, None);
+    world.ask(A, Ask::Loaded { chat, id, upload });
+    world.settle();
+    let came = world.sides[B].shown(chat);
+    assert_eq!(came.iter().filter(|m| m.media.is_some()).count(), 2);
+}
+
+#[test]
+fn a_file_that_failed_can_go_again() {
+    let (mut world, chat) = World::open();
+    world.post(A, chat, &[Content::File], "ось");
+    let first = world.load(A, false);
+    let shown = world.sides[A].last(chat);
+    assert!(shown.delivery == Delivery::Failed && world.sides[A].works.is_empty());
+    let id = shown.id;
+    world.ask(A, Ask::Retry { chat, id });
+    let again = world.load(A, true);
+    assert!(again.random != first.random && again.stash == first.stash);
+    world.settle();
+    let came = world.sides[B].last(chat);
+    assert!(came.text == "ось" && came.content == Content::File && came.media.is_some());
+    assert!(world.sides[A].last(chat).delivery == Delivery::Sent);
+}
+
+/// Прибране раніше, ніж дійшло: про нього не чує ніхто, і файл на сервер більше не йде.
+#[test]
+fn a_file_taken_back_stops_loading() {
+    for forget in [false, true] {
+        let (mut world, chat) = World::open();
+        world.post(A, chat, &[Content::File], "");
+        let random = world.sides[A].loads[0].random;
+        let (id, for_all) = (world.sides[A].last(chat).id, true);
+        if forget {
+            let for_all = false;
+            let close = Ask::CloseSecret {
+                chat,
+                forget,
+                for_all,
+            };
+            world.ask(A, close);
+        } else {
+            world.ask(A, Ask::Delete { chat, id, for_all });
+            assert!(world.sides[A].works.is_empty());
+        }
+        assert_eq!(world.sides[A].stopped, [random]);
+        assert!(world.sides[A].loads.is_empty());
+        world.settle();
+        let came = world.sides[B].shown(chat);
+        assert!(came.iter().all(|m| m.media.is_none()));
+    }
+}
+
+/// Чужий сервер чи чужий застосунок: ключ не від того файла, файл коротший — повідомлення є, а
+/// відкрити в ньому нічого.
+#[test]
+fn a_file_that_does_not_match_is_not_offered() {
+    let (mut world, chat) = World::open();
+    world.held = Some(Vec::new());
+    for _ in 0..3 {
+        world.post(A, chat, &[Content::File], "");
+        world.load(A, true);
+    }
+    world.settle();
+    let held = world.held.take().unwrap();
+    for (n, (who, news)) in held.into_iter().enumerate() {
+        let Change::Secret(SecretNews::Letter(tl)) = news else {
+            panic!("не лист");
+        };
+        let mut message = match enums::EncryptedMessage::from_bytes(&tl).unwrap() {
+            enums::EncryptedMessage::Message(message) => message,
+            enums::EncryptedMessage::Service(_) => panic!("службовий"),
+        };
+        if let enums::EncryptedFile::File(file) = &mut message.file {
+            match n {
+                0 => file.key_fingerprint ^= 1,
+                1 => file.size = 16,
+                _ => message.file = enums::EncryptedFile::Empty,
+            }
+        }
+        let tl = enums::EncryptedMessage::from(message).to_bytes();
+        world.hear(who, Change::Secret(SecretNews::Letter(tl)));
+    }
+    let came = world.sides[B].shown(chat);
+    let files = came.iter().filter(|m| m.content == Content::File);
+    assert!(files.clone().count() == 3 && files.clone().all(|m| m.media.is_none()));
+    assert_eq!(world.sides[B].stage(chat), Some(SecretStage::Open));
+}
+
+/// Файл із таймером живе не довше за своє повідомлення: зберегти його не можна. Фото з коротким
+/// таймером решта застосунків показали б одноразовим, тож воно йде файлом.
+#[test]
+fn a_timer_guards_the_file() {
+    let (mut world, chat) = World::open();
+    world.ask(A, Ask::SecretTimer { chat, seconds: 30 });
+    world.settle();
+    world.post(A, chat, &[Content::Photo], "");
+    world.load(A, true);
+    world.settle();
+    for side in &mut world.sides {
+        let last = side.last(chat);
+        assert!(last.content == Content::File && last.protected);
+        assert!(!last.media.unwrap().save && last.detail == "photo.jpg");
+    }
+    // Одноразове в секретному чаті — це таймер самого чату.
+    world.post(A, chat, &[Content::OneTime], "");
+    assert_eq!(world.sides[A].refusals(), [ChatRefusal::Forbidden]);
 }

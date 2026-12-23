@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use kg_crypto::{GROUPS_PER_GIB, KEYRING_BODY_LEN, KeyringBody, Lane, OsEntropy, container_len};
 use kg_secmem::Arena;
 use kg_store::chats::{Dialog, Message as Row, Peer, SyncState};
-use kg_store::{Container, Database, Device, DeviceError, Ring, Session};
+use kg_store::{Container, Database, Device, DeviceError, MediaId, Ring, Session};
 
 use super::*;
 
@@ -140,8 +140,8 @@ impl Base {
     }
 
     fn unanswered(&mut self) -> Vec<Work> {
-        self.book
-            .unanswered(&mut self.db.chats(1, self.ring.as_ref()), &[], NOW)
+        let mut chats = self.db.chats(1, self.ring.as_ref());
+        self.book.unanswered(&mut chats, &[], NOW).0
     }
 
     /// Чат із повідомленнями `ids`, між якими немає пропусків.
@@ -1092,7 +1092,7 @@ fn parcel(content: Content, random: i64) -> Parcel {
         cargo: if once {
             Cargo::Once(vec![1, 2, 3])
         } else {
-            Cargo::Stored(MediaId::from_raw(9))
+            Cargo::Stored(MediaId::from_raw(9).into())
         },
         random,
     }
