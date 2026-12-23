@@ -17,10 +17,16 @@ import 'name_panel.dart';
 
 /// Теми групи — на місці списку чатів.
 class TopicsView extends StatefulWidget {
-  const TopicsView({required this.chats, required this.topics, super.key});
+  const TopicsView({
+    required this.chats,
+    required this.topics,
+    required this.onBack,
+    super.key,
+  });
 
   final Chats chats;
   final Topics topics;
+  final VoidCallback onBack;
 
   @override
   State<TopicsView> createState() => _TopicsViewState();
@@ -28,6 +34,7 @@ class TopicsView extends StatefulWidget {
 
 class _TopicsViewState extends State<TopicsView> {
   final GlobalKey<RowMenuState> _menu = GlobalKey<RowMenuState>();
+  final GlobalKey<RowListState> _list = GlobalKey<RowListState>();
 
   /// Тема, якій дають назву; без самої теми — нова.
   ({Topic? topic})? _naming;
@@ -37,6 +44,15 @@ class _TopicsViewState extends State<TopicsView> {
   Topic? _deleting;
 
   Topics get _topics => widget.topics;
+
+  @override
+  void initState() {
+    super.initState();
+    // Не `autofocus`: список чатів під темами фокуса сам не віддав би.
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _list.currentState?.takeFocus(),
+    );
+  }
 
   void _name(Topic? topic) => setState(() {
     _naming = (topic: topic);
@@ -122,7 +138,7 @@ class _TopicsViewState extends State<TopicsView> {
             IconAction(
               icon: AppIcon.back,
               tip: l10n.actionBack,
-              onPressed: widget.chats.closeTopics,
+              onPressed: widget.onBack,
             ),
             Expanded(
               child: Semantics(
@@ -197,6 +213,7 @@ class _TopicsViewState extends State<TopicsView> {
     label: l10n.talkTopicActions,
     items: _items,
     child: RowList(
+      key: _list,
       count: _topics.list.total,
       extentOf: (_) => height,
       onVisible: _topics.showRows,

@@ -18,9 +18,12 @@ import 'folder_places.dart';
 /// Список чатів. Рядки — однієї висоти: місце кожного відоме й тоді, коли самого рядка ядро ще
 /// не дало.
 class ChatListView extends StatefulWidget {
-  const ChatListView({required this.chats, super.key});
+  const ChatListView({required this.chats, required this.focus, super.key});
 
   final Chats chats;
+
+  /// Стрілки по чатах; тримає екран, бо вертає їх сюди після тем.
+  final FocusNode focus;
 
   @override
   State<ChatListView> createState() => _ChatListViewState();
@@ -28,7 +31,6 @@ class ChatListView extends StatefulWidget {
 
 class _ChatListViewState extends State<ChatListView> {
   final ScrollController _scroll = ScrollController();
-  final FocusNode _focus = FocusNode();
   final GlobalKey<RowMenuState> _menu = GlobalKey<RowMenuState>();
 
   double _rowHeight = 0;
@@ -43,6 +45,8 @@ class _ChatListViewState extends State<ChatListView> {
   int _cursorIndex = 0;
 
   ChatList get _list => widget.chats.list;
+
+  FocusNode get _focus => widget.focus;
 
   @override
   void initState() {
@@ -66,7 +70,6 @@ class _ChatListViewState extends State<ChatListView> {
     widget.chats.removeListener(_onChange);
     widget.chats.typists.removeListener(_rebuild);
     _scroll.dispose();
-    _focus.dispose();
     super.dispose();
   }
 

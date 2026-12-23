@@ -98,6 +98,7 @@ class _ChatsViewState extends State<ChatsView> {
   final TextEditingController _query = TextEditingController();
   final FocusNode _searching = FocusNode();
   final GlobalKey<RowListState> _found = GlobalKey<RowListState>();
+  final FocusNode _listing = FocusNode();
 
   /// Де шукали востаннє: нове місце — поле бере фокус.
   SearchPlace? _searchPlace;
@@ -115,6 +116,7 @@ class _ChatsViewState extends State<ChatsView> {
     _search.removeListener(_onSearch);
     _query.dispose();
     _searching.dispose();
+    _listing.dispose();
     super.dispose();
   }
 
@@ -130,6 +132,16 @@ class _ChatsViewState extends State<ChatsView> {
       }
     }
     setState(() {});
+  }
+
+  void _closeTopics() {
+    widget.chats.closeTopics();
+    // Аж коли список знову видно: доти фокуса він не бере.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _listing.requestFocus();
+      }
+    });
   }
 
   void _closeSearch() {
@@ -372,6 +384,7 @@ class _ChatsViewState extends State<ChatsView> {
           ChatListView(
             key: ValueKey<ChatPlace>(widget.chats.place),
             chats: widget.chats,
+            focus: _listing,
           ),
           visible: !found && topics == null,
         ),
@@ -381,6 +394,7 @@ class _ChatsViewState extends State<ChatsView> {
               key: ObjectKey(topics),
               chats: widget.chats,
               topics: topics,
+              onBack: _closeTopics,
             ),
             visible: !found,
           ),

@@ -239,8 +239,6 @@
   "@accountOpen": {"description": "Button that opens the account screen: log out, lock, security."},
   "actionClose": "Close",
   "@actionClose": {"description": "Button that hides a notice or a panel."},
-  "chatsTitle": "Chats",
-  "@chatsTitle": {"description": "Title of the chat list."},
   "chatSaved": "Saved messages",
   "@chatSaved": {"description": "Name of the chat with yourself."},
   "chatDeleted": "Deleted account",

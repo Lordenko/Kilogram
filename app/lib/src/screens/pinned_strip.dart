@@ -63,7 +63,8 @@ class _PinnedStrip extends StatelessWidget {
                 child: Semantics(
                   container: true,
                   button: true,
-                  label: '$title: $text',
+                  label: title,
+                  value: text,
                   excludeSemantics: true,
                   onTap: chat.nextPin,
                   child: InkWell(

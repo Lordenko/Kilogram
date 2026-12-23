@@ -345,6 +345,8 @@ class Chats extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _disposed = false;
+
   /// Почати змінювати папку; 0 — нову.
   void editFolder(int id) {
     folderTrouble = null;
@@ -358,6 +360,10 @@ class Chats extends ChangeNotifier {
   }
 
   void closeFolder() {
+    // Сторінка папок просить це наприкінці кадру, а блокування прибирає її разом із чатами.
+    if (_disposed || (folder == null && folderTrouble == null)) {
+      return;
+    }
     folder = null;
     folderTrouble = null;
     notifyListeners();
@@ -415,6 +421,7 @@ class Chats extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _rows.dispose();
     topics?.dispose();
     search.dispose();

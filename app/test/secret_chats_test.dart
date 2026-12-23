@@ -9,6 +9,7 @@ import 'package:kilogram/src/screens/chat_texts.dart';
 import 'package:kilogram/src/screens/chat_view.dart';
 import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/screens/secret_key_view.dart';
+import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:kilogram/src/widgets/window_layer.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -214,6 +215,12 @@ Finder _filled(String label) => find.widgetWithText(FilledButton, label);
 int _opened(WidgetTester tester) =>
     tester.widget<ChatView>(find.byType(ChatView)).chat.chat;
 
+/// Поле повідомлення: над списком чатів є ще поле пошуку.
+final Finder _field = find.descendant(
+  of: find.byType(MessageField),
+  matching: find.byType(TextField),
+);
+
 void main() {
   testWidgets('the list tells a secret chat from an ordinary one', (
     WidgetTester tester,
@@ -345,11 +352,11 @@ void main() {
       ]) {
         await _emit(tester, core, _header(stage));
         expect(find.text(text), findsOneWidget, reason: stage.name);
-        expect(find.byType(TextField), findsNothing, reason: stage.name);
+        expect(_field, findsNothing, reason: stage.name);
         expect(find.text(_l10n.chatReadOnly), findsNothing);
       }
       await _emit(tester, core, _header(SecretStage.open));
-      expect(find.byType(TextField), findsOneWidget);
+      expect(_field, findsOneWidget);
       expect(find.text(_l10n.composerToSecret('Оля')), findsOneWidget);
     });
 
@@ -362,7 +369,7 @@ void main() {
         print: _print,
         messages: <Message>[const Message(id: 1, date: 1700000000, text: 'а')],
       );
-      await _tap(tester, find.byType(TextField));
+      await _tap(tester, _field);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
       // Повз вкладення, якого тут немає, й історію — до меню в шапці.
       for (int step = 0; step < 2; step++) {
@@ -922,7 +929,7 @@ void main() {
     await _tap(tester, _filled(_l10n.secretInvite));
     await settle();
     expect(find.text(_l10n.composerToSecret('Оля')), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.enterText(_field, 'hello');
     await tester.testTextInput.receiveAction(TextInputAction.send);
     await settle();
     expect(find.textContaining('«hello»'), findsWidgets);

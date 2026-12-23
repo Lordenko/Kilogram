@@ -48,6 +48,8 @@ class _TalkViewState extends State<TalkView> {
       final AppLocalizations l10n = AppLocalizations.of(context);
       final FolderBody? folder = _chats.folder;
       return ScreenBody(
+        // Інша сторінка починається згори, а не там, докуди прогорнули попередню.
+        key: ValueKey<int?>(folder?.id),
         children: folder == null
             ? _all(l10n)
             : <Widget>[

@@ -21,6 +21,8 @@ const List<_Rule> _rules = <_Rule>[
       'lib/src/widgets/password_field.dart',
       'lib/src/widgets/entry_field.dart',
       'lib/src/widgets/message_field.dart',
+      // Не вчить клавіатуру: запит каже, з ким і про що говорять.
+      'lib/src/widgets/search_field.dart',
       'lib/src/dev/note_panel.dart',
     },
   ),

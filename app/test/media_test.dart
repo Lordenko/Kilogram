@@ -14,8 +14,11 @@ import 'package:kilogram/src/screens/chat_texts.dart';
 import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/screens/once_view.dart';
 import 'package:kilogram/src/screens/photo_view.dart';
+import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:kilogram/src/widgets/window_layer.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support.dart';
 
 const int _chat = 900001;
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
@@ -25,6 +28,10 @@ class _Core extends FakeCoreClient {
   _Core() : super(first: const SessionScreen());
 
   final List<String> commands = <String>[];
+  final List<Mark> marks = <Mark>[];
+
+  @override
+  final HeardTalk talk = HeardTalk();
 
   /// Чи приймає ядро підпис.
   bool takes = true;
@@ -110,6 +117,9 @@ class _Core extends FakeCoreClient {
   }) {
     final String what = asPhoto ? 'photo' : 'file';
     commands.add('$what $reply $text${once ? ' once' : ''}');
+    this.marks
+      ..clear()
+      ..addAll(marks);
     return takes;
   }
 }
@@ -256,10 +266,10 @@ Finder _image(int width, {Finder? inside}) {
 Finder get _layer => find.byType(WindowLayer);
 
 String _fieldText(WidgetTester tester) =>
-    tester.widget<TextField>(find.byType(TextField)).controller!.text;
+    tester.widget<TextField>(_field).controller!.text;
 
 Future<void> _type(WidgetTester tester, String text) async {
-  await tester.enterText(find.byType(TextField), text);
+  await tester.enterText(_field, text);
   await tester.pump();
 }
 
@@ -293,6 +303,12 @@ Future<void> _tap(WidgetTester tester, Finder what) async {
 
 void _state(WidgetTester tester, AppLifecycleState state) =>
     tester.binding.handleAppLifecycleStateChanged(state);
+
+/// Поле повідомлення: над списком чатів є ще поле пошуку.
+final Finder _field = find.descendant(
+  of: find.byType(MessageField),
+  matching: find.byType(TextField),
+);
 
 void main() {
   setUp(
@@ -1024,6 +1040,40 @@ void main() {
       await _tap(tester, chip(_l10n.attachOneTime));
       await _tap(tester, find.byTooltip(_l10n.composerSend));
       expect(core.take(), <String>['photo 0  once']);
+    });
+
+    testWidgets('a caption keeps its look, and a one-time one is no draft', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await picked(tester);
+      await preview(tester, core);
+      await _type(tester, 'secret');
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(core.talk.take(), <String>['saveDraft(draft 0 0 "secret")']);
+      // Набране вже стало підписом до одноразового: на сервері йому не місце (AUDIT.md S124).
+      await _tap(tester, chip(_l10n.attachOneTime));
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(core.talk.take(), <String>['saveDraft(draft 0 0 "")']);
+      await _type(tester, 'secret too');
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(core.talk.take(), isEmpty);
+
+      tester.widget<TextField>(_field).controller!.selection =
+          const TextSelection(baseOffset: 0, extentOffset: 6);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      core.take();
+      await _tap(tester, find.byTooltip(_l10n.composerSend));
+      expect(core.take(), <String>['photo 0 secret too once']);
+      expect(
+        core.marks.map((Mark mark) => (mark.kind, mark.start, mark.len)),
+        <(MarkKind, int, int)>[(MarkKind.bold, 0, 6)],
+      );
+      await _emit(tester, core, const FileMoved(_chat, 0));
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(core.talk.take(), isEmpty);
     });
 
     testWidgets('one-time is only for a person', (WidgetTester tester) async {

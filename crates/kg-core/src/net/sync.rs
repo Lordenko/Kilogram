@@ -883,7 +883,7 @@ impl Sync {
                 message: out.text.clone(),
                 entities: marks::said(&out.text, &out.marks, |user| self.user(user)),
             };
-            // Підпис набрано в полі вводу: інакше сервер вернув би його чернеткою (C125).
+            // Підпис набрано в полі вводу: інакше сервер вернув би його чернеткою (AUDIT.md S124).
             clear_draft |= out.is_typed();
             multi_media.push(single.into());
         }
