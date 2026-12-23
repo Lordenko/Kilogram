@@ -132,6 +132,15 @@ pub fn standard() -> Option<Design> {
     read(BUILT_IN.first()?.1).0
 }
 
+/// Вигляд екрана блокування: свій, щоб різниця з чатами була задумом, і один на всі профілі та
+/// теми (`ARCHITECTURE.md` §1.11). Не в [`BUILT_IN`]: основою для чужого дизайну він не буває.
+pub const LOCK: &str = include_str!("../designs/lock.json");
+
+/// Він же, розібраний. `None` не буває: це доводить тест.
+pub fn lock() -> Option<Design> {
+    read(LOCK).0
+}
+
 /// Розбирає й перевіряє. Дизайн є лише тоді, коли серед проблем самі попередження.
 pub fn read(text: &str) -> (Option<Design>, Vec<Problem>) {
     let mut reader = Reader::default();
