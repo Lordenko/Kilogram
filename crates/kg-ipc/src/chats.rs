@@ -2,6 +2,8 @@
 //! сирих об'єктів Telegram, ні шляхів тут немає (інваріант 17). Обсяг — вікно навколо видимого, а
 //! не вся історія.
 
+use crate::marks::{Mark, marks_len, put_marks, read_marks};
+use crate::talk::TopicInfo;
 use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
 
 /// Найбільше повідомлення, яке можна надіслати: 4096 символів UTF-16, до 3 байтів UTF-8 кожен.
@@ -16,6 +18,45 @@ pub const TINY_MAX: usize = 2048;
 pub(crate) const MESSAGE_PLACE: usize = 16;
 /// Рядків списку чатів в одному вікні.
 pub const CHAT_ROWS_MAX: u16 = 200;
+
+/// Яку частину списку чатів показати.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatView {
+    /// Усе: архівні — після решти.
+    #[default]
+    All,
+    /// Без архіву.
+    Main,
+    /// Лише архів.
+    Archive,
+    /// Папку.
+    Folder(i32),
+}
+
+impl ChatView {
+    pub(crate) const LEN: usize = 5;
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
+        match (r.u8()?, r.i32()?) {
+            (0, 0) => Ok(Self::All),
+            (1, 0) => Ok(Self::Main),
+            (2, 0) => Ok(Self::Archive),
+            (3, id) => Ok(Self::Folder(id)),
+            _ => Err(WireError::Value),
+        }
+    }
+
+    pub(crate) fn write(self, body: &mut Vec<u8>) {
+        let (kind, id) = match self {
+            Self::All => (0, 0),
+            Self::Main => (1, 0),
+            Self::Archive => (2, 0),
+            Self::Folder(id) => (3, id),
+        };
+        body.push(kind);
+        body.extend(id.to_le_bytes());
+    }
+}
 
 /// З ким чат.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +95,10 @@ impl ChatKind {
     #[must_use]
     pub fn from_code(code: u8) -> Option<Self> {
         by_code(&CHAT_KINDS, code).ok()
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
+        by_code(&CHAT_KINDS, r.u8()?)
     }
 }
 
@@ -228,11 +273,19 @@ pub struct ChatRow {
     pub pinned: bool,
     /// В архіві. Такі йдуть після решти.
     pub archived: bool,
+    /// Група з темами: відкривати список тем, а не історію.
+    pub forum: bool,
+    /// Мовчить.
+    pub muted: bool,
+    /// Уривок чернетки; порожній — її немає.
+    pub draft: String,
 }
 
 /// Вікно списку чатів: рядки від `first` з `total`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ChatList {
+    /// Чого саме це список: вікно могли вже перемкнути.
+    pub view: ChatView,
     /// Номер першого рядка.
     pub first: u32,
     /// Усього чатів.
@@ -302,6 +355,27 @@ pub struct ChatInfo {
     pub unread: u32,
     /// Лише в секретного чату.
     pub secret: Option<SecretInfo>,
+    /// Група з темами.
+    pub forum: bool,
+    /// Відкрита тема: межі прочитаного й право писати — її.
+    pub topic: Option<TopicInfo>,
+    /// Можна закріплювати повідомлення.
+    pub can_pin: bool,
+    /// Мовчить.
+    pub muted: bool,
+    /// Канал чи група, де нас іще немає: лише читати, доки не приєднатись.
+    pub can_join: bool,
+    /// З цього чату можна вийти.
+    pub can_leave: bool,
+}
+
+/// Від кого переслано.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// Ім'я; порожнє — невідоме.
+    pub name: String,
+    /// Чат, куди можна перейти; 0 — нікуди.
+    pub chat: i64,
 }
 
 /// Повідомлення.
@@ -343,6 +417,18 @@ pub struct Message {
     pub can_delete: bool,
     /// Копіювати заборонено.
     pub protected: bool,
+    /// Тема; 0 — без теми.
+    pub topic: i32,
+    /// Оформлення тексту.
+    pub marks: Vec<Mark>,
+    /// Від кого переслано; `None` — не переслане.
+    pub origin: Option<Origin>,
+    /// Закріплене.
+    pub pinned: bool,
+    /// Можна переслати.
+    pub can_forward: bool,
+    /// Можна закріпити чи відкріпити.
+    pub can_pin: bool,
 }
 
 /// Фото чи файл повідомлення. Розміри — слова відправника, а не міра картинки.
@@ -393,6 +479,8 @@ const PARTS: [Part; 3] = [Part::Opened, Part::Older, Part::Newer];
 pub struct History {
     /// Чат.
     pub chat: i64,
+    /// Тема; 0 — без теми.
+    pub topic: i32,
     /// Куди це.
     pub part: Part,
     /// Старіших немає.
@@ -442,7 +530,7 @@ impl ChatRefusal {
     }
 }
 
-fn many<T>(
+pub(crate) fn many<T>(
     r: &mut Reader<'_>,
     one: impl Fn(&mut Reader<'_>) -> Result<T, WireError>,
 ) -> Result<Vec<T>, WireError> {
@@ -451,9 +539,27 @@ fn many<T>(
     (0..count).map(|_| one(r)).collect()
 }
 
-fn put_count(body: &mut Vec<u8>, count: usize) -> Result<(), WireError> {
+pub(crate) fn put_count(body: &mut Vec<u8>, count: usize) -> Result<(), WireError> {
     let count = u16::try_from(count).map_err(|_| WireError::Length)?;
     body.extend(count.to_le_bytes());
+    Ok(())
+}
+
+pub(crate) fn read_content(r: &mut Reader<'_>) -> Result<Content, WireError> {
+    by_code(&CONTENTS, r.u8()?)
+}
+
+pub(crate) fn write_content(body: &mut Vec<u8>, content: Content) -> Result<(), WireError> {
+    body.push(code(&CONTENTS, &content)?);
+    Ok(())
+}
+
+pub(crate) fn read_delivery(r: &mut Reader<'_>) -> Result<Delivery, WireError> {
+    by_code(&DELIVERIES, r.u8()?)
+}
+
+pub(crate) fn write_delivery(body: &mut Vec<u8>, delivery: Delivery) -> Result<(), WireError> {
+    body.push(code(&DELIVERIES, &delivery)?);
     Ok(())
 }
 
@@ -461,7 +567,7 @@ impl ChatRow {
     fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
             chat: r.i64()?,
-            kind: by_code(&CHAT_KINDS, r.u8()?)?,
+            kind: ChatKind::read(r)?,
             title: r.string(LINE_MAX)?,
             author: r.string(LINE_MAX)?,
             out: r.bool()?,
@@ -474,12 +580,15 @@ impl ChatRow {
             marked: r.bool()?,
             pinned: r.bool()?,
             archived: r.bool()?,
+            forum: r.bool()?,
+            muted: r.bool()?,
+            draft: r.string(LINE_MAX)?,
         })
     }
 
     fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
         body.extend(self.chat.to_le_bytes());
-        body.push(code(&CHAT_KINDS, &self.kind)?);
+        body.push(self.kind.code());
         put_text(body, &self.title, LINE_MAX)?;
         put_text(body, &self.author, LINE_MAX)?;
         body.extend([self.out, self.read].map(u8::from));
@@ -488,14 +597,22 @@ impl ChatRow {
         put_text(body, &self.text, LINE_MAX)?;
         body.extend(self.date.to_le_bytes());
         body.extend(self.unread.to_le_bytes());
-        body.extend([self.marked, self.pinned, self.archived].map(u8::from));
-        Ok(())
+        let flags = [
+            self.marked,
+            self.pinned,
+            self.archived,
+            self.forum,
+            self.muted,
+        ];
+        body.extend(flags.map(u8::from));
+        put_text(body, &self.draft, LINE_MAX)
     }
 }
 
 impl ChatList {
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
+            view: ChatView::read(r)?,
             first: r.u32()?,
             total: r.u32()?,
             loading: r.bool()?,
@@ -504,6 +621,7 @@ impl ChatList {
     }
 
     pub(crate) fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
+        self.view.write(body);
         body.extend(self.first.to_le_bytes());
         body.extend(self.total.to_le_bytes());
         body.push(self.loading.into());
@@ -513,12 +631,13 @@ impl ChatList {
 }
 
 impl ChatInfo {
-    pub(crate) const MAX: usize = 8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX;
+    pub(crate) const MAX: usize =
+        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 6 + TopicInfo::MAX;
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
             chat: r.i64()?,
-            kind: by_code(&CHAT_KINDS, r.u8()?)?,
+            kind: ChatKind::read(r)?,
             title: r.string(LINE_MAX)?,
             can_write: r.bool()?,
             protected: r.bool()?,
@@ -530,21 +649,38 @@ impl ChatInfo {
             } else {
                 None
             },
+            forum: r.bool()?,
+            topic: if r.bool()? {
+                Some(TopicInfo::read(r)?)
+            } else {
+                None
+            },
+            can_pin: r.bool()?,
+            muted: r.bool()?,
+            can_join: r.bool()?,
+            can_leave: r.bool()?,
         })
     }
 
     pub(crate) fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
         body.extend(self.chat.to_le_bytes());
-        body.push(code(&CHAT_KINDS, &self.kind)?);
+        body.push(self.kind.code());
         put_text(body, &self.title, LINE_MAX)?;
         body.extend([self.can_write, self.protected].map(u8::from));
         body.extend(self.read_out.to_le_bytes());
         body.extend(self.read_in.to_le_bytes());
         body.extend(self.unread.to_le_bytes());
         body.push(self.secret.is_some().into());
-        self.secret
-            .as_ref()
-            .map_or(Ok(()), |secret| secret.write(body))
+        if let Some(secret) = &self.secret {
+            secret.write(body)?;
+        }
+        body.extend([self.forum, self.topic.is_some()].map(u8::from));
+        if let Some(topic) = &self.topic {
+            topic.write(body)?;
+        }
+        let flags = [self.can_pin, self.muted, self.can_join, self.can_leave];
+        body.extend(flags.map(u8::from));
+        Ok(())
     }
 }
 
@@ -626,12 +762,16 @@ impl Message {
             .into_iter()
             .chain(reply.into_iter().flat_map(|r| [&r.author, &r.text]));
         let tiny = self.media.as_ref().map_or(0, |media| media.tiny.len());
-        let base = tiny.saturating_add(88);
+        let origin = self.origin.as_ref().map_or(0, |origin| origin.name.len());
+        let base = marks_len(&self.marks)
+            .saturating_add(tiny)
+            .saturating_add(origin)
+            .saturating_add(108);
         texts.map(String::len).fold(base, usize::saturating_add)
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
-        Ok(Self {
+        let mut message = Self {
             id: r.i64()?,
             was: r.i64()?,
             date: r.i32()?,
@@ -658,7 +798,22 @@ impl Message {
             can_revoke: r.bool()?,
             can_delete: r.bool()?,
             protected: r.bool()?,
-        })
+            topic: r.i32()?,
+            marks: Vec::new(),
+            origin: if r.bool()? {
+                Some(Origin {
+                    name: r.string(LINE_MAX)?,
+                    chat: r.i64()?,
+                })
+            } else {
+                None
+            },
+            pinned: r.bool()?,
+            can_forward: r.bool()?,
+            can_pin: r.bool()?,
+        };
+        message.marks = read_marks(r, &message.text)?;
+        Ok(message)
     }
 
     pub(crate) fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
@@ -684,7 +839,14 @@ impl Message {
         let can = [self.can_edit, self.can_revoke, self.can_delete];
         body.extend(can.map(u8::from));
         body.push(self.protected.into());
-        Ok(())
+        body.extend(self.topic.to_le_bytes());
+        body.push(self.origin.is_some().into());
+        if let Some(origin) = &self.origin {
+            put_text(body, &origin.name, LINE_MAX)?;
+            body.extend(origin.chat.to_le_bytes());
+        }
+        body.extend([self.pinned, self.can_forward, self.can_pin].map(u8::from));
+        put_marks(body, &self.text, &self.marks)
     }
 }
 
@@ -712,6 +874,7 @@ impl History {
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
             chat: r.i64()?,
+            topic: r.i32()?,
             part: by_code(&PARTS, r.u8()?)?,
             start: r.bool()?,
             end: r.bool()?,
@@ -722,6 +885,7 @@ impl History {
 
     pub(crate) fn write(&self, body: &mut Vec<u8>) -> Result<(), WireError> {
         body.extend(self.chat.to_le_bytes());
+        body.extend(self.topic.to_le_bytes());
         body.push(code(&PARTS, &self.part)?);
         body.extend([self.start, self.end].map(u8::from));
         body.extend(self.at.to_le_bytes());
@@ -750,18 +914,23 @@ pub(crate) mod samples {
             marked: true,
             pinned: false,
             archived: true,
+            forum: false,
+            muted: true,
+            draft: "недописане".into(),
         }
     }
 
     pub(crate) fn lists() -> Vec<ChatList> {
         let rows = CHAT_KINDS.map(row).into();
         let empty = ChatList {
+            view: ChatView::Folder(-2),
             first: 0,
             total: 0,
             loading: true,
             rows: Vec::new(),
         };
         let list = ChatList {
+            view: ChatView::Archive,
             first: 100,
             total: 105,
             loading: false,
@@ -781,6 +950,12 @@ pub(crate) mod samples {
             read_in: 12,
             unread: 13,
             secret: None,
+            forum: true,
+            topic: Some(crate::talk::samples::topic()),
+            can_pin: false,
+            muted: true,
+            can_join: false,
+            can_leave: true,
         }
     }
 
@@ -832,6 +1007,15 @@ pub(crate) mod samples {
             can_revoke: false,
             can_delete: true,
             protected: false,
+            topic: 77,
+            marks: vec![Mark::plain(crate::marks::MarkKind::Bold, 1, 4)],
+            origin: (content == Content::Text).then(|| Origin {
+                name: "Звідки".into(),
+                chat: -9,
+            }),
+            pinned: true,
+            can_forward: false,
+            can_pin: true,
         }
     }
 
@@ -849,6 +1033,7 @@ pub(crate) mod samples {
     pub(crate) fn histories() -> Vec<History> {
         let one = |part| History {
             chat: 42,
+            topic: 43,
             part,
             start: true,
             end: false,

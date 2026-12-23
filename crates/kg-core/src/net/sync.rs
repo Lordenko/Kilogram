@@ -16,14 +16,23 @@ use grammers_mtsender::RpcError;
 use grammers_session::types::{ChannelState as Channel, PeerId, PeerKind, UpdatesState};
 use grammers_session::updates::{MessageBoxes, PrematureEndReason, UpdatesLike};
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
-use kg_ipc::{ChatRefusal, Content};
+use kg_ipc::{ChatRefusal, Content, TypingAct};
 use kg_store::chats::{
-    Change, ChannelState, Load, Outgoing, Snapshot, SyncState, peer_flags, secret_id,
+    Change, ChannelState, Load, Outgoing, Room, Snapshot, SyncState, peer_flags, secret_id,
 };
 
+use self::search::Searching;
+pub(crate) use self::search::{Found, Search, SearchWork};
+pub(super) use self::talk::TalkAsk;
+pub(crate) use self::talk::{Notice, TalkWork, TopicEdit};
+use self::talk::{Talk, reply_to};
 use super::files::Uploaded;
+use super::marks;
 use super::parse::{self, bare};
 use super::secret::{self, SecretWork};
+
+mod search;
+mod talk;
 
 /// Чатів на сторінку списку.
 const DIALOGS: i32 = 100;
@@ -72,6 +81,7 @@ pub(crate) enum Work {
         chat: i64,
         id: i32,
         text: String,
+        marks: Vec<u8>,
     },
     Delete {
         chat: i64,
@@ -79,24 +89,26 @@ pub(crate) enum Work {
         for_all: bool,
     },
     Read {
-        chat: i64,
+        room: Room,
         upto: i32,
     },
     /// Зняти позначку «непрочитано», яку ставлять руками.
     Unmark(i64),
-    Typing(i64),
+    Typing(Room),
     Page(Page),
     /// Перепитати про чати.
     Peek(Vec<i64>),
     /// Чи людина тут.
     Presence(bool),
     Secret(SecretWork),
+    /// Теми, папки, закріплене й чернетки.
+    Talk(TalkWork),
 }
 
 /// Яку частину історії забрати.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Page {
-    pub(crate) chat: i64,
+    pub(crate) room: Room,
     /// Повідомлення, від якого рахувати; 0 — кінець чату.
     pub(crate) from: i32,
     pub(crate) side: Side,
@@ -115,7 +127,7 @@ impl Page {
     fn replaces(&self, old: &Self) -> bool {
         let newer = |page: &Self| matches!(page.side, Side::Newer);
         let opens = matches!(self.side, Side::Around) || self.from == 0;
-        opens || self.chat != old.chat || newer(self) == newer(old)
+        opens || self.room != old.room || newer(self) == newer(old)
     }
 }
 
@@ -126,7 +138,7 @@ pub(crate) struct Batch {
 }
 
 /// Що сказати людині.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Told {
     Refused {
         chat: i64,
@@ -138,13 +150,27 @@ pub(crate) enum Told {
     /// Сервер уже забув файл цього повідомлення: вивантажити ще раз.
     Again(i64),
     /// Групи для нового ключа не буде: ні почати, ні прийняти секретного чату.
-    NoGroup { why: ChatRefusal, wait: u32 },
+    NoGroup {
+        why: ChatRefusal,
+        wait: u32,
+    },
     /// Сторінки не буде.
     NoPage {
         page: Page,
         why: ChatRefusal,
         wait: u32,
     },
+    /// Співрозмовник щось робить.
+    Typing {
+        room: Room,
+        who: i64,
+        act: TypingAct,
+    },
+    Notice(Notice),
+    /// Знайдене.
+    Found(Box<Found>),
+    /// Прийшов список контактів.
+    Contacts,
 }
 
 /// Що саме спитано. За цим розбирається відповідь.
@@ -157,6 +183,7 @@ pub(super) enum Ask {
     Pins { archived: bool },
     Dialogs,
     Work(u32),
+    Talk(TalkAsk),
 }
 
 /// Види запитів: `FLOOD_WAIT` стосується одного, а не всіх.
@@ -175,10 +202,13 @@ pub(super) enum Kind {
     SecretNew,
     /// Решта про них: «прочитано», «отримано», «чату немає».
     SecretRest,
+    /// Теми, закріплене й папки, які вантажимо самі.
+    Topics,
+    Search,
     Other,
 }
 
-const KINDS: [Kind; 11] = [
+const KINDS: [Kind; 13] = [
     Kind::State,
     Kind::Difference,
     Kind::Channel,
@@ -189,6 +219,8 @@ const KINDS: [Kind; 11] = [
     Kind::Secret,
     Kind::SecretNew,
     Kind::SecretRest,
+    Kind::Topics,
+    Kind::Search,
     Kind::Other,
 ];
 
@@ -211,6 +243,7 @@ impl Work {
                 }
                 _ => Kind::SecretRest,
             },
+            Self::Talk(work) => work.kind(),
             _ => Kind::Other,
         }
     }
@@ -223,6 +256,7 @@ impl Work {
             Self::Send(_) | Self::Read { .. } | Self::Opened(_) => true,
             // Решта вже в базі, і людина свого дочекалась.
             Self::Secret(work) => !matches!(work, SecretWork::Group(_)),
+            Self::Talk(work) => work.lasts(),
             _ => false,
         }
     }
@@ -287,6 +321,8 @@ pub(super) struct Sync {
     /// Одне невідоме ім'я псує всю відповідь: тоді питаємо по одному.
     peek_one: bool,
     pins: BTreeSet<bool>,
+    talk: Talk,
+    searching: Searching,
     paused: Pauses,
     /// Скільки разів поспіль сервер не дав різниці каналу, що чекає першим.
     stumbles: u8,
@@ -332,6 +368,8 @@ impl Sync {
             peeks: BTreeSet::new(),
             peek_one: false,
             pins: BTreeSet::new(),
+            talk: Talk::new(),
+            searching: Searching::default(),
             paused: Pauses::new(),
             stumbles: 0,
             written: known,
@@ -344,8 +382,14 @@ impl Sync {
         for out in snapshot.outbox {
             sync.push(Work::Send(out));
         }
-        for (chat, upto) in snapshot.reads {
-            sync.push(Work::Read { chat, upto });
+        sync.talk.refresh();
+        let reads = snapshot.reads.into_iter();
+        let reads = reads.map(|(chat, upto)| (chat.into(), upto));
+        for (room, upto) in reads.chain(snapshot.topic_reads) {
+            sync.push(Work::Read { room, upto });
+        }
+        for draft in snapshot.drafts {
+            sync.push(Work::Talk(TalkWork::Draft(draft)));
         }
         for id in snapshot.opened {
             sync.push(Work::Opened(id));
@@ -440,6 +484,7 @@ impl Sync {
             }
             Work::Send(new) => {
                 if self.sending(new.random).is_none() {
+                    self.sent_draft(new);
                     self.push(work);
                 }
                 return;
@@ -459,9 +504,9 @@ impl Sync {
                 }
                 return;
             }
-            Work::Read { chat, .. } => self
+            Work::Read { room, .. } => self
                 .works
-                .retain(|q| !matches!(&q.work, Work::Read { chat: old, .. } if old == chat)),
+                .retain(|q| !matches!(&q.work, Work::Read { room: old, .. } if old == room)),
             Work::Unmark(chat) => self
                 .works
                 .retain(|q| !matches!(&q.work, Work::Unmark(old) if old == chat)),
@@ -486,6 +531,11 @@ impl Sync {
                 }
                 // Скільки їх, обмежує база.
                 return self.push(work);
+            }
+            Work::Talk(new) => {
+                if self.add_talk(new) {
+                    return;
+                }
             }
             Work::Edit { .. } | Work::Delete { .. } | Work::Opened(_) => {}
         }
@@ -512,6 +562,7 @@ impl Sync {
         for q in dropped {
             self.refuse(&q.work, ChatRefusal::Offline, 0);
         }
+        self.search_offline();
     }
 
     /// З'єднання обірвалось, поки сервер думав над цим. Спитаємо знову, але не вічно: відповідь,
@@ -584,15 +635,31 @@ impl Sync {
         if let Some(found) = self.next_work() {
             return Some(found);
         }
+        // Людина чекає на це просто зараз.
+        if !self.is_paused(Kind::Search)
+            && let Some((ask, body)) = self.next_search()
+        {
+            return Some((Ask::Talk(ask), body));
+        }
         if !self.is_paused(Kind::Channel)
             && let Some(found) = self.next_channel()
+        {
+            return Some(found);
+        }
+        if !self.is_paused(Kind::Dialogs)
+            && let Some(found) = self.next_peek()
+        {
+            return Some(found);
+        }
+        if !self.is_paused(Kind::Topics)
+            && let Some(found) = self.next_talk()
         {
             return Some(found);
         }
         if self.is_paused(Kind::Dialogs) {
             return None;
         }
-        self.next_peek().or_else(|| self.next_dialogs())
+        self.next_dialogs()
     }
 
     fn next_work(&mut self) -> Option<(Ask, Vec<u8>)> {
@@ -619,7 +686,11 @@ impl Sync {
                 self.works.remove(index);
                 continue;
             }
-            if let Some(body) = self.request(&work, file) {
+            if matches!(&work, Work::Send(out) if out.forward.is_some()) {
+                if let Some(found) = self.forward(index) {
+                    return Some(found);
+                }
+            } else if let Some(body) = self.request(&work, file) {
                 return Some((Ask::Work(number), body));
             }
             self.works.remove(index);
@@ -725,7 +796,9 @@ impl Sync {
             Work::Send(Outgoing {
                 random,
                 chat,
+                topic,
                 text,
+                marks,
                 reply,
                 load: Some(load),
                 ..
@@ -738,12 +811,12 @@ impl Sync {
                 invert_media: false,
                 allow_paid_floodskip: false,
                 peer: self.input(*chat)?,
-                reply_to: reply_to(*reply),
+                reply_to: reply_to(*topic, *reply),
                 media: media(load, file?),
                 message: text.clone(),
                 random_id: *random,
                 reply_markup: None,
-                entities: None,
+                entities: marks::said(text, marks, |user| self.user(user)),
                 schedule_date: None,
                 schedule_repeat_period: None,
                 send_as: None,
@@ -763,11 +836,11 @@ impl Sync {
                 invert_media: false,
                 allow_paid_floodskip: false,
                 peer: self.input(out.chat)?,
-                reply_to: reply_to(out.reply),
+                reply_to: reply_to(out.topic, out.reply),
                 message: out.text.clone(),
                 random_id: out.random,
                 reply_markup: None,
-                entities: None,
+                entities: marks::said(&out.text, &out.marks, |user| self.user(user)),
                 schedule_date: None,
                 schedule_repeat_period: None,
                 send_as: None,
@@ -778,7 +851,12 @@ impl Sync {
                 rich_message: None,
             }
             .to_bytes(),
-            Work::Edit { chat, id, text } => functions::messages::EditMessage {
+            Work::Edit {
+                chat,
+                id,
+                text,
+                marks,
+            } => functions::messages::EditMessage {
                 no_webpage: false,
                 invert_media: false,
                 peer: self.input(*chat)?,
@@ -786,7 +864,7 @@ impl Sync {
                 message: Some(text.clone()),
                 media: None,
                 reply_markup: None,
-                entities: None,
+                entities: marks::said(text, marks, |user| self.user(user)),
                 schedule_date: None,
                 schedule_repeat_period: None,
                 quick_reply_shortcut_id: None,
@@ -804,14 +882,20 @@ impl Sync {
                 }
                 .to_bytes(),
             },
-            Work::Read { chat, upto } => match self.input_channel(*chat) {
+            Work::Read { room, upto } if room.topic != 0 => functions::messages::ReadDiscussion {
+                peer: self.input(room.chat)?,
+                msg_id: room.topic,
+                read_max_id: *upto,
+            }
+            .to_bytes(),
+            Work::Read { room, upto } => match self.input_channel(room.chat) {
                 Some(channel) => functions::channels::ReadHistory {
                     channel,
                     max_id: *upto,
                 }
                 .to_bytes(),
                 None => functions::messages::ReadHistory {
-                    peer: self.input(*chat)?,
+                    peer: self.input(room.chat)?,
                     max_id: *upto,
                 }
                 .to_bytes(),
@@ -825,35 +909,57 @@ impl Sync {
                 .into(),
             }
             .to_bytes(),
-            Work::Typing(chat) if secret_id(*chat).is_some() => {
+            Work::Typing(room) if secret_id(room.chat).is_some() => {
                 functions::messages::SetEncryptedTyping {
-                    peer: secret::input(*chat, *self.hashes.get(chat)?)?,
+                    peer: secret::input(room.chat, *self.hashes.get(&room.chat)?)?,
                     typing: true,
                 }
                 .to_bytes()
             }
             Work::Secret(work) => return work.request(|chat| self.hashes.get(&chat).copied()),
-            Work::Typing(chat) => functions::messages::SetTyping {
-                peer: self.input(*chat)?,
-                top_msg_id: None,
+            Work::Talk(work) => return self.talk_request(work),
+            Work::Typing(room) => functions::messages::SetTyping {
+                peer: self.input(room.chat)?,
+                top_msg_id: (room.topic != 0).then_some(room.topic),
                 action: enums::SendMessageAction::SendMessageTypingAction,
             }
             .to_bytes(),
-            Work::Page(page) => functions::messages::GetHistory {
-                peer: self.input(page.chat)?,
-                offset_id: page.from,
-                offset_date: 0,
-                add_offset: match page.side {
+            Work::Page(page) => {
+                let peer = self.input(page.room.chat)?;
+                let (offset_id, offset_date) = (page.from, 0);
+                let add_offset = match page.side {
                     Side::Older => 0,
                     Side::Newer => HISTORY.saturating_neg(),
                     Side::Around => (HISTORY >> 1).saturating_neg(),
-                },
-                limit: HISTORY,
-                max_id: 0,
-                min_id: 0,
-                hash: 0,
+                };
+                let (limit, max_id, min_id, hash) = (HISTORY, 0, 0, 0);
+                if page.room.topic == 0 {
+                    functions::messages::GetHistory {
+                        peer,
+                        offset_id,
+                        offset_date,
+                        add_offset,
+                        limit,
+                        max_id,
+                        min_id,
+                        hash,
+                    }
+                    .to_bytes()
+                } else {
+                    functions::messages::GetReplies {
+                        peer,
+                        msg_id: page.room.topic,
+                        offset_id,
+                        offset_date,
+                        add_offset,
+                        limit,
+                        max_id,
+                        min_id,
+                        hash,
+                    }
+                    .to_bytes()
+                }
             }
-            .to_bytes(),
             Work::Presence(here) => functions::account::UpdateStatus { offline: !here }.to_bytes(),
             Work::Opened(id) => {
                 functions::messages::ReadMessageContents { id: vec![*id] }.to_bytes()
@@ -890,6 +996,7 @@ impl Sync {
                 Err(e) => self.trouble(Kind::Dialogs, e.as_ref()),
             },
             Ask::Dialogs => self.listed(read(answer)),
+            Ask::Talk(ask) => self.talked(ask, answer),
             Ask::Work(number) => {
                 let place = self.works.iter().position(|q| q.number == number);
                 // Прибрана, поки летіла: про надіслане скаже саме повідомлення.
@@ -1069,7 +1176,7 @@ impl Sync {
             .map(|m| ((m.chat, m.id), m))
             .collect();
         let (mut order, mut last) = (Vec::new(), None);
-        for (dialog, pts) in dialogs.iter().filter_map(parse::dialog) {
+        for (dialog, pts, draft) in dialogs.iter().filter_map(parse::dialog) {
             if let (Some(pts), Some(id)) = (pts, bare(dialog.chat)) {
                 self.channel_is_at(id, pts);
             }
@@ -1084,6 +1191,7 @@ impl Sync {
             }
             order.push(dialog.chat);
             self.changes.push(Change::Dialog(dialog));
+            self.changes.push(Change::Draft(draft));
         }
         (order, last)
     }
@@ -1185,7 +1293,10 @@ impl Sync {
                     self.peeks
                         .extend(chat.filter(|chat| !self.hidden.contains(chat)));
                 }
+                other if self.overhear(other) => {}
                 other => {
+                    self.changes
+                        .extend(parse::edited_topic(other).map(Change::TopicStale));
                     let change = parse::update(other, self.me);
                     // Запізніле з каналу, з якого ми вийшли, повернуло б його в список.
                     let change = change
@@ -1211,10 +1322,15 @@ impl Sync {
             self.hashes.insert(chat, hash);
             if !hidden {
                 self.hidden.remove(&chat);
-            } else if self.hidden.insert(chat) {
+            } else if self.hidden.insert(chat) && self.was_in(chat) {
                 self.leave(chat);
             }
         }
+    }
+
+    /// Чи був чат у списку. Канал, який лише подивились із пошуку, — ні: виходити з нього нема чого.
+    fn was_in(&self, chat: i64) -> bool {
+        bare(chat).is_none_or(|id| self.channels.contains_key(&id))
     }
 
     /// Чату в списку більше немає.
@@ -1223,6 +1339,7 @@ impl Sync {
         // Ненадіслане в покинутий чат уже не дійде.
         self.works
             .retain(|q| !matches!(&q.work, Work::Send(out) if out.chat == chat));
+        self.leave_talk(chat);
         self.changes.push(Change::Left(chat));
     }
 
@@ -1259,6 +1376,12 @@ impl Sync {
                     self.hashes.extend(secret::hash(&chat));
                 }
                 self.changes.extend(done);
+                return;
+            }
+            (Work::Talk(work), Ok(body)) => {
+                if self.talk_done(work, &body) {
+                    self.requeue(queued);
+                }
                 return;
             }
             (_, Ok(_)) => return self.done(&queued.work),
@@ -1324,7 +1447,13 @@ impl Sync {
 
     fn done(&mut self, work: &Work) {
         match *work {
-            Work::Read { chat, upto } => self.changes.push(Change::ReadTold { chat, upto }),
+            Work::Read { room, upto } => self.changes.push(match room.topic {
+                0 => Change::ReadTold {
+                    chat: room.chat,
+                    upto,
+                },
+                _ => Change::TopicReadTold { room, upto },
+            }),
             Work::Opened(id) => self.changes.push(Change::OpenedTold(id)),
             Work::Unmark(chat) => self.changes.push(Change::Marked { chat, on: false }),
             Work::Delete { chat, id, .. } => self.changes.push(Change::Deleted {
@@ -1339,6 +1468,9 @@ impl Sync {
         if let Work::Send(out) = work {
             let random = out.random;
             self.changes.push(Change::SendFailed { random });
+        }
+        if let Work::Talk(work) = work {
+            self.talk_failed(work);
         }
         self.refuse(work, why, 0);
     }
@@ -1358,6 +1490,10 @@ impl Sync {
             Work::Send(out) => (out.chat, 0),
             Work::Edit { chat, id, .. } => (*chat, (*id).into()),
             Work::Delete { chat, .. } => (*chat, 0),
+            Work::Talk(work) => match work.blames() {
+                Some(chat) => (chat, 0),
+                None => return,
+            },
             // Цього людина не просила прямо, тож і не чекає.
             _ => return,
         };
@@ -1369,9 +1505,14 @@ impl Sync {
         });
     }
 
-    fn page(&mut self, page: Page, history: enums::messages::Messages) {
+    /// Повідомлення відповіді й чи більше немає; людей і чати з неї вже записано. `None` — сервер
+    /// каже, що нічого не змінилось, хоч ми такого й не питали.
+    fn unpacked(
+        &mut self,
+        found: enums::messages::Messages,
+    ) -> Option<(Vec<enums::Message>, bool)> {
         use enums::messages::Messages;
-        let (messages, users, chats, whole) = match history {
+        let (messages, users, chats, whole) = match found {
             Messages::Messages(m) => (m.messages, m.users, m.chats, true),
             Messages::Slice(m) => {
                 let whole = holds_all(m.count, &m.messages);
@@ -1381,12 +1522,17 @@ impl Sync {
                 let whole = holds_all(m.count, &m.messages);
                 (m.messages, m.users, m.chats, whole)
             }
-            Messages::NotModified(_) => {
-                return self.refuse(&Work::Page(page), ChatRefusal::Failed, 0);
-            }
+            Messages::NotModified(_) => return None,
         };
         self.peers(&users, &chats);
-        let Page { chat, from, side } = page;
+        Some((messages, whole))
+    }
+
+    fn page(&mut self, page: Page, history: enums::messages::Messages) {
+        let Some((messages, whole)) = self.unpacked(history) else {
+            return self.refuse(&Work::Page(page), ChatRefusal::Failed, 0);
+        };
+        let Page { room, from, side } = page;
         // Порожні теж рахуються: вони кажуть, доки сервер переглянув.
         let ids = messages.iter().map(enums::Message::id).filter(|id| *id > 0);
         let (lowest, highest) = ids.fold((None, None), |(low, high), id| {
@@ -1411,11 +1557,15 @@ impl Sync {
         };
         if side == Side::Newer && highest.is_none_or(|id| id <= from) {
             // Новіших немає, а ми їх чекали: останнє повідомлення тут уже не те.
-            self.peeks.insert(chat);
+            if room.topic == 0 {
+                self.peeks.insert(room.chat);
+            } else {
+                self.talk.peek(room);
+            }
         }
         let messages = messages.iter().filter_map(|m| parse::message(m, self.me));
         self.changes.push(Change::Page {
-            chat,
+            room,
             lo,
             next,
             messages: messages.collect(),
@@ -1471,25 +1621,6 @@ fn read<T: Deserializable>(answer: Result<Vec<u8>, RpcError>) -> Answer<T> {
 
 fn holds_all(count: i32, messages: &[enums::Message]) -> bool {
     usize::try_from(count).is_ok_and(|count| count <= messages.len())
-}
-
-/// Скільки сервер просить зачекати.
-fn reply_to(id: i32) -> Option<enums::InputReplyTo> {
-    (id != 0).then(|| {
-        types::InputReplyToMessage {
-            reply_to_msg_id: id,
-            top_msg_id: None,
-            reply_to_peer_id: None,
-            quote_text: None,
-            quote_entities: None,
-            quote_offset: None,
-            monoforum_peer_id: None,
-            todo_item_id: None,
-            poll_option: None,
-            quote_rich: None,
-        }
-        .into()
-    })
 }
 
 /// Вивантажений файл як вміст повідомлення.
@@ -1558,6 +1689,7 @@ fn mime(name: &str) -> &'static str {
     }
 }
 
+/// Скільки сервер просить зачекати.
 fn wait(error: &RpcError) -> Option<Duration> {
     let asks = error.name.contains("FLOOD") || error.name.contains("SLOWMODE_WAIT");
     let seconds = error.value.filter(|_| asks)?;
@@ -1577,7 +1709,7 @@ pub(super) fn refusal(error: &RpcError) -> ChatRefusal {
     let name = error.name.as_str();
     if name == "MESSAGE_TOO_LONG" {
         ChatRefusal::TooLong
-    } else if name == "PEER_FLOOD" {
+    } else if name == "PEER_FLOOD" || name.ends_with("TOO_MUCH") {
         ChatRefusal::TooMany
     } else if GONE.contains(&name) {
         ChatRefusal::Gone

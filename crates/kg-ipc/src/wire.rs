@@ -98,7 +98,7 @@ impl<'a> Reader<'a> {
         self.part(limit).map(<[u8]>::to_vec)
     }
 
-    fn part(&mut self, limit: usize) -> Result<&'a [u8], WireError> {
+    pub(crate) fn part(&mut self, limit: usize) -> Result<&'a [u8], WireError> {
         let len = usize::from(self.u16()?);
         let (part, rest) = self.0.split_at_checked(len).ok_or(WireError::Length)?;
         if len > limit {

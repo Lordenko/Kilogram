@@ -9,9 +9,12 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
+#[path = "ui_stub/talk.rs"]
+mod talk;
+
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message, Once,
-    Receiver, Status, Step, ToCore, ToUi,
+    BUILD, CallAsk, CallNews, ChatView, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message,
+    Once, Receiver, Status, Step, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
@@ -114,7 +117,12 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             "crash" => return Err(io::ErrorKind::Other.into()),
             _ => match call_command(command, rest) {
                 Some(message) => message,
-                None => continue,
+                None => {
+                    if let Some(frame) = talk::command(command, rest)? {
+                        core.write_all(&frame)?;
+                    }
+                    continue;
+                }
             },
         };
         core.write_all(&message.frame().map_err(io::Error::other)?)?;
@@ -254,6 +262,7 @@ fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
     let id = second.parse().unwrap_or(0);
     match command {
         "chats" => ToCore::Chats {
+            view: ChatView::All,
             first: first.parse().unwrap_or(0),
             count: second.parse().unwrap_or(50),
         },
@@ -265,10 +274,17 @@ fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
         },
         "send" => ToCore::Send {
             chat,
+            topic: 0,
             reply: id,
+            marks: &[],
             text,
         },
-        "edit" => ToCore::Edit { chat, id, text },
+        "edit" => ToCore::Edit {
+            chat,
+            id,
+            marks: &[],
+            text,
+        },
         "delete" | "revoke" => ToCore::Delete {
             chat,
             id,
@@ -289,6 +305,7 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
         if m.once != Once::No {
             writeln!(told, "stage {id} {:?} {}", m.once, m.detail)?;
         }
+        talk::tell_more(told, m)?;
     }
     Ok(())
 }
@@ -344,14 +361,21 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
                 if let Some(secret) = info.secret {
                     writeln!(told, "secret {chat} {:?}", secret.stage)?;
                 }
+                if let Some(topic) = info.topic {
+                    writeln!(told, "opened-topic {chat} {} {}", topic.topic, topic.title)?;
+                }
+                if info.can_join {
+                    writeln!(told, "can-join {chat}")?;
+                }
             }
+            ToUi::Talk(news) => talk::tell(told, &news)?,
             ToUi::History(history) => {
                 tell_messages(&mut *told, &history.messages)?;
                 let (part, start, end) = (history.part, history.start, history.end);
                 let count = history.messages.len();
                 writeln!(told, "history {part:?} {start} {end} {count}")?;
             }
-            ToUi::Messages { chat, messages } => {
+            ToUi::Messages { chat, messages, .. } => {
                 tell_messages(&mut *told, &messages)?;
                 writeln!(told, "messages {chat} {}", messages.len())?;
             }

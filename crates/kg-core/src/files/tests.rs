@@ -53,7 +53,7 @@ fn slice(bytes: &[u8], from: u64, len: usize) -> Vec<u8> {
 
 impl Bench {
     fn ask(&mut self, ask: FileAsk<'_>) -> Vec<String> {
-        self.files.ask(ask);
+        self.files.ask(ask, 0);
         self.run()
     }
 
@@ -248,8 +248,11 @@ fn out(random: i64, num: i64, media: Option<i64>, size: usize) -> Outgoing {
         num,
         random,
         chat: CHAT,
+        topic: 0,
         text: String::new(),
+        marks: Vec::new(),
         reply: 0,
+        forward: None,
         load: Some(Load {
             content: Content::File.code(),
             name: "вибране".into(),
@@ -309,7 +312,7 @@ fn a_slow_window_gets_one_piece_at_a_time() {
     bench.busy = true;
     for id in 0..=LOOKS_MAX as i64 + 1 {
         bench.shelf.insert(id, (true, false, false, Some(5)));
-        bench.files.ask(show(id));
+        bench.files.ask(show(id), 0);
     }
     assert_eq!(bench.files.looks.len(), LOOKS_MAX);
     let refused = "no picture Message Busy".to_owned();
@@ -559,7 +562,7 @@ fn lies_about_the_length_are_noticed() {
         ..Bench::default()
     };
     bench.shelf.insert(5, (true, false, false, None));
-    bench.files.ask(show(5));
+    bench.files.ask(show(5), 0);
     bench.files.turn(true);
     // Знайшли на повний шматок, а сервер віддав половину.
     let mut half = false;
@@ -584,7 +587,7 @@ fn nothing_survives_a_lock() {
     bench.shelf.insert(5, (true, false, false, None));
     bench.server = bytes(10);
     bench.ask(show(5));
-    bench.files.ask(FileAsk::PhotoPart(&bytes(10)));
+    bench.files.ask(FileAsk::PhotoPart(&bytes(10)), 0);
     bench.files.send(&out(1, 1, None, 10), Some(bytes(10)));
     bench.run();
     let last = bench.files.last;

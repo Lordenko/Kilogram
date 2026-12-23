@@ -4,22 +4,33 @@
 //! UI бачить вікно списку й частину одного відкритого чату без пропусків. Дійшли до діри — ядро
 //! питає сервер, а відповідь приходить UI, коли сторінка лягла в базу. Чекаємо по одній сторінці в
 //! кожен бік: наступна в той самий бік заступає попередню.
+//!
+//! Розмова — чат або одна його тема ([`Room`]): у групі з темами історія, межі прочитаного й
+//! закріплене в кожної теми свої, і цілою таку групу не показуємо.
 
 use kg_crypto::OsEntropy;
 use kg_ipc::{
-    CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery,
-    FileTrouble, History, Media, Message, Once, Part, Reply, ToUi,
+    CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, ChatView, Content, Delivery,
+    FileTrouble, History, Mark, Media, Message, Once, Origin, Part, Reply, ToUi, cover, pack,
+    unpack,
 };
 use kg_secmem::Arena;
 use kg_store::chats::{
-    self, Attached, Change, Chats, Header, Load, Outgoing, Shown, Stretch, Touched, Unread,
+    self, Attached, Change, Chats, Header, Load, Outgoing, Room, Shown, Stretch, Touched, Unread,
     message_flags, peer_flags,
 };
 use kg_store::{MediaId, StoreError};
 
+use self::search::Seeking;
+use self::talk::{Watching, place, room_of};
 use crate::files::Letter;
 use crate::net::{LAYER, Page, Remote, SecretWork, Side, Told, Work, channel_number, line};
 use crate::secret::{self, Outcome, Whisper, Wish, is_secret};
+
+mod search;
+mod talk;
+
+pub(crate) use self::talk::Talking;
 
 /// Скільки тексту везе один кадр: менше за найбільший кадр IPC, і UI встигає показати.
 const FRAME: usize = 512 * 1024;
@@ -40,11 +51,12 @@ const EDITABLE: i64 = 48 * 60 * 60;
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Ask {
     List {
+        view: ChatView,
         first: u32,
         count: u16,
     },
     Open {
-        chat: i64,
+        room: Room,
         at: i64,
     },
     Close,
@@ -54,14 +66,16 @@ pub(crate) enum Ask {
         newer: bool,
     },
     Send {
-        chat: i64,
+        room: Room,
         reply: i64,
         text: String,
+        marks: Vec<u8>,
     },
     Edit {
         chat: i64,
         id: i64,
         text: String,
+        marks: Vec<u8>,
     },
     Delete {
         chat: i64,
@@ -98,6 +112,8 @@ pub(crate) enum Ask {
         chat: i64,
         seconds: u32,
     },
+    /// Теми, папки, закріплене, пересилання й чернетки.
+    Talk(Talking),
 }
 
 /// Файл, що надсилається.
@@ -115,9 +131,9 @@ impl Ask {
         match self {
             Self::List { .. } | Self::Close | Self::Opened { .. } => None,
             Self::Post { letter, .. } => Some(letter.chat),
-            Self::Open { chat, .. }
-            | Self::Page { chat, .. }
-            | Self::Send { chat, .. }
+            Self::Open { room, .. } | Self::Send { room, .. } => Some(room.chat),
+            Self::Talk(talking) => Some(talking.chat()),
+            Self::Page { chat, .. }
             | Self::Edit { chat, .. }
             | Self::Delete { chat, .. }
             | Self::Retry { chat, .. }
@@ -208,7 +224,7 @@ impl Answer {
 
 /// Коли й чим позначати нове: час і випадкове число.
 #[derive(Clone, Copy)]
-pub(crate) struct Mark {
+pub(crate) struct Stamp {
     pub(crate) now: i32,
     pub(crate) random: i64,
 }
@@ -221,7 +237,9 @@ enum Asked {
 
 /// Відкритий чат.
 struct Open {
-    chat: i64,
+    room: Room,
+    /// Чи відома тема: щойно відкрита може бути новою, а відома й зникла — її видалили.
+    named: bool,
     /// Найстаріше й найновіше з показаних. Старіші UI отримує лише частинами історії, а новіші —
     /// підряд за останнім.
     first: i64,
@@ -249,9 +267,9 @@ struct Wait {
 
 impl Wait {
     /// Чи це та сторінка: від попередньої спроби могла прийти інша.
-    const fn is(&self, chat: i64, lo: i32, next: i32) -> bool {
+    fn is(&self, room: Room, lo: i32, next: i32) -> bool {
         let from = self.page.from;
-        self.page.chat == chat && (from == 0 || (lo <= from && next >= from))
+        self.page.room == room && (from == 0 || (lo <= from && next >= from))
     }
 }
 
@@ -259,16 +277,20 @@ impl Wait {
 pub(crate) struct Book {
     open: Option<Open>,
     whisper: Whisper,
+    watching: Watching,
+    seeking: Seeking,
     /// Кому відмовити, коли базі знову вдасться записати.
     stumbled: Vec<ToUi>,
 }
 
 impl Book {
     /// `arena` — ключам секретного чату, поки над ним працюють.
-    pub(crate) const fn new(arena: Arena) -> Self {
+    pub(crate) fn new(arena: Arena) -> Self {
         Self {
             open: None,
             whisper: Whisper::new(arena),
+            watching: Watching::default(),
+            seeking: Seeking::default(),
             stumbled: Vec::new(),
         }
     }
@@ -277,23 +299,31 @@ impl Book {
         &mut self,
         db: &mut Chats<'_>,
         ask: Ask,
-        mark: Mark,
+        stamp: Stamp,
     ) -> Result<Answer, StoreError> {
-        let ask = match self.wish(db, ask, mark)? {
+        let ask = match self.wish(db, ask, stamp)? {
             Ok(ask) => ask,
-            Err(Asked::Wish(wish)) => return self.grant(db, wish, mark.now),
+            Err(Asked::Wish(wish)) => return self.grant(db, wish, stamp.now),
             Err(Asked::Refused(chat, why)) => return Ok(Answer::refuse(chat, why)),
         };
         match ask {
-            Ask::List { first, count } => list(db, first, count),
-            Ask::Open { chat, at } => self.open(db, chat, at, mark.now),
+            Ask::List { view, first, count } => self.list(db, view, (first, count), stamp.now),
+            Ask::Open { room, at } => {
+                let met = self.meet(db, room.chat)?;
+                let mut answer = self.open(db, room, at, stamp.now)?;
+                if let Some(touched) = met {
+                    let more = self.show(db, touched, stamp.now)?;
+                    answer.works.extend(more.works);
+                }
+                Ok(answer)
+            }
             Ask::Close => {
                 self.open = None;
                 Ok(Answer::default())
             }
             Ask::Page { chat, from, newer } => {
                 // Запізніле: чат уже закрито.
-                let Some(open) = self.open.as_ref().filter(|open| open.chat == chat) else {
+                let Some(open) = self.open.as_ref().filter(|open| open.room.chat == chat) else {
                     return Ok(Answer::default());
                 };
                 // Або відкривається наново, і вікно UI вже не те, від якого він просить.
@@ -303,43 +333,79 @@ impl Book {
                 let part = if newer { Part::Newer } else { Part::Older };
                 // Ненадіслані — від'ємні: новіших за них немає, а старіші — весь чат.
                 let from = i32::try_from(from).unwrap_or(0).max(0);
-                self.part(db, chat, part, from, false, mark.now)
+                self.part(db, open.room, part, from, false, stamp.now)
             }
-            Ask::Send { chat, reply, text } => match clean(&text, TEXT_MAX) {
-                Ok(text) if text.is_empty() => Ok(Answer::refuse(chat, ChatRefusal::Failed)),
-                Ok(text) => self.send(db, (chat, reply), text, None, mark),
-                Err(why) => Ok(Answer::refuse(chat, why)),
+            Ask::Send {
+                room,
+                reply,
+                text,
+                marks,
+            } => match clean(&text, &marks, TEXT_MAX) {
+                Ok((text, _)) if text.is_empty() => {
+                    Ok(Answer::refuse(room.chat, ChatRefusal::Failed))
+                }
+                Ok((text, marks)) => {
+                    let out = Outgoing {
+                        num: 0,
+                        random: stamp.random,
+                        chat: room.chat,
+                        topic: room.topic,
+                        text,
+                        marks,
+                        reply: i32::try_from(reply).unwrap_or(0).max(0),
+                        load: None,
+                        forward: None,
+                    };
+                    self.send(db, out, stamp.now)
+                }
+                Err(why) => Ok(Answer::refuse(room.chat, why)),
             },
-            Ask::Post { letter, cargo } => self.post(db, *letter, cargo, mark),
+            Ask::Post { letter, cargo } => self.post(db, *letter, cargo, stamp),
             Ask::Opened { chat, id } => {
                 let Ok(id) = i32::try_from(id) else {
                     return Ok(Answer::refuse(chat, ChatRefusal::Gone));
                 };
                 let touched = db.apply(LAYER, &[Change::OpenedHere(id)])?;
-                let mut answer = self.show(db, touched, mark.now)?;
+                let mut answer = self.show(db, touched, stamp.now)?;
                 answer.works.push(Work::Opened(id));
                 Ok(answer)
             }
-            Ask::Edit { chat, id, text } => edit(db, chat, id, &text, mark.now),
-            Ask::Delete { chat, id, for_all } => self.delete(db, chat, id, for_all, mark.now),
+            Ask::Edit {
+                chat,
+                id,
+                text,
+                marks,
+            } => edit(db, (chat, id), &text, &marks, stamp.now),
+            Ask::Delete { chat, id, for_all } => self.delete(db, chat, id, for_all, stamp.now),
             Ask::Retry { chat, id } => match db.retry(chat, id)? {
                 Some((touched, out)) => {
-                    let mut answer = self.show(db, touched, mark.now)?;
+                    let mut answer = self.show(db, touched, stamp.now)?;
                     answer.works.push(Work::Send(out));
                     Ok(answer)
                 }
                 None => Ok(Answer::refuse(chat, ChatRefusal::Gone)),
             },
             Ask::Read { chat, id } => {
-                let top = db.header(chat)?.map_or(0, |header| header.top);
-                let upto = i32::try_from(id).unwrap_or(top).min(top);
-                let (touched, fresh) = db.read_up_to(chat, upto)?;
-                let mut answer = self.show(db, touched, mark.now)?;
+                let open = self.open.as_ref().map(|open| open.room);
+                let room = open
+                    .filter(|room| room.chat == chat)
+                    .unwrap_or_else(|| chat.into());
+                // Чиї повідомлення прочитано в групі з темами, без теми не сказати.
+                let Some(header) = place(db, room)?.filter(|h| room_of(h, room) == room) else {
+                    return Ok(Answer::default());
+                };
+                let upto = i32::try_from(id).unwrap_or(header.top).min(header.top);
+                let (touched, fresh) = db.read_up_to(room, upto)?;
+                let mut answer = self.show(db, touched, stamp.now)?;
                 if fresh {
-                    answer.works.push(Work::Read { chat, upto });
+                    answer.works.push(Work::Read { room, upto });
                 }
                 Ok(answer)
             }
+            Ask::Talk(talking) => match self.whisper_draft(talking) {
+                Ok(answer) => Ok(answer),
+                Err(talking) => self.talk(db, talking, stamp),
+            },
             // Ці виконує `grant`.
             Ask::StartSecret(_)
             | Ask::AcceptSecret(_)
@@ -350,7 +416,12 @@ impl Book {
 
     /// Чи це про секретний чат: його повідомлень сервер не знає, тож і роблять із ними інше.
     /// `Ok` — ні, звичайне прохання.
-    fn wish(&self, db: &Chats<'_>, ask: Ask, mark: Mark) -> Result<Result<Ask, Asked>, StoreError> {
+    fn wish(
+        &mut self,
+        db: &Chats<'_>,
+        ask: Ask,
+        stamp: Stamp,
+    ) -> Result<Result<Ask, Asked>, StoreError> {
         let wish = match ask {
             Ask::StartSecret(user) => {
                 let person = db.header(user)?.map(|header| kind(&header));
@@ -371,18 +442,24 @@ impl Book {
             },
             Ask::SecretTimer { chat, seconds } => Wish::Timer { chat, seconds },
             ask if !ask.chat().is_some_and(is_secret) => return Ok(Ok(ask)),
-            Ask::Send { chat, reply, text } => match clean(&text, TEXT_MAX) {
-                Ok(text) if text.is_empty() => {
-                    return Ok(Err(Asked::Refused(chat, ChatRefusal::Failed)));
+            // Оформлення тексту секретні чати поки не несуть (`AUDIT.md` D122).
+            Ask::Send {
+                room, reply, text, ..
+            } => match clean(&text, &[], TEXT_MAX) {
+                Ok((text, _)) if text.is_empty() => {
+                    return Ok(Err(Asked::Refused(room.chat, ChatRefusal::Failed)));
                 }
-                Ok(text) => Wish::Send {
-                    chat,
-                    reply,
-                    text,
-                    random: mark.random,
-                    instead: None,
-                },
-                Err(why) => return Ok(Err(Asked::Refused(chat, why))),
+                Ok((text, _)) => {
+                    self.whispered(room.chat);
+                    Wish::Send {
+                        chat: room.chat,
+                        reply,
+                        text,
+                        random: stamp.random,
+                        instead: None,
+                    }
+                }
+                Err(why) => return Ok(Err(Asked::Refused(room.chat, why))),
             },
             Ask::Delete { chat, id, .. } => match i32::try_from(id) {
                 Ok(id) => Wish::Delete { chat, id },
@@ -400,7 +477,7 @@ impl Book {
                     chat,
                     reply: shown.reply.as_ref().map_or(0, |reply| reply.id.into()),
                     text: shown.text,
-                    random: mark.random,
+                    random: stamp.random,
                     instead: Some(id),
                 }
             }
@@ -481,7 +558,7 @@ impl Book {
         answer.tell.append(&mut self.stumbled);
         let came = |wait: &mut Wait| {
             changes.iter().any(|change| {
-                matches!(change, Change::Page { chat, lo, next, .. } if wait.is(*chat, *lo, *next))
+                matches!(change, Change::Page { room, lo, next, .. } if wait.is(*room, *lo, *next))
             })
         };
         let open = self.open.as_mut();
@@ -490,11 +567,11 @@ impl Book {
         });
         for Wait { page, part, at, .. } in older.into_iter().chain(newer) {
             let more = match part {
-                Part::Opened => self.around(db, page.chat, at, true, now)?,
-                part => self.part(db, page.chat, part, page.from, true, now)?,
+                Part::Opened => self.around(db, page.room, at, true, now)?,
+                part => self.part(db, page.room, part, page.from, true, now)?,
             };
             join(&mut answer, more);
-            let top = db.header(page.chat)?.map_or(0, |header| header.top);
+            let top = place(db, page.room)?.map_or(0, |header| header.top);
             if let Some(open) = &mut self.open
                 && part == Part::Newer
                 && open.last == page.from.into()
@@ -518,12 +595,31 @@ impl Book {
     }
 
     /// Чого сервер чи мережа не зробили.
-    pub(crate) fn told(&mut self, told: Vec<Told>) -> Answer {
+    ///
+    /// # Errors
+    /// Помилка бази.
+    pub(crate) fn told(&mut self, db: &Chats<'_>, told: Vec<Told>) -> Result<Answer, StoreError> {
         let mut answer = Answer::default();
         for told in told {
             let (chat, why, wait, edit) = match told {
                 // Про файли знає головний потік: сюди воно не доходить.
                 Told::Again(_) => continue,
+                Told::Typing { room, who, act } => {
+                    answer.tell.extend(self.overheard(db, (room, who), act)?);
+                    continue;
+                }
+                Told::Notice(notice) => {
+                    answer.tell.push(talk::notice(notice));
+                    continue;
+                }
+                Told::Found(found) => {
+                    answer.tell.extend(self.found(db, *found)?);
+                    continue;
+                }
+                Told::Contacts => {
+                    answer.tell.extend(self.contacts_came(db)?);
+                    continue;
+                }
                 Told::NoGroup { why, wait } => {
                     answer.tell.extend(self.whisper.give_up(why, wait));
                     continue;
@@ -553,7 +649,7 @@ impl Book {
                             }
                             continue;
                         }
-                        Some(_) => (page.chat, why, wait, 0),
+                        Some(_) => (page.room.chat, why, wait, 0),
                         None => continue,
                     }
                 }
@@ -565,7 +661,7 @@ impl Book {
                 edit,
             });
         }
-        answer
+        Ok(answer)
     }
 
     /// Чого чекали від попередньої синхронізації: нова про це не знає. `reads` — прочитане в
@@ -580,16 +676,26 @@ impl Book {
         let mut works: Vec<_> = waits.flatten().map(|wait| Work::Page(wait.page)).collect();
         // Не прочиталось — спробує наступна синхронізація, а звичайні чати чекати не мусять.
         works.extend(self.whisper.resume(db, reads, now).unwrap_or_default());
+        works.extend(self.unanswered_talk(db).unwrap_or_default());
         works
     }
 
-    fn open(&mut self, db: &Chats<'_>, chat: i64, at: i64, now: i32) -> Result<Answer, StoreError> {
+    fn open(
+        &mut self,
+        db: &Chats<'_>,
+        room: Room,
+        at: i64,
+        now: i32,
+    ) -> Result<Answer, StoreError> {
         self.open = None;
+        let chat = room.chat;
         let Some(header) = db.header(chat)? else {
             return Ok(Answer::refuse(chat, ChatRefusal::Gone));
         };
+        let room = room_of(&header, room);
         self.open = Some(Open {
-            chat,
+            room,
+            named: false,
             first: 0,
             last: 0,
             end: false,
@@ -598,15 +704,53 @@ impl Book {
             nothing: None,
         });
         let mut answer = Answer::default();
-        answer.tell.push(ToUi::Chat(info(db, &header)?));
+        answer.tell.extend(self.info(db, now)?);
         // Прочитаним чат із непрочитаними робить показане, а позначку, поставлену руками, — вже
         // те, що його відкрили.
         if header.marked && !is_secret(chat) {
             answer.works.push(Work::Unmark(chat));
         }
-        let more = self.around(db, chat, at, false, now)?;
+        join(&mut answer, self.opened_talk(db, &header, room, now)?);
+        let more = self.around(db, room, at, false, now)?;
         join(&mut answer, more);
         Ok(answer)
+    }
+
+    /// Що UI знає про відкриту розмову.
+    fn info(&mut self, db: &Chats<'_>, now: i32) -> Result<Option<ToUi>, StoreError> {
+        let Some(open) = &mut self.open else {
+            return Ok(None);
+        };
+        let Some(header) = place(db, open.room)? else {
+            return Ok(None);
+        };
+        let secret = if is_secret(header.chat) {
+            db.secret(header.chat)?.map(secret::info)
+        } else {
+            None
+        };
+        let topic = match open.room.topic {
+            0 => None,
+            _ => db.topic(open.room)?,
+        };
+        open.named = topic.is_some();
+        Ok(Some(ToUi::Chat(ChatInfo {
+            chat: header.chat,
+            kind: kind(&header),
+            title: header.title.clone(),
+            can_write: header.flags & peer_flags::WRITE != 0,
+            protected: header.flags & peer_flags::PROTECTED != 0,
+            read_out: header.read_out.into(),
+            read_in: header.read_in.into(),
+            unread: header.unread,
+            secret,
+            forum: header.flags & peer_flags::FORUM != 0,
+            topic: topic.map(|topic| talk::topic_info(&header, &topic, now)),
+            can_pin: header.flags & peer_flags::PIN != 0 && !is_secret(header.chat),
+            muted: header.muted > now,
+            can_join: talk::can_join(&header),
+            can_leave: talk::can_leave(&header),
+        })))
     }
 
     /// Вікно щойно відкритого чату. `fetched` — сторінка від сервера вже прийшла: удруге за один
@@ -614,28 +758,35 @@ impl Book {
     fn around(
         &mut self,
         db: &Chats<'_>,
-        chat: i64,
+        room: Room,
         at: i64,
         fetched: bool,
         now: i32,
     ) -> Result<Answer, StoreError> {
+        let chat = room.chat;
         // Секретний чат увесь у базі: сервер про нього нічого не додасть.
         let fetched = fetched || is_secret(chat);
-        let Some(header) = db.header(chat)? else {
+        let Some(header) = place(db, room)? else {
             return Ok(Answer::default());
         };
         let wanted = i32::try_from(at).ok().filter(|at| *at > 0);
         let place = match wanted {
-            Some(at) if fetched => db.nearest(chat, at)?,
-            Some(at) if db.message(chat, at.into())?.is_some() => Some(at),
-            Some(from) => return Ok(self.fetch(chat, from, Side::Around, Part::Opened, at)),
+            Some(at) if fetched => db.nearest(room, at)?,
+            Some(at)
+                if db
+                    .message(chat, at.into())?
+                    .is_some_and(|m| holds(room, &m)) =>
+            {
+                Some(at)
+            }
+            Some(from) => return Ok(self.fetch(room, from, Side::Around, Part::Opened, at)),
             // Ніколи не відкритий чат показуємо з кінця: початок непрочитаного — це весь він.
             None if header.unread > 0 && header.read_in > 0 => {
-                match db.first_unread(chat, header.read_in)? {
+                match db.first_unread(room, header.read_in)? {
                     Unread::At(id) => Some(id),
                     Unread::Hole if !fetched => {
                         let from = header.read_in;
-                        return Ok(self.fetch(chat, from, Side::Around, Part::Opened, at));
+                        return Ok(self.fetch(room, from, Side::Around, Part::Opened, at));
                     }
                     Unread::Hole | Unread::Nothing => None,
                 }
@@ -649,8 +800,8 @@ impl Book {
         let view = View::new(&header, now);
         let history = if let Some((id, row)) = row {
             let half = PART >> 1;
-            let older = db.older(chat, Some(id), half, false)?;
-            let newer = db.newer(chat, id, half, false)?;
+            let older = db.older(room, Some(id), half, false)?;
+            let newer = db.newer(room, id, half, false)?;
             // Два боки ділять кадр порівну.
             let (mut messages, start) = view.before(&older, FRAME >> 1);
             messages.push(view.message(&row));
@@ -658,6 +809,7 @@ impl Book {
             messages.extend(newer);
             History {
                 chat,
+                topic: room.topic,
                 part: Part::Opened,
                 start,
                 end,
@@ -665,18 +817,19 @@ impl Book {
                 messages,
             }
         } else {
-            let older = db.older(chat, None, PART, fetched)?;
+            let older = db.older(room, None, PART, fetched)?;
             if older.hole && older.messages.is_empty() && !fetched {
-                let mut answer = self.fetch(chat, 0, Side::Older, Part::Opened, 0);
+                let mut answer = self.fetch(room, 0, Side::Older, Part::Opened, 0);
                 // Своє ненадіслане видно й тоді, коли решту ще вантажимо.
                 if let Some(ToUi::History(history)) = answer.tell.pop() {
-                    tell_history(&mut answer, &view, history, &db.outbox(chat)?);
+                    tell_history(&mut answer, &view, history, &db.outbox(room)?);
                 }
                 return Ok(answer);
             }
             let (messages, start) = view.before(&older, FRAME);
             History {
                 chat,
+                topic: room.topic,
                 part: Part::Opened,
                 start,
                 end: true,
@@ -686,7 +839,7 @@ impl Book {
         };
         self.reached(&history);
         let queued = if history.end {
-            db.outbox(chat)?
+            db.outbox(room)?
         } else {
             Vec::new()
         };
@@ -699,19 +852,20 @@ impl Book {
     fn part(
         &mut self,
         db: &Chats<'_>,
-        chat: i64,
+        room: Room,
         part: Part,
         from: i32,
         fetched: bool,
         now: i32,
     ) -> Result<Answer, StoreError> {
-        let fetched = fetched || is_secret(chat);
-        let Some(header) = db.header(chat)? else {
+        let fetched = fetched || is_secret(room.chat);
+        let Some(header) = place(db, room)? else {
             return Ok(Answer::default());
         };
         let view = View::new(&header, now);
         let mut history = History {
-            chat,
+            chat: room.chat,
+            topic: room.topic,
             part,
             start: false,
             end: false,
@@ -726,25 +880,25 @@ impl Book {
                     ..Stretch::default()
                 }
             } else {
-                db.newer(chat, from, PART, fetched)?
+                db.newer(room, from, PART, fetched)?
             };
             if stuck(&newer) && !fetched {
-                return Ok(self.fetch(chat, from, Side::Newer, part, 0));
+                return Ok(self.fetch(room, from, Side::Newer, part, 0));
             }
             (history.messages, history.end) = view.after(&newer, FRAME);
             // Сервер каже, що новіших немає: решту принесе потік оновлень.
             history.end |= stuck(&newer);
         } else {
-            let older = db.older(chat, (from != 0).then_some(from), PART, fetched)?;
+            let older = db.older(room, (from != 0).then_some(from), PART, fetched)?;
             if stuck(&older) && !fetched {
-                return Ok(self.fetch(chat, from, Side::Older, part, 0));
+                return Ok(self.fetch(room, from, Side::Older, part, 0));
             }
             (history.messages, history.start) = view.before(&older, FRAME);
             history.start |= stuck(&older);
         }
         self.reached(&history);
         let queued = if history.end {
-            db.outbox(chat)?
+            db.outbox(room)?
         } else {
             Vec::new()
         };
@@ -754,8 +908,8 @@ impl Book {
     }
 
     /// Питає сервер. Щойно відкритому чату одразу каже, що вантажить.
-    fn fetch(&mut self, chat: i64, from: i32, side: Side, part: Part, at: i64) -> Answer {
-        let page = Page { chat, from, side };
+    fn fetch(&mut self, room: Room, from: i32, side: Side, part: Part, at: i64) -> Answer {
+        let page = Page { room, from, side };
         let wait = Wait {
             page,
             part,
@@ -777,7 +931,8 @@ impl Book {
         answer.works.push(Work::Page(page));
         if part == Part::Opened {
             answer.tell.push(ToUi::History(History {
-                chat,
+                chat: room.chat,
+                topic: room.topic,
                 part,
                 start: false,
                 end: false,
@@ -816,15 +971,23 @@ impl Book {
             let chats = touched.unsure.iter().copied().collect();
             answer.works.push(Work::Peek(chats));
         }
+        let more = self.show_talk(db, &touched, now)?;
+        join(&mut answer, more);
         let Some(open) = &self.open else {
             return Ok(answer);
         };
-        let (chat, shown) = (open.chat, open.first..=open.last);
+        let (room, named) = (open.room, open.named);
+        let (chat, shown) = (room.chat, open.first..=open.last);
         let mine = |place: &(i64, i64)| place.0 == chat;
         let common = channel_number(1).is_none_or(|first| chat > first);
         let forgotten = touched.forgotten.contains(&Some(chat))
             || (common && touched.forgotten.contains(&None));
-        let Some(header) = db.header(chat)? else {
+        // Відомої теми вже немає, хоч список тем і є: її видалили.
+        let erased = named
+            && touched.topics.contains(&chat)
+            && db.topic(room)?.is_none()
+            && db.has_topics(chat)?;
+        let Some(header) = place(db, room)?.filter(|_| !erased) else {
             // Чату вже немає в списку: вийшли чи видалили.
             self.open = None;
             answer.tell.push(ToUi::ChatRefused {
@@ -844,12 +1007,12 @@ impl Book {
             .map(|((_, id), was)| (*id, *was))
             .collect();
         if forgotten || changed.len() > CHANGED_MAX {
-            let more = self.open(db, chat, 0, now)?;
+            let more = self.open(db, room, 0, now)?;
             join(&mut answer, more);
             return Ok(answer);
         }
-        if touched.headers.contains(&chat) {
-            answer.tell.push(ToUi::Chat(info(db, &header)?));
+        if touched.headers.contains(&chat) || (room.topic != 0 && touched.topics.contains(&chat)) {
+            answer.tell.extend(self.info(db, now)?);
         }
         let ids: Vec<i64> = touched
             .gone
@@ -864,13 +1027,13 @@ impl Book {
         let view = View::new(&header, now);
         let mut messages = Vec::new();
         for (id, was) in changed {
-            if let Some(shown) = db.message(chat, id)? {
+            if let Some(shown) = db.message(chat, id)?.filter(|m| holds(room, m)) {
                 let mut message = view.message(&shown);
                 message.was = was;
                 messages.push(message);
             }
         }
-        tell_messages(&mut answer, chat, messages);
+        tell_messages(&mut answer, room, messages);
         Ok(answer)
     }
 
@@ -881,21 +1044,21 @@ impl Book {
         let Some(open) = self.open.as_ref().filter(ready) else {
             return Ok(Answer::default());
         };
-        let (chat, last, nothing) = (open.chat, open.last, open.nothing);
+        let (room, last, nothing) = (open.room, open.last, open.nothing);
         let fresh =
             |header: &Header| i64::from(header.top) > last && nothing != Some((last, header.top));
-        let Some(header) = db.header(chat)?.filter(fresh) else {
+        let Some(header) = place(db, room)?.filter(fresh) else {
             return Ok(Answer::default());
         };
         let from = i32::try_from(last).unwrap_or(0);
-        let newer = db.newer(chat, from, PART, false)?;
+        let newer = db.newer(room, from, PART, false)?;
         let (mut messages, done) = View::new(&header, now).after(&newer, FRAME);
         let Some(last) = messages.last().map(|m| m.id) else {
-            if is_secret(chat) {
+            if is_secret(room.chat) {
                 return Ok(Answer::default());
             }
             // Між показаним і новим пропуск.
-            let answer = self.fetch(chat, from, Side::Newer, Part::Newer, 0);
+            let answer = self.fetch(room, from, Side::Newer, Part::Newer, 0);
             if let Some(wait) = self.open.as_mut().and_then(|open| open.newer.as_mut()) {
                 wait.own = true;
             }
@@ -907,11 +1070,12 @@ impl Book {
         let mut answer = Answer::default();
         if done {
             messages.retain(|m| !told.contains(&m.id));
-            tell_messages(&mut answer, chat, messages);
+            tell_messages(&mut answer, room, messages);
         } else {
             // Нового забагато: далі UI попросить сам, коли догорне.
             answer.tell.push(ToUi::History(History {
-                chat,
+                chat: room.chat,
+                topic: room.topic,
                 part: Part::Newer,
                 start: false,
                 end: false,
@@ -925,40 +1089,48 @@ impl Book {
     fn send(
         &mut self,
         db: &mut Chats<'_>,
-        (chat, reply): (i64, i64),
-        text: String,
-        load: Option<Load>,
-        mark: Mark,
+        mut out: Outgoing,
+        now: i32,
     ) -> Result<Answer, StoreError> {
-        let Some(header) = db.header(chat)? else {
+        let chat = out.chat;
+        let room = Room {
+            chat,
+            topic: out.topic,
+        };
+        let room = db.header(chat)?.map(|header| room_of(&header, room));
+        let header = match room {
+            Some(room) => place(db, room)?,
+            None => None,
+        };
+        let (Some(header), Some(room)) = (header, room) else {
             return Ok(Answer::refuse(chat, ChatRefusal::Gone));
         };
         if header.flags & peer_flags::WRITE == 0 {
             return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
         }
+        out.topic = room.topic;
         // Самознищення фото Telegram має лише в чатах удвох; «збережене» — не співрозмовник.
         let once = |load: &Load| load.content == Content::OneTime.code();
-        if load.as_ref().is_some_and(once) && kind(&header) != ChatKind::Person {
+        if out.load.as_ref().is_some_and(once) && kind(&header) != ChatKind::Person {
             return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
         }
-        let mut out = Outgoing {
-            num: 0,
-            random: mark.random,
-            chat,
-            text,
-            reply: i32::try_from(reply).unwrap_or(0).max(0),
-            load,
-        };
         // Підпис до одноразового — теж його вміст: у базі порожньо, а справжній їде далі пам'яттю
         // (інваріант 15, `AUDIT.md` S73).
         let caption = out.load.as_ref().is_some_and(once);
-        let caption = caption.then(|| std::mem::take(&mut out.text));
-        let Some((touched, num)) = db.enqueue(&out, mark.now)? else {
+        let caption = caption.then(|| {
+            (
+                std::mem::take(&mut out.text),
+                std::mem::take(&mut out.marks),
+            )
+        });
+        let Some((touched, mut queued)) = db.enqueue(vec![out], now)? else {
             return Ok(Answer::refuse(chat, ChatRefusal::TooMany));
         };
-        (out.num, out.text) = (num, caption.unwrap_or(out.text));
-        let mut answer = self.show(db, touched, mark.now)?;
-        answer.works.push(Work::Send(out));
+        if let (Some(out), Some((text, marks))) = (queued.first_mut(), caption) {
+            (out.text, out.marks) = (text, marks);
+        }
+        let mut answer = self.show(db, touched, now)?;
+        answer.works.extend(queued.into_iter().map(Work::Send));
         Ok(answer)
     }
 
@@ -967,25 +1139,34 @@ impl Book {
         db: &mut Chats<'_>,
         letter: Letter,
         cargo: Cargo,
-        mark: Mark,
+        stamp: Stamp,
     ) -> Result<Answer, StoreError> {
-        let text = match clean(&letter.text, CAPTION_MAX) {
-            Ok(text) => text,
+        let text = match clean(&letter.text, &[], CAPTION_MAX) {
+            Ok((text, _)) => text,
             Err(why) => return Ok(Answer::refuse(letter.chat, why)),
         };
         let (media, once) = match cargo {
             Cargo::Stored(media) => (Some(media), None),
-            Cargo::Once(bytes) => (None, Some((mark.random, bytes))),
+            Cargo::Once(bytes) => (None, Some((stamp.random, bytes))),
         };
-        let load = Load {
-            content: letter.content.code(),
-            name: letter.name,
-            media,
-            size: letter.size,
-            sides: letter.sides,
+        let out = Outgoing {
+            num: 0,
+            random: stamp.random,
+            chat: letter.chat,
+            topic: letter.topic,
+            text,
+            marks: Vec::new(),
+            reply: i32::try_from(letter.reply).unwrap_or(0).max(0),
+            load: Some(Load {
+                content: letter.content.code(),
+                name: letter.name,
+                media,
+                size: letter.size,
+                sides: letter.sides,
+            }),
+            forward: None,
         };
-        let place = (letter.chat, letter.reply);
-        let mut answer = self.send(db, place, text, Some(load), mark)?;
+        let mut answer = self.send(db, out, stamp.now)?;
         answer.once = once.filter(|_| answer.trouble().is_none());
         Ok(answer)
     }
@@ -1022,6 +1203,34 @@ impl Book {
         answer.works.push(Work::Delete { chat, id, for_all });
         Ok(answer)
     }
+
+    fn list(
+        &self,
+        db: &Chats<'_>,
+        view: ChatView,
+        (first, count): (u32, u16),
+        now: i32,
+    ) -> Result<Answer, StoreError> {
+        let (total, rows) = db.list(talk::shelf(view), first, count.min(CHAT_ROWS_MAX), now)?;
+        let mut rows: Vec<ChatRow> = rows.iter().map(|chat| row(chat, now)).collect();
+        for row in rows.iter_mut().filter(|row| is_secret(row.chat)) {
+            row.draft = self.secret_draft(row.chat);
+        }
+        let mut answer = Answer::default();
+        answer.tell.push(ToUi::Chats(ChatList {
+            view,
+            first,
+            total,
+            loading: !db.is_listed()?,
+            rows,
+        }));
+        Ok(answer)
+    }
+}
+
+/// Чи з цієї розмови повідомлення: чат без тем — весь.
+const fn holds(room: Room, shown: &Shown) -> bool {
+    room.topic == 0 || shown.topic == room.topic
 }
 
 fn join(answer: &mut Answer, more: Answer) {
@@ -1033,7 +1242,10 @@ fn join(answer: &mut Answer, more: Answer) {
 
 /// Частина історії, а за нею — ненадіслане `queued`: у кадрі — скільки влізе, решта — услід.
 fn tell_history(answer: &mut Answer, view: &View, mut history: History, queued: &[Shown]) {
-    let chat = history.chat;
+    let room = Room {
+        chat: history.chat,
+        topic: history.topic,
+    };
     let lens = history.messages.iter().map(Message::wire_len);
     let mut size = lens.fold(0, usize::saturating_add);
     let (mut rest, mut full) = (Vec::new(), false);
@@ -1046,38 +1258,74 @@ fn tell_history(answer: &mut Answer, view: &View, mut history: History, queued: 
         }
     }
     answer.tell.push(ToUi::History(history));
-    tell_messages(answer, chat, rest);
+    tell_messages(answer, room, rest);
 }
 
 /// Кілька кадрів, якщо в один не влазить.
-fn tell_messages(answer: &mut Answer, chat: i64, messages: Vec<Message>) {
+fn tell_messages(answer: &mut Answer, room: Room, messages: Vec<Message>) {
+    let Room { chat, topic } = room;
+    let mut tell = |messages: Vec<Message>| {
+        answer.tell.push(ToUi::Messages {
+            chat,
+            topic,
+            messages,
+        });
+    };
     let (mut frame, mut size) = (Vec::new(), 0_usize);
     for message in messages {
         let len = message.wire_len();
         if size.saturating_add(len) > FRAME {
-            let messages = std::mem::take(&mut frame);
-            answer.tell.push(ToUi::Messages { chat, messages });
+            tell(std::mem::take(&mut frame));
             size = 0;
         }
         size = size.saturating_add(len);
         frame.push(message);
     }
     if !frame.is_empty() {
-        let messages = frame;
-        answer.tell.push(ToUi::Messages { chat, messages });
+        tell(frame);
     }
 }
 
-/// Текст, який приймає Telegram. Порожній — теж: у файла підпису може й не бути.
-fn clean(text: &str, max: usize) -> Result<String, ChatRefusal> {
-    let text = text.trim();
-    if text.encode_utf16().count() > max {
+/// Текст, який приймає Telegram, і його оформлення. Порожній — теж: у файла підпису може й не бути.
+fn clean(text: &str, marks: &[u8], max: usize) -> Result<(String, Vec<u8>), ChatRefusal> {
+    let trimmed = text.trim();
+    if trimmed.encode_utf16().count() > max {
         return Err(ChatRefusal::TooLong);
     }
-    Ok(text.to_owned())
+    Ok((trimmed.to_owned(), own_marks(text, marks, trimmed)))
 }
 
-fn edit(db: &Chats<'_>, chat: i64, id: i64, text: &str, now: i32) -> Result<Answer, StoreError> {
+/// Мітки людини для `part` — шматка `text` без пробілів по краях. Посилання й згадки сервер знайде
+/// сам, і в новому тексті вони можуть бути вже не там.
+fn own_marks(text: &str, marks: &[u8], part: &str) -> Vec<u8> {
+    let units = |text: &str| u16::try_from(text.encode_utf16().count()).unwrap_or(u16::MAX);
+    let before = text.len().saturating_sub(text.trim_start().len());
+    let skipped = if part.len() == text.len() {
+        0
+    } else {
+        units(text.get(..before).unwrap_or_default())
+    };
+    let whole = units(part);
+    let marks = unpack(text, marks).unwrap_or_default().into_iter();
+    let moved = marks.filter(|mark| !mark.kind.is_found()).map(|mark| {
+        let end = mark.start.saturating_add(mark.len).saturating_sub(skipped);
+        let start = mark.start.saturating_sub(skipped).min(whole);
+        Mark {
+            start,
+            len: end.min(whole).saturating_sub(start),
+            ..mark
+        }
+    });
+    pack(part, moved.collect()).0
+}
+
+fn edit(
+    db: &Chats<'_>,
+    (chat, id): (i64, i64),
+    text: &str,
+    marks: &[u8],
+    now: i32,
+) -> Result<Answer, StoreError> {
     let refuse = |why| Ok(Answer::refuse(chat, why).about(id));
     let (Some(header), Some(shown)) = (db.header(chat)?, db.message(chat, id)?) else {
         return refuse(ChatRefusal::Gone);
@@ -1088,8 +1336,8 @@ fn edit(db: &Chats<'_>, chat: i64, id: i64, text: &str, now: i32) -> Result<Answ
     } else {
         (CAPTION_MAX, true)
     };
-    let text = match clean(text, max) {
-        Ok(text) if empty || !text.is_empty() => text,
+    let (text, marks) = match clean(text, marks, max) {
+        Ok((text, marks)) if empty || !text.is_empty() => (text, marks),
         Ok(_) => return refuse(ChatRefusal::Failed),
         Err(why) => return refuse(why),
     };
@@ -1098,19 +1346,12 @@ fn edit(db: &Chats<'_>, chat: i64, id: i64, text: &str, now: i32) -> Result<Answ
         return refuse(ChatRefusal::Forbidden);
     };
     let mut answer = Answer::default();
-    answer.works.push(Work::Edit { chat, id, text });
-    Ok(answer)
-}
-
-fn list(db: &Chats<'_>, first: u32, count: u16) -> Result<Answer, StoreError> {
-    let (total, rows) = db.list(first, count.min(CHAT_ROWS_MAX))?;
-    let mut answer = Answer::default();
-    answer.tell.push(ToUi::Chats(ChatList {
-        first,
-        total,
-        loading: !db.is_listed()?,
-        rows: rows.iter().map(row).collect(),
-    }));
+    answer.works.push(Work::Edit {
+        chat,
+        id,
+        text,
+        marks,
+    });
     Ok(answer)
 }
 
@@ -1146,26 +1387,19 @@ fn delivery(shown: &Shown) -> Delivery {
     }
 }
 
-fn info(db: &Chats<'_>, header: &Header) -> Result<ChatInfo, StoreError> {
-    let secret = if is_secret(header.chat) {
-        db.secret(header.chat)?.map(secret::info)
-    } else {
-        None
+/// Вид і один рядок тексту для списку: схованого спойлером у ньому не видно.
+fn excerpt(last: &Shown) -> (Content, String) {
+    let content = content_of(last);
+    let text = match content {
+        // Подробиця тут — час, коли його відкрили: у списку це не текст.
+        Content::OneTime => String::new(),
+        _ if last.text.is_empty() => line(&last.detail),
+        _ => line(&cover(&last.text, &last.marks)),
     };
-    Ok(ChatInfo {
-        chat: header.chat,
-        kind: kind(header),
-        title: header.title.clone(),
-        can_write: header.flags & peer_flags::WRITE != 0,
-        protected: header.flags & peer_flags::PROTECTED != 0,
-        read_out: header.read_out.into(),
-        read_in: header.read_in.into(),
-        unread: header.unread,
-        secret,
-    })
+    (content, text)
 }
 
-fn row(row: &chats::ChatRow) -> ChatRow {
+fn row(row: &chats::ChatRow, now: i32) -> ChatRow {
     let header = &row.header;
     let mut shown = ChatRow {
         chat: header.chat,
@@ -1182,6 +1416,9 @@ fn row(row: &chats::ChatRow) -> ChatRow {
         marked: header.marked,
         pinned: header.pinned,
         archived: header.archived,
+        forum: header.flags & peer_flags::FORUM != 0,
+        muted: header.muted > now,
+        draft: line(&row.draft),
     };
     if let Some(last) = &row.last {
         if kind(header) == ChatKind::Group && !last.out {
@@ -1190,13 +1427,7 @@ fn row(row: &chats::ChatRow) -> ChatRow {
         shown.out = last.out;
         shown.read = last.id > 0 && last.id <= header.read_out.into();
         shown.delivery = delivery(last);
-        shown.content = content_of(last);
-        shown.text = match shown.content {
-            // Подробиця тут — час, коли його відкрили: у списку це не текст.
-            Content::OneTime => String::new(),
-            _ if last.text.is_empty() => line(&last.detail),
-            _ => line(&last.text),
-        };
+        (shown.content, shown.text) = excerpt(last);
         shown.date = last.date;
     }
     shown
@@ -1272,6 +1503,11 @@ impl View {
             ChatKind::Saved => false,
             ChatKind::Group | ChatKind::Channel => shown.out || may(peer_flags::DELETE),
         };
+        // В уривка мітки — від цілого тексту: тоді без них, але й без схованого.
+        let (text, marks) = match unpack(&shown.text, &shown.marks) {
+            Ok(marks) => (shown.text.clone(), marks),
+            Err(_) => (cover(&shown.text, &shown.marks), Vec::new()),
+        };
         Message {
             id: shown.id,
             was: 0,
@@ -1286,7 +1522,7 @@ impl View {
             },
             author_id: shown.sender,
             content,
-            text: shown.text.clone(),
+            text,
             detail: shown.detail.clone(),
             reply: shown.reply.as_ref().map(|reply| {
                 let content = reply.content.map(self::content);
@@ -1298,7 +1534,7 @@ impl View {
                     // чого в чаті немає, того UI не показує.
                     text: match content {
                         None | Some(Content::OneTime) => String::new(),
-                        Some(_) => line(&reply.text),
+                        Some(_) => line(&cover(&reply.text, &reply.marks)),
                     },
                 }
             }),
@@ -1315,6 +1551,15 @@ impl View {
             protected,
             media: shown.file.as_ref().and_then(|file| media(file, protected)),
             once: once(content, secret, shown.out, shown.flags),
+            topic: shown.topic,
+            marks,
+            origin: shown.origin.as_ref().map(|origin| Origin {
+                name: origin.name.clone(),
+                chat: origin.peer,
+            }),
+            pinned: shown.flags & message_flags::PINNED != 0,
+            can_forward: sent && !secret && !service && !protected && content != Content::OneTime,
+            can_pin: sent && !secret && !service && may(peer_flags::PIN),
         }
     }
 }

@@ -48,7 +48,13 @@ fn banned() -> types::ChatBannedRights {
 }
 
 fn flags_of(raw: types::Channel) -> u32 {
-    chat(&raw.into()).unwrap().flags
+    rights(chat(&raw.into()).unwrap().flags)
+}
+
+/// Прапорці без виду чату: за ним лише розкладають по папках.
+fn rights(flags: u32) -> u32 {
+    use peer_flags::{BOT, BROADCAST, CONTACT, GROUP, STRANGER};
+    flags & !(BOT | BROADCAST | CONTACT | GROUP | STRANGER)
 }
 
 fn parsed(raw: types::Message) -> Message {
@@ -77,19 +83,24 @@ fn long_text_is_cut_between_letters() {
 }
 
 #[test]
-fn only_what_the_server_restores_itself_is_not_formatting() {
-    let formatted = |entities: Vec<enums::MessageEntity>| {
+fn only_what_we_cannot_show_forbids_editing() {
+    let marked = |entities: Vec<enums::MessageEntity>| {
         let mut raw = blank_message(1, &person(5));
         raw.message = "https://example.org @name".into();
         raw.entities = Some(entities);
-        parsed(raw).flags & message_flags::FORMATTED != 0
+        let message = parsed(raw);
+        let marks = kg_ipc::unpack(&message.text, &message.marks).unwrap();
+        let lost = message.flags & message_flags::FORMATTED != 0;
+        (marks.len(), lost)
     };
     let (offset, length) = (0, 5);
     let url: enums::MessageEntity = types::MessageEntityUrl { offset, length }.into();
     let bold = types::MessageEntityBold { offset, length }.into();
-    assert!(!formatted(Vec::new()));
-    assert!(!formatted(vec![url.clone()]));
-    assert!(formatted(vec![url, bold]));
+    let strange = types::MessageEntityUnknown { offset, length }.into();
+    assert_eq!(marked(Vec::new()), (0, false));
+    assert_eq!(marked(vec![url.clone()]), (1, false));
+    assert_eq!(marked(vec![url.clone(), bold]), (2, false));
+    assert_eq!(marked(vec![url, strange]), (1, true));
 }
 
 #[test]
@@ -102,7 +113,8 @@ fn people() {
     assert_eq!((peer.id, peer.hash), (5, Some(9)));
     assert_eq!(peer.title, "Олена Коваль");
     assert_eq!(peer.kind, ChatKind::Person.code());
-    assert_eq!(peer.flags, peer_flags::WRITE);
+    let writes = peer_flags::WRITE | peer_flags::PIN;
+    assert_eq!(peer.flags, writes | peer_flags::STRANGER);
 
     // Право з неповного об'єкта діє лише разом із повідомленням, де його побачили.
     let min = types::User {
@@ -115,24 +127,33 @@ fn people() {
         ..raw.clone()
     };
     let deleted = user(&deleted.into()).unwrap();
-    assert_eq!((deleted.title.as_str(), deleted.flags), ("", 0));
+    assert_eq!((deleted.title.as_str(), rights(deleted.flags)), ("", 0));
     let paid = types::User {
         send_paid_messages_stars: Some(5),
         ..raw.clone()
     };
-    assert_eq!(user(&paid.into()).unwrap().flags, 0);
+    assert_eq!(rights(user(&paid.into()).unwrap().flags), 0);
     let bot = types::User {
         bot: true,
         ..raw.clone()
     };
-    assert_eq!(user(&bot.into()).unwrap().kind, ChatKind::Bot.code());
+    let bot = user(&bot.into()).unwrap();
+    assert_eq!(bot.kind, ChatKind::Bot.code());
+    assert_eq!(bot.flags, writes | peer_flags::BOT);
+    let friend = types::User {
+        contact: true,
+        ..raw.clone()
+    };
+    let friend = user(&friend.into()).unwrap();
+    assert_eq!(friend.flags, writes | peer_flags::CONTACT);
     let me = types::User {
         is_self: true,
         ..raw
     };
     assert_eq!(user(&me.into()).unwrap().kind, ChatKind::Saved.code());
 
-    assert_eq!(user(&blank_user(TELEGRAM).into()).unwrap().flags, 0);
+    let telegram = user(&blank_user(TELEGRAM).into()).unwrap();
+    assert_eq!(rights(telegram.flags), 0);
     assert!(user(&types::UserEmpty { id: 5 }.into()).is_none());
     for id in [0, -1, i64::MIN, i64::MAX] {
         assert!(user(&blank_user(id).into()).is_none());
@@ -141,7 +162,7 @@ fn people() {
 
 #[test]
 fn who_may_write_to_a_channel() {
-    use peer_flags::{DELETE, EDIT, HIDDEN, PROTECTED, WRITE};
+    use peer_flags::{DELETE, EDIT, HIDDEN, PIN, PROTECTED, WRITE};
     let broadcast = types::Channel {
         broadcast: true,
         ..blank_channel(3)
@@ -149,7 +170,7 @@ fn who_may_write_to_a_channel() {
     assert_eq!(flags_of(broadcast.clone()), 0);
     let mut own = broadcast.clone();
     own.creator = true;
-    assert_eq!(flags_of(own), WRITE | DELETE | EDIT);
+    assert_eq!(flags_of(own), WRITE | DELETE | EDIT | PIN);
     let mut poster = broadcast.clone();
     poster.admin_rights = Some(
         types::ChatAdminRights {
@@ -168,9 +189,10 @@ fn who_may_write_to_a_channel() {
         noforwards: true,
         ..blank_channel(3)
     };
-    assert_eq!(flags_of(group.clone()), WRITE | PROTECTED);
+    assert_eq!(flags_of(group.clone()), WRITE | PROTECTED | PIN);
     let quiet = types::ChatBannedRights {
         send_plain: true,
+        pin_messages: true,
         ..banned()
     };
     let mut silent = group;
@@ -424,6 +446,7 @@ fn replies() {
         h.quote_text = Some("слова\nдалі".into());
     });
     assert_eq!(elsewhere, (Some(0), String::new()));
+    // Відповідь на перше повідомлення теми — це просто повідомлення в ній.
     let topic = header(|h| {
         h.forum_topic = true;
         h.reply_to_msg_id = Some(1);
@@ -433,4 +456,308 @@ fn replies() {
         header(|h| h.reply_to_msg_id = Some(-4)),
         (Some(0), String::new())
     );
+}
+
+#[test]
+fn a_message_knows_its_topic() {
+    let topic = |set: fn(&mut types::MessageReplyHeader)| {
+        let mut header = blank(&[&[0; 4]]);
+        set(&mut header);
+        let mut raw = blank_message(9, &channel_peer(3));
+        raw.reply_to = Some(header.into());
+        let got = parsed(raw);
+        (got.topic, got.reply)
+    };
+    let said = topic(|h| {
+        h.forum_topic = true;
+        h.reply_to_msg_id = Some(4);
+    });
+    assert_eq!(said, (4, None));
+    let answered = topic(|h| {
+        h.forum_topic = true;
+        h.reply_to_msg_id = Some(6);
+        h.reply_to_top_id = Some(4);
+    });
+    assert_eq!(answered, (4, Some(6)));
+    // Коментар до допису каналу — гілка, а не тема.
+    let comment = topic(|h| {
+        h.reply_to_msg_id = Some(6);
+        h.reply_to_top_id = Some(4);
+    });
+    assert_eq!(comment, (0, Some(6)));
+}
+
+fn service(id: i32, action: enums::MessageAction) -> enums::Message {
+    let mut raw: types::MessageService = blank(&[
+        &[0; 4],
+        &id.to_le_bytes(),
+        &channel_peer(3).to_bytes(),
+        &100_i32.to_le_bytes(),
+        &enums::MessageAction::Empty.to_bytes(),
+    ]);
+    raw.action = action;
+    raw.into()
+}
+
+#[test]
+fn a_topic_begins_with_its_own_message() {
+    let created = types::MessageActionTopicCreate {
+        title_missing: false,
+        title: "Збори".into(),
+        icon_color: 1,
+        icon_emoji_id: None,
+    };
+    let first = message(&service(8, created.into()), ME).unwrap();
+    assert_eq!((first.id, first.topic), (8, 8));
+
+    let edited = types::MessageActionTopicEdit {
+        title: Some("Інша назва".into()),
+        icon_emoji_id: None,
+        closed: None,
+        hidden: None,
+    };
+    let mut raw = service(9, edited.into());
+    if let enums::Message::Service(m) = &mut raw {
+        let mut header: types::MessageReplyHeader = blank(&[&[0; 4]]);
+        header.forum_topic = true;
+        header.reply_to_msg_id = Some(8);
+        m.reply_to = Some(header.into());
+    }
+    let update = |message| {
+        let (pts, pts_count) = (1, 1);
+        types::UpdateNewChannelMessage {
+            message,
+            pts,
+            pts_count,
+        }
+        .into()
+    };
+    let chat = -1_000_000_000_003;
+    assert_eq!(edited_topic(&update(raw)), Some(Room { chat, topic: 8 }));
+    // «General» себе не називає.
+    let hidden = types::MessageActionTopicEdit {
+        title: None,
+        icon_emoji_id: None,
+        closed: None,
+        hidden: Some(true),
+    };
+    let general = Some(Room { chat, topic: 1 });
+    assert_eq!(edited_topic(&update(service(9, hidden.into()))), general);
+    assert_eq!(
+        edited_topic(&update(service(9, enums::MessageAction::Empty))),
+        None
+    );
+}
+
+#[test]
+fn a_forwarded_message_names_its_origin() {
+    let from = |id: Option<i64>, name: Option<&str>| {
+        let mut header: types::MessageFwdHeader = blank(&[&[0; 4], &1_i32.to_le_bytes()]);
+        header.from_id = id.map(person);
+        header.from_name = name.map(Into::into);
+        let mut raw = blank_message(1, &person(5));
+        raw.fwd_from = Some(header.into());
+        let message = parsed(raw);
+        assert!(message.flags & message_flags::FORWARDED != 0);
+        message.origin.map(|origin| (origin.peer, origin.name))
+    };
+    assert_eq!(from(Some(6), None), Some((6, String::new())));
+    // Людина сховала себе: лишається тільки ім'я, та й воно без хитрощів.
+    let hidden = from(None, Some("Хтось\u{202e}\nще"));
+    assert_eq!(hidden, Some((0, "Хтось ще".into())));
+    assert_eq!(from(None, None), Some((0, String::new())));
+}
+
+#[test]
+fn who_runs_the_topics() {
+    use peer_flags::{ALL_TOPICS, DELETE, EDIT, FORUM, PIN, TOPICS, WRITE};
+    let forum = types::Channel {
+        megagroup: true,
+        forum: true,
+        ..blank_channel(3)
+    };
+    assert_eq!(flags_of(forum.clone()), WRITE | FORUM | TOPICS | PIN);
+    let mut strict = forum.clone();
+    let bans = types::ChatBannedRights {
+        manage_topics: true,
+        pin_messages: true,
+        ..banned()
+    };
+    strict.default_banned_rights = Some(bans.into());
+    assert_eq!(flags_of(strict.clone()), WRITE | FORUM);
+    let rights = types::ChatAdminRights {
+        manage_topics: true,
+        ..admin()
+    };
+    strict.admin_rights = Some(rights.into());
+    assert_eq!(flags_of(strict), WRITE | FORUM | TOPICS | ALL_TOPICS);
+    let mut own = forum.clone();
+    own.creator = true;
+    let all = WRITE | FORUM | TOPICS | ALL_TOPICS | PIN;
+    assert_eq!(flags_of(own) & !(DELETE | EDIT), all);
+    // Листування з каналом виглядає як група з темами, але теми там — люди.
+    let direct = types::Channel {
+        monoforum: true,
+        ..forum
+    };
+    assert_eq!(flags_of(direct) & FORUM, 0);
+}
+
+#[test]
+fn a_folder_is_read_whole() {
+    let user = |user_id| -> enums::InputPeer {
+        let access_hash = 1;
+        types::InputPeerUser {
+            user_id,
+            access_hash,
+        }
+        .into()
+    };
+    let title = types::TextWithEntities {
+        text: "Робота".into(),
+        entities: Vec::new(),
+    };
+    let filter = types::DialogFilter {
+        contacts: true,
+        non_contacts: false,
+        groups: false,
+        broadcasts: true,
+        bots: false,
+        exclude_muted: true,
+        exclude_read: false,
+        exclude_archived: true,
+        title_noanimate: false,
+        id: 4,
+        title: title.into(),
+        emoticon: Some("💼".into()),
+        color: None,
+        pinned_peers: vec![enums::InputPeer::PeerSelf, user(5)],
+        include_peers: vec![user(6), enums::InputPeer::Empty],
+        exclude_peers: vec![user(8)],
+    };
+    let raw: enums::DialogFilter = filter.into();
+    let got = folder(&raw, ME);
+    assert_eq!(
+        (got.id, got.title.as_str(), got.emoticon.as_str()),
+        (4, "Робота", "💼")
+    );
+    let flags = folder_flags::CONTACTS
+        | folder_flags::BROADCASTS
+        | folder_flags::NO_MUTED
+        | folder_flags::NO_ARCHIVED;
+    assert_eq!(got.flags, flags);
+    // Закріплений першим має найбільше число.
+    assert_eq!(got.chats, [(8, -1), (6, 0), (ME, 2), (5, 1)]);
+    assert_eq!(got.tl, raw.to_bytes());
+    assert_eq!(folder(&enums::DialogFilter::Default, ME).id, 0);
+}
+
+#[test]
+fn a_draft_knows_its_place() {
+    let update = |draft: enums::DraftMessage, top_msg_id| {
+        let update = types::UpdateDraftMessage {
+            peer: channel_peer(3),
+            top_msg_id,
+            saved_peer_id: None,
+            draft,
+        };
+        match super::update(&update.into(), ME) {
+            Some(Change::Draft(draft)) => (draft.room.topic, draft.text, draft.reply, draft.date),
+            _ => panic!(),
+        }
+    };
+    let said = |id| {
+        let mut draft: types::DraftMessage = blank(&[
+            &[0; 4],
+            &String::from("не дописав").to_bytes(),
+            &50_i32.to_le_bytes(),
+        ]);
+        let mut to: types::InputReplyToMessage = blank(&[&[0; 4], &i32::to_le_bytes(id)]);
+        to.top_msg_id = Some(4);
+        draft.reply_to = Some(to.into());
+        draft.into()
+    };
+    let text = String::from("не дописав");
+    assert_eq!(update(said(6), Some(4)), (4, text.clone(), 6, 50));
+    // Відповідь на саму тему — лише її адреса.
+    assert_eq!(update(said(4), Some(4)), (4, text, 0, 50));
+    let empty = types::DraftMessageEmpty {
+        date: Some(60),
+        ai_style: None,
+    };
+    let gone = update(empty.into(), None);
+    assert_eq!(gone, (0, String::new(), 0, 60));
+}
+
+#[test]
+fn only_what_a_person_does_is_shown() {
+    let update = |action: enums::SendMessageAction| {
+        let update = types::UpdateChannelUserTyping {
+            channel_id: 3,
+            top_msg_id: Some(4),
+            from_id: person(5),
+            action,
+        };
+        typing(&update.into())
+    };
+    let room = Room {
+        chat: -1_000_000_000_003,
+        topic: 4,
+    };
+    use enums::SendMessageAction as A;
+    let progress = 5;
+    let photo = types::SendMessageUploadPhotoAction { progress };
+    for (action, act) in [
+        (A::SendMessageTypingAction, TypingAct::Text),
+        (A::SendMessageCancelAction, TypingAct::Nothing),
+        (A::SendMessageRecordAudioAction, TypingAct::Voice),
+        (photo.into(), TypingAct::Photo),
+    ] {
+        assert_eq!(update(action), Some((room, 5, act)));
+    }
+    let ether = types::SendMessageHistoryImportAction { progress };
+    assert_eq!(update(ether.into()), None);
+}
+
+#[test]
+fn silence_is_set_for_a_chat_a_topic_or_a_kind() {
+    let update = |peer: enums::NotifyPeer, until| {
+        let mut settings: types::PeerNotifySettings = blank(&[&[0; 4]]);
+        settings.mute_until = until;
+        let update = types::UpdateNotifySettings {
+            peer,
+            notify_settings: settings.into(),
+        };
+        super::update(&update.into(), ME).unwrap()
+    };
+    let peer = types::NotifyPeer { peer: person(5) }.into();
+    let room = 5.into();
+    assert!(update(peer, None) == Change::Muted { room, until: None });
+    let topic = types::NotifyForumTopic {
+        peer: channel_peer(3),
+        top_msg_id: 4,
+    };
+    let room = Room {
+        chat: -1_000_000_000_003,
+        topic: 4,
+    };
+    let until = Some(9);
+    assert!(update(topic.into(), until) == Change::Muted { room, until });
+    let (scope, until) = (2, 0);
+    let all = update(enums::NotifyPeer::NotifyBroadcasts, None);
+    assert!(all == Change::ScopeMuted { scope, until });
+}
+
+#[test]
+fn a_quote_does_not_open_a_spoiler() {
+    let mut header: types::MessageReplyHeader = blank(&[&[0; 4]]);
+    header.reply_to_msg_id = Some(6);
+    header.quote = true;
+    header.quote_text = Some("це таємниця".into());
+    let (offset, length) = (3, 8);
+    let spoiler = types::MessageEntitySpoiler { offset, length };
+    header.quote_entities = Some(vec![spoiler.into()]);
+    let mut raw = blank_message(9, &person(5));
+    raw.reply_to = Some(header.into());
+    assert_eq!(parsed(raw).quote, "це ▒▒▒▒▒▒▒▒");
 }

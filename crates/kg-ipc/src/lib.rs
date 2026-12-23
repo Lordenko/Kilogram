@@ -21,25 +21,59 @@ mod calls;
 mod chats;
 mod files;
 mod frame;
+mod marks;
 mod schema;
+mod search;
+mod talk;
 mod wire;
 
 pub use calls::{CallAsk, CallEnd, CallInfo, CallNews, CallStage, Covered, EMOJI, Gear};
 pub use chats::{
-    CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery, History,
-    LINE_MAX, MESSAGE_MAX, Media, Message, Once, PRINT_LEN, Part, Reply, SHOWN_MESSAGE_MAX,
-    SecretInfo, SecretStage, TINY_MAX,
+    CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, ChatView, Content, Delivery,
+    History, LINE_MAX, MESSAGE_MAX, Media, Message, Once, Origin, PRINT_LEN, Part, Reply,
+    SHOWN_MESSAGE_MAX, SecretInfo, SecretStage, TINY_MAX,
 };
 pub use files::{
     FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX,
     SHOWN_SIDE_MAX,
 };
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
+pub use marks::{MARKS_BYTES_MAX, MARKS_MAX, Mark, MarkKind, URL_MAX, cover, pack, unpack};
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
 };
+pub use search::{ChatPrefs, Found, FoundChat, FoundMessage, QUERY_MAX, SearchAsk, SearchFilter};
+pub use talk::{
+    Bare, ChatAct, DraftInfo, FORWARD_MAX, FolderAsk, FolderBody, FolderChat, FolderInfo,
+    FolderList, Many, Notice, Numbers, PLACES_MAX, PinAct, PinList, Places, TITLE_MAX,
+    TOPIC_ROWS_MAX, TalkAsk, TalkNews, TopicAct, TopicInfo, TopicList, TopicRow, TypingAct,
+    TypingInfo,
+};
 pub use wire::WireError;
+
+/// Прапорці папки: [`FolderBody::flags`]. Ті самі числа, що й у базі (`kg-store::folder_flags`);
+/// що вони збігаються, перевіряє тест ядра.
+pub mod folder_bits {
+    /// Крім тих, що мовчать.
+    pub const NO_MUTED: u32 = 1;
+    /// Крім прочитаних.
+    pub const NO_READ: u32 = 1 << 1;
+    /// Крім архівних.
+    pub const NO_ARCHIVED: u32 = 1 << 2;
+    /// Нею поділились: видів і вилучених у такої немає.
+    pub const SHARED: u32 = 1 << 3;
+    /// Контакти.
+    pub const CONTACTS: u32 = 1 << 16;
+    /// Люди не з контактів.
+    pub const STRANGERS: u32 = 1 << 17;
+    /// Групи.
+    pub const GROUPS: u32 = 1 << 18;
+    /// Канали.
+    pub const BROADCASTS: u32 = 1 << 19;
+    /// Боти.
+    pub const BOTS: u32 = 1 << 20;
+}
 
 /// Збірка протоколу: FNV-1a вихідного коду схеми й кадрів і версії пакета. Ядро й UI з різних
 /// збірок не зрозуміли б одне одного мовчки, а номер версії протоколу забувають збільшити.
@@ -50,6 +84,9 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("chats.rs"));
     hash = fnv(hash, include_bytes!("files.rs"));
     hash = fnv(hash, include_bytes!("calls.rs"));
+    hash = fnv(hash, include_bytes!("marks.rs"));
+    hash = fnv(hash, include_bytes!("talk.rs"));
+    hash = fnv(hash, include_bytes!("search.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());

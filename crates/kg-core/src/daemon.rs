@@ -11,13 +11,13 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, ChatRefusal, Link, LockPrefs, LoginRefusal, LoginStep, Refusal,
-    Status, ToCore, ToUi,
+    BUILD, CallAsk, CallNews, ChatRefusal, ChatView, FileAsk, Link, LockPrefs, LoginRefusal,
+    LoginStep, Refusal, Status, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
 use kg_secmem::Arena;
-use kg_store::chats::Change;
+use kg_store::chats::{Change, Room};
 use kg_vault::{
     Action, Event, Leftover, LinuxHost, LockMode, LockSettings, MIN_CHARS_WITHOUT_PEPPER, Machine,
     NewPassword, Password, SecretKeys, ServerActions, Vault, VaultError, offered_gib,
@@ -132,17 +132,27 @@ struct Desk {
     epoch: Option<u32>,
     /// Чого хоче UI, у порядку прохань.
     asks: VecDeque<Ask>,
-    /// Яке вікно списку показано і чи воно застаріло.
-    window: Option<(u32, u16)>,
+    /// Яке вікно якого списку показано і чи воно застаріло.
+    window: Option<(ChatView, u32, u16)>,
     stale: bool,
     /// Зміни, які сховище ще не взяло. У його черзі — не більше однієї: блокування не мусить
     /// чекати за всіма, а незаписане сервер назве знову.
     batches: VecDeque<Batch>,
     applying: bool,
+    /// Яку розмову показано: набирають і вибирають файл — саме для неї.
+    room: Option<Room>,
     typing: Option<Instant>,
     present: Option<Instant>,
     /// Вікно не перед очима: сервер не мусить думати інакше.
     blurred: bool,
+}
+
+impl Desk {
+    /// Розмова цього чату, яку показано; інша — увесь чат.
+    fn shown(&self, chat: i64) -> Room {
+        let room = self.room.filter(|room| room.chat == chat);
+        room.unwrap_or_else(|| chat.into())
+    }
 }
 
 /// Завдання сховища, поки якого нового пароля не беруть.
@@ -859,9 +869,10 @@ impl Daemon {
         // ніж його встигають показати.
         let reads = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
         let ask = self.desk.asks.pop_front().or_else(|| {
-            let (first, count) = self.desk.window.filter(|_| self.desk.stale && reads)?;
+            let window = self.desk.window.filter(|_| self.desk.stale && reads);
+            let (view, first, count) = window?;
             self.desk.stale = false;
-            Some(Ask::List { first, count })
+            Some(Ask::List { view, first, count })
         });
         if let Some(ask) = ask {
             self.asked = true;
@@ -952,6 +963,9 @@ impl Daemon {
             Ask::Read { chat, .. } => {
                 asks.retain(|old| !matches!(old, Ask::Read { chat: c, .. } if c == chat));
             }
+            Ask::Talk(new) => {
+                asks.retain(|old| !matches!(old, Ask::Talk(old) if new.replaces(old)));
+            }
             _ => {}
         }
         if asks.len() < ASKS_MAX {
@@ -968,9 +982,9 @@ impl Daemon {
         let (true, Some(epoch)) = (self.screen == Screen::Session, self.desk.epoch) else {
             return Ok(());
         };
-        self.ask(match *message {
-            ToCore::Chats { first, count } => {
-                self.desk.window = Some((first, count));
+        let ask = match *message {
+            ToCore::Chats { view, first, count } => {
+                self.desk.window = Some((view, first, count));
                 self.desk.stale = true;
                 return Ok(());
             }
@@ -978,23 +992,41 @@ impl Daemon {
                 let fresh = |at: Instant| at.elapsed() < TYPING;
                 if !self.desk.typing.is_some_and(fresh) {
                     self.desk.typing = Some(Instant::now());
-                    let _ = self.net.work(epoch, Work::Typing(chat));
+                    let room = self.desk.shown(chat);
+                    let _ = self.net.work(epoch, Work::Typing(room));
                 }
                 return Ok(());
             }
-            ToCore::OpenChat { chat, at } => Ask::Open { chat, at },
+            ToCore::OpenChat { chat, at } => Ask::Open {
+                room: chat.into(),
+                at,
+            },
             ToCore::CloseChat => Ask::Close,
             ToCore::Page { chat, from, newer } => Ask::Page { chat, from, newer },
-            ToCore::Send { chat, reply, text } => Ask::Send {
+            ToCore::Send {
                 chat,
+                topic,
+                reply,
+                marks,
+                text,
+            } => Ask::Send {
+                room: Room { chat, topic },
                 reply,
                 text: text.to_owned(),
+                marks: marks.to_vec(),
             },
-            ToCore::Edit { chat, id, text } => Ask::Edit {
+            ToCore::Edit {
+                chat,
+                id,
+                marks,
+                text,
+            } => Ask::Edit {
                 chat,
                 id,
                 text: text.to_owned(),
+                marks: marks.to_vec(),
             },
+            ToCore::Talk(ask) => ask.into(),
             ToCore::Delete { chat, id, for_all } => Ask::Delete { chat, id, for_all },
             ToCore::Retry { chat, id } => Ask::Retry { chat, id },
             ToCore::Read { chat, id } => Ask::Read { chat, id },
@@ -1011,11 +1043,21 @@ impl Daemon {
             },
             ToCore::SecretTimer { chat, seconds } => Ask::SecretTimer { chat, seconds },
             ToCore::File(ask) => {
-                self.files.ask(ask);
+                let chat = match ask {
+                    FileAsk::SendFile { chat, .. } | FileAsk::SendPhoto { chat, .. } => chat,
+                    _ => 0,
+                };
+                self.files.ask(ask, self.desk.shown(chat).topic);
                 return Ok(());
             }
             _ => return Ok(()),
-        })
+        };
+        match &ask {
+            Ask::Open { room, .. } => self.desk.room = Some(*room),
+            Ask::Close => self.desk.room = None,
+            _ => {}
+        }
+        self.ask(ask)
     }
 
     /// Профіль відкрито: мережа отримує його акаунт. Якщо його вже й блокують, акаунт не потрібен:

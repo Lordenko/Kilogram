@@ -123,6 +123,7 @@ pub(crate) struct Found {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Letter {
     pub(crate) chat: i64,
+    pub(crate) topic: i32,
     pub(crate) reply: i64,
     pub(crate) text: String,
     pub(crate) content: Content,
@@ -287,6 +288,8 @@ enum State {
 
 #[derive(Default)]
 pub(crate) struct Files {
+    /// Тема, яку показано людині: туди й ляже вибраний файл.
+    topic: i32,
     /// Номер останньої роботи. Не повторюється, поки живе ядро: запізніла відповідь попередньому
     /// профілю не мусить дістатись наступному.
     last: u32,
@@ -347,7 +350,10 @@ impl Files {
     }
 
     /// Прохання UI. Зайве чи запізніле — не помилка.
-    pub(crate) fn ask(&mut self, ask: FileAsk<'_>) {
+    ///
+    /// `topic` — тема, яку показано: у ній і стоятиме те, що надсилають.
+    pub(crate) fn ask(&mut self, ask: FileAsk<'_>, topic: i32) {
+        self.topic = topic;
         match ask {
             FileAsk::Show { chat, id } => {
                 let of = PictureOf::Message;
@@ -399,6 +405,7 @@ impl Files {
                 self.photo = Vec::new();
                 let letter = Letter {
                     chat,
+                    topic,
                     reply,
                     text: text.to_owned(),
                     content: Content::File,
@@ -453,6 +460,7 @@ impl Files {
         let size = bytes.len() as u64;
         let letter = Letter {
             chat,
+            topic: self.topic,
             reply,
             text: text.to_owned(),
             content: if once {

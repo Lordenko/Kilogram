@@ -21,6 +21,7 @@ mod keys;
 mod letters;
 mod link;
 mod login;
+mod marks;
 mod online;
 mod parse;
 mod remote;
@@ -53,7 +54,9 @@ use self::online::{Online, Works};
 pub(crate) use self::parse::{bare, channel_number, cut, line};
 pub(crate) use self::remote::Remote;
 pub(crate) use self::secret::{Parcel, SecretWork};
-pub(crate) use self::sync::{Batch, Page, Side, Told, Work};
+pub(crate) use self::sync::{
+    Batch, Found, Notice, Page, Search, SearchWork, Side, TalkWork, Told, TopicEdit, Work,
+};
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
 
 // Бібліотеки протоколу пишуть у журнал номери повідомлень і часом вміст. У релізі його вирізає
