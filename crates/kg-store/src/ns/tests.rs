@@ -186,6 +186,48 @@ fn namespaces_are_isolated_and_rows_do_not_move() {
 }
 
 #[test]
+fn a_long_value_comes_back_whole_and_leaves_nothing_behind() {
+    let dir = Dir::new("ns-long");
+    let arena = arena();
+    let db = Database::create(&dir.db(), &key(&arena, 1), &arena).unwrap();
+    let mut ring = ring(&[(plugin(1), 7)]);
+    let keys = KeyringBody::parse(&mut ring).unwrap();
+    let store = db.namespace(plugin(1), &keys).unwrap();
+    assert_eq!(store.get_long(b"d").unwrap(), b"");
+    // Рядків — на один більше, ніж шматків: у ньому їхнє число.
+    for (len, rows) in [
+        (3 * NS_MAX_VALUE_LEN + 1, 5),
+        (2 * NS_MAX_VALUE_LEN, 3),
+        (NS_MAX_VALUE_LEN + 1, 3),
+        (1, 2),
+        (0, 0),
+    ] {
+        let value: Vec<u8> = (0..=250).cycle().take(len).collect();
+        store.put_long(b"d", &value, &mut OsEntropy).unwrap();
+        assert!(store.get_long(b"d").unwrap() == value, "{len}");
+        assert_eq!(store.usage().unwrap().rows, rows, "{len}");
+    }
+    // Без шматка — помилка, а не коротше значення.
+    let value = vec![1; NS_MAX_VALUE_LEN + 1];
+    store.put_long(b"d", &value, &mut OsEntropy).unwrap();
+    assert!(store.delete(&piece_name(b"d", 1)).unwrap());
+    assert!(store.get_long(b"d").is_err());
+    // Лічильник зіпсовано: не прочитати, але замінити й стерти без слідів — можна.
+    for value in [&b"new"[..], b""] {
+        store.put_long(b"d", &[1; 3], &mut OsEntropy).unwrap();
+        store.put(b"d", b"what", &mut OsEntropy).unwrap();
+        assert!(store.get_long(b"d").is_err());
+        store.put_long(b"d", value, &mut OsEntropy).unwrap();
+        assert_eq!(store.get_long(b"d").unwrap(), value);
+        assert_eq!(
+            store.usage().unwrap().rows,
+            2 * u64::from(!value.is_empty())
+        );
+    }
+    db.close_for_lock().unwrap();
+}
+
+#[test]
 fn erase_and_orphans() {
     let dir = Dir::new("ns-erase");
     let arena = arena();

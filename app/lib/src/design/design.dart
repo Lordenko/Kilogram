@@ -76,8 +76,18 @@ final class Design {
     return design;
   }
 
-  /// Вбудований: з нього починається застосунок і до нього вертається.
-  static final Design standard = Design.decode(standardDesign);
+  /// Вбудований: з нього починається застосунок і до нього вертається. Не `static final`: гаряче
+  /// перезавантаження міняє константу, а обчисленого вже не чіпає (F202).
+  static Design get standard {
+    if (!identical(_from, standardDesign)) {
+      _from = standardDesign;
+      _standard = Design.decode(standardDesign);
+    }
+    return _standard;
+  }
+
+  static List<int>? _from;
+  static late Design _standard;
 
   final List<Color> light;
   final List<Color> dark;

@@ -618,7 +618,7 @@ pub(crate) fn size(size: u64) -> i64 {
     i64::try_from(size).unwrap_or(i64::MAX)
 }
 
-const fn trouble(from: FileTrouble) -> FileTroubleWhy {
+pub(crate) const fn trouble(from: FileTrouble) -> FileTroubleWhy {
     match from {
         FileTrouble::Cancelled => FileTroubleWhy::Cancelled,
         FileTrouble::Gone => FileTroubleWhy::Gone,

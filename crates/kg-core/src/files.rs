@@ -48,7 +48,7 @@ const PHOTOS_MAX: usize = 32 * 1024 * 1024;
 /// Доручень сховищу чи мережі, на які ще немає відповіді; стільки разом саме собою не буває.
 const OWED_MAX: usize = 12;
 /// Діалог — це новий процес і вікно порталу. Після того, який закрив UI, наступний — не раніше.
-const DIALOG_REST: Duration = Duration::from_millis(500);
+pub(crate) const DIALOG_REST: Duration = Duration::from_millis(500);
 
 /// Що зробити головному потоку. Число — номер роботи: з ним повертається й відповідь.
 pub(crate) enum Do {
@@ -1526,7 +1526,7 @@ impl Waiting {
     }
 }
 
-const fn trouble(why: Trouble) -> FileTrouble {
+pub(crate) const fn trouble(why: Trouble) -> FileTrouble {
     match why {
         Trouble::NotAFile => FileTrouble::Unreadable,
         Trouble::Empty => FileTrouble::Empty,

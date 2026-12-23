@@ -1,5 +1,8 @@
 //! Дизайн із файла: розбір за словником, накладання на основу, розв'язання кольорів.
 
+use kg_media::Limits;
+
+use crate::adapt::adapt;
 use crate::color::Color;
 use crate::json::{self, Node, Value};
 use crate::near::nearest;
@@ -13,7 +16,11 @@ use crate::{FILE_MAX, NONE, TEXT_MAX, base64, check};
 /// Версія формату.
 const VERSION: f64 = 1.0;
 /// Вбудовані дизайни: назва для `base` і файл.
-const BUILT_IN: &[(&str, &str)] = &[("standard", include_str!("../designs/standard.json"))];
+pub const BUILT_IN: &[(&str, &str)] = &[
+    ("standard", include_str!("../designs/standard.json")),
+    // Доступність (F113): WCAG тримає кожна пара, без жодного попередження.
+    ("contrast", include_str!("../designs/contrast.json")),
+];
 
 const NAME_MAX: usize = 64;
 /// Скільки помилок показуємо: більше не вміщається ні на екран, ні в запит до нейронки.
@@ -23,12 +30,13 @@ pub const PROBLEMS_ENOUGH: usize = 400;
 const DEPTH_MAX: usize = 16;
 const NODES_SCREEN_MAX: usize = 200;
 const NODES_MAX: usize = 1000;
-const IMAGES_MAX: usize = 8;
+pub(crate) const IMAGES_MAX: usize = 8;
 const TEXT_SIZE_MAX: f64 = 28.0;
 
-/// Зображення дизайну не більші за фото Telegram.
-const IMAGE: kg_media::Limits = kg_media::Limits {
-    bytes: 3 << 20,
+/// Зображення дизайну не більші за фото Telegram, і всі разом — не більші за одне таке: пікселі
+/// кожного лежать у пам'яті вікна, доки дизайн діє.
+pub(crate) const IMAGE: Limits = Limits {
+    bytes: 730 << 10,
     side: 2560,
     pixels: 2560 * 2560,
 };
@@ -56,6 +64,8 @@ pub struct Palette {
     pub colors: Vec<Color>,
     /// Рядок файла, де колір задано; 0 — узятий з основи.
     pub lines: Vec<u32>,
+    /// Чи назвав цю саму роль файл: інакше колір — з основи чи з ролі, за якою вона йде.
+    pub named: Vec<bool>,
 }
 
 /// Зображення: файл уже перевірено декодером.
@@ -130,9 +140,11 @@ pub fn read(text: &str) -> (Option<Design>, Vec<Problem>) {
         .map(|draft| draft.finish(&mut reader))
         .filter(|_| !reader.failed())
         .flatten();
-    if let Some(design) = &design {
-        check::check(design, &mut reader.problems);
-    }
+    let design = design.map(|mut design| {
+        adapt(&mut design, &mut reader.problems);
+        check::check(&design, &mut reader.problems);
+        design
+    });
     let failed = reader.failed();
     let mut problems = reader.problems;
     // Помилки — наперед: за попередженнями їх не було б видно.
@@ -279,7 +291,7 @@ impl Reader {
 
     fn file(&mut self, text: &str) -> Option<Draft> {
         if text.len() > FILE_MAX {
-            let expected = format!("a file up to {} MiB", FILE_MAX >> 20);
+            let expected = format!("a file up to {} KiB", FILE_MAX >> 10);
             let problem = Problem::error("", 0, &expected, &format!("{} bytes", text.len()));
             self.add(problem);
             return None;
@@ -385,7 +397,7 @@ impl Reader {
     /// Повертає, скільки байтів файла зайняли зображення.
     fn images(&mut self, node: &Node, draft: &mut Draft) -> usize {
         let mut spent = 0_usize;
-        let mut bytes = 0_usize;
+        let mut left = IMAGE;
         for (name, node) in self.map("/images", node) {
             let at = step("/images", name);
             if draft.images.len() >= IMAGES_MAX {
@@ -410,29 +422,40 @@ impl Reader {
                 self.wrong(&at, node, expected);
                 continue;
             };
-            bytes = bytes.saturating_add(file.len());
-            if bytes > IMAGE.bytes {
-                self.wrong(
-                    &at,
-                    node,
-                    &format!("images up to {} MiB together", IMAGE.bytes >> 20),
-                );
+            let Some(bytes) = left.bytes.checked_sub(file.len()) else {
+                let expected = format!("images up to {} KiB together", IMAGE.bytes >> 10);
+                self.wrong(&at, node, &expected);
                 break;
-            }
-            match kg_media::decode(&file, &IMAGE) {
-                Ok(picture) => draft.images.push(Image {
-                    name: name.clone(),
-                    ends: ends(picture.rgba()),
-                    opaque: picture
-                        .rgba()
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .all(|p| p[3] == 0xff),
-                    bytes: file,
-                }),
+            };
+            left.bytes = bytes;
+            match kg_media::decode(
+                &file,
+                &Limits {
+                    bytes: IMAGE.bytes,
+                    ..left
+                },
+            ) {
+                Ok(picture) => {
+                    let (width, height) = (picture.width().into(), picture.height().into());
+                    let pixels = u64::saturating_mul(width, height);
+                    left.pixels = left.pixels.saturating_sub(pixels);
+                    draft.images.push(Image {
+                        name: name.clone(),
+                        ends: ends(picture.rgba()),
+                        opaque: picture
+                            .rgba()
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|p| p[3] == 0xff),
+                        bytes: file,
+                    });
+                }
                 Err(error) => {
-                    let expected = format!("a PNG or JPEG up to {} px", IMAGE.side);
+                    let expected = format!(
+                        "a PNG or JPEG up to {0} px, all together up to {0} by {0}",
+                        IMAGE.side
+                    );
                     let problem = Problem::error(&at, node.line, &expected, &error.to_string());
                     self.add(problem);
                 }
@@ -478,8 +501,17 @@ impl Reader {
                     self.problems
                         .push(Problem::error(&at, node.line, &expected, &got));
                 } else {
-                    let known = keys.iter().map(String::as_str);
-                    self.unknown(&at, node.line, "a colour role", key, known);
+                    // Не помилка: решті дизайну вигадана роль не заважає, а в новішій версії вона
+                    // могла й бути.
+                    let near = nearest(key, keys.iter().map(String::as_str));
+                    let hint =
+                        near.map_or_else(String::new, |near| format!("; did you mean \"{near}\"?"));
+                    self.add(Problem::warning(
+                        &at,
+                        node.line,
+                        &format!("a colour role{hint}"),
+                        &format!("\"{}\", ignored", json::shorten(key)),
+                    ));
                 }
                 continue;
             };
@@ -593,8 +625,16 @@ impl Reader {
                 self.choice(at, node, "a text role", known)
             }
             Kind::Icon => {
-                let known = words::ICONS.iter().map(|icon| icon.key);
-                self.choice(at, node, "an icon", known)
+                if let Value::Text(name) = &node.value
+                    && words::SIGNS.contains(&name.as_str())
+                {
+                    let expected = "another icon: only the application itself draws this one";
+                    self.wrong(at, node, expected);
+                    return None;
+                }
+                let known = words::free_icons();
+                let free = self.choice(at, node, "an icon", known.clone())?;
+                known.clone().nth(free).and_then(words::icon_at)
             }
             Kind::Image => {
                 let known = images.iter().map(|image| image.name.as_str());
@@ -836,6 +876,7 @@ fn resolve(theme: &str, shades: &[Option<(Shade, u32)>], reader: &mut Reader) ->
     let mut palette = Palette {
         colors: Vec::with_capacity(shades.len()),
         lines: Vec::with_capacity(shades.len()),
+        named: Vec::with_capacity(shades.len()),
     };
     for (key, shade) in words::slot_keys().zip(shades) {
         let at = format!("/tokens/{theme}/{key}");
@@ -866,6 +907,7 @@ fn resolve(theme: &str, shades: &[Option<(Shade, u32)>], reader: &mut Reader) ->
         }
         palette.colors.push(color.unwrap_or(Color::BLACK));
         palette.lines.push(line);
+        palette.named.push(shade.is_some_and(|(_, line)| line > 0));
     }
     palette
 }

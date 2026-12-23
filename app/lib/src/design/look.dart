@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -26,29 +27,52 @@ class Tone {
   };
 }
 
+/// Той самий дизайн у двох темах.
+typedef LookPair = ({Look light, Look dark});
+
+extension LookOf on LookPair {
+  Look of(Brightness brightness) =>
+      brightness == Brightness.dark ? dark : light;
+}
+
 /// Єдине джерело вигляду: кольори, тексти, розміри й іконки (`ARCHITECTURE.md` §9.3). Готових
 /// кольорів і розмірів шрифту в екранах немає.
 @immutable
 class Look {
-  Look._(this.design, this.brightness)
+  Look._(this.design, this.brightness, this._pictures)
     : _colors = brightness == Brightness.dark ? design.dark : design.light;
 
   factory Look.of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<LookScope>()!.look;
 
-  /// Той самий дизайн у двох темах: віджети порівнюють вигляд за посиланням.
-  static ({Look light, Look dark}) pair(Design design) => (
-    light: Look._(design, Brightness.light),
-    dark: Look._(design, Brightness.dark),
+  /// Обидві теми одразу: віджети порівнюють вигляд за посиланням.
+  static LookPair pair(
+    Design design, [
+    List<ui.Image> pictures = const <ui.Image>[],
+  ]) => (
+    light: Look._(design, Brightness.light, pictures),
+    dark: Look._(design, Brightness.dark, pictures),
   );
 
   /// Закриті екрани: пароль, вхід, стирання, попередження. Від дизайну не залежить нічим
   /// (інваріант 14).
-  static final ({Look light, Look dark}) safe = pair(Design.standard);
+  static LookPair get safe {
+    if (!identical(_safe?.light.design, Design.standard)) {
+      _safe = pair(Design.standard);
+    }
+    return _safe!;
+  }
+
+  static LookPair? _safe;
 
   final Design design;
   final Brightness brightness;
   final List<Color> _colors;
+  final List<ui.Image> _pictures;
+
+  /// Зображення дизайну; `null` — не задано чи ще не дійшло. Звільняє його той, хто дав.
+  ui.Image? picture(int? number) =>
+      number == null || number >= _pictures.length ? null : _pictures[number];
 
   /// Після шрифту дизайну. Емодзі — першими: в Inter серце, сонце й «увага» є, але чорні. Далі —
   /// знаки, яких бракує Open Sans (₴), перська й арабська.

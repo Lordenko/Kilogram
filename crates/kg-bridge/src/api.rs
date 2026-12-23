@@ -79,6 +79,12 @@ pub struct FromCore {
     pub theme: Option<ThemeChoice>,
     /// Чи просить система темне.
     pub system_dark: Option<bool>,
+    /// Дизайн, що діє.
+    pub design: Option<DesignShown>,
+    /// Що показала перевірка дизайну, який дала людина.
+    pub design_checked: Option<DesignInfo>,
+    /// Файл дизайну не вибрано.
+    pub design_not_picked: Option<FileTroubleWhy>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -1465,7 +1471,141 @@ pub fn set_theme(theme: ThemeChoice) {
         ThemeChoice::Light => kg_ipc::ThemeChoice::Light,
         ThemeChoice::Dark => kg_ipc::ThemeChoice::Dark,
     };
-    send(&kg_ipc::ToCore::Look(kg_ipc::LookAsk::Theme(theme)));
+    look(kg_ipc::LookAsk::Theme(theme));
+}
+
+/// Чому діє саме цей дизайн: те саме, що `kg_ipc::DesignState`.
+#[derive(Clone, Copy)]
+pub enum DesignState {
+    /// Його лишила людина.
+    Kept,
+    /// Він на пробі.
+    Trial,
+    /// З ним упало вікно: діє стандартний, доки людина не вирішить.
+    Paused,
+}
+
+/// Чий це дизайн.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DesignKind {
+    /// Вбудований стандартний.
+    Standard,
+    /// Вбудований контрастний.
+    Contrast,
+    /// Людини.
+    Own,
+}
+
+/// Дизайн, який назвало ядро.
+#[derive(Clone)]
+pub struct DesignShown {
+    /// Чому саме він.
+    pub state: DesignState,
+    /// Скільки ще триває проба, мс.
+    pub left_ms: u32,
+    /// Сам дизайн.
+    pub design: DesignInfo,
+}
+
+/// Файл дизайну після перевірки.
+#[derive(Clone)]
+pub struct DesignInfo {
+    /// Чий.
+    pub kind: DesignKind,
+    /// Назва, яку дав автор.
+    pub name: String,
+    /// Сам файл: його й застосовують.
+    pub text: String,
+    /// Перевірений дизайн числами (`kg_theme::encode`); порожньо — не прийнято або стандартний.
+    pub cells: Vec<i32>,
+    /// Зображення: номери — у числах.
+    pub pictures: Vec<DesignPicture>,
+    /// Помилки, а в прийнятого — попередження.
+    pub problems: Vec<DesignProblem>,
+    /// Що сказати нейронці про помилки.
+    pub retry: String,
+}
+
+/// Зображення дизайну.
+#[derive(Clone)]
+pub struct DesignPicture {
+    /// Ширина.
+    pub width: u32,
+    /// Висота.
+    pub height: u32,
+    /// RGBA, непрозорі.
+    pub pixels: Vec<u8>,
+}
+
+/// Що не так у файлі.
+#[derive(Clone)]
+pub struct DesignProblem {
+    /// Де: JSON Pointer; порожньо — весь файл.
+    pub pointer: String,
+    /// Рядок файла; 0 — не про місце.
+    pub line: u32,
+    /// Чого чекали.
+    pub expected: String,
+    /// Що там є.
+    pub got: String,
+}
+
+/// Запит до нейронки з побажанням людини. Нікуди не йде: його копіює сама людина.
+#[frb(sync)]
+#[must_use]
+pub fn design_prompt(wish: String) -> String {
+    kg_theme::prompt(&wish)
+}
+
+/// Перевірити відповідь нейронки. Відповідь — `design_checked`.
+#[frb(sync)]
+pub fn check_design(answer: String) {
+    #[cfg(target_os = "linux")]
+    crate::designs::check(answer);
+    #[cfg(not(target_os = "linux"))]
+    drop(answer);
+}
+
+/// Вибрати файл дизайну. Відповідь — `design_checked` чи `design_not_picked`.
+#[frb(sync)]
+pub fn pick_design() {
+    look(kg_ipc::LookAsk::Pick);
+}
+
+/// Показати дизайн на пробу; `false` — задовгий. Відповідь — `design`.
+#[frb(sync)]
+#[must_use]
+pub fn try_design(text: String) -> bool {
+    look(kg_ipc::LookAsk::Try(&text))
+}
+
+/// Лишити дизайн, що на пробі.
+#[frb(sync)]
+pub fn keep_design() {
+    look(kg_ipc::LookAsk::Keep);
+}
+
+/// Повернути попередній, не чекаючи кінця проби.
+#[frb(sync)]
+pub fn drop_design() {
+    look(kg_ipc::LookAsk::Back);
+}
+
+/// Стандартний дизайн замість будь-якого.
+#[frb(sync)]
+pub fn reset_design() {
+    look(kg_ipc::LookAsk::Reset);
+}
+
+/// Вбудований контрастний дизайн.
+#[frb(sync)]
+pub fn use_contrast_design() {
+    #[cfg(target_os = "linux")]
+    crate::designs::use_contrast();
+}
+
+fn look(ask: kg_ipc::LookAsk<'_>) -> bool {
+    send(&kg_ipc::ToCore::Look(ask))
 }
 
 fn call(ask: kg_ipc::CallAsk) {

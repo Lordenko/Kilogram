@@ -10,8 +10,8 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use kg_crypto::{
-    CryptoError, Entropy, KEY_LEN, KeyKind, KeyringBody, NS_NAME_TAG_LEN, Namespace, NsEntry,
-    ns_plain_len, ns_sealed_len, open_ns_value, seal_ns_value,
+    CryptoError, Entropy, KEY_LEN, KeyKind, KeyringBody, NS_MAX_VALUE_LEN, NS_NAME_TAG_LEN,
+    Namespace, NsEntry, ns_plain_len, ns_sealed_len, open_ns_value, seal_ns_value,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -132,6 +132,11 @@ impl Database {
     }
 }
 
+/// Ім'я шматка: саме ім'я, `/` і номер.
+fn piece_name(name: &[u8], at: u16) -> Vec<u8> {
+    [name, b"/", &at.to_be_bytes()].concat()
+}
+
 impl<'a> NsStore<'a> {
     /// Значення імені `name`; `None` — немає.
     ///
@@ -188,6 +193,59 @@ impl<'a> NsStore<'a> {
             .prepare("DELETE FROM ns_kv WHERE kind = ?1 AND id = ?2 AND name_tag = ?3")?
             .execute(params![self.ns.kind().code(), self.ns.id(), tag.as_slice()])?;
         Ok(n > 0)
+    }
+
+    /// Довге значення: шматками по [`NS_MAX_VALUE_LEN`] і одним комітом, тож після збою лишається
+    /// або старе, або нове. Порожнє — видалити.
+    ///
+    /// # Errors
+    /// Як [`NsStore::put`]; [`StoreError::Crypto`] — і коли шматків понад `u16`.
+    pub fn put_long(
+        &self,
+        name: &[u8],
+        value: &[u8],
+        rng: &mut dyn Entropy,
+    ) -> Result<(), StoreError> {
+        let count = u16::try_from(value.len().div_ceil(NS_MAX_VALUE_LEN))
+            .map_err(|_| StoreError::Crypto(CryptoError::TooLarge))?;
+        let commit = self.db.conn.unchecked_transaction()?;
+        for (at, piece) in (0..count).zip(value.chunks(NS_MAX_VALUE_LEN)) {
+            self.put(&piece_name(name, at), piece, rng)?;
+        }
+        // Скільки їх було, не питаємо: за пошкодженим лічильником довге значення не можна було б
+        // ні замінити, ні стерти.
+        let mut more = count..=u16::MAX;
+        while let Some(at) = more.next()
+            && self.delete(&piece_name(name, at))?
+        {}
+        if count == 0 {
+            self.delete(name)?;
+        } else {
+            self.put(name, &count.to_le_bytes(), rng)?;
+        }
+        Ok(commit.commit()?)
+    }
+
+    /// Значення, яке поклав [`NsStore::put_long`]; порожнє — немає.
+    ///
+    /// # Errors
+    /// Як [`NsStore::get`]; [`StoreError::Crypto`] — і коли бракує шматка.
+    pub fn get_long(&self, name: &[u8]) -> Result<Vec<u8>, StoreError> {
+        let mut out = Vec::new();
+        for at in 0..self.pieces(name)? {
+            let piece = self.get(&piece_name(name, at))?;
+            let piece = piece.ok_or(StoreError::Crypto(CryptoError::Malformed))?;
+            out.extend_from_slice(piece.value());
+        }
+        Ok(out)
+    }
+
+    fn pieces(&self, name: &[u8]) -> Result<u16, StoreError> {
+        let Some(count) = self.get(name)? else {
+            return Ok(0);
+        };
+        let count = count.value().try_into().map(u16::from_le_bytes);
+        count.map_err(|_| StoreError::Crypto(CryptoError::Malformed))
     }
 
     /// Усі імена й значення простору за зростанням імені: порядок рядків у базі — за тегом, а
