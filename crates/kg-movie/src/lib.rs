@@ -36,7 +36,7 @@ use std::ops::Range;
 use boxes::{Tables, big, narrow, tables};
 
 pub use find::{Finder, Next};
-pub use send::Outgoing;
+pub use send::{Cut, Outgoing};
 
 /// Найбільший індекс: дві години відео — кілька мегабайтів. Проходить його головний потік ядра, тож
 /// зайвий запас тут — це затримка блокування.

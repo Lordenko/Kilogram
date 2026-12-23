@@ -285,6 +285,20 @@ fn what_is_sent_has_only_what_is_shown() {
         let sent = fed(&file, &out.feed);
         assert!(!has(&sent, b"s0007"));
         assert_eq!(mark(&sent, true, 39).as_deref(), Some("v0039"));
+        // Шматками — той самий файл, хоч би якими.
+        for len in [1, 777, 1 << 20] {
+            let mut cut = Cut::new(out.feed.clone());
+            let mut all = Vec::new();
+            loop {
+                let (head, ranges) = cut.next(len);
+                let part = fed(&file, &Feed { head, ranges });
+                all.extend_from_slice(&part);
+                if part.len() < len {
+                    break;
+                }
+            }
+            assert!(all == sent, "{len}");
+        }
     }
 }
 

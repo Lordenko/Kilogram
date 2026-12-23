@@ -291,6 +291,21 @@ pub fn offer(channel: &OwnedFd, bytes: &[u8]) -> Option<usize> {
     }
 }
 
+/// Читає з каналу, що там уже є, до `most` байтів, і не чекає. `None` — поки нічого, порожньо — нічого
+/// й не буде.
+#[must_use]
+pub fn take(channel: &OwnedFd, most: usize) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; most];
+    match recv(channel, &mut bytes, RecvFlags::DONTWAIT) {
+        Ok((read, _)) => {
+            bytes.truncate(read);
+            Some(bytes)
+        }
+        Err(Errno::AGAIN | Errno::INTR) => None,
+        Err(_) => Some(Vec::new()),
+    }
+}
+
 /// Чи є що читати з каналу: `None` — ще невідомо, `Some(false)` — нічого й не буде. Не чекає.
 #[must_use]
 pub fn has_bytes(channel: &OwnedFd) -> Option<bool> {

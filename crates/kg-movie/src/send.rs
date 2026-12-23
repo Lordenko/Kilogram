@@ -41,6 +41,47 @@ impl Outgoing {
     }
 }
 
+/// Новий файл по шматках, від початку до кінця.
+pub struct Cut {
+    head: std::vec::IntoIter<u8>,
+    ranges: std::vec::IntoIter<Range<u64>>,
+    rest: Range<u64>,
+}
+
+impl Cut {
+    /// Ріже `feed`.
+    #[must_use]
+    pub fn new(feed: Feed) -> Self {
+        Self {
+            head: feed.head.into_iter(),
+            ranges: feed.ranges.into_iter(),
+            rest: 0..0,
+        }
+    }
+
+    /// Наступні `len` байтів: готові, а за ними — з яких місць старого файла взяти решту. Менше
+    /// буває лише в кінці.
+    pub fn next(&mut self, len: usize) -> (Vec<u8>, Vec<Range<u64>>) {
+        let head: Vec<u8> = self.head.by_ref().take(len).collect();
+        let mut left = u64::try_from(len.saturating_sub(head.len())).unwrap_or(0);
+        let mut ranges = Vec::new();
+        while left > 0 {
+            if self.rest.is_empty() {
+                let Some(next) = self.ranges.next() else {
+                    break;
+                };
+                self.rest = next;
+                continue;
+            }
+            let end = self.rest.start.saturating_add(left).min(self.rest.end);
+            left = left.saturating_sub(end.saturating_sub(self.rest.start));
+            ranges.push(self.rest.start..end);
+            self.rest.start = end;
+        }
+        (head, ranges)
+    }
+}
+
 impl Movie {
     /// Те саме відео без усього, що не потрібне для показу. `None` — такого ми не вміємо зібрати
     /// (інший кодек, фрагменти, звук, якого довелося б позбутись): піти воно може лише файлом.
