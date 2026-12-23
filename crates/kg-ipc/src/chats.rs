@@ -86,7 +86,8 @@ pub enum Content {
     Poll,
     /// Сторіз.
     Story,
-    /// Медіа, що зникає після перегляду: ні вмісту, ні збереження (інваріант 15).
+    /// Медіа, що зникає після перегляду: ні вмісту, ні збереження (інваріант 15). Подробиця —
+    /// коли його відкрив співрозмовник, Unix; порожня — невідомо. Стан — [`Once`].
     OneTime,
     /// Те, чого ця версія не показує.
     Unsupported,
@@ -141,6 +142,32 @@ const CONTENTS: [Content; 26] = [
     Content::Service,
     Content::SecretInvite,
     Content::Screenshot,
+];
+
+/// Чи відкривали одноразове.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Once {
+    /// Не одноразове або невідомо: казати нічого.
+    No,
+    /// Чуже фото, яке можна відкрити тут.
+    Fresh,
+    /// Чуже, вже відкрите — тут чи на іншому пристрої.
+    Viewed,
+    /// Чуже, ще не відкрите, але ця версія його не показує.
+    Foreign,
+    /// Своє; сервер ще не казав, що його відкрили.
+    Waiting,
+    /// Своє, і співрозмовник його відкрив.
+    Seen,
+}
+
+const ONCES: [Once; 6] = [
+    Once::No,
+    Once::Fresh,
+    Once::Viewed,
+    Once::Foreign,
+    Once::Waiting,
+    Once::Seen,
 ];
 
 impl Content {
@@ -304,8 +331,8 @@ pub struct Message {
     pub detail: String,
     /// Фото чи файл, який можна отримати.
     pub media: Option<Media>,
-    /// Одноразове фото, якого ще не відкривали.
-    pub can_open: bool,
+    /// Чи відкривали одноразове.
+    pub once: Once,
     /// На що це відповідь.
     pub reply: Option<Reply>,
     /// Чи можна редагувати.
@@ -621,7 +648,7 @@ impl Message {
             } else {
                 None
             },
-            can_open: r.bool()?,
+            once: by_code(&ONCES, r.u8()?)?,
             reply: if r.bool()? {
                 Some(Reply::read(r)?)
             } else {
@@ -649,7 +676,7 @@ impl Message {
         if let Some(media) = &self.media {
             media.write(body)?;
         }
-        body.push(self.can_open.into());
+        body.push(code(&ONCES, &self.once)?);
         body.push(self.reply.is_some().into());
         if let Some(reply) = &self.reply {
             reply.write(body)?;
@@ -794,7 +821,7 @@ pub(crate) mod samples {
                 save: content == Content::File,
                 tiny: vec![1, 30, 40, 5],
             }),
-            can_open: content == Content::OneTime,
+            once: Once::No,
             reply: (content == Content::Text).then(|| Reply {
                 id: 3,
                 author: "Інший".into(),
@@ -811,7 +838,12 @@ pub(crate) mod samples {
     pub(crate) fn messages() -> Vec<Message> {
         let contents = CONTENTS.map(|content| message(content, Delivery::Sent));
         let deliveries = DELIVERIES.map(|delivery| message(Content::Text, delivery));
-        contents.into_iter().chain(deliveries).collect()
+        let onces = ONCES.map(|once| Message {
+            once,
+            ..message(Content::OneTime, Delivery::Sent)
+        });
+        let all = contents.into_iter().chain(deliveries).chain(onces);
+        all.collect()
     }
 
     pub(crate) fn histories() -> Vec<History> {

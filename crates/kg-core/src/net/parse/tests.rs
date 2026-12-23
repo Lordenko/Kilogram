@@ -238,23 +238,64 @@ fn photos_are_fetched_and_one_time_ones_are_opened() {
     assert!(!openable(&once(whole(), true)) && !openable(&once(None, false)));
 }
 
+/// `AUDIT.md` U28: своє «відкрито» — лише коли сервер віддав його порожнім.
+#[test]
+fn one_time_media_tells_whether_it_was_opened() {
+    use super::super::remote::tests::{media, photo, sizes};
+    let state = |media: enums::MessageMedia, out| {
+        let mut raw = blank_message(1, &person(5));
+        (raw.media, raw.out) = (Some(media), out);
+        let parsed = parsed(raw);
+        assert!(parsed.flags & message_flags::ONE_TIME != 0 && parsed.detail.is_empty());
+        parsed.flags & !message_flags::ONE_TIME
+    };
+    let picture = |photo: Option<enums::Photo>, out| {
+        let mut media = media(super::super::remote::tests::photo(sizes()));
+        (media.photo, media.ttl_seconds) = (photo, Some(10));
+        state(media.into(), out)
+    };
+    let video = |there: bool, out| {
+        let mut media: types::MessageMediaDocument = blank(&[&[0; 4]]);
+        media.ttl_seconds = Some(10);
+        media.document = Some(if there {
+            whole_document(Vec::new()).into()
+        } else {
+            types::DocumentEmpty { id: 1 }.into()
+        });
+        state(media.into(), out)
+    };
+    let whole = || Some(photo(sizes()).into());
+    let empty = || Some(types::PhotoEmpty { id: 1 }.into());
+    assert_eq!(picture(whole(), true), message_flags::WHOLE);
+    assert_eq!(picture(None, true), message_flags::SPENT);
+    assert_eq!(picture(empty(), true), message_flags::SPENT);
+    assert_eq!(picture(whole(), false), message_flags::OPENABLE);
+    assert_eq!(picture(None, false), message_flags::SPENT);
+    assert_eq!(picture(empty(), false), message_flags::SPENT);
+    for out in [false, true] {
+        assert_eq!(video(true, out), message_flags::WHOLE);
+        assert_eq!(video(false, out), message_flags::SPENT);
+    }
+}
+
+const fn whole_document(attributes: Vec<enums::DocumentAttribute>) -> types::Document {
+    types::Document {
+        id: 1,
+        access_hash: 2,
+        file_reference: Vec::new(),
+        date: 0,
+        mime_type: String::new(),
+        size: 10,
+        thumbs: None,
+        video_thumbs: None,
+        dc_id: 2,
+        attributes,
+    }
+}
+
 fn file(attributes: Vec<enums::DocumentAttribute>) -> (Content, String) {
     let mut media: types::MessageMediaDocument = blank(&[&[0; 4]]);
-    media.document = Some(
-        types::Document {
-            id: 1,
-            access_hash: 2,
-            file_reference: Vec::new(),
-            date: 0,
-            mime_type: String::new(),
-            size: 10,
-            thumbs: None,
-            video_thumbs: None,
-            dc_id: 2,
-            attributes,
-        }
-        .into(),
-    );
+    media.document = Some(whole_document(attributes).into());
     document(&media)
 }
 

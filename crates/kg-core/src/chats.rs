@@ -8,7 +8,7 @@
 use kg_crypto::OsEntropy;
 use kg_ipc::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery,
-    FileTrouble, History, Media, Message, Part, Reply, ToUi,
+    FileTrouble, History, Media, Message, Once, Part, Reply, ToUi,
 };
 use kg_secmem::Arena;
 use kg_store::chats::{
@@ -1191,11 +1191,12 @@ fn row(row: &chats::ChatRow) -> ChatRow {
         shown.read = last.id > 0 && last.id <= header.read_out.into();
         shown.delivery = delivery(last);
         shown.content = content_of(last);
-        shown.text = line(if last.text.is_empty() {
-            &last.detail
-        } else {
-            &last.text
-        });
+        shown.text = match shown.content {
+            // Подробиця тут — час, коли його відкрили: у списку це не текст.
+            Content::OneTime => String::new(),
+            _ if last.text.is_empty() => line(&last.detail),
+            _ => line(&last.text),
+        };
         shown.date = last.date;
     }
     shown
@@ -1313,8 +1314,26 @@ impl View {
             can_delete: !(sent && self.shared || secret && can_revoke),
             protected,
             media: shown.file.as_ref().and_then(|file| media(file, protected)),
-            can_open: sent && shown.flags & message_flags::OPENABLE != 0,
+            once: once(content, secret, shown.out, shown.flags),
         }
+    }
+}
+
+/// Чи відкривали одноразове. Своє «відкрито» — лише за словом сервера (`AUDIT.md` U28).
+const fn once(content: Content, secret: bool, out: bool, flags: u32) -> Once {
+    if !matches!(content, Content::OneTime) {
+        Once::No
+    } else if flags & message_flags::SPENT != 0 {
+        if out { Once::Seen } else { Once::Viewed }
+    } else if flags & message_flags::OPENABLE != 0 {
+        Once::Fresh
+    } else if out && flags & message_flags::WHOLE != 0 {
+        Once::Waiting
+    } else if !out && (secret || flags & message_flags::WHOLE != 0) {
+        // Файлів секретного чату ця версія не бере (D70), а прапорця там немає навмисно.
+        Once::Foreign
+    } else {
+        Once::No
     }
 }
 

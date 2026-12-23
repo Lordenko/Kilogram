@@ -10,8 +10,8 @@ use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message, Receiver,
-    Status, Step, ToCore, ToUi,
+    BUILD, CallAsk, CallNews, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message, Once,
+    Receiver, Status, Step, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
@@ -279,12 +279,15 @@ fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
     }
 }
 
-/// Текст — останнім і одним рядком: перевірка читає рядками.
+/// Текст — останнім і одним рядком: перевірка читає рядками. Стан одноразового — ще одним.
 fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> {
     for m in messages {
         let text = m.text.replace('\n', " ");
         let (id, was, delivery) = (m.id, m.was, m.delivery);
         writeln!(told, "message {id} {was} {delivery:?} {} {text}", m.edited)?;
+        if m.once != Once::No {
+            writeln!(told, "stage {id} {:?} {}", m.once, m.detail)?;
+        }
     }
     Ok(())
 }

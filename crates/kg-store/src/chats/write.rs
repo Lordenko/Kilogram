@@ -15,8 +15,16 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite: не записано нічого.
     pub fn apply(&mut self, layer: i32, changes: &[Change]) -> Result<Touched, StoreError> {
+        // «Відкрито» — останніми: у різниці сервер кладе їх перед повідомленнями, про які йдеться,
+        // і без рядка в базі новина пропала б (`AUDIT.md` U28).
+        let late = |change: &&Change| matches!(change, Change::Opened { .. });
         self.write(layer, |w| {
-            changes.iter().try_for_each(|change| w.one(change))
+            let mut first = changes.iter().filter(|change| !late(change));
+            first.try_for_each(|change| w.one(change))?;
+            changes
+                .iter()
+                .filter(late)
+                .try_for_each(|change| w.one(change))
         })
     }
 
@@ -346,12 +354,12 @@ impl Writer<'_> {
                 }
                 Ok(())
             }
-            Change::Opened(ids) => self.opened(ids),
+            Change::Opened { ids, date } => self.opened(ids, *date),
             Change::OpenedHere(id) => {
                 self.tx
                     .prepare("INSERT OR IGNORE INTO tg_opened VALUES (?1, ?2)")?
                     .execute(params![self.space, id])?;
-                self.opened(&[*id])
+                self.opened(&[*id], None)
             }
             Change::OpenedTold(id) => {
                 self.tx
@@ -653,34 +661,47 @@ impl Writer<'_> {
         Ok(s.query_row([self.space, chat], |r| r.get(0))?)
     }
 
-    /// Прапорці для запису: бачене тут одноразове сервер, який про це ще не знає, називає новим.
-    /// Удруге воно не відкриється (`AUDIT.md` S74).
-    fn flags(&self, m: &Message) -> Result<u32, StoreError> {
-        if m.flags & message_flags::OPENABLE == 0 {
-            return Ok(m.flags);
+    /// Прапорці й подробиця для запису. Відкрите одноразове сервер, який про це ще не знає чи склав
+    /// відповідь раніше, називає новим: чуже вдруге не відкриється (`AUDIT.md` S74), а своє не
+    /// стане «ще не відкритим» (U28).
+    fn once(&self, m: &Message) -> Result<(u32, String), StoreError> {
+        const NEW: u32 = message_flags::OPENABLE | message_flags::WHOLE;
+        let spent = m.flags & !NEW | message_flags::SPENT;
+        if m.flags & message_flags::ONE_TIME == 0 {
+            return Ok((m.flags, m.detail.clone()));
         }
-        let sql = "SELECT EXISTS (SELECT 1 FROM tg_opened WHERE space = ?1 AND id = ?3)
-                       OR EXISTS (SELECT 1 FROM tg_message WHERE space = ?1 AND chat = ?2
-                           AND id = ?3 AND flags & ?4 != 0 AND flags & ?5 = 0)";
-        let seen: bool = self.tx.prepare(sql)?.query_row(
-            params![
-                self.space,
-                m.chat,
-                m.id,
-                message_flags::ONE_TIME,
-                message_flags::OPENABLE
-            ],
-            |r| r.get(0),
-        )?;
-        Ok(if seen {
-            m.flags & !message_flags::OPENABLE
-        } else {
-            m.flags
-        })
+        let sql = "SELECT flags, detail FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3
+                       AND flags & ?4 != 0";
+        let known: Option<(u32, String)> = self
+            .tx
+            .prepare(sql)?
+            .query_row(
+                params![self.space, m.chat, m.id, message_flags::ONE_TIME],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let openable = m.flags & message_flags::OPENABLE != 0;
+        if let Some((flags, detail)) = known {
+            // Рядки, записані до появи `SPENT`: фото, якого вже не можна було відкрити.
+            let closed = openable && flags & message_flags::OPENABLE == 0;
+            if closed || flags & message_flags::SPENT != 0 {
+                return Ok((spent, detail));
+            }
+        }
+        let sql = "SELECT EXISTS (SELECT 1 FROM tg_opened WHERE space = ?1 AND id = ?2)";
+        if openable
+            && self
+                .tx
+                .prepare(sql)?
+                .query_row(params![self.space, m.id], |r| r.get(0))?
+        {
+            return Ok((spent, m.detail.clone()));
+        }
+        Ok((m.flags, m.detail.clone()))
     }
 
     fn insert(&mut self, m: &Message, joined: bool) -> Result<(), StoreError> {
-        let (quote, flags) = (self.quote(m)?, self.flags(m)?);
+        let (quote, (flags, detail)) = (self.quote(m)?, self.once(m)?);
         let (file, place) = m.file.as_ref().map(|f| (f.id, &f.place)).unzip();
         self.tx
             .prepare(
@@ -690,7 +711,7 @@ impl Writer<'_> {
                   ?18, ?19)",
             )?
             .execute(params![
-                self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, m.detail,
+                self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, detail,
                 m.reply, quote, m.edited, m.expires, flags, joined, self.layer, m.tl, file, place,
             ])?;
         self.touch(m.chat, m.id);
@@ -698,7 +719,7 @@ impl Writer<'_> {
     }
 
     fn rewrite(&mut self, m: &Message) -> Result<(), StoreError> {
-        let (quote, flags) = (self.quote(m)?, self.flags(m)?);
+        let (quote, (flags, detail)) = (self.quote(m)?, self.once(m)?);
         let (file, place) = m.file.as_ref().map(|f| (f.id, &f.place)).unzip();
         if let Some(file) = file {
             // Своє щойно надіслане: файл уже тут, а номер йому сервер дав лише тепер.
@@ -718,7 +739,7 @@ impl Writer<'_> {
                  WHERE space = ?1 AND chat = ?2 AND id = ?3",
             )?
             .execute(params![
-                self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, m.detail,
+                self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, detail,
                 m.reply, quote, m.edited, m.expires, flags, self.layer, m.tl, file, place,
             ])?;
         self.touch(m.chat, m.id);
@@ -796,18 +817,32 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn opened(&mut self, ids: &[i32]) -> Result<(), StoreError> {
+    /// Перший названий час — остаточний: повторене його не міняє. А сказане без часу (порожнє фото)
+    /// час іще доповнить.
+    fn opened(&mut self, ids: &[i32], date: Option<i32>) -> Result<(), StoreError> {
+        let date = date.map_or_else(String::new, |date| date.to_string());
         for id in ids {
             let chat = self
                 .tx
                 .prepare(&format!(
-                    "UPDATE tg_message INDEXED BY tg_message_common SET flags = flags & ~?3
+                    "UPDATE tg_message INDEXED BY tg_message_common SET
+                         flags = flags & ~?4 | ?5,
+                         detail = CASE WHEN out THEN ?6 ELSE detail END
                      WHERE space = ?1 AND id = ?2 AND chat > {CHANNELS_BELOW} AND flags & ?3 != 0
+                         AND (flags & ?5 = 0 OR out AND detail = '' AND ?6 != '')
                      RETURNING chat"
                 ))?
-                .query_row(params![self.space, id, message_flags::OPENABLE], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    params![
+                        self.space,
+                        id,
+                        message_flags::ONE_TIME,
+                        message_flags::OPENABLE | message_flags::WHOLE,
+                        message_flags::SPENT,
+                        date
+                    ],
+                    |r| r.get(0),
+                )
                 .optional()?;
             if let Some(chat) = chat {
                 self.touch(chat, *id);
@@ -1000,7 +1035,11 @@ impl Writer<'_> {
                 quote: String::new(),
                 edited: false,
                 expires: None,
-                flags: if once { message_flags::ONE_TIME } else { 0 },
+                flags: if once {
+                    message_flags::ONE_TIME | message_flags::WHOLE
+                } else {
+                    0
+                },
                 // Доки сервер не дав йому номера — від'ємний свій: таких у сервера не буває.
                 file: media.map(|media| File {
                     id: media.saturating_neg(),

@@ -2295,7 +2295,7 @@ impl SseDecode for crate::api::MessageInfo {
         let mut var_canDelete = <bool>::sse_decode(deserializer);
         let mut var_protected = <bool>::sse_decode(deserializer);
         let mut var_media = <Option<crate::api::MediaInfo>>::sse_decode(deserializer);
-        let mut var_canOpen = <bool>::sse_decode(deserializer);
+        let mut var_once = <crate::api::OnceStage>::sse_decode(deserializer);
         return crate::api::MessageInfo {
             id: var_id,
             was: var_was,
@@ -2314,7 +2314,7 @@ impl SseDecode for crate::api::MessageInfo {
             can_delete: var_canDelete,
             protected: var_protected,
             media: var_media,
-            can_open: var_canOpen,
+            once: var_once,
         };
     }
 }
@@ -2379,6 +2379,22 @@ impl SseDecode for crate::api::OnceInfo {
             width: var_width,
             height: var_height,
             trouble: var_trouble,
+        };
+    }
+}
+
+impl SseDecode for crate::api::OnceStage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::OnceStage::No,
+            1 => crate::api::OnceStage::Fresh,
+            2 => crate::api::OnceStage::Viewed,
+            3 => crate::api::OnceStage::Foreign,
+            4 => crate::api::OnceStage::Waiting,
+            5 => crate::api::OnceStage::Seen,
+            _ => unreachable!("Invalid variant for OnceStage: {}", inner),
         };
     }
 }
@@ -3700,7 +3716,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::MessageInfo {
             self.can_delete.into_into_dart().into_dart(),
             self.protected.into_into_dart().into_dart(),
             self.media.into_into_dart().into_dart(),
-            self.can_open.into_into_dart().into_dart(),
+            self.once.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3780,6 +3796,26 @@ impl flutter_rust_bridge::IntoDart for crate::api::OnceInfo {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::OnceInfo {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::OnceInfo> for crate::api::OnceInfo {
     fn into_into_dart(self) -> crate::api::OnceInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::OnceStage {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::No => 0.into_dart(),
+            Self::Fresh => 1.into_dart(),
+            Self::Viewed => 2.into_dart(),
+            Self::Foreign => 3.into_dart(),
+            Self::Waiting => 4.into_dart(),
+            Self::Seen => 5.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::OnceStage {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::OnceStage> for crate::api::OnceStage {
+    fn into_into_dart(self) -> crate::api::OnceStage {
         self
     }
 }
@@ -4640,7 +4676,7 @@ impl SseEncode for crate::api::MessageInfo {
         <bool>::sse_encode(self.can_delete, serializer);
         <bool>::sse_encode(self.protected, serializer);
         <Option<crate::api::MediaInfo>>::sse_encode(self.media, serializer);
-        <bool>::sse_encode(self.can_open, serializer);
+        <crate::api::OnceStage>::sse_encode(self.once, serializer);
     }
 }
 
@@ -4681,6 +4717,26 @@ impl SseEncode for crate::api::OnceInfo {
         <u32>::sse_encode(self.width, serializer);
         <u32>::sse_encode(self.height, serializer);
         <Option<crate::api::FileTroubleWhy>>::sse_encode(self.trouble, serializer);
+    }
+}
+
+impl SseEncode for crate::api::OnceStage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::OnceStage::No => 0,
+                crate::api::OnceStage::Fresh => 1,
+                crate::api::OnceStage::Viewed => 2,
+                crate::api::OnceStage::Foreign => 3,
+                crate::api::OnceStage::Waiting => 4,
+                crate::api::OnceStage::Seen => 5,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 
