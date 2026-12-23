@@ -2,6 +2,8 @@
 //! ключів і сховища тут немає: лише канал до ядра, який дав runner, і DTO показу.
 //!
 //! - `api` — усе, що бачить Dart. Змінив — `flutter_rust_bridge_codegen generate` з `app/`.
+//! - `marks` — оформлення тексту, `talk` — теми, папки, чернетки й пошук: так само в типи Dart
+//!   (`api::talk`);
 //! - `client` — канал: читає потік, пише команди;
 //! - `chats` — чати з типів `kg_ipc` у типи Dart;
 //! - `guard` — екран безпеки: паролі й пристрої, так само;
@@ -42,6 +44,7 @@ mod films;
 mod frb_generated;
 #[cfg(target_os = "linux")]
 mod guard;
+mod marks;
 #[cfg(target_os = "linux")]
 mod moving;
 #[cfg(target_os = "linux")]
@@ -54,6 +57,8 @@ mod play;
 mod screens;
 #[cfg(target_os = "linux")]
 mod system;
+#[cfg(target_os = "linux")]
+mod talk;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod textures;

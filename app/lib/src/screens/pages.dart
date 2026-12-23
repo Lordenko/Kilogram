@@ -13,6 +13,7 @@ import 'security_view.dart';
 import 'session_view.dart';
 import 'storage_view.dart';
 import 'system_pages.dart';
+import 'talk_view.dart';
 
 /// Що сторінка знає про відкритий профіль.
 @immutable
@@ -62,10 +63,26 @@ const List<AppPage> appPages = <AppPage>[
     build: _account,
     warns: _accountWarns,
   ),
+  talkPage,
   AppPage(icon: AppIcon.palette, label: _lookLabel, build: _look),
   AppPage(icon: AppIcon.storage, label: _storageLabel, build: _storage),
   securityPage,
 ];
+
+const AppPage talkPage = AppPage(
+  icon: AppIcon.folderSetup,
+  label: _talkLabel,
+  build: _talk,
+);
+
+String _talkLabel(AppLocalizations l10n, PageScene _) => l10n.talkTitle;
+
+/// Без акаунта чатів немає, а з ними — ні папок, ні перепитувань.
+Widget _talk(BuildContext context, PageScene scene) =>
+    switch (scene.session.chats) {
+      null => AccountView(scene: scene),
+      final Chats chats => TalkView(chats: chats, onBack: scene.onBack),
+    };
 
 const AppPage securityPage = AppPage(
   icon: AppIcon.twoStep,

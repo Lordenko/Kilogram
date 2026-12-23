@@ -334,6 +334,9 @@ const PHOTO: u8 = 1;
 
 fn photo(id: i32, file: i64) -> Change {
     Change::New(Message {
+        topic: 0,
+        marks: Vec::new(),
+        origin: None,
         chat: CHAT,
         id,
         date: 1000 + id,
@@ -373,6 +376,9 @@ fn keep(db: &Database, file: i64, len: usize, now: i32, arena: &Arena) -> MediaI
 
 fn outgoing(random: i64, media: MediaId, size: u64) -> Outgoing {
     Outgoing {
+        topic: 0,
+        marks: Vec::new(),
+        forward: None,
         num: 0,
         random,
         chat: CHAT,
@@ -454,7 +460,7 @@ fn a_sent_file_stays() {
     for (random, whole) in [(1, true), (2, false)] {
         let waiting = upload(&db, b"photo", &arena).unwrap();
         let out = outgoing(random, waiting, 5);
-        db.chats(1, None).enqueue(&[out], 1).unwrap().unwrap();
+        db.chats(1, None).enqueue(vec![out], 1).unwrap().unwrap();
         let id = i32::try_from(random).unwrap();
         let sent = Change::Sent { random, id };
         let file = random + 50;
@@ -474,7 +480,7 @@ fn a_sent_file_stays() {
     // Самого повідомлення ще немає, а файл уже не в черзі.
     let waiting = upload(&db, b"photo", &arena).unwrap();
     let out = outgoing(3, waiting, 5);
-    db.chats(1, None).enqueue(&[out], 1).unwrap().unwrap();
+    db.chats(1, None).enqueue(vec![out], 1).unwrap().unwrap();
     let sent = Change::Sent { random: 3, id: 3 };
     db.chats(1, None).apply(1, &[sent]).unwrap();
     sweep(&db);
@@ -500,10 +506,9 @@ fn space_is_taken_from_files_opened_long_ago() {
     let keys = KeyringBody::parse(&mut keys).unwrap();
     let waiting = upload(&db, b"waiting", &arena).unwrap();
     let out = outgoing(1, waiting, 7);
-    let queued = db.chats(1, None).enqueue(std::slice::from_ref(&out), 5);
-    let num = queued.unwrap().unwrap().1[0];
-    let out = Outgoing { num, ..out };
-    assert!(num > 0 && db.chats(1, None).snapshot().unwrap().outbox == [out]);
+    let crate::chats::Waiting { all: queued, .. } =
+        db.chats(1, None).enqueue(vec![out], 5).unwrap().unwrap();
+    assert!(queued[0].num > 0 && db.chats(1, None).snapshot().unwrap().outbox == queued);
     let third = s.free_blocks() as usize / 3 * 4096;
     keep(&db, 50, third, 1, &arena);
     keep(&db, 60, third, 2, &arena);
@@ -519,7 +524,12 @@ fn space_is_taken_from_files_opened_long_ago() {
     assert!(db.stored_file(1, 50, 9).unwrap().is_some());
     sweep(&db);
     assert_eq!(download(&db, waiting, &arena).unwrap(), b"waiting");
-    let shown = db.chats(1, None).outbox(CHAT).unwrap().pop().unwrap();
+    let shown = db
+        .chats(1, None)
+        .outbox(CHAT.into())
+        .unwrap()
+        .pop()
+        .unwrap();
     assert!(shown.content == PHOTO && matches!(shown.file, Some(Attached::Queued(_))));
     assert_eq!(rows(&db), 3);
 }
@@ -534,7 +544,7 @@ fn the_cache_has_a_limit_and_can_be_emptied() {
     db.chats(1, None).apply(1, &new).unwrap();
     let waiting = upload(&db, b"waiting", &arena).unwrap();
     let out = outgoing(1, waiting, 7);
-    db.chats(1, None).enqueue(&[out], 5).unwrap().unwrap();
+    db.chats(1, None).enqueue(vec![out], 5).unwrap().unwrap();
     for (file, used) in [(50, 3), (60, 1), (70, 2)] {
         keep(&db, file, 9000, used, &arena);
     }

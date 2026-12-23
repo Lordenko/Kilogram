@@ -2,23 +2,35 @@ import 'package:material_ui/material_ui.dart';
 
 import '../calls/call_show.dart';
 import '../chats/chats.dart';
+import '../chats/forwarding.dart';
+import '../chats/search.dart';
+import '../chats/topics.dart';
 import '../core/core_client.dart';
 import '../design/design_view.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/chat_back.dart';
+import '../design/parts/icon_action.dart';
 import '../design/parts/service_pill.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
 import '../widgets/closable_note.dart';
+import '../widgets/row_list.dart';
 import '../widgets/screen_body.dart';
+import '../widgets/search_field.dart';
 import 'chat_list_view.dart';
+import 'chat_texts.dart';
 import 'chat_view.dart';
 import 'devices_view.dart';
+import 'folder_places.dart';
 import 'main_menu.dart';
 import 'once_view.dart';
 import 'photo_view.dart';
+import 'pinned_strip.dart' show excerptOf;
+import 'quote_bar.dart';
+import 'search_view.dart';
 import 'secret_key_view.dart';
+import 'topics_view.dart';
 
 /// Головний екран: список чатів і відкритий чат. Широке вікно показує обидва, вузьке — один.
 class ChatsView extends StatefulWidget {
@@ -33,6 +45,7 @@ class ChatsView extends StatefulWidget {
     required this.onActive,
     required this.onLock,
     required this.onSecurity,
+    required this.onFolders,
     required this.account,
     required this.menu,
     required this.calls,
@@ -60,6 +73,9 @@ class ChatsView extends StatefulWidget {
   final VoidCallback onLock;
   final VoidCallback onSecurity;
 
+  /// Налаштувати папки.
+  final VoidCallback onFolders;
+
   /// Ім'я акаунта.
   final String account;
 
@@ -86,6 +102,74 @@ class _ChatsViewState extends State<ChatsView> {
   bool _softClosed = false;
   bool _menuOpen = false;
 
+  final TextEditingController _query = TextEditingController();
+  final FocusNode _searching = FocusNode();
+  final GlobalKey<RowListState> _found = GlobalKey<RowListState>();
+  final FocusNode _listing = FocusNode();
+
+  /// Де шукали востаннє: нове місце — поле бере фокус.
+  SearchPlace? _searchPlace;
+
+  Search get _search => widget.chats.search;
+
+  @override
+  void initState() {
+    super.initState();
+    _search.addListener(_onSearch);
+  }
+
+  @override
+  void dispose() {
+    _search.removeListener(_onSearch);
+    _query.dispose();
+    _searching.dispose();
+    _listing.dispose();
+    super.dispose();
+  }
+
+  void _onSearch() {
+    if (_search.place != _searchPlace) {
+      _searchPlace = _search.place;
+      if (_searchPlace != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _searching.requestFocus();
+          }
+        });
+      }
+    }
+    setState(() {});
+  }
+
+  void _closeTopics() {
+    widget.chats.closeTopics();
+    // Аж коли список знову видно: доти фокуса він не бере.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _listing.requestFocus();
+      }
+    });
+  }
+
+  void _closeSearch() {
+    _query.clear();
+    widget.chats.closeSearch();
+  }
+
+  /// Enter у полі: перший зі знайдених.
+  void _openFirst() {
+    if (_search.chats.isNotEmpty) {
+      widget.chats.openFoundChat(
+        _search.chats.firstWhere(
+          (FoundChat chat) => chat.known,
+          orElse: () => _search.chats.first,
+        ),
+      );
+    } else if (_search.messages.isNotEmpty) {
+      widget.chats.openFound(_search.messages.first);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(
@@ -103,13 +187,20 @@ class _ChatsViewState extends State<ChatsView> {
     final Look look = Look.of(context);
     final OpenChat? open = widget.chats.open;
     final double listWidth = look.metric(Metric.windowListWidth);
-    final bool wide =
-        size.width >= listWidth + look.metric(Metric.windowChatMinWidth);
+    final double pair = listWidth + look.metric(Metric.windowChatMinWidth);
+    final bool wide = size.width >= pair;
+    // Стовпець папок — лише коли чат від нього не вужчає за свою межу; інакше папки стають рядком.
+    final bool column =
+        hasFolders(widget.chats) &&
+        size.width >= pair + look.metric(Metric.windowFoldersWidth);
+    // У вузькому вікні список виходить наперед і тоді, коли без нього не обійтись.
+    final bool needsList =
+        open == null || widget.chats.isAiming || widget.chats.looksFor;
     // Tab обходить частини по черзі: за самим розташуванням меню чату стояло б між кнопками
     // списку й самим списком (AUDIT.md U17).
     final Widget list = FocusTraversalGroup(
       key: _listPane,
-      child: _list(context, size.height),
+      child: _list(context, size.height, strip: !column),
     );
     final Widget chat = FocusTraversalGroup(
       key: _chatPane,
@@ -122,6 +213,11 @@ class _ChatsViewState extends State<ChatsView> {
               ? DesignView(
                   screen: DesignScreen.main,
                   pieces: PartPieces(<DesignNode, WidgetBuilder>{
+                    if (column)
+                      DesignNode.foldersColumn: (_) => FoldersColumn(
+                        chats: widget.chats,
+                        onEdit: widget.onFolders,
+                      ),
                     DesignNode.listPane: (_) =>
                         SizedBox(width: listWidth, child: list),
                     DesignNode.chatPane: (_) => chat,
@@ -130,8 +226,8 @@ class _ChatsViewState extends State<ChatsView> {
               : Stack(
                   fit: StackFit.expand,
                   children: <Widget>[
-                    _shown(list, visible: open == null),
-                    _shown(chat, visible: open != null),
+                    _shown(list, visible: needsList),
+                    _shown(chat, visible: !needsList),
                   ],
                 ),
         ),
@@ -180,6 +276,7 @@ class _ChatsViewState extends State<ChatsView> {
         )
       : ChatView(
           key: ObjectKey(open),
+          chats: widget.chats,
           chat: open,
           calls: widget.calls,
           onActive: widget.onActive,
@@ -223,7 +320,7 @@ class _ChatsViewState extends State<ChatsView> {
     );
   }
 
-  Widget _list(BuildContext context, double height) {
+  Widget _list(BuildContext context, double height, {required bool strip}) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final Look look = Look.of(context);
     final Safety safety = widget.safety;
@@ -239,6 +336,23 @@ class _ChatsViewState extends State<ChatsView> {
         ClosableNote(
           l10n.warningSecretsLost,
           onClose: () => setState(() => _lostClosed = true),
+        ),
+      // Слово самого Telegram: показати його — умова API.
+      for (final NoticeArrived notice in widget.chats.notices)
+        _telegram(l10n, look, notice),
+      if (widget.chats.rowTrouble ?? widget.chats.folderTrouble
+          case final ChatRefusal trouble)
+        ClosableNote(
+          refusalText(l10n, trouble),
+          onClose: widget.chats.forgetTrouble,
+        ),
+      if (widget.chats.forwarding case final Forwarding what
+          when widget.chats.isAiming)
+        QuoteBar(
+          icon: AppIcon.composerForward,
+          title: l10n.talkForwardPick,
+          text: excerptOf(l10n, what.message),
+          onClose: widget.chats.stopForwarding,
         ),
       if (safety.remindsCloudPassword)
         ClosableNote(
@@ -270,7 +384,10 @@ class _ChatsViewState extends State<ChatsView> {
                     child: Column(children: notes),
                   ),
                 ),
-              DesignNode.chatList: (_) => ChatListView(chats: widget.chats),
+              if (strip && hasFolders(widget.chats) && !_search.isOpen)
+                DesignNode.foldersStrip: (_) =>
+                    FoldersStrip(chats: widget.chats),
+              DesignNode.chatList: (_) => _rows(),
             }),
           ),
         ),
@@ -291,16 +408,72 @@ class _ChatsViewState extends State<ChatsView> {
     );
   }
 
+  /// Список чатів, а поверх нього — теми чи знайдене: сам він свого місця не губить.
+  Widget _rows() {
+    final Topics? topics = widget.chats.topics;
+    final bool found = _search.isOpen;
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        _shown(
+          ChatListView(
+            key: ValueKey<ChatPlace>(widget.chats.place),
+            chats: widget.chats,
+            focus: _listing,
+          ),
+          visible: !found && topics == null,
+        ),
+        if (topics != null)
+          _shown(
+            TopicsView(
+              key: ObjectKey(topics),
+              chats: widget.chats,
+              topics: topics,
+              onBack: _closeTopics,
+            ),
+            visible: !found,
+          ),
+        if (found) SearchView(chats: widget.chats, rows: _found),
+      ],
+    );
+  }
+
+  Widget _telegram(AppLocalizations l10n, Look look, NoticeArrived notice) =>
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(17, 8, 8, 8),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(notice.text, style: look.text(TextRole.body)),
+              ),
+            ),
+          ),
+          IconAction(
+            icon: AppIcon.close,
+            tip: l10n.actionClose,
+            onPressed: () => widget.chats.closeNotice(notice),
+          ),
+        ],
+      );
+
   Widget _header(AppLocalizations l10n, Look look) => DesignView(
     screen: DesignScreen.listHeader,
     pieces: PartPieces(
       <DesignNode, WidgetBuilder>{
-        // Поле пошуку приносить потік чатів (F310).
-        DesignNode.searchField: (_) => Text(
-          l10n.chatsTitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: look.text(TextRole.headerTitle, ColorRole.headerTitle),
+        DesignNode.searchField: (_) => SearchField(
+          controller: _query,
+          focusNode: _searching,
+          closes: _search.isOpen,
+          onChanged: () {
+            // Введене через IME інакше лишилось би непоміченим (AUDIT.md D45).
+            widget.onActive();
+            _search.type(_query.text);
+          },
+          onSubmitted: _openFirst,
+          onDown: () => _found.currentState?.takeFocus(),
+          onClose: _closeSearch,
         ),
       },
       texts: <DesignField, String>{DesignField.account: widget.account},

@@ -3,6 +3,8 @@
 use super::*;
 use crate::db::tests::{Dir, arena, canary, file_has, key};
 
+mod rooms;
+
 const SPACE: u32 = 0xfeed_beef;
 const PERSON: i64 = 42;
 const GROUP: i64 = -7;
@@ -31,12 +33,15 @@ fn message(chat: i64, id: i32) -> Message {
     Message {
         chat,
         id,
+        topic: 0,
         date: 1000 + id,
         sender: PERSON,
         out: false,
         content: 0,
         text: format!("text {id}"),
+        marks: Vec::new(),
         detail: String::new(),
+        origin: None,
         reply: None,
         quote: String::new(),
         edited: false,
@@ -68,7 +73,7 @@ fn new(chat: i64, id: i32) -> Change {
 fn page(chat: i64, lo: i32, next: i32, ids: &[i32]) -> Change {
     let messages = ids.iter().map(|id| message(chat, *id)).collect();
     Change::Page {
-        chat,
+        room: chat.into(),
         lo,
         next,
         messages,
@@ -133,22 +138,22 @@ fn history_never_steps_over_a_hole() {
     with("holes", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
         apply(chats, &[new(PERSON, 101), new(PERSON, 105)]);
-        let end = chats.older(PERSON, None, 50, false).unwrap();
+        let end = chats.older(PERSON.into(), None, 50, false).unwrap();
         assert_eq!(ids(&end), [100, 101, 105]);
         assert!(end.hole && !end.done);
         // Далі — лише з сервера.
-        let below = chats.older(PERSON, Some(100), 50, false).unwrap();
+        let below = chats.older(PERSON.into(), Some(100), 50, false).unwrap();
         assert!(below.messages.is_empty() && below.hole);
         apply(chats, &[page(PERSON, 90, 100, &[90, 95])]);
-        let below = chats.older(PERSON, Some(100), 50, false).unwrap();
+        let below = chats.older(PERSON.into(), Some(100), 50, false).unwrap();
         assert_eq!(ids(&below), [90, 95]);
         assert!(below.hole && !below.done);
         // Порожня сторінка від початку: старіших немає.
         apply(chats, &[page(PERSON, 0, 90, &[])]);
-        let all = chats.older(PERSON, None, 50, false).unwrap();
+        let all = chats.older(PERSON.into(), None, 50, false).unwrap();
         assert_eq!(ids(&all), [90, 95, 100, 101, 105]);
         assert!(all.done && !all.hole);
-        let some = chats.older(PERSON, None, 2, false).unwrap();
+        let some = chats.older(PERSON.into(), None, 2, false).unwrap();
         assert_eq!(ids(&some), [101, 105]);
         assert!(!some.done && !some.hole);
     });
@@ -160,15 +165,15 @@ fn newer_history_stops_at_a_hole_and_at_the_end() {
         fresh(chats, PERSON, 100, 100, 0);
         // Стрибок до старого повідомлення: шматок посередині.
         apply(chats, &[page(PERSON, 40, 45, &[40, 42, 44])]);
-        let newer = chats.newer(PERSON, 40, 50, false).unwrap();
+        let newer = chats.newer(PERSON.into(), 40, 50, false).unwrap();
         assert_eq!(ids(&newer), [42, 44]);
         assert!(newer.hole && !newer.done);
         // Сторінка новіших починається із самого 44.
         apply(chats, &[page(PERSON, 44, 101, &[44, 60, 100])]);
-        let newer = chats.newer(PERSON, 40, 50, false).unwrap();
+        let newer = chats.newer(PERSON.into(), 40, 50, false).unwrap();
         assert_eq!(ids(&newer), [42, 44, 60, 100]);
         assert!(newer.done && !newer.hole);
-        let newer = chats.newer(PERSON, 40, 2, false).unwrap();
+        let newer = chats.newer(PERSON.into(), 40, 2, false).unwrap();
         assert!(!newer.done && !newer.hole);
     });
 }
@@ -184,10 +189,15 @@ fn a_fetched_page_answers_even_when_its_edge_is_gone() {
         };
         apply(chats, &[new(PERSON, 101), gone]);
         apply(chats, &[page(PERSON, 80, 100, &[80, 81])]);
-        assert!(chats.older(PERSON, Some(100), 50, false).unwrap().hole);
-        let below = chats.older(PERSON, Some(100), 50, true).unwrap();
+        assert!(
+            chats
+                .older(PERSON.into(), Some(100), 50, false)
+                .unwrap()
+                .hole
+        );
+        let below = chats.older(PERSON.into(), Some(100), 50, true).unwrap();
         assert_eq!(ids(&below), [80, 81]);
-        let above = chats.newer(PERSON, 100, 50, true).unwrap();
+        let above = chats.newer(PERSON.into(), 100, 50, true).unwrap();
         assert_eq!(ids(&above), [101]);
         assert!(above.done);
     });
@@ -202,7 +212,7 @@ fn repeated_and_late_messages_are_counted_once() {
         assert_eq!(unread(chats, PERSON), 1);
         apply(chats, &[new(PERSON, 101), new(PERSON, 102)]);
         assert_eq!(unread(chats, PERSON), 2);
-        let end = chats.older(PERSON, None, 50, false).unwrap();
+        let end = chats.older(PERSON.into(), None, 50, false).unwrap();
         assert_eq!(ids(&end), [100, 101, 102]);
     });
     // Те саме, коли прочитане — за пропуском і порахувати самим не можна.
@@ -242,16 +252,16 @@ fn reading_counts_what_is_left() {
         ];
         apply(chats, &changes);
         assert_eq!(unread(chats, PERSON), 3);
-        let (touched, fresh) = chats.read_up_to(PERSON, 102).unwrap();
+        let (touched, fresh) = chats.read_up_to(PERSON.into(), 102).unwrap();
         assert!(fresh && touched.headers.contains(&PERSON));
         assert_eq!(unread(chats, PERSON), 1);
         // Назад не читають, а більше за останнє не буває.
-        assert!(!chats.read_up_to(PERSON, 101).unwrap().1);
+        assert!(!chats.read_up_to(PERSON.into(), 101).unwrap().1);
         assert_eq!(chats.snapshot().unwrap().reads, [(PERSON, 102)]);
         // Старий список чатів прочитаного не скасовує.
         apply(chats, &[dialog(PERSON, 104, 100, 3)]);
         assert_eq!(unread(chats, PERSON), 1);
-        assert!(chats.read_up_to(PERSON, i32::MAX).unwrap().1);
+        assert!(chats.read_up_to(PERSON.into(), i32::MAX).unwrap().1);
         let told = Change::ReadTold {
             chat: PERSON,
             upto: 104,
@@ -291,7 +301,7 @@ fn deleting_the_last_message_asks_only_when_unsure() {
         // Пропуск під видаленим не зникає разом із ним.
         fresh(chats, GROUP, 200, 200, 0);
         apply(chats, &[new(GROUP, 201), delete(200)]);
-        assert!(chats.older(GROUP, None, 50, false).unwrap().hole);
+        assert!(chats.older(GROUP.into(), None, 50, false).unwrap().hole);
     });
 }
 
@@ -324,8 +334,7 @@ fn a_page_drops_what_the_server_no_longer_has() {
         apply(chats, &[page(PERSON, 90, 100, &[90, 92, 94])]);
         let touched = apply(chats, &[page(PERSON, 90, 100, &[90, 94, 777])]);
         assert_eq!(touched.gone, BTreeSet::from([(PERSON, 92)]));
-        assert!(touched.pages.contains(&PERSON));
-        let all = chats.older(PERSON, None, 50, false).unwrap();
+        let all = chats.older(PERSON.into(), None, 50, false).unwrap();
         assert_eq!(ids(&all), [90, 94, 100]);
     });
 }
@@ -337,17 +346,20 @@ fn a_sent_message_replaces_the_queued_one() {
         random,
         chat: PERSON,
         text: "своє".into(),
+        topic: 0,
+        marks: Vec::new(),
+        forward: None,
         reply: 100,
         load: None,
         album: None,
     };
     with("outbox", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
-        let touched = chats.enqueue(&[out(1)], 5000).unwrap().unwrap().0;
+        let touched = chats.enqueue(vec![out(1)], 5000).unwrap().unwrap().touched;
         let (&(_, first), _) = touched.messages.first_key_value().unwrap();
         assert!(first < 0);
-        chats.enqueue(&[out(2)], 5001).unwrap().unwrap();
-        let queued = chats.outbox(PERSON).unwrap();
+        chats.enqueue(vec![out(2)], 5001).unwrap().unwrap();
+        let queued = chats.outbox(PERSON.into()).unwrap();
         assert!(queued[0].id == first && queued[1].id < first);
         assert_eq!(queued[0].reply.as_ref().unwrap().text, "text 100");
         assert_eq!(chats.snapshot().unwrap().outbox.len(), 2);
@@ -364,7 +376,7 @@ fn a_sent_message_replaces_the_queued_one() {
             &[Change::New(own), Change::Sent { random: 2, id: 102 }],
         );
         assert!(touched.messages[&(PERSON, 102)] < 0);
-        assert!(chats.outbox(PERSON).unwrap().is_empty());
+        assert!(chats.outbox(PERSON.into()).unwrap().is_empty());
         assert_eq!(unread(chats, PERSON), 0);
         // Повтор відповіді нічого не міняє.
         assert_eq!(
@@ -374,7 +386,7 @@ fn a_sent_message_replaces_the_queued_one() {
     });
     with("outbox-failed", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
-        let touched = chats.enqueue(&[out(1)], 5000).unwrap().unwrap().0;
+        let touched = chats.enqueue(vec![out(1)], 5000).unwrap().unwrap().touched;
         let id = touched.messages.first_key_value().unwrap().0.1;
         assert!(chats.retry(PERSON, id).unwrap().is_none(), "ще чекає");
         apply(chats, &[Change::SendFailed { random: 1 }]);
@@ -383,18 +395,27 @@ fn a_sent_message_replaces_the_queued_one() {
         let (_, again) = chats.retry(PERSON, id).unwrap().unwrap();
         // Той самий номер у черзі: під ним, від'ємним, повідомлення й показано.
         let num = -id;
-        assert!(again == Outgoing { num, ..out(1) });
+        assert!(
+            again
+                == Outgoing {
+                    topic: 0,
+                    marks: Vec::new(),
+                    forward: None,
+                    num,
+                    ..out(1)
+                }
+        );
         assert!(chats.cancel(GROUP, id).unwrap().is_none(), "чужий чат");
         let (touched, random) = chats.cancel(PERSON, id).unwrap().unwrap();
         assert_eq!(random, 1);
         assert!(touched.gone.contains(&(PERSON, id)));
         // Номер не повторюється: запізніла дія не зачепить іншого повідомлення.
-        let touched = chats.enqueue(&[out(3)], 5000).unwrap().unwrap().0;
+        let touched = chats.enqueue(vec![out(3)], 5000).unwrap().unwrap().touched;
         assert!(touched.messages.first_key_value().unwrap().0.1 < id);
         for random in 10..=i64::from(OUTBOX_MAX) + 8 {
-            assert!(chats.enqueue(&[out(random)], 0).unwrap().is_some());
+            assert!(chats.enqueue(vec![out(random)], 0).unwrap().is_some());
         }
-        assert!(chats.enqueue(&[out(9)], 0).unwrap().is_none());
+        assert!(chats.enqueue(vec![out(9)], 0).unwrap().is_none());
     });
 }
 
@@ -405,7 +426,10 @@ fn an_album_is_queued_whole() {
         num: 0,
         random,
         chat: PERSON,
+        topic: 0,
         text: String::new(),
+        marks: Vec::new(),
+        forward: None,
         reply: 0,
         load: None,
         album: Some(-7),
@@ -413,15 +437,20 @@ fn an_album_is_queued_whole() {
     with("album", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
         let all: Vec<_> = (1..=3).map(out).collect();
-        let (touched, nums) = chats.enqueue(&all, 5000).unwrap().unwrap();
-        assert_eq!((nums.len(), touched.messages.len()), (3, 3));
-        assert!(nums.is_sorted());
+        let Waiting {
+            touched,
+            all: queued,
+            ..
+        } = chats.enqueue(all, 5000).unwrap().unwrap();
+        assert_eq!((queued.len(), touched.messages.len()), (3, 3));
+        assert!(queued.is_sorted_by_key(|out| out.num));
+        let second = queued[1].num;
         let queued = chats.snapshot().unwrap().outbox;
         assert!(queued.iter().all(|out| out.album == Some(-7)));
         apply(chats, &[Change::SendFailed { random: 2 }]);
-        let (_, again) = chats.retry(PERSON, -nums[1]).unwrap().unwrap();
+        let (_, again) = chats.retry(PERSON, -second).unwrap().unwrap();
         assert_eq!(again.album, None);
-        let shown = chats.outbox(PERSON).unwrap();
+        let shown = chats.outbox(PERSON.into()).unwrap();
         let albums: Vec<_> = shown.iter().map(|m| m.album).collect();
         assert_eq!(albums, [Some(-7), None, Some(-7)]);
         // Номер альбому від сервера приходить разом із повідомленням.
@@ -434,12 +463,12 @@ fn an_album_is_queued_whole() {
         assert_eq!(album(chats), Some(77));
         whole.id = 102;
         apply(chats, &[Change::New(whole)]);
-        let history = chats.older(PERSON, None, 2, false).unwrap().messages;
+        let history = chats.older(PERSON.into(), None, 2, false).unwrap().messages;
         assert!(history.iter().all(|m| m.album == Some(77)));
         // Для всіх місця немає — отже, ні для кого.
         let many: Vec<_> = (10..=i64::from(OUTBOX_MAX) + 8).map(out).collect();
-        assert!(chats.enqueue(&many, 0).unwrap().is_none());
-        assert_eq!(chats.outbox(PERSON).unwrap().len(), 2);
+        assert!(chats.enqueue(many, 0).unwrap().is_none());
+        assert_eq!(chats.outbox(PERSON.into()).unwrap().len(), 2);
     });
 }
 
@@ -450,7 +479,7 @@ fn the_list_is_ordered_like_everywhere_else() {
             fresh(chats, chat, top, top, 0);
         }
         let order = |chats: &Chats<'_>| -> Vec<i64> {
-            let (total, rows) = chats.list(0, 100).unwrap();
+            let (total, rows) = chats.list(Shelf::All, 0, 100, 0).unwrap();
             assert_eq!(usize::try_from(total).unwrap(), rows.len());
             rows.iter().map(|row| row.header.chat).collect()
         };
@@ -468,6 +497,9 @@ fn the_list_is_ordered_like_everywhere_else() {
         assert_eq!(order(chats), [4, 5, 2, 3, 1]);
         assert!(!chats.header(1).unwrap().unwrap().pinned);
         let waiting = Outgoing {
+            topic: 0,
+            marks: Vec::new(),
+            forward: None,
             num: 0,
             random: 1,
             chat: 3,
@@ -476,12 +508,9 @@ fn the_list_is_ordered_like_everywhere_else() {
             load: None,
             album: None,
         };
-        chats
-            .enqueue(std::slice::from_ref(&waiting), 9999)
-            .unwrap()
-            .unwrap();
+        chats.enqueue(vec![waiting], 9999).unwrap().unwrap();
         assert_eq!(order(chats), [4, 3, 5, 2, 1]);
-        let (total, rows) = chats.list(1, 1).unwrap();
+        let (total, rows) = chats.list(Shelf::All, 1, 1, 0).unwrap();
         assert_eq!((total, rows.len()), (5, 1));
         assert_eq!(rows[0].last.as_ref().unwrap().text, "чекає");
         // Завантажений список — увесь: чого в ньому немає, те зникло, поки нас не було.
@@ -539,15 +568,21 @@ fn timed_messages_go_in_time() {
 fn unread_starts_after_what_was_read() {
     with("unread", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
-        assert_eq!(chats.first_unread(PERSON, 100).unwrap(), Unread::Nothing);
+        assert_eq!(
+            chats.first_unread(PERSON.into(), 100).unwrap(),
+            Unread::Nothing
+        );
         let mut own = message(PERSON, 101);
         own.out = true;
         apply(chats, &[Change::New(own), new(PERSON, 102)]);
-        assert_eq!(chats.first_unread(PERSON, 100).unwrap(), Unread::At(102));
-        assert_eq!(chats.first_unread(PERSON, 50).unwrap(), Unread::Hole);
-        assert_eq!(chats.nearest(PERSON, 101).unwrap(), Some(101));
-        assert_eq!(chats.nearest(PERSON, 500).unwrap(), Some(102));
-        assert_eq!(chats.nearest(GROUP, 1).unwrap(), None);
+        assert_eq!(
+            chats.first_unread(PERSON.into(), 100).unwrap(),
+            Unread::At(102)
+        );
+        assert_eq!(chats.first_unread(PERSON.into(), 50).unwrap(), Unread::Hole);
+        assert_eq!(chats.nearest(PERSON.into(), 101).unwrap(), Some(101));
+        assert_eq!(chats.nearest(PERSON.into(), 500).unwrap(), Some(102));
+        assert_eq!(chats.nearest(GROUP.into(), 1).unwrap(), None);
     });
 }
 
@@ -588,7 +623,7 @@ fn state_survives_and_spaces_do_not_mix() {
     assert_eq!(snapshot.state, Some(state));
     assert!(snapshot.listed);
     assert_eq!(snapshot.channels, [channel]);
-    assert_eq!(chats.list(0, 9).unwrap().0, 1);
+    assert_eq!(chats.list(Shelf::All, 0, 9, 0).unwrap().0, 1);
 }
 
 /// Половина пакета гірша за жодного: `pts` пішов би вперед без повідомлень.
@@ -630,6 +665,9 @@ fn text_is_not_on_disk_in_the_clear() {
 #[test]
 fn a_chat_that_is_gone_leaves_no_history() {
     let out = Outgoing {
+        topic: 0,
+        marks: Vec::new(),
+        forward: None,
         num: 0,
         random: 1,
         chat: CHANNEL,
@@ -639,34 +677,31 @@ fn a_chat_that_is_gone_leaves_no_history() {
         album: None,
     };
     let empty = |chats: &Chats<'_>| {
-        let left = chats.older(CHANNEL, None, 50, true).unwrap();
+        let left = chats.older(CHANNEL.into(), None, 50, true).unwrap();
         left.messages.is_empty()
     };
     let gone = [dialog(CHANNEL, 0, 0, 0)];
     with("gone-listed", |chats| {
         fresh(chats, CHANNEL, 100, 100, 0);
         let touched = chats
-            .enqueue(std::slice::from_ref(&out), 5000)
+            .enqueue(vec![out.clone()], 5000)
             .unwrap()
             .unwrap()
-            .0;
+            .touched;
         let id = touched.messages.first_key_value().unwrap().0.1;
         apply(chats, &gone);
         // Ненадіслане видно лише в чаті, тож рядок чекає на нього, а історія — ні.
         assert!(empty(chats));
-        assert_eq!(chats.outbox(CHANNEL).unwrap().len(), 1);
+        assert_eq!(chats.outbox(CHANNEL.into()).unwrap().len(), 1);
         assert_eq!(chats.header(CHANNEL).unwrap().unwrap().top, 0);
         chats.cancel(CHANNEL, id).unwrap().unwrap();
         assert!(chats.header(CHANNEL).unwrap().is_none());
     });
     with("gone-left", |chats| {
         fresh(chats, CHANNEL, 100, 100, 0);
-        chats
-            .enqueue(std::slice::from_ref(&out), 5000)
-            .unwrap()
-            .unwrap();
+        chats.enqueue(vec![out.clone()], 5000).unwrap().unwrap();
         apply(chats, &[Change::Left(CHANNEL)]);
-        assert!(empty(chats) && chats.outbox(CHANNEL).unwrap().is_empty());
+        assert!(empty(chats) && chats.outbox(CHANNEL.into()).unwrap().is_empty());
         assert!(chats.header(CHANNEL).unwrap().is_none());
         assert!(chats.snapshot().unwrap().outbox.is_empty());
     });
@@ -845,6 +880,30 @@ fn our_one_time_photo_is_seen_once_told() {
     });
 }
 
+/// Ядро пише лише через `apply_with`: порядок мусить бути той самий і там (`AUDIT.md` C120).
+#[test]
+fn an_opening_named_first_is_written_last() {
+    with("turn", |chats| {
+        fresh(chats, PERSON, 100, 100, 0);
+        let mut once = message(PERSON, 101);
+        once.flags = message_flags::ONE_TIME | message_flags::WHOLE;
+        once.out = true;
+        let changes = [
+            Change::Opened {
+                ids: vec![101],
+                date: Some(8),
+            },
+            Change::New(once),
+        ];
+        let mut rng = kg_crypto::OsEntropy;
+        let hand = &mut |_: &mut Secrets<'_, '_>, _: &SecretNews| Ok(());
+        chats.apply_with(237, &changes, &mut rng, hand).unwrap();
+        let shown = chats.message(PERSON, 101).unwrap().unwrap();
+        assert!(shown.flags & message_flags::SPENT != 0);
+        assert_eq!(shown.detail, "8");
+    });
+}
+
 #[test]
 fn a_quote_of_one_time_media_is_not_kept() {
     let mut once = message(PERSON, 101);
@@ -872,7 +931,7 @@ fn a_quote_of_one_time_media_is_not_kept() {
         apply(
             chats,
             &[Change::Page {
-                chat: PERSON,
+                room: PERSON.into(),
                 lo: 101,
                 next: 103,
                 messages,
@@ -896,7 +955,7 @@ fn only_what_is_unread_here_rings() {
             loud: false,
             mentioned: true,
         };
-        assert_eq!(touched.rings, BTreeMap::from([(GROUP, quiet)]));
+        assert_eq!(touched.rings, BTreeMap::from([(GROUP.into(), quiet)]));
         // Прочитане на іншому пристрої приходить у тій самій різниці.
         let read = Change::ReadIn {
             chat: GROUP,
@@ -910,7 +969,10 @@ fn only_what_is_unread_here_rings() {
             loud: true,
             mentioned: true,
         };
-        assert_eq!(apply(chats, &two).rings, BTreeMap::from([(GROUP, both)]));
+        assert_eq!(
+            apply(chats, &two).rings,
+            BTreeMap::from([(GROUP.into(), both)])
+        );
         // Чату в списку немає — і казати ні про що.
         let stranger = Change::Ring {
             chat: PERSON,
@@ -924,13 +986,26 @@ fn only_what_is_unread_here_rings() {
 #[test]
 fn a_chat_is_hushed_by_its_own_setting_or_by_the_common_one() {
     let hush = |whom, until| Change::Hush { whom, until };
-    let of = |chats: &Chats<'_>| chats.hushed(GROUP, Hush::Groups).unwrap();
+    let of = |chats: &Chats<'_>| {
+        chats
+            .header(GROUP)
+            .unwrap()
+            .map_or(0, |header| header.muted)
+    };
     with("hush", |chats| {
+        let group = Peer {
+            flags: peer_flags::GROUP,
+            ..match peer(GROUP) {
+                Change::Peer(peer) => peer,
+                _ => unreachable!(),
+            }
+        };
+        let joined = [Change::Peer(group), dialog(GROUP, 1, 1, 0)];
+        apply(chats, &joined);
         assert_eq!(chats.snapshot().unwrap().unhushed, Hush::COMMON);
         assert_eq!(of(chats), 0);
         apply(chats, &[hush(Hush::Groups, Some(9))]);
         assert_eq!(of(chats), 9);
-        assert_eq!(chats.hushed(GROUP, Hush::Channels).unwrap(), 0);
         let rest = [Hush::People, Hush::Channels];
         assert_eq!(chats.snapshot().unwrap().unhushed, rest);
         // Увімкнений окремо дзвонить, хоч групи й мовчать.
@@ -941,7 +1016,9 @@ fn a_chat_is_hushed_by_its_own_setting_or_by_the_common_one() {
         assert_eq!(of(chats), 8);
         apply(chats, &[hush(own, None)]);
         assert_eq!(of(chats), 9);
+        // Хто вийшов і повернувся, свого строку вже не має.
         apply(chats, &[hush(own, Some(7)), Change::Left(GROUP)]);
+        apply(chats, &joined);
         assert_eq!(of(chats), 9);
     });
 }

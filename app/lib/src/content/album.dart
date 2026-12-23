@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../chats/albums.dart';
+import '../chats/marks.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
@@ -14,7 +15,7 @@ import 'scene.dart';
 /// Альбом однією бульбашкою: самі фото й відео — рядами від краю до краю, решта — стовпчиком.
 BubbleContent albumContent(BuildContext context, MessageScene scene) {
   final List<AlbumPart> album = scene.album;
-  final String caption = albumCaption(album);
+  final Marked caption = albumCaption(album);
   if (album.every(_isPhoto)) {
     return BubbleContent(
       block: ExcludeFocus(child: _Photos(scene: scene)),

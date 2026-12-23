@@ -7,6 +7,7 @@ import 'designs.dart';
 import 'guard.dart';
 import 'media.dart';
 import 'system.dart';
+import 'talk.dart';
 
 export 'accounts.dart';
 export 'calls.dart';
@@ -15,6 +16,7 @@ export 'designs.dart';
 export 'guard.dart';
 export 'media.dart';
 export 'system.dart';
+export 'talk.dart';
 
 /// Ядро очима UI-процесу: події від нього й команди до нього (`ARCHITECTURE.md` §2).
 ///
@@ -91,9 +93,16 @@ abstract interface class CoreClient {
   /// Вийти з акаунта. Далі — [LoginPhone] або [LoginRefused].
   void logOut();
 
-  /// Які рядки списку чатів видно, до [chatRowsMax]. Відповідь — [ChatsChanged], і далі щоразу,
-  /// як вони зміняться.
-  void showChats({required int first, required int count});
+  /// Теми, папки, закріплене, чернетки, пересилання й пошук. Відповідь — [TalkChanged].
+  TalkClient get talk;
+
+  /// Які рядки списку чатів [place] видно, до [chatRowsMax]. Відповідь — [ChatsChanged], і далі
+  /// щоразу, як вони зміняться.
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  });
 
   /// Відкрити чат біля повідомлення [at]; 0 — з кінця. Відповідь — [ChatChanged] і
   /// [HistoryLoaded].
@@ -104,12 +113,23 @@ abstract interface class CoreClient {
   /// Старіші чи новіші за [from]. Відповідь — [HistoryLoaded].
   void loadHistory(int chat, {required int from, required bool newer});
 
-  /// Надіслати текст; [reply] — 0 чи номер повідомлення. `false` — задовгий: ядро його не
-  /// отримало, тож текст мусить лишитись у полі.
-  bool sendText(int chat, String text, {int reply = 0});
+  /// Надіслати текст; [topic] — 0 чи тема, [reply] — 0 чи номер повідомлення. `false` — задовгий:
+  /// ядро його не отримало, тож текст мусить лишитись у полі.
+  bool sendText(
+    int chat,
+    String text, {
+    int topic = 0,
+    int reply = 0,
+    List<Mark> marks = const <Mark>[],
+  });
 
-  /// Замінити текст свого повідомлення. `false` — як у [sendText].
-  bool editText(int chat, int id, String text);
+  /// Замінити текст свого повідомлення разом з оформленням. `false` — як у [sendText].
+  bool editText(
+    int chat,
+    int id,
+    String text, {
+    List<Mark> marks = const <Mark>[],
+  });
 
   /// Видалити повідомлення чи прибрати ненадіслане.
   void deleteMessage(int chat, int id, {required bool forAll});
@@ -170,6 +190,7 @@ abstract interface class CoreClient {
     int reply = 0,
     List<int> photos = const <int>[],
     OnceLimit? once,
+    List<Mark> marks = const <Mark>[],
   });
 
   /// Скільки місця можна забраним фото й файлам. Відповідь на це й на два наступні —
@@ -634,6 +655,13 @@ final class ChatsChanged extends ChatEvent {
   final ChatList list;
 }
 
+/// Новина про теми, папки, закріплене, чернетки чи знайдене.
+final class TalkChanged extends ChatEvent {
+  const TalkChanged(this.news);
+
+  final TalkNews news;
+}
+
 /// Секретний чат створено: його вже можна відкрити.
 final class SecretReady extends ChatEvent {
   const SecretReady({required this.from, required this.chat});
@@ -681,10 +709,13 @@ final class HistoryLoaded extends OneChatEvent {
 
 /// Нові чи змінені повідомлення.
 final class MessagesChanged extends OneChatEvent {
-  const MessagesChanged(this.chat, this.messages);
+  const MessagesChanged(this.chat, this.messages, {this.topic = 0});
 
   @override
   final int chat;
+
+  /// 0 — без теми.
+  final int topic;
   final List<Message> messages;
 }
 

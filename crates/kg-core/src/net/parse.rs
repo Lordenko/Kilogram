@@ -4,11 +4,13 @@
 
 use grammers_session::types::{PeerId, PeerKind};
 use grammers_tl_types::{Serializable, enums, types};
-use kg_ipc::{ChatKind, Content, LINE_MAX, SHOWN_MESSAGE_MAX};
+use kg_ipc::{ChatKind, Content, LINE_MAX, SHOWN_MESSAGE_MAX, TypingAct, cover};
 use kg_store::chats::{
-    Change, Dialog, File, Hush, Message, Peer, Rings, message_flags, peer_flags,
+    Change, Dialog, Draft, File, Folder, Hush, Message, Origin, Peer, Rings, Room, Topic,
+    folder_flags, message_flags, peer_flags, topic_flags,
 };
 
+use super::marks;
 use super::remote::{ONCE_MAX, Remote, played_max};
 use crate::files::shown_once;
 
@@ -80,6 +82,12 @@ pub(super) fn user(user: &enums::User) -> Option<Peer> {
     let name = [&u.first_name, &u.last_name];
     let name: Vec<&str> = name.into_iter().flatten().map(String::as_str).collect();
     let paid = u.send_paid_messages_stars.is_some_and(|stars| stars > 0);
+    let class = match kind {
+        ChatKind::Bot => peer_flags::BOT,
+        ChatKind::Saved => peer_flags::CONTACT,
+        _ if u.contact => peer_flags::CONTACT,
+        _ => peer_flags::STRANGER,
+    };
     let writes = !u.deleted && !paid && u.id != TELEGRAM;
     Some(Peer {
         id,
@@ -90,7 +98,7 @@ pub(super) fn user(user: &enums::User) -> Option<Peer> {
         } else {
             line(&name.join(" "))
         },
-        flags: flag(writes, peer_flags::WRITE),
+        flags: flag(writes, peer_flags::WRITE | peer_flags::PIN) | class,
         tl: user.to_bytes(),
     })
 }
@@ -136,10 +144,18 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
             let admin = c.creator || c.admin_rights.is_some();
             let writes =
                 !c.left && !c.deactivated && (admin || !bars(c.default_banned_rights.as_ref()));
+            let pins = match (&c.admin_rights, &c.default_banned_rights) {
+                _ if c.creator => true,
+                (Some(enums::ChatAdminRights::Rights(r)), _) => r.pin_messages,
+                (None, Some(enums::ChatBannedRights::Rights(r))) => !r.pin_messages,
+                (None, None) => true,
+            };
             let flags = flag(writes, peer_flags::WRITE)
+                | flag(pins && !c.left && !c.deactivated, peer_flags::PIN)
                 | flag(c.noforwards, peer_flags::PROTECTED)
                 | flag(admin, peer_flags::DELETE)
-                | flag(c.migrated_to.is_some(), peer_flags::HIDDEN);
+                | flag(c.migrated_to.is_some(), peer_flags::HIDDEN)
+                | peer_flags::GROUP;
             group(c.id, &c.title, flags)
         }
         enums::Chat::Forbidden(c) => group(c.id, &c.title, 0),
@@ -156,7 +172,33 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
                     bars(c.banned_rights.as_ref()) || bars(c.default_banned_rights.as_ref());
                 can(|_| true) || (!barred && !paid)
             };
+            // Чого не заборонено нікому, те можна й без прав адміністратора.
+            let free = |bar: fn(&types::ChatBannedRights) -> bool| {
+                let bars = [&c.banned_rights, &c.default_banned_rights];
+                !bars
+                    .into_iter()
+                    .flatten()
+                    .any(|enums::ChatBannedRights::Rights(r)| bar(r))
+            };
+            let pins = if c.broadcast {
+                can(|r| r.edit_messages)
+            } else {
+                can(|r| r.pin_messages) || free(|r| r.pin_messages)
+            };
+            let forum = c.forum && !c.broadcast && !c.monoforum;
+            let manages = can(|r| r.manage_topics);
+            let topics = manages || free(|r| r.manage_topics);
+            let class = if c.broadcast {
+                peer_flags::BROADCAST
+            } else {
+                peer_flags::GROUP
+            };
             let flags = flag(writes && !c.left, peer_flags::WRITE)
+                | flag(pins && !c.left, peer_flags::PIN)
+                | flag(forum, peer_flags::FORUM)
+                | flag(forum && topics && !c.left, peer_flags::TOPICS)
+                | flag(forum && manages, peer_flags::ALL_TOPICS)
+                | class
                 | flag(c.noforwards, peer_flags::PROTECTED)
                 | flag(can(|r| r.delete_messages), peer_flags::DELETE)
                 | flag(c.broadcast && can(|r| r.edit_messages), peer_flags::EDIT)
@@ -174,8 +216,157 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
     }
 }
 
-/// Рядок списку й `pts` каналу; `None` — тека чи спільнота.
-pub(super) fn dialog(dialog: &enums::Dialog) -> Option<(Dialog, Option<i32>)> {
+/// Чернетка від сервера; порожня — її там немає.
+fn draft(room: Room, draft: Option<&enums::DraftMessage>) -> Draft {
+    let nothing = Draft {
+        room,
+        text: String::new(),
+        marks: Vec::new(),
+        reply: 0,
+        date: 0,
+    };
+    match draft {
+        None => nothing,
+        Some(enums::DraftMessage::Empty(d)) => Draft {
+            date: d.date.unwrap_or(0),
+            ..nothing
+        },
+        Some(enums::DraftMessage::Message(d)) => {
+            let text = cut(d.message.clone(), SHOWN_MESSAGE_MAX);
+            let reply = match &d.reply_to {
+                Some(enums::InputReplyTo::Message(r)) if r.reply_to_peer_id.is_none() => {
+                    r.reply_to_msg_id.max(0)
+                }
+                _ => 0,
+            };
+            Draft {
+                marks: marks::heard(&text, d.entities.as_deref()).0,
+                text,
+                // Перше повідомлення теми — лише її адреса.
+                reply: if reply == room.topic { 0 } else { reply },
+                date: d.date,
+                room,
+            }
+        }
+    }
+}
+
+/// Тема й чернетка в ній. Скорочений об'єкт не знає ні лічильників, ні меж: його пропускаємо.
+pub(super) fn topic(chat: i64, raw: &enums::ForumTopic) -> Option<(Topic, Draft)> {
+    let enums::ForumTopic::Topic(t) = raw else {
+        return None;
+    };
+    if t.short || t.id <= 0 {
+        return None;
+    }
+    let room = Room { chat, topic: t.id };
+    let parsed = Topic {
+        room,
+        title: line(&t.title),
+        color: t.icon_color,
+        icon: t.icon_emoji_id.unwrap_or(0),
+        flags: flag(t.my, topic_flags::MINE)
+            | flag(t.closed, topic_flags::CLOSED)
+            | flag(t.hidden, topic_flags::HIDDEN),
+        top: t.top_message.max(0),
+        read_in: t.read_inbox_max_id.max(0),
+        read_out: t.read_outbox_max_id.max(0),
+        unread: t.unread_count.max(0).unsigned_abs(),
+        pinned: t.pinned,
+        muted: until(&t.notify_settings),
+    };
+    Some((parsed, draft(room, t.draft.as_ref())))
+}
+
+/// Номер чату, якого названо для звертання. `me` — власник акаунта.
+pub(super) fn input_number(peer: &enums::InputPeer, me: i64) -> Option<i64> {
+    let id = match peer {
+        enums::InputPeer::PeerSelf => return Some(me),
+        enums::InputPeer::User(u) => PeerId::user(u.user_id),
+        enums::InputPeer::Chat(c) => PeerId::chat(c.chat_id),
+        enums::InputPeer::Channel(c) => PeerId::channel(c.channel_id),
+        enums::InputPeer::UserFromMessage(u) => PeerId::user(u.user_id),
+        enums::InputPeer::ChannelFromMessage(c) => PeerId::channel(c.channel_id),
+        enums::InputPeer::Empty => None,
+    };
+    id?.bot_api_dialog_id()
+}
+
+/// Чатів у папці: більше не буває навіть у Premium.
+const FOLDER_CHATS_MAX: usize = 1000;
+
+/// Папка. «Усі чати» — теж: у неї є лише місце серед решти.
+pub(super) fn folder(filter: &enums::DialogFilter, me: i64) -> Folder {
+    use enums::DialogFilter as F;
+    let named = |peers: &[enums::InputPeer]| -> Vec<i64> {
+        peers.iter().filter_map(|p| input_number(p, me)).collect()
+    };
+    let title =
+        |enums::TextWithEntities::Entities(title): &enums::TextWithEntities| line(&title.text);
+    let (id, title, emoticon, flags, pinned, others, out) = match filter {
+        F::Default => (
+            0,
+            String::new(),
+            None,
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ),
+        F::Filter(f) => {
+            let flags = flag(f.contacts, folder_flags::CONTACTS)
+                | flag(f.non_contacts, folder_flags::STRANGERS)
+                | flag(f.groups, folder_flags::GROUPS)
+                | flag(f.broadcasts, folder_flags::BROADCASTS)
+                | flag(f.bots, folder_flags::BOTS)
+                | flag(f.exclude_muted, folder_flags::NO_MUTED)
+                | flag(f.exclude_read, folder_flags::NO_READ)
+                | flag(f.exclude_archived, folder_flags::NO_ARCHIVED);
+            (
+                f.id,
+                title(&f.title),
+                f.emoticon.as_ref(),
+                flags,
+                named(&f.pinned_peers),
+                named(&f.include_peers),
+                named(&f.exclude_peers),
+            )
+        }
+        F::Chatlist(f) => (
+            f.id,
+            title(&f.title),
+            f.emoticon.as_ref(),
+            folder_flags::SHARED,
+            named(&f.pinned_peers),
+            named(&f.include_peers),
+            Vec::new(),
+        ),
+    };
+    let ranks = (1..=i32::try_from(pinned.len()).unwrap_or(i32::MAX)).rev();
+    let out = out.into_iter().map(|chat| (chat, -1));
+    let others = others.into_iter().map(|chat| (chat, 0));
+    let mut chats: Vec<_> = out
+        .chain(others)
+        .chain(pinned.into_iter().zip(ranks))
+        .collect();
+    chats.truncate(FOLDER_CHATS_MAX);
+    Folder {
+        id,
+        title,
+        emoticon: emoticon.map(|text| line(text)).unwrap_or_default(),
+        flags,
+        tl: filter.to_bytes(),
+        chats,
+    }
+}
+
+/// Папка зі слів сервера; `None` — номер папки цього пристрою.
+pub(super) fn server_folder(filter: &enums::DialogFilter, me: i64) -> Option<Folder> {
+    Some(folder(filter, me)).filter(|folder| folder.id >= 0)
+}
+
+/// Рядок списку, `pts` каналу й чернетка; `None` — тека чи спільнота.
+pub(super) fn dialog(dialog: &enums::Dialog) -> Option<(Dialog, Option<i32>, Draft)> {
     let enums::Dialog::Dialog(d) = dialog else {
         return None;
     };
@@ -189,7 +380,8 @@ pub(super) fn dialog(dialog: &enums::Dialog) -> Option<(Dialog, Option<i32>)> {
         pinned: d.pinned,
         archived: d.folder_id == Some(1),
     };
-    Some((parsed, d.pts))
+    let draft = draft(parsed.chat.into(), d.draft.as_ref());
+    Some((parsed, d.pts, draft))
 }
 
 /// До якого часу чат зі списку мовчить.
@@ -346,28 +538,32 @@ fn reply(header: Option<&enums::MessageReplyHeader>, chat: i64) -> (Option<i32>,
     let id = h.reply_to_msg_id.filter(|id| *id > 0 && !elsewhere);
     // Цитату з іншого чату не показуємо, тож і тримати її нема чого.
     let quote = h.quote_text.as_deref().filter(|_| id.is_some());
-    (Some(id.unwrap_or(0)), quote.map(line).unwrap_or_default())
+    // Схованого цитата не показує: UI бачить її без міток.
+    let quote = quote.map(|text| {
+        let (marks, _) = marks::heard(text, h.quote_entities.as_deref());
+        line(&cover(text, &marks))
+    });
+    (Some(id.unwrap_or(0)), quote.unwrap_or_default())
 }
 
-/// Чи є в тексті оформлення, якого сервер не відновить із самого тексту.
-fn is_formatted(m: &types::Message) -> bool {
-    use enums::MessageEntity as E;
-    let found = |entity: &E| {
-        matches!(
-            entity,
-            E::Mention(_)
-                | E::Hashtag(_)
-                | E::BotCommand(_)
-                | E::Url(_)
-                | E::Email(_)
-                | E::Phone(_)
-                | E::Cashtag(_)
-                | E::BankCard(_)
-                | E::TonAddress(_)
-        )
-    };
-    let entities = m.entities.as_deref().unwrap_or_default();
-    m.rich_message.is_some() || !entities.iter().all(found)
+/// Тема повідомлення; 0 — не сказано. У коментарях до допису «тема» — сам допис: це не те.
+fn thread(header: Option<&enums::MessageReplyHeader>) -> i32 {
+    match header {
+        Some(enums::MessageReplyHeader::Header(h)) if h.forum_topic => {
+            let topic = h.reply_to_top_id.or(h.reply_to_msg_id);
+            topic.unwrap_or(0).max(0)
+        }
+        _ => 0,
+    }
+}
+
+/// Від кого переслано. Хто сховав себе, від того є лише ім'я.
+fn origin(header: &enums::MessageFwdHeader) -> Origin {
+    let enums::MessageFwdHeader::Header(h) = header;
+    Origin {
+        peer: h.from_id.as_ref().and_then(number).unwrap_or(0),
+        name: h.from_name.as_deref().map(line).unwrap_or_default(),
+    }
 }
 
 /// Повідомлення; `None` — порожнє чи з номером, якого не буває. `me` — власник акаунта.
@@ -384,15 +580,21 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 None => (Content::Text, String::new()),
             };
             let (reply, quote) = reply(m.reply_to.as_ref(), chat);
+            let text = cut(m.message.clone(), SHOWN_MESSAGE_MAX);
+            let (marks, whole) = marks::heard(&text, m.entities.as_deref());
+            let whole = whole && m.rich_message.is_none();
             Message {
                 chat,
                 id: m.id,
+                topic: thread(m.reply_to.as_ref()),
                 date: m.date,
                 sender: sender(m.from_id.as_ref(), chat, m.out, m.post, me),
                 out: m.out,
                 content: content.code(),
-                text: cut(m.message.clone(), SHOWN_MESSAGE_MAX),
+                text,
+                marks,
                 detail,
+                origin: m.fwd_from.as_ref().map(origin),
                 reply,
                 quote,
                 // Позначку ховає сам сервер: змінились лише кнопки чи реакції.
@@ -400,7 +602,8 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 expires: m.ttl_period.map(|period| m.date.saturating_add(period)),
                 flags: flag(m.noforwards, message_flags::PROTECTED)
                     | flag(m.fwd_from.is_some(), message_flags::FORWARDED)
-                    | flag(is_formatted(m), message_flags::FORMATTED),
+                    | flag(m.pinned, message_flags::PINNED)
+                    | flag(!whole, message_flags::FORMATTED),
                 file: m.media.as_ref().and_then(file),
                 album: m.grouped_id,
                 tl: Vec::new(),
@@ -409,15 +612,22 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
         enums::Message::Service(m) => {
             let chat = number(&m.peer_id)?;
             let (content, detail) = action(&m.action);
+            let topic = match m.action {
+                enums::MessageAction::TopicCreate(_) => m.id,
+                _ => thread(m.reply_to.as_ref()),
+            };
             Message {
                 chat,
                 id: m.id,
+                topic,
                 date: m.date,
                 sender: sender(m.from_id.as_ref(), chat, m.out, m.post, me),
                 out: m.out,
                 content: content.code(),
                 text: String::new(),
+                marks: Vec::new(),
                 detail,
+                origin: None,
                 reply: None,
                 quote: String::new(),
                 edited: false,
@@ -435,6 +645,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
     if parsed.content == Content::OneTime.code() {
         // У сирому об'єкті — мініатюра, а підпис — теж вміст (інваріант 15).
         parsed.text.clear();
+        parsed.marks.clear();
         parsed.file = None;
         parsed.flags |= message_flags::ONE_TIME | once(raw, parsed.out);
     } else {
@@ -553,6 +764,62 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
             chat: channel_number(u.channel_id)?,
             upto: u.max_id,
         },
+        // Коментарі до дописів каналу — теж гілки, але своїх меж вони тут не мають.
+        U::ReadChannelDiscussionInbox(u) if u.broadcast_id.is_none() => Change::TopicRead {
+            room: Room {
+                chat: channel_number(u.channel_id)?,
+                topic: u.top_msg_id,
+            },
+            upto: u.read_max_id,
+        },
+        U::ReadChannelDiscussionOutbox(u) => Change::TopicReadOut {
+            room: Room {
+                chat: channel_number(u.channel_id)?,
+                topic: u.top_msg_id,
+            },
+            upto: u.read_max_id,
+        },
+        U::PinnedForumTopic(u) => Change::TopicPinned {
+            room: Room {
+                chat: number(&u.peer)?,
+                topic: u.topic_id,
+            },
+            on: u.pinned,
+        },
+        U::PinnedForumTopics(u) => Change::TopicPins {
+            chat: number(&u.peer)?,
+            order: u.order.clone()?,
+        },
+        U::PinnedMessages(u) => Change::PinnedMessages {
+            chat: number(&u.peer)?,
+            ids: u.messages.clone(),
+            on: u.pinned,
+        },
+        U::PinnedChannelMessages(u) => Change::PinnedMessages {
+            chat: channel_number(u.channel_id)?,
+            ids: u.messages.clone(),
+            on: u.pinned,
+        },
+        U::DraftMessage(u) if u.saved_peer_id.is_none() => {
+            let room = Room {
+                chat: number(&u.peer)?,
+                topic: u.top_msg_id.unwrap_or(0).max(0),
+            };
+            Change::Draft(draft(room, Some(&u.draft)))
+        }
+        U::UserName(u) => Change::Renamed {
+            id: PeerId::user(u.user_id)?.bot_api_dialog_id()?,
+            title: line(&format!("{} {}", u.first_name, u.last_name)),
+        },
+        // Від'ємні номери — папки цього пристрою: сервер про них не знає і чіпати їх не може.
+        U::DialogFilter(u) => match &u.filter {
+            Some(filter) => Change::Folder(server_folder(filter, me)?),
+            None if u.id < 0 => return None,
+            None => Change::FolderGone(u.id),
+        },
+        U::DialogFilterOrder(u) => {
+            Change::FolderOrder(u.order.iter().copied().filter(|id| *id >= 0).collect())
+        }
         U::MessageId(u) => Change::Sent {
             random: u.random_id,
             id: u.id,
@@ -573,15 +840,74 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
             enums::NotifyPeer::NotifyUsers => common_hush(Hush::People, &u.notify_settings),
             enums::NotifyPeer::NotifyChats => common_hush(Hush::Groups, &u.notify_settings),
             enums::NotifyPeer::NotifyBroadcasts => common_hush(Hush::Channels, &u.notify_settings),
-            // Тема форуму — не весь чат, а спільнот тут немає.
-            enums::NotifyPeer::NotifyForumTopic(_) | enums::NotifyPeer::NotifyCommunity(_) => {
-                return None;
-            }
+            enums::NotifyPeer::NotifyForumTopic(t) => Change::TopicHush {
+                room: Room {
+                    chat: number(&t.peer)?,
+                    topic: t.top_msg_id.max(1),
+                },
+                until: until(&u.notify_settings),
+            },
+            enums::NotifyPeer::NotifyCommunity(_) => return None,
         },
         U::PinnedDialogs(u) => Change::Pins {
             archived: u.folder_id == Some(1),
             order: u.order.as_ref()?.iter().filter_map(dialog_number).collect(),
         },
+        _ => return None,
+    })
+}
+
+/// Тема, яку змінило це службове повідомлення: нову назву в ньому сказано не всю.
+pub(super) fn edited_topic(update: &enums::Update) -> Option<Room> {
+    let raw = match update {
+        enums::Update::NewMessage(u) => &u.message,
+        enums::Update::NewChannelMessage(u) => &u.message,
+        _ => return None,
+    };
+    let enums::Message::Service(m) = raw else {
+        return None;
+    };
+    let edits = matches!(m.action, enums::MessageAction::TopicEdit(_));
+    Some(Room {
+        chat: number(&m.peer_id).filter(|_| edits)?,
+        topic: thread(m.reply_to.as_ref()).max(1),
+    })
+}
+
+/// Хто, де й що зараз робить; `None` — оновлення про інше.
+pub(super) fn typing(update: &enums::Update) -> Option<(Room, i64, TypingAct)> {
+    let (chat, topic, who, action) = match update {
+        enums::Update::UserTyping(u) => {
+            let user = PeerId::user(u.user_id)?.bot_api_dialog_id()?;
+            (user, u.top_msg_id, user, &u.action)
+        }
+        enums::Update::ChatUserTyping(u) => {
+            let chat = PeerId::chat(u.chat_id)?.bot_api_dialog_id()?;
+            (chat, None, number(&u.from_id)?, &u.action)
+        }
+        enums::Update::ChannelUserTyping(u) => {
+            let chat = channel_number(u.channel_id)?;
+            (chat, u.top_msg_id, number(&u.from_id)?, &u.action)
+        }
+        _ => return None,
+    };
+    let topic = topic.unwrap_or(0).max(0);
+    Some((Room { chat, topic }, who, act(action)?))
+}
+
+fn act(action: &enums::SendMessageAction) -> Option<TypingAct> {
+    use enums::SendMessageAction as A;
+    Some(match action {
+        A::SendMessageCancelAction => TypingAct::Nothing,
+        A::SendMessageTypingAction => TypingAct::Text,
+        A::SendMessageRecordAudioAction | A::SendMessageUploadAudioAction(_) => TypingAct::Voice,
+        A::SendMessageRecordVideoAction | A::SendMessageUploadVideoAction(_) => TypingAct::Video,
+        A::SendMessageRecordRoundAction | A::SendMessageUploadRoundAction(_) => TypingAct::Round,
+        A::SendMessageUploadPhotoAction(_) => TypingAct::Photo,
+        A::SendMessageUploadDocumentAction(_) => TypingAct::File,
+        A::SendMessageChooseStickerAction => TypingAct::Sticker,
+        A::SendMessageGamePlayAction => TypingAct::Game,
+        // Реакції-ефекти, ефір і решта — не про те, що людина пише.
         _ => return None,
     })
 }

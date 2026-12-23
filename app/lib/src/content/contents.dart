@@ -4,6 +4,7 @@ import '../core/core_client.dart';
 import 'album.dart';
 import 'file.dart';
 import 'film.dart';
+import 'forwarded.dart';
 import 'once.dart';
 import 'photo.dart';
 import 'plain.dart';
@@ -45,7 +46,8 @@ BubbleContent contentOf(BuildContext context, MessageScene scene) {
 }
 
 /// Звідки переслано: рядок над вмістом; `null` — не переслане.
-Widget? forwardedOf(BuildContext context, MessageScene scene) => null;
+Widget? forwardedOf(BuildContext context, MessageScene scene) =>
+    forwardedFrom(context, scene);
 
 /// Реакції під вмістом; `null` — їх немає.
 Widget? reactionsOf(BuildContext context, MessageScene scene) => null;

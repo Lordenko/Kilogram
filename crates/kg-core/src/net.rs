@@ -26,6 +26,7 @@ mod keys;
 mod letters;
 mod link;
 mod login;
+mod marks;
 mod online;
 mod parse;
 mod privacy;
@@ -65,7 +66,9 @@ pub(crate) use self::remote::{Remote, played_max};
 use self::route::Road;
 pub(crate) use self::route::Route;
 pub(crate) use self::secret::{Parcel, SecretWork};
-pub(crate) use self::sync::{Batch, Page, Side, Told, Work};
+pub(crate) use self::sync::{
+    Batch, Found, Notice, Page, Search, SearchWork, Side, TalkWork, Told, TopicEdit, Work,
+};
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
 use crate::seat::Seat;
 

@@ -10,6 +10,7 @@ import '../design/parts/icon_action.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/countdown.dart' show durationText;
 import '../widgets/screen_body.dart';
+import 'ask_panel.dart';
 import 'chat_slots.dart';
 import 'chat_texts.dart';
 
@@ -124,7 +125,7 @@ class RecordPanel extends StatelessWidget {
         final String time = durationText(
           recorder.at ~/ Duration.millisecondsPerSecond,
         );
-        return Row(
+        final Widget row = Row(
           spacing: 8,
           children: <Widget>[
             // Червона крапка — лише поки мікрофон справді слухає.
@@ -173,10 +174,28 @@ class RecordPanel extends StatelessWidget {
               icon: AppIcon.send,
               tip: l10n.recordSend,
               color: ColorRole.composerSend,
-              onPressed: recorder.canSend ? chat.sendRecording : null,
+              onPressed: recorder.canSend && !recorder.isAsked
+                  ? chat.sendRecording
+                  : null,
             ),
           ],
         );
+        return recorder.isAsked
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 8,
+                children: <Widget>[
+                  row,
+                  AskPanel(
+                    text: l10n.talkSendAsk(placeTitle(l10n, chat)),
+                    action: l10n.composerSend,
+                    danger: false,
+                    onNo: () => recorder.ask(on: false),
+                    onYes: (_) => chat.sendRecording(sure: true),
+                  ),
+                ],
+              )
+            : row;
       },
     );
   }

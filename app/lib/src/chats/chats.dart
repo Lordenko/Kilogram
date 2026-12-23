@@ -9,24 +9,75 @@ import 'chat_rows.dart';
 import 'chat_window.dart';
 import 'file_cache.dart';
 import 'films.dart';
+import 'forwarding.dart';
+import 'marks.dart';
 import 'once_show.dart';
 import 'pictures.dart';
 import 'recorder.dart';
+import 'search.dart';
 import 'stickers.dart';
+import 'topics.dart';
+import 'typists.dart';
 import 'voices.dart';
 
 /// Чати відкритого профілю: вікно списку й відкритий чат. Без віджетів: екрани фази 3 матимуть
 /// інший вигляд, а не іншу поведінку.
 class Chats extends ChangeNotifier {
-  Chats(this._core);
-
-  /// Під час гортання частіше ядро не питаємо.
-  static const Duration _rowsPause = Duration(milliseconds: 100);
+  Chats(this._core) {
+    _core.talk
+      ..watchFolders()
+      ..askChatPrefs();
+  }
 
   final CoreClient _core;
 
+  /// Який список показано.
+  ChatPlace place = ChatPlace.all;
   ChatList list = const ChatList();
   OpenChat? open;
+
+  /// Папки: «усі чати» (0) — теж папка.
+  FoldersChanged folders = const FoldersChanged();
+
+  /// Склад папки, про яку питали востаннє.
+  FolderBody? folder;
+
+  /// Вона — лише на цьому пристрої.
+  bool folderLocal = false;
+
+  /// Папка, якої ядро ще не прийняло, і чи вона місцева.
+  (FolderBody, bool)? _saved;
+
+  /// Чат, який чекає на склад папки: додати його чи прибрати.
+  ({int chat, String title, int folder, bool add})? _moves;
+
+  /// Чому з папками не вийшло.
+  ChatRefusal? folderTrouble;
+
+  /// Чому з рядком списку не вийшло: сам чат може бути й не відкрито.
+  ChatRefusal? rowTrouble;
+  int _acted = 0;
+
+  /// Група, теми якої показано замість списку.
+  Topics? topics;
+  late final Search search = Search(_core);
+  final Typists typists = Typists();
+  ChatPrefs prefs = const ChatPrefs();
+
+  /// Що пересилають: чат для цього вибирають у звичайному списку.
+  Forwarding? forwarding;
+
+  /// Чат для пересилання вже вибрано.
+  bool _aimed = false;
+
+  /// Людина шукає у відкритому чаті: у вузькому вікні знайдене стає перед ним, доки не виберуть.
+  bool looksFor = false;
+
+  /// Чи вибирають зараз чат для пересилання.
+  bool get isAiming => forwarding != null && !_aimed;
+
+  /// Слова самого Telegram, яких ще не закрили: показувати їх — умова API.
+  final List<NoticeArrived> notices = <NoticeArrived>[];
 
   /// Не частина чату: кадр мусить дотліти й тоді, коли чат уже закрито.
   late final OnceShow once = OnceShow(
@@ -45,9 +96,10 @@ class Chats extends ChangeNotifier {
   late final Films films = Films(_core, _sayPlay);
   late final FileCache cache = FileCache(_core);
 
-  RowRange? _asked;
-  RowRange? _visible;
-  Timer? _pause;
+  late final RowsAsker _rows = RowsAsker(
+    (int first, int count) =>
+        _core.showChats(first: first, count: count, place: place),
+  );
 
   void _sayPlay(int chat, PlayTrouble trouble) {
     if (open?.chat == chat) {
@@ -58,18 +110,47 @@ class Chats extends ChangeNotifier {
   void apply(ChatEvent event) {
     switch (event) {
       case ChatsChanged():
-        list = event.list;
-        notifyListeners();
+        // Рядки списку, який уже закрили, стали б під чужою назвою.
+        if (event.list.place == place) {
+          list = event.list;
+          notifyListeners();
+        }
       case OneChatEvent():
-        if (event is MessagesGone) {
-          once.gone(event.chat, event.ids);
-          films.gone(event.chat, event.ids);
-          voices.gone(event.chat, event.ids);
+        switch (event) {
+          case MessagesGone():
+            once.gone(event.chat, event.ids);
+            films.gone(event.chat, event.ids);
+            voices.gone(event.chat, event.ids);
+          case MessagesChanged():
+            _stopTyping(event);
+          case ChatRefused(chat: 0):
+            // Чат 0 — папки (`TalkClient`).
+            _moves = null;
+            folderTrouble = event.reason;
+            if (_saved case (final FolderBody body, final bool local)) {
+              // Складене людиною цінніше за те, що сервер його не взяв.
+              _saved = null;
+              folder = body;
+              folderLocal = local;
+            }
+            notifyListeners();
+          // Відкритий чат скаже це сам.
+          case ChatRefused()
+              when event.chat == _acted && event.chat != open?.chat:
+            _acted = 0;
+            rowTrouble = event.reason;
+            notifyListeners();
+          case ChatRefused() when event.chat == topics?.chat:
+            // Чий це чат, відкрита його тема скаже й сама.
+            topics?.refused(event.reason, tells: event.chat != open?.chat);
+          default:
         }
         open?.apply(event);
         if (open?.isLeft ?? false) {
           closeChat();
         }
+      case TalkChanged():
+        _applyTalk(event.news);
       case SecretReady():
         // Поки сервер відповідав, людина могла піти в інший чат: звідти її не забираємо.
         if (open case final OpenChat from when from.chat == event.from) {
@@ -102,6 +183,69 @@ class Chats extends ChangeNotifier {
     }
   }
 
+  void _applyTalk(TalkNews news) {
+    switch (news) {
+      case TopicsChanged():
+        topics?.apply(news);
+      case FoldersChanged():
+        folders = news;
+        if (_saved case (final FolderBody body, _)
+            when body.id == 0 &&
+                news.folders.any((Folder f) => f.title == body.title)) {
+          _saved = null;
+        }
+        final bool gone =
+            place.kind == ChatPlaceKind.folder &&
+                !news.folders.any((Folder f) => f.id == place.folder) ||
+            place.kind == ChatPlaceKind.archive && news.archived == 0;
+        if (gone) {
+          show(ChatPlace.all);
+        }
+        notifyListeners();
+      case FolderShown():
+        _showFolder(news.folder);
+      case PinsChanged() || DraftChanged():
+        open?.applyTalk(news);
+      case TypingChanged():
+        typists.apply(news);
+      case NoticeArrived():
+        notices.add(news);
+        notifyListeners();
+      case Found():
+        search.apply(news);
+      case ChatPrefsChanged():
+        prefs = news.prefs;
+        notifyListeners();
+    }
+  }
+
+  void _stopTyping(MessagesChanged event) {
+    for (final Message message in event.messages) {
+      if (!message.out && message.delivery == Delivery.sent) {
+        // У чаті удвох автора можуть і не назвати.
+        typists.wrote(event.chat, event.chat > 0 ? 0 : message.authorId);
+      }
+    }
+  }
+
+  void closeNotice(NoticeArrived notice) {
+    notices.remove(notice);
+    notifyListeners();
+  }
+
+  void setPrefs(ChatPrefs prefs) => _core.talk.setChatPrefs(prefs);
+
+  /// Показати інший список.
+  void show(ChatPlace place) {
+    if (place != this.place) {
+      this.place = place;
+      list = ChatList(place: place);
+      _rows.restart();
+    }
+    closeTopics();
+    notifyListeners();
+  }
+
   /// Рядок чату, якого може не бути в показаному вікні списку: справжні назву й вид одразу скаже
   /// шапка.
   ChatRow _rowOf(int chat) => list.rows.firstWhere(
@@ -114,35 +258,244 @@ class Chats extends ChangeNotifier {
   );
 
   /// Видно [count] рядків від [first].
-  void showRows(int first, int count) {
-    _visible = (first: first, count: count);
-    if (!(_pause?.isActive ?? false)) {
-      _askRows();
+  void showRows(int first, int count) => _rows.show(first, count);
+
+  /// Рядок списку натиснуто: у групі з темами спершу вибирають тему.
+  void tap(ChatRow row) {
+    if (row.more.forum) {
+      openTopics(row);
+    } else {
+      openChat(row);
     }
   }
 
-  void _askRows() {
-    final RowRange visible = _visible!;
-    final RowRange? next = rowsToAsk(
-      _asked,
-      visible.first,
-      visible.first + visible.count - 1,
-    );
-    if (next != null) {
-      _asked = next;
-      _pause = Timer(_rowsPause, _askRows);
-      _core.showChats(first: next.first, count: next.count);
+  void openTopics(ChatRow row) {
+    if (topics?.chat != row.chat) {
+      topics?.dispose();
+      topics = Topics(_core, row);
+    }
+    notifyListeners();
+  }
+
+  void closeTopics() {
+    if (topics != null) {
+      topics?.dispose();
+      topics = null;
+      notifyListeners();
     }
   }
 
-  void openChat(ChatRow row) {
-    if (open?.chat == row.chat) {
+  /// Відкрити чат, а в групі — тему [topic], біля повідомлення [at]; 0 — з кінця.
+  void openChat(ChatRow row, {int topic = 0, String name = '', int at = 0}) {
+    if (isAiming) {
+      if (row.kind == ChatKind.secret) {
+        // У секретний чат чужого не несуть, а сервер сам цього не вміє.
+        return;
+      }
+      _aimed = true;
+    }
+    looksFor = false;
+    final OpenChat? now = open;
+    if (now != null && now.chat == row.chat && now.topic == topic) {
+      if (at != 0) {
+        now.goTo(at);
+      }
+      notifyListeners();
       return;
     }
     _leave();
-    open = OpenChat(_core, row, once: once, voices: voices, films: films);
-    _core.openChat(row.chat);
+    open = OpenChat(
+      _core,
+      row,
+      once: once,
+      voices: voices,
+      films: films,
+      confirms: () => prefs.confirm,
+      topic: topic,
+      topicName: name,
+      at: at,
+    );
+    open!.start();
     notifyListeners();
+  }
+
+  void openTopic(TopicRow row) {
+    if (topics case final Topics topics) {
+      openChat(topics.group, topic: row.info.topic, name: row.info.title);
+    }
+  }
+
+  void openFoundChat(FoundChat found) =>
+      openChat(ChatRow(chat: found.chat, kind: found.kind, title: found.title));
+
+  void openFound(FoundMessage found) => openChat(
+    ChatRow(chat: found.chat, kind: found.kind, title: found.title),
+    topic: found.topic,
+    at: found.id,
+  );
+
+  /// Шукати у відкритому чаті.
+  void searchHere() {
+    if (open case final OpenChat open) {
+      looksFor = true;
+      search.within(
+        SearchPlace(open.chat, topic: open.topic, title: open.title),
+      );
+      notifyListeners();
+    }
+  }
+
+  void closeSearch() {
+    looksFor = false;
+    search.close();
+    notifyListeners();
+  }
+
+  /// Вибрати чат, куди переслати.
+  void aim(Forwarding what) {
+    forwarding = what;
+    _aimed = false;
+    notifyListeners();
+  }
+
+  void stopForwarding() {
+    forwarding = null;
+    _aimed = false;
+    notifyListeners();
+  }
+
+  /// Переслати вибране у відкритий чат.
+  void forward(ForwardLook look) {
+    final Forwarding? what = forwarding;
+    final OpenChat? to = open;
+    if (what != null && to != null && _aimed) {
+      _core.talk.forward(
+        <int>[what.message.id],
+        from: what.from,
+        to: to.chat,
+        topic: to.topic,
+        look: look,
+      );
+      stopForwarding();
+    }
+  }
+
+  /// Одразу у «Збережене»: який це чат, знає ядро.
+  void keep(OpenChat from, Message message) {
+    if (_core.talk.forward(<int>[message.id], from: from.chat, to: 0)) {
+      from.tellKept();
+    }
+  }
+
+  void archive(ChatRow row, {required bool on}) {
+    _act(row);
+    _core.talk.archiveChat(row.chat, on: on);
+  }
+
+  void pin(ChatRow row, {required bool on}) {
+    _act(row);
+    _core.talk.pinChat(
+      // У загальному списку архів — окремий, зі своїми закріпленими.
+      place == ChatPlace.all
+          ? (row.archived ? ChatPlace.archive : ChatPlace.main)
+          : place,
+      row.chat,
+      on: on,
+    );
+  }
+
+  void _act(ChatRow row) {
+    _acted = row.chat;
+    forgetTrouble();
+  }
+
+  void forgetTrouble() {
+    folderTrouble = null;
+    rowTrouble = null;
+    notifyListeners();
+  }
+
+  bool _disposed = false;
+
+  /// Почати змінювати папку; 0 — нову, і [local] — лише на цьому пристрої.
+  void editFolder(int id, {bool local = false}) {
+    folderTrouble = null;
+    folder = null;
+    folderLocal = local || id < 0;
+    _saved = null;
+    if (id == 0) {
+      folder = const FolderBody();
+    } else {
+      _core.talk.showFolder(id);
+    }
+    notifyListeners();
+  }
+
+  void closeFolder() {
+    // Сторінка папок просить це наприкінці кадру, а блокування прибирає її разом із чатами.
+    if (_disposed || (folder == null && folderTrouble == null)) {
+      return;
+    }
+    folder = null;
+    folderTrouble = null;
+    notifyListeners();
+  }
+
+  /// `false` — назва задовга чи чатів забагато.
+  bool saveFolder(FolderBody folder, {bool local = false}) {
+    folderTrouble = null;
+    final bool taken = _core.talk.saveFolder(folder, local: local);
+    _saved = taken ? (folder, local) : null;
+    return taken;
+  }
+
+  void deleteFolder(int id) {
+    _saved = null;
+    _core.talk.deleteFolder(id);
+  }
+
+  void orderFolders(List<int> ids) {
+    _saved = null;
+    _core.talk.orderFolders(ids);
+  }
+
+  /// Додати чат у папку чи прибрати з неї: склад папки каже ядро.
+  void moveToFolder(ChatRow row, int folder, {required bool add}) {
+    _saved = null;
+    _moves = (chat: row.chat, title: row.title, folder: folder, add: add);
+    folderTrouble = null;
+    _core.talk.showFolder(folder);
+  }
+
+  void _showFolder(FolderBody body) {
+    final ({int chat, String title, int folder, bool add})? moves = _moves;
+    if (moves == null || moves.folder != body.id) {
+      folder = body;
+      folderLocal = body.id < 0;
+      notifyListeners();
+      return;
+    }
+    _moves = null;
+    if (moves.add &&
+        body.chats.any((FolderChat c) => c.chat == moves.chat && c.how >= 0)) {
+      // Уже там, і може бути закріпленим: записаний наново, він втратив би місце.
+      return;
+    }
+    _core.talk.saveFolder(
+      FolderBody(
+        id: body.id,
+        title: body.title,
+        emoticon: body.emoticon,
+        rules: body.rules,
+        shared: body.shared,
+        chats: <FolderChat>[
+          for (final FolderChat chat in body.chats)
+            if (chat.chat != moves.chat) chat,
+          // Прибраний прямо — вилучений: інакше правило папки вернуло б його.
+          FolderChat(moves.chat, how: moves.add ? 0 : -1, title: moves.title),
+        ],
+      ),
+    );
   }
 
   /// Голосове грає далі: спинити його можна рядком над чатами (`VoiceBar`).
@@ -164,7 +517,11 @@ class Chats extends ChangeNotifier {
 
   @override
   void dispose() {
-    _pause?.cancel();
+    _disposed = true;
+    _rows.dispose();
+    topics?.dispose();
+    search.dispose();
+    typists.dispose();
     once.dispose();
     films.dispose();
     voices.dispose();
@@ -182,6 +539,10 @@ class OpenChat extends ChangeNotifier {
     required this.once,
     required this.voices,
     required this.films,
+    required this.confirms,
+    this.topic = 0,
+    this._topicName = '',
+    this._at = 0,
   });
 
   /// Довша сторона кружечка в чаті й відео на все вікно.
@@ -194,6 +555,9 @@ class OpenChat extends ChangeNotifier {
   /// Через скільки після відмови просити історію знову, якщо сервер не назвав більшого.
   static const Duration _askPause = Duration(seconds: 3);
 
+  /// Скільки чекати після останньої літери, перш ніж зберегти чернетку.
+  static const Duration _draftPause = Duration(milliseconds: 700);
+
   /// Скільки видно звістку, на яку нема чого відповідати.
   static const Duration _savedTime = Duration(seconds: 4);
 
@@ -201,10 +565,19 @@ class OpenChat extends ChangeNotifier {
 
   /// Рядок, з якого чат відкрили: доки шапки немає, назва звідси.
   final ChatRow _row;
+
+  /// Тема групи; 0 — розмова без тем.
+  int topic;
+
+  /// Назва теми, доки шапки немає.
+  final String _topicName;
   final ChatWindow window = ChatWindow();
   final OnceShow once;
   final VoiceShow voices;
   final Films films;
+
+  /// Чи перепитувати перед надсиланням.
+  final bool Function() confirms;
   late final Recorder recorder = Recorder(
     _core,
     sayPlay,
@@ -229,8 +602,23 @@ class OpenChat extends ChangeNotifier {
   /// На що відповідає те, що зараз пишуть.
   Message? reply;
 
+  /// Відповідь із чернетки, поки самого повідомлення у вікні немає; 0 — такої немає.
+  int draftReply = 0;
+
+  int get replyId => reply?.id ?? draftReply;
+
   /// Файл щойно збережено.
   bool saved = false;
+
+  /// Повідомлення пішло у «Збережене».
+  bool kept = false;
+
+  void tellKept() {
+    forgetRefusal();
+    kept = true;
+    _savedTimer = Timer(_savedTime, forgetRefusal);
+    notifyListeners();
+  }
 
   /// Фото, розгорнуте на все вікно.
   Message? viewed;
@@ -254,14 +642,36 @@ class OpenChat extends ChangeNotifier {
   /// Вибраний файл став повідомленням (`null`) чи не став.
   void Function(FileTrouble? trouble)? onSent;
 
+  /// Закріплені повідомлення розмови.
+  PinsChanged? pins;
+
+  /// Котре із закріплених стоїть у смузі: натиск веде до нього й бере наступне.
+  int pinAt = 0;
+
+  /// Смугу закріплених закрито, доки не закріплять щось нове.
+  bool pinsClosed = false;
+
+  /// Чернетка, якою її знає ядро; `null` — ще не сказало.
+  Draft? draft;
+
+  /// Чернетка прийшла: її місце в полі, коли людина ще нічого не набрала.
+  void Function(Draft draft)? onDraft;
+
+  /// Перейти до повідомлення: де воно й чи є у вікні, знає список.
+  void Function(int id)? onGoTo;
+
+  /// Набране, якого ядро ще не знає.
+  (Marked, int)? _unsaved;
+  Timer? _draftTimer;
+
   /// Екран ставить тут опору на те, що читають, поки повідомлення ще на старих місцях.
   VoidCallback? beforeChange;
 
   /// Зміни, на які ядро ще не відповіло: відмовить — набране вернеться людині.
-  final Map<int, (Message, String)> _edits = <int, (Message, String)>{};
+  final Map<int, (Message, Marked)> _edits = <int, (Message, Marked)>{};
 
   /// Куди просили перейти, доки історії звідти немає.
-  int _at = 0;
+  int _at;
   int _read = 0;
   int _seen = 0;
   Timer? _readTimer;
@@ -272,6 +682,9 @@ class OpenChat extends ChangeNotifier {
   int get chat => _row.chat;
   ChatKind get kind => info?.kind ?? _row.kind;
   String get title => info?.title ?? _row.title;
+
+  /// Назва відкритої теми; порожня — розмова без тем.
+  String get topicTitle => info?.more.topic?.title ?? _topicName;
   SecretInfo? get secret => info?.secret;
   bool get canWrite =>
       (info?.canWrite ?? false) &&
@@ -283,6 +696,141 @@ class OpenChat extends ChangeNotifier {
   /// Поверх чату — шар на все вікно.
   bool get isCovered => viewed != null || once.isOpen || showsKey;
 
+  void start() => _openCore(_at);
+
+  void _openCore(int at) {
+    if (topic == 0) {
+      _core.openChat(chat, at: at);
+    } else {
+      _core.talk.openTopic(chat, topic, at: at);
+    }
+  }
+
+  /// Чи подія про іншу тему цієї самої групи: попередня ще може договорювати.
+  bool _isOther(int other) => topic != 0 && other != 0 && other != topic;
+
+  void applyTalk(TalkNews news) {
+    switch (news) {
+      case PinsChanged() when news.chat == chat && !_isOther(news.topic):
+        if (news.messages.firstOrNull?.id != pins?.messages.firstOrNull?.id) {
+          pinsClosed = false;
+          pinAt = 0;
+        }
+        pins = news;
+        if (pinAt >= news.messages.length) {
+          pinAt = 0;
+        }
+        notifyListeners();
+      case DraftChanged(draft: final Draft draft)
+          when draft.chat == chat && !_isOther(draft.topic):
+        this.draft = draft;
+        if (_unsaved == null) {
+          onDraft?.call(draft);
+        }
+      default:
+    }
+  }
+
+  /// Що мусить стояти в полі щойно показаного чату: чернетку ядро каже раніше, ніж поле з'явиться.
+  Draft? get typedDraft => switch (_unsaved) {
+    (final Marked text, final int reply) => _draftOf(text, reply),
+    null => draft,
+  };
+
+  Draft _draftOf(Marked text, int reply) => Draft(
+    chat: chat,
+    topic: topic,
+    reply: text.isEmpty ? 0 : reply,
+    text: text.text,
+    marks: text.marks,
+  );
+
+  /// Набране змінилось: [text] з відповіддю на [reply]. Одразу не кажемо — людина ще пише. З
+  /// [waits] не кажемо, й доки чат відкрито: набране ще може стати підписом одноразового.
+  void keepDraft(Marked text, {int reply = 0, bool waits = false}) {
+    final Draft? known = draft;
+    _draftTimer?.cancel();
+    final bool same =
+        text.text == (known?.text ?? '') &&
+        // Відповідь без тексту — ще не чернетка.
+        (text.isEmpty || reply == (known?.reply ?? 0)) &&
+        sameMarks(text.marks, known?.marks ?? const <Mark>[]);
+    if (same) {
+      _unsaved = null;
+      return;
+    }
+    _unsaved = (text, reply);
+    if (!waits) {
+      _draftTimer = Timer(_draftPause, _tellDraft);
+    }
+  }
+
+  void _tellDraft() {
+    if (_unsaved case (final Marked text, final int reply)) {
+      _unsaved = null;
+      final Draft next = _draftOf(text, reply);
+      draft = next;
+      // Задовгу чернетку ядро не візьме, а в полі вона лишається.
+      _core.talk.saveDraft(next);
+    }
+  }
+
+  /// Набране пішло повідомленням: чернетку прибирає ядро.
+  void _draftSent() {
+    _draftTimer?.cancel();
+    _unsaved = null;
+    draft = Draft(chat: chat, topic: topic);
+  }
+
+  /// До повідомлення [id], де б воно не було.
+  void goTo(int id) {
+    final void Function(int id)? go = onGoTo;
+    if (go == null || window.isBlank) {
+      openAt(id);
+    } else {
+      go(id);
+    }
+  }
+
+  /// Натиснуто смугу закріпленого: до нього, а в смузі — старіше.
+  void nextPin() {
+    final List<Message> all = pins?.messages ?? const <Message>[];
+    if (all.isNotEmpty) {
+      final int id = all[pinAt].id;
+      pinAt = (pinAt + 1) % all.length;
+      goTo(id);
+      notifyListeners();
+    }
+  }
+
+  void closePins() {
+    pinsClosed = true;
+    notifyListeners();
+  }
+
+  void pinMessage(int id, {required bool loud, required bool both}) {
+    forgetRefusal();
+    _core.talk.pinMessage(chat, id, loud: loud, both: both);
+  }
+
+  void unpinMessage(int id) {
+    forgetRefusal();
+    _core.talk.unpinMessage(chat, id);
+  }
+
+  void unpinAll() {
+    forgetRefusal();
+    _core.talk.unpinAll(chat);
+  }
+
+  /// Приєднатись чи вийти.
+  void join({required bool on}) {
+    forgetRefusal();
+    // Чату, з якого вийшли, більше немає: показувати це помилкою нема чого.
+    _leaving = !on;
+    _core.talk.joinChat(chat, on: on);
+  }
+
   void apply(OneChatEvent event) {
     // Попередній чат ще може договорювати.
     if (event.chat != chat) {
@@ -290,12 +838,21 @@ class OpenChat extends ChangeNotifier {
     }
     switch (event) {
       case ChatChanged():
+        final int now = event.info.more.topic?.topic ?? 0;
+        if (_isOther(now)) {
+          return;
+        }
+        // Група завела теми, поки була відкрита: далі це «General».
+        topic = topic == 0 ? now : topic;
         info = event.info;
         accepting = false;
         if (secret?.stage == SecretStage.closed) {
           _leaving = false;
         }
       case HistoryLoaded(:final History history):
+        if (_isOther(history.topic)) {
+          return;
+        }
         if (history.part != HistoryPart.opened) {
           beforeChange?.call();
         } else {
@@ -309,10 +866,17 @@ class OpenChat extends ChangeNotifier {
           _askLater(_askPause);
         }
       case MessagesChanged():
+        final List<Message> own = <Message>[
+          for (final Message message in event.messages)
+            if (!_isOther(message.more.topic)) message,
+        ];
+        if (own.isEmpty) {
+          return;
+        }
         beforeChange?.call();
-        event.messages.forEach(_follow);
-        window.put(event.messages);
-        for (final Message message in event.messages) {
+        own.forEach(_follow);
+        window.put(own);
+        for (final Message message in own) {
           _edits.remove(message.id);
         }
       case MessagesGone():
@@ -325,7 +889,7 @@ class OpenChat extends ChangeNotifier {
           closePhoto();
         }
         if (window.messages.isEmpty && !(window.start && window.end)) {
-          _core.openChat(chat);
+          _openCore(0);
         }
       case ChatRefused():
         starting = false;
@@ -457,10 +1021,23 @@ class OpenChat extends ChangeNotifier {
     recorder.start();
   }
 
-  void sendRecording() {
+  /// [sure] — людину вже перепитали.
+  void sendRecording({bool sure = false}) {
+    if (confirms() && !sure) {
+      recorder.ask(on: true);
+      return;
+    }
     _beforeSend();
-    recorder.send(chat, reply: reply?.id ?? 0);
+    recorder.send(chat, reply: replyId);
     reply = null;
+    draftReply = 0;
+    // Набране лишається в полі, але відповідь забрало голосове.
+    if (typedDraft case final Draft typed) {
+      keepDraft(
+        Marked(typed.text, typed.marks),
+        waits: attachment.file != null,
+      );
+    }
     notifyListeners();
   }
 
@@ -602,20 +1179,34 @@ class OpenChat extends ChangeNotifier {
   /// Перейти туди, чого у вікні немає; 0 — до кінця.
   void openAt(int id) {
     _at = id;
-    _core.openChat(chat, at: id);
+    _openCore(id);
   }
 
   /// `false` — задовге: ядро його не отримало.
-  bool send(String text, {int reply = 0}) {
+  bool send(String text, {List<Mark> marks = const <Mark>[], int reply = 0}) {
     _beforeSend();
-    return _core.sendText(chat, text, reply: reply);
+    final bool taken = _core.sendText(
+      chat,
+      text,
+      topic: topic,
+      reply: reply,
+      marks: marks,
+    );
+    if (taken) {
+      _draftSent();
+    }
+    return taken;
   }
 
   /// Надіслати вибраний файл із підписом [text]. `false` — задовгий. Прийняте ще не надіслане:
   /// чим скінчилось, каже [onSent].
-  bool sendAttachment(String text, {int reply = 0}) {
+  bool sendAttachment(
+    String text, {
+    List<Mark> marks = const <Mark>[],
+    int reply = 0,
+  }) {
     _beforeSend();
-    return attachment.send(chat, text, reply: reply);
+    return attachment.send(chat, text, reply: reply, marks: marks);
   }
 
   void _beforeSend() {
@@ -626,9 +1217,14 @@ class OpenChat extends ChangeNotifier {
     }
   }
 
-  bool edit(Message message, String text) {
+  bool edit(Message message, Marked text) {
     forgetRefusal();
-    final bool taken = _core.editText(chat, message.id, text);
+    final bool taken = _core.editText(
+      chat,
+      message.id,
+      text.text,
+      marks: text.marks,
+    );
     if (taken) {
       _edits[message.id] = (message, text);
     }
@@ -636,7 +1232,7 @@ class OpenChat extends ChangeNotifier {
   }
 
   /// Зміна повідомлення [id], якої сервер ще не прийняв або не прийняв узагалі.
-  (Message, String)? takeEdit(int id) => _edits.remove(id);
+  (Message, Marked)? takeEdit(int id) => _edits.remove(id);
 
   void delete(int id, {required bool forAll}) {
     forgetRefusal();
@@ -650,11 +1246,16 @@ class OpenChat extends ChangeNotifier {
 
   void forgetRefusal() {
     _savedTimer?.cancel();
-    if (refusal != null || trouble != null || playTrouble != null || saved) {
+    if (refusal != null ||
+        trouble != null ||
+        playTrouble != null ||
+        saved ||
+        kept) {
       refusal = null;
       trouble = null;
       playTrouble = null;
       saved = false;
+      kept = false;
       notifyListeners();
     }
   }
@@ -694,6 +1295,9 @@ class OpenChat extends ChangeNotifier {
     if (_seen > _read) {
       _core.readChat(chat, _seen);
     }
+    _draftTimer?.cancel();
+    // Набране перед самим виходом інакше загубилось би.
+    _tellDraft();
     _typingTimer?.cancel();
     _askTimer?.cancel();
     _savedTimer?.cancel();

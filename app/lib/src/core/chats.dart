@@ -5,6 +5,7 @@ library;
 import 'dart:typed_data';
 
 import 'media.dart';
+import 'talk.dart';
 
 /// З ким чат.
 enum ChatKind {
@@ -111,6 +112,7 @@ final class ChatRow {
     this.marked = false,
     this.pinned = false,
     this.archived = false,
+    this.more = const ChatRowMore(),
   });
 
   final int chat;
@@ -143,17 +145,20 @@ final class ChatRow {
 
   /// Такі йдуть після решти.
   final bool archived;
+  final ChatRowMore more;
 }
 
 /// Вікно списку чатів: рядки від [first] з [total].
 final class ChatList {
   const ChatList({
+    this.place = ChatPlace.all,
     this.first = 0,
     this.total = 0,
     this.loading = true,
     this.rows = const <ChatRow>[],
   });
 
+  final ChatPlace place;
   final int first;
   final int total;
 
@@ -174,6 +179,7 @@ final class ChatInfo {
     this.readIn = 0,
     this.unread = 0,
     this.secret,
+    this.more = const ChatMore(),
   });
 
   final int chat;
@@ -195,6 +201,7 @@ final class ChatInfo {
 
   /// Лише в секретного чату.
   final SecretInfo? secret;
+  final ChatMore more;
 }
 
 /// На якому кроці секретний чат.
@@ -261,6 +268,7 @@ final class Message {
     this.media,
     this.once = OnceStage.no,
     this.album = 0,
+    this.more = const MessageMore(),
   });
 
   /// Додатний — від сервера; від'ємний — ще не надіслане, що менший, то новіше.
@@ -306,6 +314,7 @@ final class Message {
 
   /// Чи відкривали одноразове.
   final OnceStage once;
+  final MessageMore more;
 
   /// Однаковий у сусідніх, надісланих разом; 0 — не в альбомі.
   final int album;
@@ -415,6 +424,7 @@ final class History {
   const History({
     required this.chat,
     required this.part,
+    this.topic = 0,
     this.start = false,
     this.end = false,
     this.at = 0,
@@ -422,6 +432,9 @@ final class History {
   });
 
   final int chat;
+
+  /// 0 — без теми.
+  final int topic;
   final HistoryPart part;
 
   /// Старіших немає.
@@ -435,7 +448,17 @@ final class History {
   final List<Message> messages;
 }
 
-enum ChatRefusal { offline, forbidden, tooLong, gone, tooMany, other }
+enum ChatRefusal {
+  offline,
+  forbidden,
+  tooLong,
+  gone,
+  tooMany,
+
+  /// Приєднатись дозволяє адміністратор: заявку надіслано.
+  requested,
+  other,
+}
 
 /// Чому з файлом не вийшло.
 enum FileTrouble {

@@ -5,7 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../rust/api.dart' as rust;
+import '../rust/api/talk.dart' as rust show TalkInfo, showChats;
 import '../rust/frb_generated.dart';
+import 'bridge_talk.dart';
 import 'core_client.dart';
 
 /// Справжнє ядро: `kg-bridge` у цьому ж процесі читає й пише сокет, який дав runner.
@@ -98,8 +100,14 @@ class BridgeCoreClient implements CoreClient {
   void logOut() => rust.logOut();
 
   @override
-  void showChats({required int first, required int count}) =>
-      rust.showChats(first: first, count: count);
+  TalkClient get talk => const BridgeTalk();
+
+  @override
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  }) => rust.showChats(place: placeTo(place), first: first, count: count);
 
   @override
   void openChat(int chat, {int at = 0}) => rust.openChat(chat: chat, at: at);
@@ -112,12 +120,27 @@ class BridgeCoreClient implements CoreClient {
       rust.loadHistory(chat: chat, from: from, newer: newer);
 
   @override
-  bool sendText(int chat, String text, {int reply = 0}) =>
-      rust.sendText(chat: chat, reply: reply, text: text);
+  bool sendText(
+    int chat,
+    String text, {
+    int topic = 0,
+    int reply = 0,
+    List<Mark> marks = const <Mark>[],
+  }) => rust.sendText(
+    chat: chat,
+    topic: topic,
+    reply: reply,
+    text: text,
+    marks: marksTo(marks),
+  );
 
   @override
-  bool editText(int chat, int id, String text) =>
-      rust.editText(chat: chat, id: id, text: text);
+  bool editText(
+    int chat,
+    int id,
+    String text, {
+    List<Mark> marks = const <Mark>[],
+  }) => rust.editText(chat: chat, id: id, text: text, marks: marksTo(marks));
 
   @override
   void deleteMessage(int chat, int id, {required bool forAll}) =>
@@ -175,10 +198,12 @@ class BridgeCoreClient implements CoreClient {
     int reply = 0,
     List<int> photos = const <int>[],
     OnceLimit? once,
+    List<Mark> marks = const <Mark>[],
   }) => rust.sendPicked(
     chat: chat,
     reply: reply,
     text: text,
+    marks: marksTo(marks),
     photos: photos,
     once: switch (once) {
       null => null,
@@ -527,6 +552,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   if (message.chats case final rust.ChatListInfo info) {
     return ChatsChanged(
       ChatList(
+        place: placeFrom(info.place),
         first: info.first,
         total: info.total,
         loading: info.loading,
@@ -538,7 +564,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
     return ChatChanged(
       ChatInfo(
         chat: info.chat,
-        kind: _chatKind(info.kind),
+        kind: chatKindFrom(info.kind),
         title: info.title,
         canWrite: info.canWrite,
         protected: info.protected,
@@ -549,6 +575,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
           final rust.SecretInfo secret => _secret(secret),
           null => null,
         },
+        more: chatMoreFrom(info.more),
       ),
     );
   }
@@ -556,6 +583,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
     return HistoryLoaded(
       History(
         chat: info.chat,
+        topic: info.topic,
         part: switch (info.part_) {
           rust.HistoryPart.opened => HistoryPart.opened,
           rust.HistoryPart.older => HistoryPart.older,
@@ -564,14 +592,15 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
         start: info.start,
         end: info.end,
         at: info.at,
-        messages: info.messages.map(_message).toList(growable: false),
+        messages: info.messages.map(messageFrom).toList(growable: false),
       ),
     );
   }
   if (message.messages case final rust.MessagesInfo info) {
     return MessagesChanged(
       info.chat,
-      info.messages.map(_message).toList(growable: false),
+      info.messages.map(messageFrom).toList(growable: false),
+      topic: info.topic,
     );
   }
   if (message.gone case final rust.GoneInfo info) {
@@ -583,17 +612,15 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   if (message.chatRefused case final rust.ChatRefusedInfo info) {
     return ChatRefused(
       info.chat,
-      switch (info.why) {
-        rust.ChatRefusedWhy.offline => ChatRefusal.offline,
-        rust.ChatRefusedWhy.forbidden => ChatRefusal.forbidden,
-        rust.ChatRefusedWhy.tooLong => ChatRefusal.tooLong,
-        rust.ChatRefusedWhy.gone => ChatRefusal.gone,
-        rust.ChatRefusedWhy.tooMany => ChatRefusal.tooMany,
-        rust.ChatRefusedWhy.failed => ChatRefusal.other,
-      },
+      refusalFrom(info.why),
       wait: Duration(seconds: info.wait),
       edit: info.edit,
     );
+  }
+  if (message.talk case final rust.TalkInfo info) {
+    if (talkNews(info) case final TalkNews news) {
+      return TalkChanged(news);
+    }
   }
   if (message.secretReady case final rust.SecretReadyInfo info) {
     return SecretReady(from: info.with_, chat: info.chat);
@@ -794,31 +821,32 @@ Set<SecurityWarning> _warnings(rust.WarningsInfo info) => <SecurityWarning>{
 
 ChatRow _chatRow(rust.ChatRowInfo info) => ChatRow(
   chat: info.chat,
-  kind: _chatKind(info.kind),
+  kind: chatKindFrom(info.kind),
   title: info.title,
   author: info.author,
   out: info.out,
   read: info.read,
-  delivery: _delivery(info.delivery),
-  content: _content(info.content),
+  delivery: deliveryFrom(info.delivery),
+  content: contentFrom(info.content),
   text: info.text,
   date: info.date,
   unread: info.unread,
   marked: info.marked,
   pinned: info.pinned,
   archived: info.archived,
+  more: rowMoreFrom(info.more),
 );
 
-Message _message(rust.MessageInfo info) => Message(
+Message messageFrom(rust.MessageInfo info) => Message(
   id: info.id,
   was: info.was,
   date: info.date,
   edited: info.edited,
   out: info.out,
-  delivery: _delivery(info.delivery),
+  delivery: deliveryFrom(info.delivery),
   author: info.author,
   authorId: info.authorId,
-  content: _content(info.content),
+  content: contentFrom(info.content),
   text: info.text,
   detail: info.detail,
   reply: switch (info.reply) {
@@ -826,7 +854,7 @@ Message _message(rust.MessageInfo info) => Message(
       id: reply.id,
       author: reply.author,
       content: switch (reply.content) {
-        final rust.ContentKind kind => _content(kind),
+        final rust.ContentKind kind => contentFrom(kind),
         null => null,
       },
       text: reply.text,
@@ -843,6 +871,7 @@ Message _message(rust.MessageInfo info) => Message(
   },
   once: _once(info.once),
   album: info.album,
+  more: messageMoreFrom(info.more),
 );
 
 DesignFile _design(rust.DesignInfo info) => DesignFile(
@@ -965,7 +994,17 @@ FileTrouble _trouble(rust.FileTroubleWhy why) => switch (why) {
   rust.FileTroubleWhy.failed => FileTrouble.other,
 };
 
-ChatKind _chatKind(rust.ChatKind kind) => switch (kind) {
+ChatRefusal refusalFrom(rust.ChatRefusedWhy why) => switch (why) {
+  rust.ChatRefusedWhy.offline => ChatRefusal.offline,
+  rust.ChatRefusedWhy.forbidden => ChatRefusal.forbidden,
+  rust.ChatRefusedWhy.tooLong => ChatRefusal.tooLong,
+  rust.ChatRefusedWhy.gone => ChatRefusal.gone,
+  rust.ChatRefusedWhy.tooMany => ChatRefusal.tooMany,
+  rust.ChatRefusedWhy.requested => ChatRefusal.requested,
+  rust.ChatRefusedWhy.failed => ChatRefusal.other,
+};
+
+ChatKind chatKindFrom(rust.ChatKind kind) => switch (kind) {
   rust.ChatKind.person => ChatKind.person,
   rust.ChatKind.bot => ChatKind.bot,
   rust.ChatKind.saved => ChatKind.saved,
@@ -986,7 +1025,7 @@ SecretInfo _secret(rust.SecretInfo info) => SecretInfo(
   keyPrint: info.keyPrint,
 );
 
-Delivery _delivery(rust.DeliveryState state) => switch (state) {
+Delivery deliveryFrom(rust.DeliveryState state) => switch (state) {
   rust.DeliveryState.sent => Delivery.sent,
   rust.DeliveryState.pending => Delivery.pending,
   rust.DeliveryState.failed => Delivery.failed,
@@ -1001,7 +1040,7 @@ OnceStage _once(rust.OnceStage stage) => switch (stage) {
   rust.OnceStage.seen => OnceStage.seen,
 };
 
-Content _content(rust.ContentKind kind) => switch (kind) {
+Content contentFrom(rust.ContentKind kind) => switch (kind) {
   rust.ContentKind.text => Content.text,
   rust.ContentKind.photo => Content.photo,
   rust.ContentKind.video => Content.video,

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/marks.dart';
 import '../chats/voices.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
@@ -15,7 +16,7 @@ import 'scene.dart';
 
 /// Голосове: «грати», хвиля, якою можна мотати, і час. Самого звуку UI не має: грає його ядро.
 BubbleContent voiceContent(BuildContext context, MessageScene scene) {
-  final String caption = captionOf(scene.message);
+  final Marked caption = markedCaption(scene.message);
   return BubbleContent(
     block: ExcludeFocus(
       child: VoiceRow(

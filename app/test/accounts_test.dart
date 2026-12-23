@@ -17,8 +17,11 @@ class _Core extends FakeCoreClient {
   final List<String> commands = <String>[];
 
   @override
-  void showChats({required int first, required int count}) =>
-      commands.add('chats');
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  }) => commands.add('chats');
 
   @override
   void openChat(int chat, {int at = 0}) => commands.add('open $chat');

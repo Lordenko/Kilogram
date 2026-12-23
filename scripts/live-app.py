@@ -55,6 +55,8 @@ DURESS = "840251739604"
 NOTE = "58203917465029"
 # Лише всередині одноразового фото.
 ONCE = "71940385526174"
+# Група з темами.
+CLUB = -1_000_000_000_050
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
     "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "right": 114, "menu": 135, "esc": 9, "d": 40}
 # Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопки QR-коду, проксі,
@@ -361,8 +363,8 @@ class Room:
             subprocess.run(["tpm2_nvundefine", "-C", "o", self.index], check=True, capture_output=True)
 
 
-def enter(app, server):
-    """Вхід, список і чат з Олею."""
+def enter(app, server, row=1):
+    """Вхід, список і чат з Олею: вона в рядку [row], перший — закріплений канал."""
     app.keys(*"380000000000", "enter")
     pause(1.5)
     app.shot("c1-code")
@@ -372,8 +374,7 @@ def enter(app, server):
     # Список ще має дійти до вікна: клавіша, що випередила його, не вибере нічого.
     pause(1.5)
     app.shot("c2-list")
-    # Перший рядок — закріплений канал, другий — Оля.
-    app.focus("down")
+    app.focus(*["down"] * row)
     app.keys("enter")
     server.expect("asked history 5 ")
     app.shot("c3-chat")
@@ -396,8 +397,9 @@ def log_in(app, server, account):
 def accounts(app, server, report):
     """Два акаунти, резервний, пароль-примус — і від решти не лишилось нічого."""
     def page(place):
-        """Рядок головного меню від списку чатів: нагадування про хмарний пароль, замок, меню."""
-        app.focus("tab", "tab", "tab", mods="SHIFT")
+        """Рядок головного меню від списку чатів: нагадування про хмарний пароль, замок, пошук,
+        меню."""
+        app.focus("tab", "tab", "tab", "tab", mods="SHIFT")
         app.keys("enter")
         pause(1)
         for _ in range(place):
@@ -484,7 +486,11 @@ def accounts(app, server, report):
 
 def chats(app, desktop, server, report):
     """Надсилання, копіювання й блокування — очима людини."""
-    enter(app, server)
+    server.say(f"forum {CLUB} Гурток")
+    server.say(f"topic {CLUB} Книжки")
+    books = server.expect(f"topic {CLUB} ")
+    # Щойно створена тема — остання подія, тож група стоїть над Олею, доки та не напише.
+    enter(app, server, row=2)
     app.keys(*NOTE, "enter")
     assert server.expect("sent 5 ").endswith(f" {NOTE}"), "надіслано не те"
     # Довга мітка: коротку в пам'яті стер би й сам `free` (`AUDIT.md` W8).
@@ -531,6 +537,56 @@ def chats(app, desktop, server, report):
     time.sleep(1)
     app.shot("c9-again")
     secret(app, server, report)
+    talks(app, server, report, books)
+
+
+def talks(app, server, report, books):
+    """Папки, тема, чернетка, приховане й пошук. Останніми: нові рядки посунули б список решті."""
+    server.say(f"folder 2 Робота 5 {CLUB}")
+    server.say(f"talk {CLUB} {books} Нова книга")
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    app.unlock()
+    pause(1)
+    app.shot("t1-folders")
+    # Під закріпленим каналом — група, якій щойно написали; у ній перша — та сама тема.
+    app.focus("down")
+    app.keys("enter")
+    pause(1)
+    app.keys("enter")
+    pause(1)
+    app.keys(*NOTE, "enter")
+    server.expect(f"sent {CLUB} ")
+    pause(1)
+    app.keys(*NOTE)
+    assert server.expect(f"draft {CLUB} ") == f"{books} {NOTE}", "чернетка не та"
+    app.shot("t2-topic")
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    report("ядро після блокування з чернеткою", app.leaks())
+    app.unlock()
+    # Приховане показує лише дотик: на знімку має бути пляма, і крізь неї не видно й емодзі.
+    server.say("hidden 5 🎉 Убивця — садівник 🎉")
+    pause(1)
+    # Зі списку назад: хрестик нагадування про хмарний пароль, замок, поле пошуку.
+    app.focus("tab", "tab", "tab", mods="SHIFT")
+    app.keys(*NOTE)
+    # Без цього фокус міг стояти деінде, і «чисто» після блокування не означало б нічого.
+    assert server.expect("asked names ") == NOTE, "шукає не те"
+    pause(1.5)
+    app.shot("t3-found")
+    assert app.leaks(), "пошук не бачить знайденого в пам'яті ядра"
+    app.focus("esc")
+    # З поля пошуку: замок, хрестик і список; під каналом тепер Оля.
+    app.focus("tab", "tab", "tab")
+    app.focus("down")
+    app.keys("enter")
+    pause(1)
+    app.shot("t4-hidden")
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    report("ядро після блокування з пошуком", app.leaks())
+    app.unlock()
 
 
 def secret(app, server, report):
