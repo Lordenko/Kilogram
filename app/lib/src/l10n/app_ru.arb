@@ -156,6 +156,7 @@
   "chatFailedGone": "Чата или сообщения уже нет.",
   "chatFailedTooMany": "Слишком много действий. Попробуйте позже.",
   "chatFailedTooManyWait": "Слишком много действий. Попробуйте через {time}.",
+  "chatFailedAttach": "Вложите этот файл ещё раз.",
   "chatFailedOther": "Не удалось. Попробуйте ещё раз.",
   "contentPhoto": "Фото",
   "contentVideo": "Видео",

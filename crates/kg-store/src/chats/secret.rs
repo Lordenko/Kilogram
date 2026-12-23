@@ -128,21 +128,14 @@ CREATE TRIGGER tg_inbox_gone AFTER DELETE ON tg_inbox WHEN OLD.cell IS NOT NULL 
     INSERT OR IGNORE INTO secret_dead VALUES (OLD.cell, 0);
 END;";
 
-/// Міграція 7: файли секретних чатів. `tg_packet.file` — на що посилається пакет на сервері (сирий
-/// `InputEncryptedFile`), `tg_early.file` — що приїхало з ним (сирий `EncryptedFile`): там лише
-/// шифротекст, а ключ від нього запечатано разом із повідомленням. `tg_file.held` — файла на сервері
-/// ще немає.
+/// Міграція 7: файли секретних чатів. `carries` — разом із пакетом запечатано й файл, який їде з
+/// ним: на що він посилається на сервері (сирий `InputEncryptedFile`), а в того, що прийшло зарано, —
+/// сирий `EncryptedFile`. У відкритій колонці ці номери пережили б стерте повідомлення.
+/// `tg_file.held` — файла на сервері ще немає.
 pub(crate) const MIGRATION_7: &str = "\
 ALTER TABLE tg_file ADD COLUMN held INTEGER NOT NULL DEFAULT 0 CHECK (held IN (0, 1));
-ALTER TABLE tg_packet ADD COLUMN file BLOB;
-ALTER TABLE tg_early ADD COLUMN file BLOB;
-DROP TRIGGER tg_message_gone;
-CREATE TRIGGER tg_message_gone AFTER DELETE ON tg_message WHEN OLD.cell IS NOT NULL BEGIN
-    UPDATE tg_packet SET cell = NULL, sealed = NULL, file = NULL
-        WHERE space = OLD.space AND chat = OLD.chat AND message = OLD.id;
-    INSERT OR IGNORE INTO secret_dead SELECT OLD.cell, 0
-        WHERE NOT EXISTS (SELECT 1 FROM tg_secret WHERE body = OLD.cell);
-END;";
+ALTER TABLE tg_packet ADD COLUMN carries INTEGER NOT NULL DEFAULT 0 CHECK (carries IN (0, 1));
+ALTER TABLE tg_early ADD COLUMN carries INTEGER NOT NULL DEFAULT 0 CHECK (carries IN (0, 1));";
 
 /// Номери секретних чатів: сервер дає їм свої, у межах i32. Проміжок між каналами й тим, що
 /// нижче за них, Telegram лишив саме для них.
@@ -317,6 +310,13 @@ pub enum SecretNews {
         /// Номер пакета.
         number: u32,
     },
+    /// Сервер загубив вивантажений файл, перш ніж узяти пакет із ним.
+    Lost {
+        /// Чат.
+        chat: i64,
+        /// Номер пакета.
+        number: u32,
+    },
     /// Нашу згоду на чат сервер уже має.
     Accepted(i64),
     /// Сервер каже, що чату немає.
@@ -435,6 +435,28 @@ const UNLOADED: &str = "FROM tg_file f CROSS JOIN tg_message m
         SELECT 1 FROM tg_packet p
         WHERE p.space = m.space AND p.chat = m.chat AND p.message = m.id)";
 
+/// Пакет разом із файлом, який їде з ним: `довжина файла u32 ‖ файл ‖ пакет`. Без файла — сам пакет.
+fn joined(file: Option<&[u8]>, bytes: &[u8]) -> Result<Vec<u8>, StoreError> {
+    let Some(file) = file else {
+        return Ok(bytes.to_vec());
+    };
+    let len = u32::try_from(file.len()).map_err(|_| StoreError::Corrupt)?;
+    Ok([&len.to_le_bytes()[..], file, bytes].concat())
+}
+
+/// Навпаки: файл і пакет.
+fn parted(carries: bool, plain: &[u8]) -> Result<(Option<Vec<u8>>, Vec<u8>), StoreError> {
+    if !carries {
+        return Ok((None, plain.to_vec()));
+    }
+    let parts = plain.split_first_chunk().and_then(|(len, rest)| {
+        let len = usize::try_from(u32::from_le_bytes(*len)).ok()?;
+        rest.split_at_checked(len)
+    });
+    let (file, bytes) = parts.ok_or(StoreError::Corrupt)?;
+    Ok((Some(file.to_vec()), bytes.to_vec()))
+}
+
 /// Запечатаний вміст рядка.
 pub(super) struct SealedBody {
     pub(super) cell: u16,
@@ -473,10 +495,18 @@ fn chat(r: &SqlRow<'_>) -> rusqlite::Result<SecretChat> {
     })
 }
 
-const PACKET: &str = "SELECT chat, number, seen, random, service, print, cell, sealed, file
+const PACKET: &str = "SELECT chat, number, seen, random, service, print, cell, sealed, carries
     FROM tg_packet WHERE space = ?1";
 
-fn packet(r: &SqlRow<'_>) -> rusqlite::Result<(SecretPacket, Option<u16>)> {
+/// Рядок пакета: чим він запечатаний і чи їде з ним файл.
+struct PacketRow {
+    /// `bytes` — ще запечатане.
+    packet: SecretPacket,
+    cell: Option<u16>,
+    carries: bool,
+}
+
+fn packet(r: &SqlRow<'_>) -> rusqlite::Result<PacketRow> {
     let packet = SecretPacket {
         chat: r.get(0)?,
         number: r.get(1)?,
@@ -485,9 +515,13 @@ fn packet(r: &SqlRow<'_>) -> rusqlite::Result<(SecretPacket, Option<u16>)> {
         service: r.get(4)?,
         print: r.get(5)?,
         bytes: r.get(7)?,
-        file: r.get(8)?,
+        file: None,
     };
-    Ok((packet, r.get(6)?))
+    Ok(PacketRow {
+        packet,
+        cell: r.get(6)?,
+        carries: r.get(8)?,
+    })
 }
 
 impl Chats<'_> {
@@ -919,24 +953,13 @@ impl Secrets<'_, '_> {
         Ok(())
     }
 
-    /// Сервер файл уже має: бракуватиме місця — його можна й забути.
+    /// Файл доведеться вивантажити знову: доти його не забути. `false` — тут його вже немає.
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn release_file(&mut self, file: i64) -> Result<(), StoreError> {
-        let sql = "UPDATE tg_file SET held = 0 WHERE space = ?1 AND file = ?2";
-        self.w.tx.execute(sql, [self.space(), file])?;
-        Ok(())
-    }
-
-    /// Чи є тут файл `file`.
-    ///
-    /// # Errors
-    /// Помилка SQLite.
-    pub fn has_file(&self, file: i64) -> Result<bool, StoreError> {
-        let sql = "SELECT EXISTS (SELECT 1 FROM tg_file WHERE space = ?1 AND file = ?2)";
-        let mut s = self.w.tx.prepare(sql)?;
-        Ok(s.query_row([self.space(), file], |r| r.get(0))?)
+    pub fn hold_again(&mut self, file: i64) -> Result<bool, StoreError> {
+        let sql = "UPDATE tg_file SET held = 1 WHERE space = ?1 AND file = ?2";
+        Ok(self.w.tx.execute(sql, [self.space(), file])? != 0)
     }
 
     /// Повідомлення чату, чиї файли ще не вивантажено: пакета в них немає, бо в ньому мусить бути
@@ -1071,8 +1094,10 @@ impl Secrets<'_, '_> {
             .prepare(sql)?
             .query_row(params![self.space(), packet.chat, message], |r| r.get(0))?;
         let place = self.place(Table::Packet, packet.chat, packet.number.into());
-        let bytes = packet.bytes.as_deref();
-        let sealed = bytes.map(|bytes| self.ring.seal_row(cell, place, bytes, self.rng));
+        let file = packet.file.as_deref();
+        let plain = packet.bytes.as_deref().map(|bytes| joined(file, bytes));
+        let plain = plain.transpose()?;
+        let sealed = plain.map(|plain| self.ring.seal_row(cell, place, &plain, self.rng));
         let sealed = sealed.transpose()?;
         self.w
             .tx
@@ -1091,21 +1116,45 @@ impl Secrets<'_, '_> {
                 packet.print,
                 sealed.is_some().then_some(cell),
                 sealed,
-                packet.file,
+                file.is_some(),
             ])?;
         Ok(())
     }
 
-    fn open_packet(
-        &self,
-        (mut packet, cell): (SecretPacket, Option<u16>),
-    ) -> Result<SecretPacket, StoreError> {
+    fn open_packet(&self, row: PacketRow) -> Result<SecretPacket, StoreError> {
+        let PacketRow {
+            mut packet,
+            cell,
+            carries,
+        } = row;
         if let (Some(cell), Some(mut sealed)) = (cell, packet.bytes.take()) {
             let place = self.place(Table::Packet, packet.chat, packet.number.into());
-            let bytes = self.ring.open_row(cell, place, &mut sealed)?;
-            packet.bytes = Some(bytes.to_vec());
+            let plain = self.ring.open_row(cell, place, &mut sealed)?;
+            let (file, bytes) = parted(carries, plain)?;
+            (packet.file, packet.bytes) = (file, Some(bytes));
         }
         Ok(packet)
+    }
+
+    /// Файл пакета вже на сервері: далі пакет посилається на нього.
+    fn move_file(&mut self, chat: i64, number: u32, file: &[u8]) -> Result<(), StoreError> {
+        let sql = format!("{PACKET} AND chat = ?2 AND number = ?3 AND carries = 1");
+        let row = {
+            let mut s = self.w.tx.prepare(&sql)?;
+            s.query_row(params![self.space(), chat, number], packet)
+                .optional()?
+        };
+        let Some((row, cell)) = row.and_then(|row| row.cell.map(|cell| (row, cell))) else {
+            return Ok(());
+        };
+        let bytes = self.open_packet(row)?.bytes.ok_or(StoreError::Corrupt)?;
+        let place = self.place(Table::Packet, chat, number.into());
+        let plain = joined(Some(file), &bytes)?;
+        let sealed = self.ring.seal_row(cell, place, &plain, self.rng)?;
+        let sql = "UPDATE tg_packet SET sealed = ?4 WHERE space = ?1 AND chat = ?2 AND number = ?3";
+        let mut s = self.w.tx.prepare(sql)?;
+        s.execute(params![self.space(), chat, number, sealed])?;
+        Ok(())
     }
 
     /// Пакети з номера по номер, обидва включно, від меншого.
@@ -1161,16 +1210,24 @@ impl Secrets<'_, '_> {
         date: Option<i32>,
         file: Option<&[u8]>,
     ) -> Result<Option<i32>, StoreError> {
-        let sql =
-            "UPDATE tg_packet SET sent = 1, file = iif(file IS NULL, NULL, coalesce(?4, file))
+        let sql = "UPDATE tg_packet SET sent = 1
                    WHERE space = ?1 AND chat = ?2 AND number = ?3 RETURNING message";
         let mut s = self.w.tx.prepare(sql)?;
-        let row = s.query_row(params![self.space(), chat, number, file], |r| {
+        let row = s.query_row(params![self.space(), chat, number], |r| {
             r.get::<_, Option<i32>>(0)
         });
         let Some(message) = row.optional()?.flatten() else {
             return Ok(None);
         };
+        if let Some(file) = file {
+            self.move_file(chat, number, file)?;
+        }
+        // Навіть коли сервер не сказав, де файл: вивантажувати його вже не доведеться, а лежати поза
+        // межею кешу довіку він не може.
+        let sql = "UPDATE tg_file SET held = 0 WHERE space = ?1 AND file = (
+                       SELECT file FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3)";
+        let mut s = self.w.tx.prepare(sql)?;
+        s.execute(params![self.space(), chat, message])?;
         let sql = "UPDATE tg_message SET date = coalesce(?4, date), flags = flags & ~?5
                    WHERE space = ?1 AND chat = ?2 AND id = ?3 AND flags & ?5 != 0";
         let pending = message_flags::PENDING;
@@ -1252,30 +1309,53 @@ impl Secrets<'_, '_> {
     }
 
     /// Сервер пакета не взяв: повідомлення в ньому невдале, а сам він лишається порожнім — під цим
-    /// номером має піти хоч щось. `None` — повідомлення в ньому немає.
+    /// номером має піти хоч щось. `again` — повідомлення ще чекає й колись піде іншим пакетом, уже
+    /// з цим числом: старе лишилось за порожнім. `None` — повідомлення в пакеті немає.
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn refused(&mut self, chat: i64, number: u32) -> Result<Option<SecretPacket>, StoreError> {
-        let sql = format!("{PACKET} AND chat = ?2 AND number = ?3 AND message IS NOT NULL");
-        let row = {
-            let mut s = self.w.tx.prepare(&sql)?;
-            s.query_row(params![self.space(), chat, number], packet)
-                .optional()?
-        };
-        let Some((mut packet, _)) = row else {
+    pub fn refused(
+        &mut self,
+        chat: i64,
+        number: u32,
+        again: Option<i64>,
+    ) -> Result<Option<SecretPacket>, StoreError> {
+        let Some(message) = self.carried(chat, number)? else {
             return Ok(None);
         };
-        (packet.bytes, packet.file) = (None, None);
-        let (from, to) = (message_flags::PENDING, message_flags::FAILED);
-        let filter = "id = (SELECT message FROM tg_packet
-                          WHERE space = ?1 AND chat = ?2 AND number = ?3)";
-        self.mark(chat, filter, number, from, to)?;
-        let sql = "UPDATE tg_packet SET cell = NULL, sealed = NULL, message = NULL, file = NULL
+        let sql = format!("{PACKET} AND chat = ?2 AND number = ?3");
+        let mut packet = {
+            let mut s = self.w.tx.prepare(&sql)?;
+            s.query_row(params![self.space(), chat, number], packet)?
+                .packet
+        };
+        packet.bytes = None;
+        let (mut from, mut to) = (message_flags::PENDING, message_flags::FAILED);
+        if let Some(random) = again {
+            (from, to) = (to, from);
+            let sql = "UPDATE tg_message SET random = ?4
+                       WHERE space = ?1 AND chat = ?2 AND id = ?3";
+            let mut s = self.w.tx.prepare(sql)?;
+            s.execute(params![self.space(), chat, message, random])?;
+        }
+        self.mark(chat, "id = ?3", message.unsigned_abs(), from, to)?;
+        let sql = "UPDATE tg_packet SET cell = NULL, sealed = NULL, message = NULL
                    WHERE space = ?1 AND chat = ?2 AND number = ?3";
         let mut s = self.w.tx.prepare(sql)?;
         s.execute(params![self.space(), chat, number])?;
         Ok(Some(packet))
+    }
+
+    /// Яке повідомлення несе пакет.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn carried(&self, chat: i64, number: u32) -> Result<Option<i32>, StoreError> {
+        let sql = "SELECT message FROM tg_packet
+                   WHERE space = ?1 AND chat = ?2 AND number = ?3 AND message IS NOT NULL";
+        let mut s = self.w.tx.prepare(sql)?;
+        let row = s.query_row(params![self.space(), chat, number], |r| r.get(0));
+        Ok(row.optional()?)
     }
 
     /// Пакет повідомлення `id`, якого сервер ще не взяв, — без вмісту.
@@ -1286,9 +1366,9 @@ impl Secrets<'_, '_> {
         let sql = format!("{PACKET} AND chat = ?2 AND message = ?3 AND sent = 0");
         let mut s = self.w.tx.prepare(&sql)?;
         let row = s.query_row(params![self.space(), chat, id], packet);
-        Ok(row.optional()?.map(|(mut packet, _)| {
-            (packet.bytes, packet.file) = (None, None);
-            packet
+        Ok(row.optional()?.map(|row| SecretPacket {
+            bytes: None,
+            ..row.packet
         }))
     }
 
@@ -1328,6 +1408,13 @@ impl Secrets<'_, '_> {
              WHERE space = ?1 AND chat = ?2 AND number < ?3 AND message IS NOT NULL)";
         self.mark(chat, delivered, count, message_flags::PENDING, 0)?;
         self.read_again(chat)?;
+        // Пакетів не стане, тож відповідь сервера про ці файли вже нічого не скаже.
+        let sql = "UPDATE tg_file SET held = 0 WHERE space = ?1 AND held = 1 AND file IN (
+                       SELECT m.file FROM tg_packet p JOIN tg_message m
+                           ON m.space = p.space AND m.chat = p.chat AND m.id = p.message
+                       WHERE p.space = ?1 AND p.chat = ?2 AND p.number < ?3)";
+        let mut s = self.w.tx.prepare(sql)?;
+        s.execute(params![self.space(), chat, count])?;
         let sql = "DELETE FROM tg_packet WHERE space = ?1 AND chat = ?2 AND number < ?3";
         let mut s = self.w.tx.prepare(sql)?;
         s.execute(params![self.space(), chat, count])?;
@@ -1349,18 +1436,19 @@ impl Secrets<'_, '_> {
         // Своя комірка: чи з таймером воно, поки не видно.
         let cell = self.take_cell()?;
         let place = self.place(Table::Early, chat, number.into());
-        let sealed = self.ring.seal_row(cell, place, &early.bytes, self.rng)?;
+        let file = early.file.as_deref();
+        let plain = joined(file, &early.bytes)?;
+        let sealed = self.ring.seal_row(cell, place, &plain, self.rng)?;
         let sql = "INSERT INTO tg_early VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
         let mut s = self.w.tx.prepare(sql)?;
-        let Early { date, file, .. } = early;
         s.execute(params![
             self.space(),
             chat,
             number,
-            date,
+            early.date,
             cell,
             sealed,
-            file
+            file.is_some(),
         ])?;
         Ok(())
     }
@@ -1375,17 +1463,16 @@ impl Secrets<'_, '_> {
         let mut s = self.w.tx.prepare(sql)?;
         s.execute(params![self.space(), chat, number])?;
         let sql = "DELETE FROM tg_early WHERE space = ?1 AND chat = ?2 AND number = ?3
-                   RETURNING date, cell, sealed, file";
+                   RETURNING date, cell, sealed, carries";
         let mut s = self.w.tx.prepare(sql)?;
         let row = s.query_row(params![self.space(), chat, number], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get::<_, Vec<u8>>(2)?, r.get(3)?))
         });
-        let Some((date, cell, mut sealed, file)) = row.optional()? else {
+        let Some((date, cell, mut sealed, carries)) = row.optional()? else {
             return Ok(None);
         };
         let place = self.place(Table::Early, chat, number.into());
-        let bytes = self.ring.open_row(cell, place, &mut sealed)?;
-        let bytes = bytes.to_vec();
+        let (file, bytes) = parted(carries, self.ring.open_row(cell, place, &mut sealed)?)?;
         Ok(Some(Early { date, bytes, file }))
     }
 
@@ -1428,13 +1515,25 @@ impl Secrets<'_, '_> {
         Ok(started.into_iter().map(|(_, random)| random).collect())
     }
 
-    /// Останнє своє, написане не пізніше за `date`.
+    /// Останнє своє, до якого все написано не пізніше за `date`. Файл дістає час, лише коли
+    /// вивантажиться, — пізніший за написане після нього: межа, що перескочила б через нього,
+    /// показала б його прочитаним раніше, ніж він дійшов.
     fn last_before(&self, chat: i64, date: i32) -> Result<i32, StoreError> {
-        let sql = "SELECT coalesce(max(id), 0) FROM tg_message
-                   WHERE space = ?1 AND chat = ?2 AND out = 1 AND date <= ?3 AND flags & ?4 = 0";
+        // Межа лише росте, тож прочитаного раніше не переглядаємо.
+        let sql = "WITH own AS (
+                SELECT id, date, flags FROM tg_message
+                WHERE space = ?1 AND chat = ?2 AND out = 1 AND id > (
+                    SELECT read_out FROM tg_dialog WHERE space = ?1 AND chat = ?2))
+            SELECT coalesce(max(id), 0) FROM own
+            WHERE date <= ?3 AND flags & ?4 = 0 AND id < coalesce(
+                (SELECT min(id) FROM own
+                 WHERE flags & ?4 != 0 OR date > ?3 AND flags & ?5 = 0), 2147483647)";
         let mut s = self.w.tx.prepare(sql)?;
         let pending = message_flags::PENDING;
-        Ok(s.query_row(params![self.space(), chat, date, pending], |r| r.get(0))?)
+        // Невдале ніхто не прочитає, а час службового — від нашого годинника.
+        let aside = message_flags::FAILED | message_flags::SERVICE;
+        let row = params![self.space(), chat, date, pending, aside];
+        Ok(s.query_row(row, |r| r.get(0))?)
     }
 
     /// Звичайна зміна посеред цієї ж транзакції.

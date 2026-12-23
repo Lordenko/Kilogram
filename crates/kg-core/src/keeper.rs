@@ -1001,12 +1001,10 @@ impl Worker {
             }
             Shelf::Opened { chat, id } => Some(self.opened(seat, chat, id)),
             Shelf::Loaded { chat, id, upload } => {
-                let answer = self.ask(seat, Ask::Loaded { chat, id, upload });
-                if let Some(why) = answer.trouble() {
-                    return Some(Shelved::Failed(why));
-                }
+                let mut answer = self.ask(seat, Ask::Loaded { chat, id, upload });
+                let trouble = answer.take_trouble();
                 self.tell(seat, answer);
-                Some(Shelved::Sent)
+                Some(trouble.map_or(Shelved::Sent, Shelved::Failed))
             }
             shelf => {
                 let done = self.shelves.perform(&mut rooms, space, job, shelf, now());
@@ -1035,15 +1033,15 @@ impl Worker {
                 random: i64::from_le_bytes(random),
             });
         }
-        let answer = self.ask(seat, Ask::Post { envelope, parcels });
-        if let Some(why) = answer.trouble() {
-            // На файл ніхто не посилається.
-            let reserve = self.tenant(seat).is_some_and(|tenant| tenant.reserve);
-            self.chores(reserve).sweep = true;
-            return Shelved::Failed(why);
-        }
+        let mut answer = self.ask(seat, Ask::Post { envelope, parcels });
+        let trouble = answer.take_trouble();
         self.tell(seat, answer);
-        Shelved::Sent
+        let Some(why) = trouble else {
+            return Shelved::Sent;
+        };
+        // На файл ніхто не посилається.
+        self.chores(reserve).sweep = true;
+        Shelved::Failed(why)
     }
 
     /// Записує, що одноразове бачили. Не записалось — і показувати не можна: після розблокування

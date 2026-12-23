@@ -462,7 +462,7 @@ fn once(world: &mut World, core: &Core, session: &mut Stub) {
         assert!(refused.starts_with("no-picture"), "{refused}");
         session.say(&format!("once {PERSON} {id}"));
         let first = session.wait_for(&["once ", "picture "], LIMIT);
-        assert_eq!(first, format!("once {PERSON} {id} {seconds}"));
+        assert_eq!(first, format!("once {PERSON} {id} {seconds} Picture 0"));
         shown(session, "Once", id, &bytes);
         let opened = world.server.expect("opened ");
         assert_eq!(opened, format!("{PERSON} {id}"));

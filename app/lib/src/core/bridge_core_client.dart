@@ -545,6 +545,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
         rust.ChatRefusedWhy.tooLong => ChatRefusal.tooLong,
         rust.ChatRefusedWhy.gone => ChatRefusal.gone,
         rust.ChatRefusedWhy.tooMany => ChatRefusal.tooMany,
+        rust.ChatRefusedWhy.attach => ChatRefusal.attach,
         rust.ChatRefusedWhy.failed => ChatRefusal.other,
       },
       wait: Duration(seconds: info.wait),

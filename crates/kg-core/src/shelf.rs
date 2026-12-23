@@ -96,7 +96,7 @@ impl Shelves {
                     size: open_size(size, stash.lock),
                 };
                 db.keep_file(space, file, stored, now)?;
-                Ok(Shelved::Kept(stash))
+                Ok(Shelved::Kept(Box::new(stash)))
             }),
             // Повідомленнями відає `Book`: сюди вони не доходять.
             Shelf::Send(..) | Shelf::SendOnce(..) | Shelf::Opened { .. } | Shelf::Loaded { .. } => {

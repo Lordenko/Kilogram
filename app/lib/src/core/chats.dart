@@ -438,7 +438,17 @@ final class History {
   final List<Message> messages;
 }
 
-enum ChatRefusal { offline, forbidden, tooLong, gone, tooMany, other }
+enum ChatRefusal {
+  offline,
+  forbidden,
+  tooLong,
+  gone,
+  tooMany,
+
+  /// Файл треба вкласти знову.
+  attach,
+  other,
+}
 
 /// Чому з файлом не вийшло.
 enum FileTrouble {

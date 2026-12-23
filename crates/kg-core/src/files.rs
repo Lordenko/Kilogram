@@ -229,7 +229,7 @@ pub(crate) enum Shelved {
     Found(Box<Found>),
     /// На [`Shelf::Create`], [`Shelf::Put`] і [`Shelf::Opened`].
     Ready,
-    Kept(Stash),
+    Kept(Box<Stash>),
     /// Повідомлення стало в чергу.
     Sent,
     Read(Vec<u8>),
@@ -1456,7 +1456,7 @@ impl Files {
             (Shelved::Ready, Step::Pushing) => self.pushed(number),
             (Shelved::Read(bytes), Step::Pulling) => self.arrived(number, bytes),
             (Shelved::Kept(stash), Step::Ending) => {
-                job.source = Source::Store(stash);
+                job.source = Source::Store(*stash);
                 self.show(number);
             }
             // Записано: удруге фото вже не відкриється, і лише тепер його можна показати.

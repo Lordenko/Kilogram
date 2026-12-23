@@ -324,6 +324,14 @@ impl Remote {
         ours
     }
 
+    /// Файл піде на сервер ще раз, і вже з іншим ключем: тим самим нічого двічі не шифрують.
+    pub(crate) fn renew(&mut self, key: FileKey) {
+        if let Some(keys) = &mut self.keys {
+            keys.file = key;
+            (self.server, self.hash, self.dc) = (0, 0, 0);
+        }
+    }
+
     /// Чи сервер його має.
     pub(crate) const fn is_there(&self) -> bool {
         self.keys.is_none() || self.server != 0

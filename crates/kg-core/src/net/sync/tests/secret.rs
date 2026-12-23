@@ -337,6 +337,24 @@ fn a_refusal_says_what_became_of_the_chat() {
         // Чому чат не почався, людина мусить знати; про решту скаже сам чат.
         assert_eq!(sync.told().len(), usize::from(tells), "{name}");
     }
+    // Файл, якого сервер уже не має: удруге той самий пакет не допоможе.
+    let mut sync = open();
+    let Work::Secret(SecretWork::Send(mut lost)) = parcel(3) else {
+        unreachable!();
+    };
+    let input = types::InputEncryptedFileUploaded {
+        id: 1,
+        parts: 1,
+        md5_checksum: String::new(),
+        key_fingerprint: 2,
+    };
+    lost.file = Some(enums::InputEncryptedFile::from(input).to_bytes());
+    sync.add(Work::Secret(SecretWork::Send(lost)));
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask, Err(refused(400, "FILE_PART_MISSING", Some(0))));
+    let (chat, number) = (chat(), 3);
+    assert!(news(changes(&mut sync)) == [SecretNews::Lost { chat, number }]);
+    assert!(sync.works.is_empty() && sync.told().is_empty());
     // Збій сервера — не відмова.
     let mut sync = open();
     sync.add(parcel(0));
