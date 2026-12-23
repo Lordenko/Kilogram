@@ -18,9 +18,10 @@ use std::time::{Duration, Instant};
 use kg_crypto::{Entropy, OsEntropy};
 use kg_e2e::chat::{FILE_BLOCK, FileKey};
 use kg_ipc::{
-    Content, FileAsk, FileNews, FileTrouble, MediaKind, OnceFor, PART_MAX, PHOTO_MAX, PICTURE_MAX,
-    PictureOf,
+    COVER_MAX, COVER_SIDE, Content, FileAsk, FileNews, FileTrouble, MediaKind, OnceFor, PART_MAX,
+    PHOTO_MAX, PICTURE_MAX, PictureOf,
 };
+use kg_movie::Cut;
 use kg_secmem::Held;
 use kg_store::chats::{Load, Outgoing};
 use kg_store::{Lock, MediaId};
@@ -93,6 +94,22 @@ pub(crate) enum Do {
     },
     /// Записане голосове стало в чергу; `Some` — ні, і чому.
     VoiceSent(Option<FileTrouble>),
+    /// Зробити обкладинку вибраного відео. Відповідь — [`Files::covered`] із номером роботи.
+    Cover {
+        job: u32,
+        place: u8,
+        size: u64,
+    },
+    /// Обкладинка вже ні до чого.
+    NoCover,
+}
+
+/// Вибране відео, яке вміємо надіслати як відео.
+pub(crate) struct Shot {
+    /// Перший кадр, PNG.
+    pub(crate) cover: Vec<u8>,
+    /// Те саме відео, але без усього, що не потрібне для показу.
+    pub(crate) film: kg_movie::Outgoing,
 }
 
 /// Файл у сховищі. Без `lock` файла секретного чату не прочитати (`AUDIT.md` S145).
@@ -138,6 +155,8 @@ pub(crate) enum Tape {
     Store(Stash),
     Net(Box<Spot>),
     Memory(Arc<Held>),
+    /// Файл людини: котрий із вибраних. Лише для обкладинки.
+    Outside(u8),
 }
 
 /// Відео, яке можна читати з будь-якого місця.
@@ -247,18 +266,22 @@ pub(crate) struct Found {
     pub(crate) openable: bool,
     pub(crate) protected: bool,
     pub(crate) stored: Option<Stash>,
+    /// Обкладинка відео, яке ще в черзі: на сервері її немає.
+    pub(crate) cover: Vec<u8>,
     /// Де брати на сервері.
     pub(crate) spot: Option<Spot>,
     /// Чим відкрити взяте там, якщо чат секретний.
     pub(crate) keys: Option<Box<Keys>>,
 }
 
-/// Куди й із яким підписом надіслати вибране.
+/// Куди й із яким підписом надіслати вибране чи записане.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Envelope {
     pub(crate) chat: i64,
     pub(crate) reply: i64,
     pub(crate) text: String,
+    /// Одноразово.
+    pub(crate) once: Option<OnceFor>,
 }
 
 /// Файл, який ще треба поставити в чергу: кожен — окреме повідомлення.
@@ -270,9 +293,33 @@ pub(crate) struct Letter {
     pub(crate) sides: (u32, u32),
     /// Скільки показувати одноразове; 0 — не одноразове.
     pub(crate) seconds: u32,
-    /// Скільки триває голосове, секунд, і його хвиля.
+    /// Скільки триває голосове чи відео, секунд.
     pub(crate) length: u32,
+    /// Хвиля голосового.
     pub(crate) wave: Vec<u8>,
+    /// Обкладинка відео, JPEG.
+    pub(crate) cover: Vec<u8>,
+}
+
+impl Letter {
+    /// Лист із самим файлом: решту каже вид. Справжнє ім'я вибраної картинки чи відео далі не йде.
+    const fn new(content: Content, size: u64) -> Self {
+        Self {
+            content,
+            name: String::new(),
+            size,
+            sides: (0, 0),
+            seconds: 0,
+            length: 0,
+            wave: Vec::new(),
+            cover: Vec::new(),
+        }
+    }
+}
+
+/// Як у Telegram: до найближчої секунди, але не нуль.
+fn whole_seconds(ms: u32) -> u32 {
+    ms.saturating_add(500).div_euclid(1000).max(1)
 }
 
 /// Кому потрібен файл повідомлення.
@@ -341,6 +388,8 @@ enum Step {
     Pushing,
     /// Доки UI прочитає попереднє.
     Showing,
+    /// Доки програвач зробить обкладинку вибраного відео.
+    Covering,
     Ending,
 }
 
@@ -351,6 +400,9 @@ enum Source {
     Store(Stash),
     /// Файл людини: котрий із вибраних.
     Outside(u8),
+    /// Він же, але відео: збирається заново, без того, що камера дописала про людину
+    /// (`AUDIT.md` S148).
+    Film(u8, Box<Cut>),
     /// Одноразове: чекає тут на мережу чи на UI, буває й довго.
     Memory(Held),
 }
@@ -364,6 +416,8 @@ enum Sink {
     Net {
         random: i64,
         upload: Uploaded,
+        /// Це обкладинка: саме відео — слідом.
+        cover: bool,
     },
     Ui,
     Memory(Vec<u8>),
@@ -505,8 +559,10 @@ struct Save {
 struct Picked {
     name: String,
     size: u64,
-    /// Фото, яке зробив із нього UI: надіслати треба його.
+    /// Фото, яке зробив із нього UI: надіслати треба його. У відео — обкладинка.
     photo: Option<Photo>,
+    /// Відео, яке можна надіслати як відео.
+    film: Option<kg_movie::Outgoing>,
 }
 
 struct Photo {
@@ -549,6 +605,9 @@ struct Waiting {
     size: u64,
     /// Підпис до одноразового: у базі його немає.
     caption: Option<String>,
+    /// Обкладинка відео і номер, під яким її вже має сервер.
+    cover: Vec<u8>,
+    thumb: Option<i64>,
     /// Ключ файла секретного чату.
     crypt: Option<Box<FileKey>>,
     state: State,
@@ -591,7 +650,7 @@ pub(crate) struct Files {
     /// лишається, і «скасувати» — не про нього.
     voice: bool,
     /// Вибране, яке людина вже надіслала, а дорогу ще займає голосове.
-    held: Option<(Envelope, Option<OnceFor>)>,
+    held: Option<Envelope>,
     /// Коли UI закрив діалог, і коли відкрити наступний, якщо ще зарано.
     dismissed: Option<Instant>,
     dialog_at: Option<Instant>,
@@ -693,7 +752,7 @@ impl Files {
                 {
                     self.fail(number, FileTrouble::Cancelled);
                 }
-                if let Some((envelope, _)) = self.held.take() {
+                if let Some(envelope) = self.held.take() {
                     self.moved(envelope.chat, 0, Some(FileTrouble::Cancelled));
                 }
                 if matches!(self.choosing, Some(Choosing::Pick { .. })) {
@@ -725,12 +784,17 @@ impl Files {
                 text,
             } => {
                 let text = text.to_owned();
-                let envelope = Envelope { chat, reply, text };
+                let envelope = Envelope {
+                    chat,
+                    reply,
+                    text,
+                    once,
+                };
                 if self.voice_goes() {
                     // Друге натискання нічого не міняє.
-                    self.held.get_or_insert((envelope, once));
+                    self.held.get_or_insert(envelope);
                 } else {
-                    self.send_or_unpick(envelope, once);
+                    self.send_or_unpick(envelope);
                 }
             }
             // Це — до сховища напряму: файлів у дорозі воно не торкається.
@@ -743,9 +807,9 @@ impl Files {
         self.voice && (self.batch.is_some() || self.find(Lane::Send).is_some())
     }
 
-    fn send_or_unpick(&mut self, envelope: Envelope, once: Option<OnceFor>) {
+    fn send_or_unpick(&mut self, envelope: Envelope) {
         let chat = envelope.chat;
-        if let Err(why) = self.send_picked(envelope, once) {
+        if let Err(why) = self.send_picked(envelope) {
             self.unpick();
             self.moved(chat, 0, Some(why));
         }
@@ -765,20 +829,22 @@ impl Files {
         if held.fold(bytes.len(), usize::saturating_add) > PHOTOS_MAX {
             return None;
         }
-        files.get_mut(usize::from(place))?.photo = Some(Photo { bytes, sides });
+        let file = files.get_mut(usize::from(place))?;
+        let small = bytes.len() <= COVER_MAX && sides.0.max(sides.1) <= COVER_SIDE;
+        if file.film.is_some() && !small {
+            return None;
+        }
+        file.photo = Some(Photo { bytes, sides });
         Some(())
     }
 
-    fn send_picked(
-        &mut self,
-        envelope: Envelope,
-        once: Option<OnceFor>,
-    ) -> Result<(), FileTrouble> {
+    fn send_picked(&mut self, envelope: Envelope) -> Result<(), FileTrouble> {
         if self.find(Lane::Send).is_some() || self.is_swamped() {
             return Err(FileTrouble::Busy);
         }
         let picks = self.picked.as_ref().ok_or(FileTrouble::Gone)?;
-        if picks.files.is_empty() || picks.files.len() != usize::from(picks.count) {
+        let opened = !picks.files.is_empty() && picks.files.len() == usize::from(picks.count);
+        if !opened || self.is_covering() {
             // Ще не все відкрито: людина бачить не те, що пішло б.
             return Err(FileTrouble::Busy);
         }
@@ -786,7 +852,9 @@ impl Files {
             return Err(FileTrouble::Unreadable);
         }
         self.voice = false;
-        if once.is_some() && !matches!(picks.files.as_slice(), [Picked { photo: Some(_), .. }]) {
+        if envelope.once.is_some()
+            && !matches!(picks.files.as_slice(), [Picked { photo: Some(_), .. }])
+        {
             return Err(FileTrouble::Forbidden);
         }
         self.drop_lane(Lane::Pick);
@@ -794,39 +862,83 @@ impl Files {
         let files = self.picked.take().map(|picks| picks.files);
         let mut left = VecDeque::new();
         for (place, file) in (0..).zip(files.unwrap_or_default()) {
-            let Some(Photo { bytes, sides }) = file.photo else {
-                let letter = Letter {
-                    content: Content::File,
-                    name: file.name,
-                    size: file.size,
-                    sides: (0, 0),
-                    seconds: 0,
-                    length: 0,
-                    wave: Vec::new(),
-                };
-                left.push_back((Source::Outside(place), letter));
-                continue;
-            };
-            let letter = Letter {
-                content: once.map_or(Content::Photo, |_| Content::OneTime),
-                // Справжнє ім'я вибраної картинки далі не йде.
-                name: String::new(),
-                size: bytes.len() as u64,
-                sides,
-                seconds: once.map_or(0, OnceFor::seconds),
-                length: 0,
-                wave: Vec::new(),
-            };
-            if once.is_some() {
-                // «Надіслано» скаже відповідь: чат може й відмовити, а фото людина ще тримає.
-                let number = self.start(Job::ending(envelope.chat));
-                let send = Shelf::SendOnce(Box::new(envelope), letter, bytes);
-                self.todo.push_back(Do::Shelf(number, send));
+            left.push_back(match (file.photo, file.film) {
+                (None, _) => {
+                    let letter = Letter {
+                        name: file.name,
+                        ..Letter::new(Content::File, file.size)
+                    };
+                    (Source::Outside(place), letter)
+                }
+                (Some(Photo { bytes, sides }), None) => {
+                    let letter = Letter {
+                        sides,
+                        ..Letter::new(Content::Photo, bytes.len() as u64)
+                    };
+                    (Source::Memory(Held::new(bytes)), letter)
+                }
+                (Some(Photo { bytes: cover, .. }), Some(film)) => {
+                    let letter = Letter {
+                        sides: (film.sides.0.into(), film.sides.1.into()),
+                        length: whole_seconds(film.length),
+                        cover,
+                        ..Letter::new(Content::Video, film.size().unwrap_or(u64::MAX))
+                    };
+                    let cut = Box::new(Cut::new(film.feed));
+                    (Source::Film(place, cut), letter)
+                }
+            });
+        }
+        let Some(once) = envelope.once else {
+            self.send_all(envelope, left);
+            return Ok(());
+        };
+        let (source, letter) = left.pop_front().ok_or(FileTrouble::Gone)?;
+        let letter = Letter {
+            content: Content::OneTime,
+            seconds: once.seconds(),
+            cover: Vec::new(),
+            ..letter
+        };
+        self.send_once(envelope, source, letter)
+    }
+
+    /// Одноразове на диск не лягає ніколи, тож іде просто в пам'ять (інваріант 15). «Надіслано»
+    /// скаже відповідь: чат може й відмовити, а файл людина ще тримає.
+    fn send_once(
+        &mut self,
+        envelope: Envelope,
+        source: Source,
+        letter: Letter,
+    ) -> Result<(), FileTrouble> {
+        let chat = envelope.chat;
+        let bytes = match source {
+            Source::Memory(bytes) => bytes.bytes().to_vec(),
+            source => {
+                let size = letter.size;
+                if size > played_max(MediaKind::Video) {
+                    self.todo.push_back(Do::Outside(0, Errand::Close));
+                    return Err(FileTrouble::TooLarge);
+                }
+                let mut job = Job::new(Lane::Send, chat, 0);
+                (job.source, job.sink) = (source, Sink::Memory(Vec::new()));
+                (job.total, job.kind) = (size, MediaKind::Video);
+                job.letter = Some(letter);
+                self.batch = Some(Batch {
+                    envelope: Box::new(envelope),
+                    left: VecDeque::new(),
+                    ready: Vec::new(),
+                    done: 0,
+                    total: size,
+                });
+                let number = self.start(job);
+                self.pull(number);
                 return Ok(());
             }
-            left.push_back((Source::Memory(Held::new(bytes)), letter));
-        }
-        self.send_all(envelope, left);
+        };
+        let number = self.start(Job::ending(chat));
+        let send = Shelf::SendOnce(Box::new(envelope), letter, bytes);
+        self.todo.push_back(Do::Shelf(number, send));
         Ok(())
     }
 
@@ -843,15 +955,21 @@ impl Files {
         self.voice = true;
         let Recorded { bytes, ms, wave } = voice;
         let letter = Letter {
-            content: Content::Voice,
-            name: String::new(),
-            size: bytes.len() as u64,
-            sides: (0, 0),
-            seconds: 0,
-            // Як у Telegram: до найближчої секунди, але не нуль.
-            length: ms.saturating_add(500).div_euclid(1000).max(1),
+            length: whole_seconds(ms),
             wave,
+            ..Letter::new(Content::Voice, bytes.len() as u64)
         };
+        if let Some(once) = envelope.once {
+            let letter = Letter {
+                content: Content::OneTime,
+                seconds: once.seconds(),
+                ..letter
+            };
+            let number = self.start(Job::ending(envelope.chat));
+            let send = Shelf::SendOnce(Box::new(envelope), letter, bytes);
+            self.todo.push_back(Do::Shelf(number, send));
+            return Ok(());
+        }
         let voice = (Source::Memory(Held::new(bytes)), letter);
         self.send_all(envelope, VecDeque::from([voice]));
         Ok(())
@@ -939,7 +1057,7 @@ impl Files {
         let swamped = match &tape {
             Tape::Store(_) => self.is_swamped(),
             Tape::Net(_) => self.afar.len() >= OWED_MAX,
-            Tape::Memory(_) => false,
+            Tape::Memory(_) | Tape::Outside(_) => false,
         };
         let number = self.number();
         let mut read = Reading {
@@ -971,6 +1089,10 @@ impl Files {
                 spot: spot.clone(),
                 from,
             }),
+            Tape::Outside(place) => {
+                let place = *place;
+                Do::Outside(number, Errand::Read { place, from, len })
+            }
             Tape::Memory(bytes) => {
                 let start = usize::try_from(from).unwrap_or(usize::MAX);
                 let part = bytes.bytes().get(start..start.saturating_add(len));
@@ -1136,6 +1258,11 @@ impl Files {
     fn unpick(&mut self) {
         self.photo = Vec::new();
         self.spoiled = false;
+        if self.is_covering() {
+            self.todo.push_back(Do::NoCover);
+        }
+        self.reads
+            .retain(|_, read| !matches!(read.tape, Tape::Outside(_)));
         self.drop_lane(Lane::Pick);
         if self.picked.take().is_some() {
             self.todo.push_back(Do::Outside(0, Errand::Close));
@@ -1229,6 +1356,8 @@ impl Files {
             id,
             size: new.size,
             caption: None,
+            cover: Vec::new(),
+            thumb: None,
             crypt: Some(new.key),
             state: State::Here(Source::Store(new.stash)),
         });
@@ -1275,6 +1404,8 @@ impl Files {
         {
             let source = std::mem::replace(source, Source::Unknown);
             waiting.state = State::Here(source);
+            // Обкладинку він міг забути теж.
+            waiting.thumb = None;
         }
     }
 
@@ -1329,9 +1460,9 @@ impl Files {
             }
             self.start_save();
             if !self.voice_goes()
-                && let Some((envelope, once)) = self.held.take()
+                && let Some(envelope) = self.held.take()
             {
-                self.send_or_unpick(envelope, once);
+                self.send_or_unpick(envelope);
             }
         }
         self.start_upload();
@@ -1398,10 +1529,19 @@ impl Files {
         let Some((random, waiting)) = next else {
             return;
         };
-        let State::Here(source) = std::mem::replace(&mut waiting.state, State::Moving) else {
-            return;
+        let (chat, id, thumb) = (waiting.chat, waiting.id, waiting.thumb);
+        // Спершу обкладинка: повідомлення називає її разом із відео.
+        let cover = !waiting.cover.is_empty() && thumb.is_none();
+        let (source, total) = if cover {
+            let bytes = Held::new(waiting.cover.clone());
+            (Source::Memory(bytes), waiting.cover.len() as u64)
+        } else {
+            let state = std::mem::replace(&mut waiting.state, State::Moving);
+            let State::Here(source) = state else {
+                return;
+            };
+            (source, waiting.size)
         };
-        let (chat, id, total) = (waiting.chat, waiting.id, waiting.size);
         let crypt = waiting.crypt.clone();
         let parts = i32::try_from(total.div_ceil(PART as u64));
         let mut file = [0; 8];
@@ -1412,10 +1552,15 @@ impl Files {
             file: i64::from_le_bytes(file),
             parts,
             big: total > BIG,
+            thumb,
         };
         let mut job = Job::new(Lane::Upload, chat, id);
         (job.source, job.total, job.crypt) = (source, total, crypt);
-        job.sink = Sink::Net { random, upload };
+        job.sink = Sink::Net {
+            random,
+            upload,
+            cover,
+        };
         let number = self.start(job);
         self.pull(number);
     }
@@ -1517,6 +1662,7 @@ impl Files {
         let source = match (found.stored, found.spot) {
             (Some(stash), _) => Source::Store(stash),
             (None, Some(spot)) => Source::Net(Box::new(spot)),
+            (None, None) if !found.cover.is_empty() => Source::Memory(Held::new(found.cover)),
             (None, None) => return self.fail(number, FileTrouble::Gone),
         };
         if matches!(job.lane, Lane::Choose | Lane::Save) {
@@ -1564,7 +1710,7 @@ impl Files {
                 job.sink = Sink::Memory(Vec::new());
                 self.pull(number);
             }
-            (false, Source::Store(_)) => self.show(number),
+            (false, Source::Store(_) | Source::Memory(_)) => self.show(number),
             (false, Source::Net(spot)) => {
                 let file = spot.remote.as_ref().map(|remote| remote.file);
                 job.sink = Sink::Store(file);
@@ -1643,6 +1789,20 @@ impl Files {
 
     /// Відповідь потоку файлів людини.
     pub(crate) fn outcome(&mut self, number: u32, outcome: Outcome) {
+        let outcome = match outcome {
+            Outcome::Read(bytes) if self.reads.contains_key(&number) => {
+                self.read_part(number, Ok(bytes), None);
+                return;
+            }
+            // Після невдачі файла вже не відкрито: просто файлом його теж не надіслати.
+            Outcome::Failed(why) if self.reads.remove(&number).is_some() => {
+                if let Some(job) = self.find(Lane::Pick) {
+                    self.fail(job, trouble(why));
+                }
+                return;
+            }
+            outcome => outcome,
+        };
         // Відкрите для кинутої роботи закриває `Close`, який кинув її слідом.
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
@@ -1658,6 +1818,7 @@ impl Files {
                     name,
                     size,
                     photo: None,
+                    film: None,
                 });
                 self.pull(number);
             }
@@ -1685,7 +1846,7 @@ impl Files {
         }
         job.step = Step::Pulling;
         let (from, len) = (job.at, job.part());
-        let todo = match &job.source {
+        let todo = match &mut job.source {
             Source::Net(spot) => Do::Net(Piece::Get {
                 job: number,
                 spot: spot.clone(),
@@ -1698,6 +1859,16 @@ impl Files {
             Source::Outside(place) => {
                 let place = *place;
                 Do::Outside(number, Errand::Read { place, from, len })
+            }
+            // Лише вперед: удруге того самого шматка в цих роботах не просять.
+            Source::Film(place, cut) => {
+                let (place, (bytes, ranges)) = (*place, cut.next(len));
+                let gather = Errand::Gather {
+                    place,
+                    bytes,
+                    ranges,
+                };
+                Do::Outside(number, gather)
             }
             Source::Memory(bytes) => {
                 let from = usize::try_from(from).unwrap_or(usize::MAX);
@@ -1722,27 +1893,25 @@ impl Files {
             // Файл виявився не тим, чим назвався.
             return self.fail(number, FileTrouble::Changed);
         }
-        if job.lane == Lane::Pick && job.at == 0 {
+        if job.lane == Lane::Pick
+            && job.at == 0
+            && let Source::Outside(place) = job.source
+        {
+            if bytes.get(4..8) == Some(b"ftyp") {
+                // Чи можна його надіслати як відео, скаже програвач.
+                job.step = Step::Covering;
+                let (job, size) = (number, job.total);
+                return self.todo.push_back(Do::Cover { job, place, size });
+            }
             let picture = (bytes.starts_with(&JPEG) || bytes.starts_with(&PNG))
                 && job.total <= u64::from(PICTURE_MAX);
-            let picks = self.picked.as_ref();
-            let Some((picks, Picked { name, size, .. })) =
-                picks.zip(picks.and_then(|p| p.files.last()))
-            else {
-                return self.fail(number, FileTrouble::Gone);
-            };
-            self.todo.push_back(Do::Tell(FileNews::Picked {
-                place: u8::try_from(job.id).unwrap_or(u8::MAX),
-                count: picks.count,
-                name: name.clone(),
-                size: *size,
-                picture,
-            }));
-            if !picture {
-                self.jobs.remove(&number);
-                return self.open_next();
+            if !self.name_picked(number, picture, 0) {
+                return;
             }
         }
+        let Some(job) = self.jobs.get_mut(&number) else {
+            return;
+        };
         job.moving = bytes.len() as u64;
         job.step = Step::Pushing;
         if matches!(job.sink, Sink::Net { .. }) && !job.seal(&mut bytes) {
@@ -1802,6 +1971,57 @@ impl Files {
         self.todo.push_back(todo);
     }
 
+    /// Каже UI про щойно відкритий файл. `false` — на цьому робота `number` скінчилась.
+    fn name_picked(&mut self, number: u32, picture: bool, length: u32) -> bool {
+        let picks = self.picked.as_ref();
+        let last = picks.and_then(|picks| Some((picks, picks.files.last()?)));
+        let Some((picks, Picked { name, size, .. })) = last else {
+            self.fail(number, FileTrouble::Gone);
+            return false;
+        };
+        let place = picks.files.len().saturating_sub(1);
+        self.todo.push_back(Do::Tell(FileNews::Picked {
+            place: u8::try_from(place).unwrap_or(u8::MAX),
+            count: picks.count,
+            name: name.clone(),
+            size: *size,
+            picture,
+            length,
+        }));
+        if !picture {
+            self.jobs.remove(&number);
+            self.open_next();
+        }
+        picture
+    }
+
+    fn is_covering(&self) -> bool {
+        let mut jobs = self.jobs.values();
+        jobs.any(|job| job.step == Step::Covering)
+    }
+
+    /// Обкладинка відео, про яку просив [`Do::Cover`]; `None` — надіслати його можна лише файлом.
+    pub(crate) fn covered(&mut self, number: u32, shot: Option<Shot>) {
+        let job = self.jobs.get_mut(&number);
+        let Some(job) = job.filter(|job| job.step == Step::Covering) else {
+            return;
+        };
+        let last = self
+            .picked
+            .as_mut()
+            .and_then(|picks| picks.files.last_mut());
+        let mut length = 0;
+        if let (Some(Shot { cover, film }), Some(file)) = (shot, last) {
+            length = whole_seconds(film.length);
+            job.total = cover.len() as u64;
+            job.source = Source::Memory(Held::new(cover));
+            file.film = Some(film);
+        }
+        if self.name_picked(number, length > 0, length) {
+            self.pull(number);
+        }
+    }
+
     /// Приймач узяв шматок.
     fn pushed(&mut self, number: u32) {
         if let Some(job) = self.jobs.get_mut(&number) {
@@ -1837,7 +2057,18 @@ impl Files {
                 self.import();
             }
             Sink::Outside => self.todo.push_back(Do::Outside(number, Errand::Finish)),
-            Sink::Net { random, upload } => {
+            Sink::Net {
+                random,
+                upload,
+                cover: true,
+            } => {
+                let (random, file) = (*random, upload.file);
+                self.jobs.remove(&number);
+                if let Some(waiting) = self.waiting.get_mut(&random) {
+                    waiting.thumb = Some(file);
+                }
+            }
+            Sink::Net { random, upload, .. } => {
                 let (random, file) = (*random, *upload);
                 if job.crypt.is_some() {
                     // Пакет із номером файла робить сховище: відповість воно — і роботу скінчено.
@@ -1851,6 +2082,15 @@ impl Files {
                 }
                 self.todo
                     .push_back(Do::Work(Work::Uploaded { random, file }));
+            }
+            Sink::Memory(kept) if job.lane == Lane::Send => {
+                let bytes = std::mem::take(kept);
+                let letter = job.letter.take();
+                let Some((batch, letter)) = self.batch.take().zip(letter) else {
+                    return self.fail(number, FileTrouble::Failed);
+                };
+                let send = Shelf::SendOnce(batch.envelope, letter, bytes);
+                self.todo.push_back(Do::Shelf(number, send));
             }
             Sink::Memory(kept) => {
                 if job.goal == Goal::Once && !shown_once(job.kind) {
@@ -1956,6 +2196,9 @@ impl Files {
             Lane::Choose | Lane::Save => self.moved(chat, id, Some(why)),
             // Один не прочитався — не беремо жодного: інакше людина надіслала б не все й не знала б.
             Lane::Pick => {
+                if job.step == Step::Covering {
+                    self.todo.push_back(Do::NoCover);
+                }
                 self.unpick();
                 self.tell(FileNews::NotPicked(why));
             }
@@ -1982,7 +2225,8 @@ impl Files {
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
         };
-        if self.voice && job.lane == Lane::Send {
+        let cover = matches!(job.sink, Sink::Net { cover: true, .. });
+        if cover || self.voice && job.lane == Lane::Send {
             return;
         }
         if !matches!(job.lane, Lane::Save | Lane::Send | Lane::Upload)
@@ -2071,6 +2315,8 @@ impl Waiting {
             id: out.num.saturating_neg(),
             size: load.size,
             caption: load.media.is_none().then(|| out.text.clone()),
+            cover: load.cover.clone(),
+            thumb: None,
             crypt: None,
             state: State::Here(source),
         }

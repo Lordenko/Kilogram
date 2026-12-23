@@ -476,7 +476,9 @@ impl Book {
             }
             Ask::Loaded { chat, id, upload } => Wish::Loaded { chat, id, upload },
             Ask::Post { envelope, parcels } => {
-                let Envelope { chat, reply, text } = envelope;
+                let Envelope {
+                    chat, reply, text, ..
+                } = envelope;
                 let mut text = match clean(&text, CAPTION_MAX) {
                     Ok(text) => text,
                     Err(why) => return Ok(Err(Asked::Refused(chat, why))),
@@ -1059,7 +1061,9 @@ impl Book {
         parcels: Vec<Parcel>,
         mark: Mark,
     ) -> Result<Answer, StoreError> {
-        let Envelope { chat, reply, text } = envelope;
+        let Envelope {
+            chat, reply, text, ..
+        } = envelope;
         let mut text = match clean(&text, CAPTION_MAX) {
             Ok(text) => text,
             Err(why) => return Ok(Answer::refuse(chat, why)),
@@ -1101,6 +1105,7 @@ impl Book {
                         seconds: letter.seconds,
                         length: letter.length,
                         wave: letter.wave,
+                        cover: letter.cover,
                     }),
                     album,
                 });
@@ -1488,6 +1493,7 @@ pub(crate) fn queued_kind(content: u8) -> MediaKind {
     match Content::from_code(content) {
         Some(Content::Photo) => MediaKind::Picture,
         Some(Content::Voice) => MediaKind::Voice,
+        Some(Content::Video) => MediaKind::Video,
         _ => MediaKind::File,
     }
 }

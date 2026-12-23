@@ -256,7 +256,7 @@ impl Chats<'_> {
 
 const QUEUED: &str =
     "SELECT random, chat, text, reply, content, detail, media, size, width, height,
-        num, seconds, album, length, wave
+        num, seconds, album, length, wave, cover
     FROM tg_outbox";
 
 fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
@@ -270,6 +270,7 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         seconds: r.get(11)?,
         length: r.get(13)?,
         wave: r.get(14)?,
+        cover: r.get(15)?,
     };
     Ok(Outgoing {
         num: r.get(10)?,
@@ -790,9 +791,9 @@ impl Writer<'_> {
             .prepare(
                 "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed,
                      content, detail, media, size, width, height, seconds, album,
-                     length, wave)
+                     length, wave, cover)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                     ?15, ?16)",
+                     ?15, ?16, ?17)",
             )?
             .execute(params![
                 self.space,
@@ -811,6 +812,7 @@ impl Writer<'_> {
                 new.album,
                 load.map_or(0, |load| load.length),
                 load.map_or(&[][..], |load| load.wave.as_slice()),
+                load.map_or(&[][..], |load| load.cover.as_slice()),
             ])?;
         let num = self.tx.last_insert_rowid();
         self.show_queued(new.chat, num);

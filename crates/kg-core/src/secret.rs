@@ -1569,7 +1569,9 @@ fn attached(note: FileNote, at: &types::EncryptedFile) -> Result<Option<File>, S
 
 /// Чим файл є на сервері, доки він іще не в повідомленні.
 fn input(upload: Uploaded, key: &FileKey) -> Vec<u8> {
-    let Uploaded { file, parts, big } = upload;
+    let Uploaded {
+        file, parts, big, ..
+    } = upload;
     let key_fingerprint = key.fingerprint();
     let input: enums::InputEncryptedFile = if big {
         types::InputEncryptedFileBigUploaded {
@@ -1590,14 +1592,18 @@ fn input(upload: Uploaded, key: &FileKey) -> Vec<u8> {
     input.to_bytes()
 }
 
-/// Що про свій файл скаже повідомлення. Фото з таймером до хвилини йде файлом: інакше воно було б
-/// одноразовим, а такого на диску лежати не може (інваріант 15).
+/// Що про свій файл скаже повідомлення. Фото й відео з таймером до хвилини йдуть файлами: інакше вони
+/// були б одноразовими, а таке на диску лежати не може (інваріант 15).
 fn described(content: Content, timer: i32, name: String, key: FileKey) -> FileNote {
     let (kind, name, mime) = match content {
         Content::Photo if Kind::Photo.is_once(timer) => {
             (Kind::File, "photo.jpg".to_owned(), "image/jpeg")
         }
         Content::Photo => (Kind::Photo, String::new(), "image/jpeg"),
+        Content::Video if Kind::Video.is_once(timer) => {
+            (Kind::File, "video.mp4".to_owned(), "video/mp4")
+        }
+        Content::Video => (Kind::Video, String::new(), "video/mp4"),
         Content::Voice => (Kind::Voice, String::new(), "audio/ogg"),
         _ => {
             let mime = mime(&name);

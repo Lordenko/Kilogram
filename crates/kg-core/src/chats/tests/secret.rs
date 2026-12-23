@@ -250,7 +250,12 @@ impl World {
         });
         let parcels = parcels.collect();
         let (reply, text) = (0, text.to_owned());
-        let envelope = Envelope { chat, reply, text };
+        let envelope = Envelope {
+            chat,
+            reply,
+            text,
+            once: None,
+        };
         self.ask(who, Ask::Post { envelope, parcels });
     }
 
@@ -261,6 +266,7 @@ impl World {
             file: load.random,
             parts: 1,
             big: load.id % 2 == 0,
+            thumb: None,
         });
         let (chat, id) = (load.chat, load.id);
         self.ask(who, Ask::Loaded { chat, id, upload });
@@ -1213,7 +1219,12 @@ fn a_file_the_other_app_cannot_describe_fails() {
     parcel.letter.size = 3 << 30;
     parcel.cargo = Cargo::Stored(side.stash(&[4; LEN]));
     let (reply, text, parcels) = (0, String::new(), vec![parcel]);
-    let envelope = Envelope { chat, reply, text };
+    let envelope = Envelope {
+        chat,
+        reply,
+        text,
+        once: None,
+    };
     world.ask(A, Ask::Post { envelope, parcels });
     world.load(A, true);
     assert!(world.sides[A].last(chat).delivery == Delivery::Failed);
@@ -1236,7 +1247,12 @@ fn files_go_all_or_none() {
         parcel
     });
     let (reply, text, parcels) = (0, String::new(), parcels.into());
-    let envelope = Envelope { chat, reply, text };
+    let envelope = Envelope {
+        chat,
+        reply,
+        text,
+        once: None,
+    };
     world.ask(A, Ask::Post { envelope, parcels });
     assert_eq!(world.sides[A].refusals(), [ChatRefusal::Failed]);
     assert_eq!(world.sides[A].shown(chat).len(), before);

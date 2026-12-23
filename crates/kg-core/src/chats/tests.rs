@@ -1072,6 +1072,7 @@ fn post(chat: i64, content: Content, text: &str) -> Ask {
         chat,
         reply: 0,
         text: text.into(),
+        once: None,
     };
     let parcels = vec![parcel(content, 1)];
     Ask::Post { envelope, parcels }
@@ -1088,6 +1089,7 @@ fn parcel(content: Content, random: i64) -> Parcel {
             seconds: if once { 10 } else { 0 },
             length: 0,
             wave: Vec::new(),
+            cover: Vec::new(),
         },
         cargo: if once {
             Cargo::Once(vec![1, 2, 3])
@@ -1116,6 +1118,7 @@ fn picked_files_become_albums() {
                 chat: PERSON,
                 reply,
                 text,
+                once: None,
             },
             parcels: parcels.collect(),
         });
@@ -1140,6 +1143,10 @@ fn picked_files_become_albums() {
     let (works, _) = sent(&[Content::File, Content::File]);
     let texts: Vec<_> = works.iter().map(|out| out.text.as_str()).collect();
     assert_eq!(texts, ["", "підпис"]);
+    // Відео — разом із фото.
+    let (works, _) = sent(&[Content::Video, Content::File, Content::Photo]);
+    let albums: Vec<_> = works.iter().map(|out| out.album.is_some()).collect();
+    assert_eq!(albums, [true, true, false]);
     // Одне — не альбом.
     let (works, shown) = sent(&[Content::Photo]);
     assert!(works[0].album.is_none() && works[0].text == "підпис" && shown == [0]);

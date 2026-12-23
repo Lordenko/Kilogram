@@ -4,7 +4,8 @@
 //! У файлах — мітки: після блокування їх не мусить бути ні в пам'яті ядра, ні на диску, а процесів
 //! декодера й звуку — зовсім.
 
-use super::chats::{PERSON, Server, log_in, next_message, open_chat, wait_chats};
+use super::chats::{PERSON, Server, log_in, message, next_message, open_chat, wait_chats};
+use super::fake_portal::{Bus as SessionBus, FakePortal, Script, chosen, handle_of};
 use super::pipewire::{PipeWire, within};
 use super::*;
 
@@ -12,6 +13,7 @@ const FFMPEG: &str = "/usr/bin/ffmpeg";
 
 struct World {
     server: Server,
+    portal: FakePortal,
     base: PathBuf,
 }
 
@@ -97,8 +99,10 @@ pub fn run(base: &Path) {
     }
     vault_with_duress(base);
     let mut pipewire = PipeWire::start();
+    let bus = SessionBus::start("live-play");
     let mut world = World {
         server: Server::start(),
+        portal: FakePortal::start(&bus.socket, Script::Predicted),
         base: base.to_owned(),
     };
     let core = world.server.core_with(base, |command| {
@@ -106,6 +110,7 @@ pub fn run(base: &Path) {
         let nowhere = base.join("nowhere");
         let session = pipewire.as_ref().map_or(&nowhere, |pipewire| &pipewire.dir);
         command.env("XDG_RUNTIME_DIR", session);
+        command.env("KG_DEV_SESSION_BUS", &bus.socket);
     });
     let mut screen = core.ui();
     screen.expect("locked");
@@ -118,6 +123,7 @@ pub fn run(base: &Path) {
     clips(&mut world, &core, &mut session);
     films(&mut world, &core, &mut session);
     once(&mut world, &core, &mut session);
+    sending(&mut world, &core, &mut session);
     let voice = world.voice("voice.ogg", 2);
     let line = format!("2 audio/ogg 2 {voice}");
     let (id, media) = world.letter(&mut session, &line);
@@ -379,6 +385,105 @@ fn once(world: &mut World, core: &Core, session: &mut Stub) {
     core.assert_files_clean();
 }
 
+/// Вибране відео йде як відео: зібране заново, без того, що дописала камера, і з обкладинкою.
+/// Невідоме нам — файлом, а одноразове диска не торкається.
+fn sending(world: &mut World, core: &Core, session: &mut Stub) {
+    let tags = "-metadata location=+50.4500+030.5233/ -timecode 01:00:00:00";
+    let path = world.film("camera.mp4", 2, tags);
+    let size = std::fs::metadata(&path).unwrap().len();
+    let cover = world.made(
+        "cover.jpg",
+        "-f lavfi -i color=red:s=64x36:d=1 -frames:v 1 -f mjpeg",
+    );
+    let cover_size = std::fs::metadata(&cover).unwrap().len();
+    let pick = |world: &World, session: &mut Stub, path: &str| {
+        session.say("pick");
+        let call = world.portal.call();
+        let uri = format!("file://{path}");
+        world.portal.emit(chosen(&handle_of(&call), &[&uri]));
+        session.wait_for(&["picked ", "not-picked "], LIMIT)
+    };
+    let pick_film = |world: &World, session: &mut Stub| {
+        let picked = pick(world, session, &path);
+        assert_eq!(picked, format!("picked 0/1 {size} true 2 camera.mp4"));
+        // Перший кадр — картинкою.
+        let first = session.wait_for(&["picture ", "no-picture "], LIMIT);
+        assert!(first.starts_with("picture Picked 0 0 "), "{first}");
+        session.say(&format!("as-photo 0 {cover}"));
+    };
+    let queued = |session: &mut Stub| {
+        let (id, _, delivery, _) = next_message(session);
+        assert!(id < 0 && delivery == "Pending", "{id} {delivery}");
+        id
+    };
+    let delivered = |session: &mut Stub, queued: i64| loop {
+        let (id, was, ..) = message(&session.wait_for(&["message "], LIMIT));
+        if id > 0 && was == queued {
+            return id;
+        }
+    };
+
+    // Доки не надіслане, обкладинка — своя, з черги.
+    world.server.say("mute on");
+    pick_film(world, session);
+    session.say(&format!("send-picked {PERSON} 0 подорож"));
+    let waits = queued(session);
+    let shown = |session: &mut Stub, id: i64| {
+        session.say(&format!("show {PERSON} {id}"));
+        let line = session.wait_for(&["picture ", "no-picture "], LIMIT);
+        let right = format!("picture Message {PERSON} {id} {cover_size} ");
+        assert!(line.starts_with(&right), "{line}");
+    };
+    shown(session, waits);
+    world.server.say("mute off");
+    world.server.say("drop");
+    let sent = world.server.expect("media video ");
+    let words: Vec<_> = sent.split(' ').collect();
+    // Байти, сума, строк одноразового, сторони, секунди, обкладинка.
+    let cover_words = cover_size.to_string();
+    assert_eq!(words[2..], ["0", "128x72", "2", &cover_words], "{sent}");
+    assert!(words[0].parse::<u64>().unwrap() < size, "{sent}");
+    let id = delivered(session, waits);
+    world.server.said();
+    session.say(&format!("film {PERSON} {id} 0 60 0 64"));
+    begins(session, 60, "64x36", 2, false);
+    assert_eq!(played(session, 60), 60);
+    let said = world.server.said();
+    let gave = said.iter().any(|line| line.starts_with("gave "));
+    assert!(!gave, "our own film was downloaded: {said:?}");
+    shown(session, id);
+
+    // Без обкладинки від UI — той самий файл, байт у байт.
+    pick(world, session, &path);
+    session.wait_for(&["picture "], LIMIT);
+    session.say(&format!("send-picked {PERSON} 0"));
+    let waits = queued(session);
+    let sent = world.server.expect("media ");
+    assert!(sent.starts_with(&format!("file {size} ")), "{sent}");
+    delivered(session, waits);
+
+    pick_film(world, session);
+    session.say(&format!("send-once {PERSON} 10"));
+    let waits = queued(session);
+    let sent = world.server.expect("media video ");
+    assert!(sent.ends_with(" 10 128x72 2 0"), "{sent}");
+    delivered(session, waits);
+
+    // Кодек, якого не беремо: декодер його й не бачить.
+    let strange = world.film("strange.mp4", 1, "-c:v mpeg4");
+    let picked = pick(world, session, &strange);
+    assert!(picked.ends_with(" false 0 strange.mp4"), "{picked}");
+    session.say("unpick");
+    // Скасоване посеред обкладинки не лишає по собі процесу.
+    session.say("pick");
+    let call = world.portal.call();
+    let uri = format!("file://{path}");
+    world.portal.emit(chosen(&handle_of(&call), &[&uri]));
+    session.say("unpick");
+    quiet(core);
+    core.assert_files_clean();
+}
+
 /// Відео зі звуком триває стільки, скільки мусить, а звучить завжди щось одне.
 fn loud_films(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut Stub) {
     let path = world.film("loud.mp4", 3, "");
@@ -516,6 +621,18 @@ fn recording(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut 
     assert_eq!(words[2..], ["0", "2", "63"], "{sent}");
     let whole = session.wait_for(&["media "], LIMIT);
     assert!(whole.contains(" Voice 2 63 "), "{whole}");
+
+    // Одноразове: сервер знає, що голосове зникне, а на диск воно не лягає.
+    session.say("record");
+    while {
+        let line = session.wait_for(&["recording "], LIMIT);
+        line.split(' ').nth(1).unwrap().parse::<u32>().unwrap() < 1000
+    } {}
+    session.say(&format!("send-record {PERSON} 0 1"));
+    let done = session.wait_for(&["not-recording "], LIMIT);
+    assert_eq!(done, "not-recording None");
+    let sent = world.server.expect("media voice ");
+    assert!(sent.contains(" 2147483647 1 "), "{sent}");
 
     world.server.said();
     for (command, answer) in [

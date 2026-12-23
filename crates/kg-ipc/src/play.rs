@@ -162,6 +162,8 @@ pub enum PlayAsk {
         chat: i64,
         /// На яке повідомлення відповідь; 0 — ні на яке.
         reply: i64,
+        /// Одноразово: зникне, щойно його прослухають.
+        once: bool,
     },
     /// Досить: забути записане.
     DropRecord,
@@ -371,7 +373,7 @@ impl PlayAsk {
         match kind {
             SHOW_CLIP => Some(16),
             VOICE => Some(21),
-            SEND_RECORD => Some(16),
+            SEND_RECORD => Some(17),
             STOP | RECORD | DROP_RECORD => Some(0),
             SHOW_FILM => Some(27),
             STOP_FILM => Some(4),
@@ -396,6 +398,7 @@ impl PlayAsk {
             SEND_RECORD => Self::SendRecord {
                 chat: r.i64()?,
                 reply: r.i64()?,
+                once: r.bool()?,
             },
             DROP_RECORD => Self::DropRecord,
             SHOW_FILM => Self::ShowFilm {
@@ -426,8 +429,9 @@ impl PlayAsk {
                 body.extend(from.to_le_bytes());
                 body.push(code(&SPEEDS, &speed)?);
             }
-            Self::SendRecord { chat, reply } => {
+            Self::SendRecord { chat, reply, once } => {
                 body.extend([chat, reply].map(i64::to_le_bytes).as_flattened());
+                body.push(once.into());
             }
             Self::Stop | Self::Record | Self::DropRecord => {}
             Self::ShowFilm {
@@ -637,7 +641,16 @@ pub(crate) mod samples {
             PlayAsk::ShowClip { chat: -5, id: 7 },
             PlayAsk::Stop,
             PlayAsk::Record,
-            PlayAsk::SendRecord { chat: 5, reply: 0 },
+            PlayAsk::SendRecord {
+                chat: 5,
+                reply: 0,
+                once: false,
+            },
+            PlayAsk::SendRecord {
+                chat: 5,
+                reply: 6,
+                once: true,
+            },
             PlayAsk::DropRecord,
             PlayAsk::ShowFilm {
                 take: u32::MAX,

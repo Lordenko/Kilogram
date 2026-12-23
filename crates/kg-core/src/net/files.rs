@@ -47,6 +47,8 @@ pub(crate) struct Uploaded {
     pub(crate) parts: i32,
     /// Понад 10 МБ: сервер бере такі іншим запитом.
     pub(crate) big: bool,
+    /// Число, під яким сервер має обкладинку цього відео.
+    pub(crate) thumb: Option<i64>,
 }
 
 /// Один шматок. Відповідь — [`News::Passed`] із тим самим номером роботи.
@@ -207,7 +209,9 @@ impl Runner {
 
     async fn put(&mut self, upload: Uploaded, part: i32, bytes: Vec<u8>) -> Result<(), Stop> {
         let home = self.home().await;
-        let Uploaded { file, parts, big } = upload;
+        let Uploaded {
+            file, parts, big, ..
+        } = upload;
         let taken = if big {
             let request = functions::upload::SaveBigFilePart {
                 file_id: file,

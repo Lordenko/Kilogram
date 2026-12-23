@@ -34,8 +34,8 @@ pub use chats::{
     SecretInfo, SecretStage, TINY_MAX,
 };
 pub use files::{
-    CacheLimit, FileAsk, FileNews, FileTrouble, OnceFor, PART_MAX, PHOTO_MAX, PICKS_MAX,
-    PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX,
+    COVER_MAX, COVER_SIDE, CacheLimit, FileAsk, FileNews, FileTrouble, OnceFor, PART_MAX,
+    PHOTO_MAX, PICKS_MAX, PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX,
 };
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
 pub use guard::{

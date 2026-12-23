@@ -955,6 +955,7 @@ const FILE: Uploaded = Uploaded {
     file: 77,
     parts: 3,
     big: false,
+    thumb: None,
 };
 
 fn parcel(random: i64, content: Content) -> Outgoing {
@@ -968,6 +969,7 @@ fn parcel(random: i64, content: Content) -> Outgoing {
             seconds: if content == Content::OneTime { 10 } else { 0 },
             length: if content == Content::Voice { 7 } else { 0 },
             wave: vec![5; 63],
+            cover: Vec::new(),
         }),
         ..letter(random, PERSON)
     }
@@ -1241,6 +1243,57 @@ fn a_voice_is_sent_as_a_voice() {
         panic!("not a small file");
     };
     assert_eq!(file.name, "voice.ogg");
+}
+
+/// Відео лишається відео, з обкладинкою й без імені файла.
+#[test]
+fn a_video_is_sent_as_a_video() {
+    let mut sync = settled(known());
+    let mut new = parcel(1, Content::Video);
+    new.load.as_mut().unwrap().length = 7;
+    sync.add(Work::Send(new));
+    let thumb = Some(78);
+    let file = Uploaded { thumb, ..FILE };
+    sync.add(Work::Uploaded { random: 1, file });
+    let (_, body) = is_work(sync.next());
+    let enums::InputMedia::UploadedDocument(sent) = sent_media(&body) else {
+        panic!("not a document");
+    };
+    assert_eq!(sent.mime_type, "video/mp4");
+    // Без «звуку немає навмисно» сервер зробив би з нього анімацію.
+    assert!(!sent.force_file && sent.nosound_video && sent.ttl_seconds.is_none());
+    let [enums::DocumentAttribute::Video(video)] = sent.attributes.as_slice() else {
+        panic!("not a video");
+    };
+    assert_eq!((video.w, video.h, video.duration), (4, 3, 7.0));
+    let name = |file| match file {
+        enums::InputFile::File(file) => (file.id, file.parts, file.name),
+        _ => panic!("not a small file"),
+    };
+    assert_eq!(name(sent.file), (77, 3, "video.mp4".into()));
+    assert_eq!(name(sent.thumb.unwrap()), (78, 1, "cover.jpg".into()));
+}
+
+/// Що одноразове, сервер знає про кожен вид, і кожен лишається собою.
+#[test]
+fn one_time_media_keep_their_kind() {
+    for sides in [(4, 3), (0, 0)] {
+        let mut sync = settled(known());
+        let mut new = parcel(1, Content::OneTime);
+        let load = new.load.as_mut().unwrap();
+        (load.length, load.sides) = (7, sides);
+        sync.add(Work::Send(new));
+        let (random, file) = (1, FILE);
+        sync.add(Work::Uploaded { random, file });
+        let (_, body) = is_work(sync.next());
+        let enums::InputMedia::UploadedDocument(sent) = sent_media(&body) else {
+            panic!("not a document");
+        };
+        assert_eq!(sent.ttl_seconds, Some(10));
+        let video = matches!(sent.attributes[0], enums::DocumentAttribute::Video(_));
+        assert_eq!(video, sides.0 > 0);
+        assert_eq!(sent.mime_type == "audio/ogg", !video);
+    }
 }
 
 /// І хоч би профіль саме заблокували: база пам'ятає, доки сервер не скаже «прийняв».

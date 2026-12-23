@@ -58,6 +58,8 @@ struct Bench {
     reels: Vec<Reel>,
     prints: Vec<Print>,
     parts: Vec<Result<Vec<u8>, FileTrouble>>,
+    /// Робота, що чекає на обкладинку.
+    cover: Option<u32>,
 }
 
 fn slice(bytes: &[u8], from: u64, len: usize) -> Vec<u8> {
@@ -154,6 +156,17 @@ impl Bench {
                         assert!(self.places.contains(&place));
                         Outcome::Read(slice(&self.source, from, len))
                     }
+                    Errand::Gather {
+                        place,
+                        mut bytes,
+                        ranges,
+                    } => {
+                        assert!(self.places.contains(&place));
+                        for range in ranges {
+                            bytes.extend(&self.source[range.start as usize..range.end as usize]);
+                        }
+                        Outcome::Read(bytes)
+                    }
                     Errand::Create(_) => Outcome::Created,
                     Errand::Write(bytes) => {
                         self.target.extend(bytes);
@@ -184,6 +197,7 @@ impl Bench {
                     Tape::Store(_) => "store",
                     Tape::Net(_) => "net",
                     Tape::Memory(_) => "memory",
+                    Tape::Outside(_) => "outside",
                 };
                 self.say(format!("film {} {:?} {tape}", print.id, print.kind));
                 self.prints.push(*print);
@@ -196,6 +210,11 @@ impl Bench {
                 self.parts.push(part);
             }
             Do::NotPlayed { id, why, .. } => self.say(format!("not played {id} {why:?}")),
+            Do::Cover { job, place, .. } => {
+                self.say(format!("cover {place}"));
+                self.cover = Some(job);
+            }
+            Do::NoCover => self.say("no cover"),
             Do::VoiceSent(why) => self.say(format!("voice {why:?}")),
             Do::Dialog(wish) => self.say(format!("dialog {wish:?}")),
             Do::CloseDialog => self.say("no dialog"),
@@ -231,6 +250,7 @@ impl Bench {
                             media: MediaId::from_raw(media),
                             lock,
                         }),
+                        cover: Vec::new(),
                         keys,
                         spot: Some(Spot {
                             id: 1,
@@ -277,6 +297,7 @@ impl Bench {
                     return Some(Shelved::Failed(FileTrouble::Busy));
                 }
                 self.once.push(bytes);
+                self.letters.push(letter);
                 Shelved::Sent
             }
             Shelf::Opened { id, .. } => {
@@ -384,6 +405,7 @@ fn out(random: i64, num: i64, media: Option<i64>, size: usize) -> Outgoing {
             seconds: 0,
             length: 0,
             wave: Vec::new(),
+            cover: Vec::new(),
         }),
         album: None,
     }
@@ -670,6 +692,7 @@ fn a_recorded_voice_is_queued() {
         chat: CHAT,
         reply: 4,
         text: String::new(),
+        once: None,
     };
     let mut bench = Bench {
         source: bytes(20),
@@ -694,6 +717,18 @@ fn a_recorded_voice_is_queued() {
     assert_eq!(bench.letters.pop().unwrap().length, 1);
     assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
     assert!(bench.letters.pop().unwrap().content == Content::File);
+    // Одноразове сховища не торкається.
+    let envelope = Envelope {
+        once: Some(OnceFor::View),
+        ..envelope.clone()
+    };
+    bench.media.clear();
+    assert!(bench.files.send_voice(envelope, recorded(2600)).is_ok());
+    assert_eq!(bench.run(), ["voice None"]);
+    assert!(bench.media.is_empty() && bench.once.pop() == Some(bytes(PART + 5)));
+    let letter = bench.letters.pop().unwrap();
+    assert_eq!((letter.length, letter.wave.len()), (3, 63));
+    assert_eq!(letter.seconds, OnceFor::View.seconds());
     bench.full = true;
     assert!(post(&mut bench, 700).is_ok());
     assert_eq!(bench.run(), ["drop", "voice Some(NoSpace)"]);
@@ -719,6 +754,7 @@ fn picked_files_wait_for_a_voice() {
             chat: CHAT,
             reply: 0,
             text: String::new(),
+            once: None,
         };
         let post = |bench: &mut Bench| bench.files.send_voice(envelope.clone(), voice.clone());
         assert!(post(&mut bench).is_ok());
@@ -1072,6 +1108,151 @@ fn a_photo_comes_in_parts_and_a_one_time_one_skips_the_store() {
     give(&mut bench, 0, &photo);
     give(&mut bench, 1, &photo);
     assert_eq!(bench.ask(once), ["close", "moved 0 Some(Forbidden)"]);
+}
+
+/// Файл, схожий на MP4.
+fn film_file() -> Vec<u8> {
+    let mut source = bytes(3 * PART);
+    source[4..8].copy_from_slice(b"ftyp");
+    source
+}
+
+/// З нього береться лише середина, а попереду — новий індекс.
+fn shot() -> Shot {
+    let end = 3 * PART as u64 - 5;
+    Shot {
+        cover: bytes(40),
+        film: kg_movie::Outgoing {
+            feed: kg_movie::Feed {
+                head: vec![7; 100],
+                ranges: vec![10..20, 700..end],
+            },
+            sides: (640, 360),
+            length: 61_400,
+            sound: true,
+        },
+    }
+}
+
+fn film_sent(source: &[u8]) -> Vec<u8> {
+    let tail = &source[700..3 * PART - 5];
+    [&[7; 100], &source[10..20], tail].concat()
+}
+
+impl Bench {
+    /// Вибирає відео й дає йому обкладинку.
+    fn pick_film(&mut self, shot: Option<Shot>) -> Vec<String> {
+        assert_eq!(pick(self, 1), ["cover 0"]);
+        // Доки не ясно, що це, надіслати його не можна.
+        self.files.covered(self.cover.unwrap(), shot);
+        self.run()
+    }
+}
+
+#[test]
+fn a_picked_video_is_built_anew_and_goes_after_its_cover() {
+    let mut bench = Bench {
+        source: film_file(),
+        ..Bench::default()
+    };
+    let log = bench.pick_film(Some(shot()));
+    assert_eq!(log, ["picked 0/1 вибране true", "picture Picked"]);
+    assert!(bench.picture == bytes(40));
+    give(&mut bench, 0, &bytes(20));
+    assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
+    let sent = film_sent(&bench.source);
+    assert!(bench.media[&900] == sent);
+    let letter = bench.letters.pop().unwrap();
+    assert!(letter.content == Content::Video && letter.name.is_empty());
+    assert_eq!((letter.sides, letter.length), ((640, 360), 61));
+    assert!(letter.cover == bytes(20) && letter.size == sent.len() as u64);
+
+    // На сервер — спершу обкладинка, і забуте ним вивантажується разом із нею.
+    let mut out = out(2, 1, Some(900), sent.len());
+    out.load.as_mut().unwrap().cover = letter.cover;
+    bench.files.send(&out, None);
+    let whole = [bytes(20), sent].concat();
+    for _ in 0..2 {
+        bench.uploaded.clear();
+        bench.files.turn(true);
+        while let Some(what) = bench.files.next() {
+            if matches!(what, Do::Net(Piece::Put { part: 0, .. })) && bench.uploaded.len() == 20 {
+                bench.uploaded.clear();
+                assert!(bench.files.waiting[&2].thumb.is_some());
+            }
+            bench.perform(what);
+            bench.files.turn(true);
+        }
+        assert_eq!(bench.log.pop().unwrap(), "uploaded 2 3 false");
+        assert!(whole.ends_with(&bench.uploaded) && bench.uploaded.len() == whole.len() - 20);
+        bench.files.again(2);
+        assert!(bench.files.waiting[&2].thumb.is_none());
+    }
+}
+
+#[test]
+fn a_video_that_cannot_be_built_is_a_file() {
+    let mut bench = Bench {
+        source: film_file(),
+        ..Bench::default()
+    };
+    assert_eq!(bench.pick_film(None), ["picked 0/1 вибране false"]);
+    assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
+    assert!(bench.letters.pop().unwrap().content == Content::File);
+    assert!(bench.media[&900] == bench.source);
+    // Обкладинка тут, але людина просила саме файл.
+    bench.pick_film(Some(shot()));
+    assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
+    assert!(bench.letters.pop().unwrap().content == Content::File);
+    // Обкладинка завелика: зламаний UI.
+    bench.pick_film(Some(shot()));
+    let large = [bytes(PART), bytes(9)].concat();
+    give(&mut bench, 0, &large);
+    let log = bench.ask(send(None));
+    assert_eq!(log, ["close", "moved 0 Some(Unreadable)"]);
+    // Передумали, доки вона робиться: запізніла вже нічия, а надіслати нема чого.
+    assert_eq!(pick(&mut bench, 1), ["cover 0"]);
+    assert_eq!(
+        bench.ask(send(None)),
+        ["no cover", "close", "moved 0 Some(Busy)"]
+    );
+    assert_eq!(pick(&mut bench, 1), ["cover 0"]);
+    let late = bench.cover.unwrap();
+    assert_eq!(bench.ask(FileAsk::Unpick), ["no cover", "close"]);
+    bench.files.covered(late, Some(shot()));
+    assert!(bench.run().is_empty());
+    // Файл зник, доки програвач його читав.
+    assert_eq!(pick(&mut bench, 1), ["cover 0"]);
+    bench.files.read(1, Tape::Outside(0), 0, PART);
+    let number = bench.files.last;
+    assert!(matches!(bench.files.next(), Some(Do::Outside(..))));
+    bench
+        .files
+        .outcome(number, Outcome::Failed(Trouble::Changed));
+    assert_eq!(bench.run(), ["no cover", "close", "not picked Changed"]);
+}
+
+#[test]
+fn a_one_time_video_stays_in_memory() {
+    let mut bench = Bench {
+        source: film_file(),
+        ..Bench::default()
+    };
+    bench.pick_film(Some(shot()));
+    give(&mut bench, 0, &bytes(20));
+    let once = send(Some(OnceFor::Ten));
+    assert_eq!(bench.ask(once), ["moved 0 None", "close"]);
+    assert!(bench.media.is_empty() && bench.drafts.is_empty());
+    assert!(bench.once.pop() == Some(film_sent(&bench.source)));
+    let letter = bench.letters.pop().unwrap();
+    assert!(letter.content == Content::OneTime && letter.cover.is_empty());
+    assert_eq!((letter.seconds, letter.length), (10, 61));
+    // Довше за те, що вміщає пам'ять, одноразовим не буває.
+    let mut long = shot();
+    long.film.feed.ranges = vec![0..10, 20..1 << 30];
+    bench.pick_film(Some(long));
+    give(&mut bench, 0, &bytes(20));
+    assert_eq!(bench.ask(once), ["close", "moved 0 Some(TooLarge)"]);
 }
 
 /// Фото від UI зіпсоване: надіслати замість нього файл не можна — у ньому могли лишитись
