@@ -606,6 +606,12 @@ fn whatever_was_typed_gets_its_answer() {
     sync.add(Work::Duty(postponed()));
     sync.add(Work::Duty(DutyWork::Bots));
     assert!(sync.posted() == [Work::Duty(postponed())]);
+    // Так само — якщо робота розминулась із перезапуском.
+    let mut sync = settled(known());
+    let old = sync.epoch().wrapping_add(1);
+    sync.take(old, Work::Duty(DutyWork::Bots));
+    sync.take(old, Work::Duty(postponed()));
+    assert!(sync.posted().len() == 1 && sync.works.len() == 1);
 }
 
 #[test]

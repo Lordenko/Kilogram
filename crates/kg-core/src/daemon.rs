@@ -44,7 +44,9 @@ use crate::dialog::{Choice, Dialog, Want};
 use crate::files::{DIALOG_REST, Do, Wish, trouble};
 use crate::guard::min_chars;
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
-use crate::net::{Act, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
+use crate::net::{
+    Act, Batch, DutyTold, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work,
+};
 use crate::outside::{Errand, Outcome, Outside};
 use crate::pace::Pace;
 use crate::place::Place;
@@ -1087,8 +1089,12 @@ impl Daemon {
                 Work::Delete { chat, .. } => Some((*chat, 0)),
                 _ => None,
             };
+            let posting = work.posting();
             if !self.net.work(self.me.seat, epoch, work) {
                 lost = true;
+                if let Some(number) = posting {
+                    self.refuse_post(number)?;
+                }
                 if let Some((chat, edit)) = asked {
                     self.refuse_chat(chat, edit)?;
                 }
@@ -1119,6 +1125,12 @@ impl Daemon {
             wait: 0,
             edit,
         })
+    }
+
+    /// Нове відкладене чи опитування далі ядра не пішло.
+    fn refuse_post(&mut self, number: u32) -> Result<(), Fatal> {
+        let why = Some(ChatRefusal::TooMany);
+        self.tell(&ToUi::Duty(DutyNews::Posted(Posted { number, why })))
     }
 
     /// Дає сховищу наступне: одне прохання UI на всіх і по одному пакету змін на акаунт.
@@ -1320,8 +1332,7 @@ impl Daemon {
             return Ok(());
         }
         if let Some(number) = ask.posting() {
-            let why = Some(ChatRefusal::TooMany);
-            self.tell(&ToUi::Duty(DutyNews::Posted(Posted { number, why })))?;
+            self.refuse_post(number)?;
         }
         let edit = ask.edit();
         ask.chat()
@@ -1531,7 +1542,17 @@ impl Daemon {
                 }
                 self.keeper.send(Task::Told(self.me.seat, told))
             }
-            News::Told { .. } => Ok(()),
+            // Синхронізація вже інша, але відповідь на набране — та сама: іншої UI не дочекається.
+            News::Told { told, .. } => {
+                for told in told {
+                    if let Told::Duty(told) = told
+                        && let DutyTold::Posted { number, why } = *told
+                    {
+                        self.tell(&ToUi::Duty(DutyNews::Posted(Posted { number, why })))?;
+                    }
+                }
+                Ok(())
+            }
             News::Devices(devices) => self.devices(devices),
             News::DeviceRefused { why, wait } => self.devices_refused(why, wait),
             News::TwoFactor { missing } => self.two_factor(missing),

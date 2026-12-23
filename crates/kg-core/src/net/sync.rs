@@ -285,6 +285,14 @@ impl Work {
 }
 
 impl Work {
+    /// Під яким номером UI чекає, чи взяв це сервер: набране ще ніде не записано.
+    pub(crate) fn posting(&self) -> Option<u32> {
+        match self {
+            Self::Duty(work) => work.posting(),
+            _ => None,
+        }
+    }
+
     /// Чи чекає, скільки б не було зв'язку: про решту людина дізнається одразу.
     const fn lasts(&self) -> bool {
         match self {
@@ -480,8 +488,7 @@ impl Sync {
     /// відкладене й опитування (`AUDIT.md` C138). Сервер упізнає повтор за їхнім числом.
     pub(super) fn posted(&self) -> Vec<Work> {
         let works = self.works.iter().map(|q| &q.work);
-        let posted =
-            works.filter(|work| matches!(work, Work::Duty(work) if work.posting().is_some()));
+        let posted = works.filter(|work| work.posting().is_some());
         posted.cloned().collect()
     }
 
@@ -522,7 +529,8 @@ impl Sync {
     /// Робота, призначена синхронізації `epoch`. Чужа — від попередньої: усе, що мусить пережити
     /// перезапуск, нова вже має зі знімка бази.
     pub(super) fn take(&mut self, epoch: u32, work: Work) {
-        if epoch == self.epoch {
+        // Набраного в базі немає: робота, що розминулась із перезапуском, іде й у нову.
+        if epoch == self.epoch || work.posting().is_some() {
             self.add(work);
         }
     }
