@@ -102,6 +102,16 @@ List<Mark> marksAfterEdit(String was, String now, List<Mark> marks) {
   ];
 }
 
+/// Чи те саме оформлення тих самих місць.
+bool sameMarks(List<Mark> a, List<Mark> b) =>
+    a.length == b.length &&
+    a.indexed.every(((int, Mark) one) {
+      final Mark other = b[one.$1];
+      return one.$2.kind == other.kind &&
+          one.$2.start == other.start &&
+          one.$2.len == other.len;
+    });
+
 /// Позначка після заміни [from]–[to]; `null` — від неї нічого не лишилось.
 Mark? _moved(Mark mark, int from, int to, int shift) {
   // Картинка замінює саме свій символ: з іншим текстом вона вже нічого не означає.

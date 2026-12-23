@@ -7,6 +7,9 @@ import 'package:flutter/foundation.dart';
 import 'chats.dart';
 import 'duty.dart';
 
+/// Символів у назві папки: довшої сервер не бере.
+const int folderTitleMax = 12;
+
 /// Команди розмов. Відмову ядро каже подією `ChatRefused`; про папки — з чатом 0.
 abstract interface class TalkClient {
   /// Яке вікно списку тем групи видно; рядків 0 — уже не видно. Відповідь — [TopicsChanged], і

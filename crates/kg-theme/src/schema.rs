@@ -3,9 +3,10 @@
 
 use std::fmt::Write as _;
 
+use crate::BUILT_IN;
 use crate::words::{
-    self, COMMON, COMPONENTS, Children, FONTS, ICONS, Kind, PAINTS, Prop, SCREENS, Screen, TEXTS,
-    WEIGHTS, WIDGETS,
+    self, COMMON, COMPONENTS, Children, FONTS, Kind, PAINTS, Prop, SCREENS, Screen, TEXTS, WEIGHTS,
+    WIDGETS,
 };
 
 /// Схема формату. Довільних рядків у таблицях немає: лише латиниця без лапок, це доводить тест.
@@ -61,7 +62,7 @@ pub fn schema() -> String {
          \"additionalProperties\":false,\"required\":[\"kilogram_design\",\"name\"],\
          \"properties\":{{\"kilogram_design\":{{\"const\":1}},\
          \"name\":{{\"type\":\"string\",\"minLength\":1,\"maxLength\":64}},\
-         \"base\":{{\"enum\":[\"standard\"],\"default\":\"standard\"}},\
+         \"base\":{{\"enum\":[{bases}],\"default\":\"standard\"}},\
          \"tokens\":{{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{{\
          \"light\":{{\"$ref\":\"#/$defs/colors\"}},\"dark\":{{\"$ref\":\"#/$defs/colors\"}},\
          \"font\":{{\"enum\":[{fonts}]}},\
@@ -77,6 +78,7 @@ pub fn schema() -> String {
          \"pattern\":\"^#([0-9a-fA-F]{{6}}|[0-9a-fA-F]{{8}})$\"}},{{\"enum\":[{slots}]}}]}},\
          \"colors\":{{\"type\":\"object\",\"additionalProperties\":false,\
          \"properties\":{{{colors}}}}},{widgets}}}}}",
+        bases = list(BUILT_IN.iter().map(|(name, _)| *name)),
         fonts = list(FONTS.iter().map(|(key, _)| *key)),
         slots = list(words::slot_keys()),
     )
@@ -155,7 +157,7 @@ fn props<'a>(all: impl Iterator<Item = &'a Prop>, screen: Option<&Screen>) -> St
             Kind::Choice(names) => named(names.to_vec()),
             Kind::Paint => named(PAINTS.iter().map(|paint| paint.key).collect()),
             Kind::Text => named(TEXTS.iter().map(|role| role.key).collect()),
-            Kind::Icon => named(ICONS.iter().map(|icon| icon.key).collect()),
+            Kind::Icon => named(words::free_icons().collect()),
             Kind::Image => "\"type\":\"string\"".to_owned(),
             Kind::Field => named(screen.map_or(Vec::new(), |screen| {
                 screen.fields.iter().map(|field| field.key).collect()

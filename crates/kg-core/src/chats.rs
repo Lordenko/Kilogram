@@ -25,7 +25,9 @@ use self::duty::Duties;
 use self::search::Seeking;
 use self::talk::{Watching, place, room_of};
 use crate::files::{Envelope, Letter};
-use crate::net::{LAYER, Page, Remote, SecretWork, Side, Told, Work, channel_number, line};
+use crate::net::{
+    LAYER, Page, Remote, SecretWork, Side, TalkWork, Told, Work, channel_number, line,
+};
 use crate::secret::{self, Outcome, Whisper, Wish, is_secret};
 
 mod duty;
@@ -1187,16 +1189,19 @@ impl Book {
                 })
             })
             .collect();
-        let Some((touched, queued)) = db.enqueue(all, now)? else {
+        let Some(queued) = db.enqueue(all, now)? else {
             return Ok(Answer::refuse(chat, ChatRefusal::TooMany));
         };
-        let mut answer = self.show(db, touched, now)?;
-        for (mut out, caption) in queued.into_iter().zip(captions) {
+        let mut answer = self.show(db, queued.touched, now)?;
+        for (mut out, caption) in queued.all.into_iter().zip(captions) {
             if let Some(caption) = caption {
                 (out.text, out.marks) = caption;
             }
             answer.works.push(Work::Send(out));
         }
+        // Після самого повідомлення: воно забирає з черги чернетки, давніші за себе.
+        let empty = queued.draft.map(TalkWork::Draft);
+        answer.works.extend(empty.map(Work::Talk));
         Ok(answer)
     }
 
@@ -1532,7 +1537,10 @@ fn row(row: &chats::ChatRow, now: i32) -> ChatRow {
         archived: header.archived,
         forum: header.flags & peer_flags::FORUM != 0,
         muted: header.muted > now,
-        draft: line(&row.draft),
+        draft: row
+            .draft
+            .as_ref()
+            .map_or_else(String::new, talk::draft_line),
     };
     if let Some(last) = &row.last {
         if kind(header) == ChatKind::Group && !last.out {

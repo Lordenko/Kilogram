@@ -6,13 +6,14 @@
 use std::io::Write as _;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: kg-design check <file> | schema | dart";
+const USAGE: &str = "usage: kg-design check <file> | kit | schema | dart";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (text, code) = match args.as_slice() {
         ["check", path] => check(path),
+        ["kit"] => (kg_theme::kit(), ExitCode::SUCCESS),
         ["schema"] => (kg_theme::schema(), ExitCode::SUCCESS),
         ["dart"] => match kg_theme::standard() {
             Some(standard) => (kg_theme::dart(&standard), ExitCode::SUCCESS),
@@ -24,7 +25,7 @@ fn main() -> ExitCode {
         _ => (USAGE.to_owned(), ExitCode::from(2)),
     };
     // Закритий канал (`| head`) — не помилка дизайну.
-    let _ = writeln!(std::io::stdout(), "{text}");
+    let _ = writeln!(std::io::stdout(), "{}", text.trim_end());
     code
 }
 

@@ -503,7 +503,8 @@ fn space_is_taken_from_files_opened_long_ago() {
     let keys = KeyringBody::parse(&mut keys).unwrap();
     let waiting = upload(&db, b"waiting", &arena).unwrap();
     let out = outgoing(1, waiting, 7);
-    let (_, queued) = db.chats(1, None).enqueue(vec![out], 5).unwrap().unwrap();
+    let crate::chats::Waiting { all: queued, .. } =
+        db.chats(1, None).enqueue(vec![out], 5).unwrap().unwrap();
     assert!(queued[0].num > 0 && db.chats(1, None).snapshot().unwrap().outbox == queued);
     let third = s.free_blocks() as usize / 3 * 4096;
     keep(&db, 50, third, 1, &arena);

@@ -599,8 +599,6 @@ impl Sync {
                 for queued in group {
                     self.worked(queued, Err(error.clone()));
                 }
-                // Людині — одна відмова, а не сто.
-                self.told.dedup();
                 return;
             }
         };
@@ -621,7 +619,6 @@ impl Sync {
                 self.fail(&queued.work, ChatRefusal::Gone);
             }
         }
-        self.told.dedup();
     }
 
     pub(super) fn talk_request(&self, work: &TalkWork) -> Option<Vec<u8>> {

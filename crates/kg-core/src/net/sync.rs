@@ -896,7 +896,7 @@ impl Sync {
 
     /// Увесь альбом одним запитом: сервер бере всі його частини або жодної.
     fn multi(&self, album: &[&Queued]) -> Option<Vec<u8>> {
-        let (mut peer, mut reply, mut clear_draft) = (None, None, false);
+        let (mut peer, mut reply) = (None, None);
         let mut multi_media = Vec::with_capacity(album.len());
         for queued in album {
             let Work::Send(out) = &queued.work else {
@@ -911,14 +911,13 @@ impl Sync {
                 message: out.text.clone(),
                 entities: marks::said(&out.text, &out.marks, |user| self.user(user)),
             };
-            // Підпис набрано в полі вводу: інакше сервер вернув би його чернеткою (AUDIT.md S124).
-            clear_draft |= out.is_typed();
             multi_media.push(single.into());
         }
         let request = functions::messages::SendMultiMedia {
             silent: false,
             background: false,
-            clear_draft,
+            // Файли йшли довго, і тепер там може стояти вже нова: стару стерто окремо.
+            clear_draft: false,
             noforwards: false,
             update_stickersets_order: false,
             invert_media: false,
@@ -950,8 +949,8 @@ impl Sync {
             }) => functions::messages::SendMedia {
                 silent: false,
                 background: false,
-                // Підпис набирають у тому ж полі, що й текст.
-                clear_draft: !text.is_empty(),
+                // Файл ішов довго, і тепер там може стояти вже нова: стару стерто окремо.
+                clear_draft: false,
                 noforwards: false,
                 update_stickersets_order: false,
                 invert_media: false,
@@ -1701,7 +1700,21 @@ impl Sync {
                 return;
             }
             Work::Secret(SecretWork::Request { chat, .. }) => (*chat, 0),
-            Work::Send(out) => (out.chat, 0),
+            Work::Send(out) => {
+                // «Зберегти» роблять, не виходячи з чату: про невдачу мусить почути й він.
+                if let Some(forward) = out.forward.as_ref().filter(|_| out.chat == self.me) {
+                    let heard = Told::Refused {
+                        chat: forward.chat,
+                        why,
+                        wait,
+                        edit: 0,
+                    };
+                    if !self.told.contains(&heard) {
+                        self.told.push(heard);
+                    }
+                }
+                (out.chat, 0)
+            }
             Work::Edit { chat, id, .. } => (*chat, (*id).into()),
             Work::Delete { chat, .. } => (*chat, 0),
             Work::Talk(work) => {
@@ -1721,12 +1734,17 @@ impl Sync {
             // Цього людина не просила прямо, тож і не чекає.
             _ => return,
         };
-        self.told.push(Told::Refused {
+        let refused = Told::Refused {
             chat,
             why,
             wait,
             edit,
-        });
+        };
+        // Пересилають і сто за раз, а відмова людині — одна.
+        let forwarded = matches!(work, Work::Send(out) if out.forward.is_some());
+        if !forwarded || !self.told.contains(&refused) {
+            self.told.push(refused);
+        }
     }
 
     /// Повідомлення відповіді й чи більше немає; людей і чати з неї вже записано. `None` — сервер

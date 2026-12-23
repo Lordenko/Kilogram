@@ -12,7 +12,7 @@ use kg_ipc::{
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
 use crate::pictures::Pictures;
-use crate::{calls, chats, duty, moving, play, screens, talk};
+use crate::{calls, chats, designs, duty, moving, play, screens, talk};
 
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
@@ -65,6 +65,7 @@ fn forward(core: UnixStream, sink: &StreamSink<FromCore>) {
     let mut core = GivenReader::new(core);
     let mut receiver = Receiver::new(Heap(ToUi::limit));
     let pictures = Pictures::start(sink);
+    designs::start(sink);
     let stickers = sink.clone();
     moving::start(move |news| {
         let mut event = EMPTY;
@@ -146,6 +147,9 @@ pub(crate) const EMPTY: FromCore = FromCore {
     record: None,
     theme: None,
     system_dark: None,
+    design: None,
+    design_checked: None,
+    design_not_picked: None,
     note: None,
 };
 
@@ -249,6 +253,7 @@ fn show(message: ToUi) -> FromCore {
         ToUi::Look(news) => match news {
             LookNews::Theme(theme) => event.theme = Some(theme_choice(theme)),
             LookNews::SystemDark(dark) => event.system_dark = Some(dark),
+            news => designs::hear(news, &mut event),
         },
         #[cfg(feature = "dev")]
         ToUi::Note(text) => event.note = Some(text),

@@ -124,6 +124,7 @@ pub fn run(base: &Path) {
     receiving(&mut world, &mut session);
     saving(&mut world, &mut session);
     not_picking(&mut world, &bus, &mut session);
+    designs(&world, &mut session);
     let mut session = leaving(&world, &core, session);
     sending(&mut world, &mut session);
     let mut session = albums(&mut world, &core, session);
@@ -355,6 +356,46 @@ fn not_picking(world: &mut World, bus: &SessionBus, session: &mut Stub) {
     world.portal = FakePortal::start(&bus.socket, Script::Predicted);
 }
 
+/// Файл дизайну читає ядро, а проба без відповіді людини закінчується сама.
+fn designs(world: &World, session: &mut Stub) {
+    let small = world.write("design.json", &content(9, 1000 * 1024));
+    let large = world.write("large.json", &content(9, 1000 * 1024 + 1));
+    for (path, line) in [(&small, "picked 1024000"), (&large, "not picked TooLarge")] {
+        rest();
+        session.say("design");
+        world.choose("OpenFile", path);
+        assert_eq!(session.wait_for(&["picked ", "not picked "], LIMIT), line);
+    }
+    // Без паузи зламаний UI засипав би екран діалогами.
+    session.say("design");
+    assert_eq!(session.wait_for(&["not picked "], LIMIT), "not picked Busy");
+    // Діалог на екрані один: файл для чату заступає дизайн, а не навпаки.
+    rest();
+    session.say("design");
+    world.portal.call();
+    session.say("design");
+    assert_eq!(session.wait_for(&["not picked "], LIMIT), "not picked Busy");
+    session.say("pick");
+    assert_eq!(
+        session.wait_for(&["not picked "], LIMIT),
+        "not picked Cancelled"
+    );
+    while world.portal.call().member() != Some("OpenFile") {}
+    session.say("unpick");
+
+    session.say("try new");
+    let begin = Instant::now();
+    assert_eq!(session.expect("design"), "Trial new");
+    assert_eq!(session.wait_for(&["design "], LIMIT), "design Kept ");
+    let took = begin.elapsed();
+    assert!((14..17).contains(&took.as_secs()), "{took:?}");
+}
+
+/// Довше за паузу між діалогами.
+fn rest() {
+    std::thread::sleep(Duration::from_millis(600));
+}
+
 /// Наш діалог забрав фокус — це не «людина пішла». Але рух миші над вікном без фокуса не каже, що
 /// вона повернулась: нового `blurred` після цього вже не буде (`AUDIT.md` S71).
 fn leaving(world: &World, core: &Core, mut session: Stub) -> Stub {
@@ -503,4 +544,14 @@ fn locking(world: &mut World, core: &Core, mut session: Stub) {
         lost |= id == once && delivery == "Failed";
     }
     show(&mut session, id, &bytes);
+
+    // Акаунт вийшов, а профіль відкрито: екран дизайну мусить почути, що файла не буде.
+    rest();
+    session.wait_online();
+    session.say("design");
+    world.portal.call();
+    session.say("log-out");
+    let line = session.wait_for(&["picked ", "not picked "], LIMIT);
+    assert_eq!(line, "not picked Cancelled");
+    session.wait_for(&["login phone"], LIMIT);
 }

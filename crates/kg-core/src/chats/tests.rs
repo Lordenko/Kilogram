@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kg_crypto::{GROUPS_PER_GIB, KEYRING_BODY_LEN, KeyringBody, Lane, OsEntropy, container_len};
 use kg_secmem::Arena;
-use kg_store::chats::{Dialog, Extra, Message as Row, Peer, SyncState};
+use kg_store::chats::{Dialog, Draft, Extra, Message as Row, Peer, SyncState};
 use kg_store::{Container, Database, Device, DeviceError, Ring, Session};
 
 use super::*;
@@ -1224,11 +1224,26 @@ fn a_one_time_photo_goes_only_to_a_person_and_is_never_shown() {
     let mut base = base();
     base.filled(PERSON, 1..11, 10);
     base.ask(open(PERSON, 0));
+    // Набране раніше вже могло стати чернеткою: підписом до одноразового воно її стирає (S124).
+    let chats = &mut base.db.chats(1, base.ring.as_ref());
+    let typed = Draft {
+        room: PERSON.into(),
+        reply: 0,
+        text: "підпис".into(),
+        marks: Vec::new(),
+        date: 5,
+    };
+    chats.set_draft(&typed).unwrap();
+    assert_eq!(chats.snapshot().unwrap().drafts.len(), 1);
     let answer = base.ask(post(PERSON, Content::OneTime, "підпис"));
-    let [Work::Send(out)] = answer.works.as_slice() else {
+    let chats = base.db.chats(1, base.ring.as_ref());
+    assert!(chats.draft(PERSON.into()).unwrap().is_none());
+    let untold = chats.snapshot().unwrap().drafts;
+    let [Work::Send(out), Work::Talk(TalkWork::Draft(empty))] = answer.works.as_slice() else {
         panic!("not sent");
     };
     let load = out.load.as_ref().unwrap();
+    assert!(empty.text.is_empty() && untold == [empty.clone()]);
     assert!(load.media.is_none() && load.seconds == 10);
     assert!(answer.once == Some((out.random, vec![1, 2, 3])));
     assert!(messages(&answer)[0].media.is_none());

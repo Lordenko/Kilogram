@@ -348,8 +348,8 @@ fn a_draft_waits_for_the_server_and_outlives_its_old_word() {
         assert!(chats.snapshot().unwrap().drafts.is_empty());
         let (_, rows) = chats.list(Shelf::All, 0, 5, 0).unwrap();
         assert_eq!(
-            (rows[0].draft.as_str(), rows[0].last.is_some()),
-            ("друга", true)
+            rows[0].draft.as_ref().map(|draft| draft.text.as_str()),
+            Some("друга")
         );
         // Набране на іншому пристрої заступає наше, про яке він уже знав.
         let touched = apply(chats, &[Change::Draft(draft(here, "інша", 7000))]);
@@ -384,7 +384,7 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
             .set_draft(&draft(room(0), "у загальну", 5000))
             .unwrap();
         chats.set_draft(&draft(room(10), "у тему", 5000)).unwrap();
-        let (_, sent) = chats.enqueue(vec![out(FORUM, 1)], 6000).unwrap().unwrap();
+        let Waiting { all: sent, .. } = chats.enqueue(vec![out(FORUM, 1)], 6000).unwrap().unwrap();
         // Без теми — в «General», і чернетка пішла саме звідти.
         assert_eq!((sent[0].topic, sent[0].num), (1, 1));
         assert_eq!(typed(chats, room(1)), "");
@@ -392,13 +392,13 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
         assert_eq!(chats.outbox(room(1)).unwrap().len(), 1);
         assert!(chats.outbox(room(10)).unwrap().is_empty());
         // Файл без підпису йде повз поле вводу, а підпис набрано саме в ньому.
-        let file = |random, text: &str| Outgoing {
+        let file = |random, text: &str, media: Option<i64>| Outgoing {
             topic: 10,
             text: text.into(),
             load: Some(Load {
                 content: 1,
                 name: String::new(),
-                media: None,
+                media: media.map(MediaId::from_raw),
                 size: 0,
                 sides: (1, 1),
                 seconds: 0,
@@ -407,12 +407,23 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
             }),
             ..out(FORUM, random)
         };
-        for (random, text, left) in [(7, "", "у тему"), (8, "підпис", "")] {
-            chats
-                .enqueue(vec![file(random, text)], 6000)
-                .unwrap()
-                .unwrap();
+        // Підпису одноразового тут уже не видно (`media` немає), та чернеткою він не лишається.
+        let sent = [
+            (7, "", Some(1), "у тему"),
+            (8, "підпис", Some(1), ""),
+            (9, "", None, ""),
+        ];
+        for (random, text, media, left) in sent {
+            if left.is_empty() {
+                chats.set_draft(&draft(room(10), "у тему", 5500)).unwrap();
+            }
+            let queued = chats.enqueue(vec![file(random, text, media)], 6000);
+            let empty = queued.unwrap().unwrap().draft;
             assert_eq!(typed(chats, room(10)), left);
+            // Файл іде довго: про порожню чернетку сервер дізнається окремо, навіть після входу.
+            let told: Vec<_> = chats.snapshot().unwrap().drafts;
+            assert_eq!(empty.is_some(), left.is_empty());
+            assert!(empty.is_none_or(|empty| empty.text.is_empty() && told.contains(&empty)));
         }
         chats.set_draft(&draft(room(10), "знову", 7000)).unwrap();
         apply(chats, &[Change::Sent { random: 1, id: 101 }]);

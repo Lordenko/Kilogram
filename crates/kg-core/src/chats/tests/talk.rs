@@ -748,6 +748,28 @@ fn a_spoiler_is_never_quoted() {
     );
 }
 
+#[test]
+fn a_draft_in_the_list_hides_what_a_spoiler_hides() {
+    let mut base = base();
+    base.filled(PERSON, 1..3, 2);
+    let text = "вбивця — Джон";
+    let (marks, _) = pack(text, vec![Mark::plain(MarkKind::Spoiler, 9, 4)]);
+    let typed = TalkAsk::Draft {
+        chat: PERSON,
+        topic: 0,
+        reply: 0,
+        marks: &marks,
+        text,
+    };
+    talk(&mut base, typed);
+    let (view, first, count) = (ChatView::All, 0, 9);
+    let answer = base.ask(Ask::List { view, first, count });
+    let ToUi::Chats(list) = &answer.tell[0] else {
+        panic!();
+    };
+    assert_eq!(list.rows[0].draft, "вбивця — ▒▒▒▒");
+}
+
 fn seek(base: &mut Base, chat: i64, query: &str) -> Answer {
     let filter = kg_ipc::SearchFilter::All;
     let ask = kg_ipc::SearchAsk::Start {
@@ -792,6 +814,7 @@ fn own_chats_are_found_at_once_and_the_rest_later() {
     hit.text = "текст із словом «чат» посередині".into();
     let mut found_there = net::Found {
         number: 5,
+        more: true,
         total: Some(1),
         peers: vec![stranger],
         chats: vec![(PERSON, "own".into(), true), (far, "far".into(), false)],
@@ -810,6 +833,13 @@ fn own_chats_are_found_at_once_and_the_rest_later() {
     let message = &list.messages[0];
     assert_eq!((message.chat, message.id), (far, 9));
     assert!(message.author.is_empty() && message.title == format!("Чат {far}"));
+    // Ще один контакт приходить по сторінці: про наступну він забути не дає.
+    base.apply(vec![peer(
+        friend + 1,
+        ChatKind::Person,
+        peer_flags::CONTACT,
+    )]);
+    assert!(found(&base.told(vec![Told::Contacts])).more);
     found_there.number = 4;
     assert!(
         base.told(vec![Told::Found(Box::new(found_there))])

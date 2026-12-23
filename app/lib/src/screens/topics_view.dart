@@ -10,6 +10,7 @@ import '../design/parts/menu_entry.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/row_list.dart';
 import '../widgets/row_menu.dart';
+import '../widgets/screen_body.dart';
 import 'ask_panel.dart';
 import 'chat_row_tile.dart';
 import 'chat_texts.dart';
@@ -37,7 +38,7 @@ class _TopicsViewState extends State<TopicsView> {
   final GlobalKey<RowListState> _list = GlobalKey<RowListState>();
 
   /// Тема, якій дають назву; без самої теми — нова.
-  ({Topic? topic})? _naming;
+  ({Topic? topic, String title})? _naming;
 
   /// Назва не влізла.
   bool _tooLong = false;
@@ -48,14 +49,29 @@ class _TopicsViewState extends State<TopicsView> {
   @override
   void initState() {
     super.initState();
+    _topics.addListener(_onTopics);
     // Не `autofocus`: список чатів під темами фокуса сам не віддав би.
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _list.currentState?.takeFocus(),
     );
   }
 
+  @override
+  void dispose() {
+    _topics.removeListener(_onTopics);
+    super.dispose();
+  }
+
+  /// Назву, якої сервер не взяв, вертаємо в поле.
+  void _onTopics() {
+    if (_topics.unnamed case final ({Topic? topic, String title}) named
+        when _naming == null) {
+      setState(() => _naming = named);
+    }
+  }
+
   void _name(Topic? topic) => setState(() {
-    _naming = (topic: topic);
+    _naming = (topic: topic, title: topic?.title ?? '');
     _tooLong = false;
     _deleting = null;
   });
@@ -159,18 +175,32 @@ class _TopicsViewState extends State<TopicsView> {
               ),
           ],
         ),
-        if (list.loading) const LinearProgressIndicator(minHeight: 2),
-        if (_naming case (:final Topic? topic))
+        if (_topics.isLoading) const LinearProgressIndicator(minHeight: 2),
+        if (_topics.trouble case final ChatRefusal trouble)
+          Row(
+            children: <Widget>[
+              Expanded(child: ErrorNote(refusalText(l10n, trouble))),
+              IconAction(
+                icon: AppIcon.close,
+                tip: l10n.actionClose,
+                onPressed: _topics.forgetTrouble,
+              ),
+            ],
+          ),
+        if (_naming case (:final Topic? topic, :final String title))
           Padding(
             padding: const EdgeInsets.all(8),
             child: NamePanel(
               key: ValueKey<int>(topic?.topic ?? 0),
               label: l10n.talkTopicName,
               action: topic == null ? l10n.talkTopicCreate : l10n.composerSave,
-              text: topic?.title ?? '',
+              text: title,
               tooLong: _tooLong,
               onDone: _named,
-              onCancel: () => setState(() => _naming = null),
+              onCancel: () {
+                setState(() => _naming = null);
+                _topics.forgetTrouble();
+              },
             ),
           ),
         if (_deleting case final Topic topic)
@@ -195,7 +225,7 @@ class _TopicsViewState extends State<TopicsView> {
               if (list.total == 0)
                 Center(
                   child: Text(
-                    list.loading ? l10n.chatLoading : l10n.talkNoTopics,
+                    _topics.isLoading ? l10n.chatLoading : l10n.talkNoTopics,
                     style: look.text(TextRole.body, ColorRole.windowSubFg),
                   ),
                 ),

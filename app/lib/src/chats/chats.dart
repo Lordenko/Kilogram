@@ -37,6 +37,12 @@ class Chats extends ChangeNotifier {
   /// Склад папки, про яку питали востаннє.
   FolderBody? folder;
 
+  /// Вона — лише на цьому пристрої.
+  bool folderLocal = false;
+
+  /// Папка, якої ядро ще не прийняло, і чи вона місцева.
+  (FolderBody, bool)? _saved;
+
   /// Чат, який чекає на склад папки: додати його чи прибрати.
   ({int chat, String title, int folder, bool add})? _moves;
 
@@ -98,6 +104,12 @@ class Chats extends ChangeNotifier {
             // Чат 0 — папки (`TalkClient`).
             _moves = null;
             folderTrouble = event.reason;
+            if (_saved case (final FolderBody body, final bool local)) {
+              // Складене людиною цінніше за те, що сервер його не взяв.
+              _saved = null;
+              folder = body;
+              folderLocal = local;
+            }
             notifyListeners();
           // Відкритий чат скаже це сам.
           case ChatRefused()
@@ -105,6 +117,9 @@ class Chats extends ChangeNotifier {
             _acted = 0;
             rowTrouble = event.reason;
             notifyListeners();
+          case ChatRefused() when event.chat == topics?.chat:
+            // Чий це чат, відкрита його тема скаже й сама.
+            topics?.refused(event.reason, tells: event.chat != open?.chat);
           default:
         }
         open?.apply(event);
@@ -139,6 +154,11 @@ class Chats extends ChangeNotifier {
         topics?.apply(news);
       case FoldersChanged():
         folders = news;
+        if (_saved case (final FolderBody body, _)
+            when body.id == 0 &&
+                news.folders.any((Folder f) => f.title == body.title)) {
+          _saved = null;
+        }
         final bool gone =
             place.kind == ChatPlaceKind.folder &&
                 !news.folders.any((Folder f) => f.id == place.folder) ||
@@ -349,10 +369,12 @@ class Chats extends ChangeNotifier {
 
   bool _disposed = false;
 
-  /// Почати змінювати папку; 0 — нову.
-  void editFolder(int id) {
+  /// Почати змінювати папку; 0 — нову, і [local] — лише на цьому пристрої.
+  void editFolder(int id, {bool local = false}) {
     folderTrouble = null;
     folder = null;
+    folderLocal = local || id < 0;
+    _saved = null;
     if (id == 0) {
       folder = const FolderBody();
     } else {
@@ -374,15 +396,24 @@ class Chats extends ChangeNotifier {
   /// `false` — назва задовга чи чатів забагато.
   bool saveFolder(FolderBody folder, {bool local = false}) {
     folderTrouble = null;
-    return _core.talk.saveFolder(folder, local: local);
+    final bool taken = _core.talk.saveFolder(folder, local: local);
+    _saved = taken ? (folder, local) : null;
+    return taken;
   }
 
-  void deleteFolder(int id) => _core.talk.deleteFolder(id);
+  void deleteFolder(int id) {
+    _saved = null;
+    _core.talk.deleteFolder(id);
+  }
 
-  void orderFolders(List<int> ids) => _core.talk.orderFolders(ids);
+  void orderFolders(List<int> ids) {
+    _saved = null;
+    _core.talk.orderFolders(ids);
+  }
 
   /// Додати чат у папку чи прибрати з неї: склад папки каже ядро.
   void moveToFolder(ChatRow row, int folder, {required bool add}) {
+    _saved = null;
     _moves = (chat: row.chat, title: row.title, folder: folder, add: add);
     folderTrouble = null;
     _core.talk.showFolder(folder);
@@ -392,10 +423,16 @@ class Chats extends ChangeNotifier {
     final ({int chat, String title, int folder, bool add})? moves = _moves;
     if (moves == null || moves.folder != body.id) {
       folder = body;
+      folderLocal = body.id < 0;
       notifyListeners();
       return;
     }
     _moves = null;
+    if (moves.add &&
+        body.chats.any((FolderChat c) => c.chat == moves.chat && c.how >= 0)) {
+      // Уже там, і може бути закріпленим: записаний наново, він втратив би місце.
+      return;
+    }
     _core.talk.saveFolder(
       FolderBody(
         id: body.id,
@@ -602,42 +639,44 @@ class OpenChat extends ChangeNotifier {
     }
   }
 
-  /// Набране змінилось: [text] з відповіддю на [reply]. Одразу не кажемо — людина ще пише.
-  void keepDraft(Marked text, {int reply = 0}) {
+  /// Що мусить стояти в полі щойно показаного чату: чернетку ядро каже раніше, ніж поле з'явиться.
+  Draft? get typedDraft => switch (_unsaved) {
+    (final Marked text, final int reply) => _draftOf(text, reply),
+    null => draft,
+  };
+
+  Draft _draftOf(Marked text, int reply) => Draft(
+    chat: chat,
+    topic: topic,
+    reply: text.isEmpty ? 0 : reply,
+    text: text.text,
+    marks: text.marks,
+  );
+
+  /// Набране змінилось: [text] з відповіддю на [reply]. Одразу не кажемо — людина ще пише. З
+  /// [waits] не кажемо, й доки чат відкрито: набране ще може стати підписом одноразового.
+  void keepDraft(Marked text, {int reply = 0, bool waits = false}) {
     final Draft? known = draft;
     _draftTimer?.cancel();
     final bool same =
         text.text == (known?.text ?? '') &&
         // Відповідь без тексту — ще не чернетка.
         (text.isEmpty || reply == (known?.reply ?? 0)) &&
-        _sameMarks(text.marks, known?.marks ?? const <Mark>[]);
+        sameMarks(text.marks, known?.marks ?? const <Mark>[]);
     if (same) {
       _unsaved = null;
       return;
     }
     _unsaved = (text, reply);
-    _draftTimer = Timer(_draftPause, _tellDraft);
+    if (!waits) {
+      _draftTimer = Timer(_draftPause, _tellDraft);
+    }
   }
-
-  static bool _sameMarks(List<Mark> a, List<Mark> b) =>
-      a.length == b.length &&
-      a.indexed.every(((int, Mark) one) {
-        final Mark other = b[one.$1];
-        return one.$2.kind == other.kind &&
-            one.$2.start == other.start &&
-            one.$2.len == other.len;
-      });
 
   void _tellDraft() {
     if (_unsaved case (final Marked text, final int reply)) {
       _unsaved = null;
-      final Draft next = Draft(
-        chat: chat,
-        topic: topic,
-        reply: text.isEmpty ? 0 : reply,
-        text: text.text,
-        marks: text.marks,
-      );
+      final Draft next = _draftOf(text, reply);
       draft = next;
       // Задовгу чернетку ядро не візьме, а в полі вона лишається.
       _core.talk.saveDraft(next);
@@ -695,6 +734,8 @@ class OpenChat extends ChangeNotifier {
   /// Приєднатись чи вийти.
   void join({required bool on}) {
     forgetRefusal();
+    // Чату, з якого вийшли, більше немає: показувати це помилкою нема чого.
+    _leaving = !on;
     _core.talk.joinChat(chat, on: on);
   }
 
@@ -823,9 +864,6 @@ class OpenChat extends ChangeNotifier {
     final FileTrouble? trouble = event.trouble;
     if (event.id == 0) {
       if (attachment.finish()) {
-        if (trouble == null) {
-          _draftSent();
-        }
         onSent?.call(trouble);
       }
     } else {

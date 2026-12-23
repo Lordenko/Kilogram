@@ -283,6 +283,30 @@ fn a_refused_forward_is_told_once() {
     assert_eq!(changes(&mut sync).len(), 50);
 }
 
+/// «Зберегти» роблять, не виходячи з чату: про невдачу мусить почути й він.
+#[test]
+fn a_refused_save_is_told_to_the_chat_it_came_from() {
+    let mut sync = settled(known());
+    sync.hashes.insert(ME, 1);
+    for n in 1..=3 {
+        sync.add(Work::Send(Outgoing {
+            chat: ME,
+            ..forward(n, CHANNEL, 10)
+        }));
+    }
+    let (ask, _) = sync.next().unwrap();
+    sync.answered(ask, Err(refused(406, "CHAT_FORWARDS_RESTRICTED", None)));
+    let told: Vec<_> = sync.told();
+    let heard: Vec<_> = told
+        .iter()
+        .map(|told| match told {
+            Told::Refused { chat, .. } => *chat,
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(heard, [CHANNEL, ME]);
+}
+
 fn draft(text: &str, date: i32) -> Draft {
     Draft {
         room: PERSON.into(),
@@ -535,7 +559,8 @@ fn a_search_everywhere_asks_for_messages_names_and_contacts() {
     });
     answer(&mut sync, talk(TalkAsk::Names(5)), names.to_bytes());
     let named = found(&mut sync);
-    assert!(!named.loading && named.total.is_none());
+    // Наступна сторінка нікуди не зникла: про неї сказали ще повідомлення.
+    assert!(!named.loading && named.more && named.total.is_none());
     let chats = vec![
         (PERSON, String::new(), true),
         (far, "elsewhere".into(), false),

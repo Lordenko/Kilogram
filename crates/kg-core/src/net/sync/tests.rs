@@ -1149,9 +1149,9 @@ fn an_album_goes_as_one_request() {
     assert!(sync.works.is_empty());
 }
 
-/// Підпис альбому набрано в полі вводу: оформлення йде з ним, а чернетки на сервері більше немає.
+/// Оформлення підпису йде з ним, а чернетки альбом не чіпає: поки йшли файли, могли набрати нову.
 #[test]
-fn a_caption_of_an_album_is_typed() {
+fn a_caption_of_an_album_keeps_its_look() {
     for text in ["", "підпис"] {
         let mut sync = settled(known());
         let marks = vec![kg_ipc::Mark::plain(kg_ipc::MarkKind::Bold, 0, 6)];
@@ -1167,7 +1167,7 @@ fn a_caption_of_an_album_is_typed() {
         take_parts(&mut sync, &[1, 2]);
         let (_, body) = sync.next().unwrap();
         let request = functions::messages::SendMultiMedia::from_bytes(&body[4..]).unwrap();
-        assert_eq!(request.clear_draft, !text.is_empty());
+        assert!(!request.clear_draft);
         let marked = request.multi_media.iter();
         let marked = marked.map(|enums::InputSingleMedia::Media(one)| one.entities.is_some());
         assert_eq!(marked.collect::<Vec<_>>(), [!text.is_empty(), false]);

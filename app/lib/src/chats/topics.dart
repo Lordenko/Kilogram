@@ -18,13 +18,53 @@ class Topics extends ChangeNotifier {
 
   TopicsChanged list = const TopicsChanged(chat: 0, loading: true);
 
+  /// Чому сервер відмовив.
+  ChatRefusal? trouble;
+
+  /// Назва, якої він ще не прийняв, і тема, якій її давали; без теми — нова.
+  ({Topic? topic, String title})? _named;
+
+  /// Та сама назва після відмови: набирати її вдруге нема чого.
+  ({Topic? topic, String title})? unnamed;
+  bool _refused = false;
+
+  /// Списку, у якому відмовили, чекати вже нема чого.
+  bool get isLoading => list.loading && !_refused;
+
   int get chat => group.chat;
 
   void apply(TopicsChanged event) {
     // Попередня група ще може договорювати.
     if (event.chat == chat) {
       list = event;
+      _refused = false;
+      if (event.rows.any((TopicRow r) => r.info.title == _named?.title)) {
+        _named = null;
+      }
       notifyListeners();
+    }
+  }
+
+  /// Відмова. [tells] — сказати про неї тут: деінде її не видно.
+  void refused(ChatRefusal why, {required bool tells}) {
+    _refused = true;
+    trouble = tells ? why : null;
+    unnamed = _named;
+    _named = null;
+    notifyListeners();
+  }
+
+  void forgetTrouble() {
+    trouble = null;
+    unnamed = null;
+    notifyListeners();
+  }
+
+  /// Нова дія: попередня відмова вже ні до чого.
+  void _act() {
+    _named = null;
+    if (trouble != null || unnamed != null) {
+      forgetTrouble();
     }
   }
 
@@ -36,21 +76,38 @@ class Topics extends ChangeNotifier {
   void showRows(int first, int count) => _rows.show(first, count);
 
   /// `false` — назва задовга.
-  bool create(String title) => _core.talk.createTopic(chat, title);
+  bool create(String title) => _name(null, title);
 
-  bool rename(Topic topic, String title) =>
-      _core.talk.renameTopic(chat, topic.topic, title, icon: topic.icon);
+  bool rename(Topic topic, String title) => _name(topic, title);
 
-  void close(Topic topic, {required bool on}) =>
-      _core.talk.closeTopic(chat, topic.topic, on: on);
+  bool _name(Topic? topic, String title) {
+    _act();
+    final bool taken = topic == null
+        ? _core.talk.createTopic(chat, title)
+        : _core.talk.renameTopic(chat, topic.topic, title, icon: topic.icon);
+    _named = taken ? (topic: topic, title: title) : null;
+    return taken;
+  }
 
-  void pin(Topic topic, {required bool on}) =>
-      _core.talk.pinTopic(chat, topic.topic, on: on);
+  void close(Topic topic, {required bool on}) {
+    _act();
+    _core.talk.closeTopic(chat, topic.topic, on: on);
+  }
 
-  void hide(Topic topic, {required bool on}) =>
-      _core.talk.hideTopic(chat, topic.topic, on: on);
+  void pin(Topic topic, {required bool on}) {
+    _act();
+    _core.talk.pinTopic(chat, topic.topic, on: on);
+  }
 
-  void delete(Topic topic) => _core.talk.deleteTopic(chat, topic.topic);
+  void hide(Topic topic, {required bool on}) {
+    _act();
+    _core.talk.hideTopic(chat, topic.topic, on: on);
+  }
+
+  void delete(Topic topic) {
+    _act();
+    _core.talk.deleteTopic(chat, topic.topic);
+  }
 
   @override
   void dispose() {

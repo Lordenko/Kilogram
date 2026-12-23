@@ -3,8 +3,8 @@
 use super::folders::MUTED;
 use super::secret::{Body, SealedBody, open_body};
 use super::{
-    Chats, Extra, File, Load, MediaId, OptionalExtension, Origin, Room, Shelf, SqlRow, StoreError,
-    message_flags, params, peer_flags,
+    Chats, Draft, Extra, File, Load, MediaId, OptionalExtension, Origin, Room, Shelf, SqlRow,
+    StoreError, message_flags, params, peer_flags,
 };
 
 /// Рядок списку чатів.
@@ -14,8 +14,8 @@ pub struct ChatRow {
     pub header: Header,
     /// Останнє повідомлення, зокрема ще не надіслане. Текст — лише початок.
     pub last: Option<Shown>,
-    /// Уривок чернетки; порожній — її немає.
-    pub draft: String,
+    /// Чернетка.
+    pub draft: Option<Draft>,
 }
 
 /// Чат чи контакт, знайдений за назвою.
@@ -335,7 +335,7 @@ impl Chats<'_> {
             let header = header?;
             Ok(ChatRow {
                 last: self.last(header.chat.into(), header.top)?,
-                draft: self.draft_line(header.chat.into())?,
+                draft: self.draft(header.chat.into())?,
                 header,
             })
         });

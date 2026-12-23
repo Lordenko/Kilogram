@@ -85,6 +85,7 @@ struct Now {
     words: Vec<String>,
     names: bool,
     loading: bool,
+    more: bool,
     told: HashSet<i64>,
 }
 
@@ -182,6 +183,7 @@ impl Book {
                     words: words(&what.query),
                     names: whole && what.room.is_none(),
                     loading: true,
+                    more: false,
                     told: HashSet::new(),
                 });
                 found.chats = self.names(db)?;
@@ -228,6 +230,7 @@ impl Book {
         Ok(now.map(|now| {
             told(Found {
                 loading: now.loading,
+                more: now.more,
                 chats,
                 ..silent(now.number)
             })
@@ -246,7 +249,7 @@ impl Book {
         let Some(now) = &mut self.seeking.now else {
             return Ok(None);
         };
-        now.loading = found.loading;
+        (now.loading, now.more) = (found.loading, found.more);
         let mut news = Found {
             loading: found.loading,
             more: found.more,

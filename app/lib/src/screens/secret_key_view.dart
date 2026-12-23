@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../chats/chats.dart';
 import '../core/core_client.dart';
+import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
 import '../widgets/window_layer.dart';
@@ -20,9 +21,12 @@ class SecretKeyView extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: chat,
     builder: (BuildContext context, _) => switch (chat.secret) {
-      final SecretInfo secret when chat.showsKey => _layer(
-        context,
-        secret.keyPrint,
+      // Звіряють його очима, тож дизайн тут не діє (інваріант 14).
+      final SecretInfo secret when chat.showsKey => LookScope(
+        look: Look.safe.of(Theme.of(context).brightness),
+        child: Builder(
+          builder: (BuildContext context) => _layer(context, secret.keyPrint),
+        ),
       ),
       _ => const SizedBox.shrink(),
     },

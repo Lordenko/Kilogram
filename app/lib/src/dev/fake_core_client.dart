@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../core/core_client.dart';
+import '../design/generated.dart';
 import 'fake_calls.dart';
 import 'fake_chats.dart';
 
@@ -286,6 +287,79 @@ class FakeCoreClient implements CoreClient {
   @override
   void setTheme(ThemeChoice theme) => emit(ThemeChanged(theme));
 
+  /// Перевіряє справжній `kg-theme` за мостом, а тут кожна відповідь — стандартний дизайн під своєю
+  /// назвою, крім [refusedDesign].
+  static const String refusedDesign = 'fail';
+
+  static const Duration trial = Duration(seconds: 15);
+
+  DesignFile _design = DesignFile.standard;
+  DesignFile? _tried;
+  Timer? _trial;
+
+  @override
+  String designPrompt(String wish) => 'Prompt. $wish';
+
+  @override
+  void checkDesign(String answer) => emit(
+    DesignChecked(
+      answer.contains(refusedDesign)
+          ? DesignFile(
+              text: answer,
+              problems: const <DesignProblem>[
+                DesignProblem(
+                  pointer: '/tokens/light/window_bg',
+                  line: 3,
+                  expected: 'a colour like #ffffff',
+                  got: '"white"',
+                ),
+              ],
+              retry: 'Fix it',
+            )
+          : DesignFile(name: 'Demo', text: answer, cells: standardDesign),
+    ),
+  );
+
+  @override
+  void pickDesign() => emit(const DesignNotPicked(FileTrouble.noDialog));
+
+  @override
+  void tryDesign(DesignFile file) {
+    _tried = file;
+    emit(DesignChanged(DesignState.trial, file, left: trial));
+    _trial?.cancel();
+    _trial = Timer(trial, dropDesign);
+  }
+
+  @override
+  void keepDesign() {
+    if (_tried case final DesignFile file) {
+      _use(file);
+    }
+  }
+
+  @override
+  void dropDesign() => _use(_design);
+
+  @override
+  void resetDesign() => _use(DesignFile.standard);
+
+  @override
+  void useContrastDesign() => _use(
+    const DesignFile(
+      kind: DesignKind.contrast,
+      name: 'Contrast',
+      cells: standardDesign,
+    ),
+  );
+
+  void _use(DesignFile file) {
+    _trial?.cancel();
+    _tried = null;
+    _design = file;
+    emit(DesignChanged(DesignState.kept, file));
+  }
+
   Duration _wait() {
     if (_failures < freeAttempts) {
       return Duration.zero;
@@ -320,7 +394,10 @@ class FakeCoreClient implements CoreClient {
   void lock() => emit(LockScreen(wait: _wait()));
 
   @override
-  void close() => unawaited(_events.close());
+  void close() {
+    _trial?.cancel();
+    unawaited(_events.close());
+  }
 }
 
 /// Бере всі команди й мовчить.

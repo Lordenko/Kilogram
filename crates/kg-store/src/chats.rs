@@ -574,12 +574,24 @@ pub struct Forward {
 }
 
 impl Outgoing {
-    /// Чи набрано це в полі вводу: тоді чернетка розмови вже зайва. Файл без підпису й переслане
-    /// йдуть повз поле.
+    /// Чи чернетка розмови вже зайва: це набрано в полі вводу. Файл без підпису й переслане йдуть
+    /// повз поле. Одноразове стирає її завжди: його підпису тут уже не видно, а в чернетці він
+    /// лишитись не мусить (інваріант 15, `AUDIT.md` S124).
     #[must_use]
     pub fn is_typed(&self) -> bool {
-        self.forward.is_none() && (self.load.is_none() || !self.text.is_empty())
+        let once = self.load.as_ref().is_some_and(|load| load.media.is_none());
+        self.forward.is_none() && (self.load.is_none() || once || !self.text.is_empty())
     }
+}
+
+/// Поставлене в чергу.
+pub struct Waiting {
+    /// Що показати наново.
+    pub touched: Touched,
+    /// Повідомлення з номерами в черзі.
+    pub all: Vec<Outgoing>,
+    /// Порожня чернетка розмови, якщо сказати про неї серверу треба окремо.
+    pub draft: Option<Draft>,
 }
 
 /// Файл, що чекає на надсилання.
