@@ -301,15 +301,24 @@ void main() {
         testWidgets('setup failure ${reason.name}', (
           WidgetTester tester,
         ) async {
+          // Половина екрана ноутбука: уся форма сюди не вміщується.
+          tester.view.physicalSize = const Size(920, 500);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
           final _Core core = await _show(tester, _setup, locale: locale);
+          await _emit(tester, core, const ChipChanged(minPasswordChars: 8));
           await tester.enterText(_field(0), _password);
           await tester.enterText(_field(1), _password);
           await tester.pump();
           await tester.ensureVisible(_button);
+          await tester.pump();
           await tester.tap(_button);
           await tester.pump();
+          await _emit(tester, core, const SetupProgress(0.5));
+          // Поки сховище створюється, прокрутка повертається нагору.
+          await tester.pump(const Duration(seconds: 1));
           await _emit(tester, core, SetupFailed(reason));
-          // Видно одразу, без прокручування: форма почалась згори.
+          // Видно одразу, без прокручування: форма починається згори.
           expect(find.text(text).hitTestable(), findsOneWidget);
           // Поля знову тут і порожні.
           expect(find.byType(TextField), findsNWidgets(2));
