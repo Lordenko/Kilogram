@@ -1,0 +1,13 @@
+{
+ "kilogram_design": 1,
+ "name": "T",
+ "images": {
+  "paper": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAD0lEQVR42mP4hQYYRrYAANjM+gEiKoztAAAAAElFTkSuQmCC"
+ },
+ "components": {
+  "chat": {
+   "image": "paper",
+   "image_opacity": 0.5
+  }
+ }
+}

@@ -152,6 +152,7 @@ impl Bench {
                         return self.say("close");
                     }
                     Errand::Abandon => return self.say("abandon"),
+                    Errand::Take { .. } => panic!("only a design is taken whole"),
                 };
                 self.files.outcome(job, outcome);
             }

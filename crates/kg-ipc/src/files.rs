@@ -241,7 +241,7 @@ pub enum FileTrouble {
     TooMany,
 }
 
-const TROUBLES: [FileTrouble; 12] = [
+pub(crate) const TROUBLES: [FileTrouble; 12] = [
     FileTrouble::Cancelled,
     FileTrouble::Gone,
     FileTrouble::Forbidden,

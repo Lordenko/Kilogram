@@ -2,6 +2,7 @@
 //! контейнера тривають секунди, а головний потік за цей час мусить бачити тригери.
 
 use std::os::fd::{AsFd, BorrowedFd};
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -58,6 +59,10 @@ pub(crate) enum Task {
     },
     /// Яку тему вибрала людина.
     SetTheme(ThemeChoice),
+    /// Дизайн, який людина лишила; порожній — стандартний.
+    SetDesign(Arc<str>),
+    /// З ним упало вікно. Профіль саме закривається, тож відповіді ніхто не чекає.
+    PauseDesign,
     /// Власник побачив кількість невдалих спроб.
     FailuresSeen,
     SaveAccount(Account),
@@ -97,6 +102,10 @@ pub(crate) struct Welcome {
     /// Чи можна дзвонити контактам напряму.
     pub(crate) direct: bool,
     pub(crate) theme: ThemeChoice,
+    /// Файл дизайну; порожній — стандартний.
+    pub(crate) design: String,
+    /// З ним упало вікно, і людина ще нічого не вирішила.
+    pub(crate) design_paused: bool,
     /// Що примус просить зробити на серверах. Ні в журнал, ні в UI (`AUDIT.md` S20).
     pub(crate) server: ServerActions,
     #[cfg(feature = "dev")]
@@ -133,6 +142,8 @@ pub(crate) enum Report {
     },
     /// Так само.
     Theme(Option<ThemeChoice>),
+    /// Чи дизайн записано.
+    Design(bool),
     /// Чим секретні чати тримаються тепер: чип міг зникнути чи відмовляти посеред сесії.
     SecretKeys(SecretKeys),
     /// Є щілина для листів — то `qts` і час, до яких усе вже в базі.
@@ -503,6 +514,14 @@ impl Worker {
                 let saved = self.profile.as_mut().and_then(|p| theme::put(p, theme));
                 Report::Theme(saved.map(|()| theme))
             }
+            Task::SetDesign(text) => {
+                let saved = self.profile.as_mut().and_then(|p| design::put(p, &text));
+                Report::Design(saved.is_some())
+            }
+            Task::PauseDesign => {
+                let _ = self.profile.as_mut().and_then(design::pause);
+                return None;
+            }
             Task::FailuresSeen => {
                 self.vault.failures_seen();
                 return None;
@@ -599,6 +618,8 @@ impl Worker {
             secrets_lost: profile.secrets_lost(),
             direct: direct::get(profile),
             theme: theme::get(profile),
+            design: design::get(profile).unwrap_or_default(),
+            design_paused: design::is_paused(profile),
             server,
             #[cfg(feature = "dev")]
             note: note::get(profile),
@@ -986,6 +1007,51 @@ mod theme {
             Some(&[number]) => ThemeChoice::from_number(number).unwrap_or_default(),
             _ => ThemeChoice::default(),
         }
+    }
+}
+
+/// Дизайн, який людина лишила. Файл цілком: старий дизайн новіша версія перевірить наново.
+mod design {
+    use kg_crypto::{KeyKind, Namespace, OsEntropy};
+    use kg_store::{FileDevice, NsStore};
+    use kg_vault::Unlocked;
+
+    const NAME: &[u8] = b"kept";
+    /// Рядок є — з дизайном упало вікно.
+    const FELL: &[u8] = b"fell";
+
+    fn with<T>(
+        profile: &mut Unlocked<FileDevice>,
+        work: impl FnOnce(&NsStore<'_>) -> Option<T>,
+    ) -> Option<T> {
+        let (db, keys) = profile.parts().ok()?;
+        let store = db.namespace(Namespace::new(KeyKind::DESIGNS, 0)?, &keys);
+        work(&store.ok()?)
+    }
+
+    /// Пауза знімається після запису: збій між ними лишить на паузі й новий, і це не страшно, а
+    /// навпаки — увімкнув би той, з яким упало вікно.
+    pub(super) fn put(profile: &mut Unlocked<FileDevice>, text: &str) -> Option<()> {
+        with(profile, |store| {
+            let text = text.as_bytes();
+            store.put_long(NAME, text, &mut OsEntropy).ok()?;
+            store.delete(FELL).ok().map(|_| ())
+        })
+    }
+
+    /// Не прочиталось — діє стандартний.
+    pub(super) fn get(profile: &mut Unlocked<FileDevice>) -> Option<String> {
+        let text = with(profile, |store| store.get_long(NAME).ok());
+        String::from_utf8(text?).ok()
+    }
+
+    pub(super) fn pause(profile: &mut Unlocked<FileDevice>) -> Option<()> {
+        with(profile, |store| store.put(FELL, &[], &mut OsEntropy).ok())
+    }
+
+    /// Не прочиталось — теж пауза: з нею вікно принаймні відкриється.
+    pub(super) fn is_paused(profile: &mut Unlocked<FileDevice>) -> bool {
+        with(profile, |store| Some(store.get(FELL).ok()?.is_some())).unwrap_or(true)
     }
 }
 

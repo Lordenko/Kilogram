@@ -388,13 +388,23 @@ fn call_command(command: &str, rest: &str) -> Option<ToCore<'static>> {
 }
 
 /// Команда вигляду.
-fn look_command(command: &str, rest: &str) -> Option<ToCore<'static>> {
+fn look_command<'a>(command: &str, rest: &'a str) -> Option<ToCore<'a>> {
     let theme = match rest {
         "light" => ThemeChoice::Light,
         "dark" => ThemeChoice::Dark,
         _ => ThemeChoice::System,
     };
-    (command == "theme").then_some(ToCore::Look(LookAsk::Theme(theme)))
+    Some(ToCore::Look(match command {
+        "theme" => LookAsk::Theme(theme),
+        "try" => LookAsk::Try(rest),
+        "keep" => LookAsk::Keep,
+        "use" => LookAsk::Use(rest),
+        // `back` — крок входу.
+        "previous" => LookAsk::Back,
+        "standard" => LookAsk::Reset,
+        "design" => LookAsk::Pick,
+        _ => return None,
+    }))
 }
 
 /// Команда чату: до двох чисел, далі текст.
@@ -568,6 +578,11 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
             }
             ToUi::Call(news) => tell_call(told, news)?,
             ToUi::Look(LookNews::Theme(theme)) => writeln!(told, "theme {theme:?}")?,
+            ToUi::Look(LookNews::Design { state, text, .. }) => {
+                writeln!(told, "design {state:?} {text}")?;
+            }
+            ToUi::Look(LookNews::Picked(bytes)) => writeln!(told, "picked {}", bytes.len())?,
+            ToUi::Look(LookNews::NotPicked(why)) => writeln!(told, "not picked {why:?}")?,
             // Залежить від комп'ютера, на якому йде перевірка.
             ToUi::Look(LookNews::SystemDark(_)) => {}
             ToUi::Note(text) => writeln!(told, "note {text}")?,

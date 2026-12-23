@@ -5,9 +5,9 @@ const double screenGap = 16;
 
 /// Стовпчик посередині вікна. Мале вікно чи довгий переклад прокручується, а не обрізається.
 class ScreenBody extends StatelessWidget {
-  const ScreenBody({required this.children, super.key});
+  const ScreenBody({required this.children, this.maxWidth = 420, super.key});
 
-  static const double _maxWidth = 420;
+  final double maxWidth;
 
   final List<Widget> children;
 
@@ -19,7 +19,7 @@ class ScreenBody extends StatelessWidget {
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(screenGap),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: _maxWidth),
+              constraints: BoxConstraints(maxWidth: maxWidth),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,

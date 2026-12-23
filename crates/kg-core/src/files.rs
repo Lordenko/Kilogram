@@ -54,7 +54,7 @@ const OWED_MAX: usize = 12;
 /// грає просто із сервера, шматок за шматком: чекати, доки прийде гігабайт, ніхто не стане.
 const FILM_WHOLE: u64 = 10 * 1024 * 1024;
 /// Діалог — це новий процес і вікно порталу. Після того, який закрив UI, наступний — не раніше.
-const DIALOG_REST: Duration = Duration::from_millis(500);
+pub(crate) const DIALOG_REST: Duration = Duration::from_millis(500);
 
 /// Що зробити головному потоку. Число — номер роботи: з ним повертається й відповідь.
 pub(crate) enum Do {
@@ -1902,7 +1902,7 @@ impl Waiting {
     }
 }
 
-const fn trouble(why: Trouble) -> FileTrouble {
+pub(crate) const fn trouble(why: Trouble) -> FileTrouble {
     match why {
         Trouble::NotAFile => FileTrouble::Unreadable,
         Trouble::Empty => FileTrouble::Empty,

@@ -2,10 +2,12 @@ import 'dart:typed_data';
 
 import 'calls.dart';
 import 'chats.dart';
+import 'designs.dart';
 import 'media.dart';
 
 export 'calls.dart';
 export 'chats.dart';
+export 'designs.dart';
 export 'media.dart';
 
 /// Ядро очима UI-процесу: події від нього й команди до нього (`ARCHITECTURE.md` §2).
@@ -232,6 +234,32 @@ abstract interface class CoreClient {
 
   /// Світла, темна чи як у системі. Відповідь — [ThemeChanged].
   void setTheme(ThemeChoice theme);
+
+  /// Запит до нейронки з побажанням людини. Нікуди не йде: його копіює сама людина.
+  String designPrompt(String wish);
+
+  /// Перевірити відповідь нейронки. Відповідь — [DesignChecked].
+  void checkDesign(String answer);
+
+  /// Вибрати файл дизайну: діалог показує ядро. Відповідь — [DesignChecked] чи
+  /// [DesignNotPicked].
+  void pickDesign();
+
+  /// Показати перевірений дизайн на пробу. Відповідь — [DesignChanged]; без [keepDesign] ядро
+  /// само поверне попередній.
+  void tryDesign(DesignFile file);
+
+  /// Лишити дизайн, що на пробі.
+  void keepDesign();
+
+  /// Повернути попередній, не чекаючи кінця проби.
+  void dropDesign();
+
+  /// Стандартний дизайн замість будь-якого.
+  void resetDesign();
+
+  /// Вбудований контрастний дизайн. Проби він не потребує.
+  void useContrastDesign();
 
   /// Заблокувати зараз. Відповіді UI не дочекається: ядро його вб'є.
   void lock();
@@ -919,6 +947,36 @@ final class SystemThemeChanged extends CoreEvent {
   const SystemThemeChanged({required this.dark});
 
   final bool dark;
+}
+
+/// Про дизайн відкритого профілю.
+sealed class DesignEvent extends CoreEvent {
+  const DesignEvent();
+}
+
+/// Дизайн, що діє. Перший раз — ще до [SessionScreen].
+final class DesignChanged extends DesignEvent {
+  const DesignChanged(this.state, this.file, {this.left = Duration.zero});
+
+  final DesignState state;
+  final DesignFile file;
+
+  /// Скільки ще триває проба.
+  final Duration left;
+}
+
+/// Що показала перевірка дизайну, який дала людина.
+final class DesignChecked extends DesignEvent {
+  const DesignChecked(this.file);
+
+  final DesignFile file;
+}
+
+/// Файла дизайну не буде.
+final class DesignNotPicked extends DesignEvent {
+  const DesignNotPicked(this.trouble);
+
+  final FileTrouble trouble;
 }
 
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).
