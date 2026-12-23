@@ -369,7 +369,8 @@ class OpenChat extends ChangeNotifier {
       pictures.forget(message.id);
       films.gone(chat, <int>[message.id]);
     }
-    if (message.id < 0 && message.delivery != Delivery.pending) {
+    final bool left = message.id < 0 || (old?.isLeaving ?? false);
+    if (left && message.delivery != Delivery.pending) {
       _moving.remove(message.id);
     }
     final int? id = viewed?.id;

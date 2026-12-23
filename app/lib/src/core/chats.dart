@@ -310,6 +310,9 @@ final class Message {
   /// Однаковий у сусідніх, надісланих разом; 0 — не в альбомі.
   final int album;
 
+  /// Своє, якого сервер ще не прийняв. У секретному чаті номер у такого вже справжній.
+  bool get isLeaving => id < 0 || delivery == Delivery.pending;
+
   /// Одноразове, яке можна відкрити тут.
   bool get canOpen => once == OnceStage.fresh;
 

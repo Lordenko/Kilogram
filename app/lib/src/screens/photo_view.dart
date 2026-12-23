@@ -44,7 +44,7 @@ class PhotoView extends StatelessWidget {
       note: FileNotice.of(chat),
       buttons: <Widget>[
         FileButton(
-          id: id,
+          leaving: message.isLeaving,
           save: message.file?.save ?? false,
           moving: moving,
           commands: chat.commandsFor(message),

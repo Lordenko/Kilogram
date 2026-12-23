@@ -500,6 +500,8 @@
   "@attachOneTimeNote": {"description": "Shown under the one-time switch while it is on, before the photo is sent."},
   "attachPhotoAsFileNote": "The file is sent as is, together with the place and time of the shot if the camera recorded them.",
   "@attachPhotoAsFileNote": {"description": "Shown when a picked picture is about to be sent as a file, unchanged."},
+  "attachShortTimerNote": "The chat timer is a minute or less, so the photo goes as a file.",
+  "@attachShortTimerNote": {"description": "Shown when a photo is picked in a secret chat whose self-destruct timer is up to a minute."},
   "attachCaptionTooLong": "{max, plural, one{The caption is too long: at most {max} character is allowed.} other{The caption is too long: at most {max} characters are allowed.}}",
   "@attachCaptionTooLong": {
     "description": "Shown while a file is chosen and the text in the field does not fit in a caption.",

@@ -18,7 +18,7 @@ BubbleContent fileContent(BuildContext context, MessageScene scene) {
   return BubbleContent(
     block: ExcludeFocus(
       child: FileRow(
-        id: message.id,
+        leaving: message.isLeaving,
         name: fileName(AppLocalizations.of(context), message, peer: scene.peer),
         media: message.file!,
         moving: scene.moving,
@@ -45,7 +45,7 @@ String fileName(
 /// стану не залежить.
 class FileRow extends StatelessWidget {
   const FileRow({
-    required this.id,
+    required this.leaving,
     required this.name,
     required this.media,
     required this.moving,
@@ -55,7 +55,7 @@ class FileRow extends StatelessWidget {
     super.key,
   });
 
-  final int id;
+  final bool leaving;
   final String name;
   final Media media;
   final FileMoving? moving;
@@ -81,7 +81,7 @@ class FileRow extends StatelessWidget {
       spacing: 12,
       children: <Widget>[
         FileButton(
-          id: id,
+          leaving: leaving,
           save: media.save,
           moving: moving,
           commands: commands,
@@ -116,7 +116,7 @@ class FileRow extends StatelessWidget {
 /// йде.
 class FileButton extends StatelessWidget {
   const FileButton({
-    required this.id,
+    required this.leaving,
     required this.save,
     required this.moving,
     required this.commands,
@@ -126,7 +126,8 @@ class FileButton extends StatelessWidget {
 
   static const double _size = 44;
 
-  final int id;
+  /// Іде від нас: таке прибирають разом із повідомленням, а не зупиняють.
+  final bool leaving;
   final bool save;
   final FileMoving? moving;
   final MediaCommands commands;
@@ -139,10 +140,9 @@ class FileButton extends StatelessWidget {
     final Color fg = look.color(ColorRole.bubbleFileFg, tone);
     final FileMoving? moving = this.moving;
     final (AppIcon icon, String tip, VoidCallback run)? action = moving != null
-        // Своє в черзі прибирають разом із повідомленням, а не зупиняють.
-        ? id > 0
-              ? (AppIcon.fileCancel, l10n.fileStop, commands.stop)
-              : null
+        ? leaving
+              ? null
+              : (AppIcon.fileCancel, l10n.fileStop, commands.stop)
         : save
         ? (AppIcon.fileDownload, l10n.fileSave, commands.save)
         : null;

@@ -41,7 +41,7 @@ class FilmLayer extends StatelessWidget {
           onClose: chat.closePhoto,
           buttons: <Widget>[
             FileButton(
-              id: id,
+              leaving: message.isLeaving,
               save: message.file?.save ?? false,
               moving: moving,
               commands: chat.commandsFor(message),

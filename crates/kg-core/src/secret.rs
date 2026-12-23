@@ -1569,7 +1569,7 @@ fn note(remote: Remote, content: u8, timer: i32) -> Option<FileNote> {
 }
 
 /// Що показати замість вмісту. Одноразового секретного чату не відкрити: ключ від нього мусив би
-/// чекати на диску (`AUDIT.md` D70).
+/// чекати на диску (`AUDIT.md` D144).
 fn content(media: &Media, timer: i32) -> (Content, String) {
     let name = |name: &str| crate::net::line(name);
     match media {

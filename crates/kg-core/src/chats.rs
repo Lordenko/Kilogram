@@ -1468,7 +1468,7 @@ const fn once(content: Content, secret: bool, out: bool, flags: u32) -> Once {
     } else if out && flags & message_flags::WHOLE != 0 {
         Once::Waiting
     } else if !out && (secret || flags & message_flags::WHOLE != 0) {
-        // Одноразового секретного чату ця версія не відкриває (D70), а прапорця там немає навмисно.
+        // Одноразового секретного чату ця версія не відкриває (D144), а прапорця там немає навмисно.
         Once::Foreign
     } else {
         Once::No

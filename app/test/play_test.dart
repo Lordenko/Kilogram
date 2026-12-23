@@ -686,9 +686,14 @@ void main() {
       expect(find.byType(RecordPanel), findsNothing);
     });
 
-    testWidgets('is not offered in a secret chat', (WidgetTester tester) async {
-      await _open(tester, <Message>[], kind: ChatKind.secret);
-      expect(find.byTooltip(_l10n.recordStart), findsNothing);
+    testWidgets('works in a secret chat too', (WidgetTester tester) async {
+      final _Core core = await _open(
+        tester,
+        <Message>[],
+        kind: ChatKind.secret,
+      );
+      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      expect(core.take(), contains('record'));
     });
 
     testWidgets('stops with the chat', (WidgetTester tester) async {

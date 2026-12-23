@@ -79,7 +79,7 @@ Widget _block(
     );
   }
   return FileRow(
-    id: message.id,
+    leaving: message.isLeaving,
     name: fileName(AppLocalizations.of(context), message, peer: scene.peer),
     media: media,
     moving: part.moving,
