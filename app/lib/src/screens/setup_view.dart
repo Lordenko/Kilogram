@@ -131,6 +131,11 @@ class _SetupViewState extends State<SetupView> {
       children: <Widget>[
         ScreenTitle(l10n.setupTitle),
         if (widget.screen.headerLeft) ErrorNote(l10n.setupHeaderLeft),
+        // Після відмови екран складається наново й починається згори: унизу її сховала б межа вікна.
+        if (failure == SetupFailure.chipFull)
+          ..._full(l10n)
+        else if (failure != null)
+          ErrorNote(_failureText(l10n, failure)),
         Text(l10n.setupIntro, textAlign: TextAlign.center),
         NewPasswordFields(
           controller: _password,
@@ -162,10 +167,6 @@ class _SetupViewState extends State<SetupView> {
           textAlign: TextAlign.center,
         ),
         ..._chip(l10n),
-        if (failure == SetupFailure.chipFull)
-          ..._full(l10n)
-        else if (failure != null)
-          ErrorNote(_failureText(l10n, failure)),
         FilledButton(
           onPressed: _canSubmit ? _submit : null,
           child: Text(l10n.setupCreate),

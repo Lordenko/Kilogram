@@ -304,7 +304,8 @@ void main() {
           await tester.tap(_button);
           await tester.pump();
           await _emit(tester, core, SetupFailed(reason));
-          expect(find.text(text), findsOneWidget);
+          // Видно одразу, без прокручування: форма почалась згори.
+          expect(find.text(text).hitTestable(), findsOneWidget);
           // Поля знову тут і порожні.
           expect(find.byType(TextField), findsNWidgets(2));
           expect(find.text(_password), findsNothing);
