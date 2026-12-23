@@ -6,8 +6,8 @@
 
 use kg_crypto::{Entropy, OsEntropy};
 use kg_ipc::{
-    Bare, ChatAct, ChatPrefs, ChatRefusal, ChatView, Content, DraftInfo, FORWARD_MAX, FolderAsk,
-    FolderBody, FolderChat, FolderInfo, FolderList, Notice, PLACES_MAX, PinAct, PinList,
+    Bare, ChatAct, ChatKind, ChatPrefs, ChatRefusal, ChatView, Content, DraftInfo, FORWARD_MAX,
+    FolderAsk, FolderBody, FolderChat, FolderInfo, FolderList, Notice, PLACES_MAX, PinAct, PinList,
     TOPIC_ROWS_MAX, TalkAsk, TalkNews, ToUi, TopicAct, TopicInfo, TopicList, TopicRow, TypingInfo,
     unpack,
 };
@@ -697,7 +697,7 @@ impl Book {
         let Some(header) = db.header(room.chat)? else {
             return Ok(None);
         };
-        let group = kind(&header) == kg_ipc::ChatKind::Group;
+        let group = kind(&header) == ChatKind::Group;
         let name = if group { db.title(who)? } else { String::new() };
         Ok(Some(told(TalkNews::Typing(TypingInfo {
             chat: room.chat,
@@ -879,7 +879,15 @@ impl Book {
         bare: Bare,
         now: i32,
     ) -> Result<Answer, StoreError> {
-        let refuse = |why| Ok(Answer::refuse(to.chat, why));
+        // Чат 0 — «Збережене»: номера свого акаунта UI не знає. Відмову тоді чує чат, звідки несли.
+        let (to, heard) = match to.chat {
+            0 => match db.only(ChatKind::Saved.code())? {
+                Some(own) => (Room::from(own), from),
+                None => return Ok(Answer::refuse(from, ChatRefusal::Failed)),
+            },
+            chat => (to, chat),
+        };
+        let refuse = |why| Ok(Answer::refuse(heard, why));
         let (Some(source), Some(target)) = (db.header(from)?, db.header(to.chat)?) else {
             return refuse(ChatRefusal::Gone);
         };
@@ -916,6 +924,7 @@ impl Book {
                 marks: if whole { shown.marks } else { Vec::new() },
                 reply: 0,
                 load: None,
+                album: None,
                 forward: Some(Forward {
                     chat: from,
                     id,

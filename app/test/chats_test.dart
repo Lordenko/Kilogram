@@ -6,11 +6,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/chats/chat_window.dart';
 import 'package:kilogram/src/core/core_client.dart';
+import 'package:kilogram/src/design/generated.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
+import 'package:kilogram/src/screens/chat_list_view.dart';
+import 'package:kilogram/src/screens/chat_texts.dart';
 import 'package:kilogram/src/screens/chat_view.dart';
+import 'package:kilogram/src/screens/chats_view.dart';
 import 'package:kilogram/src/screens/message_list.dart';
+import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support.dart';
 
 const int _chat = 900001;
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
@@ -208,6 +215,10 @@ Future<_Core> _open(
   return core;
 }
 
+/// Рядок списку чатів у вбудованому дизайні й місце під останнім повідомленням.
+const int _rowHeight = 62;
+const double _underLast = 8;
+
 Finder _at(int id) => find.descendant(
   of: find.byType(MessageList),
   matching: find.byKey(ValueKey<int>(id)),
@@ -263,6 +274,12 @@ Future<void> _enter(WidgetTester tester) async {
 void _state(WidgetTester tester, AppLifecycleState state) =>
     tester.binding.handleAppLifecycleStateChanged(state);
 
+/// Поле повідомлення: над списком чатів є ще поле пошуку.
+final Finder _field = find.descendant(
+  of: find.byType(MessageField),
+  matching: find.byType(TextField),
+);
+
 void main() {
   setUp(
     () => TestWidgetsFlutterBinding.ensureInitialized()
@@ -278,7 +295,7 @@ void main() {
         _history(HistoryPart.opened, _range(1, 60), end: true),
       );
       double gap(int id) =>
-          _area(tester).bottom - tester.getBottomLeft(_at(id)).dy;
+          _area(tester).bottom - _underLast - tester.getBottomLeft(_at(id)).dy;
       expect(gap(60), closeTo(0, 0.01));
       await _emit(tester, core, MessagesChanged(_chat, _range(61, 64)));
       expect(gap(64), closeTo(0, 0.01));
@@ -330,7 +347,7 @@ void main() {
       await tester.pump();
       expect(
         tester.getBottomLeft(_at(100)).dy,
-        closeTo(_area(tester).bottom, 0.01),
+        closeTo(_area(tester).bottom - _underLast, 0.01),
       );
     });
 
@@ -620,7 +637,7 @@ void main() {
       expect(core.take(), <String>['read 5']);
       await tester.pump(const Duration(seconds: 1));
 
-      await tester.tap(find.byTooltip(_l10n.securityOpen(0)));
+      await openPage(tester, _l10n, _l10n.securityOpen(0));
       await tester.pump();
       await _emit(tester, core, MessagesChanged(_chat, _range(6, 6)));
       await tester.pump(const Duration(seconds: 1));
@@ -630,6 +647,24 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(core.take(), <String>['read 6']);
+    });
+
+    testWidgets('a page over the chat takes the keyboard away from it', (
+      WidgetTester tester,
+    ) async {
+      await _open(
+        tester,
+        _history(HistoryPart.opened, _range(1, 5), start: true, end: true),
+      );
+      await tester.enterText(_field, 'draft');
+      await tester.pump();
+      expect(tester.testTextInput.hasAnyClients, isTrue);
+      await openPage(tester, _l10n, _l10n.securityOpen(0));
+      await tester.pump();
+      // Інакше набране на екрані «Безпека» пішло б у чат, якого не видно.
+      expect(tester.testTextInput.hasAnyClients, isFalse);
+      final BuildContext? focused = FocusManager.instance.primaryFocus?.context;
+      expect(focused?.findAncestorWidgetOfExactType<ChatsView>(), isNull);
     });
 
     testWidgets('own and unsent messages are not read', (
@@ -654,7 +689,7 @@ void main() {
 
   group('writing', () {
     Future<void> type(WidgetTester tester, String text) async {
-      await tester.enterText(find.byType(TextField), text);
+      await tester.enterText(_field, text);
       await tester.pump();
     }
 
@@ -665,20 +700,27 @@ void main() {
         tester,
         _history(HistoryPart.opened, _range(1, 5), start: true, end: true),
       );
+      final SemanticsHandle handle = tester.ensureSemantics();
+      Finder label() =>
+          find.bySemanticsLabel(RegExp(RegExp.escape(_l10n.composerTo('Оля'))));
       expect(find.text(_l10n.composerTo('Оля')), findsOneWidget);
+      expect(label(), findsOneWidget);
+      // Підказка зникає з першою літерою, а сказати, в який чат піде набране, треба й далі.
+      final Rect field = tester.getRect(find.byType(MessageField));
       await type(tester, 'hello');
       expect(find.text(_l10n.composerTo('Оля')), findsOneWidget);
+      expect(find.text(_l10n.composerTo('Оля')).hitTestable(), findsOneWidget);
+      expect(tester.getRect(find.byType(MessageField)), field);
+      expect(label(), findsOneWidget);
+      handle.dispose();
       core.take();
       await _enter(tester);
       expect(core.take(), <String>['send 0 hello']);
-      expect(
-        tester.widget<TextField>(find.byType(TextField)).controller!.text,
-        '',
-      );
+      expect(tester.widget<TextField>(_field).controller!.text, '');
       // Можна одразу писати далі.
       expect(tester.testTextInput.isVisible, isTrue);
       await _emit(tester, core, _info(kind: ChatKind.channel, canWrite: false));
-      expect(find.byType(TextField), findsNothing);
+      expect(_field, findsNothing);
       expect(find.text(_l10n.chatReadOnlyChannel), findsOneWidget);
     });
 
@@ -713,7 +755,7 @@ void main() {
         ]),
       );
       double gap(int id) =>
-          _area(tester).bottom - tester.getBottomLeft(_at(id)).dy;
+          _area(tester).bottom - _underLast - tester.getBottomLeft(_at(id)).dy;
       expect(gap(-1), closeTo(0, 0.01));
       await _emit(
         tester,
@@ -987,7 +1029,7 @@ void main() {
       expect(items(tester), isEmpty);
 
       // З поля — назад до повідомлень, угору на одне й меню.
-      await tester.tap(find.byType(TextField));
+      await tester.tap(_field);
       await tester.pump();
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
       // Перша зупинка — кнопка вкладення.
@@ -1004,7 +1046,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
       await tester.pump();
-      await tester.enterText(find.byType(TextField), 'x');
+      await tester.enterText(_field, 'x');
       core.take();
       await _enter(tester);
       expect(core.take(), <String>['send 59 x']);
@@ -1027,6 +1069,87 @@ void main() {
       expect(_top(tester, 1), greaterThanOrEqualTo(_area(tester).top - 0.01));
       expect(core.take(), isNot(contains(startsWith('open'))));
     });
+  });
+
+  testWidgets('messages of one author in a row stand as one group', (
+    WidgetTester tester,
+  ) async {
+    Message said(int id, int author, int date, {bool out = false}) => Message(
+      id: id,
+      date: date,
+      out: out,
+      authorId: author,
+      author: out ? '' : 'Автор $author',
+      text: 'm$id',
+    );
+    const int day = 1000000;
+    await _open(
+      tester,
+      _history(
+        HistoryPart.opened,
+        <Message>[
+          said(1, 1, day),
+          said(2, 1, day + 60),
+          said(3, 2, day + 61),
+          // Той самий автор, але за чверть години.
+          said(4, 2, day + 1000),
+          said(5, 9, day + 1001, out: true),
+          said(6, 9, day + 1002, out: true),
+          said(7, 0, day + 1003, out: true),
+        ],
+        start: true,
+        end: true,
+      ),
+      info: _info(kind: ChatKind.group),
+    );
+    double between(int id) =>
+        tester.getTopLeft(find.textContaining('m$id')).dy -
+        tester.getBottomLeft(find.textContaining('m${id - 1}')).dy;
+    expect(between(2), lessThan(between(5)));
+    expect(between(6), between(2));
+    // Поки повідомлення в черзі, номера автора в нього немає; прийняте його має.
+    expect(between(7), between(2));
+    // Хвіст — в останнього з групи, ім'я — у першого.
+    expect(byAppIcon(AppIcon.bubbleTail), findsNWidgets(4));
+    expect(find.textContaining('Автор 1'), findsOneWidget);
+    expect(find.textContaining('Автор 2'), findsNWidgets(2));
+  });
+
+  test('a day is a day of the calendar, also when the clock changes', () {
+    // Київ, Лондон, Нью-Йорк: переведення 08/03 і 29/03. У часовому поясі без нього тест нічого
+    // не доводить.
+    for (final (int month, int day) in <(int, int)>[(3, 8), (3, 29)]) {
+      final DateTime changed = DateTime(2026, month, day, 23, 59);
+      expect(daysBetween(changed, DateTime(2026, month, day + 1)), 1);
+      expect(daysBetween(changed, DateTime(2026, month, day + 7, 12)), 7);
+    }
+  });
+
+  testWidgets('a refused message is marked in the list too', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _show(tester);
+    ChatsChanged last(Delivery delivery) => ChatsChanged(
+      ChatList(
+        total: 1,
+        loading: false,
+        rows: <ChatRow>[
+          ChatRow(
+            chat: _chat,
+            kind: ChatKind.person,
+            title: 'Оля',
+            text: 'hi',
+            date: 1,
+            out: true,
+            delivery: delivery,
+          ),
+        ],
+      ),
+    );
+    await _emit(tester, core, last(Delivery.sent));
+    expect(find.textContaining(_l10n.messageFailed), findsNothing);
+    await _emit(tester, core, last(Delivery.failed));
+    expect(find.textContaining(_l10n.messageFailed), findsOneWidget);
   });
 
   group('a quote', () {
@@ -1087,23 +1210,23 @@ void main() {
         tester,
         _history(HistoryPart.opened, _range(1, 60), start: true, end: true),
       );
-      expect(find.text(_l10n.chatsTitle), findsOneWidget);
+      expect(find.byType(ChatListView), findsOneWidget);
       expect(find.byTooltip(_l10n.actionBack), findsNothing);
-      await tester.enterText(find.byType(TextField), 'draft');
+      await tester.enterText(_field, 'draft');
 
-      tester.view.physicalSize = const Size(719, 700);
+      tester.view.physicalSize = const Size(689, 700);
       await tester.pump();
       await tester.pump();
-      expect(find.text(_l10n.chatsTitle), findsNothing);
+      expect(find.byType(ChatListView), findsNothing);
       expect(find.text('draft'), findsOneWidget);
       core.take();
       await tester.tap(find.byTooltip(_l10n.actionBack));
       await tester.pump();
       await tester.pump();
       expect(core.take(), <String>['close chat']);
-      expect(find.text(_l10n.chatsTitle), findsOneWidget);
+      expect(find.byType(ChatListView), findsOneWidget);
       expect(find.byType(ChatView), findsNothing);
-      tester.view.physicalSize = const Size(720, 700);
+      tester.view.physicalSize = const Size(690, 700);
       await tester.pump();
       expect(find.text(_l10n.chatNothingOpen), findsOneWidget);
     });
@@ -1157,7 +1280,7 @@ void main() {
           .skip(1)
           .map(int.parse)
           .toList();
-      final int seen = 50 * 300 ~/ 64;
+      final int seen = 50 * 300 ~/ _rowHeight;
       expect(last.first, lessThanOrEqualTo(seen));
       expect(last.first + last.last, greaterThan(seen + 9));
       expect(last.last, lessThanOrEqualTo(chatRowsMax));
@@ -1210,11 +1333,11 @@ void main() {
       await tester.tap(find.text('chat 12'));
       await tester.pump();
       await tester.pump();
-      expect(find.text(_l10n.chatsTitle), findsNothing);
+      expect(find.byType(ChatListView), findsNothing);
       await tester.tap(find.byTooltip(_l10n.actionBack));
       await tester.pump();
       await tester.pump();
-      expect(find.text(_l10n.chatsTitle), findsOneWidget);
+      expect(find.byType(ChatListView), findsOneWidget);
       expect(scroll().offset, 640);
       await tester.pump(const Duration(seconds: 1));
     });
@@ -1236,7 +1359,7 @@ void main() {
       expect(find.text(_l10n.chatArchive), findsNothing);
       await _emit(tester, core, part(490, 140));
       expect(tester.getTopLeft(row).dy, closeTo(top, 0.01));
-      scroll.jumpTo(scroll.offset - 603 * 64 + 500 * 64);
+      scroll.jumpTo(scroll.offset - 103 * _rowHeight);
       await tester.pump();
       expect(find.text(_l10n.chatArchive), findsOneWidget);
     });
@@ -1254,6 +1377,7 @@ void main() {
       );
       await _emit(tester, core, rows(<int>[11, 12, 13]));
       await tester.tap(find.byTooltip(_l10n.sessionLock), buttons: 0);
+      // Меню, пошук, замок і список.
       for (int n = 0; n < 4; n++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pump();
@@ -1328,7 +1452,7 @@ void main() {
       _l10n.contentPhoto,
       _l10n.contentOneTime,
     ]) {
-      expect(find.text('Хтось\n$quote'), findsOneWidget);
+      expect(find.text(quote), findsOneWidget);
     }
     expect(find.textContaining('hidden'), findsNothing);
     handle.dispose();
@@ -1461,7 +1585,7 @@ void main() {
         lessThanOrEqualTo(2 * ChatWindow.side + 1),
       );
     }
-    await tester.enterText(find.byType(TextField), 'hello from the start');
+    await tester.enterText(_field, 'hello from the start');
     await _enter(tester);
     for (int n = 0; n < 10; n++) {
       await tester.pump(const Duration(milliseconds: 50));

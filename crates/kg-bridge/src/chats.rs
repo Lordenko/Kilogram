@@ -2,7 +2,7 @@
 
 use kg_ipc::{ChatKind, ChatRefusal, Content, Delivery, Part, SecretStage};
 
-use crate::{api, duty, marks, pictures, talk};
+use crate::{api, duty, marks, pictures, play, talk};
 
 pub(crate) const fn refused(from: ChatRefusal) -> api::ChatRefusedWhy {
     match from {
@@ -150,11 +150,14 @@ const fn stage(from: SecretStage) -> api::SecretStage {
 
 fn media(media: kg_ipc::Media) -> api::MediaInfo {
     let (tiny_width, tiny_height, tiny) = pictures::tiny(&media.tiny);
+    let voice = play::voice(&media);
     api::MediaInfo {
         width: media.width,
         height: media.height,
         size: pictures::size(media.size),
-        picture: media.picture,
+        picture: media.kind == kg_ipc::MediaKind::Picture,
+        kind: play::kind(media.kind),
+        voice,
         save: media.save,
         tiny_width,
         tiny_height,
@@ -196,6 +199,7 @@ pub(crate) fn message(message: kg_ipc::Message) -> api::MessageInfo {
         can_revoke: message.can_revoke,
         can_delete: message.can_delete,
         protected: message.protected,
+        album: message.album,
         media: message.media.map(media),
         once: once(message.once),
         more: api::talk::MessageMore {

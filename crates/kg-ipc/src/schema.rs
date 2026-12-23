@@ -10,7 +10,9 @@ use crate::chats::{
 use crate::duty::{DutyAsk, DutyNews};
 use crate::files::{FileAsk, FileNews};
 use crate::frame::{HEADER_LEN, MAX_BODY};
+use crate::look::{LookAsk, LookNews};
 use crate::marks::{MARKS_BYTES_MAX, unpack};
+use crate::play::{PlayAsk, PlayNews};
 use crate::talk::{TalkAsk, TalkNews};
 use crate::wire::{Reader, WireError, by_code, code, put_bytes};
 
@@ -261,6 +263,10 @@ pub enum ToCore<'a> {
     Talk(TalkAsk<'a>),
     /// Про реакції, опитування, відкладене, рекламу, картку чату й посилання.
     Duty(DutyAsk<'a>),
+    /// Голосові й відеостікери.
+    Play(PlayAsk),
+    /// Вигляд.
+    Look(LookAsk),
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
@@ -691,6 +697,10 @@ pub enum ToUi {
     Talk(TalkNews),
     /// Про реакції, опитування, відкладене, рекламу, картку чату й посилання.
     Duty(DutyNews),
+    /// Голосові й відеостікери.
+    Play(PlayNews),
+    /// Вигляд.
+    Look(LookNews),
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
     Note(String),
@@ -749,6 +759,8 @@ impl<'a> ToCore<'a> {
             Self::Call(ask) => ask.kind(),
             Self::Talk(ask) => ask.kind(),
             Self::Duty(ask) => ask.kind(),
+            Self::Play(ask) => ask.kind(),
+            Self::Look(ask) => ask.kind(),
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
         }
@@ -777,6 +789,8 @@ impl<'a> ToCore<'a> {
             0x40..=0x4f => CallAsk::limit(kind),
             0x50..=0x59 => TalkAsk::limit(kind),
             0x5a..=0x5f => DutyAsk::limit(kind),
+            0x65..=0x6f => PlayAsk::limit(kind),
+            0x80..=0x8f => LookAsk::limit(kind),
             _ => FileAsk::limit(kind),
         }
     }
@@ -887,6 +901,8 @@ impl<'a> ToCore<'a> {
             0x40..=0x4f => Self::Call(CallAsk::read(kind, &mut r)?),
             0x50..=0x59 => Self::Talk(TalkAsk::read(kind, &mut r)?),
             0x5a..=0x5f => Self::Duty(DutyAsk::read(kind, &mut r)?),
+            0x65..=0x6f => Self::Play(PlayAsk::read(kind, &mut r)?),
+            0x80..=0x8f => Self::Look(LookAsk::read(kind, &mut r)?),
             _ => Self::File(FileAsk::read(kind, &mut r)?),
         };
         r.end()?;
@@ -1005,8 +1021,12 @@ impl<'a> ToCore<'a> {
                 ""
             }
             Self::File(ask) => {
-                let (head, tail) = ask.write();
+                let (head, tail) = ask.write()?;
                 return build(ask.kind(), Self::limit(ask.kind()), &[&head, tail]);
+            }
+            Self::Play(ask) => {
+                ask.write(&mut head)?;
+                ""
             }
             Self::Call(ask) => {
                 ask.write(&mut head);
@@ -1017,6 +1037,10 @@ impl<'a> ToCore<'a> {
                 ""
             }
             Self::Duty(ask) => {
+                ask.write(&mut head)?;
+                ""
+            }
+            Self::Look(ask) => {
                 ask.write(&mut head)?;
                 ""
             }
@@ -1056,6 +1080,8 @@ impl ToUi {
             Self::Call(news) => news.kind(),
             Self::Talk(news) => news.kind(),
             Self::Duty(news) => news.kind(),
+            Self::Play(news) => news.kind(),
+            Self::Look(news) => news.kind(),
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
         }
@@ -1085,6 +1111,8 @@ impl ToUi {
             0x140..=0x14f => CallNews::limit(kind),
             0x150..=0x158 => TalkNews::limit(kind),
             0x159..=0x15f => DutyNews::limit(kind),
+            0x161..=0x16f => PlayNews::limit(kind),
+            0x180..=0x18f => LookNews::limit(kind),
             _ => FileNews::limit(kind),
         }
     }
@@ -1160,6 +1188,8 @@ impl ToUi {
             0x140..=0x14f => Self::Call(CallNews::read(kind, &mut r)?),
             0x150..=0x158 => Self::Talk(TalkNews::read(kind, &mut r)?),
             0x159..=0x15f => Self::Duty(DutyNews::read(kind, &mut r)?),
+            0x161..=0x16f => Self::Play(PlayNews::read(kind, &mut r)?),
+            0x180..=0x18f => Self::Look(LookNews::read(kind, &mut r)?),
             _ => Self::File(FileNews::read(kind, &mut r)?),
         };
         r.end()?;
@@ -1256,6 +1286,8 @@ impl ToUi {
             Self::Call(news) => news.write(&mut body)?,
             Self::Talk(news) => news.write(&mut body)?,
             Self::Duty(news) => news.write(&mut body)?,
+            Self::Play(news) => news.write(&mut body)?,
+            Self::Look(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
         }
@@ -1264,7 +1296,7 @@ impl ToUi {
 }
 
 /// Мітки й текст за ними, до кінця тіла. Чужі мітки далі не йдуть: меж там уже не перевіряють.
-fn marked<'a>(r: &mut Reader<'a>) -> Result<(&'a [u8], &'a str), WireError> {
+pub(crate) fn marked<'a>(r: &mut Reader<'a>) -> Result<(&'a [u8], &'a str), WireError> {
     let marks = r.part(MARKS_BYTES_MAX)?;
     let text = r.text()?;
     unpack(text, marks)?;
@@ -1291,7 +1323,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::{calls, duty, files, talk};
+    use crate::{calls, duty, files, look, play, talk};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1393,6 +1425,8 @@ mod tests {
         all.extend(calls::samples::asks().into_iter().map(ToCore::Call));
         all.extend(talk::samples::asks().into_iter().map(ToCore::Talk));
         all.extend(duty::samples::asks().into_iter().map(ToCore::Duty));
+        all.extend(play::samples::asks().into_iter().map(ToCore::Play));
+        all.extend(look::samples::asks().into_iter().map(ToCore::Look));
         all
     }
 
@@ -1455,6 +1489,8 @@ mod tests {
         all.extend(calls::samples::news().into_iter().map(ToUi::Call));
         all.extend(talk::samples::news().into_iter().map(ToUi::Talk));
         all.extend(duty::samples::news().into_iter().map(ToUi::Duty));
+        all.extend(play::samples::news().into_iter().map(ToUi::Play));
+        all.extend(look::samples::news().into_iter().map(ToUi::Look));
         all.extend(LINKS.map(ToUi::Link));
         all.extend(LOGIN_REFUSALS.map(|why| ToUi::LoginRefused { why, wait: 7 }));
         all.extend(CODE_VIAS.map(|via| {

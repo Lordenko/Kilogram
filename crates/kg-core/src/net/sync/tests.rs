@@ -167,6 +167,7 @@ fn letter(random: i64, chat: i64) -> Outgoing {
         marks: Vec::new(),
         reply: 0,
         load: None,
+        album: None,
         forward: None,
     }
 }
@@ -976,6 +977,9 @@ fn parcel(random: i64, content: Content) -> Outgoing {
             media: None,
             size: 10,
             sides: (4, 3),
+            seconds: if content == Content::OneTime { 10 } else { 0 },
+            length: if content == Content::Voice { 7 } else { 0 },
+            wave: vec![5; 63],
         }),
         ..letter(random, PERSON)
     }
@@ -1030,7 +1034,7 @@ fn a_file_waits_for_its_upload_and_texts_do_not() {
 
 #[test]
 fn a_photo_does_not_tell_the_name_of_its_file() {
-    for (content, ttl) in [(Content::Photo, None), (Content::OneTime, Some(ONCE))] {
+    for (content, ttl) in [(Content::Photo, None), (Content::OneTime, Some(10))] {
         let mut sync = settled(known());
         sync.add(Work::Send(parcel(1, content)));
         let file = Uploaded { big: true, ..FILE };
@@ -1059,6 +1063,155 @@ fn a_file_that_cannot_be_uploaded_fails_its_message() {
     assert!(sync.works.is_empty());
 }
 
+fn photo(id: i64) -> Vec<u8> {
+    let photo = types::Photo {
+        has_stickers: false,
+        id,
+        access_hash: id * 10,
+        file_reference: vec![1, 2, 3],
+        date: 900,
+        sizes: Vec::new(),
+        video_sizes: None,
+        dc_id: 2,
+    };
+    let media: enums::MessageMedia = types::MessageMediaPhoto {
+        spoiler: false,
+        live_photo: false,
+        photo: Some(photo.into()),
+        ttl_seconds: None,
+        video: None,
+    }
+    .into();
+    media.to_bytes()
+}
+
+/// Скільки повідомлень і які фото в запиті альбому.
+fn album_of(body: &[u8]) -> Vec<(i64, i64)> {
+    let request = functions::messages::SendMultiMedia::from_bytes(&body[4..]).unwrap();
+    let parts = request.multi_media.into_iter();
+    let parts = parts.map(|enums::InputSingleMedia::Media(single)| {
+        let enums::InputMedia::Photo(photo) = single.media else {
+            panic!("the server has not taken this part");
+        };
+        let enums::InputPhoto::Photo(photo) = photo.id else {
+            panic!("empty");
+        };
+        (single.random_id, photo.id)
+    });
+    parts.collect()
+}
+
+fn album_part(random: i64) -> Outgoing {
+    Outgoing {
+        album: Some(-9),
+        ..parcel(random, Content::Photo)
+    }
+}
+
+/// Сервер бере файли альбому по одному, а повідомлення — лише всі разом.
+fn take_parts(sync: &mut Sync, randoms: &[i64]) {
+    for &random in randoms {
+        assert!(sync.next().is_none());
+        sync.add(Work::Uploaded { random, file: FILE });
+        let (ask, _) = sync.next().unwrap();
+        assert!(matches!(ask, Ask::Part(_)));
+        sync.answered(ask, Ok(photo(random * 100)));
+    }
+}
+
+#[test]
+fn an_album_goes_as_one_request() {
+    let mut sync = settled(known());
+    for random in 1..=3 {
+        sync.add(Work::Send(album_part(random)));
+    }
+    take_parts(&mut sync, &[2, 1, 3]);
+    let (ask, body) = sync.next().unwrap();
+    assert!(matches!(&ask, Ask::Album(all) if all.len() == 3));
+    assert_eq!(album_of(&body), [(1, 100), (2, 200), (3, 300)]);
+    // Сервер просить зачекати: разом і лишаються.
+    sync.answered(ask, Err(refused(420, "SLOWMODE_WAIT", Some(40))));
+    assert_eq!(sync.told().len(), 1);
+    assert!(sync.next().is_none());
+    for queued in &mut sync.works {
+        queued.after = None;
+    }
+    let (ask, _) = sync.next().unwrap();
+    // Посилання на файли застаріли: вивантажити всі знову.
+    sync.answered(ask, Err(refused(400, "FILE_REFERENCE_EXPIRED", Some(1))));
+    assert_eq!(sync.told(), [1, 2, 3].map(Told::Again));
+    take_parts(&mut sync, &[1, 2, 3]);
+    let (ask, _) = sync.next().unwrap();
+    // Відмова — усім, а людині про неї — раз.
+    sync.answered(ask, Err(refused(403, "CHAT_SEND_PHOTOS_FORBIDDEN", None)));
+    assert_eq!(changes(&mut sync).len(), 3);
+    assert_eq!(sync.told().len(), 1);
+    assert!(sync.works.is_empty());
+}
+
+/// Підпис альбому набрано в полі вводу: оформлення йде з ним, а чернетки на сервері більше немає.
+#[test]
+fn a_caption_of_an_album_is_typed() {
+    for text in ["", "підпис"] {
+        let mut sync = settled(known());
+        let marks = vec![kg_ipc::Mark::plain(kg_ipc::MarkKind::Bold, 0, 6)];
+        sync.add(Work::Send(Outgoing {
+            text: text.into(),
+            marks: kg_ipc::pack(text, marks).0,
+            ..album_part(1)
+        }));
+        sync.add(Work::Send(Outgoing {
+            text: String::new(),
+            ..album_part(2)
+        }));
+        take_parts(&mut sync, &[1, 2]);
+        let (_, body) = sync.next().unwrap();
+        let request = functions::messages::SendMultiMedia::from_bytes(&body[4..]).unwrap();
+        assert_eq!(request.clear_draft, !text.is_empty());
+        let marked = request.multi_media.iter();
+        let marked = marked.map(|enums::InputSingleMedia::Media(one)| one.entities.is_some());
+        assert_eq!(marked.collect::<Vec<_>>(), [!text.is_empty(), false]);
+    }
+}
+
+#[test]
+fn a_lost_part_does_not_hold_the_rest_of_an_album() {
+    let mut sync = settled(known());
+    for random in 1..=3 {
+        sync.add(Work::Send(album_part(random)));
+    }
+    take_parts(&mut sync, &[1, 2]);
+    // Сервер не взяв, а людина передумала: лишилось одне, і воно йде саме.
+    sync.add(Work::NotUploaded(3));
+    let (ask, body) = sync.next().unwrap();
+    assert_eq!(album_of(&body).len(), 2);
+    sync.answered(ask, Err(refused(-503, "Timeout", None)));
+    sync.paused.clear();
+    sync.add(Work::Cancel(1));
+    let (_, body) = is_work(sync.next());
+    assert!(matches!(sent_media(&body), enums::InputMedia::Photo(_)));
+}
+
+/// Куди писати, ми не знаємо: альбом каже «ні», як і поодиноке, а не «надсилається» довіку.
+#[test]
+fn an_album_to_an_unknown_chat_is_refused() {
+    let mut sync = settled(known());
+    for random in 1..=3 {
+        sync.add(Work::Send(Outgoing {
+            chat: 12_345,
+            ..album_part(random)
+        }));
+    }
+    for random in 1..=3 {
+        assert!(sync.next().is_none());
+        sync.add(Work::Uploaded { random, file: FILE });
+    }
+    assert!(sync.next().is_none());
+    assert!(sync.works.is_empty());
+    assert_eq!(changes(&mut sync).len(), 3);
+    assert!(!sync.told().is_empty());
+}
+
 /// Відправник одноразового мусить дізнатись, що його відкрили, хоч би зв'язок саме зник.
 #[test]
 fn an_opened_photo_is_told_after_a_break() {
@@ -1068,6 +1221,63 @@ fn an_opened_photo_is_told_after_a_break() {
     let (_, body) = is_work(sync.next());
     let request = functions::messages::ReadMessageContents { id: vec![5] };
     assert_eq!(body, request.to_bytes());
+}
+
+/// «Прослухано» переживає і обрив, і блокування, а відмову сервера вдруге не випробовує.
+#[test]
+fn a_heard_voice_is_told_wherever_it_came_from() {
+    // Каналу 7 ми не знаємо: його номер серед особистих повідомлень означав би чуже.
+    let stranger = parse::channel_number(7).unwrap();
+    let heard = vec![(stranger, 5), (PERSON, 5), (CHANNEL, 6)];
+    let mut sync = settled(Snapshot { heard, ..known() });
+    let (first, body) = is_work(sync.next());
+    let request = functions::messages::ReadMessageContents { id: vec![5] };
+    assert_eq!(body, request.to_bytes());
+    sync.answered(first, Err(refused(400, "MESSAGE_ID_INVALID", None)));
+    let (second, body) = is_work(sync.next());
+    let channel = types::InputChannel {
+        channel_id: 3,
+        access_hash: 300,
+    };
+    let request = functions::channels::ReadMessageContents {
+        channel: channel.into(),
+        id: vec![6],
+    };
+    assert_eq!(body, request.to_bytes());
+    sync.answered(second, Ok(true.to_bytes()));
+    let changes = changes(&mut sync);
+    for (chat, id) in [(stranger, 5), (PERSON, 5), (CHANNEL, 6)] {
+        assert!(changes.contains(&Change::HeardTold { chat, id }));
+    }
+    // Людина цього не просила, тож і про відмову їй знати нема чого.
+    assert!(sync.told.is_empty());
+}
+
+/// Записане голосове лишається голосовим: із довжиною, хвилею й без імені файла.
+#[test]
+fn a_voice_is_sent_as_a_voice() {
+    let mut sync = settled(known());
+    sync.add(Work::Send(parcel(1, Content::Voice)));
+    let (random, file) = (1, FILE);
+    sync.add(Work::Uploaded { random, file });
+    let (_, body) = is_work(sync.next());
+    let enums::InputMedia::UploadedDocument(sent) = sent_media(&body) else {
+        panic!("not a document");
+    };
+    assert_eq!(sent.mime_type, "audio/ogg");
+    assert!(!sent.force_file);
+    let voice = types::DocumentAttributeAudio {
+        voice: true,
+        duration: 7,
+        title: None,
+        performer: None,
+        waveform: Some(vec![5; 63]),
+    };
+    assert_eq!(sent.attributes, [voice.into()]);
+    let enums::InputFile::File(file) = sent.file else {
+        panic!("not a small file");
+    };
+    assert_eq!(file.name, "voice.ogg");
 }
 
 /// І хоч би профіль саме заблокували: база пам'ятає, доки сервер не скаже «прийняв».

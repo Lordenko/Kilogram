@@ -55,7 +55,7 @@ pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
 use self::online::{Online, Works};
 pub(crate) use self::parse::{bare, channel_number, cut, line, one_line};
-pub(crate) use self::remote::Remote;
+pub(crate) use self::remote::{Remote, played_max};
 pub(crate) use self::secret::{Parcel, SecretWork};
 #[cfg(test)]
 pub(crate) use self::sync::Manager;

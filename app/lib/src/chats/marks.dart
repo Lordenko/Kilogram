@@ -1,6 +1,72 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+
 import '../core/talk.dart';
+
+/// Текст разом з оформленням.
+@immutable
+final class Marked {
+  const Marked(this.text, [this.marks = const <Mark>[]]);
+
+  static const Marked empty = Marked('');
+
+  final String text;
+  final List<Mark> marks;
+
+  bool get isEmpty => text.isEmpty;
+}
+
+/// Текст, у якому сховане замінено на `▒`: для місць, де торкнутись і відкрити його не можна —
+/// цитата, рядок закріпленого, зчитувач екрана. Те саме робить ядро у списку чатів.
+String covered(String text, List<Mark> marks) {
+  final List<Mark> hidden = <Mark>[
+    for (final Mark mark in marks)
+      if (mark.kind == MarkKind.spoiler) mark,
+  ];
+  if (hidden.isEmpty) {
+    return text;
+  }
+  final StringBuffer out = StringBuffer();
+  int at = 0;
+  for (final int rune in text.runes) {
+    final String char = String.fromCharCode(rune);
+    final bool covers = hidden.any((Mark m) => m.start <= at && at < m.end);
+    out.write(covers && char.trim().isNotEmpty ? '▒' : char);
+    at += char.length;
+  }
+  return out.toString();
+}
+
+/// Ставить позначку [kind] на [start]–[end] чи, коли вся ця частина вже з нею, знімає.
+List<Mark> toggled(List<Mark> marks, MarkKind kind, int start, int end) {
+  if (start >= end) {
+    return marks;
+  }
+  // Сусідні й перекриті одного виду — одна позначка: інакше зняти довелося б двічі.
+  int from = start;
+  int to = end;
+  bool whole = false;
+  final List<Mark> rest = <Mark>[];
+  for (final Mark mark in marks) {
+    if (mark.kind != kind || mark.end < start || mark.start > end) {
+      rest.add(mark);
+      continue;
+    }
+    whole = whole || mark.start <= start && mark.end >= end;
+    from = math.min(from, mark.start);
+    to = math.max(to, mark.end);
+  }
+  return <Mark>[
+    ...rest,
+    if (!whole)
+      Mark(kind, from, to - from)
+    else ...<Mark>[
+      if (from < start) Mark(kind, from, start - from),
+      if (to > end) Mark(kind, end, to - end),
+    ],
+  ];
+}
 
 /// Оформлення [marks] тексту [was] після того, як його виправили на [now].
 ///

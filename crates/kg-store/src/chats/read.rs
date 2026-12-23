@@ -95,6 +95,8 @@ pub struct Shown {
     pub file: Option<Attached>,
     /// Реакції, опитування, звання автора; у списку чатів — порожнє.
     pub extra: Extra,
+    /// Альбом: повідомлення з тим самим номером показують разом.
+    pub album: Option<i64>,
 }
 
 /// Файл повідомлення.
@@ -154,7 +156,7 @@ const EXCERPT: u32 = 256;
 const SHOWN: &str = "SELECT m.id, m.date, m.sender, coalesce(p.title, ''), m.out, m.content,
         substr(m.text, 1, ?4), m.detail, m.reply, m.quote, m.edited, m.flags, m.joined, m.file,
         m.place, f.media IS NOT NULL, m.cell, m.sealed, m.topic, m.marks, m.origin,
-        coalesce(nullif(o.title, ''), m.origin_name), m.threaded
+        coalesce(nullif(o.title, ''), m.origin_name), m.threaded, m.album
     FROM tg_message m LEFT JOIN tg_peer p ON p.space = m.space AND p.id = m.sender
         LEFT JOIN tg_peer o ON o.space = m.space AND o.id = m.origin
         LEFT JOIN tg_file f ON f.space = m.space AND f.file = m.file
@@ -228,6 +230,7 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
             None => None,
         },
         extra: Extra::default(),
+        album: r.get(23)?,
     };
     let cell: Option<u16> = r.get(16)?;
     Ok(Row {
@@ -415,6 +418,18 @@ impl Chats<'_> {
         Ok(s.query_row([self.space, chat], header).optional()?)
     }
 
+    /// Чат виду `kind`, якого в акаунта один: «Збережене». `None` — у списку його ще немає.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn only(&self, kind: u8) -> Result<Option<i64>, StoreError> {
+        let mut s = self.conn.prepare(
+            "SELECT d.chat FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat
+             WHERE d.space = ?1 AND p.kind = ?2 LIMIT 1",
+        )?;
+        Ok(s.query_row((self.space, kind), |r| r.get(0)).optional()?)
+    }
+
     /// Чати зі списку й контакти, чия назва підходить: спершу ті, де говорили останніми. Шукає Rust,
     /// а не SQL: `LIKE` не знає великих літер кирилиці.
     ///
@@ -487,31 +502,34 @@ impl Chats<'_> {
     pub fn outbox(&self, room: Room) -> Result<Vec<Shown>, StoreError> {
         let mut s = self.conn.prepare(&format!(
             "SELECT num, date, text, reply, failed, content, detail, media, size, width, height,
-                 topic, marks, source, bare
+                 seconds, album, length, wave, topic, marks, source, bare
              FROM tg_outbox WHERE space = ?1 AND chat = ?2{} ORDER BY num",
             room.only()
         ))?;
         let rows = s.query_map([self.space, room.chat], |r| {
             let reply: i32 = r.get(3)?;
             let (content, detail): (u8, String) = (r.get(5)?, r.get(6)?);
-            let forwarded = r.get::<_, i64>(13)? != 0;
+            let forwarded = r.get::<_, i64>(17)? != 0;
             let load = Load {
                 content,
                 name: detail.clone(),
                 media: r.get::<_, Option<i64>>(7)?.map(MediaId::from_raw),
                 size: r.get::<_, i64>(8)?.try_into().unwrap_or(0),
                 sides: (r.get(9)?, r.get(10)?),
+                seconds: r.get(11)?,
+                length: r.get(13)?,
+                wave: r.get(14)?,
             };
             Ok(Shown {
                 id: r.get::<_, i64>(0)?.saturating_neg(),
-                topic: r.get(11)?,
+                topic: r.get(15)?,
                 date: r.get(1)?,
                 sender: 0,
                 author: String::new(),
                 out: true,
                 content,
                 text: r.get(2)?,
-                marks: r.get(12)?,
+                marks: r.get(16)?,
                 detail,
                 origin: None,
                 reply: (reply != 0).then(|| Quoted {
@@ -522,7 +540,7 @@ impl Chats<'_> {
                     marks: Vec::new(),
                 }),
                 edited: false,
-                flags: if forwarded && r.get::<_, u8>(14)? == 0 {
+                flags: if forwarded && r.get::<_, u8>(18)? == 0 {
                     message_flags::FORWARDED
                 } else {
                     0
@@ -530,6 +548,7 @@ impl Chats<'_> {
                 failed: r.get(4)?,
                 file: (content != 0 && !forwarded).then_some(Attached::Queued(load)),
                 extra: Extra::default(),
+                album: r.get(12)?,
             })
         })?;
         rows.map(|m| self.quoted(room.chat, m?)).collect()

@@ -23,7 +23,9 @@ mod duty;
 mod extra;
 mod files;
 mod frame;
+mod look;
 mod marks;
+mod play;
 mod schema;
 mod search;
 mod talk;
@@ -46,11 +48,16 @@ pub use extra::{
     ReactionMark, SOLUTION_MAX, poll_bits,
 };
 pub use files::{
-    FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX,
-    SHOWN_SIDE_MAX,
+    CacheLimit, FileAsk, FileNews, FileTrouble, OnceFor, PART_MAX, PHOTO_MAX, PICKS_MAX,
+    PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX,
 };
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
+pub use look::{LookAsk, LookNews, ThemeChoice};
 pub use marks::{MARKS_BYTES_MAX, MARKS_MAX, Mark, MarkKind, URL_MAX, cover, pack, unpack};
+pub use play::{
+    CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, LEVEL_MAX, MediaKind, PlayAsk, PlayNews,
+    PlayTrouble, Speed, WAVE_COLUMNS, WAVE_MAX, pack_wave, unpack_wave,
+};
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
@@ -101,6 +108,8 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("marks.rs"));
     hash = fnv(hash, include_bytes!("talk.rs"));
     hash = fnv(hash, include_bytes!("search.rs"));
+    hash = fnv(hash, include_bytes!("play.rs"));
+    hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());

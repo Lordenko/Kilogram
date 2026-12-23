@@ -32,7 +32,7 @@ pub(crate) mod secret;
 mod topics;
 mod write;
 
-pub(crate) use extra::MIGRATION as MIGRATION_7;
+pub(crate) use extra::MIGRATION as MIGRATION_8;
 pub use extra::{Answer, Extra, Mark, Poll, Reaction, Votes, answer_flags, poll_flags};
 pub use files::Stored;
 pub use folders::{Folder, FolderRow, Shelf, folder_flags};
@@ -155,7 +155,25 @@ CREATE TABLE tg_opened (
     PRIMARY KEY (space, id)
 ) STRICT, WITHOUT ROWID;";
 
-/// Міграція 6: теми, папки, чернетки, оформлення тексту, «переслано від» і вимкнені сповіщення.
+/// Міграція 6: альбоми й строк одноразового. `album` повідомлення — номер, який дав альбому
+/// сервер, а в черзі — свій: усі його частини стають у неї однією транзакцією. `seconds` — скільки
+/// показувати одноразове; самого його в базі немає (інваріант 15). `length` і `wave` — довжина й
+/// хвиля голосового. `tg_heard` — голосові, які вже прослухали, а сервер про це ще не знає; чат тут
+/// потрібен, бо в каналів своя нумерація.
+pub(crate) const MIGRATION_6: &str = "\
+ALTER TABLE tg_message ADD COLUMN album INTEGER;
+ALTER TABLE tg_outbox ADD COLUMN album INTEGER;
+ALTER TABLE tg_outbox ADD COLUMN seconds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tg_outbox ADD COLUMN length INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tg_outbox ADD COLUMN wave BLOB NOT NULL DEFAULT x'';
+CREATE TABLE tg_heard (
+    space INTEGER NOT NULL,
+    chat INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    PRIMARY KEY (space, chat, id)
+) STRICT, WITHOUT ROWID;";
+
+/// Міграція 7: теми, папки, чернетки, оформлення тексту, «переслано від» і вимкнені сповіщення.
 ///
 /// `threaded` — як `joined`, але в межах теми. `marks` — оформлення, як його пише ядро. `origin` і
 /// `origin_name` — від кого переслано: ім'я буває й без номера, якщо людина його сховала. `source`
@@ -168,7 +186,7 @@ CREATE TABLE tg_opened (
 /// Збережене до неї цих подробиць не має, тож усе перепитується: список чатів — одразу, а історія —
 /// частинами, коли її відкриють (`joined = 0` — «тут може бути пропуск»). Секретних чатів сервер не
 /// знає, їхні рядки лишаються як є.
-pub(crate) const MIGRATION_6: &str = "\
+pub(crate) const MIGRATION_7: &str = "\
 ALTER TABLE tg_dialog ADD COLUMN muted INTEGER;
 ALTER TABLE tg_dialog ADD COLUMN topics INTEGER NOT NULL DEFAULT 0 CHECK (topics IN (0, 1));
 ALTER TABLE tg_dialog ADD COLUMN pins INTEGER NOT NULL DEFAULT 0 CHECK (pins IN (0, 1));
@@ -180,7 +198,7 @@ ALTER TABLE tg_message ADD COLUMN marks BLOB NOT NULL DEFAULT x'';
 ALTER TABLE tg_message ADD COLUMN origin INTEGER;
 ALTER TABLE tg_message ADD COLUMN origin_name TEXT NOT NULL DEFAULT '';
 CREATE INDEX tg_message_topic ON tg_message (space, chat, topic, id) WHERE topic <> 0;
-CREATE INDEX tg_message_pinned ON tg_message (space, chat, id) WHERE flags & 2048 <> 0;
+CREATE INDEX tg_message_pinned ON tg_message (space, chat, id) WHERE flags & 4096 <> 0;
 ALTER TABLE tg_outbox ADD COLUMN topic INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tg_outbox ADD COLUMN marks BLOB NOT NULL DEFAULT x'';
 ALTER TABLE tg_outbox ADD COLUMN source INTEGER NOT NULL DEFAULT 0;
@@ -321,8 +339,10 @@ pub mod message_flags {
     /// Одноразове ще не відкрито, але тут його й не відкрити: своє або те, чого ця версія не
     /// показує. Немає жодної з трьох позначок — невідомо, і екран мовчить.
     pub const WHOLE: u32 = 1 << 10;
-    /// Закріплене. Число — ще й у частковому індексі `tg_message_pinned`.
-    pub const PINNED: u32 = 1 << 11;
+    /// Голосове, якого ще не слухали: чуже — ми, своє — співрозмовник.
+    pub const UNHEARD: u32 = 1 << 11;
+    /// Закріплене. Число — ще й у частковому індексі `tg_message_pinned` і його запитах.
+    pub const PINNED: u32 = 1 << 12;
     /// Усе, з чого видно вид вмісту. У рядку секретного чату прапорці — відкрита колонка, тож туди
     /// вони не пишуться: вид знає лише запечатане (інваріант 16, `AUDIT.md` S83).
     pub(super) const KIND: u32 = ONE_TIME | OPENABLE | SPENT | WHOLE;
@@ -491,6 +511,8 @@ pub struct Message {
     pub file: Option<File>,
     /// Реакції, опитування, звання автора.
     pub extra: Extra,
+    /// Альбом, частиною якого воно є: у всіх його повідомлень номер той самий.
+    pub album: Option<i64>,
     /// Сирий об'єкт.
     pub tl: Vec<u8>,
 }
@@ -532,6 +554,8 @@ pub struct Outgoing {
     pub reply: i32,
     /// Що надсилається разом із текстом.
     pub load: Option<Load>,
+    /// Альбом: його частини йдуть на сервер одним запитом.
+    pub album: Option<i64>,
     /// Це пересилання, і що саме.
     pub forward: Option<Forward>,
 }
@@ -571,6 +595,12 @@ pub struct Load {
     pub size: u64,
     /// Ширина й висота фото; 0 — не фото.
     pub sides: (u32, u32),
+    /// Скільки секунд показувати одноразове; 0 — не одноразове.
+    pub seconds: u32,
+    /// Скільки секунд триває голосове; 0 — не голосове.
+    pub length: u32,
+    /// Хвиля голосового, як її бере сервер.
+    pub wave: Vec<u8>,
 }
 
 /// Одна зміна від сервера.
@@ -638,6 +668,27 @@ pub enum Change {
     OpenedHere(i32),
     /// Сервер прийняв наше «відкрито».
     OpenedTold(i32),
+    /// Те саме, що [`Self::Opened`], але про канал: там своя нумерація.
+    Heard {
+        /// Чат.
+        chat: i64,
+        /// Номери.
+        ids: Vec<i32>,
+    },
+    /// Чуже голосове прослухано тут, і сервер про це ще не знає.
+    HeardHere {
+        /// Чат.
+        chat: i64,
+        /// Номер.
+        id: i32,
+    },
+    /// Сервер прийняв наше «прослухано» або відмовив назавжди.
+    HeardTold {
+        /// Чат.
+        chat: i64,
+        /// Номер.
+        id: i32,
+    },
     /// Позначку «непрочитано» змінено.
     Marked {
         /// Чат.
@@ -886,6 +937,8 @@ pub struct Snapshot {
     pub topic_reads: Vec<(Room, i32)>,
     /// Чернетки, про які сервер ще не знає; порожня — її стерто.
     pub drafts: Vec<Draft>,
+    /// Те саме про голосові: чат і номер.
+    pub heard: Vec<(i64, i32)>,
 }
 
 /// Чати одного акаунта у відкритій базі.
@@ -901,7 +954,7 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 23] = [
+const TABLES: [&str; 24] = [
     "tg_inbox",
     "tg_packet",
     "tg_early",
@@ -909,6 +962,7 @@ const TABLES: [&str; 23] = [
     "tg_goodbye",
     "tg_group",
     "tg_opened",
+    "tg_heard",
     "tg_file",
     "tg_sync",
     "tg_channel",

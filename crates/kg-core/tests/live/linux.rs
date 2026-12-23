@@ -9,6 +9,8 @@ mod fake_logind;
 #[path = "../../../kg-platform-linux/tests/support/fake_portal.rs"]
 mod fake_portal;
 mod files;
+mod pipewire;
+mod play;
 mod secret;
 mod talk;
 
@@ -231,6 +233,9 @@ fn count(mut from: impl Read, needle: &[u8], buffer: &mut [u8]) -> usize {
     hits
 }
 
+/// Рядки, які приходять, коли схочуть: `expect` їх минає.
+const FREE: [&str; 6] = ["progress", "status", "link", "login", "direct", "theme"];
+
 impl Stub {
     fn say(&mut self, line: &str) {
         writeln!(self.to, "{line}").unwrap();
@@ -271,8 +276,7 @@ impl Stub {
         loop {
             let line = self.line(LIMIT);
             let (first, rest) = line.split_once(' ').unwrap_or((&line, ""));
-            // Приходять, коли схочуть.
-            if ["progress", "status", "link", "login", "direct"].contains(&first) && word != first {
+            if FREE.contains(&first) && word != first {
                 continue;
             }
             assert_eq!(first, word, "{line}");
@@ -373,13 +377,14 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 14] = [
+    let scenarios: [(&str, Scenario); 15] = [
         ("session", session),
         ("chats", chats::run),
         ("talk", talk::run),
         ("duty", duty::run),
         ("secret", secret::run),
         ("files", files::run),
+        ("play", play::run),
         ("calls", calls::run),
         ("duress", duress),
         ("triggers", triggers),
@@ -775,6 +780,17 @@ fn session(base: &Path) {
     let mut session = unlock(&core, lock_online(&core, session), 0);
     session.expect("note");
     done("a wrong password is refused, counted and shown");
+
+    session.say("theme dark");
+    assert_eq!(session.expect("theme"), "Dark");
+    let mut screen = lock_online(&core, session);
+    screen.say(&format!("unlock {PASSWORD}"));
+    let mut session = core.ui();
+    // Тема — раніше за екран: інакше темне вікно спершу блимнуло б світлим.
+    assert_eq!(session.expect("theme"), "Dark");
+    session.expect("session");
+    session.expect("note");
+    done("the chosen theme outlives the lock");
 
     kill(session.pid, rustix::process::Signal::KILL);
     let mut screen = core.ui();

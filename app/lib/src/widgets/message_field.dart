@@ -1,13 +1,20 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Текст повідомлення в полі.
+import '../chats/marks.dart';
+import '../content/marked.dart';
+import '../core/talk.dart';
+import '../design/generated.dart';
+import '../design/look.dart';
+import '../l10n/generated/app_localizations.dart';
+
+/// Текст повідомлення в полі разом з оформленням.
 class MessageController extends ChangeNotifier {
   MessageController() {
     _text.addListener(notifyListeners);
   }
 
-  final TextEditingController _text = TextEditingController();
+  final _MarkedEditing _text = _MarkedEditing();
 
   /// Росте з кожною заміною тексту: поле будується наново, бо історія Ctrl+Z старого повернула б
   /// у нього вже надіслане — може, і в інший чат.
@@ -15,14 +22,32 @@ class MessageController extends ChangeNotifier {
 
   String get text => _text.text;
 
-  set text(String text) {
+  set text(String text) => value = Marked(text);
+
+  Marked get value => Marked(_text.text, _text.marks);
+
+  set value(Marked value) {
     _generation++;
-    _text.value = TextEditingValue(
-      text: text,
-      selection: TextSelection.collapsed(offset: text.length),
-    );
+    _text
+      ..marks = const <Mark>[]
+      ..value = TextEditingValue(
+        text: value.text,
+        selection: TextSelection.collapsed(offset: value.text.length),
+      )
+      ..marks = value.marks;
     // І тоді, коли текст той самий: поле однаково нове.
     notifyListeners();
+  }
+
+  /// Ставить на вибране позначку [kind] чи знімає. `false` — нічого не вибрано.
+  bool toggle(MarkKind kind) {
+    final TextSelection chosen = _text.selection;
+    if (!chosen.isValid || chosen.isCollapsed) {
+      return false;
+    }
+    _text.marks = toggled(_text.marks, kind, chosen.start, chosen.end);
+    notifyListeners();
+    return true;
   }
 
   bool get _isComposing =>
@@ -32,6 +57,44 @@ class MessageController extends ChangeNotifier {
   void dispose() {
     _text.dispose();
     super.dispose();
+  }
+}
+
+/// Оформлення тримається за свої слова: текст міняється — позначки зсуваються разом із ним.
+class _MarkedEditing extends TextEditingController {
+  List<Mark> _marks = const <Mark>[];
+
+  List<Mark> get marks => _marks;
+
+  set marks(List<Mark> marks) {
+    _marks = marks;
+    notifyListeners();
+  }
+
+  @override
+  set value(TextEditingValue next) {
+    _marks = marksAfterEdit(text, next.text, _marks);
+    super.value = next;
+  }
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    required bool withComposing,
+    TextStyle? style,
+  }) {
+    final Look look = Look.of(context);
+    final Color link = look.color(ColorRole.composerTitle);
+    return TextSpan(
+      style: style,
+      children: markedSpans(
+        Marked(text, _marks),
+        style: style!,
+        colors: (link: link, mono: style.color!, quote: link),
+        monospace: look.text(TextRole.mono).fontFamily!,
+        composing: withComposing ? value.composing : TextRange.empty,
+      ),
+    );
   }
 }
 
@@ -56,7 +119,9 @@ class MessageField extends StatefulWidget {
 
   final MessageController controller;
 
-  /// Видно завжди: кому пишеш.
+  /// Кому пишеш. Зразок каже лише «Написати повідомлення», а тут адресат обов'язковий і дизайн його
+  /// не ховає (ARCHITECTURE.md §9.2): у порожньому полі — підказкою, а щойно є текст — рядком над
+  /// ним, бо саме тоді помилитись чатом і можна (SECURITY.md, інваріант 14).
   final String label;
 
   /// Символів UTF-16, як їх рахує сервер.
@@ -113,6 +178,9 @@ class _MessageFieldState extends State<MessageField> {
     final bool enter =
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (event is KeyDownEvent && _markKey(event.logicalKey)) {
+      return KeyEventResult.handled;
+    }
     if (!enter || event is KeyUpEvent || widget.controller._isComposing) {
       return KeyEventResult.ignored;
     }
@@ -124,6 +192,64 @@ class _MessageFieldState extends State<MessageField> {
     return event is KeyRepeatEvent
         ? KeyEventResult.handled
         : KeyEventResult.ignored;
+  }
+
+  /// Ті самі клавіші, що в Telegram Desktop.
+  bool _markKey(LogicalKeyboardKey key) {
+    final HardwareKeyboard keys = HardwareKeyboard.instance;
+    if (!keys.isControlPressed || keys.isAltPressed) {
+      return false;
+    }
+    final MarkKind? kind = keys.isShiftPressed
+        ? switch (key) {
+            LogicalKeyboardKey.keyX => MarkKind.strike,
+            LogicalKeyboardKey.keyM => MarkKind.code,
+            LogicalKeyboardKey.keyP => MarkKind.spoiler,
+            _ => null,
+          }
+        : switch (key) {
+            LogicalKeyboardKey.keyB => MarkKind.bold,
+            LogicalKeyboardKey.keyI => MarkKind.italic,
+            LogicalKeyboardKey.keyU => MarkKind.underline,
+            _ => null,
+          };
+    return kind != null && _toggle(kind);
+  }
+
+  bool _toggle(MarkKind kind) {
+    final bool done = widget.controller.toggle(kind);
+    if (done) {
+      widget.onChanged();
+    }
+    return done;
+  }
+
+  Widget _menu(BuildContext context, EditableTextState field) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final bool chosen = !field.textEditingValue.selection.isCollapsed;
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: field.contextMenuAnchors,
+      buttonItems: <ContextMenuButtonItem>[
+        ...field.contextMenuButtonItems,
+        if (chosen)
+          for (final (MarkKind kind, String label) in <(MarkKind, String)>[
+            (MarkKind.bold, l10n.talkBold),
+            (MarkKind.italic, l10n.talkItalic),
+            (MarkKind.underline, l10n.talkUnderline),
+            (MarkKind.strike, l10n.talkStrike),
+            (MarkKind.code, l10n.talkMono),
+            (MarkKind.quote, l10n.talkQuote),
+            (MarkKind.spoiler, l10n.talkSpoiler),
+          ])
+            ContextMenuButtonItem(
+              label: label,
+              onPressed: () {
+                field.hideToolbar();
+                _toggle(kind);
+              },
+            ),
+      ],
+    );
   }
 
   void _onEnter(String _) {
@@ -148,7 +274,9 @@ class _MessageFieldState extends State<MessageField> {
   Widget build(BuildContext context) {
     final int length = widget.controller.text.length;
     final int max = widget.maxLength;
-    return Focus(
+    final Look look = Look.of(context);
+    final bool empty = length == 0;
+    final Widget field = Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: _onKey,
@@ -157,7 +285,9 @@ class _MessageFieldState extends State<MessageField> {
         controller: widget.controller._text,
         focusNode: widget.focusNode,
         minLines: 1,
-        maxLines: 6,
+        maxLines: null,
+        style: look.text(TextRole.composer, ColorRole.composerFg),
+        cursorColor: look.color(ColorRole.composerFg),
         keyboardType: TextInputType.multiline,
         // Не `newline`: тоді Enter ставив би новий рядок сам.
         textInputAction: TextInputAction.send,
@@ -168,18 +298,65 @@ class _MessageFieldState extends State<MessageField> {
         smartQuotesType: SmartQuotesType.disabled,
         stylusHandwritingEnabled: false,
         autofillHints: null,
+        contextMenuBuilder: _menu,
         inputFormatters: <TextInputFormatter>[_Limit(max)],
         onChanged: (_) => widget.onChanged(),
         // Власний обробник і тоді, коли робити нічого: типовий забрав би фокус.
         onEditingComplete: () {},
         onSubmitted: _onEnter,
         decoration: InputDecoration(
-          labelText: widget.label,
-          floatingLabelBehavior: FloatingLabelBehavior.always,
+          isDense: true,
+          // Ущільнення теми підсунуло б текст униз.
+          visualDensity: VisualDensity.standard,
+          contentPadding: empty
+              ? const EdgeInsets.symmetric(vertical: 12)
+              : const EdgeInsets.only(bottom: 6),
+          // Невидима підказка однаково лишалась би в дереві, поруч із рядком над текстом.
+          hintText: empty ? widget.label : null,
+          hintMaxLines: 1,
+          hintStyle: look.text(TextRole.composer, ColorRole.composerTo),
           counterText: length > max - MessageField._nearLimit
               ? '$length / $max'
               : null,
-          border: const OutlineInputBorder(),
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+        ),
+      ),
+    );
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        minHeight: look.metric(Metric.composerMinHeight),
+        maxHeight: look.metric(Metric.composerMaxHeight),
+      ),
+      // Один рядок — посередині, хоч би який шрифт і розмір задав дизайн.
+      child: Align(
+        heightFactor: 1,
+        child: Semantics(
+          label: widget.label,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (!empty)
+                ExcludeSemantics(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: look.text(
+                        TextRole.headerStatus,
+                        ColorRole.composerTo,
+                      ),
+                    ),
+                  ),
+                ),
+              // З ключем: рядок над полем, з'являючись, забрав би його стан.
+              Flexible(key: const ValueKey<String>('text'), child: field),
+            ],
+          ),
         ),
       ),
     );

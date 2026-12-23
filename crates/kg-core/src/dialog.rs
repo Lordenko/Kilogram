@@ -10,8 +10,8 @@
 //!
 //! - Ядро → дитина: байт виду, заголовок (для сайту — адреса) і — для збереження — ім'я; перед кожним рядком — його
 //!   довжина, `u16` LE. Далі ядро мовчить: кінець потоку означає «діалог більше не потрібен».
-//! - Дитина → ядро: байт відповіді, для вибраного — ще й шлях до кінця потоку. Кінець без
-//!   відповіді — не вийшло; чому саме, людині не поможе.
+//! - Дитина → ядро: байт відповіді, для вибраного — ще й кількість шляхів і самі вони, кожен із NUL
+//!   у кінці. Кінець без повної відповіді — не вийшло; чому саме, людині не поможе.
 
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Write};
@@ -37,20 +37,27 @@ pub(crate) const ARGUMENT: &str = "--file-dialog";
 
 const OPEN: u8 = 1;
 const SAVE: u8 = 2;
-const LINK: u8 = 3;
+const OPEN_MANY: u8 = 3;
+const LINK: u8 = 4;
 const CHOSEN: u8 = 1;
 const CANCELLED: u8 = 2;
-const OPENED: u8 = 3;
+const TOO_MANY: u8 = 3;
+const OPENED: u8 = 4;
 
 /// Найдовший рядок прохання: адреса, а заголовки й імена коротші.
 const TEXT_MAX: usize = kg_ipc::URL_MAX;
 /// Найдовший шлях: `PATH_MAX` рахує й кінцевий NUL.
 const PATH_LIMIT: usize = 4095;
 
+/// Більше файлів за раз не надіслати: стільки вміщає альбом.
+pub(crate) const PATHS_MAX: usize = kg_ipc::PICKS_MAX;
+/// Найдовша відповідь: два байти й шляхи, кожен зі своїм NUL.
+const ANSWER_MAX: usize = 2 + PATHS_MAX * (PATH_LIMIT + 1);
+
 /// Чого хочемо.
 pub(crate) enum Want<'a> {
-    /// Файл, щоб прочитати.
-    Open,
+    /// Файл, щоб прочитати; `many` — чи можна кілька.
+    Open { many: bool },
     /// Місце, куди записати; `name` — що запропонувати, хоч би хто це ім'я вигадав.
     Save { name: &'a str },
     /// Сайт, який треба відкрити.
@@ -60,11 +67,13 @@ pub(crate) enum Want<'a> {
 /// Чим скінчилось.
 #[derive(PartialEq, Eq)]
 pub(crate) enum Choice {
-    /// Абсолютний шлях.
-    Chosen(PathBuf),
+    /// Абсолютні шляхи: від одного до [`PATHS_MAX`].
+    Chosen(Vec<PathBuf>),
     Cancelled,
     /// Сайт відкрито.
     Opened,
+    /// Вибрано більше, ніж можна.
+    TooMany,
     /// Порталу немає, він відмовив чи процес зник.
     Failed,
 }
@@ -78,24 +87,11 @@ pub(crate) struct Dialog {
 impl Dialog {
     /// Лише з головного потоку (пастка 1 зони `kg-platform-linux`).
     pub(crate) fn open(want: &Want<'_>) -> Result<Self, Lost> {
-        let (ours, theirs) = ipc_pair().map_err(|_| Lost)?;
-        let mut socket = UnixStream::from(ours);
-        socket.set_nonblocking(true).map_err(|_| Lost)?;
+        let (child, mut socket) = ask_portal(ARGUMENT)?;
         // Кілобайт у порожній буфер свіжого сокета влазить завжди.
         socket
             .write_all(&request(want, &Titles::ours()))
             .map_err(|_| Lost)?;
-        let sandbox = Sandbox::dialog(&bus()).map_err(|_| Lost)?;
-        // Той самий файл, що вже працює, а не те, що тепер лежить за його шляхом. Середовище
-        // порожнє: усе потрібне — у проханні.
-        let command = ChildCommand::new("/proc/self/exe").arg(ARGUMENT);
-        #[cfg(feature = "dev")]
-        let command = command.env(
-            std::env::vars_os()
-                .filter(|(name, _)| name == dev::SESSION_BUS)
-                .collect(),
-        );
-        let child = command.sandbox(sandbox).spawn(theirs).map_err(|_| Lost)?;
         Ok(Self {
             child,
             answer: Answer::from(socket),
@@ -122,6 +118,25 @@ impl Dialog {
     }
 }
 
+/// Свіжий образ цього бінарника, якому портал відповість, і неблокувальний канал до нього.
+pub(crate) fn ask_portal(argument: &str) -> Result<(Child, UnixStream), Lost> {
+    let (ours, theirs) = ipc_pair().map_err(|_| Lost)?;
+    let socket = UnixStream::from(ours);
+    socket.set_nonblocking(true).map_err(|_| Lost)?;
+    let sandbox = Sandbox::dialog(&bus()).map_err(|_| Lost)?;
+    // Той самий файл, що вже працює, а не те, що тепер лежить за його шляхом. Середовище порожнє:
+    // усе потрібне — у проханні.
+    let command = ChildCommand::new("/proc/self/exe").arg(argument);
+    #[cfg(feature = "dev")]
+    let command = command.env(
+        std::env::vars_os()
+            .filter(|(name, _)| name == dev::SESSION_BUS)
+            .collect(),
+    );
+    let child = command.sandbox(sandbox).spawn(theirs).map_err(|_| Lost)?;
+    Ok((child, socket))
+}
+
 /// Відповідь дитини, що приходить частинами.
 struct Answer {
     socket: UnixStream,
@@ -138,8 +153,8 @@ impl From<UnixStream> for Answer {
 impl Answer {
     fn next(&mut self) -> Option<Choice> {
         let mut part = [0; 1024];
-        // Байт відповіді й шлях; довше — не відповідь, і читати далі нема чого.
-        while self.read.len() <= PATH_LIMIT.saturating_add(1) {
+        // Довше — не відповідь, і читати далі нема чого.
+        while self.read.len() <= ANSWER_MAX {
             match self.socket.read(&mut part) {
                 Ok(0) => return Some(choice(&self.read)),
                 Ok(n) => self.read.extend_from_slice(part.get(..n)?),
@@ -153,14 +168,38 @@ impl Answer {
 }
 
 fn choice(answer: &[u8]) -> Choice {
-    match answer.split_first() {
-        Some((&CANCELLED, [])) => Choice::Cancelled,
-        Some((&OPENED, [])) => Choice::Opened,
-        Some((&CHOSEN, path)) if is_path(path) => {
-            Choice::Chosen(OsString::from_vec(path.to_vec()).into())
+    match answer {
+        [CANCELLED] => Choice::Cancelled,
+        [TOO_MANY] => Choice::TooMany,
+        [OPENED] => Choice::Opened,
+        [CHOSEN, count, paths @ ..] => {
+            let paths = chosen(*count, paths);
+            paths.map_or(Choice::Failed, Choice::Chosen)
         }
         _ => Choice::Failed,
     }
+}
+
+/// Рівно `count` шляхів, кожен зі своїм NUL у кінці: обірвана відповідь не стане коротшою.
+fn chosen(count: u8, paths: &[u8]) -> Option<Vec<PathBuf>> {
+    let paths = paths.strip_suffix(&[0])?.split(|byte| *byte == 0);
+    let paths = paths.map(|path| is_path(path).then(|| OsString::from_vec(path.to_vec()).into()));
+    let paths = paths.collect::<Option<Vec<_>>>()?;
+    (paths.len() == usize::from(count) && paths.len() <= PATHS_MAX).then_some(paths)
+}
+
+/// Відповідь ядру про вибране людиною.
+fn chosen_answer(paths: &[PathBuf]) -> Vec<u8> {
+    let count = u8::try_from(paths.len()).ok();
+    let Some(count) = count.filter(|count| usize::from(*count) <= PATHS_MAX) else {
+        return vec![TOO_MANY];
+    };
+    let mut answer = vec![CHOSEN, count];
+    for path in paths {
+        answer.extend_from_slice(path.as_os_str().as_bytes());
+        answer.push(0);
+    }
+    answer
 }
 
 fn is_path(path: &[u8]) -> bool {
@@ -170,6 +209,7 @@ fn is_path(path: &[u8]) -> bool {
 /// Заголовки вікна мовою людини.
 struct Titles {
     open: &'static str,
+    open_many: &'static str,
     save: &'static str,
 }
 
@@ -183,12 +223,16 @@ impl Titles {
     fn of(locales: [String; 3]) -> Self {
         let locale = locales.into_iter().find(|locale| !locale.is_empty());
         let locale = locale.unwrap_or_default();
-        let (open, save) = match locale.split(['_', '.', '@']).next() {
-            Some("uk") => ("Виберіть файл", "Зберегти файл"),
-            Some("ru") => ("Выберите файл", "Сохранить файл"),
-            _ => ("Choose a file", "Save the file"),
+        let (open, open_many, save) = match locale.split(['_', '.', '@']).next() {
+            Some("uk") => ("Виберіть файл", "Виберіть файли", "Зберегти файл"),
+            Some("ru") => ("Выберите файл", "Выберите файлы", "Сохранить файл"),
+            _ => ("Choose a file", "Choose files", "Save the file"),
         };
-        Self { open, save }
+        Self {
+            open,
+            open_many,
+            save,
+        }
     }
 }
 
@@ -201,9 +245,13 @@ fn request(want: &Want<'_>, titles: &Titles) -> Vec<u8> {
         out.extend_from_slice(text.as_bytes());
     };
     let kind = match want {
-        Want::Open => {
+        Want::Open { many: false } => {
             text(titles.open);
             OPEN
+        }
+        Want::Open { many: true } => {
+            text(titles.open_many);
+            OPEN_MANY
         }
         Want::Save { name } => {
             text(titles.save);
@@ -237,13 +285,16 @@ fn ask(mut core: UnixStream) -> Result<(), Lost> {
     core.read_exact(&mut kind).map_err(|_| Lost)?;
     let title = text(&mut core)?;
     let name = match kind {
-        [OPEN | LINK] => None,
+        [OPEN | OPEN_MANY | LINK] => None,
         [SAVE] => Some(text(&mut core)?),
         _ => return Err(Lost),
     };
     let request = match &name {
         None if kind == [LINK] => FileRequest::Link { url: &title },
-        None => FileRequest::Open { title: &title },
+        None => FileRequest::Open {
+            title: &title,
+            many: kind == [OPEN_MANY],
+        },
         Some(name) => FileRequest::Save {
             title: &title,
             name,
@@ -252,26 +303,19 @@ fn ask(mut core: UnixStream) -> Result<(), Lost> {
     // Без цього портал відмовить: `/proc/<pid>/root` незагартованого процесу він прочитає, а
     // нашого — ні. Відкривати тут нічого: образ свіжий, ключів і листування в ньому не було, а
     // канал дає лише назвати файл — те саме, що може й підставний портал на шині користувача.
-    // Дампа на диск однаково не буде: `RLIMIT_CORE = 0` лишається.
+    // Дампа на диск однаково не буде: `RLIMIT_CORE = 1` лишається.
     set_dumpable_behavior(DumpableBehavior::Dumpable).map_err(|_| Lost)?;
     let mut dialog = FileDialog::open_at(&bus(), &request).map_err(|_| Lost)?;
     let answer = loop {
         match dialog.poll().map_err(|_| Lost)? {
-            Some(FileChoice::Chosen(path)) => {
-                let path = path.as_os_str().as_bytes();
-                break [&[CHOSEN], path].concat();
-            }
+            Some(FileChoice::Chosen(paths)) => break chosen_answer(&paths),
             Some(FileChoice::Cancelled) => break vec![CANCELLED],
             Some(FileChoice::Opened) => break vec![OPENED],
             None => wait(&dialog, &core)?,
         }
     };
-    // Одним записом: `AF_UNIX` кладе стільки в один буфер, тож обірваного на півслові шляху
-    // ядро не побачить, навіть якщо процес саме зараз уб'ють.
-    match core.write(&answer) {
-        Ok(n) if n == answer.len() => Ok(()),
-        _ => Err(Lost),
-    }
+    // Обірваної на півслові відповіді ядро за вибране не візьме: у ній сказано, скільки шляхів.
+    core.write_all(&answer).map_err(|_| Lost)
 }
 
 /// Чекає на портал; ядро закрило канал чи сказало зайве — [`Lost`], і діалог закриває `Drop`.
@@ -308,7 +352,7 @@ fn text(core: &mut UnixStream) -> Result<String, Lost> {
 }
 
 /// Шина, на якій портал: її знають обидва процеси — ядро дозволяє дитині саме цей сокет.
-fn bus() -> PathBuf {
+pub(crate) fn bus() -> PathBuf {
     #[cfg(feature = "dev")]
     if let Some(path) = std::env::var_os(dev::SESSION_BUS) {
         return path.into();
@@ -322,10 +366,10 @@ pub struct Trial(Dialog);
 
 #[cfg(feature = "dev")]
 impl Trial {
-    /// `save` — запропоноване ім'я; `None` — вибрати файл, щоб прочитати.
+    /// `save` — запропоноване ім'я; `None` — вибрати, що прочитати: `many` — чи можна кілька.
     #[must_use]
-    pub fn open(save: Option<&str>) -> Option<Self> {
-        let want = save.map_or(Want::Open, |name| Want::Save { name });
+    pub fn open(save: Option<&str>, many: bool) -> Option<Self> {
+        let want = save.map_or(Want::Open { many }, |name| Want::Save { name });
         Dialog::open(&want).ok().map(Self)
     }
 
@@ -339,7 +383,7 @@ impl Trial {
     ///
     /// # Errors
     /// Файла не вибрано: `false` — людина скасувала, `true` — не вийшло.
-    pub fn finish(mut self) -> Result<PathBuf, bool> {
+    pub fn finish(mut self) -> Result<Vec<PathBuf>, bool> {
         let choice = loop {
             if let Some(choice) = self.0.next() {
                 break choice;
@@ -348,9 +392,9 @@ impl Trial {
         };
         let _ = self.0.kill().wait();
         match choice {
-            Choice::Chosen(path) => Ok(path),
+            Choice::Chosen(paths) => Ok(paths),
             Choice::Cancelled => Err(false),
-            Choice::Opened | Choice::Failed => Err(true),
+            Choice::TooMany | Choice::Opened | Choice::Failed => Err(true),
         }
     }
 }
@@ -378,28 +422,47 @@ mod tests {
 
     #[test]
     fn answers_are_read_to_the_end() {
-        let chosen = |path: &str| Some(Choice::Chosen(path.into()));
-        assert!(answered(&[&[CHOSEN], b"/a", b" b"]) == chosen("/a b"));
-        assert!(answered(&[&[CHOSEN, b'/', 0xff]]) != Some(Choice::Failed));
+        let chosen = |paths: &[&str]| {
+            let paths = paths.iter().map(PathBuf::from);
+            Some(Choice::Chosen(paths.collect()))
+        };
+        assert!(answered(&[&[CHOSEN, 1], b"/a", b" b\0"]) == chosen(&["/a b"]));
+        assert!(answered(&[&[CHOSEN, 1, b'/', 0xff, 0]]) != Some(Choice::Failed));
+        assert!(answered(&[&[CHOSEN, 2], b"/b\0", b"/a\0"]) == chosen(&["/b", "/a"]));
         assert!(answered(&[&[CANCELLED]]) == Some(Choice::Cancelled));
         assert!(answered(&[&[OPENED]]) == Some(Choice::Opened));
+        assert!(answered(&[&[TOO_MANY]]) == Some(Choice::TooMany));
         let longest = format!("/{}", "a".repeat(PATH_LIMIT - 1));
-        assert!(answered(&[&[CHOSEN], longest.as_bytes()]) == chosen(&longest));
+        let all = [longest.as_str(); PATHS_MAX];
+        let paths: Vec<_> = all.iter().map(PathBuf::from).collect();
+        let answer = chosen_answer(&paths);
+        assert_eq!(answer.len(), ANSWER_MAX);
+        // Канал сокета менший за таку відповідь: читають її частинами.
+        assert!(choice(&answer) == Choice::Chosen(paths.clone()));
+        assert!(chosen_answer(&[paths, vec!["/x".into()]].concat()) == [TOO_MANY]);
     }
 
     #[test]
     fn anything_else_is_a_failure() {
-        let long = [b"\x01/".as_slice(), &[b'a'; PATH_LIMIT]].concat();
+        let long = [b"\x01\x01/".as_slice(), &[b'a'; PATH_LIMIT], &[0]].concat();
         let endless = vec![b'/'; 64 * 1024];
-        let broken: [&[&[u8]]; 10] = [
+        let many = [[CHOSEN, 11].as_slice(), &b"/a\0".repeat(11)].concat();
+        let broken: [&[&[u8]]; 17] = [
             &[],
             &[&[0]],
-            &[&[4]],
+            &[&[5]],
             &[&[OPENED], b"/a"],
             &[&[CANCELLED, CANCELLED]],
+            &[&[TOO_MANY, 0]],
             &[&[CHOSEN]],
-            &[&[CHOSEN], b"a/b"],
-            &[&[CHOSEN], b"/a\0b"],
+            &[&[CHOSEN, 0]],
+            &[&[CHOSEN, 1]],
+            &[&[CHOSEN, 1], b"a/b\0"],
+            &[&[CHOSEN, 1], b"/a"],
+            &[&[CHOSEN, 1], b"/a\0/b\0"],
+            &[&[CHOSEN, 2], b"/a\0/b"],
+            &[&[CHOSEN, 2], b"/a\0"],
+            &[&many],
             &[&long],
             &[&endless],
         ];
@@ -418,12 +481,14 @@ mod tests {
             &titles,
         );
         assert_eq!(saved, b"\x02\x0d\0Save the file\x01\0a");
-        let opened = request(&Want::Open, &titles);
+        let opened = request(&Want::Open { many: false }, &titles);
         assert_eq!(opened, b"\x01\x0d\0Choose a file");
+        let opened = request(&Want::Open { many: true }, &titles);
+        assert_eq!(opened, b"\x03\x0c\0Choose files");
         let long = "a".repeat(100_000);
         assert!(request(&Want::Save { name: &long }, &titles).len() < TEXT_MAX);
         let link = request(&Want::Link { url: "https://a.b" }, &titles);
-        assert_eq!(link, b"\x03\x0b\0https://a.b");
+        assert_eq!(link, b"\x04\x0b\0https://a.b");
     }
 
     #[test]

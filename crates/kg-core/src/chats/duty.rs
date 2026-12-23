@@ -390,6 +390,7 @@ fn later_shown(db: &Chats<'_>, m: &Message) -> Result<Shown, StoreError> {
         flags: m.flags,
         failed: false,
         file: None,
+        album: m.album,
         extra: m.extra.clone(),
     })
 }

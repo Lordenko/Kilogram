@@ -24,6 +24,7 @@
 //! - [`call_engine_filter`] — фільтр syscalls для рушія дзвінків (лише x86-64).
 //! - [`new_ring`], [`RingWriter`], [`RingReader`] — звук і кадри дзвінка в спільній пам'яті.
 //! - [`Camera`] — кадри камери через V4L2.
+//! - [`decode`], [`speaker`], [`microphone`] — голосові й відеостікери: FFmpeg у пісочниці й `pw-cat`.
 //! - [`hardware_key`] — апаратного ключа на Linux поки немає (`AUDIT.md` D17).
 //!
 //! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулях `spawn`, `sandbox`, `child`,
@@ -50,6 +51,8 @@ mod datadir;
 /// ядру потрібні лише [`LogindMonitor`] і [`FileDialog`].
 #[cfg(target_os = "linux")]
 pub mod dbus;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod decoder;
 #[cfg(target_os = "linux")]
 mod exec;
 #[cfg(target_os = "linux")]
@@ -70,6 +73,8 @@ mod ring;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod sandbox;
+#[cfg(target_os = "linux")]
+mod scheme;
 #[cfg(target_os = "linux")]
 mod screenlock;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -93,6 +98,8 @@ pub use clock::{SleepWatch, boot_time};
 pub use container::{NewContainer, Overwrite};
 #[cfg(target_os = "linux")]
 pub use datadir::{Ancestors, DataDir, DataDirError, Replaced, SmallFile};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use decoder::{Decode, channel, decode, feed, has_bytes, microphone, speaker};
 #[cfg(target_os = "linux")]
 pub use exec::reexec;
 #[cfg(target_os = "linux")]
@@ -116,6 +123,8 @@ pub use ring::{
 };
 #[cfg(target_os = "linux")]
 pub use sandbox::{FULL_SANDBOX_ABI, Sandbox, landlock_abi, pipewire_socket, wayland_socket};
+#[cfg(target_os = "linux")]
+pub use scheme::SchemeWatch;
 #[cfg(target_os = "linux")]
 pub use screenlock::{ScreenLockError, ScreenLockMonitor, parse_events};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -27,3 +27,6 @@ kg-secmem = { path = "../kg-secmem" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 kg-platform-linux = { path = "../kg-platform-linux" }
+
+[dev-dependencies]
+flate2.workspace = true

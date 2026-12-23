@@ -11,6 +11,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+flate2 = { version = "=1.1.5", default-features = false, features = ["rust_backend"] }
 grammers-crypto = { path = "../third_party/grammers/grammers-crypto" }
 grammers-mtproto = { path = "../third_party/grammers/grammers-mtproto" }
 grammers-session = { path = "../third_party/grammers/grammers-session" }
@@ -20,6 +21,7 @@ kg-crypto = { path = "../crates/kg-crypto" }
 kg-e2e = { path = "../crates/kg-e2e" }
 kg-ipc = { path = "../crates/kg-ipc" }
 kg-media = { path = "../crates/kg-media" }
+kg-theme = { path = "../crates/kg-theme" }
 kg-platform-linux = { path = "../crates/kg-platform-linux" }
 kg-secmem = { path = "../crates/kg-secmem" }
 libfuzzer-sys = "=0.4.13"
@@ -196,6 +198,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "stickers"
+path = "fuzz_targets/stickers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "secret_chat"
 path = "fuzz_targets/secret_chat.rs"
 test = false
@@ -205,6 +214,20 @@ bench = false
 [[bin]]
 name = "link_target"
 path = "fuzz_targets/link_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vectors"
+path = "fuzz_targets/vectors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "design"
+path = "fuzz_targets/design.rs"
 test = false
 doc = false
 bench = false

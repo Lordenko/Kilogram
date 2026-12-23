@@ -92,6 +92,15 @@ impl World {
                 say(&format!("said {chat} {id}"));
                 self.push_last(chat, true);
             }
+            // Усе повідомлення приховане: на знімку видно лише пляму.
+            "hidden" => {
+                let id = self.add(chat, rest.to_owned(), false, None, now());
+                let length = i32::try_from(rest.encode_utf16().count()).ok()?;
+                let hidden = types::MessageEntitySpoiler { offset: 0, length };
+                self.letter(chat, id)?.talk.entities = Some(vec![hidden.into()]);
+                say(&format!("said {chat} {id}"));
+                self.push_last(chat, true);
+            }
             // Публічний канал, у якому нас немає.
             "stranger" => {
                 self.settle(chat, text, false, 5, now().saturating_sub(DAY));

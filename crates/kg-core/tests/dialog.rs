@@ -31,21 +31,27 @@ mod linux {
 
     use super::fake_portal::{
         Bus, FakePortal, REQUEST, STEP, Script, addressed, chosen, handle_of, option, response,
-        wait_readable,
+        scheme_changed, wait_readable,
     };
 
     const KILOGRAM: &str = env!("CARGO_BIN_EXE_kilogram");
     const SESSION_BUS: &str = "KG_DEV_SESSION_BUS";
+    /// Замість імені для збереження: вибрати кілька файлів.
+    const MANY: &str = "--many";
 
     /// Роль ядра: просить діалог і розповідає рядками, чим скінчилось.
     fn core(save: Option<&str>) -> ExitCode {
-        let Some(dialog) = kg_core::Trial::open(save) else {
+        let many = save == Some(MANY);
+        let Some(dialog) = kg_core::Trial::open(save.filter(|_| !many), many) else {
             println!("no dialog");
             return ExitCode::FAILURE;
         };
         println!("{}", dialog.pid());
         match dialog.finish() {
-            Ok(path) => println!("chosen {}", path.display()),
+            Ok(paths) => {
+                let paths: Vec<_> = paths.iter().map(|path| path.to_str().unwrap()).collect();
+                println!("chosen {}", paths.join(" | "));
+            }
             Err(false) => println!("cancelled"),
             Err(true) => println!("failed"),
         }
@@ -143,6 +149,29 @@ mod linux {
         }
     }
 
+    fn several_files_can_be_chosen() {
+        let bus = Bus::start("dialog-many");
+        let portal = FakePortal::start(&bus.socket, Script::Predicted);
+        let ask = |uris: &[&str], how: &str| {
+            let core = Core::start(&bus, Some(MANY));
+            let call = portal.call();
+            assert_eq!(call.member(), Some("OpenFile"));
+            assert_eq!(call.body.get(1), Some(&Value::Str("Виберіть файли".into())));
+            assert_eq!(option(&call, "multiple"), Some(Value::Bool(true)));
+            portal.emit(chosen(&handle_of(&call), uris));
+            core.ends(how);
+        };
+        ask(&["file:///b", "file:///a%20b"], "chosen /b | /a b");
+        ask(&["file:///b"; 11], "failed");
+        ask(&["file:///b", "https://example.org/a"], "failed");
+        // Один просили — один і мусить бути.
+        let core = Core::start(&bus, None);
+        let call = portal.call();
+        assert_eq!(option(&call, "multiple"), Some(Value::Bool(false)));
+        portal.emit(chosen(&handle_of(&call), &["file:///a", "file:///b"]));
+        core.ends("failed");
+    }
+
     fn saving_can_be_cancelled() {
         let bus = Bus::start("dialog-save");
         let portal = FakePortal::start(&bus.socket, Script::Predicted);
@@ -212,7 +241,7 @@ mod linux {
         let bus = Bus::start("dialog-broken");
         let portal = FakePortal::start(&bus.socket, Script::Early);
         let long = [&b"\x01\x01\x04"[..], &[b'a'; 1025]].concat();
-        for request in [b"\x03\x01\0t", &b"\x01\x01\0\xff"[..], &long] {
+        for request in [b"\x04\x01\0t", &b"\x01\x01\0\xff"[..], &long] {
             let (ours, theirs) = ipc_pair().unwrap();
             let mut ours = UnixStream::from(ours);
             ours.write_all(request).unwrap();
@@ -228,14 +257,60 @@ mod linux {
         assert!(portal.calls.try_recv().is_err());
     }
 
+    /// Процес теми: каже одразу й на кожну зміну, а портал, що перезапустився, питає знову.
+    fn the_theme_follows_the_system() {
+        let bus = Bus::start("theme");
+        let mut portal = FakePortal::start(&bus.socket, Script::Scheme(1));
+        let (ours, theirs) = ipc_pair().unwrap();
+        let mut ours = UnixStream::from(ours);
+        let environment = vec![(SESSION_BUS.into(), bus.socket.clone().into())];
+        let command = ChildCommand::new(KILOGRAM).arg("--system-theme");
+        let mut child = command.env(environment).spawn(theirs).unwrap();
+        let mut heard = || {
+            assert!(wait_readable(ours.as_fd(), STEP), "silence");
+            let mut byte = [0];
+            ours.read_exact(&mut byte).unwrap();
+            byte[0]
+        };
+        assert_eq!(heard(), 1);
+        let ask = portal.call();
+        assert_eq!(ask.member(), Some("ReadOne"));
+        // Чого вимагає справжній портал: підставний цього не перевіряє.
+        std::fs::File::open(format!("/proc/{}/root", child.id())).unwrap();
+        // Те саме вдруге — не новина.
+        for number in [1, 2, 1] {
+            portal.emit(scheme_changed(number));
+        }
+        assert_eq!([heard(), heard()], [0, 1]);
+        portal.stop();
+        let _portal = FakePortal::start(&bus.socket, Script::Scheme(0));
+        assert_eq!(heard(), 0);
+        drop(ours);
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
+
+    fn without_a_portal_there_is_no_theme() {
+        let bus = Bus::start("theme-none");
+        let (ours, theirs) = ipc_pair().unwrap();
+        let environment = vec![(SESSION_BUS.into(), bus.socket.clone().into())];
+        let command = ChildCommand::new(KILOGRAM).arg("--system-theme");
+        let mut child = command.env(environment).spawn(theirs).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        let mut said = Vec::new();
+        UnixStream::from(ours).read_to_end(&mut said).unwrap();
+        assert!(said.is_empty());
+    }
+
     fn started_by_hand_it_says_nothing() {
         let command = |arguments: &[&str]| {
             let mut command = Command::new(KILOGRAM);
             command.args(arguments).env_remove("KG_IPC_FD").output()
         };
-        let output = command(&["--file-dialog"]).unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        for argument in ["--file-dialog", "--system-theme"] {
+            let output = command(&[argument]).unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        }
         let output = command(&["--file-dialog", "more"]).unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stderr.starts_with(b"usage"));
@@ -249,12 +324,15 @@ mod linux {
             _ => {}
         }
         the_choice_reaches_the_core();
+        several_files_can_be_chosen();
         saving_can_be_cancelled();
         no_portal_is_a_failure();
         a_killed_dialog_is_a_failure();
         the_dialog_dies_with_the_core();
         a_closed_channel_closes_the_dialog();
         broken_requests_are_refused();
+        the_theme_follows_the_system();
+        without_a_portal_there_is_no_theme();
         started_by_hand_it_says_nothing();
         println!("dialog: ok");
         ExitCode::SUCCESS

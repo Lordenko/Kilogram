@@ -6,16 +6,24 @@ import 'package:material_ui/material_ui.dart';
 import '../chats/chat_rows.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
+import '../design/generated.dart';
+import '../design/look.dart';
+import '../design/parts/menu_entry.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/row_menu.dart';
+import 'chat_row_tile.dart';
 import 'chat_texts.dart';
-import 'message_bubble.dart' show DeliveryIcon;
+import 'folder_places.dart';
 
 /// Список чатів. Рядки — однієї висоти: місце кожного відоме й тоді, коли самого рядка ядро ще
 /// не дало.
 class ChatListView extends StatefulWidget {
-  const ChatListView({required this.chats, super.key});
+  const ChatListView({required this.chats, required this.focus, super.key});
 
   final Chats chats;
+
+  /// Стрілки по чатах; тримає екран, бо вертає їх сюди після тем.
+  final FocusNode focus;
 
   @override
   State<ChatListView> createState() => _ChatListViewState();
@@ -23,7 +31,7 @@ class ChatListView extends StatefulWidget {
 
 class _ChatListViewState extends State<ChatListView> {
   final ScrollController _scroll = ScrollController();
-  final FocusNode _focus = FocusNode();
+  final GlobalKey<RowMenuState> _menu = GlobalKey<RowMenuState>();
 
   double _rowHeight = 0;
   double _headingHeight = 0;
@@ -38,29 +46,34 @@ class _ChatListViewState extends State<ChatListView> {
 
   ChatList get _list => widget.chats.list;
 
+  FocusNode get _focus => widget.focus;
+
   @override
   void initState() {
     super.initState();
     _archive = archiveStart(_list, null);
     widget.chats.addListener(_onChange);
+    widget.chats.typists.addListener(_rebuild);
     _scroll.addListener(_look);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final TextScaler scaler = MediaQuery.textScalerOf(context);
-    _rowHeight = 20 + math.max(44, scaler.scale(24) + scaler.scale(20));
-    _headingHeight = 8 + scaler.scale(20);
+    final Look look = Look.of(context);
+    _rowHeight = look.grown(context, Metric.listRowHeight);
+    _headingHeight = 8 + MediaQuery.textScalerOf(context).scale(20);
   }
 
   @override
   void dispose() {
     widget.chats.removeListener(_onChange);
+    widget.chats.typists.removeListener(_rebuild);
     _scroll.dispose();
-    _focus.dispose();
     super.dispose();
   }
+
+  void _rebuild() => setState(() {});
 
   void _onChange() {
     final int? archive = archiveStart(_list, _archive);
@@ -122,6 +135,12 @@ class _ChatListViewState extends State<ChatListView> {
               LogicalKeyboardKey.space
           when event is KeyDownEvent:
         _openCursor();
+      case LogicalKeyboardKey.contextMenu when event is KeyDownEvent:
+        _menuAtCursor();
+      case LogicalKeyboardKey.f10
+          when event is KeyDownEvent &&
+              HardwareKeyboard.instance.isShiftPressed:
+        _menuAtCursor();
       default:
         return KeyEventResult.ignored;
     }
@@ -157,7 +176,7 @@ class _ChatListViewState extends State<ChatListView> {
     final ChatRow? row = rowAt(_list, now);
     // Рядок, якого ще не було видно, коли на нього стали: відкриваємо лише побачене.
     if (row != null && row.chat == _cursor) {
-      widget.chats.openChat(row);
+      widget.chats.tap(row);
     } else if (row != null) {
       setState(() => _cursor = row.chat);
     }
@@ -166,19 +185,81 @@ class _ChatListViewState extends State<ChatListView> {
   void _open(ChatRow row, int index) {
     _cursor = row.chat;
     _cursorIndex = index;
-    widget.chats.openChat(row);
+    widget.chats.tap(row);
+  }
+
+  void _menuAtCursor() {
+    final int now = _cursorNow;
+    final ChatRow? row = rowAt(_list, now);
+    final RenderObject? box = context.findRenderObject();
+    if (row != null && box is RenderBox) {
+      final double y =
+          _topOf(now * _rowHeight + 1) - _scroll.offset + _rowHeight / 2;
+      _menu.currentState?.open(
+        row,
+        box.localToGlobal(Offset(box.size.width / 2, y)),
+      );
+    }
+  }
+
+  /// Що можна зробити з рядком.
+  List<Widget> _items(Object of) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final Chats chats = widget.chats;
+    final ChatRow row = of as ChatRow;
+    final bool secret = row.kind == ChatKind.secret;
+    final int here = chats.place.folder;
+    // Склад спільної папки міняє лише її господар, а про секретний чат сервер не знає (F107).
+    final List<Folder> folders = <Folder>[
+      for (final Folder folder in chats.folders.folders)
+        if (folder.id != 0 && folder.id != here && (!secret || folder.id < 0))
+          folder,
+    ];
+    return <Widget>[
+      if (!secret) ...<Widget>[
+        MenuEntry(
+          icon: row.pinned ? AppIcon.unpin : AppIcon.pin,
+          label: row.pinned ? l10n.talkUnpin : l10n.talkPin,
+          onPressed: () => chats.pin(row, on: !row.pinned),
+        ),
+        MenuEntry(
+          icon: row.archived ? AppIcon.unarchive : AppIcon.archive,
+          label: row.archived ? l10n.talkUnarchive : l10n.talkArchive,
+          onPressed: () => chats.archive(row, on: !row.archived),
+        ),
+      ],
+      if (folders.isNotEmpty)
+        SubmenuButton(
+          menuChildren: <Widget>[
+            for (final Folder folder in folders)
+              MenuEntry(
+                icon: folderIcon(folder.emoticon),
+                label: folder.title,
+                onPressed: () => chats.moveToFolder(row, folder.id, add: true),
+              ),
+          ],
+          child: Text(l10n.talkToFolder),
+        ),
+      if (here != 0)
+        MenuEntry(
+          icon: AppIcon.remove,
+          label: l10n.talkFromFolder,
+          onPressed: () => chats.moveToFolder(row, here, add: false),
+        ),
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
+    final Look look = Look.of(context);
     final int total = _list.total;
     final int before = math.min(_archive ?? total, total);
     // Перший запит іде й з порожнього списку: доки не спитати, ядро рядків не дасть.
     WidgetsBinding.instance.addPostFrameCallback((_) => _look());
     return Column(
       children: <Widget>[
-        if (_list.loading) const LinearProgressIndicator(),
+        if (_list.loading) const LinearProgressIndicator(minHeight: 2),
         Expanded(
           child: Stack(
             children: <Widget>[
@@ -186,6 +267,7 @@ class _ChatListViewState extends State<ChatListView> {
                 Center(
                   child: Text(
                     _list.loading ? l10n.chatLoading : l10n.sessionEmpty,
+                    style: look.text(TextRole.body, ColorRole.windowSubFg),
                   ),
                 ),
               Focus(
@@ -199,27 +281,35 @@ class _ChatListViewState extends State<ChatListView> {
                     _cursor ??= rowAt(_list, _cursorIndex)?.chat;
                   }
                 }),
-                child: CustomScrollView(
-                  controller: _scroll,
-                  slivers: <Widget>[
-                    _rows(0, before),
-                    if (before < total)
-                      SliverToBoxAdapter(
-                        child: SizedBox(
-                          height: _headingHeight,
-                          child: Center(
-                            child: Semantics(
-                              header: true,
-                              child: Text(
-                                l10n.chatArchive,
-                                style: Theme.of(context).textTheme.labelMedium,
+                child: RowMenu(
+                  key: _menu,
+                  label: l10n.chatActions,
+                  items: _items,
+                  child: CustomScrollView(
+                    controller: _scroll,
+                    slivers: <Widget>[
+                      _rows(l10n, 0, before),
+                      if (before < total)
+                        SliverToBoxAdapter(
+                          child: SizedBox(
+                            height: _headingHeight,
+                            child: Center(
+                              child: Semantics(
+                                header: true,
+                                child: Text(
+                                  l10n.chatArchive,
+                                  style: look.text(
+                                    TextRole.section,
+                                    ColorRole.windowSubFg,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    if (before < total) _rows(before, total - before),
-                  ],
+                      if (before < total) _rows(l10n, before, total - before),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -229,36 +319,29 @@ class _ChatListViewState extends State<ChatListView> {
     );
   }
 
-  Widget _rows(int from, int count) => SliverFixedExtentList.builder(
-    itemExtent: _rowHeight,
-    itemCount: count,
-    itemBuilder: (_, int at) {
-      final int index = from + at;
-      final ChatRow? row = rowAt(_list, index);
-      final bool focused = _focus.hasFocus && index == _cursorNow;
-      return row == null
-          ? _Placeholder(focused: focused)
-          : _Tile(
-              // Інший чат на цьому місці — інший рядок: інакше початий дотик відкрив би його.
-              key: ValueKey<int>(row.chat),
-              row: row,
-              open: widget.chats.open?.chat == row.chat,
-              focused: focused,
-              onTap: () => _open(row, index),
-            );
-    },
-  );
+  Widget _rows(AppLocalizations l10n, int from, int count) =>
+      SliverFixedExtentList.builder(
+        itemExtent: _rowHeight,
+        itemCount: count,
+        itemBuilder: (_, int at) {
+          final int index = from + at;
+          final ChatRow? row = rowAt(_list, index);
+          final bool focused = _focus.hasFocus && index == _cursorNow;
+          return row == null
+              ? _Placeholder(focused: focused)
+              : ChatRowTile(
+                  // Інший чат на цьому місці — інший рядок: інакше початий дотик відкрив би його.
+                  key: ValueKey<int>(row.chat),
+                  row: row,
+                  open: widget.chats.open?.chat == row.chat,
+                  focused: focused,
+                  typing: typingText(l10n, widget.chats.typists.of(row.chat)),
+                  onTap: () => _open(row, index),
+                  onMenu: (Offset at) => _menu.currentState?.open(row, at),
+                );
+        },
+      );
 }
-
-BoxDecoration _frame(BuildContext context, {required bool focused}) =>
-    BoxDecoration(
-      border: Border.all(
-        color: focused
-            ? Theme.of(context).colorScheme.primary
-            : Colors.transparent,
-        width: 2,
-      ),
-    );
 
 /// Рядок, якого ядро ще не дало.
 class _Placeholder extends StatelessWidget {
@@ -267,156 +350,9 @@ class _Placeholder extends StatelessWidget {
   final bool focused;
 
   @override
-  Widget build(BuildContext context) => Container(
-    decoration: _frame(context, focused: focused),
-    padding: const EdgeInsets.symmetric(horizontal: 10),
-    alignment: Alignment.centerLeft,
-    child: CircleAvatar(
-      radius: 22,
-      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-    ),
+  Widget build(BuildContext context) => ChatRowBack(
+    tone: const Tone(),
+    focused: focused,
+    child: const SizedBox.expand(),
   );
-}
-
-class _Tile extends StatelessWidget {
-  const _Tile({
-    required this.row,
-    required this.open,
-    required this.focused,
-    required this.onTap,
-    super.key,
-  });
-
-  final ChatRow row;
-  final bool open;
-  final bool focused;
-  final VoidCallback onTap;
-
-  /// Останнє повідомлення одним рядком.
-  String _preview(AppLocalizations l10n, String title) {
-    if (row.date == 0) {
-      return '';
-    }
-    final String who = row.out ? l10n.chatYou : row.author;
-    final String what = contentText(
-      l10n,
-      row.content,
-      name: who,
-      detail: row.text,
-      out: row.out,
-      peer: title,
-    );
-    return who.isEmpty || row.content.isService || row.kind == ChatKind.saved
-        ? what
-        : '$who: $what';
-  }
-
-  static String _time(int date) =>
-      sameDay(date, DateTime.now().millisecondsSinceEpoch ~/ 1000)
-      ? clockText(date)
-      : dateText(date);
-
-  @override
-  Widget build(BuildContext context) {
-    final AppLocalizations l10n = AppLocalizations.of(context);
-    final ThemeData theme = Theme.of(context);
-    final ColorScheme colors = theme.colorScheme;
-    final String title = chatTitle(l10n, row.kind, row.title);
-    final String preview = _preview(l10n, title);
-    final bool secret = row.kind == ChatKind.secret;
-    final bool state = row.out && row.date != 0 && !row.content.isService;
-    return Semantics(
-      container: true,
-      excludeSemantics: true,
-      button: true,
-      selected: open,
-      focused: focused,
-      onTap: onTap,
-      label: <String>[
-        // Перед назвою: звичайний чат із тією самою людиною зветься так само.
-        if (secret) l10n.secretChat,
-        title,
-        if (row.unread > 0) l10n.chatUnread(row.unread),
-        if (row.unread == 0 && row.marked) l10n.chatMarkedUnread,
-        if (preview.isNotEmpty) preview,
-        if (row.date != 0) _time(row.date),
-        if (state) deliveryText(l10n, row.delivery, read: row.read),
-        if (row.pinned) l10n.chatPinned,
-      ].join(', '),
-      child: InkWell(
-        canRequestFocus: false,
-        onTap: onTap,
-        child: Container(
-          decoration: _frame(
-            context,
-            focused: focused,
-          ).copyWith(color: open ? colors.secondaryContainer : null),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Row(
-            spacing: 10,
-            children: <Widget>[
-              CircleAvatar(
-                radius: 22,
-                // Літера росте разом із шрифтом, а коло — ні.
-                child: Text(initialOf(title), textScaler: TextScaler.noScaling),
-              ),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    Row(
-                      spacing: 4,
-                      children: <Widget>[
-                        if (secret)
-                          Icon(Icons.lock, size: 16, color: colors.primary),
-                        Expanded(
-                          child: _line(title, theme.textTheme.titleMedium),
-                        ),
-                        if (state)
-                          DeliveryIcon(delivery: row.delivery, read: row.read),
-                        if (row.date != 0)
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 160),
-                            child: _line(
-                              _time(row.date),
-                              theme.textTheme.bodySmall,
-                            ),
-                          ),
-                      ],
-                    ),
-                    Row(
-                      spacing: 4,
-                      children: <Widget>[
-                        Expanded(
-                          child: _line(preview, theme.textTheme.bodyMedium),
-                        ),
-                        if (row.pinned)
-                          Icon(
-                            Icons.push_pin_outlined,
-                            size: 16,
-                            color: colors.outline,
-                          ),
-                        if (row.unread > 0)
-                          Badge(
-                            label: Text(
-                              row.unread.toString(),
-                              textScaler: TextScaler.noScaling,
-                            ),
-                          )
-                        else if (row.marked)
-                          const Badge(),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  static Widget _line(String text, TextStyle? style) =>
-      Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
 }

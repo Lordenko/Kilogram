@@ -1,0 +1,181 @@
+//! Декодер голосових і відеостікерів — справжній FFmpeg у справжній пісочниці. Без libtest: запуск
+//! дочірнього — лише з головного потоку. Звуку й мікрофона тут немає.
+#![allow(clippy::unwrap_used, clippy::print_stdout)]
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux {
+    use std::io::{Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use kg_platform_linux::{Child, Decode, channel, decode, feed};
+
+    /// Готує взірець тим самим FFmpeg, але без пісочниці.
+    fn made(arguments: &str) -> Vec<u8> {
+        let made = Command::new("/usr/bin/ffmpeg")
+            .args("-nostdin -v error".split(' '))
+            .args(arguments.split(' '))
+            .arg("pipe:1")
+            .stderr(Stdio::inherit())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{arguments}");
+        made.stdout
+    }
+
+    fn started(what: Decode, input: OwnedFd) -> (Child, std::fs::File) {
+        let (from, to) = channel().unwrap();
+        (decode(what, input, to).unwrap(), from.into())
+    }
+
+    fn done(what: Decode, input: &[u8]) -> (Vec<u8>, bool) {
+        let (mut child, mut from) = started(what, feed(input.to_vec()).unwrap());
+        let mut out = Vec::new();
+        from.read_to_end(&mut out).unwrap();
+        (out, child.wait().unwrap().success())
+    }
+
+    /// Межа дампа, яку бачить дочірній.
+    fn core_limit() -> String {
+        let (input, _keep) = channel().unwrap();
+        let (mut child, _from) = started(Decode::Record, input);
+        let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let line = limits
+            .lines()
+            .find_map(|line| line.strip_prefix("Max core file size"));
+        let words: Vec<_> = line.unwrap().split_whitespace().take(2).collect();
+        words.join(" ")
+    }
+
+    fn voice(from: u64, tempo: u16) -> Decode {
+        Decode::Voice {
+            from: Duration::from_millis(from),
+            tempo,
+        }
+    }
+
+    const CLIP: Decode = Decode::Clip {
+        width: 100,
+        height: 60,
+        rate: 30,
+        frames: 60,
+    };
+
+    fn loudest(sound: &[u8]) -> u16 {
+        let samples = sound.as_chunks::<2>().0.iter();
+        let loud = samples.map(|s| i16::from_le_bytes(*s).unsigned_abs());
+        loud.max().unwrap_or(0)
+    }
+
+    /// Мілісекунд звуку, 96 байтів кожна.
+    fn length(sound: &[u8]) -> usize {
+        sound.len() / 96
+    }
+
+    fn near(got: usize, expected: usize) {
+        assert!(got.abs_diff(expected) <= 60, "{got} ms, not {expected}");
+    }
+
+    pub fn main() {
+        if !std::path::Path::new("/usr/bin/ffmpeg").exists() {
+            // На CI він мусить бути: інакше цю перевірку ніхто б і не помітив.
+            assert!(std::env::var_os("CI").is_none(), "no ffmpeg");
+            println!("skipped: no ffmpeg");
+            return;
+        }
+        // Ядро тримає відкритим більше, ніж дозволено декодеру: на запуск це не впливає.
+        let open = || std::fs::File::open("/dev/null").unwrap();
+        let _many: Vec<_> = std::iter::repeat_with(open).take(40).collect();
+        assert_eq!(
+            core_limit(),
+            "1 1",
+            "a dump of a voice could reach the disk"
+        );
+        let tone = "-f lavfi -i sine=frequency=440:duration=2:sample_rate=48000";
+        let ogg = made(&format!("{tone} -c:a libopus -b:a 32k -f ogg"));
+
+        let (sound, fine) = done(voice(0, 100), &ogg);
+        assert!(fine && loudest(&sound) > 1000);
+        near(length(&sound), 2000);
+        near(length(&done(voice(1500, 100), &ogg).0), 500);
+        near(length(&done(voice(1000, 200), &ogg).0), 500);
+        let (nothing, fine) = done(voice(5000, 100), &ogg);
+        assert!(fine && nothing.is_empty());
+        near(length(&done(voice(0, 200), &ogg).0), 1000);
+        near(length(&done(voice(0, 150), &ogg).0), 1333);
+        println!("ok  voice");
+
+        // Записане читається назад, і версії декодера, тобто системи, у ньому немає.
+        let (again, to) = channel().unwrap();
+        let (mut child, mut from) = started(Decode::Record, again);
+        let writer = std::thread::spawn(move || std::fs::File::from(to).write_all(&sound));
+        let mut own = Vec::new();
+        from.read_to_end(&mut own).unwrap();
+        writer.join().unwrap().unwrap();
+        assert!(child.wait().unwrap().success() && own.starts_with(b"OggS"));
+        near(length(&done(voice(0, 100), &own).0), 2000);
+        let version = |w: &[u8]| w.starts_with(b"Lav") && w[4].is_ascii_digit();
+        assert!(!own.windows(5).any(version));
+        println!("ok  record");
+
+        // Ліва половина прозора: альфа доходить, а розмір кадру — той, якого просили.
+        let clear = "-f lavfi -i color=red@0.0:s=200x120:r=30:d=1,format=yuva420p";
+        let solid = "-f lavfi -i color=red@1.0:s=100x120:r=30:d=1,format=yuva420p";
+        let filter = "-filter_complex [0][1]overlay=x=100:format=auto,format=yuva420p";
+        let vp9 = "-c:v libvpx-vp9 -b:v 300k -deadline realtime -auto-alt-ref 0 -f webm";
+        let webm = made(&format!("{clear} {solid} {filter} {vp9}"));
+        let (frames, fine) = done(CLIP, &webm);
+        assert!(fine);
+        assert_eq!(frames.len(), 30 * 100 * 60 * 4);
+        let pixel = |x: usize| &frames[(30 * 100 + x) * 4..][..4];
+        assert!(pixel(20)[3] < 8, "{:?}", pixel(20));
+        assert!(pixel(80)[0] > 200 && pixel(80)[3] > 247, "{:?}", pixel(80));
+        println!("ok  clip");
+
+        // Не те, чим назвалось: контейнер і кодек вибираємо ми, а не файл.
+        let wav = made(&format!("{tone} -f wav"));
+        let vorbis = made(&format!("{tone} -c:a flac -f ogg"));
+        let vp8 = made("-f lavfi -i color=red:s=200x120:r=30:d=1 -c:v libvpx -f webm");
+        for (what, input) in [
+            (voice(0, 100), wav.as_slice()),
+            (voice(0, 100), &vorbis),
+            (voice(0, 100), &webm),
+            (voice(0, 100), b""),
+            (voice(0, 100), &[7; 5000]),
+            (CLIP, &ogg),
+            (CLIP, &vp8),
+            (CLIP, &webm[..webm.len() / 20]),
+        ] {
+            let (out, _) = done(what, input);
+            assert!(out.is_empty(), "{what:?}: {} bytes", out.len());
+        }
+        println!("ok  strangers");
+
+        // Ніхто не читає — декодер чекає, а не копить; убитий — зникає одразу.
+        let (mut child, from) = started(CLIP, feed(webm).unwrap());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(child.try_wait().unwrap().is_none());
+        // Чуже око: `/proc/<pid>/fd` відкрив би `pipe` чи файл, хоч пам'ять і закрито (S140).
+        for fd in ["0", "1"] {
+            let path = format!("/proc/{}/fd/{fd}", child.id());
+            let error = std::fs::File::open(path).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::ENXIO), "fd {fd}");
+        }
+        let at = Instant::now();
+        child.kill().unwrap();
+        drop(from);
+        assert!(at.elapsed() < Duration::from_millis(500));
+        println!("ok  kill");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn main() {
+    linux::main();
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+fn main() {}

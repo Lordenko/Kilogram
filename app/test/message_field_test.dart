@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 void main() {
   late MessageController controller;
   late List<String> sent;
@@ -19,7 +21,7 @@ void main() {
     final FocusNode focus = FocusNode();
     addTearDown(focus.dispose);
     await tester.pumpWidget(
-      MaterialApp(
+      lookApp(
         home: Scaffold(
           body: MessageField(
             controller: controller,
@@ -71,6 +73,25 @@ void main() {
     await tester.sendKeyUpEvent(hold);
     await tester.pump();
   }
+
+  testWidgets('one line stands in the middle, more lines grow to a limit', (
+    WidgetTester tester,
+  ) async {
+    await show(tester, maxLength: 4096);
+    final Finder field = find.byType(MessageField);
+    final Finder text = find.byType(EditableText);
+    expect(tester.getSize(field).height, 46);
+    expect(
+      tester.getCenter(text).dy,
+      closeTo(tester.getCenter(field).dy, 0.51),
+    );
+    controller.text = 'x\n' * 3;
+    await tester.pump();
+    expect(tester.getSize(field).height, greaterThan(70));
+    controller.text = 'x\n' * 60;
+    await tester.pump();
+    expect(tester.getSize(field).height, 224);
+  });
 
   testWidgets('enter sends, shift and enter starts a new line', (
     WidgetTester tester,

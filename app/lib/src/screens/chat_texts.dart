@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart' show StringCharacters;
 
+import '../chats/marks.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
 
@@ -81,6 +82,69 @@ String contentText(
   return what.isEmpty ? detail : '$what: $detail';
 }
 
+/// Повідомлення словами: текст або назва вмісту з подробицею.
+String messageText(
+  AppLocalizations l10n,
+  Message message, {
+  required String peer,
+}) => switch (message.content) {
+  Content.text => message.text,
+  // Відкрити тут можна лише фото, решта може бути й відео.
+  Content.oneTime when message.canOpen => l10n.onceFresh,
+  Content.oneTime => l10n.contentOneTime,
+  final Content content => contentText(
+    l10n,
+    content,
+    name: message.out ? l10n.chatYou : message.author,
+    detail: message.detail,
+    out: message.out,
+    peer: peer,
+  ),
+};
+
+/// Назва теми: головну в кожній групі звуть однаково, і назви її сервер може не дати.
+String topicTitle(AppLocalizations l10n, int topic, String title) =>
+    title.isNotEmpty
+    ? title
+    : topic == 1
+    ? l10n.talkGeneral
+    : l10n.talkTopic;
+
+/// Хто зараз набирає; порожнє — ніхто.
+String typingText(AppLocalizations l10n, List<TypingChanged> typists) {
+  if (typists.isEmpty) {
+    return '';
+  }
+  if (typists.length > 1) {
+    return l10n.talkTypingMany(typists.length);
+  }
+  final TypingChanged one = typists.single;
+  final String act = switch (one.act) {
+    TypingAct.nothing => '',
+    TypingAct.text => l10n.talkTyping,
+    TypingAct.voice => l10n.talkTypingVoice,
+    TypingAct.video => l10n.talkTypingVideo,
+    TypingAct.round => l10n.talkTypingRound,
+    TypingAct.photo => l10n.talkTypingPhoto,
+    TypingAct.file => l10n.talkTypingFile,
+    TypingAct.sticker => l10n.talkTypingSticker,
+    TypingAct.game => l10n.talkTypingGame,
+  };
+  return one.name.isEmpty ? act : l10n.talkTypingWho(one.name, act);
+}
+
+/// Підпис до медіа: одноразове не показує й його (інваріант 15).
+String captionOf(Message message) =>
+    message.content == Content.text || message.content == Content.oneTime
+    ? ''
+    : message.text;
+
+/// Те саме з оформленням.
+Marked markedCaption(Message message) {
+  final String caption = captionOf(message);
+  return caption.isEmpty ? Marked.empty : Marked(caption, message.more.marks);
+}
+
 /// `5 хвилин`: найбільшою одиницею, яка вкладається без остачі. Округлене число збрехало б про те,
 /// коли повідомлення зникне.
 String timerText(AppLocalizations l10n, int seconds) {
@@ -129,6 +193,7 @@ String troubleText(AppLocalizations l10n, FileTrouble trouble) =>
       FileTrouble.unreadable => l10n.fileFailedUnreadable,
       FileTrouble.changed => l10n.fileFailedChanged,
       FileTrouble.busy => l10n.fileFailedBusy,
+      FileTrouble.tooMany => l10n.fileFailedTooMany,
       FileTrouble.noDialog => l10n.fileFailedNoDialog,
       FileTrouble.cancelled || FileTrouble.other => l10n.fileFailedOther,
     };
@@ -167,6 +232,14 @@ bool sameDay(int a, int b) {
       first.month == second.month &&
       first.day == second.day;
 }
+
+/// Скільки днів календаря між датами. У UTC: за місцевим часом доба, коли переводять годинник, має
+/// 23 години, і вчорашнє стало б сьогоднішнім.
+int daysBetween(DateTime from, DateTime to) => DateTime.utc(
+  to.year,
+  to.month,
+  to.day,
+).difference(DateTime.utc(from.year, from.month, from.day)).inDays;
 
 /// Чи відкривали одноразове; порожнє — казати нічого. «Ще не відкрито» — лише про те, що дійшло.
 String onceText(AppLocalizations l10n, Message message) {

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'calls/call_show.dart';
 import 'chats/chats.dart';
 import 'core/core_client.dart';
+import 'design/look.dart';
 import 'dev/note_panel.dart';
 import 'l10n/generated/app_localizations.dart';
 import 'screens/account_panel.dart';
@@ -26,8 +27,6 @@ class KilogramApp extends StatefulWidget {
 }
 
 class _KilogramAppState extends State<KilogramApp> {
-  static const Color _seed = Color(0xFF3D6A8A);
-
   late final StreamSubscription<CoreEvent> _events;
   late final AppLifecycleListener _lifecycle;
 
@@ -53,6 +52,13 @@ class _KilogramAppState extends State<KilogramApp> {
 
   /// Дозвіл на з'єднання напряму надіслано, відповіді ще немає.
   bool _savingDirect = false;
+
+  /// Система просить темне.
+  bool _systemDark = false;
+  ThemeChoice? _theme;
+
+  /// Вибір теми надіслано, відповіді ще немає.
+  bool _savingTheme = false;
 
   /// Крок входу чи вихід надіслано, відповіді ще немає.
   bool _loginBusy = false;
@@ -166,6 +172,8 @@ class _KilogramAppState extends State<KilogramApp> {
     _covered = CoveredCall.nothing;
     _callsDirect = null;
     _savingDirect = false;
+    _theme = null;
+    _savingTheme = false;
   }
 
   void _forgetAccount() {
@@ -184,9 +192,12 @@ class _KilogramAppState extends State<KilogramApp> {
   void _apply(CoreEvent event) {
     switch (event) {
       case CoreScreen():
+        // Тему профілю ядро каже раніше за його екран.
+        final ThemeChoice? theme = _theme;
         _forget();
         _screen = event;
         if (event is SessionScreen) {
+          _theme = theme;
           _lock = event.lock;
           _warnings = event.warnings;
           _calls = CallShow(widget.core);
@@ -229,6 +240,11 @@ class _KilogramAppState extends State<KilogramApp> {
         _savingDirect = false;
       case CallEvent():
         _calls?.apply(event);
+      case SystemThemeChanged():
+        _systemDark = event.dark;
+      case ThemeChanged():
+        _theme = event.theme;
+        _savingTheme = false;
       case NoteChanged():
         _note = event.text;
     }
@@ -242,15 +258,31 @@ class _KilogramAppState extends State<KilogramApp> {
           AppLocalizations.of(context).appTitle,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      theme: _theme(Brightness.light),
-      darkTheme: _theme(Brightness.dark),
+      theme: Look.safe.light.theme,
+      darkTheme: Look.safe.dark.theme,
+      themeMode: _themeMode,
+      builder: (BuildContext context, Widget? child) => LookScope(
+        look: Theme.of(context).brightness == Brightness.dark
+            ? Look.safe.dark
+            : Look.safe.light,
+        child: child!,
+      ),
       home: _home(),
     );
   }
 
-  ThemeData _theme(Brightness brightness) => ThemeData(
-    colorScheme: ColorScheme.fromSeed(seedColor: _seed, brightness: brightness),
-  );
+  /// Вибір живе у профілі, тож закритий екран — завжди як у системі.
+  ThemeMode get _themeMode => switch (_theme) {
+    ThemeChoice.light => ThemeMode.light,
+    ThemeChoice.dark => ThemeMode.dark,
+    ThemeChoice.system ||
+    null => _systemDark ? ThemeMode.dark : ThemeMode.light,
+  };
+
+  void _setTheme(ThemeChoice theme) {
+    setState(() => _savingTheme = true);
+    widget.core.setTheme(theme);
+  }
 
   void _setLockPrefs(LockPrefs prefs) {
     setState(() => _savingLock = true);
@@ -337,6 +369,9 @@ class _KilogramAppState extends State<KilogramApp> {
         // Поки ядро не відповіло, наступна зміна пішла б від старих значень.
         onLockPrefs: _savingLock ? null : _setLockPrefs,
         telegram: _telegram(),
+        account: _account ?? '',
+        themeMode: _theme,
+        onThemeMode: _savingTheme ? null : _setTheme,
         link: _link,
         chats: _chats,
         calls: _calls!,

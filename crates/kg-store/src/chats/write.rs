@@ -54,8 +54,9 @@ impl Chats<'_> {
         Ok((touched, fresh))
     }
 
-    /// Ставить повідомлення в чергу; `None` — черга повна. Другим — вони ж із номерами в ній.
-    /// Набране в цій розмові вже надіслано: чернетки там більше немає.
+    /// Ставить повідомлення в чергу, усі або жодного: половина альбому — уже інший альбом. `None` —
+    /// черга повна. Другим — вони ж із номерами в ній. Набране в цій розмові вже надіслано: чернетки
+    /// там більше немає.
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -84,7 +85,8 @@ impl Chats<'_> {
         Ok(taken.map(|queued| (touched, queued)))
     }
 
-    /// Знову ставить у чергу те, у чому сервер відмовив. `id` — від'ємний.
+    /// Знову ставить у чергу те, у чому сервер відмовив. `id` — від'ємний. Решта альбому, якщо він
+    /// був, уже надіслана чи чекає свого «ще раз», тож це повідомлення йде саме.
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -92,8 +94,9 @@ impl Chats<'_> {
         let mut found = None;
         let touched = self.write(0, |w| {
             found = w.queued(chat, id, true)?;
-            if found.is_some() {
-                w.tx.prepare("UPDATE tg_outbox SET failed = 0 WHERE num = -?1")?
+            if let Some(out) = &mut found {
+                out.album = None;
+                w.tx.prepare("UPDATE tg_outbox SET failed = 0, album = NULL WHERE num = -?1")?
                     .execute([id])?;
                 w.touched.messages.insert((chat, id), 0);
                 w.touched.list = true;
@@ -240,6 +243,9 @@ impl Chats<'_> {
                 },
             )?,
             drafts: self.untold_drafts()?,
+            heard: self.all("SELECT chat, id FROM tg_heard WHERE space = ?1", |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?,
         })
     }
 
@@ -277,14 +283,14 @@ impl Chats<'_> {
 /// Зміни в тому порядку, у якому їх писати. «Відкрито» — останніми: у різниці сервер кладе їх перед
 /// повідомленнями, про які йдеться, і без рядка в базі новина пропала б (`AUDIT.md` U28, C120).
 pub(super) fn in_turn(changes: &[Change]) -> impl Iterator<Item = &Change> {
-    let late = |change: &&Change| matches!(change, Change::Opened { .. });
+    let late = |change: &&Change| matches!(change, Change::Opened { .. } | Change::Heard { .. });
     let first = changes.iter().filter(move |change| !late(change));
     first.chain(changes.iter().filter(late))
 }
 
 const QUEUED: &str =
     "SELECT random, chat, text, reply, content, detail, media, size, width, height,
-        num, topic, marks, source, source_id, bare
+        num, seconds, album, length, wave, topic, marks, source, source_id, bare
     FROM tg_outbox";
 
 fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
@@ -295,23 +301,27 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         media: r.get::<_, Option<i64>>(6)?.map(MediaId::from_raw),
         size: r.get::<_, i64>(7)?.try_into().unwrap_or(0),
         sides: (r.get(8)?, r.get(9)?),
+        seconds: r.get(11)?,
+        length: r.get(13)?,
+        wave: r.get(14)?,
     };
     let forward = Forward {
-        chat: r.get(13)?,
-        id: r.get(14)?,
+        chat: r.get(17)?,
+        id: r.get(18)?,
         content,
-        bare: r.get(15)?,
+        bare: r.get(19)?,
     };
     let forward = (forward.chat != 0).then_some(forward);
     Ok(Outgoing {
         num: r.get(10)?,
         random: r.get(0)?,
         chat: r.get(1)?,
-        topic: r.get(11)?,
+        topic: r.get(15)?,
         text: r.get(2)?,
-        marks: r.get(12)?,
+        marks: r.get(16)?,
         reply: r.get(3)?,
         load: (content != 0 && forward.is_none()).then_some(load),
+        album: r.get(12)?,
         forward,
     })
 }
@@ -387,6 +397,26 @@ impl Writer<'_> {
                 self.tx
                     .prepare("DELETE FROM tg_opened WHERE space = ?1 AND id = ?2")?
                     .execute(params![self.space, id])?;
+                Ok(())
+            }
+            Change::Heard { chat, ids } => {
+                for id in ids {
+                    self.heard(*chat, *id, true)?;
+                }
+                Ok(())
+            }
+            Change::HeardHere { chat, id } => {
+                if self.heard(*chat, *id, false)? {
+                    self.tx
+                        .prepare("INSERT OR IGNORE INTO tg_heard VALUES (?1, ?2, ?3)")?
+                        .execute(params![self.space, chat, id])?;
+                }
+                Ok(())
+            }
+            Change::HeardTold { chat, id } => {
+                self.tx
+                    .prepare("DELETE FROM tg_heard WHERE space = ?1 AND chat = ?2 AND id = ?3")?
+                    .execute(params![self.space, chat, id])?;
                 Ok(())
             }
             Change::Marked { chat, on } => self.flag("marked = ?3", *chat, i32::from(*on)),
@@ -851,6 +881,9 @@ impl Writer<'_> {
     fn once(&self, m: &Message) -> Result<(u32, String), StoreError> {
         const NEW: u32 = message_flags::OPENABLE | message_flags::WHOLE;
         let spent = m.flags & !NEW | message_flags::SPENT;
+        if m.flags & message_flags::UNHEARD != 0 {
+            return Ok((self.unheard(m)?, m.detail.clone()));
+        }
         if m.flags & message_flags::ONE_TIME == 0 {
             return Ok((m.flags, m.detail.clone()));
         }
@@ -884,6 +917,28 @@ impl Writer<'_> {
         Ok((m.flags, m.detail.clone()))
     }
 
+    /// Те саме про голосове: сервер, що ще не знає про прослухане, називає його новим. Своє, якого
+    /// він щойно не бачив, у нас без позначки лише тому, що про неї ще ніхто не сказав.
+    fn unheard(&self, m: &Message) -> Result<u32, StoreError> {
+        let heard: bool = self
+            .tx
+            .prepare(
+                "SELECT EXISTS (SELECT 1 FROM tg_heard WHERE space = ?1 AND chat = ?2 AND id = ?3)
+                     OR EXISTS (SELECT 1 FROM tg_message
+                                WHERE space = ?1 AND chat = ?2 AND id = ?3 AND file > 0
+                                    AND flags & ?4 = 0)",
+            )?
+            .query_row(
+                params![self.space, m.chat, m.id, message_flags::UNHEARD],
+                |r| r.get(0),
+            )?;
+        Ok(if heard {
+            m.flags & !message_flags::UNHEARD
+        } else {
+            m.flags
+        })
+    }
+
     /// `joined` і `threaded` — чи немає пропуску перед ним у чаті й у його темі.
     fn insert(&mut self, m: &Message, joined: bool, threaded: bool) -> Result<(), StoreError> {
         let (quote, (flags, detail)) = (self.quote(m)?, self.once(m)?);
@@ -894,14 +949,14 @@ impl Writer<'_> {
             .prepare(
                 "INSERT INTO tg_message (space, chat, id, date, sender, out, content, text,
                      detail, reply, quote, edited, expires, flags, joined, layer, tl, file, place,
-                     topic, threaded, marks, origin, origin_name)
+                     album, topic, threaded, marks, origin, origin_name)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                  ?18, ?19, ?20, ?21, ?22, ?23, coalesce(?24, ''))",
+                  ?18, ?19, ?20, ?21, ?22, ?23, ?24, coalesce(?25, ''))",
             )?
             .execute(params![
                 self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, detail,
                 m.reply, quote, m.edited, m.expires, flags, joined, self.layer, m.tl, file, place,
-                topic, threaded, m.marks, origin, name,
+                m.album, topic, threaded, m.marks, origin, name,
             ])?;
         self.extra(m)?;
         if flags & message_flags::PINNED != 0 {
@@ -936,14 +991,14 @@ impl Writer<'_> {
             .prepare(
                 "UPDATE tg_message SET date = ?4, sender = ?5, out = ?6, content = ?7, text = ?8,
                      detail = ?9, reply = ?10, quote = ?11, edited = ?12, expires = ?13,
-                     flags = ?14, layer = ?15, tl = ?16, file = ?17, place = ?18, marks = ?19,
-                     origin = ?20, origin_name = coalesce(?21, '')
+                     flags = ?14, layer = ?15, tl = ?16, file = ?17, place = ?18, album = ?19,
+                     marks = ?20, origin = ?21, origin_name = coalesce(?22, '')
                  WHERE space = ?1 AND chat = ?2 AND id = ?3",
             )?
             .execute(params![
                 self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, detail,
-                m.reply, quote, m.edited, m.expires, flags, self.layer, m.tl, file, place, m.marks,
-                origin, name,
+                m.reply, quote, m.edited, m.expires, flags, self.layer, m.tl, file, place, m.album,
+                m.marks, origin, name,
             ])?;
         self.extra(m)?;
         self.touch(m.chat, m.id);
@@ -996,9 +1051,9 @@ impl Writer<'_> {
             .prepare(
                 "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed,
                      content, detail, media, size, width, height, topic, marks, source, source_id,
-                     bare)
+                     bare, seconds, album, length, wave)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17)",
+                     ?17, ?18, ?19, ?20, ?21)",
             )?
             .execute(params![
                 self.space,
@@ -1018,6 +1073,10 @@ impl Writer<'_> {
                 forward.map_or(0, |f| f.chat),
                 forward.map_or(0, |f| f.id),
                 forward.map_or(0, |f| f.bare),
+                load.map_or(0, |load| load.seconds),
+                out.album,
+                load.map_or(0, |load| load.length),
+                load.map_or(&[][..], |load| load.wave.as_slice()),
             ])?;
         out.num = self.tx.last_insert_rowid();
         // Чернетку сервер стирає сам, коли приймає повідомлення чи підпис (`clear_draft`).
@@ -1172,8 +1231,37 @@ impl Writer<'_> {
             if let Some(chat) = chat {
                 self.touch(chat, *id);
             }
+            let sql = format!(
+                "UPDATE tg_message INDEXED BY tg_message_common SET flags = flags & ~?3
+                 WHERE space = ?1 AND id = ?2 AND chat > {CHANNELS_BELOW} AND flags & ?3 != 0
+                 RETURNING chat"
+            );
+            let heard = params![self.space, id, message_flags::UNHEARD];
+            let mut s = self.tx.prepare(&sql)?;
+            let chat = s.query_row(heard, |r| r.get(0)).optional()?;
+            drop(s);
+            if let Some(chat) = chat {
+                self.touch(chat, *id);
+            }
         }
         Ok(())
+    }
+
+    /// Голосове прослухано; `ours` — чи й своє, тобто співрозмовником. `false` — нічого не
+    /// змінилось.
+    fn heard(&mut self, chat: i64, id: i32, ours: bool) -> Result<bool, StoreError> {
+        let changed = self
+            .tx
+            .prepare(
+                "UPDATE tg_message SET flags = flags & ~?4
+                 WHERE space = ?1 AND chat = ?2 AND id = ?3 AND flags & ?4 != 0
+                     AND (?5 OR NOT out)",
+            )?
+            .execute(params![self.space, chat, id, message_flags::UNHEARD, ours])?;
+        if changed > 0 {
+            self.touch(chat, id);
+        }
+        Ok(changed > 0)
     }
 
     pub(super) fn remove(&mut self, chat: i64, id: i32) -> Result<(), StoreError> {
@@ -1410,7 +1498,7 @@ impl Writer<'_> {
         let mut s = self.tx.prepare(
             "DELETE FROM tg_outbox WHERE space = ?1 AND random = ?2
              RETURNING num, chat, text, reply, date, content, detail, media, size, topic, marks,
-                 source, bare",
+                 source, bare, album",
         )?;
         let row = s.query_row([self.space, random], |r| {
             let reply: i32 = r.get(3)?;
@@ -1448,6 +1536,8 @@ impl Writer<'_> {
                     place: Vec::new(),
                 }),
                 extra: Extra::default(),
+                // Свій номер альбому: серверів прийде з самим повідомленням.
+                album: r.get(13)?,
                 tl: Vec::new(),
             };
             let load: Option<(i64, i64)> = media.zip(r.get(8)?);

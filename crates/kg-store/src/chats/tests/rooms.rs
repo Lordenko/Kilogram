@@ -375,6 +375,7 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
         marks: vec![1, 2],
         reply: 0,
         load: None,
+        album: None,
         forward: None,
     };
     with("draft-sent", |chats| {
@@ -400,6 +401,9 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
                 media: None,
                 size: 0,
                 sides: (1, 1),
+                seconds: 0,
+                length: 0,
+                wave: Vec::new(),
             }),
             ..out(FORUM, random)
         };
@@ -431,6 +435,7 @@ fn forwards_wait_in_the_queue_together() {
         marks: Vec::new(),
         reply: 0,
         load: None,
+        album: None,
         forward: Some(Forward {
             chat: CHANNEL,
             id: 7,

@@ -531,6 +531,25 @@ fn a_forwarded_message_waits_like_a_letter() {
 }
 
 #[test]
+fn the_core_knows_which_chat_is_saved() {
+    const OWN: i64 = 77;
+    let mut base = base();
+    base.filled(PERSON, 1..5, 4);
+    let ids = Numbers::pack(&[4]);
+    // Доки «Збереженого» у списку немає, про відмову чує чат, звідки несли, а не папки (чат 0).
+    let answer = talk(&mut base, forward(PERSON, 0, Bare::Whole, &ids));
+    assert!(answer.works.is_empty());
+    assert!(matches!(
+        answer.tell.as_slice(),
+        [ToUi::ChatRefused { chat: PERSON, why, .. }] if *why == ChatRefusal::Failed
+    ));
+    base.apply(vec![peer(OWN, ChatKind::Saved, peer_flags::WRITE)]);
+    base.filled(OWN, 1..2, 1);
+    let answer = talk(&mut base, forward(PERSON, 0, Bare::Whole, &ids));
+    assert!(matches!(answer.works.as_slice(), [Work::Send(out)] if out.chat == OWN));
+}
+
+#[test]
 fn what_is_protected_is_not_forwarded() {
     let mut base = base();
     base.filled(PERSON, 1..5, 4);

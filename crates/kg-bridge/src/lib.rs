@@ -9,8 +9,9 @@
 //! - `chats` — чати з типів `kg_ipc` у типи Dart;
 //! - `pictures` — картинки: зі шматків у пікселі, окремим потоком;
 //! - `once` — кадр одноразового фото;
+//! - `moving` — рухомі стікери: кадри за годинником, `play` — голосові й запис у типи Dart;
 //! - `calls` — дзвінок із типів `kg_ipc` у типи Dart, `screens` — його кадри;
-//! - `textures` — кадри фото й дзвінка для runner, повз Dart.
+//! - `textures` — кадри фото, дзвінка й стікерів для runner, повз Dart.
 //! - `frb_generated` — згенероване, руками не правиться.
 // `cfg(frb_expand)` приходить із макроса `#[frb]`.
 #![allow(unexpected_cfgs)]
@@ -39,9 +40,13 @@ mod duty;
 mod frb_generated;
 mod marks;
 #[cfg(target_os = "linux")]
+mod moving;
+#[cfg(target_os = "linux")]
 mod once;
 #[cfg(target_os = "linux")]
 mod pictures;
+#[cfg(target_os = "linux")]
+mod play;
 #[cfg(target_os = "linux")]
 mod screens;
 #[cfg(target_os = "linux")]

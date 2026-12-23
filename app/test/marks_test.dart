@@ -105,7 +105,16 @@ void main() {
       text: 'one two',
       more: MessageMore(marks: <Mark>[Mark(MarkKind.spoiler, 4, 3)]),
     );
-    expect(chat.edit(message, 'once two'), isTrue);
+    expect(
+      chat.edit(
+        message,
+        Marked(
+          'once two',
+          marksAfterEdit(message.text, 'once two', message.more.marks),
+        ),
+      ),
+      isTrue,
+    );
     expect(
       <(MarkKind, int, int)>[
         for (final Mark mark in core.marks) (mark.kind, mark.start, mark.len),

@@ -69,11 +69,17 @@ void HardenProcess() {
       prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) != 0) {
     Refuse(kExitNotHardened);
   }
-  const struct rlimit none = {0, 0};
+  // 1, а не 0: з нулем ядро ОС однаково віддає дамп програмі з `core_pattern` через `|`
+  // (AUDIT.md P141). Жорсткої межі 0, поставленої ззовні, підняти не можна — лишається вона.
   struct rlimit now = {};
+  if (getrlimit(RLIMIT_CORE, &now) != 0) {
+    Refuse(kExitNotHardened);
+  }
+  const rlim_t most = now.rlim_max == 0 ? 0 : 1;
+  const struct rlimit none = {most, most};
   if (setrlimit(RLIMIT_CORE, &none) != 0 ||
-      getrlimit(RLIMIT_CORE, &now) != 0 || now.rlim_cur != 0 ||
-      now.rlim_max != 0) {
+      getrlimit(RLIMIT_CORE, &now) != 0 || now.rlim_cur != most ||
+      now.rlim_max != most) {
     Refuse(kExitNotHardened);
   }
 #ifndef KG_DEV_BUILD

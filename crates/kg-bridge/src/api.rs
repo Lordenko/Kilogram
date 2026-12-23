@@ -64,6 +64,8 @@ pub struct FromCore {
     pub picked: Option<PickedInfo>,
     /// Файл не вибрано.
     pub not_picked: Option<FileTroubleWhy>,
+    /// Скільки місця займають забрані файли.
+    pub cache: Option<CacheInfo>,
     /// Дзвінок змінився.
     pub call: Option<CallInfo>,
     /// Розмір кадрів дзвінка.
@@ -76,6 +78,16 @@ pub struct FromCore {
     pub talk: Option<TalkInfo>,
     /// Реакції, відкладене, реклама, картки, боти, посилання.
     pub duty: Option<DutyInfo>,
+    /// Рухомий стікер пішов чи не піде.
+    pub sticker: Option<StickerInfo>,
+    /// Голосове грає чи замовкло.
+    pub voice: Option<VoicePlay>,
+    /// Мікрофон слухає чи вже ні.
+    pub record: Option<RecordInfo>,
+    /// Яку тему вибрала людина.
+    pub theme: Option<ThemeChoice>,
+    /// Чи просить система темне.
+    pub system_dark: Option<bool>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -507,6 +519,8 @@ pub struct MessageInfo {
     pub protected: bool,
     /// Фото чи файл, який можна забрати.
     pub media: Option<MediaInfo>,
+    /// Альбом: сусідні повідомлення з тим самим числом показують разом; 0 — саме.
+    pub album: i64,
     /// Чи відкривали одноразове.
     pub once: OnceStage,
     /// Решта: тема, оформлення, автор пересланого.
@@ -524,6 +538,10 @@ pub struct MediaInfo {
     pub size: i64,
     /// Картинку можна показати ([`show_picture`]).
     pub picture: bool,
+    /// Чим це є для екрана.
+    pub kind: MediaKind,
+    /// Подробиці голосового.
+    pub voice: Option<VoiceInfo>,
     /// Файл можна зберегти ([`save_file`]).
     pub save: bool,
     /// Мініатюра: ширина; 0 — її немає.
@@ -534,12 +552,117 @@ pub struct MediaInfo {
     pub tiny: Vec<u8>,
 }
 
+/// Те саме, що `kg_ipc::MediaKind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    /// Лише файл.
+    File,
+    /// Фото чи картинка.
+    Picture,
+    /// Нерухомий стікер: [`show_picture`], пікселі — з прозорістю.
+    Sticker,
+    /// Векторний стікер: у русі — [`play_sticker`], один кадр — [`show_picture`].
+    Vector,
+    /// Відеостікер: лише [`play_sticker`], з `clip`.
+    Clip,
+    /// Голосове.
+    Voice,
+}
+
+/// Голосове: те, що відомо й без файла.
+#[derive(Clone)]
+pub struct VoiceInfo {
+    /// Тривалість, секунд.
+    pub seconds: u32,
+    /// Сто стовпчиків від 0 до 31; порожнє — відправник хвилі не дав.
+    pub wave: Vec<u8>,
+    /// Ще не прослухано: чуже — нами, своє — співрозмовником.
+    pub unheard: bool,
+}
+
+/// Рухомий стікер. Пікселів тут немає: їх малює `Texture` каналу `kilogram/sticker/<місце>`.
+#[derive(Clone, Copy)]
+pub struct StickerInfo {
+    /// Чат.
+    pub chat: i64,
+    /// Повідомлення.
+    pub id: i64,
+    /// Ширина кадру; 0 — стікер не рухатиметься, і місце вже вільне.
+    pub width: u32,
+    /// Висота кадру.
+    pub height: u32,
+    /// Чому не рухатиметься.
+    pub trouble: Option<PlayTroubleWhy>,
+}
+
+/// Голосове грає чи замовкло.
+#[derive(Clone, Copy)]
+pub struct VoicePlay {
+    /// Чат.
+    pub chat: i64,
+    /// Повідомлення.
+    pub id: i64,
+    /// Місце, мілісекунд від початку. У того, що замовкло, 0 — дограло до кінця.
+    pub at: u32,
+    /// Як швидко грає; порожнє — замовкло. Далі час рахує екран.
+    pub speed: Option<VoiceSpeed>,
+    /// Чому замовкло; порожнє — так і мало бути.
+    pub trouble: Option<PlayTroubleWhy>,
+}
+
+/// Швидкість голосового.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceSpeed {
+    /// Як записано.
+    Usual,
+    /// У півтора раза швидше.
+    Fast,
+    /// Удвічі швидше.
+    Double,
+}
+
+/// Запис голосового.
+#[derive(Clone, Copy)]
+pub struct RecordInfo {
+    /// Записане є; ні — воно пішло, забуте чи не вдалося.
+    pub on: bool,
+    /// Мікрофон слухає; ні, хоч записане є, — він спинився сам, і людину вже не чути.
+    pub listening: bool,
+    /// Скільки записано, мілісекунд.
+    pub at: u32,
+    /// Гучність щойно, 0–31.
+    pub level: u8,
+    /// Чому запису немає; порожнє — так і мало бути.
+    pub trouble: Option<PlayTroubleWhy>,
+}
+
+/// Те, що каже `kg_ipc::PlayTrouble`, без причин, яких тут не буває.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayTroubleWhy {
+    /// Бракує пакета FFmpeg.
+    NoDecoder,
+    /// Немає пристрою звуку.
+    NoDevice,
+    /// Записано замало.
+    TooShort,
+    /// Повідомлення чи файла вже немає.
+    Gone,
+    /// Файл зіпсовано.
+    Unreadable,
+    /// Немає місця.
+    NoSpace,
+    /// Завеликий.
+    TooLarge,
+    /// Інше.
+    Failed,
+}
+
 /// Чия це картинка.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PictureKind {
     /// Повідомлення.
     Message,
-    /// Вибраного файла: чат і повідомлення — 0.
+    /// Вибраного файла: чат — 0, а замість повідомлення — місце серед вибраних.
     Picked,
 }
 
@@ -610,12 +733,51 @@ pub struct MovedInfo {
 /// Файл, який вибрала людина. Ні шляху, ні вмісту Dart не бачить.
 #[derive(Clone)]
 pub struct PickedInfo {
+    /// Котрий із вибраних, від 0.
+    pub place: u8,
+    /// Скільки їх усього: надіслати можна, коли прийшли всі.
+    pub count: u8,
     /// Ім'я.
     pub name: String,
     /// Довжина, байтів.
     pub size: i64,
     /// Чи схожий на фото: тоді прийде `picture` — сама картинка чи звістка, що це не фото.
     pub picture: bool,
+}
+
+/// Скільки показувати одноразове.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnceLimit {
+    /// Доки не закриють.
+    View,
+    /// Три секунди.
+    Three,
+    /// Десять.
+    Ten,
+    /// Тридцять.
+    Thirty,
+}
+
+/// Скільки місця можуть займати забрані фото й файли.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheLimit {
+    /// 256 МіБ.
+    Mib256,
+    /// 1 ГіБ.
+    Gib1,
+    /// 4 ГіБ.
+    Gib4,
+    /// Скільки є в сховищі.
+    Whole,
+}
+
+/// Забрані фото й файли.
+#[derive(Clone, Copy)]
+pub struct CacheInfo {
+    /// Скільки займають, байтів.
+    pub used: i64,
+    /// Скільки можна.
+    pub limit: CacheLimit,
 }
 
 /// Те саме, що `kg_ipc::FileTrouble`.
@@ -639,6 +801,8 @@ pub enum FileTroubleWhy {
     Changed,
     /// Зайнято іншим файлом.
     Busy,
+    /// Вибрано більше, ніж іде за раз.
+    TooMany,
     /// Системного діалогу файлів немає.
     NoDialog,
     /// Інше.
@@ -1118,45 +1282,137 @@ pub fn stop_file(chat: i64, id: i64) {
     file(kg_ipc::FileAsk::StopFile { chat, id });
 }
 
-/// Вибрати файл для надсилання в системному діалозі. Відповідь — `picked` чи `not_picked`.
+/// Вибрати файли для надсилання в системному діалозі, один чи `many`. Відповідь — `picked` на
+/// кожен чи `not_picked`.
 #[frb(sync)]
-pub fn pick_file() {
-    file(kg_ipc::FileAsk::Pick);
+pub fn pick_files(many: bool) {
+    file(kg_ipc::FileAsk::Pick { many });
 }
 
-/// Вибраного файла не треба, або його надсилання — спинити, доки він не став повідомленням.
+/// Вибраного не треба, або його надсилання — спинити, доки воно не стало повідомленням.
 #[frb(sync)]
-pub fn unpick_file() {
+pub fn unpick_files() {
     #[cfg(target_os = "linux")]
     crate::pictures::unpick();
 }
 
-/// Надіслати вибраний файл, яким він є. `false` — підпис задовгий: ядру нічого не надіслано.
+/// Надіслати все вибране. `photos` — котрі йдуть як фото: зменшені, без координат і решти
+/// метаданих; для них уже мусила прийти `picture`. Решта — файлами, якими вони є. `once` —
+/// одноразове: лише для одного фото. `false` — підпис задовгий: ядру нічого не надіслано.
 #[frb(sync)]
-pub fn send_file(chat: i64, reply: i64, text: String) -> bool {
-    let sent = file(kg_ipc::FileAsk::SendFile {
-        chat,
-        reply,
-        text: &text,
+pub fn send_picked(
+    chat: i64,
+    reply: i64,
+    text: String,
+    marks: Vec<MarkInfo>,
+    photos: Vec<u8>,
+    once: Option<OnceLimit>,
+) -> bool {
+    let once = once.map(|once| match once {
+        OnceLimit::View => kg_ipc::OnceFor::View,
+        OnceLimit::Three => kg_ipc::OnceFor::Three,
+        OnceLimit::Ten => kg_ipc::OnceFor::Ten,
+        OnceLimit::Thirty => kg_ipc::OnceFor::Thirty,
     });
     #[cfg(target_os = "linux")]
-    if sent {
-        crate::pictures::forget_picked();
+    {
+        let caption = (crate::marks::pack(&text, marks), text);
+        crate::pictures::send_picked(chat, reply, caption, photos, once)
     }
-    sent
-}
-
-/// Надіслати вибрану картинку як фото: зменшене, без координат і решти метаданих. `once` —
-/// одноразове. `false` — як у [`send_file`].
-#[frb(sync)]
-pub fn send_photo(chat: i64, reply: i64, text: String, once: bool) -> bool {
-    #[cfg(target_os = "linux")]
-    return crate::pictures::send_photo(chat, reply, text, once);
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (chat, reply, text, once);
+        let _ = (chat, reply, text, marks, photos, once);
         false
     }
+}
+
+/// Скільки місця можна забраним фото й файлам. Відповідь — `cache`.
+#[frb(sync)]
+pub fn set_cache(limit: CacheLimit) {
+    file(kg_ipc::FileAsk::SetCache(match limit {
+        CacheLimit::Mib256 => kg_ipc::CacheLimit::Mib256,
+        CacheLimit::Gib1 => kg_ipc::CacheLimit::Gib1,
+        CacheLimit::Gib4 => kg_ipc::CacheLimit::Gib4,
+        CacheLimit::Whole => kg_ipc::CacheLimit::Whole,
+    }));
+}
+
+/// Забути забрані фото й файли: сервер віддасть їх знову. Ненадіслане лишається. Відповідь —
+/// `cache`.
+#[frb(sync)]
+pub fn clear_cache() {
+    file(kg_ipc::FileAsk::ClearCache);
+}
+
+/// Спитати, скільки вони займають. Відповідь — `cache`.
+#[frb(sync)]
+pub fn ask_cache() {
+    file(kg_ipc::FileAsk::AskCache);
+}
+
+/// Показувати стікер у русі, у квадраті `side` пікселів. `clip` — це відеостікер. Повертає місце:
+/// номер каналу `Texture`; порожнє — рухається вже найбільша кількість. Відповідь — `sticker`.
+#[frb(sync)]
+pub fn play_sticker(chat: i64, id: i64, clip: bool, side: u16) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    return crate::moving::play(chat, id, clip, side).and_then(|place| place.try_into().ok());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (chat, id, clip, side);
+        None
+    }
+}
+
+/// Стікера не видно: місце вільне одразу.
+#[frb(sync)]
+pub fn stop_sticker(chat: i64, id: i64) {
+    #[cfg(target_os = "linux")]
+    crate::moving::stop(chat, id);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (chat, id);
+}
+
+/// Грати голосове від місця `from`, мілісекунд. Те, що грало, замовкає. Відповідь — `voice`.
+#[frb(sync)]
+pub fn play_voice(chat: i64, id: i64, from: u32, speed: VoiceSpeed) {
+    play(kg_ipc::PlayAsk::Voice {
+        chat,
+        id,
+        from,
+        speed: match speed {
+            VoiceSpeed::Usual => kg_ipc::Speed::Usual,
+            VoiceSpeed::Fast => kg_ipc::Speed::Fast,
+            VoiceSpeed::Double => kg_ipc::Speed::Double,
+        },
+    });
+}
+
+/// Замовкнути; далі — [`play_voice`] від місця, яке назве `voice`.
+#[frb(sync)]
+pub fn stop_voice() {
+    play(kg_ipc::PlayAsk::Stop);
+}
+
+/// Записувати голосове. Відповідь — `record`, раз на частку секунди.
+#[frb(sync)]
+pub fn record_voice() {
+    play(kg_ipc::PlayAsk::Record);
+}
+
+/// Досить: надіслати записане. `reply` — на яке повідомлення відповідь; 0 — ні на яке.
+#[frb(sync)]
+pub fn send_voice(chat: i64, reply: i64) {
+    play(kg_ipc::PlayAsk::SendRecord { chat, reply });
+}
+
+/// Досить: забути записане.
+#[frb(sync)]
+pub fn drop_voice() {
+    play(kg_ipc::PlayAsk::DropRecord);
+}
+
+fn play(ask: kg_ipc::PlayAsk) {
+    send(&kg_ipc::ToCore::Play(ask));
 }
 
 /// Користувач щось зробив у вікні.
@@ -1218,6 +1474,26 @@ pub fn set_camera(on: bool) {
 #[frb(sync)]
 pub fn set_call_direct(on: bool) {
     call(kg_ipc::CallAsk::Direct(on));
+}
+
+/// Вибір теми.
+#[derive(Clone, Copy)]
+pub enum ThemeChoice {
+    /// Як у системі.
+    System,
+    Light,
+    Dark,
+}
+
+/// Вибрати тему. Відповідь — `theme`.
+#[frb(sync)]
+pub fn set_theme(theme: ThemeChoice) {
+    let theme = match theme {
+        ThemeChoice::System => kg_ipc::ThemeChoice::System,
+        ThemeChoice::Light => kg_ipc::ThemeChoice::Light,
+        ThemeChoice::Dark => kg_ipc::ThemeChoice::Dark,
+    };
+    send(&kg_ipc::ToCore::Look(kg_ipc::LookAsk::Theme(theme)));
 }
 
 fn call(ask: kg_ipc::CallAsk) {

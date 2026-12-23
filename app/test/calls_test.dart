@@ -11,6 +11,8 @@ import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:kilogram/src/widgets/window_layer.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 const int _chat = 900001;
 const List<String> _emoji = <String>['🐶', '✂', '🚀', '🎲'];
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
@@ -238,7 +240,12 @@ void main() {
     expect(_layer, findsNothing);
     expect(find.textContaining(_l10n.callIncomingVideo), findsOneWidget);
     expect(find.textContaining('Оля ·'), findsOneWidget);
-    final EditableText field = tester.widget(find.byType(EditableText));
+    final EditableText field = tester.widget(
+      find.descendant(
+        of: find.byType(MessageField),
+        matching: find.byType(EditableText),
+      ),
+    );
     expect(field.focusNode.hasFocus, isTrue);
     // Поки дзвонять, другого дзвінка не почати.
     await tester.tap(_tip(_l10n.callVoice), warnIfMissed: false);
@@ -447,7 +454,7 @@ void main() {
     WidgetTester tester,
   ) async {
     final _Core core = await _open(tester);
-    await _press(tester, _l10n.securityOpen(0));
+    await openPage(tester, _l10n, _l10n.securityOpen(0));
     final Finder direct = find.widgetWithText(
       SwitchListTile,
       _l10n.callsDirect,

@@ -21,6 +21,8 @@ const List<_Rule> _rules = <_Rule>[
       'lib/src/widgets/password_field.dart',
       'lib/src/widgets/entry_field.dart',
       'lib/src/widgets/message_field.dart',
+      // Не вчить клавіатуру: запит каже, з ким і про що говорять.
+      'lib/src/widgets/search_field.dart',
       'lib/src/dev/note_panel.dart',
     },
   ),
@@ -71,6 +73,23 @@ const List<_Rule> _rules = <_Rule>[
   _Rule(
     r'''\b(Text|ScreenTitle|ErrorNote)\(\s*r?['"]|\b(label|labelText|hintText|helperText|errorText|tooltip|semanticsLabel):\s*r?['"]''',
     'текст інтерфейсу — лише в lib/src/l10n/*.arb',
+  ),
+  _Rule(
+    r'\bIcons\.|\bColors\.(?!transparent\b)|\bColor\(0x|\bfontSize:',
+    'вигляд — лише з Look: інакше дизайн його не змінить (ARCHITECTURE.md §9.3)',
+    except: <String>{
+      'lib/src/design/look.dart',
+      'lib/src/design/parts/avatar.dart',
+      // QR і відбиток ключа звіряють очима й камерою: кольори в них спільні для всіх.
+      'lib/src/widgets/qr_image.dart',
+      'lib/src/screens/secret_key_view.dart',
+      // Поверх фото й відео тло завжди чорне.
+      'lib/src/widgets/window_layer.dart',
+      'lib/src/screens/call_view.dart',
+      // Екрани безпеки дизайн не змінює (інваріант 14).
+      'lib/src/screens/security_view.dart',
+      'lib/src/screens/lock_view.dart',
+    },
   ),
 ];
 
@@ -135,6 +154,10 @@ void main() {
       "import 'package:intl/file_data_reader.dart';",
       "const Text('Hello')",
       "InputDecoration(labelText: 'Password')",
+      'Icon(Icons.close)',
+      'Colors.black',
+      'const Color(0xFF000000)',
+      'TextStyle(fontSize: 12)',
     ];
     for (final String sample in samples) {
       expect(_violations('lib/x.dart', sample), isNotEmpty, reason: sample);
