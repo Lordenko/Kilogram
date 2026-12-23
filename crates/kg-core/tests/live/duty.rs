@@ -148,7 +148,7 @@ fn guards(server: &mut Server, session: &mut Stub) {
     session.say(&format!("protect {PERSON} off"));
     server.expect(&format!("guarded {PERSON} false None"));
     server.say(&format!("shield {PERSON} off"));
-    guard(session, "Off ");
+    guard(session, "Off false");
 
     server.say("premium");
     server.say(&format!("say {PERSON} привіт"));
@@ -161,7 +161,7 @@ fn guards(server: &mut Server, session: &mut Stub) {
     until(session, &format!("message {request} "));
     session.say(&format!("unprotect {PERSON} {request} on"));
     server.expect(&format!("guarded {PERSON} false Some({request})"));
-    guard(session, "Off ");
+    guard(session, "Off true");
 
     session.say(&format!("card {LIAR}"));
     until(session, &format!("card {LIAR} false 0 Scam true "));
