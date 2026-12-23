@@ -85,7 +85,8 @@ fn parts(url: &str) -> Option<Parts<'_>> {
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
     let host = host.split_once(':').map_or(host, |(host, _)| host);
-    let host = host.trim_end_matches('.').to_lowercase();
+    // Лише латинські: «K» — знак кельвіна — став би звичайною «k», і чужа літера зникла б із очей.
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
     (!host.is_empty()).then_some(Parts {
         scheme,
         named,
@@ -332,6 +333,7 @@ mod tests {
             "https://www.paypal.com@evil.example/login",
             "https://a:b@evil.example/",
             "https://ex\u{430}mple.org/",
+            "https://ban\u{212A}.example/",
             "https://xn--exmple-4nf.org/",
         ] {
             assert!(!is_plain(url), "{url}");
