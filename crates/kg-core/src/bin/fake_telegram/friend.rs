@@ -150,11 +150,12 @@ impl Friend {
     }
 
     /// Пишемо ядру. Оновлення з листами, по одному на лист.
-    pub fn whisper(&mut self, text: &str) -> Option<Vec<enums::Update>> {
+    /// `ttl` — скільки секунд жити після прочитання; 0 — без таймера.
+    pub fn whisper(&mut self, text: &str, ttl: i32) -> Option<Vec<enums::Update>> {
         let random_id = random()?;
         let message = Message {
             random_id,
-            ttl: 0,
+            ttl,
             text: text.to_owned(),
             media: Media::None,
             reply_to: None,

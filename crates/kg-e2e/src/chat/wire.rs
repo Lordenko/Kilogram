@@ -15,6 +15,9 @@ pub const LAYER: i32 = 144;
 const RANDOM_MIN: usize = 15;
 const RANDOM_LEN: usize = 31;
 
+/// Фото й відео з таймером до стількох секунд — одноразові.
+pub const ONCE_MAX: i32 = 60;
+
 /// Ключ файла. У повідомленні його бачить лише співрозмовник, а сервер — лише шифротекст.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FileKey {
@@ -163,8 +166,9 @@ impl Layer {
             body: match body {
                 Some(tl) if random.len() >= RANDOM_MIN => Body::of(tl),
                 Some(tl) => Body::Action(tl.random_id(), Action::Nothing),
+                // Свого номера не видно, а однакові в двох таких злились би в одне повідомлення.
                 None => Body::Message(Message {
-                    random_id: 0,
+                    random_id: number.into(),
                     ttl: 0,
                     text: String::new(),
                     media: Media::Unknown,
@@ -185,6 +189,43 @@ impl Layer {
         let mut bytes = types::DecryptedMessageLayer::CONSTRUCTOR_ID.to_bytes();
         layer.serialize(&mut |part: &[u8]| bytes.extend_from_slice(part));
         bytes
+    }
+
+    /// Одноразове, яке мусить чекати своєї черги на диску: лише те, що воно було, без тексту,
+    /// мініатюри й ключа (інваріант 15). `None` — не одноразове.
+    pub fn named_once(self) -> Option<Self> {
+        let Body::Message(Message {
+            random_id,
+            ttl,
+            media: Media::File(note),
+            reply_to,
+            ..
+        }) = self.body
+        else {
+            return None;
+        };
+        let once = matches!(note.kind, Kind::Photo | Kind::Video);
+        (once && (1..=ONCE_MAX).contains(&ttl)).then_some(())?;
+        let nothing = FileNote {
+            kind: Kind::Photo,
+            size: 0,
+            key: FileKey {
+                key: [0; 32],
+                iv: [0; 32],
+            },
+            name: String::new(),
+            mime: String::new(),
+            sides: (0, 0),
+            thumb: Vec::new(),
+        };
+        let body = Body::Message(Message {
+            random_id,
+            ttl,
+            text: String::new(),
+            media: Media::File(Box::new(nothing)),
+            reply_to,
+        });
+        Some(Self { body, ..self })
     }
 
     pub const fn random() -> [u8; RANDOM_LEN] {

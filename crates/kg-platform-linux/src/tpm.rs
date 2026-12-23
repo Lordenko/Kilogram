@@ -425,8 +425,16 @@ impl HardwareCells for TpmCells {
     }
 
     fn destroy(&self, place: &[u8; 32]) -> Result<(), CellsError> {
-        destroy(&mut open()?, place)
+        match open() {
+            // Немає пристрою — немає й комірок; немає прав — вони можуть бути цілі.
+            Err(CellsError::Unavailable) if is_absent() => Ok(()),
+            chip => destroy(&mut chip?, place),
+        }
     }
+}
+
+fn is_absent() -> bool {
+    std::fs::symlink_metadata(DEVICE).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 #[cfg(test)]

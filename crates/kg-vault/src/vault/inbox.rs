@@ -4,7 +4,7 @@
 //! Після блокування [`Vault`] має лише щілину — покласти нею можна, прочитати ні. Відкрити чи
 //! стерти сховище, поки вона є, не можна: `must_be_closed` забирає її першою.
 
-use kg_crypto::{Entropy, KeyKind, KeyringBody};
+use kg_crypto::Entropy;
 use kg_secmem::{Arena, SecretArray};
 use kg_store::{ContainerError, Device, Letter, StoreError};
 
@@ -12,18 +12,19 @@ use super::Vault;
 use crate::{Host, LockError, Unlocked, VaultError};
 
 impl<D: Device + Send + 'static> Unlocked<D> {
-    /// Готує скриньку акаунта: місце й ключ. `false` — у прихованого профілю її не буває: після
-    /// блокування він не лишає нічого.
+    /// Готує скриньку акаунта: місце й ключ. `false` — її не буває в прихованого профілю (після
+    /// блокування він не лишає нічого) і поки немає кільця: читати листи однаково нічим, тож ті,
+    /// що вже в скриньці, чекають, а нові — на сервері.
     ///
     /// # Errors
-    /// Немає місця; помилка бази чи keyring.
+    /// Немає місця чи вільних комірок; помилка бази.
     pub fn make_inbox(&mut self, space: u32, rng: &mut dyn Entropy) -> Result<bool, VaultError> {
-        if self.is_hidden() {
+        if self.is_hidden() || self.secrets.ring.is_none() {
             return Ok(false);
         }
         self.own.db.make_inbox(space)?;
         if self.inbox_secret(space)?.is_none() {
-            self.change_inbox_key(space, rng)?;
+            self.renew_inbox(space, rng)?;
         }
         Ok(true)
     }
@@ -32,17 +33,18 @@ impl<D: Device + Send + 'static> Unlocked<D> {
     ///
     /// # Errors
     /// Помилка бази чи пристрою.
-    pub fn letters(&mut self, space: u32) -> Result<(Vec<Letter>, u32), VaultError> {
+    pub fn letters(&self, space: u32) -> Result<(Vec<Letter>, u32), VaultError> {
         let Some(secret) = self.inbox_secret(space)? else {
             return Ok((Vec::new(), 0));
         };
         Ok(self.own.db.letters(space, secret.expose(), &self.arena)?)
     }
 
-    /// Стирає прочитане: шум на місці листів і нова пара ключів. Листи вже мусять бути в базі.
+    /// Стирає прочитане: шум на місці листів і нова пара ключів, а комірка старої піде в
+    /// стирання. Листи вже мусять бути в базі.
     ///
     /// # Errors
-    /// Помилка бази, пристрою чи keyring: скринька лишилась, як була, або вже порожня.
+    /// Помилка бази чи пристрою: скринька лишилась, як була, або вже порожня.
     pub fn empty_inbox(
         &mut self,
         space: u32,
@@ -50,27 +52,20 @@ impl<D: Device + Send + 'static> Unlocked<D> {
         rng: &mut dyn Entropy,
     ) -> Result<(), VaultError> {
         self.own.db.clear_inbox(space, used)?;
-        self.change_inbox_key(space, rng)
+        self.renew_inbox(space, rng)
     }
 
-    pub(super) fn inbox_secret(
-        &mut self,
-        space: u32,
-    ) -> Result<Option<SecretArray<32>>, VaultError> {
-        let mut own = self.arena.array::<32>()?;
-        let (_, keys) = self.parts()?;
-        Ok(keys.get(KeyKind::INBOX, space).map(|key| {
-            own.expose_mut().copy_from_slice(key);
-            own
-        }))
+    pub(super) fn inbox_secret(&self, space: u32) -> Result<Option<SecretArray<32>>, VaultError> {
+        let Some(ring) = &self.secrets.ring else {
+            return Ok(None);
+        };
+        Ok(self.own.db.inbox_secret(ring, space, &self.arena)?)
     }
 
-    fn change_inbox_key(&mut self, space: u32, rng: &mut dyn Entropy) -> Result<(), VaultError> {
-        let mut key = self.arena.array::<32>()?;
-        rng.fill(key.expose_mut())?;
-        self.update_keys(|keys: &mut KeyringBody<'_>| {
-            Ok(keys.insert(KeyKind::INBOX, space, key.expose())?)
-        })
+    fn renew_inbox(&mut self, space: u32, rng: &mut dyn Entropy) -> Result<(), VaultError> {
+        let ring = self.secrets.ring.as_ref().ok_or(StoreError::NoRing)?;
+        let db = &mut self.own.db;
+        Ok(db.renew_inbox(ring, space, rng, &self.arena)?)
     }
 }
 
@@ -83,7 +78,7 @@ impl<H: Host> Vault<H> {
     /// на сервері.
     pub fn lock(
         &mut self,
-        mut unlocked: Unlocked<H::Device>,
+        unlocked: Unlocked<H::Device>,
         inbox: Option<(u32, &Arena)>,
     ) -> Result<(), LockError<H::Device>> {
         let slit = inbox.and_then(|(space, arena)| {
@@ -91,9 +86,11 @@ impl<H: Host> Vault<H> {
                 return None;
             }
             let secret = unlocked.inbox_secret(space).ok().flatten()?;
+            // Імпорт міг і не вдатись: непрочитане лишається, де лежить.
+            let (_, used) = unlocked.letters(space).ok()?;
             let device = self.host.open_container().ok().flatten()?;
             let db = &unlocked.own.db;
-            db.slit(space, secret.expose(), device, arena)
+            db.slit(space, secret.expose(), device, used, arena)
                 .ok()
                 .flatten()
         });

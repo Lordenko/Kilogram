@@ -337,12 +337,16 @@ impl World {
             }
             "expire" => self.files.expire(),
             // Тут перше слово — ще не номер чату.
-            "whisper" | "whisper-miss" => {
-                let text = line.split_once(' ')?.1;
+            "whisper" | "whisper-miss" | "whisper-for" => {
+                let (ttl, text) = if command == "whisper-for" {
+                    (first.parse().ok()?, rest)
+                } else {
+                    (0, line.split_once(' ')?.1)
+                };
                 let friend = self.friend.as_mut()?;
-                let updates = friend.whisper(text)?;
+                let updates = friend.whisper(text, ttl)?;
                 say(&format!("whispered {}", friend.qts));
-                if command == "whisper" {
+                if command != "whisper-miss" {
                     self.push_updates(updates);
                 }
             }

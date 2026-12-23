@@ -169,11 +169,16 @@ pub(super) enum Kind {
     Send,
     History,
     Read,
+    /// Пакети секретних чатів.
     Secret,
+    /// Нові секретні чати: на них сервер скупий, а писати в наявні це не заважає.
+    SecretNew,
+    /// Решта про них: «прочитано», «отримано», «чату немає».
+    SecretRest,
     Other,
 }
 
-const KINDS: [Kind; 9] = [
+const KINDS: [Kind; 11] = [
     Kind::State,
     Kind::Difference,
     Kind::Channel,
@@ -182,6 +187,8 @@ const KINDS: [Kind; 9] = [
     Kind::History,
     Kind::Read,
     Kind::Secret,
+    Kind::SecretNew,
+    Kind::SecretRest,
     Kind::Other,
 ];
 
@@ -197,7 +204,13 @@ impl Work {
             }
             Self::Page(_) => Kind::History,
             Self::Read { .. } => Kind::Read,
-            Self::Secret(_) => Kind::Secret,
+            Self::Secret(work) => match work {
+                SecretWork::Send(_) => Kind::Secret,
+                SecretWork::Group(_) | SecretWork::Request { .. } | SecretWork::Accept { .. } => {
+                    Kind::SecretNew
+                }
+                _ => Kind::SecretRest,
+            },
             _ => Kind::Other,
         }
     }
@@ -1271,17 +1284,7 @@ impl Sync {
             }
             _ => match &queued.work {
                 Work::Secret(work) => {
-                    let (change, tell) = work.refused(&error);
-                    self.changes.extend(change);
-                    if let Some(chat) = work.chat().filter(|_| tell) {
-                        let why = refusal(&error);
-                        self.told.push(Told::Refused {
-                            chat,
-                            why,
-                            wait: 0,
-                            edit: 0,
-                        });
-                    }
+                    self.changes.extend(work.refused(&error));
                     self.refuse(&queued.work, refusal(&error), 0);
                 }
                 _ => self.fail(&queued.work, refusal(&error)),
@@ -1327,6 +1330,7 @@ impl Sync {
                 self.told.push(Told::NoGroup { why, wait });
                 return;
             }
+            Work::Secret(SecretWork::Request { chat, .. }) => (*chat, 0),
             Work::Send(out) => (out.chat, 0),
             Work::Edit { chat, id, .. } => (*chat, (*id).into()),
             Work::Delete { chat, .. } => (*chat, 0),

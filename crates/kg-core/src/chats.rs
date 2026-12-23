@@ -460,7 +460,10 @@ impl Book {
             whisper.hear(s, news, now, &mut out)
         });
         let touched = match touched {
-            Ok(touched) => touched,
+            Ok(touched) => {
+                self.whisper.settle();
+                touched
+            }
             Err(error) => {
                 self.stumbled = self.whisper.give_up(ChatRefusal::Failed, 0);
                 return Err(error);

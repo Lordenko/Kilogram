@@ -8,7 +8,6 @@ use kg_crypto::{
     SlotIndex, SlotMask, anchors, randomize_slot, read_prefix, seal_slot, write_duress_record,
     write_profile_record,
 };
-use kg_platform::CellsError;
 use kg_secmem::SecretArray;
 use kg_store::{Device, Session, VolumeId};
 
@@ -63,7 +62,8 @@ impl ServerActions {
 /// Усе стерто.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Erased {
-    /// Чи знищено апаратний ключ і комірки секретних чатів (немає їх — теж `true`).
+    /// Чи знищено апаратний ключ і комірки секретних чатів. Немає чипа — теж `true`, а немає
+    /// доступу до нього — `false`: чи були вони там, уже не дізнатись.
     pub hardware_key: bool,
     /// Чи затерто всі старі заголовки.
     pub header_wiped: bool,
@@ -243,16 +243,14 @@ impl<H: Host> Vault<H> {
         })
     }
 
-    /// Забуває комірки чипа. `false` — він відмовив; немає його — нема чого й забувати.
+    /// Забуває комірки чипа. `false` — він відмовив або до нього не дістатись: чи цілі вони,
+    /// невідомо. Немає самого чипа — нема чого й забувати.
     fn destroy_cells(&self) -> bool {
         let Ok(header) = self.header() else {
             // Без заголовка не дізнатись, де вони, але й відкрити ними вже нічого.
             return true;
         };
-        read_prefix(&header).is_ok_and(|prefix| {
-            let done = self.host.cells().destroy(prefix.salt());
-            matches!(done, Ok(()) | Err(CellsError::Unavailable))
-        })
+        read_prefix(&header).is_ok_and(|prefix| self.host.cells().destroy(prefix.salt()).is_ok())
     }
 
     /// Стирає все: апаратний ключ → заголовок → контейнер → лічильник (інваріант 5). Збій одного

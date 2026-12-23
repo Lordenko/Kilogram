@@ -12,14 +12,15 @@ use std::sync::Arc;
 use grammers_tl_types::{Deserializable, enums};
 use kg_crypto::{Entropy, OsEntropy};
 use kg_e2e::chat::{
-    Action, Chat as Protocol, ChatError, Context, Effect, Kind, Media, Message, Packet, key_print,
+    Action, Chat as Protocol, ChatError, Context, Effect, Kind, Media, Message, ONCE_MAX, Packet,
+    key_print,
 };
 use kg_e2e::{E2eError, Group, Secret};
 use kg_ipc::{ChatKind, ChatRefusal, Content, SHOWN_MESSAGE_MAX, SecretInfo, SecretStage, ToUi};
 use kg_secmem::{Arena, SecretBuf};
 use kg_store::StoreError;
 use kg_store::chats::{
-    Change, Chats, SecretChat, SecretMessage, SecretNews, SecretPacket, Secrets, Timers, Touched,
+    Chats, SecretChat, SecretMessage, SecretNews, SecretPacket, Secrets, Timers, Touched,
     message_flags, secret_id, secret_number,
 };
 
@@ -36,8 +37,6 @@ const WANTS_MAX: usize = 8;
 const WAITING_MAX: u32 = 100;
 /// Найдовший таймер: тиждень, як і в решти застосунків.
 const TIMER_MAX: u32 = 7 * 24 * 60 * 60;
-/// Фото з таким таймером показують один раз (інваріант 15): і підпис до нього — теж.
-const ONCE_MAX: i32 = 60;
 /// Найдовше число групи.
 const NUMBER_MAX: usize = 256;
 /// Найбільший стан, який лягає в базу.
@@ -214,6 +213,8 @@ impl Want {
 pub(crate) struct Whisper {
     arena: Arena,
     wants: Vec<Want>,
+    /// Скільки з них уже виконано в транзакції, яка ще не закінчилась.
+    served: usize,
     /// Остання група, з якою працювали: перевірка нової — десяті частки секунди.
     group: Option<Arc<Group>>,
 }
@@ -223,6 +224,7 @@ impl Whisper {
         Self {
             arena,
             wants: Vec::new(),
+            served: 0,
             group: None,
         }
     }
@@ -297,7 +299,7 @@ impl Whisper {
             }
             SecretNews::Read { chat, upto, date } => (*chat, turn.read_there(*chat, *upto, *date)),
             SecretNews::Sent { chat, number, date } => {
-                let date = if *date > 0 { *date } else { now };
+                let date = (*date > 0).then_some(*date);
                 (*chat, turn.s.sent(*chat, *number, date).map_err(Fail::from))
             }
             SecretNews::Refused { chat, number } => {
@@ -305,6 +307,7 @@ impl Whisper {
             }
             SecretNews::Accepted(chat) => (*chat, self.accepted(&mut turn, *chat)),
             SecretNews::Gone(chat) => (*chat, turn.gone(*chat, false)),
+            SecretNews::Left(chat) => (*chat, turn.s.goodbye_said(*chat).map_err(Fail::from)),
         };
         match done {
             Ok(()) | Err(Fail::No(_)) => Ok(()),
@@ -316,10 +319,16 @@ impl Whisper {
     /// Запис не вдався, і групи, на яку чекали, вже не буде.
     pub(crate) fn give_up(&mut self, why: ChatRefusal, wait: u32) -> Vec<ToUi> {
         let mut out = Outcome::default();
+        self.served = 0;
         for want in self.wants.drain(..) {
             out.refuse(want.chat(), why, wait);
         }
         out.tell
+    }
+
+    /// Записано: виконаного вже не чекають.
+    pub(crate) fn settle(&mut self) {
+        self.wants.drain(..std::mem::take(&mut self.served));
     }
 
     /// Чого серверу ще не сказали: після перезапуску синхронізації про це знає лише база. `reads` —
@@ -354,6 +363,9 @@ impl Whisper {
             for &(chat, upto) in reads {
                 turn.tell_read(chat, upto)?;
             }
+            for (chat, for_all) in turn.s.goodbyes()? {
+                turn.out.work(SecretWork::Discard { chat, for_all });
+            }
             Ok(())
         })?;
         Ok(out.works)
@@ -381,7 +393,7 @@ impl Whisper {
                 });
             }
             stage::OPEN => {
-                let waiting = turn.s.unsent(number)?;
+                let waiting = own_row(turn.s.unsent(number))?;
                 if !waiting.is_empty() {
                     let talk = self.open(turn, chat)?;
                     for packet in waiting {
@@ -414,7 +426,7 @@ impl Whisper {
                 let mut found = turn.find(chat)?;
                 let unborn = matches!(found.stage, stage::ASKED | stage::INVITED);
                 if found.stage != stage::CLOSED {
-                    turn.out.work(SecretWork::Discard { chat, for_all });
+                    turn.leave(chat, for_all)?;
                 }
                 if forget || unborn {
                     turn.s.forget(chat)?;
@@ -504,7 +516,10 @@ impl Whisper {
             }
             group
         };
-        for want in std::mem::take(&mut self.wants) {
+        // Забути їх можна, лише коли все записано: не вдалось — про кожне треба сказати людині.
+        let wants = self.wants.get(self.served..).unwrap_or_default().to_vec();
+        self.served = self.wants.len();
+        for want in wants {
             let done = match (&group, want) {
                 // Сервер дав групу, на якій ключ легко зламати.
                 (None, _) => Err(Fail::No(ChatRefusal::Failed)),
@@ -768,7 +783,7 @@ impl Whisper {
                     self.post(turn, talk, packet)?;
                 }
                 Effect::Again(from, to) => {
-                    let kept = turn.s.resend(chat, from, to)?;
+                    let kept = own_row(turn.s.resend(chat, from, to))?;
                     let count = to.saturating_sub(from).saturating_add(1);
                     if u32::try_from(kept.len()) != Ok(count) {
                         return Err(Fail::Broken);
@@ -870,10 +885,9 @@ impl Whisper {
             return Ok(());
         }
         let mut talk = self.open(turn, found)?;
-        if let Some(mut packet) = waiting {
+        if let Some(packet) = waiting {
             // Ще в черзі: номер уже зайнято, тож під ним піде порожнє. А що встигло дійти, поки
             // губилась відповідь, видалить прохання нижче.
-            packet.bytes = None;
             self.post(turn, &talk, packet)?;
         }
         self.act(turn, &mut talk, Action::Delete(vec![random]))?;
@@ -1035,6 +1049,14 @@ impl Turn<'_, '_, '_> {
         Ok(())
     }
 
+    /// Прощається з чатом, який тут був.
+    fn leave(&mut self, chat: i64, for_all: bool) -> Result<(), StoreError> {
+        self.s.say_goodbye(chat, for_all)?;
+        self.out.work(SecretWork::Discard { chat, for_all });
+        Ok(())
+    }
+
+    /// Чату, про який каже сервер, тут немає. Загубиться — скаже наступний його лист.
     fn discard(&mut self, chat: i64) {
         self.out.work(SecretWork::Discard {
             chat,
@@ -1044,10 +1066,11 @@ impl Turn<'_, '_, '_> {
 
     /// Протокол порушено. Історія лишається, а писати вже нікуди.
     fn break_up(&mut self, chat: i64) -> Result<(), StoreError> {
-        self.discard(chat);
         let Some(mut found) = self.s.find(chat)? else {
+            self.discard(chat);
             return Ok(());
         };
+        self.leave(chat, false)?;
         found.stage = stage::CLOSED;
         self.s.close(&found)
     }
@@ -1079,14 +1102,8 @@ impl Turn<'_, '_, '_> {
         if self.s.find(chat)?.is_none() {
             return Ok(());
         }
-        let last = self.s.last_before(chat, upto)?;
-        if last > 0 {
-            self.s.change(&Change::ReadOut { chat, upto: last })?;
-        }
         // Годинники розходяться, а строк звіряється з нашим: з майбутнього він не почнеться.
-        let from = date.min(self.now);
-        self.s.start_timers(chat, Timers::ReadThere(upto), from)?;
-        Ok(())
+        Ok(self.s.read_there(chat, upto, date.min(self.now))?)
     }
 
     fn came(&mut self, chat: i64, message: Message, date: i32) -> Step<()> {

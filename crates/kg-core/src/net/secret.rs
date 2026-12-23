@@ -171,12 +171,13 @@ impl SecretWork {
                 chat: *chat,
                 upto: *upto,
             },
-            Self::Discard { .. } | Self::Received(_) => return Some(None),
+            Self::Discard { chat, .. } => Change::Secret(SecretNews::Left(*chat)),
+            Self::Received(_) => return Some(None),
         }))
     }
 
-    /// Що записати, коли сервер відмовив остаточно, і що сказати людині.
-    pub(super) fn refused(&self, error: &RpcError) -> (Option<Change>, bool) {
+    /// Що записати, коли сервер відмовив остаточно.
+    pub(super) fn refused(&self, error: &RpcError) -> Option<Change> {
         const CLOSED: [&str; 4] = [
             "ENCRYPTION_DECLINED",
             "ENCRYPTION_ALREADY_DECLINED",
@@ -184,25 +185,23 @@ impl SecretWork {
             "CHAT_ID_INVALID",
         ];
         let name = error.name.as_str();
-        let (news, tell) = match self {
-            Self::Request { chat, .. } => (SecretNews::Gone(*chat), true),
+        Some(Change::Secret(match self {
             Self::Accept { chat, .. } if name == "ENCRYPTION_ALREADY_ACCEPTED" => {
-                (SecretNews::Accepted(*chat), false)
+                SecretNews::Accepted(*chat)
             }
-            Self::Accept { chat, .. } => (SecretNews::Gone(*chat), false),
-            Self::Send(parcel) if name == "RANDOM_ID_DUPLICATE" => (parcel.sent(0), false),
+            Self::Request { chat, .. } | Self::Accept { chat, .. } => SecretNews::Gone(*chat),
+            Self::Send(parcel) if name == "RANDOM_ID_DUPLICATE" => parcel.sent(0),
             Self::Send(parcel) if error.code == 403 || CLOSED.contains(&name) => {
-                (SecretNews::Gone(parcel.chat), false)
+                SecretNews::Gone(parcel.chat)
             }
             Self::Send(Parcel { chat, number, .. }) => {
                 let (chat, number) = (*chat, *number);
-                (SecretNews::Refused { chat, number }, false)
+                SecretNews::Refused { chat, number }
             }
-            Self::Group(_) | Self::Discard { .. } | Self::Read { .. } | Self::Received(_) => {
-                return (None, false);
-            }
-        };
-        (Some(Change::Secret(news)), tell)
+            // Чату там уже немає — того й треба.
+            Self::Discard { chat, .. } => SecretNews::Left(*chat),
+            Self::Group(_) | Self::Read { .. } | Self::Received(_) => return None,
+        }))
     }
 }
 

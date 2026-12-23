@@ -49,7 +49,7 @@ impl KeyKind {
     /// `K_auth` акаунта; id — локальний номер акаунта, який дає `kg-vault`, і ніколи не ID
     /// Telegram: той не влазить в u32 і відкрито пов'язав би файл з акаунтом.
     pub const AUTH: Self = Self(3);
-    /// `sk_inbox` скриньки акаунта; id — як у [`KeyKind::AUTH`].
+    /// Не вживається: `sk_inbox` лежить під кільцем, щоб його стирав чип. Код лишається зайнятим.
     pub const INBOX: Self = Self(4);
     /// `K_prefs` — налаштування.
     pub const PREFS: Self = Self(5);

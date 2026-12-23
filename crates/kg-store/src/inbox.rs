@@ -2,8 +2,9 @@
 //! поки заблоковано»).
 //!
 //! Сервер видаляє підтверджене, а непідтверджене тримає лише 7 днів. Тож листи, які прийшли без
-//! людини, кладуться сюди запечатаними на відкритий ключ: прочитає їх лише той, хто має `sk_inbox`
-//! із keyring.
+//! людини, кладуться сюди запечатаними на відкритий ключ: прочитає їх лише той, хто має `sk_inbox`.
+//! Він лежить у базі під власною коміркою кільця, тож після імпорту його забуває й чип: інакше стерте
+//! таймером повернула б стара копія диска (інваріант 16).
 //!
 //! Місце — [`INBOX_BLOCKS`] блоків, оголошених у базі так само, як медіа, тож у нього не потрапить
 //! ніхто інший, а розмір не каже, скільки листів було. Лист чи кілька йдуть пакунком підряд: у
@@ -13,8 +14,8 @@
 use std::fmt;
 
 use kg_crypto::{
-    BLOCK_LEN, Entropy, Extent, INBOX_PLAIN_LEN, InboxSeal, inbox_keys, inbox_plain, open_inbox,
-    seal_inbox,
+    BLOCK_LEN, CELL_EXTRA, Entropy, Extent, INBOX_PLAIN_LEN, InboxSeal, inbox_keys, inbox_plain,
+    open_inbox, seal_inbox,
 };
 use kg_secmem::{Arena, SecretArray, SecretBuf};
 use rusqlite::{OptionalExtension, params};
@@ -23,10 +24,13 @@ use crate::chats::SecretNews;
 use crate::container::{Device, to_usize};
 use crate::db::Database;
 use crate::media::{decode, encode};
+use crate::ring::{Place, Ring, Table, take_chat_cell};
 use crate::{ContainerError, StoreError};
 
 /// Блоків у скриньці одного акаунта: 2 МіБ. Дрібний лист займає один.
 pub const INBOX_BLOCKS: u32 = 512;
+/// `sk_inbox` під коміркою кільця.
+const SECRET_SEALED: usize = 32 + CELL_EXTRA;
 /// Подрібнене місце — номери ті самі, лише рядок довший.
 const MAX_EXTENTS: usize = 64;
 /// Перший блок пакунка u32, довжина u32, мітка u64.
@@ -246,12 +250,69 @@ impl Database {
         let extents = room.alloc(INBOX_BLOCKS, MAX_EXTENTS)?;
         let saved = self
             .conn
-            .prepare("INSERT INTO tg_inbox VALUES (?1, ?2)")
+            .prepare("INSERT INTO tg_inbox (space, extents) VALUES (?1, ?2)")
             .and_then(|mut s| s.execute(params![space, encode(&extents)]));
         if let Err(error) = saved {
             room.release(&extents)?;
             return Err(error.into());
         }
+        Ok(())
+    }
+
+    /// `sk_inbox` скриньки; `None` — її ще немає або ключа в неї ще не було.
+    ///
+    /// # Errors
+    /// Помилка SQLite; [`StoreError::SecMem`]; не відкрився — [`StoreError::Crypto`].
+    pub fn inbox_secret(
+        &self,
+        ring: &Ring,
+        space: u32,
+        arena: &Arena,
+    ) -> Result<Option<SecretArray<32>>, StoreError> {
+        let sql = "SELECT cell, sealed FROM tg_inbox WHERE space = ?1 AND cell IS NOT NULL";
+        let row: Option<(u16, Vec<u8>)> = self
+            .conn
+            .prepare(sql)?
+            .query_row([space], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((cell, sealed)) = row else {
+            return Ok(None);
+        };
+        let sealed: [u8; SECRET_SEALED] = sealed.try_into().map_err(|_| StoreError::Corrupt)?;
+        let mut own = arena.array::<SECRET_SEALED>()?;
+        own.expose_mut().copy_from_slice(&sealed);
+        let plain = ring.open_row(cell, place(space), own.expose_mut())?;
+        let plain: &[u8; 32] = plain.try_into().map_err(|_| StoreError::Corrupt)?;
+        let mut secret = arena.array::<32>()?;
+        secret.expose_mut().copy_from_slice(plain);
+        Ok(Some(secret))
+    }
+
+    /// Новий `sk_inbox` у новій комірці кільця; комірка попереднього піде в стирання. Місце під
+    /// скриньку вже мусить бути.
+    ///
+    /// # Errors
+    /// [`ContainerError::NoSpace`] — вільних комірок немає: діє попередній; помилка SQLite.
+    pub fn renew_inbox(
+        &mut self,
+        ring: &Ring,
+        space: u32,
+        rng: &mut dyn Entropy,
+        arena: &Arena,
+    ) -> Result<(), StoreError> {
+        let mut secret = arena.array::<32>()?;
+        rng.fill(secret.expose_mut())?;
+        let tx = self.conn.transaction()?;
+        let cell = take_chat_cell(&tx, rng)?.ok_or(ContainerError::NoSpace)?;
+        let sealed = ring.seal_row(cell, place(space), secret.expose(), rng)?;
+        let renewed = tx.execute(
+            "UPDATE tg_inbox SET cell = ?2, sealed = ?3 WHERE space = ?1",
+            params![space, cell, sealed],
+        )?;
+        if renewed != 1 {
+            return Err(StoreError::Corrupt);
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -301,7 +362,7 @@ impl Database {
         Ok((letters, used))
     }
 
-    /// Спорожнює скриньку: шум на місці перших `used` блоків. Ключ міняє той, хто його тримає.
+    /// Спорожнює скриньку: шум на місці перших `used` блоків. Далі — [`renew_inbox`](Self::renew_inbox).
     ///
     /// # Errors
     /// Помилка SQLite чи пристрою.
@@ -314,7 +375,8 @@ impl Database {
     }
 
     /// Щілина скриньки, якою писатиме заблоковане ядро; `None` — скриньки немає. `dev` — окремий
-    /// дескриптор того самого контейнера: цей закриється разом із базою.
+    /// дескриптор того самого контейнера: цей закриється разом із базою. `used` — скільки блоків
+    /// займає ще не прочитане: нове ляже за ним.
     ///
     /// # Errors
     /// Помилка SQLite; [`StoreError::SecMem`]; [`StoreError::Crypto`].
@@ -323,6 +385,7 @@ impl Database {
         space: u32,
         secret: &[u8; 32],
         dev: D,
+        used: u32,
         arena: &Arena,
     ) -> Result<Option<Slit<D>>, StoreError> {
         let extents = self.inbox_extents(space)?;
@@ -342,7 +405,7 @@ impl Database {
             places,
             public,
             outer,
-            at: 0,
+            at: used,
             broken: false,
         }))
     }
@@ -359,6 +422,15 @@ impl Database {
             .prepare("DELETE FROM tg_inbox WHERE space = ?1")?
             .execute([space])?;
         room.release(&extents)
+    }
+}
+
+fn place(space: u32) -> Place {
+    Place {
+        table: Table::Inbox,
+        space: space.into(),
+        chat: 0,
+        id: 0,
     }
 }
 

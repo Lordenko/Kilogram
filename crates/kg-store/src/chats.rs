@@ -493,11 +493,12 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 13] = [
+const TABLES: [&str; 14] = [
     "tg_inbox",
     "tg_packet",
     "tg_early",
     "tg_secret",
+    "tg_goodbye",
     "tg_group",
     "tg_opened",
     "tg_file",

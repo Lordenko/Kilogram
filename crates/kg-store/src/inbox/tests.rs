@@ -17,7 +17,7 @@ fn message(qts: i32, len: usize) -> Letter {
 }
 
 fn slit(db: &Database, disk: &Disk, arena: &Arena) -> Slit<Disk> {
-    let slit = db.slit(SPACE, &SECRET, disk.clone(), arena).unwrap();
+    let slit = db.slit(SPACE, &SECRET, disk.clone(), 0, arena).unwrap();
     slit.unwrap()
 }
 
@@ -25,7 +25,7 @@ fn slit(db: &Database, disk: &Disk, arena: &Arena) -> Slit<Disk> {
 fn locked(disk: &Disk, arena: &Arena) -> Slit<Disk> {
     let (s, _, db) = create(disk, arena);
     assert!(
-        db.slit(SPACE, &SECRET, disk.clone(), arena)
+        db.slit(SPACE, &SECRET, disk.clone(), 0, arena)
             .unwrap()
             .is_none()
     );

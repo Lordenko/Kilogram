@@ -23,7 +23,7 @@ use grammers_crypto::{Side, sha1, sha256};
 use kg_crypto::Entropy;
 use kg_secmem::Arena;
 
-pub use self::wire::{Action, FileKey, FileNote, Kind, LAYER, Media, Message};
+pub use self::wire::{Action, FileKey, FileNote, Kind, LAYER, Media, Message, ONCE_MAX};
 use self::wire::{Body, Layer};
 use crate::dh::{E2eError, Group, Secret, SharedKey};
 
@@ -370,7 +370,10 @@ impl Chat {
             if number.saturating_sub(self.received) > GAP_MAX {
                 return Err(ChatError::Broken);
             }
-            let early = early.unwrap_or_else(|| bytes.to_vec());
+            let early = early.unwrap_or_else(|| {
+                let once = layer.named_once();
+                once.map_or_else(|| bytes.to_vec(), |once| once.write(&Layer::random()))
+            });
             effects.push(Effect::Early(number, early));
             self.ask_again(context, number, &mut effects)?;
             return Ok(effects);

@@ -283,6 +283,7 @@ impl World {
                     history_deleted: for_all,
                     id: secret_id(chat).unwrap(),
                 };
+                self.hear(who, Change::Secret(SecretNews::Left(chat)));
                 self.hear(other, chat_news(closed));
             }
             SecretWork::Send(parcel) => {
@@ -864,4 +865,60 @@ fn a_group_that_never_comes_is_told_about() {
     world.hear(A, Change::Secret(news));
     assert_eq!(world.sides[A].refusals(), [ChatRefusal::Failed]);
     world.sides[A].works.clear();
+}
+
+/// Прощання «в обох» переживає блокування: інакше в співрозмовника лишилось би все, а ми сказали б,
+/// що стерто.
+#[test]
+fn a_goodbye_is_repeated_until_the_server_answers() {
+    let (mut world, chat) = World::open();
+    world.send(A, chat, "секрет");
+    world.settle();
+    let (forget, for_all) = (true, true);
+    world.ask(
+        A,
+        Ask::CloseSecret {
+            chat,
+            forget,
+            for_all,
+        },
+    );
+    assert_eq!(world.sides[A].stage(chat), None);
+    let goodbye = [SecretWork::Discard { chat, for_all }];
+    for _ in 0..2 {
+        let now = world.now;
+        world.sides[A].reopen(now);
+        assert!(world.sides[A].works == goodbye);
+    }
+    world.settle();
+    assert!(world.sides[B].shown(chat).is_empty());
+    let now = world.now;
+    world.sides[A].reopen(now);
+    assert!(world.sides[A].works.is_empty());
+}
+
+/// Група прийшла, а чат не записався: людина чекає на відповідь і мусить її отримати.
+#[test]
+fn a_chat_that_was_not_written_is_told_about() {
+    let mut world = World::new();
+    world.ask(A, Ask::StartSecret(PEOPLE[B]));
+    let side = &mut world.sides[A];
+    assert!(matches!(side.works.pop_front(), Some(SecretWork::Group(_))));
+    let mut hog = Vec::new();
+    while let Ok(buf) = side.base.arena.buf(64) {
+        hog.push(buf);
+    }
+    let news = [Change::Secret(SecretNews::Group {
+        version: 1,
+        g: 3,
+        p: TELEGRAM_PRIME.to_vec(),
+        random: vec![5; 256],
+    })];
+    let mut chats = side.base.db.chats(1, side.base.ring.as_ref());
+    assert!(side.base.book.apply(&mut chats, &news, NOW).is_err());
+    drop(hog);
+    let mut chats = side.base.db.chats(1, side.base.ring.as_ref());
+    let answer = side.base.book.apply(&mut chats, &[], NOW).unwrap();
+    side.take(answer);
+    assert_eq!(side.refusals(), [ChatRefusal::Failed]);
 }

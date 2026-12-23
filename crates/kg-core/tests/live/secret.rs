@@ -29,7 +29,8 @@ pub fn run(base: &Path) {
     server.say("whisper і тобі");
     assert_eq!(heard(&mut session, 1), ["і тобі"]);
 
-    let (core, session) = locked(&mut server, base, core, session, chat);
+    let (core, mut session) = locked(&mut server, base, core, session, chat);
+    timed(&mut server, &mut session, chat);
     invited(&mut server, &core, session);
 }
 
@@ -114,6 +115,27 @@ fn locked(
     assert_eq!(heard(&mut session, 8)[7], "сьомий");
     session.wait_online();
     (core, session)
+}
+
+/// Прочитане з таймером зникає й тоді, коли сервер мовчить: нагадати про строк більше нікому.
+fn timed(server: &mut Server, session: &mut Stub, chat: i64) {
+    whisper(server, "whisper-for 2", "зникне");
+    let id = loop {
+        let (id, .., text) = message(&session.wait_for(&["message "], LIMIT));
+        if text == "зникне" {
+            break id;
+        }
+    };
+    // Поки сервер відповідав, строки перевірялись і без нас.
+    session.wait_online();
+    server.say("mute on");
+    server.said();
+    session.say(&format!("read {chat} {id}"));
+    let gone = session.wait_for(&["gone "], LIMIT);
+    assert_eq!(gone, format!("gone {chat} [{id}]"));
+    server.say("mute off");
+    server.say("drop");
+    session.wait_online();
 }
 
 /// Запрошення, що прийшло до заблокованого ядра, чекає на рішення людини.

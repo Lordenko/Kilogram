@@ -588,6 +588,12 @@ impl Daemon {
                 self.step(Event::Settings(settings))?;
                 self.tell(&ToUi::LockSettings(prefs(settings)))
             }
+            Report::SecretKeys(keys) => {
+                if let Some(session) = &mut self.session {
+                    session.secret_keys = keys;
+                }
+                self.tell_status()
+            }
             Report::Closed(place) => {
                 if self.listens && place.is_some() {
                     self.net.order(Order::Letters(place));

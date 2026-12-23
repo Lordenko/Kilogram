@@ -217,10 +217,11 @@ impl<H: Host> Vault<H> {
         if let Some(root) = &root {
             unlocked.update_keys(|keys| Ok(keys.insert(KeyKind::RING, 0, root.expose())?))?;
         }
-        unlocked.own.db.finish_burn()?;
+        // Ключ уже новий, тож діє нове кільце, хай що скаже база далі: під ключами старого, яких
+        // там немає, після наступного відкриття нічого б не прочитати.
         unlocked.secrets.ring = Some(next);
         unlocked.secrets.keys = keys(fresh.is_some());
-        Ok(())
+        Ok(unlocked.own.db.finish_burn()?)
     }
 
     fn random_key(&mut self) -> Result<SecretArray<CELL_LEN>, VaultError> {

@@ -49,7 +49,7 @@ fn letters_put_while_locked_are_read_after_unlocking_and_then_gone() {
     // Новий ключ старої скриньки вже не відкриє, хоч би звідки взяли її блоки.
     let secret = open.inbox_secret(SPACE).unwrap().unwrap();
     let before = TestHost::of(old);
-    let mut then = unlock(&mut vault(&before), MAIN).unwrap();
+    let then = unlock(&mut vault(&before), MAIN).unwrap();
     let theirs = then.inbox_secret(SPACE).unwrap().unwrap();
     assert!(secret.expose() != theirs.expose());
     let read = then.own.db.letters(SPACE, secret.expose(), &then.arena);
@@ -91,7 +91,7 @@ fn duress_and_erasure_take_the_slit_away() {
     open.make_inbox(SPACE, &mut Rng(5)).unwrap();
     v.lock(open, Some((SPACE, &own))).unwrap();
     v.put_letters(&[letter(1)]).unwrap();
-    let mut reserve = unlock(&mut v, DURESS).unwrap();
+    let reserve = unlock(&mut v, DURESS).unwrap();
     assert!(!v.has_slit() && v.put_letters(&[letter(2)]).is_err());
     assert!(reserve.letters(SPACE).unwrap().0.is_empty());
     reserve.lock().unwrap();
@@ -100,4 +100,56 @@ fn duress_and_erasure_take_the_slit_away() {
     let mut v = listening(&host, &own);
     v.erase_all().unwrap();
     assert!(!v.has_slit() && own.in_use() == 0);
+}
+
+/// Стерте таймером не повертає й скринька: її ключ забув чип (інваріант 16б).
+#[test]
+fn an_old_copy_of_the_disk_does_not_open_read_letters() {
+    let host = TestHost::new(74);
+    host.world().chip.exists = true;
+    let own = crate::testhost::arena();
+    let mut v = listening(&host, &own);
+    v.put_letters(&[letter(1)]).unwrap();
+    let old = host.world().clone();
+    let mut open = unlock(&mut v, MAIN).unwrap();
+    let (letters, used) = open.letters(SPACE).unwrap();
+    assert!(letters == [letter(1)]);
+    open.empty_inbox(SPACE, used, &mut Rng(6)).unwrap();
+    assert_eq!(v.burn_secrets(&mut open), Ok(true));
+    open.lock().unwrap();
+
+    // Копія з пам'яттю чипа, якою вона була, відкривається: перевіряємо саме чип.
+    for (chip, readable) in [(old.chip.clone(), 1), (host.world().chip.clone(), 0)] {
+        let before = TestHost::of(old.clone());
+        before.world().chip = chip;
+        let then = unlock(&mut vault(&before), MAIN).unwrap();
+        assert_eq!(then.letters(SPACE).unwrap().0.len(), readable);
+        then.lock().unwrap();
+    }
+}
+
+/// Чип мовчить — листи чекають у скриньці, а нових заблоковане ядро не бере.
+#[test]
+fn a_silent_chip_keeps_the_letters_for_later() {
+    let host = TestHost::new(75);
+    host.world().chip.exists = true;
+    let own = crate::testhost::arena();
+    let mut v = listening(&host, &own);
+    v.put_letters(&[letter(1)]).unwrap();
+    host.world().chip.exists = false;
+    let mut open = unlock(&mut v, MAIN).unwrap();
+    assert_eq!(open.make_inbox(SPACE, &mut Rng(5)), Ok(false));
+    assert_eq!(open.letters(SPACE).unwrap().1, 0);
+    v.lock(open, Some((SPACE, &own))).unwrap();
+    assert!(!v.has_slit());
+    host.world().chip.exists = true;
+    let open = unlock(&mut v, MAIN).unwrap();
+    assert!(open.letters(SPACE).unwrap().0 == [letter(1)]);
+
+    // Імпорт не вдався: нове лягає за непрочитаним.
+    v.lock(open, Some((SPACE, &own))).unwrap();
+    v.put_letters(&[letter(2)]).unwrap();
+    let open = unlock(&mut v, MAIN).unwrap();
+    assert!(open.letters(SPACE).unwrap().0 == [letter(1), letter(2)]);
+    open.lock().unwrap();
 }

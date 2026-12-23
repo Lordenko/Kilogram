@@ -112,6 +112,8 @@ pub(crate) enum Report {
     Stale,
     /// `None` — не записано, діють попередні.
     Settings(Option<LockSettings>),
+    /// Чим секретні чати тримаються тепер: чип міг зникнути чи відмовляти посеред сесії.
+    SecretKeys(SecretKeys),
     /// Є щілина для листів — то `qts` і час, до яких усе вже в базі.
     Closed(Option<(i32, i32)>),
     /// Чи листи з [`Task::Letters`] переживуть збій живлення. `false` — щілини вже немає.
@@ -162,6 +164,9 @@ const EXPIRY: Duration = Duration::from_secs(60);
 /// Ключі стертих секретних повідомлень знищуються не частіше: чип зношується від записів
 /// (`AUDIT.md` D12).
 const BURN: Duration = Duration::from_secs(60);
+/// Відмова чипа буває випадкова, а стільки поспіль — уже ні: стерте лишається відновним, і про це
+/// кажуть.
+const REFUSALS: u32 = 2;
 /// Пауза після першого невдалого запису; далі — удвічі довша.
 const RETRY: Duration = Duration::from_secs(5);
 
@@ -190,6 +195,8 @@ impl Keeper {
             expires: None,
             burns: None,
             burnt: None,
+            refusals: 0,
+            told_keys: SecretKeys::Hard,
             sweep: false,
             erase: false,
         };
@@ -220,6 +227,14 @@ impl Keeper {
     }
 }
 
+/// Чим насправді тримаються ключі, коли чип стільки разів поспіль відмовив їх змінити.
+const fn held(keys: SecretKeys, refusals: u32) -> SecretKeys {
+    match keys {
+        SecretKeys::Hard if refusals >= REFUSALS => SecretKeys::Soft,
+        keys => keys,
+    }
+}
+
 struct Worker {
     // Порядок полів — порядок закриття: файли, профіль, сховище, і лише тоді канал, за яким головний
     // потік бачить, що все відпущено.
@@ -241,6 +256,10 @@ struct Worker {
     burns: Option<Instant>,
     /// Коли це робили востаннє.
     burnt: Option<Instant>,
+    /// Скільки разів поспіль не вийшло.
+    refusals: u32,
+    /// Що про ключі секретних чатів уже знає головний потік.
+    told_keys: SecretKeys,
     /// Чи шукати файли, чиїх повідомлень уже немає.
     sweep: bool,
     /// Чи лишились видалені файли, на місці яких ще не шум.
@@ -314,9 +333,17 @@ impl Worker {
         let Some(profile) = self.profile.as_mut() else {
             return;
         };
-        if self.vault.burn_secrets(profile).is_err() {
+        if self.vault.burn_secrets(profile).is_ok() {
+            self.refusals = 0;
+        } else {
             // Чип зайнятий чи мовчить: без цього стерте лишалось би відновним, тож ще раз.
             self.burns = Instant::now().checked_add(BURN);
+            self.refusals = self.refusals.saturating_add(1);
+        }
+        let keys = held(profile.secret_keys(), self.refusals);
+        if keys != self.told_keys {
+            self.told_keys = keys;
+            self.reports.send(Report::SecretKeys(keys));
         }
         self.plan_burn();
         wipe_call_stack();
@@ -513,6 +540,8 @@ impl Worker {
             #[cfg(feature = "dev")]
             note: note::get(profile),
         };
+        self.told_keys = welcome.secret_keys;
+        self.refusals = 0;
         // І без акаунта: вихід із нього міг обірватись до стирання (`AUDIT.md` S72).
         self.sweep = true;
         // Недороблене до попереднього блокування.
@@ -533,13 +562,14 @@ impl Worker {
     }
 
     /// Листи, що прийшли, поки профіль було заблоковано: у базу, а тоді — геть зі скриньки. Не
-    /// вдалось — прибираємо однаково: загублене протокол секретних чатів попросить у співрозмовника
-    /// ще раз, а старі листи під новими лише плутали б.
+    /// вдалось — лишаються: на сервері їх уже немає, а запрошення чи згоди вдруге ніхто не пришле.
+    /// Нові ляжуть за ними, а прочитане двічі протокол відкине сам.
     fn read_inbox(&mut self) {
         let Some((profile, (space, book))) = self.profile.as_mut().zip(self.chats.as_mut()) else {
             return;
         };
-        // Немає місця — немає скриньки: листи чекатимуть на сервері.
+        // Немає місця чи кільця — немає й скриньки: нові листи чекатимуть на сервері, а ті, що вже в
+        // ній, — чипа.
         if !matches!(profile.make_inbox(*space, &mut OsEntropy), Ok(true)) {
             return;
         }
@@ -550,17 +580,15 @@ impl Worker {
             return;
         }
         let mut chats = profile.chats(*space);
-        if let Ok(Some(state)) = chats.sync_state() {
-            // Уже в базі: живлення зникло між записом і прибиранням скриньки.
-            let new = letters
-                .into_iter()
-                .filter(|l| l.qts == 0 || l.qts > state.qts);
-            let new: Vec<_> = new.collect();
-            let qts = new.iter().map(|l| l.qts).fold(state.qts, i32::max);
-            // Час лишається старим: про все, що не має номера, сервер скаже сам.
-            let mut changes = vec![Change::State(SyncState { qts, ..state })];
-            changes.extend(new.into_iter().map(|l| Change::Secret(l.news)));
-            let _ = book.apply(&mut chats, &changes, now());
+        let Ok(Some(state)) = chats.sync_state() else {
+            return;
+        };
+        let qts = letters.iter().map(|l| l.qts).fold(state.qts, i32::max);
+        // Час лишається старим: про все, що не має номера, сервер скаже сам.
+        let mut changes = vec![Change::State(SyncState { qts, ..state })];
+        changes.extend(letters.into_iter().map(|l| Change::Secret(l.news)));
+        if book.apply(&mut chats, &changes, now()).is_err() {
+            return;
         }
         let _ = profile.empty_inbox(*space, used, &mut OsEntropy);
     }
@@ -583,6 +611,8 @@ impl Worker {
     }
 
     fn restart(&mut self) -> Option<Report> {
+        // Не вдалось на початку — може вдатись тепер.
+        self.read_inbox();
         let doubled = RETRY.saturating_mul(1 << self.failures.min(7));
         let pause = (self.failures > 0).then_some(doubled);
         self.follow(pause.unwrap_or_default()).map(Report::Follow)
@@ -599,6 +629,7 @@ impl Worker {
 
     fn ask(&mut self, ask: Ask) -> Answer {
         let (chat, edit) = (ask.chat(), ask.edit());
+        let reads = matches!(ask, Ask::Read { .. });
         let done = self.profile.as_mut().zip(self.chats.as_mut());
         let done = done.map(|(profile, (space, book))| {
             let mut random = [0; 8];
@@ -611,6 +642,11 @@ impl Worker {
         });
         match (done, chat) {
             (Some(Ok(answer)), _) => {
+                if reads {
+                    // Прочитане з таймером почало відлік: зв'язку, який би про це нагадав, може не
+                    // бути.
+                    self.expires = Some(Instant::now());
+                }
                 self.sweep |= answer.litter;
                 answer
             }
@@ -820,5 +856,22 @@ mod note {
             Some(str::from_utf8(saved.value()).ok()?.to_owned())
         };
         read().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_refusal_of_the_chip_is_not_a_warning_but_two_are() {
+        for (keys, refusals, told) in [
+            (SecretKeys::Hard, 1, SecretKeys::Hard),
+            (SecretKeys::Hard, 2, SecretKeys::Soft),
+            (SecretKeys::Soft, 0, SecretKeys::Soft),
+            (SecretKeys::Silent, 5, SecretKeys::Silent),
+        ] {
+            assert_eq!(held(keys, refusals), told);
+        }
     }
 }

@@ -438,9 +438,13 @@ fn what_is_not_understood_still_counts() {
     strange[48] ^= 0xff;
     let mut tail = bytes;
     tail.extend_from_slice(&[0; 4]);
+    let mut ids = Vec::new();
     for (n, body) in [strange, tail].into_iter().enumerate() {
         let mut body = body;
         body[44] += u8::try_from(2 * n).unwrap();
+        if let Some(Body::Message(message)) = Layer::read(&body).map(|layer| layer.body) {
+            ids.push(message.random_id);
+        }
         let bytes = cipher::seal(&a.chat.key, a.chat.side, &body, &mut OsEntropy).unwrap();
         let packet = Packet {
             bytes,
@@ -450,6 +454,8 @@ fn what_is_not_understood_still_counts() {
         assert_eq!(b.texts.pop().as_deref(), Some(""));
     }
     assert_eq!(b.chat.expects(), 3);
+    // З однаковим числом друге злилось би з першим.
+    assert!(ids.len() == 2 && ids[0] != ids[1]);
     // Співрозмовник новіший за нас, але пишемо тим, що вміємо самі.
     assert_eq!(b.chat.layer(), LAYER);
 }
@@ -558,4 +564,48 @@ fn the_picture_is_made_of_the_first_key() {
     let print = key_print(&key);
     assert_eq!(print[..16], sha1!([7; DH_LEN])[..16]);
     assert_eq!(print[16..], sha256!([7; DH_LEN])[..20]);
+}
+
+/// Одноразове, яке прийшло зарано, чекає на диску — без мініатюри й ключа (інваріант 15).
+#[test]
+fn a_one_time_photo_waits_without_its_content() {
+    let group = group();
+    let (mut a, mut b) = pair(&group);
+    settle(&mut a, &mut b);
+    let photo = |ttl| {
+        let mut message = message("підпис");
+        message.ttl = ttl;
+        message.media = Media::File(Box::new(FileNote {
+            kind: Kind::Photo,
+            size: 5,
+            key: FileKey {
+                key: [0xa7; 32],
+                iv: [0xb8; 32],
+            },
+            name: String::new(),
+            mime: "image/jpeg".into(),
+            sides: (4, 3),
+            thumb: vec![0xc9; 64],
+        }));
+        message
+    };
+    for (n, ttl, kept) in [(5, ONCE_MAX, false), (7, ONCE_MAX + 1, true), (9, 0, true)] {
+        let packet = forged(&a, LAYER, 2, n, Body::Message(photo(ttl)));
+        b.hear(&packet).unwrap();
+        let (_, bytes) = b.early.pop_last().unwrap();
+        for secret in [
+            &[0xa7; 32][..],
+            &[0xb8; 32],
+            &[0xc9; 32],
+            "підпис".as_bytes(),
+        ] {
+            let found = bytes.windows(secret.len()).any(|part| part == secret);
+            assert_eq!(found, kept, "{ttl}");
+        }
+        let Some(Body::Message(read)) = Layer::read(&bytes).map(|layer| layer.body) else {
+            panic!("не повідомлення");
+        };
+        assert_eq!(read.ttl, ttl);
+        assert!(matches!(read.media, Media::File(note) if note.kind == Kind::Photo));
+    }
 }

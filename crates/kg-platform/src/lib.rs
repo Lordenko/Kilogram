@@ -241,7 +241,7 @@ pub trait HardwareCells {
     /// [`CellsError`]; після [`CellsError::Failed`] діє старе або нове.
     fn write(&self, key: CellsKey<'_>, cell: u8, value: &[u8; CELL_LEN]) -> Result<(), CellsError>;
 
-    /// Стирає всі комірки цього місця. Їх немає — не помилка. Чужого не чіпає.
+    /// Стирає всі комірки цього місця. Немає їх чи самого чипа — не помилка. Чужого не чіпає.
     ///
     /// # Errors
     /// [`CellsError`].

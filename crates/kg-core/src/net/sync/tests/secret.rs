@@ -181,7 +181,40 @@ fn a_closed_chat_takes_its_parcels_away() {
     assert!(sync.works[0].work == Work::Secret(discard));
     let (ask, _) = is_work(sync.next());
     sync.answered(ask, Err(refused(400, "ENCRYPTION_ALREADY_DECLINED", None)));
-    assert!(news(changes(&mut sync)).is_empty() && sync.works.is_empty());
+    let left = [SecretNews::Left(chat())];
+    assert!(news(changes(&mut sync)) == left && sync.works.is_empty());
+    // І без відмови — теж: удруге прощатись не треба.
+    let discard = SecretWork::Discard {
+        chat: chat(),
+        for_all: true,
+    };
+    sync.add(Work::Secret(discard));
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask, Ok(true.to_bytes()));
+    assert!(news(changes(&mut sync)) == left);
+}
+
+/// Сервер просить не поспішати з новими чатами: у наявних пишеться, а людина знає, скільки чекати.
+#[test]
+fn a_pause_for_new_chats_does_not_stop_the_old_ones() {
+    let mut sync = open();
+    sync.add(Work::Secret(SecretWork::Request {
+        chat: secret_number(78),
+        user: PERSON,
+        g_a: vec![3; 256],
+    }));
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask, Err(refused(420, "FLOOD_WAIT", Some(600))));
+    let told = Told::Refused {
+        chat: secret_number(78),
+        why: ChatRefusal::TooMany,
+        wait: 600,
+        edit: 0,
+    };
+    assert_eq!(sync.told(), [told]);
+    sync.add(parcel(0));
+    let (_, body) = is_work(sync.next());
+    assert!(functions::messages::SendEncrypted::from_bytes(&body[4..]).is_ok());
 }
 
 #[test]

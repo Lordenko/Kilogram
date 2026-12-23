@@ -289,10 +289,6 @@ impl<D: Device + Send + 'static> Unlocked<D> {
     /// Як там; чати, що лишились, прибирає [`drop_stray_chats`](Self::drop_stray_chats).
     pub fn remove_account_space(&mut self, id: u32) -> Result<(), VaultError> {
         self.remove_space(space(KeyKind::AUTH, id)?)?;
-        self.update_keys(|keys| {
-            keys.remove(KeyKind::INBOX, id);
-            Ok(())
-        })?;
         self.own.db.erase_chats(id)?;
         Ok(())
     }

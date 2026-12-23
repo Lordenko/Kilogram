@@ -273,7 +273,14 @@ impl Chats<'_> {
                 return Ok(message);
             };
             let place = (self.space, chat, message.id);
-            let body = open_body(ring, place, sealed)?;
+            let body = match open_body(ring, place, sealed) {
+                // Зіпсований рядок — ще не привід сховати решту чату чи весь список.
+                Err(StoreError::Crypto(_) | StoreError::Corrupt) => {
+                    message.flags |= message_flags::SEALED;
+                    return Ok(message);
+                }
+                body => body?,
+            };
             let Body {
                 content,
                 mut text,

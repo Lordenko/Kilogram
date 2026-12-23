@@ -3,7 +3,7 @@
 use kg_crypto::OsEntropy;
 
 use super::*;
-use crate::chats::{Peer, Stretch};
+use crate::chats::{Peer, Stretch, SyncState};
 use crate::db::Database;
 use crate::db::tests::{Dir, canary, contains, key};
 use crate::ring::{RingKey, RingOpened};
@@ -311,7 +311,7 @@ fn a_packet_waits_until_seen_and_dies_with_its_message() {
         s.keep_packet(&packet(2, b"service"), None)
     });
     assert_eq!(base.work(|s| s.unsent(number())).len(), 3);
-    base.work(|s| s.sent(number(), 1, DATE + 5));
+    base.work(|s| s.sent(number(), 1, Some(DATE + 5)));
     assert_eq!(base.work(|s| s.unsent(number())).len(), 2);
 
     // Стерте не повторюється: лишаються номер і відбиток ключа.
@@ -466,7 +466,7 @@ fn a_refused_packet_leaves_its_number_and_a_failed_message() {
     });
     assert_eq!(base.work(|s| s.count_waiting()), 1);
     let waiting = base.work(|s| s.waiting(number(), id)).unwrap();
-    assert_eq!((waiting.number, waiting.bytes), (0, Some(b"zero".to_vec())));
+    assert_eq!((waiting.number, waiting.bytes), (0, None));
 
     let blank = base.work(|s| s.refused(number(), 0)).unwrap();
     assert_eq!((blank.number, blank.bytes), (0, None));
@@ -487,7 +487,7 @@ fn a_repeated_packet_is_unsent_again() {
     base.work(|s| {
         for (n, bytes) in [b"zero", b"onee", b"twoo"].into_iter().enumerate() {
             s.keep_packet(&packet(u32::try_from(n).unwrap(), bytes), None)?;
-            s.sent(number(), u32::try_from(n).unwrap(), DATE)?;
+            s.sent(number(), u32::try_from(n).unwrap(), Some(DATE))?;
         }
         Ok(())
     });
@@ -523,4 +523,122 @@ fn too_many_chats_are_refused_quietly() {
         .count();
     assert!((100..128).contains(&made), "{made}");
     assert_eq!(base.work(|s| s.all()).len(), made + 1);
+}
+
+/// Повідомлення з таймером, на яке сервер ще не відповів, у пакеті `n`.
+fn unanswered(base: &mut Base, n: u32) {
+    let mut pending = message(i64::from(n) + 1, 20, &format!("message {n}"));
+    pending.flags = message_flags::PENDING;
+    base.work(|s| {
+        let id = s.add(&pending)?;
+        s.keep_packet(&packet(n, b"packet"), Some(id))
+    });
+}
+
+fn left_at(base: &mut Base, now: i32) -> Vec<String> {
+    base.db.chats(SPACE, Some(&base.ring)).expire(now).unwrap();
+    base.texts()
+}
+
+/// Відповідь сервера загубилась, а «прочитано» прийшло раніше за повтор: таймер однаково йде.
+#[test]
+fn a_reading_that_outran_the_answer_still_starts_the_timer() {
+    let cases = [
+        // Час сервера; без нього — коли написали.
+        (Some(DATE + 3), true),
+        (None, true),
+        // Це написано вже після прочитаного.
+        (Some(DATE + 9), false),
+    ];
+    for (n, (date, read)) in cases.into_iter().enumerate() {
+        let mut base = Base::new(&format!("outran-{n}"));
+        unanswered(&mut base, 0);
+        base.work(|s| s.read_there(number(), DATE + 5, 100));
+        assert_eq!(left_at(&mut base, i32::MAX), ["message 0"]);
+        base.work(|s| s.sent(number(), 0, date));
+        assert_eq!(left_at(&mut base, 119), ["message 0"]);
+        assert_eq!(left_at(&mut base, 120).is_empty(), read, "{date:?}");
+    }
+}
+
+/// Співрозмовник назвав наш номер — отже, повідомлення дійшло, хоч відповіді й не було.
+#[test]
+fn what_the_other_side_has_seen_was_sent() {
+    let mut base = Base::new("seen");
+    unanswered(&mut base, 0);
+    unanswered(&mut base, 1);
+    base.work(|s| s.seen(number(), 1));
+    let flags = |base: &mut Base| -> Vec<bool> {
+        let shown = base.history().messages.into_iter();
+        shown
+            .map(|m| m.flags & message_flags::PENDING != 0)
+            .collect()
+    };
+    assert_eq!(flags(&mut base), [false, true]);
+    base.work(|s| s.read_there(number(), DATE, 100));
+    assert_eq!(left_at(&mut base, 120), ["message 1"]);
+    base.work(|s| s.seen(number(), 2));
+    assert!(left_at(&mut base, 120).is_empty());
+}
+
+#[test]
+fn a_damaged_message_does_not_hide_the_rest() {
+    let mut base = Base::new("damaged");
+    base.add(1, 0, "whole");
+    base.add(2, 0, "damaged");
+    let sql = "UPDATE tg_message SET sealed = zeroblob(length(sealed)) WHERE id = 2";
+    base.db.conn().execute_batch(sql).unwrap();
+    let chats = base.db.chats(SPACE, Some(&base.ring));
+    let (count, rows) = chats.list(0, 5).unwrap();
+    let last = rows[0].last.as_ref().unwrap();
+    assert_eq!((count, last.text.as_str()), (1, ""));
+    assert!(last.flags & message_flags::SEALED != 0);
+    assert_eq!(base.texts(), ["whole", ""]);
+}
+
+#[test]
+fn a_goodbye_waits_for_the_server() {
+    let mut base = Base::new("goodbye");
+    let other = secret_number(78);
+    base.work(|s| {
+        s.say_goodbye(number(), true)?;
+        s.say_goodbye(number(), false)?;
+        s.say_goodbye(other, false)?;
+        s.forget(number())
+    });
+    let mut base = base.reopen(OLD);
+    let mut waiting = base.work(|s| s.goodbyes());
+    waiting.sort_unstable();
+    let mut both = [(number(), true), (other, false)];
+    both.sort_unstable();
+    assert_eq!(waiting, both);
+    base.work(|s| s.goodbye_said(number()));
+    assert_eq!(base.work(|s| s.goodbyes()), [(other, false)]);
+}
+
+/// Чип мовчить: новин класти нікуди, тож і номер їхній лишається старим.
+#[test]
+fn without_the_ring_the_news_will_come_again() {
+    let mut base = Base::new("no-ring");
+    let state = |n| SyncState {
+        pts: n,
+        qts: n,
+        date: n,
+        seq: n,
+    };
+    let mut chats = base.db.chats(SPACE, Some(&base.ring));
+    chats.apply(1, &[Change::State(state(3))]).unwrap();
+    let news = [
+        Change::State(state(9)),
+        Change::Secret(SecretNews::Letter(vec![1])),
+    ];
+    let mut chats = base.db.chats(SPACE, None);
+    let hand: Hand<'_> = &mut |_, _| panic!("нікуди класти");
+    chats.apply_with(1, &news, &mut OsEntropy, hand).unwrap();
+    let kept = SyncState {
+        pts: 9,
+        seq: 9,
+        ..state(3)
+    };
+    assert_eq!(chats.sync_state().unwrap(), Some(kept));
 }

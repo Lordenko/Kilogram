@@ -142,6 +142,7 @@ pub(crate) enum Table {
     Packet = 2,
     Early = 3,
     Chat = 4,
+    Inbox = 5,
 }
 
 impl Place {
@@ -185,14 +186,15 @@ impl Ring {
 /// означало б забути й ключ чату.
 const CHAT_CELLS: u16 = CELLS / 2;
 
-/// Власна комірка чату: нічия й не мертва. `None` — таких немає: чатів забагато або стирання давно
+/// Власна комірка чату чи скриньки: нічия й не мертва. `None` — таких немає: чатів забагато або стирання давно
 /// не вдається.
 pub(crate) fn take_chat_cell(
     conn: &Connection,
     rng: &mut dyn Entropy,
 ) -> Result<Option<u16>, StoreError> {
     let free = "SELECT cell FROM every WHERE cell NOT IN (SELECT cell FROM secret_dead)
-        AND cell NOT IN (SELECT cell FROM tg_secret UNION ALL SELECT body FROM tg_secret)";
+        AND cell NOT IN (SELECT cell FROM tg_secret UNION ALL SELECT body FROM tg_secret
+            UNION ALL SELECT cell FROM tg_inbox WHERE cell IS NOT NULL)";
     pick(conn, rng, (0, CHAT_CELLS), free)
 }
 
@@ -282,6 +284,7 @@ impl Database {
              DELETE FROM tg_dialog WHERE (space, chat) IN (SELECT space, chat FROM tg_secret);
              DELETE FROM tg_peer WHERE (space, id) IN (SELECT space, chat FROM tg_secret);
              DELETE FROM tg_secret;
+             UPDATE tg_inbox SET cell = NULL, sealed = NULL;
              DELETE FROM secret_dead;",
         )?;
         put(&tx, 0, key, &sealed)?;
@@ -313,7 +316,9 @@ impl Database {
                 continue;
             };
             if slot == 1 {
-                self.finish_burn()?;
+                self.commit_burn()?;
+                // Старе кільце в журналі ключем уже не відкрити, а журнал зіллє й закриття.
+                let _ = self.truncate_wal();
             } else {
                 self.cancel_burn()?;
             }
@@ -376,6 +381,11 @@ impl Database {
     /// # Errors
     /// Помилка SQLite; журнал не злився — [`StoreError::Unexpected`].
     pub fn finish_burn(&mut self) -> Result<(), StoreError> {
+        self.commit_burn()?;
+        self.truncate_wal()
+    }
+
+    fn commit_burn(&mut self) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute_batch(
             "DELETE FROM secret_ring WHERE slot = 0 AND EXISTS
@@ -384,7 +394,7 @@ impl Database {
              DELETE FROM secret_dead WHERE burning = 1;",
         )?;
         tx.commit()?;
-        self.truncate_wal()
+        Ok(())
     }
 
     /// Ключ лишився старим: нове кільце не потрібне, а комірки ще чекають.

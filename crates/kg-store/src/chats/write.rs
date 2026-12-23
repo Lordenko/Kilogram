@@ -409,6 +409,17 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Як [`state`](Self::state), але без того, за чим сервер шле новини секретних чатів: згода на
+    /// чат приходить раз, і лише `date` каже, що її ще не бачили.
+    pub(super) fn state_but_secrets(&self, state: SyncState) -> Result<(), StoreError> {
+        let sql = "UPDATE tg_sync SET pts = ?2, seq = ?3 WHERE space = ?1";
+        let mut s = self.tx.prepare(sql)?;
+        if s.execute(params![self.space, state.pts, state.seq])? == 0 {
+            self.state(state)?;
+        }
+        Ok(())
+    }
+
     fn listed(&mut self, all: Option<&[i64]>) -> Result<(), StoreError> {
         self.tx
             .prepare("UPDATE tg_sync SET listed = ?2 WHERE space = ?1")?
