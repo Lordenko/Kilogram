@@ -350,14 +350,14 @@ void main() {
           await tester.testTextInput.receiveAction(TextInputAction.done);
           await tester.pump();
           expect(core.commands, <String>['unlock $_password']);
-          expect(find.byType(LinearProgressIndicator), findsOneWidget);
+          expect(find.byType(CircularProgressIndicator), findsOneWidget);
           expect(_enabled(tester), isFalse);
 
           await _emit(tester, core, UnlockFailed(reason));
           if (text != null) {
             expect(find.text(text), findsOneWidget);
           }
-          expect(find.byType(LinearProgressIndicator), findsNothing);
+          expect(find.byType(CircularProgressIndicator), findsNothing);
           expect(find.text(_password), findsNothing);
           // Можна одразу вводити знову.
           await tester.enterText(_field(0), 'another');

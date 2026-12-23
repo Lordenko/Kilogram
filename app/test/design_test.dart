@@ -214,17 +214,21 @@ void main() {
     testWidgets('follows the system until chosen, and always when locked', (
       WidgetTester tester,
     ) async {
+      // Сам екран блокування завжди темний, тож питаємо застосунок: вибір профілю він мусить
+      // забути разом із профілем.
+      ThemeMode? mode() =>
+          tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode;
       final FakeCoreClient core = FakeCoreClient(first: const LockScreen());
       await tester.pumpWidget(KilogramApp(core: core));
       await tester.pump();
-      expect(shown(tester), Brightness.light);
+      expect(mode(), ThemeMode.light);
       await _emit(tester, core, const SystemThemeChanged(dark: true));
-      expect(shown(tester), Brightness.dark);
+      expect(mode(), ThemeMode.dark);
       await _emit(tester, core, const SessionScreen());
       await _emit(tester, core, const ThemeChanged(ThemeChoice.light));
       expect(shown(tester), Brightness.light);
       await _emit(tester, core, const LockScreen());
-      expect(shown(tester), Brightness.dark);
+      expect(mode(), ThemeMode.dark);
     });
 
     testWidgets('is known before the first screen of the session', (

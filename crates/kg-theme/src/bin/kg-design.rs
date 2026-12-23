@@ -15,11 +15,12 @@ fn main() -> ExitCode {
         ["check", path] => check(path),
         ["kit"] => (kg_theme::kit(), ExitCode::SUCCESS),
         ["schema"] => (kg_theme::schema(), ExitCode::SUCCESS),
-        ["dart"] => match kg_theme::standard() {
-            Some(standard) => (kg_theme::dart(&standard), ExitCode::SUCCESS),
-            None => {
-                let (_, problems) = kg_theme::read(include_str!("../../designs/standard.json"));
-                (lines(&problems), ExitCode::FAILURE)
+        ["dart"] => match (kg_theme::standard(), kg_theme::lock()) {
+            (Some(standard), Some(lock)) => (kg_theme::dart(&standard, &lock), ExitCode::SUCCESS),
+            _ => {
+                let files = [include_str!("../../designs/standard.json"), kg_theme::LOCK];
+                let problems = files.map(|file| lines(&kg_theme::read(file).1));
+                (problems.concat(), ExitCode::FAILURE)
             }
         },
         _ => (USAGE.to_owned(), ExitCode::from(2)),
