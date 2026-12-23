@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `look`, `play`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `look`, `play`, `send`, `system`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -16,8 +16,12 @@ Stream<FromCore> connect({required int fd}) =>
     RustLib.instance.api.crateApiConnect(fd: fd);
 
 /// Створити сховище. `false` — пароль задовгий: ядру нічого не надіслано, відповіді не буде.
-bool create({required int gib, required String password}) =>
-    RustLib.instance.api.crateApiCreate(gib: gib, password: password);
+bool create({required int gib, required bool bind, required String password}) =>
+    RustLib.instance.api.crateApiCreate(
+      gib: gib,
+      bind: bind,
+      password: password,
+    );
 
 /// Перевірити пароль. `false` — як у [`create`].
 bool unlock({required String password}) =>
@@ -392,6 +396,38 @@ bool eraseAfter({required int times, required String current}) =>
 
 /// Форму, у якій набирали пароль, закрито. Ядро замінить цей процес свіжим.
 void leavePassword() => RustLib.instance.api.crateApiLeavePassword();
+
+/// З'єднуватись через проксі з цього посилання. Відповідь на це й далі — `proxy`; `false` —
+/// задовге: ядро його не отримало.
+bool setProxy({required String link}) =>
+    RustLib.instance.api.crateApiSetProxy(link: link);
+
+/// Увімкнути чи вимкнути записаний проксі.
+void useProxy({required bool on_}) =>
+    RustLib.instance.api.crateApiUseProxy(on_: on_);
+
+/// Забути проксі.
+void forgetProxy() => RustLib.instance.api.crateApiForgetProxy();
+
+/// Звільнити в чипі місця сховищ Kilogram. Лише екран створення. `places` — скільки їх було на
+/// екрані, коли людина погодилась. Відповідь — `chip`.
+void freeChip({required int places}) =>
+    RustLib.instance.api.crateApiFreeChip(places: places);
+
+/// Які сповіщення показувати. Відповідь — `notify`.
+void setNotify({required NotifyMode mode}) =>
+    RustLib.instance.api.crateApiSetNotify(mode: mode);
+
+/// Показати приватність акаунта. Відповідь на це й далі — `privacy`.
+void showPrivacy() => RustLib.instance.api.crateApiShowPrivacy();
+
+/// Хто бачить, коли людина востаннє була в мережі.
+void setLastSeen({required LastSeenBy by}) =>
+    RustLib.instance.api.crateApiSetLastSeen(by: by);
+
+/// Чи ховати час прочитання.
+void hideRead({required bool hide_}) =>
+    RustLib.instance.api.crateApiHideRead(hide_: hide_);
 
 /// Показати пристрої. Відповідь на це й далі — `devices` чи `device_refused`.
 void showDevices() => RustLib.instance.api.crateApiShowDevices();
@@ -1027,6 +1063,28 @@ class ChatRowInfo {
           marked == other.marked &&
           pinned == other.pinned &&
           archived == other.archived;
+}
+
+/// Чип, до якого можна прив'язати нове сховище.
+class ChipInfo {
+  /// Найменша довжина пароля прив'язаного сховища; 0 — прив'язати не вийде.
+  final int minChars;
+
+  /// Скільки місць у ньому займають сховища Kilogram.
+  final int places;
+
+  const ChipInfo({required this.minChars, required this.places});
+
+  @override
+  int get hashCode => minChars.hashCode ^ places.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChipInfo &&
+          runtimeType == other.runtimeType &&
+          minChars == other.minChars &&
+          places == other.places;
 }
 
 /// Те саме, що `kg_ipc::CodeVia`.
@@ -1742,6 +1800,21 @@ class FromCore {
   /// Чи є хмарний пароль.
   final TwoFactorInfo? twoFactor;
 
+  /// Проксі.
+  final ProxyNews? proxy;
+
+  /// Які сповіщення показуються.
+  final NotifyMode? notify;
+
+  /// Людина натиснула на сповіщення про цей чат: відкрити його.
+  final PlatformInt64? open;
+
+  /// Чи можна прив'язати нове сховище до чипа.
+  final ChipInfo? chip;
+
+  /// Приватність акаунта.
+  final PrivacyNews? privacy;
+
   /// Рухомий стікер пішов чи не піде.
   final StickerInfo? sticker;
 
@@ -1812,6 +1885,11 @@ class FromCore {
     this.devices,
     this.deviceRefused,
     this.twoFactor,
+    this.proxy,
+    this.notify,
+    this.open,
+    this.chip,
+    this.privacy,
     this.sticker,
     this.film,
     this.voice,
@@ -1865,6 +1943,11 @@ class FromCore {
       devices.hashCode ^
       deviceRefused.hashCode ^
       twoFactor.hashCode ^
+      proxy.hashCode ^
+      notify.hashCode ^
+      open.hashCode ^
+      chip.hashCode ^
+      privacy.hashCode ^
       sticker.hashCode ^
       film.hashCode ^
       voice.hashCode ^
@@ -1920,6 +2003,11 @@ class FromCore {
           devices == other.devices &&
           deviceRefused == other.deviceRefused &&
           twoFactor == other.twoFactor &&
+          proxy == other.proxy &&
+          notify == other.notify &&
+          open == other.open &&
+          chip == other.chip &&
+          privacy == other.privacy &&
           sticker == other.sticker &&
           film == other.film &&
           voice == other.voice &&
@@ -2128,6 +2216,18 @@ enum HistoryPart {
 
   /// Новіші за найновіше у вікні.
   newer,
+}
+
+/// Те саме, що `kg_ipc::LastSeen`.
+enum LastSeenBy {
+  /// Усі.
+  everybody,
+
+  /// Лише контакти.
+  contacts,
+
+  /// Ніхто.
+  nobody,
 }
 
 /// Те саме, що `kg_ipc::Link`.
@@ -2668,6 +2768,18 @@ class MovingInfo {
           total == other.total;
 }
 
+/// Те саме, що `kg_ipc::Notify`.
+enum NotifyMode {
+  /// Нічого не показувати.
+  off,
+
+  /// «Нове повідомлення», без імені.
+  plain,
+
+  /// Ім'я чату.
+  names,
+}
+
 /// Одноразове. Пікселів тут немає: фото малює `Texture` (`app/linux/runner/bridge_texture.h`), а
 /// відео й голосове грають, як звичайні, доки це відкрито.
 class OnceInfo {
@@ -2918,6 +3030,71 @@ enum PlayTroubleWhy {
   failed,
 }
 
+/// Те саме, що `kg_ipc::Privacy`.
+class PrivacyInfo {
+  /// Хто бачить, коли людина востаннє була в мережі.
+  final LastSeenBy lastSeen;
+
+  /// Чи є винятки, задані в іншому застосунку.
+  final bool exceptions;
+
+  /// Чи сховано час прочитання.
+  final bool hidesRead;
+
+  const PrivacyInfo({
+    required this.lastSeen,
+    required this.exceptions,
+    required this.hidesRead,
+  });
+
+  @override
+  int get hashCode =>
+      lastSeen.hashCode ^ exceptions.hashCode ^ hidesRead.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PrivacyInfo &&
+          runtimeType == other.runtimeType &&
+          lastSeen == other.lastSeen &&
+          exceptions == other.exceptions &&
+          hidesRead == other.hidesRead;
+}
+
+/// Приватність акаунта й чому прохання не виконано.
+class PrivacyNews {
+  /// `None` — ще не відома.
+  final PrivacyInfo? now;
+
+  /// `None` — виконано.
+  final PrivacyRefusedWhy? refused;
+
+  const PrivacyNews({this.now, this.refused});
+
+  @override
+  int get hashCode => now.hashCode ^ refused.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PrivacyNews &&
+          runtimeType == other.runtimeType &&
+          now == other.now &&
+          refused == other.refused;
+}
+
+/// Чому приватності не показано чи не змінено.
+enum PrivacyRefusedWhy {
+  /// Немає зв'язку.
+  offline,
+
+  /// Сервер просить зачекати.
+  tooMany,
+
+  /// Інше.
+  failed,
+}
+
 /// Скільки сховища створено.
 class ProgressInfo {
   /// Готово.
@@ -2938,6 +3115,63 @@ class ProgressInfo {
           runtimeType == other.runtimeType &&
           done == other.done &&
           total == other.total;
+}
+
+/// Те саме, що `kg_ipc::ProxyInfo`.
+class ProxyInfo {
+  /// Ім'я чи адреса.
+  final String host;
+
+  /// Порт.
+  final int port;
+
+  /// Чи з'єднуємось через нього зараз.
+  final bool on_;
+
+  const ProxyInfo({required this.host, required this.port, required this.on_});
+
+  @override
+  int get hashCode => host.hashCode ^ port.hashCode ^ on_.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProxyInfo &&
+          runtimeType == other.runtimeType &&
+          host == other.host &&
+          port == other.port &&
+          on_ == other.on_;
+}
+
+/// Записаний проксі й чому останню зміну не записано.
+class ProxyNews {
+  /// `None` — його немає.
+  final ProxyInfo? saved;
+
+  /// `None` — записано.
+  final ProxyRefusedWhy? refused;
+
+  const ProxyNews({this.saved, this.refused});
+
+  @override
+  int get hashCode => saved.hashCode ^ refused.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProxyNews &&
+          runtimeType == other.runtimeType &&
+          saved == other.saved &&
+          refused == other.refused;
+}
+
+/// Чому проксі не записано.
+enum ProxyRefusedWhy {
+  /// Це не посилання на MTProxy.
+  link,
+
+  /// Інше.
+  failed,
 }
 
 /// Запис голосового.
@@ -3035,6 +3269,15 @@ enum RefusedWhy {
 
   /// Немає місця.
   noSpace,
+
+  /// Чип не відповідає.
+  chip,
+
+  /// Ключа цього сховища в чипі вже немає.
+  chipGone,
+
+  /// У чипі немає місця.
+  chipFull,
 
   /// Інше.
   failed,

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use kg_ipc::{Device, DeviceRefusal, GuardAsk, GuardDone, GuardNews, GuardRefusal, Link, ToUi};
+use kg_platform::PepperKind;
 use kg_vault::{ERASE_AFTER_MAX, ERASE_AFTER_MIN, Event, Halt};
 
 use super::{Daemon, Screen, Stage, after};
@@ -38,6 +39,8 @@ pub(super) struct Known {
     /// сервер від імені людини.
     listing: bool,
     acting: bool,
+    /// Те саме про приватність.
+    pub(super) settling: bool,
     /// Чи немає хмарного пароля; `None` — сервер ще не сказав.
     missing: Option<bool>,
 }
@@ -99,7 +102,8 @@ impl Daemon {
             }
             self.safety.weaker = after;
         }
-        if let Some(deed) = Deed::new(&ask, &self.arena) {
+        let pepper = self.session.as_ref().map_or(PepperKind::None, |s| s.pepper);
+        if let Some(deed) = Deed::new(&ask, &self.arena, pepper) {
             return match deed {
                 Ok(_) if matches!(ask, GuardAsk::Reserve { .. }) && self.has_reserve() => {
                     self.refuse_deed(GuardRefusal::Unavailable)
@@ -127,7 +131,7 @@ impl Daemon {
             GuardAsk::AddAccount => self.add_account(),
             GuardAsk::Arrived => {
                 self.arriving = self.arriving.saturating_sub(1);
-                Ok(())
+                self.open_noted()
             }
             GuardAsk::Devices => self.ask_devices(DeviceAsk::List),
             // Нуль — цей пристрій: для нього є вихід з акаунта.

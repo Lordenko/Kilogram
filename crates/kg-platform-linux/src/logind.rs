@@ -2,6 +2,9 @@
 //!
 //! - `Lock` нашої сесії → [`LockTrigger::SessionLocked`]; `Unlock` не слухаємо зовсім:
 //!   тригери ведуть лише в бік «заблокувати».
+//! - `LockedHint` стало `true` → те саме: так про себе кажуть екрани блокування, яких ніхто не
+//!   просив через logind (`AUDIT.md` D48). Стояло вже до підписки — теж: блокування, що сталось,
+//!   поки ми перепідключались, інакше лишилось би непоміченим.
 //! - `PrepareForSleep(true)` → [`LockTrigger::Sleep`]. Поки ядро блокується, сон тримає
 //!   інгібітор `delay`; ядро відпускає його [`LogindMonitor::sleep_ready`]. logind чекає не
 //!   довше за `InhibitDelayMaxSec` (5 с за замовчуванням).
@@ -35,6 +38,8 @@ const LOGIND: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const LOCKED: &str = "LockedHint";
 const BUS: &str = BUS_NAME;
 const BUS_PATH: &str = "/org/freedesktop/DBus";
 
@@ -92,6 +97,8 @@ pub struct LogindMonitor {
     inhibitor: Option<OwnedFd>,
     inhibit_call: Option<u32>,
     falling_asleep: bool,
+    /// Екран уже був заблокований, коли ми підключились.
+    locked: bool,
 }
 
 impl LogindMonitor {
@@ -173,6 +180,12 @@ impl LogindMonitor {
         add_match(
             &mut conn,
             &format!(
+                "type='signal',sender='{LOGIND}',interface='{PROPERTIES}',member='PropertiesChanged',path='{session}',arg0='{SESSION}'"
+            ),
+        )?;
+        add_match(
+            &mut conn,
+            &format!(
                 "type='signal',sender='{LOGIND}',interface='{MANAGER}',member='PrepareForSleep',path='{MANAGER_PATH}'"
             ),
         )?;
@@ -182,6 +195,14 @@ impl LogindMonitor {
                 "type='signal',sender='{LOGIND}',interface='{MANAGER}',member='SessionRemoved',path='{MANAGER_PATH}'"
             ),
         )?;
+        // Після підписки: зміна між ними прийде сигналом.
+        let hint = vec![Value::Str(SESSION.into()), Value::Str(LOCKED.into())];
+        let locked = match call(&mut conn, &owner, LOGIND, &session, PROPERTIES, "Get", hint) {
+            Ok(r) => matches!(r.message.body.as_slice(), [value] if is_true(value)),
+            // Властивості немає — лишаються сигнали.
+            Err(BusError::Call) => false,
+            Err(e) => return Err(e.into()),
+        };
         let mut monitor = Self {
             conn,
             owner,
@@ -189,6 +210,7 @@ impl LogindMonitor {
             inhibitor: None,
             inhibit_call: None,
             falling_asleep: false,
+            locked,
         };
         monitor.request_inhibitor()?;
         Ok(monitor)
@@ -220,6 +242,9 @@ impl LogindMonitor {
     /// повідомлень. `Err` — монітор зупинився: ядро блокується з [`LockTrigger::MonitorLost`] і
     /// підключається знову.
     pub fn poll(&mut self) -> Result<Option<LockTrigger>, LogindError> {
+        if std::mem::take(&mut self.locked) {
+            return Ok(Some(LockTrigger::SessionLocked));
+        }
         for _ in 0..MAX_PER_POLL {
             let Some(r) = self.conn.receive()? else {
                 return Ok(None);
@@ -234,7 +259,7 @@ impl LogindMonitor {
     /// Чи лишилось у буфері готове до обробки: тоді [`Self::poll`] треба кликати знову, не
     /// чекаючи, поки дескриптор стане читабельним.
     pub fn has_buffered(&self) -> bool {
-        self.conn.has_buffered()
+        self.locked || self.conn.has_buffered()
     }
 
     fn handle(&mut self, r: Received) -> Result<Option<LockTrigger>, LogindError> {
@@ -256,6 +281,9 @@ impl LogindMonitor {
                 match (m.path(), m.interface(), m.member()) {
                     (Some(p), Some(SESSION), Some("Lock")) if p == self.session => {
                         Ok(Some(LockTrigger::SessionLocked))
+                    }
+                    (Some(p), Some(PROPERTIES), Some("PropertiesChanged")) if p == self.session => {
+                        Ok(says_locked(&m.body).then_some(LockTrigger::SessionLocked))
                     }
                     (Some(MANAGER_PATH), Some(MANAGER), Some("SessionRemoved")) => {
                         match m.body.as_slice() {
@@ -328,6 +356,22 @@ impl AsFd for LogindMonitor {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.conn.as_fd()
     }
+}
+
+/// Чи каже `PropertiesChanged`, що екран сесії тепер заблоковано.
+fn says_locked(body: &[Value]) -> bool {
+    let [Value::Str(interface), Value::Array(_, changed), ..] = body else {
+        return false;
+    };
+    interface == SESSION
+        && changed.iter().any(|entry| {
+            matches!(entry, Value::DictEntry(name, value)
+                if matches!(&**name, Value::Str(name) if name == LOCKED) && is_true(value))
+        })
+}
+
+fn is_true(value: &Value) -> bool {
+    matches!(value, Value::Variant(value) if **value == Value::Bool(true))
 }
 
 /// Виклик `member` у `dest`; відповідь приймається лише від `from` — унікального імені

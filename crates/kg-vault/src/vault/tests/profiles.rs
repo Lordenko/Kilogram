@@ -44,7 +44,7 @@ fn main_volume_opens(host: &TestHost, mk: &[u8; 32], seed: &[u8; 32]) -> bool {
 
 #[test]
 fn reserve_is_a_second_account_of_the_main_profile() {
-    let host = TestHost::new(40);
+    let [_, host] = both_kinds(40);
     let mut open = with_reserve(&host);
     let mut v = vault(&host);
     let again = v.create_reserve(&mut open, &password(MAIN));
@@ -61,7 +61,7 @@ fn reserve_is_a_second_account_of_the_main_profile() {
 
 #[test]
 fn duress_opens_the_reserve_and_the_main_profile_is_gone() {
-    let host = TestHost::new(41);
+    let [_, host] = both_kinds(41);
     let open = with_reserve(&host);
     vault(&host)
         .create_hidden(&open, &password(MAIN), &new_password(HIDDEN))
@@ -97,9 +97,46 @@ fn duress_opens_the_reserve_and_the_main_profile_is_gone() {
     open.lock().unwrap();
 }
 
+/// Чип, який відмовив саме під час примусу, не має сказати цього написом: екран був би не такий,
+/// як за звичайного пароля. А забути старий ключ мусить за першої ж нагоди (`AUDIT.md` S170).
+#[test]
+fn a_chip_that_forgets_badly_does_not_reveal_duress() {
+    let [_, host] = both_kinds(51);
+    with_reserve(&host).lock().unwrap();
+    let before = host.world().seeds.unwrap();
+    host.world().forget_fails = true;
+    let mut after = None;
+    let mut v = vault(&host);
+    enter(&mut v, DURESS)
+        .unwrap()
+        .profile
+        .unwrap()
+        .lock()
+        .unwrap();
+    assert_eq!(host.world().seeds.unwrap(), before);
+    for (fails, forgotten) in [(true, false), (false, true), (false, true)] {
+        host.world().forget_fails = fails;
+        let mut open = enter(&mut v, DURESS).unwrap().profile.unwrap();
+        let (_, keys) = open.parts().unwrap();
+        assert_eq!(keys.get(KeyKind::SPARE_KEY, 0).is_none(), forgotten);
+        open.lock().unwrap();
+        let (_, now) = host.world().seeds.unwrap();
+        // Змінилось зерно лише одного з двох ключів — і один раз.
+        let same = now
+            .chunks(SEED_LEN)
+            .zip(before.1.chunks(SEED_LEN))
+            .filter(|(now, old)| now == old);
+        assert_eq!(same.count(), if forgotten { 1 } else { 2 });
+        if forgotten {
+            let last = *after.get_or_insert(now);
+            assert_eq!(last, now);
+        }
+    }
+}
+
 #[test]
 fn duress_without_a_reserve_erases_everything() {
-    let host = TestHost::new(42);
+    let [_, host] = both_kinds(42);
     let mut v = vault(&host);
     let mut open = create(&host);
     let both = ServerActions::LOG_OUT.with(ServerActions::END_OTHER_SESSIONS);
@@ -113,7 +150,7 @@ fn duress_without_a_reserve_erases_everything() {
     assert!(opened.profile.is_none() && !opened.erase_failed && opened.server == both);
     let world = host.world().clone();
     assert!(world.header.is_none() && world.attempts.is_none() && world.container.is_none());
-    assert!(world.hardware_destroyed);
+    assert!(world.seeds.is_none());
     // Як щойно встановлений.
     assert_eq!(v.exists(), Ok(false));
     create(&host).lock().unwrap();
@@ -294,16 +331,17 @@ fn hidden_chain_ends_at_eight() {
 
 #[test]
 fn erasure_needs_a_closed_profile_and_survives_failures() {
-    let host = TestHost::new(47);
+    let [_, host] = both_kinds(47);
     let mut v = vault(&host);
     let open = v
-        .create(&new_password(MAIN), params(), 1, &mut |_| ())
+        .create(&new_password(MAIN), params(), 1, true, &mut |_| ())
         .unwrap();
     assert_eq!(v.erase_all().unwrap_err(), VaultError::AlreadyOpen);
     open.lock().unwrap();
     host.world().hardware_fails = true;
     let erased = v.erase_all().unwrap();
-    assert_eq!((erased.hardware_key, erased.header_wiped), (false, true));
+    assert_eq!((erased.vault_key, erased.header_wiped), (false, true));
+    assert!(!erased.hardware_key);
     assert_eq!(v.exists(), Ok(false));
     // Нема що стирати — не помилка: повтор після збою.
     v.erase_all().unwrap();
@@ -313,8 +351,14 @@ fn erasure_needs_a_closed_profile_and_survives_failures() {
 /// (заголовок не встиг), або лише примус, і тоді основного немає.
 #[test]
 fn power_loss_during_duress_never_opens_both() {
-    let host = TestHost::new(48);
-    let open = with_reserve(&host);
+    for host in both_kinds(48) {
+        duress_survives_every_crash(&host);
+    }
+}
+
+fn duress_survives_every_crash(host: &TestHost) {
+    let open = with_reserve(host);
+    let old = host.world().header.clone();
     let (mk, seed) = (*open.mk.expose(), *open.cont_seed.expose());
     open.lock().unwrap();
     let world = host.world().clone();
@@ -335,6 +379,13 @@ fn power_loss_during_duress_never_opens_both() {
             open.lock().unwrap();
             assert!(!main_volume_opens(host, &mk, &seed), "step {step}");
             assert_eq!(enter(&mut v, MAIN).unwrap_err(), WRONG, "step {step}");
+            if host.world().pepper != PepperKind::None {
+                // Копію заголовка, зняту до примусу, чип уже не відкриє (`AUDIT.md` D42).
+                host.world().header.clone_from(&old);
+                for dead in [MAIN, DURESS] {
+                    assert_eq!(enter(&mut v, dead).unwrap_err(), WRONG, "step {step}");
+                }
+            }
         },
     );
 }

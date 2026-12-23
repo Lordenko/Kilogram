@@ -16,8 +16,9 @@ use super::calls::Wire;
 use super::devices::{DeviceAsk, Devices};
 use super::files::Home;
 use super::keys::{Reserve, Temporary, server_now};
-use super::letters::Letters;
+use super::letters::{self, Letters};
 use super::link::{ANSWER, CallError, Link, spare_key};
+use super::privacy::PrivacyAsk;
 use super::sync::{Pauses, Sync, Work};
 use super::{Account, Context, Dc, FAREWELL, Follow, News};
 
@@ -219,6 +220,14 @@ impl Online {
         }
     }
 
+    /// Так само — від приватності.
+    pub(super) fn ask_privacy(&mut self, ask: PrivacyAsk) {
+        let online = self.link.is_some();
+        if let Some(devices) = &mut self.devices {
+            devices.ask_privacy(ask, online);
+        }
+    }
+
     /// Слухати листи секретних чатів, поки профіль заблоковано; `None` — перестати.
     pub(super) fn mind_letters(&mut self, place: Option<(i32, i32)>) {
         let place = place.filter(|_| self.permanent.is_none());
@@ -358,6 +367,11 @@ impl Online {
             tokio::select! {
                 () = sleep_until(next) => {}
                 Some(work) = works.recv() => self.take(work),
+                // Іншою дорогою — одразу: пауза була про стару.
+                () = self.context.road.changed() => {
+                    self.failures = 0;
+                    self.retry_at = self.soon();
+                }
             }
             if Instant::now() < self.retry_at {
                 // Перший обрив — ще не «без зв'язку»: з'єднання зазвичай за секунду є знову.
@@ -520,6 +534,9 @@ impl Online {
             if let Some(batch) = letters.batch() {
                 self.context.tell(News::Letters(batch));
             }
+            if letters.take_stir() {
+                self.context.tell(News::Stirred { loud: true });
+            }
             letters.next(Instant::now())
         });
         let Some((ask, body)) = asked else {
@@ -575,7 +592,7 @@ impl Online {
     }
 
     /// Усе, що прийшло: дзвінкові — завжди, чатам — лише за відкритого профілю, а за закритого —
-    /// тільки листи для скриньки.
+    /// тільки листи для скриньки й «щось прийшло» для сповіщення.
     fn hear(&mut self, wire: &mut Wire) {
         let Some(link) = &mut self.link else {
             return;
@@ -587,7 +604,12 @@ impl Online {
         }
         if let Some(sync) = &mut self.sync {
             sync.heard(updates);
-        } else if let Some(letters) = &mut self.letters {
+            return;
+        }
+        if let Some(loud) = letters::stirs(&updates) {
+            self.context.tell(News::Stirred { loud });
+        }
+        if let Some(letters) = &mut self.letters {
             letters.heard(updates);
         }
     }
@@ -671,12 +693,19 @@ impl Online {
         let link = if doubted {
             // Відповіді на прив'язку не було, а на повтор сервер мовчить. Чи встиг він її
             // отримати, видно з самого ключа.
-            Link::with_key(dc, &reserve.key.key, reserve.key.salt, offset).await
+            Link::with_key(
+                dc,
+                &reserve.key.key,
+                reserve.key.salt,
+                offset,
+                &self.context,
+            )
+            .await
         } else {
             let binding = reserve.ready(now)?;
             // Наперед: наказ може обірвати нас, коли прив'язка вже дійшла.
             reserve.uncertain = true;
-            Link::with_binding(dc, &reserve.key, &binding, offset).await
+            Link::with_binding(dc, &reserve.key, &binding, offset, &self.context).await
         };
         let error = match link {
             Ok(mut link) => match self.prove(&mut link).await {
@@ -718,7 +747,8 @@ impl Online {
         self.show(State::Connecting);
         let result = match (self.working.clone(), self.permanent.clone()) {
             (Some(key), _) if key.ends > server_now(self.offset) => {
-                match Link::with_key(self.dc, &key.key, key.salt, self.offset).await {
+                match Link::with_key(self.dc, &key.key, key.salt, self.offset, &self.context).await
+                {
                     Ok(link) => self.greet(link).await,
                     Err(error) => Err(error),
                 }
@@ -741,7 +771,7 @@ impl Online {
             }
             // Сервер не зміг прочитати прив'язку: або збій, або постійного ключа вже немає.
             Err(CallError::Rpc(e)) if e.is("ENCRYPTED_MESSAGE_INVALID") => {
-                let link = Link::with_key(self.dc, permanent, 0, self.offset).await;
+                let link = Link::with_key(self.dc, permanent, 0, self.offset, &self.context).await;
                 let error = match link {
                     Ok(mut link) => self.first_call(&mut link).await.err(),
                     Err(error) => Some(error),
@@ -774,6 +804,7 @@ impl Online {
     async fn prove(&mut self, link: &mut Link) -> Result<(), CallError> {
         let answer = self.first_call(link).await;
         self.offset = link.offset();
+        self.context.clock.set(self.offset);
         answer
     }
 

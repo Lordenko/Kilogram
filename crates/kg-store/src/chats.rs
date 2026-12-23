@@ -21,11 +21,14 @@ use crate::media::MediaId;
 use crate::ring::Ring;
 
 mod files;
+mod mute;
 mod read;
 pub(crate) mod secret;
 mod write;
 
 pub use files::Stored;
+pub(crate) use mute::MIGRATION_7;
+pub use mute::{Hush, Rings};
 pub use read::{Attached, ChatRow, Header, Quoted, Shown, Stretch, Unread};
 pub(crate) use secret::MIGRATION_5;
 pub use secret::{
@@ -386,6 +389,22 @@ pub enum Change {
     Top(Message),
     /// Нове повідомлення з потоку оновлень: між ним і попереднім пропусків немає.
     New(Message),
+    /// Нове повідомлення `id`, уже записане, — не наше, і про нього варто сказати людині.
+    Ring {
+        /// Чат.
+        chat: i64,
+        /// Номер.
+        id: i32,
+        /// Як саме.
+        how: Rings,
+    },
+    /// До якого часу мовчать сповіщення, Unix; `None` — свого налаштування немає, діє спільне.
+    Hush {
+        /// Чиї.
+        whom: Hush,
+        /// До якого.
+        until: Option<i32>,
+    },
     /// Повідомлення змінено.
     Edited(Message),
     /// Видалено. `channel` — чат, якщо це канал: у решти номери спільні.
@@ -526,6 +545,8 @@ pub struct Touched {
     pub pages: BTreeSet<i64>,
     /// Чати, чию історію забуто; `None` — усі, крім каналів.
     pub forgotten: BTreeSet<Option<i64>>,
+    /// Чати, у яких є нове для людини.
+    pub rings: BTreeMap<i64, Rings>,
 }
 
 /// З чого мережі починати.
@@ -545,6 +566,8 @@ pub struct Snapshot {
     pub reads: Vec<(i64, i32)>,
     /// Відкриті одноразові, про які сервер ще не знає.
     pub opened: Vec<i32>,
+    /// Чиї спільні налаштування сповіщень треба спитати.
+    pub unhushed: Vec<Hush>,
     /// Те саме про голосові: чат і номер.
     pub heard: Vec<(i64, i32)>,
 }
@@ -562,7 +585,8 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 15] = [
+const TABLES: [&str; 16] = [
+    "tg_mute",
     "tg_inbox",
     "tg_packet",
     "tg_early",

@@ -54,10 +54,19 @@ impl Failed {
     }
 }
 
+/// Найменша довжина нового пароля — у вигляді, в якому її чекає UI.
+pub(crate) fn min_chars(pepper: PepperKind) -> u32 {
+    u32::try_from(kg_vault::min_chars(pepper)).unwrap_or(u32::MAX)
+}
+
 impl Deed {
     /// `None` — це прохання не про паролі.
-    pub(crate) fn new(ask: &GuardAsk<'_>, arena: &Arena) -> Option<Result<Self, GuardRefusal>> {
-        let fresh = |text| NewPassword::new(arena, text, PepperKind::None);
+    pub(crate) fn new(
+        ask: &GuardAsk<'_>,
+        arena: &Arena,
+        pepper: PepperKind,
+    ) -> Option<Result<Self, GuardRefusal>> {
+        let fresh = |text| NewPassword::new(arena, text, pepper);
         let (current, what) = match *ask {
             GuardAsk::ChangePassword { current, new } => {
                 (current, fresh(new).map(What::ChangePassword))

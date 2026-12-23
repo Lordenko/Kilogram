@@ -1,7 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Поле для номера телефону, коду й побажання до дизайну. Паролі — лише в `PasswordField`.
+/// Поле для номера телефону, коду, посилання на проксі й побажання до дизайну. Паролі — лише в
+/// `PasswordField`.
 ///
 /// Клавіатура не вчиться на введеному й нічого не підказує (інваріант 7), але вставити код із
 /// буфера можна.
@@ -35,10 +36,12 @@ class EntryField extends StatelessWidget {
   final TextInputType keyboardType;
   final bool enabled;
   final bool autofocus;
-  final int maxLength;
 
   /// Більше за один — Enter починає новий рядок.
   final int maxLines;
+
+  /// Типова — довша за найдовшу фразу з SMS; решту ядро однаково не взяло б.
+  final int maxLength;
 
   @override
   Widget build(BuildContext context) => TextField(

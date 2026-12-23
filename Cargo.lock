@@ -669,6 +669,8 @@ dependencies = [
 name = "grammers-mtsender"
 version = "0.12.0"
 dependencies = [
+ "curve25519-dalek",
+ "getrandom",
  "grammers-crypto",
  "grammers-mtproto",
  "grammers-session",

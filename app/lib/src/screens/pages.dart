@@ -12,6 +12,7 @@ import 'look_view.dart';
 import 'security_view.dart';
 import 'session_view.dart';
 import 'storage_view.dart';
+import 'system_pages.dart';
 
 /// Що сторінка знає про відкритий профіль.
 @immutable
@@ -21,6 +22,7 @@ class PageScene {
     required this.warnings,
     required this.onBack,
     required this.onSecurity,
+    required this.onProxy,
   });
 
   final SessionView session;
@@ -29,6 +31,9 @@ class PageScene {
   final int warnings;
   final VoidCallback onBack;
   final VoidCallback onSecurity;
+
+  /// Проксі з екрана входу: без нього звідти, буває, й не ввійти.
+  final VoidCallback onProxy;
 }
 
 /// Екран, що відкривається поверх чатів із головного меню.
@@ -67,6 +72,22 @@ const AppPage securityPage = AppPage(
   label: _securityLabel,
   build: _security,
   warns: _securityWarns,
+);
+
+/// Поза меню: з акаунтом вона є на екрані безпеки.
+const AppPage proxyPage = AppPage(
+  icon: AppIcon.network,
+  label: _proxyLabel,
+  build: _proxy,
+);
+
+String _proxyLabel(AppLocalizations l10n, PageScene _) => l10n.proxyTitle;
+
+Widget _proxy(BuildContext context, PageScene scene) => ProxyPage(
+  settings: scene.session.system,
+  link: scene.session.link,
+  onActive: scene.session.onActive,
+  onBack: scene.onBack,
 );
 
 /// Скільки непрочитаного в акаунтів, яких на екрані немає.
@@ -111,6 +132,9 @@ Widget _security(BuildContext context, PageScene scene) {
   final SessionView session = scene.session;
   return SecurityView(
     safety: session.safety,
+    system: session.system,
+    link: session.link,
+    onActive: session.onActive,
     minPasswordChars: session.screen.minPasswordChars,
     hasAccount: session.chats != null,
     lock: session.lock,
@@ -152,6 +176,12 @@ class AccountView extends StatelessWidget {
             l10n.accountNewSession,
             style: Theme.of(context).textTheme.bodySmall,
             textAlign: TextAlign.center,
+          ),
+        if (main)
+          TextButton.icon(
+            onPressed: scene.onProxy,
+            icon: const AppIconView(AppIcon.network),
+            label: Text(l10n.proxyTitle),
           ),
         AccountsList(accounts: session.accounts, onSwitch: session.onSwitch),
         const Divider(),
