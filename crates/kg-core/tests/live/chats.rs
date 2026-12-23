@@ -163,7 +163,8 @@ pub fn open_chat(session: &mut Stub, chat: i64, count: usize) -> Vec<i64> {
             session.say(&format!("older {chat} {}", ids[0]));
         }
     }
-    assert!(ids.is_sorted());
+    // Ще не надіслані — з від'ємними номерами, у кінці: що менший, то новіше.
+    assert!(ids.is_sorted_by_key(|id| (*id < 0, id.abs())), "{ids:?}");
     ids
 }
 

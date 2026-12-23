@@ -344,7 +344,7 @@ fn leaving(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut St
         session.say("switch 1");
         session.wait_for(&["switched"], LIMIT);
         session.wait_for(&["account "], LIMIT);
-        open_chat(session, PERSON, 60);
+        open_chat(session, PERSON, 60)
     };
     let long = world.voice("left.ogg", 30);
     let (id, _) = world.letter(session, &format!("2 audio/ogg 30 {long}"));
@@ -378,7 +378,12 @@ fn leaving(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut St
             let took = said.iter().any(|line| line.starts_with("took"));
             assert!(!took, "{said:?}");
         }
-        back(session);
+        // Відповідь сервера могла ще не дійти, але надісланим голосове стати мусить.
+        let last = back(session).last().copied();
+        if let Some(queued) = last.filter(|id| *id < 0) {
+            assert!(sent, "a voice nobody sent is in the chat");
+            while next_message(session).1 != queued {}
+        }
     }
 }
 
