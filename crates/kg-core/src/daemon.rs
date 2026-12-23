@@ -926,7 +926,7 @@ impl Daemon {
         desk.batches.clear();
         desk.present = None;
         files.follow(&mut follow.snapshot.outbox, loads);
-        self.net.at(*seat, Act::Follow(follow));
+        self.net.at(*seat, Act::Follow(Box::new(follow)));
         self.present();
     }
 

@@ -179,7 +179,7 @@ pub(crate) enum Act {
     /// Чи записано [`News::LoggedIn`] у профіль.
     Saved(bool),
     /// Стежити за чатами акаунта, який уже тут.
-    Follow(Follow),
+    Follow(Box<Follow>),
     /// Возити файли цього акаунта: шматки — цим каналом.
     Files(mpsc::UnboundedReceiver<Piece>, Vec<(i32, AuthKey)>),
     LogOut,

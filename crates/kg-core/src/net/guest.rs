@@ -183,7 +183,7 @@ impl Guest {
             }
             // Без запису сесія однаково зникла б із наступним блокуванням, а на сервері лишилась.
             (Act::Saved(done), Mode::Online(online)) => online.saved(done),
-            (Act::Follow(from), Mode::Online(online)) => online.follow(from),
+            (Act::Follow(from), Mode::Online(online)) => online.follow(*from),
             (Act::Files(pieces, keys), Mode::Online(_)) => {
                 self.files = Some(Files::new(&self.context, pieces, keys));
             }
