@@ -1,0 +1,46 @@
+{
+  "kilogram_design": 1,
+  "name": "Lock",
+  "base": "contrast",
+  "tokens": {
+    "dark": {
+      "window_bg": "#16120e",
+      "window_bg_over": "#2b231a",
+      "window_bg_ripple": "#3a3026",
+      "window_fg": "#f3ece0",
+      "window_sub_fg": "#c2b5a2",
+      "window_bold_fg": "#fbf6ec",
+      "accent_bg": "#f0b13a",
+      "accent_fg": "#1c1409",
+      "link_fg": "#f0b13a",
+      "line": "#f3ece014",
+      "good_fg": "#a9cf7f",
+      "danger_fg": "#ff9d88",
+      "danger_bg_over": "#4a2a20",
+      "button_bg": "#f0b13a",
+      "button_bg_over": "#ffc65c",
+      "button_fg": "#1c1409",
+      "button_light_bg_over": "#2b231a",
+      "icon_fg": "#988a78",
+      "icon_fg_over": "#f3ece0",
+      "disabled_fg": "#a3957f",
+      "input_line": "#857662",
+      "input_line_active": "#f0b13a",
+      "placeholder_fg": "#c2b5a2",
+      "search_bg": "#1f1913",
+      "search_bg_active": "#1f1913",
+      "scroll_bar": "#f3ece053",
+      "focus": "#ffd27a"
+    },
+    "font": "inter",
+    "text": {
+      "body": { "size": 14 },
+      "title": { "size": 17 },
+      "small": { "size": 13 },
+      "button": { "size": 15 }
+    }
+  },
+  "components": {
+    "button": { "radius": 14, "height": 48 }
+  }
+}
