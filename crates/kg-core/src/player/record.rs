@@ -125,8 +125,8 @@ impl Recording {
         }
     }
 
-    /// Людина вже надіслала: лишилось дочекатись кодувальника.
-    pub(super) const fn is_leaving(&self) -> bool {
+    /// Чи людина вже натиснула «надіслати».
+    pub(super) const fn is_sent(&self) -> bool {
         self.envelope.is_some()
     }
 

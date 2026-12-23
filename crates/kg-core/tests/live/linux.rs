@@ -1,3 +1,4 @@
+mod accounts;
 #[path = "../../../kg-platform-linux/tests/support/bus.rs"]
 mod bus;
 pub mod calls;
@@ -8,6 +9,7 @@ mod fake_logind;
 #[path = "../../../kg-platform-linux/tests/support/fake_portal.rs"]
 mod fake_portal;
 mod files;
+mod guard;
 mod pipewire;
 mod play;
 mod secret;
@@ -232,8 +234,22 @@ fn count(mut from: impl Read, needle: &[u8], buffer: &mut [u8]) -> usize {
 }
 
 /// Рядки, які приходять, коли схочуть: `expect` їх минає.
-const FREE: [&str; 7] = [
-    "progress", "status", "link", "login", "direct", "theme", "design",
+const FREE: [&str; 15] = [
+    "progress",
+    "status",
+    "link",
+    "login",
+    "direct",
+    "theme",
+    "design",
+    "erases-after",
+    "device",
+    "devices",
+    "two-factor",
+    "accounts",
+    "switched",
+    "reserve",
+    "notice",
 ];
 
 impl Stub {
@@ -364,13 +380,15 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 13] = [
+    let scenarios: [(&str, Scenario); 15] = [
         ("session", session),
         ("chats", chats::run),
         ("secret", secret::run),
         ("files", files::run),
         ("play", play::run),
         ("calls", calls::run),
+        ("guard", guard::run),
+        ("accounts", accounts::run),
         ("duress", duress),
         ("triggers", triggers),
         ("leftover", leftover),
@@ -1151,7 +1169,7 @@ fn permanent_key(base: &Path) -> Vec<u8> {
     let mut vault = Vault::new(host, arena.clone());
     let checked = vault.check(&Password::new(&arena, PASSWORD).unwrap());
     let mut profile = vault.open(checked.unwrap()).unwrap().profile.unwrap();
-    let ns = profile.account_spaces().unwrap()[0];
+    let ns = profile.accounts().spaces().unwrap()[0];
     let (db, keys) = profile.parts().unwrap();
     let key = db.namespace(ns, &keys).unwrap().get(b"kg/auth-key");
     let key = key.unwrap().unwrap().value().to_vec();

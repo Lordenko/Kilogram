@@ -72,7 +72,13 @@ fn locked(
     chat: i64,
 ) -> (Core, Stub) {
     let long = [CANARY].repeat(3900 / (CANARY.len() + 1)).join(" ");
-    let screen = lock_online(&core, session);
+    let mut screen = lock_online(&core, session);
+    // Профіль заблокували ще під час відкриття: місця в акаунтів уже нові, а листи приходять далі
+    // (`AUDIT.md` S168).
+    screen.say(&format!("unlock {PASSWORD}"));
+    screen.say("crash");
+    let mut screen = core.ui();
+    screen.expect("locked");
     server.said();
     for n in 1..=3 {
         let qts = whisper(server, "whisper", &format!("{long} {n}"));

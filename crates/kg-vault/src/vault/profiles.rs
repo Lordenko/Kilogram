@@ -71,22 +71,30 @@ pub struct Erased {
 
 impl<H: Host> Vault<H> {
     /// Створює резервний профіль — той, що його відкриє пароль-примус. Сам примус додає
-    /// [`add_duress`](Self::add_duress).
+    /// [`add_duress`](Self::add_duress). Зіпсований резервний новий заступає.
     ///
     /// # Errors
-    /// [`VaultError::NotMain`], [`VaultError::ReserveExists`], [`VaultError::DuressExists`];
-    /// помилки бази. Обірване створення нічого не лишає.
-    pub fn create_reserve(&mut self, unlocked: &mut Unlocked<H::Device>) -> Result<(), VaultError> {
+    /// Як [`change_password`](Self::change_password) — для `current`; [`VaultError::NotMain`],
+    /// [`VaultError::ReserveExists`], [`VaultError::DuressExists`]; помилки бази. Обірване
+    /// створення нічого не лишає.
+    pub fn create_reserve(
+        &mut self,
+        unlocked: &mut Unlocked<H::Device>,
+        current: &Password,
+    ) -> Result<(), VaultError> {
+        let header = self.header()?;
+        self.reauthorize(&header, unlocked, current)?;
         if unlocked.is_hidden() {
             return Err(VaultError::NotMain);
         }
         let (_, keys) = unlocked.parts()?;
-        if keys.get(KeyKind::RESERVE_MK, 0).is_some() {
+        if keys.get(KeyKind::RESERVE_MK, 0).is_some() && !unlocked.reserve_lost {
             return Err(VaultError::ReserveExists);
         }
         if unlocked.known_slots != SlotMask::EMPTY.with(unlocked.slot) {
             return Err(VaultError::DuressExists);
         }
+        self.halt.check()?;
         // Примус не знатиме MK основного, тож знає хоча б, де його якорі (`AUDIT.md` D38).
         let main = anchors(unlocked.mk.expose(), Lane::MAIN)?.encode();
         let (mk, mut keyring, volume) = self.new_volume(&unlocked.session, |keys| {
@@ -107,6 +115,7 @@ impl<H: Host> Vault<H> {
             volume,
             keyring,
         });
+        unlocked.reserve_lost = false;
         Ok(())
     }
 
@@ -123,15 +132,17 @@ impl<H: Host> Vault<H> {
         new: &NewPassword,
         server: ServerActions,
     ) -> Result<PasswordChanged, VaultError> {
+        let mut header = self.header()?;
+        new.fits(read_prefix(&header)?.pepper())?;
+        let checked = self.reauthorize(&header, unlocked, current)?;
+        // Після пароля: до нього відмова сказала б, що це прихований профіль, кожному, хто тримає
+        // відкритий пристрій (`AUDIT.md` S160).
         if unlocked.is_hidden() {
             return Err(VaultError::NotMain);
         }
-        let mut header = self.header()?;
-        new.fits(read_prefix(&header)?.pepper())?;
         let slot = SlotIndex::all()
             .find(|i| i.is_main_region() && !unlocked.known_slots.contains(*i))
             .ok_or(VaultError::NoFreeSlot)?;
-        let checked = self.reauthorize(&header, unlocked, current)?;
         let kek = self.new_kek(&header, unlocked, new)?;
 
         let (_, keys) = unlocked.parts()?;
@@ -168,11 +179,11 @@ impl<H: Host> Vault<H> {
         unlocked: &mut Unlocked<H::Device>,
         current: &Password,
     ) -> Result<PasswordChanged, VaultError> {
+        let mut header = self.header()?;
+        let checked = self.reauthorize(&header, unlocked, current)?;
         if unlocked.is_hidden() {
             return Err(VaultError::NotMain);
         }
-        let mut header = self.header()?;
-        let checked = self.reauthorize(&header, unlocked, current)?;
         for slot in SlotIndex::all().filter(|i| i.is_main_region() && *i != unlocked.slot) {
             randomize_slot(&mut header, slot, &mut *self.rng)?;
         }
@@ -201,10 +212,10 @@ impl<H: Host> Vault<H> {
     ) -> Result<PasswordChanged, VaultError> {
         let mut header = self.header()?;
         new.fits(read_prefix(&header)?.pepper())?;
+        self.reauthorize(&header, unlocked, current)?;
         let deeper = |i: &SlotIndex| i.hidden_depth() > unlocked.slot.hidden_depth();
         let slot = SlotIndex::all().find(deeper);
         let slot = slot.ok_or(VaultError::NoFreeSlot)?;
-        self.reauthorize(&header, unlocked, current)?;
         let kek = self.new_kek(&header, unlocked, new)?;
         // Спершу прибрати старий ланцюжок: новий том пишеться поверх його смуги.
         for i in SlotIndex::all().filter(deeper) {

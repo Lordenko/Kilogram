@@ -6,6 +6,9 @@
 //! немає: перевірок, якими справжній сервер захищається від клієнта, і справжнього обміну
 //! ключами — ключ ядро називає саме. Код входу — `12345`.
 //!
+//! Акаунтів три, і котрий це, каже остання цифра номера телефону. Команда про другий і третій
+//! починається з `@1 ` і `@2 `, як-от `@1 say 5 привіт`.
+//!
 //! - `say <чат> <текст>` — нове повідомлення; `miss` — те, про яке ядру не сказали;
 //! - `edit <чат> <номер> <текст>`, `remove <чат> <номер>`, `seen <чат> <номер>` — змінено,
 //!   видалено, прочитано співрозмовником;
@@ -25,6 +28,7 @@
 
 mod files;
 mod friend;
+mod server;
 mod wire;
 mod world;
 
@@ -33,9 +37,9 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use world::World;
+use server::Server;
 
-type Shared = Arc<Mutex<World>>;
+type Shared = Arc<Mutex<Server>>;
 
 fn main() -> ExitCode {
     match serve() {
@@ -47,12 +51,12 @@ fn main() -> ExitCode {
 fn serve() -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     say(&format!("port {}", listener.local_addr()?.port()));
-    let world = Arc::new(Mutex::new(World::new()));
-    let commands = Arc::clone(&world);
+    let server = Arc::new(Mutex::new(Server::new()));
+    let commands = Arc::clone(&server);
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let world = Arc::clone(&world);
-            std::thread::spawn(move || wire::Connection::new(stream, world).run());
+            let server = Arc::clone(&server);
+            std::thread::spawn(move || wire::Connection::new(stream, server).run());
         }
     });
     for line in io::stdin().lock().lines() {
@@ -63,8 +67,8 @@ fn serve() -> io::Result<()> {
     Ok(())
 }
 
-fn lock(world: &Shared) -> MutexGuard<'_, World> {
-    world.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock(server: &Shared) -> MutexGuard<'_, Server> {
+    server.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Рядок для того, хто керує.

@@ -477,10 +477,10 @@ enum State {
     There(Uploaded, Source),
 }
 
+/// Файли одного акаунта.
 #[derive(Default)]
 pub(crate) struct Files {
-    /// Номер останньої роботи. Не повторюється, поки живе ядро: запізніла відповідь попередньому
-    /// профілю не мусить дістатись наступному.
+    /// Номер останньої роботи: у кожного акаунта свій.
     last: u32,
     jobs: BTreeMap<u32, Job>,
     looks: VecDeque<Look>,
@@ -518,12 +518,30 @@ pub(crate) struct Files {
 }
 
 impl Files {
-    /// Профіль закрито: ні файлів, ні їхніх шматків.
-    pub(crate) fn forget(&mut self) {
-        *self = Self {
-            last: self.last,
-            ..Self::default()
+    /// Акаунта більше немає на екрані: усе, чого хотів екран, кинуто, а надсилання й збереження
+    /// тривають — і того вибраного, яке ще чекає за голосовим. Діалог закриває головний потік.
+    pub(crate) fn leave(&mut self) {
+        self.close_once();
+        self.looks.clear();
+        self.fetches.clear();
+        self.films.clear();
+        self.reads.clear();
+        self.choosing = None;
+        self.dialog_at = None;
+        if self.held.is_none() {
+            self.unpick();
+        }
+        let seen = |_: &u32, job: &mut Job| {
+            matches!(
+                job.lane,
+                Lane::Look | Lane::Fetch | Lane::Film | Lane::Choose
+            )
         };
+        for (number, job) in self.jobs.extract_if(.., seen) {
+            if matches!(job.sink, Sink::Store(_)) {
+                self.todo.push_back(Do::Shelf(number, Shelf::Drop));
+            }
+        }
     }
 
     /// Що зробити далі.

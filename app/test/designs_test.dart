@@ -151,7 +151,7 @@ void main() {
   ) async {
     await _show(tester, design: DesignChanged(DesignState.kept, _own()));
     expect(_back(tester, _list.first), _mark);
-    for (final String page in <String>[_l10n.lookTitle, _l10n.accountOpen]) {
+    for (final String page in <String>[_l10n.lookTitle, _l10n.accountOpen(0)]) {
       await openPage(tester, _l10n, page);
       expect(_back(tester, find.text(_l10n.actionBack)), isNot(_mark));
       await _tap(tester, _l10n.actionBack);

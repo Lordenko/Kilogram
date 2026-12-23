@@ -31,7 +31,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  AccountInfo dco_decode_account_info(dynamic raw);
+
+  @protected
+  AccountNoticeInfo dco_decode_account_notice_info(dynamic raw);
+
+  @protected
+  AccountNoticeWhat dco_decode_account_notice_what(dynamic raw);
+
+  @protected
+  AccountsInfo dco_decode_accounts_info(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
+
+  @protected
+  AccountNoticeInfo dco_decode_box_autoadd_account_notice_info(dynamic raw);
+
+  @protected
+  AccountsInfo dco_decode_box_autoadd_accounts_info(dynamic raw);
 
   @protected
   bool dco_decode_box_autoadd_bool(dynamic raw);
@@ -70,6 +88,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DesignShown dco_decode_box_autoadd_design_shown(dynamic raw);
 
   @protected
+  DeviceRefusedInfo dco_decode_box_autoadd_device_refused_info(dynamic raw);
+
+  @protected
   FileTroubleWhy dco_decode_box_autoadd_file_trouble_why(dynamic raw);
 
   @protected
@@ -83,6 +104,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GoneInfo dco_decode_box_autoadd_gone_info(dynamic raw);
+
+  @protected
+  GuardDoneInfo dco_decode_box_autoadd_guard_done_info(dynamic raw);
+
+  @protected
+  GuardRefusedInfo dco_decode_box_autoadd_guard_refused_info(dynamic raw);
 
   @protected
   HistoryInfo dco_decode_box_autoadd_history_info(dynamic raw);
@@ -142,6 +169,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReplyInfo dco_decode_box_autoadd_reply_info(dynamic raw);
 
   @protected
+  ReserveInfo dco_decode_box_autoadd_reserve_info(dynamic raw);
+
+  @protected
   SecretInfo dco_decode_box_autoadd_secret_info(dynamic raw);
 
   @protected
@@ -160,7 +190,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ThemeChoice dco_decode_box_autoadd_theme_choice(dynamic raw);
 
   @protected
+  TwoFactorInfo dco_decode_box_autoadd_two_factor_info(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_8(dynamic raw);
 
   @protected
   VoiceInfo dco_decode_box_autoadd_voice_info(dynamic raw);
@@ -241,6 +277,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DesignState dco_decode_design_state(dynamic raw);
 
   @protected
+  DeviceInfo dco_decode_device_info(dynamic raw);
+
+  @protected
+  DeviceRefusedInfo dco_decode_device_refused_info(dynamic raw);
+
+  @protected
+  DeviceRefusedWhy dco_decode_device_refused_why(dynamic raw);
+
+  @protected
+  EnteringWhere dco_decode_entering_where(dynamic raw);
+
+  @protected
   FileTroubleWhy dco_decode_file_trouble_why(dynamic raw);
 
   @protected
@@ -265,6 +313,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GoneInfo dco_decode_gone_info(dynamic raw);
 
   @protected
+  GuardDoneInfo dco_decode_guard_done_info(dynamic raw);
+
+  @protected
+  GuardDoneWhat dco_decode_guard_done_what(dynamic raw);
+
+  @protected
+  GuardRefusedInfo dco_decode_guard_refused_info(dynamic raw);
+
+  @protected
+  GuardRefusedWhy dco_decode_guard_refused_why(dynamic raw);
+
+  @protected
   HistoryInfo dco_decode_history_info(dynamic raw);
 
   @protected
@@ -283,6 +343,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<AccountInfo> dco_decode_list_account_info(dynamic raw);
+
+  @protected
   List<ChatRowInfo> dco_decode_list_chat_row_info(dynamic raw);
 
   @protected
@@ -290,6 +353,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DesignProblem> dco_decode_list_design_problem(dynamic raw);
+
+  @protected
+  List<DeviceInfo> dco_decode_list_device_info(dynamic raw);
 
   @protected
   List<MessageInfo> dco_decode_list_message_info(dynamic raw);
@@ -358,6 +424,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  AccountNoticeInfo? dco_decode_opt_box_autoadd_account_notice_info(
+    dynamic raw,
+  );
+
+  @protected
+  AccountsInfo? dco_decode_opt_box_autoadd_accounts_info(dynamic raw);
+
+  @protected
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
 
   @protected
@@ -394,6 +468,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DesignShown? dco_decode_opt_box_autoadd_design_shown(dynamic raw);
 
   @protected
+  DeviceRefusedInfo? dco_decode_opt_box_autoadd_device_refused_info(
+    dynamic raw,
+  );
+
+  @protected
   FileTroubleWhy? dco_decode_opt_box_autoadd_file_trouble_why(dynamic raw);
 
   @protected
@@ -407,6 +486,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GoneInfo? dco_decode_opt_box_autoadd_gone_info(dynamic raw);
+
+  @protected
+  GuardDoneInfo? dco_decode_opt_box_autoadd_guard_done_info(dynamic raw);
+
+  @protected
+  GuardRefusedInfo? dco_decode_opt_box_autoadd_guard_refused_info(dynamic raw);
 
   @protected
   HistoryInfo? dco_decode_opt_box_autoadd_history_info(dynamic raw);
@@ -466,6 +551,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReplyInfo? dco_decode_opt_box_autoadd_reply_info(dynamic raw);
 
   @protected
+  ReserveInfo? dco_decode_opt_box_autoadd_reserve_info(dynamic raw);
+
+  @protected
   SecretInfo? dco_decode_opt_box_autoadd_secret_info(dynamic raw);
 
   @protected
@@ -484,7 +572,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ThemeChoice? dco_decode_opt_box_autoadd_theme_choice(dynamic raw);
 
   @protected
+  TwoFactorInfo? dco_decode_opt_box_autoadd_two_factor_info(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_8(dynamic raw);
 
   @protected
   VoiceInfo? dco_decode_opt_box_autoadd_voice_info(dynamic raw);
@@ -497,6 +591,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   WarningsInfo? dco_decode_opt_box_autoadd_warnings_info(dynamic raw);
+
+  @protected
+  List<DeviceInfo>? dco_decode_opt_list_device_info(dynamic raw);
 
   @protected
   PickedInfo dco_decode_picked_info(dynamic raw);
@@ -526,6 +623,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReplyInfo dco_decode_reply_info(dynamic raw);
 
   @protected
+  ReserveInfo dco_decode_reserve_info(dynamic raw);
+
+  @protected
   SecretInfo dco_decode_secret_info(dynamic raw);
 
   @protected
@@ -545,6 +645,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ThemeChoice dco_decode_theme_choice(dynamic raw);
+
+  @protected
+  TwoFactorInfo dco_decode_two_factor_info(dynamic raw);
 
   @protected
   int dco_decode_u_16(dynamic raw);
@@ -582,7 +685,33 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  AccountInfo sse_decode_account_info(SseDeserializer deserializer);
+
+  @protected
+  AccountNoticeInfo sse_decode_account_notice_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  AccountNoticeWhat sse_decode_account_notice_what(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  AccountsInfo sse_decode_accounts_info(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
+
+  @protected
+  AccountNoticeInfo sse_decode_box_autoadd_account_notice_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  AccountsInfo sse_decode_box_autoadd_accounts_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
@@ -627,6 +756,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DesignShown sse_decode_box_autoadd_design_shown(SseDeserializer deserializer);
 
   @protected
+  DeviceRefusedInfo sse_decode_box_autoadd_device_refused_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FileTroubleWhy sse_decode_box_autoadd_file_trouble_why(
     SseDeserializer deserializer,
   );
@@ -642,6 +776,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GoneInfo sse_decode_box_autoadd_gone_info(SseDeserializer deserializer);
+
+  @protected
+  GuardDoneInfo sse_decode_box_autoadd_guard_done_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GuardRefusedInfo sse_decode_box_autoadd_guard_refused_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   HistoryInfo sse_decode_box_autoadd_history_info(SseDeserializer deserializer);
@@ -711,6 +855,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReplyInfo sse_decode_box_autoadd_reply_info(SseDeserializer deserializer);
 
   @protected
+  ReserveInfo sse_decode_box_autoadd_reserve_info(SseDeserializer deserializer);
+
+  @protected
   SecretInfo sse_decode_box_autoadd_secret_info(SseDeserializer deserializer);
 
   @protected
@@ -731,7 +878,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ThemeChoice sse_decode_box_autoadd_theme_choice(SseDeserializer deserializer);
 
   @protected
+  TwoFactorInfo sse_decode_box_autoadd_two_factor_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_u_8(SseDeserializer deserializer);
 
   @protected
   VoiceInfo sse_decode_box_autoadd_voice_info(SseDeserializer deserializer);
@@ -814,6 +969,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DesignState sse_decode_design_state(SseDeserializer deserializer);
 
   @protected
+  DeviceInfo sse_decode_device_info(SseDeserializer deserializer);
+
+  @protected
+  DeviceRefusedInfo sse_decode_device_refused_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DeviceRefusedWhy sse_decode_device_refused_why(SseDeserializer deserializer);
+
+  @protected
+  EnteringWhere sse_decode_entering_where(SseDeserializer deserializer);
+
+  @protected
   FileTroubleWhy sse_decode_file_trouble_why(SseDeserializer deserializer);
 
   @protected
@@ -838,6 +1007,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GoneInfo sse_decode_gone_info(SseDeserializer deserializer);
 
   @protected
+  GuardDoneInfo sse_decode_guard_done_info(SseDeserializer deserializer);
+
+  @protected
+  GuardDoneWhat sse_decode_guard_done_what(SseDeserializer deserializer);
+
+  @protected
+  GuardRefusedInfo sse_decode_guard_refused_info(SseDeserializer deserializer);
+
+  @protected
+  GuardRefusedWhy sse_decode_guard_refused_why(SseDeserializer deserializer);
+
+  @protected
   HistoryInfo sse_decode_history_info(SseDeserializer deserializer);
 
   @protected
@@ -856,6 +1037,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<AccountInfo> sse_decode_list_account_info(SseDeserializer deserializer);
+
+  @protected
   List<ChatRowInfo> sse_decode_list_chat_row_info(SseDeserializer deserializer);
 
   @protected
@@ -867,6 +1051,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<DesignProblem> sse_decode_list_design_problem(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<DeviceInfo> sse_decode_list_device_info(SseDeserializer deserializer);
 
   @protected
   List<MessageInfo> sse_decode_list_message_info(SseDeserializer deserializer);
@@ -935,6 +1122,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  AccountNoticeInfo? sse_decode_opt_box_autoadd_account_notice_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  AccountsInfo? sse_decode_opt_box_autoadd_accounts_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
@@ -989,6 +1186,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DeviceRefusedInfo? sse_decode_opt_box_autoadd_device_refused_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FileTroubleWhy? sse_decode_opt_box_autoadd_file_trouble_why(
     SseDeserializer deserializer,
   );
@@ -1006,6 +1208,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GoneInfo? sse_decode_opt_box_autoadd_gone_info(SseDeserializer deserializer);
+
+  @protected
+  GuardDoneInfo? sse_decode_opt_box_autoadd_guard_done_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GuardRefusedInfo? sse_decode_opt_box_autoadd_guard_refused_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   HistoryInfo? sse_decode_opt_box_autoadd_history_info(
@@ -1099,6 +1311,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ReserveInfo? sse_decode_opt_box_autoadd_reserve_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SecretInfo? sse_decode_opt_box_autoadd_secret_info(
     SseDeserializer deserializer,
   );
@@ -1129,7 +1346,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  TwoFactorInfo? sse_decode_opt_box_autoadd_two_factor_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer);
 
   @protected
   VoiceInfo? sse_decode_opt_box_autoadd_voice_info(
@@ -1148,6 +1373,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   WarningsInfo? sse_decode_opt_box_autoadd_warnings_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<DeviceInfo>? sse_decode_opt_list_device_info(
     SseDeserializer deserializer,
   );
 
@@ -1179,6 +1409,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReplyInfo sse_decode_reply_info(SseDeserializer deserializer);
 
   @protected
+  ReserveInfo sse_decode_reserve_info(SseDeserializer deserializer);
+
+  @protected
   SecretInfo sse_decode_secret_info(SseDeserializer deserializer);
 
   @protected
@@ -1198,6 +1431,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ThemeChoice sse_decode_theme_choice(SseDeserializer deserializer);
+
+  @protected
+  TwoFactorInfo sse_decode_two_factor_info(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_16(SseDeserializer deserializer);
@@ -1239,7 +1475,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_account_info(AccountInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_account_notice_info(
+    AccountNoticeInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_account_notice_what(
+    AccountNoticeWhat self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_accounts_info(AccountsInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_account_notice_info(
+    AccountNoticeInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_accounts_info(
+    AccountsInfo self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
@@ -1311,6 +1577,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_device_refused_info(
+    DeviceRefusedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_file_trouble_why(
     FileTroubleWhy self,
     SseSerializer serializer,
@@ -1337,6 +1609,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_gone_info(
     GoneInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_guard_done_info(
+    GuardDoneInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_guard_refused_info(
+    GuardRefusedInfo self,
     SseSerializer serializer,
   );
 
@@ -1455,6 +1739,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_reserve_info(
+    ReserveInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_secret_info(
     SecretInfo self,
     SseSerializer serializer,
@@ -1491,7 +1781,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_two_factor_info(
+    TwoFactorInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_voice_info(
@@ -1590,6 +1889,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_design_state(DesignState self, SseSerializer serializer);
 
   @protected
+  void sse_encode_device_info(DeviceInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_device_refused_info(
+    DeviceRefusedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_device_refused_why(
+    DeviceRefusedWhy self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_entering_where(EnteringWhere self, SseSerializer serializer);
+
+  @protected
   void sse_encode_file_trouble_why(
     FileTroubleWhy self,
     SseSerializer serializer,
@@ -1617,6 +1934,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_gone_info(GoneInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_guard_done_info(GuardDoneInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_guard_done_what(GuardDoneWhat self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_guard_refused_info(
+    GuardRefusedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_guard_refused_why(
+    GuardRefusedWhy self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_history_info(HistoryInfo self, SseSerializer serializer);
 
   @protected
@@ -1635,6 +1970,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_account_info(
+    List<AccountInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_chat_row_info(
     List<ChatRowInfo> self,
     SseSerializer serializer,
@@ -1649,6 +1990,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_design_problem(
     List<DesignProblem> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_device_info(
+    List<DeviceInfo> self,
     SseSerializer serializer,
   );
 
@@ -1743,6 +2090,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_account_notice_info(
+    AccountNoticeInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_accounts_info(
+    AccountsInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
 
   @protected
@@ -1812,6 +2171,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_device_refused_info(
+    DeviceRefusedInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_file_trouble_why(
     FileTroubleWhy? self,
     SseSerializer serializer,
@@ -1838,6 +2203,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_gone_info(
     GoneInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_guard_done_info(
+    GuardDoneInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_guard_refused_info(
+    GuardRefusedInfo? self,
     SseSerializer serializer,
   );
 
@@ -1956,6 +2333,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_reserve_info(
+    ReserveInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_secret_info(
     SecretInfo? self,
     SseSerializer serializer,
@@ -1992,7 +2375,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_two_factor_info(
+    TwoFactorInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_voice_info(
@@ -2015,6 +2407,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_warnings_info(
     WarningsInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_device_info(
+    List<DeviceInfo>? self,
     SseSerializer serializer,
   );
 
@@ -2049,6 +2447,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_reply_info(ReplyInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_reserve_info(ReserveInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_secret_info(SecretInfo self, SseSerializer serializer);
 
   @protected
@@ -2071,6 +2472,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_theme_choice(ThemeChoice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_two_factor_info(TwoFactorInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);

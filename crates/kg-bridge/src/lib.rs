@@ -4,6 +4,7 @@
 //! - `api` — усе, що бачить Dart. Змінив — `flutter_rust_bridge_codegen generate` з `app/`.
 //! - `client` — канал: читає потік, пише команди;
 //! - `chats` — чати з типів `kg_ipc` у типи Dart;
+//! - `guard` — екран безпеки: паролі й пристрої, так само;
 //! - `pictures` — картинки: зі шматків у пікселі, окремим потоком;
 //! - `designs` — перевірка дизайну і його зображення пікселями;
 //! - `films` — відео: годинник і кадри;
@@ -38,6 +39,8 @@ mod films;
     clippy::undocumented_unsafe_blocks
 )]
 mod frb_generated;
+#[cfg(target_os = "linux")]
+mod guard;
 #[cfg(target_os = "linux")]
 mod moving;
 #[cfg(target_os = "linux")]
