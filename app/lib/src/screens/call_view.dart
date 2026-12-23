@@ -76,15 +76,21 @@ class CallView extends StatelessWidget {
           Positioned.fill(child: FittedBox(child: _frame(theirs)))
         else
           Positioned.fill(
-            // Попередження — під текстом, а не поверх нього: там звіряють емодзі.
-            child: Column(
-              children: <Widget>[
-                Expanded(
-                  child: _Person(calls: calls, call: call),
-                ),
-                if (trouble != null)
-                  Flexible(child: SingleChildScrollView(child: trouble)),
-              ],
+            // Попередження — під текстом, а не поверх нього: там звіряють емодзі. Бере воно лише
+            // стільки, скільки треба: порівну поділене вікно обрізало б емодзі навпіл.
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints box) => Column(
+                children: <Widget>[
+                  Expanded(
+                    child: _Person(calls: calls, call: call),
+                  ),
+                  if (trouble != null)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
+                      child: SingleChildScrollView(child: trouble),
+                    ),
+                ],
+              ),
             ),
           ),
         // Поверх відео — рядком, інакше імені не було б видно зовсім.

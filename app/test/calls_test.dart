@@ -472,6 +472,11 @@ void main() {
         tester.getRect(find.textContaining(_l10n.callCameraBroken)).top,
       ),
     );
+    // Емодзі, за якими звіряють ключ, мусить бути видно цілими, без гортання.
+    expect(
+      tester.getRect(find.textContaining(call.emoji.first)).bottom,
+      lessThanOrEqualTo(tester.getRect(text).bottom),
+    );
   });
 
   testWidgets('a call fits a small window with a large font', (
