@@ -6,7 +6,7 @@ use kg_ipc::{Device, DeviceRefusal, GuardAsk, GuardDone, GuardNews, GuardRefusal
 use kg_vault::{ERASE_AFTER_MAX, ERASE_AFTER_MIN, Event, Halt};
 
 use super::{Daemon, Screen, Stage, after};
-use crate::guard::{Deed, Failed};
+use crate::guard::{Deed, Failed, limit};
 use crate::keeper::Task;
 use crate::net::{Act, DeviceAsk};
 use crate::process::Fatal;
@@ -22,6 +22,10 @@ pub(super) struct Safety {
     /// Межа невдалих спроб, якої сховище ще не взяло, і та, що діє.
     wanted: Option<Option<u32>>,
     pub(super) erase_after: Option<u32>,
+    /// Послаблена межа, яку сховище записує разом із перевіркою пароля.
+    weaker: Option<u32>,
+    /// Що сказати свіжому вікну: пароль лишився в попередньому (`AUDIT.md` S164).
+    outcome: Option<GuardNews>,
     /// Чи час нагадати про хмарний пароль.
     pub(super) reminds: bool,
 }
@@ -54,6 +58,8 @@ impl Safety {
             busy: false,
             wanted: None,
             erase_after: None,
+            weaker: None,
+            outcome: None,
             reminds: false,
         }
     }
@@ -63,6 +69,7 @@ impl Safety {
         self.halt.set(true);
         self.deed = None;
         self.busy = false;
+        self.outcome = None;
         self.wanted.take().map(Task::SetEraseAfter)
     }
 
@@ -85,6 +92,13 @@ impl Daemon {
         if self.screen != Screen::Session || self.in_force.is_none() {
             return Ok(());
         }
+        if let GuardAsk::EraseAfter { times, .. } = ask {
+            let after = limit(times);
+            if after.is_some_and(|n| !(ERASE_AFTER_MIN..=ERASE_AFTER_MAX).contains(&n)) {
+                return self.ui_lost();
+            }
+            self.safety.weaker = after;
+        }
         if let Some(deed) = Deed::new(&ask, &self.arena) {
             return match deed {
                 Ok(_) if matches!(ask, GuardAsk::Reserve { .. }) && self.has_reserve() => {
@@ -100,14 +114,15 @@ impl Daemon {
             };
         }
         match ask {
-            GuardAsk::EraseAfter(times) => {
-                let after = Some(u32::from(times)).filter(|n| *n != 0);
-                if after.is_some_and(|n| !(ERASE_AFTER_MIN..=ERASE_AFTER_MAX).contains(&n)) {
-                    return self.ui_lost();
-                }
-                self.safety.wanted = Some(after);
+            // Послабити її так не вийде: сховище лишить ту, що діє, і відповідь скаже про це.
+            GuardAsk::EraseAfter { times, .. } => {
+                self.safety.wanted = Some(limit(times));
                 self.save_wanted()
             }
+            GuardAsk::Left => self.renew_ui(Some(GuardNews::Refused {
+                why: GuardRefusal::Closed,
+                wait_ms: 0,
+            })),
             GuardAsk::Switch(slot) => self.switch(slot),
             GuardAsk::AddAccount => self.add_account(),
             GuardAsk::Arrived => {
@@ -163,7 +178,10 @@ impl Daemon {
                 if self.in_force.is_none() {
                     return Ok(());
                 }
-                self.tell(&ToUi::Guard(GuardNews::Done { what, old_left }))?;
+                if what == GuardDone::LimitChanged {
+                    self.safety.erase_after = self.safety.weaker;
+                }
+                self.renew_ui(Some(GuardNews::Done { what, old_left }))?;
                 return if what == GuardDone::ReserveReady {
                     self.enter(true, None)
                 } else {
@@ -232,6 +250,33 @@ impl Daemon {
     /// Новому екрану — межу невдалих спроб.
     pub(super) fn greet_safety(&mut self) -> Result<(), Fatal> {
         self.tell(&ToUi::Guard(shown(self.safety.erase_after)))
+    }
+
+    /// Свіжий процес на місці того, в якому набирали пароль. Рядків у купі Dart не стерти, а
+    /// профіль відкрито годинами: пароль дістався б тому, хто за цей час зламає UI чи вилучить
+    /// диск зі сторінкою, що пішла у swap (`AUDIT.md` S164).
+    pub(super) fn renew_ui(&mut self, outcome: Option<GuardNews>) -> Result<(), Fatal> {
+        self.safety.outcome = outcome;
+        self.end_dialog();
+        if self.me.saved {
+            self.close_view();
+        }
+        self.show(Screen::Session)
+    }
+
+    /// Каже вікну на екрані, а якщо його саме замінюють — свіжому, щойно те озветься.
+    pub(super) fn tell_soon(&mut self, news: GuardNews) -> Result<(), Fatal> {
+        if self.ui.as_ref().is_some_and(|ui| ui.greeted) {
+            return self.tell(&ToUi::Guard(news));
+        }
+        self.safety.outcome.get_or_insert(news);
+        Ok(())
+    }
+
+    /// Чим скінчилось те, заради чого вікно замінили.
+    pub(super) fn greet_outcome(&mut self) -> Result<(), Fatal> {
+        let outcome = self.safety.outcome.take();
+        outcome.map_or(Ok(()), |news| self.tell_all(&ToUi::Guard(news)))
     }
 
     /// Екрану — що вже відомо про акаунт на ньому.

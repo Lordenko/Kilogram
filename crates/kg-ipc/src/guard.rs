@@ -26,13 +26,10 @@ const CREATE_HIDDEN: u16 = 0x73;
 const RESERVE: u16 = 0x74;
 const SWITCH: u16 = 0x75;
 const ERASE_AFTER: u16 = 0x76;
-const DEVICES: u16 = 0x77;
 const END_DEVICE: u16 = 0x78;
-const END_OTHERS: u16 = 0x79;
 const CONFIRM_DEVICE: u16 = 0x7a;
-const REMIND_LATER: u16 = 0x7b;
-const ADD_ACCOUNT: u16 = 0x7c;
-const ARRIVED: u16 = 0x7d;
+/// Прохання без подробиць: яке саме — один байт.
+const PLAIN: u16 = 0x7b;
 
 const DONE: u16 = 0x170;
 const REFUSED: u16 = 0x171;
@@ -93,9 +90,14 @@ pub enum GuardAsk<'a> {
     /// новий. Доти прохання про акаунт ядро не бере: UI міг послати їх, ще не знаючи, що на екрані
     /// вже інший.
     Arrived,
-    /// Після скількох невдалих спроб стирати все; 0 — не стирати. Відповідь —
-    /// [`GuardNews::ErasesAfter`].
-    EraseAfter(u8),
+    /// Після скількох невдалих спроб стирати все; 0 — не стирати.
+    EraseAfter {
+        /// Скількох.
+        times: u8,
+        /// Поточний — щоб послабити межу; тоді відповідь — як на решту дій із паролем. Порожній —
+        /// щоб посилити; відповідь — [`GuardNews::ErasesAfter`].
+        current: &'a str,
+    },
     /// Показати пристрої акаунта. Відповідь — [`GuardNews::Devices`].
     Devices,
     /// Завершити сесію пристрою.
@@ -106,7 +108,19 @@ pub enum GuardAsk<'a> {
     ConfirmDevice(i64),
     /// Про хмарний пароль нагадати пізніше.
     RemindLater,
+    /// Форму, у якій набирали пароль, закрито. Відповідь — свіжий процес UI і
+    /// [`GuardRefusal::Closed`] у ньому: рядків у купі Dart не стерти (`AUDIT.md` S164).
+    Left,
 }
+
+const PLAINS: [GuardAsk<'static>; 6] = [
+    GuardAsk::Devices,
+    GuardAsk::EndOthers,
+    GuardAsk::RemindLater,
+    GuardAsk::AddAccount,
+    GuardAsk::Arrived,
+    GuardAsk::Left,
+];
 
 /// Що зроблено.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,14 +135,17 @@ pub enum GuardDone {
     HiddenCreated,
     /// Резервний профіль є: далі — вхід у його акаунт.
     ReserveReady,
+    /// Межу невдалих спроб послаблено.
+    LimitChanged,
 }
 
-const DEEDS: [GuardDone; 5] = [
+const DEEDS: [GuardDone; 6] = [
     GuardDone::PasswordChanged,
     GuardDone::DuressAdded,
     GuardDone::DuressRemoved,
     GuardDone::HiddenCreated,
     GuardDone::ReserveReady,
+    GuardDone::LimitChanged,
 ];
 
 /// Чому дії з паролем не зроблено. Нічого не змінилось.
@@ -154,9 +171,11 @@ pub enum GuardRefusal {
     NoSpace,
     /// Інше.
     Failed,
+    /// Людина передумала.
+    Closed,
 }
 
-const REFUSALS: [GuardRefusal; 10] = [
+const REFUSALS: [GuardRefusal; 11] = [
     GuardRefusal::WrongPassword,
     GuardRefusal::TooEarly,
     GuardRefusal::TooShort,
@@ -167,6 +186,7 @@ const REFUSALS: [GuardRefusal; 10] = [
     GuardRefusal::DuressFirst,
     GuardRefusal::NoSpace,
     GuardRefusal::Failed,
+    GuardRefusal::Closed,
 ];
 
 /// Хто входить зараз.
@@ -271,7 +291,7 @@ const DEVICE_REFUSALS: [DeviceRefusal; 4] = [
 /// Що ядро каже про безпеку. Лише екрану відкритого профілю.
 #[derive(Clone, PartialEq, Eq)]
 pub enum GuardNews {
-    /// Зроблено.
+    /// Зроблено. Каже це вже свіжому процесу UI, а не тому, в якому набирали пароль.
     Done {
         /// Що саме.
         what: GuardDone,
@@ -327,14 +347,15 @@ impl<'a> GuardAsk<'a> {
             Self::CreateHidden { .. } => CREATE_HIDDEN,
             Self::Reserve { .. } => RESERVE,
             Self::Switch(_) => SWITCH,
-            Self::AddAccount => ADD_ACCOUNT,
-            Self::Arrived => ARRIVED,
-            Self::EraseAfter(_) => ERASE_AFTER,
-            Self::Devices => DEVICES,
+            Self::EraseAfter { .. } => ERASE_AFTER,
             Self::EndDevice(_) => END_DEVICE,
-            Self::EndOthers => END_OTHERS,
             Self::ConfirmDevice(_) => CONFIRM_DEVICE,
-            Self::RemindLater => REMIND_LATER,
+            Self::Devices
+            | Self::EndOthers
+            | Self::RemindLater
+            | Self::AddAccount
+            | Self::Arrived
+            | Self::Left => PLAIN,
         }
     }
 
@@ -342,9 +363,9 @@ impl<'a> GuardAsk<'a> {
         match kind {
             CHANGE_PASSWORD | ADD_DURESS | CREATE_HIDDEN => Some(TWO_PASSWORDS_MAX),
             REMOVE_DURESS | RESERVE => Some(PASSWORD_MAX),
-            ERASE_AFTER | SWITCH => Some(1),
+            ERASE_AFTER => Some(1 + PASSWORD_MAX),
+            PLAIN | SWITCH => Some(1),
             END_DEVICE | CONFIRM_DEVICE => Some(8),
-            ADD_ACCOUNT | ARRIVED | DEVICES | END_OTHERS | REMIND_LATER => Some(0),
             _ => None,
         }
     }
@@ -352,7 +373,7 @@ impl<'a> GuardAsk<'a> {
     pub(crate) const fn is_secret(kind: u16) -> bool {
         matches!(
             kind,
-            CHANGE_PASSWORD | ADD_DURESS | REMOVE_DURESS | CREATE_HIDDEN | RESERVE
+            CHANGE_PASSWORD | ADD_DURESS | REMOVE_DURESS | CREATE_HIDDEN | RESERVE | ERASE_AFTER
         )
     }
 
@@ -379,14 +400,13 @@ impl<'a> GuardAsk<'a> {
             }
             RESERVE => Self::Reserve { current: r.text()? },
             SWITCH => Self::Switch(r.u8()?),
-            ADD_ACCOUNT => Self::AddAccount,
-            ARRIVED => Self::Arrived,
-            ERASE_AFTER => Self::EraseAfter(r.u8()?),
-            DEVICES => Self::Devices,
+            ERASE_AFTER => Self::EraseAfter {
+                times: r.u8()?,
+                current: r.text()?,
+            },
             END_DEVICE => Self::EndDevice(r.i64()?),
-            END_OTHERS => Self::EndOthers,
             CONFIRM_DEVICE => Self::ConfirmDevice(r.i64()?),
-            REMIND_LATER => Self::RemindLater,
+            PLAIN => by_code(&PLAINS, r.u8()?)?,
             _ => return Err(WireError::Kind),
         })
     }
@@ -408,19 +428,27 @@ impl<'a> GuardAsk<'a> {
                 two(&mut head, current, new)?
             }
             Self::RemoveDuress { current } | Self::Reserve { current } => [current, ""],
-            Self::EraseAfter(byte) | Self::Switch(byte) => {
-                head.push(byte);
+            Self::EraseAfter { times, current } => {
+                head.push(times);
+                [current, ""]
+            }
+            Self::Switch(slot) => {
+                head.push(slot);
                 ["", ""]
             }
             Self::EndDevice(id) | Self::ConfirmDevice(id) => {
                 head.extend(id.to_le_bytes());
                 ["", ""]
             }
-            Self::AddAccount
-            | Self::Arrived
-            | Self::Devices
+            Self::Devices
             | Self::EndOthers
-            | Self::RemindLater => ["", ""],
+            | Self::RemindLater
+            | Self::AddAccount
+            | Self::Arrived
+            | Self::Left => {
+                head.push(code(&PLAINS, &self)?);
+                ["", ""]
+            }
         };
         Ok((head, texts))
     }
@@ -656,15 +684,13 @@ pub(crate) mod samples {
             GuardAsk::CreateHidden { current, new },
             GuardAsk::Reserve { current },
             GuardAsk::Switch(3),
-            GuardAsk::AddAccount,
-            GuardAsk::Arrived,
-            GuardAsk::EraseAfter(10),
-            GuardAsk::Devices,
+            GuardAsk::EraseAfter { times: 10, current },
             GuardAsk::EndDevice(-5),
-            GuardAsk::EndOthers,
             GuardAsk::ConfirmDevice(7),
-            GuardAsk::RemindLater,
         ]
+        .into_iter()
+        .chain(PLAINS)
+        .collect()
     }
 
     /// Найдовший: `limit` мусить його пропустити.

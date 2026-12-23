@@ -79,14 +79,23 @@ class SessionView extends StatefulWidget {
 
 class _SessionViewState extends State<SessionView> {
   late final UserActivity _activity;
-  bool _security = false;
+  late bool _security = _answered;
   bool _account = false;
+
+  /// Дію з паролем зроблено: вікно після неї вже інше, а відповіді чекають на екрані безпеки. Про
+  /// резервний акаунт каже сам вхід у нього.
+  bool get _answered => switch (widget.safety.answer) {
+    null => false,
+    GuardSucceeded(:final GuardDeed deed) => deed != GuardDeed.reserveReady,
+    GuardRefused() => true,
+  };
 
   @override
   void initState() {
     super.initState();
     _activity = UserActivity(widget.onActive);
     widget.accounts.addListener(_onAccounts);
+    widget.safety.addListener(_onSafety);
     // Кадр, лише зібраний, ще не видно: процес міг би впасти в драйвері, нічого не показавши.
     // Тому чекаємо звіту про кадр, а він приходить уже після малювання (AUDIT.md S49).
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -120,6 +129,12 @@ class _SessionViewState extends State<SessionView> {
     }
   }
 
+  void _onSafety() {
+    if (_answered && !_security) {
+      setState(() => _security = true);
+    }
+  }
+
   void _stopWaiting() {
     if (_frame != null) {
       _frame = null;
@@ -140,6 +155,7 @@ class _SessionViewState extends State<SessionView> {
   void dispose() {
     _stopWaiting();
     widget.accounts.removeListener(_onAccounts);
+    widget.safety.removeListener(_onSafety);
     _activity.dispose();
     super.dispose();
   }

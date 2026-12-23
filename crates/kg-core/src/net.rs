@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use grammers_crypto::AuthKey;
 use kg_calls::machine::Do as CallDo;
@@ -140,6 +140,10 @@ pub(crate) enum Order {
     /// Профіль відкрито: ось усі його акаунти. Того, хто лишався на зв'язку, але до цього профілю
     /// не належить, потік забуває.
     Open(Vec<Opening>),
+    /// Профіль відкривають: у тих, хто лишився на зв'язку, місця тепер такі. Окремо від
+    /// [`Self::Open`]: профіль, який заблокували ще під час відкриття, акаунтів не отримає, а листи
+    /// до них лягатимуть уже в щілини нових місць (`AUDIT.md` S168).
+    Reseat(Vec<(Seat, (Dc, i64))>),
     /// Увійти в акаунт на цьому місці.
     LogIn {
         seat: Seat,
@@ -283,6 +287,7 @@ impl Net {
                     context,
                     orders: inbox,
                     guests: BTreeMap::new(),
+                    leaving: Vec::new(),
                     tasks: JoinSet::new(),
                 };
                 LocalSet::new().block_on(&runtime, Box::pin(worker.run()));
@@ -317,6 +322,11 @@ impl Net {
         });
         let accounts = accounts.collect();
         self.order(Order::Open(accounts));
+    }
+
+    /// Нові місця тих, хто лишився на зв'язку: чий акаунт — датацентр і номер користувача.
+    pub(crate) fn reseat(&self, seats: Vec<(Seat, (Dc, i64))>) {
+        self.order(Order::Reseat(seats));
     }
 
     /// Увійти в акаунт на цьому місці; `why` — чому доводиться знову.
@@ -482,6 +492,9 @@ struct Worker {
     orders: mpsc::UnboundedReceiver<Order>,
     board: Board,
     guests: BTreeMap<Seat, Place>,
+    /// Кого тут уже немає, але хто ще міг не забути ключів, і коли його відпустили: блокування
+    /// мусить дочекатись і їх (`AUDIT.md` S167).
+    leaving: Vec<(oneshot::Receiver<Left>, Instant)>,
     /// Задачі акаунтів, зокрема тих, що прощаються з сервером, хоч тут їх уже й немає.
     tasks: JoinSet<()>,
 }
@@ -527,9 +540,22 @@ impl Worker {
             }
             Order::Leave(seat) => {
                 if let Some(place) = self.guests.remove(&seat) {
-                    let (ack, _) = oneshot::channel();
+                    let (ack, left) = oneshot::channel();
                     let stays = false;
                     let _ = place.cues.send(Cue::Close { stays, ack });
+                    // Довше за прощання не живе жоден.
+                    self.leaving.retain(|(_, since)| since.elapsed() < FAREWELL);
+                    self.leaving.push((left, Instant::now()));
+                }
+            }
+            Order::Reseat(seats) => {
+                for (seat, who) in seats {
+                    let old = self.guests.iter().find(|(_, own)| own.who == Some(who));
+                    let old = old.map(|(old, _)| *old);
+                    if let Some(place) = old.and_then(|old| self.guests.remove(&old)) {
+                        let _ = place.cues.send(Cue::Reseat(seat));
+                        self.guests.insert(seat, place);
+                    }
                 }
             }
             Order::Hold => self.quiet(true).await,
@@ -603,8 +629,13 @@ impl Worker {
             let _ = place.cues.send(Cue::Close { stays, ack });
             (seat, place, left)
         });
+        let asked = asked.collect::<Vec<_>>();
         let mut parting = false;
-        for (seat, mut place, left) in asked.collect::<Vec<_>>() {
+        for (left, since) in std::mem::take(&mut self.leaving) {
+            let left = left.await.unwrap_or_default();
+            parting |= left.parts && since.elapsed() < FAREWELL;
+        }
+        for (seat, mut place, left) in asked {
             // Задачі вже немає — нема чого й забувати.
             let Left { who, parts } = left.await.unwrap_or_default();
             parting |= parts;

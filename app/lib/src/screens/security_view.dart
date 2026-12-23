@@ -50,7 +50,7 @@ class SecurityView extends StatefulWidget {
   State<SecurityView> createState() => _SecurityViewState();
 }
 
-enum _Page { password, reserve, duress, hidden, devices }
+enum _Page { password, reserve, duress, hidden, devices, limit }
 
 class _SecurityViewState extends State<SecurityView> {
   static const List<int> _idleMinutes = <int>[1, 5, 15, 30, 60];
@@ -75,39 +75,81 @@ class _SecurityViewState extends State<SecurityView> {
     }
   }
 
-  void _back() => setState(() => _page = null);
+  @override
+  void initState() {
+    super.initState();
+    // Повернулись із форми, нічого не зробивши: сказати про це нічого.
+    if (widget.safety.answer is GuardRefused) {
+      widget.safety.forgetAnswer();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.safety.forgetAnswer();
+    super.dispose();
+  }
+
+  void _back() => setState(() {
+    widget.safety.forgetAnswer();
+    _page = null;
+  });
+
+  /// Послаблена межа, на яку ядро спитає пароль.
+  int _weaker = 0;
 
   void _setEraseAfter(int times) {
-    setState(() => _confirmsAfter = times == 0 ? null : times);
-    if (times == 0) {
-      widget.safety.setEraseAfter(0);
-    }
+    final Safety safety = widget.safety;
+    setState(() {
+      if (safety.isWeaker(times)) {
+        _confirmsAfter = null;
+        _weaker = times;
+        _page = _Page.limit;
+      } else {
+        // Та, що й діє, нічого не міняє: питати згоди немає на що.
+        _confirmsAfter = times == safety.shownEraseAfter ? null : times;
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.safety,
-    builder: (BuildContext context, Widget? child) => switch (_page) {
-      null => _menu(context),
-      _Page.password => ChangePasswordPage(
-        safety: widget.safety,
-        minChars: widget.minPasswordChars,
-        onBack: _back,
-      ),
-      _Page.reserve => ReservePage(safety: widget.safety, onBack: _back),
-      _Page.duress => DuressPage(
-        safety: widget.safety,
-        minChars: widget.minPasswordChars,
-        onBack: _back,
-      ),
-      _Page.hidden => HiddenPage(
-        safety: widget.safety,
-        minChars: widget.minPasswordChars,
-        onBack: _back,
-      ),
-      _Page.devices => DevicesView(safety: widget.safety, onBack: _back),
-    },
+    builder: (BuildContext context, Widget? child) =>
+        switch (widget.safety.answer) {
+          final GuardSucceeded answer => GuardDonePage(
+            answer: answer,
+            onBack: _back,
+          ),
+          _ => _screen(context),
+        },
   );
+
+  Widget _screen(BuildContext context) => switch (_page) {
+    null => _menu(context),
+    _Page.password => ChangePasswordPage(
+      safety: widget.safety,
+      minChars: widget.minPasswordChars,
+      onBack: _back,
+    ),
+    _Page.reserve => ReservePage(safety: widget.safety, onBack: _back),
+    _Page.duress => DuressPage(
+      safety: widget.safety,
+      minChars: widget.minPasswordChars,
+      onBack: _back,
+    ),
+    _Page.hidden => HiddenPage(
+      safety: widget.safety,
+      minChars: widget.minPasswordChars,
+      onBack: _back,
+    ),
+    _Page.devices => DevicesView(safety: widget.safety, onBack: _back),
+    _Page.limit => WeakerLimitPage(
+      safety: widget.safety,
+      times: _weaker,
+      onBack: _back,
+    ),
+  };
 
   /// Рядки однакові в кожному профілі: що з цього вже є, екран не каже (інваріант 6).
   List<Widget> _pages(AppLocalizations l10n) => <Widget>[

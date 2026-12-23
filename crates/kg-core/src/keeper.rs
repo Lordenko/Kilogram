@@ -609,7 +609,7 @@ impl Worker {
             }),
             Task::SetEraseAfter(after) => {
                 if let Some(profile) = &self.profile {
-                    let _ = self.vault.set_erase_after(profile, after);
+                    let _ = self.vault.set_erase_after(profile, after, None);
                 }
                 Report::ErasesAfter(self.vault.erase_after())
             }

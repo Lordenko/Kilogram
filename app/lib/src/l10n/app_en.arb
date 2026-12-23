@@ -833,6 +833,15 @@
     "description": "An option of eraseAfterLabel: never, or the number of attempts.",
     "placeholders": {"count": {"type": "int"}}
   },
+  "eraseAfterWeaker": "Loosen the attempt limit",
+  "@eraseAfterWeaker": {"description": "Title of the form and its confirm button: raising the number of attempts or choosing Never weakens protection."},
+  "eraseAfterWeakerIntro": "{count, plural, =0{Data will no longer be erased after failed attempts. It will be possible to keep guessing the password without limit, only with pauses.} one{Data will be erased only after {count} wrong password in a row.} other{Data will be erased only after {count} wrong passwords in a row.}}",
+  "@eraseAfterWeakerIntro": {
+    "description": "Security warning on the form that asks for the current password before weakening the attempt limit; 0 means never.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "eraseAfterWeakerDone": "The attempt limit has been loosened.",
+  "@eraseAfterWeakerDone": {"description": "Confirmation shown after the attempt limit was weakened."},
   "eraseAfterHint": "Every wrong password counts, on the lock screen and in these settings. The number is stored on the disk unencrypted.",
   "@eraseAfterHint": {"description": "Under the choice eraseAfterLabel."},
   "eraseAfterConfirm": "{count, plural, one{After {count} wrong password in a row everything will be erased, including the reserve account and hidden profiles. This can't be undone, and anyone who gets to this device will be able to do it.} other{After {count} wrong passwords in a row everything will be erased, including the reserve account and hidden profiles. This can't be undone, and anyone who gets to this device will be able to do it.}}",

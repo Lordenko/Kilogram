@@ -491,6 +491,11 @@ impl Online {
                 return Err(error);
             }
         }
+        if sync.take_new_login()
+            && let Some(devices) = &mut self.devices
+        {
+            devices.renew();
+        }
         // Поки нас не було, могли подзвонити; хто дзвонив давно, той уже поклав слухавку.
         let now = server_now(self.offset);
         let mut rings = sync.take_rings();
@@ -780,6 +785,9 @@ impl Online {
         }
         if let Some(letters) = &mut self.letters {
             letters.reconnected();
+        }
+        if let Some(devices) = &mut self.devices {
+            devices.renew();
         }
         self.unproven = false;
         self.failures = 0;

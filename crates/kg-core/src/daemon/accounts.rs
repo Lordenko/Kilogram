@@ -5,6 +5,8 @@
 //! іде через [`Daemon::at`]: він підставляє потрібний на місце [`Daemon::me`], а [`Daemon::tell`]
 //! мовчить, доки той не на екрані. Забути про це в новому повідомленні не можна.
 
+use std::time::Instant;
+
 use kg_ipc::{
     ACCOUNTS_MAX, AccountEvent, AccountRow, Accounts, Entering, GuardNews, Link, LoginRefusal, ToUi,
 };
@@ -95,7 +97,7 @@ impl Daemon {
     }
 
     /// Коли прокинутись заради файлів.
-    pub(super) fn files_deadline(&self) -> Option<std::time::Instant> {
+    pub(super) fn files_deadline(&self) -> Option<Instant> {
         let busy = self.tenants().filter(|tenant| tenant.desk.epoch.is_some());
         busy.filter_map(|tenant| tenant.files.deadline()).min()
     }
@@ -171,11 +173,18 @@ impl Daemon {
                 Ok(())
             })?;
         }
+        self.active = (active, active);
         let first = self.own().map(|tenant| tenant.seat).min();
         match active.or(first) {
             Some(seat) => self.turn_to(seat),
             None => self.enter(false, None),
         }
+    }
+
+    /// З кого починати наступного разу, якщо це вже не той, з кого почали цього.
+    pub(super) fn take_active(&mut self) -> Option<Task> {
+        let (now, stored) = std::mem::take(&mut self.active);
+        now.filter(|_| now != stored).map(Task::Active)
     }
 
     /// Профіль закривають: ні чатів, ні файлів, ні входу. Мережа забуває своє сама.
@@ -211,7 +220,9 @@ impl Daemon {
         self.turn_to(seat)
     }
 
-    /// Показує інший акаунт. Викликати лише поза [`Self::at`] або останнім у ньому.
+    /// Показує інший акаунт. Викликати лише поза [`Self::at`] або останнім у ньому. У сховище про
+    /// це не пише: перемикань може бути скільки завгодно, а закриття бази чекало б за всіма
+    /// (`AUDIT.md` S166).
     fn turn_to(&mut self, seat: Seat) -> Result<(), Fatal> {
         if seat != self.shown {
             if self.serve(self.shown) {
@@ -222,9 +233,12 @@ impl Daemon {
             }
             self.shown = seat;
             self.serve(seat);
-            if self.me.saved && !self.me.reserve {
-                self.keeper.send(Task::Active(seat))?;
-            }
+        }
+        self.note_active();
+        // Пароль від хмари лишився в цьому вікні: далі — свіже (`AUDIT.md` S164). Екран входу
+        // лишається: на ньому — чому доводиться входити знову.
+        if self.me.saved && std::mem::take(&mut self.typed_secret) {
+            return self.renew_ui(None);
         }
         if self.ui.as_ref().is_some_and(|ui| ui.greeted) {
             self.arriving = self.arriving.saturating_add(1);
@@ -233,17 +247,31 @@ impl Daemon {
         self.greet_account()
     }
 
+    /// Свій акаунт на екрані: з нього й починати наступного разу.
+    fn note_active(&mut self) {
+        if self.me.saved && !self.me.reserve {
+            self.active.0 = Some(self.me.seat);
+        }
+    }
+
     /// Те, що було на екрані, туди більше не йде. Вхід, якого не скінчили, кидаємо.
     fn hide(&mut self) {
         self.end_dialog();
         if !self.me.saved {
             self.leave();
-            return;
+        } else {
+            self.close_view();
         }
+    }
+
+    /// Вікна, яке показувало цей акаунт, більше немає.
+    pub(super) fn close_view(&mut self) {
         self.absent();
         let desk = &mut self.me.desk;
         (desk.window, desk.stale, desk.typing) = (None, false, None);
         // Поза межею `ask`: прохань там уже може бути повно, а вікно чату мусить закритись.
+        let view = |old: &Ask| matches!(old, Ask::Open { .. } | Ask::Close | Ask::Page { .. });
+        desk.asks.retain(|old| !view(old));
         desk.asks.push_back(Ask::Close);
         self.me.files.leave();
     }
@@ -267,9 +295,18 @@ impl Daemon {
 
     /// UI просить інший акаунт. Відповідь — завжди: до неї він не показує нічого про чати.
     pub(super) fn switch(&mut self, slot: u8) -> Result<(), Fatal> {
+        if !self.may_turn() {
+            return self.turn_to(self.shown);
+        }
         let there = self.tenants().find(|tenant| tenant.slot == slot);
         let seat = there.map_or(self.shown, |tenant| tenant.seat);
         self.turn_to(seat)
+    }
+
+    /// Кожна зміна — це нове вікно чатів, а новий вхід — ще й з'єднання з Telegram: зламаний UI
+    /// не мусить засипати цим ні чергу, ні сервер. Людина так швидко не натискає.
+    fn may_turn(&mut self) -> bool {
+        self.turns.allows(Instant::now())
     }
 
     pub(super) fn add_account(&mut self) -> Result<(), Fatal> {
@@ -279,6 +316,9 @@ impl Daemon {
         }
         if self.is_full() {
             return self.notice(AccountEvent::Full, String::new());
+        }
+        if !self.may_turn() {
+            return self.turn_to(self.shown);
         }
         self.enter(false, None)
     }
@@ -294,7 +334,7 @@ impl Daemon {
     }
 
     fn notice(&mut self, what: AccountEvent, name: String) -> Result<(), Fatal> {
-        self.tell(&ToUi::Guard(GuardNews::Notice { what, name }))
+        self.tell_soon(GuardNews::Notice { what, name })
     }
 
     /// Мережа впустила нас: записати.
@@ -319,10 +359,11 @@ impl Daemon {
                 self.me.stage = Stage::Account(name.clone());
                 self.net.carry(seat, Vec::new());
                 self.follow(*follow);
-                if !self.me.reserve {
-                    self.keeper.send(Task::Active(seat))?;
-                }
+                self.note_active();
                 self.stale = true;
+                if self.me.seat == self.shown && std::mem::take(&mut self.typed_secret) {
+                    return self.renew_ui(None);
+                }
                 self.tell(&ToUi::Account(name))?;
                 self.tell_reserve()
             }

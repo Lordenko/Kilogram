@@ -439,9 +439,12 @@ impl World {
                 self.later.push(update);
             }
             "too-long" => self.too_long = true,
-            // Хтось увійшов в акаунт з іншого пристрою.
+            // Хтось увійшов в акаунт з іншого пристрою; `quiet` — оновлення про це загубилось.
             "intrude" => {
                 self.devices.push((chat, true));
+                if rest == "quiet" {
+                    return Some(());
+                }
                 let update = types::UpdateNewAuthorization {
                     unconfirmed: true,
                     hash: chat,

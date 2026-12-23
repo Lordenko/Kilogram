@@ -1,7 +1,8 @@
 //! Кілька акаунтів: двоє на зв'язку одночасно, резервний, у який увійшли з основного профілю, і
 //! пароль-примус, що його відкриває.
 
-use super::chats::{PERSON, Server, next_message, open_chat, type_in};
+use super::chats::{PERSON, Server, next_message, open_chat, type_in, type_number};
+use super::guard::deed;
 use super::*;
 
 const HIDDEN: &str = "KG-HIDDEN-0d77 пароль";
@@ -25,9 +26,11 @@ pub fn run(base: &Path) {
     done("nobody is added twice, and a login can be left");
     session = locked(&mut server, &core, session);
     done("both stay online behind the lock");
+    session = flooded(&core, session);
+    done("a flood of switches does not hold the lock back");
     session = hidden(&core, session);
     done("a hidden profile knows nothing of them, nor they of it");
-    session = reserve(&mut server, session);
+    session = reserve(&mut server, &core, session);
     done("the reserve account is logged in from the main profile");
     session = lost(&mut server, session);
     done("an account ended elsewhere leaves without the others");
@@ -140,6 +143,27 @@ fn locked(server: &mut Server, core: &Core, mut session: Stub) -> Stub {
     session
 }
 
+/// Зламаний UI перемикає акаунти без упину: закриття бази не мусить чекати за кожним
+/// (`AUDIT.md` S166).
+fn flooded(core: &Core, mut session: Stub) -> Stub {
+    // Відповіді читаємо: інакше спинився б сам UI, а не черга.
+    let mut answers = session.to.try_clone().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut answers, &mut std::io::sink()));
+    for _ in 0..5_000 {
+        session.say("switch 1");
+        session.say("switch 2");
+    }
+    let asked = Instant::now();
+    let screen = lock(core, session);
+    let took = asked.elapsed();
+    println!("the lock took {took:.1?}");
+    assert!(took < Duration::from_secs(5), "the lock waited {took:?}");
+    let mut session = unlock(core, screen, 0);
+    session.wait_for(&["account "], LIMIT);
+    switch(&mut session, 1, "Перевірка");
+    session
+}
+
 /// Останнє повідомлення відкритого чату — з цим текстом: щойно прийшло або вже є.
 fn wait_text(session: &mut Stub, text: &str) {
     session.say(&format!("open {PERSON} 0"));
@@ -151,9 +175,9 @@ fn wait_text(session: &mut Stub, text: &str) {
     }
 }
 
-fn hidden(core: &Core, mut session: Stub) -> Stub {
-    session.say(&format!("create-hidden {PASSWORD}/{HIDDEN}"));
-    session.wait_for(&["done HiddenCreated"], LIMIT);
+fn hidden(core: &Core, session: Stub) -> Stub {
+    let ask = format!("create-hidden {PASSWORD}/{HIDDEN}");
+    let session = deed(core, session, &ask, "done HiddenCreated false");
     let mut screen = lock_online(core, session);
     screen.say(&format!("unlock {HIDDEN}"));
     let mut session = core.ui();
@@ -169,18 +193,31 @@ fn hidden(core: &Core, mut session: Stub) -> Stub {
     session
 }
 
-fn reserve(server: &mut Server, mut session: Stub) -> Stub {
+/// Починає вхід у резервний акаунт; повертає й список акаунтів, з якого він видно.
+fn enter_reserve(core: &Core, mut session: Stub) -> (Stub, String) {
+    session.say(&format!("reserve {PASSWORD}"));
+    let mut fresh = core.ui();
+    session.assert_dead();
+    let all = list(&mut fresh, &["Reserve"]);
+    // Крок входу каже мережа, коли схоче: до відповіді ядра чи після неї.
+    let mut waits = vec!["done ReserveReady", "login phone"];
+    while !waits.is_empty() {
+        let line = fresh.wait_for(&waits, LIMIT);
+        waits.retain(|word| !line.starts_with(word));
+    }
+    (fresh, all)
+}
+
+fn reserve(server: &mut Server, core: &Core, mut session: Stub) -> Stub {
     session.say("reserve wrong password");
     session.wait_for(&["guard-refused WrongPassword"], LIMIT);
-    session.say(&format!("reserve {PASSWORD}"));
-    session.wait_for(&["done ReserveReady"], LIMIT);
-    let all = list(&mut session, &["Reserve"]);
+    let (mut session, all) = enter_reserve(core, session);
     assert!(all.starts_with("accounts 3 Reserve false: "), "{all}");
     // Того, хто вже є в основному, у резервний не пускає.
-    type_in(&mut session, 1);
+    type_number(&mut session, 1);
     session.wait_for(&["notice Same"], LIMIT);
-    session.say(&format!("reserve {PASSWORD}"));
-    type_in(&mut session, 2);
+    let (mut session, _) = enter_reserve(core, session);
+    type_number(&mut session, 2);
     session.wait_for(&["account Запасна"], LIMIT);
     session.wait_for(&["reserve Запасна"], LIMIT);
     session.say(&format!("reserve {PASSWORD}"));
@@ -222,9 +259,9 @@ fn lost(server: &mut Server, mut session: Stub) -> Stub {
     session
 }
 
-fn duress(server: &mut Server, core: &Core, mut session: Stub, base: &Path) {
-    session.say(&format!("add-duress {PASSWORD}/{DURESS}"));
-    session.wait_for(&["done DuressAdded"], LIMIT);
+fn duress(server: &mut Server, core: &Core, session: Stub, base: &Path) {
+    let ask = format!("add-duress {PASSWORD}/{DURESS}");
+    let session = deed(core, session, &ask, "done DuressAdded false");
     let mut screen = lock_online(core, session);
     server.said();
     screen.say(&format!("unlock {DURESS}"));

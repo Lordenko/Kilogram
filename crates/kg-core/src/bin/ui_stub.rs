@@ -114,7 +114,9 @@ fn serve(core: UnixStream) -> io::Result<()> {
             | "retry" | "read" | "typing" => chat_command(command, rest),
             "change-password" | "add-duress" | "remove-duress" | "create-hidden" | "reserve"
             | "switch" | "add-account" | "erase-after" | "devices" | "end-device"
-            | "end-others" | "it-was-me" | "remind-later" => ToCore::Guard(guard(command, rest)),
+            | "end-others" | "it-was-me" | "remind-later" | "left" => {
+                ToCore::Guard(guard(command, rest))
+            }
             "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick" | "send-file" => {
                 file_command(command, rest)
             }
@@ -338,7 +340,11 @@ fn guard<'a>(command: &str, rest: &'a str) -> GuardAsk<'a> {
         "reserve" => GuardAsk::Reserve { current },
         "switch" => GuardAsk::Switch(rest.parse().unwrap_or(0)),
         "add-account" => GuardAsk::AddAccount,
-        "erase-after" => GuardAsk::EraseAfter(rest.parse().unwrap_or(0)),
+        "erase-after" => GuardAsk::EraseAfter {
+            times: current.parse().unwrap_or(0),
+            current: new,
+        },
+        "left" => GuardAsk::Left,
         "devices" => GuardAsk::Devices,
         "end-device" => GuardAsk::EndDevice(id),
         "end-others" => GuardAsk::EndOthers,

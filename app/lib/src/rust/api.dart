@@ -270,9 +270,13 @@ void addAccount() => RustLib.instance.api.crateApiAddAccount();
 /// Відповідь на кожне `switched`: попереднього акаунта на екрані вже немає.
 void accountArrived() => RustLib.instance.api.crateApiAccountArrived();
 
-/// Після скількох невдалих спроб стирати все; 0 — ніколи. Відповідь — `erases_after`.
-void eraseAfter({required int times}) =>
-    RustLib.instance.api.crateApiEraseAfter(times: times);
+/// Після скількох невдалих спроб стирати все; 0 — ніколи. Відповідь — `erases_after`; послабити
+/// межу можна лише з поточним паролем, і тоді відповідь — `guard_done` чи `guard_refused`.
+bool eraseAfter({required int times, required String current}) =>
+    RustLib.instance.api.crateApiEraseAfter(times: times, current: current);
+
+/// Форму, у якій набирали пароль, закрито. Ядро замінить цей процес свіжим.
+void leavePassword() => RustLib.instance.api.crateApiLeavePassword();
 
 /// Показати пристрої. Відповідь на це й далі — `devices` чи `device_refused`.
 void showDevices() => RustLib.instance.api.crateApiShowDevices();
@@ -1483,6 +1487,9 @@ enum GuardDoneWhat {
 
   /// Місце для резервного акаунта є: далі — вхід у нього.
   reserveReady,
+
+  /// Межу невдалих спроб послаблено.
+  limitChanged,
 }
 
 /// Дії з паролем не зроблено, і нічого не змінилось.
@@ -1538,6 +1545,9 @@ enum GuardRefusedWhy {
 
   /// Інше.
   failed,
+
+  /// Людина передумала.
+  closed,
 }
 
 /// Те саме, що `kg_ipc::History`.

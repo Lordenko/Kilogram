@@ -556,17 +556,27 @@ impl<H: Host> Vault<H> {
         self.unread || self.throttle.lost()
     }
 
-    /// Вмикає чи вимикає стирання після `after` невдач. Лише з відкритого профілю.
+    /// Вмикає чи вимикає стирання після `after` невдач. Лише з відкритого профілю, а послабити
+    /// межу — лише з поточним паролем: інакше той, хто вихопив відкритий пристрій, спершу зняв би
+    /// її, а тоді підбирав пароль без ризику (`AUDIT.md` S165).
     ///
     /// # Errors
+    /// [`VaultError::WrongPassword`] і [`VaultError::Wait`] — як у решти дій із поточним паролем;
     /// [`VaultError::Size`] — число поза [`crate::ERASE_AFTER_MIN`]…[`crate::ERASE_AFTER_MAX`];
     /// [`VaultError::Host`] — не записано, діє попереднє.
     pub fn set_erase_after(
         &mut self,
-        _unlocked: &Unlocked<H::Device>,
+        unlocked: &Unlocked<H::Device>,
         after: Option<u32>,
+        current: Option<&Password>,
     ) -> Result<(), VaultError> {
         let previous = self.erase_after();
+        if let Some(current) = current {
+            let header = self.header()?;
+            self.reauthorize(&header, unlocked, current)?;
+        } else if weakens(previous, after) {
+            return Err(VaultError::WrongPassword { erase: false });
+        }
         if !self.throttle.set_erase_after(after) {
             return Err(VaultError::Size);
         }
@@ -790,6 +800,15 @@ impl<H: Host> Vault<H> {
             Err(e) if reserve_database_gone(&e) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+}
+
+/// Чи лишає нова межа більше спроб, ніж та, що діє.
+const fn weakens(now: Option<u32>, new: Option<u32>) -> bool {
+    match (now, new) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(now), Some(new)) => new > now,
     }
 }
 

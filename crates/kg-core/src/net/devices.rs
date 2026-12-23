@@ -41,6 +41,30 @@ enum Want {
     Me,
 }
 
+/// Запит без подробиць: пауза, про яку просить сервер, — у кожного своя.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Method {
+    List,
+    End,
+    EndOthers,
+    Confirm,
+    Password,
+    Me,
+}
+
+impl Want {
+    const fn method(self) -> Method {
+        match self {
+            Self::Ask(DeviceAsk::List) => Method::List,
+            Self::Ask(DeviceAsk::End(_)) => Method::End,
+            Self::Ask(DeviceAsk::EndOthers) => Method::EndOthers,
+            Self::Ask(DeviceAsk::Confirm(_)) => Method::Confirm,
+            Self::Password => Method::Password,
+            Self::Me => Method::Me,
+        }
+    }
+}
+
 struct Flight {
     want: Want,
     /// Далі не чекати.
@@ -52,8 +76,11 @@ pub(super) struct Devices {
     context: Context,
     waiting: VecDeque<Want>,
     flights: Vec<Flight>,
-    /// До якого часу сервер просив не питати.
-    after: Instant,
+    /// Чого й до якого часу сервер просив не питати. Не спільна пауза: «це не я» не мусить чекати
+    /// через відмову на запит, якого людина не робила (`AUDIT.md` C160).
+    pauses: Vec<(Method, Instant)>,
+    /// Останній список, який знає екран.
+    list: Option<Vec<Device>>,
 }
 
 impl Devices {
@@ -63,8 +90,15 @@ impl Devices {
             context: context.clone(),
             waiting: [Want::Ask(DeviceAsk::List), Want::Password, Want::Me].into(),
             flights: Vec::new(),
-            after: Instant::now(),
+            pauses: Vec::new(),
+            list: None,
         }
+    }
+
+    /// Поки зв'язку не було, міг увійти чужий, а оновлень про це сервер удруге не шле
+    /// (`AUDIT.md` S169).
+    pub(super) fn renew(&mut self) {
+        self.want(Want::Ask(DeviceAsk::List));
     }
 
     /// `online` — чи є зв'язок: чекати на нього з «завершити сесію» людина не мусить.
@@ -72,7 +106,16 @@ impl Devices {
         if !online && ask != DeviceAsk::List {
             return self.refuse(DeviceRefusal::Offline, Duration::ZERO);
         }
-        self.want(Want::Ask(ask));
+        let want = Want::Ask(ask);
+        if let Some(until) = self.paused(want) {
+            let wait = until.saturating_duration_since(Instant::now());
+            self.refuse(DeviceRefusal::TooMany, wait);
+            // Список спитаємо й самі, а дію людина повторить, якщо ще захоче.
+            if ask != DeviceAsk::List {
+                return;
+            }
+        }
+        self.want(want);
         if ask == DeviceAsk::List {
             // Пароль могли поставити з іншого пристрою.
             self.want(Want::Password);
@@ -90,10 +133,11 @@ impl Devices {
     pub(super) fn post(&mut self, link: &mut Link) {
         self.land();
         let now = Instant::now();
-        if now < self.after {
-            return;
-        }
-        while let Some(want) = self.waiting.pop_front() {
+        for want in std::mem::take(&mut self.waiting) {
+            if self.paused(want).is_some() {
+                self.waiting.push_back(want);
+                continue;
+            }
             match (link.post(request(want)), now.checked_add(ANSWER)) {
                 (Ok(answer), Some(by)) => self.flights.push(Flight { want, by, answer }),
                 // Головний потік чекає на відповідь: без неї він не взяв би наступного прохання.
@@ -104,14 +148,21 @@ impl Devices {
 
     /// Коли прокинутись самому: минула пауза, про яку просив сервер, або строк відповіді.
     pub(super) fn deadline(&self) -> Option<Instant> {
-        let waiting = (!self.waiting.is_empty()).then_some(self.after);
+        let waiting = self.waiting.iter();
+        let waiting = waiting.map(|want| self.paused(*want).unwrap_or_else(Instant::now));
         self.flights.iter().map(|f| f.by).chain(waiting).min()
+    }
+
+    /// До якого часу цього запиту не робити.
+    fn paused(&self, want: Want) -> Option<Instant> {
+        let mut own = self.pauses.iter().filter(|(m, _)| *m == want.method());
+        own.find_map(|(_, until)| (*until > Instant::now()).then_some(*until))
     }
 
     /// Чи є серед оновлень новий вхід.
     pub(super) fn heard(&mut self, updates: &[UpdatesLike]) {
         if updates.iter().any(is_new_login) {
-            self.want(Want::Ask(DeviceAsk::List));
+            self.renew();
         }
     }
 
@@ -149,11 +200,14 @@ impl Devices {
                 match <functions::account::GetAuthorizations as RemoteCall>::Return::from_bytes(
                     body,
                 ) {
-                    Ok(list) => self.context.tell(News::Devices(devices(list))),
+                    Ok(list) => {
+                        self.list = Some(devices(list));
+                        self.tell_list();
+                    }
                     Err(_) => self.refuse(DeviceRefusal::Failed, Duration::ZERO),
                 }
             }
-            Want::Ask(_) => self.want(Want::Ask(DeviceAsk::List)),
+            Want::Ask(ask) => self.obeyed(ask),
             Want::Password => {
                 let state =
                     <functions::account::GetPassword as RemoteCall>::Return::from_bytes(body);
@@ -179,10 +233,35 @@ impl Devices {
         }
     }
 
+    /// Зроблено. Список показуємо одразу: сервер міг попросити новим зачекати, а людина чекає.
+    fn obeyed(&mut self, ask: DeviceAsk) {
+        if let Some(list) = &mut self.list {
+            match ask {
+                DeviceAsk::List => {}
+                DeviceAsk::End(id) => list.retain(|device| device.id != id),
+                DeviceAsk::EndOthers => list.retain(|device| device.current),
+                DeviceAsk::Confirm(id) => {
+                    let own = list.iter_mut().filter(|device| device.id == id);
+                    own.for_each(|device| device.unconfirmed = false);
+                }
+            }
+            self.tell_list();
+        }
+        self.renew();
+    }
+
+    fn tell_list(&self) {
+        if let Some(list) = &self.list {
+            self.context.tell(News::Devices(list.clone()));
+        }
+    }
+
     fn refused(&mut self, want: Want, error: &RpcError) {
         // Такої сесії вже немає — того людина й хотіла.
-        if error.is("HASH_INVALID") {
-            return self.want(Want::Ask(DeviceAsk::List));
+        if error.is("HASH_INVALID")
+            && let Want::Ask(DeviceAsk::End(id) | DeviceAsk::Confirm(id)) = want
+        {
+            return self.obeyed(DeviceAsk::End(id));
         }
         let error = CallError::Rpc(error.clone());
         let flood = error.flood();
@@ -190,25 +269,27 @@ impl Devices {
         match want {
             // Про це людина не просила: спитаємо згодом самі.
             Want::Password | Want::Me => {
-                self.rest(pause);
+                self.rest(want, pause);
                 self.want(want);
             }
             Want::Ask(ask) => {
-                if flood.is_some() {
-                    self.rest(pause);
-                }
                 self.refuse(refusal(&error), flood.unwrap_or_default());
                 if ask == DeviceAsk::List {
-                    self.rest(pause);
                     self.want(want);
+                    self.rest(want, pause);
+                } else if flood.is_some() {
+                    self.rest(want, pause);
                 }
             }
         }
     }
 
-    fn rest(&mut self, pause: Duration) {
-        let after = Instant::now().checked_add(pause);
-        self.after = self.after.max(after.unwrap_or(self.after));
+    fn rest(&mut self, want: Want, pause: Duration) {
+        let now = Instant::now();
+        let method = want.method();
+        self.pauses.retain(|(old, _)| *old != method);
+        self.pauses
+            .extend(now.checked_add(pause).map(|until| (method, until)));
     }
 
     fn refuse(&self, why: DeviceRefusal, wait: Duration) {

@@ -20,6 +20,8 @@ class NewPasswordController extends ChangeNotifier {
 
   bool get _longEnough => _password.length >= minChars;
 
+  bool get isEmpty => _password.length == 0 && _repeat.length == 0;
+
   bool get isReady => _longEnough && _password.matches(_repeat);
 
   /// Поки повтор коротший, він ще не помилка, а недописаний.

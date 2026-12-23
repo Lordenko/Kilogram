@@ -23,6 +23,8 @@ pub(super) enum Cue {
     Act(Act),
     /// Профіль знову відкрито, і це акаунт із нього: далі він на цьому місці.
     Unlock(Seat, Box<Account>, Works),
+    /// Профіль відкривають: далі він на цьому місці.
+    Reseat(Seat),
     /// Профіль закривають. `stays` — лишитись на зв'язку без постійного ключа.
     Close {
         stays: bool,
@@ -164,6 +166,7 @@ impl Guest {
                     online.unlock(*account);
                 }
             }
+            Cue::Reseat(seat) => self.context.seat.set(seat),
             Cue::Close { stays, ack } => return self.close(stays, ack),
             Cue::Farewell {
                 log_out,

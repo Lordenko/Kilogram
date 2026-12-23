@@ -909,6 +909,8 @@ pub enum GuardDoneWhat {
     HiddenCreated,
     /// Місце для резервного акаунта є: далі — вхід у нього.
     ReserveReady,
+    /// Межу невдалих спроб послаблено.
+    LimitChanged,
 }
 
 /// Дії з паролем не зроблено, і нічого не змінилось.
@@ -943,6 +945,8 @@ pub enum GuardRefusedWhy {
     NoSpace,
     /// Інше.
     Failed,
+    /// Людина передумала.
+    Closed,
 }
 
 /// Резервний акаунт.
@@ -1461,10 +1465,20 @@ pub fn account_arrived() {
     guard(kg_ipc::GuardAsk::Arrived);
 }
 
-/// Після скількох невдалих спроб стирати все; 0 — ніколи. Відповідь — `erases_after`.
+/// Після скількох невдалих спроб стирати все; 0 — ніколи. Відповідь — `erases_after`; послабити
+/// межу можна лише з поточним паролем, і тоді відповідь — `guard_done` чи `guard_refused`.
 #[frb(sync)]
-pub fn erase_after(times: u8) {
-    guard(kg_ipc::GuardAsk::EraseAfter(times));
+pub fn erase_after(times: u8, current: String) -> bool {
+    guard(kg_ipc::GuardAsk::EraseAfter {
+        times,
+        current: &current,
+    })
+}
+
+/// Форму, у якій набирали пароль, закрито. Ядро замінить цей процес свіжим.
+#[frb(sync)]
+pub fn leave_password() {
+    guard(kg_ipc::GuardAsk::Left);
 }
 
 /// Показати пристрої. Відповідь на це й далі — `devices` чи `device_refused`.

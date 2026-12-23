@@ -104,7 +104,8 @@ fn the_unread_count_leaves_the_archive_out() {
         fresh(chats, PERSON, 100, 90, 4);
         fresh(chats, PERSON + 1, 100, 100, 0);
         fresh(chats, PERSON + 2, 100, 50, 30);
-        assert_eq!(chats.count_unread().unwrap(), 34);
+        // Чати, а не повідомлення в них.
+        assert_eq!(chats.count_unread().unwrap(), 2);
         let Change::Dialog(quiet) = dialog(PERSON + 2, 100, 50, 30) else {
             return;
         };
@@ -122,7 +123,7 @@ fn the_unread_count_leaves_the_archive_out() {
             }),
         ];
         apply(chats, &changes);
-        assert_eq!(chats.count_unread().unwrap(), 5);
+        assert_eq!(chats.count_unread().unwrap(), 2);
     });
 }
 

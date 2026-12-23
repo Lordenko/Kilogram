@@ -3,6 +3,7 @@ import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
+import 'package:kilogram/src/screens/security_view.dart';
 import 'package:material_ui/material_ui.dart';
 
 const String _password = 'correct horse battery';
@@ -38,7 +39,11 @@ class _Core extends FakeCoreClient {
       commands.add('hidden $current > $fresh');
 
   @override
-  void setEraseAfter(int times) => commands.add('erase $times');
+  void setEraseAfter(int times, {String current = ''}) =>
+      commands.add('erase $times $current'.trim());
+
+  @override
+  void leavePassword() => commands.add('left');
 
   @override
   void showDevices() => commands.add('devices');
@@ -82,12 +87,8 @@ Future<void> _emit(WidgetTester tester, _Core core, CoreEvent event) async {
   await tester.pump();
 }
 
-/// Профіль із відкритим екраном безпеки.
-Future<_Core> _security(
-  WidgetTester tester,
-  AppLocalizations l10n, {
-  bool account = false,
-}) async {
+/// Щойно відкритий профіль.
+Future<_Core> _start(WidgetTester tester, AppLocalizations l10n) async {
   tester.platformDispatcher.localesTestValue = <Locale>[
     Locale(l10n.localeName),
   ];
@@ -96,6 +97,16 @@ Future<_Core> _security(
   await tester.pumpWidget(KilogramApp(core: core));
   await tester.pump();
   await tester.pump();
+  return core;
+}
+
+/// Профіль із відкритим екраном безпеки.
+Future<_Core> _security(
+  WidgetTester tester,
+  AppLocalizations l10n, {
+  bool account = false,
+}) async {
+  final _Core core = await _start(tester, l10n);
   if (account) {
     await _emit(tester, core, const AccountChanged('Оля'));
     await _tap(tester, find.byTooltip(l10n.securityOpen(0)));
@@ -165,6 +176,8 @@ void main() {
         );
         expect(find.text(l10n.changePasswordDone), findsOneWidget);
         expect(find.text(l10n.guardOldLeft), findsOneWidget);
+        // Процес тут один, а насправді ядро вже замінило б його.
+        expect(core.commands.last, 'left');
         await _tap(tester, find.text(l10n.actionBack));
         // Наступний екран чужої відповіді не показує.
         await _tap(tester, find.text(l10n.hiddenTitle));
@@ -187,6 +200,18 @@ void main() {
           expect(core.commands, <String>[
             'duress true false $_password > $_fresh',
           ]);
+          // Відмова виборів не скидає.
+          await _emit(
+            tester,
+            core,
+            const GuardRefused(GuardFailure.wrongPassword),
+          );
+          expect(
+            tester
+                .widgetList<SwitchListTile>(find.byType(SwitchListTile))
+                .map((SwitchListTile tile) => tile.value),
+            <bool>[true, false],
+          );
           await _emit(
             tester,
             core,
@@ -253,9 +278,74 @@ void main() {
         expect(core.commands, <String>['erase 10']);
         await _emit(tester, core, const EraseAfterChanged(10));
         expect(tester.widget<ChoiceChip>(ten).selected, isTrue);
-        // Вимкнути можна одразу.
-        await _tap(tester, find.text(l10n.eraseAfterTimes(0)));
-        expect(core.commands.last, 'erase 0');
+        // Посилити можна одразу, а послабити — лише з паролем (AUDIT.md S165).
+        await _tap(tester, find.widgetWithText(ChoiceChip, '5'));
+        await _tap(tester, find.text(l10n.panicErasesEnable));
+        expect(core.commands.last, 'erase 5');
+        await _emit(tester, core, const EraseAfterChanged(5));
+        for (final int times in <int>[20, 0]) {
+          core.commands.clear();
+          await _tap(tester, find.text(l10n.eraseAfterTimes(times)));
+          expect(core.commands, isEmpty);
+          expect(find.text(l10n.eraseAfterWeakerIntro(times)), findsOneWidget);
+          await tester.enterText(_field(0), _password);
+          await tester.pump();
+          await _tap(
+            tester,
+            find.widgetWithText(FilledButton, l10n.eraseAfterWeaker),
+          );
+          expect(core.commands, <String>['erase $times $_password']);
+          await _emit(
+            tester,
+            core,
+            const GuardSucceeded(GuardDeed.limitChanged),
+          );
+          expect(find.text(l10n.eraseAfterWeakerDone), findsOneWidget);
+          await _tap(tester, find.text(l10n.actionBack));
+        }
+      });
+
+      testWidgets('a fresh window starts from the answer', (
+        WidgetTester tester,
+      ) async {
+        _Core core = await _start(tester, l10n);
+        await _emit(
+          tester,
+          core,
+          const GuardSucceeded(GuardDeed.passwordChanged),
+        );
+        expect(find.text(l10n.changePasswordDone), findsOneWidget);
+        await _tap(tester, find.text(l10n.actionBack));
+        expect(find.text(l10n.changePasswordDone), findsNothing);
+        await _tap(tester, find.text(l10n.actionBack));
+        // Відповідь уже прочитано: наступна новина екрана безпеки не відкриває його знову.
+        await _emit(tester, core, const EraseAfterChanged(5));
+        expect(find.byType(SecurityView), findsNothing);
+
+        await tester.pumpWidget(const SizedBox());
+        core = await _start(tester, l10n);
+        await _emit(tester, core, const GuardRefused(GuardFailure.closed));
+        expect(find.byType(SecurityView), findsOneWidget);
+        await _tap(tester, find.text(l10n.actionBack));
+
+        // Далі — вхід у резервний акаунт, а не екран безпеки.
+        await _emit(tester, core, const GuardSucceeded(GuardDeed.reserveReady));
+        expect(find.byType(SecurityView), findsNothing);
+      });
+
+      testWidgets('the core hears that a typed password was left', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _security(tester, l10n);
+        await _tap(tester, find.text(l10n.changePasswordTitle));
+        await _tap(tester, find.text(l10n.actionBack));
+        expect(core.commands, isEmpty);
+        await _tap(tester, find.text(l10n.changePasswordTitle));
+        await tester.enterText(_field(2), _fresh);
+        await tester.enterText(_field(2), '');
+        await tester.pump();
+        await _tap(tester, find.text(l10n.actionBack));
+        expect(core.commands, <String>['left']);
       });
 
       testWidgets('sessions are listed and ended', (WidgetTester tester) async {

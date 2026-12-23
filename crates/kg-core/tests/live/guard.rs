@@ -34,6 +34,18 @@ fn answer(session: &mut Stub, ask: &str) -> String {
     session.wait_for(&["done ", "guard-refused "], LIMIT)
 }
 
+/// Дія вдалась: каже про це вже свіжий процес, а той, де набирали пароль, убито
+/// (`AUDIT.md` S164).
+pub fn deed(core: &Core, mut session: Stub, ask: &str, expected: &str) -> Stub {
+    session.say(ask);
+    let mut fresh = core.ui();
+    fresh.expect("session");
+    session.assert_dead();
+    let answer = fresh.wait_for(&["done ", "guard-refused "], LIMIT);
+    assert_eq!(answer, expected, "{ask}");
+    fresh
+}
+
 /// Розблоковує паролем `password`.
 fn enter(core: &Core, mut screen: Stub, password: &str) -> Stub {
     screen.say(&format!("unlock {password}"));
@@ -57,6 +69,12 @@ fn passwords(core: &Core, mut session: Stub) -> Stub {
             format!("change-password {PASSWORD}/{PASSWORD}"),
             "guard-refused InUse 0",
         ),
+    ] {
+        assert_eq!(answer(&mut session, &ask), expected, "{ask}");
+    }
+    // Набрав і передумав: пароль лишився в тому процесі, тож і його замінюють.
+    session = deed(core, session, "left", "guard-refused Closed 0");
+    for (ask, expected) in [
         (
             format!("add-duress {PASSWORD}/{DURESS}"),
             "done DuressAdded false",
@@ -70,7 +88,7 @@ fn passwords(core: &Core, mut session: Stub) -> Stub {
             "done PasswordChanged false",
         ),
     ] {
-        assert_eq!(answer(&mut session, &ask), expected, "{ask}");
+        session = deed(core, session, &ask, expected);
     }
     // Дію, на яку ще чекають, блокування кидає разом із її паролями: інакше вони лишились би в
     // арені, і ядро взялось би за новий образ.
@@ -122,6 +140,19 @@ fn devices(server: &mut Server, core: &Core, mut session: Stub) -> Stub {
     assert_eq!(server.expect("ended "), "11");
     session.wait_for(&["devices 2"], LIMIT);
 
+    // Сервер просить не питати про пароль: дії людини на це не чекають (`AUDIT.md` C160).
+    server.say("refuse two-factor 420 FLOOD_WAIT_300");
+    session.say("devices");
+    server.expect("refused two-factor");
+    // Оновлення про новий вхід загубилось разом зі зв'язком (`AUDIT.md` S169).
+    server.say("intrude 44 quiet");
+    server.say("drop");
+    session.wait_for(&["link Connecting"], LIMIT);
+    session.wait_for(&["device 44 false true"], LIMIT);
+    session.say("end-device 44");
+    assert_eq!(server.expect("ended "), "44");
+    session.wait_for(&["devices 2"], LIMIT);
+
     server.say("refuse end-others 406 FRESH_RESET_AUTHORISATION_FORBIDDEN");
     session.say("end-others");
     session.wait_for(&["device-refused TooFresh 0"], LIMIT);
@@ -152,6 +183,17 @@ fn devices(server: &mut Server, core: &Core, mut session: Stub) -> Stub {
 
 /// Пароль відкритого профілю теж можна перебирати, і межа діє й тут (`AUDIT.md` S161).
 fn limit(core: &Core, mut session: Stub, base: &Path) {
+    session.say("erase-after 5");
+    session.wait_for(&["erases-after 5"], LIMIT);
+    // Послабити межу без пароля не можна, а з ним — так само, як і решту.
+    session.say("erase-after 0");
+    session.wait_for(&["erases-after 5"], LIMIT);
+    session = deed(
+        core,
+        session,
+        &format!("erase-after 10/{NEW}"),
+        "done LimitChanged false",
+    );
     session.say("erase-after 5");
     session.wait_for(&["erases-after 5"], LIMIT);
     let ask = format!("change-password wrong password/{PASSWORD}");

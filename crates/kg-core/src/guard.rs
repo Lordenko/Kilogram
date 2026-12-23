@@ -31,6 +31,8 @@ enum What {
     RemoveDuress,
     CreateHidden(NewPassword),
     MakeReserve,
+    /// Послабити межу невдалих спроб.
+    EraseAfter(Option<u32>),
 }
 
 /// Чому не зроблено. `erase` — невдач стільки, що час стирати все.
@@ -80,6 +82,9 @@ impl Deed {
                 (current, fresh(new).map(What::CreateHidden))
             }
             GuardAsk::Reserve { current } => (current, Ok(What::MakeReserve)),
+            GuardAsk::EraseAfter { times, current } if !current.is_empty() => {
+                (current, Ok(What::EraseAfter(limit(times))))
+            }
             _ => return None,
         };
         let deed = what.and_then(|what| {
@@ -116,6 +121,12 @@ impl Deed {
                 }
                 Err(why) => Err(why),
             },
+            What::EraseAfter(after) => {
+                match vault.set_erase_after(profile, *after, Some(current)) {
+                    Ok(()) => return Ok((GuardDone::LimitChanged, false)),
+                    Err(why) => Err(why),
+                }
+            }
         };
         match done {
             Ok((what, done)) => Ok((what, !done.old_wiped)),
@@ -126,6 +137,11 @@ impl Deed {
             }),
         }
     }
+}
+
+/// Межа невдалих спроб, як її шле UI: 0 — без межі.
+pub(crate) fn limit(times: u8) -> Option<u32> {
+    Some(u32::from(times)).filter(|n| *n != 0)
 }
 
 const fn refusal(e: VaultError) -> GuardRefusal {

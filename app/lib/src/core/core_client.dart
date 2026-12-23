@@ -205,8 +205,12 @@ abstract interface class CoreClient {
   void accountArrived();
 
   /// Після скількох невдалих спроб поспіль стирати все; 0 — ніколи. Відповідь —
-  /// [EraseAfterChanged].
-  void setEraseAfter(int times);
+  /// [EraseAfterChanged], а послабити межу можна лише з поточним паролем, і тоді — [GuardAnswer].
+  void setEraseAfter(int times, {String current = ''});
+
+  /// Форму, у якій набирали пароль, закрито: ядро замінить цей процес свіжим, бо рядків із купи
+  /// Dart не стерти (AUDIT.md S164).
+  void leavePassword();
 
   /// Показати пристрої акаунта. Відповідь на це й далі — [DevicesChanged] чи [DevicesRefused].
   void showDevices();
@@ -746,7 +750,7 @@ sealed class GuardEvent extends CoreEvent {
   const GuardEvent();
 }
 
-/// Відповідь на дію з паролем.
+/// Відповідь на дію з паролем. Про успіх ядро каже вже свіжому процесу, і той починає з неї.
 sealed class GuardAnswer extends GuardEvent {
   const GuardAnswer();
 }

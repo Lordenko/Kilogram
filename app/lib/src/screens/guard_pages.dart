@@ -35,6 +35,36 @@ class ChangePasswordPage extends StatelessWidget {
   }
 }
 
+/// Послабити межу невдалих спроб.
+class WeakerLimitPage extends StatelessWidget {
+  const WeakerLimitPage({
+    required this.safety,
+    required this.times,
+    required this.onBack,
+    super.key,
+  });
+
+  final Safety safety;
+
+  /// Нова межа; 0 — не стирати.
+  final int times;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    return GuardForm(
+      safety: safety,
+      title: l10n.eraseAfterWeaker,
+      intro: l10n.eraseAfterWeakerIntro(times),
+      submitLabel: l10n.eraseAfterWeaker,
+      onSubmit: (String current, _) =>
+          safety.weakenEraseAfter(times, current: current),
+      onBack: onBack,
+    );
+  }
+}
+
 /// Паролі-примуси: додати один чи прибрати всі.
 class DuressPage extends StatefulWidget {
   const DuressPage({

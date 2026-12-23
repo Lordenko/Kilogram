@@ -237,7 +237,11 @@ class BridgeCoreClient implements CoreClient {
   }
 
   @override
-  void setEraseAfter(int times) => rust.eraseAfter(times: times);
+  void setEraseAfter(int times, {String current = ''}) =>
+      _guardSent(rust.eraseAfter(times: times, current: current));
+
+  @override
+  void leavePassword() => rust.leavePassword();
 
   @override
   void showDevices() => rust.showDevices();
@@ -827,6 +831,7 @@ GuardEvent? _guardEvent(rust.FromCore message) {
       rust.GuardDoneWhat.duressRemoved => GuardDeed.duressRemoved,
       rust.GuardDoneWhat.hiddenCreated => GuardDeed.hiddenCreated,
       rust.GuardDoneWhat.reserveReady => GuardDeed.reserveReady,
+      rust.GuardDoneWhat.limitChanged => GuardDeed.limitChanged,
     }, oldLeft: info.oldLeft);
   }
   if (message.guardRefused case final rust.GuardRefusedInfo info) {
@@ -868,6 +873,7 @@ GuardFailure _guardFailure(rust.GuardRefusedWhy why) => switch (why) {
   rust.GuardRefusedWhy.unavailable => GuardFailure.unavailable,
   rust.GuardRefusedWhy.duressFirst => GuardFailure.duressFirst,
   rust.GuardRefusedWhy.noSpace => GuardFailure.noSpace,
+  rust.GuardRefusedWhy.closed => GuardFailure.closed,
   rust.GuardRefusedWhy.failed => GuardFailure.other,
 };
 

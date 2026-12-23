@@ -136,6 +136,11 @@ pub fn log_in(session: &mut Stub) {
 /// Номер і код акаунта `number`.
 pub fn type_in(session: &mut Stub, number: u8) {
     session.wait_for(&["login phone"], LIMIT);
+    type_number(session, number);
+}
+
+/// Те саме, коли номер уже питають.
+pub fn type_number(session: &mut Stub, number: u8) {
     session.say(&format!("phone +380 00 000 00 0{number}"));
     session.wait_for(&["login code"], LIMIT);
     session.say("code 12345");

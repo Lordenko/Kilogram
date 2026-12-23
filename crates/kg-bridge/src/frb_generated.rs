@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -789467160;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1473904522;
 
 // Section: executor
 
@@ -775,11 +775,10 @@ fn wire__crate__api__erase_after_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_times = <u8>::sse_decode(&mut deserializer);
+            let api_current = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
-                let output_ok = Ok::<_, ()>({
-                    crate::api::erase_after(api_times);
-                })?;
+                let output_ok = Ok::<_, ()>(crate::api::erase_after(api_times, api_current))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -872,6 +871,37 @@ fn wire__crate__api__hang_up_impl(
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>({
                     crate::api::hang_up();
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__leave_password_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "leave_password",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::leave_password();
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -2661,6 +2691,7 @@ impl SseDecode for crate::api::GuardDoneWhat {
             2 => crate::api::GuardDoneWhat::DuressRemoved,
             3 => crate::api::GuardDoneWhat::HiddenCreated,
             4 => crate::api::GuardDoneWhat::ReserveReady,
+            5 => crate::api::GuardDoneWhat::LimitChanged,
             _ => unreachable!("Invalid variant for GuardDoneWhat: {}", inner),
         };
     }
@@ -2693,6 +2724,7 @@ impl SseDecode for crate::api::GuardRefusedWhy {
             7 => crate::api::GuardRefusedWhy::DuressFirst,
             8 => crate::api::GuardRefusedWhy::NoSpace,
             9 => crate::api::GuardRefusedWhy::Failed,
+            10 => crate::api::GuardRefusedWhy::Closed,
             _ => unreachable!("Invalid variant for GuardRefusedWhy: {}", inner),
         };
     }
@@ -3879,43 +3911,44 @@ fn pde_ffi_dispatcher_sync_impl(
         24 => wire__crate__api__filming_impl(ptr, rust_vec_len, data_len),
         25 => wire__crate__api__focused_impl(ptr, rust_vec_len, data_len),
         26 => wire__crate__api__hang_up_impl(ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__load_history_impl(ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__lock_impl(ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__log_out_impl(ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__login_back_impl(ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__login_code_impl(ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__login_password_impl(ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__login_phone_impl(ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__login_qr_impl(ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__login_resend_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__open_chat_impl(ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__open_once_impl(ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__pick_file_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__put_note_impl(ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__read_chat_impl(ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__remind_later_impl(ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__remove_duress_impl(ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__retry_message_impl(ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__save_file_impl(ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__seen_impl(ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__send_file_impl(ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__send_photo_impl(ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__send_text_impl(ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__set_call_direct_impl(ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__set_camera_impl(ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__set_lock_impl(ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__set_microphone_impl(ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__set_secret_timer_impl(ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__show_chats_impl(ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__show_devices_impl(ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__switch_account_impl(ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
-        63 => wire__crate__api__unpick_file_impl(ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__leave_password_impl(ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__load_history_impl(ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__lock_impl(ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__log_out_impl(ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__login_back_impl(ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__login_code_impl(ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__login_password_impl(ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__login_phone_impl(ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__login_qr_impl(ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__login_resend_impl(ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__open_chat_impl(ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__open_once_impl(ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__pick_file_impl(ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__put_note_impl(ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__read_chat_impl(ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__remind_later_impl(ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__remove_duress_impl(ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__retry_message_impl(ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__save_file_impl(ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__seen_impl(ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__send_file_impl(ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__send_photo_impl(ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__send_text_impl(ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__set_call_direct_impl(ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__set_camera_impl(ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__set_lock_impl(ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__set_microphone_impl(ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__set_secret_timer_impl(ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__show_chats_impl(ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__show_devices_impl(ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__switch_account_impl(ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__unpick_file_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4523,6 +4556,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::GuardDoneWhat {
             Self::DuressRemoved => 2.into_dart(),
             Self::HiddenCreated => 3.into_dart(),
             Self::ReserveReady => 4.into_dart(),
+            Self::LimitChanged => 5.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -4565,6 +4599,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::GuardRefusedWhy {
             Self::DuressFirst => 7.into_dart(),
             Self::NoSpace => 8.into_dart(),
             Self::Failed => 9.into_dart(),
+            Self::Closed => 10.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -5679,6 +5714,7 @@ impl SseEncode for crate::api::GuardDoneWhat {
                 crate::api::GuardDoneWhat::DuressRemoved => 2,
                 crate::api::GuardDoneWhat::HiddenCreated => 3,
                 crate::api::GuardDoneWhat::ReserveReady => 4,
+                crate::api::GuardDoneWhat::LimitChanged => 5,
                 _ => {
                     unimplemented!("");
                 }
@@ -5711,6 +5747,7 @@ impl SseEncode for crate::api::GuardRefusedWhy {
                 crate::api::GuardRefusedWhy::DuressFirst => 7,
                 crate::api::GuardRefusedWhy::NoSpace => 8,
                 crate::api::GuardRefusedWhy::Failed => 9,
+                crate::api::GuardRefusedWhy::Closed => 10,
                 _ => {
                     unimplemented!("");
                 }

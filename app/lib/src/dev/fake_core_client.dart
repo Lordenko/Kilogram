@@ -367,7 +367,17 @@ class FakeCoreClient implements CoreClient {
       _guard.check(current == _password, GuardDeed.hiddenCreated);
 
   @override
-  void setEraseAfter(int times) => _guard.eraseAfter(times);
+  void setEraseAfter(int times, {String current = ''}) => current.isEmpty
+      ? _guard.eraseAfter(times)
+      : _guard.check(
+          current == _password,
+          GuardDeed.limitChanged,
+          then: () => _guard.eraseAfter(times),
+        );
+
+  // Процес у фейка один: замінити його нічим.
+  @override
+  void leavePassword() {}
 
   @override
   void showDevices() => _guard.show();

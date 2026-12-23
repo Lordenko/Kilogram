@@ -64,12 +64,15 @@ class _GuardFormState extends State<GuardForm> {
   /// Відповідь, яку вже враховано: дві однакові поспіль — дві відповіді.
   GuardAnswer? _answer;
 
+  /// Чи набирали тут щось: тоді рядки лишились у купі процесу, хоч поля вже й порожні.
+  bool _typed = false;
+
   @override
   void initState() {
     super.initState();
     widget.safety.forgetAnswer();
-    _current.addListener(_rebuild);
-    _fresh.addListener(_rebuild);
+    _current.addListener(_onTyped);
+    _fresh.addListener(_onTyped);
     _wait.addListener(_rebuild);
     widget.safety.addListener(_onSafety);
   }
@@ -77,6 +80,9 @@ class _GuardFormState extends State<GuardForm> {
   @override
   void dispose() {
     widget.safety.removeListener(_onSafety);
+    if (_typed) {
+      widget.safety.leavePassword();
+    }
     _wait.dispose();
     _freshFocus.dispose();
     _currentFocus.dispose();
@@ -86,6 +92,10 @@ class _GuardFormState extends State<GuardForm> {
   }
 
   void _rebuild() => setState(() {});
+
+  void _onTyped() => setState(() {
+    _typed = _typed || _current.length > 0 || !_fresh.isEmpty;
+  });
 
   void _onSafety() {
     final GuardAnswer? answer = widget.safety.answer;
@@ -119,28 +129,7 @@ class _GuardFormState extends State<GuardForm> {
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final bool checking = widget.safety.isChecking;
-    final GuardAnswer? answer = _answer;
-    if (answer is GuardSucceeded) {
-      return ScreenBody(
-        children: <Widget>[
-          ScreenTitle(widget.title),
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              _doneText(l10n, answer.deed),
-              textAlign: TextAlign.center,
-            ),
-          ),
-          if (answer.oldLeft) ErrorNote(l10n.guardOldLeft),
-          FilledButton(
-            autofocus: true,
-            onPressed: widget.onBack,
-            child: Text(l10n.actionBack),
-          ),
-        ],
-      );
-    }
-    final String? error = checking ? null : _error(l10n, answer);
+    final String? error = checking ? null : _error(l10n, _answer);
     return ScreenBody(
       children: <Widget>[
         ScreenTitle(widget.title),
@@ -197,21 +186,54 @@ class _GuardFormState extends State<GuardForm> {
         GuardFailure.duressFirst => l10n.guardFailedDuressFirst,
         GuardFailure.noSpace => l10n.guardFailedNoSpace,
         GuardFailure.other => l10n.guardFailedOther,
-        // Час минув — можна пробувати.
-        GuardFailure.tooEarly => null,
+        // Час минув — можна пробувати; або людина передумала, і форми вже немає.
+        GuardFailure.tooEarly || GuardFailure.closed => null,
       },
       _ => null,
     };
   }
+}
 
-  static String _doneText(AppLocalizations l10n, GuardDeed deed) =>
-      switch (deed) {
-        GuardDeed.passwordChanged => l10n.changePasswordDone,
-        GuardDeed.duressAdded => l10n.duressAdded,
-        GuardDeed.duressRemoved => l10n.duressRemoved,
-        GuardDeed.hiddenCreated => l10n.hiddenCreated,
-        GuardDeed.reserveReady => l10n.reserveEnter,
-      };
+/// Дію з паролем зроблено. Показує це вже свіжий процес, а форма лишилась у попередньому.
+class GuardDonePage extends StatelessWidget {
+  const GuardDonePage({required this.answer, required this.onBack, super.key});
+
+  final GuardSucceeded answer;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final (String title, String text) = switch (answer.deed) {
+      GuardDeed.passwordChanged => (
+        l10n.changePasswordTitle,
+        l10n.changePasswordDone,
+      ),
+      GuardDeed.duressAdded => (l10n.duressTitle, l10n.duressAdded),
+      GuardDeed.duressRemoved => (l10n.duressTitle, l10n.duressRemoved),
+      GuardDeed.hiddenCreated => (l10n.hiddenTitle, l10n.hiddenCreated),
+      GuardDeed.reserveReady => (l10n.reserveTitle, l10n.reserveEnter),
+      GuardDeed.limitChanged => (
+        l10n.eraseAfterWeaker,
+        l10n.eraseAfterWeakerDone,
+      ),
+    };
+    return ScreenBody(
+      children: <Widget>[
+        ScreenTitle(title),
+        Semantics(
+          liveRegion: true,
+          child: Text(text, textAlign: TextAlign.center),
+        ),
+        if (answer.oldLeft) ErrorNote(l10n.guardOldLeft),
+        FilledButton(
+          autofocus: true,
+          onPressed: onBack,
+          child: Text(l10n.actionBack),
+        ),
+      ],
+    );
+  }
 }
 
 /// Попередження, яке стоїть на екрані завжди: вголос само не читається.

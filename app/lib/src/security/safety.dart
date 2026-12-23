@@ -125,11 +125,22 @@ class Safety extends ChangeNotifier {
     send();
   }
 
+  /// Посилити межу можна й без пароля.
   void setEraseAfter(int times) {
     _savingEraseAfter = true;
     notifyListeners();
     _core.setEraseAfter(times);
   }
+
+  /// Чи дозволяє ця межа більше спроб, ніж та, що діє.
+  bool isWeaker(int times) =>
+      shownEraseAfter != 0 && (times == 0 || times > shownEraseAfter);
+
+  void weakenEraseAfter(int times, {required String current}) =>
+      _check(() => _core.setEraseAfter(times, current: current));
+
+  /// Форму, у якій щось набирали, закрито.
+  void leavePassword() => _core.leavePassword();
 
   void showDevices() => _core.showDevices();
 

@@ -56,6 +56,7 @@ const fn done(what: GuardDone) -> GuardDoneWhat {
         GuardDone::DuressRemoved => GuardDoneWhat::DuressRemoved,
         GuardDone::HiddenCreated => GuardDoneWhat::HiddenCreated,
         GuardDone::ReserveReady => GuardDoneWhat::ReserveReady,
+        GuardDone::LimitChanged => GuardDoneWhat::LimitChanged,
     }
 }
 
@@ -71,6 +72,7 @@ const fn refused(why: GuardRefusal) -> GuardRefusedWhy {
         GuardRefusal::DuressFirst => GuardRefusedWhy::DuressFirst,
         GuardRefusal::NoSpace => GuardRefusedWhy::NoSpace,
         GuardRefusal::Failed => GuardRefusedWhy::Failed,
+        GuardRefusal::Closed => GuardRefusedWhy::Closed,
     }
 }
 

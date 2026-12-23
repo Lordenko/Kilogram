@@ -38,6 +38,7 @@ use crate::files::Do;
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{Act, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::Outside;
+use crate::pace::Pace;
 use crate::process::Fatal;
 use crate::seat::{Seat, Seats};
 use crate::ui::{Body, Lost, Ui};
@@ -81,6 +82,9 @@ const PRESENT: Duration = Duration::from_secs(200);
 const CHOOSING: Duration = Duration::from_secs(120);
 /// І скільки вікно має, щоб повернути фокус, коли діалог закрито.
 const RETURN: Duration = Duration::from_secs(5);
+/// Скільки разів за [`SPAN`] людина може змінити акаунт на екрані.
+const TURNS: u32 = 30;
+const SPAN: Duration = Duration::from_secs(10);
 /// Кадрів UI за один оберт: далі — сигнали й сховище.
 const FRAMES: usize = 64;
 
@@ -215,6 +219,12 @@ pub(crate) struct Daemon {
     /// Скільки разів UI ще не відповів, що побачив інший акаунт: доти його прохання — про
     /// попередній (`AUDIT.md` S163).
     arriving: u32,
+    /// Скільки разів людина міняла акаунт на екрані останнім часом.
+    turns: Pace,
+    /// З кого починати наступного разу і що про це вже записано.
+    active: (Option<Seat>, Option<Seat>),
+    /// Чи вводили в цьому вікні пароль від хмари.
+    typed_secret: bool,
     /// Чи застарів показаний список акаунтів.
     stale: bool,
     /// Вікно не перед очима: сервер не мусить думати інакше.
@@ -316,6 +326,9 @@ impl Daemon {
             before: Seat::NOBODY,
             seats,
             arriving: 0,
+            turns: Pace::new(TURNS, SPAN),
+            active: (None, None),
+            typed_secret: false,
             stale: false,
             blurred: false,
             dialog: None,
@@ -527,6 +540,7 @@ impl Daemon {
                 Action::Open => self.keeper.send(Task::Open)?,
                 Action::CloseStore => {
                     self.enforce(None);
+                    let active = self.take_active();
                     self.forget_accounts();
                     self.talk.cover();
                     // Перемкнули й одразу заблокували: вибір мусить пережити блокування.
@@ -538,6 +552,9 @@ impl Daemon {
                     }
                     if let Some(wanted) = self.safety.close() {
                         self.keeper.send(wanted)?;
+                    }
+                    if let Some(active) = active {
+                        self.keeper.send(active)?;
                     }
                     self.close_by = after(CLOSE);
                     self.keeper.send(Task::Close(self.listens))?;
@@ -607,6 +624,9 @@ impl Daemon {
                 self.safety.reminds = welcome.reminds;
                 self.session = Some(welcome);
                 self.enforce(Some(settings));
+                let who = residents.iter().filter(|own| !own.reserve);
+                let who = who.map(|own| (own.seat, (own.account.dc, own.account.user_id)));
+                self.net.reseat(who.collect());
                 // Після прощання з попереднім профілем: його дії машина ставить у чергу першими.
                 self.step(Event::Opened(settings))?;
                 self.open_accounts(residents, active)
@@ -1333,6 +1353,7 @@ impl Daemon {
     fn show(&mut self, screen: Screen) -> Result<(), Fatal> {
         self.screen = screen;
         self.respawn_at = None;
+        self.typed_secret = false;
         self.kill_ui();
         if self.exit_by.is_some() || self.end.is_some() || self.away {
             return Ok(());
@@ -1492,6 +1513,7 @@ impl Daemon {
                     return self.tell(&ToUi::LoginRefused { why, wait: 0 });
                 };
                 self.typed(Act::Login(Input::Password(place)));
+                self.typed_secret = true;
                 Ok(())
             }
             Ok(ToCore::Resend) => {
@@ -1516,6 +1538,10 @@ impl Daemon {
             // Раз на вхід: зламаний UI не мусить засипати цим чергу сховища.
             Ok(ToCore::Seen) if self.screen == Screen::Session && self.unseen => {
                 self.unseen = false;
+                // Свіжому вікну того самого профілю казати про них удруге нічого.
+                if let Some(session) = &mut self.session {
+                    session.failed_before = 0;
+                }
                 self.keeper.send(Task::FailuresSeen)
             }
             // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
@@ -1611,6 +1637,7 @@ impl Daemon {
             }))?;
             self.greet_safety()?;
             self.greet_account()?;
+            self.greet_outcome()?;
         }
         #[cfg(feature = "dev")]
         if self.screen == Screen::Session
@@ -1683,6 +1710,10 @@ impl Daemon {
 /// Чи стосується прохання того акаунта, що на екрані. Нове повідомлення — про нього, доки тут не
 /// сказано інакше.
 const fn is_about_account(message: &ToCore<'_>) -> bool {
+    #[cfg(feature = "dev")]
+    if matches!(message, ToCore::PutNote(_)) {
+        return false;
+    }
     !matches!(
         message,
         ToCore::Hello { .. }
@@ -1697,7 +1728,6 @@ const fn is_about_account(message: &ToCore<'_>) -> bool {
             | ToCore::Filming
             | ToCore::Focused
             | ToCore::Blurred
-            | ToCore::PutNote(_)
             // Розмова одна на всіх, і лише новий дзвінок — від когось.
             | ToCore::Call(
                 CallAsk::Answer { .. }
@@ -1715,7 +1745,8 @@ const fn is_about_account(message: &ToCore<'_>) -> bool {
                     | GuardAsk::Switch(_)
                     | GuardAsk::AddAccount
                     | GuardAsk::Arrived
-                    | GuardAsk::EraseAfter(_)
+                    | GuardAsk::Left
+                    | GuardAsk::EraseAfter { .. }
                     | GuardAsk::RemindLater
             )
     )

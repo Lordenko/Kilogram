@@ -263,10 +263,10 @@ fn erase_after_is_reported_only_when_set_and_reached() {
     let mut v = vault(&host);
     assert_eq!(v.erase_after(), None);
     assert_eq!(
-        v.set_erase_after(&open, Some(4)).unwrap_err(),
+        v.set_erase_after(&open, Some(4), None).unwrap_err(),
         VaultError::Size
     );
-    v.set_erase_after(&open, Some(5)).unwrap();
+    v.set_erase_after(&open, Some(5), None).unwrap();
     open.lock().unwrap();
     let mut v = vault(&host);
     assert_eq!(v.erase_after(), Some(5));
@@ -279,6 +279,29 @@ fn erase_after_is_reported_only_when_set_and_reached() {
             VaultError::WrongPassword { erase }
         );
     }
+}
+
+/// Межу послаблює лише той, хто знає пароль, а посилити можна й без нього (`AUDIT.md` S165).
+#[test]
+fn a_weaker_limit_needs_the_password() {
+    let host = TestHost::new(17);
+    let open = create(&host);
+    let mut v = vault(&host);
+    v.set_erase_after(&open, Some(8), None).unwrap();
+    v.set_erase_after(&open, Some(6), None).unwrap();
+    for weaker in [Some(7), None] {
+        assert_eq!(v.set_erase_after(&open, weaker, None).unwrap_err(), WRONG);
+        let guess = v.set_erase_after(&open, weaker, Some(&password(OTHER)));
+        assert_eq!(guess.unwrap_err(), WRONG);
+    }
+    assert_eq!(vault(&host).erase_after(), Some(6));
+    // Спроба без пароля невдачею не рахується, а з чужим — так само, як і всюди.
+    assert_eq!(host.world().attempts.as_ref().unwrap()[4], 2);
+    let main = password(MAIN);
+    v.set_erase_after(&open, Some(10), Some(&main)).unwrap();
+    assert_eq!(vault(&host).erase_after(), Some(10));
+    v.set_erase_after(&open, None, Some(&main)).unwrap();
+    assert_eq!(vault(&host).erase_after(), None);
 }
 
 #[test]
@@ -334,7 +357,7 @@ fn short_password_needs_this_vaults_pepper() {
 fn new_vault_does_not_inherit_erasure() {
     let host = TestHost::new(15);
     let open = create(&host);
-    vault(&host).set_erase_after(&open, Some(5)).unwrap();
+    vault(&host).set_erase_after(&open, Some(5), None).unwrap();
     drop(open);
     host.world().header = None;
     create(&host).lock().unwrap();
@@ -347,7 +370,7 @@ fn new_vault_does_not_inherit_erasure() {
 fn lost_erasure_setting_is_reported() {
     let host = TestHost::new(16);
     let open = create(&host);
-    vault(&host).set_erase_after(&open, Some(5)).unwrap();
+    vault(&host).set_erase_after(&open, Some(5), None).unwrap();
     open.lock().unwrap();
     let file = host.world().attempts.clone();
 
@@ -369,7 +392,7 @@ fn lost_erasure_setting_is_reported() {
     host.pass(30);
     let open = unlock(&mut v, MAIN).unwrap();
     assert!(v.erase_after_lost());
-    v.set_erase_after(&open, Some(5)).unwrap();
+    v.set_erase_after(&open, Some(5), None).unwrap();
     assert!(!v.erase_after_lost());
 }
 
