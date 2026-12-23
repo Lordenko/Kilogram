@@ -25,7 +25,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rustix::io::Errno;
-use rustix::net::{RecvFlags, recv};
+use rustix::net::{RecvFlags, SendFlags, recv, send};
 
 use crate::sandbox::{Sandbox, pipewire_socket};
 use crate::spawn::{Child, ChildCommand, Limits, SpawnError};
@@ -36,11 +36,16 @@ const PLAYER: &str = "/usr/bin/pw-cat";
 /// Адресного простору: 512 МіБ вистачає на VP9 512×512 (dep-auditor, 23/12/2026), запас — на нові
 /// версії бібліотек.
 const MEMORY: u64 = 1 << 30;
+/// Те саме для відео: 4K у чотири потоки тримає десятки кадрів одразу.
+const MEMORY_FILM: u64 = 2 << 30;
 /// Часу процесора: три секунди відеостікера — частки секунди, година голосового — кілька секунд.
 const CPU: u64 = 60;
 /// Кодувальнику — більше: година запису коштує 16 с і на швидкому процесорі, а вбитий посеред неї
 /// забрав би її всю. Чужих байтів він не розбирає, а живе не довше за мікрофон.
 const CPU_RECORD: u64 = 60 * 60;
+/// Скільки секунд процесора коштує секунда відео на найслабшому залізі: 4K у чотири потоки. Довше
+/// декодер живе лише тоді, коли робить щось інше.
+const CPU_FILM: u64 = 8;
 /// Семплів за секунду: моно, 16 біт.
 const RATE: &str = "48000";
 
@@ -68,7 +73,37 @@ pub enum Decode {
         /// Не більше за стільки кадрів.
         frames: u32,
     },
+    /// Відео (MP4, що починається з індексу) → непрозорі кадри RGBA, такі самі, як у
+    /// [`Clip`](Self::Clip).
+    Film {
+        /// Від якого місця.
+        from: Duration,
+        /// Скільки триває все відео: від цього залежить, скільки декодер може працювати.
+        length: Duration,
+        /// Ширина кадру.
+        width: u16,
+        /// Висота кадру.
+        height: u16,
+        /// Кадрів за секунду.
+        rate: u32,
+        /// `Some` — анімація: стільки кадрів декодер тримає в пам'яті й повторює без кінця. Відео,
+        /// довше за них, обірветься.
+        again: Option<u32>,
+    },
+    /// Звук того самого відео → такий самий, як у [`Voice`](Self::Voice).
+    Track {
+        /// Від якого місця.
+        from: Duration,
+        /// Скільки триває все відео.
+        length: Duration,
+    },
 }
+
+/// Формати відео з Telegram. Кодеки — ті, якими знімають і стискають телефони: решта сотень
+/// декодерів чужим байтам недосяжна.
+const FILM: &str = "-filter_threads 1 -protocol_whitelist pipe -format_whitelist mov \
+                    -codec_whitelist h264,hevc,aac,mp3float,mp3 -max_pixels 35389440 -max_streams 8 \
+                    -probesize 524288 -analyzeduration 0";
 
 impl Decode {
     fn arguments(self) -> Vec<String> {
@@ -121,9 +156,57 @@ impl Decode {
                 all.extend(["-vf".to_owned(), shape]);
                 all.extend(words("-pix_fmt rgba -f rawvideo pipe:1"));
             }
+            Self::Film {
+                from,
+                width,
+                height,
+                rate,
+                again,
+                ..
+            } => {
+                all.extend(words(FILM));
+                all.extend(words("-threads 4 -f mov"));
+                all.extend(["-ss".to_owned(), seconds(from)]);
+                all.extend(words("-i pipe:0 -map 0:v:0 -an -sn -dn"));
+                let mut shape = format!("fps={rate},scale={width}:{height}");
+                if let Some(frames) = again {
+                    // Повторюємо вже зменшене й ще не розгорнуте в RGBA: так його втричі менше.
+                    shape = format!("{shape},format=yuv420p,loop=loop=-1:size={frames}");
+                }
+                all.extend(["-vf".to_owned(), format!("{shape},format=rgba")]);
+                all.extend(words("-pix_fmt rgba -f rawvideo pipe:1"));
+            }
+            Self::Track { from, .. } => {
+                all.extend(words(FILM));
+                all.extend(words("-threads 1 -f mov"));
+                all.extend(["-ss".to_owned(), seconds(from)]);
+                all.extend(words("-i pipe:0 -map 0:a:0 -vn -sn -dn -ac 1"));
+                all.extend(["-ar".to_owned(), RATE.to_owned()]);
+                all.extend(words("-c:a pcm_s16le -f s16le pipe:1"));
+            }
         }
         all
     }
+}
+
+impl Decode {
+    fn limits(self) -> Limits {
+        let (memory, cpu) = match self {
+            Self::Voice { .. } | Self::Clip { .. } => (MEMORY, CPU),
+            Self::Record => (MEMORY, CPU_RECORD),
+            // Повторює, доки на неї дивляться.
+            Self::Film { again: Some(_), .. } => (MEMORY_FILM, CPU_RECORD),
+            Self::Film { length, .. } | Self::Track { length, .. } => {
+                let work = length.as_secs().saturating_mul(CPU_FILM);
+                (MEMORY_FILM, work.saturating_add(CPU))
+            }
+        };
+        Limits { memory, cpu }
+    }
+}
+
+fn seconds(from: Duration) -> String {
+    format!("{}.{:03}", from.as_secs(), from.subsec_millis())
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -153,6 +236,17 @@ pub fn feed(bytes: Vec<u8>) -> io::Result<OwnedFd> {
     Ok(from)
 }
 
+/// Пише в канал, скільки туди влізе, і не чекає. `Some(0)` — місця немає, `None` — читати вже нікому.
+#[must_use]
+pub fn offer(channel: &OwnedFd, bytes: &[u8]) -> Option<usize> {
+    let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
+    match send(channel, bytes, flags) {
+        Ok(sent) => Some(sent),
+        Err(Errno::AGAIN | Errno::INTR | Errno::NOBUFS) => Some(0),
+        Err(_) => None,
+    }
+}
+
 /// Чи є що читати з каналу: `None` — ще невідомо, `Some(false)` — нічого й не буде. Не чекає.
 #[must_use]
 pub fn has_bytes(channel: &OwnedFd) -> Option<bool> {
@@ -171,14 +265,7 @@ pub fn has_bytes(channel: &OwnedFd) -> Option<bool> {
 /// [`SpawnError::Os`] з `ENOENT` — FFmpeg не встановлено.
 pub fn decode(what: Decode, input: OwnedFd, output: OwnedFd) -> Result<Child, SpawnError> {
     let filter = crate::seccomp::decoder_filter().map_err(|_| SpawnError::NoFilter)?;
-    let limits = Limits {
-        memory: MEMORY,
-        cpu: if what == Decode::Record {
-            CPU_RECORD
-        } else {
-            CPU
-        },
-    };
+    let limits = what.limits();
     let command = ChildCommand::new(FFMPEG).sandbox(Sandbox::decoder(FFMPEG.as_ref())?);
     let arguments = what.arguments().into_iter();
     let command = arguments.fold(command, ChildCommand::arg);
@@ -265,6 +352,11 @@ mod tests {
                 rate: 30,
                 frames: 180,
             },
+            FILM_AT_41,
+            Decode::Track {
+                from: Duration::from_millis(41_500),
+                length: Duration::from_secs(600),
+            },
         ] {
             let all = what.arguments();
             let at = |name: &str| all.iter().position(|a| a == name);
@@ -280,6 +372,27 @@ mod tests {
             assert_eq!(all.last().unwrap(), "pipe:1");
             assert!(all.iter().all(|a| !a.contains('/')), "{all:?}");
         }
+    }
+
+    const FILM_AT_41: Decode = Decode::Film {
+        from: Duration::from_millis(41_050),
+        length: Duration::from_secs(600),
+        width: 640,
+        height: 360,
+        rate: 30,
+        again: None,
+    };
+
+    #[test]
+    fn a_long_film_has_time_to_play() {
+        assert_eq!(FILM_AT_41.limits().cpu, 60 + 8 * 600);
+        assert!(FILM_AT_41.arguments().join(" ").contains(" -ss 41.050 -i "));
+        let mut gif = FILM_AT_41;
+        if let Decode::Film { again, .. } = &mut gif {
+            *again = Some(90);
+        }
+        let gif = gif.arguments().join(" ");
+        assert!(gif.contains("scale=640:360,format=yuv420p,loop=loop=-1:size=90,format=rgba "));
     }
 
     #[test]
@@ -300,7 +413,20 @@ mod tests {
         File::from(from.try_clone().unwrap())
             .read_exact(&mut read)
             .unwrap();
+        // Без очікування: скільки влізло, стільки й узято.
+        let much = vec![1; 1 << 22];
+        let taken = offer(&to, &much).unwrap();
+        assert!((1..much.len()).contains(&taken));
+        while offer(&to, &much) != Some(0) {}
+        let (closed, gone) = channel().unwrap();
+        drop(closed);
+        assert_eq!(offer(&gone, b"x"), None);
         drop(to);
+        let mut rest = Vec::new();
+        File::from(from.try_clone().unwrap())
+            .read_to_end(&mut rest)
+            .unwrap();
+        assert!(rest.len() >= taken);
         assert_eq!(has_bytes(&from), Some(false));
         // Файл більший за буфер чекає в потоці, а не в нас; ніхто не читає — потік виходить.
         drop(feed(vec![1; 1 << 20]).unwrap());
