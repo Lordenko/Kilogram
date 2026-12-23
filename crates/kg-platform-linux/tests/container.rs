@@ -74,7 +74,7 @@ fn child_writes_forever() {
         if n % 16 == 0 {
             let data = CANARY.repeat(10_000);
             let mut up = db
-                .create_media(data.len() as u64, &keys, &mut OsEntropy, &arena)
+                .create_media(data.len() as u64, None, &keys, &mut OsEntropy, &arena)
                 .unwrap();
             up.write(&db, &data).unwrap();
             let id = up.finish(&db).unwrap();
@@ -165,7 +165,7 @@ fn run(base: &Path) {
         let mut work = Box::new([0; SEALED_CHUNK_LEN]);
         for id in media.iter().filter(|id| !gone.contains(id)) {
             // Видалення могло встигнути до `gone`: останнє медіа кола тоді зникло чесно.
-            let Ok(mut file) = db.media(MediaId::from_raw(*id), &keys, &arena) else {
+            let Ok(mut file) = db.media(MediaId::from_raw(*id), None, &keys, &arena) else {
                 assert_eq!(Some(id), media.last(), "media is lost");
                 continue;
             };
@@ -174,7 +174,10 @@ fn run(base: &Path) {
             }
         }
         media.retain(|id| {
-            !gone.contains(id) && db.media(MediaId::from_raw(*id), &keys, &arena).is_ok()
+            !gone.contains(id)
+                && db
+                    .media(MediaId::from_raw(*id), None, &keys, &arena)
+                    .is_ok()
         });
         println!(
             "round {round}: {found} rows, {} media, open {opened:?}",

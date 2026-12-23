@@ -27,11 +27,11 @@ mod write;
 
 pub use files::Stored;
 pub use read::{Attached, ChatRow, Header, Quoted, Shown, Stretch, Unread};
-pub(crate) use secret::MIGRATION_5;
 pub use secret::{
-    Hand, SecretChat, SecretMessage, SecretNews, SecretPacket, SecretState, Secrets, Timers,
-    secret_id, secret_number,
+    Early, Hand, SecretChat, SecretMessage, SecretNews, SecretPacket, SecretState, Secrets, Timers,
+    Unsent, secret_id, secret_number,
 };
+pub(crate) use secret::{MIGRATION_5, MIGRATION_7};
 
 /// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять
 /// завантажувати історію знову. Меж на довжину тексту тут немає: провал перевірки на даних

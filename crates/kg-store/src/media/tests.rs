@@ -69,7 +69,7 @@ pub(crate) fn bytes(seed: u64, len: usize) -> Vec<u8> {
 pub(crate) fn upload(db: &Database, data: &[u8], arena: &Arena) -> Result<MediaId, StoreError> {
     let mut keys = body(1);
     let keys = KeyringBody::parse(&mut keys).unwrap();
-    let mut up = db.create_media(data.len() as u64, &keys, &mut OsEntropy, arena)?;
+    let mut up = db.create_media(data.len() as u64, None, &keys, &mut OsEntropy, arena)?;
     // Частини з мережі до чанків не рівняються.
     for part in data.chunks(40_000) {
         up.write(db, part)?;
@@ -80,7 +80,7 @@ pub(crate) fn upload(db: &Database, data: &[u8], arena: &Arena) -> Result<MediaI
 fn download(db: &Database, id: MediaId, arena: &Arena) -> Result<Vec<u8>, StoreError> {
     let mut keys = body(1);
     let keys = KeyringBody::parse(&mut keys).unwrap();
-    let mut file = db.media(id, &keys, arena)?;
+    let mut file = db.media(id, None, &keys, arena)?;
     let mut work = Box::new([0; SEALED_CHUNK_LEN]);
     let mut out = Vec::new();
     for i in 0..file.layout()?.chunk_count() {
@@ -235,28 +235,33 @@ fn unfinished_upload_leaves_nothing() {
     let mut keys = body(1);
     let keys = KeyringBody::parse(&mut keys).unwrap();
     let mut up = db
-        .create_media(200_000, &keys, &mut OsEntropy, &arena)
+        .create_media(200_000, None, &keys, &mut OsEntropy, &arena)
         .unwrap();
     up.write(&db, &[1; 70_000]).unwrap();
     assert_eq!(rows(&db), 1);
     assert_eq!(up.finish(&db).unwrap_err(), StoreError::Unexpected);
     erase(&db);
     assert_eq!(rows(&db), 0);
-    let mut up = db.create_media(9, &keys, &mut OsEntropy, &arena).unwrap();
+    let mut up = db
+        .create_media(9, None, &keys, &mut OsEntropy, &arena)
+        .unwrap();
     up.write(&db, &[1; 8]).unwrap();
     assert_eq!(up.write(&db, &[1; 2]).unwrap_err(), StoreError::Unexpected);
     db.abandon_media(up);
     erase(&db);
     assert_eq!(rows(&db), 0);
     // Забуте видаляє наступне відкриття.
-    drop(db.create_media(9, &keys, &mut OsEntropy, &arena).unwrap());
+    drop(
+        db.create_media(9, None, &keys, &mut OsEntropy, &arena)
+            .unwrap(),
+    );
     assert_eq!(rows(&db), 1);
     lock(s, db);
     let (s, db) = reopen(&disk, &arena);
     erase(&db);
     assert_eq!(rows(&db), 0);
     // Завелике: рядка теж немає.
-    let e = db.create_media(1 << 30, &keys, &mut OsEntropy, &arena);
+    let e = db.create_media(1 << 30, None, &keys, &mut OsEntropy, &arena);
     assert_eq!(
         e.unwrap_err(),
         StoreError::Container(ContainerError::NoSpace)
@@ -264,7 +269,7 @@ fn unfinished_upload_leaves_nothing() {
     assert_eq!(rows(&db), 0);
     let mut none = [0; KEYRING_BODY_LEN];
     let none = KeyringBody::init_empty(&mut none);
-    let e = db.create_media(1, &none, &mut OsEntropy, &arena);
+    let e = db.create_media(1, None, &none, &mut OsEntropy, &arena);
     assert_eq!(e.unwrap_err(), StoreError::NoNamespaceKey);
     lock(s, db);
 }
@@ -283,11 +288,35 @@ fn any_stretch_can_be_read() {
             0, 1, 4096, 65_527, 65_528, 131_063, 299_999, 300_000, 400_000,
         ] {
             for take in [0, 1, 65_536, 131_072, 500_000] {
-                let read = db.read_media(id, &keys, &arena, from as u64, take).unwrap();
+                let read = db
+                    .read_media(id, None, &keys, &arena, from as u64, take)
+                    .unwrap();
                 let from = from.min(len);
                 assert!(read == data[from..len.min(from + take)]);
             }
         }
+    }
+}
+
+/// Інваріант 16: ключів профілю для файла секретного чату мало, потрібен ще замок із повідомлення.
+#[test]
+fn a_locked_file_needs_its_lock() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, db) = create(&disk, &arena);
+    let mut keys = body(1);
+    let keys = KeyringBody::parse(&mut keys).unwrap();
+    let (data, lock) = (bytes(3, 70_000), [9; 32]);
+    let len = data.len() as u64;
+    let mut up = db
+        .create_media(len, Some(&lock), &keys, &mut OsEntropy, &arena)
+        .unwrap();
+    up.write(&db, &data).unwrap();
+    let id = up.finish(&db).unwrap();
+    let read = |lock| db.read_media(id, lock, &keys, &arena, 0, data.len());
+    assert!(read(Some(&lock)).unwrap() == data);
+    for wrong in [None, Some(&[0; 32]), Some(&[8; 32])] {
+        assert!(matches!(read(wrong), Err(StoreError::Crypto(_))));
     }
 }
 
@@ -302,7 +331,7 @@ fn keys_do_not_move_between_rows() {
     let mut own = body(1);
     let own = KeyringBody::parse(&mut own).unwrap();
     let mut work = Box::new([1; SEALED_CHUNK_LEN]);
-    let mut file = db.media(a, &own, &arena).unwrap();
+    let mut file = db.media(a, None, &own, &arena).unwrap();
     assert!(file.read_chunk(9, &mut work).is_err());
     assert!(work.iter().all(|b| *b == 0));
     drop(file);
@@ -310,7 +339,7 @@ fn keys_do_not_move_between_rows() {
     let mut keys = body(2);
     let keys = KeyringBody::parse(&mut keys).unwrap();
     assert!(matches!(
-        db.media(a, &keys, &arena).unwrap_err(),
+        db.media(a, None, &keys, &arena).unwrap_err(),
         StoreError::Crypto(_)
     ));
     db.conn()
@@ -361,7 +390,10 @@ fn keep(db: &Database, file: i64, len: usize, now: i32, arena: &Arena) -> MediaI
     let keys = KeyringBody::parse(&mut keys).unwrap();
     let size = len as u64;
     let mut up = loop {
-        if let Some(up) = db.create_file(size, &keys, &mut OsEntropy, arena).unwrap() {
+        if let Some(up) = db
+            .create_file(size, None, &keys, &mut OsEntropy, arena)
+            .unwrap()
+        {
             break up;
         }
     };
@@ -511,7 +543,7 @@ fn space_is_taken_from_files_opened_long_ago() {
     keep(&db, 70, third, 3, &arena);
     let left = [50, 60, 70].map(|file| db.stored_file(1, file, 9).unwrap().is_some());
     assert_eq!(left, [true, false, true]);
-    let huge = db.create_file(1 << 30, &keys, &mut OsEntropy, &arena);
+    let huge = db.create_file(1 << 30, None, &keys, &mut OsEntropy, &arena);
     assert_eq!(
         huge.unwrap_err(),
         StoreError::Container(ContainerError::NoSpace)
@@ -601,7 +633,7 @@ fn blocks_settle_before_the_row_is_ready() {
     let mut keys = body(1);
     let keys = KeyringBody::parse(&mut keys).unwrap();
     let mut up = db
-        .create_media(3000, &keys, &mut OsEntropy, &arena)
+        .create_media(3000, None, &keys, &mut OsEntropy, &arena)
         .unwrap();
     up.write(&db, &[7; 3000]).unwrap();
     assert!(!up.tail.is_empty());

@@ -3,6 +3,9 @@
 //! Рядок `tg_file` і медіа — не одна транзакція: стирання блоків іде після неї. Тому правду каже
 //! рядок, а медіа без рядка — сміття, яке видаляє [`Database::delete_lost_files`]: після видалення
 //! повідомлень і на початку роботи з акаунтом.
+//!
+//! `held` — на сервері цього файла ще немає (своє ненадіслане в секретному чаті): забути його, щоб
+//! звільнити місце, не можна.
 
 use kg_crypto::{Entropy, KeyringBody};
 use kg_secmem::Arena;
@@ -10,7 +13,7 @@ use kg_secmem::Arena;
 use super::{MediaId, OptionalExtension, StoreError, params};
 use crate::ContainerError;
 use crate::db::Database;
-use crate::media::MediaUpload;
+use crate::media::{Lock, MediaUpload};
 
 /// Забраний файл.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,7 +61,10 @@ impl Database {
     ) -> Result<(), StoreError> {
         let size = i64::try_from(stored.size).unwrap_or(i64::MAX);
         self.conn
-            .prepare("INSERT OR REPLACE INTO tg_file VALUES (?1, ?2, ?3, ?4, ?5)")?
+            .prepare(
+                "INSERT OR REPLACE INTO tg_file (space, file, media, size, used)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?
             .execute(params![space, file, stored.media.get(), size, now])?;
         Ok(())
     }
@@ -74,19 +80,20 @@ impl Database {
     pub fn create_file(
         &self,
         len: u64,
+        lock: Option<&Lock>,
         keys: &KeyringBody<'_>,
         rng: &mut dyn Entropy,
         arena: &Arena,
     ) -> Result<Option<MediaUpload>, StoreError> {
         // Не влізе й без решти файлів — забувати їх нема заради чого.
-        let freed = "SELECT (SELECT coalesce(sum(size), 0) FROM tg_file)
+        let freed = "SELECT (SELECT coalesce(sum(size), 0) FROM tg_file WHERE held = 0)
                          + (SELECT coalesce(sum(size), 0) FROM media WHERE state = 2 AND state <> 1)";
         let freed: i64 = self.conn.query_row(freed, [], |r| r.get(0))?;
         let room = u64::from(self.space()?.room()?).saturating_mul(4096);
         if len > room.saturating_add(freed.try_into().unwrap_or(0)) {
             return Err(ContainerError::NoSpace.into());
         }
-        match self.create_media(len, keys, rng, arena) {
+        match self.create_media(len, lock, keys, rng, arena) {
             Err(StoreError::Container(
                 e @ (ContainerError::NoSpace | ContainerError::ExtentLimit),
             )) => {
@@ -100,12 +107,12 @@ impl Database {
         }
     }
 
-    /// Скільки важать забрані файли всіх акаунтів профілю.
+    /// Скільки важать забрані файли всіх акаунтів профілю: ті, які сервер віддасть знову.
     ///
     /// # Errors
     /// Помилка SQLite.
     pub fn files_size(&self) -> Result<u64, StoreError> {
-        let sql = "SELECT coalesce(sum(size), 0) FROM tg_file";
+        let sql = "SELECT coalesce(sum(size), 0) FROM tg_file WHERE held = 0";
         let size: i64 = self.conn.query_row(sql, [], |r| r.get(0))?;
         Ok(size.try_into().unwrap_or(0))
     }
@@ -127,14 +134,15 @@ impl Database {
     /// # Errors
     /// Помилка SQLite.
     pub fn forget_files(&self) -> Result<(), StoreError> {
-        self.conn.prepare("DELETE FROM tg_file")?.execute([])?;
+        let sql = "DELETE FROM tg_file WHERE held = 0";
+        self.conn.prepare(sql)?.execute([])?;
         self.delete_lost_files()
     }
 
     /// Файли, більші за `large`, — раніше за давні. `false` — забувати нічого.
     fn forget_oldest(&self, large: u64) -> Result<bool, StoreError> {
         let sql = "DELETE FROM tg_file WHERE (space, file) IN
-                       (SELECT space, file FROM tg_file ORDER BY size > ?1 DESC, used LIMIT 1)
+                       (SELECT space, file FROM tg_file WHERE held = 0 ORDER BY size > ?1 DESC, used LIMIT 1)
                    RETURNING media";
         let large = i64::try_from(large).unwrap_or(i64::MAX);
         let oldest = self.conn.prepare(sql)?.query_row([large], |r| r.get(0));
@@ -149,7 +157,8 @@ impl Database {
     /// стирає [`erase_step`](Self::erase_step).
     ///
     /// Обкладинка відео лежить під `!file`: номери файлів у Telegram додатні. Живе вона стільки ж,
-    /// скільки повідомлення з відео.
+    /// скільки повідомлення з відео. Номер файла секретного чату — від'ємний і випадковий: серверний
+    /// видав би, що це за файл, тому, хто має ключ бази.
     ///
     /// Нова таблиця з посиланнями на медіа мусить бути й тут: інакше її файли зникнуть.
     ///
