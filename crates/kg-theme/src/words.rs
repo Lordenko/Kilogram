@@ -211,6 +211,10 @@ pub const PAINTS: &[Paint] = &[
     // Поле вводу.
     one("composer_bg", "area with the message field"),
     one("composer_fg", "text in the message field"),
+    one(
+        "composer_to",
+        "who gets the message, in the field and above the text",
+    ),
     one("composer_icon", "icons around the field"),
     one("composer_icon_over", "the same icons under the pointer"),
     one("composer_send", "send button"),
@@ -344,7 +348,7 @@ pub const COMPONENTS: &[Component] = &[
             number("list_width", 260.0, 540.0, "width of the chat list"),
             number(
                 "chat_min_width",
-                320.0,
+                380.0,
                 600.0,
                 "the list and the chat stay side by side while the chat has this much",
             ),
@@ -845,12 +849,13 @@ pub struct Part {
     pub key: &'static str,
     /// Мусить бути рівно один, завжди видимий.
     pub required: bool,
-    /// Найменші ширина й висота, без яких його обріже; 0 — стискається сам або порожній.
+    /// Найменші ширина й висота, без яких його обріже; 0 — наперед невідомі, тож і задати їх
+    /// дизайн не може.
     pub width: f64,
     pub height: f64,
     /// Кольори, якими Dart малює просто на тому, що під віджетом.
     pub paints: &'static [(&'static str, Grade)],
-    /// Займає все вільне місце, тож у рядку чи стовпці мусить мати `flex`.
+    /// Займає все вільне місце, тож уздовж рядка чи стовпця мусить мати `flex`.
     pub grows: Grows,
     pub about: &'static str,
 }
@@ -914,13 +919,16 @@ const fn field(key: &'static str, long: bool, vital: bool, about: &'static str) 
 /// Скільки висоти в екрана.
 #[derive(Clone, Copy, Debug)]
 pub enum Height {
-    /// Скільки треба вмісту.
-    Free,
-    /// Скільки дасть вікно.
+    /// Скільки треба вмісту, але не більше за це.
+    Free(f64),
+    /// Скільки дасть вікно: найменшого — `WINDOW_HEIGHT` — мусить вистачити.
     Window,
     /// Властивість компонента: усе видиме мусить у неї поміститись.
     Metric(&'static str, &'static str),
 }
+
+/// Нижчого вікна не розраховуємо: у ньому однаково нема де читати.
+pub const WINDOW_HEIGHT: f64 = 400.0;
 
 /// Екран чи його частина: корінь дерева.
 #[derive(Debug)]
@@ -928,7 +936,8 @@ pub struct Screen {
     pub key: &'static str,
     /// На чому лежить дерево.
     pub under: &'static str,
-    /// Найменша ширина, у якій усе обов'язкове мусить поміститись; 0 — не перевіряти.
+    /// Найменша ширина, у якій усе обов'язкове мусить поміститись; 0 — її дають властивості
+    /// компонентів.
     pub width: f64,
     pub height: Height,
     /// Дії, без яких екран не має сенсу: кнопка мусить бути видна завжди.
@@ -948,13 +957,19 @@ pub const SCREENS: &[Screen] = &[
         height: Height::Window,
         needs: &[],
         parts: &[
-            part(
-                "folders_column",
-                48.0,
-                0.0,
-                "column of folders; hidden when there are none",
+            grows(
+                part(
+                    "folders_column",
+                    48.0,
+                    0.0,
+                    "column of folders; hidden when there are none",
+                ),
+                Grows::Tall,
             ),
-            must("list_pane", 0.0, 0.0, "chat list with its bar"),
+            grows(
+                must("list_pane", 0.0, 0.0, "chat list with its bar"),
+                Grows::Tall,
+            ),
             grows(
                 must(
                     "chat_pane",
@@ -973,29 +988,38 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         key: "list",
         under: "window_bg",
-        width: 260.0,
+        width: 0.0,
         height: Height::Window,
         needs: &[],
         parts: &[
-            must(
-                "list_header",
-                0.0,
-                40.0,
-                "bar above the list, see the screen `list_header`",
+            grows(
+                must(
+                    "list_header",
+                    0.0,
+                    0.0,
+                    "bar above the list, see the screen `list_header`",
+                ),
+                Grows::Wide,
             ),
-            must(
-                "notices",
-                0.0,
-                0.0,
-                "warnings about security; empty most of the time",
+            grows(
+                must(
+                    "notices",
+                    0.0,
+                    0.0,
+                    "warnings about security; empty most of the time",
+                ),
+                Grows::Wide,
             ),
-            part(
-                "folders_strip",
-                0.0,
-                36.0,
-                "folders in one line above the list",
+            grows(
+                part(
+                    "folders_strip",
+                    0.0,
+                    36.0,
+                    "folders in one line above the list",
+                ),
+                Grows::Wide,
             ),
-            grows(must("chat_list", 0.0, 0.0, "the list itself"), Grows::Tall),
+            grows(must("chat_list", 0.0, 0.0, "the list itself"), Grows::Both),
         ],
         fields: &[],
         flags: &[],
@@ -1004,10 +1028,10 @@ pub const SCREENS: &[Screen] = &[
     },
     Screen {
         key: "list_header",
-        under: "window_bg",
-        width: 260.0,
+        under: "header_bg",
+        width: 0.0,
         height: Height::Metric("window", "header_height"),
-        needs: &["open_menu"],
+        needs: &["open_menu", "lock"],
         parts: &[
             grows(
                 part("search_field", 80.0, 32.0, "search in chats"),
@@ -1038,7 +1062,7 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         key: "chat_row",
         under: "list_bg",
-        width: 260.0,
+        width: 0.0,
         height: Height::Metric("list", "row_height"),
         needs: &[],
         parts: &[
@@ -1051,11 +1075,17 @@ pub const SCREENS: &[Screen] = &[
                 ),
                 &[("list_secret", Grade::Mark)],
             ),
-            must(
-                "peer_badges",
-                34.0,
-                16.0,
-                "scam, fake and verified; empty most of the time",
+            drawn(
+                must(
+                    "peer_badges",
+                    34.0,
+                    16.0,
+                    "scam, fake and verified; empty most of the time",
+                ),
+                &[
+                    ("list_scam", Grade::Mark),
+                    ("list_verified_bg", Grade::Shape),
+                ],
             ),
             drawn(
                 part(
@@ -1117,27 +1147,36 @@ pub const SCREENS: &[Screen] = &[
         height: Height::Window,
         needs: &[],
         parts: &[
-            must(
-                "chat_header",
-                0.0,
-                40.0,
-                "bar above the chat, see the screen `chat_header`",
+            grows(
+                must(
+                    "chat_header",
+                    0.0,
+                    0.0,
+                    "bar above the chat, see the screen `chat_header`",
+                ),
+                Grows::Wide,
             ),
-            must(
-                "strips",
-                0.0,
-                0.0,
-                "pinned message, sponsored message, bot manager, call",
+            grows(
+                must(
+                    "strips",
+                    0.0,
+                    0.0,
+                    "pinned message, sponsored message, bot manager, call",
+                ),
+                Grows::Wide,
             ),
             grows(
                 must("messages", 0.0, 0.0, "messages; they take all that is free"),
-                Grows::Tall,
+                Grows::Both,
             ),
-            must(
-                "composer",
-                0.0,
-                40.0,
-                "message field with its panels, see the screen `composer`",
+            grows(
+                must(
+                    "composer",
+                    0.0,
+                    0.0,
+                    "message field with its panels, see the screen `composer`",
+                ),
+                Grows::Wide,
             ),
         ],
         fields: &[],
@@ -1170,11 +1209,17 @@ pub const SCREENS: &[Screen] = &[
                 ),
                 &[("secret_fg", Grade::Mark)],
             ),
-            must(
-                "peer_badges",
-                34.0,
-                16.0,
-                "scam, fake and verified; empty most of the time",
+            drawn(
+                must(
+                    "peer_badges",
+                    34.0,
+                    16.0,
+                    "scam, fake and verified; empty most of the time",
+                ),
+                &[
+                    ("list_scam", Grade::Mark),
+                    ("list_verified_bg", Grade::Shape),
+                ],
             ),
             grows(
                 drawn(
@@ -1218,43 +1263,56 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         key: "bubble",
         under: "bubble_bg",
+        // Скільки лишають поля бульбашки: рахує перевірка.
         width: 0.0,
-        height: Height::Free,
+        height: Height::Free(200.0),
         needs: &[],
         parts: &[
-            part("author", 0.0, 0.0, "author of a message in a group"),
-            drawn(
-                part(
-                    "forwarded",
-                    0.0,
-                    0.0,
-                    "where the message was forwarded from",
+            grows(
+                part("author", 0.0, 0.0, "author of a message in a group"),
+                Grows::Wide,
+            ),
+            grows(
+                drawn(
+                    part(
+                        "forwarded",
+                        0.0,
+                        0.0,
+                        "where the message was forwarded from",
+                    ),
+                    &[("bubble_service", Grade::Soft)],
                 ),
-                &[("bubble_service", Grade::Soft)],
+                Grows::Wide,
             ),
-            drawn(
-                part("quote", 0.0, 0.0, "message this one answers"),
-                &[
-                    ("bubble_service", Grade::Soft),
-                    ("bubble_text", Grade::Soft),
-                ],
-            ),
-            drawn(
-                must(
-                    "content",
-                    0.0,
-                    0.0,
-                    "text, picture or file with time and ticks",
+            grows(
+                drawn(
+                    part("quote", 0.0, 0.0, "message this one answers"),
+                    &[
+                        ("bubble_service", Grade::Soft),
+                        ("bubble_text", Grade::Soft),
+                    ],
                 ),
-                &[
-                    ("bubble_text", Grade::Text),
-                    ("bubble_link", Grade::Soft),
-                    ("bubble_mono", Grade::Soft),
-                    ("bubble_service", Grade::Soft),
-                    ("bubble_date", Grade::Soft),
-                ],
+                Grows::Wide,
             ),
-            part("reactions", 0.0, 0.0, "reactions"),
+            grows(
+                drawn(
+                    must(
+                        "content",
+                        0.0,
+                        0.0,
+                        "text, picture or file with time and ticks",
+                    ),
+                    &[
+                        ("bubble_text", Grade::Text),
+                        ("bubble_link", Grade::Soft),
+                        ("bubble_mono", Grade::Soft),
+                        ("bubble_service", Grade::Soft),
+                        ("bubble_date", Grade::Soft),
+                    ],
+                ),
+                Grows::Wide,
+            ),
+            grows(part("reactions", 0.0, 0.0, "reactions"), Grows::Wide),
         ],
         fields: &[],
         flags: &[
@@ -1268,7 +1326,7 @@ pub const SCREENS: &[Screen] = &[
         key: "composer",
         under: "composer_bg",
         width: 360.0,
-        height: Height::Free,
+        height: Height::Free(140.0),
         needs: &[],
         parts: &[
             grows(
@@ -1279,10 +1337,7 @@ pub const SCREENS: &[Screen] = &[
                         36.0,
                         "message field; it says who gets the message",
                     ),
-                    &[
-                        ("composer_fg", Grade::Text),
-                        ("placeholder_fg", Grade::Soft),
-                    ],
+                    &[("composer_fg", Grade::Text), ("composer_to", Grade::Text)],
                 ),
                 Grows::Wide,
             ),
@@ -1397,8 +1452,37 @@ pub const CONTRASTS: &[Contrast] = &[
     shape("composer_icon", "composer_bg"),
     shape("composer_send", "composer_bg"),
     soft("composer_title", "composer_bg"),
-    soft("placeholder_fg", "composer_bg"),
+    vital("composer_to", "composer_bg"),
 ];
+
+/// Під чим уже нічого немає: такий колір мусить бути непрозорим, інакше контраст із ним нічого не
+/// каже.
+pub const SOLID: &[&str] = &[
+    "window_bg",
+    "header_bg",
+    "list_bg",
+    "folders_bg",
+    "composer_bg",
+    "bubble_bg",
+    "chat_bg_1",
+    "chat_bg_2",
+    "chat_bg_3",
+    "chat_bg_4",
+];
+
+/// На чому лежить напівпрозоре тло ролі; порожньо — на чужій картинці, тобто на будь-чому.
+pub fn lies_on(paint: &str) -> &'static [&'static str] {
+    const CHAT: &[&str] = &["chat_bg_1", "chat_bg_2", "chat_bg_3", "chat_bg_4"];
+    match paint {
+        "media_bg" => &[],
+        "service_bg" | "unread_bar_bg" | "to_end_bg" | "keyboard_bg" => CHAT,
+        "search_bg" => &["header_bg"],
+        _ if paint.starts_with("bubble_") => &["bubble_bg"],
+        _ if paint.starts_with("list_") => &["list_bg"],
+        _ if paint.starts_with("folders_") => &["folders_bg"],
+        _ => &["window_bg"],
+    }
+}
 
 /// Номер у таблиці за ключем.
 macro_rules! find {

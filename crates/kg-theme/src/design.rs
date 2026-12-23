@@ -65,6 +65,8 @@ pub struct Image {
     pub bytes: Vec<u8>,
     /// Найтемніший і найсвітліший піксель: найгірші випадки для тексту поверх.
     pub ends: [Color; 2],
+    /// Прозорих пікселів немає.
+    pub opaque: bool,
 }
 
 /// Вузол дерева.
@@ -100,6 +102,14 @@ impl Branch {
         let widget = WIDGETS.get(at).filter(|found| found.key == widget)?;
         let at = widget.props.iter().position(|prop| prop.key == key)?;
         self.cells.get(at).copied().filter(|cell| *cell != NONE)
+    }
+
+    /// Рядки основи людина не писала й у своєму файлі не знайде.
+    fn forget_lines(&mut self) {
+        self.line = 0;
+        for child in &mut self.children {
+            child.forget_lines();
+        }
     }
 
     pub fn is(&self, widget: &str) -> bool {
@@ -346,6 +356,9 @@ impl Reader {
         for (_, line) in draft.themes.iter_mut().flatten().flatten() {
             *line = 0;
         }
+        for tree in draft.screens.iter_mut().flatten() {
+            tree.forget_lines();
+        }
         draft.name.clear();
         Some(draft)
     }
@@ -410,6 +423,12 @@ impl Reader {
                 Ok(picture) => draft.images.push(Image {
                     name: name.clone(),
                     ends: ends(picture.rgba()),
+                    opaque: picture
+                        .rgba()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| p[3] == 0xff),
                     bytes: file,
                 }),
                 Err(error) => {

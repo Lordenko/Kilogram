@@ -177,6 +177,7 @@
       "avatar_fg": "accent_fg",
       "composer_bg": "bubble_bg_in",
       "composer_fg": "bubble_text_in",
+      "composer_to": "#707579",
       "composer_icon": "icon_fg",
       "composer_icon_over": "icon_fg_over",
       "composer_send": "accent_bg",
@@ -358,6 +359,7 @@
       "avatar_fg": "accent_fg",
       "composer_bg": "window_bg",
       "composer_fg": "bubble_text_in",
+      "composer_to": "#8393a3",
       "composer_icon": "icon_fg",
       "composer_icon_over": "icon_fg_over",
       "composer_send": "accent_bg",
@@ -409,14 +411,12 @@
       {"type": "notices"},
       {"type": "chat_list", "flex": 1}
     ]},
-    "list_header": {"type": "surface", "color": "header_bg", "child":
-      {"type": "pad", "left": 7, "right": 9, "child":
-        {"type": "row", "gap": 6, "align": "center", "children": [
-          {"type": "button", "action": "open_menu", "color": "icon_fg", "width": 40, "height": 40},
-          {"type": "search_field", "flex": 1},
-          {"type": "button", "action": "lock", "color": "icon_fg", "width": 36, "height": 40}
-        ]}
-      }
+    "list_header": {"type": "pad", "left": 7, "right": 9, "child":
+      {"type": "row", "gap": 6, "align": "center", "children": [
+        {"type": "button", "action": "open_menu", "color": "icon_fg", "width": 40, "height": 40},
+        {"type": "search_field", "flex": 1},
+        {"type": "button", "action": "lock", "color": "icon_fg", "width": 36, "height": 40}
+      ]}
     },
     "chat_row": {"type": "pad", "left": 10, "right": 10, "top": 8, "bottom": 8, "child":
       {"type": "row", "gap": 12, "align": "center", "children": [
@@ -448,23 +448,21 @@
       {"type": "messages", "flex": 1},
       {"type": "composer"}
     ]},
-    "chat_header": {"type": "surface", "color": "header_bg", "child":
-      {"type": "pad", "left": 17, "right": 8, "child":
-        {"type": "row", "align": "center", "children": [
-          {"type": "back"},
-          {"type": "column", "flex": 1, "align": "start", "justify": "center", "gap": 2, "children": [
-            {"type": "row", "gap": 4, "align": "center", "children": [
-              {"type": "secret_badge"},
-              {"type": "text", "field": "title", "style": "header_title", "color": "header_title", "flex": 1},
-              {"type": "peer_badges"}
-            ]},
-            {"type": "status"}
+    "chat_header": {"type": "pad", "left": 17, "right": 8, "child":
+      {"type": "row", "align": "center", "children": [
+        {"type": "back"},
+        {"type": "column", "flex": 1, "align": "start", "justify": "center", "gap": 2, "children": [
+          {"type": "row", "gap": 4, "align": "center", "children": [
+            {"type": "secret_badge"},
+            {"type": "text", "field": "title", "style": "header_title", "color": "header_title", "flex": 1},
+            {"type": "peer_badges"}
           ]},
-          {"type": "button", "action": "search_chat", "color": "icon_fg", "width": 40, "height": 40},
-          {"type": "call_buttons"},
-          {"type": "chat_menu"}
-        ]}
-      }
+          {"type": "status"}
+        ]},
+        {"type": "button", "action": "search_chat", "color": "icon_fg", "width": 40, "height": 40},
+        {"type": "call_buttons"},
+        {"type": "chat_menu"}
+      ]}
     },
     "bubble": {"type": "column", "align": "start", "gap": 3, "children": [
       {"type": "author"},

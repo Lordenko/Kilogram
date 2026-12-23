@@ -380,9 +380,13 @@ class _ChatViewState extends State<ChatView> {
       builder: (BuildContext context, BoxConstraints box) => DesignView(
         screen: DesignScreen.chat,
         pieces: PartPieces(<DesignNode, WidgetBuilder>{
-          DesignNode.chatHeader: (_) => SizedBox(
-            height: look.grown(context, Metric.windowHeaderHeight),
-            child: _header(l10n, look, title),
+          // Тло — тут, а не в дереві: на нього зважає перевірка контрасту.
+          DesignNode.chatHeader: (_) => Material(
+            color: look.color(ColorRole.headerBg),
+            child: SizedBox(
+              height: look.grown(context, Metric.windowHeaderHeight),
+              child: _header(l10n, look, title),
+            ),
           ),
           DesignNode.strips: (BuildContext context) => Column(
             mainAxisSize: MainAxisSize.min,

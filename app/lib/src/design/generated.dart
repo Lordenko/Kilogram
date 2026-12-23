@@ -357,20 +357,23 @@ enum ColorRole {
   /// text in the message field
   composerFg(173, Vary.one),
 
+  /// who gets the message, in the field and above the text
+  composerTo(174, Vary.one),
+
   /// icons around the field
-  composerIcon(174, Vary.one),
+  composerIcon(175, Vary.one),
 
   /// the same icons under the pointer
-  composerIconOver(175, Vary.one),
+  composerIconOver(176, Vary.one),
 
   /// send button
-  composerSend(176, Vary.one),
+  composerSend(177, Vary.one),
 
   /// title of the message being answered or edited
-  composerTitle(177, Vary.one),
+  composerTitle(178, Vary.one),
 
   /// recording in progress
-  composerRecord(178, Vary.one);
+  composerRecord(179, Vary.one);
 
   const ColorRole(this.slot, this.vary);
 
@@ -380,7 +383,7 @@ enum ColorRole {
 }
 
 /// Кольорів у таблиці.
-const int colorSlots = 179;
+const int colorSlots = 180;
 
 /// Роль тексту.
 enum TextRole {
@@ -1003,6 +1006,7 @@ const List<int> standardDesign = [
   -1,
   -1,
   -16777216,
+  -9407111,
   -6710887,
   -7697782,
   -12539933,
@@ -1182,6 +1186,7 @@ const List<int> standardDesign = [
   -1,
   -15261397,
   -657931,
+  -8154205,
   -9668477,
   -2302756,
   -11368255,
@@ -1306,15 +1311,6 @@ const List<int> standardDesign = [
   -2147483648,
   -2147483648,
   0,
-  6,
-  0,
-  -2147483648,
-  -2147483648,
-  1,
-  53,
-  -2147483648,
-  -2147483648,
-  -2147483648,
   3,
   0,
   -2147483648,
@@ -1513,15 +1509,6 @@ const List<int> standardDesign = [
   -2147483648,
   -2147483648,
   0,
-  6,
-  0,
-  -2147483648,
-  -2147483648,
-  1,
-  53,
-  -2147483648,
-  -2147483648,
-  -2147483648,
   3,
   0,
   -2147483648,
@@ -1651,7 +1638,7 @@ const List<int> standardDesign = [
   -2147483648,
   0,
   4,
-  117,
+  118,
   4400,
   4600,
   44,
@@ -1665,7 +1652,7 @@ const List<int> standardDesign = [
   -2147483648,
   0,
   5,
-  117,
+  118,
   4400,
   4600,
   45,

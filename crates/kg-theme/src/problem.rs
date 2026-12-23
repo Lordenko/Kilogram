@@ -52,7 +52,8 @@ impl fmt::Display for Problem {
     }
 }
 
-/// Наступний крок JSON Pointer.
+/// Наступний крок JSON Pointer. Ключ — чужий: він теж іде на екран і в запит до нейронки.
 pub(crate) fn step(pointer: &str, key: &str) -> String {
+    let key = crate::json::shorten(key);
     format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"))
 }

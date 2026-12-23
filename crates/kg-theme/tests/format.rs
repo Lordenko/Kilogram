@@ -2,7 +2,7 @@
 
 #![allow(clippy::panic)]
 
-use kg_theme::words::{self, CONTRASTS, PAINTS, SCREENS, WIDGETS};
+use kg_theme::words::{self, CONTRASTS, Grade, PAINTS, SCREENS, Vary, WIDGETS};
 use kg_theme::{Problem, encode, read, standard};
 
 /// Дизайн із розділами `body` поверх стандартного.
@@ -245,19 +245,49 @@ fn a_tree_must_fit() {
         ),
         (
             format!(
-                r#"{{"type":"pad","left":60,"right":60,"child":{{"type":"row","gap":40,"children":[{BADGES},{TITLE}]}}}}"#
+                r#"{{"type":"pad","left":64,"right":64,"child":{{"type":"row","gap":64,"children":[{BADGES},{TITLE}]}}}}"#
             ),
-            "within 260 px of width",
+            "within 310 px of width",
         ),
         (
             format!(
                 r#"{{"type":"column","children":[{{"type":"avatar","size":60}},{{"type":"row","children":[{BADGES},{TITLE}]}}]}}"#
             ),
-            "within list.row_height (62 px)",
+            "within 62 px of list.row_height",
         ),
         (
             format!(r#"{{"type":"pad","flex":1,"child":{TITLE}}}"#),
             "flex only inside",
+        ),
+        // Проміжки теж займають місце.
+        (
+            format!(
+                r#"{{"type":"row","children":[{0},{0},{0},{0},{BADGES},{TITLE}]}}"#,
+                r#"{"type":"gap","size":64}"#
+            ),
+            "within 310 px of width",
+        ),
+        // Частка ділить вільне, а не гарантує своє.
+        (
+            format!(
+                r#"{{"type":"row","children":[{BADGES},{},{{"type":"gap","flex":10}}]}}"#,
+                TITLE.replace("\"flex\":1", "\"flex\":0.01")
+            ),
+            "within 310 px of width",
+        ),
+        // Лінія, яка не просто в рядку, лягає вшир.
+        (
+            format!(
+                r#"{{"type":"row","children":[{BADGES},{TITLE},{{"type":"pad","left":1,"child":{{"type":"line","color":"line"}}}}]}}"#
+            ),
+            "\"flex\": 1 here",
+        ),
+        // Необов'язкове, більше за своє місце, лягло б на сусідів.
+        (
+            format!(
+                r#"{{"type":"row","children":[{BADGES},{TITLE},{{"type":"size","width":4,"child":{{"type":"avatar","size":46}}}}]}}"#
+            ),
+            "would be cut",
         ),
     ] {
         let found = problems(&row(&tree));
@@ -275,6 +305,242 @@ fn a_tree_must_fit() {
         r#", "screens": {"composer": {"type":"row","align":"stretch","children":[{"type":"message_field","flex":1},{"type":"send_button"}]}}"#,
     );
     assert!(text.contains("a height that follows the content"), "{text}");
+}
+
+/// Перша помилка, у якій є `says`.
+#[track_caller]
+fn says(body: &str, says: &str) {
+    let found = problems(body);
+    let text: Vec<_> = found
+        .iter()
+        .filter(|problem| !problem.warning)
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        text.iter().any(|text| text.contains(says)),
+        "{text:#?} — {says}"
+    );
+}
+
+#[test]
+fn nothing_squeezes_what_must_be_seen() {
+    let list = |tree: &str| format!(", \"screens\": {{\"list\": {{{tree}}}}}");
+    let column = r#""type":"column","align":"stretch","children":"#;
+    // Скільки займе попередження, наперед не знає ніхто: ні розміру, ні частки йому не задати.
+    let rest = r#"{"type":"list_header"},{"type":"chat_list","flex":1}"#;
+    says(
+        &list(&format!(
+            r#"{column}[{{"type":"size","height":0,"child":{{"type":"notices"}}}},{rest}]"#
+        )),
+        "no fixed height here",
+    );
+    says(
+        &list(&format!(
+            r#"{column}[{{"type":"notices","flex":0.01}},{rest}]"#
+        )),
+        "no \"flex\" here",
+    );
+    says(
+        &list(&format!(
+            r#"{column}[{{"type":"list_header"}},{{"type":"notices"}},{{"type":"size","height":0,"child":{{"type":"chat_list"}}}}]"#
+        )),
+        "no fixed height here",
+    );
+    says(
+        &list(&format!(
+            r#"{column}[{{"type":"list_header"}},{{"type":"notices"}},{{"type":"chat_list","flex":0.01}},{{"type":"gap","flex":10}}]"#
+        )),
+        "height of the smallest window",
+    );
+    // А поділити місце там, де всередині є кому рости, можна.
+    let found = problems(&list(&format!(
+        r#"{column}[{{"type":"list_header"}},{{"type":"column","flex":1,"align":"stretch","children":[{{"type":"notices"}},{{"type":"chat_list","flex":1}}]}}]"#
+    )));
+    assert_eq!(found, []);
+
+    let boxes = |side: &str, size: u32| {
+        format!(r#"{{"type":"size","{side}":{size},"child":{{"type":"gap"}}}}"#)
+    };
+    let (tall, wide) = (boxes("height", 200), boxes("width", 600));
+    says(
+        &format!(
+            r#", "screens": {{"chat": {{{column}[{{"type":"chat_header"}},{{"type":"strips"}},{tall},{tall},{{"type":"messages","flex":1}},{{"type":"composer"}}]}}}}"#
+        ),
+        "height of the smallest window",
+    );
+    says(
+        &format!(
+            r#", "screens": {{"main": {{"type":"row","align":"stretch","children":[{{"type":"list_pane"}},{wide},{{"type":"chat_pane","flex":1}}]}}}}"#
+        ),
+        "px of width (window.list_width",
+    );
+    says(
+        &format!(
+            r#", "screens": {{"bubble": {{"type":"row","children":[{wide},{{"type":"content","flex":1}}]}}}}"#
+        ),
+        "px of width (a chat 360 px wide",
+    );
+    // Поля бульбашки — теж місце.
+    says(
+        r#", "components": {"bubble": {"margin_near": 60, "margin_far": 200, "avatar": 48}}"#,
+        "px of width (a chat 360 px wide",
+    );
+    // Дерево — з основи: рядка в цьому файлі воно не має.
+    let (at, text) = first(r#", "components": {"bubble": {"margin_far": 200, "avatar": 48}}"#);
+    assert!(at == "/screens/bubble" && !text.contains("(line"), "{text}");
+    // І відступи рядка в списку.
+    says(
+        r#", "components": {"window": {"list_width": 260}, "list": {"row_inset": 10}}"#,
+        "within 240 px of width",
+    );
+    // Без частки текст у рядку не переноситься, а шапка не розкладається зовсім.
+    says(
+        r#", "screens": {"bubble": {"type":"row","children":[{"type":"content"}]}}"#,
+        "\"flex\": 1 here",
+    );
+    says(
+        &format!(
+            r#", "screens": {{"chat": {{{column}[{{"type":"row","children":[{{"type":"chat_header"}}]}},{{"type":"strips"}},{{"type":"messages","flex":1}},{{"type":"composer"}}]}}}}"#
+        ),
+        "\"flex\": 1 here",
+    );
+    // Більший кегль — вищий рядок.
+    says(
+        r#", "tokens": {"text": {"list_text": {"size": 28}}}"#,
+        "within 62 px of list.row_height",
+    );
+    says(
+        r#", "screens": {"list_header": {"type":"row","children":[{"type":"button","action":"open_menu","color":"icon_fg"},{"type":"search_field","flex":1}]}}"#,
+        "a button with \"lock\" always visible",
+    );
+    let small = TITLE.replace("\"style\":\"list_name\"", "\"style\":\"badge\"");
+    says(
+        &row(&format!(
+            r#"{{"type":"row","children":[{BADGES},{small}]}}"#
+        )),
+        "at least 12 px",
+    );
+}
+
+/// Дизайн, у якому порад більше, ніж межа на помилки: сірі іконки на тлах обох тем.
+fn many_warnings(composer: &str) -> String {
+    const UNDER: &[&str] = &[
+        "window_bg",
+        "header_bg",
+        "composer_bg",
+        "search_bg",
+        "search_bg_active",
+        "chat_bg_1",
+        "chat_bg_2",
+        "chat_bg_3",
+        "chat_bg_4",
+    ];
+    // Лише ті, що й сірими не помилка: не тло й не те, що мусить читатись.
+    let strict = |key: &str| {
+        CONTRASTS.iter().any(|pair| {
+            pair.over == key
+                && (!UNDER.contains(&pair.under) || matches!(pair.grade, Grade::Text | Grade::Mark))
+        })
+    };
+    let over: Vec<_> = PAINTS
+        .iter()
+        .filter(|paint| paint.vary == Vary::One && !paint.key.contains("_bg"))
+        .map(|paint| paint.key)
+        .filter(|key| !UNDER.contains(key) && !strict(key))
+        .collect();
+    let all = |color: &str| {
+        let colors: Vec<_> = over
+            .iter()
+            .map(|key| format!("\"{key}\": \"{color}\""))
+            .collect();
+        colors.join(",")
+    };
+    let (light, dark) = (all("#a0a0a0"), all("#5c5c5c"));
+    let mut icons = over.iter().flat_map(|over| {
+        UNDER.iter().map(move |under| {
+            format!(
+                r#"{{"type":"surface","color":"{under}","child":{{"type":"icon","name":"lock","color":"{over}","size":8}}}}"#
+            )
+        })
+    });
+    let title =
+        r#"{"type":"text","field":"title","style":"header_title","color":"header_title","flex":1}"#;
+    let screens = [
+        (
+            "main",
+            r#"{"type":"row","align":"stretch","children":[{"type":"list_pane"},{"type":"chat_pane","flex":1}]}"#.to_owned(),
+        ),
+        (
+            "list",
+            r#"{"type":"column","align":"stretch","children":[{"type":"list_header"},{"type":"notices"},{"type":"chat_list","flex":1}]}"#.to_owned(),
+        ),
+        (
+            "list_header",
+            r#"{"type":"row","children":[{"type":"button","action":"open_menu","color":"window_fg"},{"type":"button","action":"lock","color":"window_fg"}]}"#.to_owned(),
+        ),
+        (
+            "chat",
+            r#"{"type":"column","align":"stretch","children":[{"type":"chat_header"},{"type":"strips"},{"type":"messages","flex":1},{"type":"composer"}]}"#.to_owned(),
+        ),
+        (
+            "chat_header",
+            format!(r#"{{"type":"row","children":[{{"type":"back"}},{BADGES},{title},{{"type":"chat_menu"}}]}}"#),
+        ),
+    ]
+    .map(|(key, tree)| {
+        let layers: Vec<_> = icons.by_ref().take(90).collect();
+        format!(
+            r#""{key}": {{"type":"stack","children":[{},{{"type":"surface","color":"window_bg","child":{tree}}}]}}"#,
+            layers.join(",")
+        )
+    });
+    format!(
+        r#", "tokens": {{"light": {{{light},{}}}, "dark": {{{dark}}}}}, "screens": {{{}, "composer": {composer}}}"#,
+        // Стандартний фон чату у світлій темі для сірого затемний.
+        [1, 2, 3, 4]
+            .map(|at| format!("\"chat_bg_{at}\": \"#ffffff\""))
+            .join(","),
+        screens.join(",")
+    )
+}
+
+/// Поради не закривають собою помилку, а завелике дерево не з'їдає хвилин.
+#[test]
+fn a_check_never_stops_half_way() {
+    let fine =
+        r#"{"type":"row","children":[{"type":"message_field","flex":1},{"type":"send_button"}]}"#;
+    let found = problems(&many_warnings(fine));
+    let more = found.last().expect("many problems").to_string();
+    assert!(found.iter().all(|problem| problem.warning), "{found:#?}");
+    assert!(more.contains("got 360 more"), "{more}");
+    says(
+        &many_warnings(r#"{"type":"row","children":[{"type":"send_button"}]}"#),
+        "\"message_field\" always visible",
+    );
+
+    // Кожен шар удвоює кількість тел: перелічити всі не можна, тож так не можна й робити.
+    let mut tree = format!(r#"{{"type":"row","children":[{BADGES},{TITLE}]}}"#);
+    let layer =
+        |color: &str| format!(r#"{{"type":"surface","color":"{color}","child":{{"type":"gap"}}}}"#);
+    let see_through = [
+        "line",
+        "shadow",
+        "layer_bg",
+        "select",
+        "scroll_bar",
+        "media_bg",
+        "service_bg",
+    ];
+    for _ in 0..8 {
+        let layers: Vec<_> = see_through.iter().map(|color| layer(color)).collect();
+        tree = format!(
+            r#"{{"type":"stack","children":[{},{tree}]}}"#,
+            layers.join(",")
+        );
+    }
+    let start = std::time::Instant::now();
+    says(&row(&tree), "fewer see-through layers");
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
 
 #[test]
@@ -300,9 +566,60 @@ fn text_must_differ_from_what_is_under_it() {
         "{text}"
     );
 
+    // Тло, під яким уже нічого немає, прозорим не буває.
+    says(
+        r##", "tokens": {"light": {"bubble_bg_in": "#ffffff00", "chat_bg_1": "#000000"}}"##,
+        "without transparency",
+    );
+    says(
+        r##", "tokens": {"dark": {"list_bg_active": "#2b527880"}}"##,
+        "without transparency",
+    );
+    // А решта рахується разом із ним.
+    says(
+        r##", "tokens": {"light": {"search_bg": "#99999901", "placeholder_fg": "#ffffff"}}"##,
+        "with search_bg",
+    );
+    // Позначки шахраїв — вбудовані, але тло під ними кладе дерево.
+    let hidden = format!(
+        r#"{{"type":"row","children":[{{"type":"secret_badge"}},{{"type":"surface","color":"list_scam","child":{{"type":"peer_badges"}}}},{TITLE}]}}"#
+    );
+    says(&row(&hidden), "with list_scam");
+    // Прямо на фото чи на літерах — невідомо на чому.
+    says(
+        r#", "screens": {"chat_header": {"type":"stack","children":[{"type":"status"},{"type":"row","children":[{"type":"back"},{"type":"secret_badge"},{"type":"peer_badges"},{"type":"text","field":"title","style":"header_title","color":"header_title","flex":1},{"type":"chat_menu"}]}]}}"#,
+        "put a surface between",
+    );
+
     // Прозоре рахується разом із тим, що під ним.
     let (_, text) = first(r##", "tokens": {"light": {"list_name": "#00000020"}}"##);
     assert!(text.contains("#00000020"), "{text}");
+}
+
+/// На картинці є не лише найтемніше й найсвітліше, а й усе між ними.
+#[test]
+fn a_picture_is_every_colour_in_it() {
+    // Чорний піксель, сірий #757575 і білий; два прозорі.
+    let gray = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAEklEQVR4nGNgYGD4X1pa+h8EACGOB1pIN+tyAAAAAElFTkSuQmCC";
+    let clear = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAC0lEQVR4nGNggAIAAAkAAftSuKkAAAAASUVORK5CYII=";
+    let body = |image: &str, color: &str| {
+        format!(
+            r##", "tokens": {{"light": {{"list_name": "{color}"}}}}, "images": {{"paper": "{image}"}}, "screens": {{"chat_row": {{"type":"surface","image":"paper","child":{{"type":"row","children":[{{"type":"surface","color":"list_bg","child":{{"type":"secret_badge"}}}},{{"type":"surface","color":"list_bg","child":{{"type":"peer_badges"}}}},{TITLE}]}}}}}}"##
+        )
+    };
+    says(&body(gray, "#757575"), "the picture");
+    says(&body(gray, "#000000"), "the picture");
+    // Крізь прозоре видно біле тло списку: чорне на ньому читається, а біле ні.
+    says(&body(clear, "#ffffff"), "the picture");
+}
+
+#[test]
+fn a_foreign_key_is_shown_short_and_plain() {
+    let (at, text) = first(&format!(
+        ", \"tokens\": {{\"light\": {{\"a\\u202eb{}\": \"#ffffff\"}}}}",
+        "x".repeat(500)
+    ));
+    assert!(!text.contains('\u{202e}') && at.len() < 100, "{text}");
 }
 
 #[test]

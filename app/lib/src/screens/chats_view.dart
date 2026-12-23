@@ -221,9 +221,13 @@ class _ChatsViewState extends State<ChatsView> {
           child: DesignView(
             screen: DesignScreen.list,
             pieces: PartPieces(<DesignNode, WidgetBuilder>{
-              DesignNode.listHeader: (_) => SizedBox(
-                height: look.grown(context, Metric.windowHeaderHeight),
-                child: _header(l10n, look),
+              // Тло — тут, а не в дереві: на нього зважає перевірка контрасту.
+              DesignNode.listHeader: (_) => Material(
+                color: look.color(ColorRole.headerBg),
+                child: SizedBox(
+                  height: look.grown(context, Metric.windowHeaderHeight),
+                  child: _header(l10n, look),
+                ),
               ),
               if (notes.isNotEmpty)
                 // Не більше за третину: у малому вікні з великим шрифтом витіснило б сам список.
