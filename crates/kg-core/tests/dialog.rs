@@ -36,16 +36,22 @@ mod linux {
 
     const KILOGRAM: &str = env!("CARGO_BIN_EXE_kilogram");
     const SESSION_BUS: &str = "KG_DEV_SESSION_BUS";
+    /// Замість імені для збереження: вибрати кілька файлів.
+    const MANY: &str = "--many";
 
     /// Роль ядра: просить діалог і розповідає рядками, чим скінчилось.
     fn core(save: Option<&str>) -> ExitCode {
-        let Some(dialog) = kg_core::Trial::open(save) else {
+        let many = save == Some(MANY);
+        let Some(dialog) = kg_core::Trial::open(save.filter(|_| !many), many) else {
             println!("no dialog");
             return ExitCode::FAILURE;
         };
         println!("{}", dialog.pid());
         match dialog.finish() {
-            Ok(path) => println!("chosen {}", path.display()),
+            Ok(paths) => {
+                let paths: Vec<_> = paths.iter().map(|path| path.to_str().unwrap()).collect();
+                println!("chosen {}", paths.join(" | "));
+            }
             Err(false) => println!("cancelled"),
             Err(true) => println!("failed"),
         }
@@ -143,6 +149,29 @@ mod linux {
         }
     }
 
+    fn several_files_can_be_chosen() {
+        let bus = Bus::start("dialog-many");
+        let portal = FakePortal::start(&bus.socket, Script::Predicted);
+        let ask = |uris: &[&str], how: &str| {
+            let core = Core::start(&bus, Some(MANY));
+            let call = portal.call();
+            assert_eq!(call.member(), Some("OpenFile"));
+            assert_eq!(call.body.get(1), Some(&Value::Str("Виберіть файли".into())));
+            assert_eq!(option(&call, "multiple"), Some(Value::Bool(true)));
+            portal.emit(chosen(&handle_of(&call), uris));
+            core.ends(how);
+        };
+        ask(&["file:///b", "file:///a%20b"], "chosen /b | /a b");
+        ask(&["file:///b"; 11], "failed");
+        ask(&["file:///b", "https://example.org/a"], "failed");
+        // Один просили — один і мусить бути.
+        let core = Core::start(&bus, None);
+        let call = portal.call();
+        assert_eq!(option(&call, "multiple"), Some(Value::Bool(false)));
+        portal.emit(chosen(&handle_of(&call), &["file:///a", "file:///b"]));
+        core.ends("failed");
+    }
+
     fn saving_can_be_cancelled() {
         let bus = Bus::start("dialog-save");
         let portal = FakePortal::start(&bus.socket, Script::Predicted);
@@ -212,7 +241,7 @@ mod linux {
         let bus = Bus::start("dialog-broken");
         let portal = FakePortal::start(&bus.socket, Script::Early);
         let long = [&b"\x01\x01\x04"[..], &[b'a'; 1025]].concat();
-        for request in [b"\x03\x01\0t", &b"\x01\x01\0\xff"[..], &long] {
+        for request in [b"\x04\x01\0t", &b"\x01\x01\0\xff"[..], &long] {
             let (ours, theirs) = ipc_pair().unwrap();
             let mut ours = UnixStream::from(ours);
             ours.write_all(request).unwrap();
@@ -249,6 +278,7 @@ mod linux {
             _ => {}
         }
         the_choice_reaches_the_core();
+        several_files_can_be_chosen();
         saving_can_be_cancelled();
         no_portal_is_a_failure();
         a_killed_dialog_is_a_failure();

@@ -10,8 +10,8 @@ use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message, Once,
-    Receiver, Status, Step, ToCore, ToUi,
+    BUILD, CacheLimit, CallAsk, CallNews, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message,
+    Once, OnceFor, Receiver, Status, Step, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
@@ -88,23 +88,19 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             },
             "chats" | "open" | "older" | "newer" | "send" | "edit" | "delete" | "revoke"
             | "retry" | "read" | "typing" => chat_command(command, rest),
-            "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick" | "send-file" => {
-                file_command(command, rest)
-            }
-            // Фото — байтами з файла: мосту, який стискає вибране, тут немає.
-            "photo" | "once-photo" => {
-                let (chat, path) = rest.split_once(' ').unwrap_or((rest, ""));
+            "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick"
+            | "send-picked" | "send-once" | "cache" => file_command(command, rest),
+            // Фото замість вибраного файла — байтами: мосту, який стискає, тут немає.
+            "as-photo" => {
+                let (place, path) = rest.split_once(' ').unwrap_or((rest, ""));
                 for part in std::fs::read(path)?.chunks(kg_ipc::PART_MAX) {
                     let part = ToCore::File(FileAsk::PhotoPart(part));
                     core.write_all(&part.frame().map_err(io::Error::other)?)?;
                 }
-                ToCore::File(FileAsk::SendPhoto {
-                    chat: chat.parse().unwrap_or(0),
-                    reply: 0,
+                ToCore::File(FileAsk::Photo {
+                    place: place.parse().unwrap_or(0),
                     width: 40,
                     height: 30,
-                    once: command == "once-photo",
-                    text: "",
                 })
             }
             "garbage" => {
@@ -133,11 +129,32 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
         "close-once" => FileAsk::CloseOnce,
         "save" => FileAsk::SaveFile { chat, id },
         "stop" => FileAsk::StopFile { chat, id },
-        "pick" => FileAsk::Pick,
+        "pick" => FileAsk::Pick {
+            many: first == "many",
+        },
         "unpick" => FileAsk::Unpick,
-        _ => FileAsk::SendFile {
+        "cache" => match first {
+            "clear" => FileAsk::ClearCache,
+            "256" => FileAsk::SetCache(CacheLimit::Mib256),
+            "all" => FileAsk::SetCache(CacheLimit::Whole),
+            _ => FileAsk::AskCache,
+        },
+        // Друге слово — не відповідь, а строк.
+        "send-once" => FileAsk::SendPicked {
+            chat,
+            reply: 0,
+            once: Some(match second {
+                "3" => OnceFor::Three,
+                "10" => OnceFor::Ten,
+                "30" => OnceFor::Thirty,
+                _ => OnceFor::View,
+            }),
+            text,
+        },
+        _ => FileAsk::SendPicked {
             chat,
             reply: id,
+            once: None,
             text,
         },
     })
@@ -179,10 +196,13 @@ fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io
         } => writeln!(told, "moving {chat} {id} {done} {total}"),
         FileNews::Moved { chat, id, trouble } => writeln!(told, "moved {chat} {id} {trouble:?}"),
         FileNews::Picked {
+            place,
+            count,
             name,
             size,
             picture,
-        } => writeln!(told, "picked {size} {picture} {name}"),
+        } => writeln!(told, "picked {place}/{count} {size} {picture} {name}"),
+        FileNews::Cache { used, limit } => writeln!(told, "cache {used} {limit:?}"),
         FileNews::NotPicked(why) => writeln!(told, "not-picked {why:?}"),
     }
 }
@@ -286,6 +306,9 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
         let text = m.text.replace('\n', " ");
         let (id, was, delivery) = (m.id, m.was, m.delivery);
         writeln!(told, "message {id} {was} {delivery:?} {} {text}", m.edited)?;
+        if m.album != 0 {
+            writeln!(told, "album {id} {}", m.album)?;
+        }
         if m.once != Once::No {
             writeln!(told, "stage {id} {:?} {}", m.once, m.detail)?;
         }

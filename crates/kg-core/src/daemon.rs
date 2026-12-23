@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, ChatRefusal, Link, LockPrefs, LoginRefusal, LoginStep, Refusal,
-    Status, ToCore, ToUi,
+    BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, FileAsk, FileNews, Link, LockPrefs,
+    LoginRefusal, LoginStep, Refusal, Status, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
@@ -29,7 +29,7 @@ use rustix::io::Errno;
 use crate::call::Talk;
 use crate::chats::{Answer, Ask};
 use crate::dialog::{Choice, Dialog, Want};
-use crate::files::{Do, Files};
+use crate::files::{Do, Files, Wish};
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{Account, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::{Errand, Outside};
@@ -125,6 +125,13 @@ enum Screen {
     Session,
 }
 
+/// Прохання про забрані файли, яке ще не віддано сховищу.
+#[derive(Default)]
+struct Caching {
+    limit: Option<CacheLimit>,
+    clear: bool,
+}
+
 /// Чати очима головного потоку: лише те, що ще не віддано сховищу. Після блокування — порожньо.
 #[derive(Default)]
 struct Desk {
@@ -178,6 +185,7 @@ pub(crate) struct Daemon {
     wanted: Option<LockSettings>,
     /// Так само — чи можна дзвонити напряму; поряд — що записано.
     wanted_direct: Option<bool>,
+    wanted_cache: Option<Caching>,
     direct: bool,
     /// Чи ще не показано власникові невдалі спроби.
     unseen: bool,
@@ -279,6 +287,7 @@ impl Daemon {
             asked: false,
             wanted: None,
             wanted_direct: None,
+            wanted_cache: None,
             direct: false,
             unseen: false,
             in_force: None,
@@ -511,6 +520,10 @@ impl Daemon {
                     if let Some(wanted) = self.wanted_direct.take() {
                         self.keeper.send(Task::SetDirect(wanted))?;
                     }
+                    // «Очистити» й одразу заблокувати — теж очистити.
+                    if let Some(Caching { limit, clear }) = self.wanted_cache.take() {
+                        self.keeper.send(Task::Cache { limit, clear })?;
+                    }
                     self.close_by = after(CLOSE);
                     self.keeper.send(Task::Close(self.listens))?;
                 }
@@ -624,6 +637,15 @@ impl Daemon {
                     session.secret_keys = keys;
                 }
                 self.tell_status()
+            }
+            Report::Cache { used, limit } => {
+                self.asked = false;
+                let stale = self.wanted_cache.is_some();
+                self.save_wanted()?;
+                if stale || self.in_force.is_none() {
+                    return Ok(());
+                }
+                self.tell(&ToUi::File(FileNews::Cache { used, limit }))
             }
             Report::Direct(saved) => {
                 self.asked = false;
@@ -923,11 +945,11 @@ impl Daemon {
                 self.end_dialog();
                 Ok(())
             }
-            Do::Dialog(name) => {
+            Do::Dialog(wish) => {
                 self.close_dialog();
-                let want = match &name {
-                    Some(name) => Want::Save { name },
-                    None => Want::Open,
+                let want = match &wish {
+                    Wish::Save(name) => Want::Save { name },
+                    Wish::Open { many } => Want::Open { many: *many },
                 };
                 match Dialog::open(&want) {
                     Ok(dialog) => self.dialog = Some(dialog),
@@ -1010,6 +1032,9 @@ impl Daemon {
                 for_all,
             },
             ToCore::SecretTimer { chat, seconds } => Ask::SecretTimer { chat, seconds },
+            ToCore::File(FileAsk::SetCache(limit)) => return self.cache(Some(limit), false),
+            ToCore::File(FileAsk::ClearCache) => return self.cache(None, true),
+            ToCore::File(FileAsk::AskCache) => return self.cache(None, false),
             ToCore::File(ask) => {
                 self.files.ask(ask);
                 return Ok(());
@@ -1227,11 +1252,25 @@ impl Daemon {
         }
         let lock = self.wanted.take().map(Task::SetLock);
         let task = lock.or_else(|| self.wanted_direct.take().map(Task::SetDirect));
+        let task = task.or_else(|| {
+            let Caching { limit, clear } = self.wanted_cache.take()?;
+            Some(Task::Cache { limit, clear })
+        });
         let Some(task) = task else {
             return Ok(());
         };
         self.asked = true;
         self.keeper.send(task)
+    }
+
+    /// Прохання про забрані файли: поки сховище зайняте, наступні додаються до того, що чекає.
+    fn cache(&mut self, limit: Option<CacheLimit>, clear: bool) -> Result<(), Fatal> {
+        let old = self.wanted_cache.take().unwrap_or_default();
+        self.wanted_cache = Some(Caching {
+            limit: limit.or(old.limit),
+            clear: clear || old.clear,
+        });
+        self.save_wanted()
     }
 
     /// Передає дзвінку й показує те, що сталося з його процесами.

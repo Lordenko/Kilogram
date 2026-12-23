@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -165,33 +165,41 @@ void saveFile({required PlatformInt64 chat, required PlatformInt64 id}) =>
 void stopFile({required PlatformInt64 chat, required PlatformInt64 id}) =>
     RustLib.instance.api.crateApiStopFile(chat: chat, id: id);
 
-/// Вибрати файл для надсилання в системному діалозі. Відповідь — `picked` чи `not_picked`.
-void pickFile() => RustLib.instance.api.crateApiPickFile();
+/// Вибрати файли для надсилання в системному діалозі, один чи `many`. Відповідь — `picked` на
+/// кожен чи `not_picked`.
+void pickFiles({required bool many}) =>
+    RustLib.instance.api.crateApiPickFiles(many: many);
 
-/// Вибраного файла не треба, або його надсилання — спинити, доки він не став повідомленням.
-void unpickFile() => RustLib.instance.api.crateApiUnpickFile();
+/// Вибраного не треба, або його надсилання — спинити, доки воно не стало повідомленням.
+void unpickFiles() => RustLib.instance.api.crateApiUnpickFiles();
 
-/// Надіслати вибраний файл, яким він є. `false` — підпис задовгий: ядру нічого не надіслано.
-bool sendFile({
+/// Надіслати все вибране. `photos` — котрі йдуть як фото: зменшені, без координат і решти
+/// метаданих; для них уже мусила прийти `picture`. Решта — файлами, якими вони є. `once` —
+/// одноразове: лише для одного фото. `false` — підпис задовгий: ядру нічого не надіслано.
+bool sendPicked({
   required PlatformInt64 chat,
   required PlatformInt64 reply,
   required String text,
-}) =>
-    RustLib.instance.api.crateApiSendFile(chat: chat, reply: reply, text: text);
-
-/// Надіслати вибрану картинку як фото: зменшене, без координат і решти метаданих. `once` —
-/// одноразове. `false` — як у [`send_file`].
-bool sendPhoto({
-  required PlatformInt64 chat,
-  required PlatformInt64 reply,
-  required String text,
-  required bool once,
-}) => RustLib.instance.api.crateApiSendPhoto(
+  required List<int> photos,
+  OnceLimit? once,
+}) => RustLib.instance.api.crateApiSendPicked(
   chat: chat,
   reply: reply,
   text: text,
+  photos: photos,
   once: once,
 );
+
+/// Скільки місця можна забраним фото й файлам. Відповідь — `cache`.
+void setCache({required CacheLimit limit}) =>
+    RustLib.instance.api.crateApiSetCache(limit: limit);
+
+/// Забути забрані фото й файли: сервер віддасть їх знову. Ненадіслане лишається. Відповідь —
+/// `cache`.
+void clearCache() => RustLib.instance.api.crateApiClearCache();
+
+/// Спитати, скільки вони займають. Відповідь — `cache`.
+void askCache() => RustLib.instance.api.crateApiAskCache();
 
 /// Користувач щось зробив у вікні.
 void active() => RustLib.instance.api.crateApiActive();
@@ -238,6 +246,43 @@ void bye() => RustLib.instance.api.crateApiBye();
 /// Записати нотатку живої перевірки. У збірці без `dev` — нічого.
 void putNote({required String text}) =>
     RustLib.instance.api.crateApiPutNote(text: text);
+
+/// Забрані фото й файли.
+class CacheInfo {
+  /// Скільки займають, байтів.
+  final PlatformInt64 used;
+
+  /// Скільки можна.
+  final CacheLimit limit;
+
+  const CacheInfo({required this.used, required this.limit});
+
+  @override
+  int get hashCode => used.hashCode ^ limit.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CacheInfo &&
+          runtimeType == other.runtimeType &&
+          used == other.used &&
+          limit == other.limit;
+}
+
+/// Скільки місця можуть займати забрані фото й файли.
+enum CacheLimit {
+  /// 256 МіБ.
+  mib256,
+
+  /// 1 ГіБ.
+  gib1,
+
+  /// 4 ГіБ.
+  gib4,
+
+  /// Скільки є в сховищі.
+  whole,
+}
 
 /// Те саме, що `kg_ipc::CallEnd`.
 enum CallEndWhy {
@@ -863,6 +908,9 @@ enum FileTroubleWhy {
   /// Зайнято іншим файлом.
   busy,
 
+  /// Вибрано більше, ніж іде за раз.
+  tooMany,
+
   /// Системного діалогу файлів немає.
   noDialog,
 
@@ -944,6 +992,9 @@ class FromCore {
   /// Файл не вибрано.
   final FileTroubleWhy? notPicked;
 
+  /// Скільки місця займають забрані файли.
+  final CacheInfo? cache;
+
   /// Дзвінок змінився.
   final CallInfo? call;
 
@@ -984,6 +1035,7 @@ class FromCore {
     this.moved,
     this.picked,
     this.notPicked,
+    this.cache,
     this.call,
     this.callFrame,
     this.coveredCall,
@@ -1017,6 +1069,7 @@ class FromCore {
       moved.hashCode ^
       picked.hashCode ^
       notPicked.hashCode ^
+      cache.hashCode ^
       call.hashCode ^
       callFrame.hashCode ^
       coveredCall.hashCode ^
@@ -1052,6 +1105,7 @@ class FromCore {
           moved == other.moved &&
           picked == other.picked &&
           notPicked == other.notPicked &&
+          cache == other.cache &&
           call == other.call &&
           callFrame == other.callFrame &&
           coveredCall == other.coveredCall &&
@@ -1486,6 +1540,9 @@ class MessageInfo {
   /// Фото чи файл, який можна забрати.
   final MediaInfo? media;
 
+  /// Альбом: сусідні повідомлення з тим самим числом показують разом; 0 — саме.
+  final PlatformInt64 album;
+
   /// Чи відкривали одноразове.
   final OnceStage once;
 
@@ -1507,6 +1564,7 @@ class MessageInfo {
     required this.canDelete,
     required this.protected,
     this.media,
+    required this.album,
     required this.once,
   });
 
@@ -1529,6 +1587,7 @@ class MessageInfo {
       canDelete.hashCode ^
       protected.hashCode ^
       media.hashCode ^
+      album.hashCode ^
       once.hashCode;
 
   @override
@@ -1553,6 +1612,7 @@ class MessageInfo {
           canDelete == other.canDelete &&
           protected == other.protected &&
           media == other.media &&
+          album == other.album &&
           once == other.once;
 }
 
@@ -1697,6 +1757,21 @@ class OnceInfo {
           trouble == other.trouble;
 }
 
+/// Скільки показувати одноразове.
+enum OnceLimit {
+  /// Доки не закриють.
+  view,
+
+  /// Три секунди.
+  three,
+
+  /// Десять.
+  ten,
+
+  /// Тридцять.
+  thirty,
+}
+
 /// Те саме, що `kg_ipc::Once`: чи відкривали одноразове.
 enum OnceStage {
   /// Не одноразове або невідомо: казати нічого.
@@ -1720,6 +1795,12 @@ enum OnceStage {
 
 /// Файл, який вибрала людина. Ні шляху, ні вмісту Dart не бачить.
 class PickedInfo {
+  /// Котрий із вибраних, від 0.
+  final int place;
+
+  /// Скільки їх усього: надіслати можна, коли прийшли всі.
+  final int count;
+
   /// Ім'я.
   final String name;
 
@@ -1730,19 +1811,28 @@ class PickedInfo {
   final bool picture;
 
   const PickedInfo({
+    required this.place,
+    required this.count,
     required this.name,
     required this.size,
     required this.picture,
   });
 
   @override
-  int get hashCode => name.hashCode ^ size.hashCode ^ picture.hashCode;
+  int get hashCode =>
+      place.hashCode ^
+      count.hashCode ^
+      name.hashCode ^
+      size.hashCode ^
+      picture.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is PickedInfo &&
           runtimeType == other.runtimeType &&
+          place == other.place &&
+          count == other.count &&
           name == other.name &&
           size == other.size &&
           picture == other.picture;
@@ -1816,7 +1906,7 @@ enum PictureKind {
   /// Повідомлення.
   message,
 
-  /// Вибраного файла: чат і повідомлення — 0.
+  /// Вибраного файла: чат — 0, а замість повідомлення — місце серед вибраних.
   picked,
 }
 

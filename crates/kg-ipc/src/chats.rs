@@ -331,6 +331,8 @@ pub struct Message {
     pub detail: String,
     /// Фото чи файл, який можна отримати.
     pub media: Option<Media>,
+    /// Альбом: сусідні повідомлення з тим самим числом показують разом; 0 — саме.
+    pub album: i64,
     /// Чи відкривали одноразове.
     pub once: Once,
     /// На що це відповідь.
@@ -626,7 +628,7 @@ impl Message {
             .into_iter()
             .chain(reply.into_iter().flat_map(|r| [&r.author, &r.text]));
         let tiny = self.media.as_ref().map_or(0, |media| media.tiny.len());
-        let base = tiny.saturating_add(88);
+        let base = tiny.saturating_add(96);
         texts.map(String::len).fold(base, usize::saturating_add)
     }
 
@@ -648,6 +650,7 @@ impl Message {
             } else {
                 None
             },
+            album: r.i64()?,
             once: by_code(&ONCES, r.u8()?)?,
             reply: if r.bool()? {
                 Some(Reply::read(r)?)
@@ -676,6 +679,7 @@ impl Message {
         if let Some(media) = &self.media {
             media.write(body)?;
         }
+        body.extend(self.album.to_le_bytes());
         body.push(code(&ONCES, &self.once)?);
         body.push(self.reply.is_some().into());
         if let Some(reply) = &self.reply {
@@ -821,6 +825,7 @@ pub(crate) mod samples {
                 save: content == Content::File,
                 tiny: vec![1, 30, 40, 5],
             }),
+            album: i64::from(content == Content::Photo).saturating_neg(),
             once: Once::No,
             reply: (content == Content::Text).then(|| Reply {
                 id: 3,

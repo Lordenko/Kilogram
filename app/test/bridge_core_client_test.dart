@@ -311,6 +311,7 @@ void main() {
       canRevoke: false,
       canDelete: true,
       protected: true,
+      album: 0,
       media: content == ContentKind.photo
           ? MediaInfo(
               width: 640,
@@ -480,7 +481,15 @@ void main() {
         event(const FromCore(moved: MovedInfo(chat: 1, id: 2))) as FileMoved;
     expect((moved.chat, moved.id, moved.trouble), (1, 2, null));
     final FilePicked file = event(
-      const FromCore(picked: PickedInfo(name: 'a.jpg', size: 7, picture: true)),
+      const FromCore(
+        picked: PickedInfo(
+          place: 0,
+          count: 1,
+          name: 'a.jpg',
+          size: 7,
+          picture: true,
+        ),
+      ),
     ) as FilePicked;
     expect((file.name, file.size, file.picture), ('a.jpg', 7, true));
 

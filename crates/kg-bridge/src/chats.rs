@@ -177,6 +177,7 @@ fn message(message: kg_ipc::Message) -> api::MessageInfo {
         can_revoke: message.can_revoke,
         can_delete: message.can_delete,
         protected: message.protected,
+        album: message.album,
         media: message.media.map(media),
         once: once(message.once),
     }

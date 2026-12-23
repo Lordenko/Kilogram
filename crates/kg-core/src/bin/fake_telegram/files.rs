@@ -209,6 +209,43 @@ impl Files {
         Ok(true.to_bytes())
     }
 
+    /// Вивантажене стає файлом, якого ще ніхто не бачить: з таких складають альбом.
+    pub fn upload(&mut self, media: &enums::InputMedia) -> Answer {
+        let media = match self.send(media) {
+            Ok(media) => media,
+            Err(refusal) => return refusal,
+        };
+        match self.show(media) {
+            Some(shown) => Ok(shown.to_bytes()),
+            None => refuse(400, "MEDIA_INVALID"),
+        }
+    }
+
+    /// Файл, який сервер уже має, стає частиною альбому: самого вивантаженого тут не беруть.
+    pub fn attach(&self, media: &enums::InputMedia) -> Result<Media, Answer> {
+        let (id, reference) = match media {
+            enums::InputMedia::Photo(m) => match &m.id {
+                enums::InputPhoto::Photo(photo) => (photo.id, &photo.file_reference),
+                enums::InputPhoto::Empty => return Err(refuse(400, "MEDIA_EMPTY")),
+            },
+            enums::InputMedia::Document(m) => match &m.id {
+                enums::InputDocument::Document(file) => (file.id, &file.file_reference),
+                enums::InputDocument::Empty => return Err(refuse(400, "MEDIA_EMPTY")),
+            },
+            _ => return Err(refuse(400, "MEDIA_INVALID")),
+        };
+        if !self.stored.contains_key(&id) {
+            return Err(refuse(400, "MEDIA_INVALID"));
+        }
+        if *reference != self.reference() {
+            return Err(refuse(400, "FILE_REFERENCE_0_EXPIRED"));
+        }
+        Ok(Media {
+            file: id,
+            ttl: None,
+        })
+    }
+
     /// Вивантажене стає файлом повідомлення.
     pub fn send(&mut self, media: &enums::InputMedia) -> Result<Media, Answer> {
         let bad = || refuse(400, "MEDIA_INVALID");

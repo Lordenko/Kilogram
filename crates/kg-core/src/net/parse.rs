@@ -357,6 +357,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                     | flag(m.fwd_from.is_some(), message_flags::FORWARDED)
                     | flag(is_formatted(m), message_flags::FORMATTED),
                 file: m.media.as_ref().and_then(file),
+                album: m.grouped_id,
                 tl: Vec::new(),
             }
         }
@@ -378,6 +379,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 expires: m.ttl_period.map(|period| m.date.saturating_add(period)),
                 flags: message_flags::SERVICE,
                 file: None,
+                album: None,
                 tl: Vec::new(),
             }
         }

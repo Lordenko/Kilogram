@@ -59,6 +59,8 @@ pub struct FromCore {
     pub picked: Option<PickedInfo>,
     /// Файл не вибрано.
     pub not_picked: Option<FileTroubleWhy>,
+    /// Скільки місця займають забрані файли.
+    pub cache: Option<CacheInfo>,
     /// Дзвінок змінився.
     pub call: Option<CallInfo>,
     /// Розмір кадрів дзвінка.
@@ -488,6 +490,8 @@ pub struct MessageInfo {
     pub protected: bool,
     /// Фото чи файл, який можна забрати.
     pub media: Option<MediaInfo>,
+    /// Альбом: сусідні повідомлення з тим самим числом показують разом; 0 — саме.
+    pub album: i64,
     /// Чи відкривали одноразове.
     pub once: OnceStage,
 }
@@ -518,7 +522,7 @@ pub struct MediaInfo {
 pub enum PictureKind {
     /// Повідомлення.
     Message,
-    /// Вибраного файла: чат і повідомлення — 0.
+    /// Вибраного файла: чат — 0, а замість повідомлення — місце серед вибраних.
     Picked,
 }
 
@@ -589,12 +593,51 @@ pub struct MovedInfo {
 /// Файл, який вибрала людина. Ні шляху, ні вмісту Dart не бачить.
 #[derive(Clone)]
 pub struct PickedInfo {
+    /// Котрий із вибраних, від 0.
+    pub place: u8,
+    /// Скільки їх усього: надіслати можна, коли прийшли всі.
+    pub count: u8,
     /// Ім'я.
     pub name: String,
     /// Довжина, байтів.
     pub size: i64,
     /// Чи схожий на фото: тоді прийде `picture` — сама картинка чи звістка, що це не фото.
     pub picture: bool,
+}
+
+/// Скільки показувати одноразове.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnceLimit {
+    /// Доки не закриють.
+    View,
+    /// Три секунди.
+    Three,
+    /// Десять.
+    Ten,
+    /// Тридцять.
+    Thirty,
+}
+
+/// Скільки місця можуть займати забрані фото й файли.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheLimit {
+    /// 256 МіБ.
+    Mib256,
+    /// 1 ГіБ.
+    Gib1,
+    /// 4 ГіБ.
+    Gib4,
+    /// Скільки є в сховищі.
+    Whole,
+}
+
+/// Забрані фото й файли.
+#[derive(Clone, Copy)]
+pub struct CacheInfo {
+    /// Скільки займають, байтів.
+    pub used: i64,
+    /// Скільки можна.
+    pub limit: CacheLimit,
 }
 
 /// Те саме, що `kg_ipc::FileTrouble`.
@@ -618,6 +661,8 @@ pub enum FileTroubleWhy {
     Changed,
     /// Зайнято іншим файлом.
     Busy,
+    /// Вибрано більше, ніж іде за раз.
+    TooMany,
     /// Системного діалогу файлів немає.
     NoDialog,
     /// Інше.
@@ -1094,45 +1139,68 @@ pub fn stop_file(chat: i64, id: i64) {
     file(kg_ipc::FileAsk::StopFile { chat, id });
 }
 
-/// Вибрати файл для надсилання в системному діалозі. Відповідь — `picked` чи `not_picked`.
+/// Вибрати файли для надсилання в системному діалозі, один чи `many`. Відповідь — `picked` на
+/// кожен чи `not_picked`.
 #[frb(sync)]
-pub fn pick_file() {
-    file(kg_ipc::FileAsk::Pick);
+pub fn pick_files(many: bool) {
+    file(kg_ipc::FileAsk::Pick { many });
 }
 
-/// Вибраного файла не треба, або його надсилання — спинити, доки він не став повідомленням.
+/// Вибраного не треба, або його надсилання — спинити, доки воно не стало повідомленням.
 #[frb(sync)]
-pub fn unpick_file() {
+pub fn unpick_files() {
     #[cfg(target_os = "linux")]
     crate::pictures::unpick();
 }
 
-/// Надіслати вибраний файл, яким він є. `false` — підпис задовгий: ядру нічого не надіслано.
+/// Надіслати все вибране. `photos` — котрі йдуть як фото: зменшені, без координат і решти
+/// метаданих; для них уже мусила прийти `picture`. Решта — файлами, якими вони є. `once` —
+/// одноразове: лише для одного фото. `false` — підпис задовгий: ядру нічого не надіслано.
 #[frb(sync)]
-pub fn send_file(chat: i64, reply: i64, text: String) -> bool {
-    let sent = file(kg_ipc::FileAsk::SendFile {
-        chat,
-        reply,
-        text: &text,
+pub fn send_picked(
+    chat: i64,
+    reply: i64,
+    text: String,
+    photos: Vec<u8>,
+    once: Option<OnceLimit>,
+) -> bool {
+    let once = once.map(|once| match once {
+        OnceLimit::View => kg_ipc::OnceFor::View,
+        OnceLimit::Three => kg_ipc::OnceFor::Three,
+        OnceLimit::Ten => kg_ipc::OnceFor::Ten,
+        OnceLimit::Thirty => kg_ipc::OnceFor::Thirty,
     });
     #[cfg(target_os = "linux")]
-    if sent {
-        crate::pictures::forget_picked();
-    }
-    sent
-}
-
-/// Надіслати вибрану картинку як фото: зменшене, без координат і решти метаданих. `once` —
-/// одноразове. `false` — як у [`send_file`].
-#[frb(sync)]
-pub fn send_photo(chat: i64, reply: i64, text: String, once: bool) -> bool {
-    #[cfg(target_os = "linux")]
-    return crate::pictures::send_photo(chat, reply, text, once);
+    return crate::pictures::send_picked(chat, reply, text, photos, once);
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (chat, reply, text, once);
+        let _ = (chat, reply, text, photos, once);
         false
     }
+}
+
+/// Скільки місця можна забраним фото й файлам. Відповідь — `cache`.
+#[frb(sync)]
+pub fn set_cache(limit: CacheLimit) {
+    file(kg_ipc::FileAsk::SetCache(match limit {
+        CacheLimit::Mib256 => kg_ipc::CacheLimit::Mib256,
+        CacheLimit::Gib1 => kg_ipc::CacheLimit::Gib1,
+        CacheLimit::Gib4 => kg_ipc::CacheLimit::Gib4,
+        CacheLimit::Whole => kg_ipc::CacheLimit::Whole,
+    }));
+}
+
+/// Забути забрані фото й файли: сервер віддасть їх знову. Ненадіслане лишається. Відповідь —
+/// `cache`.
+#[frb(sync)]
+pub fn clear_cache() {
+    file(kg_ipc::FileAsk::ClearCache);
+}
+
+/// Спитати, скільки вони займають. Відповідь — `cache`.
+#[frb(sync)]
+pub fn ask_cache() {
+    file(kg_ipc::FileAsk::AskCache);
 }
 
 /// Користувач щось зробив у вікні.

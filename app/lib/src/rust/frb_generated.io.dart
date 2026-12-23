@@ -37,6 +37,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_box_autoadd_bool(dynamic raw);
 
   @protected
+  CacheInfo dco_decode_box_autoadd_cache_info(dynamic raw);
+
+  @protected
   CallEndWhy dco_decode_box_autoadd_call_end_why(dynamic raw);
 
   @protected
@@ -100,6 +103,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OnceInfo dco_decode_box_autoadd_once_info(dynamic raw);
 
   @protected
+  OnceLimit dco_decode_box_autoadd_once_limit(dynamic raw);
+
+  @protected
   PickedInfo dco_decode_box_autoadd_picked_info(dynamic raw);
 
   @protected
@@ -131,6 +137,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   WarningsInfo dco_decode_box_autoadd_warnings_info(dynamic raw);
+
+  @protected
+  CacheInfo dco_decode_cache_info(dynamic raw);
+
+  @protected
+  CacheLimit dco_decode_cache_limit(dynamic raw);
 
   @protected
   CallEndWhy dco_decode_call_end_why(dynamic raw);
@@ -217,6 +229,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
 
   @protected
+  List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
@@ -256,6 +271,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OnceInfo dco_decode_once_info(dynamic raw);
 
   @protected
+  OnceLimit dco_decode_once_limit(dynamic raw);
+
+  @protected
   OnceStage dco_decode_once_stage(dynamic raw);
 
   @protected
@@ -263,6 +281,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
+  CacheInfo? dco_decode_opt_box_autoadd_cache_info(dynamic raw);
 
   @protected
   CallEndWhy? dco_decode_opt_box_autoadd_call_end_why(dynamic raw);
@@ -326,6 +347,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   OnceInfo? dco_decode_opt_box_autoadd_once_info(dynamic raw);
+
+  @protected
+  OnceLimit? dco_decode_opt_box_autoadd_once_limit(dynamic raw);
 
   @protected
   PickedInfo? dco_decode_opt_box_autoadd_picked_info(dynamic raw);
@@ -429,6 +453,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
+  CacheInfo sse_decode_box_autoadd_cache_info(SseDeserializer deserializer);
+
+  @protected
   CallEndWhy sse_decode_box_autoadd_call_end_why(SseDeserializer deserializer);
 
   @protected
@@ -506,6 +533,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OnceInfo sse_decode_box_autoadd_once_info(SseDeserializer deserializer);
 
   @protected
+  OnceLimit sse_decode_box_autoadd_once_limit(SseDeserializer deserializer);
+
+  @protected
   PickedInfo sse_decode_box_autoadd_picked_info(SseDeserializer deserializer);
 
   @protected
@@ -543,6 +573,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WarningsInfo sse_decode_box_autoadd_warnings_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  CacheInfo sse_decode_cache_info(SseDeserializer deserializer);
+
+  @protected
+  CacheLimit sse_decode_cache_limit(SseDeserializer deserializer);
 
   @protected
   CallEndWhy sse_decode_call_end_why(SseDeserializer deserializer);
@@ -629,6 +665,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
 
   @protected
+  List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
@@ -668,6 +707,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OnceInfo sse_decode_once_info(SseDeserializer deserializer);
 
   @protected
+  OnceLimit sse_decode_once_limit(SseDeserializer deserializer);
+
+  @protected
   OnceStage sse_decode_once_stage(SseDeserializer deserializer);
 
   @protected
@@ -675,6 +717,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
+  CacheInfo? sse_decode_opt_box_autoadd_cache_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   CallEndWhy? sse_decode_opt_box_autoadd_call_end_why(
@@ -770,6 +817,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   OnceInfo? sse_decode_opt_box_autoadd_once_info(SseDeserializer deserializer);
+
+  @protected
+  OnceLimit? sse_decode_opt_box_autoadd_once_limit(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PickedInfo? sse_decode_opt_box_autoadd_picked_info(
@@ -895,6 +947,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_cache_info(
+    CacheInfo self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_call_end_why(
@@ -1023,6 +1081,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_once_limit(
+    OnceLimit self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_picked_info(
     PickedInfo self,
     SseSerializer serializer,
@@ -1084,6 +1148,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     WarningsInfo self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_cache_info(CacheInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_cache_limit(CacheLimit self, SseSerializer serializer);
 
   @protected
   void sse_encode_call_end_why(CallEndWhy self, SseSerializer serializer);
@@ -1191,6 +1261,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
@@ -1242,6 +1315,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_once_info(OnceInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_once_limit(OnceLimit self, SseSerializer serializer);
+
+  @protected
   void sse_encode_once_stage(OnceStage self, SseSerializer serializer);
 
   @protected
@@ -1249,6 +1325,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_cache_info(
+    CacheInfo? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_call_end_why(
@@ -1373,6 +1455,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_once_info(
     OnceInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_once_limit(
+    OnceLimit? self,
     SseSerializer serializer,
   );
 

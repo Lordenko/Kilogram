@@ -157,18 +157,26 @@ class BridgeCoreClient implements CoreClient {
   void stopFile(int chat, int id) => rust.stopFile(chat: chat, id: id);
 
   @override
-  void pickFile() => rust.pickFile();
+  void pickFile() => rust.pickFiles(many: false);
 
   @override
-  void unpickFile() => rust.unpickFile();
+  void unpickFile() => rust.unpickFiles();
 
   @override
-  bool sendFile(int chat, String text, {int reply = 0}) =>
-      rust.sendFile(chat: chat, reply: reply, text: text);
-
-  @override
-  bool sendPhoto(int chat, String text, {int reply = 0, bool once = false}) =>
-      rust.sendPhoto(chat: chat, reply: reply, text: text, once: once);
+  bool sendPicked(
+    int chat,
+    String text, {
+    int reply = 0,
+    bool asPhoto = false,
+    bool once = false,
+  }) => rust.sendPicked(
+    chat: chat,
+    reply: reply,
+    text: text,
+    // Вибирають поки по одному, тож і фото — перше.
+    photos: asPhoto ? const <int>[0] : const <int>[],
+    once: once ? rust.OnceLimit.view : null,
+  );
 
   @override
   void dial(int chat, {required bool video}) =>
@@ -535,6 +543,7 @@ FileTrouble _trouble(rust.FileTroubleWhy why) => switch (why) {
   rust.FileTroubleWhy.unreadable => FileTrouble.unreadable,
   rust.FileTroubleWhy.changed => FileTrouble.changed,
   rust.FileTroubleWhy.busy => FileTrouble.busy,
+  rust.FileTroubleWhy.tooMany => FileTrouble.tooMany,
   rust.FileTroubleWhy.noDialog => FileTrouble.noDialog,
   rust.FileTroubleWhy.failed => FileTrouble.other,
 };

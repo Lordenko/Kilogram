@@ -75,7 +75,7 @@ impl Shelves {
                 Ok(Shelved::Kept(media))
             }),
             // Повідомленнями відає `Book`: сюди вони не доходять.
-            Shelf::Send(_) | Shelf::SendOnce(..) | Shelf::Opened { .. } => {
+            Shelf::Send(..) | Shelf::SendOnce(..) | Shelf::Opened { .. } => {
                 Err(Fault(FileTrouble::Failed))
             }
             Shelf::Read { media, from, len } => self.read(profile, media, from, len),

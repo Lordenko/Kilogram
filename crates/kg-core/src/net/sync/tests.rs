@@ -163,6 +163,7 @@ fn letter(random: i64, chat: i64) -> Outgoing {
         text: format!("лист {random}"),
         reply: 0,
         load: None,
+        album: None,
     }
 }
 
@@ -963,6 +964,7 @@ fn parcel(random: i64, content: Content) -> Outgoing {
             media: None,
             size: 10,
             sides: (4, 3),
+            seconds: if content == Content::OneTime { 10 } else { 0 },
         }),
         ..letter(random, PERSON)
     }
@@ -1017,7 +1019,7 @@ fn a_file_waits_for_its_upload_and_texts_do_not() {
 
 #[test]
 fn a_photo_does_not_tell_the_name_of_its_file() {
-    for (content, ttl) in [(Content::Photo, None), (Content::OneTime, Some(ONCE))] {
+    for (content, ttl) in [(Content::Photo, None), (Content::OneTime, Some(10))] {
         let mut sync = settled(known());
         sync.add(Work::Send(parcel(1, content)));
         let file = Uploaded { big: true, ..FILE };
@@ -1044,6 +1046,110 @@ fn a_file_that_cannot_be_uploaded_fails_its_message() {
     ));
     assert_eq!(sync.told().len(), 1);
     assert!(sync.works.is_empty());
+}
+
+fn photo(id: i64) -> Vec<u8> {
+    let photo = types::Photo {
+        has_stickers: false,
+        id,
+        access_hash: id * 10,
+        file_reference: vec![1, 2, 3],
+        date: 900,
+        sizes: Vec::new(),
+        video_sizes: None,
+        dc_id: 2,
+    };
+    let media: enums::MessageMedia = types::MessageMediaPhoto {
+        spoiler: false,
+        live_photo: false,
+        photo: Some(photo.into()),
+        ttl_seconds: None,
+        video: None,
+    }
+    .into();
+    media.to_bytes()
+}
+
+/// Скільки повідомлень і які фото в запиті альбому.
+fn album_of(body: &[u8]) -> Vec<(i64, i64)> {
+    let request = functions::messages::SendMultiMedia::from_bytes(&body[4..]).unwrap();
+    let parts = request.multi_media.into_iter();
+    let parts = parts.map(|enums::InputSingleMedia::Media(single)| {
+        let enums::InputMedia::Photo(photo) = single.media else {
+            panic!("the server has not taken this part");
+        };
+        let enums::InputPhoto::Photo(photo) = photo.id else {
+            panic!("empty");
+        };
+        (single.random_id, photo.id)
+    });
+    parts.collect()
+}
+
+fn album_part(random: i64) -> Outgoing {
+    Outgoing {
+        album: Some(-9),
+        ..parcel(random, Content::Photo)
+    }
+}
+
+/// Сервер бере файли альбому по одному, а повідомлення — лише всі разом.
+fn take_parts(sync: &mut Sync, randoms: &[i64]) {
+    for &random in randoms {
+        assert!(sync.next().is_none());
+        sync.add(Work::Uploaded { random, file: FILE });
+        let (ask, _) = sync.next().unwrap();
+        assert!(matches!(ask, Ask::Part(_)));
+        sync.answered(ask, Ok(photo(random * 100)));
+    }
+}
+
+#[test]
+fn an_album_goes_as_one_request() {
+    let mut sync = settled(known());
+    for random in 1..=3 {
+        sync.add(Work::Send(album_part(random)));
+    }
+    take_parts(&mut sync, &[2, 1, 3]);
+    let (ask, body) = sync.next().unwrap();
+    assert!(matches!(&ask, Ask::Album(all) if all.len() == 3));
+    assert_eq!(album_of(&body), [(1, 100), (2, 200), (3, 300)]);
+    // Сервер просить зачекати: разом і лишаються.
+    sync.answered(ask, Err(refused(420, "SLOWMODE_WAIT", Some(40))));
+    assert_eq!(sync.told().len(), 1);
+    assert!(sync.next().is_none());
+    for queued in &mut sync.works {
+        queued.after = None;
+    }
+    let (ask, _) = sync.next().unwrap();
+    // Посилання на файли застаріли: вивантажити всі знову.
+    sync.answered(ask, Err(refused(400, "FILE_REFERENCE_EXPIRED", Some(1))));
+    assert_eq!(sync.told(), [1, 2, 3].map(Told::Again));
+    take_parts(&mut sync, &[1, 2, 3]);
+    let (ask, _) = sync.next().unwrap();
+    // Відмова — усім, а людині про неї — раз.
+    sync.answered(ask, Err(refused(403, "CHAT_SEND_PHOTOS_FORBIDDEN", None)));
+    assert_eq!(changes(&mut sync).len(), 3);
+    assert_eq!(sync.told().len(), 1);
+    assert!(sync.works.is_empty());
+}
+
+#[test]
+fn a_lost_part_does_not_hold_the_rest_of_an_album() {
+    let mut sync = settled(known());
+    for random in 1..=3 {
+        sync.add(Work::Send(album_part(random)));
+    }
+    take_parts(&mut sync, &[1, 2]);
+    // Сервер не взяв, а людина передумала: лишилось одне, і воно йде саме.
+    sync.add(Work::NotUploaded(3));
+    let (ask, body) = sync.next().unwrap();
+    assert_eq!(album_of(&body).len(), 2);
+    sync.answered(ask, Err(refused(-503, "Timeout", None)));
+    sync.paused.clear();
+    sync.add(Work::Cancel(1));
+    let (_, body) = is_work(sync.next());
+    assert!(matches!(sent_media(&body), enums::InputMedia::Photo(_)));
 }
 
 /// Відправник одноразового мусить дізнатись, що його відкрили, хоч би зв'язок саме зник.

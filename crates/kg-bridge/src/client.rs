@@ -116,6 +116,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     moved: None,
     picked: None,
     not_picked: None,
+    cache: None,
     call: None,
     call_frame: None,
     covered_call: None,

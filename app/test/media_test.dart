@@ -84,14 +84,15 @@ class _Core extends FakeCoreClient {
   void unpickFile() => commands.add('unpick');
 
   @override
-  bool sendFile(int chat, String text, {int reply = 0}) {
-    commands.add('file $reply $text');
-    return takes;
-  }
-
-  @override
-  bool sendPhoto(int chat, String text, {int reply = 0, bool once = false}) {
-    commands.add('photo $reply $text${once ? ' once' : ''}');
+  bool sendPicked(
+    int chat,
+    String text, {
+    int reply = 0,
+    bool asPhoto = false,
+    bool once = false,
+  }) {
+    final String what = asPhoto ? 'photo' : 'file';
+    commands.add('$what $reply $text${once ? ' once' : ''}');
     return takes;
   }
 }

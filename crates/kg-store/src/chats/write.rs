@@ -41,15 +41,17 @@ impl Chats<'_> {
         Ok((touched, fresh))
     }
 
-    /// Ставить повідомлення в чергу; `None` — черга повна. Другим — його номер у ній.
+    /// Ставить повідомлення в чергу, усі або жодного: половина альбому — уже інший альбом. `None` —
+    /// черга повна. Другим — їхні номери в ній.
     ///
     /// # Errors
     /// Помилка SQLite.
     pub fn enqueue(
         &mut self,
-        new: &Outgoing,
+        all: &[Outgoing],
         date: i32,
-    ) -> Result<Option<(Touched, i64)>, StoreError> {
+    ) -> Result<Option<(Touched, Vec<i64>)>, StoreError> {
+        let more = u32::try_from(all.len()).unwrap_or(u32::MAX);
         let mut taken = None;
         let touched = self.write(0, |w| {
             let waiting: u32 = w.tx.query_row(
@@ -57,40 +59,18 @@ impl Chats<'_> {
                 [w.space],
                 |r| r.get(0),
             )?;
-            if waiting >= OUTBOX_MAX {
+            if waiting.saturating_add(more) > OUTBOX_MAX {
                 return Ok(());
             }
-            w.dialog(new.chat)?;
-            let load = new.load.as_ref();
-            let (width, height) = load.map_or((0, 0), |load| load.sides);
-            w.tx.prepare(
-                "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed,
-                     content, detail, media, size, width, height)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12)",
-            )?
-            .execute(params![
-                w.space,
-                new.random,
-                new.chat,
-                new.text,
-                new.reply,
-                date,
-                load.map_or(0, |load| load.content),
-                load.map_or("", |load| load.name.as_str()),
-                load.and_then(|load| load.media).map(MediaId::get),
-                load.map_or(0, |load| i64::try_from(load.size).unwrap_or(i64::MAX)),
-                width,
-                height,
-            ])?;
-            let num = w.tx.last_insert_rowid();
-            w.show_queued(new.chat, num);
-            taken = Some(num);
+            let nums = all.iter().map(|new| w.enqueue(new, date));
+            taken = Some(nums.collect::<Result<_, _>>()?);
             Ok(())
         })?;
-        Ok(taken.map(|num| (touched, num)))
+        Ok(taken.map(|nums| (touched, nums)))
     }
 
-    /// Знову ставить у чергу те, у чому сервер відмовив. `id` — від'ємний.
+    /// Знову ставить у чергу те, у чому сервер відмовив. `id` — від'ємний. Решта альбому, якщо він
+    /// був, уже надіслана чи чекає свого «ще раз», тож це повідомлення йде саме.
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -98,8 +78,9 @@ impl Chats<'_> {
         let mut found = None;
         let touched = self.write(0, |w| {
             found = w.queued(chat, id, true)?;
-            if found.is_some() {
-                w.tx.prepare("UPDATE tg_outbox SET failed = 0 WHERE num = -?1")?
+            if let Some(out) = &mut found {
+                out.album = None;
+                w.tx.prepare("UPDATE tg_outbox SET failed = 0, album = NULL WHERE num = -?1")?
                     .execute([id])?;
                 w.touched.messages.insert((chat, id), 0);
                 w.touched.list = true;
@@ -271,7 +252,7 @@ impl Chats<'_> {
 
 const QUEUED: &str =
     "SELECT random, chat, text, reply, content, detail, media, size, width, height,
-        num
+        num, seconds, album
     FROM tg_outbox";
 
 fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
@@ -282,6 +263,7 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         media: r.get::<_, Option<i64>>(6)?.map(MediaId::from_raw),
         size: r.get::<_, i64>(7)?.try_into().unwrap_or(0),
         sides: (r.get(8)?, r.get(9)?),
+        seconds: r.get(11)?,
     };
     Ok(Outgoing {
         num: r.get(10)?,
@@ -290,6 +272,7 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         text: r.get(2)?,
         reply: r.get(3)?,
         load: (content != 0).then_some(load),
+        album: r.get(12)?,
     })
 }
 
@@ -706,13 +689,15 @@ impl Writer<'_> {
         self.tx
             .prepare(
                 "INSERT INTO tg_message (space, chat, id, date, sender, out, content, text,
-                     detail, reply, quote, edited, expires, flags, joined, layer, tl, file, place)
+                     detail, reply, quote, edited, expires, flags, joined, layer, tl, file, place,
+                     album)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                  ?18, ?19)",
+                  ?18, ?19, ?20)",
             )?
             .execute(params![
                 self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, detail,
                 m.reply, quote, m.edited, m.expires, flags, joined, self.layer, m.tl, file, place,
+                m.album,
             ])?;
         self.touch(m.chat, m.id);
         Ok(())
@@ -735,15 +720,46 @@ impl Writer<'_> {
             .prepare(
                 "UPDATE tg_message SET date = ?4, sender = ?5, out = ?6, content = ?7, text = ?8,
                      detail = ?9, reply = ?10, quote = ?11, edited = ?12, expires = ?13,
-                     flags = ?14, layer = ?15, tl = ?16, file = ?17, place = ?18
+                     flags = ?14, layer = ?15, tl = ?16, file = ?17, place = ?18, album = ?19
                  WHERE space = ?1 AND chat = ?2 AND id = ?3",
             )?
             .execute(params![
                 self.space, m.chat, m.id, m.date, m.sender, m.out, m.content, m.text, detail,
-                m.reply, quote, m.edited, m.expires, flags, self.layer, m.tl, file, place,
+                m.reply, quote, m.edited, m.expires, flags, self.layer, m.tl, file, place, m.album,
             ])?;
         self.touch(m.chat, m.id);
         Ok(())
+    }
+
+    fn enqueue(&mut self, new: &Outgoing, date: i32) -> Result<i64, StoreError> {
+        self.dialog(new.chat)?;
+        let load = new.load.as_ref();
+        let (width, height) = load.map_or((0, 0), |load| load.sides);
+        self.tx
+            .prepare(
+                "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed,
+                     content, detail, media, size, width, height, seconds, album)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            )?
+            .execute(params![
+                self.space,
+                new.random,
+                new.chat,
+                new.text,
+                new.reply,
+                date,
+                load.map_or(0, |load| load.content),
+                load.map_or("", |load| load.name.as_str()),
+                load.and_then(|load| load.media).map(MediaId::get),
+                load.map_or(0, |load| i64::try_from(load.size).unwrap_or(i64::MAX)),
+                width,
+                height,
+                load.map_or(0, |load| load.seconds),
+                new.album,
+            ])?;
+        let num = self.tx.last_insert_rowid();
+        self.show_queued(new.chat, num);
+        Ok(num)
     }
 
     pub(super) fn touch(&mut self, chat: i64, id: i32) {
@@ -1014,7 +1030,7 @@ impl Writer<'_> {
     fn sent(&mut self, random: i64, id: i32) -> Result<(), StoreError> {
         let mut s = self.tx.prepare(
             "DELETE FROM tg_outbox WHERE space = ?1 AND random = ?2
-             RETURNING num, chat, text, reply, date, content, detail, media, size",
+             RETURNING num, chat, text, reply, date, content, detail, media, size, album",
         )?;
         let row = s.query_row([self.space, random], |r| {
             let reply: i32 = r.get(3)?;
@@ -1045,6 +1061,8 @@ impl Writer<'_> {
                     id: media.saturating_neg(),
                     place: Vec::new(),
                 }),
+                // Свій номер альбому: серверів прийде з самим повідомленням.
+                album: r.get(9)?,
                 tl: Vec::new(),
             };
             let load: Option<(i64, i64)> = media.zip(r.get(8)?);

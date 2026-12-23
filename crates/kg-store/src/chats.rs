@@ -144,6 +144,14 @@ CREATE TABLE tg_opened (
     PRIMARY KEY (space, id)
 ) STRICT, WITHOUT ROWID;";
 
+/// Міграція 6: альбоми й строк одноразового. `album` повідомлення — номер, який дав альбому
+/// сервер, а в черзі — свій: усі його частини стають у неї однією транзакцією. `seconds` — скільки
+/// показувати одноразове; самого його в базі немає (інваріант 15).
+pub(crate) const MIGRATION_6: &str = "\
+ALTER TABLE tg_message ADD COLUMN album INTEGER;
+ALTER TABLE tg_outbox ADD COLUMN album INTEGER;
+ALTER TABLE tg_outbox ADD COLUMN seconds INTEGER NOT NULL DEFAULT 0;";
+
 /// Канали й супергрупи мають номери, менші за цей; повідомлення решти чатів ділять одну
 /// нумерацію, і видалення називає лише номер.
 const CHANNELS_BELOW: i64 = -1_000_000_000_000;
@@ -290,6 +298,8 @@ pub struct Message {
     pub flags: u32,
     /// Фото чи документ, який можна забрати.
     pub file: Option<File>,
+    /// Альбом, частиною якого воно є: у всіх його повідомлень номер той самий.
+    pub album: Option<i64>,
     /// Сирий об'єкт.
     pub tl: Vec<u8>,
 }
@@ -318,6 +328,8 @@ pub struct Outgoing {
     pub reply: i32,
     /// Що надсилається разом із текстом.
     pub load: Option<Load>,
+    /// Альбом: його частини йдуть на сервер одним запитом.
+    pub album: Option<i64>,
 }
 
 /// Файл, що чекає на надсилання.
@@ -333,6 +345,8 @@ pub struct Load {
     pub size: u64,
     /// Ширина й висота фото; 0 — не фото.
     pub sides: (u32, u32),
+    /// Скільки секунд показувати одноразове; 0 — не одноразове.
+    pub seconds: u32,
 }
 
 /// Одна зміна від сервера.
