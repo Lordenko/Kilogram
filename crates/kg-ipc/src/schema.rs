@@ -246,7 +246,7 @@ pub enum ToCore<'a> {
     /// Про дзвінок.
     Call(CallAsk),
     /// Вигляд.
-    Look(LookAsk),
+    Look(LookAsk<'a>),
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),

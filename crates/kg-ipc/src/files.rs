@@ -146,7 +146,7 @@ pub enum FileTrouble {
     Failed,
 }
 
-const TROUBLES: [FileTrouble; 11] = [
+pub(crate) const TROUBLES: [FileTrouble; 11] = [
     FileTrouble::Cancelled,
     FileTrouble::Gone,
     FileTrouble::Forbidden,

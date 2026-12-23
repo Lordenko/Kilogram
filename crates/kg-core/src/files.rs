@@ -1183,7 +1183,7 @@ impl Waiting {
     }
 }
 
-const fn trouble(why: Trouble) -> FileTrouble {
+pub(crate) const fn trouble(why: Trouble) -> FileTrouble {
     match why {
         Trouble::NotAFile => FileTrouble::Unreadable,
         Trouble::Empty => FileTrouble::Empty,

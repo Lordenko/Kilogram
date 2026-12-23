@@ -2,6 +2,7 @@
 //! контейнера тривають секунди, а головний потік за цей час мусить бачити тригери.
 
 use std::os::fd::{AsFd, BorrowedFd};
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -53,6 +54,8 @@ pub(crate) enum Task {
     SetDirect(bool),
     /// Яку тему вибрала людина.
     SetTheme(ThemeChoice),
+    /// Дизайн, який людина лишила; порожній — стандартний.
+    SetDesign(Arc<str>),
     /// Власник побачив кількість невдалих спроб.
     FailuresSeen,
     SaveAccount(Account),
@@ -92,6 +95,8 @@ pub(crate) struct Welcome {
     /// Чи можна дзвонити контактам напряму.
     pub(crate) direct: bool,
     pub(crate) theme: ThemeChoice,
+    /// Файл дизайну; порожній — стандартний.
+    pub(crate) design: String,
     /// Що примус просить зробити на серверах. Ні в журнал, ні в UI (`AUDIT.md` S20).
     pub(crate) server: ServerActions,
     #[cfg(feature = "dev")]
@@ -123,6 +128,8 @@ pub(crate) enum Report {
     Direct(Option<bool>),
     /// Так само.
     Theme(Option<ThemeChoice>),
+    /// Чи дизайн записано.
+    Design(bool),
     /// Чим секретні чати тримаються тепер: чип міг зникнути чи відмовляти посеред сесії.
     SecretKeys(SecretKeys),
     /// Є щілина для листів — то `qts` і час, до яких усе вже в базі.
@@ -484,6 +491,10 @@ impl Worker {
                 let saved = self.profile.as_mut().and_then(|p| theme::put(p, theme));
                 Report::Theme(saved.map(|()| theme))
             }
+            Task::SetDesign(text) => {
+                let saved = self.profile.as_mut().and_then(|p| design::put(p, &text));
+                Report::Design(saved.is_some())
+            }
             Task::FailuresSeen => {
                 self.vault.failures_seen();
                 return None;
@@ -557,6 +568,7 @@ impl Worker {
             secrets_lost: profile.secrets_lost(),
             direct: direct::get(profile),
             theme: theme::get(profile),
+            design: design::get(profile).unwrap_or_default(),
             server,
             #[cfg(feature = "dev")]
             note: note::get(profile),
@@ -891,6 +903,31 @@ mod theme {
             Some(&[number]) => ThemeChoice::from_number(number).unwrap_or_default(),
             _ => ThemeChoice::default(),
         }
+    }
+}
+
+/// Дизайн, який людина лишила. Файл цілком: старий дизайн новіша версія перевірить наново.
+mod design {
+    use kg_crypto::{KeyKind, Namespace, OsEntropy};
+    use kg_store::FileDevice;
+    use kg_vault::Unlocked;
+
+    const NAME: &[u8] = b"kept";
+
+    pub(super) fn put(profile: &mut Unlocked<FileDevice>, text: &str) -> Option<()> {
+        let (db, keys) = profile.parts().ok()?;
+        let store = db.namespace(Namespace::new(KeyKind::DESIGNS, 0)?, &keys);
+        store
+            .ok()?
+            .put_long(NAME, text.as_bytes(), &mut OsEntropy)
+            .ok()
+    }
+
+    /// Не прочиталось — діє стандартний.
+    pub(super) fn get(profile: &mut Unlocked<FileDevice>) -> Option<String> {
+        let (db, keys) = profile.parts().ok()?;
+        let store = db.namespace(Namespace::new(KeyKind::DESIGNS, 0)?, &keys);
+        String::from_utf8(store.ok()?.get_long(NAME).ok()?).ok()
     }
 }
 

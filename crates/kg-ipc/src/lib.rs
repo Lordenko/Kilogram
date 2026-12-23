@@ -36,7 +36,7 @@ pub use files::{
     SHOWN_SIDE_MAX,
 };
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
-pub use look::{LookAsk, LookNews, ThemeChoice};
+pub use look::{DESIGN_MAX, DesignState, LookAsk, LookNews, ThemeChoice};
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
