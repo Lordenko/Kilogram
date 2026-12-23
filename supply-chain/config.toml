@@ -145,7 +145,7 @@ notes = "kg-store (PR 5a): обгортка FFI над SQLite без фіч за
 [[exemptions.seccompiler]]
 version = "0.5.0"
 criteria = "safe-to-deploy"
-notes = "Збирає фільтр syscalls рушія дзвінків (kg-platform-linux), без фічі json; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
+notes = "Збирає фільтр syscalls рушія дзвінків (kg-platform-linux), без фічі json; вердикт dep-auditor 22/12/2026, виняток погодив власник 23/12/2026. Борг AUDIT.md D26, D82"
 
 [[exemptions.smallvec]]
 version = "1.16.6"

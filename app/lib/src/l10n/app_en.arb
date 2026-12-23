@@ -16,6 +16,11 @@
     "description": "Hint under the new password field: minimum length.",
     "placeholders": {"count": {"type": "int"}}
   },
+  "passwordTooFewChars": "{count, plural, one{Too short: at least {count} character} other{Too short: at least {count} characters}}",
+  "@passwordTooFewChars": {
+    "description": "Error under the new password field once the repeat is being typed: the password is too short.",
+    "placeholders": {"count": {"type": "int"}}
+  },
   "passwordMismatch": "The passwords do not match",
   "@passwordMismatch": {"description": "The repeated password differs from the first one."},
   "vaultSizeLabel": "Vault size",
