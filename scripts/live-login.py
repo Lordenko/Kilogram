@@ -4,12 +4,14 @@
     python3 scripts/live-login.py            сценарій: вхід, блокування, 48 годин за півтори хвилини
     python3 scripts/live-login.py --test-dc  він же на тестових серверах, без акаунта
     python3 scripts/live-login.py --app      застосунок: справжні сервери, вхід другим акаунтом
+    python3 scripts/live-login.py --app --camera  він же, і в дзвінку можна ввімкнути камеру
 
 Сценарій малює в терміналі QR-код: відскануй його телефоном, де відкрито другий акаунт. Наприкінці
 він виходить з акаунта сам. Основним не входь: акаунти неофіційних клієнтів під наглядом Telegram.
 
 Застосунок тримає дані в target/live-login, окремо від справжніх; каталог лишається для наступного
-запуску. Це збірка розробника, її вікно пам'яті не захищає: основним акаунтом не входь.
+запуску. Це збірка розробника, її вікно пам'яті не захищає: основним акаунтом не входь. Дзвінки
+працюють, якщо зібрано рушій (third_party/calls/UPSTREAM.md); мікрофон і динамік тоді справжні.
 
 api_id і api_hash — з .secrets/telegram.env (KILOGRAM_API_ID, KILOGRAM_API_HASH). Скрипт передає їх
 лише компілятору й ніде не друкує. Окремий каталог збірки: інакше кожна збірка без них, скажімо
@@ -23,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "target/with-api"
+ENGINE = ROOT / "target/calls/kilogram-call"
 NAMES = ("KILOGRAM_API_ID", "KILOGRAM_API_HASH")
 
 
@@ -47,6 +50,13 @@ def app() -> int:
     data = ROOT / "target/live-login"
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     environment = os.environ | {"XDG_DATA_HOME": str(data), "KG_DEV_UI": str(bundle)}
+    if ENGINE.exists():
+        environment["KG_DEV_CALL"] = str(ENGINE)
+    else:
+        print("Рушія дзвінків немає, тож дзвінок обірветься. Як зібрати — third_party/calls/UPSTREAM.md")
+    # Без дозволу збірка розробника камери не відкриває (AUDIT.md W30).
+    if "--camera" in sys.argv[1:]:
+        environment["KG_DEV_CAMERA"] = "1"
     return subprocess.run([TARGET / "debug/kilogram"], env=environment, check=False).returncode
 
 
