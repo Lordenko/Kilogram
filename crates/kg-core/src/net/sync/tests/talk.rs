@@ -60,7 +60,7 @@ fn affected(pts: i32, offset: i32) -> Vec<u8> {
 }
 
 #[test]
-fn folders_and_silence_are_asked_at_the_start() {
+fn folders_are_asked_at_the_start() {
     let mut sync = Sync::new(ME, 1, known());
     answer(&mut sync, Ask::Difference, no_difference());
     let filters = types::messages::DialogFilters {
@@ -69,12 +69,6 @@ fn folders_and_silence_are_asked_at_the_start() {
     };
     let body = enums::messages::DialogFilters::Filters(filters).to_bytes();
     answer(&mut sync, talk(TalkAsk::Folders), body);
-    for scope in 0..3_u8 {
-        let mut settings: types::PeerNotifySettings = blank(&[&[0; 4]]);
-        settings.mute_until = (scope == 1).then_some(i32::MAX);
-        let body = enums::PeerNotifySettings::Settings(settings).to_bytes();
-        answer(&mut sync, talk(TalkAsk::Scope(scope)), body);
-    }
     assert!(sync.next().is_none());
     let all = changes(&mut sync);
     // «Усі чати» є завжди, навіть якщо сервер їх не назвав.
@@ -82,8 +76,6 @@ fn folders_and_silence_are_asked_at_the_start() {
         all.iter()
             .any(|c| matches!(c, Change::Folders(all) if all.len() == 1 && all[0].id == 0))
     );
-    let (scope, until) = (1, i32::MAX);
-    assert!(all.contains(&Change::ScopeMuted { scope, until }));
 
     // Папки змінили на іншому пристрої.
     sync.learn(vec![(enums::Update::DialogFilters, state_of(1))], &[], &[]);

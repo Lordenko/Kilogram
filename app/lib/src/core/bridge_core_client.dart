@@ -45,8 +45,14 @@ class BridgeCoreClient implements CoreClient {
   Stream<CoreEvent> get events => _events.stream;
 
   @override
-  void createVault({required String password, required int gib}) =>
-      _sent(rust.create(gib: gib, password: password));
+  void createVault({
+    required String password,
+    required int gib,
+    required bool bind,
+  }) => _sent(rust.create(gib: gib, bind: bind, password: password));
+
+  @override
+  void freeChip(int places) => rust.freeChip(places: places);
 
   @override
   void unlock({required String password}) =>
@@ -290,6 +296,44 @@ class BridgeCoreClient implements CoreClient {
 
   @override
   void remindLater() => rust.remindLater();
+
+  @override
+  void setProxy(String link) {
+    // Задовге: про відмову і про те, що записано, скаже ядро.
+    if (!rust.setProxy(link: link)) {
+      rust.setProxy(link: '');
+    }
+  }
+
+  @override
+  void useProxy({required bool on}) => rust.useProxy(on_: on);
+
+  @override
+  void forgetProxy() => rust.forgetProxy();
+
+  @override
+  void setNotify(NotifyMode mode) => rust.setNotify(
+    mode: switch (mode) {
+      NotifyMode.off => rust.NotifyMode.off,
+      NotifyMode.plain => rust.NotifyMode.plain,
+      NotifyMode.names => rust.NotifyMode.names,
+    },
+  );
+
+  @override
+  void showPrivacy() => rust.showPrivacy();
+
+  @override
+  void setLastSeen(LastSeen seen) => rust.setLastSeen(
+    by: switch (seen) {
+      LastSeen.everybody => rust.LastSeenBy.everybody,
+      LastSeen.contacts => rust.LastSeenBy.contacts,
+      LastSeen.nobody => rust.LastSeenBy.nobody,
+    },
+  );
+
+  @override
+  void hideRead({required bool hide}) => rust.hideRead(hide_: hide);
 
   @override
   void setTheme(ThemeChoice theme) => rust.setTheme(
@@ -574,6 +618,9 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
     return event;
   }
   if (_accountsEvent(message) case final AccountsEvent event) {
+    return event;
+  }
+  if (_systemEvent(message) case final CoreEvent event) {
     return event;
   }
   if (message.progress case final rust.ProgressInfo info) {
@@ -869,11 +916,14 @@ SetupFailure _setupFailure(rust.RefusedWhy why) => switch (why) {
   rust.RefusedWhy.tooLong => SetupFailure.passwordTooLong,
   rust.RefusedWhy.forbidden => SetupFailure.passwordForbidden,
   rust.RefusedWhy.noSpace => SetupFailure.noSpace,
+  rust.RefusedWhy.chip => SetupFailure.chip,
+  rust.RefusedWhy.chipFull => SetupFailure.chipFull,
   rust.RefusedWhy.wrongPassword ||
   rust.RefusedWhy.tooEarly ||
   rust.RefusedWhy.damaged ||
   rust.RefusedWhy.newer ||
   rust.RefusedWhy.rolledBack ||
+  rust.RefusedWhy.chipGone ||
   rust.RefusedWhy.failed => SetupFailure.other,
 };
 
@@ -886,8 +936,11 @@ UnlockFailure _unlockFailure(rust.RefusedWhy why) => switch (why) {
   rust.RefusedWhy.tooEarly => UnlockFailure.tooEarly,
   rust.RefusedWhy.damaged => UnlockFailure.damaged,
   rust.RefusedWhy.newer => UnlockFailure.newer,
+  rust.RefusedWhy.chip => UnlockFailure.chip,
+  rust.RefusedWhy.chipGone => UnlockFailure.chipGone,
   rust.RefusedWhy.rolledBack ||
   rust.RefusedWhy.noSpace ||
+  rust.RefusedWhy.chipFull ||
   rust.RefusedWhy.failed => UnlockFailure.other,
 };
 
@@ -1005,6 +1058,62 @@ GuardEvent? _guardEvent(rust.FromCore message) {
   }
   if (message.twoFactor case final rust.TwoFactorInfo info) {
     return TwoFactorChanged(missing: info.missing, remind: info.remind);
+  }
+  return null;
+}
+
+/// Повідомлення про проксі чи сповіщення; `null` — це не воно.
+CoreEvent? _systemEvent(rust.FromCore message) {
+  if (message.proxy case final rust.ProxyNews news) {
+    final rust.ProxyInfo? saved = news.saved;
+    return ProxyChanged(
+      saved == null
+          ? null
+          : ProxyServer(host: saved.host, port: saved.port, on: saved.on_),
+      failure: switch (news.refused) {
+        null => null,
+        rust.ProxyRefusedWhy.link => ProxyFailure.link,
+        rust.ProxyRefusedWhy.failed => ProxyFailure.other,
+      },
+    );
+  }
+  if (message.chip case final rust.ChipInfo info) {
+    return ChipChanged(
+      minPasswordChars: info.minChars == 0 ? null : info.minChars,
+      places: info.places,
+    );
+  }
+  if (message.notify case final rust.NotifyMode mode) {
+    return NotifyChanged(switch (mode) {
+      rust.NotifyMode.off => NotifyMode.off,
+      rust.NotifyMode.plain => NotifyMode.plain,
+      rust.NotifyMode.names => NotifyMode.names,
+    });
+  }
+  if (message.open case final int chat) {
+    return NoteOpened(chat);
+  }
+  if (message.privacy case final rust.PrivacyNews news) {
+    final rust.PrivacyInfo? now = news.now;
+    return PrivacyChanged(
+      now == null
+          ? null
+          : AccountPrivacy(
+              lastSeen: switch (now.lastSeen) {
+                rust.LastSeenBy.everybody => LastSeen.everybody,
+                rust.LastSeenBy.contacts => LastSeen.contacts,
+                rust.LastSeenBy.nobody => LastSeen.nobody,
+              },
+              hasExceptions: now.exceptions,
+              hidesRead: now.hidesRead,
+            ),
+      failure: switch (news.refused) {
+        null => null,
+        rust.PrivacyRefusedWhy.offline => PrivacyFailure.offline,
+        rust.PrivacyRefusedWhy.tooMany => PrivacyFailure.tooMany,
+        rust.PrivacyRefusedWhy.failed => PrivacyFailure.other,
+      },
+    );
   }
   return null;
 }

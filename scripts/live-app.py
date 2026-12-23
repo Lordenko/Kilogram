@@ -10,6 +10,7 @@
     python3 scripts/live-app.py target/live-app --release  # релізна: сувора пісочниця, Argon2id
     python3 scripts/live-app.py target/live-app --chats    # чати з підставним сервером Telegram
     python3 scripts/live-app.py target/live-app --chats --chip  # те саме зі справжнім TPM
+    python3 scripts/live-app.py target/live-app --notes    # сповіщення зі справжнім dunst, стіл вікна
     python3 scripts/live-app.py target/live-app --accounts # кілька акаунтів, резервний і примус
     python3 scripts/live-app.py target/live-app --design   # дизайн із буфера: приклад, проба, скидання
     python3 scripts/live-app.py target/live-app --calls    # дзвінок зі справжнім рушієм з обох боків
@@ -34,6 +35,7 @@ import queue
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -171,7 +173,10 @@ class App:
         self.shots, self.desktop = shots, desktop
         env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "XDG_RUNTIME_DIR",
                "DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
-        env |= {"WAYLAND_DISPLAY": desktop.display, "XDG_DATA_HOME": str(shots / "data")}
+        # Стіл вікна ядро питає у вкладеного композитора, а сповіщень людині не шле: шини немає.
+        env |= {"WAYLAND_DISPLAY": desktop.display, "XDG_DATA_HOME": str(shots / "data"),
+                "HYPRLAND_INSTANCE_SIGNATURE": desktop.instance,
+                "KG_DEV_SESSION_BUS": str(shots / "no-session-bus")}
         core = ROOT / "target/debug/kilogram"
         if release:
             # Як у пакеті: UI — у каталозі `ui` поруч із ядром.
@@ -179,6 +184,10 @@ class App:
             if not core.exists():
                 shutil.copytree(BUNDLES / "release/bundle", core.parent / "ui")
                 shutil.copy(ROOT / "target/release/kilogram", core)
+                # І так само нечитабельні: у пакеті власник — root, а людині лишається виконання
+                # (`AUDIT.md` D30).
+                for program in (core, core.parent / "ui/kilogram-ui"):
+                    program.chmod(0o111)
         else:
             env |= {"KG_DEV_DUMPABLE": "1", "KG_DEV_FAST": "1",
                     "KG_DEV_UI": str(BUNDLES / "debug/bundle/kilogram-ui")}
@@ -294,6 +303,45 @@ class Server:
         """Що вже сказано й не прочитано."""
         lines = [self.lines.get() for _ in range(self.lines.qsize())]
         return [line for line in lines if line.startswith(start)]
+
+
+class Notices:
+    """Справжній `dunst` вкладеного композитора на власній шині: у сесії власника — чужі сповіщення."""
+
+    def __init__(self, desktop):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="kg-bus-", dir=os.environ["XDG_RUNTIME_DIR"]))
+        self.socket = self.base / "bus"
+        config, log = self.base / "dunstrc", open(desktop.base / "dunst.txt", "wb")
+        config.write_text("[global]\n    monitor = 0\n    history_length = 20\n")
+        self.env = os.environ | {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.socket}",
+                                 "WAYLAND_DISPLAY": desktop.display}
+        for name in ("DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"):
+            self.env.pop(name, None)
+
+        def start(*command):
+            return subprocess.Popen(command, env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        self.processes = [start("dbus-daemon", "--session", "--nofork", "--nopidfile",
+                                f"--address=unix:path={self.socket}")]
+        wait("шина", self.socket.exists)
+        self.processes.append(start("dunst", "-config", config))
+        wait("dunst", lambda: self.ctl("count", "displayed") == "0")
+
+    def ctl(self, *args):
+        return subprocess.run(["dunstctl", *args], env=self.env, capture_output=True, text=True).stdout.strip()
+
+    def shown(self, what):
+        wait(what, lambda: self.ctl("count", "displayed") == "1")
+
+    def gone(self, what):
+        """Зникло і з екрана, і з історії: її `dunst` покаже кожному, хто сяде за комп'ютер."""
+        wait(what, lambda: self.ctl("count", "displayed") == "0" and self.ctl("count", "history") == "0")
+
+    def stop(self):
+        for process in reversed(self.processes):
+            process.terminate()
+            process.wait(5)
+        shutil.rmtree(self.base, ignore_errors=True)
+
 
 class Room:
     """Місце сховища в чипі: де саме — каже сіль заголовка (`kg-platform-linux/src/tpm.rs`)."""
@@ -516,15 +564,17 @@ def talks(app, server, report, books):
     # Приховане показує лише дотик: на знімку має бути пляма, і крізь неї не видно й емодзі.
     server.say("hidden 5 🎉 Убивця — садівник 🎉")
     pause(1)
-    # Зі списку назад: замок, поле пошуку.
-    app.focus("tab", "tab", mods="SHIFT")
+    # Зі списку назад: хрестик нагадування про хмарний пароль, замок, поле пошуку.
+    app.focus("tab", "tab", "tab", mods="SHIFT")
     app.keys(*NOTE)
+    # Без цього фокус міг стояти деінде, і «чисто» після блокування не означало б нічого.
+    assert server.expect("asked names ") == NOTE, "шукає не те"
     pause(1.5)
     app.shot("t3-found")
     assert app.leaks(), "пошук не бачить знайденого в пам'яті ядра"
     app.focus("esc")
-    # З поля пошуку: замок і список; під каналом тепер Оля.
-    app.focus("tab", "tab")
+    # З поля пошуку: замок, хрестик і список; під каналом тепер Оля.
+    app.focus("tab", "tab", "tab")
     app.focus("down")
     app.keys("enter")
     pause(1)
@@ -750,6 +800,70 @@ def filmed(app, desktop, server):
     assert server.expect("peer ", 5) == "Ended(HungUp)", "слухавку не покладено"
 
 
+def moves(desktop, seen):
+    """Коли вікна з'являлись і переїздили: рядки подій композитора з часом."""
+    where = pathlib.Path(os.environ["XDG_RUNTIME_DIR"], "hypr", desktop.instance, ".socket2.sock")
+    events = socket.socket(socket.AF_UNIX)
+    events.connect(str(where))
+
+    def listen():
+        for line in events.makefile(errors="replace"):
+            if line.startswith(("openwindow>>", "movewindow>>")):
+                seen.append((time.monotonic(), line.split(">>")[0]))
+    threading.Thread(target=listen, daemon=True).start()
+
+
+def notes(app, desktop, server, notices, report):
+    """Сповіщення без тексту, їхній слід в історії `dunst` і стіл, на який повертається вікно."""
+    enter(app, server)
+    seen = []
+    moves(desktop, seen)
+
+    def place():
+        return next(c["workspace"]["name"] for c in json.loads(desktop.hypr("-j", "clients"))
+                    if c["pid"] == app.window["pid"])
+
+    def here():
+        return json.loads(desktop.hypr("-j", "activeworkspace"))["name"]
+    home = place()
+    server.say(f"say 5 {NOTE}")
+    time.sleep(2)
+    assert notices.ctl("count", "displayed") == "0", "сповіщення про чат, який людина читає"
+    desktop.dispatch("focus({ workspace = 'name:other' })")
+    server.say(f"say 5 {NOTE}")
+    notices.shown("сповіщення")
+    app.shot("n1-note")
+    desktop.dispatch(f"focus({{ workspace = '{home}' }})")
+    notices.gone("сповіщення прибрано, щойно людина повернулась")
+    desktop.dispatch("focus({ workspace = 'name:other' })")
+    # Ядро дивиться, де вікно, коли те втрачає фокус; і не шле сповіщень частіше, ніж раз на 3 с.
+    time.sleep(3.5)
+    server.say(f"say 5 {NOTE}")
+    notices.shown("друге сповіщення")
+    seen.clear()
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    notices.gone("сповіщення прибрано при блокуванні")
+    app.next_window()
+    assert place() == home, f"вікно на столі {place()}, а було на {home}"
+    assert here() == "other", "вікно забрало людину з її столу"
+    (opened, _), (moved, _) = [next(e for e in seen if e[1] == name) for name in ("openwindow", "movewindow")]
+    print(f"вікно після блокування: на своєму столі за {(moved - opened) * 1000:.0f} мс, фокус не зачеплено")
+    time.sleep(3.5)
+    server.say(f"say 5 {NOTE}")
+    notices.shown("сповіщення заблокованого ядра")
+    app.shot("n2-locked")
+    said = notices.ctl("history")
+    # Натиснути так само, як людина мишею: перша дія сповіщення.
+    notices.ctl("action", "0")
+    wait("вікно після натискання", lambda: here() == home)
+    notices.gone("натиснуте сповіщення")
+    pause(2)
+    app.shot("n3-raised")
+    report("історія dunst", [m for m in (NOTE, PASSWORD) if m in said + notices.ctl("history")])
+    app.unlock()
+    app.shot("n4-unlocked")
+
+
 def picture(path, color, mark):
     """Справжній JPEG, повний міток: довга мітка доводить більше за коротку (`AUDIT.md` W8)."""
     subprocess.run(["magick", "-size", "640x400", f"gradient:{color}-black", "-set", "comment",
@@ -876,6 +990,9 @@ def triggers(app, desktop):
     app.shot("7-on-blur")
     desktop.dispatch("focus({ workspace = 'name:other' })")
     app.next_window()
+    # Нове вікно — на столі попереднього, тож іде до нього людина.
+    desktop.dispatch(f"focus({{ window = 'address:{app.window['address']}' }})")
+    pause(1)
     app.shot("8-blurred")
     print("втрата фокуса: заблоковано")
     app.unlock()
@@ -924,6 +1041,7 @@ def main():
     parser.add_argument("shots", type=pathlib.Path, metavar="каталог", help="для знімків і логів, на диску")
     parser.add_argument("--release", action="store_true", help="релізна збірка замість збірки розробника")
     parser.add_argument("--chats", action="store_true", help="чати з підставним сервером; збірка розробника")
+    parser.add_argument("--notes", action="store_true", help="сповіщення зі справжнім dunst; збірка розробника")
     parser.add_argument("--accounts", action="store_true", help="кілька акаунтів і примус; збірка розробника")
     parser.add_argument("--design", action="store_true", help="дизайн із буфера; збірка розробника")
     parser.add_argument("--chip", action="store_true", help="зі справжнім TPM; збірка розробника")
@@ -946,9 +1064,9 @@ def main():
             leaked.append(place)
 
     begin = time.time()
-    talks = options.chats or options.accounts or options.design or options.calls
+    talks = options.chats or options.accounts or options.design or options.calls or options.notes
     server = Server(shots / "server.txt", options.calls) if talks else None
-    desktop, app, room, more = Desktop(shots), None, None, {}
+    desktop, app, room, notices, more = Desktop(shots), None, None, None, {}
     if server:
         more["KG_DEV_SERVER"] = server.port
     if options.chip:
@@ -959,6 +1077,9 @@ def main():
         (run / desktop.display).symlink_to(run.parent / desktop.display)
         more |= {"XDG_RUNTIME_DIR": str(run), "KG_DEV_CALL": str(ROOT / "target/calls/kilogram-call")}
     try:
+        if options.notes:
+            notices = Notices(desktop)
+            more["KG_DEV_SESSION_BUS"] = str(notices.socket)
         app = App(shots, desktop, release, **more)
         assert app.leaks(os.getpid()), "пошук не бачить міток навіть у власній пам'яті"
         app.next_window()
@@ -980,6 +1101,8 @@ def main():
             print("чип: місце зайнято")
         if options.calls:
             calls(app, desktop, server)
+        elif options.notes:
+            notes(app, desktop, server, notices, report)
         elif options.accounts:
             accounts(app, server, report)
         elif options.design:
@@ -1032,6 +1155,8 @@ def main():
         finally:
             if server:
                 server.process.kill()
+            if notices:
+                notices.stop()
             desktop.stop()
             if room:
                 room.free()

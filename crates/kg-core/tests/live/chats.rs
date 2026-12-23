@@ -7,7 +7,7 @@ use super::*;
 
 const SERVER: &str = env!("CARGO_BIN_EXE_kilogram-fake-telegram");
 pub const PERSON: i64 = 5;
-const GROUP: i64 = -1_000_000_000_003;
+pub const GROUP: i64 = -1_000_000_000_003;
 /// Чатів у вигаданому акаунті.
 const CHATS: &str = "chats 134 ";
 

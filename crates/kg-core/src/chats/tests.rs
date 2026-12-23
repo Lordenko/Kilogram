@@ -223,7 +223,6 @@ fn dialog(chat: i64, top: i32, read_in: i32, unread: u32) -> Change {
         marked: false,
         pinned: false,
         archived: false,
-        muted: None,
     })
 }
 

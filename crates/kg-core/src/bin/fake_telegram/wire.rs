@@ -9,6 +9,7 @@ use flate2::read::GzDecoder;
 use grammers_crypto::{AuthKey, aes, sha256};
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 
+use crate::proxy::VIA_PROXY;
 use crate::world::{Push, Refusal, World};
 use crate::{Shared, lock, say};
 
@@ -94,7 +95,11 @@ impl Connection {
     /// Наступний цілий пакет Intermediate.
     fn packet(&mut self) -> Option<Vec<u8>> {
         if !self.greeted {
-            (self.input.len() >= 4).then(|| self.input.drain(..4))?;
+            let tag: [u8; 4] = *self.input.first_chunk()?;
+            self.input.drain(..4);
+            if tag != VIA_PROXY && lock(&self.server).only_proxy {
+                say("direct");
+            }
             self.greeted = true;
         }
         let len = u32::from_le_bytes(*self.input.first_chunk()?);

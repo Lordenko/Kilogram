@@ -11,8 +11,8 @@ class NewPasswordController extends ChangeNotifier {
     _repeat.addListener(notifyListeners);
   }
 
-  /// Найменша довжина: її каже ядро, і останнє слово за ним.
-  final int minChars;
+  /// Найменша довжина: її каже ядро, і останнє слово за ним. Прив'язка до чипа її міняє.
+  int minChars;
 
   final PasswordController _password = PasswordController();
   final PasswordController _repeat = PasswordController();

@@ -181,6 +181,18 @@ pub(crate) struct Answer {
     pub(crate) litter: bool,
     /// Одноразове, яке щойно стало в чергу: число повідомлення і саме фото.
     pub(crate) once: Option<(i64, Vec<u8>)>,
+    /// Про що сповістити людину.
+    pub(crate) rings: Vec<Ring>,
+    /// Чати, у яких непрочитаного вже немає: і сповіщати ні про що.
+    pub(crate) calm: Vec<i64>,
+}
+
+/// Нове в чаті, про яке варто сказати.
+pub(crate) struct Ring {
+    pub(crate) chat: i64,
+    /// `None` — секретний чат: його імені сповіщення не каже ніколи, як і офіційні застосунки.
+    pub(crate) title: Option<String>,
+    pub(crate) loud: bool,
 }
 
 impl Answer {
@@ -1003,6 +1015,13 @@ impl Book {
         }
         let more = self.show_talk(db, &touched, now)?;
         join(&mut answer, more);
+        let rung = touched.rings.keys().map(|room| &room.chat);
+        for chat in touched.headers.iter().chain(rung) {
+            if db.header(*chat)?.is_none_or(|header| header.unread == 0) {
+                answer.calm.push(*chat);
+            }
+        }
+        answer.rings = rings(db, &touched, now)?;
         let Some(open) = &self.open else {
             return Ok(answer);
         };
@@ -1326,6 +1345,39 @@ fn join(answer: &mut Answer, more: Answer) {
     answer.works.extend(more.works);
     answer.list |= more.list;
     answer.litter |= more.litter;
+    answer.rings.extend(more.rings);
+    answer.calm.extend(more.calm);
+}
+
+/// Про які з нових повідомлень сказати: не про прочитані й не про вимкнені чати, хіба що там
+/// звертаються до самої людини.
+fn rings(db: &Chats<'_>, touched: &Touched, now: i32) -> Result<Vec<Ring>, StoreError> {
+    let mut found: Vec<Ring> = Vec::new();
+    for (&room, how) in &touched.rings {
+        let chat = room.chat;
+        let Some(header) = db.header(chat)?.filter(|header| header.unread > 0) else {
+            continue;
+        };
+        // Сказане про тему важить більше за сказане про всю групу.
+        let topic = match room.topic {
+            0 => None,
+            _ => db.topic(room)?.and_then(|topic| topic.muted),
+        };
+        if topic.unwrap_or(header.muted) > now && !how.mentioned {
+            continue;
+        }
+        // Сповіщення — одне на чат, скільки б тем не озвалось.
+        if let Some(last) = found.last_mut().filter(|last| last.chat == chat) {
+            last.loud |= how.loud;
+            continue;
+        }
+        found.push(Ring {
+            chat,
+            title: (kind(&header) != ChatKind::Secret).then_some(header.title),
+            loud: how.loud,
+        });
+    }
+    Ok(found)
 }
 
 /// Частина історії, а за нею — ненадіслане `queued`: у кадрі — скільки влізе, решта — услід.

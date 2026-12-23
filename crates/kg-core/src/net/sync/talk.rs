@@ -144,7 +144,6 @@ pub(in crate::net) enum TalkAsk {
     TopicPeek(i64, Vec<i32>),
     Pins(i64),
     Folders,
-    Scope(u8),
     /// Переслане одним запитом.
     Forward(Vec<u32>),
     /// Знайдені повідомлення; число — номер пошуку.
@@ -170,7 +169,6 @@ pub(super) struct Talk {
     peeks: BTreeSet<Room>,
     pins: BTreeSet<i64>,
     folders: bool,
-    scopes: BTreeSet<u8>,
 }
 
 impl Talk {
@@ -181,13 +179,11 @@ impl Talk {
             peeks: BTreeSet::new(),
             pins: BTreeSet::new(),
             folders: false,
-            scopes: BTreeSet::new(),
         }
     }
 
     pub(super) fn refresh(&mut self) {
         self.folders = true;
-        self.scopes.extend([0, 1, 2]);
     }
 
     pub(super) fn peek(&mut self, room: Room) {
@@ -374,14 +370,7 @@ impl Sync {
             let request = functions::messages::GetDialogFilters {};
             return Some((TalkAsk::Folders, request.to_bytes()));
         }
-        let scope = *self.talk.scopes.first()?;
-        let peer = match scope {
-            0 => enums::InputNotifyPeer::InputNotifyUsers,
-            1 => enums::InputNotifyPeer::InputNotifyChats,
-            _ => enums::InputNotifyPeer::InputNotifyBroadcasts,
-        };
-        let request = functions::account::GetNotifySettings { peer };
-        Some((TalkAsk::Scope(scope), request.to_bytes()))
+        None
     }
 
     pub(super) fn talked(&mut self, ask: TalkAsk, answer: Result<Vec<u8>, RpcError>) {
@@ -415,17 +404,6 @@ impl Sync {
                     self.changes.push(Change::Folders(all));
                 }
                 Err(Some(e)) if is_final(&e) => self.talk.folders = false,
-                Err(e) => self.trouble(Kind::Topics, e.as_ref()),
-            },
-            TalkAsk::Scope(scope) => match read::<enums::PeerNotifySettings>(answer) {
-                Ok(settings) => {
-                    self.talk.scopes.remove(&scope);
-                    let until = parse::muted(&settings).unwrap_or(0);
-                    self.changes.push(Change::ScopeMuted { scope, until });
-                }
-                Err(Some(e)) if is_final(&e) => {
-                    self.talk.scopes.remove(&scope);
-                }
                 Err(e) => self.trouble(Kind::Topics, e.as_ref()),
             },
             TalkAsk::Forward(numbers) => self.forwarded(&numbers, answer),

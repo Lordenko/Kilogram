@@ -21,6 +21,7 @@ use kg_ipc::{
     LockPrefs, LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor, PlayAsk, PlayNews,
     Receiver, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
+use kg_ipc::{LastSeen, Notify, SystemAsk, SystemNews};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
 /// Про інший акаунт на екрані каже `arrived`, а не заглушка сама: так перевіряють прохання, що
@@ -68,11 +69,17 @@ fn serve(core: UnixStream) -> io::Result<()> {
         let line = line?;
         let (command, rest) = line.split_once(' ').unwrap_or((&line, ""));
         let message = match command {
-            "create" => {
+            "create" | "create-bound" => {
                 let (gib, password) = rest.split_once(' ').unwrap_or_default();
-                let gib = gib.parse().unwrap_or(0);
-                ToCore::Create { gib, password }
+                ToCore::Create {
+                    gib: gib.parse().unwrap_or(0),
+                    bind: command == "create-bound",
+                    password,
+                }
             }
+            "free-chip" => ToCore::System(SystemAsk::FreeChip {
+                places: rest.parse().unwrap_or(0),
+            }),
             "unlock" => ToCore::Unlock { password: rest },
             "lock" => ToCore::Lock,
             "bye" => ToCore::Bye,
@@ -123,6 +130,25 @@ fn serve(core: UnixStream) -> io::Result<()> {
             | "end-others" | "it-was-me" | "remind-later" | "left" => {
                 ToCore::Guard(guard(command, rest))
             }
+            "proxy" => ToCore::System(match rest {
+                "on" => SystemAsk::UseProxy(true),
+                "off" => SystemAsk::UseProxy(false),
+                "forget" => SystemAsk::ForgetProxy,
+                link => SystemAsk::SetProxy(link),
+            }),
+            "notify" => ToCore::System(SystemAsk::Notify(match rest {
+                "off" => Notify::Off,
+                "names" => Notify::Names,
+                _ => Notify::Plain,
+            })),
+            "privacy" => ToCore::System(match rest {
+                "everybody" => SystemAsk::LastSeen(LastSeen::Everybody),
+                "contacts" => SystemAsk::LastSeen(LastSeen::Contacts),
+                "nobody" => SystemAsk::LastSeen(LastSeen::Nobody),
+                "hide-read" => SystemAsk::HideRead(true),
+                "show-read" => SystemAsk::HideRead(false),
+                _ => SystemAsk::Privacy,
+            }),
             "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick"
             | "send-picked" | "send-once" | "cache" => file_command(command, rest),
             "clip" | "voice" | "hush" | "record" | "send-record" | "drop-record" => {
@@ -653,6 +679,36 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                     send(answers, &ToCore::Guard(GuardAsk::Arrived))?;
                 }
                 tell_guard(told, news)?;
+            }
+            ToUi::System(SystemNews::Proxy { saved, refused }) => {
+                let saved = saved.map(|own| {
+                    let on = if own.on { "on" } else { "off" };
+                    format!("{}:{} {on}", own.host, own.port)
+                });
+                let saved = saved.unwrap_or_else(|| "none".into());
+                match refused {
+                    Some(why) => writeln!(told, "proxy-refused {why:?} {saved}")?,
+                    None => writeln!(told, "proxy {saved}")?,
+                }
+            }
+            ToUi::System(SystemNews::Notify(mode)) => writeln!(told, "notify {mode:?}")?,
+            ToUi::System(SystemNews::Open(chat)) => writeln!(told, "open-note {chat}")?,
+            ToUi::System(SystemNews::Chip { min_chars, places }) => {
+                writeln!(told, "chip {min_chars} {places}")?;
+            }
+            ToUi::System(SystemNews::Privacy { now, refused }) => {
+                let now = now.map_or_else(
+                    || "unknown".into(),
+                    |own| {
+                        let except = if own.exceptions { " except" } else { "" };
+                        let hidden = if own.hides_read { " hidden" } else { "" };
+                        format!("{:?}{except}{hidden}", own.last_seen)
+                    },
+                );
+                match refused {
+                    Some(why) => writeln!(told, "privacy-refused {why:?} {now}")?,
+                    None => writeln!(told, "privacy {now}")?,
+                }
             }
             ToUi::Look(LookNews::Theme(theme)) => writeln!(told, "theme {theme:?}")?,
             ToUi::Look(LookNews::Design { state, text, .. }) => {

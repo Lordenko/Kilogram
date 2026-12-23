@@ -28,11 +28,13 @@
 //! - `folder <номер> <назва> <чати…>`, `drafted <чат> <тема> <текст>` — папку чи чернетку змінив
 //!   інший пристрій; `types <чат> <тема>` — «Оля» набирає, `pin <чат> <номер>` — закріпила,
 //!   `notice <текст>` — слово Telegram;
+//! - `only-proxy` — казати `direct` про кожне з'єднання повз підставний MTProxy (`proxy.rs`);
 //! - `too-long` — наступна різниця завелика, `revoke` — сеанс завершили з іншого пристрою.
 #![forbid(unsafe_code)]
 
 mod files;
 mod friend;
+mod proxy;
 mod server;
 mod wire;
 mod world;
@@ -55,7 +57,9 @@ fn main() -> ExitCode {
 
 fn serve() -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    say(&format!("port {}", listener.local_addr()?.port()));
+    let port = listener.local_addr()?.port();
+    say(&format!("port {port}"));
+    say(&format!("proxy-port {}", proxy::listen(port)?));
     let server = Arc::new(Mutex::new(Server::new()));
     let commands = Arc::clone(&server);
     std::thread::spawn(move || {

@@ -58,6 +58,8 @@ struct Letter {
     edited: bool,
     reply: Option<i32>,
     media: Option<Media>,
+    /// Чи звертаються до власника акаунта.
+    mentioned: bool,
     album: Option<i64>,
     /// Голосове вже прослухали.
     heard: bool,
@@ -79,13 +81,39 @@ struct Event {
 
 #[derive(Clone)]
 enum What {
-    New { chat: i64, id: i32 },
-    Edited { chat: i64, id: i32 },
-    Deleted { chat: i64, id: i32 },
-    Read { chat: i64, upto: i32 },
-    Opened { id: i32 },
-    Pinned { chat: i64, id: i32, on: bool },
-    Moved { chat: i64, folder_id: i32 },
+    New {
+        chat: i64,
+        id: i32,
+    },
+    Edited {
+        chat: i64,
+        id: i32,
+    },
+    Deleted {
+        chat: i64,
+        id: i32,
+    },
+    Read {
+        chat: i64,
+        upto: i32,
+    },
+    /// Власник прочитав на іншому пристрої.
+    ReadThere {
+        chat: i64,
+        upto: i32,
+    },
+    Opened {
+        id: i32,
+    },
+    Pinned {
+        chat: i64,
+        id: i32,
+        on: bool,
+    },
+    Moved {
+        chat: i64,
+        folder_id: i32,
+    },
 }
 
 pub struct World {
@@ -119,6 +147,11 @@ pub struct World {
     devices: Vec<(i64, bool)>,
     /// Чи є хмарний пароль.
     guarded: bool,
+    /// Хто бачить «востаннє в мережі», і чи сховано час прочитання.
+    seen_by: Vec<enums::PrivacyRule>,
+    hides_read: bool,
+    /// До якого часу мовчать сповіщення: чат чи `people`, `groups`, `channels`.
+    hushed: HashMap<String, i32>,
 }
 
 pub fn now() -> i32 {
@@ -127,6 +160,27 @@ pub fn now() -> i32 {
 }
 
 /// Об'єкт, у якому немає нічого, крім обов'язкового.
+/// Правило, яке надіслав застосунок, — таким, як його віддає сервер. Інших тут не буває.
+fn kept_rule(rule: enums::InputPrivacyRule) -> Option<enums::PrivacyRule> {
+    use enums::{InputPrivacyRule as In, PrivacyRule as Out};
+    Some(match rule {
+        In::InputPrivacyValueAllowAll => Out::PrivacyValueAllowAll,
+        In::InputPrivacyValueAllowContacts => Out::PrivacyValueAllowContacts,
+        In::InputPrivacyValueDisallowAll => Out::PrivacyValueDisallowAll,
+        In::InputPrivacyValueDisallowUsers(own) => {
+            let known = own.users.into_iter().map(|user| match user {
+                enums::InputUser::User(user) if user.access_hash == hash(user.user_id) => {
+                    Some(user.user_id)
+                }
+                _ => None,
+            });
+            let users = known.collect::<Option<_>>()?;
+            types::PrivacyValueDisallowUsers { users }.into()
+        }
+        _ => return None,
+    })
+}
+
 fn blank<T: Deserializable>(parts: &[&[u8]]) -> Option<T> {
     T::from_bytes(&parts.concat()).ok()
 }
@@ -231,6 +285,9 @@ impl World {
             folders: Vec::new(),
             devices: vec![(11, false)],
             guarded: false,
+            seen_by: vec![enums::PrivacyRule::PrivacyValueAllowAll],
+            hides_read: false,
+            hushed: HashMap::new(),
         }
     }
 
@@ -345,6 +402,7 @@ impl World {
             edited: false,
             reply,
             media: None,
+            mentioned: false,
             album: None,
             heard: false,
             talk: LetterTalk::default(),
@@ -366,11 +424,12 @@ impl World {
         let chat = first.parse().unwrap_or(0);
         match command {
             // Нове повідомлення; `miss` — те, про яке ядру не сказали.
-            "say" | "miss" => {
+            "say" | "miss" | "mention" => {
                 self.chat(chat)?;
                 let id = self.add(chat, rest.to_owned(), false, None, now());
+                self.letter(chat, id)?.mentioned = command == "mention";
                 say(&format!("said {chat} {id}"));
-                self.push_last(chat, command == "say");
+                self.push_last(chat, command != "miss");
             }
             "photo" | "file" | "once" => {
                 self.chat(chat)?;
@@ -438,6 +497,34 @@ impl World {
                 self.remove(chat, rest.parse().ok()?)?;
                 self.push_last(chat, true);
             }
+            // Вимкнути сповіщення до вказаного часу; «-» — забути власне налаштування чату.
+            "hush" => {
+                let until = rest.parse().ok();
+                let mut raw: types::PeerNotifySettings = blank(&[&[0; 4]])?;
+                raw.mute_until = until;
+                match until {
+                    Some(until) => self.hushed.insert(first.to_owned(), until),
+                    None => self.hushed.remove(first),
+                };
+                let peer = match first {
+                    "people" => enums::NotifyPeer::NotifyUsers,
+                    "groups" => enums::NotifyPeer::NotifyChats,
+                    "channels" => enums::NotifyPeer::NotifyBroadcasts,
+                    _ => types::NotifyPeer { peer: peer(chat) }.into(),
+                };
+                let notify_settings = raw.into();
+                let update = types::UpdateNotifySettings {
+                    peer,
+                    notify_settings,
+                };
+                self.push_updates(vec![update.into()]);
+            }
+            "read-there" => {
+                let upto = self.top(chat)?.id;
+                self.chat(chat)?.read_in = upto;
+                self.happen(chat, What::ReadThere { chat, upto });
+                self.push_last(chat, true);
+            }
             // Співрозмовник прочитав.
             "seen" => {
                 let upto = rest.parse().ok()?;
@@ -499,6 +586,13 @@ impl World {
                 self.push_updates(vec![update.into()]);
             }
             "guard" => self.guarded = first != "off",
+            // Виняток, заданий в іншому застосунку.
+            "hide-from" => {
+                let users = vec![chat];
+                self.seen_by
+                    .insert(0, types::PrivacyValueDisallowUsers { users }.into());
+                say("hidden");
+            }
             // Сеанс завершили з іншого пристрою.
             "revoke" => self.trusted.clear(),
             "notice" => self.notice(line.split_once(' ')?.1),
@@ -600,6 +694,18 @@ impl World {
                 pts_count,
             }
             .into(),
+            What::ReadThere { chat, upto: max_id } => {
+                let mut update: types::UpdateReadHistoryInbox = blank(&[
+                    &[0; 4],
+                    &peer(chat).to_bytes(),
+                    &max_id.to_le_bytes(),
+                    &[0; 4],
+                    &pts.to_le_bytes(),
+                    &pts_count.to_le_bytes(),
+                ])?;
+                update.still_unread_count = 0;
+                update.into()
+            }
             What::Opened { id } => types::UpdateReadMessagesContents {
                 messages: vec![id],
                 pts,
@@ -635,6 +741,7 @@ impl World {
             &letter.text.to_bytes(),
         ])?;
         raw.out = letter.out;
+        raw.mentioned = letter.mentioned;
         raw.post = is_channel(chat) && !self.chats.iter().any(|c| c.id == chat && c.writes);
         if letter.out {
             raw.from_id = Some(peer(self.me));
@@ -728,6 +835,30 @@ impl World {
         }
         .into();
         Ok(done.to_bytes())
+    }
+
+    fn privacy(&self) -> enums::account::PrivacyRules {
+        types::account::PrivacyRules {
+            rules: self.seen_by.clone(),
+            chats: Vec::new(),
+            users: self.users(),
+        }
+        .into()
+    }
+
+    /// Крім прочитання, людина змінила ще дещо — в іншому застосунку.
+    fn settings(&self) -> enums::GlobalPrivacySettings {
+        types::GlobalPrivacySettings {
+            archive_and_mute_new_noncontact_peers: true,
+            keep_archived_unmuted: false,
+            keep_archived_folders: true,
+            hide_read_marks: self.hides_read,
+            new_noncontact_peers_require_premium: false,
+            display_gifts_button: false,
+            noncontact_peers_paid_stars: Some(5),
+            disallowed_gifts: None,
+        }
+        .into()
     }
 
     /// Цей пристрій і решта.
@@ -936,6 +1067,37 @@ impl World {
             }
             Some(enums::account::Password::Password(state).to_bytes())
         });
+        on!("privacy", functions::account::GetPrivacy, |world, _| {
+            Some(world.privacy().to_bytes())
+        });
+        on!(
+            "set-privacy",
+            functions::account::SetPrivacy,
+            |world, request| {
+                world.seen_by = request
+                    .rules
+                    .into_iter()
+                    .map(kept_rule)
+                    .collect::<Option<_>>()?;
+                Some(world.privacy().to_bytes())
+            }
+        );
+        on!(
+            "settings",
+            functions::account::GetGlobalPrivacySettings,
+            |world, _| Some(world.settings().to_bytes())
+        );
+        on!(
+            "set-settings",
+            functions::account::SetGlobalPrivacySettings,
+            |world, request| {
+                let enums::GlobalPrivacySettings::Settings(asked) = request.settings;
+                world.hides_read = asked.hide_read_marks;
+                // Решту застосунок мусить повернути такою, як була.
+                let enums::GlobalPrivacySettings::Settings(own) = world.settings();
+                (asked == own).then(|| world.settings().to_bytes())
+            }
+        );
         on!("who", functions::users::GetUsers, |world, request| {
             let found = match request.id.first()? {
                 enums::InputUser::User(asked) => {
@@ -985,6 +1147,22 @@ impl World {
                 let chats: Vec<i64> = chats.collect::<Option<_>>()?;
                 say(&format!("asked peek {chats:?}"));
                 world.peer_dialogs(&chats)
+            }
+        );
+        on!(
+            "hush",
+            functions::account::GetNotifySettings,
+            |world, request| {
+                let name = match request.peer {
+                    enums::InputNotifyPeer::InputNotifyUsers => "people",
+                    enums::InputNotifyPeer::InputNotifyChats => "groups",
+                    enums::InputNotifyPeer::InputNotifyBroadcasts => "channels",
+                    _ => return None,
+                };
+                say(&format!("asked hush {name}"));
+                let mut raw: types::PeerNotifySettings = blank(&[&[0; 4]])?;
+                raw.mute_until = world.hushed.get(name).copied();
+                Some(enums::PeerNotifySettings::Settings(raw).to_bytes())
             }
         );
         on!("history", functions::messages::GetHistory, Self::history);
@@ -1316,6 +1494,7 @@ impl World {
     fn dialog(&self, chat: &Chat) -> Option<enums::Dialog> {
         let mut raw: types::PeerNotifySettings = blank(&[&[0; 4]])?;
         raw.silent = None;
+        raw.mute_until = self.hushed.get(&chat.id.to_string()).copied();
         let unread = |l: &&Letter| l.chat == chat.id && !l.out && l.id > chat.read_in;
         let unread = self.letters.iter().filter(unread).count();
         Some(

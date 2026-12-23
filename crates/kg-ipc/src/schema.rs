@@ -13,6 +13,7 @@ use crate::guard::{GuardAsk, GuardNews, TWO_PASSWORDS_MAX};
 use crate::look::{LookAsk, LookNews};
 use crate::marks::{MARKS_BYTES_MAX, unpack};
 use crate::play::{PlayAsk, PlayNews};
+use crate::system::{SystemAsk, SystemNews};
 use crate::talk::{TalkAsk, TalkNews};
 use crate::wire::{Reader, WireError, by_code, code, put_bytes};
 
@@ -107,6 +108,8 @@ pub enum ToCore<'a> {
     Create {
         /// Розмір контейнера з запропонованих.
         gib: u32,
+        /// Прив'язати до чипа цього пристрою.
+        bind: bool,
         /// Новий пароль.
         password: &'a str,
     },
@@ -263,6 +266,8 @@ pub enum ToCore<'a> {
     Talk(TalkAsk<'a>),
     /// Про паролі, інші профілі й пристрої.
     Guard(GuardAsk<'a>),
+    /// Про проксі й сповіщення.
+    System(SystemAsk<'a>),
     /// Голосові й відеостікери.
     Play(PlayAsk),
     /// Вигляд.
@@ -293,11 +298,17 @@ pub enum Refusal {
     RolledBack,
     /// На диску немає місця.
     NoSpace,
+    /// Чип, до якого прив'язане сховище, не відповідає.
+    Chip,
+    /// Чип є, а ключа цього сховища в ньому немає: далі — лише почати спочатку.
+    ChipGone,
+    /// У чипі немає місця.
+    ChipFull,
     /// Інше: подробиці — лише в коді помилки ядра.
     Failed,
 }
 
-const REFUSALS: [Refusal; 10] = [
+const REFUSALS: [Refusal; 13] = [
     Refusal::WrongPassword,
     Refusal::TooEarly,
     Refusal::TooShort,
@@ -307,6 +318,9 @@ const REFUSALS: [Refusal; 10] = [
     Refusal::Newer,
     Refusal::RolledBack,
     Refusal::NoSpace,
+    Refusal::Chip,
+    Refusal::ChipGone,
+    Refusal::ChipFull,
     Refusal::Failed,
 ];
 
@@ -699,6 +713,8 @@ pub enum ToUi {
     Talk(TalkNews),
     /// Про паролі, інші профілі й пристрої.
     Guard(GuardNews),
+    /// Про проксі й сповіщення.
+    System(SystemNews),
     /// Голосові й відеостікери.
     Play(PlayNews),
     /// Вигляд.
@@ -761,6 +777,7 @@ impl<'a> ToCore<'a> {
             Self::Call(ask) => ask.kind(),
             Self::Talk(ask) => ask.kind(),
             Self::Guard(ask) => ask.kind(),
+            Self::System(ask) => ask.kind(),
             Self::Play(ask) => ask.kind(),
             Self::Look(ask) => ask.kind(),
             #[cfg(feature = "dev")]
@@ -790,6 +807,7 @@ impl<'a> ToCore<'a> {
             PUT_NOTE => Some(NOTE_MAX),
             0x40..=0x4f => CallAsk::limit(kind),
             0x50..=0x5f => TalkAsk::limit(kind),
+            0x77 | 0x79 | 0x7c => SystemAsk::limit(kind),
             0x70..=0x7e => GuardAsk::limit(kind),
             0x65..=0x6f => PlayAsk::limit(kind),
             0x80..=0x8f => LookAsk::limit(kind),
@@ -816,6 +834,7 @@ impl<'a> ToCore<'a> {
             HELLO => Self::Hello { build: r.u64()? },
             CREATE => Self::Create {
                 gib: r.u32()?,
+                bind: r.bool()?,
                 password: r.text()?,
             },
             UNLOCK => Self::Unlock {
@@ -902,6 +921,7 @@ impl<'a> ToCore<'a> {
             PUT_NOTE => Self::PutNote(r.text()?),
             0x40..=0x4f => Self::Call(CallAsk::read(kind, &mut r)?),
             0x50..=0x5f => Self::Talk(TalkAsk::read(kind, &mut r)?),
+            0x77 | 0x79 | 0x7c => Self::System(SystemAsk::read(kind, &mut r)?),
             0x70..=0x7e => Self::Guard(GuardAsk::read(kind, &mut r)?),
             0x65..=0x6f => Self::Play(PlayAsk::read(kind, &mut r)?),
             0x80..=0x8f => Self::Look(LookAsk::read(kind, &mut r)?),
@@ -925,8 +945,13 @@ impl<'a> ToCore<'a> {
                 head.extend(build.to_le_bytes());
                 ""
             }
-            Self::Create { gib, password } => {
+            Self::Create {
+                gib,
+                bind,
+                password,
+            } => {
                 head.extend(gib.to_le_bytes());
+                head.push(bind.into());
                 password
             }
             Self::Unlock { password: text }
@@ -1043,6 +1068,7 @@ impl<'a> ToCore<'a> {
                 let parts = [&head, first.as_bytes(), second.as_bytes()];
                 return build(ask.kind(), Self::limit(ask.kind()), &parts);
             }
+            Self::System(ask) => ask.write(&mut head)?,
             Self::Look(ask) => {
                 ask.write(&mut head)?;
                 ""
@@ -1083,6 +1109,7 @@ impl ToUi {
             Self::Call(news) => news.kind(),
             Self::Talk(news) => news.kind(),
             Self::Guard(news) => news.kind(),
+            Self::System(news) => news.kind(),
             Self::Play(news) => news.kind(),
             Self::Look(news) => news.kind(),
             #[cfg(feature = "dev")]
@@ -1113,7 +1140,8 @@ impl ToUi {
             NOTE => Some(NOTE_MAX),
             0x140..=0x14f => CallNews::limit(kind),
             0x150..=0x15f => TalkNews::limit(kind),
-            0x170..=0x17e => GuardNews::limit(kind),
+            0x17a..=0x17e => SystemNews::limit(kind),
+            0x170..=0x179 => GuardNews::limit(kind),
             0x161..=0x16f => PlayNews::limit(kind),
             0x180..=0x18f => LookNews::limit(kind),
             _ => FileNews::limit(kind),
@@ -1191,7 +1219,8 @@ impl ToUi {
             NOTE => Self::Note(r.text()?.to_owned()),
             0x140..=0x14f => Self::Call(CallNews::read(kind, &mut r)?),
             0x150..=0x15f => Self::Talk(TalkNews::read(kind, &mut r)?),
-            0x170..=0x17e => Self::Guard(GuardNews::read(kind, &mut r)?),
+            0x17a..=0x17e => Self::System(SystemNews::read(kind, &mut r)?),
+            0x170..=0x179 => Self::Guard(GuardNews::read(kind, &mut r)?),
             0x161..=0x16f => Self::Play(PlayNews::read(kind, &mut r)?),
             0x180..=0x18f => Self::Look(LookNews::read(kind, &mut r)?),
             _ => Self::File(FileNews::read(kind, &mut r)?),
@@ -1292,6 +1321,7 @@ impl ToUi {
             Self::Call(news) => news.write(&mut body)?,
             Self::Talk(news) => news.write(&mut body)?,
             Self::Guard(news) => news.write(&mut body)?,
+            Self::System(news) => news.write(&mut body)?,
             Self::Play(news) => news.write(&mut body)?,
             Self::Look(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
@@ -1329,7 +1359,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::{calls, files, guard, look, play, talk};
+    use crate::{calls, files, guard, look, play, system, talk};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1357,6 +1387,7 @@ mod tests {
             },
             ToCore::Create {
                 gib: 4,
+                bind: true,
                 password: "довгий пароль",
             },
             ToCore::Unlock { password: "" },
@@ -1431,6 +1462,7 @@ mod tests {
         all.extend(calls::samples::asks().into_iter().map(ToCore::Call));
         all.extend(talk::samples::asks().into_iter().map(ToCore::Talk));
         all.extend(guard::samples::asks().into_iter().map(ToCore::Guard));
+        all.extend(system::samples::asks().into_iter().map(ToCore::System));
         all.extend(play::samples::asks().into_iter().map(ToCore::Play));
         all.extend(look::samples::asks().into_iter().map(ToCore::Look));
         all
@@ -1496,6 +1528,7 @@ mod tests {
         all.extend(calls::samples::news().into_iter().map(ToUi::Call));
         all.extend(talk::samples::news().into_iter().map(ToUi::Talk));
         all.extend(guard::samples::news().into_iter().map(ToUi::Guard));
+        all.extend(system::samples::news().into_iter().map(ToUi::System));
         all.extend(play::samples::news().into_iter().map(ToUi::Play));
         all.extend(look::samples::news().into_iter().map(ToUi::Look));
         all.extend(LINKS.map(ToUi::Link));
@@ -1544,7 +1577,7 @@ mod tests {
         );
         assert_eq!(ToCore::decode(SET_LOCK, &[1, 0]), Err(WireError::Length));
         assert_eq!(ToCore::decode(UNLOCK, &[0xff]), Err(WireError::Text));
-        assert_eq!(ToUi::decode(REFUSED, &[10; 5]), Err(WireError::Value));
+        assert_eq!(ToUi::decode(REFUSED, &[99; 5]), Err(WireError::Value));
         assert_eq!(ToUi::decode(SETUP, &[0; 10]), Err(WireError::Length));
         // Сторона QR-коду й кількість модулів мусять збігатись: інакше їх малював би UI.
         assert_eq!(ToUi::decode(LOGIN, &[1, 21, 0]), Err(WireError::Value));

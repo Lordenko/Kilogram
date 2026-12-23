@@ -247,13 +247,14 @@ impl Chats<'_> {
                 },
             )?,
             drafts: self.untold_drafts()?,
+            unhushed: self.unhushed()?,
             heard: self.all("SELECT chat, id FROM tg_heard WHERE space = ?1", |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?,
         })
     }
 
-    fn all<T>(
+    pub(super) fn all<T>(
         &self,
         sql: &str,
         one: impl FnMut(&super::SqlRow<'_>) -> rusqlite::Result<T>,
@@ -372,6 +373,8 @@ impl Writer<'_> {
             Change::Dialog(dialog) => self.told_dialog(dialog),
             Change::Top(message) => self.top(message),
             Change::New(message) => self.new_message(message),
+            Change::Ring { chat, id, how } => self.ring(*chat, *id, *how),
+            Change::Hush { whom, until } => self.hush(*whom, *until),
             Change::Edited(message) => {
                 if self.has(message.chat, message.id)? {
                     self.rewrite(message)?;
@@ -479,8 +482,7 @@ impl Writer<'_> {
             Change::DraftTold { room, date } => self.draft_told(*room, *date),
             Change::PinnedMessages { chat, ids, on } => self.pinned_messages(*chat, ids, *on),
             Change::AllPinned { chat, messages } => self.all_pinned(*chat, messages),
-            Change::Muted { room, until } => self.muted(*room, *until),
-            Change::ScopeMuted { scope, until } => self.scope_muted(*scope, *until),
+            Change::TopicHush { room, until } => self.topic_hush(*room, *until),
             Change::Folders(all) => self.all_folders(all),
             Change::Folder(folder) => self.folder(folder),
             Change::FolderGone(id) => self.folder_gone(*id),
@@ -698,9 +700,9 @@ impl Writer<'_> {
             .prepare(
                 "UPDATE tg_dialog SET top = ?3, counted = ?4, read_in = ?5,
                      read_out = max(read_out, ?6), told = max(told, ?5), unread = ?7, marked = ?8,
-                     archived = ?9, muted = ?10, blank = 0,
+                     archived = ?9, blank = 0,
                      guest = guest AND EXISTS (SELECT 1 FROM tg_peer p
-                         WHERE p.space = ?1 AND p.id = ?2 AND p.flags & ?11 <> 0)
+                         WHERE p.space = ?1 AND p.id = ?2 AND p.flags & ?10 <> 0)
                  WHERE space = ?1 AND chat = ?2",
             )?
             .execute(params![
@@ -713,7 +715,6 @@ impl Writer<'_> {
                 new.unread.saturating_add(extra),
                 new.marked,
                 new.archived,
-                new.muted,
                 super::peer_flags::HIDDEN,
             ])?;
         self.pin(chat, new.pinned)?;
@@ -757,6 +758,7 @@ impl Writer<'_> {
         for sql in [
             "DELETE FROM tg_channel WHERE space = ?1 AND id = ?2",
             "DELETE FROM tg_outbox WHERE space = ?1 AND chat = ?2",
+            "DELETE FROM tg_mute WHERE space = ?1 AND chat = ?2",
         ] {
             self.tx.prepare(sql)?.execute([self.space, chat])?;
         }

@@ -3,7 +3,7 @@
 
 use super::read::listed;
 use super::write::Writer;
-use super::{Chats, Room, SqlRow, StoreError, Touched, params, peer_flags};
+use super::{Chats, SqlRow, StoreError, Touched, params, peer_flags};
 
 /// Що папка бере сама і чого не бере: [`Folder::flags`].
 pub mod folder_flags {
@@ -70,9 +70,14 @@ pub enum Shelf {
     Folder(i32),
 }
 
-/// До якого часу чат мовчить: свій строк або спільний для його виду.
-pub(super) const MUTED: &str = "coalesce(d.muted, (SELECT muted FROM tg_scope
-        WHERE space = d.space AND scope = iif(p.flags & 524288, 2, iif(p.flags & 262144, 1, 0))), 0)";
+/// До якого часу чат мовчить: свій строк або спільний для його виду. Про секретний чат сервер не
+/// знає: той мовчить разом зі співрозмовником.
+pub(super) const MUTED: &str = "coalesce(
+        (SELECT until FROM tg_mute WHERE space = d.space AND scope = 0
+            AND chat = coalesce((SELECT user FROM tg_secret
+                WHERE space = d.space AND chat = d.chat), d.chat)),
+        (SELECT until FROM tg_mute WHERE space = d.space AND chat = 0
+            AND scope = iif(p.flags & 524288, 3, iif(p.flags & 262144, 2, 1))), 0)";
 
 /// Папка чату `d` і те, що про нього в ній сказано прямо.
 const HOW: &str = "LEFT JOIN tg_folder_chat c
@@ -330,31 +335,6 @@ impl Writer<'_> {
                 .execute(params![self.space, id, place])?;
         }
         self.touched.folders = true;
-        Ok(())
-    }
-
-    /// Вимкнені сповіщення розмови.
-    pub(super) fn muted(&mut self, room: Room, until: Option<i32>) -> Result<(), StoreError> {
-        let (table, only) = room.bounds();
-        let sql = format!("UPDATE {table} SET muted = ?3 WHERE space = ?1 AND chat = ?2{only}");
-        let changed = self
-            .tx
-            .prepare(&sql)?
-            .execute(params![self.space, room.chat, until])?;
-        if changed != 0 {
-            self.show_room(room);
-        }
-        Ok(())
-    }
-
-    pub(super) fn scope_muted(&mut self, scope: u8, until: i32) -> Result<(), StoreError> {
-        self.tx
-            .prepare(
-                "INSERT INTO tg_scope VALUES (?1, ?2, ?3)
-                 ON CONFLICT DO UPDATE SET muted = excluded.muted",
-            )?
-            .execute(params![self.space, scope, until])?;
-        self.touched.list = true;
         Ok(())
     }
 }

@@ -26,6 +26,7 @@ use crate::ring::Ring;
 
 mod files;
 mod folders;
+mod mute;
 mod read;
 pub(crate) mod secret;
 mod topics;
@@ -33,6 +34,8 @@ mod write;
 
 pub use files::Stored;
 pub use folders::{Folder, FolderRow, Shelf, folder_flags};
+pub(crate) use mute::MIGRATION_7;
+pub use mute::{Hush, Rings};
 pub use read::{Attached, ChatRow, Header, Named, Quoted, Shown, Stretch, Unread};
 pub(crate) use secret::MIGRATION_5;
 pub use secret::{
@@ -170,12 +173,12 @@ CREATE TABLE tg_heard (
     PRIMARY KEY (space, chat, id)
 ) STRICT, WITHOUT ROWID;";
 
-/// Міграція 7: теми, папки, чернетки, оформлення тексту, «переслано від» і вимкнені сповіщення.
+/// Міграція 8: теми, папки, чернетки, оформлення тексту й «переслано від».
 ///
 /// `threaded` — як `joined`, але в межах теми. `marks` — оформлення, як його пише ядро. `origin` і
 /// `origin_name` — від кого переслано: ім'я буває й без номера, якщо людина його сховала. `source`
 /// у черзі — чат, із якого пересилаємо: самого повідомлення тут може вже й не бути. `muted` —
-/// до якого часу чат мовчить; `NULL` — як усі чати його виду (`tg_scope`). `tg_folder` з номером 0 —
+/// до якого часу мовчить тема; `NULL` — як уся група (`tg_mute`). `tg_folder` з номером 0 —
 /// місце «усіх чатів» серед папок, від'ємний — папка лише цього пристрою. `guest` — чат відкрили з
 /// пошуку, а в списку його немає: зникає, щойно так само відкриють інший. `blank` — сервер сказав,
 /// що в ньому ще ні слова: інакше порожнє означає лише «ще не питали».
@@ -183,8 +186,7 @@ CREATE TABLE tg_heard (
 /// Збережене до неї цих подробиць не має, тож усе перепитується: список чатів — одразу, а історія —
 /// частинами, коли її відкриють (`joined = 0` — «тут може бути пропуск»). Секретних чатів сервер не
 /// знає, їхні рядки лишаються як є.
-pub(crate) const MIGRATION_7: &str = "\
-ALTER TABLE tg_dialog ADD COLUMN muted INTEGER;
+pub(crate) const MIGRATION_8: &str = "\
 ALTER TABLE tg_dialog ADD COLUMN topics INTEGER NOT NULL DEFAULT 0 CHECK (topics IN (0, 1));
 ALTER TABLE tg_dialog ADD COLUMN pins INTEGER NOT NULL DEFAULT 0 CHECK (pins IN (0, 1));
 ALTER TABLE tg_dialog ADD COLUMN guest INTEGER NOT NULL DEFAULT 0 CHECK (guest IN (0, 1));
@@ -230,12 +232,6 @@ CREATE TABLE tg_draft (
     date INTEGER NOT NULL,
     told INTEGER NOT NULL CHECK (told IN (0, 1)),
     PRIMARY KEY (space, chat, topic)
-) STRICT, WITHOUT ROWID;
-CREATE TABLE tg_scope (
-    space INTEGER NOT NULL,
-    scope INTEGER NOT NULL CHECK (scope BETWEEN 0 AND 2),
-    muted INTEGER NOT NULL,
-    PRIMARY KEY (space, scope)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE tg_folder (
     space INTEGER NOT NULL,
@@ -439,8 +435,6 @@ pub struct Dialog {
     pub pinned: bool,
     /// В архіві.
     pub archived: bool,
-    /// До якого часу мовчить; `None` — як решта чатів його виду.
-    pub muted: Option<i32>,
 }
 
 /// Набране й не надіслане.
@@ -620,6 +614,22 @@ pub enum Change {
     Top(Message),
     /// Нове повідомлення з потоку оновлень: між ним і попереднім пропусків немає.
     New(Message),
+    /// Нове повідомлення `id`, уже записане, — не наше, і про нього варто сказати людині.
+    Ring {
+        /// Чат.
+        chat: i64,
+        /// Номер.
+        id: i32,
+        /// Як саме.
+        how: Rings,
+    },
+    /// До якого часу мовчать сповіщення, Unix; `None` — свого налаштування немає, діє спільне.
+    Hush {
+        /// Чиї.
+        whom: Hush,
+        /// До якого.
+        until: Option<i32>,
+    },
     /// Повідомлення змінено.
     Edited(Message),
     /// Видалено. `channel` — чат, якщо це канал: у решти номери спільні.
@@ -821,19 +831,12 @@ pub enum Change {
         /// Вони самі.
         messages: Vec<Message>,
     },
-    /// Сповіщення розмови вимкнено чи ввімкнено.
-    Muted {
-        /// Де.
+    /// Те саме, що `Hush`, але для теми.
+    TopicHush {
+        /// Тема.
         room: Room,
-        /// До якого часу мовчить; `None` — як решта її виду.
+        /// До якого часу мовчить; `None` — як уся група.
         until: Option<i32>,
-    },
-    /// Так само — для всіх чатів одного виду: 0 — люди, 1 — групи, 2 — канали.
-    ScopeMuted {
-        /// Вид.
-        scope: u8,
-        /// До якого часу мовчать.
-        until: i32,
     },
     /// Усі папки з сервера, за порядком.
     Folders(Vec<Folder>),
@@ -872,6 +875,8 @@ pub struct Touched {
     pub drafts: BTreeSet<Room>,
     /// Чи змінились самі папки.
     pub folders: bool,
+    /// Розмови, у яких є нове для людини.
+    pub rings: BTreeMap<Room, Rings>,
 }
 
 /// З чого мережі починати.
@@ -895,6 +900,8 @@ pub struct Snapshot {
     pub topic_reads: Vec<(Room, i32)>,
     /// Чернетки, про які сервер ще не знає; порожня — її стерто.
     pub drafts: Vec<Draft>,
+    /// Чиї спільні налаштування сповіщень треба спитати.
+    pub unhushed: Vec<Hush>,
     /// Те саме про голосові: чат і номер.
     pub heard: Vec<(i64, i32)>,
 }
@@ -913,6 +920,7 @@ impl std::fmt::Debug for Chats<'_> {
 }
 
 const TABLES: [&str; 20] = [
+    "tg_mute",
     "tg_inbox",
     "tg_packet",
     "tg_early",
@@ -930,7 +938,6 @@ const TABLES: [&str; 20] = [
     "tg_outbox",
     "tg_topic",
     "tg_draft",
-    "tg_scope",
     "tg_folder_chat",
     "tg_folder",
 ];

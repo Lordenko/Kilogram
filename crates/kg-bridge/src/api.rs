@@ -94,6 +94,16 @@ pub struct FromCore {
     pub device_refused: Option<DeviceRefusedInfo>,
     /// Чи є хмарний пароль.
     pub two_factor: Option<TwoFactorInfo>,
+    /// Проксі.
+    pub proxy: Option<ProxyNews>,
+    /// Які сповіщення показуються.
+    pub notify: Option<NotifyMode>,
+    /// Людина натиснула на сповіщення про цей чат: відкрити його.
+    pub open: Option<i64>,
+    /// Чи можна прив'язати нове сховище до чипа.
+    pub chip: Option<ChipInfo>,
+    /// Приватність акаунта.
+    pub privacy: Option<PrivacyNews>,
     /// Рухомий стікер пішов чи не піде.
     pub sticker: Option<StickerInfo>,
     /// Голосове грає чи замовкло.
@@ -1072,8 +1082,105 @@ pub enum RefusedWhy {
     RolledBack,
     /// Немає місця.
     NoSpace,
+    /// Чип не відповідає.
+    Chip,
+    /// Ключа цього сховища в чипі вже немає.
+    ChipGone,
+    /// У чипі немає місця.
+    ChipFull,
     /// Інше.
     Failed,
+}
+
+/// Чип, до якого можна прив'язати нове сховище.
+#[derive(Clone, Copy)]
+pub struct ChipInfo {
+    /// Найменша довжина пароля прив'язаного сховища; 0 — прив'язати не вийде.
+    pub min_chars: u32,
+    /// Скільки місць у ньому займають сховища Kilogram.
+    pub places: u32,
+}
+
+/// Записаний проксі й чому останню зміну не записано.
+#[derive(Clone)]
+pub struct ProxyNews {
+    /// `None` — його немає.
+    pub saved: Option<ProxyInfo>,
+    /// `None` — записано.
+    pub refused: Option<ProxyRefusedWhy>,
+}
+
+/// Те саме, що `kg_ipc::ProxyInfo`.
+#[derive(Clone)]
+pub struct ProxyInfo {
+    /// Ім'я чи адреса.
+    pub host: String,
+    /// Порт.
+    pub port: u16,
+    /// Чи з'єднуємось через нього зараз.
+    pub on: bool,
+}
+
+/// Чому проксі не записано.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyRefusedWhy {
+    /// Це не посилання на MTProxy.
+    Link,
+    /// Інше.
+    Failed,
+}
+
+/// Приватність акаунта й чому прохання не виконано.
+#[derive(Clone, Copy)]
+pub struct PrivacyNews {
+    /// `None` — ще не відома.
+    pub now: Option<PrivacyInfo>,
+    /// `None` — виконано.
+    pub refused: Option<PrivacyRefusedWhy>,
+}
+
+/// Те саме, що `kg_ipc::Privacy`.
+#[derive(Clone, Copy)]
+pub struct PrivacyInfo {
+    /// Хто бачить, коли людина востаннє була в мережі.
+    pub last_seen: LastSeenBy,
+    /// Чи є винятки, задані в іншому застосунку.
+    pub exceptions: bool,
+    /// Чи сховано час прочитання.
+    pub hides_read: bool,
+}
+
+/// Те саме, що `kg_ipc::LastSeen`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastSeenBy {
+    /// Усі.
+    Everybody,
+    /// Лише контакти.
+    Contacts,
+    /// Ніхто.
+    Nobody,
+}
+
+/// Чому приватності не показано чи не змінено.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivacyRefusedWhy {
+    /// Немає зв'язку.
+    Offline,
+    /// Сервер просить зачекати.
+    TooMany,
+    /// Інше.
+    Failed,
+}
+
+/// Те саме, що `kg_ipc::Notify`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotifyMode {
+    /// Нічого не показувати.
+    Off,
+    /// «Нове повідомлення», без імені.
+    Plain,
+    /// Ім'я чату.
+    Names,
 }
 
 /// Дію з паролем зроблено.
@@ -1271,9 +1378,10 @@ pub fn connect(fd: i32, sink: StreamSink<FromCore>) {
 
 /// Створити сховище. `false` — пароль задовгий: ядру нічого не надіслано, відповіді не буде.
 #[frb(sync)]
-pub fn create(gib: u32, password: String) -> bool {
+pub fn create(gib: u32, bind: bool, password: String) -> bool {
     send(&kg_ipc::ToCore::Create {
         gib,
+        bind,
         password: &password,
     })
 }
@@ -1913,6 +2021,66 @@ pub fn leave_password() {
     guard(kg_ipc::GuardAsk::Left);
 }
 
+/// З'єднуватись через проксі з цього посилання. Відповідь на це й далі — `proxy`; `false` —
+/// задовге: ядро його не отримало.
+#[frb(sync)]
+pub fn set_proxy(link: String) -> bool {
+    system(kg_ipc::SystemAsk::SetProxy(&link))
+}
+
+/// Увімкнути чи вимкнути записаний проксі.
+#[frb(sync)]
+pub fn use_proxy(on: bool) {
+    system(kg_ipc::SystemAsk::UseProxy(on));
+}
+
+/// Забути проксі.
+#[frb(sync)]
+pub fn forget_proxy() {
+    system(kg_ipc::SystemAsk::ForgetProxy);
+}
+
+/// Звільнити в чипі місця сховищ Kilogram. Лише екран створення. `places` — скільки їх було на
+/// екрані, коли людина погодилась. Відповідь — `chip`.
+#[frb(sync)]
+pub fn free_chip(places: u32) {
+    system(kg_ipc::SystemAsk::FreeChip { places });
+}
+
+/// Які сповіщення показувати. Відповідь — `notify`.
+#[frb(sync)]
+pub fn set_notify(mode: NotifyMode) {
+    let mode = match mode {
+        NotifyMode::Off => kg_ipc::Notify::Off,
+        NotifyMode::Plain => kg_ipc::Notify::Plain,
+        NotifyMode::Names => kg_ipc::Notify::Names,
+    };
+    system(kg_ipc::SystemAsk::Notify(mode));
+}
+
+/// Показати приватність акаунта. Відповідь на це й далі — `privacy`.
+#[frb(sync)]
+pub fn show_privacy() {
+    system(kg_ipc::SystemAsk::Privacy);
+}
+
+/// Хто бачить, коли людина востаннє була в мережі.
+#[frb(sync)]
+pub fn set_last_seen(by: LastSeenBy) {
+    let by = match by {
+        LastSeenBy::Everybody => kg_ipc::LastSeen::Everybody,
+        LastSeenBy::Contacts => kg_ipc::LastSeen::Contacts,
+        LastSeenBy::Nobody => kg_ipc::LastSeen::Nobody,
+    };
+    system(kg_ipc::SystemAsk::LastSeen(by));
+}
+
+/// Чи ховати час прочитання.
+#[frb(sync)]
+pub fn hide_read(hide: bool) {
+    system(kg_ipc::SystemAsk::HideRead(hide));
+}
+
 /// Показати пристрої. Відповідь на це й далі — `devices` чи `device_refused`.
 #[frb(sync)]
 pub fn show_devices() {
@@ -1945,6 +2113,10 @@ pub fn remind_later() {
 
 fn guard(ask: kg_ipc::GuardAsk<'_>) -> bool {
     send(&kg_ipc::ToCore::Guard(ask))
+}
+
+fn system(ask: kg_ipc::SystemAsk<'_>) -> bool {
+    send(&kg_ipc::ToCore::System(ask))
 }
 
 /// Заблокувати зараз.

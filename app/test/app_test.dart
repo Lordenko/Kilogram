@@ -27,8 +27,14 @@ class _Core extends FakeCoreClient {
   final List<String> commands = <String>[];
 
   @override
-  void createVault({required String password, required int gib}) =>
-      commands.add('create $password $gib');
+  void createVault({
+    required String password,
+    required int gib,
+    required bool bind,
+  }) => commands.add('create $password $gib${bind ? ' bound' : ''}');
+
+  @override
+  void freeChip(int places) => commands.add('free chip $places');
 
   @override
   void unlock({required String password}) => commands.add('unlock $password');
@@ -176,11 +182,120 @@ void main() {
         expect(find.text(l10n.sessionLock), findsOneWidget);
       });
 
+      testWidgets('a vault is bound to the chip unless the owner says no', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _show(tester, _setup, locale: locale);
+        expect(find.text(l10n.setupChipNone), findsOneWidget);
+        // Новий екран: чип ще мовчить, і без його відповіді створювати нічого.
+        await _emit(
+          tester,
+          core,
+          const SetupScreen(
+            gibLevels: <int>[2],
+            suggestedGib: 2,
+            minPasswordChars: 12,
+          ),
+        );
+        expect(find.text(l10n.setupChipLooking), findsOneWidget);
+        await tester.enterText(_field(0), _password);
+        await tester.enterText(_field(1), _password);
+        await tester.pump();
+        expect(_enabled(tester), isFalse);
+        await _emit(tester, core, const ChipChanged(minPasswordChars: 8));
+        // Набране до відповіді лишилось, а коротший пароль тепер теж годиться.
+        expect(_enabled(tester), isTrue);
+        expect(find.text(l10n.passwordMinChars(8)), findsOneWidget);
+        expect(find.text(l10n.setupChipPrice), findsOneWidget);
+        await tester.enterText(_field(0), 'a' * 8);
+        await tester.enterText(_field(1), 'a' * 8);
+        await tester.pump();
+        expect(_enabled(tester), isTrue);
+        await _tap(tester, find.byType(SwitchListTile));
+        expect(_enabled(tester), isFalse);
+        expect(find.text(l10n.passwordTooFewChars(12)), findsOneWidget);
+        expect(find.text(l10n.setupChipPrice), findsNothing);
+        expect(find.text(l10n.setupChipOff), findsOneWidget);
+        await _tap(tester, find.byType(SwitchListTile));
+        await _tap(tester, _button);
+        expect(core.commands, <String>['create ${'a' * 8} 2 bound']);
+      });
+
+      testWidgets(
+        'keys of other vaults leave the chip after a second consent',
+        (WidgetTester tester) async {
+          final _Core core = await _show(tester, _setup, locale: locale);
+          Future<void> fill() async {
+            await tester.enterText(_field(0), _password);
+            await tester.enterText(_field(1), _password);
+            await tester.pump();
+            await _tap(tester, _button);
+          }
+
+          // Місце зайняли не ми: звільняти нічого.
+          await _emit(tester, core, const ChipChanged(minPasswordChars: 8));
+          await fill();
+          await _emit(tester, core, const SetupFailed(SetupFailure.chipFull));
+          expect(find.text(l10n.setupChipFull), findsOneWidget);
+          expect(find.text(l10n.setupChipFree), findsNothing);
+          await _emit(
+            tester,
+            core,
+            const ChipChanged(minPasswordChars: 8, places: 2),
+          );
+          core.commands.clear();
+          await _tap(tester, find.text(l10n.setupChipFree));
+          expect(find.text(l10n.setupChipFreeConfirm(2)), findsOneWidget);
+          await _tap(tester, find.text(l10n.actionCancel));
+          expect(find.text(l10n.setupChipFreeConfirm(2)), findsNothing);
+          await _tap(tester, find.text(l10n.setupChipFree));
+          expect(core.commands, isEmpty);
+          await _tap(tester, find.text(l10n.setupChipFree));
+          expect(core.commands, <String>['free chip 2']);
+          // Чип не віддав: сказати й дати спробувати ще.
+          await _emit(
+            tester,
+            core,
+            const ChipChanged(minPasswordChars: 8, places: 1),
+          );
+          expect(find.text(l10n.setupChipFreeFailed), findsOneWidget);
+          await _tap(tester, find.text(l10n.setupChipFree));
+          await _tap(tester, find.text(l10n.setupChipFree));
+          await _emit(tester, core, const ChipChanged(minPasswordChars: 8));
+          expect(find.text(l10n.setupChipFull), findsNothing);
+          expect(find.text(l10n.setupChipFree), findsNothing);
+          core.commands.clear();
+          await fill();
+          expect(core.commands, <String>['create $_password 8 bound']);
+        },
+      );
+
+      testWidgets('a key gone from the chip lets the owner start over', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _show(
+          tester,
+          const LockScreen(),
+          locale: locale,
+        );
+        await _emit(tester, core, const UnlockFailed(UnlockFailure.chip));
+        // Чип лише мовчить: стирати нема чого.
+        expect(find.text(l10n.lockStartOver), findsNothing);
+        await _emit(tester, core, const UnlockFailed(UnlockFailure.chipGone));
+        await _tap(tester, find.text(l10n.lockStartOver));
+        expect(find.text(l10n.lockStartOverChip), findsOneWidget);
+        expect(core.commands, isEmpty);
+        await _tap(tester, find.text(l10n.lockStartOver));
+        expect(core.commands, <String>['start over']);
+      });
+
       for (final (SetupFailure reason, String text) in <(SetupFailure, String)>[
         (SetupFailure.passwordTooShort, l10n.setupPasswordTooShort),
         (SetupFailure.passwordTooLong, l10n.setupPasswordTooLong),
         (SetupFailure.passwordForbidden, l10n.setupPasswordForbidden),
         (SetupFailure.noSpace, l10n.vaultNoSpace),
+        (SetupFailure.chip, l10n.setupChipFailed),
+        (SetupFailure.chipFull, l10n.setupChipFull),
         (SetupFailure.other, l10n.setupFailed),
       ]) {
         testWidgets('setup failure ${reason.name}', (
@@ -208,6 +323,8 @@ void main() {
             (UnlockFailure.tooEarly, null),
             (UnlockFailure.damaged, l10n.lockDamaged),
             (UnlockFailure.newer, l10n.lockNewer),
+            (UnlockFailure.chip, l10n.lockChip),
+            (UnlockFailure.chipGone, l10n.lockChipGone),
             (UnlockFailure.other, l10n.lockFailed),
           ]) {
         testWidgets('unlock failure ${reason.name}', (
@@ -625,7 +742,16 @@ void main() {
           core,
           const SetupFailed(SetupFailure.passwordForbidden),
         );
+        await _emit(
+          tester,
+          core,
+          const ChipChanged(minPasswordChars: 8, places: 3),
+        );
+        await _emit(tester, core, const SetupFailed(SetupFailure.chipFull));
+        await _tap(tester, find.text(l10n.setupChipFree));
+        expect(find.text(l10n.setupChipFreeConfirm(3)), findsOneWidget);
         await _emit(tester, core, const LockScreen(wait: Duration(hours: 1)));
+        await _emit(tester, core, const UnlockFailed(UnlockFailure.chipGone));
         await _emit(tester, core, const UnlockFailed(UnlockFailure.newer));
         await _emit(tester, core, const LockScreen(dead: true));
         await _tap(tester, find.text(l10n.lockStartOver));
