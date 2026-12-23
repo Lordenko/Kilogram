@@ -286,6 +286,46 @@ impl Tables {
         last
     }
 
+    /// Де закінчується семпл, що починається в `place` останнім. Кроків — не більше, ніж там байтів.
+    pub(crate) fn end_of(&self, bytes: &[u8], place: Range<u64>) -> u64 {
+        let near = |chunk: &usize| {
+            let at = self.chunk(bytes, *chunk);
+            at.filter(|at| place.contains(at)).map(|at| (at, *chunk))
+        };
+        let last = (0..self.chunks).filter_map(|chunk| near(&chunk)).max();
+        let (Some((mut at, chunk)), Some(sizes)) = (last, self.sizes) else {
+            return 0;
+        };
+        let mut sample = self.first_in(bytes, chunk);
+        while at < place.end {
+            match sizes.of(bytes, sample, 1) {
+                Some(len) if len > 0 => at = at.saturating_add(len),
+                _ => break,
+            }
+            sample = sample.saturating_add(1);
+        }
+        at
+    }
+
+    /// Номер першого семпла в шматку, від нуля.
+    fn first_in(&self, bytes: &[u8], chunk: usize) -> u64 {
+        let wanted = u64::try_from(chunk).unwrap_or(u64::MAX);
+        let mut seen = 0_u64;
+        for row in 0..self.groups.rows {
+            let get = |row, column| self.groups.get(bytes, row, 12, column);
+            let first = get(row, 0).unwrap_or(1).saturating_sub(1);
+            let each = get(row, 1).unwrap_or(0);
+            let next = row.checked_add(1).and_then(|row| get(row, 0));
+            let next = next.map_or(u64::MAX, |next| next.saturating_sub(1));
+            let chunks = next.min(wanted).saturating_sub(first);
+            seen = seen.saturating_add(chunks.saturating_mul(each));
+            if next > wanted {
+                break;
+            }
+        }
+        seen
+    }
+
     /// Дописує, де у файлі лежить кожен шматок. `None` — таблиці суперечать одна одній.
     pub(crate) fn spans(&self, bytes: &[u8], into: &mut Vec<Range<u64>>) -> Option<()> {
         let sizes = self.sizes?;

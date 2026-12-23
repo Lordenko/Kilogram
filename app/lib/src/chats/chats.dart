@@ -462,6 +462,8 @@ class OpenChat extends ChangeNotifier {
   void openPhoto(Message message) {
     viewed = message;
     if (message.file?.kind.isFilm ?? false) {
+      // Чому не вийшло минулого разу, після нового натиску вже не новина.
+      forgetRefusal();
       films.play(
         chat,
         message.id,

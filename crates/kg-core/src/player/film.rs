@@ -448,12 +448,14 @@ impl Reel {
         let sides = fit(self.print.sides, side);
         // Складати його — пройти весь індекс, тож один на обидва декодери.
         let feed = movie.from(asked.from).map_err(|_| UNREADABLE)?;
+        let jump = feed.jump;
         let other = (asked.loud && movie.has_sound()).then(|| feed.clone());
         let (pipe, input) = Pipe::new(feed)?;
         let (frames, to) = channel().map_err(|_| FAILED)?;
         let frames_max = LOOP.as_secs().saturating_mul(FILM_RATE.into());
         let what = Decode::Film {
             from,
+            jump,
             length,
             width: sides.0,
             height: sides.1,
@@ -464,7 +466,7 @@ impl Reel {
         let decoder = decode(what, input, to).map_err(no_decoder)?;
         // Звук не пішов — відео йде без нього: далі помилкою виходити не можна, бо декодер кадрів
         // уже живий.
-        let sound = other.map(|feed| Sound::start(feed, Decode::Track { from, length }));
+        let sound = other.map(|feed| Sound::start(feed, Decode::Track { from, jump, length }));
         self.stage = Stage::Showing(Box::new(Show {
             length: whole,
             again: repeats,
@@ -693,6 +695,7 @@ mod tests {
         let feed = Feed {
             head: vec![7; 300_000],
             ranges: vec![0..10, part - 5..part + 5, part * 3..size],
+            jump: false,
         };
         let mut expected = feed.head.clone();
         for range in &feed.ranges {
@@ -743,6 +746,7 @@ mod tests {
         let feed = Feed {
             head: vec![1; 10],
             ranges: vec![0..10, 10..1 << 30],
+            jump: false,
         };
         let (mut pipe, from) = Pipe::new(feed).unwrap();
         drop(from);

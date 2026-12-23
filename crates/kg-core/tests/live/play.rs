@@ -293,6 +293,18 @@ fn films(world: &mut World, core: &Core, session: &mut Stub) {
     session.say(&format!("film {PERSON} {id} 5000 3 0 640"));
     assert_eq!(over(session, 3), "None");
 
+    // Відео справжнього розміру: перший кадр не влазить у буфер FFmpeg, і повернутись до нього в каналі
+    // той уже не може. До трьох секунд — просто читає, а далі — вже перемотує.
+    let real = "-s 1280x720 -qp 8 -movflags +faststart";
+    let real = world.film("real.mp4", 4, real);
+    let line = format!("2 video/mp4 film:1280x720:4 {real}");
+    let (real, _) = world.letter(session, &line);
+    for (take, from, frames) in [(20, 0, 120), (21, 200, 114), (22, 3000, 30)] {
+        session.say(&format!("film {PERSON} {real} {from} {take} 0 640"));
+        begins(session, take, "640x360", 4, false);
+        assert_eq!(played(session, take), frames, "from {from}");
+    }
+
     // Індекс у кінці, а перед ним — 30 МіБ, які не потрібні: їх сервер і не віддає.
     let big = world.base.join("big.mp4");
     // А в ньому ще й доріжка часу, як у відео з камер.

@@ -10,6 +10,7 @@ import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/countdown.dart' show durationText;
 import '../widgets/window_layer.dart';
+import 'record_panel.dart';
 
 /// Рядок над кнопками програвача: сюди «Чати-2» кладе спонсорське повідомлення до відео
 /// (`ARCHITECTURE.md` §12.3); `null` — немає.
@@ -54,6 +55,8 @@ class FilmLayer extends StatelessWidget {
               children: <Widget>[
                 ?under,
                 ?FileNotice.of(chat),
+                // Рядок під чатом цей шар закриває.
+                ?playNotice(context, chat),
                 FilmControls(
                   films: films,
                   film: film,
