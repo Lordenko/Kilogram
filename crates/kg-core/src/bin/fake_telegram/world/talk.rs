@@ -277,7 +277,12 @@ impl World {
         Some(id)
     }
 
-    fn act(&mut self, chat: i64, topic: i32, action: enums::MessageAction) -> Option<i32> {
+    pub(super) fn act(
+        &mut self,
+        chat: i64,
+        topic: i32,
+        action: enums::MessageAction,
+    ) -> Option<i32> {
         let id = self.add(chat, String::new(), true, None, now());
         let talk = &mut self.letter(chat, id)?.talk;
         (talk.topic, talk.action) = (topic, Some(action));
@@ -327,6 +332,10 @@ impl World {
             let mut header: types::MessageReplyHeader = blank(&[&[0; 4]])?;
             header.forum_topic = true;
             header.reply_to_msg_id = Some(letter.talk.topic);
+            raw.reply_to = Some(header.into());
+        } else if let Some(reply) = letter.reply {
+            let mut header: types::MessageReplyHeader = blank(&[&[0; 4]])?;
+            header.reply_to_msg_id = Some(reply);
             raw.reply_to = Some(header.into());
         }
         Some(raw.into())

@@ -52,6 +52,9 @@ DURESS = "840251739604"
 NOTE = "58203917465029"
 # Лише всередині одноразового фото.
 ONCE = "71940385526174"
+# Закріплений канал і чат, який Telegram позначив шахрайським.
+NEWS = -1_000_000_000_004
+LIAR = -1_000_000_000_003
 # Група з темами.
 CLUB = -1_000_000_000_050
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
@@ -391,6 +394,14 @@ def log_in(app, server, account):
     pause(1.5)
 
 
+def menu_row(page):
+    """Котрий рядок головного меню веде на `page`. Порядок — зі списку екранів: лічений тут руками
+    відкривав би сусідній екран після кожного нового пункту."""
+    source = pathlib.Path(__file__).parent.parent.joinpath("app/lib/src/screens/pages.dart").read_text()
+    rows = source.split("appPages = <AppPage>[\n", 1)[1].split("\n];", 1)[0]
+    return re.findall(r"^  (\w*Page)\b", rows, re.M).index(page)
+
+
 def accounts(app, server, report):
     """Два акаунти, резервний, пароль-примус — і від решти не лишилось нічого."""
     def page(place):
@@ -407,7 +418,7 @@ def accounts(app, server, report):
     def security(place):
         """Рядок екрана безпеки. Екран довгий, і збірка розробника малює його довше за решту:
         клавіша, що випередила перший кадр, губиться."""
-        page(3)
+        page(menu_row("securityPage"))
         pause(2)
         for _ in range(place):
             app.focus("tab")
@@ -483,6 +494,7 @@ def accounts(app, server, report):
 
 def chats(app, desktop, server, report):
     """Надсилання, копіювання й блокування — очима людини."""
+    server.say(f"scam {LIAR}")
     server.say(f"forum {CLUB} Гурток")
     server.say(f"topic {CLUB} Книжки")
     books = server.expect(f"topic {CLUB} ")
@@ -535,6 +547,7 @@ def chats(app, desktop, server, report):
     app.shot("c9-again")
     secret(app, server, report)
     talks(app, server, report, books)
+    duties(app, server, report)
 
 
 def talks(app, server, report, books):
@@ -586,6 +599,38 @@ def talks(app, server, report, books):
     app.unlock()
 
 
+def duties(app, server, report):
+    """Реклама, опитування з реакцією й картка чату."""
+    server.say(f"ad {NEWS} https://example.org/ Купіть слона {' '.join([NOTE] * 60)}")
+    app.focus("down", "up")
+    app.keys("enter")
+    # Показано цілою — і це пораховано раз.
+    server.expect("ad-seen ")
+    pause(1)
+    app.shot("d1-ad")
+    assert app.leaks(), "пошук не бачить реклами в пам'яті ядра"
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    report("ядро після блокування з рекламою", app.leaks())
+    app.unlock()
+    server.say("poll 5 Підете в гори?|так|ні|ще не знаю")
+    server.say(f"react 5 {server.expect('said 5 ')} 🔥")
+    pause(1)
+    app.focus("down")
+    app.keys("enter")
+    pause(1.5)
+    app.shot("d2-poll")
+    # З поля повз кнопку вкладення й історію — до меню в шапці; перший пункт — картка.
+    app.focus("tab", "tab", "tab", mods="SHIFT")
+    app.keys("enter")
+    pause(0.4)
+    app.focus("down")
+    app.keys("enter")
+    pause(1)
+    app.shot("d3-card")
+    app.focus("esc")
+
+
 def secret(app, server, report):
     """Секретний чат із відкритого звичайного: ключ, листування й листи до заблокованого ядра."""
     def menu(*before):
@@ -602,6 +647,8 @@ def secret(app, server, report):
     time.sleep(2)
     # Дорогою ще кнопка вкладення: у секретному чаті її немає.
     menu("tab")
+    # Перша — картка чату.
+    app.focus("down")
     app.shot("s1-menu")
     app.keys("enter")
     time.sleep(0.5)

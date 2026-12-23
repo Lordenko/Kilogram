@@ -196,6 +196,7 @@ impl Daemon {
             self.outside.send((seat, 0), Errand::Abandon);
         }
         self.close_dialog();
+        self.close_opener();
         self.design_pick = None;
         self.blur_by = None;
         self.others.clear();
@@ -263,6 +264,7 @@ impl Daemon {
     /// Те, що було на екрані, туди більше не йде. Вхід, якого не скінчили, кидаємо.
     fn hide(&mut self) -> Result<(), Fatal> {
         self.end_dialog();
+        self.close_opener();
         if !self.me.saved {
             self.leave();
         } else {
@@ -414,6 +416,8 @@ impl Daemon {
         }
         if shown {
             self.end_dialog();
+            // Браузер відповів би вже наступному акаунту.
+            self.close_opener();
             self.miss_design()?;
         }
         self.leave();

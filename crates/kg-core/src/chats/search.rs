@@ -7,17 +7,20 @@ use std::collections::{HashMap, HashSet};
 
 use kg_ipc::{
     ChatKind, ChatRefusal, Content, Found, FoundChat, FoundMessage, QUERY_MAX, SearchAsk,
-    SearchFilter, TalkNews, ToUi, cover,
+    SearchFilter, TalkNews, ToUi, Trust, cover,
 };
 use kg_store::StoreError;
 use kg_store::chats::{Chats, Message, Peer, Room, Touched, message_flags, peer_flags};
 
-use super::{Answer, Book, content};
-use crate::net::{self, LAYER, Search, SearchWork, TalkWork, Work, line};
+use super::{Answer, Book, content, extra};
+use crate::net::{self, DutyWork, LAYER, Search, SearchWork, TalkWork, Work, line};
 use crate::secret::is_secret;
 
 /// Своїх чатів за назвою.
 const NAMES: usize = 30;
+/// Незаписаних людей і каналів у пам'яті. Реклама йде в кожному каналі, а пошуку, який їх
+/// забуває, може й не бути.
+const MET_MAX: usize = 2000;
 /// Символів перед знайденим словом: видно, про що мова.
 const BEFORE: usize = 24;
 
@@ -63,6 +66,18 @@ pub(super) struct Seeking {
     /// Кого назвав сервер: без цього знайдений чат не відкрити. Переживає кінець пошуку: чат
     /// відкривають, уже закривши його.
     met: HashMap<i64, Peer>,
+}
+
+impl Seeking {
+    /// Повніший об'єкт сильніший за уривок, хоч би котрий прийшов другим.
+    fn remember(&mut self, peers: Vec<Peer>) {
+        for peer in peers {
+            let known = self.met.get(&peer.id);
+            if peer.hash.is_some() || known.is_none_or(|known| known.hash.is_none()) {
+                self.met.insert(peer.id, peer);
+            }
+        }
+    }
 }
 
 struct Now {
@@ -174,6 +189,11 @@ impl Book {
                 found.chats = self.names(db)?;
                 found.loading = true;
                 answer.tell.push(told(found));
+                // Оплачені результати — між своїми й рештою (`api/sponsored-messages`).
+                if whole && what.room.is_none() {
+                    let paid = DutyWork::AdPeers(what.number, what.query.clone());
+                    answer.works.push(Work::Duty(paid));
+                }
                 SearchWork::Start(what)
             }
             Seek::More(number) => SearchWork::More(number),
@@ -199,6 +219,7 @@ impl Book {
             title: chat.title,
             name: String::new(),
             known: true,
+            trust: extra::trust(chat.flags),
         });
         Ok(chats.collect())
     }
@@ -222,20 +243,14 @@ impl Book {
         db: &Chats<'_>,
         found: net::Found,
     ) -> Result<Option<ToUi>, StoreError> {
+        if !self.is_seeking(found.number) {
+            return Ok(None);
+        }
+        self.seeking.remember(found.peers);
         let Some(now) = &mut self.seeking.now else {
             return Ok(None);
         };
-        if now.number != found.number {
-            return Ok(None);
-        }
         (now.loading, now.more) = (found.loading, found.more);
-        // Повніший об'єкт сильніший за уривок, хоч би котрий прийшов другим.
-        for peer in found.peers {
-            let known = self.seeking.met.get(&peer.id);
-            if peer.hash.is_some() || known.is_none_or(|known| known.hash.is_none()) {
-                self.seeking.met.insert(peer.id, peer);
-            }
-        }
         let mut news = Found {
             loading: found.loading,
             more: found.more,
@@ -243,7 +258,7 @@ impl Book {
             trouble: found.trouble,
             ..silent(found.number)
         };
-        for (chat, name) in found.chats {
+        for (chat, name, own) in found.chats {
             if !now.told.insert(chat) {
                 continue;
             }
@@ -253,7 +268,9 @@ impl Book {
                     kind: ChatKind::from_code(peer.kind).unwrap_or(ChatKind::Person),
                     title: line(&peer.title),
                     name,
-                    known: false,
+                    known: own,
+                    // Саме тут на чужий канал і натрапляють: позначка — ще до відкриття (F304).
+                    trust: extra::trust(peer.flags),
                 });
             }
         }
@@ -266,8 +283,21 @@ impl Book {
         Ok(Some(told(news)))
     }
 
+    /// Кого назвав сервер поза пошуком: у рекламі чи за посиланням.
+    pub(super) fn meet_all(&mut self, peers: Vec<Peer>) {
+        if self.seeking.met.len() >= MET_MAX {
+            self.seeking.met.clear();
+        }
+        self.seeking.remember(peers);
+    }
+
+    pub(super) fn is_seeking(&self, number: u32) -> bool {
+        let now = self.seeking.now.as_ref();
+        now.is_some_and(|now| now.number == number)
+    }
+
     /// Вид і назва того, кого може не бути в базі.
-    fn named(&self, db: &Chats<'_>, id: i64) -> Result<(ChatKind, String), StoreError> {
+    pub(super) fn named(&self, db: &Chats<'_>, id: i64) -> Result<(ChatKind, String), StoreError> {
         if let Some(peer) = self.seeking.met.get(&id) {
             let kind = ChatKind::from_code(peer.kind).unwrap_or(ChatKind::Person);
             return Ok((kind, line(&peer.title)));
@@ -276,6 +306,15 @@ impl Book {
             .header(id)?
             .map_or(ChatKind::Person, |header| super::kind(&header));
         Ok((kind, line(&db.title(id)?)))
+    }
+
+    /// Що про нього каже Telegram.
+    pub(super) fn trusted(&self, db: &Chats<'_>, id: i64) -> Result<Trust, StoreError> {
+        let flags = match self.seeking.met.get(&id) {
+            Some(peer) => peer.flags,
+            None => db.flags(id)?,
+        };
+        Ok(extra::trust(flags))
     }
 
     fn hit(

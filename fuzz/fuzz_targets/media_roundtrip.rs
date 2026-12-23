@@ -75,7 +75,8 @@ fuzz_target!(|input: (u32, u8, u8, u32, u32)| {
                 let lo = a.min(b);
                 let hi = a.max(b);
                 let (left, right) = file.split_at_mut(at(hi));
-                left[at(lo)..at(lo) + SEALED_CHUNK_LEN].swap_with_slice(&mut right[..SEALED_CHUNK_LEN]);
+                left[at(lo)..at(lo) + SEALED_CHUNK_LEN]
+                    .swap_with_slice(&mut right[..SEALED_CHUNK_LEN]);
             }
         }
         _ => {

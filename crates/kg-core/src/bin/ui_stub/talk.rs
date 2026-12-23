@@ -8,31 +8,31 @@ use kg_ipc::{
 };
 
 /// Слова команди по одному.
-struct Words<'a>(&'a str);
+pub struct Words<'a>(pub &'a str);
 
 impl<'a> Words<'a> {
-    fn next(&mut self) -> &'a str {
+    pub fn next(&mut self) -> &'a str {
         let (word, rest) = self.0.split_once(' ').unwrap_or((self.0, ""));
         self.0 = rest;
         word
     }
 
-    fn number<T: std::str::FromStr + Default>(&mut self) -> T {
+    pub fn number<T: std::str::FromStr + Default>(&mut self) -> T {
         self.next().parse().unwrap_or_default()
     }
 
-    fn on(&mut self) -> bool {
+    pub fn on(&mut self) -> bool {
         self.next() == "on"
     }
 
-    fn numbers(&mut self) -> Vec<i64> {
+    pub fn numbers(&mut self) -> Vec<i64> {
         let words = self.next().split(',');
         words.filter_map(|id| id.parse().ok()).collect()
     }
 }
 
 /// Жирне перше слово.
-fn bold(text: &str) -> Vec<u8> {
+pub fn bold(text: &str) -> Vec<u8> {
     let word = text.split(' ').next().unwrap_or_default();
     let mark = Mark {
         kind: MarkKind::Bold,
@@ -194,6 +194,7 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
         "prefs" => TalkAsk::Prefs((!rest.is_empty()).then(|| ChatPrefs {
             confirm: rest.contains("confirm"),
             for_all: rest.contains("for-all"),
+            previews: rest.contains("previews"),
         })),
         _ => return Ok(None),
     };
@@ -228,6 +229,9 @@ fn found(told: &mut impl Write, found: &Found) -> io::Result<()> {
             "found-chat {n} {chat} {known} @{} {}",
             c.name, c.title
         )?;
+        if c.trust != kg_ipc::Trust::None {
+            writeln!(told, "found-trust {n} {chat} {:?}", c.trust)?;
+        }
     }
     for m in &found.messages {
         let (chat, topic, id) = (m.chat, m.topic, m.id);
@@ -292,6 +296,8 @@ pub fn tell(told: &mut impl Write, news: &TalkNews) -> io::Result<()> {
             )
         }
         TalkNews::Found(news) => found(told, news),
-        TalkNews::Prefs(p) => writeln!(told, "prefs {} {}", p.confirm, p.for_all),
+        TalkNews::Prefs(p) => {
+            writeln!(told, "prefs {} {} {}", p.confirm, p.for_all, p.previews)
+        }
     }
 }

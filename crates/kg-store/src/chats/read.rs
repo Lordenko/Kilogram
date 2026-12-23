@@ -3,8 +3,8 @@
 use super::folders::MUTED;
 use super::secret::{Body, SealedBody, open_body};
 use super::{
-    Chats, Draft, File, Load, MediaId, OptionalExtension, Origin, Room, Shelf, SqlRow, StoreError,
-    message_flags, params, peer_flags,
+    Chats, Draft, Extra, File, Load, MediaId, OptionalExtension, Origin, Room, Shelf, SqlRow,
+    StoreError, message_flags, params, peer_flags,
 };
 
 /// Рядок списку чатів.
@@ -27,6 +27,8 @@ pub struct Named {
     pub kind: u8,
     /// Назва.
     pub title: String,
+    /// [`peer_flags`].
+    pub flags: u32,
 }
 
 /// Чат без повідомлень.
@@ -93,6 +95,8 @@ pub struct Shown {
     pub failed: bool,
     /// Фото чи документ.
     pub file: Option<Attached>,
+    /// Реакції, опитування, звання автора; у списку чатів — порожнє.
+    pub extra: Extra,
     /// Альбом: повідомлення з тим самим номером показують разом.
     pub album: Option<i64>,
 }
@@ -227,6 +231,7 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
             }),
             None => None,
         },
+        extra: Extra::default(),
         album: r.get(23)?,
     };
     let cell: Option<u16> = r.get(16)?;
@@ -261,11 +266,16 @@ fn header_sql(pinned: &str, joins: &str) -> String {
 }
 
 fn header(r: &SqlRow<'_>) -> rusqlite::Result<Header> {
+    let mut flags = r.get(3)?;
+    // Хто саме захистив чат, тут байдуже: копіювати не можна в обох випадках.
+    if flags & peer_flags::GUARDED != 0 {
+        flags |= peer_flags::PROTECTED;
+    }
     Ok(Header {
         chat: r.get(0)?,
         kind: r.get(1)?,
         title: r.get(2)?,
-        flags: r.get(3)?,
+        flags,
         top: r.get(4)?,
         read_in: r.get(5)?,
         read_out: r.get(6)?,
@@ -450,7 +460,7 @@ impl Chats<'_> {
         limit: usize,
     ) -> Result<Vec<Named>, StoreError> {
         let sql = format!(
-            "SELECT p.id, p.kind, p.title FROM tg_peer p
+            "SELECT p.id, p.kind, p.title, p.flags FROM tg_peer p
                  LEFT JOIN tg_dialog d ON d.space = p.space AND d.chat = p.id
              WHERE p.space = ?1 AND p.title <> ''
                  AND ((d.chat IS NOT NULL AND {}) OR p.flags & {} <> 0)
@@ -468,6 +478,7 @@ impl Chats<'_> {
                     chat: row.get(0)?,
                     kind: row.get(1)?,
                     title,
+                    flags: row.get(3)?,
                 });
                 if found.len() >= limit {
                     break;
@@ -486,6 +497,17 @@ impl Chats<'_> {
         let mut s = self.conn.prepare(sql)?;
         let row = s.query_row([self.space, id], |r| r.get(0));
         Ok(row.optional()?.unwrap_or_default())
+    }
+
+    /// Прапорці людини чи чату; 0 — такого не знаємо.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn flags(&self, id: i64) -> Result<u32, StoreError> {
+        let sql = "SELECT flags FROM tg_peer WHERE space = ?1 AND id = ?2";
+        let mut s = self.conn.prepare(sql)?;
+        let row = s.query_row([self.space, id], |r| r.get(0));
+        Ok(row.optional()?.unwrap_or(0))
     }
 
     /// Одне повідомлення; від'ємний номер — із черги.
@@ -556,13 +578,14 @@ impl Chats<'_> {
                 },
                 failed: r.get(4)?,
                 file: (content != 0 && !forwarded).then_some(Attached::Queued(load)),
+                extra: Extra::default(),
                 album: r.get(12)?,
             })
         })?;
         rows.map(|m| self.quoted(room.chat, m?)).collect()
     }
 
-    /// Додає уривок повідомлення, на яке відповідають, якщо воно тут є.
+    /// Додає уривок повідомлення, на яке відповідають, якщо воно тут є, реакції й опитування.
     fn quoted(&self, chat: i64, mut message: Shown) -> Result<Shown, StoreError> {
         if let Some(reply) = &mut message.reply
             && reply.id != 0
@@ -579,7 +602,7 @@ impl Chats<'_> {
                 };
             }
         }
-        Ok(message)
+        self.dress(chat, message)
     }
 
     /// Кінець розмови на сервері; 0 — повідомлень немає чи про неї нічого не відомо.

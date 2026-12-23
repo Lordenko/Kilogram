@@ -26,7 +26,7 @@ use crate::chats::{Answer, Ask, Book, Cargo, Parcel, Stamp, Talking};
 use crate::files::{Envelope, Letter, Shelf, Shelved};
 use crate::guard::{self, Deed, Failed, min_chars};
 use crate::mailbox::{Inbox, Outbox, mailbox};
-use crate::net::{Account, Batch, Follow, Told};
+use crate::net::{Account, Batch, DutyWork, Follow, Told, Work};
 use crate::process::Fatal;
 use crate::seat::{Seat, Seats};
 use crate::secret::is_secret;
@@ -667,7 +667,7 @@ impl Worker {
             Task::Told(seat, told) => {
                 let (mut rooms, tenant) = self.at(seat)?;
                 let chats = rooms.chats(tenant.space);
-                let answer = tenant.book.told(&chats, told).unwrap_or_default();
+                let answer = tenant.book.told(&chats, told, now()).unwrap_or_default();
                 self.answered(seat, Whom::Nobody, answer)
             }
             Task::Restart(seat) => self.restart(seat)?,
@@ -970,9 +970,12 @@ impl Worker {
         // Секретному чату «прочитано» кажуть часом, а не номером.
         let secret = |(chat, _): &mut (i64, i32)| is_secret(*chat);
         let reads: Vec<_> = snapshot.reads.extract_if(.., secret).collect();
-        let works = tenant.book.unanswered(&mut chats, &reads, now());
+        let mut works = tenant.book.unanswered(&mut chats, &reads, now());
         tenant.epoch = epoch;
         self.epoch = epoch;
+        // Нова синхронізація про вибір людини не знає, а до її слова переглядів посилань немає.
+        let previews = prefs::get(self.profile.as_mut()?).previews;
+        works.insert(0, Work::Duty(DutyWork::Previews(previews)));
         Some(Follow {
             epoch,
             snapshot,
@@ -999,9 +1002,9 @@ impl Worker {
 
     fn ask(&mut self, seat: Seat, ask: Ask) -> Answer {
         if let Ask::Talk(Talking::Prefs(new)) = ask {
-            return self.prefs(new);
+            return self.prefs(seat, new);
         }
-        let (chat, edit) = (ask.chat(), ask.edit());
+        let (chat, edit, posting) = (ask.chat(), ask.edit(), ask.posting());
         let reads = matches!(ask, Ask::Read { .. });
         let done = self.at(seat).map(|(mut rooms, tenant)| {
             let mut random = [0; 8];
@@ -1025,13 +1028,13 @@ impl Worker {
                 self.chores(reserve).sweep |= answer.litter;
                 answer
             }
-            (Some(Err(_)), Some(chat)) => Answer::failed(chat, edit),
+            (Some(Err(_)), Some(chat)) => Answer::failed(chat, edit).about_post(posting),
             _ => Answer::default(),
         }
     }
 
     /// Про що перепитувати. UI бачить лише записане.
-    fn prefs(&mut self, new: Option<ChatPrefs>) -> Answer {
+    fn prefs(&mut self, seat: Seat, new: Option<ChatPrefs>) -> Answer {
         let mut answer = Answer::default();
         if let Some(profile) = &mut self.profile {
             let saved = new.is_none_or(|new| prefs::put(profile, new).is_some());
@@ -1040,6 +1043,22 @@ impl Worker {
             }
             let now = prefs::get(profile);
             answer.tell.push(ToUi::Talk(TalkNews::Prefs(now)));
+            let work = || vec![Work::Duty(DutyWork::Previews(now.previews))];
+            answer.works = work();
+            // Вибір — один на профіль, а тексти шле мережа кожного акаунта: без цього Telegram і
+            // далі ходив би за посиланнями з іншого (`AUDIT.md` S129).
+            for other in self.tenants.iter().filter(|other| other.seat != seat) {
+                self.reports.send(Report::Chat {
+                    seat: other.seat,
+                    to: Whom::Nobody,
+                    epoch: other.epoch,
+                    answer: Answer {
+                        works: work(),
+                        ..Answer::default()
+                    },
+                    unread: None,
+                });
+            }
         }
         answer
     }
@@ -1395,9 +1414,11 @@ mod prefs {
 
     const NAME: &[u8] = b"chats/confirm";
     /// Видаляємо одразу в усіх: лишене в іншого — це слід, про який людина не подумала (F67).
+    /// Переглядів посилань не просимо: за ними сервер ходить на сайт сам (F28).
     const DEFAULT: ChatPrefs = ChatPrefs {
         confirm: false,
         for_all: true,
+        previews: false,
     };
 
     pub(super) fn put(profile: &mut Unlocked<FileDevice>, prefs: ChatPrefs) -> Option<()> {

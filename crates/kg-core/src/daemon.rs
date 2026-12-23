@@ -17,9 +17,10 @@ use std::time::{Duration, Instant};
 
 use kg_calls::machine::{Do as CallDo, Stage as CallStage};
 use kg_ipc::{
-    BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView, DESIGN_MAX, FileAsk, FileNews,
-    FileTrouble, GuardAsk, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, PlayAsk, Refusal,
-    Status, SystemAsk, SystemNews, TalkNews, ThemeChoice, ToCore, ToUi,
+    BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView, DESIGN_MAX, DutyNews, FileAsk,
+    FileNews, FileTrouble, GuardAsk, LinkInfo, LinkStep, LockPrefs, LoginRefusal, LoginStep,
+    LookAsk, LookNews, PlayAsk, Posted, Refusal, Status, SystemAsk, SystemNews, TalkNews,
+    ThemeChoice, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::hyprland::Workspace;
@@ -44,7 +45,9 @@ use crate::dialog::{Choice, Dialog, Want};
 use crate::files::{DIALOG_REST, Do, Wish, trouble};
 use crate::guard::min_chars;
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
-use crate::net::{Act, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
+use crate::net::{
+    Act, Batch, DutyTold, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work,
+};
 use crate::outside::{Errand, Outcome, Outside};
 use crate::pace::Pace;
 use crate::place::Place;
@@ -304,6 +307,11 @@ pub(crate) struct Daemon {
     outside: Outside,
     /// Діалог вибору файла на екрані.
     dialog: Option<Dialog>,
+    /// Сайт, який саме відкриває портал. На відміну від вибору файла, блокування при втраті
+    /// фокуса він не відкладає: людина пішла в браузер.
+    opener: Option<(Dialog, LinkInfo)>,
+    /// Раніше за цей час наступного посилання не відкриваємо.
+    opener_rest: Option<Instant>,
     /// Дзвінок. Блокування онлайн його не обриває.
     talk: Talk,
     /// Голосові, запис і відеостікери.
@@ -421,6 +429,8 @@ impl Daemon {
             stale: false,
             blurred: false,
             dialog: None,
+            opener: None,
+            opener_rest: None,
             talk: Talk::new(engine),
             player: Player::new(),
             blur_by: None,
@@ -529,6 +539,7 @@ impl Daemon {
         // Перед файлами: програвачу потрібні саме вони.
         self.serve_player()?;
         self.serve_files()?;
+        self.serve_link()?;
         // Після файлів: їхнє прохання до чатів інакше чекало б на наступну подію (P13).
         self.serve_chats()?;
         // Не `is_settled`: перед перезапуском ключі ще можуть бути живі, і гальмо сну закриє
@@ -588,6 +599,9 @@ impl Daemon {
         ];
         if let Some(dialog) = &self.dialog {
             fds.push(PollFd::from_borrowed_fd(dialog.socket(), PollFlags::IN));
+        }
+        if let Some((opener, _)) = &self.opener {
+            fds.push(PollFd::from_borrowed_fd(opener.socket(), PollFlags::IN));
         }
         if let Some(bell) = self.notes.bell() {
             fds.push(PollFd::from_borrowed_fd(bell.ready(), PollFlags::IN));
@@ -971,6 +985,53 @@ impl Daemon {
         self.forget_accounts();
     }
 
+    fn close_opener(&mut self) {
+        if let Some((opener, _)) = self.opener.take() {
+            self.killed.push(opener.kill());
+        }
+    }
+
+    /// Просить портал відкрити сайт. Попереднє, на яке він ще не відповів, кидає: одного вікна
+    /// вибору браузера досить.
+    fn open_link(&mut self, link: LinkInfo) -> Result<(), Fatal> {
+        // Це новий процес і вікно браузера: зламаний UI засипав би ними екран (`AUDIT.md` S131).
+        if self.opener_rest.is_some_and(|rest| Instant::now() < rest) {
+            return self.tell_link(link, LinkStep::Failed);
+        }
+        self.opener_rest = after(DIALOG_REST);
+        self.close_opener();
+        match Dialog::open(&Want::Link { url: &link.url }) {
+            Ok(dialog) => {
+                self.opener = Some((dialog, link));
+                Ok(())
+            }
+            Err(Lost) => self.tell_link(link, LinkStep::Failed),
+        }
+    }
+
+    fn tell_link(&mut self, link: LinkInfo, step: LinkStep) -> Result<(), Fatal> {
+        self.tell(&ToUi::Duty(DutyNews::Link(LinkInfo { step, ..link })))
+    }
+
+    fn serve_link(&mut self) -> Result<(), Fatal> {
+        let answered = self.opener.as_mut().and_then(|(opener, _)| opener.next());
+        let Some(choice) = answered else {
+            return Ok(());
+        };
+        let Some((opener, link)) = self.opener.take() else {
+            return Ok(());
+        };
+        self.killed.push(opener.kill());
+        match choice {
+            Choice::Opened => self.tell_link(link, LinkStep::Opened),
+            // Людина передумала: казати їй про це нічого.
+            Choice::Cancelled => Ok(()),
+            Choice::Chosen(_) | Choice::TooMany | Choice::Failed => {
+                self.tell_link(link, LinkStep::Failed)
+            }
+        }
+    }
+
     fn end_dialog(&mut self) {
         self.close_dialog();
         // Фокус до вікна ще мусить повернутись.
@@ -1046,8 +1107,12 @@ impl Daemon {
                 Work::Delete { chat, .. } => Some((*chat, 0)),
                 _ => None,
             };
+            let posting = work.posting();
             if !self.net.work(self.me.seat, epoch, work) {
                 lost = true;
+                if let Some(number) = posting {
+                    self.refuse_post(number)?;
+                }
                 if let Some((chat, edit)) = asked {
                     self.refuse_chat(chat, edit)?;
                 }
@@ -1055,6 +1120,10 @@ impl Daemon {
         }
         if lost {
             self.keeper.send(Task::Restart(self.me.seat))?;
+        }
+        // Поки ядро вирішувало, на екрані міг опинитись інший акаунт: чужого посилання не відкриваємо.
+        if let Some(link) = answer.open.filter(|_| self.me.seat == self.shown) {
+            self.open_link(link)?;
         }
         let mut tell = answer.tell;
         if self.me.seat != self.shown {
@@ -1074,6 +1143,12 @@ impl Daemon {
             wait: 0,
             edit,
         })
+    }
+
+    /// Нове відкладене чи опитування далі ядра не пішло.
+    fn refuse_post(&mut self, number: u32) -> Result<(), Fatal> {
+        let why = Some(ChatRefusal::TooMany);
+        self.tell(&ToUi::Duty(DutyNews::Posted(Posted { number, why })))
     }
 
     /// Дає сховищу наступне: одне прохання UI на всіх і по одному пакету змін на акаунт.
@@ -1274,6 +1349,9 @@ impl Daemon {
             asks.push_back(ask);
             return Ok(());
         }
+        if let Some(number) = ask.posting() {
+            self.refuse_post(number)?;
+        }
         let edit = ask.edit();
         ask.chat()
             .map_or(Ok(()), |chat| self.refuse_chat(chat, edit))
@@ -1329,6 +1407,7 @@ impl Daemon {
                 marks: marks.to_vec(),
             },
             ToCore::Talk(ask) => ask.into(),
+            ToCore::Duty(ask) => Ask::Duty(Box::new(ask.into())),
             ToCore::Delete { chat, id, for_all } => Ask::Delete { chat, id, for_all },
             ToCore::Retry { chat, id } => Ask::Retry { chat, id },
             ToCore::Read { chat, id } => Ask::Read { chat, id },
@@ -1481,7 +1560,17 @@ impl Daemon {
                 }
                 self.keeper.send(Task::Told(self.me.seat, told))
             }
-            News::Told { .. } => Ok(()),
+            // Синхронізація вже інша, але відповідь на набране — та сама: іншої UI не дочекається.
+            News::Told { told, .. } => {
+                for told in told {
+                    if let Told::Duty(told) = told
+                        && let DutyTold::Posted { number, why } = *told
+                    {
+                        self.tell(&ToUi::Duty(DutyNews::Posted(Posted { number, why })))?;
+                    }
+                }
+                Ok(())
+            }
             News::Devices(devices) => self.devices(devices),
             News::DeviceRefused { why, wait } => self.devices_refused(why, wait),
             News::TwoFactor { missing } => self.two_factor(missing),
@@ -1687,7 +1776,8 @@ impl Daemon {
             }
             Choice::Cancelled => self.no_design(FileTrouble::Cancelled),
             Choice::TooMany => self.no_design(FileTrouble::TooMany),
-            Choice::Failed => self.no_design(FileTrouble::NoDialog),
+            // Посилання відкриває інший процес: сюди така відповідь прийти не може.
+            Choice::Opened | Choice::Failed => self.no_design(FileTrouble::NoDialog),
         }
     }
 
@@ -2334,6 +2424,9 @@ fn outdate(asks: &mut VecDeque<Ask>, new: &Ask) {
         }
         Ask::Talk(new) => {
             asks.retain(|old| !matches!(old, Ask::Talk(old) if new.replaces(old)));
+        }
+        Ask::Duty(new) => {
+            asks.retain(|old| !matches!(old, Ask::Duty(old) if new.replaces(old)));
         }
         _ => {}
     }

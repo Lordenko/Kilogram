@@ -35,6 +35,9 @@ class Search extends ChangeNotifier {
   SearchPlace? place;
   List<FoundChat> chats = const <FoundChat>[];
   List<FoundMessage> messages = const <FoundMessage>[];
+
+  /// Чати, за показ яких заплачено: між своїми й чужими (F300).
+  List<Ad> ads = const <Ad>[];
   bool loading = false;
   bool more = false;
   int total = 0;
@@ -82,6 +85,7 @@ class Search extends ChangeNotifier {
     }
     chats = const <FoundChat>[];
     messages = const <FoundMessage>[];
+    ads = const <Ad>[];
     more = false;
     total = 0;
     trouble = null;
@@ -104,6 +108,13 @@ class Search extends ChangeNotifier {
     if (!taken) {
       loading = false;
       trouble = ChatRefusal.tooLong;
+      notifyListeners();
+    }
+  }
+
+  void advertise(List<Ad> found) {
+    if (_number != 0 && place == null) {
+      ads = found;
       notifyListeners();
     }
   }
