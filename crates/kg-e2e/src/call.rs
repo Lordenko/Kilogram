@@ -154,6 +154,8 @@ fn pick(number: u64) -> &'static str {
 }
 
 #[cfg(test)]
+// Заблокованої пам'яті на Windows іще немає (`kg-secmem`).
+#[cfg(unix)]
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod tests {
     use std::collections::BTreeSet;

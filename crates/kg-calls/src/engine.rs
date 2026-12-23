@@ -256,7 +256,7 @@ fn servers(connections: &[PhoneConnection]) -> Vec<Server> {
     servers
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn count(connections: &[PhoneConnection]) -> usize {
     servers(connections).len()
 }

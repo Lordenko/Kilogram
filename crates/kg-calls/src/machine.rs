@@ -826,5 +826,7 @@ fn protocol() -> tl::enums::PhoneCallProtocol {
 }
 
 #[cfg(test)]
+// Заблокованої пам'яті на Windows іще немає (`kg-secmem`).
+#[cfg(unix)]
 #[path = "tests.rs"]
 mod tests;
