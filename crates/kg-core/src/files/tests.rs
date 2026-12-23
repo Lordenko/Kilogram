@@ -1117,6 +1117,9 @@ fn a_photo_comes_in_parts_and_a_one_time_one_skips_the_store() {
     assert_eq!(bench.ask(once), ["close", "moved 0 Some(Forbidden)"]);
 }
 
+/// Файл вибрано, а чи відео він — ще робиться.
+const COVERING: [&str; 2] = ["picked 0/1 вибране true", "cover 0"];
+
 /// Файл, схожий на MP4.
 fn film_file() -> Vec<u8> {
     let mut source = bytes(3 * PART);
@@ -1149,7 +1152,7 @@ fn film_sent(source: &[u8]) -> Vec<u8> {
 impl Bench {
     /// Вибирає відео й дає йому обкладинку.
     fn pick_film(&mut self, shot: Option<Shot>) -> Vec<String> {
-        assert_eq!(pick(self, 1), ["cover 0"]);
+        assert_eq!(pick(self, 1), COVERING);
         // Доки не ясно, що це, надіслати його не можна.
         self.files.covered(self.cover.unwrap(), shot);
         self.run()
@@ -1226,18 +1229,18 @@ fn a_video_that_cannot_be_built_is_a_file() {
     let log = bench.ask(send(None));
     assert_eq!(log, ["close", "moved 0 Some(Unreadable)"]);
     // Передумали, доки вона робиться: запізніла вже нічия, а надіслати нема чого.
-    assert_eq!(pick(&mut bench, 1), ["cover 0"]);
+    assert_eq!(pick(&mut bench, 1), COVERING);
     assert_eq!(
         bench.ask(send(None)),
         ["no cover", "close", "moved 0 Some(Busy)"]
     );
-    assert_eq!(pick(&mut bench, 1), ["cover 0"]);
+    assert_eq!(pick(&mut bench, 1), COVERING);
     let late = bench.cover.unwrap();
     assert_eq!(bench.ask(FileAsk::Unpick), ["no cover", "close"]);
     bench.files.covered(late, Some(shot()));
     assert!(bench.run().is_empty());
     // Файл зник, доки програвач його читав.
-    assert_eq!(pick(&mut bench, 1), ["cover 0"]);
+    assert_eq!(pick(&mut bench, 1), COVERING);
     bench.files.read(1, Tape::Outside(0), 0, PART);
     let number = bench.files.last;
     assert!(matches!(bench.files.next(), Some(Do::Outside(..))));

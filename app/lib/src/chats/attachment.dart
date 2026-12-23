@@ -131,6 +131,19 @@ class Attachment extends ChangeNotifier {
   void apply(PickEvent event) {
     switch (event) {
       case FilePicked():
+        // Про відео ядро каже двічі: спершу що воно є, а з готовим кадром — чим піде.
+        if (_files.lastOrNull case final PickedFile last
+            when last._checking &&
+                last.file.length == 0 &&
+                event.place == last.file.place &&
+                event.count == last.file.count) {
+          _files = <PickedFile>[
+            ..._files.take(_files.length - 1),
+            PickedFile(event),
+          ];
+          notifyListeners();
+          return;
+        }
         final bool next =
             !_complete &&
             _files.isNotEmpty &&

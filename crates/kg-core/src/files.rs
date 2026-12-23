@@ -1907,9 +1907,11 @@ impl Files {
             && let Source::Outside(place) = job.source
         {
             if bytes.get(4..8) == Some(b"ftyp") {
-                // Чи можна його надіслати як відео, скаже програвач.
+                // Чи можна його надіслати як відео, скаже програвач, і не одразу. Що файл уже вибрано,
+                // людина мусить бачити: інакше підпис пішов би окремим повідомленням.
                 job.step = Step::Covering;
                 let (job, size) = (number, job.total);
+                self.name_picked(number, true, 0, false);
                 return self.todo.push_back(Do::Cover { job, place, size });
             }
             let picture = (bytes.starts_with(&JPEG) || bytes.starts_with(&PNG))

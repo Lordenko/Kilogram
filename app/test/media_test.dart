@@ -1027,6 +1027,42 @@ void main() {
       }
     });
 
+    testWidgets('a caption waits until the video is ready', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_photo(1)]);
+      FilePicked film({int length = 0, bool raw = false}) => FilePicked(
+        name: 'trip.mp4',
+        size: 2048,
+        picture: !raw,
+        length: length,
+        raw: raw,
+      );
+      for (final bool raw in <bool>[false, true]) {
+        await _tap(tester, find.byTooltip(_l10n.attachPick));
+        await _emit(tester, core, film());
+        expect(find.text('trip.mp4'), findsOneWidget);
+        await _type(tester, 'look');
+        core.take();
+        await _enter(tester);
+        expect(core.take(), isEmpty);
+        await _emit(tester, core, film(length: raw ? 0 : 65, raw: raw));
+        expect(find.text('trip.mp4'), findsOneWidget);
+        if (!raw) {
+          await _enter(tester);
+          expect(core.take(), isEmpty);
+          await preview(tester, core);
+        }
+        expect(
+          find.text(_l10n.attachPhotoAsFileNote),
+          raw ? findsOneWidget : findsNothing,
+        );
+        await _enter(tester);
+        expect(core.take(), <String>[raw ? 'file 0 look' : 'photo 0 look']);
+        await _emit(tester, core, const FileMoved(_chat, 0));
+      }
+    });
+
     testWidgets('photos and videos together are called both', (
       WidgetTester tester,
     ) async {

@@ -401,6 +401,9 @@ fn sending(world: &mut World, core: &Core, session: &mut Stub) {
         let call = world.portal.call();
         let uri = format!("file://{path}");
         world.portal.emit(chosen(&handle_of(&call), &[&uri]));
+        // Спершу — що файл уже є, тоді — чим він піде.
+        let early = session.wait_for(&["picked ", "not-picked "], LIMIT);
+        assert!(early.contains(" true 0 false "), "{early}");
         session.wait_for(&["picked ", "not-picked "], LIMIT)
     };
     let pick_film = |world: &World, session: &mut Stub| {
