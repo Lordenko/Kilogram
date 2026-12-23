@@ -1,6 +1,9 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../design/generated.dart';
+import '../design/look.dart';
+
 /// Текст повідомлення в полі.
 class MessageController extends ChangeNotifier {
   MessageController() {
@@ -56,7 +59,9 @@ class MessageField extends StatefulWidget {
 
   final MessageController controller;
 
-  /// Видно завжди: кому пишеш.
+  /// Кому пишеш. Зразок каже лише «Написати повідомлення», а тут адресат обов'язковий і дизайн його
+  /// не ховає (ARCHITECTURE.md §9.2): у порожньому полі — підказкою, а щойно є текст — рядком над
+  /// ним, бо саме тоді помилитись чатом і можна (SECURITY.md, інваріант 14).
   final String label;
 
   /// Символів UTF-16, як їх рахує сервер.
@@ -148,7 +153,9 @@ class _MessageFieldState extends State<MessageField> {
   Widget build(BuildContext context) {
     final int length = widget.controller.text.length;
     final int max = widget.maxLength;
-    return Focus(
+    final Look look = Look.of(context);
+    final bool empty = length == 0;
+    final Widget field = Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: _onKey,
@@ -157,7 +164,9 @@ class _MessageFieldState extends State<MessageField> {
         controller: widget.controller._text,
         focusNode: widget.focusNode,
         minLines: 1,
-        maxLines: 6,
+        maxLines: null,
+        style: look.text(TextRole.composer, ColorRole.composerFg),
+        cursorColor: look.color(ColorRole.composerFg),
         keyboardType: TextInputType.multiline,
         // Не `newline`: тоді Enter ставив би новий рядок сам.
         textInputAction: TextInputAction.send,
@@ -174,12 +183,58 @@ class _MessageFieldState extends State<MessageField> {
         onEditingComplete: () {},
         onSubmitted: _onEnter,
         decoration: InputDecoration(
-          labelText: widget.label,
-          floatingLabelBehavior: FloatingLabelBehavior.always,
+          isDense: true,
+          // Ущільнення теми підсунуло б текст униз.
+          visualDensity: VisualDensity.standard,
+          contentPadding: empty
+              ? const EdgeInsets.symmetric(vertical: 12)
+              : const EdgeInsets.only(bottom: 6),
+          // Невидима підказка однаково лишалась би в дереві, поруч із рядком над текстом.
+          hintText: empty ? widget.label : null,
+          hintMaxLines: 1,
+          hintStyle: look.text(TextRole.composer, ColorRole.composerTo),
           counterText: length > max - MessageField._nearLimit
               ? '$length / $max'
               : null,
-          border: const OutlineInputBorder(),
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+        ),
+      ),
+    );
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        minHeight: look.metric(Metric.composerMinHeight),
+        maxHeight: look.metric(Metric.composerMaxHeight),
+      ),
+      // Один рядок — посередині, хоч би який шрифт і розмір задав дизайн.
+      child: Align(
+        heightFactor: 1,
+        child: Semantics(
+          label: widget.label,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (!empty)
+                ExcludeSemantics(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: look.text(
+                        TextRole.headerStatus,
+                        ColorRole.composerTo,
+                      ),
+                    ),
+                  ),
+                ),
+              // З ключем: рядок над полем, з'являючись, забрав би його стан.
+              Flexible(key: const ValueKey<String>('text'), child: field),
+            ],
+          ),
         ),
       ),
     );

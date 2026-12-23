@@ -161,6 +161,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TalkInfo dco_decode_box_autoadd_talk_info(dynamic raw);
 
   @protected
+  ThemeChoice dco_decode_box_autoadd_theme_choice(dynamic raw);
+
+  @protected
   TopicInfo dco_decode_box_autoadd_topic_info(dynamic raw);
 
   @protected
@@ -509,6 +512,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TalkInfo? dco_decode_opt_box_autoadd_talk_info(dynamic raw);
 
   @protected
+  ThemeChoice? dco_decode_opt_box_autoadd_theme_choice(dynamic raw);
+
+  @protected
   TopicInfo? dco_decode_opt_box_autoadd_topic_info(dynamic raw);
 
   @protected
@@ -570,6 +576,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TalkInfo dco_decode_talk_info(dynamic raw);
+
+  @protected
+  ThemeChoice dco_decode_theme_choice(dynamic raw);
 
   @protected
   TopicInfo dco_decode_topic_info(dynamic raw);
@@ -768,6 +777,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TalkInfo sse_decode_box_autoadd_talk_info(SseDeserializer deserializer);
+
+  @protected
+  ThemeChoice sse_decode_box_autoadd_theme_choice(SseDeserializer deserializer);
 
   @protected
   TopicInfo sse_decode_box_autoadd_topic_info(SseDeserializer deserializer);
@@ -1198,6 +1210,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TalkInfo? sse_decode_opt_box_autoadd_talk_info(SseDeserializer deserializer);
 
   @protected
+  ThemeChoice? sse_decode_opt_box_autoadd_theme_choice(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TopicInfo? sse_decode_opt_box_autoadd_topic_info(
     SseDeserializer deserializer,
   );
@@ -1267,6 +1284,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TalkInfo sse_decode_talk_info(SseDeserializer deserializer);
+
+  @protected
+  ThemeChoice sse_decode_theme_choice(SseDeserializer deserializer);
 
   @protected
   TopicInfo sse_decode_topic_info(SseDeserializer deserializer);
@@ -1562,6 +1582,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_talk_info(
     TalkInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_theme_choice(
+    ThemeChoice self,
     SseSerializer serializer,
   );
 
@@ -2112,6 +2138,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_theme_choice(
+    ThemeChoice? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_topic_info(
     TopicInfo? self,
     SseSerializer serializer,
@@ -2188,6 +2220,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_talk_info(TalkInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_theme_choice(ThemeChoice self, SseSerializer serializer);
 
   @protected
   void sse_encode_topic_info(TopicInfo self, SseSerializer serializer);

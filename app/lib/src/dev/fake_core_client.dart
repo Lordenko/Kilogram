@@ -279,6 +279,9 @@ class FakeCoreClient implements CoreClient {
   @override
   void setCallDirect({required bool on}) => emit(CallDirectChanged(direct: on));
 
+  @override
+  void setTheme(ThemeChoice theme) => emit(ThemeChanged(theme));
+
   Duration _wait() {
     if (_failures < freeAttempts) {
       return Duration.zero;

@@ -186,6 +186,9 @@ abstract interface class CoreClient {
   /// Чи можна з'єднуватись із контактами напряму. Відповідь — [CallDirectChanged].
   void setCallDirect({required bool on});
 
+  /// Світла, темна чи як у системі. Відповідь — [ThemeChanged].
+  void setTheme(ThemeChoice theme);
+
   /// Заблокувати зараз. Відповіді UI не дочекається: ядро його вб'є.
   void lock();
 
@@ -707,6 +710,23 @@ final class CallDirectChanged extends CallEvent {
   const CallDirectChanged({required this.direct});
 
   final bool direct;
+}
+
+/// Яку тему вибрала людина.
+enum ThemeChoice { system, light, dark }
+
+/// Вибір теми, який діє: живе у профілі, тож відомий лише відкритому.
+final class ThemeChanged extends CoreEvent {
+  const ThemeChanged(this.theme);
+
+  final ThemeChoice theme;
+}
+
+/// Чи просить система темне; доти, доки не сказала, — світле.
+final class SystemThemeChanged extends CoreEvent {
+  const SystemThemeChanged({required this.dark});
+
+  final bool dark;
 }
 
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).

@@ -21,6 +21,7 @@ mod calls;
 mod chats;
 mod files;
 mod frame;
+mod look;
 mod marks;
 mod schema;
 mod search;
@@ -38,6 +39,7 @@ pub use files::{
     SHOWN_SIDE_MAX,
 };
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
+pub use look::{LookAsk, LookNews, ThemeChoice};
 pub use marks::{MARKS_BYTES_MAX, MARKS_MAX, Mark, MarkKind, URL_MAX, cover, pack, unpack};
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
@@ -87,6 +89,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("marks.rs"));
     hash = fnv(hash, include_bytes!("talk.rs"));
     hash = fnv(hash, include_bytes!("search.rs"));
+    hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());

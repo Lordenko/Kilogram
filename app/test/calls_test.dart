@@ -11,6 +11,8 @@ import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:kilogram/src/widgets/window_layer.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 const int _chat = 900001;
 const List<String> _emoji = <String>['🐶', '✂', '🚀', '🎲'];
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
@@ -447,7 +449,7 @@ void main() {
     WidgetTester tester,
   ) async {
     final _Core core = await _open(tester);
-    await _press(tester, _l10n.securityOpen(0));
+    await openPage(tester, _l10n, _l10n.securityOpen(0));
     final Finder direct = find.widgetWithText(
       SwitchListTile,
       _l10n.callsDirect,

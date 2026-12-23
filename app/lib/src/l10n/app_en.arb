@@ -720,5 +720,18 @@
   "lockCallGoing": "A call is going on, and your microphone may be on. The camera is off.",
   "@lockCallGoing": {"description": "On the lock screen: it does not say with whom."},
   "talkJoinRequested": "Request sent. Wait for an administrator to approve it.",
-  "@talkJoinRequested": {"description": "A channel or a group approves new members by hand: the request to join is sent."}
+  "@talkJoinRequested": {"description": "A channel or a group approves new members by hand: the request to join is sent."},
+
+  "menuOpen": "Menu",
+  "@menuOpen": {"description": "Button that opens the main menu, and the name of that menu."},
+  "lookTitle": "Appearance",
+  "@lookTitle": {"description": "Screen with the theme and, later, designs."},
+  "lookTheme": "Theme",
+  "@lookTheme": {"description": "Heading over the choice of a theme."},
+  "lookThemeSystem": "Same as the system",
+  "@lookThemeSystem": {"description": "The application is dark when the system is."},
+  "lookThemeLight": "Light",
+  "@lookThemeLight": {"description": "Light theme."},
+  "lookThemeDark": "Dark",
+  "@lookThemeDark": {"description": "Dark theme."}
 }

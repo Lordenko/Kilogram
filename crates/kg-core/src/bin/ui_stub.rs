@@ -13,8 +13,8 @@ use std::process::ExitCode;
 mod talk;
 
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, ChatView, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message,
-    Once, Receiver, Status, Step, ToCore, ToUi,
+    BUILD, CallAsk, CallNews, ChatView, FileAsk, FileNews, Heap, LockPrefs, LoginStep, LookAsk,
+    LookNews, Message, Once, Receiver, Status, Step, ThemeChoice, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
@@ -115,7 +115,7 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
                 continue;
             }
             "crash" => return Err(io::ErrorKind::Other.into()),
-            _ => match call_command(command, rest) {
+            _ => match call_command(command, rest).or_else(|| look_command(command, rest)) {
                 Some(message) => message,
                 None => {
                     if let Some(frame) = talk::command(command, rest)? {
@@ -252,6 +252,16 @@ fn call_command(command: &str, rest: &str) -> Option<ToCore<'static>> {
         "direct" => CallAsk::Direct(on),
         _ => return None,
     }))
+}
+
+/// Команда вигляду.
+fn look_command(command: &str, rest: &str) -> Option<ToCore<'static>> {
+    let theme = match rest {
+        "light" => ThemeChoice::Light,
+        "dark" => ThemeChoice::Dark,
+        _ => ThemeChoice::System,
+    };
+    (command == "theme").then_some(ToCore::Look(LookAsk::Theme(theme)))
 }
 
 /// Команда чату: до двох чисел, далі текст.
@@ -419,6 +429,9 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
                 }
             }
             ToUi::Call(news) => tell_call(told, news)?,
+            ToUi::Look(LookNews::Theme(theme)) => writeln!(told, "theme {theme:?}")?,
+            // Залежить від комп'ютера, на якому йде перевірка.
+            ToUi::Look(LookNews::SystemDark(_)) => {}
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }
