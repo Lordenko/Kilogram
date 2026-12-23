@@ -495,6 +495,8 @@ void main() {
           chat: 1,
           id: 2,
           open: open,
+          kind: rust.MediaKind.round,
+          length: 7,
           seconds: seconds,
           width: 3,
           height: 4,
@@ -505,6 +507,10 @@ void main() {
     expect((opened.chat, opened.id), (1, 2));
     expect((opened.width, opened.height), (3, 4));
     expect(opened.left, const Duration(seconds: 5));
+    expect(
+      (opened.kind, opened.length),
+      (MediaKind.round, const Duration(seconds: 7)),
+    );
     expect(
       (event(FromCore(once: once(open: true))) as OnceOpened).left,
       isNull,
@@ -636,6 +642,49 @@ void main() {
     expect(
       (moving.chat, moving.id, moving.width, moving.height),
       (1, 2, 30, 40),
+    );
+    rust.FilmInfo film(rust.FilmStage stage, {rust.PlayTroubleWhy? trouble}) =>
+        rust.FilmInfo(
+          take: 9,
+          stage: stage,
+          width: 30,
+          height: 40,
+          length: 5000,
+          at: 1200,
+          loud: true,
+          trouble: trouble,
+        );
+    final FilmShown shown = event(FromCore(film: film(rust.FilmStage.shown)));
+    expect(
+      (shown.take, shown.width, shown.height, shown.length, shown.loud),
+      (9, 30, 40, 5000, true),
+    );
+    expect(
+      event<FilmMuted>(FromCore(film: film(rust.FilmStage.muted))).take,
+      9,
+    );
+    final FilmStalled stalled = event(
+      FromCore(film: film(rust.FilmStage.stalled)),
+    );
+    expect((stalled.take, stalled.at), (9, 1200));
+    expect(
+      event<FilmStopped>(FromCore(film: film(rust.FilmStage.stopped))).take,
+      9,
+    );
+    expect(
+      event<FilmOver>(FromCore(film: film(rust.FilmStage.over))).trouble,
+      isNull,
+    );
+    expect(
+      event<FilmOver>(
+        FromCore(
+          film: film(
+            rust.FilmStage.over,
+            trouble: rust.PlayTroubleWhy.noDecoder,
+          ),
+        ),
+      ).trouble,
+      PlayTrouble.noDecoder,
     );
     for (final rust.CacheLimit limit in rust.CacheLimit.values) {
       final CacheChanged cache = event(

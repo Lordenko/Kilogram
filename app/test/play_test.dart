@@ -440,7 +440,7 @@ void main() {
       voices.dispose();
     });
 
-    testWidgets('is played by its button and falls silent with the chat', (
+    testWidgets('is played by its button and is stopped outside its chat', (
       WidgetTester tester,
     ) async {
       final _Core core = await _open(tester, <Message>[
@@ -464,8 +464,14 @@ void main() {
         core,
         const VoicePlaying(_chat, 1, 6000, VoiceSpeed.usual),
       );
+      expect(find.byTooltip(_l10n.voiceStop), findsNothing);
       await _tap(tester, find.byKey(const ValueKey<int>(_chat + 1)));
+      expect(core.take(), isEmpty);
+      // Чату вже не видно, тож де спинити, каже рядок над ним.
+      expect(find.text('${_l10n.contentVoice} · Оля'), findsOneWidget);
+      await _tap(tester, find.byTooltip(_l10n.voiceStop));
       expect(core.take(), <String>['silence']);
+      expect(find.byTooltip(_l10n.voiceStop), findsNothing);
       // Звістка вже закритого чату в новому не з'являється.
       await _emit(
         tester,

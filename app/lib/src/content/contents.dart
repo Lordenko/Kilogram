@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../core/core_client.dart';
 import 'album.dart';
 import 'file.dart';
+import 'film.dart';
 import 'once.dart';
 import 'photo.dart';
 import 'plain.dart';
@@ -36,6 +37,8 @@ BubbleContent contentOf(BuildContext context, MessageScene scene) {
         Media(picture: true) => photoContent,
         Media(voice: Voice()) => voiceContent,
         Media(isSticker: true) => stickerContent,
+        Media(kind: MediaKind.round) => roundContent,
+        Media(kind: MediaKind.video || MediaKind.gif) => filmContent,
         _ => fileContent,
       };
   return build(context, scene);

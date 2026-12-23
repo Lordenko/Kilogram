@@ -22,7 +22,7 @@ BubbleContent photoContent(BuildContext context, MessageScene scene) {
       child: PhotoBox(
         id: scene.message.id,
         media: media,
-        minWidth: caption.isEmpty ? 0 : _captionMin,
+        minWidth: caption.isEmpty ? 0 : captionMin,
         pictures: scene.pictures,
         moving: scene.moving,
         commands: scene.commands,
@@ -30,12 +30,12 @@ BubbleContent photoContent(BuildContext context, MessageScene scene) {
     ),
     text: caption,
     edge: true,
-    width: math.max(photoPlace(media).width, _captionMin),
+    width: math.max(photoPlace(media).width, captionMin),
   );
 }
 
 /// Вужчим за це стовпчик підпису читати незручно.
-const double _captionMin = 200;
+const double captionMin = 200;
 
 /// Довша сторона фото в чаті.
 const double photoSide = 360;
@@ -210,7 +210,7 @@ class PhotoFace extends StatelessWidget {
                     ),
                   ),
                 if (moving case final FileMoving moving)
-                  Center(child: _Ring(moving.fraction)),
+                  Center(child: MovingRing(moving.fraction)),
               ],
             ),
           ),
@@ -221,10 +221,11 @@ class PhotoFace extends StatelessWidget {
 }
 
 /// Поступ поверх картинки: видно на будь-якій. Словами він — у підписі повідомлення.
-class _Ring extends StatelessWidget {
-  const _Ring(this.fraction);
+class MovingRing extends StatelessWidget {
+  const MovingRing(this.fraction, {super.key});
 
-  final double fraction;
+  /// `null` — скільки лишилось, невідомо.
+  final double? fraction;
 
   @override
   Widget build(BuildContext context) {

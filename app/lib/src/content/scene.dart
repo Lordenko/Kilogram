@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../chats/films.dart';
 import '../chats/pictures.dart';
 import '../chats/stickers.dart';
 import '../chats/voices.dart';
@@ -38,12 +39,14 @@ class MessageScene {
     required this.chat,
     required this.stickers,
     required this.voices,
+    required this.films,
     this.album = const <AlbumPart>[],
   });
 
   final int chat;
   final Stickers stickers;
   final VoiceShow voices;
+  final Films films;
 
   /// Усі повідомлення альбому, разом із [message]; порожнє — воно саме по собі.
   final List<AlbumPart> album;

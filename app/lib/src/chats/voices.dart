@@ -20,6 +20,9 @@ class VoiceShow extends ChangeNotifier {
   (int, int)? _now;
   bool _playing = false;
 
+  /// Звідки воно, коли того чату вже не видно.
+  String _title = '';
+
   /// На скільки прохань грати ядро ще не сказало «замовкло». Воно каже це рівно раз на кожне і
   /// по порядку, тож за цим і видно, чи подія про останнє: номера прохання в ній немає, а чат,
   /// повідомлення й швидкість у двох поспіль бувають однакові.
@@ -33,6 +36,24 @@ class VoiceShow extends ChangeNotifier {
   VoiceSpeed _speed = VoiceSpeed.usual;
 
   VoiceSpeed get speed => _speed;
+
+  /// Те, що звучить: чат і повідомлення.
+  (int, int)? get now => _now;
+
+  /// Чат, з якого вийшли, поки воно звучало.
+  String get title => _title;
+
+  void leave(int chat, String title) {
+    if (_now?.$1 == chat) {
+      _title = title;
+    }
+  }
+
+  void gone(int chat, Iterable<int> ids) {
+    if (ids.any((int id) => isOn(chat, id))) {
+      stop();
+    }
+  }
 
   /// Грає чи ось-ось заграє.
   bool isOn(int chat, int id) => _now == (chat, id);
@@ -50,8 +71,9 @@ class VoiceShow extends ChangeNotifier {
         : _from;
   }
 
-  void toggle(int chat, int id) =>
-      isOn(chat, id) ? stop() : _play(chat, id, positionOf(chat, id));
+  void toggle(int chat, int id) => isOn(chat, id) ? stop() : play(chat, id);
+
+  void play(int chat, int id) => _play(chat, id, positionOf(chat, id));
 
   /// Перейти до місця [at]; що мовчить, лише запам'ятає його.
   void seek(int chat, int id, int at) {

@@ -20,7 +20,30 @@ enum MediaKind {
   clip,
 
   voice,
+  video,
+
+  /// Кружечок: коротке відео зі звуком, яке грає просто в чаті.
+  round,
+
+  /// Анімація: відео без звуку, яке повторюється.
+  gif;
+
+  /// Кадрами, а не одною картинкою; картинкою в нього — обкладинка.
+  bool get isFilm => this == video || this == round || this == gif;
 }
+
+/// Відео: те, що відомо й без файла.
+final class FilmPreview {
+  const FilmPreview({this.seconds = 0, this.unseen = false});
+
+  final int seconds;
+
+  /// Кружечок ще не переглянуто: чужий — нами, свій — співрозмовником.
+  final bool unseen;
+}
+
+/// Показ відео: його номер і місце — номер каналу `Texture`.
+typedef FilmTake = ({int take, int place});
 
 /// Голосове: те, що відомо й без файла.
 final class Voice {

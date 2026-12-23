@@ -737,6 +737,7 @@ class _RowState extends State<_Row> {
       pictures: chat.pictures,
       stickers: chat.stickers,
       voices: chat.voices,
+      films: chat.films,
       chat: chat.chat,
       moving: chat.movingOf(message.id),
       commands: chat.commandsFor(message),

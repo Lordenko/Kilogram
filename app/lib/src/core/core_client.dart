@@ -124,10 +124,10 @@ abstract interface class CoreClient {
   /// [PictureArrived] чи [PictureFailed].
   void showPicture(int chat, int id, {required bool full});
 
-  /// Відкрити одноразове фото. Відповідь — [OnceOpened] чи [OnceClosed].
+  /// Відкрити одноразове. Відповідь — [OnceOpened] чи [OnceClosed].
   void openOnce(int chat, int id);
 
-  /// Закрити одноразове фото: кадр зникає одразу.
+  /// Закрити одноразове: кадр зникає, а звук замовкає одразу.
   void closeOnce();
 
   /// Зберегти файл повідомлення: місце вибирають у системному діалозі. Відповідь — [FileMoving] і
@@ -170,6 +170,28 @@ abstract interface class CoreClient {
 
   /// Стікера не видно: місце вільне одразу.
   void stopSticker(int chat, int id);
+
+  /// Показувати відео від місця [from], мілісекунд, із довшою стороною кадру [side] пікселів;
+  /// [loud] — зі звуком, і тоді інше замовкає. [instead] — замість показу, який уже на екрані: місце
+  /// й останній кадр лишаються, доки не прийде новий. `null` — показується вже найбільша кількість.
+  /// Відповідь — [FilmEvent].
+  FilmTake? playFilm(
+    int chat,
+    int id, {
+    required int from,
+    required bool loud,
+    required int side,
+    int? instead,
+  });
+
+  /// Спинити, лишивши кадр. Повертає місце, від якого грати далі; `null` — показу вже немає.
+  int? pauseFilm(int take);
+
+  /// Відео не видно: місце вільне одразу.
+  void stopFilm(int take);
+
+  /// На якому місці показ зараз, мілісекунд.
+  int? filmAt(int take);
 
   /// Грати голосове від місця [from], мілісекунд. Те, що грало, замовкає. Відповідь —
   /// [VoicePlaying] чи [VoiceSilent].
@@ -615,7 +637,7 @@ final class FileMoved extends OneChatEvent {
   final FileTrouble? trouble;
 }
 
-/// Одноразове фото. Пікселів тут немає й не буде: їх малює `Texture` (інваріант 15).
+/// Одноразове. Пікселів тут немає й не буде: їх малює `Texture` (інваріант 15).
 sealed class OnceEvent extends ChatEvent {
   const OnceEvent(this.chat, this.id);
 
@@ -623,24 +645,31 @@ sealed class OnceEvent extends ChatEvent {
   final int id;
 }
 
-/// Кадр готовий.
+/// Фото вже є чим намалювати, а відео й голосове можна грати, як звичайні.
 final class OnceOpened extends OnceEvent {
   const OnceOpened(
     super.chat,
     super.id, {
-    required this.width,
-    required this.height,
+    this.width = 0,
+    this.height = 0,
+    this.kind = MediaKind.picture,
+    this.length = Duration.zero,
     this.left,
   });
 
+  /// Розмір кадру фото.
   final int width;
   final int height;
+  final MediaKind kind;
+
+  /// Скільки триває відео чи голосове, зі слів відправника.
+  final Duration length;
 
   /// Скільки показуватиметься; `null` — доки не закриють. Час рахує міст, а не UI.
   final Duration? left;
 }
 
-/// Фото вже немає: час минув, його закрили чи не вийшло.
+/// Його вже немає: час минув, його закрили чи не вийшло.
 final class OnceClosed extends OnceEvent {
   const OnceClosed(super.chat, super.id, [this.trouble]);
 
@@ -673,6 +702,59 @@ final class StickerStill extends OneChatEvent {
   final int chat;
   final int id;
   final PlayTrouble trouble;
+}
+
+/// Що з показом відео, який почав [CoreClient.playFilm]. Після [FilmStopped] і [FilmOver] нових
+/// подій про нього не буде, а кадр лишається.
+sealed class FilmEvent extends ChatEvent {
+  const FilmEvent(this.take);
+
+  final int take;
+}
+
+/// Перший кадр уже є в каналі `Texture`.
+final class FilmShown extends FilmEvent {
+  const FilmShown(
+    super.take, {
+    required this.width,
+    required this.height,
+    required this.length,
+    required this.loud,
+  });
+
+  /// Розмір кадру.
+  final int width;
+  final int height;
+
+  /// Мілісекунд.
+  final int length;
+
+  /// Разом із кадрами йде й звук: у самого відео його може й не бути.
+  final bool loud;
+}
+
+/// Звуку немає де грати; кадри йдуть.
+final class FilmMuted extends FilmEvent {
+  const FilmMuted(super.take);
+}
+
+/// Байти не встигають: грати знову з місця [at], щоб звук не втік.
+final class FilmStalled extends FilmEvent {
+  const FilmStalled(super.take, this.at);
+
+  final int at;
+}
+
+/// Зазвучало інше.
+final class FilmStopped extends FilmEvent {
+  const FilmStopped(super.take);
+}
+
+final class FilmOver extends FilmEvent {
+  const FilmOver(super.take, [this.trouble]);
+
+  /// `null` — дограло до кінця.
+  final PlayTrouble? trouble;
 }
 
 /// Голосове.

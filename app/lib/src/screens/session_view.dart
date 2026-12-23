@@ -14,6 +14,7 @@ import 'main_menu.dart';
 import 'pages.dart';
 import 'record_panel.dart';
 import 'security_view.dart';
+import 'voice_bar.dart';
 
 /// Відкритий профіль.
 class SessionView extends StatefulWidget {
@@ -191,15 +192,18 @@ class _SessionViewState extends State<SessionView> {
         CallBar(calls: widget.calls),
         if (chats != null)
           RecordBar(chats: chats, calls: widget.calls, covered: over != null),
+        if (chats != null)
+          VoiceBar(chats: chats, calls: widget.calls, covered: over != null),
         Expanded(child: screens),
       ],
     );
   }
 
   void _open(AppPage? page) {
-    // Спинити голосове під іншим екраном було б нічим. Запис же видно й там: `RecordBar`.
+    // Відео під іншим екраном не видно. Голосове й запис мають свої рядки над ним: `VoiceBar`,
+    // `RecordBar`.
     if (page != null) {
-      widget.chats?.voices.stop();
+      widget.chats?.films.leave();
     }
     setState(() => _page = page);
   }

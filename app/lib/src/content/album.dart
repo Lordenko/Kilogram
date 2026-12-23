@@ -7,14 +7,15 @@ import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../screens/chat_texts.dart';
 import 'file.dart';
+import 'film.dart';
 import 'photo.dart';
 import 'scene.dart';
 
-/// Альбом однією бульбашкою: самі фото — рядами від краю до краю, решта — стовпчиком.
+/// Альбом однією бульбашкою: самі фото й відео — рядами від краю до краю, решта — стовпчиком.
 BubbleContent albumContent(BuildContext context, MessageScene scene) {
   final List<AlbumPart> album = scene.album;
   final String caption = albumCaption(album);
-  if (album.every((AlbumPart part) => part.message.file?.picture ?? false)) {
+  if (album.every(_isPhoto)) {
     return BubbleContent(
       block: ExcludeFocus(child: _Photos(scene: scene)),
       text: caption,
@@ -47,7 +48,8 @@ BubbleContent albumContent(BuildContext context, MessageScene scene) {
   );
 }
 
-bool _isPhoto(AlbumPart part) => part.message.file?.picture ?? false;
+/// Фото чи відео: те, що має картинку й відкривається на все вікно.
+bool _isPhoto(AlbumPart part) => part.message.file?.opens ?? false;
 
 Widget _block(
   BuildContext context,
@@ -57,6 +59,16 @@ Widget _block(
 }) {
   final Message message = part.message;
   final Media media = message.file ?? const Media();
+  if (media.kind.isFilm) {
+    return FilmBox(
+      message: message,
+      films: scene.films,
+      chat: scene.chat,
+      pictures: scene.pictures,
+      moving: part.moving,
+      commands: part.commands,
+    );
+  }
   if (media.picture) {
     return PhotoBox(
       id: message.id,
@@ -115,14 +127,23 @@ class _Photos extends StatelessWidget {
                   flex: (_parts * ratios[i]).round(),
                   child: _Part(
                     part: album[i],
-                    child: PhotoFace(
-                      id: album[i].message.id,
-                      pictures: scene.pictures,
-                      moving: album[i].moving,
-                      commands: album[i].commands,
-                      // Місце — за словами відправника, і ряд заповнює їх усі.
-                      fit: BoxFit.cover,
-                    ),
+                    child: album[i].message.file!.kind.isFilm
+                        ? FilmFace(
+                            message: album[i].message,
+                            films: scene.films,
+                            chat: scene.chat,
+                            pictures: scene.pictures,
+                            moving: album[i].moving,
+                            commands: album[i].commands,
+                          )
+                        : PhotoFace(
+                            id: album[i].message.id,
+                            pictures: scene.pictures,
+                            moving: album[i].moving,
+                            commands: album[i].commands,
+                            // Місце — за словами відправника, і ряд заповнює їх усі.
+                            fit: BoxFit.cover,
+                          ),
                   ),
                 ),
             ],

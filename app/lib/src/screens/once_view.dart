@@ -1,11 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../chats/once_show.dart';
+import '../design/generated.dart';
+import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/countdown.dart';
 import '../widgets/window_layer.dart';
 
-/// Одноразове фото на все вікно (інваріант 15). Кадр малює runner; ні зберегти, ні скопіювати, ні
+/// Одноразове на все вікно (інваріант 15). Кадр малює runner; ні зберегти, ні скопіювати, ні
 /// переслати звідси не можна, і зникає він від будь-якої дії, навіть коли вікно лише втратило
 /// фокус.
 class OnceView extends StatefulWidget {
@@ -20,7 +22,7 @@ class OnceView extends StatefulWidget {
 class _OnceViewState extends State<OnceView> {
   final Countdown _left = Countdown();
   late final AppLifecycleListener _lifecycle;
-  OnceFrame? _frame;
+  Duration? _shown;
 
   @override
   void initState() {
@@ -48,10 +50,10 @@ class _OnceViewState extends State<OnceView> {
   void _rebuild() => setState(() {});
 
   void _onChange() {
-    final OnceFrame? frame = widget.once.frame;
-    if (frame != _frame) {
-      _frame = frame;
-      _left.start(frame?.left ?? Duration.zero);
+    final Duration? left = widget.once.left;
+    if (left != _shown) {
+      _shown = left;
+      _left.start(left ?? Duration.zero);
     }
     setState(() {});
   }
@@ -78,15 +80,26 @@ class _OnceViewState extends State<OnceView> {
       label: l10n.contentOneTime,
       closeLabel: l10n.actionClose,
       onClose: once.close,
-      note: frame?.left == null ? null : Text(l10n.onceLeft(_left.clock)),
+      note: once.left == null ? null : Text(l10n.onceLeft(_left.clock)),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         excludeFromSemantics: true,
         onTap: once.close,
-        child: frame == null
+        child: once.isVoice
+            ? Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 12,
+                  children: <Widget>[
+                    const AppIconView(AppIcon.recordVoice),
+                    Text(l10n.contentVoice),
+                  ],
+                ),
+              )
+            : frame == null
             ? Center(
                 child: CircularProgressIndicator(
-                  semanticsLabel: l10n.photoLoading,
+                  semanticsLabel: l10n.onceLoading,
                 ),
               )
             : FittedBox(

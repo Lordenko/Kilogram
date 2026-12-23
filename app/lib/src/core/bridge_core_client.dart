@@ -207,6 +207,35 @@ class BridgeCoreClient implements CoreClient {
   void stopSticker(int chat, int id) => rust.stopSticker(chat: chat, id: id);
 
   @override
+  FilmTake? playFilm(
+    int chat,
+    int id, {
+    required int from,
+    required bool loud,
+    required int side,
+    int? instead,
+  }) => switch (rust.playFilm(
+    chat: chat,
+    id: id,
+    from: from,
+    loud: loud,
+    side: side,
+    instead: instead,
+  )) {
+    final rust.FilmTake film => (take: film.take, place: film.place),
+    null => null,
+  };
+
+  @override
+  int? pauseFilm(int take) => rust.pauseFilm(take: take);
+
+  @override
+  void stopFilm(int take) => rust.stopFilm(take: take);
+
+  @override
+  int? filmAt(int take) => rust.filmAt(take: take);
+
+  @override
   void playVoice(
     int chat,
     int id, {
@@ -470,6 +499,8 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
             info.id,
             width: info.width,
             height: info.height,
+            kind: _mediaKind(info.kind),
+            length: Duration(seconds: info.length),
             left: switch (info.seconds) {
               final int seconds => Duration(seconds: seconds),
               null => null,
@@ -501,6 +532,24 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
             width: info.width,
             height: info.height,
           );
+  }
+  if (message.film case final rust.FilmInfo info) {
+    return switch (info.stage) {
+      rust.FilmStage.shown => FilmShown(
+        info.take,
+        width: info.width,
+        height: info.height,
+        length: info.length,
+        loud: info.loud,
+      ),
+      rust.FilmStage.muted => FilmMuted(info.take),
+      rust.FilmStage.stalled => FilmStalled(info.take, info.at),
+      rust.FilmStage.stopped => FilmStopped(info.take),
+      rust.FilmStage.over => FilmOver(
+        info.take,
+        info.trouble == null ? null : _playTrouble(info.trouble),
+      ),
+    };
   }
   if (message.voice case final rust.VoicePlay info) {
     return switch (info.speed) {
@@ -638,14 +687,7 @@ Media _media(rust.MediaInfo info) => Media(
   picture: info.picture,
   save: info.save,
   tiny: _pixels(info.tinyWidth, info.tinyHeight, info.tiny),
-  kind: switch (info.kind) {
-    rust.MediaKind.file => MediaKind.file,
-    rust.MediaKind.picture => MediaKind.picture,
-    rust.MediaKind.sticker => MediaKind.sticker,
-    rust.MediaKind.vector => MediaKind.vector,
-    rust.MediaKind.clip => MediaKind.clip,
-    rust.MediaKind.voice => MediaKind.voice,
-  },
+  kind: _mediaKind(info.kind),
   voice: switch (info.voice) {
     final rust.VoiceInfo voice => Voice(
       seconds: voice.seconds,
@@ -654,7 +696,26 @@ Media _media(rust.MediaInfo info) => Media(
     ),
     null => null,
   },
+  film: switch (info.film) {
+    final rust.FilmPreview film => FilmPreview(
+      seconds: film.seconds,
+      unseen: film.unseen,
+    ),
+    null => null,
+  },
 );
+
+MediaKind _mediaKind(rust.MediaKind kind) => switch (kind) {
+  rust.MediaKind.file => MediaKind.file,
+  rust.MediaKind.picture => MediaKind.picture,
+  rust.MediaKind.sticker => MediaKind.sticker,
+  rust.MediaKind.vector => MediaKind.vector,
+  rust.MediaKind.clip => MediaKind.clip,
+  rust.MediaKind.voice => MediaKind.voice,
+  rust.MediaKind.video => MediaKind.video,
+  rust.MediaKind.round => MediaKind.round,
+  rust.MediaKind.gif => MediaKind.gif,
+};
 
 /// Без причини ядро теж не каже «не вийшло», але назвати її людині треба.
 PlayTrouble _playTrouble(rust.PlayTroubleWhy? why) => switch (why) {

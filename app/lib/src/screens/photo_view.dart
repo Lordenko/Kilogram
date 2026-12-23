@@ -9,8 +9,9 @@ import '../design/generated.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/window_layer.dart';
+import 'film_view.dart';
 
-/// Фото з чату на все вікно; поки жодного не розгорнуто — нічого.
+/// Фото чи відео з чату на все вікно; поки жодного не розгорнуто — нічого.
 class PhotoView extends StatelessWidget {
   const PhotoView({required this.chat, super.key});
 
@@ -22,6 +23,9 @@ class PhotoView extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge(<Listenable>[chat, chat.pictures]),
     builder: (BuildContext context, _) => switch (chat.viewed) {
+      Message(file: Media(kind: MediaKind.video || MediaKind.gif)) &&
+          final Message message =>
+        FilmLayer(chat: chat, message: message),
       final Message message => _layer(context, message),
       null => const SizedBox.shrink(),
     },

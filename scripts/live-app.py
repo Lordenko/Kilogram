@@ -12,6 +12,7 @@
     python3 scripts/live-app.py target/live-app --chats --chip  # те саме зі справжнім TPM
     python3 scripts/live-app.py target/live-app --calls    # дзвінок зі справжнім рушієм з обох боків
     python3 scripts/live-app.py target/live-app --media    # стікери, альбом, голосові; потрібні ffmpeg і PipeWire
+    python3 scripts/live-app.py target/live-app --films    # GIF, відео, кружечок, одноразове відео; те саме
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
 для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
@@ -765,6 +766,89 @@ def media(app, server, sound, report):
     print("голосове: записано й надіслано")
 
 
+def films(app, server, sound, report):
+    """GIF рухається сам, відео — на все вікно, кружечок — у чаті, а одноразове не лишає сліду."""
+    def film(kind, name, seconds, ttl=""):
+        path = app.shots / f"{name}.mp4"
+        # Мітка — в індексі файла: він проходить через ядро цілим.
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=640x360:r=30:d={seconds}",
+                        "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}", "-c:v", "libx264",
+                        "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        *(["-an"] if kind == "gif" else []), "-movflags", "+use_metadata_tags",
+                        "-metadata", "comment=" + " ".join([ONCE if ttl else NOTE] * 3000), path],
+                       check=True, stdin=subprocess.DEVNULL)
+        picture(pathlib.Path(f"{path}.jpg"), "purple", ONCE if ttl else NOTE)
+        server.say(f"special 5 2 video/mp4 {kind}:640x360:{seconds}{ttl} {path}")
+        time.sleep(1)
+        app.focus(*["down"] * 6)
+        pause(1)
+
+    def first():
+        """«Дивитися» й «Відкрити» — перший пункт меню, і фокус уже на ньому."""
+        app.keys("menu")
+        time.sleep(0.4)
+        app.keys("enter")
+
+    enter(app, server)
+    film("gif", "gif", 3)
+    pause(1)
+    assert moving(app, "f1-gif"), "анімація стоїть"
+    assert not sound.plays(), "анімація зі звуком"
+    print("анімація: рухається сама")
+
+    film("film", "film", 20)
+    app.shot("f2-cover")
+    first()
+    wait("звук відео", sound.plays)
+    pause(0.5)
+    assert moving(app, "f3-film"), "відео стоїть"
+    assert "ffmpeg" in helpers(app), "пошук не бачить декодера"
+    # Далі за «Закрити» й «Зберегти» — «грати».
+    app.focus("tab", "tab")
+    app.keys("space")
+    wait("пауза", lambda: not sound.plays())
+    pause(0.5)
+    assert not moving(app, "f4-paused"), "спинене відео рухається"
+    app.keys("space")
+    wait("звук після паузи", sound.plays)
+    app.focus("tab")
+    app.keys("right")
+    pause(1)
+    app.shot("f5-moved")
+    app.focus("esc")
+    wait("тиша", lambda: not sound.plays())
+    print("відео: грає, спиняється й мотається")
+
+    film("round", "round", 20)
+    first()
+    wait("звук кружечка", sound.plays)
+    server.expect("heard 5 ")
+    pause(0.5)
+    assert moving(app, "f6-round"), "кружечок стоїть"
+    print("кружечок: грає в чаті")
+
+    marks = [ONCE.encode()]
+    film("film", "once", 4, ":2147483647")
+    first()
+    server.expect("opened 5 ")
+    wait("звук одноразового", sound.plays)
+    pause(0.5)
+    assert moving(app, "f7-once"), "одноразове відео стоїть"
+    wait("кінець одноразового", lambda: not sound.plays())
+    pause(1)
+    app.shot("f8-once-gone")
+    report("ядро після одноразового відео", app.leaks(marks=marks))
+    film("film", "once", 20, ":30")
+    first()
+    wait("звук одноразового", sound.plays)
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    assert not helpers(app) and not sound.plays(), "відео грає після блокування"
+    report("ядро після блокування посеред одноразового", app.leaks(marks=marks) + app.leaks())
+    kept = subprocess.run(["grep", "-rlaF", "-e", ONCE, app.shots / "data"], capture_output=True, text=True)
+    report("файли сховища після одноразового", kept.stdout.split())
+
+
 def background(app, ui, report):
     """З акаунтом закрите вікно лишає заблоковане ядро у фоні, а другий запуск повертає екран."""
     wait("смерть UI закритого вікна", lambda: not pathlib.Path(f"/proc/{ui}").exists(), 5)
@@ -886,6 +970,7 @@ def main():
     parser.add_argument("--chip", action="store_true", help="зі справжнім TPM; збірка розробника")
     parser.add_argument("--calls", action="store_true", help="дзвінок із рушієм target/calls; збірка розробника")
     parser.add_argument("--media", action="store_true", help="стікери, альбом і голосові; збірка розробника")
+    parser.add_argument("--films", action="store_true", help="відео, кружечок і GIF; збірка розробника")
     options = parser.parse_args()
     release, shots = options.release, options.shots.resolve()
     shots.mkdir(parents=True, exist_ok=True)
@@ -905,7 +990,7 @@ def main():
 
     begin = time.time()
     server = None
-    if options.chats or options.calls or options.media:
+    if options.chats or options.calls or options.media or options.films:
         server = Server(shots / "server.txt", options.calls)
     desktop, app, room, run, sound, more = Desktop(shots), None, None, None, None, {}
     if server:
@@ -914,13 +999,13 @@ def main():
         more["KG_DEV_CHIP"] = "1"
     if options.calls:
         more["KG_DEV_CALL"] = str(ROOT / "target/calls/kilogram-call")
-    if options.calls or options.media:
+    if options.calls or options.media or options.films:
         # Власний каталог сеансу: у ньому є вікно, але немає PipeWire людини.
         run = pathlib.Path(tempfile.mkdtemp(prefix="kg-live-", dir=os.environ["XDG_RUNTIME_DIR"]))
         (run / desktop.display).symlink_to(run.parent / desktop.display)
         more["XDG_RUNTIME_DIR"] = str(run)
     try:
-        if options.media:
+        if options.media or options.films:
             sound = Sound(run)
         app = App(shots, desktop, release, **more)
         assert app.leaks(os.getpid()), "пошук не бачить міток навіть у власній пам'яті"
@@ -945,6 +1030,8 @@ def main():
             calls(app, desktop, server)
         elif options.media:
             media(app, server, sound, report)
+        elif options.films:
+            films(app, server, sound, report)
         elif server:
             chats(app, desktop, server, report)
         else:

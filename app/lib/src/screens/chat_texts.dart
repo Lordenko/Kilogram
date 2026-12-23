@@ -80,8 +80,6 @@ String messageText(
   required String peer,
 }) => switch (message.content) {
   Content.text => message.text,
-  // Відкрити тут можна лише фото, решта може бути й відео.
-  Content.oneTime when message.canOpen => l10n.onceFresh,
   Content.oneTime => l10n.contentOneTime,
   final Content content => contentText(
     l10n,
@@ -96,6 +94,10 @@ String messageText(
 /// Що ще сказати про медіа вголос: розмір файла чи тривалість голосового.
 List<String> mediaTexts(AppLocalizations l10n, Media media) =>
     switch (media.voice) {
+      _ when media.film != null => <String>[
+        durationText(media.film!.seconds),
+        if (media.film!.unseen) l10n.filmUnseen,
+      ],
       final Voice voice => <String>[
         durationText(voice.seconds),
         if (voice.unheard) l10n.voiceUnheard,

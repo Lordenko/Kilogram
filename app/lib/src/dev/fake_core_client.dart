@@ -258,6 +258,26 @@ class FakeCoreClient implements CoreClient {
   @override
   void stopSticker(int chat, int id) {}
 
+  /// Відео тут немає звідки взяти: лишається обкладинка.
+  @override
+  FilmTake? playFilm(
+    int chat,
+    int id, {
+    required int from,
+    required bool loud,
+    required int side,
+    int? instead,
+  }) => null;
+
+  @override
+  int? pauseFilm(int take) => null;
+
+  @override
+  void stopFilm(int take) {}
+
+  @override
+  int? filmAt(int take) => null;
+
   @override
   void playVoice(
     int chat,

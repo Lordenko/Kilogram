@@ -714,7 +714,7 @@ void main() {
     Future<_Core> waiting(WidgetTester tester) async {
       final _Core core = await _open(tester, <Message>[_once]);
       expect(find.textContaining('hidden'), findsNothing);
-      expect(find.text(_l10n.onceFresh), findsOneWidget);
+      expect(find.text(_l10n.contentOneTime), findsOneWidget);
       expect(find.byType(PhotoBox), findsNothing);
       expect(core.take(), isEmpty);
       await _tap(tester, find.text(_l10n.onceOpen));

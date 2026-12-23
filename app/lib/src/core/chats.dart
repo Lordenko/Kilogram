@@ -310,7 +310,7 @@ final class Message {
   /// Однаковий у сусідніх, надісланих разом; 0 — не в альбомі.
   final int album;
 
-  /// Одноразове фото, яке можна відкрити тут.
+  /// Одноразове, яке можна відкрити тут.
   bool get canOpen => once == OnceStage.fresh;
 
   /// Коли співрозмовник відкрив одноразове, Unix; 0 — сервер не сказав.
@@ -332,6 +332,7 @@ final class Media {
     this.tiny,
     this.kind = MediaKind.file,
     this.voice,
+    this.film,
   });
 
   /// Сторони зі слів відправника: сама картинка може бути й іншою; 0 — невідомо.
@@ -354,14 +355,21 @@ final class Media {
   /// Лише в голосового.
   final Voice? voice;
 
+  /// Лише у відео, кружечка й анімації.
+  final FilmPreview? film;
+
   /// Чи рухається.
   bool get moves => kind == MediaKind.vector || kind == MediaKind.clip;
+
+  /// Чи відкривається на все вікно: кружечок грає там, де він є.
+  bool get opens => picture || kind == MediaKind.video || kind == MediaKind.gif;
 
   /// Стікер будь-якого виду.
   bool get isSticker => moves || kind == MediaKind.sticker;
 
-  /// Чи є нерухома картинка: фото, стікер чи один кадр векторного.
-  bool get still => picture || isSticker && kind != MediaKind.clip;
+  /// Чи є нерухома картинка: фото, стікер, один кадр векторного чи обкладинка відео.
+  bool get still =>
+      picture || kind.isFilm || isSticker && kind != MediaKind.clip;
 }
 
 /// Уже декодована картинка: стиснутих байтів UI не бачить (інваріант 10).

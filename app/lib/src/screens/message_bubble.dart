@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/films.dart';
 import '../chats/pictures.dart';
 import '../chats/stickers.dart';
 import '../chats/voices.dart';
@@ -35,6 +36,7 @@ class MessageBubble extends StatelessWidget {
     required this.chat,
     required this.stickers,
     required this.voices,
+    required this.films,
     this.album = const <AlbumPart>[],
     this.inGroup = false,
     this.joinedUp = false,
@@ -69,6 +71,7 @@ class MessageBubble extends StatelessWidget {
   final int chat;
   final Stickers stickers;
   final VoiceShow voices;
+  final Films films;
 
   /// Як у [MessageScene.album]; [message] — перше з них.
   final List<AlbumPart> album;
@@ -243,6 +246,7 @@ class MessageBubble extends StatelessWidget {
       chat: chat,
       stickers: stickers,
       voices: voices,
+      films: films,
       album: album,
       meta: _Meta(message: message, delivery: _delivery, read: read),
     );

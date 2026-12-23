@@ -352,6 +352,8 @@ class _ChatViewState extends State<ChatView> {
     return <MessageAction>[
       if (file?.picture ?? false)
         action(AppIcon.image, l10n.photoOpen, media.open),
+      if (file?.kind.isFilm ?? false)
+        action(AppIcon.play, l10n.filmPlay, media.open),
       if (message.canOpen) action(AppIcon.image, l10n.onceOpen, media.open),
       if (sent && moving) action(AppIcon.remove, l10n.fileStop, media.stop),
       if (!moving && (file?.save ?? false))
