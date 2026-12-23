@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/core_client.dart';
 import '../design/design_show.dart';
+import '../design/generated.dart';
+import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
 
 /// Питання «лишити цей дизайн?» над усім вікном, доки триває проба. Намальоване стандартним: у
@@ -22,8 +24,13 @@ class DesignTrial extends StatelessWidget {
 
   Widget _bar(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
+    final Look look = Look.of(context);
+    // Тло — те, на якому кнопки всюди й стоять: на кольоровому друга з них зливалась із ним.
     return Material(
-      color: Theme.of(context).colorScheme.primaryContainer,
+      color: look.color(ColorRole.windowBg),
+      shape: Border(
+        bottom: BorderSide(color: look.color(ColorRole.accentBg), width: 2),
+      ),
       child: SafeArea(
         bottom: false,
         child: Container(

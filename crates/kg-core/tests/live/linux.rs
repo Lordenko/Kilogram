@@ -870,6 +870,7 @@ fn session(base: &Path) {
     done("the strict lock replaces the core image");
 
     let mut session = unlock(&core, screen, 0);
+    session.expect("note");
     session.say("use first");
     assert_eq!(session.expect("design"), "Kept first");
     kill(session.pid, rustix::process::Signal::KILL);

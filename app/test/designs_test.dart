@@ -210,6 +210,36 @@ void main() {
     expect(_back(tester, _list.first), isNot(_mark));
   });
 
+  testWidgets('both answers to the trial are readable', (
+    WidgetTester tester,
+  ) async {
+    await _show(
+      tester,
+      design: DesignChanged(
+        DesignState.trial,
+        _own(),
+        left: const Duration(seconds: 15),
+      ),
+    );
+    final Material bar = tester.widget(
+      find
+          .descendant(
+            of: find.byType(DesignTrial),
+            matching: find.byType(Material),
+          )
+          .first,
+    );
+    final RichText back = tester.widget(
+      find.descendant(
+        of: find.text(_l10n.designBack),
+        matching: find.byType(RichText),
+      ),
+    );
+    final double over = back.text.style!.color!.computeLuminance() + 0.05;
+    final double under = bar.color!.computeLuminance() + 0.05;
+    expect(over > under ? over / under : under / over, greaterThan(3));
+  });
+
   testWidgets('the keys bring the standard design back in any layout', (
     WidgetTester tester,
   ) async {
