@@ -10,16 +10,31 @@ use std::os::fd::OwnedFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[path = "ui_stub/talk.rs"]
 mod talk;
 
 use kg_ipc::{
-    BUILD, CacheLimit, CallAsk, CallNews, ChatView, FileAsk, FileNews, Heap, LockPrefs, LoginStep,
-    LookAsk, LookNews, MediaKind, Message, Once, OnceFor, PlayAsk, PlayNews, Receiver, Speed,
-    Status, Step, ThemeChoice, ToCore, ToUi,
+    BUILD, CacheLimit, CallAsk, CallNews, ChatView, FileAsk, FileNews, GuardAsk, GuardNews, Heap,
+    LockPrefs, LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor, PlayAsk, PlayNews,
+    Receiver, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
+
+/// Про інший акаунт на екрані каже `arrived`, а не заглушка сама: так перевіряють прохання, що
+/// розминулись зі зміною.
+static LATE: AtomicBool = AtomicBool::new(false);
+
+/// Пишуть двоє: той, хто слухає команди, і той, хто слухає ядро.
+type ToTheCore = Arc<Mutex<UnixStream>>;
+
+fn send(core: &ToTheCore, message: &ToCore<'_>) -> io::Result<()> {
+    let frame = message.frame().map_err(io::Error::other)?;
+    let mut core = core.lock().unwrap_or_else(PoisonError::into_inner);
+    core.write_all(&frame)
+}
 
 fn main() -> ExitCode {
     let Ok(core) = enter_child() else {
@@ -31,20 +46,21 @@ fn main() -> ExitCode {
     }
 }
 
-fn serve(mut core: UnixStream) -> io::Result<()> {
+fn serve(core: UnixStream) -> io::Result<()> {
     let name = std::env::var("KG_DEV_STUB").map_err(io::Error::other)?;
     let mut control = UnixStream::connect_addr(&SocketAddr::from_abstract_name(name)?)?;
     writeln!(control, "ui {}", std::process::id())?;
     let mut commands = BufReader::new(control.try_clone()?).lines();
     let first = commands.next().ok_or(io::ErrorKind::UnexpectedEof)??;
     let build = if first == "hello" { BUILD } else { !BUILD };
-    let hello = ToCore::Hello { build }.frame();
-    core.write_all(&hello.map_err(io::Error::other)?)?;
-
     let mut from_core = core.try_clone()?;
+    let core = Arc::new(Mutex::new(core));
+    send(&core, &ToCore::Hello { build })?;
+
+    let answers = Arc::clone(&core);
     // Ядро закрило канал — процесу нема чого робити, хоч головний потік і чекає на команди.
     std::thread::spawn(move || {
-        let _ = tell(&mut from_core, &mut control);
+        let _ = tell(&mut from_core, &answers, &mut control);
         std::process::exit(0);
     });
 
@@ -72,6 +88,14 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
                 })
             }
             "seen" => ToCore::Seen,
+            "late" => {
+                LATE.store(true, Ordering::SeqCst);
+                continue;
+            }
+            "arrived" => {
+                LATE.store(false, Ordering::SeqCst);
+                ToCore::Guard(GuardAsk::Arrived)
+            }
             "active" => ToCore::Active,
             "filming" => ToCore::Filming,
             "blurred" => ToCore::Blurred,
@@ -94,6 +118,11 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             },
             "chats" | "open" | "older" | "newer" | "send" | "edit" | "delete" | "revoke"
             | "retry" | "read" | "typing" => chat_command(command, rest),
+            "change-password" | "add-duress" | "remove-duress" | "create-hidden" | "reserve"
+            | "switch" | "add-account" | "erase-after" | "devices" | "end-device"
+            | "end-others" | "it-was-me" | "remind-later" | "left" => {
+                ToCore::Guard(guard(command, rest))
+            }
             "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick"
             | "send-picked" | "send-once" | "cache" => file_command(command, rest),
             "clip" | "voice" | "hush" | "record" | "send-record" | "drop-record" => {
@@ -104,7 +133,7 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
                 let (place, path) = rest.split_once(' ').unwrap_or((rest, ""));
                 for part in std::fs::read(path)?.chunks(kg_ipc::PART_MAX) {
                     let part = ToCore::File(FileAsk::PhotoPart(part));
-                    core.write_all(&part.frame().map_err(io::Error::other)?)?;
+                    send(&core, &part)?;
                 }
                 ToCore::File(FileAsk::Photo {
                     place: place.parse().unwrap_or(0),
@@ -113,6 +142,7 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
                 })
             }
             "garbage" => {
+                let mut core = core.lock().unwrap_or_else(PoisonError::into_inner);
                 core.write_all(&[0xff; 64])?;
                 continue;
             }
@@ -121,13 +151,14 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
                 Some(message) => message,
                 None => {
                     if let Some(frame) = talk::command(command, rest)? {
+                        let mut core = core.lock().unwrap_or_else(PoisonError::into_inner);
                         core.write_all(&frame)?;
                     }
                     continue;
                 }
             },
         };
-        core.write_all(&message.frame().map_err(io::Error::other)?)?;
+        send(&core, &message)?;
     }
     Ok(())
 }
@@ -440,7 +471,69 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
     Ok(())
 }
 
-fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
+/// Паролі — через «/»: пробіли в них бувають.
+fn guard<'a>(command: &str, rest: &'a str) -> GuardAsk<'a> {
+    let (current, new) = rest.split_once('/').unwrap_or((rest, ""));
+    let id = rest.parse().unwrap_or(0);
+    match command {
+        "change-password" => GuardAsk::ChangePassword { current, new },
+        "add-duress" => GuardAsk::AddDuress {
+            log_out: false,
+            end_others: false,
+            current,
+            new,
+        },
+        "remove-duress" => GuardAsk::RemoveDuress { current },
+        "create-hidden" => GuardAsk::CreateHidden { current, new },
+        "reserve" => GuardAsk::Reserve { current },
+        "switch" => GuardAsk::Switch(rest.parse().unwrap_or(0)),
+        "add-account" => GuardAsk::AddAccount,
+        "erase-after" => GuardAsk::EraseAfter {
+            times: current.parse().unwrap_or(0),
+            current: new,
+        },
+        "left" => GuardAsk::Left,
+        "devices" => GuardAsk::Devices,
+        "end-device" => GuardAsk::EndDevice(id),
+        "end-others" => GuardAsk::EndOthers,
+        "it-was-me" => GuardAsk::ConfirmDevice(id),
+        _ => GuardAsk::RemindLater,
+    }
+}
+
+fn tell_guard(told: &mut UnixStream, news: GuardNews) -> io::Result<()> {
+    match news {
+        GuardNews::Done { what, old_left } => writeln!(told, "done {what:?} {old_left}"),
+        GuardNews::Refused { why, wait_ms } => writeln!(told, "guard-refused {why:?} {wait_ms}"),
+        GuardNews::Reserve(name) => {
+            writeln!(told, "reserve {}", name.as_deref().unwrap_or("-"))
+        }
+        // Одним рядком: `номер непрочитане тривога ім'я` через кому.
+        GuardNews::Accounts(all) => {
+            let rows = all.rows.iter();
+            let rows = rows.map(|r| format!("{} {} {} {}", r.slot, r.unread, r.alert, r.name));
+            let rows = rows.collect::<Vec<_>>().join(", ");
+            let (shown, entering, full) = (all.shown, all.entering, all.full);
+            writeln!(told, "accounts {shown} {entering:?} {full}: {rows}")
+        }
+        GuardNews::Switched => writeln!(told, "switched"),
+        GuardNews::Notice { what, name } => writeln!(told, "notice {what:?} {name}"),
+        GuardNews::ErasesAfter(times) => writeln!(told, "erases-after {times}"),
+        GuardNews::Devices(devices) => {
+            for d in &devices {
+                let (id, current, new, name) = (d.id, d.current, d.unconfirmed, &d.name);
+                writeln!(told, "device {id} {current} {new} {name}")?;
+            }
+            writeln!(told, "devices {}", devices.len())
+        }
+        GuardNews::DeviceRefused { why, wait } => writeln!(told, "device-refused {why:?} {wait}"),
+        GuardNews::TwoFactor { missing, remind } => {
+            writeln!(told, "two-factor {missing} {remind}")
+        }
+    }
+}
+
+fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io::Result<()> {
     let mut receiver = Receiver::new(Heap(ToUi::limit));
     let mut picture = Vec::new();
     let mut core = GivenReader::new(core);
@@ -554,6 +647,13 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
                 }
             }
             ToUi::Call(news) => tell_call(told, news)?,
+            ToUi::Guard(news) => {
+                // Перш ніж сказати, що акаунт інший: наступна команда вже про нього.
+                if matches!(news, GuardNews::Switched) && !LATE.load(Ordering::SeqCst) {
+                    send(answers, &ToCore::Guard(GuardAsk::Arrived))?;
+                }
+                tell_guard(told, news)?;
+            }
             ToUi::Look(LookNews::Theme(theme)) => writeln!(told, "theme {theme:?}")?,
             ToUi::Look(LookNews::Design { state, text, .. }) => {
                 writeln!(told, "design {state:?} {text}")?;

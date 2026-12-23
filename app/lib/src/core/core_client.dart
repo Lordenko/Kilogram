@@ -1,13 +1,17 @@
 import 'dart:typed_data';
 
+import 'accounts.dart';
 import 'calls.dart';
 import 'chats.dart';
 import 'designs.dart';
+import 'guard.dart';
 import 'talk.dart';
 
+export 'accounts.dart';
 export 'calls.dart';
 export 'chats.dart';
 export 'designs.dart';
+export 'guard.dart';
 export 'talk.dart';
 
 /// Ядро очима UI-процесу: події від нього й команди до нього (`ARCHITECTURE.md` §2).
@@ -192,6 +196,63 @@ abstract interface class CoreClient {
   /// Чи можна з'єднуватись із контактами напряму. Відповідь — [CallDirectChanged].
   void setCallDirect({required bool on});
 
+  /// Змінити пароль профілю. Відповідь на це й далі до [createHidden] — [GuardAnswer]; наступну дію
+  /// ядро бере лише після неї.
+  void changePassword({required String current, required String fresh});
+
+  /// Додати пароль-примус; [logOut] — тоді ж вийти з акаунта на сервері, [endOthers] — завершити
+  /// там і решту сеансів.
+  void addDuress({
+    required String current,
+    required String fresh,
+    required bool logOut,
+    required bool endOthers,
+  });
+
+  /// Прибрати всі паролі-примуси.
+  void removeDuress({required String current});
+
+  /// Створити прихований профіль.
+  void createHidden({required String current, required String fresh});
+
+  /// Увійти в резервний акаунт. Відповідь — [GuardAnswer], а за нею [AccountSwitched] і кроки
+  /// входу.
+  void enterReserve({required String current});
+
+  /// Показати інший акаунт. Відповідь — завжди [AccountSwitched]; доти все про чати — ще про
+  /// попередній.
+  void switchAccount(int slot);
+
+  /// Увійти ще в один акаунт. Відповідь — [AccountSwitched] чи [AccountNotice].
+  void addAccount();
+
+  /// Відповідь на кожне [AccountSwitched]: попереднього акаунта на екрані вже немає. Доти ядро не
+  /// бере нічого про чати (AUDIT.md S163).
+  void accountArrived();
+
+  /// Після скількох невдалих спроб поспіль стирати все; 0 — ніколи. Відповідь —
+  /// [EraseAfterChanged], а послабити межу можна лише з поточним паролем, і тоді — [GuardAnswer].
+  void setEraseAfter(int times, {String current = ''});
+
+  /// Форму, у якій набирали пароль, закрито: ядро замінить цей процес свіжим, бо рядків із купи
+  /// Dart не стерти (AUDIT.md S164).
+  void leavePassword();
+
+  /// Показати пристрої акаунта. Відповідь на це й далі — [DevicesChanged] чи [DevicesRefused].
+  void showDevices();
+
+  /// Завершити сеанс пристрою.
+  void endDevice(int id);
+
+  /// Завершити всі сеанси, крім цього.
+  void endOtherDevices();
+
+  /// Новий вхід — це я.
+  void confirmDevice(int id);
+
+  /// Про хмарний пароль нагадати пізніше. Відповідь — [TwoFactorChanged].
+  void remindLater();
+
   /// Світла, темна чи як у системі. Відповідь — [ThemeChanged].
   void setTheme(ThemeChoice theme);
 
@@ -293,6 +354,7 @@ final class SessionScreen extends CoreScreen {
   const SessionScreen({
     this.failedAttempts = 0,
     this.eraseAfterLost = false,
+    this.minPasswordChars = 12,
     this.lock = const LockPrefs(),
     this.warnings = const <SecurityWarning>{},
   });
@@ -303,6 +365,9 @@ final class SessionScreen extends CoreScreen {
 
   /// Налаштування «стерти після N невдач» могло зникнути (`Vault::erase_after_lost`).
   final bool eraseAfterLost;
+
+  /// Як у [SetupScreen.minPasswordChars].
+  final int minPasswordChars;
 
   final LockPrefs lock;
   final Set<SecurityWarning> warnings;
@@ -742,6 +807,117 @@ final class CallDirectChanged extends CallEvent {
   const CallDirectChanged({required this.direct});
 
   final bool direct;
+}
+
+/// Подія екрана безпеки. Чи є паролі-примуси, резервний чи прихований профіль, ядро саме не каже:
+/// лише у відповідь на дію з поточним паролем (інваріант 6, `ARCHITECTURE.md` §1.14).
+sealed class GuardEvent extends CoreEvent {
+  const GuardEvent();
+}
+
+/// Відповідь на дію з паролем. Про успіх ядро каже вже свіжому процесу, і той починає з неї.
+sealed class GuardAnswer extends GuardEvent {
+  const GuardAnswer();
+}
+
+final class GuardSucceeded extends GuardAnswer {
+  const GuardSucceeded(this.deed, {this.oldLeft = false});
+
+  final GuardDeed deed;
+
+  /// Старі ключі на диску не перезаписано: вони відкриваються тим, чим відкривались.
+  final bool oldLeft;
+}
+
+/// Не зроблено, і нічого не змінилось.
+final class GuardRefused extends GuardAnswer {
+  const GuardRefused(this.reason, {this.wait = Duration.zero});
+
+  final GuardFailure reason;
+
+  /// Скільки чекати до наступної спроби.
+  final Duration wait;
+}
+
+/// Резервний акаунт змінився.
+final class ReserveChanged extends GuardEvent {
+  const ReserveChanged(this.name);
+
+  /// Ім'я власника; `null` — у нього ще не ввійшли або звідси його не видно.
+  final String? name;
+}
+
+/// Акаунти профілю.
+sealed class AccountsEvent extends CoreEvent {
+  const AccountsEvent();
+}
+
+/// Список акаунтів. Замінює попередній.
+final class AccountsChanged extends AccountsEvent {
+  const AccountsChanged(
+    this.rows, {
+    required this.shown,
+    this.entering = Entering.nobody,
+    this.full = false,
+  });
+
+  final List<AccountRow> rows;
+
+  /// Номер того, що на екрані; під час входу такого в списку немає.
+  final int shown;
+  final Entering entering;
+
+  /// Більше не додати.
+  final bool full;
+}
+
+/// На екрані інший акаунт. Усе, що було сказано про попередній, забути, а тоді —
+/// [CoreClient.accountArrived].
+final class AccountSwitched extends AccountsEvent {
+  const AccountSwitched();
+}
+
+final class AccountNotice extends AccountsEvent {
+  const AccountNotice(this.what, {this.name = ''});
+
+  final AccountTrouble what;
+
+  /// Ім'я власника; порожнє — невідоме.
+  final String name;
+}
+
+/// Після скількох невдалих спроб поспіль усе стирається: те, що діє; 0 — ніколи.
+final class EraseAfterChanged extends GuardEvent {
+  const EraseAfterChanged(this.times);
+
+  final int times;
+}
+
+/// Пристрої акаунта. Замінює попередній список.
+final class DevicesChanged extends GuardEvent {
+  const DevicesChanged(this.devices);
+
+  final List<Device> devices;
+}
+
+final class DevicesRefused extends GuardEvent {
+  const DevicesRefused(this.reason, {this.wait = Duration.zero});
+
+  final DeviceFailure reason;
+
+  /// Скільки просить чекати сервер.
+  final Duration wait;
+}
+
+/// Хмарний пароль акаунта.
+final class TwoFactorChanged extends GuardEvent {
+  const TwoFactorChanged({required this.missing, required this.remind});
+
+  /// Його немає.
+  final bool missing;
+
+  /// Нагадати про це зараз.
+  final bool remind;
 }
 
 /// Яку тему вибрала людина.

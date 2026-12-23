@@ -1,10 +1,12 @@
 //! Потік мережі: єдиний, хто говорить із Telegram і тримає ключі авторизації. Однопотоковий tokio;
 //! до бази не торкається — просить головний потік, а той — потік сховища (`ARCHITECTURE.md` §1.10).
 //!
-//! Головний потік шле [`Order`] і отримує [`News`]. Наказ виконується одразу, хоч що потік
-//! робить: блокування не чекає ні на сервер, ні на з'єднання. Робота в чатах ([`Work`]) стає в
-//! чергу й попередньої не обриває.
+//! Акаунтів буває кілька, і кожен — окрема задача (`guest`), яку головний потік називає її
+//! [`Seat`]. Він шле [`Order`] і отримує [`News`]. Наказ виконується одразу, хоч що потік робить:
+//! блокування не чекає ні на сервер, ні на з'єднання. Робота в чатах ([`Work`]) стає в чергу й
+//! попередньої не обриває.
 //!
+//! - `guest` — один акаунт: вхід, з'єднання, файли, прощання;
 //! - `keys` — ключі в заблокованій пам'яті, строки;
 //! - `link` — одне з'єднання з датацентром;
 //! - `files` — шматки файлів, окремими з'єднаннями;
@@ -12,11 +14,14 @@
 //! - `online` — з'єднання акаунта, зокрема заблокованого, 48 годин;
 //! - `letters` — листи секретних чатів для скриньки, поки профіль заблоковано;
 //! - `calls` — дзвінок: автомат і його запити;
+//! - `devices` — пристрої акаунта, новий вхід, хмарний пароль;
 //! - `sync` — чати: що спитати далі й що записати; `parse` — об'єкти Telegram для бази;
 //! - `remote` — файл на сервері.
 
 mod calls;
+mod devices;
 mod files;
+mod guest;
 mod keys;
 mod letters;
 mod link;
@@ -28,29 +33,31 @@ mod remote;
 mod secret;
 mod sync;
 
-use std::future::Future;
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::pin::Pin;
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use grammers_crypto::AuthKey;
 use kg_calls::machine::Do as CallDo;
 use kg_crypto::wipe_call_stack;
-use kg_ipc::{Link, LoginRefusal, LoginStep};
+use kg_ipc::{Device, DeviceRefusal, Link, LoginRefusal, LoginStep};
 use kg_secmem::Arena;
 use kg_store::Letter;
 use kg_store::chats::Snapshot;
-use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{JoinError, JoinSet, LocalSet};
 
+use self::calls::Board;
 pub(crate) use self::calls::Line;
-use self::calls::{Board, Wire};
-use self::files::Files;
+pub(crate) use self::devices::DeviceAsk;
 pub(crate) use self::files::{Passed, Piece, Spot, Uploaded};
+use self::guest::{Cue, Guest, Left};
 pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
-use self::online::{Online, Works};
+use self::online::Works;
 pub(crate) use self::parse::{bare, channel_number, cut, line};
 pub(crate) use self::remote::{Remote, played_max};
 pub(crate) use self::secret::{Parcel, SecretWork};
@@ -58,6 +65,7 @@ pub(crate) use self::sync::{
     Batch, Found, Notice, Page, Search, SearchWork, Side, TalkWork, Told, TopicEdit, Work,
 };
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
+use crate::seat::Seat;
 
 // Бібліотеки протоколу пишуть у журнал номери повідомлень і часом вміст. У релізі його вирізає
 // фіча `release_max_level_off`; загубиться вона з Cargo.toml — реліз не збереться (інваріант 8).
@@ -71,10 +79,11 @@ const _: () = assert!(
 /// Шар TL, у якому приходять і лежать у базі сирі об'єкти.
 pub(crate) const LAYER: i32 = grammers_tl_types::LAYER;
 
-/// Заблокована пам'ять потоку: до десятка ключів по 256 байтів і пароль 2FA. Тут же потік сховища
-/// тримає ключі одного секретного чату, поки над ним працює, а після блокування — щілину скриньки:
-/// 4 КіБ номерів блоків і ключ зовнішнього шару.
-pub(crate) const ARENA: usize = 48 * 1024;
+/// Заблокована пам'ять потоку: на кожен акаунт — до десятка ключів по 256 байтів, а після
+/// блокування — щілина скриньки, 4 КіБ номерів блоків і ключ зовнішнього шару. Акаунтів — до шести
+/// своїх, резервний і той, у який саме входять. Тут же — пароль 2FA і ключі одного секретного чату,
+/// поки над ним працює потік сховища.
+pub(crate) const ARENA: usize = 128 * 1024;
 
 /// Стек потоку. Розбір TL рекурсивний, до `MAX_DEPTH` рівнів, а в незоптимізованій збірці кадр
 /// одного рівня — десятки КіБ.
@@ -102,6 +111,8 @@ pub(crate) struct Account {
     pub(crate) dc: Dc,
     pub(crate) user_id: i64,
     pub(crate) name: String,
+    /// Чи є Premium: від нього залежить, скільки акаунтів тримає профіль.
+    pub(crate) premium: bool,
     /// Постійний ключ авторизації. Байти — в арені потоку мережі.
     pub(crate) key: AuthKey,
     /// Такі самі ключі чужих датацентрів: там лежать чужі файли.
@@ -119,39 +130,69 @@ pub(crate) struct Follow {
     pub(crate) pause: Duration,
 }
 
+/// Акаунт відкритого профілю й канал його робіт.
+pub(crate) struct Opening {
+    seat: Seat,
+    reserve: bool,
+    account: Account,
+    works: Works,
+}
+
 /// Що зробити.
 pub(crate) enum Order {
-    /// Профіль відкрито; `None` — акаунта в ньому немає, треба увійти. Акаунт — уже записаний.
-    Open(Option<Account>),
-    /// Людина щось ввела.
-    Login(Input),
-    /// Чи записано [`News::LoggedIn`] у профіль.
-    Saved(bool),
-    /// Стежити за чатами акаунта, який уже тут.
-    Follow(Follow),
-    /// Возити файли цього акаунта: шматки — цим каналом.
-    Files(mpsc::UnboundedReceiver<Piece>, Vec<(i32, AuthKey)>),
-    LogOut,
-    /// Блокування онлайн: забути постійний ключ, лишитись на зв'язку.
-    Hold,
-    /// Слухати листи секретних чатів, поки заблоковано: `qts` і час, до яких усе вже в базі.
-    /// `None` — класти їх більше нікуди.
-    Letters(Option<(i32, i32)>),
-    /// [`News::Letters`] уже на диску.
-    Kept,
-    /// Серверні дії примусу тимчасовим ключем — збоку: ні наступний наказ, ні новий вхід на них не
-    /// чекають, інакше затримка видала б примус. Триває не довше за [`FAREWELL`].
-    Farewell {
-        log_out: bool,
-        end_others: bool,
+    /// Профіль відкрито: ось усі його акаунти. Того, хто лишався на зв'язку, але до цього профілю
+    /// не належить, потік забуває.
+    Open(Vec<Opening>),
+    /// Профіль відкривають: у тих, хто лишився на зв'язку, місця тепер такі. Окремо від
+    /// [`Self::Open`]: профіль, який заблокували ще під час відкриття, акаунтів не отримає, а листи
+    /// до них лягатимуть уже в щілини нових місць (`AUDIT.md` S168).
+    Reseat(Vec<(Seat, (Dc, i64))>),
+    /// Увійти в акаунт на цьому місці.
+    LogIn {
+        seat: Seat,
+        reserve: bool,
+        works: Works,
+        /// Чому входити доводиться знову.
+        why: Option<LoginRefusal>,
     },
-    /// Закрити все й забути ключі.
+    /// Для акаунта на цьому місці. Його вже немає — нічого.
+    At(Seat, Act),
+    /// Акаунта на цьому місці більше не треба.
+    Leave(Seat),
+    /// Блокування онлайн: забути постійні ключі, лишитись на зв'язку. Резервний акаунт — забути
+    /// зовсім. Відповідь — [`News::Quiet`].
+    Hold,
+    /// Серверні дії примусу тимчасовими ключами, з усіма акаунтами разом — збоку: ні наступний
+    /// наказ, ні новий вхід на них не чекають, інакше затримка видала б примус. Триває не довше за
+    /// [`FAREWELL`].
+    Farewell { log_out: bool, end_others: bool },
+    /// Закрити все й забути ключі. Відповідь — [`News::Quiet`].
     Stop,
     /// Рушій убито: дзвінка більше немає. Далі новини дзвінків — із цією міткою.
     Hush(u32),
 }
 
-/// Що сталося.
+/// Що зробити з одним акаунтом.
+pub(crate) enum Act {
+    /// Людина щось ввела.
+    Login(Input),
+    /// Чи записано [`News::LoggedIn`] у профіль.
+    Saved(bool),
+    /// Стежити за чатами акаунта, який уже тут.
+    Follow(Box<Follow>),
+    /// Возити файли цього акаунта: шматки — цим каналом.
+    Files(mpsc::UnboundedReceiver<Piece>, Vec<(i32, AuthKey)>),
+    LogOut,
+    /// Про пристрої акаунта. Відповідь — [`News::Devices`] чи [`News::DeviceRefused`].
+    Devices(DeviceAsk),
+    /// Слухати листи секретних чатів, поки заблоковано: `qts` і час, до яких усе вже в базі.
+    /// `None` — класти їх більше нікуди.
+    Letters(Option<(i32, i32)>),
+    /// [`News::Letters`] уже на диску.
+    Kept,
+}
+
+/// Що сталося. Поруч іде [`Seat`] — у кого; [`Seat::NOBODY`] — не в акаунта.
 pub(crate) enum News {
     Link(Link),
     /// Що спитати в людини.
@@ -160,7 +201,7 @@ pub(crate) enum News {
         why: LoginRefusal,
         wait: u32,
     },
-    /// Вхід вдався: записати. Відповідь — [`Order::Saved`].
+    /// Вхід вдався: записати. Відповідь — [`Act::Saved`].
     LoggedIn(Account),
     /// Зміни в чатах: записати всі разом.
     Batch(Batch),
@@ -169,23 +210,39 @@ pub(crate) enum News {
         epoch: u32,
         told: Vec<Told>,
     },
-    /// Листи до заблокованого ядра: у скриньку. Відповідь — [`Order::Kept`] чи
-    /// [`Order::Letters`]; доти наступних не буде.
+    /// Листи до заблокованого ядра: у скриньку. Відповідь — [`Act::Kept`] чи [`Act::Letters`];
+    /// доти наступних не буде.
     Letters(Vec<Letter>),
     /// Шматок файла, про який просив [`Piece`] з таким самим номером роботи.
     Passed(u32, Passed),
     /// Новий постійний ключ чужого датацентру: записати в профіль.
     Line(i32, AuthKey),
-    /// Сесії на сервері більше немає: стерти акаунт із профілю, якщо він там є.
-    LoggedOut,
-    /// Постійного ключа в цьому потоці вже немає.
+    /// Пристрої акаунта: на прохання й щоразу, як з'явиться новий вхід.
+    Devices(Vec<Device>),
+    DeviceRefused {
+        why: DeviceRefusal,
+        wait: u32,
+    },
+    /// Чи немає в акаунта хмарного пароля.
+    TwoFactor {
+        missing: bool,
+    },
+    /// Як акаунт зветься зараз і чи є в нього Premium.
+    Me {
+        name: String,
+        premium: bool,
+    },
+    /// Сесії на сервері більше немає: стерти акаунт із профілю, якщо він там є. На цьому місці
+    /// тепер нікого; чому — якщо людина не просила про це сама.
+    LoggedOut(Option<LoginRefusal>),
+    /// Постійних ключів у цьому потоці вже немає.
     Quiet {
-        /// Чи лишився на зв'язку.
-        online: bool,
-        /// Чи ще прощається з сервером: до [`FAREWELL`].
+        /// Хто лишився на зв'язку.
+        held: Vec<Seat>,
+        /// Чи ще хтось прощається з сервером: до [`FAREWELL`].
         parting: bool,
     },
-    /// Заблокованому ядру більше нічим з'єднатись.
+    /// Заблокованому ядру більше нічим з'єднати цей акаунт.
     Expired,
     /// Що зробити з дзвінком. Першою — мітка останнього [`Order::Hush`].
     Call(u32, Box<CallDo>),
@@ -197,23 +254,26 @@ pub(crate) enum News {
     },
 }
 
-/// Ручка головного потоку.
-pub(crate) struct Net {
-    orders: mpsc::UnboundedSender<Order>,
+/// Канали одного акаунта. З кожним відкриттям — нові, а старі зникають разом із тим, що в них.
+struct Channels {
     /// Окремо від наказів: наказ обриває запит, а робота чекає на нього.
     /// У купі: блок каналу живе довше за роботу, і номер чату лишався б у ньому після блокування.
     works: mpsc::Sender<(u32, Box<Work>)>,
-    /// Теж окремо: слово про дзвінок не обриває запитів.
-    lines: mpsc::Sender<Line>,
-    /// Канал файлів відкритого профілю: з кожним — новий, а старий зникає разом із тим, що в ньому.
     pieces: Option<mpsc::UnboundedSender<Piece>>,
-    news: Inbox<News>,
+}
+
+/// Ручка головного потоку.
+pub(crate) struct Net {
+    orders: mpsc::UnboundedSender<Order>,
+    /// Теж окремо: слово про дзвінок не обриває запитів.
+    lines: mpsc::Sender<(Seat, Line)>,
+    accounts: BTreeMap<Seat, Channels>,
+    news: Inbox<(Seat, News)>,
 }
 
 impl Net {
     pub(crate) fn start(arena: Arena) -> io::Result<Self> {
         let (orders, inbox) = mpsc::unbounded_channel();
-        let (works, waiting) = mpsc::channel(WORKS);
         let (lines, said) = mpsc::channel(LINES);
         let (outbox, news) = mailbox()?;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -225,24 +285,20 @@ impl Net {
             .stack_size(STACK)
             .spawn(move || {
                 let context = Context::new(arena, outbox);
-                let (board, wire) = calls::board(&context, said);
                 let worker = Worker {
+                    board: Board::new(&context, said),
                     context,
-                    board,
-                    wire,
                     orders: inbox,
-                    works: waiting,
-                    files: None,
-                    mode: Mode::Off,
-                    parting: None,
+                    guests: BTreeMap::new(),
+                    leaving: Vec::new(),
+                    tasks: JoinSet::new(),
                 };
-                runtime.block_on(Box::pin(worker.run()));
+                LocalSet::new().block_on(&runtime, Box::pin(worker.run()));
             })?;
         Ok(Self {
             orders,
-            works,
             lines,
-            pieces: None,
+            accounts: BTreeMap::new(),
             news,
         })
     }
@@ -252,40 +308,94 @@ impl Net {
         let _ = self.orders.send(order);
     }
 
-    /// Робота для синхронізації `epoch`. `false` — потік не встигає: роботи загублено, і чати
-    /// треба почати знову ([`Order::Follow`]).
-    #[must_use]
-    pub(crate) fn work(&self, epoch: u32, work: Work) -> bool {
-        self.works.try_send((epoch, Box::new(work))).is_ok()
+    /// Наказ одному акаунту.
+    pub(crate) fn at(&self, seat: Seat, act: Act) {
+        self.order(Order::At(seat, act));
     }
 
-    /// Слово про дзвінок. `false` — потік не встигає.
+    /// Профіль відкрито: його акаунти, для кожного — чи він резервний.
+    pub(crate) fn open(&mut self, accounts: Vec<(Seat, bool, Account)>) {
+        self.accounts.clear();
+        let accounts = accounts.into_iter();
+        let accounts = accounts.map(|(seat, reserve, account)| Opening {
+            seat,
+            reserve,
+            account,
+            works: self.channel(seat),
+        });
+        let accounts = accounts.collect();
+        self.order(Order::Open(accounts));
+    }
+
+    /// Нові місця тих, хто лишився на зв'язку: чий акаунт — датацентр і номер користувача.
+    pub(crate) fn reseat(&self, seats: Vec<(Seat, (Dc, i64))>) {
+        self.order(Order::Reseat(seats));
+    }
+
+    /// Увійти в акаунт на цьому місці; `why` — чому доводиться знову.
+    pub(crate) fn log_in(&mut self, seat: Seat, reserve: bool, why: Option<LoginRefusal>) {
+        let works = self.channel(seat);
+        self.order(Order::LogIn {
+            seat,
+            reserve,
+            works,
+            why,
+        });
+    }
+
+    fn channel(&mut self, seat: Seat) -> Works {
+        let (works, waiting) = mpsc::channel(WORKS);
+        let pieces = None;
+        self.accounts.insert(seat, Channels { works, pieces });
+        waiting
+    }
+
+    /// На цьому місці більше нікого.
+    pub(crate) fn leave(&mut self, seat: Seat) {
+        self.accounts.remove(&seat);
+        self.order(Order::Leave(seat));
+    }
+
+    /// Профіль закривають: чатів і файлів більше не буде ні в кого. `online` — лишитись на
+    /// зв'язку.
+    pub(crate) fn hush(&mut self, online: bool) {
+        self.accounts.clear();
+        self.order(if online { Order::Hold } else { Order::Stop });
+    }
+
+    /// Робота для синхронізації `epoch`. `false` — потік не встигає: роботи загублено, і чати
+    /// треба почати знову ([`Act::Follow`]).
     #[must_use]
-    pub(crate) fn line(&self, line: Line) -> bool {
-        self.lines.try_send(line).is_ok()
+    pub(crate) fn work(&self, seat: Seat, epoch: u32, work: Work) -> bool {
+        let account = self.accounts.get(&seat);
+        account.is_some_and(|own| own.works.try_send((epoch, Box::new(work))).is_ok())
+    }
+
+    /// Слово про дзвінок; `seat` — чий, якщо дзвонимо ми. `false` — потік не встигає.
+    #[must_use]
+    pub(crate) fn line(&self, seat: Seat, line: Line) -> bool {
+        self.lines.try_send((seat, line)).is_ok()
     }
 
     /// Починає возити файли; попереднє кидає.
-    pub(crate) fn carry(&mut self, keys: Vec<(i32, AuthKey)>) {
+    pub(crate) fn carry(&mut self, seat: Seat, keys: Vec<(i32, AuthKey)>) {
         let (pieces, inbox) = mpsc::unbounded_channel();
-        self.pieces = Some(pieces);
-        self.order(Order::Files(inbox, keys));
-    }
-
-    /// Файлів більше не возити.
-    pub(crate) fn drop_files(&mut self) {
-        self.pieces = None;
+        if let Some(account) = self.accounts.get_mut(&seat) {
+            account.pieces = Some(pieces);
+            self.at(seat, Act::Files(inbox, keys));
+        }
     }
 
     /// Шматків у черзі — не більше, ніж робіт: наступний просять, коли попередній доїхав.
-    pub(crate) fn piece(&self, piece: Piece) {
-        if let Some(pieces) = &self.pieces {
+    pub(crate) fn piece(&self, seat: Seat, piece: Piece) {
+        let account = self.accounts.get(&seat);
+        if let Some(pieces) = account.and_then(|own| own.pieces.as_ref()) {
             let _ = pieces.send(piece);
         }
     }
 
     /// Наступна новина; `None` — поки немає.
-    pub(crate) fn next(&self) -> Result<Option<News>, Closed> {
+    pub(crate) fn next(&self) -> Result<Option<(Seat, News)>, Closed> {
         self.news.next()
     }
 
@@ -320,7 +430,10 @@ impl Api {
 #[derive(Clone)]
 struct Context {
     arena: Arena,
-    news: Outbox<News>,
+    news: Outbox<(Seat, News)>,
+    /// Чиї новини. Спільне для всього, що робить один акаунт: після розблокування місце в нього
+    /// нове, а з'єднання — те саме.
+    seat: Rc<Cell<Seat>>,
     api: Option<Api>,
     times: &'static keys::Times,
     /// Вхід — на тестові сервери.
@@ -328,7 +441,7 @@ struct Context {
 }
 
 impl Context {
-    fn new(arena: Arena, news: Outbox<News>) -> Self {
+    fn new(arena: Arena, news: Outbox<(Seat, News)>) -> Self {
         #[cfg(feature = "dev")]
         let on = |name| std::env::var_os(name).is_some();
         #[cfg(feature = "dev")]
@@ -348,267 +461,203 @@ impl Context {
         Self {
             arena,
             news,
+            seat: Rc::new(Cell::new(Seat::NOBODY)),
             api,
             times: if hasty { &keys::HASTY } else { &keys::TIMES },
             test,
         }
     }
 
+    /// Те саме, але для акаунта на місці `seat`.
+    fn at(&self, seat: Seat) -> Self {
+        Self {
+            seat: Rc::new(Cell::new(seat)),
+            ..self.clone()
+        }
+    }
+
     fn tell(&self, news: News) {
-        self.news.send(news);
+        self.news.send((self.seat.get(), news));
     }
 }
 
-enum Mode {
-    Off,
-    Login {
-        inputs: mpsc::UnboundedSender<Input>,
-        flow: Pin<Box<dyn Future<Output = Online>>>,
-    },
-    Online(Box<Online>),
+/// Акаунт очима потоку: його задача живе сама.
+struct Place {
+    cues: mpsc::UnboundedSender<Cue>,
+    reserve: bool,
+    /// Чий він, якщо лишився на зв'язку після блокування.
+    who: Option<(Dc, i64)>,
 }
 
+/// Роздає накази акаунтам і веде єдиний дзвінок.
 struct Worker {
     context: Context,
     orders: mpsc::UnboundedReceiver<Order>,
-    works: Works,
     board: Board,
-    wire: Wire,
-    /// Файли: лише поки профіль відкрито.
-    files: Option<Files>,
-    mode: Mode,
-    /// Акаунт, якого тут уже немає, прощається з сервером.
-    parting: Option<Parting>,
+    guests: BTreeMap<Seat, Place>,
+    /// Кого тут уже немає, але хто ще міг не забути ключів, і коли його відпустили: блокування
+    /// мусить дочекатись і їх (`AUDIT.md` S167).
+    leaving: Vec<(oneshot::Receiver<Left>, Instant)>,
+    /// Задачі акаунтів, зокрема тих, що прощаються з сервером, хоч тут їх уже й немає.
+    tasks: JoinSet<()>,
 }
-
-type Parting = Pin<Box<dyn Future<Output = ()>>>;
 
 impl Worker {
     async fn run(mut self) {
         loop {
-            // Наказ — перший: робота, яку він перервав, або вже непотрібна, або почнеться
-            // спочатку. Сам він не чекає ні на що: блокування стоїть у тій самій черзі.
-            let mut turned = false;
-            let order = {
-                let turn = self
-                    .mode
-                    .turn(&self.context, &mut self.works, &mut self.wire);
-                let files = Files::turn(&mut self.files);
-                tokio::pin!(turn, files);
-                loop {
-                    tokio::select! {
-                        biased;
-                        order = self.orders.recv() => break Some(order),
-                        () = part(&mut self.parting) => break None,
-                        // Дзвінок запитів не обриває: кілька його слів за секунду інакше не дали б
-                        // дочекатись жодної відповіді.
-                        () = self.board.turn() => wipe_call_stack(),
-                        () = &mut turn => {
-                            turned = true;
-                            break None;
-                        }
-                        () = &mut files => break None,
-                    }
-                }
-            };
-            if turned {
-                if !matches!(self.mode, Mode::Online(_)) {
-                    self.files = None;
-                    self.cut_off();
-                }
-                self.tell_files();
+            // Наказ — перший і не чекає ні на що: блокування стоїть у тій самій черзі.
+            tokio::select! {
+                biased;
+                order = self.orders.recv() => match order {
+                    Some(order) => self.obey(order).await,
+                    None => break,
+                },
+                () = self.board.turn() => {}
+                Some(ended) = self.tasks.join_next() => check(ended),
             }
-            let Some(order) = order else {
-                continue;
-            };
-            let Some(order) = order else {
-                self.mode = Mode::Off;
-                if let Some(parting) = self.parting.take() {
-                    parting.await;
-                }
-                return;
-            };
-            self.obey(order);
-            self.tell_files();
             // Ключі й пароль проходять через кадри чужих бібліотек (`AUDIT.md` S8).
             wipe_call_stack();
         }
-    }
-
-    /// Файли йдуть тим самим ключем, що й повідомлення, і лише поки ті на зв'язку.
-    fn tell_files(&self) {
-        if let (Some(files), Mode::Online(online)) = (&self.files, &self.mode) {
-            files.home(online.home());
+        self.guests.clear();
+        while let Some(ended) = self.tasks.join_next().await {
+            check(ended);
         }
     }
 
-    /// Входу, з якого дзвонили, більше немає.
-    fn cut_off(&mut self) {
-        self.board.cut_off();
-        self.wire.forget();
-    }
-
-    fn obey(&mut self, order: Order) {
+    async fn obey(&mut self, order: Order) {
         match order {
-            Order::Open(None) => self.mode = Mode::log_in(&self.context, None),
-            Order::Open(Some(account)) => {
-                match &mut self.mode {
-                    Mode::Online(online) if online.is(&account) => online.unlock(account),
-                    mode => {
-                        *mode = Mode::Online(Box::new(Online::new(&self.context, account, None)));
+            Order::Open(accounts) => self.open(accounts),
+            Order::LogIn {
+                seat,
+                reserve,
+                works,
+                why,
+            } => {
+                let guest = |context, wire, cues| Guest::log_in(context, wire, cues, works, why);
+                self.seat(seat, reserve, guest);
+            }
+            Order::At(seat, act) => {
+                if let Some(place) = self.guests.get(&seat) {
+                    let _ = place.cues.send(Cue::Act(act));
+                }
+            }
+            Order::Leave(seat) => {
+                if let Some(place) = self.guests.remove(&seat) {
+                    let (ack, left) = oneshot::channel();
+                    let stays = false;
+                    let _ = place.cues.send(Cue::Close { stays, ack });
+                    // Довше за прощання не живе жоден.
+                    self.leaving.retain(|(_, since)| since.elapsed() < FAREWELL);
+                    self.leaving.push((left, Instant::now()));
+                }
+            }
+            Order::Reseat(seats) => {
+                for (seat, who) in seats {
+                    let old = self.guests.iter().find(|(_, own)| own.who == Some(who));
+                    let old = old.map(|(old, _)| *old);
+                    if let Some(place) = old.and_then(|old| self.guests.remove(&old)) {
+                        let _ = place.cues.send(Cue::Reseat(seat));
+                        self.guests.insert(seat, place);
                     }
                 }
-                self.board.open();
             }
-            Order::Hush(tag) => {
-                self.board.hush(tag);
-                self.wire.forget();
-            }
-            Order::Login(input) => {
-                if let Mode::Login { inputs, .. } = &self.mode {
-                    let _ = inputs.send(input);
-                }
-            }
-            // Без запису сесія однаково зникла б із наступним блокуванням, а на сервері лишилась.
-            Order::Saved(done) => {
-                if let Mode::Online(online) = &mut self.mode {
-                    online.saved(done);
-                    self.board.open();
-                }
-            }
-            Order::Follow(from) => {
-                if let Mode::Online(online) = &mut self.mode {
-                    online.follow(from);
-                }
-            }
-            Order::Files(pieces, keys) => {
-                self.files = Some(Files::new(&self.context, pieces, keys));
-            }
-            Order::LogOut => {
-                self.files = None;
-                if let Mode::Online(online) = &mut self.mode {
-                    online.log_out();
-                }
-            }
-            Order::Hold => {
-                self.files = None;
-                self.drop_works();
-                let parting = self.finish_leaving();
-                let online = match &mut self.mode {
-                    Mode::Online(online) => online.hold(),
-                    _ => false,
-                };
-                self.board.hold();
-                if !online {
-                    self.mode = Mode::Off;
-                    self.cut_off();
-                }
-                self.context.tell(News::Quiet { online, parting });
-            }
-            Order::Letters(place) => {
-                if let Mode::Online(online) = &mut self.mode {
-                    online.mind_letters(place);
-                }
-            }
-            Order::Kept => {
-                if let Mode::Online(online) = &mut self.mode {
-                    online.kept();
-                }
-            }
+            Order::Hold => self.quiet(true).await,
+            Order::Stop => self.quiet(false).await,
             Order::Farewell {
                 log_out,
                 end_others,
-            } => self.part(log_out, end_others),
-            Order::Stop => {
-                self.files = None;
-                self.drop_works();
-                let parting = self.finish_leaving();
-                self.mode = Mode::Off;
-                self.board.hold();
-                self.cut_off();
-                let online = false;
-                self.context.tell(News::Quiet { online, parting });
+            } => {
+                for place in std::mem::take(&mut self.guests).into_values() {
+                    let _ = place.cues.send(Cue::Farewell {
+                        log_out,
+                        end_others,
+                    });
+                }
+            }
+            Order::Hush(tag) => self.board.hush(tag),
+        }
+    }
+
+    fn open(&mut self, accounts: Vec<Opening>) {
+        let mut held = std::mem::take(&mut self.guests);
+        // Задача вже скінчилась: ключі прострочено.
+        held.retain(|_, place| !place.cues.is_closed());
+        for Opening {
+            seat,
+            reserve,
+            account,
+            works,
+        } in accounts
+        {
+            let who = Some((account.dc, account.user_id));
+            let old = held.iter().find(|(_, place)| place.who == who);
+            let old = old.map(|(old, _)| *old).and_then(|old| held.remove(&old));
+            if let Some(mut place) = old {
+                let _ = place.cues.send(Cue::Unlock(seat, Box::new(account), works));
+                (place.who, place.reserve) = (None, reserve);
+                self.guests.insert(seat, place);
+                continue;
+            }
+            let guest = |context, wire, cues| Guest::open(context, wire, cues, works, account);
+            self.seat(seat, reserve, guest);
+        }
+        self.board.open();
+    }
+
+    fn seat(
+        &mut self,
+        seat: Seat,
+        reserve: bool,
+        guest: impl FnOnce(Context, calls::Wire, mpsc::UnboundedReceiver<Cue>) -> Guest,
+    ) {
+        let (cues, inbox) = mpsc::unbounded_channel();
+        let context = self.context.at(seat);
+        let wire = self.board.wire(&context);
+        self.tasks.spawn_local(guest(context, wire, inbox).run());
+        let place = Place {
+            cues,
+            reserve,
+            who: None,
+        };
+        self.guests.insert(seat, place);
+    }
+
+    /// Профіль закривають. Каже [`News::Quiet`], коли кожен акаунт забув усе, що мусив: кроки їхніх
+    /// задач наказ обриває, тож чекати тут — це мить.
+    async fn quiet(&mut self, stays: bool) {
+        let guests = std::mem::take(&mut self.guests).into_iter();
+        let asked = guests.map(|(seat, place)| {
+            let (ack, left) = oneshot::channel();
+            let stays = stays && !place.reserve;
+            let _ = place.cues.send(Cue::Close { stays, ack });
+            (seat, place, left)
+        });
+        let asked = asked.collect::<Vec<_>>();
+        let mut parting = false;
+        for (left, since) in std::mem::take(&mut self.leaving) {
+            let left = left.await.unwrap_or_default();
+            parting |= left.parts && since.elapsed() < FAREWELL;
+        }
+        for (seat, mut place, left) in asked {
+            // Задачі вже немає — нема чого й забувати.
+            let Left { who, parts } = left.await.unwrap_or_default();
+            parting |= parts;
+            if who.is_some() {
+                place.who = who;
+                self.guests.insert(seat, place);
             }
         }
-    }
-
-    /// У роботах — текст повідомлень: заблоковане ядро тримати його не мусить.
-    fn drop_works(&mut self) {
-        while self.works.try_recv().is_ok() {}
-    }
-
-    /// Вихід, якого людина вже попросила, доробить тимчасовий ключ: інакше сесія лишилась би на
-    /// сервері. Так само — вхід, якого не записано.
-    fn finish_leaving(&mut self) -> bool {
-        let leaving = matches!(&self.mode,
-            Mode::Online(online) if online.is_leaving() || !online.is_saved());
-        if leaving {
-            self.part(true, false);
-        }
-        leaving
-    }
-
-    /// Серверні дії наостанок, скільки встигнемо, і кінець. Постійний ключ стирається вже тут.
-    fn part(&mut self, log_out: bool, end_others: bool) {
-        self.files = None;
-        if let Mode::Online(mut online) = std::mem::replace(&mut self.mode, Mode::Off) {
-            online.forget();
-            self.cut_off();
-            self.parting = Some(Box::pin(async move {
-                let _ = timeout(FAREWELL, online.leave(log_out, end_others)).await;
-            }));
-        }
+        self.board.hold();
+        let held = self.guests.keys().copied().collect();
+        self.context.tell(News::Quiet { held, parting });
     }
 }
 
-async fn part(parting: &mut Option<Parting>) {
-    match parting {
-        Some(running) => running.as_mut().await,
-        None => std::future::pending().await,
-    }
-    *parting = None;
-    wipe_call_stack();
-}
-
-impl Mode {
-    /// `why` — чому людину просять увійти знову.
-    fn log_in(context: &Context, why: Option<LoginRefusal>) -> Self {
-        let (inputs, inbox) = mpsc::unbounded_channel();
-        Self::Login {
-            inputs,
-            flow: Box::pin(login::run(context.clone(), inbox, why)),
-        }
-    }
-
-    /// Робить своє, доки не зміниться режим чи не станеться подія. Обірвати можна будь-де.
-    async fn turn(&mut self, context: &Context, works: &mut Works, wire: &mut Wire) {
-        match self {
-            Self::Off => std::future::pending().await,
-            Self::Login { flow, .. } => {
-                let online = flow.as_mut().await;
-                if let Some(account) = online.account() {
-                    context.tell(News::LoggedIn(account));
-                }
-                *self = Self::Online(Box::new(online));
-            }
-            Self::Online(online) => match online.turn(works, wire).await {
-                online::Turn::On => {}
-                online::Turn::Expired => {
-                    *self = Self::Off;
-                    context.tell(News::Expired);
-                }
-                online::Turn::LoggedOut(why) => {
-                    context.tell(News::Link(Link::Off));
-                    context.tell(News::LoggedOut);
-                    *self = Self::log_in(context, why);
-                }
-                online::Turn::Stayed => context.tell(News::Refused {
-                    why: LoginRefusal::Offline,
-                    wait: 0,
-                }),
-            },
-        }
-        // Ключі й пароль щойно могли пройти через кадри чужих бібліотек.
-        wipe_call_stack();
+/// Задача впала — далі працювати не можна: разом із нею зник би акаунт, і ніхто б не помітив.
+fn check(ended: Result<(), JoinError>) {
+    if let Err(error) = ended
+        && let Ok(panic) = error.try_into_panic()
+    {
+        std::panic::resume_unwind(panic);
     }
 }

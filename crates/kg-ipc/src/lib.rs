@@ -21,6 +21,7 @@ mod calls;
 mod chats;
 mod files;
 mod frame;
+mod guard;
 mod look;
 mod marks;
 mod play;
@@ -40,6 +41,10 @@ pub use files::{
     PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX,
 };
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
+pub use guard::{
+    ACCOUNTS_MAX, AccountEvent, AccountRow, Accounts, DEVICE_TEXT_MAX, DEVICES_MAX, Device,
+    DeviceRefusal, Entering, GuardAsk, GuardDone, GuardNews, GuardRefusal,
+};
 pub use look::{DESIGN_MAX, DesignState, LookAsk, LookNews, ThemeChoice};
 pub use marks::{MARKS_BYTES_MAX, MARKS_MAX, Mark, MarkKind, URL_MAX, cover, pack, unpack};
 pub use play::{
@@ -94,6 +99,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("marks.rs"));
     hash = fnv(hash, include_bytes!("talk.rs"));
     hash = fnv(hash, include_bytes!("search.rs"));
+    hash = fnv(hash, include_bytes!("guard.rs"));
     hash = fnv(hash, include_bytes!("play.rs"));
     hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));

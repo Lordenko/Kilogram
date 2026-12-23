@@ -9,6 +9,7 @@ use crate::chats::{
 };
 use crate::files::{FileAsk, FileNews};
 use crate::frame::{HEADER_LEN, MAX_BODY};
+use crate::guard::{GuardAsk, GuardNews, TWO_PASSWORDS_MAX};
 use crate::look::{LookAsk, LookNews};
 use crate::marks::{MARKS_BYTES_MAX, unpack};
 use crate::play::{PlayAsk, PlayNews};
@@ -19,7 +20,7 @@ use crate::wire::{Reader, WireError, by_code, code, put_bytes};
 pub const PASSWORD_MAX: usize = 4096;
 
 /// Найбільше тіло з паролем: на стільки ядро має заблоковану пам'ять.
-pub const SECRET_BODY_MAX: usize = PASSWORD_MAX + 4;
+pub const SECRET_BODY_MAX: usize = TWO_PASSWORDS_MAX;
 
 /// Довга нотатка перевірки: стільки, скільки влазить у значення простору імен.
 #[cfg(feature = "dev")]
@@ -260,6 +261,8 @@ pub enum ToCore<'a> {
     Call(CallAsk),
     /// Про теми, папки, закріплення, пересилання й чернетки.
     Talk(TalkAsk<'a>),
+    /// Про паролі, інші профілі й пристрої.
+    Guard(GuardAsk<'a>),
     /// Голосові й відеостікери.
     Play(PlayAsk),
     /// Вигляд.
@@ -609,6 +612,8 @@ pub enum ToUi {
         failed_before: u32,
         /// Налаштування «стерти після N» могло зникнути.
         erase_after_lost: bool,
+        /// Найменша довжина нового пароля.
+        min_chars: u32,
         /// Налаштування блокування.
         lock: LockPrefs,
         /// Попередження.
@@ -692,6 +697,8 @@ pub enum ToUi {
     Call(CallNews),
     /// Про теми, папки, закріплення, чернетки й «набирає».
     Talk(TalkNews),
+    /// Про паролі, інші профілі й пристрої.
+    Guard(GuardNews),
     /// Голосові й відеостікери.
     Play(PlayNews),
     /// Вигляд.
@@ -753,6 +760,7 @@ impl<'a> ToCore<'a> {
             Self::File(ask) => ask.kind(),
             Self::Call(ask) => ask.kind(),
             Self::Talk(ask) => ask.kind(),
+            Self::Guard(ask) => ask.kind(),
             Self::Play(ask) => ask.kind(),
             Self::Look(ask) => ask.kind(),
             #[cfg(feature = "dev")]
@@ -765,7 +773,7 @@ impl<'a> ToCore<'a> {
     pub const fn limit(kind: u16) -> Option<usize> {
         match kind {
             HELLO => Some(8),
-            CREATE => Some(SECRET_BODY_MAX),
+            CREATE => Some(4 + PASSWORD_MAX),
             UNLOCK | CLOUD_PASSWORD => Some(PASSWORD_MAX),
             PHONE | CODE => Some(LOGIN_TEXT_MAX),
             LOCK | BYE | SEEN | ACTIVE | FILMING | BLURRED | FOCUSED | START_OVER | QR | RESEND
@@ -782,6 +790,7 @@ impl<'a> ToCore<'a> {
             PUT_NOTE => Some(NOTE_MAX),
             0x40..=0x4f => CallAsk::limit(kind),
             0x50..=0x5f => TalkAsk::limit(kind),
+            0x70..=0x7e => GuardAsk::limit(kind),
             0x65..=0x6f => PlayAsk::limit(kind),
             0x80..=0x8f => LookAsk::limit(kind),
             _ => FileAsk::limit(kind),
@@ -791,7 +800,7 @@ impl<'a> ToCore<'a> {
     /// Чи є в тілі цього виду пароль: таке тіло — лише в заблоковану пам'ять.
     #[must_use]
     pub const fn is_secret(kind: u16) -> bool {
-        matches!(kind, CREATE | UNLOCK | CLOUD_PASSWORD)
+        matches!(kind, CREATE | UNLOCK | CLOUD_PASSWORD) || GuardAsk::is_secret(kind)
     }
 
     /// Розбирає тіло; текст позичає з нього, без копій.
@@ -893,6 +902,7 @@ impl<'a> ToCore<'a> {
             PUT_NOTE => Self::PutNote(r.text()?),
             0x40..=0x4f => Self::Call(CallAsk::read(kind, &mut r)?),
             0x50..=0x5f => Self::Talk(TalkAsk::read(kind, &mut r)?),
+            0x70..=0x7e => Self::Guard(GuardAsk::read(kind, &mut r)?),
             0x65..=0x6f => Self::Play(PlayAsk::read(kind, &mut r)?),
             0x80..=0x8f => Self::Look(LookAsk::read(kind, &mut r)?),
             _ => Self::File(FileAsk::read(kind, &mut r)?),
@@ -1028,6 +1038,11 @@ impl<'a> ToCore<'a> {
                 ask.write(&mut head)?;
                 ""
             }
+            Self::Guard(ask) => {
+                let (head, [first, second]) = ask.write()?;
+                let parts = [&head, first.as_bytes(), second.as_bytes()];
+                return build(ask.kind(), Self::limit(ask.kind()), &parts);
+            }
             Self::Look(ask) => {
                 ask.write(&mut head)?;
                 ""
@@ -1067,6 +1082,7 @@ impl ToUi {
             Self::File(news) => news.kind(),
             Self::Call(news) => news.kind(),
             Self::Talk(news) => news.kind(),
+            Self::Guard(news) => news.kind(),
             Self::Play(news) => news.kind(),
             Self::Look(news) => news.kind(),
             #[cfg(feature = "dev")]
@@ -1080,7 +1096,7 @@ impl ToUi {
         match kind {
             SETUP => Some(9 + 4 * SIZES_MAX),
             LOCKED => Some(6),
-            SESSION => Some(5 + LockPrefs::LEN + Status::LEN),
+            SESSION => Some(9 + LockPrefs::LEN + Status::LEN),
             PROGRESS => Some(8),
             REFUSED => Some(5),
             LOCK_SETTINGS => Some(LockPrefs::LEN),
@@ -1097,6 +1113,7 @@ impl ToUi {
             NOTE => Some(NOTE_MAX),
             0x140..=0x14f => CallNews::limit(kind),
             0x150..=0x15f => TalkNews::limit(kind),
+            0x170..=0x17e => GuardNews::limit(kind),
             0x161..=0x16f => PlayNews::limit(kind),
             0x180..=0x18f => LookNews::limit(kind),
             _ => FileNews::limit(kind),
@@ -1127,6 +1144,7 @@ impl ToUi {
             SESSION => Self::Session {
                 failed_before: r.u32()?,
                 erase_after_lost: r.bool()?,
+                min_chars: r.u32()?,
                 lock: LockPrefs::read(&mut r)?,
                 status: Status::read(&mut r)?,
             },
@@ -1173,6 +1191,7 @@ impl ToUi {
             NOTE => Self::Note(r.text()?.to_owned()),
             0x140..=0x14f => Self::Call(CallNews::read(kind, &mut r)?),
             0x150..=0x15f => Self::Talk(TalkNews::read(kind, &mut r)?),
+            0x170..=0x17e => Self::Guard(GuardNews::read(kind, &mut r)?),
             0x161..=0x16f => Self::Play(PlayNews::read(kind, &mut r)?),
             0x180..=0x18f => Self::Look(LookNews::read(kind, &mut r)?),
             _ => Self::File(FileNews::read(kind, &mut r)?),
@@ -1211,11 +1230,13 @@ impl ToUi {
             Self::Session {
                 failed_before,
                 erase_after_lost,
+                min_chars,
                 lock,
                 status,
             } => {
                 number(*failed_before);
                 body.push(u8::from(*erase_after_lost));
+                body.extend(min_chars.to_le_bytes());
                 body.extend(lock.bytes());
                 body.extend(status.bytes());
             }
@@ -1270,6 +1291,7 @@ impl ToUi {
             Self::File(news) => news.write(&mut body)?,
             Self::Call(news) => news.write(&mut body)?,
             Self::Talk(news) => news.write(&mut body)?,
+            Self::Guard(news) => news.write(&mut body)?,
             Self::Play(news) => news.write(&mut body)?,
             Self::Look(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
@@ -1307,7 +1329,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::{calls, files, look, play, talk};
+    use crate::{calls, files, guard, look, play, talk};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1408,6 +1430,7 @@ mod tests {
         all.extend(files::samples::asks().into_iter().map(ToCore::File));
         all.extend(calls::samples::asks().into_iter().map(ToCore::Call));
         all.extend(talk::samples::asks().into_iter().map(ToCore::Talk));
+        all.extend(guard::samples::asks().into_iter().map(ToCore::Guard));
         all.extend(play::samples::asks().into_iter().map(ToCore::Play));
         all.extend(look::samples::asks().into_iter().map(ToCore::Look));
         all
@@ -1438,6 +1461,7 @@ mod tests {
             ToUi::Session {
                 failed_before: 3,
                 erase_after_lost: true,
+                min_chars: 12,
                 lock: PREFS,
                 status: WARNINGS,
             },
@@ -1471,6 +1495,7 @@ mod tests {
         all.extend(files::samples::news().into_iter().map(ToUi::File));
         all.extend(calls::samples::news().into_iter().map(ToUi::Call));
         all.extend(talk::samples::news().into_iter().map(ToUi::Talk));
+        all.extend(guard::samples::news().into_iter().map(ToUi::Guard));
         all.extend(play::samples::news().into_iter().map(ToUi::Play));
         all.extend(look::samples::news().into_iter().map(ToUi::Look));
         all.extend(LINKS.map(ToUi::Link));
@@ -1547,7 +1572,17 @@ mod tests {
         for message in to_core() {
             let carries = matches!(
                 message,
-                ToCore::Create { .. } | ToCore::Unlock { .. } | ToCore::CloudPassword(_)
+                ToCore::Create { .. }
+                    | ToCore::Unlock { .. }
+                    | ToCore::CloudPassword(_)
+                    | ToCore::Guard(
+                        GuardAsk::ChangePassword { .. }
+                            | GuardAsk::AddDuress { .. }
+                            | GuardAsk::RemoveDuress { .. }
+                            | GuardAsk::CreateHidden { .. }
+                            | GuardAsk::Reserve { .. }
+                            | GuardAsk::EraseAfter { .. }
+                    )
             );
             assert_eq!(ToCore::is_secret(message.kind()), carries);
         }

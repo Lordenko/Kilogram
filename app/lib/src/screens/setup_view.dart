@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
-import '../widgets/password_field.dart';
+import '../widgets/new_password.dart';
 import '../widgets/screen_body.dart';
 
 /// Створення сховища.
@@ -29,9 +29,9 @@ class SetupView extends StatefulWidget {
 }
 
 class _SetupViewState extends State<SetupView> {
-  final PasswordController _password = PasswordController();
-  final PasswordController _repeat = PasswordController();
-  final FocusNode _repeatFocus = FocusNode();
+  late final NewPasswordController _password = NewPasswordController(
+    minChars: widget.screen.minPasswordChars,
+  );
   late int? _gib = widget.screen.suggestedGib;
   bool _sent = false;
 
@@ -39,7 +39,6 @@ class _SetupViewState extends State<SetupView> {
   void initState() {
     super.initState();
     _password.addListener(_rebuild);
-    _repeat.addListener(_rebuild);
   }
 
   @override
@@ -52,18 +51,13 @@ class _SetupViewState extends State<SetupView> {
 
   @override
   void dispose() {
-    _repeatFocus.dispose();
     _password.dispose();
-    _repeat.dispose();
     super.dispose();
   }
 
   void _rebuild() => setState(() {});
 
-  bool get _longEnough => _password.length >= widget.screen.minPasswordChars;
-
-  bool get _canSubmit =>
-      !_sent && _gib != null && _longEnough && _password.matches(_repeat);
+  bool get _canSubmit => !_sent && _gib != null && _password.isReady;
 
   void _submit() {
     final int? gib = _gib;
@@ -71,7 +65,6 @@ class _SetupViewState extends State<SetupView> {
       return;
     }
     setState(() => _sent = true);
-    _repeat.take();
     widget.onCreate(_password.take(), gib);
   }
 
@@ -97,35 +90,15 @@ class _SetupViewState extends State<SetupView> {
       );
     }
     final SetupFailure? failure = widget.failure?.reason;
-    // Поки повтор коротший, він ще не помилка, а недописаний.
-    final bool mismatch =
-        _repeat.length >= _password.length &&
-        _repeat.length > 0 &&
-        !_password.matches(_repeat);
-    // Так само й довжина: помилкою вона стає, коли людина вже пише повтор. Без цього кнопка
-    // лишалась сірою, а чому — не казало ніщо (AUDIT.md U27).
-    final bool tooShort = _repeat.length > 0 && !_longEnough;
     return ScreenBody(
       children: <Widget>[
         ScreenTitle(l10n.setupTitle),
         if (widget.screen.headerLeft) ErrorNote(l10n.setupHeaderLeft),
         Text(l10n.setupIntro, textAlign: TextAlign.center),
-        PasswordField(
+        NewPasswordFields(
           controller: _password,
           label: l10n.passwordLabel,
-          helperText: l10n.passwordMinChars(widget.screen.minPasswordChars),
-          errorText: tooShort
-              ? l10n.passwordTooFewChars(widget.screen.minPasswordChars)
-              : null,
           autofocus: true,
-          textInputAction: TextInputAction.next,
-          onSubmitted: _repeatFocus.requestFocus,
-        ),
-        PasswordField(
-          controller: _repeat,
-          focusNode: _repeatFocus,
-          label: l10n.passwordRepeatLabel,
-          errorText: mismatch ? l10n.passwordMismatch : null,
           onSubmitted: _submit,
         ),
         Text(

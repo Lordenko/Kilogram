@@ -312,7 +312,7 @@ impl World {
     }
 
     /// Службове повідомлення.
-    pub(super) fn service(letter: &Letter) -> Option<enums::Message> {
+    pub(super) fn service(&self, letter: &Letter) -> Option<enums::Message> {
         let action = letter.talk.action.as_ref()?;
         let mut raw: types::MessageService = blank(&[
             &[0; 4],
@@ -322,7 +322,7 @@ impl World {
             &action.to_bytes(),
         ])?;
         raw.out = letter.out;
-        raw.from_id = Some(peer(ME));
+        raw.from_id = Some(peer(self.me));
         if letter.talk.topic > GENERAL && letter.talk.topic != letter.id {
             let mut header: types::MessageReplyHeader = blank(&[&[0; 4]])?;
             header.forum_topic = true;
@@ -544,7 +544,7 @@ impl World {
                     // Ця подія — у спільному потоці, хай навіть чат — канал.
                     let what = What::Moved { chat, folder_id };
                     world.common.log.push(Event { date: now(), what });
-                    let update = world.last_update(ME)?;
+                    let update = world.last_update(world.me)?;
                     Some(world.updates(vec![update]).to_bytes())
                 },
             )
@@ -760,7 +760,7 @@ impl World {
                 unread_mentions_count: 0,
                 unread_reactions_count: 0,
                 unread_poll_votes_count: 0,
-                from_id: peer(ME),
+                from_id: peer(self.me),
                 notify_settings: settings()?,
                 draft: group.talk.drafts.get(&t.id).cloned(),
             };
@@ -791,7 +791,7 @@ impl World {
         for (id, random_id) in r.id.iter().zip(&r.random_id) {
             let source = self.letter(from, *id)?;
             let (text, entities) = (source.text.clone(), source.talk.entities.clone());
-            let author = if source.out { ME } else { from };
+            let author = if source.out { self.me } else { from };
             let new = match self.randoms.get(random_id) {
                 Some((_, new)) => *new,
                 None => self.add(to, text, true, None, now()),

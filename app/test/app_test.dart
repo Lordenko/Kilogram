@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/core/core_client.dart';
+import 'package:kilogram/src/design/generated.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/chat_list_view.dart';
@@ -369,7 +370,7 @@ void main() {
           locale: locale,
         );
         await _tap(tester, find.text(l10n.securityOpen(1)));
-        expect(find.byIcon(Icons.warning_amber), findsOneWidget);
+        expect(byAppIcon(AppIcon.report), findsOneWidget);
         await _emit(
           tester,
           core,
@@ -463,7 +464,7 @@ void main() {
         await openMenu(tester, l10n);
         expect(find.text(l10n.linkOnline), findsOneWidget);
         expect(find.text('Оля'), findsOneWidget);
-        await _tap(tester, find.text(l10n.accountOpen));
+        await _tap(tester, find.text(l10n.accountOpen(0)));
         expect(find.text(l10n.menuOpen), findsNothing);
         expect(find.text('Оля'), findsOneWidget);
         await _tap(tester, find.text(l10n.actionBack));
@@ -498,7 +499,7 @@ void main() {
           locale: locale,
         );
         await _emit(tester, core, const AccountChanged('Оля'));
-        await openPage(tester, l10n, l10n.accountOpen);
+        await openPage(tester, l10n, l10n.accountOpen(0));
         await _tap(tester, find.text(l10n.accountLogOut));
         expect(core.commands, isEmpty);
         await _tap(tester, find.text(l10n.accountLogOut));
@@ -526,7 +527,7 @@ void main() {
         expect(find.text(l10n.securityTitle), findsOneWidget);
         // Примітка про метод вводу — для кожного, а не попередження.
         expect(find.text(l10n.securityInputMethod), findsOneWidget);
-        expect(find.byIcon(Icons.warning_amber), findsNothing);
+        expect(byAppIcon(AppIcon.report), findsNothing);
         await _tap(tester, find.text(l10n.actionBack));
         await _tap(tester, find.byTooltip(l10n.sessionLock));
         expect(core.commands, <String>['lock']);
@@ -651,7 +652,7 @@ void main() {
         ]) {
           await _emit(tester, core, event);
         }
-        await openPage(tester, l10n, l10n.accountOpen);
+        await openPage(tester, l10n, l10n.accountOpen(0));
         await _tap(tester, find.text(l10n.accountLogOut));
         await tester.ensureVisible(
           find.text(l10n.securityOpen(SecurityWarning.values.length + 1)),

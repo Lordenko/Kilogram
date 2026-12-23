@@ -74,6 +74,26 @@ pub struct FromCore {
     pub call_direct: Option<bool>,
     /// Теми, папки, чернетки, знайдене.
     pub talk: Option<TalkInfo>,
+    /// Дію з паролем зроблено.
+    pub guard_done: Option<GuardDoneInfo>,
+    /// Дії з паролем не зроблено.
+    pub guard_refused: Option<GuardRefusedInfo>,
+    /// Резервний акаунт.
+    pub reserve: Option<ReserveInfo>,
+    /// Акаунти профілю.
+    pub accounts: Option<AccountsInfo>,
+    /// На екрані інший акаунт: усе показане про чати — вже не про нього.
+    pub switched: Option<bool>,
+    /// Що сталось з акаунтом.
+    pub account_notice: Option<AccountNoticeInfo>,
+    /// Після скількох невдалих спроб усе стирається; 0 — ніколи.
+    pub erases_after: Option<u8>,
+    /// Пристрої акаунта.
+    pub devices: Option<Vec<DeviceInfo>>,
+    /// Дія з пристроями не вдалась.
+    pub device_refused: Option<DeviceRefusedInfo>,
+    /// Чи є хмарний пароль.
+    pub two_factor: Option<TwoFactorInfo>,
     /// Рухомий стікер пішов чи не піде.
     pub sticker: Option<StickerInfo>,
     /// Голосове грає чи замовкло.
@@ -125,6 +145,8 @@ pub struct SessionInfo {
     pub failed_before: u32,
     /// Налаштування «стерти після N» могло зникнути.
     pub erase_after_lost: bool,
+    /// Найменша довжина нового пароля.
+    pub min_chars: u32,
     /// Налаштування блокування.
     pub lock: LockSettingsInfo,
     /// Попередження.
@@ -1054,6 +1076,188 @@ pub enum RefusedWhy {
     Failed,
 }
 
+/// Дію з паролем зроблено.
+#[derive(Clone, Copy)]
+pub struct GuardDoneInfo {
+    /// Яку саме.
+    pub what: GuardDoneWhat,
+    /// Старий заголовок міг лишитись на диску: він відкривається тим, чим відкривався.
+    pub old_left: bool,
+}
+
+/// Те саме, що `kg_ipc::GuardDone`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardDoneWhat {
+    /// Пароль змінено.
+    PasswordChanged,
+    /// Пароль-примус додано.
+    DuressAdded,
+    /// Паролі-примуси прибрано.
+    DuressRemoved,
+    /// Прихований профіль створено.
+    HiddenCreated,
+    /// Місце для резервного акаунта є: далі — вхід у нього.
+    ReserveReady,
+    /// Межу невдалих спроб послаблено.
+    LimitChanged,
+}
+
+/// Дії з паролем не зроблено, і нічого не змінилось.
+#[derive(Clone, Copy)]
+pub struct GuardRefusedInfo {
+    /// Чому.
+    pub why: GuardRefusedWhy,
+    /// Скільки чекати до наступної спроби, мс.
+    pub wait_ms: u32,
+}
+
+/// Те саме, що `kg_ipc::GuardRefusal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardRefusedWhy {
+    /// Поточний пароль не той.
+    WrongPassword,
+    /// Зарано.
+    TooEarly,
+    /// Новий закороткий.
+    TooShort,
+    /// Задовгий.
+    TooLong,
+    /// Недозволений символ.
+    Forbidden,
+    /// Новий уже зайнятий.
+    InUse,
+    /// Місць більше немає або цей профіль так не вміє.
+    Unavailable,
+    /// Спершу прибрати паролі-примуси.
+    DuressFirst,
+    /// На диску немає місця.
+    NoSpace,
+    /// Інше.
+    Failed,
+    /// Людина передумала.
+    Closed,
+}
+
+/// Резервний акаунт.
+#[derive(Clone)]
+pub struct ReserveInfo {
+    /// Ім'я власника; `None` — у нього ще не ввійшли або звідси його не видно.
+    pub name: Option<String>,
+}
+
+/// Акаунти профілю.
+#[derive(Clone)]
+pub struct AccountsInfo {
+    /// Номер того, що на екрані.
+    pub shown: u8,
+    /// Чи триває вхід і куди.
+    pub entering: EnteringWhere,
+    /// Більше не додати.
+    pub full: bool,
+    /// Записані, в порядку показу.
+    pub rows: Vec<AccountInfo>,
+}
+
+/// Рядок у списку акаунтів.
+#[derive(Clone)]
+pub struct AccountInfo {
+    /// Номер, яким його просять показати.
+    pub slot: u8,
+    /// Скільки чатів із непрочитаним.
+    pub unread: u32,
+    /// Новий вхід, якого ніхто не підтвердив.
+    pub alert: bool,
+    /// Ім'я власника.
+    pub name: String,
+}
+
+/// Те саме, що `kg_ipc::Entering`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnteringWhere {
+    /// Входу немає.
+    Nobody,
+    /// Ще один свій акаунт.
+    Own,
+    /// Резервний.
+    Reserve,
+}
+
+/// Подія з акаунтом.
+#[derive(Clone)]
+pub struct AccountNoticeInfo {
+    /// Що сталось.
+    pub what: AccountNoticeWhat,
+    /// Ім'я власника; може бути порожнє.
+    pub name: String,
+}
+
+/// Те саме, що `kg_ipc::AccountEvent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountNoticeWhat {
+    /// Більше акаунтів не додати.
+    Full,
+    /// Цей акаунт уже є.
+    Same,
+    /// Сеанс завершили не тут.
+    Lost,
+}
+
+/// Те саме, що `kg_ipc::Device`.
+#[derive(Clone)]
+pub struct DeviceInfo {
+    /// Номер сесії.
+    pub id: i64,
+    /// Це він і є.
+    pub current: bool,
+    /// Нещодавній вхід, якого ніхто не підтвердив.
+    pub unconfirmed: bool,
+    /// Пароля ще не ввели.
+    pub half: bool,
+    /// Назва пристрою.
+    pub name: String,
+    /// Застосунок і його версія.
+    pub app: String,
+    /// Система.
+    pub system: String,
+    /// Місто й країна за IP-адресою.
+    pub place: String,
+    /// IP-адреса.
+    pub address: String,
+    /// Коли востаннє був у мережі, Unix-час.
+    pub seen: i64,
+}
+
+/// Дія з пристроями не вдалась.
+#[derive(Clone, Copy)]
+pub struct DeviceRefusedInfo {
+    /// Чому.
+    pub why: DeviceRefusedWhy,
+    /// Скільки секунд чекати; 0 — не треба.
+    pub wait: u32,
+}
+
+/// Те саме, що `kg_ipc::DeviceRefusal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceRefusedWhy {
+    /// Немає зв'язку.
+    Offline,
+    /// Сервер просить зачекати.
+    TooMany,
+    /// Цей вхід надто свіжий.
+    TooFresh,
+    /// Інше.
+    Failed,
+}
+
+/// Хмарний пароль акаунта.
+#[derive(Clone, Copy)]
+pub struct TwoFactorInfo {
+    /// Його немає.
+    pub missing: bool,
+    /// Нагадати про це зараз.
+    pub remind: bool,
+}
+
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
 #[frb(sync)]
@@ -1630,6 +1834,117 @@ fn look(ask: kg_ipc::LookAsk<'_>) -> bool {
 
 fn call(ask: kg_ipc::CallAsk) {
     send(&kg_ipc::ToCore::Call(ask));
+}
+
+/// Змінити пароль профілю. Відповідь на це й далі до [`create_hidden`] — `guard_done` чи
+/// `guard_refused`; `false` — як у [`create`].
+#[frb(sync)]
+pub fn change_password(current: String, fresh: String) -> bool {
+    guard(kg_ipc::GuardAsk::ChangePassword {
+        current: &current,
+        new: &fresh,
+    })
+}
+
+/// Додати пароль-примус. `log_out` — ще й вийти з акаунта на сервері, `end_others` — завершити там
+/// решту сесій.
+#[frb(sync)]
+pub fn add_duress(log_out: bool, end_others: bool, current: String, fresh: String) -> bool {
+    guard(kg_ipc::GuardAsk::AddDuress {
+        log_out,
+        end_others,
+        current: &current,
+        new: &fresh,
+    })
+}
+
+/// Прибрати всі паролі-примуси.
+#[frb(sync)]
+pub fn remove_duress(current: String) -> bool {
+    guard(kg_ipc::GuardAsk::RemoveDuress { current: &current })
+}
+
+/// Створити прихований профіль.
+#[frb(sync)]
+pub fn create_hidden(current: String, fresh: String) -> bool {
+    guard(kg_ipc::GuardAsk::CreateHidden {
+        current: &current,
+        new: &fresh,
+    })
+}
+
+/// Увійти в резервний акаунт. Відповідь — `guard_done` і `switched` чи `guard_refused`.
+#[frb(sync)]
+pub fn enter_reserve(current: String) -> bool {
+    guard(kg_ipc::GuardAsk::Reserve { current: &current })
+}
+
+/// Показати інший акаунт. Відповідь — завжди `switched`.
+#[frb(sync)]
+pub fn switch_account(slot: u8) {
+    guard(kg_ipc::GuardAsk::Switch(slot));
+}
+
+/// Увійти ще в один акаунт. Відповідь — `switched` чи `account_notice`.
+#[frb(sync)]
+pub fn add_account() {
+    guard(kg_ipc::GuardAsk::AddAccount);
+}
+
+/// Відповідь на кожне `switched`: попереднього акаунта на екрані вже немає.
+#[frb(sync)]
+pub fn account_arrived() {
+    guard(kg_ipc::GuardAsk::Arrived);
+}
+
+/// Після скількох невдалих спроб стирати все; 0 — ніколи. Відповідь — `erases_after`; послабити
+/// межу можна лише з поточним паролем, і тоді відповідь — `guard_done` чи `guard_refused`.
+#[frb(sync)]
+pub fn erase_after(times: u8, current: String) -> bool {
+    guard(kg_ipc::GuardAsk::EraseAfter {
+        times,
+        current: &current,
+    })
+}
+
+/// Форму, у якій набирали пароль, закрито. Ядро замінить цей процес свіжим.
+#[frb(sync)]
+pub fn leave_password() {
+    guard(kg_ipc::GuardAsk::Left);
+}
+
+/// Показати пристрої. Відповідь на це й далі — `devices` чи `device_refused`.
+#[frb(sync)]
+pub fn show_devices() {
+    guard(kg_ipc::GuardAsk::Devices);
+}
+
+/// Завершити сесію пристрою.
+#[frb(sync)]
+pub fn end_device(id: i64) {
+    guard(kg_ipc::GuardAsk::EndDevice(id));
+}
+
+/// Завершити всі сесії, крім цієї.
+#[frb(sync)]
+pub fn end_other_devices() {
+    guard(kg_ipc::GuardAsk::EndOthers);
+}
+
+/// Новий вхід — це я.
+#[frb(sync)]
+pub fn confirm_device(id: i64) {
+    guard(kg_ipc::GuardAsk::ConfirmDevice(id));
+}
+
+/// Про хмарний пароль нагадати пізніше. Відповідь — `two_factor`.
+#[frb(sync)]
+pub fn remind_later() {
+    guard(kg_ipc::GuardAsk::RemindLater);
+}
+
+fn guard(ask: kg_ipc::GuardAsk<'_>) -> bool {
+    send(&kg_ipc::ToCore::Guard(ask))
 }
 
 /// Заблокувати зараз.

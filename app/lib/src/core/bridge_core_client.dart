@@ -223,6 +223,75 @@ class BridgeCoreClient implements CoreClient {
   void setCallDirect({required bool on}) => rust.setCallDirect(on_: on);
 
   @override
+  void changePassword({required String current, required String fresh}) =>
+      _guardSent(rust.changePassword(current: current, fresh: fresh));
+
+  @override
+  void addDuress({
+    required String current,
+    required String fresh,
+    required bool logOut,
+    required bool endOthers,
+  }) => _guardSent(
+    rust.addDuress(
+      logOut: logOut,
+      endOthers: endOthers,
+      current: current,
+      fresh: fresh,
+    ),
+  );
+
+  @override
+  void removeDuress({required String current}) =>
+      _guardSent(rust.removeDuress(current: current));
+
+  @override
+  void createHidden({required String current, required String fresh}) =>
+      _guardSent(rust.createHidden(current: current, fresh: fresh));
+
+  @override
+  void enterReserve({required String current}) =>
+      _guardSent(rust.enterReserve(current: current));
+
+  @override
+  void switchAccount(int slot) => rust.switchAccount(slot: slot);
+
+  @override
+  void addAccount() => rust.addAccount();
+
+  @override
+  void accountArrived() => rust.accountArrived();
+
+  /// Як у [_sent].
+  void _guardSent(bool sent) {
+    if (!sent) {
+      _events.add(const GuardRefused(GuardFailure.tooLong));
+    }
+  }
+
+  @override
+  void setEraseAfter(int times, {String current = ''}) =>
+      _guardSent(rust.eraseAfter(times: times, current: current));
+
+  @override
+  void leavePassword() => rust.leavePassword();
+
+  @override
+  void showDevices() => rust.showDevices();
+
+  @override
+  void endDevice(int id) => rust.endDevice(id: id);
+
+  @override
+  void endOtherDevices() => rust.endOtherDevices();
+
+  @override
+  void confirmDevice(int id) => rust.confirmDevice(id: id);
+
+  @override
+  void remindLater() => rust.remindLater();
+
+  @override
   void setTheme(ThemeChoice theme) => rust.setTheme(
     theme: switch (theme) {
       ThemeChoice.system => rust.ThemeChoice.system,
@@ -319,6 +388,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
     return SessionScreen(
       failedAttempts: info.failedBefore,
       eraseAfterLost: info.eraseAfterLost,
+      minPasswordChars: info.minChars,
       lock: _lockPrefs(info.lock),
       warnings: _warnings(info.warnings),
     );
@@ -499,6 +569,12 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   }
   if (message.notPicked case final rust.FileTroubleWhy why) {
     return FileNotPicked(_trouble(why));
+  }
+  if (_guardEvent(message) case final GuardEvent event) {
+    return event;
+  }
+  if (_accountsEvent(message) case final AccountsEvent event) {
+    return event;
   }
   if (message.progress case final rust.ProgressInfo info) {
     return SetupProgress(info.total == 0 ? 0 : info.done / info.total);
@@ -856,3 +932,106 @@ Gear _gear(rust.GearState gear) => switch (gear) {
   rust.GearState.on_ => Gear.on,
   rust.GearState.broken => Gear.broken,
 };
+
+/// Повідомлення про акаунти; `null` — це не воно.
+AccountsEvent? _accountsEvent(rust.FromCore message) {
+  if (message.accounts case final rust.AccountsInfo info) {
+    return AccountsChanged(
+      <AccountRow>[
+        for (final rust.AccountInfo row in info.rows)
+          AccountRow(
+            slot: row.slot,
+            name: row.name,
+            unread: row.unread,
+            alert: row.alert,
+          ),
+      ],
+      shown: info.shown,
+      entering: switch (info.entering) {
+        rust.EnteringWhere.nobody => Entering.nobody,
+        rust.EnteringWhere.own => Entering.own,
+        rust.EnteringWhere.reserve => Entering.reserve,
+      },
+      full: info.full,
+    );
+  }
+  if (message.switched != null) {
+    return const AccountSwitched();
+  }
+  if (message.accountNotice case final rust.AccountNoticeInfo info) {
+    return AccountNotice(switch (info.what) {
+      rust.AccountNoticeWhat.full => AccountTrouble.full,
+      rust.AccountNoticeWhat.same => AccountTrouble.same,
+      rust.AccountNoticeWhat.lost => AccountTrouble.lost,
+    }, name: info.name);
+  }
+  return null;
+}
+
+/// Повідомлення екрана безпеки; `null` — це не воно.
+GuardEvent? _guardEvent(rust.FromCore message) {
+  if (message.guardDone case final rust.GuardDoneInfo info) {
+    return GuardSucceeded(switch (info.what) {
+      rust.GuardDoneWhat.passwordChanged => GuardDeed.passwordChanged,
+      rust.GuardDoneWhat.duressAdded => GuardDeed.duressAdded,
+      rust.GuardDoneWhat.duressRemoved => GuardDeed.duressRemoved,
+      rust.GuardDoneWhat.hiddenCreated => GuardDeed.hiddenCreated,
+      rust.GuardDoneWhat.reserveReady => GuardDeed.reserveReady,
+      rust.GuardDoneWhat.limitChanged => GuardDeed.limitChanged,
+    }, oldLeft: info.oldLeft);
+  }
+  if (message.guardRefused case final rust.GuardRefusedInfo info) {
+    return GuardRefused(
+      _guardFailure(info.why),
+      wait: Duration(milliseconds: info.waitMs),
+    );
+  }
+  if (message.reserve case final rust.ReserveInfo info) {
+    return ReserveChanged(info.name);
+  }
+  if (message.erasesAfter case final int times) {
+    return EraseAfterChanged(times);
+  }
+  if (message.devices case final List<rust.DeviceInfo> devices) {
+    return DevicesChanged(devices.map(_device).toList(growable: false));
+  }
+  if (message.deviceRefused case final rust.DeviceRefusedInfo info) {
+    return DevicesRefused(switch (info.why) {
+      rust.DeviceRefusedWhy.offline => DeviceFailure.offline,
+      rust.DeviceRefusedWhy.tooMany => DeviceFailure.tooMany,
+      rust.DeviceRefusedWhy.tooFresh => DeviceFailure.tooFresh,
+      rust.DeviceRefusedWhy.failed => DeviceFailure.other,
+    }, wait: Duration(seconds: info.wait));
+  }
+  if (message.twoFactor case final rust.TwoFactorInfo info) {
+    return TwoFactorChanged(missing: info.missing, remind: info.remind);
+  }
+  return null;
+}
+
+GuardFailure _guardFailure(rust.GuardRefusedWhy why) => switch (why) {
+  rust.GuardRefusedWhy.wrongPassword => GuardFailure.wrongPassword,
+  rust.GuardRefusedWhy.tooEarly => GuardFailure.tooEarly,
+  rust.GuardRefusedWhy.tooShort => GuardFailure.tooShort,
+  rust.GuardRefusedWhy.tooLong => GuardFailure.tooLong,
+  rust.GuardRefusedWhy.forbidden => GuardFailure.forbidden,
+  rust.GuardRefusedWhy.inUse => GuardFailure.inUse,
+  rust.GuardRefusedWhy.unavailable => GuardFailure.unavailable,
+  rust.GuardRefusedWhy.duressFirst => GuardFailure.duressFirst,
+  rust.GuardRefusedWhy.noSpace => GuardFailure.noSpace,
+  rust.GuardRefusedWhy.closed => GuardFailure.closed,
+  rust.GuardRefusedWhy.failed => GuardFailure.other,
+};
+
+Device _device(rust.DeviceInfo info) => Device(
+  id: info.id,
+  current: info.current,
+  unconfirmed: info.unconfirmed,
+  half: info.half,
+  name: info.name,
+  app: info.app,
+  system: info.system,
+  place: info.place,
+  address: info.address,
+  seen: info.seen,
+);
