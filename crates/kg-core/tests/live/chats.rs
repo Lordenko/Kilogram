@@ -1,5 +1,6 @@
 //! Чати з підставним сервером: пропуски, обриви, відмови — усе, чого від справжнього не попросиш.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, channel};
 
 use super::*;
@@ -13,6 +14,8 @@ const CHATS: &str = "chats 134 ";
 pub struct Server {
     process: Child,
     lines: Receiver<String>,
+    /// Почуте, поки чекали на `done`.
+    early: VecDeque<String>,
     port: String,
 }
 
@@ -40,6 +43,7 @@ impl Server {
         let mut server = Self {
             process,
             lines,
+            early: VecDeque::new(),
             port: String::new(),
         };
         server.port = server.expect("port ");
@@ -50,8 +54,18 @@ impl Server {
         &self.port
     }
 
+    /// Команда, яку сервер уже виконав: інакше ядро могло б її випередити (`AUDIT.md` W33).
     pub fn say(&mut self, line: &str) {
         writeln!(self.process.stdin.as_mut().unwrap(), "{line}").unwrap();
+        loop {
+            let said = self.lines.recv_timeout(LIMIT);
+            let said = said.unwrap_or_else(|_| panic!("the server has not done {line:?}"));
+            assert_ne!(said, "what?", "{line:?}");
+            if said == "done" {
+                return;
+            }
+            self.early.push_back(said);
+        }
     }
 
     /// Чекає на рядок, що починається зі `start`, і повертає його решту.
@@ -60,10 +74,10 @@ impl Server {
         let mut passed = Vec::new();
         loop {
             let left = LIMIT.saturating_sub(begin.elapsed());
-            let line = self.lines.recv_timeout(left);
-            let line = line
-                .unwrap_or_else(|_| panic!("the server has not said {start:?}, but {passed:?}"));
-            assert_ne!(line, "what?");
+            let early = self.early.pop_front();
+            let Some(line) = early.or_else(|| self.lines.recv_timeout(left).ok()) else {
+                panic!("the server has not said {start:?}, but {passed:?}");
+            };
             if let Some(rest) = line.strip_prefix(start) {
                 return rest.to_owned();
             }
@@ -73,7 +87,7 @@ impl Server {
 
     /// Усе, що сервер встиг сказати.
     pub fn said(&mut self) -> Vec<String> {
-        self.lines.try_iter().collect()
+        self.early.drain(..).chain(self.lines.try_iter()).collect()
     }
 
     fn core(&self, base: &Path) -> Core {
