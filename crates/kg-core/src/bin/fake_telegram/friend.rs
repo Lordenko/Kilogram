@@ -4,10 +4,13 @@
 use grammers_crypto::dh::TELEGRAM_PRIME;
 use grammers_tl_types::{Serializable, enums, functions, types};
 use kg_crypto::{Entropy, OsEntropy};
-use kg_e2e::chat::{Chat, ChatError, Context, Effect, Media, Message};
+use kg_e2e::chat::{
+    Chat, ChatError, Context, Effect, FILE_BLOCK, FileKey, FileNote, Kind, Media, Message,
+};
 use kg_e2e::{Group, Secret};
 use kg_secmem::Arena;
 
+use crate::files::sum;
 use crate::say;
 use crate::world::now;
 
@@ -155,22 +158,41 @@ impl Friend {
     /// Пишемо ядру. Оновлення з листами, по одному на лист.
     /// `ttl` — скільки секунд жити після прочитання; 0 — без таймера.
     pub fn whisper(&mut self, text: &str, ttl: i32) -> Option<Vec<enums::Update>> {
-        let random_id = random()?;
+        self.tell_with(text, ttl, Media::None, enums::EncryptedFile::Empty)
+    }
+
+    /// Те саме з файлом, який уже на сервері.
+    pub fn hand(
+        &mut self,
+        note: FileNote,
+        ttl: i32,
+        file: enums::EncryptedFile,
+    ) -> Option<Vec<enums::Update>> {
+        self.tell_with("", ttl, Media::File(Box::new(note)), file)
+    }
+
+    fn tell_with(
+        &mut self,
+        text: &str,
+        ttl: i32,
+        media: Media,
+        file: enums::EncryptedFile,
+    ) -> Option<Vec<enums::Update>> {
         let message = Message {
-            random_id,
+            random_id: random()?,
             ttl,
             text: text.to_owned(),
-            media: Media::None,
+            media,
             reply_to: None,
         };
         let done = self.with(|chat, context| chat.send(context, message))?;
-        Some(self.carry_out(done))
+        Some(self.carry_out(done, file, None))
     }
 
-    /// Ядро написало нам.
-    pub fn heard(&mut self, packet: &[u8]) -> Option<Vec<enums::Update>> {
+    /// Ядро написало нам; `file` — шифротекст файла, який приїхав разом.
+    pub fn heard(&mut self, packet: &[u8], file: Option<Vec<u8>>) -> Option<Vec<enums::Update>> {
         let done = self.with(|chat, context| chat.receive(context, packet))?;
-        Some(self.carry_out(done))
+        Some(self.carry_out(done, enums::EncryptedFile::Empty, file))
     }
 
     fn with(
@@ -187,7 +209,12 @@ impl Friend {
         act(chat, &mut context).ok()
     }
 
-    fn carry_out(&mut self, effects: Vec<Effect>) -> Vec<enums::Update> {
+    fn carry_out(
+        &mut self,
+        effects: Vec<Effect>,
+        file: enums::EncryptedFile,
+        mut came: Option<Vec<u8>>,
+    ) -> Vec<enums::Update> {
         let Some(chat_id) = self.talk.as_ref().map(|(id, _)| *id) else {
             return Vec::new();
         };
@@ -210,7 +237,7 @@ impl Friend {
                             chat_id,
                             date,
                             bytes,
-                            file: enums::EncryptedFile::Empty,
+                            file: file.clone(),
                         }
                         .into()
                     };
@@ -219,13 +246,82 @@ impl Friend {
                     self.mail.push((qts, message.clone()));
                     updates.push(types::UpdateNewEncryptedMessage { message, qts }.into());
                 }
-                Effect::Message(message) => say(&format!("heard {}", message.text)),
+                Effect::Message(message) => {
+                    say(&format!("heard {}", message.text));
+                    if let (Media::File(note), Some(sealed)) = (message.media, came.take()) {
+                        opened(*note, sealed);
+                    }
+                }
                 // Повторювати й чекати на чергу тут нема чого: ядро й сервер — на одній петлі.
                 _ => {}
             }
         }
         updates
     }
+}
+
+/// Файл від ядра, відкритий ключем із повідомлення.
+fn opened(note: FileNote, mut bytes: Vec<u8>) {
+    let mut key = note.key;
+    let done = key.open(&mut bytes);
+    bytes.truncate(usize::try_from(note.size).unwrap_or(0));
+    let kind = match note.kind {
+        Kind::Photo => "photo",
+        Kind::Voice => "voice",
+        Kind::File => "file",
+        _ => "other",
+    };
+    let (len, sum) = (bytes.len(), sum(&bytes));
+    let (seconds, wave, name) = (note.seconds, note.wave.len(), note.name);
+    if done {
+        say(&format!(
+            "heard-file {kind} {len} {sum:016x} {seconds} {wave} {name}"
+        ));
+    } else {
+        say("heard-file broken");
+    }
+}
+
+/// Файл для ядра: `<voice:секунди|photo:сторони|film:сторони:секунди|file> <шлях>`. Що в ньому, шифротекст
+/// і відбиток ключа.
+pub fn sealed(line: &str) -> Option<(FileNote, Vec<u8>, i32)> {
+    let (what, path) = line.split_once(' ')?;
+    let mut parts = what.split(':');
+    let (kind, mime) = match parts.next()? {
+        "voice" => (Kind::Voice, "audio/ogg"),
+        "photo" => (Kind::Photo, "image/jpeg"),
+        "film" => (Kind::Video, "video/mp4"),
+        "file" => (Kind::File, "application/octet-stream"),
+        _ => return None,
+    };
+    let sides = if matches!(kind, Kind::Photo | Kind::Video) {
+        let (w, h) = parts.next()?.split_once('x')?;
+        (w.parse().ok()?, h.parse().ok()?)
+    } else {
+        (0, 0)
+    };
+    let seconds = parts.next().map_or(Some(0), |s| s.parse().ok())?;
+    let mut bytes = std::fs::read(path).ok()?;
+    let key = FileKey::new(&mut OsEntropy).ok()?;
+    let note = FileNote {
+        kind,
+        size: i64::try_from(bytes.len()).ok()?,
+        key: key.clone(),
+        name: path.rsplit('/').next()?.to_owned(),
+        mime: mime.to_owned(),
+        sides,
+        seconds,
+        wave: if kind == Kind::Voice {
+            vec![0x55; 63]
+        } else {
+            Vec::new()
+        },
+        thumb: Vec::new(),
+    };
+    bytes.resize(bytes.len().next_multiple_of(FILE_BLOCK), 0x5a);
+    let fingerprint = key.fingerprint();
+    let mut key = key;
+    key.seal(&mut bytes).then_some((note, bytes, fingerprint))
 }
 
 fn random() -> Option<i64> {
