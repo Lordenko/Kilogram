@@ -50,11 +50,12 @@ class Look {
   final Brightness brightness;
   final List<Color> _colors;
 
-  /// Після шрифту дизайну: знаки, яких у ньому бракує (₴), перська й арабська, останніми — емодзі.
+  /// Після шрифту дизайну. Емодзі — першими: в Inter серце, сонце й «увага» є, але чорні. Далі —
+  /// знаки, яких бракує Open Sans (₴), перська й арабська.
   static const List<String> fallback = <String>[
+    'KgEmoji',
     'Inter',
     'Vazirmatn',
-    'KgEmoji',
   ];
 
   Color color(ColorRole role, [Tone tone = const Tone()]) =>

@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
@@ -168,6 +169,35 @@ void main() {
       );
       expect(arabic.height, greaterThan(line));
     });
+  });
+
+  testWidgets('a heart is red, not a black sign of a text font', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      lookApp(
+        home: Center(
+          child: RepaintBoundary(
+            key: const ValueKey<String>('heart'),
+            child: Text(
+              '❤️',
+              style: Look.safe.light.text(TextRole.title, ColorRole.windowFg),
+            ),
+          ),
+        ),
+      ),
+    );
+    final RenderRepaintBoundary heart = tester.renderObject(
+      find.byKey(const ValueKey<String>('heart')),
+    );
+    final Uint8List? rgba = await tester.runAsync(() async {
+      final ByteData? pixels = await (await heart.toImage()).toByteData();
+      return pixels!.buffer.asUint8List();
+    });
+    expect(<int>[
+      for (int at = 0; at < rgba!.length; at += 4)
+        if (rgba[at] > 200 && rgba[at + 1] < 120 && rgba[at + 3] > 200) at,
+    ], isNotEmpty);
   });
 
   test('letters of an avatar', () {
