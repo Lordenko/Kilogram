@@ -261,11 +261,16 @@ fn header_sql(pinned: &str, joins: &str) -> String {
 }
 
 fn header(r: &SqlRow<'_>) -> rusqlite::Result<Header> {
+    let mut flags = r.get(3)?;
+    // Хто саме захистив чат, тут байдуже: копіювати не можна в обох випадках.
+    if flags & peer_flags::GUARDED != 0 {
+        flags |= peer_flags::PROTECTED;
+    }
     Ok(Header {
         chat: r.get(0)?,
         kind: r.get(1)?,
         title: r.get(2)?,
-        flags: r.get(3)?,
+        flags,
         top: r.get(4)?,
         read_in: r.get(5)?,
         read_out: r.get(6)?,

@@ -627,7 +627,7 @@ impl Sync {
     pub(super) fn talk_request(&self, work: &TalkWork) -> Option<Vec<u8>> {
         Some(match work {
             TalkWork::Draft(draft) => functions::messages::SaveDraft {
-                no_webpage: false,
+                no_webpage: !self.duty.previews,
                 invert_media: false,
                 reply_to: reply_to(draft.room.topic, draft.reply),
                 peer: self.input(draft.room.chat)?,

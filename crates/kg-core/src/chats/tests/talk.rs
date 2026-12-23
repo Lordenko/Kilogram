@@ -117,7 +117,7 @@ fn info(answer: &Answer) -> &ChatInfo {
 }
 
 fn work(answer: &Answer) -> &TalkWork {
-    let [Work::Talk(work)] = answer.works.as_slice() else {
+    let [Work::Talk(work)] = plain(answer)[..] else {
         panic!();
     };
     work
@@ -461,6 +461,7 @@ fn a_question_does_not_replace_a_choice() {
     let prefs = ChatPrefs {
         confirm: true,
         for_all: true,
+        previews: false,
     };
     let choice = || Talking::Prefs(Some(prefs));
     let question = || Talking::Prefs(None);
@@ -774,7 +775,7 @@ fn own_chats_are_found_at_once_and_the_rest_later() {
         number: 5,
         total: Some(1),
         peers: vec![stranger],
-        chats: vec![(PERSON, "own".into()), (far, "far".into())],
+        chats: vec![(PERSON, "own".into(), true), (far, "far".into(), false)],
         messages: vec![hit],
         ..net::Found::default()
     };

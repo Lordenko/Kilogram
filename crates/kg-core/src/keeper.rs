@@ -23,7 +23,7 @@ use crate::account;
 use crate::chats::{Answer, Ask, Book, Cargo, Stamp, Talking};
 use crate::files::{Letter, Shelf, Shelved};
 use crate::mailbox::{Inbox, Outbox, mailbox};
-use crate::net::{Account, Batch, Follow, Told};
+use crate::net::{Account, Batch, DutyWork, Follow, Told, Work};
 use crate::process::Fatal;
 use crate::secret::is_secret;
 use crate::shelf::{Fault, Shelves};
@@ -461,7 +461,7 @@ impl Worker {
                 Report::Chat {
                     to: Whom::Nobody,
                     epoch: self.epoch,
-                    answer: book.told(&chats, told).unwrap_or_default(),
+                    answer: book.told(&chats, told, now()).unwrap_or_default(),
                 }
             }
             Task::Restart => self.restart()?,
@@ -612,7 +612,10 @@ impl Worker {
         // Секретному чату «прочитано» кажуть часом, а не номером.
         let secret = |(chat, _): &mut (i64, i32)| is_secret(*chat);
         let reads: Vec<_> = snapshot.reads.extract_if(.., secret).collect();
-        let works = book.unanswered(&mut chats, &reads, now());
+        let mut works = book.unanswered(&mut chats, &reads, now());
+        // Нова синхронізація про вибір людини не знає, а до її слова переглядів посилань немає.
+        let previews = prefs::get(self.profile.as_mut()?).previews;
+        works.insert(0, Work::Duty(DutyWork::Previews(previews)));
         self.epoch = self.epoch.wrapping_add(1);
         Some(Follow {
             epoch: self.epoch,
@@ -680,6 +683,9 @@ impl Worker {
             }
             let now = prefs::get(profile);
             answer.tell.push(ToUi::Talk(TalkNews::Prefs(now)));
+            answer
+                .works
+                .push(Work::Duty(DutyWork::Previews(now.previews)));
         }
         answer
     }
@@ -897,9 +903,11 @@ mod prefs {
 
     const NAME: &[u8] = b"chats/confirm";
     /// Видаляємо одразу в усіх: лишене в іншого — це слід, про який людина не подумала (F67).
+    /// Переглядів посилань не просимо: за ними сервер ходить на сайт сам (F28).
     const DEFAULT: ChatPrefs = ChatPrefs {
         confirm: false,
         for_all: true,
+        previews: false,
     };
 
     pub(super) fn put(profile: &mut Unlocked<FileDevice>, prefs: ChatPrefs) -> Option<()> {

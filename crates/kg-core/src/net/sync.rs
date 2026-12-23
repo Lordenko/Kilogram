@@ -21,6 +21,12 @@ use kg_store::chats::{
     Change, ChannelState, Load, Outgoing, Room, Snapshot, SyncState, peer_flags, secret_id,
 };
 
+use self::duty::Duty;
+#[cfg(test)]
+pub(crate) use self::duty::Manager;
+pub(crate) use self::duty::{
+    Ad, Allowed, Ballot, Connected, Connection, DutyTold, DutyWork, Full, Postponed,
+};
 use self::search::Searching;
 pub(crate) use self::search::{Found, Search, SearchWork};
 pub(super) use self::talk::TalkAsk;
@@ -31,6 +37,7 @@ use super::marks;
 use super::parse::{self, bare};
 use super::secret::{self, SecretWork};
 
+mod duty;
 mod search;
 mod talk;
 
@@ -103,6 +110,8 @@ pub(crate) enum Work {
     Secret(SecretWork),
     /// Теми, папки, закріплене й чернетки.
     Talk(TalkWork),
+    /// Реакції, голоси, відкладене, реклама, картка чату й боти.
+    Duty(DutyWork),
 }
 
 /// Яку частину історії забрати.
@@ -171,6 +180,8 @@ pub(crate) enum Told {
     Found(Box<Found>),
     /// Прийшов список контактів.
     Contacts,
+    /// Реакції, відкладене, реклама, картка чату, боти й посилання.
+    Duty(Box<DutyTold>),
 }
 
 /// Що саме спитано. За цим розбирається відповідь.
@@ -205,10 +216,14 @@ pub(super) enum Kind {
     /// Теми, закріплене й папки, які вантажимо самі.
     Topics,
     Search,
+    /// Реакції показаного: про них нагадує таймер.
+    Refresh,
+    /// Реклама й облік її показів.
+    Ads,
     Other,
 }
 
-const KINDS: [Kind; 13] = [
+const KINDS: [Kind; 15] = [
     Kind::State,
     Kind::Difference,
     Kind::Channel,
@@ -221,6 +236,8 @@ const KINDS: [Kind; 13] = [
     Kind::SecretRest,
     Kind::Topics,
     Kind::Search,
+    Kind::Refresh,
+    Kind::Ads,
     Kind::Other,
 ];
 
@@ -244,6 +261,7 @@ impl Work {
                 _ => Kind::SecretRest,
             },
             Self::Talk(work) => work.kind(),
+            Self::Duty(work) => work.kind(),
             _ => Kind::Other,
         }
     }
@@ -257,6 +275,7 @@ impl Work {
             // Решта вже в базі, і людина свого дочекалась.
             Self::Secret(work) => !matches!(work, SecretWork::Group(_)),
             Self::Talk(work) => work.lasts(),
+            Self::Duty(work) => work.lasts(),
             _ => false,
         }
     }
@@ -323,6 +342,7 @@ pub(super) struct Sync {
     pins: BTreeSet<bool>,
     talk: Talk,
     searching: Searching,
+    duty: Duty,
     paused: Pauses,
     /// Скільки разів поспіль сервер не дав різниці каналу, що чекає першим.
     stumbles: u8,
@@ -370,6 +390,7 @@ impl Sync {
             pins: BTreeSet::new(),
             talk: Talk::new(),
             searching: Searching::default(),
+            duty: Duty::default(),
             paused: Pauses::new(),
             stumbles: 0,
             written: known,
@@ -537,6 +558,11 @@ impl Sync {
                     return;
                 }
             }
+            Work::Duty(new) => {
+                if self.add_duty(new) {
+                    return;
+                }
+            }
             Work::Edit { .. } | Work::Delete { .. } | Work::Opened(_) => {}
         }
         let others = |q: &&Queued| !matches!(q.work, Work::Send(_) | Work::Secret(_));
@@ -555,9 +581,9 @@ impl Sync {
     /// Зв'язку немає: чого не можна відкласти, те не вдалось. Черга й «прочитано» чекають, а
     /// сторінку людина побачить, щойно зв'язок з'явиться.
     pub(super) fn offline(&mut self) {
-        let (kept, dropped) = std::mem::take(&mut self.works)
-            .into_iter()
-            .partition(|q| q.work.lasts() || matches!(q.work, Work::Page(_)));
+        let (kept, dropped) = std::mem::take(&mut self.works).into_iter().partition(|q| {
+            q.work.lasts() || matches!(q.work, Work::Page(_)) || self.duty.awaits(&q.work)
+        });
         self.works = kept;
         for q in dropped {
             self.refuse(&q.work, ChatRefusal::Offline, 0);
@@ -600,7 +626,8 @@ impl Sync {
         // Скриньці вже час, але її запит на паузі: без цього ми крутились би вхолосту.
         let waits = boxes <= Instant::now() && !self.paused.is_empty();
         let boxes = (!waits && !self.fresh).then_some(boxes);
-        let nearest = after.chain(paused).chain(boxes).min();
+        let nearest = after.chain(paused).chain(boxes);
+        let nearest = nearest.chain(self.duty_deadline()).min();
         nearest.unwrap_or_else(|| later(TROUBLE))
     }
 
@@ -619,6 +646,7 @@ impl Sync {
     pub(super) fn next(&mut self) -> Option<(Ask, Vec<u8>)> {
         let now = Instant::now();
         self.paused.retain(|_, until| *until > now);
+        self.duty_due(now);
         for queued in &mut self.works {
             queued.after = queued.after.filter(|at| *at > now);
         }
@@ -828,7 +856,7 @@ impl Sync {
             }
             .to_bytes(),
             Work::Send(out) => functions::messages::SendMessage {
-                no_webpage: false,
+                no_webpage: !self.duty.previews,
                 silent: false,
                 background: false,
                 clear_draft: true,
@@ -858,7 +886,7 @@ impl Sync {
                 text,
                 marks,
             } => functions::messages::EditMessage {
-                no_webpage: false,
+                no_webpage: !self.duty.previews,
                 invert_media: false,
                 peer: self.input(*chat)?,
                 id: *id,
@@ -919,6 +947,7 @@ impl Sync {
             }
             Work::Secret(work) => return work.request(|chat| self.hashes.get(&chat).copied()),
             Work::Talk(work) => return self.talk_request(work),
+            Work::Duty(work) => return self.duty_request(work),
             Work::Typing(room) => functions::messages::SetTyping {
                 peer: self.input(room.chat)?,
                 top_msg_id: (room.topic != 0).then_some(room.topic),
@@ -1294,7 +1323,7 @@ impl Sync {
                     self.peeks
                         .extend(chat.filter(|chat| !self.hidden.contains(chat)));
                 }
-                other if self.overhear(other) => {}
+                other if self.overhear(other) || self.overhear_duty(other) => {}
                 other => {
                     self.changes
                         .extend(parse::edited_topic(other).map(Change::TopicStale));
@@ -1385,6 +1414,7 @@ impl Sync {
                 }
                 return;
             }
+            (Work::Duty(work), Ok(body)) => return self.duty_done(work, &body),
             (_, Ok(_)) => return self.done(&queued.work),
             (_, Err(e)) => Some(e),
         };
@@ -1435,6 +1465,7 @@ impl Sync {
                     self.changes.extend(work.refused(&error));
                     self.refuse(&queued.work, refusal(&error), 0);
                 }
+                Work::Duty(work) if self.duty_refused(work, &error) => {}
                 _ => self.fail(&queued.work, refusal(&error)),
             },
         }
@@ -1494,6 +1525,13 @@ impl Sync {
             Work::Talk(work) => {
                 self.talk_refused(work);
                 match work.blames() {
+                    Some(chat) => (chat, 0),
+                    None => return,
+                }
+            }
+            Work::Duty(work) => {
+                self.duty_failed(work);
+                match work.blamed() {
                     Some(chat) => (chat, 0),
                     None => return,
                 }

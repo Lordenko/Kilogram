@@ -2,6 +2,7 @@ use grammers_tl_types::Identifiable;
 
 use super::*;
 
+mod duty;
 mod secret;
 mod talk;
 

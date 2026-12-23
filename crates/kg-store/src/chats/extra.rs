@@ -103,6 +103,8 @@ pub struct Extra {
     pub rank: String,
     /// Реакції, від найчастішої.
     pub reactions: Vec<Reaction>,
+    /// Котрі з реакцій наші, сервер не сказав.
+    pub min: bool,
     /// Опитування.
     pub poll: Option<Poll>,
 }
@@ -217,6 +219,62 @@ impl Chats<'_> {
         Ok(message)
     }
 
+    /// Повідомлення, як його прислав сервер, і версія схеми, у якій воно записане. У секретних
+    /// чатів такого немає.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn raw(&self, chat: i64, id: i64) -> Result<Option<(i32, Vec<u8>)>, StoreError> {
+        let sql = "SELECT layer, tl FROM tg_message
+                   WHERE space = ?1 AND chat = ?2 AND id = ?3 AND cell IS NULL";
+        let mut s = self.conn.prepare(sql)?;
+        let row = s.query_row([self.space, chat, id], |r| Ok((r.get(0)?, r.get(1)?)));
+        Ok(row.optional()?)
+    }
+
+    /// Людина, група чи канал, як їх прислав сервер.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn raw_peer(&self, id: i64) -> Result<Option<(i32, Vec<u8>)>, StoreError> {
+        let sql = "SELECT layer, tl FROM tg_peer WHERE space = ?1 AND id = ?2";
+        let mut s = self.conn.prepare(sql)?;
+        let row = s.query_row([self.space, id], |r| Ok((r.get(0)?, r.get(1)?)));
+        Ok(row.optional()?)
+    }
+
+    /// Ми самі, як нас прислав сервер: `kind` — вид чату з собою.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn raw_own(&self, kind: u8) -> Result<Option<(i32, Vec<u8>)>, StoreError> {
+        let sql = "SELECT layer, tl FROM tg_peer WHERE space = ?1 AND kind = ?2 LIMIT 1";
+        let mut s = self.conn.prepare(sql)?;
+        let row = s.query_row(params![self.space, kind], |r| Ok((r.get(0)?, r.get(1)?)));
+        Ok(row.optional()?)
+    }
+
+    /// Чужі повідомлення з реакціями між двома номерами, від найновішого: про них перепитують.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn reacted(
+        &self,
+        chat: i64,
+        (first, last): (i64, i64),
+        limit: u32,
+    ) -> Result<Vec<i32>, StoreError> {
+        let mut s = self.conn.prepare(
+            "SELECT DISTINCT r.id FROM tg_reaction r
+             JOIN tg_message m ON m.space = r.space AND m.chat = r.chat AND m.id = r.id
+             WHERE r.space = ?1 AND r.chat = ?2 AND r.id BETWEEN ?3 AND ?4 AND NOT m.out
+             ORDER BY r.id DESC LIMIT ?5",
+        )?;
+        let place = params![self.space, chat, first, last, limit];
+        let ids = s.query_map(place, |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    }
+
     fn reactions(&self, chat: i64, id: i64) -> Result<Vec<Reaction>, StoreError> {
         let mut s = self.conn.prepare(
             "SELECT emoji, custom, count, mine FROM tg_reaction
@@ -276,6 +334,11 @@ impl Writer<'_> {
     pub(super) fn extra(&mut self, m: &Message) -> Result<(), StoreError> {
         let (chat, id) = (m.chat, m.id);
         let poll = m.extra.poll.as_ref();
+        // Опитування було інше: прибрати його вміє лише видалення рядка.
+        let sql = "DELETE FROM tg_extra
+                   WHERE space = ?1 AND chat = ?2 AND id = ?3 AND poll IS NOT ?4";
+        let mut s = self.tx.prepare(sql)?;
+        s.execute(params![self.space, chat, id, poll.map(|p| p.id)])?;
         if let Some(poll) = poll {
             self.poll(poll)?;
         }
@@ -295,36 +358,17 @@ impl Writer<'_> {
                 poll.map(|p| p.id)
             ])?;
         }
-        self.set_reactions(chat, id, &m.extra.reactions)
+        self.set_reactions(chat, id, m.extra.min, &m.extra.reactions)
     }
 
-    fn set_reactions(&self, chat: i64, id: i32, all: &[Reaction]) -> Result<(), StoreError> {
-        let sql = "DELETE FROM tg_reaction WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let mut s = self.tx.prepare(sql)?;
-        s.execute(params![self.space, chat, id])?;
-        let sql = "INSERT INTO tg_reaction VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
-        let mut s = self.tx.prepare(sql)?;
-        for (place, one) in (0_u32..).zip(all) {
-            let (emoji, custom) = one.mark.parts();
-            let (count, mine) = (one.count, one.mine);
-            s.execute(params![
-                self.space, chat, id, place, emoji, custom, count, mine
-            ])?;
-        }
-        Ok(())
-    }
-
-    /// Нові реакції. `min` — котрі з них наші, сервер не сказав: лишаються ті, що були.
-    pub(super) fn reacted(
-        &mut self,
+    /// `min` — котрі з них наші, сервер не сказав: лишаються ті, що були.
+    fn set_reactions(
+        &self,
         chat: i64,
         id: i32,
         min: bool,
         all: &[Reaction],
     ) -> Result<(), StoreError> {
-        if !self.has(chat, id)? {
-            return Ok(());
-        }
         let mut all = all.to_vec();
         if min {
             let mut s = self.tx.prepare(
@@ -338,7 +382,33 @@ impl Writer<'_> {
                 one.mine = mine.flatten();
             }
         }
-        self.set_reactions(chat, id, &all)?;
+        let sql = "DELETE FROM tg_reaction WHERE space = ?1 AND chat = ?2 AND id = ?3";
+        let mut s = self.tx.prepare(sql)?;
+        s.execute(params![self.space, chat, id])?;
+        let sql = "INSERT INTO tg_reaction VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+        let mut s = self.tx.prepare(sql)?;
+        for (place, one) in (0_u32..).zip(&all) {
+            let (emoji, custom) = one.mark.parts();
+            let (count, mine) = (one.count, one.mine);
+            s.execute(params![
+                self.space, chat, id, place, emoji, custom, count, mine
+            ])?;
+        }
+        Ok(())
+    }
+
+    /// Нові реакції без самого повідомлення.
+    pub(super) fn reacted(
+        &mut self,
+        chat: i64,
+        id: i32,
+        min: bool,
+        all: &[Reaction],
+    ) -> Result<(), StoreError> {
+        if !self.has(chat, id)? {
+            return Ok(());
+        }
+        self.set_reactions(chat, id, min, all)?;
         self.touch(chat, id);
         Ok(())
     }

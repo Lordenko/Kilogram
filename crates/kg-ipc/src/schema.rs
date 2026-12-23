@@ -7,6 +7,7 @@ use crate::calls::{CallAsk, CallNews};
 use crate::chats::{
     self, ChatInfo, ChatList, ChatRefusal, ChatView, History, MESSAGE_MAX, Message,
 };
+use crate::duty::{DutyAsk, DutyNews};
 use crate::files::{FileAsk, FileNews};
 use crate::frame::{HEADER_LEN, MAX_BODY};
 use crate::marks::{MARKS_BYTES_MAX, unpack};
@@ -258,6 +259,8 @@ pub enum ToCore<'a> {
     Call(CallAsk),
     /// Про теми, папки, закріплення, пересилання й чернетки.
     Talk(TalkAsk<'a>),
+    /// Про реакції, опитування, відкладене, рекламу, картку чату й посилання.
+    Duty(DutyAsk<'a>),
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
@@ -686,6 +689,8 @@ pub enum ToUi {
     Call(CallNews),
     /// Про теми, папки, закріплення, чернетки й «набирає».
     Talk(TalkNews),
+    /// Про реакції, опитування, відкладене, рекламу, картку чату й посилання.
+    Duty(DutyNews),
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
     Note(String),
@@ -743,6 +748,7 @@ impl<'a> ToCore<'a> {
             Self::File(ask) => ask.kind(),
             Self::Call(ask) => ask.kind(),
             Self::Talk(ask) => ask.kind(),
+            Self::Duty(ask) => ask.kind(),
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
         }
@@ -769,7 +775,8 @@ impl<'a> ToCore<'a> {
             #[cfg(feature = "dev")]
             PUT_NOTE => Some(NOTE_MAX),
             0x40..=0x4f => CallAsk::limit(kind),
-            0x50..=0x5f => TalkAsk::limit(kind),
+            0x50..=0x59 => TalkAsk::limit(kind),
+            0x5a..=0x5f => DutyAsk::limit(kind),
             _ => FileAsk::limit(kind),
         }
     }
@@ -878,7 +885,8 @@ impl<'a> ToCore<'a> {
             #[cfg(feature = "dev")]
             PUT_NOTE => Self::PutNote(r.text()?),
             0x40..=0x4f => Self::Call(CallAsk::read(kind, &mut r)?),
-            0x50..=0x5f => Self::Talk(TalkAsk::read(kind, &mut r)?),
+            0x50..=0x59 => Self::Talk(TalkAsk::read(kind, &mut r)?),
+            0x5a..=0x5f => Self::Duty(DutyAsk::read(kind, &mut r)?),
             _ => Self::File(FileAsk::read(kind, &mut r)?),
         };
         r.end()?;
@@ -1008,6 +1016,10 @@ impl<'a> ToCore<'a> {
                 ask.write(&mut head)?;
                 ""
             }
+            Self::Duty(ask) => {
+                ask.write(&mut head)?;
+                ""
+            }
             #[cfg(feature = "dev")]
             Self::PutNote(text) => text,
         };
@@ -1043,6 +1055,7 @@ impl ToUi {
             Self::File(news) => news.kind(),
             Self::Call(news) => news.kind(),
             Self::Talk(news) => news.kind(),
+            Self::Duty(news) => news.kind(),
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
         }
@@ -1070,7 +1083,8 @@ impl ToUi {
             #[cfg(feature = "dev")]
             NOTE => Some(NOTE_MAX),
             0x140..=0x14f => CallNews::limit(kind),
-            0x150..=0x15f => TalkNews::limit(kind),
+            0x150..=0x158 => TalkNews::limit(kind),
+            0x159..=0x15f => DutyNews::limit(kind),
             _ => FileNews::limit(kind),
         }
     }
@@ -1144,7 +1158,8 @@ impl ToUi {
             #[cfg(feature = "dev")]
             NOTE => Self::Note(r.text()?.to_owned()),
             0x140..=0x14f => Self::Call(CallNews::read(kind, &mut r)?),
-            0x150..=0x15f => Self::Talk(TalkNews::read(kind, &mut r)?),
+            0x150..=0x158 => Self::Talk(TalkNews::read(kind, &mut r)?),
+            0x159..=0x15f => Self::Duty(DutyNews::read(kind, &mut r)?),
             _ => Self::File(FileNews::read(kind, &mut r)?),
         };
         r.end()?;
@@ -1240,6 +1255,7 @@ impl ToUi {
             Self::File(news) => news.write(&mut body)?,
             Self::Call(news) => news.write(&mut body)?,
             Self::Talk(news) => news.write(&mut body)?,
+            Self::Duty(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
         }
@@ -1275,7 +1291,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::{calls, files, talk};
+    use crate::{calls, duty, files, talk};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1376,6 +1392,7 @@ mod tests {
         all.extend(files::samples::asks().into_iter().map(ToCore::File));
         all.extend(calls::samples::asks().into_iter().map(ToCore::Call));
         all.extend(talk::samples::asks().into_iter().map(ToCore::Talk));
+        all.extend(duty::samples::asks().into_iter().map(ToCore::Duty));
         all
     }
 
@@ -1437,6 +1454,7 @@ mod tests {
         all.extend(files::samples::news().into_iter().map(ToUi::File));
         all.extend(calls::samples::news().into_iter().map(ToUi::Call));
         all.extend(talk::samples::news().into_iter().map(ToUi::Talk));
+        all.extend(duty::samples::news().into_iter().map(ToUi::Duty));
         all.extend(LINKS.map(ToUi::Link));
         all.extend(LOGIN_REFUSALS.map(|why| ToUi::LoginRefused { why, wait: 7 }));
         all.extend(CODE_VIAS.map(|via| {

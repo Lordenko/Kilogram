@@ -1,4 +1,5 @@
-//! Вибір файла через портал робочого столу (`org.freedesktop.portal.FileChooser`).
+//! Вибір файла через портал робочого столу (`org.freedesktop.portal.FileChooser`) і адреса сайту
+//! для браузера (`org.freedesktop.portal.OpenURI`).
 //!
 //! Діалог просить ядро, а не UI: UI-процес у пісочниці й недовірений (інваріант 17), і
 //! зламаний UI назвав би шляхом будь-який файл. Тут шлях називає лише портал, тобто людина.
@@ -9,6 +10,8 @@
 //! - Адресно писати нам може будь-хто на шині: чуже ігнорується, а [`FileDialog::poll`]
 //!   обробляє не більше [`MAX_PER_POLL`] повідомлень за раз (`AUDIT.md` P8).
 //! - Запропоноване ім'я файла вигадала чужа людина — [`safe_file_name`].
+//! - Адресу теж вигадала чужа людина: портал запустив би за нею будь-яку програму, тож далі `http`
+//!   й `https` не йде нічого.
 
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
@@ -31,6 +34,7 @@ use crate::logind::MAX_PER_POLL;
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
+const OPEN_URI: &str = "org.freedesktop.portal.OpenURI";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const BUS_PATH: &str = "/org/freedesktop/DBus";
 
@@ -52,6 +56,8 @@ pub enum FileRequest<'a> {
     /// Місце, куди записати; `name` — запропоноване ім'я файла, його чистить
     /// [`safe_file_name`].
     Save { title: &'a str, name: &'a str },
+    /// Сайт, який треба відкрити в браузері.
+    Link { url: &'a str },
 }
 
 /// Чим скінчився діалог.
@@ -61,6 +67,8 @@ pub enum FileChoice {
     Chosen(PathBuf),
     /// Діалог закрито без вибору.
     Cancelled,
+    /// Сайт відкрито.
+    Opened,
 }
 
 /// Без шляху: він описав би користувача в журналі (інваріант 8).
@@ -69,6 +77,7 @@ impl fmt::Debug for FileChoice {
         f.write_str(match self {
             Self::Chosen(_) => "Chosen(..)",
             Self::Cancelled => "Cancelled",
+            Self::Opened => "Opened",
         })
     }
 }
@@ -87,6 +96,8 @@ pub enum PortalError {
     Bus(BusError),
     /// Відповідь порталу — не один локальний файл.
     BadAnswer,
+    /// Адреса — не сайт.
+    BadAddress,
 }
 
 impl fmt::Display for PortalError {
@@ -97,6 +108,7 @@ impl fmt::Display for PortalError {
             Self::NotOurs => f.write_str("session bus socket belongs to another user"),
             Self::Bus(e) => e.fmt(f),
             Self::BadAnswer => f.write_str("unexpected answer from the desktop portal"),
+            Self::BadAddress => f.write_str("not an address of a site"),
         }
     }
 }
@@ -124,6 +136,8 @@ pub struct FileDialog {
     handle: String,
     /// Діалогу вже немає: відповідь прийшла чи портал зник.
     over: bool,
+    /// Просили не файл, а відкрити сайт.
+    link: bool,
 }
 
 /// Без буферів з'єднання: у них — шлях із відповіді порталу.
@@ -145,6 +159,10 @@ impl FileDialog {
 
     /// Те саме на шині за шляхом сокета: для тестів із приватним `dbus-daemon`.
     pub fn open_at(bus: &Path, request: &FileRequest<'_>) -> Result<Self, PortalError> {
+        let link = matches!(request, FileRequest::Link { .. });
+        if matches!(request, FileRequest::Link { url } if !is_site(url)) {
+            return Err(PortalError::BadAddress);
+        }
         let mut conn = Connection::connect(bus, TIMEOUT).map_err(|e| match e {
             BusError::Os(c)
                 if c == Errno::NOENT.raw_os_error() || c == Errno::CONNREFUSED.raw_os_error() =>
@@ -188,11 +206,12 @@ impl FileDialog {
             owner,
             handle,
             over: false,
+            link,
         };
-        let (member, body) = chooser_call(request, &token);
+        let (interface, member, body) = portal_call(request, &token);
         // Кличемо того самого власника, від якого чекаємо відповідь, а не ім'я.
         let reply = dialog.conn.call(
-            Message::method_call(&dialog.owner, PORTAL_PATH, FILE_CHOOSER, member, body),
+            Message::method_call(&dialog.owner, PORTAL_PATH, interface, member, body),
             &dialog.owner,
             TIMEOUT,
         )?;
@@ -217,7 +236,7 @@ impl FileDialog {
             if self.over {
                 continue;
             }
-            if let Some(answer) = judge(&r.message, &self.owner, &self.handle) {
+            if let Some(answer) = judge(&r.message, &self.owner, &self.handle, self.link) {
                 self.over = true;
                 return answer.map(Some);
             }
@@ -252,7 +271,12 @@ impl Drop for FileDialog {
 }
 
 /// Що означає повідомлення для діалогу `handle` порталу `owner`; `None` — не про нас.
-fn judge(m: &Message, owner: &str, handle: &str) -> Option<Result<FileChoice, PortalError>> {
+fn judge(
+    m: &Message,
+    owner: &str,
+    handle: &str,
+    link: bool,
+) -> Option<Result<FileChoice, PortalError>> {
     if m.kind != Kind::Signal {
         return None;
     }
@@ -277,7 +301,30 @@ fn judge(m: &Message, owner: &str, handle: &str) -> Option<Result<FileChoice, Po
     {
         return None;
     }
-    Some(answer(&m.body))
+    Some(if link {
+        opened(&m.body)
+    } else {
+        answer(&m.body)
+    })
+}
+
+/// Те саме для сайту: результатів портал не має, лише код.
+fn opened(body: &[Value]) -> Result<FileChoice, PortalError> {
+    match body {
+        [Value::U32(0), Value::Array(..)] => Ok(FileChoice::Opened),
+        [Value::U32(1), Value::Array(..)] => Ok(FileChoice::Cancelled),
+        _ => Err(PortalError::BadAnswer),
+    }
+}
+
+/// Адреса сайту, а не команда якійсь іншій програмі.
+fn is_site(url: &str) -> bool {
+    let known = |scheme: &str| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    };
+    (known("https://") || known("http://"))
+        && !url.contains(|c: char| c.is_control() || c.is_whitespace())
 }
 
 /// Тіло `Response`: код і словник результатів. Відкрите заради фазингу (ціль `portal_answer`).
@@ -391,22 +438,22 @@ const fn is_direction_mark(c: char) -> bool {
     )
 }
 
-/// Метод `FileChooser` і його аргументи: вікно-власник, заголовок, параметри. Вікна не
+/// Інтерфейс, метод і його аргументи: вікно-власник, заголовок чи адреса, параметри. Вікна не
 /// називаємо: воно належить UI-процесу, і ядро не має чим його описати.
-fn chooser_call(request: &FileRequest<'_>, token: &str) -> (&'static str, Vec<Value>) {
-    let mut options = vec![
-        option("handle_token", Value::Str(token.into())),
-        option("modal", Value::Bool(true)),
-    ];
-    let (member, title) = match *request {
+fn portal_call(request: &FileRequest<'_>, token: &str) -> (&'static str, &'static str, Vec<Value>) {
+    let mut options = vec![option("handle_token", Value::Str(token.into()))];
+    let (interface, member, title) = match *request {
         FileRequest::Open { title } => {
+            options.push(option("modal", Value::Bool(true)));
             options.push(option("multiple", Value::Bool(false)));
-            ("OpenFile", title)
+            (FILE_CHOOSER, "OpenFile", title)
         }
         FileRequest::Save { title, name } => {
+            options.push(option("modal", Value::Bool(true)));
             options.push(option("current_name", Value::Str(safe_file_name(name))));
-            ("SaveFile", title)
+            (FILE_CHOOSER, "SaveFile", title)
         }
+        FileRequest::Link { url } => (OPEN_URI, "OpenURI", url),
     };
     let entry = Type::DictEntry(Box::new(Type::Basic(b's')), Box::new(Type::Variant));
     let body = vec![
@@ -414,7 +461,7 @@ fn chooser_call(request: &FileRequest<'_>, token: &str) -> (&'static str, Vec<Va
         Value::Str(title.into()),
         Value::Array(entry, options),
     ];
-    (member, body)
+    (interface, member, body)
 }
 
 fn option(key: &str, value: Value) -> Value {
@@ -605,7 +652,7 @@ mod tests {
     fn only_the_portal_answers_and_only_for_our_request() {
         let body = || chosen(&["file:///a"]);
         assert_eq!(
-            judge(&response(OWNER, HANDLE, body()), OWNER, HANDLE),
+            judge(&response(OWNER, HANDLE, body()), OWNER, HANDLE, false),
             Some(Ok(FileChoice::Chosen("/a".into())))
         );
         for m in [
@@ -618,11 +665,39 @@ mod tests {
             ),
             Message::signal(HANDLE, REQUEST, "Response", body()),
         ] {
-            assert_eq!(judge(&m, OWNER, HANDLE), None);
+            assert_eq!(judge(&m, OWNER, HANDLE, false), None);
         }
         let mut call = response(OWNER, HANDLE, body());
         call.kind = Kind::MethodCall;
-        assert_eq!(judge(&call, OWNER, HANDLE), None);
+        assert_eq!(judge(&call, OWNER, HANDLE, false), None);
+    }
+
+    #[test]
+    fn only_sites_are_opened() {
+        for url in ["https://example.org/a?b#c", "HTTP://example.org"] {
+            assert!(is_site(url), "{url}");
+        }
+        for url in [
+            "",
+            "file:///etc/passwd",
+            "mailto:a@example.org",
+            "steam://run/1",
+            "https:/example.org",
+            "https://example.org/a b",
+            "https://example.org/\n",
+            " https://example.org",
+        ] {
+            assert!(!is_site(url), "{url:?}");
+            let request = FileRequest::Link { url };
+            let opened = FileDialog::open_at(Path::new("/nowhere"), &request);
+            assert_eq!(opened.err(), Some(PortalError::BadAddress));
+        }
+        let answered = |code, results| opened(&[Value::U32(code), results]);
+        let none = || strings(&[]);
+        assert_eq!(answered(0, none()), Ok(FileChoice::Opened));
+        assert_eq!(answered(1, none()), Ok(FileChoice::Cancelled));
+        assert_eq!(answered(2, none()), Err(PortalError::BadAnswer));
+        assert_eq!(opened(&[Value::U32(0)]), Err(PortalError::BadAnswer));
     }
 
     #[test]
@@ -635,7 +710,7 @@ mod tests {
             ];
             let mut m = Message::signal(BUS_PATH, BUS_NAME, "NameOwnerChanged", body);
             m.fields.push((field::SENDER, Value::Str(sender.into())));
-            judge(&m, OWNER, HANDLE)
+            judge(&m, OWNER, HANDLE, false)
         };
         let gone = Some(Err(PortalError::OwnerChanged));
         assert_eq!(changed(BUS_NAME, PORTAL, ""), gone);

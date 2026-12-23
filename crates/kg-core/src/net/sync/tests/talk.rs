@@ -536,7 +536,10 @@ fn a_search_everywhere_asks_for_messages_names_and_contacts() {
     answer(&mut sync, talk(TalkAsk::Names(5)), names.to_bytes());
     let named = found(&mut sync);
     assert!(!named.loading && named.total.is_none());
-    let chats = vec![(PERSON, String::new()), (far, "elsewhere".into())];
+    let chats = vec![
+        (PERSON, String::new(), true),
+        (far, "elsewhere".into(), false),
+    ];
     assert_eq!(named.chats, chats);
     // У базу зі знайденого не йде нічого, а з контактів — вони самі.
     assert!(changes(&mut sync).is_empty());

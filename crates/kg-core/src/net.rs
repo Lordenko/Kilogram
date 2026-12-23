@@ -16,6 +16,8 @@
 //! - `remote` — файл на сервері.
 
 mod calls;
+mod extra;
+mod facts;
 mod files;
 mod keys;
 mod letters;
@@ -46,16 +48,20 @@ use tokio::time::timeout;
 
 pub(crate) use self::calls::Line;
 use self::calls::{Board, Wire};
+pub(crate) use self::facts::{acquaint, facts, poll_of};
 use self::files::Files;
 pub(crate) use self::files::{Passed, Piece, Spot, Uploaded};
 pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
 use self::online::{Online, Works};
-pub(crate) use self::parse::{bare, channel_number, cut, line};
+pub(crate) use self::parse::{bare, channel_number, cut, line, one_line};
 pub(crate) use self::remote::Remote;
 pub(crate) use self::secret::{Parcel, SecretWork};
+#[cfg(test)]
+pub(crate) use self::sync::Manager;
 pub(crate) use self::sync::{
-    Batch, Found, Notice, Page, Search, SearchWork, Side, TalkWork, Told, TopicEdit, Work,
+    Ad, Allowed, Ballot, Batch, Connected, Connection, DutyTold, DutyWork, Found, Full, Notice,
+    Page, Postponed, Search, SearchWork, Side, TalkWork, Told, TopicEdit, Work,
 };
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
 

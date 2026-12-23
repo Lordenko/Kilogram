@@ -162,7 +162,7 @@ fn people() {
 
 #[test]
 fn who_may_write_to_a_channel() {
-    use peer_flags::{DELETE, EDIT, HIDDEN, PIN, PROTECTED, WRITE};
+    use peer_flags::{DELETE, EDIT, HIDDEN, OWNER, PIN, PROTECTED, WRITE};
     let broadcast = types::Channel {
         broadcast: true,
         ..blank_channel(3)
@@ -170,7 +170,7 @@ fn who_may_write_to_a_channel() {
     assert_eq!(flags_of(broadcast.clone()), 0);
     let mut own = broadcast.clone();
     own.creator = true;
-    assert_eq!(flags_of(own), WRITE | DELETE | EDIT | PIN);
+    assert_eq!(flags_of(own), WRITE | DELETE | EDIT | PIN | OWNER);
     let mut poster = broadcast.clone();
     poster.admin_rights = Some(
         types::ChatAdminRights {
@@ -570,7 +570,7 @@ fn a_forwarded_message_names_its_origin() {
 
 #[test]
 fn who_runs_the_topics() {
-    use peer_flags::{ALL_TOPICS, DELETE, EDIT, FORUM, PIN, TOPICS, WRITE};
+    use peer_flags::{ALL_TOPICS, DELETE, EDIT, FORUM, OWNER, PIN, TOPICS, WRITE};
     let forum = types::Channel {
         megagroup: true,
         forum: true,
@@ -593,7 +593,7 @@ fn who_runs_the_topics() {
     assert_eq!(flags_of(strict), WRITE | FORUM | TOPICS | ALL_TOPICS);
     let mut own = forum.clone();
     own.creator = true;
-    let all = WRITE | FORUM | TOPICS | ALL_TOPICS | PIN;
+    let all = WRITE | FORUM | TOPICS | ALL_TOPICS | PIN | OWNER;
     assert_eq!(flags_of(own) & !(DELETE | EDIT), all);
     // Листування з каналом виглядає як група з темами, але теми там — люди.
     let direct = types::Channel {

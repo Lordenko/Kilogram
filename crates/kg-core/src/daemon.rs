@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, ChatRefusal, ChatView, FileAsk, Link, LockPrefs, LoginRefusal,
-    LoginStep, Refusal, Status, ToCore, ToUi,
+    BUILD, CallAsk, CallNews, ChatRefusal, ChatView, DutyNews, FileAsk, Link, LinkInfo, LinkStep,
+    LockPrefs, LoginRefusal, LoginStep, Refusal, Status, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
@@ -216,6 +216,9 @@ pub(crate) struct Daemon {
     outside: Outside,
     /// Діалог вибору файла на екрані.
     dialog: Option<Dialog>,
+    /// Сайт, який саме відкриває портал. На відміну від вибору файла, блокування при втраті
+    /// фокуса він не відкладає: людина пішла в браузер.
+    opener: Option<(Dialog, LinkInfo)>,
     /// Дзвінок. Блокування онлайн його не обриває.
     talk: Talk,
     /// Коли заблокувати, якщо вікно, від якого фокус забрав діалог, його не поверне.
@@ -305,6 +308,7 @@ impl Daemon {
             desk: Desk::default(),
             files: Files::default(),
             dialog: None,
+            opener: None,
             talk: Talk::new(engine),
             blur_by: None,
             server: ServerActions::NONE,
@@ -404,6 +408,7 @@ impl Daemon {
         self.serve_ui()?;
         self.serve_call()?;
         self.serve_files()?;
+        self.serve_link()?;
         // Після файлів: їхнє прохання до чатів інакше чекало б на наступну подію (P13).
         self.serve_chats()?;
         // Не `is_settled`: перед перезапуском ключі ще можуть бути живі, і гальмо сну закриє
@@ -452,6 +457,9 @@ impl Daemon {
         ];
         if let Some(dialog) = &self.dialog {
             fds.push(PollFd::from_borrowed_fd(dialog.socket(), PollFlags::IN));
+        }
+        if let Some((opener, _)) = &self.opener {
+            fds.push(PollFd::from_borrowed_fd(opener.socket(), PollFlags::IN));
         }
         let watched = self.watch.fds();
         fds.extend(watched.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
@@ -758,7 +766,48 @@ impl Daemon {
         self.outside.send(0, Errand::Close);
         self.outside.send(0, Errand::Abandon);
         self.close_dialog();
+        self.close_opener();
         self.blur_by = None;
+    }
+
+    fn close_opener(&mut self) {
+        if let Some((opener, _)) = self.opener.take() {
+            self.killed.push(opener.kill());
+        }
+    }
+
+    /// Просить портал відкрити сайт. Попереднє, на яке він ще не відповів, кидає: одного вікна
+    /// вибору браузера досить.
+    fn open_link(&mut self, link: LinkInfo) -> Result<(), Fatal> {
+        self.close_opener();
+        match Dialog::open(&Want::Link { url: &link.url }) {
+            Ok(dialog) => {
+                self.opener = Some((dialog, link));
+                Ok(())
+            }
+            Err(Lost) => self.tell_link(link, LinkStep::Failed),
+        }
+    }
+
+    fn tell_link(&mut self, link: LinkInfo, step: LinkStep) -> Result<(), Fatal> {
+        self.tell(&ToUi::Duty(DutyNews::Link(LinkInfo { step, ..link })))
+    }
+
+    fn serve_link(&mut self) -> Result<(), Fatal> {
+        let answered = self.opener.as_mut().and_then(|(opener, _)| opener.next());
+        let Some(choice) = answered else {
+            return Ok(());
+        };
+        let Some((opener, link)) = self.opener.take() else {
+            return Ok(());
+        };
+        self.killed.push(opener.kill());
+        match choice {
+            Choice::Opened => self.tell_link(link, LinkStep::Opened),
+            // Людина передумала: казати їй про це нічого.
+            Choice::Cancelled => Ok(()),
+            Choice::Chosen(_) | Choice::Failed => self.tell_link(link, LinkStep::Failed),
+        }
     }
 
     fn end_dialog(&mut self) {
@@ -837,6 +886,9 @@ impl Daemon {
         }
         if lost {
             self.keeper.send(Task::Restart)?;
+        }
+        if let Some(link) = answer.open {
+            self.open_link(link)?;
         }
         answer.tell.iter().try_for_each(|told| self.tell(told))
     }
@@ -1013,6 +1065,7 @@ impl Daemon {
                 marks: marks.to_vec(),
             },
             ToCore::Talk(ask) => ask.into(),
+            ToCore::Duty(ask) => Ask::Duty(Box::new(ask.into())),
             ToCore::Delete { chat, id, for_all } => Ask::Delete { chat, id, for_all },
             ToCore::Retry { chat, id } => Ask::Retry { chat, id },
             ToCore::Read { chat, id } => Ask::Read { chat, id },
@@ -1747,6 +1800,9 @@ fn outdate(asks: &mut VecDeque<Ask>, new: &Ask) {
         }
         Ask::Talk(new) => {
             asks.retain(|old| !matches!(old, Ask::Talk(old) if new.replaces(old)));
+        }
+        Ask::Duty(new) => {
+            asks.retain(|old| !matches!(old, Ask::Duty(old) if new.replaces(old)));
         }
         _ => {}
     }

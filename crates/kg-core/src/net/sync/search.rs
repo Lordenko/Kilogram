@@ -51,7 +51,7 @@ pub(crate) struct Found {
     /// Чати й люди, про яких тут мова: у базі їх може й не бути.
     pub(crate) peers: Vec<Peer>,
     /// Чати за іменем і їхні публічні імена.
-    pub(crate) chats: Vec<(i64, String)>,
+    pub(crate) chats: Vec<(i64, String, bool)>,
     pub(crate) messages: Vec<Message>,
 }
 
@@ -217,7 +217,7 @@ impl Sync {
     }
 
     /// Чати й люди зі знайденого: у чергу запису вони не йдуть, а звертатись до них уже можна.
-    fn met(&mut self, users: &[enums::User], chats: &[enums::Chat]) -> Vec<Peer> {
+    pub(super) fn met(&mut self, users: &[enums::User], chats: &[enums::Chat]) -> Vec<Peer> {
         let users = users.iter().filter_map(parse::user);
         let peers: Vec<_> = users.chain(chats.iter().filter_map(parse::chat)).collect();
         for peer in &peers {
@@ -332,18 +332,15 @@ impl Sync {
         });
         let names: std::collections::HashMap<i64, String> = names.chain(channels).collect();
         let peers = self.met(&found.users, &found.chats);
-        let mut chats = Vec::new();
-        for peer in found
-            .my_results
-            .iter()
-            .chain(&found.results)
-            .take(FOUND_MAX)
-        {
+        let mut chats: Vec<(i64, String, bool)> = Vec::new();
+        let own = found.my_results.iter().map(|peer| (peer, true));
+        let others = found.results.iter().map(|peer| (peer, false));
+        for (peer, own) in own.chain(others).take(FOUND_MAX) {
             let Some(chat) = parse::number(peer) else {
                 continue;
             };
-            if chats.iter().all(|(known, _)| *known != chat) {
-                chats.push((chat, names.get(&chat).cloned().unwrap_or_default()));
+            if chats.iter().all(|(known, ..)| *known != chat) {
+                chats.push((chat, names.get(&chat).cloned().unwrap_or_default(), own));
             }
         }
         self.told.push(Told::Found(Box::new(Found {

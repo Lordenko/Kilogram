@@ -55,8 +55,17 @@ pub type Numbers<'a> = Many<'a, 8>;
 pub type Places<'a> = Many<'a, 12>;
 
 impl<'a, const N: usize> Many<'a, N> {
-    fn read(r: &mut Reader<'a>, max: usize) -> Result<Self, WireError> {
+    pub(crate) fn read(r: &mut Reader<'a>, max: usize) -> Result<Self, WireError> {
         Self::of(r.rest(), max)
+    }
+
+    pub(crate) const fn bytes(self) -> &'a [u8] {
+        self.0
+    }
+
+    /// Скільки їх.
+    pub(crate) const fn count(self) -> usize {
+        self.0.as_chunks::<N>().0.len()
     }
 
     fn of(bytes: &'a [u8], max: usize) -> Result<Self, WireError> {

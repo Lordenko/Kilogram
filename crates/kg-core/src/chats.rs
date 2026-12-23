@@ -11,8 +11,8 @@
 use kg_crypto::OsEntropy;
 use kg_ipc::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, ChatView, Content, Delivery,
-    FileTrouble, History, Mark, Media, Message, Once, Origin, Part, Reply, ToUi, cover, pack,
-    unpack,
+    FileTrouble, History, LinkInfo, Mark, Media, Message, Once, Origin, Part, Reply, ToUi, cover,
+    pack, unpack,
 };
 use kg_secmem::Arena;
 use kg_store::chats::{
@@ -21,15 +21,20 @@ use kg_store::chats::{
 };
 use kg_store::{MediaId, StoreError};
 
+use self::duty::Duties;
 use self::search::Seeking;
 use self::talk::{Watching, place, room_of};
 use crate::files::Letter;
 use crate::net::{LAYER, Page, Remote, SecretWork, Side, Told, Work, channel_number, line};
 use crate::secret::{self, Outcome, Whisper, Wish, is_secret};
 
+mod duty;
+mod extra;
+mod links;
 mod search;
 mod talk;
 
+pub(crate) use self::duty::Errand;
 pub(crate) use self::talk::Talking;
 
 /// Скільки тексту везе один кадр: менше за найбільший кадр IPC, і UI встигає показати.
@@ -114,6 +119,8 @@ pub(crate) enum Ask {
     },
     /// Теми, папки, закріплене, пересилання й чернетки.
     Talk(Talking),
+    /// Реакції, опитування, відкладене, реклама, картка чату, боти й посилання.
+    Duty(Box<Errand>),
 }
 
 /// Файл, що надсилається.
@@ -133,6 +140,7 @@ impl Ask {
             Self::Post { letter, .. } => Some(letter.chat),
             Self::Open { room, .. } | Self::Send { room, .. } => Some(room.chat),
             Self::Talk(talking) => Some(talking.chat()),
+            Self::Duty(errand) => Some(errand.chat()),
             Self::Page { chat, .. }
             | Self::Edit { chat, .. }
             | Self::Delete { chat, .. }
@@ -165,6 +173,8 @@ pub(crate) struct Answer {
     pub(crate) litter: bool,
     /// Одноразове, яке щойно стало в чергу: число повідомлення і саме фото.
     pub(crate) once: Option<(i64, Vec<u8>)>,
+    /// Сайт, який треба відкрити в браузері: сказати UI, що відкрито, можна лише після цього.
+    pub(crate) open: Option<LinkInfo>,
 }
 
 impl Answer {
@@ -279,6 +289,7 @@ pub(crate) struct Book {
     whisper: Whisper,
     watching: Watching,
     seeking: Seeking,
+    duties: Duties,
     /// Кому відмовити, коли базі знову вдасться записати.
     stumbled: Vec<ToUi>,
 }
@@ -291,6 +302,7 @@ impl Book {
             whisper: Whisper::new(arena),
             watching: Watching::default(),
             seeking: Seeking::default(),
+            duties: Duties::default(),
             stumbled: Vec::new(),
         }
     }
@@ -319,7 +331,7 @@ impl Book {
             }
             Ask::Close => {
                 self.open = None;
-                Ok(Answer::default())
+                Ok(self.closed_duty())
             }
             Ask::Page { chat, from, newer } => {
                 // Запізніле: чат уже закрито.
@@ -403,6 +415,7 @@ impl Book {
                 Ok(answer)
             }
             Ask::Talk(talking) => self.talk(db, talking, stamp),
+            Ask::Duty(errand) => self.errand(db, *errand, stamp),
             // Ці виконує `grant`.
             Ask::StartSecret(_)
             | Ask::AcceptSecret(_)
@@ -595,7 +608,12 @@ impl Book {
     ///
     /// # Errors
     /// Помилка бази.
-    pub(crate) fn told(&mut self, db: &Chats<'_>, told: Vec<Told>) -> Result<Answer, StoreError> {
+    pub(crate) fn told(
+        &mut self,
+        db: &Chats<'_>,
+        told: Vec<Told>,
+        now: i32,
+    ) -> Result<Answer, StoreError> {
         let mut answer = Answer::default();
         for told in told {
             let (chat, why, wait, edit) = match told {
@@ -615,6 +633,11 @@ impl Book {
                 }
                 Told::Contacts => {
                     answer.tell.extend(self.contacts_came(db)?);
+                    continue;
+                }
+                Told::Duty(news) => {
+                    let more = self.heard_duty(db, *news, now)?;
+                    join(&mut answer, more);
                     continue;
                 }
                 Told::NoGroup { why, wait } => {
@@ -674,6 +697,7 @@ impl Book {
         // Не прочиталось — спробує наступна синхронізація, а звичайні чати чекати не мусять.
         works.extend(self.whisper.resume(db, reads, now).unwrap_or_default());
         works.extend(self.unanswered_talk(db).unwrap_or_default());
+        works.extend(self.unanswered_duty());
         works
     }
 
@@ -708,6 +732,7 @@ impl Book {
             answer.works.push(Work::Unmark(chat));
         }
         join(&mut answer, self.opened_talk(db, &header, room, now)?);
+        join(&mut answer, self.opened_duty(db, &header, now)?);
         let more = self.around(db, room, at, false, now)?;
         join(&mut answer, more);
         Ok(answer)
@@ -747,6 +772,7 @@ impl Book {
             muted: header.muted > now,
             can_join: talk::can_join(&header),
             can_leave: talk::can_leave(&header),
+            trust: extra::trust(header.flags),
         })))
     }
 
@@ -973,6 +999,7 @@ impl Book {
         }
         let more = self.show_talk(db, &touched, now)?;
         join(&mut answer, more);
+        answer.tell.extend(self.show_duty(db, &touched)?);
         let Some(open) = &self.open else {
             return Ok(answer);
         };
@@ -1238,6 +1265,9 @@ fn join(answer: &mut Answer, more: Answer) {
     answer.works.extend(more.works);
     answer.list |= more.list;
     answer.litter |= more.litter;
+    if more.open.is_some() {
+        answer.open = more.open;
+    }
 }
 
 /// Частина історії, а за нею — ненадіслане `queued`: у кадрі — скільки влізе, решта — услід.
@@ -1404,6 +1434,7 @@ fn row(row: &chats::ChatRow, now: i32) -> ChatRow {
     let mut shown = ChatRow {
         chat: header.chat,
         kind: kind(header),
+        trust: extra::trust(header.flags),
         title: header.title.clone(),
         author: String::new(),
         out: false,
@@ -1560,6 +1591,7 @@ impl View {
             pinned: shown.flags & message_flags::PINNED != 0,
             can_forward: sent && !secret && !service && !protected && content != Content::OneTime,
             can_pin: sent && !secret && !service && may(peer_flags::PIN),
+            extra: extra::extra(&shown.extra, self.now),
         }
     }
 }

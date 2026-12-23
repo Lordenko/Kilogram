@@ -53,7 +53,7 @@ fn reactions_change_without_the_message() {
         let first = Extra {
             rank: "адмін".into(),
             reactions: vec![emoji("👍", 2, Some(1)), emoji("🔥", 1, None)],
-            poll: None,
+            ..Extra::default()
         };
         apply(chats, &[Change::New(with_extra(PERSON, 11, first.clone()))]);
         assert!(extra(chats, PERSON, 11) == first);
@@ -87,6 +87,15 @@ fn reactions_change_without_the_message() {
             &[told(false, vec![custom.clone(), emoji("👍", 4, None)])],
         );
         assert!(extra(chats, PERSON, 11).reactions == [custom, emoji("👍", 4, None)]);
+        // Правка з каналу теж буває неповною.
+        let edit = Extra {
+            reactions: vec![emoji("👍", 6, None)],
+            min: true,
+            ..Extra::default()
+        };
+        apply(chats, &[told(false, vec![emoji("👍", 5, Some(4))])]);
+        apply(chats, &[Change::Edited(with_extra(PERSON, 11, edit))]);
+        assert!(extra(chats, PERSON, 11).reactions == [emoji("👍", 6, Some(4))]);
         // Правка несе повідомлення цілим: чого в ній немає, того вже немає.
         apply(chats, &[Change::Edited(message(PERSON, 11))]);
         assert!(extra(chats, PERSON, 11) == Extra::default());

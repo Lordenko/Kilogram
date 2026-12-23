@@ -125,24 +125,28 @@ pub struct ChatPrefs {
     pub confirm: bool,
     /// «Видалити» — одразу в усіх, якщо можна (F67).
     pub for_all: bool,
+    /// Просити сервер показати, що за посиланням (F28). Вимкнено — власник сайту не дізнається, що
+    /// його посилання комусь шлють, а Telegram не ходить туди від нашого імені.
+    pub previews: bool,
 }
 
 impl ChatPrefs {
     /// Одним числом.
     #[must_use]
     pub const fn bits(self) -> u8 {
-        self.confirm as u8 | (self.for_all as u8) << 1
+        self.confirm as u8 | (self.for_all as u8) << 1 | (self.previews as u8) << 2
     }
 
     /// Навпаки; `None` — такого числа немає.
     #[must_use]
     pub const fn from_bits(bits: u8) -> Option<Self> {
-        if bits > 3 {
+        if bits > 7 {
             return None;
         }
         Some(Self {
             confirm: bits & 1 != 0,
             for_all: bits & 2 != 0,
+            previews: bits & 4 != 0,
         })
     }
 
@@ -345,7 +349,7 @@ pub(crate) mod samples {
         ]
     }
 
-    pub(crate) fn prefs() -> [ChatPrefs; 4] {
-        [0, 1, 2, 3].map(|bits| ChatPrefs::from_bits(bits).unwrap())
+    pub(crate) fn prefs() -> [ChatPrefs; 5] {
+        [0, 1, 2, 3, 4].map(|bits| ChatPrefs::from_bits(bits).unwrap())
     }
 }

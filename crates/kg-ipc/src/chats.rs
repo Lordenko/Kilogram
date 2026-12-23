@@ -2,6 +2,8 @@
 //! сирих об'єктів Telegram, ні шляхів тут немає (інваріант 17). Обсяг — вікно навколо видимого, а
 //! не вся історія.
 
+use crate::duty::{Trust, read_trust, write_trust};
+use crate::extra::MessageExtra;
 use crate::marks::{Mark, marks_len, put_marks, read_marks};
 use crate::talk::TopicInfo;
 use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
@@ -158,9 +160,13 @@ pub enum Content {
     SecretInvite,
     /// Служебне: у секретному чаті зробили знімок екрана.
     Screenshot,
+    /// Служебне: копіювати й пересилати заборонено чи знову можна; подробиця — `1` чи `0`.
+    Guarded,
+    /// Служебне: просять знову дозволити копіювати; подробиця `1` — відповіді вже не треба.
+    GuardAsked,
 }
 
-const CONTENTS: [Content; 26] = [
+const CONTENTS: [Content; 28] = [
     Content::Text,
     Content::Photo,
     Content::Video,
@@ -187,6 +193,8 @@ const CONTENTS: [Content; 26] = [
     Content::Service,
     Content::SecretInvite,
     Content::Screenshot,
+    Content::Guarded,
+    Content::GuardAsked,
 ];
 
 /// Чи відкривали одноразове.
@@ -279,6 +287,8 @@ pub struct ChatRow {
     pub muted: bool,
     /// Уривок чернетки; порожній — її немає.
     pub draft: String,
+    /// Що про чат каже Telegram: шахрайство й підробку показуємо завжди (F304).
+    pub trust: Trust,
 }
 
 /// Вікно списку чатів: рядки від `first` з `total`.
@@ -367,6 +377,8 @@ pub struct ChatInfo {
     pub can_join: bool,
     /// З цього чату можна вийти.
     pub can_leave: bool,
+    /// Що про чат каже Telegram (F304).
+    pub trust: Trust,
 }
 
 /// Від кого переслано.
@@ -429,6 +441,8 @@ pub struct Message {
     pub can_forward: bool,
     /// Можна закріпити чи відкріпити.
     pub can_pin: bool,
+    /// Реакції, опитування, звання автора.
+    pub extra: MessageExtra,
 }
 
 /// Фото чи файл повідомлення. Розміри — слова відправника, а не міра картинки.
@@ -586,6 +600,7 @@ impl ChatRow {
             forum: r.bool()?,
             muted: r.bool()?,
             draft: r.string(LINE_MAX)?,
+            trust: read_trust(r)?,
         })
     }
 
@@ -608,7 +623,8 @@ impl ChatRow {
             self.muted,
         ];
         body.extend(flags.map(u8::from));
-        put_text(body, &self.draft, LINE_MAX)
+        put_text(body, &self.draft, LINE_MAX)?;
+        write_trust(body, self.trust)
     }
 }
 
@@ -635,7 +651,7 @@ impl ChatList {
 
 impl ChatInfo {
     pub(crate) const MAX: usize =
-        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 6 + TopicInfo::MAX;
+        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 7 + TopicInfo::MAX;
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
@@ -662,6 +678,7 @@ impl ChatInfo {
             muted: r.bool()?,
             can_join: r.bool()?,
             can_leave: r.bool()?,
+            trust: read_trust(r)?,
         })
     }
 
@@ -683,7 +700,7 @@ impl ChatInfo {
         }
         let flags = [self.can_pin, self.muted, self.can_join, self.can_leave];
         body.extend(flags.map(u8::from));
-        Ok(())
+        write_trust(body, self.trust)
     }
 }
 
@@ -769,6 +786,7 @@ impl Message {
         let base = marks_len(&self.marks)
             .saturating_add(tiny)
             .saturating_add(origin)
+            .saturating_add(self.extra.wire_len())
             .saturating_add(108);
         texts.map(String::len).fold(base, usize::saturating_add)
     }
@@ -814,6 +832,7 @@ impl Message {
             pinned: r.bool()?,
             can_forward: r.bool()?,
             can_pin: r.bool()?,
+            extra: MessageExtra::read(r)?,
         };
         message.marks = read_marks(r, &message.text)?;
         Ok(message)
@@ -849,6 +868,7 @@ impl Message {
             body.extend(origin.chat.to_le_bytes());
         }
         body.extend([self.pinned, self.can_forward, self.can_pin].map(u8::from));
+        self.extra.write(body)?;
         put_marks(body, &self.text, &self.marks)
     }
 }
@@ -920,6 +940,7 @@ pub(crate) mod samples {
             forum: false,
             muted: true,
             draft: "недописане".into(),
+            trust: Trust::Fake,
         }
     }
 
@@ -959,6 +980,7 @@ pub(crate) mod samples {
             muted: true,
             can_join: false,
             can_leave: true,
+            trust: Trust::Scam,
         }
     }
 
@@ -1019,6 +1041,11 @@ pub(crate) mod samples {
             pinned: true,
             can_forward: false,
             can_pin: true,
+            extra: if content == Content::Poll {
+                crate::extra::samples::extra()
+            } else {
+                MessageExtra::default()
+            },
         }
     }
 

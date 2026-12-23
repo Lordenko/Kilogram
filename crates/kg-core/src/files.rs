@@ -564,7 +564,7 @@ impl Files {
     pub(crate) fn chosen(&mut self, choice: Choice) {
         let trouble = match &choice {
             Choice::Failed => FileTrouble::NoDialog,
-            Choice::Chosen(_) | Choice::Cancelled => FileTrouble::Cancelled,
+            Choice::Chosen(_) | Choice::Opened | Choice::Cancelled => FileTrouble::Cancelled,
         };
         match (self.choosing.take(), choice) {
             (Some(Choosing::Pick), Choice::Chosen(path)) => {
