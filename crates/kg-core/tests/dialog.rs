@@ -31,7 +31,7 @@ mod linux {
 
     use super::fake_portal::{
         Bus, FakePortal, REQUEST, STEP, Script, addressed, chosen, handle_of, option, response,
-        wait_readable,
+        scheme_changed, wait_readable,
     };
 
     const KILOGRAM: &str = env!("CARGO_BIN_EXE_kilogram");
@@ -228,14 +228,60 @@ mod linux {
         assert!(portal.calls.try_recv().is_err());
     }
 
+    /// Процес теми: каже одразу й на кожну зміну, а портал, що перезапустився, питає знову.
+    fn the_theme_follows_the_system() {
+        let bus = Bus::start("theme");
+        let mut portal = FakePortal::start(&bus.socket, Script::Scheme(1));
+        let (ours, theirs) = ipc_pair().unwrap();
+        let mut ours = UnixStream::from(ours);
+        let environment = vec![(SESSION_BUS.into(), bus.socket.clone().into())];
+        let command = ChildCommand::new(KILOGRAM).arg("--system-theme");
+        let mut child = command.env(environment).spawn(theirs).unwrap();
+        let mut heard = || {
+            assert!(wait_readable(ours.as_fd(), STEP), "silence");
+            let mut byte = [0];
+            ours.read_exact(&mut byte).unwrap();
+            byte[0]
+        };
+        assert_eq!(heard(), 1);
+        let ask = portal.call();
+        assert_eq!(ask.member(), Some("ReadOne"));
+        // Чого вимагає справжній портал: підставний цього не перевіряє.
+        std::fs::File::open(format!("/proc/{}/root", child.id())).unwrap();
+        // Те саме вдруге — не новина.
+        for number in [1, 2, 1] {
+            portal.emit(scheme_changed(number));
+        }
+        assert_eq!([heard(), heard()], [0, 1]);
+        portal.stop();
+        let _portal = FakePortal::start(&bus.socket, Script::Scheme(0));
+        assert_eq!(heard(), 0);
+        drop(ours);
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
+
+    fn without_a_portal_there_is_no_theme() {
+        let bus = Bus::start("theme-none");
+        let (ours, theirs) = ipc_pair().unwrap();
+        let environment = vec![(SESSION_BUS.into(), bus.socket.clone().into())];
+        let command = ChildCommand::new(KILOGRAM).arg("--system-theme");
+        let mut child = command.env(environment).spawn(theirs).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        let mut said = Vec::new();
+        UnixStream::from(ours).read_to_end(&mut said).unwrap();
+        assert!(said.is_empty());
+    }
+
     fn started_by_hand_it_says_nothing() {
         let command = |arguments: &[&str]| {
             let mut command = Command::new(KILOGRAM);
             command.args(arguments).env_remove("KG_IPC_FD").output()
         };
-        let output = command(&["--file-dialog"]).unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        for argument in ["--file-dialog", "--system-theme"] {
+            let output = command(&[argument]).unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        }
         let output = command(&["--file-dialog", "more"]).unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stderr.starts_with(b"usage"));
@@ -255,6 +301,8 @@ mod linux {
         the_dialog_dies_with_the_core();
         a_closed_channel_closes_the_dialog();
         broken_requests_are_refused();
+        the_theme_follows_the_system();
+        without_a_portal_there_is_no_theme();
         started_by_hand_it_says_nothing();
         println!("dialog: ok");
         ExitCode::SUCCESS

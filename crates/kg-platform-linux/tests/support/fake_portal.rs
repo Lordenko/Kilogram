@@ -27,6 +27,9 @@ pub enum Script {
     /// Свій шлях, як у порталу до 0.9.
     Handle(&'static str),
     Refuse,
+    /// На `ReadOne` — таке число теми.
+    #[allow(dead_code)] // Не всі тести, що беруть файл, питають про тему.
+    Scheme(u32),
 }
 
 enum Cmd {
@@ -61,7 +64,11 @@ impl FakePortal {
                 }
                 wait_readable(c.as_fd(), Duration::from_millis(20));
                 while let Some(r) = c.receive().unwrap() {
-                    if r.message.kind == Kind::MethodCall {
+                    // Про тему ядро питає саме й не раз: тестові про файли воно не цікаве.
+                    let theme = r.message.member() == Some("ReadOne");
+                    if theme && !matches!(script, Script::Scheme(_)) {
+                        c.send(refusal(&r.message), &[]).unwrap();
+                    } else if r.message.kind == Kind::MethodCall {
                         serve(&mut c, &r.message, script);
                         let _ = calls_tx.send(r.message);
                     }
@@ -121,6 +128,12 @@ pub fn serve(c: &mut Connection, call: &Message, script: Script) {
     if call.member() == Some("Close") {
         return;
     }
+    if let Script::Scheme(number) = script {
+        let scheme = Value::Variant(Box::new(Value::U32(number)));
+        c.send(Message::method_return(call, vec![scheme]), &[])
+            .unwrap();
+        return;
+    }
     let handle = match script {
         Script::Handle(h) => h.to_owned(),
         _ => handle_of(call),
@@ -130,13 +143,17 @@ pub fn serve(c: &mut Connection, call: &Message, script: Script) {
     }
     let mut reply = Message::method_return(call, vec![Value::Path(handle)]);
     if matches!(script, Script::Refuse) {
-        reply = Message::method_return(call, vec![]);
-        reply.kind = Kind::Error;
-        reply
-            .fields
-            .push((field::ERROR_NAME, Value::Str("org.example.Refused".into())));
+        reply = refusal(call);
     }
     c.send(reply, &[]).unwrap();
+}
+
+fn refusal(call: &Message) -> Message {
+    let mut reply = Message::method_return(call, vec![]);
+    reply.kind = Kind::Error;
+    let name = Value::Str("org.example.Refused".into());
+    reply.fields.push((field::ERROR_NAME, name));
+    reply
 }
 
 pub fn option(call: &Message, key: &str) -> Option<Value> {
@@ -172,6 +189,21 @@ pub fn response(handle: &str, code: u32, uris: &[&str]) -> Message {
         )],
     );
     Message::signal(handle, REQUEST, "Response", vec![Value::U32(code), results])
+}
+
+/// Система перемкнулась на тему `number`.
+#[allow(dead_code)] // Як і `Script::Scheme`.
+pub fn scheme_changed(number: u32) -> Message {
+    Message::signal(
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings",
+        "SettingChanged",
+        vec![
+            Value::Str("org.freedesktop.appearance".into()),
+            Value::Str("color-scheme".into()),
+            Value::Variant(Box::new(Value::U32(number))),
+        ],
+    )
 }
 
 /// Лише тому, хто просив: так сигнал доходить і до того, хто ще не підписався на шлях, про який

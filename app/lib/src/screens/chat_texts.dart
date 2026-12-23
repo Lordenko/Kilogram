@@ -71,6 +71,32 @@ String contentText(
   return what.isEmpty ? detail : '$what: $detail';
 }
 
+/// Повідомлення словами: текст або назва вмісту з подробицею.
+String messageText(
+  AppLocalizations l10n,
+  Message message, {
+  required String peer,
+}) => switch (message.content) {
+  Content.text => message.text,
+  // Відкрити тут можна лише фото, решта може бути й відео.
+  Content.oneTime when message.canOpen => l10n.onceFresh,
+  Content.oneTime => l10n.contentOneTime,
+  final Content content => contentText(
+    l10n,
+    content,
+    name: message.out ? l10n.chatYou : message.author,
+    detail: message.detail,
+    out: message.out,
+    peer: peer,
+  ),
+};
+
+/// Підпис до медіа: одноразове не показує й його (інваріант 15).
+String captionOf(Message message) =>
+    message.content == Content.text || message.content == Content.oneTime
+    ? ''
+    : message.text;
+
 /// `5 хвилин`: найбільшою одиницею, яка вкладається без остачі. Округлене число збрехало б про те,
 /// коли повідомлення зникне.
 String timerText(AppLocalizations l10n, int seconds) {
@@ -156,6 +182,14 @@ bool sameDay(int a, int b) {
       first.month == second.month &&
       first.day == second.day;
 }
+
+/// Скільки днів календаря між датами. У UTC: за місцевим часом доба, коли переводять годинник, має
+/// 23 години, і вчорашнє стало б сьогоднішнім.
+int daysBetween(DateTime from, DateTime to) => DateTime.utc(
+  to.year,
+  to.month,
+  to.day,
+).difference(DateTime.utc(from.year, from.month, from.day)).inDays;
 
 /// Чи відкривали одноразове; порожнє — казати нічого. «Ще не відкрито» — лише про те, що дійшло.
 String onceText(AppLocalizations l10n, Message message) {

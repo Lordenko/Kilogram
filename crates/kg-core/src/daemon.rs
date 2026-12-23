@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, ChatRefusal, Link, LockPrefs, LoginRefusal, LoginStep, Refusal,
-    Status, ToCore, ToUi,
+    BUILD, CallAsk, CallNews, ChatRefusal, Link, LockPrefs, LoginRefusal, LoginStep, LookAsk,
+    LookNews, Refusal, Status, ThemeChoice, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
@@ -34,6 +34,7 @@ use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{Account, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::{Errand, Outside};
 use crate::process::Fatal;
+use crate::scheme::Scheme;
 use crate::ui::{Body, Lost, Ui};
 use crate::watch::Watch;
 
@@ -179,6 +180,12 @@ pub(crate) struct Daemon {
     /// Так само — чи можна дзвонити напряму; поряд — що записано.
     wanted_direct: Option<bool>,
     direct: bool,
+    /// І яка тема.
+    wanted_theme: Option<ThemeChoice>,
+    theme: ThemeChoice,
+    /// Процес, що стежить за темою системи, і чого вона просить.
+    scheme: Option<Scheme>,
+    system_dark: bool,
     /// Чи ще не показано власникові невдалі спроби.
     unseen: bool,
     /// Налаштування, що діють, поки профіль відкрито: не слабші за записані й за ті, що саме
@@ -280,6 +287,11 @@ impl Daemon {
             wanted: None,
             wanted_direct: None,
             direct: false,
+            wanted_theme: None,
+            theme: ThemeChoice::default(),
+            // Не запустився — діє світла.
+            scheme: Scheme::start().ok(),
+            system_dark: false,
             unseen: false,
             in_force: None,
             idle_at: None,
@@ -391,6 +403,7 @@ impl Daemon {
         if self.hung && self.machine.awaits_password() {
             self.end = Some(End::Restart(None));
         }
+        self.serve_scheme()?;
         self.serve_ui()?;
         self.serve_call()?;
         self.serve_files()?;
@@ -408,6 +421,7 @@ impl Daemon {
 
     fn finish(mut self, end: End) -> (End, Vec<Child>) {
         self.kill_ui();
+        self.killed.extend(self.scheme.take().map(Scheme::kill));
         self.talk.hush();
         self.killed.extend(self.talk.take_killed());
         let hopeless = self.stuck || self.busy == Some(Busy::Creating);
@@ -442,6 +456,9 @@ impl Daemon {
         ];
         if let Some(dialog) = &self.dialog {
             fds.push(PollFd::from_borrowed_fd(dialog.socket(), PollFlags::IN));
+        }
+        if let Some(scheme) = &self.scheme {
+            fds.push(PollFd::from_borrowed_fd(scheme.socket(), PollFlags::IN));
         }
         let watched = self.watch.fds();
         fds.extend(watched.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
@@ -511,6 +528,9 @@ impl Daemon {
                     if let Some(wanted) = self.wanted_direct.take() {
                         self.keeper.send(Task::SetDirect(wanted))?;
                     }
+                    if let Some(wanted) = self.wanted_theme.take() {
+                        self.keeper.send(Task::SetTheme(wanted))?;
+                    }
                     self.close_by = after(CLOSE);
                     self.keeper.send(Task::Close(self.listens))?;
                 }
@@ -575,6 +595,7 @@ impl Daemon {
                 let account = welcome.account.take();
                 let follow = welcome.follow.take();
                 self.direct = welcome.direct;
+                self.theme = welcome.theme;
                 self.session = Some(welcome);
                 self.enforce(Some(settings));
                 // Після прощання з попереднім профілем: його дії машина ставить у чергу першими.
@@ -638,6 +659,16 @@ impl Daemon {
                     direct: self.direct,
                 }))
             }
+            Report::Theme(saved) => {
+                self.asked = false;
+                self.theme = saved.unwrap_or(self.theme);
+                let stale = self.wanted_theme.is_some();
+                self.save_wanted()?;
+                if stale || self.in_force.is_none() {
+                    return Ok(());
+                }
+                self.tell(&ToUi::Look(LookNews::Theme(self.theme)))
+            }
             Report::Closed(place) => {
                 if self.listens && place.is_some() {
                     self.net.order(Order::Letters(place));
@@ -646,6 +677,8 @@ impl Daemon {
                 }
                 self.session = None;
                 self.close_by = None;
+                // Вибір — теж із профілю: екран пароля його не показує.
+                self.theme = ThemeChoice::default();
                 // Секретів у закритого ядра немає. Є — хтось забув їх відпустити, і стерти їх
                 // може лише новий образ.
                 let forgotten = self.arena.in_use() != 0;
@@ -1226,12 +1259,31 @@ impl Daemon {
             return Ok(());
         }
         let lock = self.wanted.take().map(Task::SetLock);
-        let task = lock.or_else(|| self.wanted_direct.take().map(Task::SetDirect));
+        let task = lock
+            .or_else(|| self.wanted_direct.take().map(Task::SetDirect))
+            .or_else(|| self.wanted_theme.take().map(Task::SetTheme));
         let Some(task) = task else {
             return Ok(());
         };
         self.asked = true;
         self.keeper.send(task)
+    }
+
+    /// Каже екрану, щойно система перемкнулась на темне чи назад.
+    fn serve_scheme(&mut self) -> Result<(), Fatal> {
+        match self.scheme.as_ref().map(Scheme::next) {
+            None | Some(Ok(None)) => Ok(()),
+            Some(Ok(Some(dark))) if dark == self.system_dark => Ok(()),
+            Some(Ok(Some(dark))) => {
+                self.system_dark = dark;
+                self.tell(&ToUi::Look(LookNews::SystemDark(dark)))
+            }
+            // Порталу немає чи він про тему не знає: діє останнє відоме.
+            Some(Err(Lost)) => {
+                self.killed.extend(self.scheme.take().map(Scheme::kill));
+                Ok(())
+            }
+        }
     }
 
     /// Передає дзвінку й показує те, що сталося з його процесами.
@@ -1516,6 +1568,12 @@ impl Daemon {
                 self.keeper.send(Task::PutNote(text.to_owned()))
             }
             Ok(ToCore::Call(ask)) => self.call(ask),
+            // Закритому профілю писати нікуди.
+            Ok(ToCore::Look(_)) if self.in_force.is_none() => Ok(()),
+            Ok(ToCore::Look(LookAsk::Theme(theme))) => {
+                self.wanted_theme = Some(theme);
+                self.save_wanted()
+            }
             Ok(message) => self.chat(&message),
         }
     }
@@ -1554,6 +1612,11 @@ impl Daemon {
                 not_erased: self.left.is_some(),
             },
         };
+        // Першим: інакше темна система бачила б спалах світлого екрана.
+        self.tell(&ToUi::Look(LookNews::SystemDark(self.system_dark)))?;
+        if self.screen == Screen::Session {
+            self.tell(&ToUi::Look(LookNews::Theme(self.theme)))?;
+        }
         self.tell(&first)?;
         self.talk.greet();
         if self.screen == Screen::Session {

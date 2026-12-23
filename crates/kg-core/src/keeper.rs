@@ -9,7 +9,7 @@ use grammers_crypto::AuthKey;
 use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
-use kg_ipc::{FileTrouble, Refusal};
+use kg_ipc::{FileTrouble, Refusal, ThemeChoice};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
 use kg_store::chats::{Change, SyncState};
@@ -51,6 +51,8 @@ pub(crate) enum Task {
     SetLock(LockSettings),
     /// Чи можна дзвонити контактам напряму.
     SetDirect(bool),
+    /// Яку тему вибрала людина.
+    SetTheme(ThemeChoice),
     /// Власник побачив кількість невдалих спроб.
     FailuresSeen,
     SaveAccount(Account),
@@ -89,6 +91,7 @@ pub(crate) struct Welcome {
     pub(crate) secrets_lost: bool,
     /// Чи можна дзвонити контактам напряму.
     pub(crate) direct: bool,
+    pub(crate) theme: ThemeChoice,
     /// Що примус просить зробити на серверах. Ні в журнал, ні в UI (`AUDIT.md` S20).
     pub(crate) server: ServerActions,
     #[cfg(feature = "dev")]
@@ -118,6 +121,8 @@ pub(crate) enum Report {
     Settings(Option<LockSettings>),
     /// Так само: `None` — діє попереднє.
     Direct(Option<bool>),
+    /// Так само.
+    Theme(Option<ThemeChoice>),
     /// Чим секретні чати тримаються тепер: чип міг зникнути чи відмовляти посеред сесії.
     SecretKeys(SecretKeys),
     /// Є щілина для листів — то `qts` і час, до яких усе вже в базі.
@@ -475,6 +480,10 @@ impl Worker {
                 let saved = self.profile.as_mut().and_then(|p| direct::put(p, on));
                 Report::Direct(saved.map(|()| on))
             }
+            Task::SetTheme(theme) => {
+                let saved = self.profile.as_mut().and_then(|p| theme::put(p, theme));
+                Report::Theme(saved.map(|()| theme))
+            }
             Task::FailuresSeen => {
                 self.vault.failures_seen();
                 return None;
@@ -547,6 +556,7 @@ impl Worker {
             secret_keys: profile.secret_keys(),
             secrets_lost: profile.secrets_lost(),
             direct: direct::get(profile),
+            theme: theme::get(profile),
             server,
             #[cfg(feature = "dev")]
             note: note::get(profile),
@@ -844,29 +854,65 @@ pub(crate) const fn refusal(e: VaultError) -> Refusal {
 
 /// Чи можна дзвонити контактам напряму: співрозмовник тоді бачить нашу IP-адресу.
 mod direct {
-    use kg_crypto::{KeyKind, Namespace, OsEntropy};
     use kg_store::FileDevice;
     use kg_vault::Unlocked;
+
+    use super::pref;
 
     const NAME: &[u8] = b"calls/direct";
 
     pub(super) fn put(profile: &mut Unlocked<FileDevice>, on: bool) -> Option<()> {
-        let (db, keys) = profile.parts().ok()?;
-        let store = db.namespace(Namespace::new(KeyKind::PREFS, 0)?, &keys);
-        let value = [u8::from(on)];
-        store.ok()?.put(NAME, &value, &mut OsEntropy).ok()
+        pref::put(profile, NAME, &[u8::from(on)])
     }
 
     /// Не записано — можна; не прочиталось — ні.
     pub(super) fn get(profile: &mut Unlocked<FileDevice>) -> bool {
-        let mut read = || {
-            let (db, keys) = profile.parts().ok()?;
-            let prefs = Namespace::new(KeyKind::PREFS, 0)?;
-            let store = db.namespace(prefs, &keys).ok()?;
-            let saved = store.get(NAME).ok()?;
-            Some(saved.is_none_or(|saved| saved.value() == [1]))
-        };
-        read().unwrap_or(false)
+        pref::get(profile, NAME).is_some_and(|saved| saved.is_none_or(|saved| saved == [1]))
+    }
+}
+
+/// Тема, яку вибрала людина.
+mod theme {
+    use kg_ipc::ThemeChoice;
+    use kg_store::FileDevice;
+    use kg_vault::Unlocked;
+
+    use super::pref;
+
+    const NAME: &[u8] = b"look/theme";
+
+    pub(super) fn put(profile: &mut Unlocked<FileDevice>, theme: ThemeChoice) -> Option<()> {
+        pref::put(profile, NAME, &[theme.number()])
+    }
+
+    /// Не записано, не прочиталось чи записала новіша версія — як у системі.
+    pub(super) fn get(profile: &mut Unlocked<FileDevice>) -> ThemeChoice {
+        match pref::get(profile, NAME).flatten().as_deref() {
+            Some(&[number]) => ThemeChoice::from_number(number).unwrap_or_default(),
+            _ => ThemeChoice::default(),
+        }
+    }
+}
+
+/// Маленьке налаштування профілю: не секрет, але на диску — як і все.
+mod pref {
+    use kg_crypto::{KeyKind, Namespace, OsEntropy};
+    use kg_store::FileDevice;
+    use kg_vault::Unlocked;
+
+    pub(super) fn put(profile: &mut Unlocked<FileDevice>, name: &[u8], value: &[u8]) -> Option<()> {
+        let (db, keys) = profile.parts().ok()?;
+        let store = db.namespace(Namespace::new(KeyKind::PREFS, 0)?, &keys);
+        store.ok()?.put(name, value, &mut OsEntropy).ok()
+    }
+
+    /// `None` — не прочиталось; `Some(None)` — не записано.
+    #[allow(clippy::option_option)]
+    pub(super) fn get(profile: &mut Unlocked<FileDevice>, name: &[u8]) -> Option<Option<Vec<u8>>> {
+        let (db, keys) = profile.parts().ok()?;
+        let store = db.namespace(Namespace::new(KeyKind::PREFS, 0)?, &keys);
+        let saved = store.ok()?.get(name).ok()?;
+        Some(saved.map(|saved| saved.value().to_vec()))
     }
 }
 
