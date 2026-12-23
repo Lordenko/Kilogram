@@ -677,6 +677,8 @@ impl Daemon {
                 }
                 self.session = None;
                 self.close_by = None;
+                // Вибір — теж із профілю: екран пароля його не показує.
+                self.theme = ThemeChoice::default();
                 // Секретів у закритого ядра немає. Є — хтось забув їх відпустити, і стерти їх
                 // може лише новий образ.
                 let forgotten = self.arena.in_use() != 0;

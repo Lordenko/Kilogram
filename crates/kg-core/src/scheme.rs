@@ -11,7 +11,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kg_platform_linux::{Child, PortalError, SchemeWatch, enter_child};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -26,8 +26,10 @@ pub(crate) const ARGUMENT: &str = "--system-theme";
 const LIGHT: u8 = 0;
 const DARK: u8 = 1;
 
-/// Скільки чекати, перш ніж питати портал, який щойно зник: він перезапускається.
+/// Скільки чекати, перш ніж питати портал знову: він перезапускається або сесія лише стартує. Далі
+/// вдвічі довше щоразу, але не довше за [`AGAIN_MOST`].
 const AGAIN: Duration = Duration::from_secs(2);
+const AGAIN_MOST: Duration = Duration::from_mins(5);
 
 /// Процес, що стежить за темою системи.
 pub(crate) struct Scheme {
@@ -93,13 +95,18 @@ fn watch(mut core: UnixStream) -> Result<(), Lost> {
     rustix::thread::set_name(c"kilogram-theme").map_err(|_| Lost)?;
     // Чому можна — у `dialog.rs`: образ свіжий, ключів у ньому не було.
     set_dumpable_behavior(DumpableBehavior::Dumpable).map_err(|_| Lost)?;
-    let mut told = None;
+    let (mut told, mut pause) = (None, AGAIN);
     loop {
+        let started = Instant::now();
         let ended = follow(&mut core, &mut told);
-        // Портал перезапустився — питати нового. Решта — порталу немає чи він про тему не знає.
-        if ended != Some(PortalError::OwnerChanged) || is_over(&core, AGAIN)? {
+        // Довго працював — почався новий збій, а не триває старий.
+        if started.elapsed() > AGAIN_MOST {
+            pause = AGAIN;
+        }
+        if !ended.is_some_and(PortalError::may_pass) || is_over(&core, pause)? {
             return Ok(());
         }
+        pause = pause.saturating_mul(2).min(AGAIN_MOST);
     }
 }
 
