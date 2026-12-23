@@ -1,7 +1,7 @@
 //! Вхід і зв'язок через MTProxy (`FEATURES.md` F131): жодного з'єднання повз нього, хоч би що
 //! сталося, доки людина його не вимкнула.
 
-use super::chats::{PERSON, Server, next_message, open_chat, type_number};
+use super::chats::{PERSON, Server, next_message, open_chat, type_number, wait_chats};
 use super::*;
 
 /// `kilogram-proxy-1`.
@@ -36,6 +36,7 @@ pub fn run(base: &Path) {
     type_number(&mut session, 0);
     session.wait_for(&["account Перевірка"], LIMIT);
     session.wait_online();
+    wait_chats(&mut session);
     done("a login goes through a proxy that looks like a site");
 
     open_chat(&mut session, PERSON, 20);
@@ -84,10 +85,12 @@ pub fn run(base: &Path) {
     // Проксі не знає такого секрету: зв'язку немає, але й прямого немає.
     let wrong = SECRET.replace('6', "7");
     for secret in [wrong.clone(), format!("ee{wrong}{SITE}")] {
-        session.link.clear();
         session.say(&format!("proxy {}", link(&secret)));
         session.wait_for(&[&on], LIMIT);
-        session.wait_for(&["link Connecting"], LIMIT);
+        // Далі стан той самий, і вдруге про нього не кажуть.
+        if session.link != "Connecting" {
+            session.wait_for(&["link Connecting"], LIMIT);
+        }
         server.expect("proxy closed");
         server.expect("proxy closed");
     }
@@ -100,6 +103,23 @@ pub fn run(base: &Path) {
     session.wait_for(&[&off], LIMIT);
     server.expect("direct");
     session.wait_online();
+
+    // Увімкнути й одразу заблокувати: заблоковане ядро напряму вже не ходить (`AUDIT.md` S172).
+    session.say(&format!("proxy {}", link(SECRET)));
+    session.say("lock");
+    let mut screen = core.ui();
+    screen.expect("locked");
+    server.expect("proxy plain ee 2");
+    server.said();
+    server.say("drop");
+    server.expect("proxy plain ee 2");
+    let said = server.said();
+    assert!(!said.iter().any(|line| line == "direct"), "{said:?}");
+    screen.say(&format!("unlock {PASSWORD}"));
+    let mut session = core.ui();
+    session.expect("session");
+    session.wait_for(&[&on], LIMIT);
+    done("a proxy chosen right before the lock is the one the locked core uses");
     session.say("proxy forget");
     session.wait_for(&["proxy none"], LIMIT);
     done("without it the core connects directly");

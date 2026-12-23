@@ -4,12 +4,13 @@
 
 use std::os::fd::AsFd;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use kg_platform_linux::dbus::conn::Connection;
-use kg_platform_linux::dbus::wire::{Kind, Message, Value};
+use kg_platform_linux::dbus::wire::{Kind, Message, Value, field};
 
 use super::bus::{STEP, wait_readable};
 
@@ -30,11 +31,23 @@ pub enum Asked {
     Close(u32),
     /// Прибрати з історії: так уміє лише dunst.
     Forget(u32),
+    /// Показати, але вона відмовила.
+    Refused,
+}
+
+/// Чим вона не така, як слід.
+#[derive(Default)]
+struct Moods {
+    /// Зависла: прохання чекають.
+    held: AtomicBool,
+    /// Відмовити в наступному сповіщенні.
+    refuses: AtomicBool,
 }
 
 pub struct FakeNotify {
     emits: mpsc::Sender<Message>,
     pub asked: mpsc::Receiver<Asked>,
+    moods: Arc<Moods>,
     stop: Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>,
 }
 
@@ -45,6 +58,8 @@ impl FakeNotify {
         let (ready_tx, ready) = mpsc::channel();
         let (stop, stopped) = mpsc::channel();
         let socket = socket.to_path_buf();
+        let moods = Arc::new(Moods::default());
+        let own = moods.clone();
         let thread = thread::spawn(move || {
             let mut c = own_name(&socket);
             ready_tx.send(()).unwrap();
@@ -54,8 +69,22 @@ impl FakeNotify {
                     c.send(m, &[]).unwrap();
                 }
                 wait_readable(c.as_fd(), Duration::from_millis(10));
+                if own.held.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
                 while let Some(r) = c.receive().unwrap() {
-                    if r.message.kind == Kind::MethodCall {
+                    let refused = r.message.member() == Some("Notify")
+                        && own.refuses.swap(false, Ordering::SeqCst);
+                    if refused {
+                        let why =
+                            "org.freedesktop.Notifications.Error.ExcessNotificationGeneration";
+                        let mut no = Message::method_return(&r.message, Vec::new());
+                        no.kind = Kind::Error;
+                        no.fields.push((field::ERROR_NAME, Value::Str(why.into())));
+                        c.send(no, &[]).unwrap();
+                        let _ = told.send(Asked::Refused);
+                    } else if r.message.kind == Kind::MethodCall {
                         serve(&mut c, &r.message, name, &mut last, &told);
                     }
                 }
@@ -65,12 +94,23 @@ impl FakeNotify {
         Self {
             emits,
             asked,
+            moods,
             stop: Some((stop, thread)),
         }
     }
 
     pub fn next(&self) -> Asked {
         self.asked.recv_timeout(STEP).unwrap()
+    }
+
+    /// Відмовити в наступному сповіщенні.
+    pub fn refuse_next(&self) {
+        self.moods.refuses.store(true, Ordering::SeqCst);
+    }
+
+    /// Зависнути чи ожити.
+    pub fn hold(&self, held: bool) {
+        self.moods.held.store(held, Ordering::SeqCst);
     }
 
     /// Людина натиснула на сповіщення.
@@ -149,7 +189,7 @@ fn serve(
                 _ => None,
             });
             let id = if *replaces == 0 {
-                *last += 1;
+                *last = last.wrapping_add(1);
                 *last
             } else {
                 *replaces

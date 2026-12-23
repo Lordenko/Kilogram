@@ -50,7 +50,7 @@ class BridgeCoreClient implements CoreClient {
   }) => _sent(rust.create(gib: gib, bind: bind, password: password));
 
   @override
-  void freeChip() => rust.freeChip();
+  void freeChip(int places) => rust.freeChip(places: places);
 
   @override
   void unlock({required String password}) =>

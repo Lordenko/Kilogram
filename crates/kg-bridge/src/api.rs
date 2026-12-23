@@ -1880,10 +1880,11 @@ pub fn forget_proxy() {
     system(kg_ipc::SystemAsk::ForgetProxy);
 }
 
-/// Звільнити в чипі місця сховищ Kilogram. Лише екран створення. Відповідь — `chip`.
+/// Звільнити в чипі місця сховищ Kilogram. Лише екран створення. `places` — скільки їх було на
+/// екрані, коли людина погодилась. Відповідь — `chip`.
 #[frb(sync)]
-pub fn free_chip() {
-    system(kg_ipc::SystemAsk::FreeChip);
+pub fn free_chip(places: u32) {
+    system(kg_ipc::SystemAsk::FreeChip { places });
 }
 
 /// Які сповіщення показувати. Відповідь — `notify`.

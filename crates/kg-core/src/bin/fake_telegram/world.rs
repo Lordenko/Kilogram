@@ -572,6 +572,7 @@ impl World {
                 let users = vec![chat];
                 self.seen_by
                     .insert(0, types::PrivacyValueDisallowUsers { users }.into());
+                say("hidden");
             }
             // Сеанс завершили з іншого пристрою.
             "revoke" => self.trusted.clear(),

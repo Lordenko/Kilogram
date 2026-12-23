@@ -109,6 +109,16 @@ fn plain(scene: &mut Scene, session: &mut Stub) {
     // Ще одне в ту саму мить не блимає вдруге.
     scene.say(session, &person, "друге");
     scene.silent();
+    // А жвавий чат не мовчить, доки не стихне (`AUDIT.md` C164).
+    let begin = Instant::now();
+    let again = loop {
+        assert!(begin.elapsed() < AGAIN * 2, "a busy chat went silent");
+        scene.say(session, &person, "ще");
+        if let Ok(asked) = scene.service.asked.recv_timeout(Duration::from_secs(1)) {
+            break asked;
+        }
+    };
+    assert!(matches!(again, Asked::Show { replaces, .. } if replaces == id));
     // Прочитане на іншому пристрої вже не новина.
     scene.server.say(&format!("read-there {PERSON}"));
     scene.gone(id);
@@ -213,8 +223,28 @@ fn locked(scene: &mut Scene, core: &Core, mut session: Stub) {
     scene.gone(first);
     session.wait_for(&["account Перевірка"], LIMIT);
 
+    // Програма відмовила в одному й зависла на іншому: блокування однаково прибирає все
+    // (`AUDIT.md` S171).
+    session.say("blurred");
+    scene.server.say(&format!("say {PERSON} ім'я"));
+    let id = scene.named(NAME);
+    scene.service.refuse_next();
+    scene.server.say(&format!("say {GROUP} відмова"));
+    scene.server.say(&format!("mention {GROUP} відмова"));
+    assert_eq!(scene.service.next(), Asked::Refused);
+    std::thread::sleep(AGAIN);
+    scene.service.hold(true);
+    scene.server.say(&format!("mention {GROUP} зависла"));
+    std::thread::sleep(Duration::from_millis(500));
+    let screen = lock_online(core, session);
+    scene.service.hold(false);
+    let late = scene.named("Клуб");
+    scene.gone(id);
+    scene.gone(late);
+    let mut session = unlock(core, screen, 0);
+
+    // Вимкнути й одразу заблокувати: останнє слово — за людиною, а не за диском (`AUDIT.md` S172).
     session.say("notify off");
-    session.wait_for(&["notify Off"], LIMIT);
     let _screen = lock_online(core, session);
     scene.server.say(&format!("say {PERSON} мовчки"));
     std::thread::sleep(Duration::from_millis(500));

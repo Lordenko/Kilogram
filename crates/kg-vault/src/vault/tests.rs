@@ -374,10 +374,14 @@ fn places_in_the_chip_are_freed_only_without_a_vault() {
     let [_, host] = both_kinds(18);
     create(&host).lock().unwrap();
     assert_eq!(vault(&host).chip_places(), 1);
-    assert_eq!(vault(&host).free_chip().unwrap_err(), VaultError::Exists);
+    assert_eq!(vault(&host).free_chip(1).unwrap_err(), VaultError::Exists);
     // Теку видалили руками.
     host.world().header = None;
-    vault(&host).free_chip().unwrap();
+    // Поки людина думала, місць стало інакше: згода була не на це.
+    let failed = VaultError::HardwareKey(HardwareKeyError::Failed);
+    assert_eq!(vault(&host).free_chip(2).unwrap_err(), failed);
+    assert_eq!(vault(&host).chip_places(), 1);
+    vault(&host).free_chip(1).unwrap();
     assert_eq!(vault(&host).chip_places(), 0);
 }
 

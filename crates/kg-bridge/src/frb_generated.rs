@@ -992,10 +992,11 @@ fn wire__crate__api__free_chip_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_places = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>({
-                    crate::api::free_chip();
+                    crate::api::free_chip(api_places);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())

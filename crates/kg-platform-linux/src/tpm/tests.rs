@@ -418,7 +418,7 @@ fn the_real_chip() {
         auth: &auth,
     };
     let mut out = [0; 32];
-    let cells = TpmCells;
+    let cells = TpmCells::default();
     assert_eq!(cells.read(key, 0, &mut out), Err(CellsError::Gone));
     cells.create(key, &noise()).unwrap();
     let written = cells.write(key, LAST, &[0xAB; 32]);

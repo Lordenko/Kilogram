@@ -33,7 +33,7 @@ class _Core extends FakeCoreClient {
   }) => commands.add('create $password $gib${bind ? ' bound' : ''}');
 
   @override
-  void freeChip() => commands.add('free chip');
+  void freeChip(int places) => commands.add('free chip $places');
 
   @override
   void unlock({required String password}) => commands.add('unlock $password');
@@ -246,7 +246,7 @@ void main() {
           await _tap(tester, find.text(l10n.setupChipFree));
           expect(core.commands, isEmpty);
           await _tap(tester, find.text(l10n.setupChipFree));
-          expect(core.commands, <String>['free chip']);
+          expect(core.commands, <String>['free chip 2']);
           // Чип не віддав: сказати й дати спробувати ще.
           await _emit(
             tester,
@@ -278,7 +278,7 @@ void main() {
         expect(find.text(l10n.lockStartOver), findsNothing);
         await _emit(tester, core, const UnlockFailed(UnlockFailure.chipGone));
         await _tap(tester, find.text(l10n.lockStartOver));
-        expect(find.text(l10n.lockStartOverConfirm), findsOneWidget);
+        expect(find.text(l10n.lockStartOverChip), findsOneWidget);
         expect(core.commands, isEmpty);
         await _tap(tester, find.text(l10n.lockStartOver));
         expect(core.commands, <String>['start over']);

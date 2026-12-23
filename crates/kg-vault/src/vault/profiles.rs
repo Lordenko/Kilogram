@@ -2,6 +2,7 @@
 //! «Механізми проти примусу й підбору»; рішення власника 15/12/2026).
 
 use std::fmt;
+use std::time::Duration;
 
 use kg_crypto::{
     Anchors, HEADER_LEN, KEYRING_BODY_LEN, KeyKind, KeyringBody, Lane, RECORD_LEN, ReserveProfile,
@@ -60,12 +61,19 @@ impl ServerActions {
     }
 }
 
+/// Скільки ще разів просити чип забути ключ стертого сховища і як часто.
+const KEY_TRIES: u32 = 3;
+const KEY_PAUSE: Duration = Duration::from_millis(300);
+
 /// Усе стерто.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Erased {
     /// Чи знищено апаратний ключ і комірки секретних чатів. Немає чипа — теж `true`, а немає
     /// доступу до нього — `false`: чи були вони там, уже не дізнатись.
     pub hardware_key: bool,
+    /// Чи забув чип ключ самого сховища. `false` — стара копія диска, цей комп'ютер і пароль
+    /// відкрили б його й далі.
+    pub vault_key: bool,
     /// Чи затерто всі старі заголовки.
     pub header_wiped: bool,
 }
@@ -266,14 +274,14 @@ impl<H: Host> Vault<H> {
     }
 
     /// Забуває ключ перцю: далі сховища не відкрити й паролем. `false` — чип відмовив.
-    fn destroy_key(&self) -> bool {
-        let Ok(header) = self.header() else {
-            return true;
-        };
-        read_prefix(&header).is_ok_and(|prefix| {
-            prefix.pepper() == PepperKind::None
-                || self.host.hardware_key().destroy(prefix.salt()).is_ok()
-        })
+    fn destroy_key(&self, place: Option<&[u8; 32]>) -> bool {
+        place.is_none_or(|place| self.host.hardware_key().destroy(place).is_ok())
+    }
+
+    /// Де в чипі ключ цього сховища; `None` — не прив'язане або заголовка вже не прочитати.
+    fn key_place(&self) -> Option<[u8; 32]> {
+        let prefix = read_prefix(&self.header().ok()?).ok()?;
+        (prefix.pepper() != PepperKind::None).then(|| *prefix.salt())
     }
 
     /// Стирає все: апаратний ключ → заголовок → контейнер → лічильник (інваріант 5). Збій одного
@@ -284,8 +292,10 @@ impl<H: Host> Vault<H> {
     /// повторює.
     pub fn erase_all(&mut self) -> Result<Erased, VaultError> {
         self.must_be_closed()?;
-        let hardware_key = self.destroy_key();
-        let hardware_key = self.destroy_cells() && hardware_key;
+        // Без заголовка місця в чипі не знайти, тож його сіль — у пам'яті, доки не вийде.
+        let place = self.key_place();
+        let mut vault_key = self.destroy_key(place.as_ref());
+        let hardware_key = self.destroy_cells();
         let header = self.host.remove_header().or_else(|_| {
             // Не видалився — хоча б слоти в ньому нехай будуть випадкові.
             let mut random = self.header()?;
@@ -297,13 +307,22 @@ impl<H: Host> Vault<H> {
         });
         let container = self.host.remove_container();
         let attempts = self.host.remove_attempts();
+        // Решту вже стерто, а чип міг бути зайнятий кимось іншим.
+        for _ in 0..KEY_TRIES {
+            if vault_key {
+                break;
+            }
+            std::thread::sleep(KEY_PAUSE);
+            vault_key = self.destroy_key(place.as_ref());
+        }
         let header_wiped = header?;
         container?;
         attempts?;
         self.throttle.reset();
         self.unread = false;
         Ok(Erased {
-            hardware_key,
+            hardware_key: hardware_key && vault_key,
+            vault_key,
             header_wiped,
         })
     }
@@ -400,12 +419,14 @@ pub(super) fn is_erasure_pending(
 }
 
 /// Довершує примус: якщо keyring ще пам'ятає якорі основного, затирає їх і забуває. До першого
-/// запису в смугу: далі там може лежати вже своє.
+/// запису в смугу: далі там може лежати вже своє. Чип не забув старого ключа — keyring пам'ятає про
+/// це, доки не вийде.
 pub(super) fn finish_erasure<D: Device + Send + 'static>(
     session: &Session<D>,
     volume: VolumeId,
     keyring: &mut SecretArray<KEYRING_BODY_LEN>,
     slot: SlotIndex,
+    forgotten: bool,
 ) -> Result<(), VaultError> {
     let mut keys = KeyringBody::parse(keyring.expose_mut())?;
     let Some(main) = keys.get(KeyKind::MAIN_ANCHORS, 0) else {
@@ -414,5 +435,8 @@ pub(super) fn finish_erasure<D: Device + Send + 'static>(
     let main = Anchors::decode(main, Lane::of_slot(slot))?;
     session.erase_foreign_anchors(&main)?;
     keys.remove(KeyKind::MAIN_ANCHORS, 0);
+    if !forgotten {
+        keys.insert(KeyKind::SPARE_KEY, 0, &[1; 32])?;
+    }
     Ok(session.set_keyring(volume, keyring.expose())?)
 }

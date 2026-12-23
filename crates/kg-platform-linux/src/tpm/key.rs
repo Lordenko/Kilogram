@@ -12,13 +12,15 @@
 //! - **Захист чипа від підбору вимкнено:** він спільний на весь чип, і забутий пароль Kilogram
 //!   замкнув би чужі ключі. Підбір тримають Argon2id і швидкість самого чипа.
 
+use std::path::PathBuf;
+
 use kg_platform::{
     CellsError, Half, HardwareKey, HardwareKeyError, PASSWORD_HASH_LEN, PEPPER_LEN, PepperKind,
     SEED_LEN, SEEDS_LEN,
 };
 
 use super::{
-    Chip, Command, Fields, NV_READ, NV_READ_PUBLIC, RC_HANDLE, RC_NV_UNINITIALIZED, SHA256,
+    Chip, Command, DEVICE, Fields, NV_READ, NV_READ_PUBLIC, RC_HANDLE, RC_NV_UNINITIALIZED, SHA256,
     TAG_SESSIONS, TpmError, answer_body, define, is_absent, look, nv_data, nv_public, open,
     undefine, write,
 };
@@ -49,8 +51,22 @@ const LIST_MAX: u32 = 64;
 const LISTS_MAX: u32 = 16;
 
 /// Ключ перцю в TPM цього комп'ютера.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct TpmKey;
+#[derive(Clone, Debug)]
+pub struct TpmKey(PathBuf);
+
+impl TpmKey {
+    /// Як [`TpmCells::at`](super::TpmCells::at).
+    #[must_use]
+    pub fn at(device: PathBuf) -> Self {
+        Self(device)
+    }
+}
+
+impl Default for TpmKey {
+    fn default() -> Self {
+        Self(DEVICE.into())
+    }
+}
 
 /// Де зерна сховища із сіллю `place`: інші її байти, ніж у комірок.
 fn handle(place: &[u8; 32]) -> u32 {
@@ -320,14 +336,14 @@ impl HardwareKey for TpmKey {
     }
 
     fn is_ready(&self) -> bool {
-        let asked = open().map_err(error);
+        let asked = open(&self.0).map_err(error);
         asked
             .and_then(|mut chip| is_ready(&mut chip))
             .unwrap_or(false)
     }
 
     fn create(&self, place: &[u8; 32], seeds: &[u8; SEEDS_LEN]) -> Result<(), HardwareKeyError> {
-        create(&mut open().map_err(error)?, place, seeds)
+        create(&mut open(&self.0).map_err(error)?, place, seeds)
     }
 
     fn pepper(
@@ -337,7 +353,7 @@ impl HardwareKey for TpmKey {
         p: &[u8; PASSWORD_HASH_LEN],
         out: &mut [u8; PEPPER_LEN],
     ) -> Result<(), HardwareKeyError> {
-        again(|| pepper(&mut open().map_err(error)?, place, half, p, out))
+        again(|| pepper(&mut open(&self.0).map_err(error)?, place, half, p, out))
     }
 
     fn forget(
@@ -346,25 +362,29 @@ impl HardwareKey for TpmKey {
         half: Half,
         noise: &[u8; SEED_LEN],
     ) -> Result<(), HardwareKeyError> {
-        again(|| forget(&mut open().map_err(error)?, place, half, noise))
+        again(|| forget(&mut open(&self.0).map_err(error)?, place, half, noise))
     }
 
     fn places(&self) -> Result<usize, HardwareKeyError> {
-        Ok(places(&mut open().map_err(error)?)?.len())
+        Ok(places(&mut open(&self.0).map_err(error)?)?.len())
     }
 
-    fn free_places(&self) -> Result<(), HardwareKeyError> {
-        let mut chip = open().map_err(error)?;
-        for index in places(&mut chip)? {
+    fn free_places(&self, agreed: usize) -> Result<(), HardwareKeyError> {
+        let mut chip = open(&self.0).map_err(error)?;
+        let found = places(&mut chip)?;
+        if found.len() != agreed {
+            return Err(HardwareKeyError::Failed);
+        }
+        for index in found {
             undefine(&mut chip, index).map_err(error)?;
         }
         Ok(())
     }
 
     fn destroy(&self, place: &[u8; 32]) -> Result<(), HardwareKeyError> {
-        again(|| match open() {
+        again(|| match open(&self.0) {
             // Немає пристрою — немає й ключів; немає прав — вони можуть бути цілі.
-            Err(CellsError::Unavailable) if is_absent() => Ok(()),
+            Err(CellsError::Unavailable) if is_absent(&self.0) => Ok(()),
             chip => destroy(&mut chip.map_err(error)?, place),
         })
     }
@@ -569,7 +589,7 @@ pub(super) mod tests {
         let mut place = [0; 32];
         let mut random = std::fs::File::open("/dev/urandom").unwrap();
         random.read_exact(&mut place).unwrap();
-        let key = TpmKey;
+        let key = TpmKey::default();
         assert!(key.is_ready());
         key.create(&place, &seeds()).unwrap();
         let ask = |half| {

@@ -46,7 +46,7 @@ class FakeCoreClient implements CoreClient {
   }
 
   @override
-  void freeChip() => emit(const ChipChanged());
+  void freeChip(int places) => emit(const ChipChanged());
 
   /// Подія, якої сам фейк не дасть: пошкоджене сховище, збій створення.
   void emit(CoreEvent event) => _events.add(event);

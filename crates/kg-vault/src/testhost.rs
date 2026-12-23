@@ -227,7 +227,10 @@ impl HardwareKey for TestHost {
         Ok(usize::from(world.seeds.is_some()) + usize::from(world.chip.cells.is_some()))
     }
 
-    fn free_places(&self) -> Result<(), HardwareKeyError> {
+    fn free_places(&self, agreed: usize) -> Result<(), HardwareKeyError> {
+        if self.places()? != agreed {
+            return Err(HardwareKeyError::Failed);
+        }
         let mut world = self.world();
         world.seeds = None;
         world.chip.cells = None;

@@ -30,7 +30,7 @@ class SetupView extends StatefulWidget {
   final void Function(String password, int gib, {required bool bind}) onCreate;
 
   /// Звільнити в чипі місця сховищ Kilogram.
-  final VoidCallback onFreeChip;
+  final ValueChanged<int> onFreeChip;
 
   @override
   State<SetupView> createState() => _SetupViewState();
@@ -229,7 +229,7 @@ class _SetupViewState extends State<SetupView> {
             FilledButton(
               onPressed: () {
                 setState(() => _freeing = _Freeing.going);
-                widget.onFreeChip();
+                widget.onFreeChip(places);
               },
               child: Text(l10n.setupChipFree),
             ),

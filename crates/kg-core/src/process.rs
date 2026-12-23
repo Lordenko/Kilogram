@@ -192,10 +192,10 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
         ..Status::default()
     };
     #[cfg(feature = "dev")]
-    let host = if std::env::var_os(dev::CHIP).is_some() {
-        LinuxHost::new(data)
-    } else {
-        LinuxHost::without_chip(data)
+    let host = match std::env::var_os(dev::CHIP) {
+        Some(real) if real == "1" => LinuxHost::new(data),
+        Some(device) => LinuxHost::with_chip_at(data, device.into()),
+        None => LinuxHost::without_chip(data),
     };
     #[cfg(not(feature = "dev"))]
     let host = LinuxHost::new(data);
@@ -280,8 +280,8 @@ pub(crate) mod dev {
 
     /// Сокет шини з підставним порталом замість сесійної.
     pub(crate) const SESSION_BUS: &str = "KG_DEV_SESSION_BUS";
-    /// Займати місце в справжньому TPM. Без неї збірка розробника його не чіпає: сховища перевірок
-    /// видаляють руками, а місця в чипі буває на одне.
+    /// `1` — займати місце в справжньому TPM; шлях — пристрій емулятора. Без неї збірка розробника
+    /// чипа не чіпає: сховища перевірок видаляють руками, а місця в ньому буває на одне.
     pub(crate) const CHIP: &str = "KG_DEV_CHIP";
 
     /// Шлях до рушія дзвінків.

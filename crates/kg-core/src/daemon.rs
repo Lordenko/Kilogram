@@ -639,6 +639,9 @@ impl Daemon {
                 Action::Restart => self.end = Some(End::Restart(self.left)),
                 Action::HoldNetwork => {
                     self.listens = true;
+                    if let Some(route) = self.system.route_wanted() {
+                        self.net.order(Order::Route(route));
+                    }
                     self.silence(true);
                 }
                 Action::StopNetwork | Action::WipeOnline => {
@@ -832,7 +835,9 @@ impl Daemon {
                 }
                 self.tell(&ToUi::System(SystemNews::Chip { min_chars, places }))
             }
-            Report::Erased { header_left } => self.step(Event::Erased { header_left }),
+            Report::Erased { old_opens } => self.step(Event::Erased {
+                header_left: old_opens,
+            }),
             Report::NotErased => self.step(Event::EraseFailed),
             // Профіль уже закривають — нема й кому: потік мережі вийшов із незаписаного сам.
             Report::AccountSaved(..) if self.in_force.is_none() => Ok(()),
@@ -1271,19 +1276,21 @@ impl Daemon {
             // Розмова триває й тоді, коли профіль закривають, а новини вбитої мають стару мітку.
             News::Call(tag, what) => {
                 let stage = match &*what {
-                    CallDo::Show(shown) => Some(shown.stage),
+                    CallDo::Show(shown) => Some((shown.stage, shown.peer.user)),
                     _ => None,
                 };
                 let rings = self.talk.news(tag, *what);
                 // «Дзвонять» — лише від дзвінка, який ще діє; «уже ні» не зашкодить і запізніле.
-                if let Some(stage) = stage.filter(|stage| rings || *stage != CallStage::Incoming) {
-                    self.call_is(stage);
+                if let Some((stage, user)) =
+                    stage.filter(|(stage, _)| rings || *stage != CallStage::Incoming)
+                {
+                    self.call_is(stage, (tag, user));
                 }
                 // Вікно закрито, а дзвонять: показати хоча б екран блокування.
                 return if rings { self.come_back() } else { Ok(()) };
             }
             News::Caller { tag, user, name } => {
-                self.calls(&name);
+                self.calls((tag, user), &name);
                 self.talk.caller(tag, user, name);
                 return Ok(());
             }
@@ -1907,6 +1914,7 @@ impl Daemon {
             self.greet_system()?;
             self.greet_account()?;
             self.greet_outcome()?;
+            self.open_noted()?;
         }
         #[cfg(feature = "dev")]
         if self.screen == Screen::Session
@@ -2011,7 +2019,7 @@ const fn is_about_account(message: &ToCore<'_>) -> bool {
                     | SystemAsk::UseProxy(_)
                     | SystemAsk::ForgetProxy
                     | SystemAsk::Notify(_)
-                    | SystemAsk::FreeChip
+                    | SystemAsk::FreeChip { .. }
             )
             | ToCore::Guard(
                 GuardAsk::ChangePassword { .. }

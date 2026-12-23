@@ -131,7 +131,7 @@ impl Daemon {
             GuardAsk::AddAccount => self.add_account(),
             GuardAsk::Arrived => {
                 self.arriving = self.arriving.saturating_sub(1);
-                Ok(())
+                self.open_noted()
             }
             GuardAsk::Devices => self.ask_devices(DeviceAsk::List),
             // Нуль — цей пристрій: для нього є вихід з акаунта.

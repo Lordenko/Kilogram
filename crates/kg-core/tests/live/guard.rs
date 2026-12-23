@@ -186,13 +186,10 @@ fn devices(server: &mut Server, core: &Core, mut session: Stub) -> Stub {
 /// Офіційна приватність: міняється лише те, про що просить людина, а виняток, заданий в іншому
 /// застосунку, лишається (`FEATURES.md` F09, F10).
 fn privacy(server: &mut Server, mut session: Stub) -> Stub {
-    server.say("hide-from 22");
-    // Правил ще не бачили: винятку не знаємо, тож і міняти нема чого.
-    assert_eq!(
-        settle(&mut session, "privacy nobody"),
-        "privacy-refused Failed unknown"
-    );
-    assert_eq!(settle(&mut session, "privacy"), "privacy Everybody except");
+    assert_eq!(settle(&mut session, "privacy"), "privacy Everybody");
+    // Виняток, якого екран ще не бачив: його задали з телефона, поки екран був відкритий.
+    server.say("hide-from 5");
+    server.expect("hidden");
     for (ask, expected) in [
         ("privacy contacts", "privacy Contacts except"),
         // Ніхто — то й той, від кого сховались окремо.

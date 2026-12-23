@@ -7,7 +7,7 @@ use kg_ipc::{Link, Notify, Privacy, PrivacyRefusal, ProxyRefusal, SystemAsk, Sys
 
 use super::{Daemon, Screen, Stage};
 use crate::keeper::Task;
-use crate::net::{Act, Order, PrivacyAsk};
+use crate::net::{Act, Order, PrivacyAsk, Route};
 use crate::process::Fatal;
 use crate::system::{Saved, Setting, Settings};
 
@@ -18,6 +18,8 @@ pub(super) struct System {
     /// чергу (`AUDIT.md` S45).
     proxy: Option<Setting>,
     notify: Option<Setting>,
+    /// Що сховище пише зараз.
+    saving: Option<Setting>,
 }
 
 impl System {
@@ -26,36 +28,55 @@ impl System {
             now: Settings::NONE,
             proxy: None,
             notify: None,
+            saving: None,
         }
     }
 
     /// Наступне завдання сховищу.
     pub(super) fn next(&mut self) -> Option<Task> {
         let next = self.proxy.take().or_else(|| self.notify.take());
+        self.saving.clone_from(&next);
         next.map(Task::System)
     }
 
     /// Які сповіщення людина хоче, навіть якщо цього ще не записано.
     pub(super) const fn notify_wanted(&self) -> Notify {
-        match self.notify {
-            Some(Setting::Notify(mode)) => mode,
+        match (&self.notify, &self.saving) {
+            (Some(Setting::Notify(mode)), _) | (_, Some(Setting::Notify(mode))) => *mode,
             _ => self.now.notify,
         }
+    }
+
+    /// Дорога, яку людина вибрала, а сховище ще не записало. Заблоковане ядро лишається на зв'язку
+    /// до двох діб, тож мусить піти саме нею (`AUDIT.md` S172).
+    pub(super) fn route_wanted(&self) -> Option<Route> {
+        let wanted = self.proxy.as_ref().or(self.saving.as_ref())?;
+        let Setting::Proxy(proxy) = wanted else {
+            return None;
+        };
+        let settings = Settings {
+            proxy: proxy.clone(),
+            unsure: false,
+            notify: self.now.notify,
+        };
+        Some(settings.route())
     }
 
     /// Профіль закривають: обране дописати, решту забути.
     pub(super) fn close(&mut self) -> Vec<Task> {
         self.now = Settings::NONE;
-        std::iter::from_fn(|| self.next()).collect()
+        let last = std::iter::from_fn(|| self.next()).collect();
+        self.saving = None;
+        last
     }
 }
 
 impl Daemon {
     pub(super) fn system(&mut self, ask: SystemAsk<'_>) -> Result<(), Fatal> {
-        if ask == SystemAsk::FreeChip {
+        if let SystemAsk::FreeChip { places } = ask {
             // Поза екраном створення сховище є, а разом із чужими місцями зникло б і його.
             return if self.screen == Screen::Setup && self.busy.is_none() {
-                self.look_at_chip(Task::FreeChip)
+                self.look_at_chip(Task::FreeChip(places))
             } else {
                 Ok(())
             };
@@ -85,7 +106,7 @@ impl Daemon {
             }
             SystemAsk::ForgetProxy => self.system.proxy = Some(Setting::Proxy(None)),
             SystemAsk::Notify(mode) => self.system.notify = Some(Setting::Notify(mode)),
-            SystemAsk::FreeChip => return Ok(()),
+            SystemAsk::FreeChip { .. } => return Ok(()),
             SystemAsk::Privacy => return self.ask_privacy(PrivacyAsk::Show),
             SystemAsk::LastSeen(seen) => return self.ask_privacy(PrivacyAsk::LastSeen(seen)),
             SystemAsk::HideRead(hide) => return self.ask_privacy(PrivacyAsk::HideRead(hide)),
@@ -129,6 +150,7 @@ impl Daemon {
     /// Що вийшло із записом; `None` — нічого.
     pub(super) fn system_saved(&mut self, setting: Setting, done: bool) -> Result<(), Fatal> {
         self.asked = false;
+        self.system.saving = None;
         self.save_wanted()?;
         if self.in_force.is_none() {
             return Ok(());

@@ -198,11 +198,12 @@ pub trait HardwareKey {
     fn places(&self) -> Result<usize, HardwareKeyError>;
 
     /// Звільняє їх усі: живе сховище, якому таке місце належало, прив'язане до чипа, далі не
-    /// відкрити. Лише зі згоди людини (`AUDIT.md` D71).
+    /// відкрити. Лише зі згоди людини (`AUDIT.md` D71), і згода — на `agreed` місць: стало інакше —
+    /// не чіпає жодного.
     ///
     /// # Errors
     /// [`HardwareKeyError`]; частину могло бути вже звільнено.
-    fn free_places(&self) -> Result<(), HardwareKeyError>;
+    fn free_places(&self, agreed: usize) -> Result<(), HardwareKeyError>;
 
     /// Знищує обидва ключі сховища: стирання починається саме з цього (інваріант 5). Збій тут не
     /// зупиняє стирання слотів і файлів — викликач іде далі й лише повідомляє про нього. Немає
@@ -290,7 +291,7 @@ impl HardwareKey for NoHardwareKey {
         Ok(0)
     }
 
-    fn free_places(&self) -> Result<(), HardwareKeyError> {
+    fn free_places(&self, _agreed: usize) -> Result<(), HardwareKeyError> {
         Ok(())
     }
 

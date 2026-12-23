@@ -31,7 +31,14 @@ const AGAIN: Duration = Duration::from_secs(3);
 struct Cause {
     seat: Seat,
     chat: i64,
+    /// Коли сповіщення показано востаннє і чи зі звуком.
     at: Instant,
+    loud: bool,
+}
+
+/// Чи не зарано для ще одного: показане `at` мовчало, а нове гучне, — не зарано.
+fn is_fresh(at: Instant, was_loud: bool, loud: bool) -> bool {
+    at.elapsed() < AGAIN && (was_loud || !loud)
 }
 
 pub(super) struct Notes {
@@ -39,12 +46,15 @@ pub(super) struct Notes {
     bell: Option<Bell>,
     /// Від найдавнішого.
     causes: Vec<Cause>,
-    /// Коли востаннє показано загальне.
-    told: Option<Instant>,
+    /// Коли востаннє показано загальне і чи зі звуком.
+    told: Option<(Instant, bool)>,
     /// Чи казати загальне, поки заблоковано: єдине, що ядро про сповіщення тоді пам'ятає
     /// (інваріант 3).
     hint: bool,
-    rings: bool,
+    /// Про чий дзвінок сповіщення: мітка дзвінка й людина.
+    rings: Option<(u32, i64)>,
+    /// Чат, на сповіщення про який натиснули, а вікно до нього ще не готове.
+    noted: Option<(Seat, i64)>,
 }
 
 impl Notes {
@@ -54,7 +64,8 @@ impl Notes {
             causes: Vec::new(),
             told: None,
             hint: false,
-            rings: false,
+            rings: None,
+            noted: None,
         }
     }
 
@@ -84,10 +95,11 @@ impl Notes {
 
     /// Показує загальне, якщо його не щойно показано.
     fn general(&mut self, loud: bool) {
-        if self.told.is_some_and(|at| at.elapsed() < AGAIN) {
+        let fresh = |(at, was_loud)| is_fresh(at, was_loud, loud);
+        if self.told.is_some_and(fresh) {
             return;
         }
-        self.told = Some(Instant::now());
+        self.told = Some((Instant::now(), loud));
         let title = Words::ours().message.to_owned();
         let body = "";
         self.show(Tag::Message, Text { title, body, loud });
@@ -100,7 +112,8 @@ impl Notes {
         }
         self.causes = Vec::new();
         self.told = None;
-        self.rings = false;
+        self.rings = None;
+        self.noted = None;
     }
 
     /// Ці чати вже побачили.
@@ -158,10 +171,18 @@ impl Daemon {
             let known = causes
                 .iter()
                 .position(|cause| cause.seat == seat && cause.chat == chat);
-            let known = known.map(|place| causes.remove(place));
-            let fresh = known.is_some_and(|cause| cause.at.elapsed() < AGAIN);
+            // Не показали — час лишається старим: інакше жвавий чат мовчав би, доки не стихне.
+            let known = known
+                .map(|place| causes.remove(place))
+                .filter(|cause| is_fresh(cause.at, cause.loud, loud));
+            let fresh = known.is_some();
             let at = Instant::now();
-            causes.push(Cause { seat, chat, at });
+            causes.push(known.unwrap_or(Cause {
+                seat,
+                chat,
+                at,
+                loud,
+            }));
             if mode == Notify::Plain {
                 if causes.len() > CAUSES_MAX {
                     causes.remove(0);
@@ -202,13 +223,13 @@ impl Daemon {
     }
 
     /// Дзвонять чи вже ні. Хто саме, скаже [`Self::calls`], коли це можна.
-    pub(super) fn call_is(&mut self, stage: CallStage) {
-        let rings = stage == CallStage::Incoming;
+    pub(super) fn call_is(&mut self, stage: CallStage, whose: (u32, i64)) {
+        let rings = (stage == CallStage::Incoming).then_some(whose);
         if rings == self.notes.rings {
             return;
         }
-        if !rings {
-            self.notes.rings = false;
+        if rings.is_none() {
+            self.notes.rings = None;
             self.notes.close(Tag::Call);
             return;
         }
@@ -217,7 +238,7 @@ impl Daemon {
             None => !self.notes.hint,
         };
         if !off && !(self.in_force.is_some() && self.is_watched()) {
-            self.notes.rings = true;
+            self.notes.rings = rings;
             let title = Words::ours().call.to_owned();
             // Дзвінок лунає сам.
             let (body, loud) = ("", false);
@@ -225,10 +246,10 @@ impl Daemon {
         }
     }
 
-    /// Хто дзвонить.
-    pub(super) fn calls(&mut self, name: &str) {
+    /// Хто дзвонить. Ім'я шукають не одразу, і воно могло спізнитись до наступного дзвінка.
+    pub(super) fn calls(&mut self, whose: (u32, i64), name: &str) {
         let named = self.in_force.is_some() && self.system.now.notify == Notify::Names;
-        if self.notes.rings && named {
+        if self.notes.rings == Some(whose) && named {
             let title = name.to_owned();
             let (body, loud) = (Words::ours().call, false);
             self.notes.show(Tag::Call, Text { title, body, loud });
@@ -283,6 +304,35 @@ impl Daemon {
             }
             self.turn_to(seat)?;
         }
-        self.tell(&ToUi::System(SystemNews::Open(chat)))
+        self.notes.noted = Some((seat, chat));
+        self.open_noted()
+    }
+
+    /// Відкриває чат, на сповіщення про який натиснули, щойно вікно готове: прохання, що
+    /// випередило зміну акаунта чи свіжий процес, UI забув би разом зі старим списком.
+    pub(super) fn open_noted(&mut self) -> Result<(), Fatal> {
+        if self.arriving > 0 || !self.ui.as_ref().is_some_and(|ui| ui.greeted) {
+            return Ok(());
+        }
+        match self.notes.noted.take() {
+            Some((seat, chat)) if seat == self.shown && self.screen == Screen::Session => {
+                self.tell_all(&ToUi::System(SystemNews::Open(chat)))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loud_note_does_not_wait_behind_a_silent_one() {
+        let now = Instant::now();
+        assert!(is_fresh(now, true, true) && is_fresh(now, true, false));
+        assert!(is_fresh(now, false, false) && !is_fresh(now, false, true));
+        let before = now.checked_sub(AGAIN).unwrap();
+        assert!(!is_fresh(before, true, false));
     }
 }

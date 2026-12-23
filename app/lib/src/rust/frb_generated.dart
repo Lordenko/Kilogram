@@ -158,7 +158,7 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiForgetProxy();
 
-  void crateApiFreeChip();
+  void crateApiFreeChip({required int places});
 
   void crateApiHangUp();
 
@@ -1040,11 +1040,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "forget_proxy", argNames: []);
 
   @override
-  void crateApiFreeChip() {
+  void crateApiFreeChip({required int places}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(places, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
         },
         codec: SseCodec(
@@ -1052,14 +1053,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiFreeChipConstMeta,
-        argValues: [],
+        argValues: [places],
         apiImpl: this,
       ),
     );
   }
 
   TaskConstMeta get kCrateApiFreeChipConstMeta =>
-      const TaskConstMeta(debugName: "free_chip", argNames: []);
+      const TaskConstMeta(debugName: "free_chip", argNames: ["places"]);
 
   @override
   void crateApiHangUp() {

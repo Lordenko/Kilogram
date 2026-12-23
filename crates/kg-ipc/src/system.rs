@@ -11,6 +11,7 @@ const HOST_MAX: usize = 253;
 const SET_PROXY: u16 = 0x77;
 /// Прохання без тексту: яке саме — один байт.
 const PLAIN: u16 = 0x79;
+const FREE_CHIP: u16 = 0x7c;
 
 const PROXY: u16 = 0x17a;
 const NOTIFY: u16 = 0x17b;
@@ -42,7 +43,10 @@ pub enum SystemAsk<'a> {
     /// Які сповіщення показувати.
     Notify(Notify),
     /// Звільнити в чипі місця, зайняті сховищами Kilogram. Лише екран створення.
-    FreeChip,
+    FreeChip {
+        /// Скільки їх було на екрані, коли людина погодилась: стало інакше — не чіпати жодного.
+        places: u32,
+    },
     /// Сказати про приватність акаунта на екрані. Відповідь на це й на решту — завжди
     /// [`SystemNews::Privacy`].
     Privacy,
@@ -95,14 +99,13 @@ const PRIVACY_REFUSALS: [Option<PrivacyRefusal>; 4] = [
     Some(PrivacyRefusal::Failed),
 ];
 
-const PLAINS: [SystemAsk<'static>; 13] = [
+const PLAINS: [SystemAsk<'static>; 12] = [
     SystemAsk::UseProxy(false),
     SystemAsk::UseProxy(true),
     SystemAsk::ForgetProxy,
     SystemAsk::Notify(Notify::Off),
     SystemAsk::Notify(Notify::Plain),
     SystemAsk::Notify(Notify::Names),
-    SystemAsk::FreeChip,
     SystemAsk::Privacy,
     SystemAsk::LastSeen(LastSeen::Everybody),
     SystemAsk::LastSeen(LastSeen::Contacts),
@@ -171,6 +174,7 @@ impl<'a> SystemAsk<'a> {
     pub(crate) const fn kind(self) -> u16 {
         match self {
             Self::SetProxy(_) => SET_PROXY,
+            Self::FreeChip { .. } => FREE_CHIP,
             _ => PLAIN,
         }
     }
@@ -179,6 +183,7 @@ impl<'a> SystemAsk<'a> {
         match kind {
             SET_PROXY => Some(PROXY_LINK_MAX),
             PLAIN => Some(1),
+            FREE_CHIP => Some(4),
             _ => None,
         }
     }
@@ -187,6 +192,7 @@ impl<'a> SystemAsk<'a> {
         match kind {
             SET_PROXY => Ok(Self::SetProxy(r.text()?)),
             PLAIN => by_code(&PLAINS, r.u8()?),
+            FREE_CHIP => Ok(Self::FreeChip { places: r.u32()? }),
             _ => Err(WireError::Kind),
         }
     }
@@ -194,6 +200,7 @@ impl<'a> SystemAsk<'a> {
     pub(crate) fn write(self, head: &mut Vec<u8>) -> Result<&'a str, WireError> {
         match self {
             Self::SetProxy(link) => return Ok(link),
+            Self::FreeChip { places } => head.extend(places.to_le_bytes()),
             _ => head.push(code(&PLAINS, &self)?),
         }
         Ok("")
@@ -296,6 +303,9 @@ pub(crate) mod samples {
 
     pub(crate) fn asks() -> Vec<SystemAsk<'static>> {
         let mut all = PLAINS.to_vec();
+        all.push(SystemAsk::FreeChip {
+            places: 0x0102_0304,
+        });
         all.push(SystemAsk::SetProxy("tg://proxy?server=a&port=1&secret=0"));
         all
     }

@@ -17,7 +17,7 @@ use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
-use crate::dbus::conn::{BusError, Connection};
+use crate::dbus::conn::{BUS_NAME, BusError, Connection};
 use crate::dbus::service::{ServiceError, TIMEOUT, add_match, attach, options, owner_changed};
 use crate::dbus::wire::{Kind, Message, NO_REPLY_EXPECTED, Type, Value};
 use crate::logind::MAX_PER_POLL;
@@ -49,6 +49,10 @@ pub struct Note<'a> {
 /// Що сталось зі сповіщенням.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteEvent {
+    /// Показано. `ask` — що повернув [`Notifier::show`], `id` — номер, який дала програма.
+    Shown { ask: u32, id: u32 },
+    /// Програма відмовила: цього сповіщення немає.
+    Refused { ask: u32 },
     /// На нього натиснули.
     Opened(u32),
     /// Воно зникло не з нашої волі: людина відкинула чи вийшов час.
@@ -98,12 +102,14 @@ impl From<ServiceError> for NotifyError {
     }
 }
 
-/// З'єднання з програмою сповіщень. Кожен виклик чекає на чужий процес, тож не з головного
-/// потоку.
+/// З'єднання з програмою сповіщень. З'єднуватись — чекати на чужий процес, тож не з головного
+/// потоку; далі не чекає ніщо.
 pub struct Notifier {
     conn: Connection,
     owner: String,
     dunst: bool,
+    /// Прохання показати, на які ще не відповіли.
+    asked: BTreeSet<u32>,
     /// Показані й ще не закриті.
     ours: BTreeSet<u32>,
 }
@@ -142,6 +148,7 @@ impl Notifier {
             conn,
             owner,
             dunst: false,
+            asked: BTreeSet::new(),
             ours: BTreeSet::new(),
         };
         let about = notifier.call("GetServerInformation", Vec::new())?;
@@ -155,10 +162,23 @@ impl Notifier {
         Ok(reply.message.body)
     }
 
-    /// Показує сповіщення замість `replaces` (0 — нове) і каже його номер.
+    /// Унікальне ім'я програми: номери сповіщень щось означають лише в неї.
+    #[must_use]
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    /// Показане іншим з'єднанням, але тією самою програмою.
+    pub fn adopt(&mut self, id: u32) {
+        self.ours.insert(id);
+    }
+
+    /// Просить показати сповіщення замість `replaces` (0 — нове). Відповіді не чекає: її принесе
+    /// [`Self::poll`] з тим самим номером прохання. Інакше програма, що зависла, тримала б і
+    /// прохання все прибрати (`AUDIT.md` S171).
     ///
     /// # Errors
-    /// Див. [`NotifyError`]; [`BusError::Call`] — програма відмовила саме в цьому.
+    /// Див. [`NotifyError`].
     pub fn show(&mut self, note: &Note<'_>, replaces: u32) -> Result<u32, NotifyError> {
         let strings = Type::Basic(b's');
         let (category, urgency, expires) = if note.call {
@@ -189,12 +209,28 @@ impl Notifier {
             options(hints),
             Value::I32(expires),
         ];
-        match self.call("Notify", body)?.as_slice() {
-            [Value::U32(id)] if *id != 0 => {
+        let call = Message::method_call(&self.owner, PATH, SERVICE, "Notify", body);
+        let ask = self.conn.send(call, &[])?;
+        self.asked.insert(ask);
+        Ok(ask)
+    }
+
+    /// Відповідь на прохання показати; `None` — це не вона.
+    fn answered(&mut self, m: &Message) -> Option<NoteEvent> {
+        let ask = m.reply_serial()?;
+        // Програма зникла — за неї відповідає сама шина.
+        let from = [Some(self.owner.as_str()), Some(BUS_NAME)];
+        let about =
+            matches!(m.kind, Kind::MethodReturn | Kind::Error) && from.contains(&m.sender());
+        if !about || !self.asked.remove(&ask) {
+            return None;
+        }
+        match (m.kind, m.body.as_slice()) {
+            (Kind::MethodReturn, [Value::U32(id)]) if *id != 0 => {
                 self.ours.insert(*id);
-                Ok(*id)
+                Some(NoteEvent::Shown { ask, id: *id })
             }
-            _ => Err(BusError::Unexpected.into()),
+            _ => Some(NoteEvent::Refused { ask }),
         }
     }
 
@@ -234,6 +270,9 @@ impl Notifier {
             };
             if owner_changed(&r.message, SERVICE, &self.owner) {
                 return Err(NotifyError::OwnerChanged);
+            }
+            if let Some(event) = self.answered(&r.message) {
+                return Ok(Some(event));
             }
             match judge(&r.message, &self.owner) {
                 Some(NoteEvent::Gone(id)) if self.ours.remove(&id) => {

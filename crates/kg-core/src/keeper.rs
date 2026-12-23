@@ -42,8 +42,8 @@ pub(crate) enum Task {
     },
     /// Чи можна прив'язати нове сховище до чипа.
     LookAtChip,
-    /// Звільнити в чипі місця сховищ Kilogram. Лише поки тут сховища немає.
-    FreeChip,
+    /// Звільнити в чипі місця сховищ Kilogram, якщо їх досі стільки. Лише поки тут сховища немає.
+    FreeChip(u32),
     Check(Password),
     /// Відкрити те, що знайшла остання перевірка.
     Open,
@@ -196,9 +196,10 @@ pub(crate) enum Report {
     /// Чи листи з [`Task::Letters`] переживуть збій живлення. `false` — щілини вже немає.
     Letters(Seat, bool),
     StillOpen,
-    /// Стерто; `header_left` — старий заголовок міг лишитись на диску.
+    /// Стерто; `old_opens` — старе сховище, може, ще відкрилось би паролем: на диску міг лишитись
+    /// заголовок або чип не забув ключа.
     Erased {
-        header_left: bool,
+        old_opens: bool,
     },
     NotErased,
     /// Чи може прив'язати нове сховище чип: найменша довжина пароля (0 — ні) і скільки місць у
@@ -599,15 +600,17 @@ impl Worker {
             }
             Task::EraseAll => match self.vault.erase_all() {
                 Ok(erased) => Report::Erased {
-                    header_left: !erased.header_wiped,
+                    old_opens: !erased.header_wiped || !erased.vault_key,
                 },
                 Err(_) => Report::NotErased,
             },
             Task::IsDead => Report::Dead(self.vault.is_dead() || self.vault.is_key_gone()),
             Task::LookAtChip => self.look_at_chip(),
-            Task::FreeChip => {
-                // Не вийшло — скаже число місць: воно лишилось тим самим.
-                let _ = self.vault.free_chip();
+            Task::FreeChip(agreed) => {
+                // Не вийшло — скаже число місць: воно лишилось тим самим або стало іншим.
+                let _ = self
+                    .vault
+                    .free_chip(usize::try_from(agreed).unwrap_or(usize::MAX));
                 self.look_at_chip()
             }
             Task::SaveAccount {

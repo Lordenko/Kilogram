@@ -1,6 +1,7 @@
 //! [`Host`] на Linux: каталог даних `kg-platform-linux`.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use kg_crypto::{Entropy, HEADER_LEN, OsEntropy};
 use kg_platform::{BootTime, HardwareCells, HardwareKey, NoHardwareCells, NoHardwareKey};
@@ -12,7 +13,7 @@ use crate::{Host, HostError, SmallFile, VaultError};
 /// Каталог даних користувача.
 pub struct LinuxHost {
     dir: DataDir,
-    chip: bool,
+    chip: Option<(TpmKey, TpmCells)>,
 }
 
 impl fmt::Debug for LinuxHost {
@@ -25,14 +26,22 @@ impl LinuxHost {
     /// Бере відкритий каталог: його замок тримається, доки живе це значення.
     #[must_use]
     pub fn new(dir: DataDir) -> Self {
-        Self { dir, chip: true }
+        let chip = Some((TpmKey::default(), TpmCells::default()));
+        Self { dir, chip }
     }
 
     /// Те саме, але чипа не чіпати: для сховищ, які видалять руками. Місце в чипі лишилось би
     /// зайнятим, а на справжнє сховище його б уже не вистачило (`AUDIT.md` P18).
     #[must_use]
     pub fn without_chip(dir: DataDir) -> Self {
-        Self { dir, chip: false }
+        Self { dir, chip: None }
+    }
+
+    /// Те саме з іншим чипом: емулятор у перевірках.
+    #[must_use]
+    pub fn with_chip_at(dir: DataDir, device: PathBuf) -> Self {
+        let chip = Some((TpmKey::at(device.clone()), TpmCells::at(device)));
+        Self { dir, chip }
     }
 
     /// Каталог — для статусів у налаштуваннях.
@@ -64,14 +73,16 @@ impl Host for LinuxHost {
     type Device = FileDevice;
 
     fn hardware_key(&self) -> &dyn HardwareKey {
-        if self.chip { &TpmKey } else { &NoHardwareKey }
+        match &self.chip {
+            Some((key, _)) => key,
+            None => &NoHardwareKey,
+        }
     }
 
     fn cells(&self) -> &dyn HardwareCells {
-        if self.chip {
-            &TpmCells
-        } else {
-            &NoHardwareCells
+        match &self.chip {
+            Some((_, cells)) => cells,
+            None => &NoHardwareCells,
         }
     }
 

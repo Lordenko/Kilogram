@@ -6,6 +6,8 @@
 //! Правила, якого ми не зрозуміли, — теж причина відмовити: мовчки загублений виняток показав би
 //! людину тому, від кого вона сховалась.
 
+use std::collections::VecDeque;
+
 use grammers_tl_types::{Deserializable, RemoteCall, Serializable, enums, functions, types};
 use kg_ipc::{LastSeen, Privacy as Shown};
 
@@ -26,24 +28,13 @@ pub(super) enum Step {
     HideRead(bool),
 }
 
-impl PrivacyAsk {
-    pub(super) const fn steps(self) -> &'static [Step] {
-        match self {
-            Self::Show => &[Step::Seen, Step::Settings],
-            Self::LastSeen(LastSeen::Everybody) => &[Step::SetSeen(LastSeen::Everybody)],
-            Self::LastSeen(LastSeen::Contacts) => &[Step::SetSeen(LastSeen::Contacts)],
-            Self::LastSeen(LastSeen::Nobody) => &[Step::SetSeen(LastSeen::Nobody)],
-            Self::HideRead(false) => &[Step::HideRead(false)],
-            Self::HideRead(true) => &[Step::HideRead(true)],
-        }
-    }
-}
-
-/// Що сервер сказав востаннє.
+/// Що сервер сказав востаннє й чого ще треба спитати.
 #[derive(Default)]
 pub(super) struct Privacy {
     seen: Option<Rules>,
     settings: Option<types::GlobalPrivacySettings>,
+    /// Решта запитів цього прохання: наступний — лише після відповіді на попередній.
+    left: VecDeque<Step>,
 }
 
 struct Rules {
@@ -53,7 +44,35 @@ struct Rules {
 }
 
 impl Privacy {
-    /// `None` — ще не знаємо, що саме міняти.
+    /// Запити одного прохання по черзі. Зміні передує свіже читання: поки екран відкрито, людина
+    /// могла змінити своє в іншому застосунку, і записане зі старого стерло б це (`AUDIT.md` C162).
+    pub(super) fn plan(&mut self, ask: PrivacyAsk) -> &VecDeque<Step> {
+        let (known, set) = match ask {
+            PrivacyAsk::Show => (false, None),
+            PrivacyAsk::LastSeen(all) => (self.settings.is_some(), Some(Step::SetSeen(all))),
+            PrivacyAsk::HideRead(hide) => (self.seen.is_some(), Some(Step::HideRead(hide))),
+        };
+        let half = |step| match step {
+            Some(Step::HideRead(_)) => [Step::Seen, Step::Settings],
+            _ => [Step::Settings, Step::Seen],
+        };
+        // Друга половина — лише коли екран її ще не бачив.
+        self.left = half(set).into_iter().skip(usize::from(known)).collect();
+        self.left.extend(set);
+        &self.left
+    }
+
+    /// Наступний запит.
+    pub(super) fn next(&mut self) -> Option<Step> {
+        self.left.pop_front()
+    }
+
+    /// Далі не питаємо.
+    pub(super) fn give_up(&mut self) {
+        self.left.clear();
+    }
+
+    /// `None` — не знаємо, що саме міняти.
     pub(super) fn request(&self, step: Step) -> Option<Vec<u8>> {
         let key = enums::InputPrivacyKey::StatusTimestamp;
         Some(match step {
@@ -81,10 +100,10 @@ impl Privacy {
                 let rules =
                     <functions::account::GetPrivacy as RemoteCall>::Return::from_bytes(body);
                 let mut rules = rules.ok().and_then(Rules::read);
-                // Винятки, зайві за нового правила, ми не надсилали: лишаються ті, що були, на
-                // випадок, якщо людина передумає.
-                if matches!(step, Step::SetSeen(_))
-                    && let (Some(new), Some(old)) = (&mut rules, self.seen.take())
+                // Винятки, зайві за нового правила, ми не надсилали. Доки на сервері рівно те, що
+                // лишили ми, пам'ятаємо й решту: людина може передумати.
+                if let (Some(new), Some(old)) = (&mut rules, self.seen.take())
+                    && (matches!(step, Step::SetSeen(_)) || new.is_what_is_left_of(&old))
                 {
                     new.exceptions = old.exceptions;
                 }
@@ -179,6 +198,12 @@ impl Rules {
             });
         }
         Some(Self { all, exceptions })
+    }
+
+    /// Чи це те саме, що сервер мав би після нашого останнього запиту.
+    fn is_what_is_left_of(&self, old: &Self) -> bool {
+        let (new, old) = (self.with(self.all), old.with(self.all));
+        new.len() == old.len() && new.iter().all(|rule| old.contains(rule))
     }
 
     /// Правила для сервера: спершу винятки, загальне — останнім, як в офіційних застосунках. Те,

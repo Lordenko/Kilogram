@@ -787,7 +787,7 @@ impl<'a> ToCore<'a> {
             #[cfg(feature = "dev")]
             PUT_NOTE => Some(NOTE_MAX),
             0x40..=0x4f => CallAsk::limit(kind),
-            0x77 | 0x79 => SystemAsk::limit(kind),
+            0x77 | 0x79 | 0x7c => SystemAsk::limit(kind),
             0x70..=0x7e => GuardAsk::limit(kind),
             0x65..=0x6f => PlayAsk::limit(kind),
             0x80..=0x8f => LookAsk::limit(kind),
@@ -888,7 +888,7 @@ impl<'a> ToCore<'a> {
             #[cfg(feature = "dev")]
             PUT_NOTE => Self::PutNote(r.text()?),
             0x40..=0x4f => Self::Call(CallAsk::read(kind, &mut r)?),
-            0x77 | 0x79 => Self::System(SystemAsk::read(kind, &mut r)?),
+            0x77 | 0x79 | 0x7c => Self::System(SystemAsk::read(kind, &mut r)?),
             0x70..=0x7e => Self::Guard(GuardAsk::read(kind, &mut r)?),
             0x65..=0x6f => Self::Play(PlayAsk::read(kind, &mut r)?),
             0x80..=0x8f => Self::Look(LookAsk::read(kind, &mut r)?),

@@ -223,9 +223,9 @@ impl<H: Host> Vault<H> {
         Ok(found)
     }
 
-    /// Чи є заголовок, який уже ніхто не прочитає: не тієї довжини чи не наш. Лише таке сховище
-    /// можна стерти без пароля (рішення власника 22/12/2026, `AUDIT.md` D43): дані однаково
-    /// втрачено. Збій диска й новіша версія — не воно.
+    /// Чи є заголовок, який уже ніхто не прочитає: не тієї довжини чи не наш. Лише таке сховище й
+    /// те, ключа якого немає в чипі ([`Self::is_key_gone`]), можна стерти без пароля (рішення
+    /// власника 22/12/2026, `AUDIT.md` D43). Збій диска й новіша версія — не воно.
     #[must_use]
     pub fn is_dead(&self) -> bool {
         let read = self
@@ -370,16 +370,16 @@ impl<H: Host> Vault<H> {
         self.host.hardware_key().places().unwrap_or(0)
     }
 
-    /// Звільняє їх усі. Своє сховище не дає: його місце звільняє [`Self::erase_all`], а чужі разом
-    /// із ним — уже не те, на що людина погодилась.
+    /// Звільняє їх усі, якщо їх досі `agreed`. Своє сховище не дає: його місце звільняє
+    /// [`Self::erase_all`], а чужі разом із ним — уже не те, на що людина погодилась.
     ///
     /// # Errors
     /// [`VaultError::Exists`]; [`VaultError::HardwareKey`].
-    pub fn free_chip(&self) -> Result<(), VaultError> {
+    pub fn free_chip(&self, agreed: usize) -> Result<(), VaultError> {
         if self.exists()? {
             return Err(VaultError::Exists);
         }
-        Ok(self.host.hardware_key().free_places()?)
+        Ok(self.host.hardware_key().free_places(agreed)?)
     }
 
     /// Чи забув чип ключ цього сховища: скинутий, замінений або це інший пристрій. Питає чип;
@@ -531,8 +531,15 @@ impl<H: Host> Vault<H> {
         let volume = session.open_volume(mk.expose(), keyring.expose_mut())?;
         if is_erasure_pending(&mut keyring)? {
             // Чип — перший (інваріант 5): без старого ключа стара копія заголовка вже мертва.
-            self.forget_spare_key()?;
-            finish_erasure(&session, volume, &mut keyring, slot)?;
+            let forgotten = self.forget_spare_key()?;
+            finish_erasure(&session, volume, &mut keyring, slot, forgotten)?;
+        } else if KeyringBody::parse(keyring.expose_mut())?
+            .get(KeyKind::SPARE_KEY, 0)
+            .is_some()
+            && self.forget_spare_key()?
+        {
+            KeyringBody::parse(keyring.expose_mut())?.remove(KeyKind::SPARE_KEY, 0);
+            session.set_keyring(volume, keyring.expose())?;
         }
         let place = *read_prefix(&self.header()?)?.salt();
         let mut unlocked = self.open_profile(
@@ -779,18 +786,19 @@ impl<H: Host> Vault<H> {
         Ok((kek, Some(next)))
     }
 
-    /// Забуває апаратний ключ, на який заголовок уже не спирається. Чип, що відмовив, нічого не
-    /// скаже й людині: напис видав би примус (інваріант 6).
-    fn forget_spare_key(&mut self) -> Result<(), VaultError> {
+    /// Забуває апаратний ключ, на який заголовок уже не спирається. `false` — чип відмовив: людині
+    /// про це не скажемо, бо напис видав би примус (інваріант 6), а повторимо за наступного входу.
+    fn forget_spare_key(&mut self) -> Result<bool, VaultError> {
         let prefix = read_prefix(&self.header()?)?;
         if prefix.pepper() == PepperKind::None {
-            return Ok(());
+            return Ok(true);
         }
         let mut noise = self.arena.array::<SEED_LEN>()?;
         self.rng.fill(noise.expose_mut())?;
         let key = self.host.hardware_key();
-        let _ = key.forget(prefix.salt(), prefix.half().other(), noise.expose());
-        Ok(())
+        let forgotten = key.forget(prefix.salt(), prefix.half().other(), noise.expose());
+        // Місця вже немає — немає й ключа.
+        Ok(matches!(forgotten, Ok(()) | Err(HardwareKeyError::Gone)))
     }
 
     fn session(&self, cont_seed: &[u8; 32], lane: Lane) -> Result<Session<H::Device>, VaultError> {

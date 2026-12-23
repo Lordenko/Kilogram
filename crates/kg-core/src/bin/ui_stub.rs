@@ -74,7 +74,9 @@ fn serve(core: UnixStream) -> io::Result<()> {
                     password,
                 }
             }
-            "free-chip" => ToCore::System(SystemAsk::FreeChip),
+            "free-chip" => ToCore::System(SystemAsk::FreeChip {
+                places: rest.parse().unwrap_or(0),
+            }),
             "unlock" => ToCore::Unlock { password: rest },
             "lock" => ToCore::Lock,
             "bye" => ToCore::Bye,

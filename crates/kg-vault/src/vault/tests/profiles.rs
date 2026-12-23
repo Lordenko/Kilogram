@@ -98,13 +98,14 @@ fn duress_opens_the_reserve_and_the_main_profile_is_gone() {
 }
 
 /// Чип, який відмовив саме під час примусу, не має сказати цього написом: екран був би не такий,
-/// як за звичайного пароля.
+/// як за звичайного пароля. А забути старий ключ мусить за першої ж нагоди (`AUDIT.md` S170).
 #[test]
 fn a_chip_that_forgets_badly_does_not_reveal_duress() {
     let [_, host] = both_kinds(51);
     with_reserve(&host).lock().unwrap();
     let before = host.world().seeds.unwrap();
     host.world().forget_fails = true;
+    let mut after = None;
     let mut v = vault(&host);
     enter(&mut v, DURESS)
         .unwrap()
@@ -113,12 +114,24 @@ fn a_chip_that_forgets_badly_does_not_reveal_duress() {
         .lock()
         .unwrap();
     assert_eq!(host.world().seeds.unwrap(), before);
-    enter(&mut v, DURESS)
-        .unwrap()
-        .profile
-        .unwrap()
-        .lock()
-        .unwrap();
+    for (fails, forgotten) in [(true, false), (false, true), (false, true)] {
+        host.world().forget_fails = fails;
+        let mut open = enter(&mut v, DURESS).unwrap().profile.unwrap();
+        let (_, keys) = open.parts().unwrap();
+        assert_eq!(keys.get(KeyKind::SPARE_KEY, 0).is_none(), forgotten);
+        open.lock().unwrap();
+        let (_, now) = host.world().seeds.unwrap();
+        // Змінилось зерно лише одного з двох ключів — і один раз.
+        let same = now
+            .chunks(SEED_LEN)
+            .zip(before.1.chunks(SEED_LEN))
+            .filter(|(now, old)| now == old);
+        assert_eq!(same.count(), if forgotten { 1 } else { 2 });
+        if forgotten {
+            let last = *after.get_or_insert(now);
+            assert_eq!(last, now);
+        }
+    }
 }
 
 #[test]
@@ -327,7 +340,8 @@ fn erasure_needs_a_closed_profile_and_survives_failures() {
     open.lock().unwrap();
     host.world().hardware_fails = true;
     let erased = v.erase_all().unwrap();
-    assert_eq!((erased.hardware_key, erased.header_wiped), (false, true));
+    assert_eq!((erased.vault_key, erased.header_wiped), (false, true));
+    assert!(!erased.hardware_key);
     assert_eq!(v.exists(), Ok(false));
     // Нема що стирати — не помилка: повтор після збою.
     v.erase_all().unwrap();

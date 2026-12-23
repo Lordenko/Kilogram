@@ -137,19 +137,28 @@ impl Devices {
 
     /// Приватність питаємо, лише коли людина відкрила її екран. Відповідь — завжди.
     pub(super) fn ask_privacy(&mut self, ask: PrivacyAsk, online: bool) {
-        let steps = ask.steps();
         if !online {
             return self.refuse_privacy(PrivacyRefusal::Offline);
         }
+        let steps = self.privacy.plan(ask).clone();
         if steps
-            .iter()
-            .any(|s| self.paused(Want::Privacy(*s)).is_some())
+            .into_iter()
+            .any(|step| self.paused(Want::Privacy(step)).is_some())
         {
             return self.refuse_privacy(PrivacyRefusal::TooMany);
         }
-        steps
-            .iter()
-            .for_each(|step| self.want(Want::Privacy(*step)));
+        self.go_on_with_privacy();
+    }
+
+    /// Наступний запит або, коли їх більше немає, відповідь людині.
+    fn go_on_with_privacy(&mut self) {
+        if let Some(step) = self.privacy.next() {
+            return self.want(Want::Privacy(step));
+        }
+        match self.privacy.shown() {
+            None => self.refuse_privacy(PrivacyRefusal::Failed),
+            now => self.context.tell(News::Privacy { now, refused: None }),
+        }
     }
 
     /// Далі — нічого з того, що чекало: одна відповідь на одне прохання.
@@ -157,6 +166,7 @@ impl Devices {
         let mine = |want: &Want| matches!(want, Want::Privacy(_));
         self.waiting.retain(|want| !mine(want));
         self.flights.retain(|flight| !mine(&flight.want));
+        self.privacy.give_up();
         self.context.tell(News::Privacy {
             now: self.privacy.shown(),
             refused: Some(why),
@@ -167,11 +177,7 @@ impl Devices {
         if !self.privacy.answered(step, body) {
             return self.refuse_privacy(PrivacyRefusal::Failed);
         }
-        // Друга половина ще летить.
-        if let Some(now) = self.privacy.shown() {
-            let now = Some(now);
-            self.context.tell(News::Privacy { now, refused: None });
-        }
+        self.go_on_with_privacy();
     }
 
     /// Те, що вже чекає, удруге не потрібне.

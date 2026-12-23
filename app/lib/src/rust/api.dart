@@ -350,8 +350,10 @@ void useProxy({required bool on_}) =>
 /// Забути проксі.
 void forgetProxy() => RustLib.instance.api.crateApiForgetProxy();
 
-/// Звільнити в чипі місця сховищ Kilogram. Лише екран створення. Відповідь — `chip`.
-void freeChip() => RustLib.instance.api.crateApiFreeChip();
+/// Звільнити в чипі місця сховищ Kilogram. Лише екран створення. `places` — скільки їх було на
+/// екрані, коли людина погодилась. Відповідь — `chip`.
+void freeChip({required int places}) =>
+    RustLib.instance.api.crateApiFreeChip(places: places);
 
 /// Які сповіщення показувати. Відповідь — `notify`.
 void setNotify({required NotifyMode mode}) =>

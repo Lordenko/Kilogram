@@ -15,6 +15,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 use kg_platform::{CELL_LEN, CELLS, CELLS_LEN, CellsError, CellsKey, HardwareCells};
 use rustix::fs::OFlags;
@@ -60,8 +61,22 @@ const RC_NV_SPACE: u32 = 0x14B;
 const RC_NV_DEFINED: u32 = 0x14C;
 
 /// Комірки в TPM цього комп'ютера.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct TpmCells;
+#[derive(Clone, Debug)]
+pub struct TpmCells(PathBuf);
+
+impl TpmCells {
+    /// `device` — інший пристрій замість чипа цього комп'ютера: емулятор у перевірках.
+    #[must_use]
+    pub fn at(device: PathBuf) -> Self {
+        Self(device)
+    }
+}
+
+impl Default for TpmCells {
+    fn default() -> Self {
+        Self(DEVICE.into())
+    }
+}
 
 /// Відмова чипа чи відповідь, якої не розібрати.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,14 +319,14 @@ impl Chip for File {
     }
 }
 
-fn open() -> Result<File, CellsError> {
+fn open(device: &Path) -> Result<File, CellsError> {
     let flags = OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NOCTTY;
     let flags = i32::try_from(flags.bits()).map_err(|_| CellsError::Unavailable)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).custom_flags(flags);
     let mut patience = 0_u32;
     let file = loop {
-        match options.open(DEVICE) {
+        match options.open(device) {
             Ok(file) => break file,
             // Сигнал чи чужа команда посередині: пристрій є.
             Err(e) if e.kind() == ErrorKind::Interrupted && patience < 8 => {
@@ -466,7 +481,7 @@ fn destroy(chip: &mut impl Chip, place: &[u8; 32]) -> Result<(), CellsError> {
 
 impl HardwareCells for TpmCells {
     fn create(&self, key: CellsKey<'_>, noise: &[u8; CELLS_LEN]) -> Result<(), CellsError> {
-        create(&mut open()?, key, noise)
+        create(&mut open(&self.0)?, key, noise)
     }
 
     fn read(
@@ -475,24 +490,24 @@ impl HardwareCells for TpmCells {
         cell: u8,
         out: &mut [u8; CELL_LEN],
     ) -> Result<(), CellsError> {
-        read(&mut open()?, key, cell, out)
+        read(&mut open(&self.0)?, key, cell, out)
     }
 
     fn write(&self, key: CellsKey<'_>, cell: u8, value: &[u8; CELL_LEN]) -> Result<(), CellsError> {
-        replace(&mut open()?, key, cell, value)
+        replace(&mut open(&self.0)?, key, cell, value)
     }
 
     fn destroy(&self, place: &[u8; 32]) -> Result<(), CellsError> {
-        match open() {
+        match open(&self.0) {
             // Немає пристрою — немає й комірок; немає прав — вони можуть бути цілі.
-            Err(CellsError::Unavailable) if is_absent() => Ok(()),
+            Err(CellsError::Unavailable) if is_absent(&self.0) => Ok(()),
             chip => destroy(&mut chip?, place),
         }
     }
 }
 
-fn is_absent() -> bool {
-    std::fs::symlink_metadata(DEVICE).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+fn is_absent(device: &Path) -> bool {
+    std::fs::symlink_metadata(device).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 #[cfg(test)]

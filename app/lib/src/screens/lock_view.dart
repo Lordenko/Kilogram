@@ -118,10 +118,10 @@ class _LockViewState extends State<LockView> {
         ),
         if (_checking) const LinearProgressIndicator(),
         if (widget.screen.dead)
-          ..._startOver(l10n, l10n.lockDamaged)
+          ..._startOver(l10n, l10n.lockDamaged, l10n.lockStartOverConfirm)
         else if (error != null &&
             widget.failure?.reason == UnlockFailure.chipGone)
-          ..._startOver(l10n, null),
+          ..._startOver(l10n, null, l10n.lockStartOverChip),
       ],
     );
   }
@@ -145,37 +145,38 @@ class _LockViewState extends State<LockView> {
     ];
   }
 
-  /// [why] — чому без цього ніяк; `null` — уже сказано вище.
-  List<Widget> _startOver(AppLocalizations l10n, String? why) => <Widget>[
-    const Divider(),
-    if (_confirmsStartOver ? l10n.lockStartOverConfirm : why
-        case final String text)
-      Text(text, textAlign: TextAlign.center),
-    if (_confirmsStartOver)
-      Wrap(
-        alignment: WrapAlignment.center,
-        spacing: screenGap / 2,
-        runSpacing: screenGap / 2,
-        children: <Widget>[
-          TextButton(
-            onPressed: () => setState(() => _confirmsStartOver = false),
-            child: Text(l10n.actionCancel),
-          ),
-          FilledButton(
-            onPressed: () {
-              setState(() => _confirmsStartOver = false);
-              widget.onStartOver();
-            },
+  /// [why] — чому без цього ніяк; `null` — уже сказано вище. [confirm] — що саме зникне: ключ у
+  /// чипі, якого тут немає, може бути живий в іншому, і тоді стирання — втрата (`AUDIT.md` D17).
+  List<Widget> _startOver(AppLocalizations l10n, String? why, String confirm) =>
+      <Widget>[
+        const Divider(),
+        if (_confirmsStartOver ? confirm : why case final String text)
+          Text(text, textAlign: TextAlign.center),
+        if (_confirmsStartOver)
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: screenGap / 2,
+            runSpacing: screenGap / 2,
+            children: <Widget>[
+              TextButton(
+                onPressed: () => setState(() => _confirmsStartOver = false),
+                child: Text(l10n.actionCancel),
+              ),
+              FilledButton(
+                onPressed: () {
+                  setState(() => _confirmsStartOver = false);
+                  widget.onStartOver();
+                },
+                child: Text(l10n.lockStartOver),
+              ),
+            ],
+          )
+        else
+          OutlinedButton(
+            onPressed: () => setState(() => _confirmsStartOver = true),
             child: Text(l10n.lockStartOver),
           ),
-        ],
-      )
-    else
-      OutlinedButton(
-        onPressed: () => setState(() => _confirmsStartOver = true),
-        child: Text(l10n.lockStartOver),
-      ),
-  ];
+      ];
 
   String? _error(AppLocalizations l10n) {
     if (_checking) {
