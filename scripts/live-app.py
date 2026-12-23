@@ -359,7 +359,7 @@ def accounts(app, server, report):
     def security(place):
         """Рядок екрана безпеки. Екран довгий, і збірка розробника малює його довше за решту:
         клавіша, що випередила перший кадр, губиться."""
-        page(2)
+        page(3)
         pause(2)
         for _ in range(place):
             app.focus("tab")
@@ -972,6 +972,8 @@ def films(app, server, sound, report):
         app.keys("enter")
 
     enter(app, server)
+    # З поля стрілки повідомлень не вибирають: фокус — в історії, і туди ж він вертається після відео.
+    app.focus("tab", "tab", mods="SHIFT")
     film("gif", "gif", 3)
     pause(1)
     assert moving(app, "f1-gif"), "анімація стоїть"
