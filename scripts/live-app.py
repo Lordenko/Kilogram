@@ -19,7 +19,7 @@
 для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
 пам'яті не показує нікому, тож там перевіряється лише шлях екранів і файли. Справжнього чипа воно
 торкнулось би саме, тож сховище там без прив'язки.
-`--chip` займає місце в чипі цього комп'ютера й наприкінці звільняє саме його: місця там буває на одне
+`--chip` займає місця в чипі цього комп'ютера й наприкінці звільняє саме їх: місця там буває на одне
 сховище, тож зі справжнім сховищем поруч ключ не запускай. Потрібні `tpm2-tools` і група `tss`.
 Знімки вікна лишаються в каталозі з аргументу: подивитись очима. Каталог — на диску, не на `tmpfs`.
 
@@ -345,19 +345,23 @@ class Notices:
 
 
 class Room:
-    """Місце сховища в чипі: де саме — каже сіль заголовка (`kg-platform-linux/src/tpm.rs`)."""
+    """Місця сховища в чипі: де саме — каже сіль заголовка (`kg-platform-linux/src/tpm.rs` — ключі
+    секретних чатів, `tpm/key.rs` — ключ самого сховища)."""
 
     def __init__(self, header):
-        salt = header.read_bytes()[16:20]
-        self.index = f"0x{0x0180_0000 | int.from_bytes(salt) & 0x003F_FFFF:X}"
+        salt = header.read_bytes()[16:48]
+        self.places = {name: 0x0180_0000 | int.from_bytes(salt[at:at + 4]) & 0x003F_FFFF
+                       for name, at in (("секретні чати", 0), ("сховище", 4))}
 
     def taken(self):
         listed = subprocess.run(["tpm2_getcap", "handles-nv-index"], capture_output=True, text=True, check=True)
-        return int(self.index, 16) in [int(line.split()[-1], 16) for line in listed.stdout.splitlines()]
+        now = [int(line.split()[-1], 16) for line in listed.stdout.splitlines()]
+        return [name for name, index in self.places.items() if index in now]
 
     def free(self):
-        if self.taken():
-            subprocess.run(["tpm2_nvundefine", "-C", "o", self.index], check=True, capture_output=True)
+        for name in self.taken():
+            subprocess.run(["tpm2_nvundefine", "-C", "o", f"0x{self.places[name]:X}"], check=True, capture_output=True)
+        assert not self.taken(), "місце в чипі лишилось зайнятим"
 
 
 def enter(app, server, row=1):
@@ -1122,8 +1126,8 @@ def main():
             assert not Room(shots / "data/kilogram/header").taken(), "сховище без прив'язки зайняло місце в чипі"
         if options.chip:
             room = Room(shots / "data/kilogram/header")
-            assert room.taken(), "сховище не зайняло місця в чипі"
-            print("чип: місце зайнято")
+            assert "сховище" in room.taken(), "сховище не прив'язалось до чипа"
+            print("чип, зайнято:", ", ".join(room.taken()))
         if options.calls:
             calls(app, desktop, server)
         elif options.notes:
@@ -1183,7 +1187,12 @@ def main():
             if notices:
                 notices.stop()
             desktop.stop()
+            # Сценарій міг спинитись і до того, як місця пораховано.
+            header = shots / "data/kilogram/header"
+            if options.chip and not room and header.exists():
+                room = Room(header)
             if room:
+                print("чип наприкінці, зайнято:", ", ".join(room.taken()) or "нічого")
                 room.free()
             if options.calls:
                 shutil.rmtree(run, ignore_errors=True)
