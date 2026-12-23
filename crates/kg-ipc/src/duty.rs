@@ -924,7 +924,11 @@ impl<'a> AboutAsk<'a> {
                 sure: r.bool()?,
             },
             7 => Self::Bots,
-            8 => Self::FindBot(r.text()?),
+            8 => match r.text()? {
+                // Межа виду — для найдовшого в ньому, а це перелік чатів бота.
+                name if name.len() > LINE_MAX => return Err(WireError::Length),
+                name => Self::FindBot(name),
+            },
             9 => {
                 let (bot, rights, who) = (r.i64()?, r.u32()?, r.u32()?);
                 let chosen = r.u16()?;
@@ -1802,6 +1806,16 @@ mod tests {
             ad.write(&mut body).unwrap();
             assert!(ad.wire_len() >= body.len());
         }
+    }
+
+    #[test]
+    fn the_name_of_a_bot_has_its_own_limit() {
+        let read = |len: usize| {
+            let body = [&[8][..], &vec![b'a'; len]].concat();
+            DutyAsk::read(ABOUT, &mut Reader::new(&body)).map(|_| ())
+        };
+        assert_eq!(read(LINE_MAX), Ok(()));
+        assert_eq!(read(LINE_MAX + 1), Err(WireError::Length));
     }
 
     #[test]
