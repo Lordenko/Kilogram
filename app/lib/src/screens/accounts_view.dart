@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../accounts/accounts.dart';
 import '../core/core_client.dart';
+import '../design/generated.dart';
+import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/closable_note.dart';
 import '../widgets/screen_body.dart';
@@ -37,7 +39,7 @@ class AccountsList extends StatelessWidget {
           if (!entering && accounts.rows.isNotEmpty) ...<Widget>[
             TextButton.icon(
               onPressed: busy || accounts.isFull ? null : accounts.add,
-              icon: const Icon(Icons.person_add_alt),
+              icon: const AppIconView(AppIcon.addAccount),
               label: Text(l10n.accountAdd),
             ),
             if (accounts.isFull)
@@ -57,7 +59,7 @@ class AccountsList extends StatelessWidget {
     return ListTile(
       selected: shown,
       enabled: !busy,
-      leading: Icon(shown ? Icons.check_circle : Icons.account_circle_outlined),
+      leading: AppIconView(shown ? AppIcon.select : AppIcon.contacts),
       title: Text(row.name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: row.alert ? ErrorNote(l10n.accountAlert) : null,
       trailing: row.unread == 0

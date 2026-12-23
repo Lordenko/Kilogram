@@ -157,6 +157,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo dco_decode_box_autoadd_setup_info(dynamic raw);
 
   @protected
+  ThemeChoice dco_decode_box_autoadd_theme_choice(dynamic raw);
+
+  @protected
   TwoFactorInfo dco_decode_box_autoadd_two_factor_info(dynamic raw);
 
   @protected
@@ -443,6 +446,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo? dco_decode_opt_box_autoadd_setup_info(dynamic raw);
 
   @protected
+  ThemeChoice? dco_decode_opt_box_autoadd_theme_choice(dynamic raw);
+
+  @protected
   TwoFactorInfo? dco_decode_opt_box_autoadd_two_factor_info(dynamic raw);
 
   @protected
@@ -495,6 +501,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SetupInfo dco_decode_setup_info(dynamic raw);
+
+  @protected
+  ThemeChoice dco_decode_theme_choice(dynamic raw);
 
   @protected
   TwoFactorInfo dco_decode_two_factor_info(dynamic raw);
@@ -682,6 +691,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SetupInfo sse_decode_box_autoadd_setup_info(SseDeserializer deserializer);
+
+  @protected
+  ThemeChoice sse_decode_box_autoadd_theme_choice(SseDeserializer deserializer);
 
   @protected
   TwoFactorInfo sse_decode_box_autoadd_two_factor_info(
@@ -1034,6 +1046,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ThemeChoice? sse_decode_opt_box_autoadd_theme_choice(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TwoFactorInfo? sse_decode_opt_box_autoadd_two_factor_info(
     SseDeserializer deserializer,
   );
@@ -1092,6 +1109,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SetupInfo sse_decode_setup_info(SseDeserializer deserializer);
+
+  @protected
+  ThemeChoice sse_decode_theme_choice(SseDeserializer deserializer);
 
   @protected
   TwoFactorInfo sse_decode_two_factor_info(SseDeserializer deserializer);
@@ -1363,6 +1383,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_setup_info(
     SetupInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_theme_choice(
+    ThemeChoice self,
     SseSerializer serializer,
   );
 
@@ -1814,6 +1840,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_theme_choice(
+    ThemeChoice? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_two_factor_info(
     TwoFactorInfo? self,
     SseSerializer serializer,
@@ -1878,6 +1910,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_setup_info(SetupInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_theme_choice(ThemeChoice self, SseSerializer serializer);
 
   @protected
   void sse_encode_two_factor_info(TwoFactorInfo self, SseSerializer serializer);

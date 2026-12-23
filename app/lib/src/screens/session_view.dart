@@ -9,10 +9,12 @@ import '../core/core_client.dart';
 import '../core/user_activity.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
-import '../widgets/screen_body.dart';
 import 'accounts_view.dart';
 import 'call_view.dart';
 import 'chats_view.dart';
+import 'look_view.dart';
+import 'main_menu.dart';
+import 'pages.dart';
 import 'security_view.dart';
 
 /// Відкритий профіль.
@@ -22,13 +24,16 @@ class SessionView extends StatefulWidget {
     required this.onLock,
     required this.onShown,
     required this.onActive,
-    required this.safety,
-    required this.accounts,
-    required this.onSwitch,
     required this.lock,
     required this.warnings,
     required this.onLockPrefs,
+    required this.safety,
+    required this.accounts,
+    required this.onSwitch,
     required this.telegram,
+    required this.account,
+    required this.themeMode,
+    required this.onThemeMode,
     required this.link,
     required this.chats,
     required this.calls,
@@ -47,19 +52,30 @@ class SessionView extends StatefulWidget {
   /// Користувач щось робить у вікні.
   final VoidCallback onActive;
 
-  final Safety safety;
-  final Accounts accounts;
-
-  /// Показати інший акаунт.
-  final ValueChanged<AccountRow> onSwitch;
   final LockPrefs lock;
   final Set<SecurityWarning> warnings;
 
   /// `null` — попередня зміна ще записується.
   final ValueChanged<LockPrefs>? onLockPrefs;
 
+  /// Паролі, резервний акаунт і пристрої.
+  final Safety safety;
+
+  /// Акаунти профілю.
+  final Accounts accounts;
+
+  /// Показати інший.
+  final ValueChanged<AccountRow> onSwitch;
+
   /// Вхід у Telegram чи акаунт.
   final Widget telegram;
+
+  /// Ім'я акаунта; порожнє — входу ще не було.
+  final String account;
+
+  /// Як у [LookView].
+  final ThemeChoice? themeMode;
+  final ValueChanged<ThemeChoice>? onThemeMode;
   final LinkState link;
 
   /// Чати акаунта; `null` — вхід ще не зроблено, і головним лишається цей екран.
@@ -73,14 +89,18 @@ class SessionView extends StatefulWidget {
   /// Лише збірка розробника.
   final Widget? dev;
 
+  /// Старі секретні чати втрачено.
+  bool get secretsLost => warnings.contains(SecurityWarning.secretsLost);
+
   @override
   State<SessionView> createState() => _SessionViewState();
 }
 
 class _SessionViewState extends State<SessionView> {
   late final UserActivity _activity;
-  late bool _security = _answered;
-  bool _account = false;
+
+  /// Екран поверх чатів.
+  AppPage? _page;
 
   /// Дію з паролем зроблено: вікно після неї вже інше, а відповіді чекають на екрані безпеки. Про
   /// резервний акаунт каже сам вхід у нього.
@@ -94,6 +114,8 @@ class _SessionViewState extends State<SessionView> {
   void initState() {
     super.initState();
     _activity = UserActivity(widget.onActive);
+    _page = _answered ? securityPage : null;
+    _entering = widget.accounts.entering;
     widget.accounts.addListener(_onAccounts);
     widget.safety.addListener(_onSafety);
     // Кадр, лише зібраний, ще не видно: процес міг би впасти в драйвері, нічого не показавши.
@@ -118,22 +140,20 @@ class _SessionViewState extends State<SessionView> {
 
   /// Екран свіжого вікна буває зібраний уже після того, як ядро сказало про вхід
   /// (AUDIT.md U160).
-  late Entering _entering = widget.accounts.entering;
+  late Entering _entering;
 
   /// Вхід у резервний акаунт починають з екрана безпеки, а йде він під ним.
-  void _onAccounts() {
+  void _onAccounts() => setState(() {
     final Entering entering = widget.accounts.entering;
-    if (entering != _entering) {
-      setState(() {
-        _entering = entering;
-        _security = _security && entering != Entering.reserve;
-      });
+    if (entering != _entering && entering == Entering.reserve) {
+      _page = null;
     }
-  }
+    _entering = entering;
+  });
 
   void _onSafety() {
-    if (_answered && !_security) {
-      setState(() => _security = true);
+    if (_answered && _page != securityPage) {
+      _open(securityPage);
     }
   }
 
@@ -147,9 +167,9 @@ class _SessionViewState extends State<SessionView> {
   @override
   void didUpdateWidget(SessionView old) {
     super.didUpdateWidget(old);
-    if (widget.chats == null) {
+    if (widget.chats == null && _page != securityPage) {
       // Після виходу й нового входу головний — знову список чатів.
-      _account = false;
+      _page = null;
     }
   }
 
@@ -164,29 +184,19 @@ class _SessionViewState extends State<SessionView> {
 
   @override
   Widget build(BuildContext context) {
-    final AppLocalizations l10n = AppLocalizations.of(context);
     final int warnings =
         widget.warnings.length + (widget.screen.eraseAfterLost ? 1 : 0);
     final Chats? chats = widget.chats;
-    final bool secretsLost = widget.warnings.contains(
-      SecurityWarning.secretsLost,
+    final PageScene scene = PageScene(
+      session: widget,
+      warnings: warnings,
+      onBack: () => _open(null),
+      onSecurity: () => _open(securityPage),
     );
-    final Widget? over = _security
-        ? SecurityView(
-            safety: widget.safety,
-            minPasswordChars: widget.screen.minPasswordChars,
-            hasAccount: chats != null,
-            lock: widget.lock,
-            warnings: widget.warnings,
-            eraseAfterLost: widget.screen.eraseAfterLost,
-            onChanged: widget.onLockPrefs,
-            callsDirect: widget.callsDirect,
-            onCallsDirect: widget.onCallsDirect,
-            onBack: () => setState(() => _security = false),
-          )
-        : chats == null || _account
-        ? _accountScreen(l10n, warnings, secretsLost: secretsLost)
-        : null;
+    final Widget? over =
+        _page?.build(context, scene) ??
+        (chats == null ? AccountView(scene: scene) : null);
+    final AppLocalizations l10n = AppLocalizations.of(context);
     final Widget screens = Stack(
       children: <Widget>[
         // Чати лишаються й під іншим екраном: набране не губиться, а прочитаним, поки їх не
@@ -199,16 +209,24 @@ class _SessionViewState extends State<SessionView> {
               key: ObjectKey(chats),
               chats: chats,
               safety: widget.safety,
-              accounts: widget.accounts,
               link: widget.link,
               failedAttempts: widget.screen.failedAttempts,
               warnings: warnings,
               softErase: widget.warnings.contains(SecurityWarning.softErase),
-              secretsLost: secretsLost,
+              secretsLost: widget.secretsLost,
               onActive: widget.onActive,
               onLock: widget.onLock,
-              onSecurity: () => setState(() => _security = true),
-              onAccount: () => setState(() => _account = true),
+              onSecurity: scene.onSecurity,
+              account: widget.account,
+              menu: <MainMenuEntry>[
+                for (final AppPage page in appPages)
+                  (
+                    icon: page.icon,
+                    label: page.label(l10n, scene),
+                    dot: page.warns?.call(scene) ?? false,
+                    run: () => _open(page),
+                  ),
+              ],
               calls: widget.calls,
             ),
           ),
@@ -225,50 +243,5 @@ class _SessionViewState extends State<SessionView> {
     );
   }
 
-  /// Вхід чи акаунт, блокування й безпека.
-  Widget _accountScreen(
-    AppLocalizations l10n,
-    int warnings, {
-    required bool secretsLost,
-  }) => ScreenBody(
-    children: <Widget>[
-      // З акаунтом про них каже головний екран.
-      if (widget.chats == null && widget.screen.failedAttempts > 0)
-        ErrorNote(l10n.sessionFailedAttempts(widget.screen.failedAttempts)),
-      if (widget.chats == null && secretsLost)
-        ErrorNote(l10n.warningSecretsLost),
-      if (_entering == Entering.reserve) ...<Widget>[
-        ScreenTitle(l10n.reserveTitle),
-        Text(l10n.reserveEnter, textAlign: TextAlign.center),
-      ],
-      widget.telegram,
-      // Однаково в кожному профілі: про інші він не знає, а сказати мусить (інваріант 6).
-      if (widget.chats == null)
-        Text(
-          l10n.accountNewSession,
-          style: Theme.of(context).textTheme.bodySmall,
-          textAlign: TextAlign.center,
-        ),
-      AccountsList(accounts: widget.accounts, onSwitch: widget.onSwitch),
-      const Divider(),
-      OutlinedButton.icon(
-        onPressed: widget.onLock,
-        icon: const Icon(Icons.lock_outline),
-        label: Text(l10n.sessionLock),
-      ),
-      OutlinedButton.icon(
-        onPressed: () => setState(() => _security = true),
-        icon: Icon(
-          warnings == 0 ? Icons.shield_outlined : Icons.gpp_maybe_outlined,
-        ),
-        label: Text(l10n.securityOpen(warnings)),
-      ),
-      if (widget.chats != null)
-        OutlinedButton(
-          onPressed: () => setState(() => _account = false),
-          child: Text(l10n.actionBack),
-        ),
-      ?widget.dev,
-    ],
-  );
+  void _open(AppPage? page) => setState(() => _page = page);
 }

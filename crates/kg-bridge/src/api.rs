@@ -87,6 +87,10 @@ pub struct FromCore {
     pub device_refused: Option<DeviceRefusedInfo>,
     /// Чи є хмарний пароль.
     pub two_factor: Option<TwoFactorInfo>,
+    /// Яку тему вибрала людина.
+    pub theme: Option<ThemeChoice>,
+    /// Чи просить система темне.
+    pub system_dark: Option<bool>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -1398,6 +1402,26 @@ pub fn set_camera(on: bool) {
 #[frb(sync)]
 pub fn set_call_direct(on: bool) {
     call(kg_ipc::CallAsk::Direct(on));
+}
+
+/// Вибір теми.
+#[derive(Clone, Copy)]
+pub enum ThemeChoice {
+    /// Як у системі.
+    System,
+    Light,
+    Dark,
+}
+
+/// Вибрати тему. Відповідь — `theme`.
+#[frb(sync)]
+pub fn set_theme(theme: ThemeChoice) {
+    let theme = match theme {
+        ThemeChoice::System => kg_ipc::ThemeChoice::System,
+        ThemeChoice::Light => kg_ipc::ThemeChoice::Light,
+        ThemeChoice::Dark => kg_ipc::ThemeChoice::Dark,
+    };
+    send(&kg_ipc::ToCore::Look(kg_ipc::LookAsk::Theme(theme)));
 }
 
 fn call(ask: kg_ipc::CallAsk) {

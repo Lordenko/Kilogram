@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../design/generated.dart';
+import '../design/parts/icon_action.dart';
 import '../l10n/generated/app_localizations.dart';
 import 'screen_body.dart';
 
@@ -22,10 +24,10 @@ class ClosableNote extends StatelessWidget {
   Widget build(BuildContext context) => Row(
     children: <Widget>[
       Expanded(child: ErrorNote(text)),
-      IconButton(
+      IconAction(
+        icon: AppIcon.close,
+        tip: tooltip ?? AppLocalizations.of(context).actionClose,
         onPressed: onClose,
-        tooltip: tooltip ?? AppLocalizations.of(context).actionClose,
-        icon: const Icon(Icons.close),
       ),
     ],
   );

@@ -894,5 +894,18 @@
   "twoFactorMissing": "The account has no cloud password: anyone who intercepts the SMS code will be able to log in. You can set a password in the official Telegram app: Settings → Privacy and Security → Two-Step Verification.",
   "@twoFactorMissing": {"description": "Security warning: the account has no cloud password. Menu names are those of the official Telegram app."},
   "twoFactorLater": "Remind me in a week",
-  "@twoFactorLater": {"description": "Button that hides the warning twoFactorMissing for a week."}
+  "@twoFactorLater": {"description": "Button that hides the warning twoFactorMissing for a week."},
+
+  "menuOpen": "Menu",
+  "@menuOpen": {"description": "Button that opens the main menu, and the name of that menu."},
+  "lookTitle": "Appearance",
+  "@lookTitle": {"description": "Screen with the theme and, later, designs."},
+  "lookTheme": "Theme",
+  "@lookTheme": {"description": "Heading over the choice of a theme."},
+  "lookThemeSystem": "Same as the system",
+  "@lookThemeSystem": {"description": "The application is dark when the system is."},
+  "lookThemeLight": "Light",
+  "@lookThemeLight": {"description": "Light theme."},
+  "lookThemeDark": "Dark",
+  "@lookThemeDark": {"description": "Dark theme."}
 }

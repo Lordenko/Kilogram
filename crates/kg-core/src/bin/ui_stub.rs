@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use kg_ipc::{
     BUILD, CallAsk, CallNews, FileAsk, FileNews, GuardAsk, GuardNews, Heap, LockPrefs, LoginStep,
-    Message, Once, Receiver, Status, Step, ToCore, ToUi,
+    LookAsk, LookNews, Message, Once, Receiver, Status, Step, ThemeChoice, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
@@ -142,7 +142,7 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 continue;
             }
             "crash" => return Err(io::ErrorKind::Other.into()),
-            _ => match call_command(command, rest) {
+            _ => match call_command(command, rest).or_else(|| look_command(command, rest)) {
                 Some(message) => message,
                 None => continue,
             },
@@ -274,6 +274,16 @@ fn call_command(command: &str, rest: &str) -> Option<ToCore<'static>> {
         "direct" => CallAsk::Direct(on),
         _ => return None,
     }))
+}
+
+/// Команда вигляду.
+fn look_command(command: &str, rest: &str) -> Option<ToCore<'static>> {
+    let theme = match rest {
+        "light" => ThemeChoice::Light,
+        "dark" => ThemeChoice::Dark,
+        _ => ThemeChoice::System,
+    };
+    (command == "theme").then_some(ToCore::Look(LookAsk::Theme(theme)))
 }
 
 /// Команда чату: до двох чисел, далі текст.
@@ -494,6 +504,9 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 }
                 tell_guard(told, news)?;
             }
+            ToUi::Look(LookNews::Theme(theme)) => writeln!(told, "theme {theme:?}")?,
+            // Залежить від комп'ютера, на якому йде перевірка.
+            ToUi::Look(LookNews::SystemDark(_)) => {}
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }

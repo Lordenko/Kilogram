@@ -856,6 +856,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kg-theme"
+version = "0.1.0"
+dependencies = [
+ "kg-media",
+]
+
+[[package]]
 name = "kg-vault"
 version = "0.1.0"
 dependencies = [

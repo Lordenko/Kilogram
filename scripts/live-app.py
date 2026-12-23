@@ -327,22 +327,28 @@ def log_in(app, server, account):
 
 def accounts(app, server, report):
     """Два акаунти, резервний, пароль-примус — і від решти не лишилось нічого."""
-    def security(place):
-        """Екран безпеки від списку чатів і рядок на ньому. Екран довгий, і збірка розробника малює
-        його довше за решту: клавіша, що випередила перший кадр, губиться."""
+    def page(place):
+        """Рядок головного меню від списку чатів: нагадування про хмарний пароль, замок, меню."""
         app.focus("tab", "tab", "tab", mods="SHIFT")
         app.keys("enter")
-        pause(3)
+        pause(1)
+        for _ in range(place):
+            app.focus("tab")
+        app.keys("enter")
+        pause(1)
+
+    def security(place):
+        """Рядок екрана безпеки. Екран довгий, і збірка розробника малює його довше за решту:
+        клавіша, що випередила перший кадр, губиться."""
+        page(2)
+        pause(2)
         for _ in range(place):
             app.focus("tab")
         app.keys("enter")
         pause(1)
 
     def account():
-        # Від списку назад: нагадування про хмарний пароль, замок, щит, акаунт.
-        app.focus(*["tab"] * 4, mods="SHIFT")
-        app.keys("enter")
-        pause(1)
+        page(0)
 
     log_in(app, server, 0)
     account()

@@ -227,6 +227,9 @@ abstract interface class CoreClient {
   /// Про хмарний пароль нагадати пізніше. Відповідь — [TwoFactorChanged].
   void remindLater();
 
+  /// Світла, темна чи як у системі. Відповідь — [ThemeChanged].
+  void setTheme(ThemeChoice theme);
+
   /// Заблокувати зараз. Відповіді UI не дочекається: ядро його вб'є.
   void lock();
 
@@ -853,6 +856,23 @@ final class TwoFactorChanged extends GuardEvent {
 
   /// Нагадати про це зараз.
   final bool remind;
+}
+
+/// Яку тему вибрала людина.
+enum ThemeChoice { system, light, dark }
+
+/// Вибір теми, який діє: живе у профілі, тож відомий лише відкритому.
+final class ThemeChanged extends CoreEvent {
+  const ThemeChanged(this.theme);
+
+  final ThemeChoice theme;
+}
+
+/// Чи просить система темне; доти, доки не сказала, — світле.
+final class SystemThemeChanged extends CoreEvent {
+  const SystemThemeChanged({required this.dark});
+
+  final bool dark;
 }
 
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).

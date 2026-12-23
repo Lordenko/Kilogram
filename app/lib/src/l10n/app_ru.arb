@@ -372,5 +372,12 @@
   "deviceFailedTooFresh": "Telegram разрешит завершать другие сеансы через сутки после входа на этом устройстве.",
   "deviceFailedTooMany": "Telegram просит подождать: {time}.",
   "twoFactorMissing": "У аккаунта нет облачного пароля: войти сможет любой, кто перехватит код из SMS. Установить пароль можно в официальном приложении Telegram: Настройки → Конфиденциальность → Облачный пароль.",
-  "twoFactorLater": "Напомнить через неделю"
+  "twoFactorLater": "Напомнить через неделю",
+
+  "menuOpen": "Меню",
+  "lookTitle": "Внешний вид",
+  "lookTheme": "Тема",
+  "lookThemeSystem": "Как в системе",
+  "lookThemeLight": "Светлая",
+  "lookThemeDark": "Тёмная"
 }

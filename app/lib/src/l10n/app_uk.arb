@@ -372,5 +372,12 @@
   "deviceFailedTooFresh": "Telegram дозволить завершувати інші сеанси через добу після входу на цьому пристрої.",
   "deviceFailedTooMany": "Telegram просить зачекати: {time}.",
   "twoFactorMissing": "В акаунта немає хмарного пароля: увійти зможе кожен, хто перехопить код із SMS. Установити пароль можна в офіційному застосунку Telegram: Налаштування → Приватність і безпека → Двоетапна перевірка.",
-  "twoFactorLater": "Нагадати за тиждень"
+  "twoFactorLater": "Нагадати за тиждень",
+
+  "menuOpen": "Меню",
+  "lookTitle": "Вигляд",
+  "lookTheme": "Тема",
+  "lookThemeSystem": "Як у системі",
+  "lookThemeLight": "Світла",
+  "lookThemeDark": "Темна"
 }
