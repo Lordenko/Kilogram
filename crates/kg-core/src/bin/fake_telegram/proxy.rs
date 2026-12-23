@@ -16,6 +16,8 @@ use crate::say;
 const SECRET: [u8; 16] = *b"kilogram-proxy-1";
 /// Чим починає розмову з сервером проксі: за цим сервер відрізняє його від прямого з'єднання.
 pub const VIA_PROXY: [u8; 4] = [0xdd; 4];
+/// Початок привітання TLS; далі — його довжина.
+const HELLO: [u8; 3] = [0x16, 3, 1];
 
 pub fn listen(server: u16) -> io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -70,10 +72,12 @@ impl Read for Client {
     }
 }
 
-/// Привітання TLS: доводить, що клієнт знає секрет, і так само відповідає.
+/// Привітання TLS, що почалось із [`HELLO`]: доводить, що клієнт знає секрет, і так само
+/// відповідає.
 fn meet(stream: &mut TcpStream) -> io::Result<()> {
-    let mut hello = vec![0; 5];
-    stream.read_exact(&mut hello)?;
+    let mut hello = HELLO.to_vec();
+    hello.resize(5, 0);
+    stream.read_exact(hello.get_mut(3..).ok_or_else(broken)?)?;
     let len = u16::from_be_bytes(*hello.last_chunk().ok_or_else(broken)?);
     hello.resize(usize::from(len).saturating_add(5), 0);
     stream.read_exact(hello.get_mut(5..).ok_or_else(broken)?)?;
@@ -98,10 +102,10 @@ fn meet(stream: &mut TcpStream) -> io::Result<()> {
 
 fn relay(mut stream: TcpStream, server: u16) -> io::Result<()> {
     stream.set_nodelay(true)?;
-    let mut first = [0];
-    stream.peek(&mut first)?;
-    // Чистий секрет не дає почати з 0x16: клієнт такого заголовка не бере.
-    let tls = first == [0x16];
+    // Усі три байти: з самого 0x16 починається й кожен 256-й заголовок без TLS.
+    let mut first = [0; 3];
+    stream.read_exact(&mut first)?;
+    let tls = first == HELLO;
     if tls {
         meet(&mut stream)?;
     }
@@ -112,7 +116,13 @@ fn relay(mut stream: TcpStream, server: u16) -> io::Result<()> {
         left: 0,
     };
     let mut head = [0; 64];
-    client.read_exact(&mut head)?;
+    if tls {
+        client.read_exact(&mut head)?;
+    } else {
+        let (start, rest) = head.split_first_chunk_mut().ok_or_else(broken)?;
+        *start = first;
+        client.read_exact(rest)?;
+    }
     let side = || ObfuscatedCipher::with_secret(&head, &SECRET).other_side();
     let (mut reads, writes) = (side(), side());
     let mut plain = head;
@@ -199,5 +209,43 @@ fn answer(
             let head = [&[0x17, 3, 3][..], &len.to_be_bytes()].concat();
             to.write_all(&[&head, part].concat())?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use grammers_mtproto::DequeBuffer;
+    use grammers_mtproto::transport::{Proxy, Transport, Wire};
+
+    use super::*;
+
+    /// Заголовок без TLS може випадково початись із 0x16 (`AUDIT.md` W160).
+    #[test]
+    fn a_header_that_starts_like_tls_is_not_taken_for_it() {
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listen(server.local_addr().unwrap().port()).unwrap();
+        let sent = loop {
+            let mut sent = DequeBuffer::with_capacity(64, 0);
+            sent.extend_back(&[0; 40]);
+            let proxy = Proxy {
+                secret: &SECRET,
+                dc: 2,
+            };
+            Wire::proxied(proxy, true).pack(&mut sent);
+            if sent[0] == HELLO[0] {
+                break sent[..].to_vec();
+            }
+        };
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        client.write_all(&sent).unwrap();
+        // Не дійшло б — чекали б вічно.
+        let (told, reached) = std::sync::mpsc::channel();
+        std::thread::spawn(move || told.send(server.accept().unwrap().0));
+        let mut upstream = reached.recv_timeout(Duration::from_secs(10)).unwrap();
+        let mut start = [0; 4];
+        upstream.read_exact(&mut start).unwrap();
+        assert_eq!(start, VIA_PROXY);
     }
 }
