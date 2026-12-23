@@ -19,7 +19,7 @@ pub(crate) fn big(bytes: &[u8], at: usize) -> Option<u64> {
 }
 
 /// Коробки в діапазоні: назва й місце вмісту.
-fn inside(bytes: &[u8], mut range: Range<usize>) -> Vec<([u8; 4], Range<usize>)> {
+pub(crate) fn inside(bytes: &[u8], mut range: Range<usize>) -> Vec<([u8; 4], Range<usize>)> {
     let mut found = Vec::new();
     while found.len() < INSIDE {
         let Some((kind, content)) = one(bytes, &range) else {
@@ -86,9 +86,48 @@ pub(crate) struct Tables {
     /// Зміщення — по вісім байтів.
     wide: bool,
     pub(crate) chunks: usize,
+    /// Довжини семплів. Щоб грати, вони не потрібні, тож і без них це не помилка.
+    sizes: Option<Sizes>,
 }
 
-fn find<'a>(boxes: &'a [([u8; 4], Range<usize>)], kind: &[u8; 4]) -> Option<&'a Range<usize>> {
+/// Довжини семплів: одна на всіх або в кожного своя.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sizes {
+    Same(u64),
+    Each(Table),
+}
+
+impl Sizes {
+    fn new(bytes: &[u8], range: &Range<usize>) -> Option<Self> {
+        let same = range.start.checked_add(4)?;
+        match narrow(bytes, same)? {
+            0 => Table::new(bytes, &(same..range.end), 4).map(Self::Each),
+            same => Some(Self::Same(u64::from(same))),
+        }
+    }
+
+    /// Скільки байтів у `count` семплах від `first`.
+    fn of(self, bytes: &[u8], first: u64, count: u64) -> Option<u64> {
+        match self {
+            Self::Same(each) => each.checked_mul(count),
+            Self::Each(table) => {
+                let first = usize::try_from(first).ok()?;
+                let end = first.checked_add(usize::try_from(count).ok()?)?;
+                if end > table.rows {
+                    return None;
+                }
+                (first..end).try_fold(0_u64, |all, row| {
+                    all.checked_add(table.get(bytes, row, 4, 0)?)
+                })
+            }
+        }
+    }
+}
+
+pub(crate) fn find<'a>(
+    boxes: &'a [([u8; 4], Range<usize>)],
+    kind: &[u8; 4],
+) -> Option<&'a Range<usize>> {
     boxes
         .iter()
         .find(|(name, _)| name == kind)
@@ -153,6 +192,7 @@ fn track(bytes: &[u8], range: Range<usize>) -> Option<Option<Tables>> {
         offsets,
         wide,
         chunks: offsets.rows,
+        sizes: find(&all, b"stsz").and_then(|range| Sizes::new(bytes, range)),
     }))
 }
 
@@ -247,6 +287,36 @@ impl Tables {
             seen = seen.saturating_add(chunks.saturating_mul(each));
         }
         last
+    }
+
+    /// Дописує, де у файлі лежить кожен шматок. `None` — таблиці суперечать одна одній.
+    pub(crate) fn spans(&self, bytes: &[u8], into: &mut Vec<Range<u64>>) -> Option<()> {
+        let sizes = self.sizes?;
+        let mut sample = 0_u64;
+        let mut chunk = 1_u64;
+        let chunks = u64::try_from(self.chunks).ok()?;
+        for row in 0..self.groups.rows {
+            let get = |row, column| self.groups.get(bytes, row, 12, column);
+            let (first, each) = (get(row, 0)?, get(row, 1)?);
+            let next = match row.checked_add(1).and_then(|row| get(row, 0)) {
+                Some(next) => next,
+                None => chunks.checked_add(1)?,
+            };
+            // Рядки йдуть підряд і лише вперед: інакше зіпсований файл ганяв би нас колами.
+            if first != chunk || next <= first || next > chunks.checked_add(1)? {
+                return None;
+            }
+            while chunk < next {
+                let at = self.chunk(bytes, usize::try_from(chunk.checked_sub(1)?).ok()?)?;
+                let len = sizes.of(bytes, sample, each)?;
+                if len > 0 {
+                    into.push(at..at.checked_add(len)?);
+                }
+                sample = sample.checked_add(each)?;
+                chunk = chunk.checked_add(1)?;
+            }
+        }
+        (chunk > chunks).then_some(())
     }
 
     /// Де в індексі лежить зміщення шматка і чи воно по вісім байтів.

@@ -10,10 +10,32 @@ struct Reel {
 }
 
 const CHUNK: usize = 100;
+/// Те, чого людина не збиралась казати: місце, час і назва.
+const SECRET: &[u8] = b"+50.4501+030.5234/";
+const WHEN: &[u8; 4] = b"when";
 
 fn put(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
     let len = u32::try_from(content.len() + 8).unwrap();
     [&len.to_be_bytes(), kind.as_slice(), content].concat()
+}
+
+fn film_entry() -> Vec<u8> {
+    let mut header = vec![0; 78];
+    header[50..50 + SECRET.len()].copy_from_slice(SECRET);
+    let boxes = [header, put(b"avcC", b"setup"), put(b"uuid", SECRET)];
+    put(b"avc1", &boxes.concat())
+}
+
+/// Як пише `QuickTime`: опис ширший, а налаштування — на поверх глибше.
+fn voice_entry() -> Vec<u8> {
+    let mut header = vec![0; 44];
+    header[9] = 1;
+    header[17] = 2;
+    let wave = put(
+        b"wave",
+        &[put(b"frma", b"mp4a"), put(b"esds", b"setup")].concat(),
+    );
+    put(b"mp4a", &[header, wave].concat())
 }
 
 /// Повна коробка: версія з прапорцями й таблиця з чисел.
@@ -42,7 +64,20 @@ impl Reel {
             let rows: Vec<u32> = offsets.iter().map(|at| *at as u32).collect();
             table(b"stco", self.chunks, &rows)
         };
+        let entry = if video { film_entry() } else { voice_entry() };
+        // Довжини семплів різні, а в шматку їх разом завжди сто.
+        let sizes: Vec<u32> = (0..count)
+            .map(|row| [10, 30, 20, 25, 15][row as usize % 5])
+            .collect();
+        let sizes: Vec<u32> = [0, count].into_iter().chain(sizes).collect();
+        let sizes = sizes.iter().flat_map(|row| row.to_be_bytes());
+        let sizes = [0; 4].into_iter().chain(sizes).collect::<Vec<u8>>();
         let mut samples = vec![
+            put(
+                b"stsd",
+                &[&[0, 0, 0, 0, 0, 0, 0, 1], entry.as_slice()].concat(),
+            ),
+            put(b"stsz", &sizes),
             table(b"stts", 1, &[count, long]),
             table(b"stsc", 1, &[1, 5, 1]),
             offsets,
@@ -56,18 +91,41 @@ impl Reel {
         let media = [
             put(
                 b"mdhd",
-                &[&[0; 12], 1000_u32.to_be_bytes().as_slice(), &[0; 8]].concat(),
+                &[
+                    &[0; 4],
+                    WHEN.repeat(2).as_slice(),
+                    1000_u32.to_be_bytes().as_slice(),
+                    &[0; 8],
+                ]
+                .concat(),
             ),
-            put(b"hdlr", &[&[0; 8], handler, &[0; 13]].concat()),
+            put(b"hdlr", &[&[0; 8], handler, &[0; 12], SECRET].concat()),
             put(b"minf", &samples),
         ];
-        put(b"trak", &put(b"mdia", &media.concat()))
+        // Знято боком: матриця — чверть оберту, сторони — ще не повернуті.
+        let turned = [0_u32, 0x1_0000, 0, 0xffff_0000, 0, 0, 0, 0, 0x4000_0000];
+        let sides = [640_u32 << 16, 360 << 16];
+        let place = turned.into_iter().chain(sides).flat_map(u32::to_be_bytes);
+        let header = [0; 4].into_iter().chain(WHEN.repeat(2)).chain([0; 28]);
+        let header: Vec<u8> = header.chain(place).collect();
+        let boxes = [
+            put(b"tkhd", &header),
+            put(b"meta", SECRET),
+            put(b"mdia", &media.concat()),
+        ];
+        put(b"trak", &boxes.concat())
     }
 
     fn index(&self, data: u64) -> Vec<u8> {
-        let other = put(b"udta", b"title");
-        let tracks = [self.track(true, data), self.track(false, data), other];
-        put(b"moov", &tracks.concat())
+        let mut header = vec![0; 100];
+        header[4..12].copy_from_slice(&WHEN.repeat(2));
+        let boxes = [
+            put(b"mvhd", &header),
+            self.track(true, data),
+            self.track(false, data),
+            put(b"udta", SECRET),
+        ];
+        put(b"moov", &boxes.concat())
     }
 
     fn file(&self) -> Vec<u8> {
@@ -128,8 +186,8 @@ fn mark(fed: &[u8], video: bool, chunk: usize) -> Option<String> {
 }
 
 fn one_index(fed: &[u8]) -> &[u8] {
-    let len = narrow(fed, 16).unwrap() as usize;
-    &fed[16..16 + len]
+    let len = narrow(fed, START.len()).unwrap() as usize;
+    &fed[START.len()..START.len() + len]
 }
 
 #[test]
@@ -186,6 +244,75 @@ fn a_short_one_goes_whole() {
     let feed = find(&file).unwrap().from(9000).unwrap();
     assert_eq!(feed.ranges.len(), 1);
     assert_eq!(mark(&fed(&file, &feed), true, 18).unwrap(), "v0018");
+}
+
+/// У відео, яке йде як відео, немає нічого, крім показуваного: ні місця, ні часу, ні того, що
+/// лежало поміж кадрами.
+#[test]
+fn what_is_sent_has_only_what_is_shown() {
+    for (late, wide) in [(false, false), (true, false), (true, true)] {
+        let reel = Reel {
+            chunks: 40,
+            late,
+            wide,
+        };
+        let mut file = reel.file();
+        let has = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
+        assert!(has(&file, SECRET) && has(&file, WHEN));
+        let out = find(&file).unwrap().outgoing().unwrap();
+        assert_eq!(
+            (out.sides, out.length, out.sound),
+            ((360, 640), 20_200, true)
+        );
+        let sent = fed(&file, &out.feed);
+        assert_eq!(out.size(), Some(sent.len() as u64));
+        assert!(!has(&sent, SECRET) && !has(&sent, WHEN) && !has(&sent, b"wave"));
+        for (video, name) in [(true, 'v'), (false, 's')] {
+            for chunk in [0, 17, 39] {
+                let mark = mark(&sent, video, chunk);
+                assert_eq!(mark, Some(format!("{name}{chunk:04}")));
+            }
+        }
+        // Зібране — таке саме відео: ще раз крізь те саме воно не міняється.
+        let again = find(&sent).unwrap().outgoing().unwrap();
+        assert_eq!(fed(&sent, &again.feed), sent);
+
+        // Третя доріжка — координати між кадрами: її байтів у надісланому немає.
+        let sound = file.windows(4).position(|word| word == b"soun").unwrap();
+        file[sound..sound + 4].copy_from_slice(b"meta");
+        let out = find(&file).unwrap().outgoing().unwrap();
+        assert_eq!((out.feed.ranges.len(), out.sound), (40, false));
+        let sent = fed(&file, &out.feed);
+        assert!(!has(&sent, b"s0007"));
+        assert_eq!(mark(&sent, true, 39).as_deref(), Some("v0039"));
+    }
+}
+
+/// Чого не вміємо зібрати без втрат, те йде файлом, а не відео без звуку чи без кадрів.
+#[test]
+fn what_cannot_be_kept_whole_is_not_a_video() {
+    let reel = Reel {
+        chunks: 20,
+        late: false,
+        wide: false,
+    };
+    for (word, new) in [
+        (b"avc1", b"av01"),
+        (b"avcC", b"xxxx"),
+        (b"mp4a", b"sowt"),
+        (b"esds", b"xxxx"),
+        (b"stsz", b"stz2"),
+        (b"udta", b"mvex"),
+        (b"tkhd", b"xxxx"),
+        (b"mvhd", b"xxxx"),
+    ] {
+        let mut file = reel.file();
+        let at = file.windows(4).position(|part| part == word).unwrap();
+        file[at..at + 4].copy_from_slice(new);
+        let movie = find(&file).unwrap();
+        assert!(movie.from(0).is_ok(), "{word:?}");
+        assert_eq!(movie.outgoing(), None, "{word:?}");
+    }
 }
 
 /// Доріжка, якої не граємо, лишилась би зі старими зміщеннями й повела б декодер туди, куди в каналі
@@ -248,6 +375,9 @@ fn a_spoiled_file_is_refused_and_never_leads_outside() {
                 for range in feed.ranges {
                     assert!(range.start < range.end && range.end <= file.len() as u64);
                 }
+            }
+            for range in movie.outgoing().into_iter().flat_map(|out| out.feed.ranges) {
+                assert!(range.start < range.end && range.end <= file.len() as u64);
             }
         }
     }

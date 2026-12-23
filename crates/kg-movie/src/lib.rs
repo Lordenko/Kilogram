@@ -19,6 +19,7 @@
 
 mod boxes;
 mod find;
+mod send;
 
 #[cfg(test)]
 #[expect(
@@ -35,6 +36,7 @@ use std::ops::Range;
 use boxes::{Tables, big, narrow, tables};
 
 pub use find::{Finder, Next};
+pub use send::Outgoing;
 
 /// Найбільший індекс: дві години відео — кілька мегабайтів. Проходить його головний потік ядра, тож
 /// зайвий запас тут — це затримка блокування.
@@ -43,6 +45,8 @@ pub const INDEX_MAX: usize = 16 << 20;
 const PROBE: u64 = 512 << 10;
 /// На скільки раніше за відео брати звук: AAC починає грати не з першого ж кадру.
 const EARLIER: u64 = 500;
+/// Що це за файл, каже перша коробка; наша — найпростіша.
+const START: &[u8; 32] = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41";
 /// Довжина заголовка `mdat` із 64-бітною довжиною.
 const DATA_HEADER: usize = 16;
 
@@ -188,11 +192,7 @@ impl Movie {
 
     /// Індекс, у якому зміщення показують на місце тих самих байтів у каналі.
     fn head(&self, ranges: &[Range<u64>]) -> Option<Vec<u8>> {
-        let mut head = Vec::new();
-        // Що це за файл, декодеру каже перша коробка; наша — найпростіша.
-        head.extend(16_u32.to_be_bytes());
-        head.extend(b"ftypisom");
-        head.extend(512_u32.to_be_bytes());
+        let mut head = START.to_vec();
         let moov = head.len();
         head.extend(&self.index);
         // Доріжки часу чи координат з телефона: їхні зміщення лишились би старими, а декодер, щойно
@@ -203,18 +203,23 @@ impl Movie {
                 .copy_from_slice(b"free");
         }
         let data = u64::try_from(head.len().checked_add(DATA_HEADER)?).ok()?;
+        // Де в каналі починається кожен діапазон.
+        let mut starts = Vec::with_capacity(ranges.len());
+        let mut end = data;
+        for range in ranges {
+            starts.push(end);
+            end = end.checked_add(range.end.checked_sub(range.start)?)?;
+        }
         for track in &self.tracks {
             for number in 0..track.chunks {
                 let at = track.chunk(&self.index, number)?;
-                let mut before = data;
-                let mut place = 0;
-                for range in ranges {
-                    if range.contains(&at) {
-                        place = before.checked_add(at.checked_sub(range.start)?)?;
-                        break;
+                let next = ranges.partition_point(|range| range.end <= at);
+                let place = match ranges.get(next).zip(starts.get(next)) {
+                    Some((range, start)) if range.contains(&at) => {
+                        start.checked_add(at.checked_sub(range.start)?)?
                     }
-                    before = before.checked_add(range.end.checked_sub(range.start)?)?;
-                }
+                    _ => 0,
+                };
                 let (from, wide) = track.chunk_place(number)?;
                 let from = from.checked_add(moov)?;
                 if wide {
@@ -229,10 +234,9 @@ impl Movie {
                 }
             }
         }
-        let mut len = u64::try_from(DATA_HEADER).ok()?;
-        for range in ranges {
-            len = len.checked_add(range.end.checked_sub(range.start)?)?;
-        }
+        let len = end
+            .checked_sub(data)?
+            .checked_add(u64::try_from(DATA_HEADER).ok()?)?;
         head.extend(1_u32.to_be_bytes());
         head.extend(b"mdat");
         head.extend(len.to_be_bytes());
