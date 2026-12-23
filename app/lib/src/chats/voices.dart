@@ -19,6 +19,11 @@ class VoiceShow extends ChangeNotifier {
 
   (int, int)? _now;
   bool _playing = false;
+
+  /// На скільки прохань грати ядро ще не сказало «замовкло». Воно каже це рівно раз на кожне і
+  /// по порядку, тож за цим і видно, чи подія про останнє: номера прохання в ній немає, а чат,
+  /// повідомлення й швидкість у двох поспіль бувають однакові.
+  int _owed = 0;
   int _from = 0;
   final Stopwatch _since = Stopwatch();
   Timer? _tick;
@@ -72,6 +77,7 @@ class VoiceShow extends ChangeNotifier {
     _remember();
     _now = (chat, id);
     _from = from;
+    _owed++;
     _core.playVoice(chat, id, from: from, speed: _speed);
     notifyListeners();
   }
@@ -95,12 +101,22 @@ class VoiceShow extends ChangeNotifier {
     _since.stop();
   }
 
+  /// Надіслане отримало номер від сервера: грає те саме.
+  void rename(int chat, int was, int id) {
+    if (_now == (chat, was)) {
+      _now = (chat, id);
+    }
+    if (_stopped.remove((chat, was)) case final int at) {
+      _stopped[(chat, id)] = at;
+    }
+  }
+
+  /// Номер повідомлення в події — той, що був у проханні: відтоді він міг і змінитись.
   void apply(VoiceEvent event) {
-    final (int, int) place = (event.chat, event.id);
     switch (event) {
       case VoicePlaying():
-        // Поки починало, могли попросити іншої швидкості: відповідь на неї ще прийде.
-        if (_now != place || event.speed != _speed) {
+        // Поки починало, могли перейти до іншого місця чи спинити.
+        if (_now == null || _owed != 1) {
           return;
         }
         _playing = true;
@@ -111,15 +127,15 @@ class VoiceShow extends ChangeNotifier {
         _tick?.cancel();
         _tick = Timer.periodic(_step, (_) => notifyListeners());
       case VoiceSilent(:final PlayTrouble? trouble):
-        if (_now == place && !_playing && trouble == null) {
+        _owed = _owed > 0 ? _owed - 1 : 0;
+        if (_owed > 0) {
           // Це про попередній раз: його спинив наш же перехід до іншого місця.
           return;
         }
-        if (_now == place) {
+        // Замовкло саме, а не з нашого прохання: де — знає ядро.
+        if (_now case final (int, int) now) {
           _remember();
-        }
-        if (_now != place) {
-          _stopped[place] = event.at;
+          _stopped[now] = event.at;
         }
         if (trouble != null) {
           _tell(event.chat, trouble);

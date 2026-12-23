@@ -15,6 +15,7 @@ import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/screens/quote_bar.dart';
 import 'package:kilogram/src/screens/record_panel.dart';
+import 'package:kilogram/src/screens/storage_view.dart';
 import 'package:kilogram/src/widgets/screen_body.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -238,6 +239,18 @@ void main() {
         Message(id: id + 1, date: 1, album: album),
     ];
 
+    test('are of one author', () {
+      const List<Message> messages = <Message>[
+        Message(id: 1, date: 1, album: 7, authorId: 1),
+        Message(id: 2, date: 1, album: 7, authorId: 2),
+        Message(id: 3, date: 1, album: 7, authorId: 2),
+        Message(id: 4, date: 1, album: 7, authorId: 2, out: true),
+      ];
+      expect((albumStart(messages, 2), albumEnd(messages, 2)), (1, 3));
+      expect((albumStart(messages, 0), albumEnd(messages, 0)), (0, 1));
+      expect((albumStart(messages, 3), albumEnd(messages, 3)), (3, 4));
+    });
+
     test('are neighbours with the same number', () {
       final List<Message> messages = of(<int>[0, 7, 7, 7, 8, 0, 0]);
       expect(
@@ -254,6 +267,7 @@ void main() {
       expect(albumRows(<double>[1, 1]), <int>[2]);
       expect(albumRows(<double>[4 / 3, 4 / 3, 4 / 3]), <int>[1, 2]);
       expect(albumRows(List<double>.filled(4, 4 / 3)), <int>[2, 2]);
+      expect(albumRows(List<double>.filled(5, 4 / 3)), <int>[1, 2, 2]);
       for (int count = 1; count <= 10; count++) {
         for (final double ratio in <double>[0.5, 1, 2.5]) {
           final List<int> rows = albumRows(List<double>.filled(count, ratio));
@@ -374,12 +388,56 @@ void main() {
       expect(core.take(), <String>['play 1 0 twice']);
       voices.apply(const VoicePlaying(_chat, 1, 0, VoiceSpeed.fast));
       expect(voices.isWaiting(_chat, 1), isTrue);
+      voices.apply(const VoiceSilent(_chat, 1, 0));
+      expect(voices.isWaiting(_chat, 1), isTrue);
       voices.apply(const VoicePlaying(_chat, 1, 0, VoiceSpeed.twice));
       expect(voices.isWaiting(_chat, 1), isFalse);
       voices.nextSpeed();
       expect(voices.speed, VoiceSpeed.usual);
       voices.dispose();
       expect(core.take().last, 'silence');
+    });
+
+    test('never plays while the screen says it does not', () {
+      final _Core core = _Core();
+      final VoiceShow voices = VoiceShow(core, (_, _) {})
+        ..toggle(_chat, 1)
+        ..seek(_chat, 1, 3000);
+      // Перше прохання встигло заграти, поки летіло друге: чат, номер і швидкість — ті самі.
+      voices
+        ..apply(const VoicePlaying(_chat, 1, 0, VoiceSpeed.usual))
+        ..apply(const VoiceSilent(_chat, 1, 100));
+      expect(voices.isWaiting(_chat, 1), isTrue);
+      voices.apply(const VoicePlaying(_chat, 1, 3000, VoiceSpeed.usual));
+      expect(voices.isWaiting(_chat, 1), isFalse);
+      core.take();
+      // За самим кінцем слухати нічого: ядро каже це без «заграло», і кнопка не чекає вічно.
+      voices.seek(_chat, 1, 12000);
+      voices
+        ..apply(const VoiceSilent(_chat, 1, 3100))
+        ..apply(const VoiceSilent(_chat, 1, 0));
+      expect(voices.isOn(_chat, 1), isFalse);
+      expect(voices.positionOf(_chat, 1), 0);
+      voices.dispose();
+      expect(core.take(), <String>['play 1 12000 usual']);
+    });
+
+    test('goes on when the sent one gets its number', () {
+      final _Core core = _Core();
+      final VoiceShow voices = VoiceShow(core, (_, _) {})
+        ..seek(_chat, -2, 900)
+        ..toggle(_chat, -1)
+        ..rename(_chat, -1, 100)
+        ..rename(_chat, -2, 101);
+      expect(voices.isWaiting(_chat, 100), isTrue);
+      expect(voices.positionOf(_chat, 101), 900);
+      // Ядро й далі називає його по-старому.
+      voices.apply(const VoicePlaying(_chat, -1, 0, VoiceSpeed.usual));
+      expect(voices.isWaiting(_chat, 100), isFalse);
+      voices.apply(const VoiceSilent(_chat, -1, 700));
+      expect(voices.isOn(_chat, 100), isFalse);
+      expect(voices.positionOf(_chat, 100), 700);
+      voices.dispose();
     });
 
     testWidgets('is played by its button and falls silent with the chat', (
@@ -456,6 +514,14 @@ void main() {
       second.apply(const RecordChanged(on: true, listening: true));
       second.send(_chat, reply: 9);
       expect(core.take(), <String>['record', 'voice 9']);
+      // Нічого не пишемо, а мікрофон слухає: спинити, хоч чий би це був запис.
+      final Recorder idle = recorder()
+        ..apply(const RecordChanged(on: false))
+        ..apply(const RecordChanged(on: true, listening: true));
+      expect(core.take(), <String>['drop']);
+      expect(idle.isOpen, isFalse);
+      idle.dispose();
+      expect(core.take(), isEmpty);
       // Надіслане — рішення людини: ні запізніла гучність, ні закритий чат його не скасують.
       second.apply(const RecordChanged(on: true, listening: true));
       expect(second.stage, RecordStage.sending);
@@ -517,6 +583,101 @@ void main() {
       );
       await tester.testTextInput.receiveAction(TextInputAction.send);
       expect(core.take(), <String>['voice 0']);
+    });
+
+    testWidgets('is not sent by an Enter meant for something else', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[
+        _voice(1),
+        const Message(
+          id: 2,
+          date: 1000000,
+          text: 'old',
+          out: true,
+          canEdit: true,
+        ),
+      ]);
+      final Finder field = find.byType(EditableText);
+      Future<void> enter() async {
+        await tester.testTextInput.receiveAction(TextInputAction.send);
+        await tester.pump(const Duration(seconds: 1));
+      }
+
+      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _emit(
+        tester,
+        core,
+        const RecordChanged(on: true, listening: true, at: 900),
+      );
+      core.take();
+      // Старе повідомлення стерли, а не замінили: зберігати нічого, і надсилати теж.
+      await tester.tapAt(
+        tester.getCenter(find.text('old')),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pump();
+      await tester.pump();
+      await _tap(
+        tester,
+        find.widgetWithText(MenuItemButton, _l10n.messageEdit),
+      );
+      await tester.enterText(field, '');
+      await tester.pump();
+      await enter();
+      expect(core.take(), isEmpty);
+      await _tap(tester, find.byTooltip(_l10n.actionClose));
+      // Надіслали текст, і другий Enter — теж про нього.
+      await tester.enterText(field, 'text');
+      await tester.pump();
+      await enter();
+      await enter();
+      expect(core.take(), isEmpty);
+      expect(find.byType(RecordPanel), findsOneWidget);
+      await _tap(tester, find.byTooltip(_l10n.recordSend));
+      expect(core.take(), <String>['voice 0']);
+    });
+
+    testWidgets('never starts by the second click on send', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_voice(1)]);
+      await tester.enterText(find.byType(EditableText), 'text');
+      await tester.pump();
+      core.take();
+      final Offset button = tester.getCenter(
+        find.byTooltip(_l10n.composerSend),
+      );
+      await tester.tapAt(button);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tapAt(button);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(core.take(), isEmpty);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tapAt(button);
+      await tester.pump();
+      expect(core.take(), <String>['record']);
+    });
+
+    testWidgets('is seen and stopped from every screen', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_voice(1)]);
+      await _tap(tester, find.byTooltip(_l10n.voicePlay));
+      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await _emit(
+        tester,
+        core,
+        const RecordChanged(on: true, listening: true, at: 3000),
+      );
+      expect(find.byType(RecordPanel), findsOneWidget);
+      core.take();
+      await openPage(tester, _l10n, _l10n.storageTitle);
+      expect(find.byType(StorageView), findsOneWidget);
+      expect(find.text(_l10n.recordOn('0:03')), findsOneWidget);
+      await _tap(tester, find.byTooltip(_l10n.recordDrop));
+      expect(core.take(), contains('drop'));
+      expect(find.byType(RecordPanel), findsNothing);
     });
 
     testWidgets('is not offered in a secret chat', (WidgetTester tester) async {
@@ -616,6 +777,54 @@ void main() {
         const StickerStill(_chat, 1, PlayTrouble.unreadable),
       );
       expect(core.take(), <String>['picture 1']);
+    });
+
+    test('tries again when it comes back, unless that is hopeless', () {
+      final _Core core = _Core();
+      final Stickers stickers = Stickers(core, _chat);
+      void show(List<Message> messages) =>
+          stickers.show(messages, scale: 1, calm: false);
+      for (final (PlayTrouble why, bool again) in <(PlayTrouble, bool)>[
+        (PlayTrouble.other, true),
+        (PlayTrouble.unreadable, false),
+      ]) {
+        show(<Message>[_sticker(1)]);
+        expect(core.take(), <String>['sticker 1 224']);
+        core.stopSticker(_chat, 1);
+        stickers.still(StickerStill(_chat, 1, why));
+        core.take();
+        // Поки він на екрані — ні: мережа, якої немає, крутила б це без кінця.
+        show(<Message>[_sticker(1)]);
+        expect(core.take(), isEmpty);
+        show(<Message>[]);
+        show(<Message>[_sticker(1)]);
+        expect(core.take(), again ? <String>['sticker 1 224'] : isEmpty);
+        show(<Message>[]);
+        core.take();
+      }
+      stickers.dispose();
+    });
+
+    testWidgets('stands still in a window nobody sees', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_sticker(1)]);
+      core.take();
+      for (final AppLifecycleState state in <AppLifecycleState>[
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      expect(core.take(), <String>['still 1']);
+      for (final AppLifecycleState state in <AppLifecycleState>[
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      expect(core.take(), <String>['sticker 1 224']);
     });
 
     test('gives its place up before another takes it', () {

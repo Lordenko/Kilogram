@@ -597,12 +597,20 @@ context.objects = [
         self.env = os.environ | {
             "XDG_RUNTIME_DIR": str(run), "DBUS_SESSION_BUS_ADDRESS": "disabled:",
             "XDG_STATE_HOME": str(run / "state"), "XDG_CONFIG_HOME": str(run / "config")}
+        # Сильніші за XDG_RUNTIME_DIR: з ними все пішло б у звук людини.
+        for name in ("PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR"):
+            self.env.pop(name, None)
         (run / "server.conf").write_text(self.CONFIG)
-        self.programs = [self.start("pipewire", "-c", run / "server.conf")]
-        wait("сокет PipeWire", (run / "pipewire-0").exists)
-        # Лише правила з'єднання: профіль `main` узявся б і за пристрої людини.
-        self.programs.append(self.start("wireplumber", "-p", "policy"))
-        wait("звукова карта", lambda: "card:" in self.links("-o"))
+        self.programs = []
+        try:
+            self.programs.append(self.start("pipewire", "-c", run / "server.conf"))
+            wait("сокет PipeWire", (run / "pipewire-0").exists)
+            # Лише правила з'єднання: профіль `main` узявся б і за пристрої людини.
+            self.programs.append(self.start("wireplumber", "-p", "policy"))
+            wait("звукова карта", lambda: "card:" in self.links("-o"))
+        except BaseException:
+            self.stop()
+            raise
 
     def start(self, *command):
         return subprocess.Popen(command, env=self.env, stdin=subprocess.DEVNULL,
@@ -724,8 +732,8 @@ def media(app, server, sound, report):
     pause(1)
     app.shot("m6-plays")
 
-    # Далі — поле, а за ним мікрофон.
-    app.focus("tab", "tab", "tab")
+    # Далі — кнопка «вниз», вкладення, поле, а за ним мікрофон.
+    app.focus("tab", "tab", "tab", "tab")
     app.keys("enter")
     wait("мікрофон", sound.listens)
     assert not sound.plays(), "запис іде, а голосове грає"
@@ -747,8 +755,8 @@ def media(app, server, sound, report):
     app.keys("enter")
     wait("мікрофон", sound.listens)
     time.sleep(1.5)
-    # З мікрофона назад: поле, вкладення, а над ними — «надіслати» запису.
-    app.focus("tab", "tab", "tab", mods="SHIFT")
+    app.shot("m8-record")
+    # Поки пишеться, мікрофон вимкнено й фокус — знову в полі: Enter надсилає записане.
     app.keys("enter")
     server.expect("media voice ")
     wait("тиша", lambda: not sound.listens())

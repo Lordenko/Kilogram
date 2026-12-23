@@ -18,6 +18,15 @@ class PickedFile {
 
   /// Саме фото: доки його немає, надіслати файл можна лише файлом.
   ui.Image? get preview => _preview;
+
+  /// Фото й відео, у яких камера пише місце зйомки. Назва — лише здогад, але іншого немає: вміст
+  /// інших видів ядро не розбирає.
+  static final RegExp _shot = RegExp(
+    r'\.(jpe?g|png|webp|gif|hei[cf]|avif|tiff?|dng|mp4|mov|m4v|3gp|mkv|webm)$',
+    caseSensitive: false,
+  );
+
+  bool get _mayTellPlace => file.picture || _shot.hasMatch(file.name);
 }
 
 /// Файли, вибрані для надсилання в цей чат: від кнопки до миті, коли вони стали повідомленнями.
@@ -63,6 +72,17 @@ class Attachment extends ChangeNotifier {
   bool get hasPhotos => _files.any((PickedFile file) => file._preview != null);
 
   bool get asPhoto => _asPhoto && hasPhotos;
+
+  /// Скільки фото й відео підуть байт у байт, разом із тим, що записала камера. Решту фото міст
+  /// перекодував, і зайвого в них немає.
+  int get asIs => _files
+      .where(
+        (PickedFile file) =>
+            !file._checking &&
+            file._mayTellPlace &&
+            (file._preview == null || !_asPhoto),
+      )
+      .length;
 
   /// Одноразовим буває лише одне фото.
   bool get canOnce => asPhoto && _files.length == 1;

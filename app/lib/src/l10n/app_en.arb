@@ -745,6 +745,11 @@
     "description": "How many files are chosen for sending.",
     "placeholders": {"count": {"type": "int"}}
   },
+  "attachAsIsNote": "{count, plural, one{{count} file is sent as is, together with the place and time of the shot if the camera recorded them.} other{{count} files are sent as is, together with the place and time of the shot if the camera recorded them.}}",
+  "@attachAsIsNote": {
+    "description": "Shown when several files are chosen and some of them, being pictures or videos, are about to be sent unchanged.",
+    "placeholders": {"count": {"type": "int"}}
+  },
   "attachRemoveAll": "Remove the files",
   "@attachRemoveAll": {"description": "Button: none of the chosen files will be sent."},
   "attachOnceLimit": "How long the photo is shown",

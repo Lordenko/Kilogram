@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../chats/recorder.dart';
 import '../core/core_client.dart';
@@ -28,6 +29,47 @@ Widget? recordButton(BuildContext context, OpenChat chat) =>
 /// Панель над полем, поки записують.
 Widget? recordPanel(BuildContext context, OpenChat chat) =>
     chat.recorder.isOpen ? RecordPanel(chat: chat) : null;
+
+/// Той самий запис над усіма екранами, поки панелі в чаті не видно: мікрофон не слухає мовчки.
+class RecordBar extends StatelessWidget {
+  const RecordBar({
+    required this.chats,
+    required this.calls,
+    required this.covered,
+    super.key,
+  });
+
+  final Chats chats;
+  final CallShow calls;
+
+  /// Замість чатів — інший екран.
+  final bool covered;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: chats,
+    builder: (BuildContext context, _) => switch (chats.open) {
+      null => const SizedBox.shrink(),
+      final OpenChat chat => ListenableBuilder(
+        listenable: Listenable.merge(<Listenable>[chat, chats.once, calls]),
+        builder: (BuildContext context, _) =>
+            chat.recorder.isOpen &&
+                (covered || chat.isCovered || calls.isExpanded)
+            ? Material(
+                color: Look.of(context).color(ColorRole.composerBg),
+                child: SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: RecordPanel(chat: chat),
+                  ),
+                ),
+              )
+            : const SizedBox.shrink(),
+      ),
+    },
+  );
+}
 
 /// Чому не грає чи не записується.
 Widget? playNotice(BuildContext context, OpenChat chat) {

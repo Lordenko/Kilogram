@@ -74,7 +74,11 @@ class Chats extends ChangeNotifier {
       case VoiceEvent():
         voices.apply(event);
       case RecordChanged():
-        open?.recorder.apply(event);
+        if (open case final OpenChat open) {
+          open.recorder.apply(event);
+        } else if (event.on) {
+          _core.dropVoice();
+        }
       case CacheChanged():
         cache.apply(event);
       case PickEvent():
@@ -238,6 +242,9 @@ class OpenChat extends ChangeNotifier {
   /// Ключ шифрування розгорнуто на все вікно.
   bool get showsKey => _showsKey && (secret?.hasPrint ?? false);
 
+  /// Поверх чату — шар на все вікно.
+  bool get isCovered => viewed != null || once.isOpen || showsKey;
+
   void apply(OneChatEvent event) {
     // Попередній чат ще може договорювати.
     if (event.chat != chat) {
@@ -333,6 +340,7 @@ class OpenChat extends ChangeNotifier {
     final Message? old = window[message.id];
     if (message.was != 0) {
       pictures.rename(message.was, message.id);
+      voices.rename(chat, message.was, message.id);
       _moving.remove(message.was);
     } else if (old != null && !_samePicture(old.file, message.file)) {
       pictures.forget(message.id);

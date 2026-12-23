@@ -306,6 +306,7 @@
 
   "contentAlbum": "{count, plural, one{Альбом: {count} файл} few{Альбом: {count} файли} many{Альбом: {count} файлів} other{Альбом: {count} файлу}}",
   "attachCount": "{count, plural, one{{count} файл} few{{count} файли} many{{count} файлів} other{{count} файлу}}",
+  "attachAsIsNote": "{count, plural, one{{count} файл піде без змін: разом із місцем і часом зйомки, якщо камера їх записала.} few{{count} файли підуть без змін: разом із місцем і часом зйомки, якщо камера їх записала.} many{{count} файлів підуть без змін: разом із місцем і часом зйомки, якщо камера їх записала.} other{{count} файлу підуть без змін: разом із місцем і часом зйомки, якщо камера їх записала.}}",
   "attachRemoveAll": "Прибрати файли",
   "attachOnceLimit": "Скільки показувати фото",
   "attachOnceView": "Доки не закриють",

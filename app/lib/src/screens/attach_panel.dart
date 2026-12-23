@@ -110,8 +110,11 @@ class AttachPanel extends StatelessWidget {
         if (attachment.once != null)
           Text(l10n.attachOneTimeNote, style: small)
         // Фото ми перекодовуємо без метаданих, а файл іде байт у байт.
-        else if (attachment.hasPhotos && !attachment.asPhoto)
-          Text(l10n.attachPhotoAsFileNote, style: small),
+        else if (attachment.asIs case final int count when count > 0)
+          Text(
+            _many ? l10n.attachAsIsNote(count) : l10n.attachPhotoAsFileNote,
+            style: small,
+          ),
         if (tooLong) ErrorNote(l10n.attachCaptionTooLong(captionMax)),
       ],
     );

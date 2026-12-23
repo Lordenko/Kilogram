@@ -269,13 +269,16 @@ class MessageListState extends State<MessageList> {
     if (_position.extentAfter < ahead) {
       _chat.askNewer();
     }
+    final AppLifecycleState? life = WidgetsBinding.instance.lifecycleState;
+    // У згорнутому вікні стікери декодувались би ні для кого.
+    final bool hidden =
+        life == AppLifecycleState.hidden || life == AppLifecycleState.paused;
     _chat.show(
-      _shown ? _visible().toList() : const <Message>[],
+      _shown && !hidden ? _visible().toList() : const <Message>[],
       scale: _scale,
       calm: _calm,
     );
-    if (_shown &&
-        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+    if (_shown && life == AppLifecycleState.resumed) {
       _tellSeen();
     }
   }

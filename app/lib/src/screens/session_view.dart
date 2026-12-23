@@ -12,6 +12,7 @@ import 'chats_view.dart';
 import 'look_view.dart';
 import 'main_menu.dart';
 import 'pages.dart';
+import 'record_panel.dart';
 import 'security_view.dart';
 
 /// Відкритий профіль.
@@ -188,10 +189,18 @@ class _SessionViewState extends State<SessionView> {
     return Column(
       children: <Widget>[
         CallBar(calls: widget.calls),
+        if (chats != null)
+          RecordBar(chats: chats, calls: widget.calls, covered: over != null),
         Expanded(child: screens),
       ],
     );
   }
 
-  void _open(AppPage? page) => setState(() => _page = page);
+  void _open(AppPage? page) {
+    // Спинити голосове під іншим екраном було б нічим. Запис же видно й там: `RecordBar`.
+    if (page != null) {
+      widget.chats?.voices.stop();
+    }
+    setState(() => _page = page);
+  }
 }

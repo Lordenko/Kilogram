@@ -5,11 +5,17 @@ import '../core/core_client.dart';
 /// Альбом — сусідні повідомлення з однаковим [Message.album]: на екрані вони одне. Список чату
 /// лишається списком повідомлень, а це — лише як їх згрупувати.
 
+/// Одного номера мало: бульбашка — одна, і автор у неї теж один.
+bool _together(Message one, Message next) =>
+    one.album != 0 &&
+    one.album == next.album &&
+    one.out == next.out &&
+    one.authorId == next.authorId;
+
 /// Місце першого повідомлення альбому, до якого належить [index]; саме [index], якщо альбому немає.
 int albumStart(List<Message> messages, int index) {
-  final int album = messages[index].album;
   int start = index;
-  while (album != 0 && start > 0 && messages[start - 1].album == album) {
+  while (start > 0 && _together(messages[start - 1], messages[start])) {
     start--;
   }
   return start;
@@ -17,9 +23,8 @@ int albumStart(List<Message> messages, int index) {
 
 /// Місце за останнім повідомленням того самого альбому.
 int albumEnd(List<Message> messages, int index) {
-  final int album = messages[index].album;
   int end = index + 1;
-  while (album != 0 && end < messages.length && messages[end].album == album) {
+  while (end < messages.length && _together(messages[end - 1], messages[end])) {
     end++;
   }
   return end;
@@ -41,7 +46,8 @@ List<int> albumRows(List<double> ratios) {
       sum += ratios[start];
       final double miss = math.log(1 / sum / _rowHeight);
       final double total = cost[start] + miss * miss;
-      if (total < cost[end]) {
+      // З рівних — той, де менше картинок угорі: перша велика, як у зразку.
+      if (total < cost[end] + 1e-9) {
         cost[end] = total;
         from[end] = start;
       }

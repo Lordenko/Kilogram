@@ -35,6 +35,9 @@ class Recorder extends ChangeNotifier {
   int _at = 0;
   final List<int> _levels = <int>[];
 
+  /// Поки пишеться, у полі щось набирали: далі Enter — про текст, а не про голосове.
+  bool typed = false;
+
   RecordStage get stage => _stage;
 
   /// Панель запису на екрані.
@@ -52,6 +55,7 @@ class Recorder extends ChangeNotifier {
 
   void start() {
     if (!isOpen) {
+      typed = false;
       _core.recordVoice();
       _go(RecordStage.asking);
     }
@@ -75,8 +79,13 @@ class Recorder extends ChangeNotifier {
 
   void apply(RecordChanged event) {
     if (event.on) {
-      // Запізніле: записане вже забуто чи пішло.
-      if (!isOpen || _stage == RecordStage.sending) {
+      if (!isOpen) {
+        // Панелі немає, а мікрофон слухає: подія не каже, чий це запис, тож спиняємо будь-який.
+        _core.dropVoice();
+        return;
+      }
+      // Запізніле: записане вже пішло.
+      if (_stage == RecordStage.sending) {
         return;
       }
       _at = event.at;

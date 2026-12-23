@@ -494,8 +494,9 @@ impl Player {
     fn record(&mut self) {
         let busy = self.recording.is_some() || self.ready.is_some() || self.posting;
         if busy || !self.pace.allows(Instant::now()) {
-            // Те, що пишеться, пишеться й далі: сказати «ні» — означало б, що воно зникло.
-            if self.recording.is_none() {
+            // Те, що пишеться, пишеться й далі: сказати «ні» — означало б, що воно зникло. А про
+            // надіслане, яке ще дописується, екран уже не питає: просить новий, і йому — «ні».
+            if self.recording.as_ref().is_none_or(Recording::is_leaving) {
                 self.not_recording(Some(PlayTrouble::File(FileTrouble::Busy)));
             }
             return;

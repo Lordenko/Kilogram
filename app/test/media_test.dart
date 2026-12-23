@@ -1068,6 +1068,7 @@ void main() {
       await _emit(tester, core, PickedPicture(_pixels(31, 20), place: 2));
       await _decoded(tester, _image(31));
       expect(find.text('3 KB'), findsOneWidget);
+      expect(find.text(_l10n.attachAsIsNote(1)), findsNothing);
       // Одноразовим буває лише одне фото.
       expect(chip(_l10n.attachOneTime), findsNothing);
       await _type(tester, 'look');
@@ -1082,10 +1083,32 @@ void main() {
       await _emit(tester, core, PickedPicture(_pixels(30, 20)));
       await _emit(tester, core, const PickedPicture(null, place: 2));
       await _decoded(tester, _image(30));
+      // «Фото», а одне з них — лише файлом, тобто з місцем зйомки: про це сказано.
+      expect(find.text(_l10n.attachAsIsNote(1)), findsOneWidget);
       await _tap(tester, chip(_l10n.contentFile));
-      expect(find.text(_l10n.attachPhotoAsFileNote), findsOneWidget);
+      expect(find.text(_l10n.attachAsIsNote(2)), findsOneWidget);
       await _enter(tester);
       expect(core.take(), <String>['file 0 ']);
+    });
+
+    testWidgets('a picture we cannot read is told to go as it is', (
+      WidgetTester tester,
+    ) async {
+      for (final (String name, bool warned) in <(String, bool)>[
+        ('IMG_1.HEIC', true),
+        ('clip.mp4', true),
+        ('notes.txt', false),
+      ]) {
+        final _Core core = await _open(tester, <Message>[_photo(1)]);
+        await _tap(tester, find.byTooltip(_l10n.attachPick));
+        await _emit(tester, core, FilePicked(name: name, size: 1024));
+        expect(
+          find.text(_l10n.attachPhotoAsFileNote),
+          warned ? findsOneWidget : findsNothing,
+          reason: name,
+        );
+        await tester.pumpWidget(const SizedBox());
+      }
     });
 
     testWidgets('one that came out of turn is not taken', (
@@ -1127,6 +1150,7 @@ void main() {
       await _emit(tester, core, const PickedPicture(null));
       await _decoded(tester);
       expect(chip(_l10n.contentPhoto), findsNothing);
+      expect(find.text(_l10n.attachPhotoAsFileNote), findsOneWidget);
       await _enter(tester);
       expect(core.take(), <String>['file 0 ']);
     });
