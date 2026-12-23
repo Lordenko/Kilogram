@@ -124,6 +124,8 @@ impl Bell {
 struct Ask {
     /// `None` — воно вже не потрібне: закрити, щойно програма скаже номер.
     tag: Option<Tag>,
+    /// Замість чого показати; 0 — нове.
+    old: u32,
     at: Instant,
 }
 
@@ -215,7 +217,8 @@ impl Ringer {
         match asked {
             Ok(ask) => {
                 let at = Instant::now();
-                self.asked.insert(ask, Ask { tag: Some(tag), at });
+                let tag = Some(tag);
+                self.asked.insert(ask, Ask { tag, old, at });
             }
             Err(e) => self.lose(e),
         }
@@ -312,6 +315,10 @@ impl Ringer {
     /// Програма сказала номер показаного.
     fn known(&mut self, ask: u32, id: u32) {
         let tag = self.asked.remove(&ask).and_then(|ask| ask.tag);
+        // На зміну цьому вже просили інше, під тим самим номером: закрити його — закрити й те. Доки
+        // програма не відповіла, на екрані це.
+        let heir = self.asked.values().find(|ask| ask.old == id);
+        let tag = tag.or_else(|| heir.and_then(|ask| ask.tag));
         let spare = match tag {
             // Програма дала інший номер: старе лишилось би назавжди.
             Some(tag) => self.shown.insert(tag, id).filter(|old| *old != id),
@@ -410,6 +417,39 @@ mod tests {
         assert_eq!(titles, ["Тарас", "Тарас", "Нове"]);
     }
 
+    /// Дві зміни поспіль, а старе саме зникло: програма дає обом його номер, і закрити першу —
+    /// закрити й другу (`AUDIT.md` C165).
+    #[test]
+    fn a_late_answer_does_not_take_the_next_note_away() {
+        let bus = Bus::start("bell-heir");
+        let service = FakeNotify::start(&bus.socket, "other");
+        let bell = Bell::start(bus.socket.clone()).unwrap();
+        bell.show(tag(1), text("Оля"));
+        let id = shown(&service, "Оля");
+        service.open(id);
+        let opened = || {
+            let begin = Instant::now();
+            while bell.next().unwrap() != Some(tag(1)) {
+                assert!(begin.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        opened();
+        service.hold(true);
+        bell.show(tag(1), text("Оля"));
+        bell.show(tag(1), text("Оля"));
+        // Щоб обидва пішли до програми, доки вона ще не сказала, що старе зникло.
+        std::thread::sleep(Duration::from_millis(100));
+        service.closed(id, 1);
+        std::thread::sleep(Duration::from_millis(100));
+        service.hold(false);
+        assert_eq!([shown(&service, "Оля"), shown(&service, "Оля")], [id, id]);
+        service.open(id);
+        opened();
+        bell.show(tag(2), text("Тарас"));
+        shown(&service, "Тарас");
+    }
+
     /// Натиснули — кажемо, про що; того, чого на екрані вже немає, не заступаємо.
     #[test]
     fn a_click_tells_the_chat_and_a_gone_note_is_forgotten() {
@@ -432,6 +472,8 @@ mod tests {
             match service.next() {
                 Asked::Show { replaces: 0, .. } => break,
                 Asked::Show { id: again, .. } => id = again,
+                // Прохання, яке заступило наступне, ядро прибирає.
+                Asked::Close(_) => continue,
                 other => panic!("{other:?}"),
             }
             service.closed(id, 2);
