@@ -16,6 +16,7 @@ const KEEP: u16 = 0x82;
 const BACK: u16 = 0x83;
 const RESET: u16 = 0x84;
 const PICK: u16 = 0x85;
+const USE: u16 = 0x86;
 
 const THEME_IS: u16 = 0x180;
 const SYSTEM_DARK: u16 = 0x181;
@@ -67,6 +68,8 @@ pub enum LookAsk<'a> {
     Keep,
     /// Не подобається: попередній — одразу.
     Back,
+    /// Лишити одразу, без проби: вбудований дизайн, крім стандартного.
+    Use(&'a str),
     /// Стандартний дизайн замість будь-якого.
     Reset,
     /// Вибрати файл дизайну: ядро показує діалог. Відповідь — [`LookNews::Picked`] чи
@@ -114,6 +117,7 @@ impl<'a> LookAsk<'a> {
         match self {
             Self::Theme(_) => THEME,
             Self::Try(_) => TRY,
+            Self::Use(_) => USE,
             Self::Keep => KEEP,
             Self::Back => BACK,
             Self::Reset => RESET,
@@ -124,7 +128,7 @@ impl<'a> LookAsk<'a> {
     pub(crate) const fn limit(kind: u16) -> Option<usize> {
         match kind {
             THEME => Some(1),
-            TRY => Some(DESIGN_MAX),
+            TRY | USE => Some(DESIGN_MAX),
             KEEP | BACK | RESET | PICK => Some(0),
             _ => None,
         }
@@ -134,6 +138,7 @@ impl<'a> LookAsk<'a> {
         Ok(match kind {
             THEME => Self::Theme(by_code(&THEMES, r.u8()?)?),
             TRY => Self::Try(r.text()?),
+            USE => Self::Use(r.text()?),
             KEEP => Self::Keep,
             BACK => Self::Back,
             RESET => Self::Reset,
@@ -145,7 +150,7 @@ impl<'a> LookAsk<'a> {
     pub(crate) fn write(self, body: &mut Vec<u8>) -> Result<(), WireError> {
         match self {
             Self::Theme(theme) => body.push(code(&THEMES, &theme)?),
-            Self::Try(text) => put_design(body, text.as_bytes())?,
+            Self::Try(text) | Self::Use(text) => put_design(body, text.as_bytes())?,
             Self::Keep | Self::Back | Self::Reset | Self::Pick => {}
         }
         Ok(())
@@ -223,6 +228,7 @@ pub(crate) mod samples {
         let mut all: Vec<_> = THEMES.map(LookAsk::Theme).into();
         all.extend([
             LookAsk::Try("{\"name\": \"Тиша\"}"),
+            LookAsk::Use("{\"name\": \"Тиша\"}"),
             LookAsk::Keep,
             LookAsk::Back,
             LookAsk::Reset,

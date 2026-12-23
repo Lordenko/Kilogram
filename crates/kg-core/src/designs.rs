@@ -25,15 +25,19 @@ pub(crate) struct Designs {
     /// Чекає, доки сховище звільниться.
     wanted: Option<File>,
     trial: Option<(File, Instant)>,
-    /// З вибраним упало вікно: доки людина не вирішить, діє стандартний.
+    /// Зі `stored` упало вікно: доки людина не лишить іншого, діє стандартний. Живе у сховищі
+    /// профілю: пам'ять ядра не переживає суворого блокування, а після онлайн-блокування слід
+    /// побачив би інший профіль (`AUDIT.md` S102).
     paused: bool,
+    /// Паузи ще не записано.
+    fell: bool,
 }
 
 impl Designs {
-    /// `fell` — попереднє вікно впало, коли діяв вибраний дизайн.
-    pub(crate) fn opened(stored: &str, fell: bool) -> Self {
+    /// `paused` — попереднє вікно впало, коли діяв вибраний дизайн.
+    pub(crate) fn opened(stored: &str, paused: bool) -> Self {
         Self {
-            paused: fell && !stored.is_empty(),
+            paused: paused && !stored.is_empty(),
             stored: stored.into(),
             ..Self::default()
         }
@@ -44,9 +48,20 @@ impl Designs {
         newest.unwrap_or(&self.stored)
     }
 
-    /// Чи міг саме вибраний дизайн завалити вікно, яке щойно впало.
-    pub(crate) fn is_suspect(&self) -> bool {
-        self.trial.is_none() && !self.paused && !self.kept().is_empty()
+    /// Нове ще не записане рішення паузу вже скасувало, але лише для показу: не запишеться —
+    /// вона діє далі.
+    fn is_paused(&self) -> bool {
+        self.paused && self.wanted.is_none() && self.sent.is_none()
+    }
+
+    /// Вікно впало. Винен міг бути й вибраний дизайн, а проба однаково зникне сама.
+    pub(crate) fn window_fell(&mut self) {
+        self.fell = self.trial.is_none() && !self.is_paused() && !self.kept().is_empty();
+    }
+
+    /// Чи записати паузу: профіль саме закривається.
+    pub(crate) const fn has_fallen(&self) -> bool {
+        self.fell
     }
 
     pub(crate) fn start(&mut self, text: &str, now: Instant) {
@@ -62,14 +77,14 @@ impl Designs {
         true
     }
 
-    pub(crate) fn reset(&mut self) {
+    /// Лишити без проби: вбудований дизайн перевірено ще до збірки.
+    pub(crate) fn choose(&mut self, file: File) {
         self.trial = None;
-        self.choose(File::default());
+        self.wanted = Some(file);
     }
 
-    fn choose(&mut self, file: File) {
-        self.paused = false;
-        self.wanted = Some(file);
+    pub(crate) fn reset(&mut self) {
+        self.choose(File::default());
     }
 
     /// Попередній — на місце. `false` — проби й не було.
@@ -101,6 +116,7 @@ impl Designs {
         };
         if saved {
             self.stored = sent;
+            self.paused = false;
         }
         !saved && self.wanted.is_none()
     }
@@ -109,7 +125,7 @@ impl Designs {
     pub(crate) fn news(&self, now: Instant) -> LookNews {
         let (state, left, file) = match &self.trial {
             Some((file, until)) => (DesignState::Trial, until.duration_since(now), file),
-            None if self.paused => (DesignState::Paused, Duration::ZERO, self.kept()),
+            None if self.is_paused() => (DesignState::Paused, Duration::ZERO, self.kept()),
             None => (DesignState::Kept, Duration::ZERO, self.kept()),
         };
         LookNews::Design {
@@ -175,7 +191,8 @@ mod tests {
         let now = Instant::now();
         let mut designs = Designs::opened("bad", true);
         assert_eq!(shown(&designs, now), (DesignState::Paused, "bad".into()));
-        assert!(!designs.is_suspect());
+        designs.window_fell();
+        assert!(!designs.has_fallen(), "it is written already");
         // Спробувати ще раз — і повернутись до паузи, якщо не лишили.
         designs.start("bad", now);
         assert_eq!(shown(&designs, now).0, DesignState::Trial);
@@ -183,12 +200,23 @@ mod tests {
         assert_eq!(shown(&designs, now).0, DesignState::Paused);
         designs.reset();
         assert_eq!(shown(&designs, now), (DesignState::Kept, String::new()));
+        // Не записалось — той, з яким упало вікно, сам не вертається.
+        assert!(designs.take_wanted().is_some() && designs.saved(false));
+        assert_eq!(shown(&designs, now), (DesignState::Paused, "bad".into()));
+        designs.choose("good".into());
+        assert!(designs.take_wanted().is_some() && !designs.saved(true));
+        assert_eq!(shown(&designs, now), (DesignState::Kept, "good".into()));
 
-        assert!(Designs::opened("kept", false).is_suspect());
+        let mut designs = Designs::opened("kept", false);
+        designs.window_fell();
+        assert!(designs.has_fallen());
         // Стандартний ні до чого, а проба й так зникла.
-        assert!(!Designs::opened("", true).is_suspect());
+        let mut designs = Designs::opened("", true);
+        designs.window_fell();
+        assert!(!designs.has_fallen());
         let mut designs = Designs::opened("kept", false);
         designs.start("new", now);
-        assert!(!designs.is_suspect());
+        designs.window_fell();
+        assert!(!designs.has_fallen());
     }
 }

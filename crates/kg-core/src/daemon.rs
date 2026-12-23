@@ -30,7 +30,7 @@ use crate::call::Talk;
 use crate::chats::{Answer, Ask};
 use crate::designs::Designs;
 use crate::dialog::{Choice, Dialog, Want};
-use crate::files::{Do, Files, trouble};
+use crate::files::{DIALOG_REST, Do, Files, trouble};
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{Account, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::{Errand, Outcome, Outside};
@@ -196,8 +196,8 @@ pub(crate) struct Daemon {
     wanted_theme: Option<ThemeChoice>,
     theme: ThemeChoice,
     designs: Designs,
-    /// Вікно впало, коли діяв вибраний дизайн: наступне відкриття — зі стандартним.
-    design_fell: bool,
+    /// Раніше за цей час дизайну не вибирають: щойно на екрані був інший діалог.
+    dialog_rest: Option<Instant>,
     /// Файл дизайну, який людина вибирає, і номер доручення прочитати його.
     design_pick: Option<Pick>,
     design_job: u32,
@@ -308,7 +308,7 @@ impl Daemon {
             wanted_theme: None,
             theme: ThemeChoice::default(),
             designs: Designs::default(),
-            design_fell: false,
+            dialog_rest: None,
             design_pick: None,
             design_job: DESIGN_JOBS,
             // Не запустився — діє світла.
@@ -557,8 +557,12 @@ impl Daemon {
                     if let Some(wanted) = self.wanted_theme.take() {
                         self.keeper.send(Task::SetTheme(wanted))?;
                     }
-                    if let Some(wanted) = std::mem::take(&mut self.designs).take_wanted() {
+                    let mut designs = std::mem::take(&mut self.designs);
+                    if let Some(wanted) = designs.take_wanted() {
                         self.keeper.send(Task::SetDesign(wanted))?;
+                    }
+                    if designs.has_fallen() {
+                        self.keeper.send(Task::PauseDesign)?;
                     }
                     self.close_by = after(CLOSE);
                     self.keeper.send(Task::Close(self.listens))?;
@@ -625,8 +629,8 @@ impl Daemon {
                 let follow = welcome.follow.take();
                 self.direct = welcome.direct;
                 self.theme = welcome.theme;
-                let fell = std::mem::take(&mut self.design_fell);
-                self.designs = Designs::opened(&std::mem::take(&mut welcome.design), fell);
+                let design = std::mem::take(&mut welcome.design);
+                self.designs = Designs::opened(&design, welcome.design_paused);
                 self.session = Some(welcome);
                 self.enforce(Some(settings));
                 // Після прощання з попереднім профілем: його дії машина ставить у чергу першими.
@@ -821,7 +825,15 @@ impl Daemon {
         self.outside.send(0, Errand::Close);
         self.outside.send(0, Errand::Abandon);
         self.close_dialog();
-        self.design_pick = None;
+        // Акаунт вийшов, а профіль відкрито: екран дизайну чекав би на файл вічно. Вікно, якому
+        // не сказати, зникло, і це побачить `serve_ui`.
+        if self.design_pick.take().is_some()
+            && self.in_force.is_some()
+            && let Some(ui) = self.ui.as_mut().filter(|ui| ui.greeted)
+        {
+            let cancelled = LookNews::NotPicked(FileTrouble::Cancelled);
+            let _ = ui.send(&ToUi::Look(cancelled));
+        }
         self.blur_by = None;
     }
 
@@ -833,6 +845,7 @@ impl Daemon {
 
     fn close_dialog(&mut self) {
         if let Some(dialog) = self.dialog.take() {
+            self.dialog_rest = after(DIALOG_REST);
             self.killed.push(dialog.kill());
         }
     }
@@ -1345,6 +1358,7 @@ impl Daemon {
             LookAsk::Keep if !self.designs.keep() => return Ok(()),
             LookAsk::Back if !self.designs.back() => return Ok(()),
             LookAsk::Keep | LookAsk::Back => {}
+            LookAsk::Use(text) => self.designs.choose(text.into()),
             LookAsk::Reset => self.designs.reset(),
             LookAsk::Pick => return self.pick_design(),
         }
@@ -1354,10 +1368,14 @@ impl Daemon {
 
     /// Показує діалог вибору дизайну. Діалог на екрані один, тож файлу для чату не заважаємо.
     fn pick_design(&mut self) -> Result<(), Fatal> {
-        if self.dialog.is_some() || self.design_pick.is_some() {
+        let rests = |until: Instant| Instant::now() < until;
+        if self.dialog.is_some()
+            || self.design_pick.is_some()
+            || self.dialog_rest.is_some_and(rests)
+        {
             return self.no_design(FileTrouble::Busy);
         }
-        match Dialog::open(&Want::Open) {
+        match Dialog::open(&Want::Design) {
             Ok(dialog) => {
                 self.dialog = Some(dialog);
                 self.design_pick = Some(Pick::Dialog);
@@ -1500,7 +1518,7 @@ impl Daemon {
     /// UI зник не за нашою волею: відкритий профіль — заблокувати, а екран — показати знову.
     fn ui_lost(&mut self) -> Result<(), Fatal> {
         self.kill_ui();
-        self.design_fell |= self.designs.is_suspect();
+        self.designs.window_fell();
         self.step(Event::Lock(LockTrigger::UiLost))?;
         // Після відкритого профілю екран блокування запустить машина, коли база закриється.
         if self.screen != Screen::Session && self.ui.is_none() {

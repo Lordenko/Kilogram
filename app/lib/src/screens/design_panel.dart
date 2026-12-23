@@ -35,8 +35,9 @@ class _DesignPanelState extends State<DesignPanel> {
 
   final TextEditingController _wish = TextEditingController();
 
-  /// Що стане замість свого дизайну, коли людина погодиться його стерти.
-  VoidCallback? _replacing;
+  /// Що стане замість свого дизайну, коли людина погодиться його стерти, і якого саме: про той,
+  /// що з'явився потім, вона ще нічого не казала.
+  ({VoidCallback use, DesignFile file})? _replacing;
 
   /// Що саме щойно скопійовано.
   String? _copied;
@@ -106,12 +107,13 @@ class _DesignPanelState extends State<DesignPanel> {
     final DesignShow designs = widget.designs;
     final DesignFile file = designs.file;
     final bool own = file.kind == DesignKind.own;
+    final bool isPaused = designs.state == DesignState.paused;
     final bool inForce = designs.state == DesignState.kept && file.isAccepted;
     // Поки триває проба, питання про неї — вгорі вікна.
     final bool free = designs.state != DesignState.trial;
     void choose(VoidCallback use) => own
         ? setState(() {
-            _replacing = use;
+            _replacing = (use: use, file: file);
             _copied = null;
           })
         : use();
@@ -134,20 +136,23 @@ class _DesignPanelState extends State<DesignPanel> {
             ),
             if (own)
               SettingsRow(
-                label: l10n.designOwn(file.name),
+                label: file.name.isEmpty
+                    ? l10n.designOwnUnnamed
+                    : l10n.designOwn(file.name),
                 selected: inForce,
-                onTap: free && !inForce && file.isAccepted
-                    ? () => designs.tryOut(file)
+                // З ним падало вікно, тож ядро його ще не розбирало: спершу перевірка й приклад.
+                onTap: free && !designs.isChecking && !inForce && isPaused
+                    ? () => designs.check(file.text)
                     : null,
               ),
           ],
         ),
-        if (designs.state == DesignState.paused)
+        if (isPaused)
           ErrorNote(l10n.designPaused)
         else if (own && !file.isAccepted)
           ErrorNote(l10n.designOutdated),
-        if (_replacing case final VoidCallback use
-            when own && free) ...<Widget>[
+        if (_replacing case (:final VoidCallback use, file: final DesignFile of)
+            when own && free && identical(of, file)) ...<Widget>[
           ErrorNote(l10n.designReplace),
           Wrap(
             alignment: WrapAlignment.center,
@@ -256,7 +261,9 @@ class _DesignPanelState extends State<DesignPanel> {
         ),
         _problems(l10n, file),
       ],
-      if (designs.file.kind == DesignKind.own)
+      if (file.pictures.isNotEmpty)
+        Text(l10n.designPictures, textAlign: TextAlign.center),
+      if (designs.file.kind == DesignKind.own && designs.file.text != file.text)
         Text(l10n.designReplaceLater, textAlign: TextAlign.center),
       FilledButton(
         onPressed: () => designs.tryOut(file),

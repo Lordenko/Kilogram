@@ -47,10 +47,15 @@ pub(crate) fn hear(news: LookNews, event: &mut FromCore) {
                     kg_ipc::DesignState::Paused => DesignState::Paused,
                 },
                 left_ms,
-                design: if text.is_empty() {
-                    standard()
-                } else {
-                    examine(text)
+                design: match state {
+                    _ if text.is_empty() => standard(),
+                    // З ним уже падало вікно, і міг упасти саме розбір: не чіпаємо, доки людина
+                    // не попросить спробувати ще раз.
+                    kg_ipc::DesignState::Paused => DesignInfo {
+                        kind: kind(&text),
+                        ..refused(text, Vec::new())
+                    },
+                    _ => examine(text),
                 },
             });
         }
@@ -65,10 +70,9 @@ pub(crate) fn hear(news: LookNews, event: &mut FromCore) {
 pub(crate) fn check(answer: String) {
     let work = move || {
         let info = {
-            let _one = CHECK.lock().unwrap_or_else(PoisonError::into_inner);
-            let text = extract(&answer).to_owned();
+            let text = catch_unwind(AssertUnwindSafe(|| extract(&answer).to_owned()));
             drop(answer);
-            examine(text)
+            examine(text.unwrap_or_default())
         };
         tell(info);
     };
@@ -96,11 +100,20 @@ fn standard() -> DesignInfo {
 }
 
 fn examine(text: String) -> DesignInfo {
+    let _one = CHECK.lock().unwrap_or_else(PoisonError::into_inner);
     let done = catch_unwind(AssertUnwindSafe(|| accept(&text)));
     match done {
         Ok(Ok(info)) => DesignInfo { text, ..info },
         Ok(Err(problems)) => refused(text, problems),
         Err(_) => refused(text, Vec::new()),
+    }
+}
+
+fn kind(text: &str) -> DesignKind {
+    if text == CONTRAST {
+        DesignKind::Contrast
+    } else {
+        DesignKind::Own
     }
 }
 
@@ -122,11 +135,7 @@ fn accept(text: &str) -> Result<DesignInfo, Vec<Problem>> {
         });
     }
     Ok(DesignInfo {
-        kind: if text == CONTRAST {
-            DesignKind::Contrast
-        } else {
-            DesignKind::Own
-        },
+        kind: kind(text),
         cells: encode(&design),
         pictures,
         name: design.name,
@@ -160,8 +169,7 @@ fn shown(problem: &Problem) -> DesignProblem {
 
 /// Вбудований дизайн проби не потребує: його перевірено до збірки.
 pub(crate) fn use_contrast() {
-    send(&ToCore::Look(LookAsk::Try(CONTRAST)));
-    send(&ToCore::Look(LookAsk::Keep));
+    send(&ToCore::Look(LookAsk::Use(CONTRAST)));
 }
 
 #[cfg(test)]

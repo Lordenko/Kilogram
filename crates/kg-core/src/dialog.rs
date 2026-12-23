@@ -47,8 +47,10 @@ const PATH_LIMIT: usize = 4095;
 
 /// Чого хочемо.
 pub(crate) enum Want<'a> {
-    /// Файл, щоб прочитати.
+    /// Файл, щоб надіслати.
     Open,
+    /// Файл дизайну. Заголовок свій: зламаний UI не сміє видати одне за інше.
+    Design,
     /// Місце, куди записати; `name` — що запропонувати, хоч би хто це ім'я вигадав.
     Save { name: &'a str },
 }
@@ -169,6 +171,7 @@ fn is_path(path: &[u8]) -> bool {
 /// Заголовки вікна мовою людини.
 struct Titles {
     open: &'static str,
+    design: &'static str,
     save: &'static str,
 }
 
@@ -182,12 +185,12 @@ impl Titles {
     fn of(locales: [String; 3]) -> Self {
         let locale = locales.into_iter().find(|locale| !locale.is_empty());
         let locale = locale.unwrap_or_default();
-        let (open, save) = match locale.split(['_', '.', '@']).next() {
-            Some("uk") => ("Виберіть файл", "Зберегти файл"),
-            Some("ru") => ("Выберите файл", "Сохранить файл"),
-            _ => ("Choose a file", "Save the file"),
+        let (open, design, save) = match locale.split(['_', '.', '@']).next() {
+            Some("uk") => ("Виберіть файл", "Виберіть файл дизайну", "Зберегти файл"),
+            Some("ru") => ("Выберите файл", "Выберите файл дизайна", "Сохранить файл"),
+            _ => ("Choose a file", "Choose a design file", "Save the file"),
         };
-        Self { open, save }
+        Self { open, design, save }
     }
 }
 
@@ -202,6 +205,10 @@ fn request(want: &Want<'_>, titles: &Titles) -> Vec<u8> {
     let kind = match want {
         Want::Open => {
             text(titles.open);
+            OPEN
+        }
+        Want::Design => {
+            text(titles.design);
             OPEN
         }
         Want::Save { name } => {
@@ -411,6 +418,8 @@ mod tests {
         assert_eq!(saved, b"\x02\x0d\0Save the file\x01\0a");
         let opened = request(&Want::Open, &titles);
         assert_eq!(opened, b"\x01\x0d\0Choose a file");
+        let design = request(&Want::Design, &titles);
+        assert_eq!(design, b"\x01\x14\0Choose a design file");
         let long = "a".repeat(100_000);
         assert!(request(&Want::Save { name: &long }, &titles).len() < TEXT_MAX);
     }

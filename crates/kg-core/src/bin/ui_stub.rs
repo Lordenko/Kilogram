@@ -257,7 +257,9 @@ fn look_command<'a>(command: &str, rest: &'a str) -> Option<ToCore<'a>> {
         "theme" => LookAsk::Theme(theme),
         "try" => LookAsk::Try(rest),
         "keep" => LookAsk::Keep,
-        "back" => LookAsk::Back,
+        "use" => LookAsk::Use(rest),
+        // `back` — крок входу.
+        "previous" => LookAsk::Back,
         "standard" => LookAsk::Reset,
         "design" => LookAsk::Pick,
         _ => return None,

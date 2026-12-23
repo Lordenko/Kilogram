@@ -212,6 +212,18 @@ fn a_long_value_comes_back_whole_and_leaves_nothing_behind() {
     store.put_long(b"d", &value, &mut OsEntropy).unwrap();
     assert!(store.delete(&piece_name(b"d", 1)).unwrap());
     assert!(store.get_long(b"d").is_err());
+    // Лічильник зіпсовано: не прочитати, але замінити й стерти без слідів — можна.
+    for value in [&b"new"[..], b""] {
+        store.put_long(b"d", &[1; 3], &mut OsEntropy).unwrap();
+        store.put(b"d", b"what", &mut OsEntropy).unwrap();
+        assert!(store.get_long(b"d").is_err());
+        store.put_long(b"d", value, &mut OsEntropy).unwrap();
+        assert_eq!(store.get_long(b"d").unwrap(), value);
+        assert_eq!(
+            store.usage().unwrap().rows,
+            2 * u64::from(!value.is_empty())
+        );
+    }
     db.close_for_lock().unwrap();
 }
 

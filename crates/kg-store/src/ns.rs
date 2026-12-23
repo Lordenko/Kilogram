@@ -209,13 +209,15 @@ impl<'a> NsStore<'a> {
         let count = u16::try_from(value.len().div_ceil(NS_MAX_VALUE_LEN))
             .map_err(|_| StoreError::Crypto(CryptoError::TooLarge))?;
         let commit = self.db.conn.unchecked_transaction()?;
-        let before = self.pieces(name)?;
         for (at, piece) in (0..count).zip(value.chunks(NS_MAX_VALUE_LEN)) {
             self.put(&piece_name(name, at), piece, rng)?;
         }
-        for at in count..before {
-            self.delete(&piece_name(name, at))?;
-        }
+        // Скільки їх було, не питаємо: за пошкодженим лічильником довге значення не можна було б
+        // ні замінити, ні стерти.
+        let mut more = count..=u16::MAX;
+        while let Some(at) = more.next()
+            && self.delete(&piece_name(name, at))?
+        {}
         if count == 0 {
             self.delete(name)?;
         } else {

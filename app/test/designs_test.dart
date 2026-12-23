@@ -233,13 +233,39 @@ void main() {
   ) async {
     final _Core core = await _show(
       tester,
-      design: DesignChanged(DesignState.paused, _own()),
+      design: const DesignChanged(
+        DesignState.paused,
+        DesignFile(text: 'file Mine'),
+      ),
     );
     expect(_back(tester, _list.first), isNot(_mark));
     await openPage(tester, _l10n, _l10n.lookTitle);
     expect(find.text(_l10n.designPaused), findsOneWidget);
-    await _tap(tester, _l10n.designOwn('Mine'));
-    expect(core.commands, <String>['try file Mine']);
+    // Файла ще ніхто не розбирав: спершу перевірка й приклад.
+    await _tap(tester, _l10n.designOwnUnnamed);
+    expect(core.commands, <String>['check file Mine']);
+    await _emit(tester, core, DesignChecked(_own()));
+    expect(find.text(_l10n.designReplaceLater), findsNothing);
+    await _tap(tester, _l10n.designTry);
+    expect(core.commands.last, 'try file Mine');
+  });
+
+  testWidgets('a question about one design is not asked about the next', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _show(
+      tester,
+      design: DesignChanged(DesignState.kept, _own()),
+    );
+    await openPage(tester, _l10n, _l10n.lookTitle);
+    await _tap(tester, _l10n.designStandard);
+    expect(find.text(_l10n.designReplace), findsOneWidget);
+    await _emit(
+      tester,
+      core,
+      DesignChanged(DesignState.kept, _own(name: 'New')),
+    );
+    expect(find.text(_l10n.designReplace), findsNothing);
   });
 
   testWidgets('one’s own design is not erased without asking', (
@@ -377,6 +403,9 @@ void main() {
     final Look look = _lookOf(tester, find.byType(ChatBack).first);
     expect(look.picture(1)?.width, 1);
     expect(look.picture(2), isNull);
+    await openPage(tester, _l10n, _l10n.lookTitle);
+    await _emit(tester, core, DesignChecked(_own(pictures: <Pixels>[red])));
+    expect(find.text(_l10n.designPictures), findsOneWidget);
     // Заступлений дизайн звільняє свої картинки після кадру, а не посеред нього.
     await _emit(
       tester,

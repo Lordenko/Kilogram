@@ -724,8 +724,11 @@ fn keeps_a_design(core: &Core, mut session: Stub) -> Stub {
     session.say("keep");
     session.say("try first");
     assert_eq!(session.expect("design"), "Trial first");
-    session.say("back");
+    let asked = Instant::now();
+    session.say("previous");
     assert_eq!(session.expect("design"), "Kept ");
+    // Інакше це міг бути й кінець самої проби.
+    assert!(asked.elapsed() < Duration::from_secs(8));
     session.say("try first");
     assert_eq!(session.expect("design"), "Trial first");
     session.say("keep");
@@ -815,6 +818,11 @@ fn session(base: &Path) {
     screen.say(&format!("unlock {PASSWORD}"));
     session = core.ui();
     assert_eq!(session.expect("design"), "Paused first");
+    // І так — доки людина не вирішить, хоч би скільки разів профіль блокували.
+    let mut screen = lock_online(&core, session);
+    screen.say(&format!("unlock {PASSWORD}"));
+    session = core.ui();
+    assert_eq!(session.expect("design"), "Paused first");
     session.say("standard");
     assert_eq!(session.expect("design"), "Kept ");
     let mut screen = lock_online(&core, session);
@@ -860,6 +868,17 @@ fn session(base: &Path) {
     done("the strict lock replaces the core image");
 
     let mut session = unlock(&core, screen, 0);
+    session.say("use first");
+    assert_eq!(session.expect("design"), "Kept first");
+    kill(session.pid, rustix::process::Signal::KILL);
+    let mut screen = core.ui();
+    screen.expect("locked");
+    screen.say(&format!("unlock {PASSWORD}"));
+    let mut session = core.ui();
+    assert_eq!(session.expect("design"), "Paused first");
+    session.expect("session");
+    done("a new core image remembers the design the window fell with");
+
     session.say("bye");
     let mut core = core;
     assert_eq!(core.wait_exit(), Some(0));
