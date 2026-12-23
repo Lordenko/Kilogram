@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 
 use kg_crypto::{GROUPS_PER_GIB, KEYRING_BODY_LEN, KeyringBody, Lane, OsEntropy, container_len};
 use kg_secmem::Arena;
-use kg_store::chats::{Dialog, Draft, Message as Row, Peer, SyncState};
+use kg_store::chats::{Dialog, Draft, Extra, Message as Row, Peer, SyncState};
 use kg_store::{Container, Database, Device, DeviceError, Ring, Session};
 
 use super::*;
 
+mod duty;
 mod secret;
 mod talk;
 
@@ -142,14 +143,14 @@ impl Base {
 
     fn told(&mut self, told: Vec<Told>) -> Answer {
         let chats = self.db.chats(1, self.ring.as_ref());
-        self.book.told(&chats, told).unwrap()
+        self.book.told(&chats, told, NOW).unwrap()
     }
 
     /// Без того, про що питає кожна відкрита розмова.
     fn unanswered(&mut self) -> Vec<Work> {
         let works = self.all_unanswered().into_iter();
         works
-            .filter(|work| !matches!(work, Work::Talk(_)))
+            .filter(|work| !matches!(work, Work::Talk(_) | Work::Duty(_)))
             .collect()
     }
 
@@ -208,6 +209,7 @@ fn row(chat: i64, id: i32) -> Row {
         expires: None,
         flags: 0,
         file: None,
+        extra: Extra::default(),
         tl: vec![1],
         album: None,
     }
@@ -258,6 +260,12 @@ fn ids(messages: &[Message]) -> Vec<i64> {
     messages.iter().map(|m| m.id).collect()
 }
 
+/// Роботи без того, про що питає кожен відкритий чат: картки, реклами, реакцій.
+fn plain(answer: &Answer) -> Vec<&Work> {
+    let works = answer.works.iter();
+    works.filter(|w| !matches!(w, Work::Duty(_))).collect()
+}
+
 fn asked_page(answer: &Answer) -> Page {
     let found = answer.works.iter().find_map(|work| match work {
         Work::Page(page) => Some(*page),
@@ -298,7 +306,7 @@ fn a_known_chat_opens_without_the_server() {
     let shown = history(&answer);
     assert_eq!(ids(&shown.messages), (1..11).collect::<Vec<i64>>());
     assert!(shown.start && shown.end && shown.at == 0 && shown.part == Part::Opened);
-    assert!(answer.works.is_empty());
+    assert!(plain(&answer).is_empty());
 }
 
 #[test]
@@ -648,6 +656,7 @@ fn what_can_be_done_with_a_message() {
         flags,
         failed: false,
         file: None,
+        extra: Extra::default(),
         album: None,
     };
     let can = |header: Header, shown: &Shown| {
@@ -695,12 +704,12 @@ fn opening_a_chat_clears_the_mark_set_by_hand() {
         chat: PERSON,
         on: true,
     }]);
-    assert!(base.ask(open(PERSON, 0)).works == [Work::Unmark(PERSON)]);
+    assert!(plain(&base.ask(open(PERSON, 0))) == [&Work::Unmark(PERSON)]);
     base.apply(vec![Change::Marked {
         chat: PERSON,
         on: false,
     }]);
-    assert!(base.ask(open(PERSON, 0)).works.is_empty());
+    assert!(plain(&base.ask(open(PERSON, 0))).is_empty());
 }
 
 #[test]

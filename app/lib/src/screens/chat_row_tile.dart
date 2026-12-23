@@ -8,6 +8,7 @@ import '../design/look.dart';
 import '../design/parts/app_icon.dart';
 import '../design/parts/avatar.dart';
 import '../design/parts/badge.dart';
+import '../design/parts/trust_badge.dart';
 import '../l10n/generated/app_localizations.dart';
 import 'chat_texts.dart';
 import 'delivery_icon.dart';
@@ -80,6 +81,7 @@ class _ChatRowTileState extends State<ChatRowTile> {
         // Перед назвою: звичайний чат із тією самою людиною зветься так само.
         if (row.kind == ChatKind.secret) l10n.secretChat,
         chatTitle(l10n, row.kind, row.title),
+        if (row.more.trust != Trust.none) trustText(l10n, row.more.trust),
         if (row.unread > 0) l10n.chatUnread(row.unread),
         if (row.unread == 0 && row.marked) l10n.chatMarkedUnread,
         if (preview.isNotEmpty) preview.toString(),
@@ -302,6 +304,7 @@ class _RowPieces extends Pieces {
         color: look.color(ColorRole.listSecret, tone),
         size: 16,
       ),
+      DesignNode.peerBadges => TrustBadge.of(row.more.trust, tone: tone),
       DesignNode.kindIcon => switch (row.kind) {
         _ when topic != null =>
           topic!.closed ? _icon(look, AppIcon.lock, ColorRole.listIcon) : null,

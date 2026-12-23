@@ -19,6 +19,8 @@
 
 mod calls;
 mod chats;
+mod duty;
+mod extra;
 mod files;
 mod frame;
 mod guard;
@@ -36,6 +38,16 @@ pub use chats::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, ChatView, Content, Delivery,
     History, LINE_MAX, MESSAGE_MAX, Media, Message, Once, Origin, PRINT_LEN, Part, Reply,
     SHOWN_MESSAGE_MAX, SecretInfo, SecretStage, TINY_MAX,
+};
+pub use duty::{
+    AboutAsk, AdAct, AdInfo, AdList, AdPlace, AdReport, AdStep, BOT_CHATS_MAX, BotBar, BotInfo,
+    BotList, CHOICE_MAX, CardInfo, DutyAsk, DutyNews, FactsInfo, FoundBot, Guard, LaterAsk,
+    LaterList, LinkAsk, LinkInfo, LinkStep, Named, NewPoll, PollAsk, Posted, ReactAct, Reacting,
+    ReactionChoice, SPONSOR_MAX, Trust, WHEN_ONLINE, bot_chats, bot_rights,
+};
+pub use extra::{
+    ANSWERS_MAX, AnswerInfo, MessageExtra, POLL_TEXT_MAX, PollInfo, REACTIONS_MAX, ReactionInfo,
+    ReactionMark, SOLUTION_MAX, poll_bits,
 };
 pub use files::{
     CacheLimit, FileAsk, FileNews, FileTrouble, OnceFor, PART_MAX, PHOTO_MAX, PICKS_MAX,
@@ -100,6 +112,8 @@ pub const BUILD: u64 = {
     let mut hash = 0xcbf2_9ce4_8422_2325;
     hash = fnv(hash, include_bytes!("schema.rs"));
     hash = fnv(hash, include_bytes!("chats.rs"));
+    hash = fnv(hash, include_bytes!("duty.rs"));
+    hash = fnv(hash, include_bytes!("extra.rs"));
     hash = fnv(hash, include_bytes!("files.rs"));
     hash = fnv(hash, include_bytes!("calls.rs"));
     hash = fnv(hash, include_bytes!("marks.rs"));

@@ -45,7 +45,11 @@ Future<void> openPage(
 }
 
 /// Пише, що просили в ядра: `pinChat(11, on: true)`.
-class HeardTalk implements TalkClient {
+class HeardTalk extends Heard implements TalkClient {}
+
+class HeardDuty extends Heard implements DutyClient {}
+
+abstract class Heard {
   final List<String> asked = <String>[];
   final List<Invocation> calls = <Invocation>[];
 
@@ -75,6 +79,23 @@ class HeardTalk implements TalkClient {
       'folder $folder',
     ChatPlace(:final ChatPlaceKind kind) => kind.name,
     Enum(:final String name) => name,
+    ReactionMark(:final String emoji) => emoji,
+    NewPoll(
+      :final String question,
+      :final List<String> answers,
+      :final bool publicVotes,
+      :final bool multiple,
+      :final int? correct,
+    ) =>
+      'poll "$question" ${answers.join('/')} $publicVotes $multiple $correct',
+    BusinessBot(
+      :final int bot,
+      :final Set<BotRight> rights,
+      :final BotReach reach,
+      :final List<NamedChat> chosen,
+      :final List<NamedChat> except,
+    ) =>
+      'bot $bot ${rights.map(wordOf).join('+')} new ${reach.fresh} except ${reach.except} ${chosen.map((NamedChat c) => c.chat)}/${except.map((NamedChat c) => c.chat)}',
     Draft(:final String text, :final int topic, :final int reply) =>
       'draft $topic $reply "$text"',
     FolderBody(

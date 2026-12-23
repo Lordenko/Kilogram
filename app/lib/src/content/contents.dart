@@ -8,6 +8,8 @@ import 'forwarded.dart';
 import 'once.dart';
 import 'photo.dart';
 import 'plain.dart';
+import 'poll.dart';
+import 'reactions.dart';
 import 'scene.dart';
 import 'sticker.dart';
 import 'voice.dart';
@@ -24,6 +26,7 @@ typedef ContentBuilder = BubbleContent Function(
 const Map<Content, ContentBuilder> _contents = <Content, ContentBuilder>{
   Content.text: textContent,
   Content.oneTime: onceContent,
+  Content.poll: pollContent,
 };
 
 BubbleContent contentOf(BuildContext context, MessageScene scene) {
@@ -50,4 +53,5 @@ Widget? forwardedOf(BuildContext context, MessageScene scene) =>
     forwardedFrom(context, scene);
 
 /// Реакції під вмістом; `null` — їх немає.
-Widget? reactionsOf(BuildContext context, MessageScene scene) => null;
+Widget? reactionsOf(BuildContext context, MessageScene scene) =>
+    reactionRow(context, scene);

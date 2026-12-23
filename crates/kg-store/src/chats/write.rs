@@ -1,9 +1,10 @@
 //! Запис: зміни від сервера, черга надсилання, строки.
 
 use super::{
-    BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, Draft, File, Forward, Load,
-    MediaId, Message, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Room, Snapshot, StoreError,
-    SyncState, Touched, Transaction, Waiting, message_flags, params, secret_id,
+    BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, Draft, Extra, File, Forward,
+    Load, MediaId, Message, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Room, Snapshot,
+    StoreError, SyncState, Touched, Transaction, Waiting, message_flags, params, peer_flags,
+    secret_id,
 };
 
 /// Стільки повідомлень зі строком стирає одна транзакція.
@@ -478,6 +479,15 @@ impl Writer<'_> {
                 }
                 Ok(())
             }
+            Change::Reactions { chat, id, min, all } => self.reacted(*chat, *id, *min, all),
+            Change::Guarded { chat, on } => self.guarded(*chat, *on),
+            Change::Detail {
+                chat,
+                id,
+                content,
+                detail,
+            } => self.detail((*chat, *id), *content, detail),
+            Change::Poll { id, poll, votes } => self.polled(*id, poll.as_ref(), votes),
             Change::Draft(draft) => self.server_draft(draft),
             Change::DraftTold { room, date } => self.draft_told(*room, *date),
             Change::PinnedMessages { chat, ids, on } => self.pinned_messages(*chat, ids, *on),
@@ -545,18 +555,51 @@ impl Writer<'_> {
         let mut s = self.tx.prepare(
             "INSERT INTO tg_peer VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT DO UPDATE SET hash = excluded.hash, kind = excluded.kind,
-                 title = excluded.title, flags = excluded.flags, layer = excluded.layer,
-                 tl = excluded.tl
+                 title = excluded.title, flags = excluded.flags | (flags & ?9),
+                 layer = excluded.layer, tl = excluded.tl
              WHERE (excluded.hash IS NOT NULL OR tg_peer.hash IS NULL)
-                 AND (tl, hash, flags) IS NOT (excluded.tl, excluded.hash, excluded.flags)",
+                 AND (tl, hash, flags & ~?9) IS NOT (excluded.tl, excluded.hash, excluded.flags)",
         )?;
         let changed = s.execute(params![
-            self.space, peer.id, peer.hash, peer.kind, peer.title, peer.flags, self.layer, peer.tl
+            self.space,
+            peer.id,
+            peer.hash,
+            peer.kind,
+            peer.title,
+            peer.flags,
+            self.layer,
+            peer.tl,
+            peer_flags::GUARDED
         ])?;
         if changed != 0 {
             self.show_room(peer.id.into());
             self.rename_secrets(peer.id, &peer.title)?;
             self.renew_forum(peer.id, was)?;
+        }
+        Ok(())
+    }
+
+    fn guarded(&mut self, chat: i64, on: bool) -> Result<(), StoreError> {
+        let sql = "UPDATE tg_peer SET flags = CASE ?3 WHEN 0 THEN flags & ~?4 ELSE flags | ?4 END
+                   WHERE space = ?1 AND id = ?2 AND (flags & ?4 <> 0) <> ?3";
+        let mut s = self.tx.prepare(sql)?;
+        if s.execute(params![self.space, chat, on, peer_flags::GUARDED])? != 0 {
+            self.show_room(chat.into());
+        }
+        Ok(())
+    }
+
+    fn detail(
+        &mut self,
+        (chat, id): (i64, i32),
+        content: u8,
+        detail: &str,
+    ) -> Result<(), StoreError> {
+        let sql = "UPDATE tg_message SET detail = ?5
+                   WHERE space = ?1 AND chat = ?2 AND id = ?3 AND content = ?4 AND detail <> ?5";
+        let mut s = self.tx.prepare(sql)?;
+        if s.execute(params![self.space, chat, id, content, detail])? != 0 {
+            self.touch(chat, id);
         }
         Ok(())
     }
@@ -799,7 +842,7 @@ impl Writer<'_> {
     }
 
     /// Чи збережено таке повідомлення.
-    fn has(&self, chat: i64, id: i32) -> Result<bool, StoreError> {
+    pub(super) fn has(&self, chat: i64, id: i32) -> Result<bool, StoreError> {
         let sql =
             "SELECT EXISTS (SELECT 1 FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3)";
         let mut s = self.tx.prepare(sql)?;
@@ -922,6 +965,7 @@ impl Writer<'_> {
                 m.reply, quote, m.edited, m.expires, flags, joined, self.layer, m.tl, file, place,
                 m.album, topic, threaded, m.marks, origin, name,
             ])?;
+        self.extra(m)?;
         if flags & message_flags::PINNED != 0 {
             self.touched.pins.insert(m.chat);
         }
@@ -963,6 +1007,7 @@ impl Writer<'_> {
                 m.reply, quote, m.edited, m.expires, flags, self.layer, m.tl, file, place, m.album,
                 m.marks, origin, name,
             ])?;
+        self.extra(m)?;
         self.touch(m.chat, m.id);
         let topic = self.rooms(m)?.1.map_or(0, |room| room.topic);
         self.settle_topic(m.chat, topic);
@@ -1501,6 +1546,7 @@ impl Writer<'_> {
                     id: media.saturating_neg(),
                     place: Vec::new(),
                 }),
+                extra: Extra::default(),
                 // Свій номер альбому: серверів прийде з самим повідомленням.
                 album: r.get(13)?,
                 tl: Vec::new(),

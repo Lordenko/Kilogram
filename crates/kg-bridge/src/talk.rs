@@ -62,6 +62,7 @@ pub(crate) fn info(news: TalkNews) -> to::TalkInfo {
             info.prefs = Some(to::ChatPrefsInfo {
                 confirm: prefs.confirm,
                 for_all: prefs.for_all,
+                previews: prefs.previews,
             });
         }
     }
@@ -181,6 +182,7 @@ fn found(news: kg_ipc::Found) -> to::FoundInfo {
         title: chat.title,
         name: chat.name,
         known: chat.known,
+        trust: crate::duty::trust(chat.trust),
     });
     let messages = news.messages.into_iter().map(|m| to::FoundMessageInfo {
         chat: m.chat,

@@ -79,6 +79,7 @@ TextSpan _piece(
     if (underlined) TextDecoration.underline,
   ];
   GestureRecognizer? touch;
+  GestureRecognizer? cover;
   bool hidden = false;
   for (final Mark mark in text.marks) {
     if (mark.start > from || mark.end < to) {
@@ -115,7 +116,14 @@ TextSpan _piece(
           MarkKind.card:
         look = look.copyWith(color: colors.link);
     }
-    touch = tap?.call(mark) ?? touch;
+    if (tap?.call(mark) case final GestureRecognizer own) {
+      // Посилання під схованим відкрило б те, чого людина ще не бачить.
+      if (mark.kind == MarkKind.spoiler) {
+        cover = own;
+      } else {
+        touch = own;
+      }
+    }
   }
   if (lines.isNotEmpty) {
     look = look.copyWith(decoration: TextDecoration.combine(lines));
@@ -128,6 +136,7 @@ TextSpan _piece(
       decoration: TextDecoration.none,
     );
   }
+  touch = cover ?? touch;
   return TextSpan(
     text: text.text.substring(from, to),
     style: look,
@@ -136,18 +145,28 @@ TextSpan _piece(
   );
 }
 
+/// Чи веде мітка кудись: посилання, @ім'я, згадка.
+bool leads(Mark mark) => switch (mark.kind) {
+  MarkKind.link || MarkKind.url || MarkKind.mention || MarkKind.person => true,
+  _ => false,
+};
+
 /// Текст повідомлення: сховане відкривається натиском, одразу все.
 class MarkedText extends StatefulWidget {
   const MarkedText({
     required this.text,
     required this.style,
     required this.tone,
+    this.onMark,
     super.key,
   });
 
   final Marked text;
   final TextStyle style;
   final Tone tone;
+
+  /// Натиснуто мітку, що кудись веде: котра вона. `null` — вести нікуди.
+  final ValueChanged<int>? onMark;
 
   @override
   State<MarkedText> createState() => _MarkedTextState();
@@ -158,6 +177,9 @@ class _MarkedTextState extends State<MarkedText> {
     ..onTap = () => setState(() => _open = true);
   bool _open = false;
 
+  /// Натиски на мітки, за їхнім номером.
+  final Map<int, TapGestureRecognizer> _links = <int, TapGestureRecognizer>{};
+
   @override
   void didUpdateWidget(MarkedText old) {
     super.didUpdateWidget(old);
@@ -165,17 +187,38 @@ class _MarkedTextState extends State<MarkedText> {
         !sameMarks(old.text.marks, widget.text.marks)) {
       // Виправлене могло сховати вже інше, і слова для цього міняти не треба.
       _open = false;
+      _forgetLinks();
     }
   }
 
   @override
   void dispose() {
     _reveal.dispose();
+    _forgetLinks();
     super.dispose();
   }
 
-  GestureRecognizer? _tap(Mark mark) =>
-      mark.kind == MarkKind.spoiler && !_open ? _reveal : null;
+  void _forgetLinks() {
+    for (final TapGestureRecognizer link in _links.values) {
+      link.dispose();
+    }
+    _links.clear();
+  }
+
+  GestureRecognizer? _tap(Mark mark) {
+    if (mark.kind == MarkKind.spoiler) {
+      return _open ? null : _reveal;
+    }
+    if (widget.onMark == null || !leads(mark)) {
+      return null;
+    }
+    // Номер — у переліку самого повідомлення: за ним ядро й знаходить адресу.
+    final int at = widget.text.marks.indexOf(mark);
+    return _links.putIfAbsent(
+      at,
+      () => TapGestureRecognizer()..onTap = () => widget.onMark?.call(at),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {

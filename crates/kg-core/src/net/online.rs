@@ -197,11 +197,13 @@ impl Online {
 
     /// Почати чати з того, що записано.
     pub(super) fn follow(&mut self, from: Follow) {
+        let mut works = from.works;
         if let Some(old) = self.sync.take() {
+            works.extend(old.posted());
             self.pauses = old.into_pauses();
         }
         let mut sync = Sync::new(self.user_id, from.epoch, from.snapshot);
-        for work in from.works {
+        for work in works {
             sync.take(from.epoch, work);
         }
         sync.inherit(std::mem::take(&mut self.pauses));

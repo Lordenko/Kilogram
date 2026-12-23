@@ -241,7 +241,7 @@ void main() {
       WidgetTester tester,
     ) async {
       final _Core core = await _openPerson(tester);
-      expect(await _menu(tester), <String>[_l10n.secretStart]);
+      expect(await _menu(tester), <String>[_l10n.dutyCard, _l10n.secretStart]);
       await _tap(tester, find.text(_l10n.secretStart));
       expect(find.text(_l10n.secretStartNote('Оля')), findsOneWidget);
       expect(core.take(), isEmpty);
@@ -256,7 +256,9 @@ void main() {
       await _tap(tester, _filled(_l10n.secretInvite));
       expect(core.take(), <String>['start $_person']);
       expect(find.text(_l10n.secretStarting), findsOneWidget);
-      expect(_menuButton(), findsNothing, reason: 'one at a time');
+      expect(await _menu(tester), <String>[
+        _l10n.dutyCard,
+      ], reason: 'one at a time');
     });
 
     testWidgets('opens the new chat', (WidgetTester tester) async {
@@ -308,7 +310,7 @@ void main() {
       );
       expect(find.text(_l10n.chatFailedOffline), findsOneWidget);
       expect(find.text(_l10n.secretStarting), findsNothing);
-      expect(await _menu(tester), <String>[_l10n.secretStart]);
+      expect(await _menu(tester), <String>[_l10n.dutyCard, _l10n.secretStart]);
     });
 
     testWidgets('is only for a person one can write to', (
@@ -334,7 +336,13 @@ void main() {
             ),
           ),
         );
-        expect(_menuButton(), findsNothing, reason: kind.name);
+        expect(
+          await _menu(tester),
+          isNot(contains(_l10n.secretStart)),
+          reason: kind.name,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
       }
     });
   });

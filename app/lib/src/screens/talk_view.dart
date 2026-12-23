@@ -69,15 +69,19 @@ class _TalkViewState extends State<TalkView> {
         title: Text(l10n.talkConfirm),
         subtitle: Text(l10n.talkConfirmHint),
         value: prefs.confirm,
-        onChanged: (bool on) =>
-            _chats.setPrefs(ChatPrefs(confirm: on, forAll: prefs.forAll)),
+        onChanged: (bool on) => _chats.setPrefs(prefs.copyWith(confirm: on)),
       ),
       SwitchListTile(
         title: Text(l10n.talkForAll),
         subtitle: Text(l10n.talkForAllHint),
         value: prefs.forAll,
-        onChanged: (bool on) =>
-            _chats.setPrefs(ChatPrefs(confirm: prefs.confirm, forAll: on)),
+        onChanged: (bool on) => _chats.setPrefs(prefs.copyWith(forAll: on)),
+      ),
+      SwitchListTile(
+        title: Text(l10n.dutyPreviews),
+        subtitle: Text(l10n.dutyPreviewsHint),
+        value: prefs.previews,
+        onChanged: (bool on) => _chats.setPrefs(prefs.copyWith(previews: on)),
       ),
       SettingsSection(
         title: l10n.talkFolders,

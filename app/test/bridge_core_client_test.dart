@@ -19,6 +19,7 @@ import 'package:kilogram/src/rust/api.dart'
         SecretStage,
         VoiceSpeed;
 import 'package:kilogram/src/rust/api.dart' as rust;
+import 'package:kilogram/src/rust/api/duty.dart' as duty;
 import 'package:kilogram/src/rust/api/talk.dart' as talk;
 
 CoreEvent _refused(RefusedWhy why, {required bool setup}) => coreEvent(
@@ -32,6 +33,7 @@ const talk.ChatMore _more = talk.ChatMore(
   muted: false,
   canJoin: false,
   canLeave: false,
+  trust: duty.TrustKind.none,
 );
 
 const WarningsInfo _noWarnings = WarningsInfo(
@@ -243,6 +245,7 @@ void main() {
                     forum: true,
                     muted: false,
                     draft: 'draft',
+                    trust: duty.TrustKind.fake,
                   ),
                 ),
               ],
@@ -412,6 +415,8 @@ void main() {
         pinned: false,
         canForward: false,
         canPin: false,
+        rank: '',
+        reactions: [],
       ),
     );
     expect(

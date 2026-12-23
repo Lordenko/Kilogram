@@ -13,6 +13,8 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+#[path = "ui_stub/duty.rs"]
+mod duty;
 #[path = "ui_stub/talk.rs"]
 mod talk;
 
@@ -183,7 +185,11 @@ fn serve(core: UnixStream) -> io::Result<()> {
             _ => match call_command(command, rest).or_else(|| look_command(command, rest)) {
                 Some(message) => message,
                 None => {
-                    if let Some(frame) = talk::command(command, rest)? {
+                    let frame = match talk::command(command, rest)? {
+                        None => duty::command(command, rest)?,
+                        frame => frame,
+                    };
+                    if let Some(frame) = frame {
                         let mut core = core.lock().unwrap_or_else(PoisonError::into_inner);
                         core.write_all(&frame)?;
                     }
@@ -549,6 +555,7 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
             say!(told, "stage {id} {:?} {}", m.once, m.detail)?;
         }
         talk::tell_more(told, m)?;
+        duty::tell_more(told, m)?;
     }
     Ok(())
 }
@@ -674,6 +681,7 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 }
             }
             ToUi::Talk(news) => talk::tell(told, &news)?,
+            ToUi::Duty(news) => duty::tell(told, &news)?,
             ToUi::History(history) => {
                 tell_messages(&mut *told, &history.messages)?;
                 let (part, start, end) = (history.part, history.start, history.end);

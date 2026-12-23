@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/chats/chats.dart';
 import 'package:kilogram/src/chats/films.dart';
+import 'package:kilogram/src/chats/following.dart';
 import 'package:kilogram/src/chats/marks.dart';
 import 'package:kilogram/src/chats/once_show.dart';
 import 'package:kilogram/src/chats/voices.dart';
@@ -108,6 +109,10 @@ void main() {
       voices: voices,
       films: films,
       confirms: () => false,
+      following: Following(
+        core.duty,
+        (LinkFollowed link, {required bool starts}) {},
+      ),
     );
     addTearDown(chat.dispose);
     addTearDown(chat.once.dispose);

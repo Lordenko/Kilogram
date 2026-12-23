@@ -7,6 +7,7 @@ use crate::calls::{CallAsk, CallNews};
 use crate::chats::{
     self, ChatInfo, ChatList, ChatRefusal, ChatView, History, MESSAGE_MAX, Message,
 };
+use crate::duty::{DutyAsk, DutyNews};
 use crate::files::{FileAsk, FileNews};
 use crate::frame::{HEADER_LEN, MAX_BODY};
 use crate::guard::{GuardAsk, GuardNews, TWO_PASSWORDS_MAX};
@@ -264,6 +265,8 @@ pub enum ToCore<'a> {
     Call(CallAsk),
     /// Про теми, папки, закріплення, пересилання й чернетки.
     Talk(TalkAsk<'a>),
+    /// Про реакції, опитування, відкладене, рекламу, картку чату й посилання.
+    Duty(DutyAsk<'a>),
     /// Про паролі, інші профілі й пристрої.
     Guard(GuardAsk<'a>),
     /// Про проксі й сповіщення.
@@ -711,6 +714,8 @@ pub enum ToUi {
     Call(CallNews),
     /// Про теми, папки, закріплення, чернетки й «набирає».
     Talk(TalkNews),
+    /// Про реакції, опитування, відкладене, рекламу, картку чату й посилання.
+    Duty(DutyNews),
     /// Про паролі, інші профілі й пристрої.
     Guard(GuardNews),
     /// Про проксі й сповіщення.
@@ -776,6 +781,7 @@ impl<'a> ToCore<'a> {
             Self::File(ask) => ask.kind(),
             Self::Call(ask) => ask.kind(),
             Self::Talk(ask) => ask.kind(),
+            Self::Duty(ask) => ask.kind(),
             Self::Guard(ask) => ask.kind(),
             Self::System(ask) => ask.kind(),
             Self::Play(ask) => ask.kind(),
@@ -806,7 +812,8 @@ impl<'a> ToCore<'a> {
             #[cfg(feature = "dev")]
             PUT_NOTE => Some(NOTE_MAX),
             0x40..=0x4f => CallAsk::limit(kind),
-            0x50..=0x5f => TalkAsk::limit(kind),
+            0x50..=0x59 => TalkAsk::limit(kind),
+            0x5a..=0x5f => DutyAsk::limit(kind),
             0x77 | 0x79 | 0x7c => SystemAsk::limit(kind),
             0x70..=0x7e => GuardAsk::limit(kind),
             0x65..=0x6f => PlayAsk::limit(kind),
@@ -920,7 +927,8 @@ impl<'a> ToCore<'a> {
             #[cfg(feature = "dev")]
             PUT_NOTE => Self::PutNote(r.text()?),
             0x40..=0x4f => Self::Call(CallAsk::read(kind, &mut r)?),
-            0x50..=0x5f => Self::Talk(TalkAsk::read(kind, &mut r)?),
+            0x50..=0x59 => Self::Talk(TalkAsk::read(kind, &mut r)?),
+            0x5a..=0x5f => Self::Duty(DutyAsk::read(kind, &mut r)?),
             0x77 | 0x79 | 0x7c => Self::System(SystemAsk::read(kind, &mut r)?),
             0x70..=0x7e => Self::Guard(GuardAsk::read(kind, &mut r)?),
             0x65..=0x6f => Self::Play(PlayAsk::read(kind, &mut r)?),
@@ -1063,6 +1071,10 @@ impl<'a> ToCore<'a> {
                 ask.write(&mut head)?;
                 ""
             }
+            Self::Duty(ask) => {
+                ask.write(&mut head)?;
+                ""
+            }
             Self::Guard(ask) => {
                 let (head, [first, second]) = ask.write()?;
                 let parts = [&head, first.as_bytes(), second.as_bytes()];
@@ -1108,6 +1120,7 @@ impl ToUi {
             Self::File(news) => news.kind(),
             Self::Call(news) => news.kind(),
             Self::Talk(news) => news.kind(),
+            Self::Duty(news) => news.kind(),
             Self::Guard(news) => news.kind(),
             Self::System(news) => news.kind(),
             Self::Play(news) => news.kind(),
@@ -1139,7 +1152,8 @@ impl ToUi {
             #[cfg(feature = "dev")]
             NOTE => Some(NOTE_MAX),
             0x140..=0x14f => CallNews::limit(kind),
-            0x150..=0x15f => TalkNews::limit(kind),
+            0x150..=0x158 => TalkNews::limit(kind),
+            0x159..=0x15f => DutyNews::limit(kind),
             0x17a..=0x17e => SystemNews::limit(kind),
             0x170..=0x179 => GuardNews::limit(kind),
             0x161..=0x16f => PlayNews::limit(kind),
@@ -1218,7 +1232,8 @@ impl ToUi {
             #[cfg(feature = "dev")]
             NOTE => Self::Note(r.text()?.to_owned()),
             0x140..=0x14f => Self::Call(CallNews::read(kind, &mut r)?),
-            0x150..=0x15f => Self::Talk(TalkNews::read(kind, &mut r)?),
+            0x150..=0x158 => Self::Talk(TalkNews::read(kind, &mut r)?),
+            0x159..=0x15f => Self::Duty(DutyNews::read(kind, &mut r)?),
             0x17a..=0x17e => Self::System(SystemNews::read(kind, &mut r)?),
             0x170..=0x179 => Self::Guard(GuardNews::read(kind, &mut r)?),
             0x161..=0x16f => Self::Play(PlayNews::read(kind, &mut r)?),
@@ -1320,6 +1335,7 @@ impl ToUi {
             Self::File(news) => news.write(&mut body)?,
             Self::Call(news) => news.write(&mut body)?,
             Self::Talk(news) => news.write(&mut body)?,
+            Self::Duty(news) => news.write(&mut body)?,
             Self::Guard(news) => news.write(&mut body)?,
             Self::System(news) => news.write(&mut body)?,
             Self::Play(news) => news.write(&mut body)?,
@@ -1359,7 +1375,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::{calls, files, guard, look, play, system, talk};
+    use crate::{calls, duty, files, guard, look, play, system, talk};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1461,6 +1477,7 @@ mod tests {
         all.extend(files::samples::asks().into_iter().map(ToCore::File));
         all.extend(calls::samples::asks().into_iter().map(ToCore::Call));
         all.extend(talk::samples::asks().into_iter().map(ToCore::Talk));
+        all.extend(duty::samples::asks().into_iter().map(ToCore::Duty));
         all.extend(guard::samples::asks().into_iter().map(ToCore::Guard));
         all.extend(system::samples::asks().into_iter().map(ToCore::System));
         all.extend(play::samples::asks().into_iter().map(ToCore::Play));
@@ -1527,6 +1544,7 @@ mod tests {
         all.extend(files::samples::news().into_iter().map(ToUi::File));
         all.extend(calls::samples::news().into_iter().map(ToUi::Call));
         all.extend(talk::samples::news().into_iter().map(ToUi::Talk));
+        all.extend(duty::samples::news().into_iter().map(ToUi::Duty));
         all.extend(guard::samples::news().into_iter().map(ToUi::Guard));
         all.extend(system::samples::news().into_iter().map(ToUi::System));
         all.extend(play::samples::news().into_iter().map(ToUi::Play));

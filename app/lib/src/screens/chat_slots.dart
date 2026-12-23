@@ -3,6 +3,9 @@ import 'package:flutter/widgets.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
+import 'ad_view.dart';
+import 'duty_actions.dart';
+import 'duty_strips.dart';
 import 'pinned_strip.dart';
 import 'record_panel.dart';
 
@@ -12,11 +15,21 @@ import 'record_panel.dart';
 /// `null` від слота — показувати нічого.
 typedef ChatSlot = Widget? Function(BuildContext context, OpenChat chat);
 
-/// Смуги між шапкою й повідомленнями, згори вниз: бот-керівник, закріплене, спонсорське, тема.
-const List<ChatSlot> chatStrips = <ChatSlot>[pinnedStrip];
+/// Смуги між шапкою й повідомленнями, згори вниз: бот-керівник, попередження про
+/// шахрая, закріплене, спонсорське.
+const List<ChatSlot> chatStrips = <ChatSlot>[
+  managerStrip,
+  riskStrip,
+  pinnedStrip,
+  adStrip,
+];
 
 /// Панелі над полем, згори вниз.
-const List<ChatSlot> composerPanels = <ChatSlot>[playNotice, recordPanel];
+const List<ChatSlot> composerPanels = <ChatSlot>[
+  playNotice,
+  startPanel,
+  recordPanel,
+];
 
 /// Що стоїть на місці «надіслати», поки надсилати нічого: запис голосового.
 const ChatSlot composerIdle = recordButton;
@@ -36,4 +49,7 @@ typedef MessageActions = Iterable<MessageAction> Function(
   Message message,
 );
 
-const List<MessageActions> messageActions = <MessageActions>[voiceActions];
+const List<MessageActions> messageActions = <MessageActions>[
+  voiceActions,
+  dutyActions,
+];

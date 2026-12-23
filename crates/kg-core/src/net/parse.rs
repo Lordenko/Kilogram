@@ -6,12 +6,12 @@ use grammers_session::types::{PeerId, PeerKind};
 use grammers_tl_types::{Serializable, enums, types};
 use kg_ipc::{ChatKind, Content, LINE_MAX, SHOWN_MESSAGE_MAX, TypingAct, cover};
 use kg_store::chats::{
-    Change, Dialog, Draft, File, Folder, Hush, Message, Origin, Peer, Rings, Room, Topic,
+    Change, Dialog, Draft, Extra, File, Folder, Hush, Message, Origin, Peer, Rings, Room, Topic,
     folder_flags, message_flags, peer_flags, topic_flags,
 };
 
-use super::marks;
 use super::remote::{ONCE_MAX, Remote, played_max};
+use super::{extra, marks};
 use crate::files::shown_once;
 
 /// Службові повідомлення Telegram: писати туди нема кому.
@@ -47,14 +47,19 @@ pub(crate) fn cut(mut text: String, max: usize) -> String {
 /// Однорядкове: ім'я, назва, ім'я файла. Знаки напрямку письма викинуто: ними «exe.звіт»
 /// показують як «звіт.exe», а одне ім'я — як інше.
 pub(crate) fn line(text: &str) -> String {
-    let mut out = String::with_capacity(text.len().min(LINE_MAX));
+    one_line(text, LINE_MAX)
+}
+
+/// [`line`] із власною межею.
+pub(crate) fn one_line(text: &str, max: usize) -> String {
+    let mut out = String::with_capacity(text.len().min(max));
     for c in text.trim().chars() {
         let c = match c {
             '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => continue,
             c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => ' ',
             c => c,
         };
-        if out.len().saturating_add(c.len_utf8()) > LINE_MAX {
+        if out.len().saturating_add(c.len_utf8()) > max {
             break;
         }
         out.push(c);
@@ -62,7 +67,7 @@ pub(crate) fn line(text: &str) -> String {
     out
 }
 
-fn flag(on: bool, flag: u32) -> u32 {
+pub(super) fn flag(on: bool, flag: u32) -> u32 {
     if on { flag } else { 0 }
 }
 
@@ -98,9 +103,18 @@ pub(super) fn user(user: &enums::User) -> Option<Peer> {
         } else {
             line(&name.join(" "))
         },
-        flags: flag(writes, peer_flags::WRITE | peer_flags::PIN) | class,
+        flags: flag(writes, peer_flags::WRITE | peer_flags::PIN)
+            | warned(u.scam, u.fake, u.verified)
+            | class,
         tl: user.to_bytes(),
     })
+}
+
+/// Що про чат каже сам Telegram (F304).
+fn warned(scam: bool, fake: bool, verified: bool) -> u32 {
+    flag(scam, peer_flags::SCAM)
+        | flag(fake, peer_flags::FAKE)
+        | flag(verified, peer_flags::VERIFIED)
 }
 
 /// Чи забороняє це писати текст.
@@ -155,6 +169,7 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
                 | flag(c.noforwards, peer_flags::PROTECTED)
                 | flag(admin, peer_flags::DELETE)
                 | flag(c.migrated_to.is_some(), peer_flags::HIDDEN)
+                | flag(c.creator, peer_flags::OWNER)
                 | peer_flags::GROUP;
             group(c.id, &c.title, flags)
         }
@@ -202,7 +217,9 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
                 | flag(c.noforwards, peer_flags::PROTECTED)
                 | flag(can(|r| r.delete_messages), peer_flags::DELETE)
                 | flag(c.broadcast && can(|r| r.edit_messages), peer_flags::EDIT)
-                | flag(c.left || c.monoforum, peer_flags::HIDDEN);
+                | flag(c.left || c.monoforum, peer_flags::HIDDEN)
+                | flag(c.creator, peer_flags::OWNER)
+                | warned(c.scam, c.fake, c.verified);
             let hash = c.access_hash.filter(|_| !c.min);
             channel(c.id, hash, c.broadcast, &c.title, flags)
         }
@@ -514,6 +531,8 @@ fn action(action: &enums::MessageAction) -> (Content, String) {
         A::ChatCreate(a) => return (Content::Created, line(&a.title)),
         A::ChannelCreate(a) => return (Content::Created, line(&a.title)),
         A::ChatEditTitle(a) => return (Content::Renamed, line(&a.title)),
+        A::NoForwardsToggle(a) => return (Content::Guarded, u8::from(a.new_value).to_string()),
+        A::NoForwardsRequest(a) => return (Content::GuardAsked, u8::from(a.expired).to_string()),
         A::ChatAddUser(_) | A::ChatJoinedByLink(_) | A::ChatJoinedByRequest => Content::Joined,
         A::ChatDeleteUser(_) => Content::Left,
         A::ChatEditPhoto(_) | A::ChatDeletePhoto => Content::PhotoChanged,
@@ -605,6 +624,16 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                     | flag(m.pinned, message_flags::PINNED)
                     | flag(!whole, message_flags::FORMATTED),
                 file: m.media.as_ref().and_then(file),
+                extra: Extra {
+                    rank: m.from_rank.as_deref().map(line).unwrap_or_default(),
+                    poll: match &m.media {
+                        Some(enums::MessageMedia::Poll(p)) => {
+                            Some(extra::poll(&p.poll, &p.results))
+                        }
+                        _ => None,
+                    },
+                    ..reacted(m.reactions.as_ref())
+                },
                 album: m.grouped_id,
                 tl: Vec::new(),
             }
@@ -634,6 +663,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 expires: m.ttl_period.map(|period| m.date.saturating_add(period)),
                 flags: message_flags::SERVICE,
                 file: None,
+                extra: reacted(m.reactions.as_ref()),
                 album: None,
                 tl: Vec::new(),
             }
@@ -657,6 +687,15 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
         parsed.tl = raw_bytes(raw);
     }
     Some(parsed)
+}
+
+fn reacted(raw: Option<&enums::MessageReactions>) -> Extra {
+    let (min, reactions) = raw.map(extra::reactions).unwrap_or_default();
+    Extra {
+        reactions,
+        min,
+        ..Extra::default()
+    }
 }
 
 const fn raw_media(raw: &enums::Message) -> Option<&enums::MessageMedia> {
@@ -799,6 +838,20 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
             chat: channel_number(u.channel_id)?,
             ids: u.messages.clone(),
             on: u.pinned,
+        },
+        U::MessageReactions(u) => {
+            let (min, all) = extra::reactions(&u.reactions);
+            Change::Reactions {
+                chat: number(&u.peer)?,
+                id: u.msg_id,
+                min,
+                all,
+            }
+        }
+        U::MessagePoll(u) => Change::Poll {
+            id: u.poll_id,
+            poll: u.poll.as_ref().map(|poll| extra::poll(poll, &u.results)),
+            votes: extra::votes(&u.results),
         },
         U::DraftMessage(u) if u.saved_peer_id.is_none() => {
             let room = Room {

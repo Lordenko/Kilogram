@@ -592,7 +592,9 @@ impl Book {
             chat: room.chat,
             topic: room.topic,
             total,
-            messages: messages.take_while(|m| fits(m, &mut size, FRAME)).collect(),
+            messages: messages
+                .take_while(|m| fits(m.wire_len(), &mut size, FRAME))
+                .collect(),
         })
     }
 

@@ -1090,7 +1090,7 @@ impl Files {
         let trouble = match &choice {
             Choice::Failed => FileTrouble::NoDialog,
             Choice::TooMany => FileTrouble::TooMany,
-            Choice::Chosen(_) | Choice::Cancelled => FileTrouble::Cancelled,
+            Choice::Chosen(_) | Choice::Opened | Choice::Cancelled => FileTrouble::Cancelled,
         };
         match (self.choosing.take(), choice) {
             (Some(Choosing::Pick { .. }), Choice::Chosen(paths)) => {

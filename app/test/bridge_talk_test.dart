@@ -3,6 +3,7 @@ import 'package:kilogram/src/core/bridge_core_client.dart';
 import 'package:kilogram/src/core/bridge_talk.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/rust/api.dart' as api;
+import 'package:kilogram/src/rust/api/duty.dart' as duty;
 import 'package:kilogram/src/rust/api/talk.dart' as rust;
 
 T _news<T extends TalkNews>(rust.TalkInfo info) =>
@@ -106,6 +107,24 @@ void main() {
         pinned: true,
         canForward: false,
         canPin: true,
+        rank: 'rank',
+        reactions: <duty.ReactionInfo>[
+          duty.ReactionInfo(
+            mark: duty.ReactionMarkInfo(emoji: 'x', custom: 0, paid: false),
+            count: 3,
+            mine: true,
+          ),
+          duty.ReactionInfo(
+            mark: duty.ReactionMarkInfo(emoji: '', custom: 9, paid: false),
+            count: 2,
+            mine: false,
+          ),
+          duty.ReactionInfo(
+            mark: duty.ReactionMarkInfo(emoji: '', custom: 0, paid: true),
+            count: 1,
+            mine: false,
+          ),
+        ],
       ),
     );
     expect(message.topic, 5);
@@ -115,6 +134,19 @@ void main() {
       (message.pinned, message.canForward, message.canPin),
       (true, false, true),
     );
+    expect(message.rank, 'rank');
+    expect(
+      <(ReactionMark, int, bool)>[
+        for (final Reaction one in message.reactions)
+          (one.mark, one.count, one.mine),
+      ],
+      const <(ReactionMark, int, bool)>[
+        (ReactionMark.emoji('x'), 3, true),
+        (ReactionMark.custom(9), 2, false),
+        (ReactionMark.star(), 1, false),
+      ],
+    );
+    expect(message.poll, isNull);
     final ChatMore chat = chatMoreFrom(
       const rust.ChatMore(
         forum: true,
@@ -123,8 +155,10 @@ void main() {
         muted: true,
         canJoin: false,
         canLeave: true,
+        trust: duty.TrustKind.scam,
       ),
     );
+    expect(chat.trust, Trust.scam);
     _isTopic(chat.topic!);
     expect(
       (chat.forum, chat.canPin, chat.muted, chat.canJoin, chat.canLeave),
@@ -262,10 +296,10 @@ void main() {
     expect((pins.chat, pins.topic, pins.total), (1, 2, 3));
     final ChatPrefs prefs = _news<ChatPrefsChanged>(
       const rust.TalkInfo(
-        prefs: rust.ChatPrefsInfo(confirm: true, forAll: false),
+        prefs: rust.ChatPrefsInfo(confirm: true, forAll: false, previews: true),
       ),
     ).prefs;
-    expect((prefs.confirm, prefs.forAll), (true, false));
+    expect((prefs.confirm, prefs.forAll, prefs.previews), (true, false, true));
     final Found found = _news(
       const rust.TalkInfo(
         found: rust.FoundInfo(
@@ -281,6 +315,7 @@ void main() {
               title: 'title',
               name: 'name',
               known: true,
+              trust: duty.TrustKind.scam,
             ),
           ],
           messages: <rust.FoundMessageInfo>[
@@ -306,8 +341,8 @@ void main() {
     );
     final FoundChat chat = found.chats.single;
     expect(
-      (chat.chat, chat.kind, chat.title, chat.name, chat.known),
-      (3, ChatKind.channel, 'title', 'name', true),
+      (chat.chat, chat.kind, chat.title, chat.name, chat.known, chat.trust),
+      (3, ChatKind.channel, 'title', 'name', true, Trust.scam),
     );
     final FoundMessage message = found.messages.single;
     expect((message.chat, message.topic, message.id), (4, 5, 6));

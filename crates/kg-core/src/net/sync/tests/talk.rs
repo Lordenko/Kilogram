@@ -553,7 +553,10 @@ fn a_search_everywhere_asks_for_messages_names_and_contacts() {
     let named = found(&mut sync);
     // Наступна сторінка нікуди не зникла: про неї сказали ще повідомлення.
     assert!(!named.loading && named.more && named.total.is_none());
-    let chats = vec![(PERSON, String::new()), (far, "elsewhere".into())];
+    let chats = vec![
+        (PERSON, String::new(), true),
+        (far, "elsewhere".into(), false),
+    ];
     assert_eq!(named.chats, chats);
     // У базу зі знайденого не йде нічого, а з контактів — вони самі.
     assert!(changes(&mut sync).is_empty());
