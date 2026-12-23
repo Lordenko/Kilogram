@@ -29,6 +29,7 @@ mod marks;
 mod play;
 mod schema;
 mod search;
+mod system;
 mod talk;
 mod wire;
 
@@ -68,6 +69,10 @@ pub use schema::{
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
 };
 pub use search::{ChatPrefs, Found, FoundChat, FoundMessage, QUERY_MAX, SearchAsk, SearchFilter};
+pub use system::{
+    LastSeen, Notify, PROXY_LINK_MAX, Privacy, PrivacyRefusal, ProxyInfo, ProxyRefusal, SystemAsk,
+    SystemNews,
+};
 pub use talk::{
     Bare, ChatAct, DraftInfo, FORWARD_MAX, FolderAsk, FolderBody, FolderChat, FolderInfo,
     FolderList, Many, Notice, Numbers, PLACES_MAX, PinAct, PinList, Places, TITLE_MAX,
@@ -114,6 +119,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("talk.rs"));
     hash = fnv(hash, include_bytes!("search.rs"));
     hash = fnv(hash, include_bytes!("guard.rs"));
+    hash = fnv(hash, include_bytes!("system.rs"));
     hash = fnv(hash, include_bytes!("play.rs"));
     hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));

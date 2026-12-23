@@ -21,6 +21,8 @@ pub struct Server {
     /// Тимчасовий ключ → постійний.
     bound: HashMap<KeyId, KeyId>,
     worlds: Vec<World>,
+    /// Казати про з'єднання повз підставний проксі.
+    pub only_proxy: bool,
 }
 
 impl Server {
@@ -35,11 +37,16 @@ impl Server {
                 World::quiet(8, "Друга"),
                 World::quiet(9, "Запасна"),
             ],
+            only_proxy: false,
         }
     }
 
     /// Рядок від того, хто керує; `@1 ` чи `@2 ` на початку — про інший акаунт.
     pub fn command(&mut self, line: &str) -> Option<()> {
+        if line == "only-proxy" {
+            self.only_proxy = true;
+            return Some(());
+        }
         let (number, line) = match line.strip_prefix('@') {
             Some(rest) => rest.split_once(' ')?,
             None => ("0", line),

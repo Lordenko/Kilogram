@@ -118,6 +118,45 @@ fn a_topic_has_its_own_history_and_counter() {
     });
 }
 
+/// Дзвонить тема, а не група: прочитано й вимкнено її окремо.
+#[test]
+fn a_topic_rings_for_itself() {
+    let ring = |id| Change::Ring {
+        chat: FORUM,
+        id,
+        how: Rings {
+            loud: true,
+            mentioned: false,
+        },
+    };
+    let hush = |topic, until| Change::TopicHush {
+        room: room(topic),
+        until,
+    };
+    with("topic-rings", |chats| {
+        forum(chats);
+        let new = |topic, id| Change::New(said(topic, id));
+        let news = [new(10, 101), ring(101), new(0, 102), ring(102)];
+        let rung = |touched: &Touched| touched.rings.keys().copied().collect::<Vec<_>>();
+        assert_eq!(rung(&apply(chats, &news)), [room(1), room(10)]);
+        // Прочитане в іншій темі цієї не стосується.
+        let read = Change::TopicRead {
+            room: room(10),
+            upto: 103,
+        };
+        let news = [new(10, 103), read, ring(103), new(20, 104), ring(104)];
+        assert_eq!(rung(&apply(chats, &news)), [room(20)]);
+
+        let muted = |chats: &Chats<'_>| chats.topic(room(10)).unwrap().unwrap().muted;
+        let touched = apply(chats, &[hush(10, Some(9))]);
+        assert!(touched.topics.contains(&FORUM));
+        assert_eq!(muted(chats), Some(9));
+        assert_eq!(chats.header(FORUM).unwrap().unwrap().muted, 0);
+        apply(chats, &[hush(10, None)]);
+        assert_eq!(muted(chats), None);
+    });
+}
+
 /// Сторінка однієї теми не каже нічого ні про решту тем, ні про чат загалом.
 #[test]
 fn a_page_of_a_topic_closes_only_its_own_hole() {
@@ -599,8 +638,8 @@ fn a_folder_takes_chats_by_kind_and_by_name() {
         assert_eq!(chats.list(Shelf::Folder(9), 1, 2, 0).unwrap().0, 4);
         assert!(inside(chats, Shelf::Folder(404)).is_empty());
         // Чого не брати за станом, те однаково береться, якщо додано прямо.
-        let muted = |chat: i64, until| Change::Muted {
-            room: chat.into(),
+        let muted = |chat: i64, until| Change::Hush {
+            whom: Hush::Chat(chat),
             until,
         };
         let archived = Change::Archived { chat: 3, on: true };
@@ -614,9 +653,9 @@ fn a_folder_takes_chats_by_kind_and_by_name() {
         apply(chats, &[Change::Folder(folder(9, sparing, &[(1, 0)]))]);
         assert_eq!(inside(chats, Shelf::Folder(9)), [5, 4, 2, 1]);
         // Увесь вид мовчить, крім того, що ввімкнено окремо.
-        let scope = Change::ScopeMuted {
-            scope: 0,
-            until: i32::MAX,
+        let scope = Change::Hush {
+            whom: Hush::People,
+            until: Some(i32::MAX),
         };
         apply(chats, &[scope, muted(2, Some(0))]);
         apply(chats, &[Change::Folder(folder(9, sparing, &[]))]);

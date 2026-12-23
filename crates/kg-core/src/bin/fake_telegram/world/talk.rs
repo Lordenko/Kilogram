@@ -406,13 +406,6 @@ impl World {
         })
         .or_else(|| {
             self.on(
-                "scope",
-                body,
-                |_, _: functions::account::GetNotifySettings| Some(settings()?.to_bytes()),
-            )
-        })
-        .or_else(|| {
-            self.on(
                 "topics",
                 body,
                 |world, r: functions::messages::GetForumTopics| {

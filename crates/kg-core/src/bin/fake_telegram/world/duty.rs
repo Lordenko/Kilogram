@@ -317,7 +317,7 @@ impl World {
         Some(raw.into())
     }
 
-    fn settings(&self, chat: i64) -> Option<enums::PeerSettings> {
+    fn chat_settings(&self, chat: i64) -> Option<enums::PeerSettings> {
         let mut raw: types::PeerSettings = blank(&[&[0; 4]])?;
         if let Some(manager) = self.duty.managers.get(&chat) {
             raw.business_bot_id = Some(manager.bot);
@@ -329,7 +329,7 @@ impl World {
     }
 
     fn settings_changed(&mut self, chat: i64) -> Option<()> {
-        let settings = self.settings(chat)?;
+        let settings = self.chat_settings(chat)?;
         let peer = peer(chat);
         self.push_updates(vec![types::UpdatePeerSettings { peer, settings }.into()]);
         Some(())
@@ -634,7 +634,7 @@ impl World {
             let mut full: types::UserFull = blank(&[
                 &[0; 8],
                 &chat.to_le_bytes(),
-                &world.settings(chat)?.to_bytes(),
+                &world.chat_settings(chat)?.to_bytes(),
                 &notify()?.to_bytes(),
                 &[0; 4],
             ])?;

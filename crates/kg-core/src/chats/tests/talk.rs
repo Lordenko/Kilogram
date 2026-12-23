@@ -4,7 +4,7 @@ use kg_ipc::{
     Bare, ChatAct, ChatPrefs, DraftInfo, FolderAsk, FolderList, MarkKind, Numbers, PinAct, PinList,
     Places, TalkAsk, TalkNews, TopicAct, TopicList, TypingAct, TypingInfo, folder_bits,
 };
-use kg_store::chats::{Draft, Folder, GENERAL, Topic, folder_flags, topic_flags};
+use kg_store::chats::{Draft, Folder, GENERAL, Hush, Rings, Topic, folder_flags, topic_flags};
 
 use super::*;
 use crate::net::{self, TalkWork, TopicEdit};
@@ -911,4 +911,47 @@ fn only_channels_are_joined_and_left() {
     };
     assert!(join(CHANNEL, false) && !join(CHANNEL, true));
     assert!(!join(PERSON, false) && !join(PERSON, true));
+}
+
+/// Вимкнена тема мовчить і в гучній групі, а ввімкнена дзвонить і в тихій; сповіщення — одне.
+#[test]
+fn a_topic_is_hushed_apart_from_its_group() {
+    let mut base = forum(RIGHTS);
+    let mut id = 7;
+    let mut news = |base: &mut Base, topics: &[(i32, bool)], hush: Vec<Change>| {
+        let mut changes = hush;
+        for &(topic, mentioned) in topics {
+            id += 1;
+            let how = Rings {
+                loud: topic == 4,
+                mentioned,
+            };
+            changes.push(Change::New(said(topic, id)));
+            changes.push(Change::Ring {
+                chat: FORUM,
+                id,
+                how,
+            });
+        }
+        let answer = base.apply(changes);
+        let rings = answer.rings.iter().map(|ring| (ring.chat, ring.loud));
+        rings.collect::<Vec<_>>()
+    };
+    let topic = |until| Change::TopicHush {
+        room: room(4),
+        until,
+    };
+    let group = |until| Change::Hush {
+        whom: Hush::Chat(FORUM),
+        until,
+    };
+    let plain = [(0, false), (4, false)];
+    assert_eq!(news(&mut base, &plain, Vec::new()), [(FORUM, true)]);
+    let quiet = vec![topic(Some(i32::MAX))];
+    assert_eq!(news(&mut base, &plain, quiet), [(FORUM, false)]);
+    // Звертання до людини чути й звідти.
+    assert_eq!(news(&mut base, &[(4, true)], Vec::new()), [(FORUM, true)]);
+    let loud = vec![group(Some(i32::MAX)), topic(Some(0))];
+    assert_eq!(news(&mut base, &plain, loud), [(FORUM, true)]);
+    assert!(news(&mut base, &[(0, false)], Vec::new()).is_empty());
 }

@@ -41,7 +41,7 @@ pub use host::{Host, SmallFile};
 #[cfg(target_os = "linux")]
 pub use linux::LinuxHost;
 pub use machine::{Action, Event, Found, Leftover, LockMode, LockSettings, Machine};
-pub use password::{MIN_CHARS, MIN_CHARS_WITHOUT_PEPPER, NewPassword, Password};
+pub use password::{MIN_CHARS, MIN_CHARS_WITHOUT_PEPPER, NewPassword, Password, min_chars};
 pub use throttle::{ERASE_AFTER_MAX, ERASE_AFTER_MIN};
 pub use unlocked::{Accounts, LockError, Unlocked};
 pub use vault::{

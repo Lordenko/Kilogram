@@ -791,17 +791,16 @@ fn only_what_a_person_does_is_shown() {
 #[test]
 fn silence_is_set_for_a_chat_a_topic_or_a_kind() {
     let update = |peer: enums::NotifyPeer, until| {
-        let mut settings: types::PeerNotifySettings = blank(&[&[0; 4]]);
-        settings.mute_until = until;
+        let notify_settings = mute(until);
         let update = types::UpdateNotifySettings {
             peer,
-            notify_settings: settings.into(),
+            notify_settings,
         };
         super::update(&update.into(), ME).unwrap()
     };
     let peer = types::NotifyPeer { peer: person(5) }.into();
-    let room = 5.into();
-    assert!(update(peer, None) == Change::Muted { room, until: None });
+    let (whom, until) = (Hush::Chat(5), None);
+    assert!(update(peer, until) == Change::Hush { whom, until });
     let topic = types::NotifyForumTopic {
         peer: channel_peer(3),
         top_msg_id: 4,
@@ -811,10 +810,10 @@ fn silence_is_set_for_a_chat_a_topic_or_a_kind() {
         topic: 4,
     };
     let until = Some(9);
-    assert!(update(topic.into(), until) == Change::Muted { room, until });
-    let (scope, until) = (2, 0);
+    assert!(update(topic.into(), until) == Change::TopicHush { room, until });
+    let (whom, until) = (Hush::Channels, Some(0));
     let all = update(enums::NotifyPeer::NotifyBroadcasts, None);
-    assert!(all == Change::ScopeMuted { scope, until });
+    assert!(all == Change::Hush { whom, until });
 }
 
 #[test]
@@ -829,4 +828,58 @@ fn a_quote_does_not_open_a_spoiler() {
     let mut raw = blank_message(9, &person(5));
     raw.reply_to = Some(header.into());
     assert_eq!(parsed(raw).quote, "це ▒▒▒▒▒▒▒▒");
+}
+
+fn mute(until: Option<i32>) -> enums::PeerNotifySettings {
+    let mut settings: types::PeerNotifySettings = blank(&[&[0; 4]]);
+    settings.mute_until = until;
+    settings.into()
+}
+
+fn rung(update: &enums::Update) -> Option<(i64, i32, Rings)> {
+    match ring(update)? {
+        Change::Ring { chat, id, how } => Some((chat, id, how)),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn only_a_message_of_another_person_rings() {
+    let new = |edit: &dyn Fn(&mut types::Message)| {
+        let mut message = blank_message(9, &person(5));
+        edit(&mut message);
+        let (message, pts, pts_count) = (message.into(), 1, 1);
+        let new = types::UpdateNewMessage {
+            message,
+            pts,
+            pts_count,
+        };
+        rung(&new.into())
+    };
+    let rings = |loud, mentioned| Some((5, 9, Rings { loud, mentioned }));
+    assert_eq!(new(&|_| {}), rings(true, false));
+    assert_eq!(new(&|m| m.silent = true), rings(false, false));
+    assert_eq!(new(&|m| m.mentioned = true), rings(true, true));
+    assert_eq!(new(&|m| m.out = true), None);
+    // Виправлене вже показане повідомлення — не нове.
+    let (message, pts, pts_count) = (blank_message(9, &person(5)).into(), 1, 1);
+    let edited = types::UpdateEditMessage {
+        message,
+        pts,
+        pts_count,
+    };
+    assert_eq!(rung(&edited.into()), None);
+}
+
+#[test]
+fn a_chat_without_its_own_mute_follows_the_common_one() {
+    assert_eq!(until(&mute(None)), None);
+    assert_eq!(until(&mute(Some(0))), Some(0));
+    let common = |settings| match common_hush(Hush::Groups, &settings) {
+        Change::Hush { whom, until } => (whom, until),
+        _ => unreachable!(),
+    };
+    // Спільному вже нема за ким іти.
+    assert_eq!(common(mute(None)), (Hush::Groups, Some(0)));
+    assert_eq!(common(mute(Some(i32::MAX))), (Hush::Groups, Some(i32::MAX)));
 }

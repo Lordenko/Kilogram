@@ -18,7 +18,7 @@ use grammers_session::updates::{MessageBoxes, PrematureEndReason, UpdatesLike};
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 use kg_ipc::{ChatRefusal, Content, TypingAct};
 use kg_store::chats::{
-    Change, ChannelState, Load, Outgoing, Room, Snapshot, SyncState, peer_flags, secret_id,
+    Change, ChannelState, Hush, Load, Outgoing, Room, Snapshot, SyncState, peer_flags, secret_id,
 };
 
 use self::duty::Duty;
@@ -198,6 +198,8 @@ pub(super) enum Ask {
         archived: bool,
     },
     Dialogs,
+    /// Чи мовчать усі чати одного роду.
+    Hush(Hush),
     Work(u32),
     Talk(TalkAsk),
     /// Файл із альбому: сервер мусить узяти кожен окремо, перш ніж вони підуть разом.
@@ -361,6 +363,8 @@ pub(super) struct Sync {
     talk: Talk,
     searching: Searching,
     duty: Duty,
+    /// Чиї спільні налаштування сповіщень ще треба спитати.
+    unhushed: Vec<Hush>,
     paused: Pauses,
     /// Скільки разів поспіль сервер не дав різниці каналу, що чекає першим.
     stumbles: u8,
@@ -411,6 +415,7 @@ impl Sync {
             talk: Talk::new(),
             searching: Searching::default(),
             duty: Duty::default(),
+            unhushed: snapshot.unhushed,
             paused: Pauses::new(),
             stumbles: 0,
             written: known,
@@ -716,7 +721,7 @@ impl Sync {
         if self.is_paused(Kind::Dialogs) {
             return None;
         }
-        self.next_dialogs()
+        self.next_dialogs().or_else(|| self.next_hush())
     }
 
     /// Увесь альбом, якщо `queued` — з нього і не лишився сам.
@@ -855,6 +860,29 @@ impl Sync {
             hash: 0,
         };
         Some((Ask::Dialogs, request.to_bytes()))
+    }
+
+    fn next_hush(&self) -> Option<(Ask, Vec<u8>)> {
+        let whom = *self.unhushed.first()?;
+        let peer = match whom {
+            Hush::People => enums::InputNotifyPeer::InputNotifyUsers,
+            Hush::Groups => enums::InputNotifyPeer::InputNotifyChats,
+            Hush::Channels => enums::InputNotifyPeer::InputNotifyBroadcasts,
+            // Про окремий чат каже сам список чатів.
+            Hush::Chat(_) => return None,
+        };
+        let body = functions::account::GetNotifySettings { peer }.to_bytes();
+        Some((Ask::Hush(whom), body))
+    }
+
+    fn hushed(&mut self, whom: Hush, answer: Answer<enums::PeerNotifySettings>) {
+        match answer {
+            Ok(settings) => self.changes.push(parse::common_hush(whom, &settings)),
+            Err(Some(e)) if e.code != 400 => return self.trouble(Kind::Dialogs, Some(&e)),
+            // Спитаємо, коли профіль відкриють знову; доти чати цього роду не мовчать.
+            Err(_) => {}
+        }
+        self.unhushed.retain(|one| *one != whom);
     }
 
     fn input(&self, chat: i64) -> Option<enums::InputPeer> {
@@ -1163,6 +1191,7 @@ impl Sync {
             },
             Ask::Dialogs => self.listed(read(answer)),
             Ask::Talk(ask) => self.talked(ask, answer),
+            Ask::Hush(whom) => self.hushed(whom, read(answer)),
             // Прибрана, поки летіла: про надіслане скаже саме повідомлення.
             Ask::Work(number) => {
                 if let Some(queued) = self.pull(number) {
@@ -1227,6 +1256,7 @@ impl Sync {
                     // Що сталося між двома станами, вже не дізнатись; далі — різниця від названого.
                     self.changes.push(Change::Forget(None));
                     self.relist();
+                    self.unhushed = Hush::COMMON.to_vec();
                     self.reconnected();
                 }
                 self.learn(updates, &users, &chats);
@@ -1357,6 +1387,8 @@ impl Sync {
             .map(|m| ((m.chat, m.id), m))
             .collect();
         let (mut order, mut last) = (Vec::new(), None);
+        self.changes
+            .extend(dialogs.iter().filter_map(parse::dialog_hush));
         for (dialog, pts, draft) in dialogs.iter().filter_map(parse::dialog) {
             if let (Some(pts), Some(id)) = (pts, bare(dialog.chat)) {
                 self.channel_is_at(id, pts);
@@ -1486,7 +1518,9 @@ impl Sync {
                         // Чат, що з'явився посеред завантаження списку, у ньому може й не бути.
                         listing.seen.insert(m.chat);
                     }
+                    let ring = change.as_ref().and_then(|_| parse::ring(other));
                     self.changes.extend(change);
+                    self.changes.extend(ring);
                 }
             }
         }

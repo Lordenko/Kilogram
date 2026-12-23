@@ -12,7 +12,7 @@ use kg_ipc::{
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
 use crate::pictures::Pictures;
-use crate::{calls, chats, designs, duty, guard, moving, play, screens, talk};
+use crate::{calls, chats, designs, duty, guard, moving, play, screens, system, talk};
 
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
@@ -152,6 +152,11 @@ pub(crate) const EMPTY: FromCore = FromCore {
     devices: None,
     device_refused: None,
     two_factor: None,
+    proxy: None,
+    notify: None,
+    open: None,
+    chip: None,
+    privacy: None,
     sticker: None,
     voice: None,
     record: None,
@@ -262,6 +267,7 @@ fn show(message: ToUi) -> FromCore {
             CallNews::Pictures => {}
         },
         ToUi::Guard(news) => guard::show(news, &mut event),
+        ToUi::System(news) => system::show(news, &mut event),
         ToUi::Play(news) => play::show(news, &mut event),
         ToUi::Look(news) => match news {
             LookNews::Theme(theme) => event.theme = Some(theme_choice(theme)),
@@ -390,6 +396,9 @@ const fn refused(why: Refusal) -> RefusedWhy {
         Refusal::Newer => RefusedWhy::Newer,
         Refusal::RolledBack => RefusedWhy::RolledBack,
         Refusal::NoSpace => RefusedWhy::NoSpace,
+        Refusal::Chip => RefusedWhy::Chip,
+        Refusal::ChipGone => RefusedWhy::ChipGone,
+        Refusal::ChipFull => RefusedWhy::ChipFull,
         Refusal::Failed => RefusedWhy::Failed,
     }
 }
@@ -404,6 +413,7 @@ mod tests {
         let unlock = |password| send(&ToCore::Unlock { password });
         assert!(!unlock(&long));
         assert!(!send(&ToCore::Create {
+            bind: false,
             gib: 2,
             password: &long
         }));

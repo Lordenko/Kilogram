@@ -7,44 +7,52 @@
 
 mod accounts;
 mod guard;
+mod notes;
+mod system;
 
 use std::collections::VecDeque;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use kg_calls::machine::{Do as CallDo, Stage as CallStage};
 use kg_ipc::{
     BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView, DESIGN_MAX, DutyNews, FileAsk,
     FileNews, FileTrouble, GuardAsk, LinkInfo, LinkStep, LockPrefs, LoginRefusal, LoginStep,
-    LookAsk, LookNews, PlayAsk, Refusal, Status, TalkNews, ThemeChoice, ToCore, ToUi,
+    LookAsk, LookNews, PlayAsk, Refusal, Status, SystemAsk, SystemNews, TalkNews, ThemeChoice,
+    ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
 use kg_secmem::Arena;
 use kg_store::chats::{Change, Room};
 use kg_vault::{
-    Action, Event, Leftover, LinuxHost, LockMode, LockSettings, MIN_CHARS_WITHOUT_PEPPER, Machine,
-    NewPassword, Password, SecretKeys, ServerActions, Vault, VaultError, offered_gib,
-    suggested_gib,
+    Action, Event, Leftover, LinuxHost, LockMode, LockSettings, Machine, NewPassword, Password,
+    SecretKeys, ServerActions, Vault, VaultError, offered_gib, suggested_gib,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
 use self::accounts::Tenant;
 use self::guard::Safety;
+use self::notes::Notes;
+use self::system::System;
 use crate::call::Talk;
 use crate::chats::{Answer, Ask};
 use crate::designs::Designs;
 use crate::dialog::{Choice, Dialog, Want};
 use crate::files::{DIALOG_REST, Do, Wish, trouble};
+use crate::guard::min_chars;
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{Act, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::{Errand, Outcome, Outside};
 use crate::pace::Pace;
+use crate::place::Place;
 use crate::player::{self, Player};
 use crate::process::Fatal;
 use crate::scheme::Scheme;
 use crate::seat::{Seat, Seats};
+use crate::system::Settings;
 use crate::ui::{Body, Lost, Ui};
 use crate::watch::Watch;
 
@@ -70,10 +78,6 @@ const PART: Duration = Duration::from_secs(1);
 /// «назад».
 const TYPED_MAX: u8 = 2;
 
-/// Найменша довжина нового пароля, поки сховище — без апаратного перцю.
-fn min_chars() -> u32 {
-    u32::try_from(MIN_CHARS_WITHOUT_PEPPER).unwrap_or(u32::MAX)
-}
 /// Дій у чатах, що чекають на сховище. Людина стільки не встигне.
 const ASKS_MAX: usize = 16;
 /// Сповіщень Telegram, що чекають, доки акаунт покажуть.
@@ -90,6 +94,8 @@ const CHOOSING: Duration = Duration::from_secs(120);
 const RETURN: Duration = Duration::from_secs(5);
 /// Скільки разів за [`SPAN`] людина може змінити акаунт на екрані.
 const TURNS: u32 = 30;
+/// Скільки разів за [`SPAN`] питати композитор, де вікно: доки він відповідає, екран стоїть.
+const LOOKS: u32 = 20;
 const SPAN: Duration = Duration::from_secs(10);
 /// Кадрів UI за один оберт: далі — сигнали й сховище.
 const FRAMES: usize = 64;
@@ -226,6 +232,11 @@ pub(crate) struct Daemon {
     wanted: Option<LockSettings>,
     /// Так само — чи можна дзвонити напряму; поряд — що записано.
     wanted_direct: Option<bool>,
+    system: System,
+    /// Системні сповіщення.
+    notes: Notes,
+    /// Стіл, на якому стоїть вікно, і як часто про нього питати.
+    place: (Place, Pace),
     wanted_cache: Option<Caching>,
     direct: bool,
     /// Екран безпеки: паролі й пристрої.
@@ -310,6 +321,8 @@ pub(crate) struct Daemon {
     away: bool,
     /// Заголовок не прочитати ніколи (`AUDIT.md` D43).
     dead: bool,
+    /// Чип відповів, що ключа цього сховища в ньому немає.
+    key_gone: bool,
     left: Option<Leftover>,
     /// Вийти, щойно нічого не лишиться відкритим; не пізніше за цей строк, якщо сховище лише
     /// створюється.
@@ -363,6 +376,9 @@ impl Daemon {
             asked: false,
             wanted: None,
             wanted_direct: None,
+            system: System::new(),
+            notes: Notes::new(),
+            place: (Place::start()?, Pace::new(LOOKS, SPAN)),
             wanted_cache: None,
             direct: false,
             safety,
@@ -409,6 +425,7 @@ impl Daemon {
             listens: false,
             away: false,
             dead,
+            key_gone: false,
             left,
             exit_by: None,
             fatal: None,
@@ -488,6 +505,7 @@ impl Daemon {
             let (seat, news) = news;
             self.news(seat, news)?;
         }
+        self.serve_notes()?;
         if past(self.quiet_by) {
             self.quiet_by = None;
             self.hung = true;
@@ -519,6 +537,10 @@ impl Daemon {
 
     fn finish(mut self, end: End) -> (End, Vec<Child>) {
         self.kill_ui();
+        // Свіжий образ номерів сповіщень не знатиме: не прибрані зараз, лишились би на екрані.
+        if let Some(bell) = self.notes.take_bell() {
+            bell.stop(PART);
+        }
         self.killed.extend(self.scheme.take().map(Scheme::kill));
         self.talk.hush();
         self.killed.extend(self.talk.take_killed());
@@ -557,6 +579,9 @@ impl Daemon {
         }
         if let Some((opener, _)) = &self.opener {
             fds.push(PollFd::from_borrowed_fd(opener.socket(), PollFlags::IN));
+        }
+        if let Some(bell) = self.notes.bell() {
+            fds.push(PollFd::from_borrowed_fd(bell.ready(), PollFlags::IN));
         }
         if let Some(scheme) = &self.scheme {
             fds.push(PollFd::from_borrowed_fd(scheme.socket(), PollFlags::IN));
@@ -622,6 +647,7 @@ impl Daemon {
                 Action::KillUi => self.kill_ui(),
                 Action::Open => self.keeper.send(Task::Open)?,
                 Action::CloseStore => {
+                    self.hush_notes();
                     self.enforce(None);
                     let active = self.take_active();
                     self.forget_accounts();
@@ -634,6 +660,9 @@ impl Daemon {
                         self.keeper.send(Task::SetDirect(wanted))?;
                     }
                     if let Some(wanted) = self.safety.close() {
+                        self.keeper.send(wanted)?;
+                    }
+                    for wanted in self.system.close() {
                         self.keeper.send(wanted)?;
                     }
                     if let Some(active) = active {
@@ -665,6 +694,9 @@ impl Daemon {
                 Action::Restart => self.end = Some(End::Restart(self.left)),
                 Action::HoldNetwork => {
                     self.listens = true;
+                    if let Some(route) = self.system.route_wanted() {
+                        self.net.order(Order::Route(route));
+                    }
                     self.silence(true);
                 }
                 Action::StopNetwork | Action::WipeOnline => {
@@ -698,6 +730,7 @@ impl Daemon {
                 self.busy = None;
                 self.wait_until = after(wait);
                 let erase = matches!(why, VaultError::WrongPassword { erase: true });
+                self.key_gone = refusal(why) == Refusal::ChipGone;
                 self.step(Event::CheckFailed { erase })?;
                 self.refuse(refusal(why))
             }
@@ -711,12 +744,16 @@ impl Daemon {
                 self.wait_until = None;
                 self.crashes = 0;
                 self.unseen = true;
-                self.dead = false;
+                (self.dead, self.key_gone) = (false, false);
+                self.notes.clear();
+                // Пароль щойно ввели: людина перед вікном, доки воно не скаже інакше.
+                self.blurred = false;
                 let settings = welcome.settings;
                 self.server = std::mem::replace(&mut welcome.server, ServerActions::NONE);
                 let residents = std::mem::take(&mut welcome.accounts);
                 let active = welcome.active.take();
                 self.direct = welcome.direct;
+                self.system.now = std::mem::replace(&mut welcome.system, Settings::NONE);
                 self.safety.erase_after = welcome.erase_after;
                 self.safety.reminds = welcome.reminds;
                 self.theme = welcome.theme;
@@ -768,6 +805,7 @@ impl Daemon {
                 self.step(Event::Settings(settings))?;
                 self.tell(&ToUi::LockSettings(prefs(settings)))
             }
+            Report::System(setting, done) => self.system_saved(setting, done),
             Report::Guarded(done) => self.guarded(done),
             Report::ErasesAfter(after) => self.erases_after(after),
             Report::SecretKeys(keys) => {
@@ -856,7 +894,16 @@ impl Daemon {
                 self.end = Some(End::Restart(None));
                 Ok(())
             }
-            Report::Erased { header_left } => self.step(Event::Erased { header_left }),
+            Report::Chip { min_chars, places } => {
+                self.asked = false;
+                if self.screen != Screen::Setup {
+                    return Ok(());
+                }
+                self.tell(&ToUi::System(SystemNews::Chip { min_chars, places }))
+            }
+            Report::Erased { old_opens } => self.step(Event::Erased {
+                header_left: old_opens,
+            }),
             Report::NotErased => self.step(Event::EraseFailed),
             // Профіль уже закривають — нема й кому: потік мережі вийшов із незаписаного сам.
             Report::AccountSaved(..) if self.in_force.is_none() => Ok(()),
@@ -990,6 +1037,7 @@ impl Daemon {
     fn active(&mut self) {
         self.enforce(self.in_force);
         self.blurred = false;
+        self.noticed();
         self.present();
     }
 
@@ -1013,6 +1061,7 @@ impl Daemon {
         if self.in_force.is_none() || self.me.desk.epoch.is_none() {
             return Ok(());
         }
+        self.ring(answer.rings, &answer.calm);
         self.me.desk.stale |= answer.list;
         let mut once = answer.once;
         let mut lost = false;
@@ -1381,11 +1430,22 @@ impl Daemon {
             }
             // Розмова триває й тоді, коли профіль закривають, а новини вбитої мають стару мітку.
             News::Call(tag, what) => {
+                let stage = match &*what {
+                    CallDo::Show(shown) => Some((shown.stage, shown.peer.user)),
+                    _ => None,
+                };
                 let rings = self.talk.news(tag, *what);
+                // «Дзвонять» — лише від дзвінка, який ще діє; «уже ні» не зашкодить і запізніле.
+                if let Some((stage, user)) =
+                    stage.filter(|(stage, _)| rings || *stage != CallStage::Incoming)
+                {
+                    self.call_is(stage, (tag, user));
+                }
                 // Вікно закрито, а дзвонять: показати хоча б екран блокування.
                 return if rings { self.come_back() } else { Ok(()) };
             }
             News::Caller { tag, user, name } => {
+                self.calls((tag, user), &name);
                 self.talk.caller(tag, user, name);
                 return Ok(());
             }
@@ -1397,6 +1457,10 @@ impl Daemon {
         }
         match news {
             News::Letters(letters) => self.keeper.send(Task::Letters(seat, letters)),
+            News::Stirred { loud } => {
+                self.stirred(loud);
+                Ok(())
+            }
             News::Expired => {
                 self.held.retain(|own| *own != seat);
                 self.match_slits()?;
@@ -1459,6 +1523,7 @@ impl Daemon {
             News::Devices(devices) => self.devices(devices),
             News::DeviceRefused { why, wait } => self.devices_refused(why, wait),
             News::TwoFactor { missing } => self.two_factor(missing),
+            News::Privacy { now, refused } => self.privacy(now, refused),
             News::Me { name, premium } => self.renamed(name, premium),
             News::LoggedOut(why) => self.signed_out(why),
             News::Passed(job, passed) => {
@@ -1470,6 +1535,7 @@ impl Daemon {
             }
             News::Line(..)
             | News::Letters(_)
+            | News::Stirred { .. }
             | News::Expired
             | News::Quiet { .. }
             | News::Call(..)
@@ -1520,6 +1586,7 @@ impl Daemon {
             return self.exit();
         }
         self.away = true;
+        self.place.0.forget();
         // Говорити без вікна — це мікрофон, про який нічого не нагадує.
         self.talk.hang_up();
         self.kill_ui();
@@ -1579,6 +1646,7 @@ impl Daemon {
                 Some(Task::Cache { limit, clear })
             });
         let task = task.or_else(|| self.safety.next());
+        let task = task.or_else(|| self.system.next());
         let Some(task) = task else {
             return Ok(());
         };
@@ -1771,10 +1839,21 @@ impl Daemon {
         }
         match Ui::start(&self.program, &self.arena) {
             Ok(ui) => {
+                self.place.0.put(ui.pid());
                 self.ui = Some(ui);
                 Ok(())
             }
             Err(Lost) => self.ui_lost(),
+        }
+    }
+
+    /// Де вікно зараз: коли його вб'ють, питати буде пізно.
+    fn look_around(&mut self) {
+        let (place, pace) = &mut self.place;
+        if let Some(ui) = &self.ui
+            && pace.allows(Instant::now())
+        {
+            place.look(ui.pid());
         }
     }
 
@@ -1855,15 +1934,28 @@ impl Daemon {
             {
                 self.refuse(Refusal::Failed)
             }
-            Ok(ToCore::Create { gib, password }) if self.screen == Screen::Setup && free => {
+            Ok(ToCore::Create {
+                gib,
+                bind,
+                password,
+            }) if self.screen == Screen::Setup && free => {
                 if !self.sizes().contains(&gib) {
                     return self.ui_lost();
                 }
-                match NewPassword::new(&self.arena, password, PepperKind::None) {
+                let pepper = if bind {
+                    PepperKind::Tpm2
+                } else {
+                    PepperKind::None
+                };
+                match NewPassword::new(&self.arena, password, pepper) {
                     Ok(password) => {
                         self.busy = Some(Busy::Creating);
                         self.step(Event::Password)?;
-                        self.keeper.send(Task::Create { password, gib })
+                        self.keeper.send(Task::Create {
+                            password,
+                            gib,
+                            bind,
+                        })
                     }
                     Err(e) => self.refuse(refusal(e.into())),
                 }
@@ -1881,8 +1973,10 @@ impl Daemon {
             Ok(ToCore::Lock) => self.step(Event::Lock(LockTrigger::User)),
             Ok(ToCore::Bye) => self.window_closed(),
             // Лише мертве сховище: інакше стерти дані міг би кожен, хто тримає пристрій.
-            Ok(ToCore::StartOver) if self.screen == Screen::Lock && self.dead && free => {
-                self.dead = false;
+            Ok(ToCore::StartOver)
+                if self.screen == Screen::Lock && (self.dead || self.key_gone) && free =>
+            {
+                (self.dead, self.key_gone) = (false, false);
                 self.busy = Some(Busy::Checking);
                 self.keeper.send(Task::IsDead)
             }
@@ -1953,6 +2047,8 @@ impl Daemon {
             }
             // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
             Ok(ToCore::Active) => {
+                // Перенести вікно на інший стіл можна й без зміни фокуса.
+                self.look_around();
                 self.active();
                 Ok(())
             }
@@ -1969,6 +2065,7 @@ impl Daemon {
             // Лише це, а не рух миші над чужим вікном, скасовує відкладене блокування: нового
             // `Blurred` після нього вже не буде (`AUDIT.md` S71).
             Ok(ToCore::Focused) => {
+                self.look_around();
                 self.blur_by = None;
                 self.active();
                 Ok(())
@@ -1985,6 +2082,7 @@ impl Daemon {
             }
             // Вікно не перед очима: у мережі людини вже немає.
             Ok(ToCore::Blurred) => {
+                self.look_around();
                 self.blurred = true;
                 self.absent();
                 Ok(())
@@ -1996,6 +2094,7 @@ impl Daemon {
             }
             Ok(ToCore::Call(ask)) => self.call(ask),
             Ok(ToCore::Guard(ask)) => self.guard(ask),
+            Ok(ToCore::System(ask)) => self.system(ask),
             // Закритому профілю писати нікуди.
             Ok(ToCore::Look(_)) if self.in_force.is_none() => Ok(()),
             Ok(ToCore::Look(ask)) => self.look(ask),
@@ -2021,7 +2120,7 @@ impl Daemon {
         self.told = self.status();
         let first = match (self.screen, &self.session) {
             (Screen::Setup, _) => ToUi::Setup {
-                min_chars: min_chars(),
+                min_chars: min_chars(PepperKind::None),
                 suggested: suggested_gib(self.free, min_gib()).unwrap_or(0),
                 header_left: self.left.is_some(),
                 sizes: self.sizes(),
@@ -2029,7 +2128,7 @@ impl Daemon {
             (Screen::Session, Some(session)) => ToUi::Session {
                 failed_before: session.failed_before,
                 erase_after_lost: session.erase_after_lost,
-                min_chars: min_chars(),
+                min_chars: min_chars(session.pepper),
                 lock: prefs(session.settings),
                 status: self.told,
             },
@@ -2046,14 +2145,20 @@ impl Daemon {
             self.tell_design()?;
         }
         self.tell(&first)?;
+        if self.screen == Screen::Setup {
+            // Чип відповідає не одразу, а екран чекати не мусить.
+            self.look_at_chip(Task::LookAtChip)?;
+        }
         self.talk.greet();
         if self.screen == Screen::Session {
             self.tell(&ToUi::Call(CallNews::Settings {
                 direct: self.direct,
             }))?;
             self.greet_safety()?;
+            self.greet_system()?;
             self.greet_account()?;
             self.greet_outcome()?;
+            self.open_noted()?;
         }
         #[cfg(feature = "dev")]
         if self.screen == Screen::Session
@@ -2152,6 +2257,13 @@ const fn is_about_account(message: &ToCore<'_>) -> bool {
                     | CallAsk::Microphone(_)
                     | CallAsk::Camera(_)
                     | CallAsk::Direct(_)
+            )
+            | ToCore::System(
+                SystemAsk::SetProxy(_)
+                    | SystemAsk::UseProxy(_)
+                    | SystemAsk::ForgetProxy
+                    | SystemAsk::Notify(_)
+                    | SystemAsk::FreeChip { .. }
             )
             | ToCore::Guard(
                 GuardAsk::ChangePassword { .. }

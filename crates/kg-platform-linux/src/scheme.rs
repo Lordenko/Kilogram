@@ -10,9 +10,10 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
 use crate::dbus::conn::{BusError, Connection};
+use crate::dbus::service::{TIMEOUT, add_match, attach, owner_changed};
 use crate::dbus::wire::{Kind, Message, Value};
 use crate::logind::MAX_PER_POLL;
-use crate::portal::{self, PORTAL, PORTAL_PATH, PortalError, TIMEOUT};
+use crate::portal::{PORTAL, PORTAL_PATH, PortalError};
 
 const SETTINGS: &str = "org.freedesktop.portal.Settings";
 const NAMESPACE: &str = "org.freedesktop.appearance";
@@ -43,9 +44,9 @@ impl SchemeWatch {
     /// # Errors
     /// [`PortalError`]; [`BusError::Call`] — портал про тему не знає або відмовив.
     pub fn open_at(bus: &Path) -> Result<Self, PortalError> {
-        let (mut conn, owner) = portal::connect(bus)?;
+        let (mut conn, owner) = attach(bus, PORTAL)?;
         // Спершу підписка: зміна між нею й питанням інакше загубилась би.
-        portal::add_match(
+        add_match(
             &mut conn,
             &format!(
                 "type='signal',sender='{PORTAL}',interface='{SETTINGS}',member='SettingChanged',path='{PORTAL_PATH}',arg0='{NAMESPACE}'"
@@ -105,7 +106,7 @@ fn judge(m: &Message, owner: &str) -> Result<Option<bool>, PortalError> {
     if m.kind != Kind::Signal {
         return Ok(None);
     }
-    if portal::owner_changed(m, owner) {
+    if owner_changed(m, PORTAL, owner) {
         return Err(PortalError::OwnerChanged);
     }
     // Підписка вже фільтрує, але сигнал можна надіслати й адресно, повз неї.
