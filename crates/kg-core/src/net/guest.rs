@@ -192,6 +192,7 @@ impl Guest {
                 online.log_out();
             }
             (Act::Devices(ask), Mode::Online(online)) => online.ask_devices(ask),
+            (Act::Privacy(ask), Mode::Online(online)) => online.ask_privacy(ask),
             (Act::Letters(place), Mode::Online(online)) => online.mind_letters(place),
             (Act::Kept, Mode::Online(online)) => online.kept(),
             _ => {}

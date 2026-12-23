@@ -1,11 +1,12 @@
 //! Заголовок сховища v1 (`ARCHITECTURE.md` §4.1): 4096 Б — відкритий префікс 64 Б, 16 слотів по
 //! 176 Б і 1216 випадкових байтів. Формат назавжди: зміна — лише новою версією з міграцією.
 //!
-//! - Префікс: версія `0x01`, код виду перцю (`PepperKind::code`), 2 Б нулів, m, t, p Argon2id
-//!   (u32 LE), `hdr_salt` 32 Б, 16 Б нулів. Магії немає (`AUDIT.md` S7). Декодер канонічний і
+//! - Префікс: версія `0x01`, код виду перцю (`PepperKind::code`), котрий із двох апаратних ключів
+//!   діє (`Half::code`; без перцю — 0), нуль, m, t, p Argon2id (u32 LE), `hdr_salt` 32 Б, 16 Б нулів. Магії немає (`AUDIT.md` S7). Декодер канонічний і
 //!   перевіряє межі Argon2id до будь-якого Argon2id: підроблений заголовок не дасть OOM.
 //! - KEK = HKDF-SHA256(salt = `hdr_salt`, ikm = P ‖ H_hw, info = `kg/kek/v1`); без перцю H_hw
-//!   порожній. Вид перцю лежить у префіксі, а префікс — в AAD кожного слота.
+//!   порожній. Вид перцю лежить у префіксі, а префікс — в AAD кожного слота. Залізо рахує H_hw не з
+//!   P, а з похідного (`pepper_input`): хто слухає шину чипа, не збере KEK із почутого.
 //! - Слот i: nonce 24 Б ‖ запис 136 Б ‖ тег 16 Б, XChaCha20-Poly1305 під
 //!   K_slot_i = HKDF-Expand(KEK, `kg/slot/v1` ‖ i), AAD = префікс ‖ i. Номер слота автентифікований:
 //!   шифротекст, перенесений в інший слот, не відкриється.
@@ -17,7 +18,7 @@ use core::ops::Range;
 
 use chacha20poly1305::aead::AeadInOut;
 use chacha20poly1305::{Tag, XNonce};
-use kg_platform::PepperKind;
+use kg_platform::{Half, PepperKind};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::{wiped_on_error, with_xchacha};
@@ -50,6 +51,7 @@ const _: () = assert!(NONCE_LEN + RECORD_LEN + TAG_LEN == SLOT_LEN);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct HeaderPrefix {
     pepper: PepperKind,
+    half: Half,
     params: Argon2Params,
     salt: [u8; SALT_LEN],
 }
@@ -76,8 +78,19 @@ impl HeaderPrefix {
     ) -> Result<Self, CryptoError> {
         let mut salt = [0u8; SALT_LEN];
         rng.fill(&mut salt)?;
+        // Котрий ключ перший — випадок: інакше з другого було б видно, що примус уже спрацював.
+        let mut coin = [0u8; 1];
+        if pepper != PepperKind::None {
+            rng.fill(&mut coin)?;
+        }
+        let [coin] = coin;
         Ok(Self {
             pepper,
+            half: if coin & 1 == 0 {
+                Half::First
+            } else {
+                Half::Second
+            },
             params,
             salt,
         })
@@ -91,7 +104,7 @@ impl HeaderPrefix {
     /// Argon2id поза межами формату.
     pub fn decode(bytes: &[u8; PREFIX_LEN]) -> Result<Self, CryptoError> {
         let mut r = Reader(bytes);
-        let [version, pepper, reserved @ ..] = *r.take::<4>()?;
+        let [version, pepper, half, reserved @ ..] = *r.take::<4>()?;
         match version {
             FORMAT_VERSION => {}
             // Такої версії не було й не буде: це затертий заголовок (`AUDIT.md` D43).
@@ -99,6 +112,10 @@ impl HeaderPrefix {
             _ => return Err(CryptoError::UnsupportedVersion),
         }
         let pepper = PepperKind::from_code(pepper).ok_or(CryptoError::Malformed)?;
+        let half = Half::from_code(half).ok_or(CryptoError::Malformed)?;
+        if pepper == PepperKind::None && half != Half::First {
+            return Err(CryptoError::Malformed);
+        }
         zeros(&reserved)?;
         let m_kib = r.u32()?;
         let t = r.u32()?;
@@ -108,6 +125,7 @@ impl HeaderPrefix {
         r.end()?;
         Ok(Self {
             pepper,
+            half,
             params: Argon2Params::new(m_kib, t, p)?,
             salt,
         })
@@ -118,7 +136,7 @@ impl HeaderPrefix {
     pub fn encode(&self) -> [u8; PREFIX_LEN] {
         let mut out = [0u8; PREFIX_LEN];
         let mut w = Writer(&mut out);
-        w.put(&[FORMAT_VERSION, self.pepper.code(), 0, 0]);
+        w.put(&[FORMAT_VERSION, self.pepper.code(), self.half.code(), 0]);
         w.put(&self.params.m_kib().to_le_bytes());
         w.put(&self.params.t().to_le_bytes());
         w.put(&self.params.p().to_le_bytes());
@@ -130,6 +148,12 @@ impl HeaderPrefix {
     #[must_use]
     pub const fn pepper(&self) -> PepperKind {
         self.pepper
+    }
+
+    /// Котрий із двох апаратних ключів діє; без перцю нічого не означає.
+    #[must_use]
+    pub const fn half(&self) -> Half {
+        self.half
     }
 
     /// Параметри Argon2id — уже в межах формату.
@@ -176,6 +200,33 @@ pub fn derive_kek(
         };
         hkdf_sha256(&prefix.salt, &ikm, &[label::KEK], kek)
     })
+}
+
+/// Що отримує залізо замість P: із P і почутого на шині чипа H_hw вийшов би KEK, а з похідного —
+/// ні, лишається перебір паролів через Argon2id.
+///
+/// # Errors
+/// [`CryptoError`]; після помилки `out` обнулено.
+pub fn pepper_input(
+    password_hash: &[u8; KEY_LEN],
+    out: &mut [u8; KEY_LEN],
+) -> Result<(), CryptoError> {
+    wiped_on_error(out, |out| {
+        hkdf_expand_sha256(password_hash, &[label::PEPPER], out)
+    })
+}
+
+/// Переводить заголовок на інший апаратний ключ. Префікс — в AAD кожного слота, тож усі старі
+/// слоти після цього мертві: викликають, лише коли їх уже замінено випадковими байтами.
+///
+/// # Errors
+/// Як [`read_prefix`].
+pub fn switch_half(header: &mut [u8; HEADER_LEN]) -> Result<(), CryptoError> {
+    let mut prefix = read_prefix(header)?;
+    prefix.half = prefix.half.other();
+    let place = header.first_chunk_mut::<PREFIX_LEN>();
+    *place.ok_or(CryptoError::Malformed)? = prefix.encode();
+    Ok(())
 }
 
 /// Номер слота, 0..16. Слоти 0–7 — основний профіль і його примуси, 8–15 — ланцюжок прихованих.
@@ -672,6 +723,7 @@ mod tests {
     fn prefix(pepper: PepperKind) -> HeaderPrefix {
         HeaderPrefix {
             pepper,
+            half: Half::First,
             params: Argon2Params::new(19_456, 2, 1).unwrap(),
             salt: *SALT,
         }
@@ -707,8 +759,62 @@ mod tests {
         ] {
             let encoded = prefix(kind).encode();
             assert_eq!(encoded[1], kind.code());
-            assert_eq!(HeaderPrefix::decode(&encoded).unwrap().pepper(), kind);
+            let decoded = HeaderPrefix::decode(&encoded).unwrap();
+            assert_eq!((decoded.pepper(), decoded.half()), (kind, Half::First));
+            let mut second = encoded;
+            second[2] = 1;
+            let decoded = HeaderPrefix::decode(&second).unwrap();
+            assert_eq!((decoded.half(), decoded.encode()), (Half::Second, second));
+            second[2] = 2;
+            assert_eq!(HeaderPrefix::decode(&second), Err(CryptoError::Malformed));
         }
+    }
+
+    #[test]
+    fn the_first_key_is_chosen_by_chance() {
+        let params = Argon2Params::new(19_456, 2, 1).unwrap();
+        let half = |kind, coin| {
+            let mut bytes = [7; SALT_LEN + 1];
+            bytes[SALT_LEN] = coin;
+            let prefix = HeaderPrefix::generate(kind, params, &mut FixedEntropy::new(&bytes));
+            prefix.unwrap().half()
+        };
+        assert_eq!(half(PepperKind::Tpm2, 2), Half::First);
+        assert_eq!(half(PepperKind::Tpm2, 5), Half::Second);
+        assert_eq!(half(PepperKind::None, 5), Half::First);
+    }
+
+    #[test]
+    fn a_header_moves_to_the_other_key_and_its_slots_die() {
+        let kek: [u8; 32] = arr(KEK);
+        let mut header = bare_header(PepperKind::Tpm2);
+        let record = profile(0x0001, &seq(0x40), &seq(0x60));
+        let mut rng = FixedEntropy::new(&seq::<24>(0));
+        seal_slot(&mut header, slot(0), &kek, &record, &mut rng).unwrap();
+        let mut found = [0; RECORD_LEN];
+        open_slots(&header, &kek, &mut found).unwrap();
+        switch_half(&mut header).unwrap();
+        let prefix = read_prefix(&header).unwrap();
+        assert_eq!((prefix.half(), prefix.salt()), (Half::Second, SALT));
+        assert!(open_slots(&header, &kek, &mut found).is_err());
+        switch_half(&mut header).unwrap();
+        open_slots(&header, &kek, &mut found).unwrap();
+        // Без перцю другого ключа немає, і такий префікс — уже не заголовок.
+        let mut none = bare_header(PepperKind::None);
+        switch_half(&mut none).unwrap();
+        assert_eq!(read_prefix(&none).err(), Some(CryptoError::Malformed));
+    }
+
+    #[test]
+    fn the_chip_never_sees_the_password_hash() {
+        let p: [u8; 32] = arr(P);
+        let mut out = [0; 32];
+        pepper_input(&p, &mut out).unwrap();
+        assert_ne!(out, p);
+        assert_eq!(
+            out.as_slice(),
+            hex("93d5e825438af7f508b326e77a81de8e5550049c941d1e705b03c12941a6625e")
+        );
     }
 
     #[test]

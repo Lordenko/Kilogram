@@ -112,6 +112,8 @@ fn desk(inputs: Vec<Input>) -> (Desk, Inbox<(Seat, News)>, UnboundedSender<Input
         arena: crate::test_arena(16 * 1024),
         news: outbox,
         seat: std::rc::Rc::default(),
+        road: super::super::route::Road::new(super::super::Route::Unknown).0,
+        clock: std::rc::Rc::default(),
         api: Some(Api {
             id: 1,
             hash: "hash",

@@ -8,9 +8,9 @@ use kg_crypto::{
     ATTEMPTS_LEN, Argon2Params, CryptoError, Entropy, GROUPS_PER_GIB, HEADER_LEN, HeaderPrefix,
     KEYRING_BODY_LEN, KeyKind, KeyringBody, Lane, RECORD_LEN, SlotIndex, SlotMask, SlotRecord,
     container_len, derive_kek, derive_password_hash, new_header, open_slots, parse_record,
-    read_prefix, seal_slot, write_profile_record,
+    pepper_input, read_prefix, seal_slot, write_profile_record,
 };
-use kg_platform::{HardwareKeyError, PepperKind};
+use kg_platform::{HardwareKeyError, PepperKind, SEED_LEN, SEEDS_LEN};
 use kg_secmem::{Arena, SecretArray};
 use kg_store::{Container, ContainerError, Opening, Session, Slit, StoreError, VolumeId};
 
@@ -18,8 +18,8 @@ use crate::throttle::Throttle;
 use crate::unlocked::Profile;
 use crate::{Found, Host, HostError, NewPassword, Password, SmallFile, Unlocked, VaultError};
 
-use self::profiles::finish_erasure;
 pub use self::profiles::{Erased, ServerActions};
+use self::profiles::{finish_erasure, is_erasure_pending};
 pub use self::secrets::SecretKeys;
 pub(crate) use self::secrets::Secrets;
 
@@ -115,8 +115,10 @@ impl<H: Host> fmt::Debug for Vault<H> {
 pub struct Checked {
     slot: SlotIndex,
     record: SecretArray<RECORD_LEN>,
-    /// Примус запечатує ним слот резервного профілю: другого Argon2id було б видно за часом.
     kek: SecretArray<32>,
+    /// Те саме для другого апаратного ключа. Рахується за кожного пароля: примус запечатує ним
+    /// слот резервного профілю, а другого Argon2id чи зайвих команд чипа було б видно за часом.
+    next: Option<SecretArray<32>>,
     failed_before: u32,
 }
 
@@ -221,9 +223,9 @@ impl<H: Host> Vault<H> {
         Ok(found)
     }
 
-    /// Чи є заголовок, який уже ніхто не прочитає: не тієї довжини чи не наш. Лише таке сховище
-    /// можна стерти без пароля (рішення власника 22/12/2026, `AUDIT.md` D43): дані однаково
-    /// втрачено. Збій диска й новіша версія — не воно.
+    /// Чи є заголовок, який уже ніхто не прочитає: не тієї довжини чи не наш. Лише таке сховище й
+    /// те, ключа якого немає в чипі ([`Self::is_key_gone`]), можна стерти без пароля (рішення
+    /// власника 22/12/2026, `AUDIT.md` D43). Збій диска й новіша версія — не воно.
     #[must_use]
     pub fn is_dead(&self) -> bool {
         let read = self
@@ -236,16 +238,20 @@ impl<H: Host> Vault<H> {
     /// його немає, сховища теж немає, а контейнер, що лишився від обірваної спроби, мертвий — його
     /// MK не зберігся ніде. Тому такий тут видаляється.
     ///
-    /// `progress` отримує кількість готових ГіБ.
+    /// `progress` отримує кількість готових ГіБ. `bind` — прив'язати до чипа цього пристрою:
+    /// вибір назавжди (`AUDIT.md` S5, D17).
     ///
     /// # Errors
-    /// [`VaultError::Exists`]; [`VaultError::Size`]; помилки заліза, файлів і бази. Помилка запису
-    /// заголовка може лишити сховище створеним: тоді [`exists`](Self::exists) каже так.
+    /// [`VaultError::Exists`]; [`VaultError::Size`]; [`VaultError::HardwareKey`] — чип ключа не
+    /// дав, і без нього сховище мовчки не створюється (`AUDIT.md` S61); помилки файлів і бази.
+    /// Помилка запису заголовка може лишити сховище створеним: тоді [`exists`](Self::exists) каже
+    /// так.
     pub fn create(
         &mut self,
         password: &NewPassword,
         params: Argon2Params,
         gib: u32,
+        bind: bool,
         progress: &mut dyn FnMut(u32),
     ) -> Result<Unlocked<H::Device>, VaultError> {
         self.must_be_closed()?;
@@ -257,12 +263,21 @@ impl<H: Host> Vault<H> {
             .filter(|_| GIB_LEVELS.contains(&gib))
             .ok_or(VaultError::Size)?;
         // Пароль — першим: не вистачить пам'яті чи заліза — гігабайти ще не писались.
-        let pepper = self.host.hardware_key().kind();
+        let pepper = match self.host.hardware_key().kind() {
+            PepperKind::None if bind => return Err(HardwareKeyError::Unavailable.into()),
+            _ if !bind => PepperKind::None,
+            kind => kind,
+        };
         password.fits(pepper)?;
         let prefix = HeaderPrefix::generate(pepper, params, &mut *self.rng)?;
         let mut header = [0; HEADER_LEN];
         new_header(&prefix, &mut *self.rng, &mut header)?;
-        let kek = self.kek(&header, password.get())?;
+        let mut seeds = self.arena.array::<SEEDS_LEN>()?;
+        self.rng.fill(seeds.expose_mut())?;
+        let seeds = (pepper != PepperKind::None).then_some(seeds);
+        let kek = self.try_chip(prefix.salt(), seeds.as_ref(), |vault| {
+            vault.kek(&header, password.get())
+        })?;
         let mut cont_seed = self.arena.array::<32>()?;
         self.rng.fill(cont_seed.expose_mut())?;
 
@@ -307,10 +322,89 @@ impl<H: Host> Vault<H> {
         self.throttle.reset();
         self.host.replace_attempts(&self.throttle.encode())?;
         self.unread = false;
-        self.host.replace_header(&header)?;
+        if let Some(seeds) = &seeds {
+            let key = self.host.hardware_key();
+            key.create(prefix.salt(), seeds.expose())?;
+        }
+        if let Err(e) = self.host.replace_header(&header) {
+            // Заголовок міг і лягти: тоді без цього місця в чипі сховища вже не відкрити.
+            if self.exists().is_ok_and(|exists| !exists) {
+                let _ = self.host.hardware_key().destroy(prefix.salt());
+            }
+            return Err(e.into());
+        }
         // Після заголовка: місце в чипі, зайняте обірваною спробою, прибрати було б нікому.
         self.open_ring(&mut unlocked);
         Ok(unlocked)
+    }
+
+    /// Робить `work` із місцем у чипі й одразу його звільняє. Контейнер пишеться хвилинами, і якби
+    /// живлення зникло посередині, зайняте місце прибрати було б нікому; тож перед ним чип лише
+    /// пробують, а ті самі зерна кладуть туди вже поруч із заголовком.
+    fn try_chip<T>(
+        &self,
+        place: &[u8; 32],
+        seeds: Option<&SecretArray<SEEDS_LEN>>,
+        work: impl FnOnce(&Self) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
+        let Some(seeds) = seeds else {
+            return work(self);
+        };
+        let key = self.host.hardware_key();
+        key.create(place, seeds.expose())?;
+        let done = work(self);
+        key.destroy(place)?;
+        done
+    }
+
+    /// Чи можна прив'язати нове сховище до чипа. Питає в нього самого: частки секунди.
+    #[must_use]
+    pub fn can_bind(&self) -> bool {
+        let key = self.host.hardware_key();
+        key.kind() != PepperKind::None && key.is_ready()
+    }
+
+    /// Скільки місць у чипі займають сховища Kilogram.
+    #[must_use]
+    pub fn chip_places(&self) -> usize {
+        self.host.hardware_key().places().unwrap_or(0)
+    }
+
+    /// Звільняє їх усі, якщо їх досі `agreed`. Своє сховище не дає: його місце звільняє
+    /// [`Self::erase_all`], а чужі разом із ним — уже не те, на що людина погодилась.
+    ///
+    /// # Errors
+    /// [`VaultError::Exists`]; [`VaultError::HardwareKey`].
+    pub fn free_chip(&self, agreed: usize) -> Result<(), VaultError> {
+        if self.exists()? {
+            return Err(VaultError::Exists);
+        }
+        Ok(self.host.hardware_key().free_places(agreed)?)
+    }
+
+    /// Чи забув чип ключ цього сховища: скинутий, замінений або це інший пристрій. Питає чип;
+    /// мовчання заліза — ще не відповідь.
+    #[must_use]
+    pub fn is_key_gone(&self) -> bool {
+        let gone = || {
+            let prefix = read_prefix(&self.header().ok()?).ok()?;
+            let mut out = self.arena.array::<32>().ok()?;
+            let place = (prefix.salt(), prefix.half());
+            let asked =
+                self.host
+                    .hardware_key()
+                    .pepper(place.0, place.1, &[0; 32], out.expose_mut());
+            Some(prefix.pepper() != PepperKind::None && asked == Err(HardwareKeyError::Gone))
+        };
+        gone() == Some(true)
+    }
+
+    /// Вид перцю сховища: від нього залежить найменша довжина нового пароля.
+    ///
+    /// # Errors
+    /// [`VaultError::NoVault`]; заголовка не розібрати.
+    pub fn pepper(&self) -> Result<PepperKind, VaultError> {
+        Ok(read_prefix(&self.header()?)?.pepper())
     }
 
     /// Перевіряє пароль: один Argon2id, 16 ключів, 16 спроб — для будь-якого пароля. Блокує
@@ -347,15 +441,16 @@ impl<H: Host> Vault<H> {
             .begin(self.host.boot_time())
             .map_err(VaultError::Wait)?;
         self.save_attempts();
-        let found = self.kek(header, password).and_then(|kek| {
+        let found = self.keks(header, password).and_then(|(kek, next)| {
             let found = open_slots(header, kek.expose(), record.expose_mut())?;
-            Ok((found, kek))
+            Ok((found, kek, next))
         });
         match found {
-            Ok((found, kek)) => Ok(Checked {
+            Ok((found, kek, next)) => Ok(Checked {
                 slot: found.first,
                 record,
                 kek,
+                next,
                 failed_before: {
                     let failures = self.throttle.failures_before();
                     self.unseen_failures = self.unseen_failures.saturating_add(failures);
@@ -399,7 +494,8 @@ impl<H: Host> Vault<H> {
                 (Some(profile), ServerActions::NONE)
             }
             SlotRecord::Duress(duress) => {
-                let opened = self.run_duress(&checked.kek, duress.reserve.as_ref());
+                let keys = (&checked.kek, checked.next.as_ref());
+                let opened = self.run_duress(keys, duress.reserve.as_ref());
                 erase_failed = opened.is_err();
                 (
                     opened.ok().flatten(),
@@ -433,7 +529,18 @@ impl<H: Host> Vault<H> {
         let session = self.session(cont_seed.expose(), Lane::of_slot(slot))?;
         let mut keyring = self.arena.array::<KEYRING_BODY_LEN>()?;
         let volume = session.open_volume(mk.expose(), keyring.expose_mut())?;
-        finish_erasure(&session, volume, &mut keyring, slot)?;
+        if is_erasure_pending(&mut keyring)? {
+            // Чип — перший (інваріант 5): без старого ключа стара копія заголовка вже мертва.
+            let forgotten = self.forget_spare_key()?;
+            finish_erasure(&session, volume, &mut keyring, slot, forgotten)?;
+        } else if KeyringBody::parse(keyring.expose_mut())?
+            .get(KeyKind::SPARE_KEY, 0)
+            .is_some()
+            && self.forget_spare_key()?
+        {
+            KeyringBody::parse(keyring.expose_mut())?.remove(KeyKind::SPARE_KEY, 0);
+            session.set_keyring(volume, keyring.expose())?;
+        }
         let place = *read_prefix(&self.header()?)?.salt();
         let mut unlocked = self.open_profile(
             session,
@@ -627,9 +734,18 @@ impl<H: Host> Vault<H> {
         header: &[u8; HEADER_LEN],
         password: &Password,
     ) -> Result<SecretArray<32>, VaultError> {
+        Ok(self.keks(header, password)?.0)
+    }
+
+    /// KEK із ключем заліза, який діє, і, якщо сховище до заліза прив'язане, — із другим.
+    fn keks(
+        &self,
+        header: &[u8; HEADER_LEN],
+        password: &Password,
+    ) -> Result<(SecretArray<32>, Option<SecretArray<32>>), VaultError> {
         let prefix = read_prefix(header)?;
-        let hardware = self.host.hardware_key();
-        if hardware.kind() != prefix.pepper() {
+        let kind = prefix.pepper();
+        if kind != PepperKind::None && self.host.hardware_key().kind() != kind {
             // Сховище з іншого пристрою або залізо зникло.
             return Err(HardwareKeyError::Unavailable.into());
         }
@@ -640,17 +756,49 @@ impl<H: Host> Vault<H> {
             prefix.params(),
             hash.expose_mut(),
         )?;
-        let mut pepper = self.arena.array::<32>()?;
-        let pepper = match prefix.pepper() {
-            PepperKind::None => None,
-            _ => {
-                hardware.pepper(hash.expose(), pepper.expose_mut())?;
-                Some(pepper.expose())
-            }
-        };
         let mut kek = self.arena.array::<32>()?;
-        derive_kek(header, hash.expose(), pepper, kek.expose_mut())?;
-        Ok(kek)
+        if kind == PepperKind::None {
+            derive_kek(header, hash.expose(), None, kek.expose_mut())?;
+            return Ok((kek, None));
+        }
+        let mut input = self.arena.array::<32>()?;
+        pepper_input(hash.expose(), input.expose_mut())?;
+        let mut next = self.arena.array::<32>()?;
+        for (half, kek) in [
+            (prefix.half(), &mut kek),
+            (prefix.half().other(), &mut next),
+        ] {
+            let mut pepper = self.arena.array::<32>()?;
+            self.host.hardware_key().pepper(
+                prefix.salt(),
+                half,
+                input.expose(),
+                pepper.expose_mut(),
+            )?;
+            // Котрий із ключів, у KEK не входить: це каже префікс, а він — в AAD кожного слота.
+            derive_kek(
+                header,
+                hash.expose(),
+                Some(pepper.expose()),
+                kek.expose_mut(),
+            )?;
+        }
+        Ok((kek, Some(next)))
+    }
+
+    /// Забуває апаратний ключ, на який заголовок уже не спирається. `false` — чип відмовив: людині
+    /// про це не скажемо, бо напис видав би примус (інваріант 6), а повторимо за наступного входу.
+    fn forget_spare_key(&mut self) -> Result<bool, VaultError> {
+        let prefix = read_prefix(&self.header()?)?;
+        if prefix.pepper() == PepperKind::None {
+            return Ok(true);
+        }
+        let mut noise = self.arena.array::<SEED_LEN>()?;
+        self.rng.fill(noise.expose_mut())?;
+        let key = self.host.hardware_key();
+        let forgotten = key.forget(prefix.salt(), prefix.half().other(), noise.expose());
+        // Місця вже немає — немає й ключа.
+        Ok(matches!(forgotten, Ok(()) | Err(HardwareKeyError::Gone)))
     }
 
     fn session(&self, cont_seed: &[u8; 32], lane: Lane) -> Result<Session<H::Device>, VaultError> {

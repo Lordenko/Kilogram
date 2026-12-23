@@ -85,7 +85,7 @@ fn live_duress() {
         let (mut v, arena) = vault(base);
         let new = |n| NewPassword::new(&arena, &text(n), PepperKind::None).unwrap();
         let params = Argon2Params::new(MIN_M_KIB, 2, 1).unwrap();
-        let mut open = v.create(&new(0), params, 1, &mut |_| ()).unwrap();
+        let mut open = v.create(&new(0), params, 1, false, &mut |_| ()).unwrap();
         let current = Password::new(&arena, &text(0)).unwrap();
         v.create_reserve(&mut open, &current).unwrap();
         v.add_duress(&mut open, &current, &new(1), ServerActions::NONE)
@@ -137,7 +137,7 @@ fn run(base: &Path) {
     let begin = Instant::now();
     let params = Argon2Params::new(MIN_M_KIB, 2, 1).unwrap();
     let first = NewPassword::new(&arena, &text(0), PepperKind::None).unwrap();
-    v.create(&first, params, 1, &mut |_| ())
+    v.create(&first, params, 1, false, &mut |_| ())
         .unwrap()
         .lock()
         .unwrap();

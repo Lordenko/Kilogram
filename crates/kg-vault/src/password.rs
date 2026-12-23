@@ -27,6 +27,15 @@ pub const MIN_CHARS: usize = 8;
 /// (`SECURITY.md`, «Ліміт спроб»).
 pub const MIN_CHARS_WITHOUT_PEPPER: usize = 12;
 
+/// Найменша довжина нового пароля для сховища з перцем `pepper`.
+#[must_use]
+pub const fn min_chars(pepper: PepperKind) -> usize {
+    match pepper {
+        PepperKind::None => MIN_CHARS_WITHOUT_PEPPER,
+        _ => MIN_CHARS,
+    }
+}
+
 /// Розкладених символів. Байт UTF-8 дає їх щонайбільше півтора (U+0390), тож пароль у межах
 /// [`MAX_PASSWORD_LEN`] влазить завжди.
 const MAX_SCALARS: usize = 2 * MAX_PASSWORD_LEN;
@@ -87,10 +96,7 @@ impl NewPassword {
     /// Чи досить довгий для сховища з перцем `pepper`. Сховище питає ще раз: вид перцю, який
     /// назвав викликач, міг бути не його.
     pub(crate) const fn fits(&self, pepper: PepperKind) -> Result<(), PasswordError> {
-        let min = match pepper {
-            PepperKind::None => MIN_CHARS_WITHOUT_PEPPER,
-            _ => MIN_CHARS,
-        };
+        let min = min_chars(pepper);
         if self.chars < min {
             return Err(PasswordError::TooShort { min });
         }

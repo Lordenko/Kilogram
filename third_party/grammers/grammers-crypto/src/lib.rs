@@ -26,6 +26,7 @@ use std::fmt;
 pub use auth_key::{AuthKey, KeyBytes};
 pub use factorize::factorize;
 pub use obfuscated::ObfuscatedCipher;
+pub use sha::hmac_sha256;
 // Для макросів `sha1!` і `sha256!`: крейт, що їх викликає, не мусить мати цих залежностей.
 use zeroize::Zeroizing;
 #[doc(hidden)]
