@@ -234,14 +234,17 @@ fn playing(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut St
     let begin = play(session, id, at, 100);
     assert_eq!(silent(session, id), (0, "None".into()));
     assert!(begin.elapsed() < Duration::from_millis(2100));
-    // Зіпсоване — саме зіпсоване, а не «немає звуку».
+    // Зіпсоване — саме зіпсоване, а не «немає звуку», і «заграло» про нього не кажуть.
     let broken = world.base.join("broken.ogg");
     std::fs::write(&broken, [0x4f; 5000]).unwrap();
     let line = format!("2 audio/ogg 9 {}", broken.display());
     let (id, _) = world.letter(session, &line);
-    play(session, id, 0, 100);
-    let (_, trouble) = silent(session, id);
-    assert_eq!(trouble, "Some(File(Unreadable))");
+    session.say(&format!("voice {PERSON} {id} 0 100"));
+    let line = session.wait_for(&["playing ", "silent "], LIMIT);
+    assert_eq!(
+        line,
+        format!("silent {PERSON} {id} 0 Some(File(Unreadable))")
+    );
     quiet(core);
     let said = world.server.said();
     assert!(
