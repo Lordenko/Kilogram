@@ -10,6 +10,10 @@
 //! підряд — збрехати. Прапорець `joined` рядка каже: між ним і попереднім збереженим пропуску
 //! немає; у найстаршого — що старіших немає взагалі. Читання ніколи не переступає діру, а
 //! закриває її лише сторінка від сервера ([`Change::Page`]).
+//!
+//! **Група з темами — кілька розмов в одному чаті** ([`Room`]). Кожна має свої діри, межі
+//! прочитаного й лічильник: сторінка однієї теми нічого не каже про решту чату, тож поруч із
+//! `joined` рядок несе ще й `threaded` — те саме, але в межах своєї теми.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,17 +25,21 @@ use crate::media::MediaId;
 use crate::ring::Ring;
 
 mod files;
+mod folders;
 mod read;
 pub(crate) mod secret;
+mod topics;
 mod write;
 
 pub use files::Stored;
-pub use read::{Attached, ChatRow, Header, Quoted, Shown, Stretch, Unread};
+pub use folders::{Folder, FolderRow, Shelf, folder_flags};
+pub use read::{Attached, ChatRow, Header, Named, Quoted, Shown, Stretch, Unread};
 pub(crate) use secret::MIGRATION_5;
 pub use secret::{
     Hand, SecretChat, SecretMessage, SecretNews, SecretPacket, SecretState, Secrets, Timers,
     secret_id, secret_number,
 };
+pub use topics::{Topic, TopicRow, topic_flags};
 
 /// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять
 /// завантажувати історію знову. Меж на довжину тексту тут немає: провал перевірки на даних
@@ -144,6 +152,94 @@ CREATE TABLE tg_opened (
     PRIMARY KEY (space, id)
 ) STRICT, WITHOUT ROWID;";
 
+/// Міграція 6: теми, папки, чернетки, оформлення тексту, «переслано від» і вимкнені сповіщення.
+///
+/// `threaded` — як `joined`, але в межах теми. `marks` — оформлення, як його пише ядро. `origin` і
+/// `origin_name` — від кого переслано: ім'я буває й без номера, якщо людина його сховала. `source`
+/// у черзі — чат, із якого пересилаємо: самого повідомлення тут може вже й не бути. `muted` —
+/// до якого часу чат мовчить; `NULL` — як усі чати його виду (`tg_scope`). `tg_folder` з номером 0 —
+/// місце «усіх чатів» серед папок, від'ємний — папка лише цього пристрою. `guest` — чат відкрили з
+/// пошуку, а в списку його немає: зникає, щойно так само відкриють інший. `blank` — сервер сказав,
+/// що в ньому ще ні слова: інакше порожнє означає лише «ще не питали».
+///
+/// Збережене до неї цих подробиць не має, тож усе перепитується: список чатів — одразу, а історія —
+/// частинами, коли її відкриють (`joined = 0` — «тут може бути пропуск»). Секретних чатів сервер не
+/// знає, їхні рядки лишаються як є.
+pub(crate) const MIGRATION_6: &str = "\
+ALTER TABLE tg_dialog ADD COLUMN muted INTEGER;
+ALTER TABLE tg_dialog ADD COLUMN topics INTEGER NOT NULL DEFAULT 0 CHECK (topics IN (0, 1));
+ALTER TABLE tg_dialog ADD COLUMN pins INTEGER NOT NULL DEFAULT 0 CHECK (pins IN (0, 1));
+ALTER TABLE tg_dialog ADD COLUMN guest INTEGER NOT NULL DEFAULT 0 CHECK (guest IN (0, 1));
+ALTER TABLE tg_dialog ADD COLUMN blank INTEGER NOT NULL DEFAULT 0 CHECK (blank IN (0, 1));
+ALTER TABLE tg_message ADD COLUMN topic INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tg_message ADD COLUMN threaded INTEGER NOT NULL DEFAULT 0 CHECK (threaded IN (0, 1));
+ALTER TABLE tg_message ADD COLUMN marks BLOB NOT NULL DEFAULT x'';
+ALTER TABLE tg_message ADD COLUMN origin INTEGER;
+ALTER TABLE tg_message ADD COLUMN origin_name TEXT NOT NULL DEFAULT '';
+CREATE INDEX tg_message_topic ON tg_message (space, chat, topic, id) WHERE topic <> 0;
+CREATE INDEX tg_message_pinned ON tg_message (space, chat, id) WHERE flags & 2048 <> 0;
+ALTER TABLE tg_outbox ADD COLUMN topic INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tg_outbox ADD COLUMN marks BLOB NOT NULL DEFAULT x'';
+ALTER TABLE tg_outbox ADD COLUMN source INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tg_outbox ADD COLUMN source_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tg_outbox ADD COLUMN bare INTEGER NOT NULL DEFAULT 0 CHECK (bare BETWEEN 0 AND 2);
+CREATE TABLE tg_topic (
+    space INTEGER NOT NULL,
+    chat INTEGER NOT NULL,
+    id INTEGER NOT NULL CHECK (id > 0),
+    title TEXT NOT NULL,
+    color INTEGER NOT NULL,
+    icon INTEGER NOT NULL,
+    flags INTEGER NOT NULL,
+    top INTEGER NOT NULL,
+    counted INTEGER NOT NULL,
+    read_in INTEGER NOT NULL,
+    read_out INTEGER NOT NULL,
+    told INTEGER NOT NULL,
+    unread INTEGER NOT NULL CHECK (unread >= 0),
+    pinned INTEGER NOT NULL,
+    muted INTEGER,
+    date INTEGER NOT NULL,
+    PRIMARY KEY (space, chat, id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE tg_draft (
+    space INTEGER NOT NULL,
+    chat INTEGER NOT NULL,
+    topic INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    marks BLOB NOT NULL,
+    reply INTEGER NOT NULL,
+    date INTEGER NOT NULL,
+    told INTEGER NOT NULL CHECK (told IN (0, 1)),
+    PRIMARY KEY (space, chat, topic)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE tg_scope (
+    space INTEGER NOT NULL,
+    scope INTEGER NOT NULL CHECK (scope BETWEEN 0 AND 2),
+    muted INTEGER NOT NULL,
+    PRIMARY KEY (space, scope)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE tg_folder (
+    space INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    place INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    emoticon TEXT NOT NULL,
+    flags INTEGER NOT NULL,
+    layer INTEGER NOT NULL,
+    tl BLOB NOT NULL,
+    PRIMARY KEY (space, id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE tg_folder_chat (
+    space INTEGER NOT NULL,
+    folder INTEGER NOT NULL,
+    chat INTEGER NOT NULL,
+    how INTEGER NOT NULL CHECK (how >= -1),
+    PRIMARY KEY (space, folder, chat)
+) STRICT, WITHOUT ROWID;
+UPDATE tg_message SET joined = 0 WHERE cell IS NULL;
+UPDATE tg_sync SET listed = 0;";
+
 /// Канали й супергрупи мають номери, менші за цей; повідомлення решти чатів ділять одну
 /// нумерацію, і видалення називає лише номер.
 const CHANNELS_BELOW: i64 = -1_000_000_000_000;
@@ -163,6 +259,25 @@ pub mod peer_flags {
     pub const EDIT: u32 = 1 << 3;
     /// Не показувати: ми вийшли, або група стала супергрупою.
     pub const HIDDEN: u32 = 1 << 4;
+    /// Група з темами.
+    pub const FORUM: u32 = 1 << 5;
+    /// Закріплювати повідомлення.
+    pub const PIN: u32 = 1 << 6;
+    /// Створювати теми.
+    pub const TOPICS: u32 = 1 << 7;
+    /// Керувати чужими темами.
+    pub const ALL_TOPICS: u32 = 1 << 8;
+    /// Контакт. Цей і наступні чотири кажуть, у які папки чат потрапляє сам, і стоять на тих самих
+    /// місцях, що й у [`folder_flags`](super::folder_flags).
+    pub const CONTACT: u32 = 1 << 16;
+    /// Людина не з контактів.
+    pub const STRANGER: u32 = 1 << 17;
+    /// Група.
+    pub const GROUP: u32 = 1 << 18;
+    /// Канал.
+    pub const BROADCAST: u32 = 1 << 19;
+    /// Бот.
+    pub const BOT: u32 = 1 << 20;
 }
 
 /// Властивості повідомлення: [`Message::flags`].
@@ -173,7 +288,7 @@ pub mod message_flags {
     pub const FORWARDED: u32 = 1 << 1;
     /// Служебне.
     pub const SERVICE: u32 = 1 << 2;
-    /// Жирне, посилання під словом тощо: правка простим текстом стерла б оформлення.
+    /// Є оформлення, якого ми не розуміємо: правка стерла б його.
     pub const FORMATTED: u32 = 1 << 3;
     /// Одноразове: тексту з нього немає ніде, і в чужій цитаті теж (інваріант 15).
     pub const ONE_TIME: u32 = 1 << 4;
@@ -192,6 +307,8 @@ pub mod message_flags {
     /// Одноразове ще не відкрито, але тут його й не відкрити: своє або те, чого ця версія не
     /// показує. Немає жодної з трьох позначок — невідомо, і екран мовчить.
     pub const WHOLE: u32 = 1 << 10;
+    /// Закріплене. Число — ще й у частковому індексі `tg_message_pinned`.
+    pub const PINNED: u32 = 1 << 11;
     /// Усе, з чого видно вид вмісту. У рядку секретного чату прапорці — відкрита колонка, тож туди
     /// вони не пишуться: вид знає лише запечатане (інваріант 16, `AUDIT.md` S83).
     pub(super) const KIND: u32 = ONE_TIME | OPENABLE | SPENT | WHOLE;
@@ -238,6 +355,51 @@ pub struct Peer {
     pub tl: Vec<u8>,
 }
 
+/// Розмова: чат увесь або одна тема групи.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Room {
+    /// Чат.
+    pub chat: i64,
+    /// Тема; 0 — чат увесь.
+    pub topic: i32,
+}
+
+impl From<i64> for Room {
+    fn from(chat: i64) -> Self {
+        Self { chat, topic: 0 }
+    }
+}
+
+/// Тема, куди потрапляє сказане без теми. Її не видалити, лише сховати.
+pub const GENERAL: i32 = 1;
+
+impl Room {
+    /// Умова на рядок `tg_message` і `tg_outbox`. У тексті запиту — лише число.
+    fn only(self) -> String {
+        match self.topic {
+            0 => String::new(),
+            topic => format!(" AND topic = {topic}"),
+        }
+    }
+
+    /// Стовпець, який каже, що пропуску перед рядком немає.
+    const fn joined(self) -> &'static str {
+        if self.topic == 0 {
+            "joined"
+        } else {
+            "threaded"
+        }
+    }
+
+    /// Де лежать межі прочитаного й лічильник розмови.
+    fn bounds(self) -> (&'static str, String) {
+        match self.topic {
+            0 => ("tg_dialog", String::new()),
+            topic => ("tg_topic", format!(" AND id = {topic}")),
+        }
+    }
+}
+
 /// Чат у списку, як його бачить сервер.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dialog {
@@ -257,6 +419,23 @@ pub struct Dialog {
     pub pinned: bool,
     /// В архіві.
     pub archived: bool,
+    /// До якого часу мовчить; `None` — як решта чатів його виду.
+    pub muted: Option<i32>,
+}
+
+/// Набране й не надіслане.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Draft {
+    /// Де.
+    pub room: Room,
+    /// Текст; порожній — чернетки немає.
+    pub text: String,
+    /// Його оформлення.
+    pub marks: Vec<u8>,
+    /// На яке повідомлення відповідь; 0 — ні на яке.
+    pub reply: i32,
+    /// Коли набрано, Unix.
+    pub date: i32,
 }
 
 /// Повідомлення.
@@ -266,6 +445,8 @@ pub struct Message {
     pub chat: i64,
     /// Номер.
     pub id: i32,
+    /// Тема; 0 — не сказано: у групі з темами це «General».
+    pub topic: i32,
     /// Час, Unix.
     pub date: i32,
     /// Хто написав; 0 — невідомо чи сам чат.
@@ -276,8 +457,12 @@ pub struct Message {
     pub content: u8,
     /// Текст чи підпис.
     pub text: String,
+    /// Оформлення тексту.
+    pub marks: Vec<u8>,
     /// Подробиця вмісту.
     pub detail: String,
+    /// Від кого переслано.
+    pub origin: Option<Origin>,
     /// На яке повідомлення відповідь; 0 — з іншого чату.
     pub reply: Option<i32>,
     /// Цитата з нього, яку вибрав автор.
@@ -292,6 +477,15 @@ pub struct Message {
     pub file: Option<File>,
     /// Сирий об'єкт.
     pub tl: Vec<u8>,
+}
+
+/// Від кого переслано.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// Людина, група чи канал; 0 — номера сервер не сказав.
+    pub peer: i64,
+    /// Ім'я, якщо номера немає.
+    pub name: String,
 }
 
 /// Фото чи документ на сервері.
@@ -312,12 +506,31 @@ pub struct Outgoing {
     pub random: i64,
     /// Чат.
     pub chat: i64,
+    /// Тема; 0 — не група з темами.
+    pub topic: i32,
     /// Текст.
     pub text: String,
+    /// Його оформлення.
+    pub marks: Vec<u8>,
     /// На яке повідомлення відповідь; 0 — ні на яке.
     pub reply: i32,
     /// Що надсилається разом із текстом.
     pub load: Option<Load>,
+    /// Це пересилання, і що саме.
+    pub forward: Option<Forward>,
+}
+
+/// Повідомлення, яке пересилається. Текст і вид вмісту в черзі — лише щоб показати, що чекає.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Forward {
+    /// Чат, із якого.
+    pub chat: i64,
+    /// Номер у ньому.
+    pub id: i32,
+    /// Вид вмісту.
+    pub content: u8,
+    /// 0 — як є, 1 — без автора, 2 — ще й без підпису.
+    pub bare: u8,
 }
 
 /// Файл, що чекає на надсилання.
@@ -428,10 +641,10 @@ pub enum Change {
         /// Чати.
         order: Vec<i64>,
     },
-    /// Усе, що є на сервері з `lo` включно до `next` не включно.
+    /// Усе, що є на сервері в цій розмові з `lo` включно до `next` не включно.
     Page {
-        /// Чат.
-        chat: i64,
+        /// Розмова.
+        room: Room,
         /// Найменший номер; 0 — від початку чату.
         lo: i32,
         /// Перший номер за сторінкою. «До кінця чату» тут немає: поки сервер відповідав, могло
@@ -456,6 +669,108 @@ pub enum Change {
     },
     /// Новина секретних чатів: [`Chats::apply_with`].
     Secret(SecretNews),
+    /// Людина змінила ім'я.
+    Renamed {
+        /// Хто.
+        id: i64,
+        /// Нове ім'я.
+        title: String,
+    },
+    /// Тема, як її щойно назвав сервер.
+    Topic(Topic),
+    /// Список тем завантажено: ось він увесь.
+    Topics {
+        /// Група.
+        chat: i64,
+        /// Номери тем.
+        all: Vec<i32>,
+    },
+    /// Теми більше немає.
+    TopicGone(Room),
+    /// Тему змінено, а як саме — знає лише сервер.
+    TopicStale(Room),
+    /// Тему закріплено чи відкріплено.
+    TopicPinned {
+        /// Тема.
+        room: Room,
+        /// Чи закріплено.
+        on: bool,
+    },
+    /// Усі закріплені теми, від верхньої.
+    TopicPins {
+        /// Група.
+        chat: i64,
+        /// Теми.
+        order: Vec<i32>,
+    },
+    /// На іншому пристрої прочитали тему до `upto`: скільки лишилось, сервер не каже.
+    TopicRead {
+        /// Тема.
+        room: Room,
+        /// До якого.
+        upto: i32,
+    },
+    /// Сервер прийняв наше «прочитано» в темі.
+    TopicReadTold {
+        /// Тема.
+        room: Room,
+        /// До якого.
+        upto: i32,
+    },
+    /// Наше в темі прочитали до `upto`.
+    TopicReadOut {
+        /// Тема.
+        room: Room,
+        /// До якого.
+        upto: i32,
+    },
+    /// Чернетка від сервера; порожня — її там немає.
+    Draft(Draft),
+    /// Сервер прийняв нашу чернетку, набрану о `date`.
+    DraftTold {
+        /// Де.
+        room: Room,
+        /// Коли набрано.
+        date: i32,
+    },
+    /// Повідомлення закріплено чи відкріплено.
+    PinnedMessages {
+        /// Чат.
+        chat: i64,
+        /// Номери.
+        ids: Vec<i32>,
+        /// Чи закріплено.
+        on: bool,
+    },
+    /// Усі закріплені повідомлення чату.
+    AllPinned {
+        /// Чат.
+        chat: i64,
+        /// Вони самі.
+        messages: Vec<Message>,
+    },
+    /// Сповіщення розмови вимкнено чи ввімкнено.
+    Muted {
+        /// Де.
+        room: Room,
+        /// До якого часу мовчить; `None` — як решта її виду.
+        until: Option<i32>,
+    },
+    /// Так само — для всіх чатів одного виду: 0 — люди, 1 — групи, 2 — канали.
+    ScopeMuted {
+        /// Вид.
+        scope: u8,
+        /// До якого часу мовчать.
+        until: i32,
+    },
+    /// Усі папки з сервера, за порядком.
+    Folders(Vec<Folder>),
+    /// Папку створено чи змінено.
+    Folder(Folder),
+    /// Папки більше немає.
+    FolderGone(i32),
+    /// Порядок папок.
+    FolderOrder(Vec<i32>),
 }
 
 /// Що змінилось: за цим ядро оновлює показане.
@@ -471,10 +786,20 @@ pub struct Touched {
     pub gone: BTreeSet<(i64, i64)>,
     /// Чати, про які треба перепитати сервер.
     pub unsure: BTreeSet<i64>,
-    /// Чати, для яких прийшла сторінка.
-    pub pages: BTreeSet<i64>,
     /// Чати, чию історію забуто; `None` — усі, крім каналів.
     pub forgotten: BTreeSet<Option<i64>>,
+    /// Групи, у яких змінився список тем.
+    pub topics: BTreeSet<i64>,
+    /// Теми, про які треба перепитати сервер.
+    pub unsure_topics: BTreeSet<Room>,
+    /// Чати, у яких змінились закріплені повідомлення.
+    pub pins: BTreeSet<i64>,
+    /// Чати, чиї закріплені треба спитати: котресь із них тут немає.
+    pub unsure_pins: BTreeSet<i64>,
+    /// Розмови, чию чернетку змінив сервер.
+    pub drafts: BTreeSet<Room>,
+    /// Чи змінились самі папки.
+    pub folders: bool,
 }
 
 /// З чого мережі починати.
@@ -494,6 +819,10 @@ pub struct Snapshot {
     pub reads: Vec<(i64, i32)>,
     /// Відкриті одноразові, про які сервер ще не знає.
     pub opened: Vec<i32>,
+    /// Те саме, що `reads`, але по темах.
+    pub topic_reads: Vec<(Room, i32)>,
+    /// Чернетки, про які сервер ще не знає; порожня — її стерто.
+    pub drafts: Vec<Draft>,
 }
 
 /// Чати одного акаунта у відкритій базі.
@@ -509,7 +838,7 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 14] = [
+const TABLES: [&str; 19] = [
     "tg_inbox",
     "tg_packet",
     "tg_early",
@@ -524,6 +853,11 @@ const TABLES: [&str; 14] = [
     "tg_dialog",
     "tg_message",
     "tg_outbox",
+    "tg_topic",
+    "tg_draft",
+    "tg_scope",
+    "tg_folder_chat",
+    "tg_folder",
 ];
 
 impl Database {
