@@ -11,6 +11,7 @@
     python3 scripts/live-app.py target/live-app --chats    # чати з підставним сервером Telegram
     python3 scripts/live-app.py target/live-app --chats --chip  # те саме зі справжнім TPM
     python3 scripts/live-app.py target/live-app --calls    # дзвінок зі справжнім рушієм з обох боків
+    python3 scripts/live-app.py target/live-app --media    # стікери, альбом, голосові; потрібні ffmpeg і PipeWire
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
 для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
@@ -25,6 +26,7 @@
 """
 import argparse
 import concurrent.futures
+import gzip
 import json
 import os
 import pathlib
@@ -420,8 +422,9 @@ def calls(app, desktop, server):
     server.expect("peer Ringing")
     pause(1)
     app.shot("k1-incoming")
-    # Фокус лишився в полі; воно останнє на екрані, тож далі — рядок дзвінка: він сам і «Відповісти».
-    app.focus("tab", "tab")
+    # Фокус лишився в полі; далі — мікрофон, останній на екрані, а тоді рядок дзвінка: він сам і
+    # «Відповісти».
+    app.focus("tab", "tab", "tab")
     app.keys("enter")
     server.expect("peer Talking")
     pause(1.5)
@@ -566,6 +569,194 @@ def pictures(app, server, report):
     report("файли сховища після одноразового", kept.stdout.split())
 
 
+class Sound:
+    """Приватний PipeWire з однією віртуальною картою: мікрофона й динаміків людини тут немає."""
+
+    CONFIG = """
+context.properties = { core.daemon = true core.name = pipewire-0 support.dbus = false log.level = 0 }
+context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }
+context.modules = [
+  { name = libpipewire-module-protocol-native }
+  { name = libpipewire-module-access }
+  { name = libpipewire-module-spa-node-factory }
+  { name = libpipewire-module-client-node }
+  { name = libpipewire-module-adapter }
+  { name = libpipewire-module-link-factory }
+  { name = libpipewire-module-metadata }
+]
+context.objects = [
+  { factory = spa-node-factory args = {
+      factory.name = support.node.driver node.name = clock priority.driver = 20000 } }
+  { factory = adapter args = {
+      factory.name = support.null-audio-sink node.name = card media.class = Audio/Duplex
+      audio.position = [ MONO ] object.linger = true } }
+]
+"""
+
+    def __init__(self, run):
+        self.env = os.environ | {
+            "XDG_RUNTIME_DIR": str(run), "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+            "XDG_STATE_HOME": str(run / "state"), "XDG_CONFIG_HOME": str(run / "config")}
+        (run / "server.conf").write_text(self.CONFIG)
+        self.programs = [self.start("pipewire", "-c", run / "server.conf")]
+        wait("сокет PipeWire", (run / "pipewire-0").exists)
+        # Лише правила з'єднання: профіль `main` узявся б і за пристрої людини.
+        self.programs.append(self.start("wireplumber", "-p", "policy"))
+        wait("звукова карта", lambda: "card:" in self.links("-o"))
+
+    def start(self, *command):
+        return subprocess.Popen(command, env=self.env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def links(self, what):
+        return subprocess.run(["timeout", "2", "pw-link", what], env=self.env, capture_output=True, text=True).stdout
+
+    def busy(self, port):
+        """Чи з'єднаний хтось із цим боком карти."""
+        lines = iter(self.links("-l").splitlines())
+        return port in lines and next(lines, "").startswith(" ")
+
+    def plays(self):
+        return self.busy("card:playback_MONO")
+
+    def listens(self):
+        return self.busy("card:capture_MONO")
+
+    def stop(self):
+        for program in reversed(self.programs):
+            program.kill()
+            program.wait()
+
+
+def made(path, line):
+    """Файл від FFmpeg: вміст — намальований чи зіграний ним самим."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *line.split(), path], check=True, stdin=subprocess.DEVNULL)
+    return path
+
+
+def vector(path):
+    """Векторний стікер: зелений квадрат, що їздить туди й сюди."""
+    def still(value):
+        return {"a": 0, "k": value}
+
+    way = {"a": 1, "k": [{"t": t, "s": [x, 256], "i": {"x": 1, "y": 1}, "o": {"x": 0, "y": 0}}
+                         for t, x in ((0, 100), (30, 412), (60, 100))]}
+    shapes = [{"ty": "gr", "it": [
+        {"ty": "rc", "p": still([0, 0]), "s": still([160, 160]), "r": still(20)},
+        {"ty": "fl", "c": still([0.1, 0.8, 0.3, 1]), "o": still(100), "r": 1},
+        {"ty": "tr", "p": still([0, 0]), "a": still([0, 0]), "s": still([100, 100]), "r": still(0), "o": still(100)},
+    ]}]
+    layer = {"ty": 4, "ind": 1, "ip": 0, "op": 60, "st": 0, "sr": 1, "shapes": shapes, "ks": {
+        "p": way, "a": still([0, 0]), "s": still([100, 100]), "r": still(0), "o": still(100)}}
+    path.write_bytes(gzip.compress(json.dumps({
+        "tgs": 1, "v": "5.5.2", "fr": 60, "ip": 0, "op": 60, "w": 512, "h": 512, "layers": [layer]}).encode()))
+    return path
+
+
+def helpers(app):
+    """Декодери й програма звуку, які зараз запустило ядро."""
+    found = []
+    for stat in pathlib.Path("/proc").glob("[0-9]*/stat"):
+        try:
+            name, rest = stat.read_text().split("(", 1)[1].rsplit(")", 1)
+        except OSError:
+            continue
+        if name in ("ffmpeg", "pw-cat") and int(rest.split()[1]) == app.core.pid:
+            found.append(name)
+    return found
+
+
+def moving(app, name):
+    """Два знімки поспіль різні: на екрані щось рухається."""
+    app.shot(f"{name}-1")
+    time.sleep(0.25)
+    app.shot(f"{name}-2")
+    one, two = (app.shots / f"{name}-{n}.png" for n in (1, 2))
+    # Скільки пікселів різниться, каже `stderr`; код 1 — що такі є.
+    said = subprocess.run(["magick", "compare", "-metric", "AE", one, two, "null:"], capture_output=True, text=True)
+    return float(said.stderr.split()[0]) > 100
+
+
+def media(app, server, sound, report):
+    """Стікери рухаються, альбом — одне повідомлення, голосове грає й записується."""
+    def last():
+        time.sleep(1)
+        app.focus(*["down"] * 6)
+
+    enter(app, server)
+    # Анімованих стікерів ще немає, тож однакові знімки тут — доказ, що рух нижче — їхній. Курсор
+    # у полі блимає, тому фокус — в історії.
+    app.focus("tab", "tab", mods="SHIFT")
+    pause(1)
+    assert not moving(app, "m0-still"), "на порожньому екрані щось рухається"
+    server.say(f"special 5 2 image/webp 512x512 {ROOT / 'fuzz/seeds/stickers/alpha.webp'}")
+    last()
+    assert not moving(app, "m1-still-sticker"), "нерухомий стікер рухається"
+    server.say(f"special 5 2 application/x-tgsticker 512x512 {vector(app.shots / 'vector.tgs')}")
+    last()
+    pause(1)
+    assert moving(app, "m2-vector"), "векторний стікер стоїть"
+    clip = made(app.shots / "clip.webm", "-f lavfi -i testsrc2=s=512x288:r=30:d=2 -c:v libvpx-vp9 -f webm")
+    server.say(f"special 5 2 video/webm 512x288 {clip}")
+    last()
+    pause(1.5)
+    assert moving(app, "m3-clip"), "відеостікер стоїть"
+    print("стікери: рухаються")
+    # Те, що пішло з екрана, не малюється; найновіше — вище за вікно.
+    photo = app.shots / "album.jpg"
+    picture(photo, "orange", NOTE)
+    server.say(f"album 5 5 2 640x400 {photo}")
+    last()
+    pause(1.5)
+    app.shot("m4-album")
+
+    voice = made(app.shots / "voice.ogg", "-f lavfi -i sine=frequency=440:duration=30 -c:a libopus -ac 1")
+    server.say(f"special 5 2 audio/ogg 30 {voice}")
+    last()
+    # Меню чужого голосового: зберегти, відповісти, прослухати.
+    app.keys("menu")
+    time.sleep(0.4)
+    app.shot("m5-menu")
+    app.focus("down", "down")
+    app.keys("enter")
+    wait("звук голосового", sound.plays)
+    server.expect("heard 5 ")
+    pause(1)
+    app.shot("m6-plays")
+
+    # Далі — поле, а за ним мікрофон.
+    app.focus("tab", "tab", "tab")
+    app.keys("enter")
+    wait("мікрофон", sound.listens)
+    assert not sound.plays(), "запис іде, а голосове грає"
+    time.sleep(2)
+    app.shot("m7-record")
+    assert "pw-cat" in helpers(app), "пошук не бачить програм звуку"
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    assert not helpers(app) and not sound.listens(), "мікрофон слухає після блокування"
+    print("голосове: грає; запис блокування обриває")
+    report("ядро після блокування посеред запису", app.leaks())
+    app.unlock()
+    app.focus("down")
+    app.keys("enter")
+    pause(2)
+    app.shot("m8-again")
+    server.said("")
+    app.focus("tab")
+    app.keys("enter")
+    wait("мікрофон", sound.listens)
+    time.sleep(1.5)
+    # З мікрофона назад: поле, вкладення, а над ними — «надіслати» запису.
+    app.focus("tab", "tab", "tab", mods="SHIFT")
+    app.keys("enter")
+    server.expect("media voice ")
+    wait("тиша", lambda: not sound.listens())
+    pause(1.5)
+    app.shot("m9-sent")
+    print("голосове: записано й надіслано")
+
+
 def background(app, ui, report):
     """З акаунтом закрите вікно лишає заблоковане ядро у фоні, а другий запуск повертає екран."""
     wait("смерть UI закритого вікна", lambda: not pathlib.Path(f"/proc/{ui}").exists(), 5)
@@ -686,6 +877,7 @@ def main():
     parser.add_argument("--chats", action="store_true", help="чати з підставним сервером; збірка розробника")
     parser.add_argument("--chip", action="store_true", help="зі справжнім TPM; збірка розробника")
     parser.add_argument("--calls", action="store_true", help="дзвінок із рушієм target/calls; збірка розробника")
+    parser.add_argument("--media", action="store_true", help="стікери, альбом і голосові; збірка розробника")
     options = parser.parse_args()
     release, shots = options.release, options.shots.resolve()
     shots.mkdir(parents=True, exist_ok=True)
@@ -704,18 +896,24 @@ def main():
             leaked.append(place)
 
     begin = time.time()
-    server = Server(shots / "server.txt", options.calls) if options.chats or options.calls else None
-    desktop, app, room, more = Desktop(shots), None, None, {}
+    server = None
+    if options.chats or options.calls or options.media:
+        server = Server(shots / "server.txt", options.calls)
+    desktop, app, room, run, sound, more = Desktop(shots), None, None, None, None, {}
     if server:
         more["KG_DEV_SERVER"] = server.port
     if options.chip:
         more["KG_DEV_CHIP"] = "1"
     if options.calls:
+        more["KG_DEV_CALL"] = str(ROOT / "target/calls/kilogram-call")
+    if options.calls or options.media:
         # Власний каталог сеансу: у ньому є вікно, але немає PipeWire людини.
         run = pathlib.Path(tempfile.mkdtemp(prefix="kg-live-", dir=os.environ["XDG_RUNTIME_DIR"]))
         (run / desktop.display).symlink_to(run.parent / desktop.display)
-        more |= {"XDG_RUNTIME_DIR": str(run), "KG_DEV_CALL": str(ROOT / "target/calls/kilogram-call")}
+        more["XDG_RUNTIME_DIR"] = str(run)
     try:
+        if options.media:
+            sound = Sound(run)
         app = App(shots, desktop, release, **more)
         assert app.leaks(os.getpid()), "пошук не бачить міток навіть у власній пам'яті"
         app.next_window()
@@ -737,6 +935,8 @@ def main():
             print("чип: місце зайнято")
         if options.calls:
             calls(app, desktop, server)
+        elif options.media:
+            media(app, server, sound, report)
         elif server:
             chats(app, desktop, server, report)
         else:
@@ -788,7 +988,9 @@ def main():
             desktop.stop()
             if room:
                 room.free()
-            if options.calls:
+            if sound:
+                sound.stop()
+            if run:
                 shutil.rmtree(run, ignore_errors=True)
             shutil.rmtree(shots / "data", ignore_errors=True)
             shutil.rmtree(shots / "app", ignore_errors=True)
