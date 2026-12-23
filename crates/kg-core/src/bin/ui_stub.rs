@@ -33,6 +33,14 @@ fn send(core: &ToTheCore, message: &ToCore<'_>) -> io::Result<()> {
     core.write_all(&frame)
 }
 
+/// Рядок тому, хто керує, — одним записом: кадри, звук і новини йдуть із різних потоків, і рядки,
+/// записані по словах, перемішалися б.
+macro_rules! say {
+    ($told:expr, $($what:tt)*) => {
+        $told.write_all(format!("{}\n", format_args!($($what)*)).as_bytes())
+    };
+}
+
 fn main() -> ExitCode {
     let Ok(core) = enter_child() else {
         return ExitCode::from(2);
@@ -252,7 +260,7 @@ fn tell_play(told: &mut UnixStream, news: PlayNews, frames: Option<OwnedFd>) -> 
                 let whole = read.is_ok_and(|read| read % frame == 0);
                 let count = pixels.len() / frame;
                 let corner = pixels.get(..4).unwrap_or_default();
-                let _ = writeln!(
+                let _ = say!(
                     told,
                     "clip {chat} {id} {width}x{height} {count} {whole} {corner:?}"
                 );
@@ -268,7 +276,7 @@ fn tell_play(told: &mut UnixStream, news: PlayNews, frames: Option<OwnedFd>) -> 
             again: _,
         } => {
             let frames = frames.ok_or(io::ErrorKind::InvalidData)?;
-            writeln!(told, "film {take} {width}x{height} {length} {loud}")?;
+            say!(told, "film {take} {width}x{height} {length} {loud}")?;
             let mut told = told.try_clone()?;
             std::thread::spawn(move || {
                 let mut frames = File::from(frames);
@@ -277,31 +285,31 @@ fn tell_play(told: &mut UnixStream, news: PlayNews, frames: Option<OwnedFd>) -> 
                 while frames.read_exact(&mut frame).is_ok() {
                     count = count.saturating_add(1);
                     if count.is_multiple_of(100) {
-                        let _ = writeln!(told, "frames {take} {count}");
+                        let _ = say!(told, "frames {take} {count}");
                     }
                 }
-                let _ = writeln!(told, "last-frame {take} {count}");
+                let _ = say!(told, "last-frame {take} {count}");
             });
             Ok(())
         }
-        PlayNews::FilmMute { take } => writeln!(told, "film-mute {take}"),
-        PlayNews::FilmOver { take, trouble } => writeln!(told, "film-over {take} {trouble:?}"),
-        PlayNews::NoClip { chat, id, why } => writeln!(told, "no-clip {chat} {id} {why:?}"),
+        PlayNews::FilmMute { take } => say!(told, "film-mute {take}"),
+        PlayNews::FilmOver { take, trouble } => say!(told, "film-over {take} {trouble:?}"),
+        PlayNews::NoClip { chat, id, why } => say!(told, "no-clip {chat} {id} {why:?}"),
         PlayNews::Playing {
             chat,
             id,
             at,
             speed,
-        } => writeln!(told, "playing {chat} {id} {at} {speed:?}"),
+        } => say!(told, "playing {chat} {id} {at} {speed:?}"),
         PlayNews::Silent {
             chat,
             id,
             at,
             trouble,
-        } => writeln!(told, "silent {chat} {id} {at} {trouble:?}"),
-        PlayNews::Recording { at, level } => writeln!(told, "recording {at} {level}"),
-        PlayNews::Recorded { at } => writeln!(told, "recorded {at}"),
-        PlayNews::NotRecording(why) => writeln!(told, "not-recording {why:?}"),
+        } => say!(told, "silent {chat} {id} {at} {trouble:?}"),
+        PlayNews::Recording { at, level } => say!(told, "recording {at} {level}"),
+        PlayNews::Recorded { at } => say!(told, "recorded {at}"),
+        PlayNews::NotRecording(why) => say!(told, "not-recording {why:?}"),
     }
 }
 
@@ -327,10 +335,10 @@ fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io
             let sum = picture.iter().fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| {
                 (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
             });
-            writeln!(told, "picture {of:?} {chat} {id} {total} {sum:016x}")
+            say!(told, "picture {of:?} {chat} {id} {total} {sum:016x}")
         }
         FileNews::NoPicture { of, chat, id, why } => {
-            writeln!(told, "no-picture {of:?} {chat} {id} {why:?}")
+            say!(told, "no-picture {of:?} {chat} {id} {why:?}")
         }
         FileNews::Once {
             chat,
@@ -338,23 +346,23 @@ fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io
             seconds,
             kind,
             length,
-        } => writeln!(told, "once {chat} {id} {seconds} {kind:?} {length}"),
+        } => say!(told, "once {chat} {id} {seconds} {kind:?} {length}"),
         FileNews::Moving {
             chat,
             id,
             done,
             total,
-        } => writeln!(told, "moving {chat} {id} {done} {total}"),
-        FileNews::Moved { chat, id, trouble } => writeln!(told, "moved {chat} {id} {trouble:?}"),
+        } => say!(told, "moving {chat} {id} {done} {total}"),
+        FileNews::Moved { chat, id, trouble } => say!(told, "moved {chat} {id} {trouble:?}"),
         FileNews::Picked {
             place,
             count,
             name,
             size,
             picture,
-        } => writeln!(told, "picked {place}/{count} {size} {picture} {name}"),
-        FileNews::Cache { used, limit } => writeln!(told, "cache {used} {limit:?}"),
-        FileNews::NotPicked(why) => writeln!(told, "not-picked {why:?}"),
+        } => say!(told, "picked {place}/{count} {size} {picture} {name}"),
+        FileNews::Cache { used, limit } => say!(told, "cache {used} {limit:?}"),
+        FileNews::NotPicked(why) => say!(told, "not-picked {why:?}"),
     }
 }
 
@@ -366,13 +374,13 @@ fn tell_call(told: &mut UnixStream, news: CallNews) -> io::Result<()> {
             let theirs = (call.their_microphone, call.their_camera);
             let emoji = call.emoji.concat();
             let name = call.name;
-            writeln!(
+            say!(
                 told,
                 "call {chat} {stage:?} {gear:?} {theirs:?} {direct} [{emoji}] {name}"
             )
         }
-        CallNews::Covered(covered) => writeln!(told, "covered {covered:?}"),
-        CallNews::Settings { direct } => writeln!(told, "direct {direct}"),
+        CallNews::Covered(covered) => say!(told, "covered {covered:?}"),
+        CallNews::Settings { direct } => say!(told, "direct {direct}"),
         // Їх забирає `watch`.
         CallNews::Pictures => Ok(()),
     }
@@ -393,7 +401,7 @@ fn watch(mut told: UnixStream, name: &'static str, ring: Result<RingReader, Ring
             if let Some((picture, [luma, ..])) = Picture::read(&cell) {
                 let middle = luma.get(luma.len() / 2).copied().unwrap_or(0);
                 let (width, height) = (picture.width, picture.height);
-                let _ = writeln!(told, "frame {name} {width}x{height} {middle}");
+                let _ = say!(told, "frame {name} {width}x{height} {middle}");
             }
             return;
         }
@@ -476,9 +484,9 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
     for m in messages {
         let text = m.text.replace('\n', " ");
         let (id, was, delivery) = (m.id, m.was, m.delivery);
-        writeln!(told, "message {id} {was} {delivery:?} {} {text}", m.edited)?;
+        say!(told, "message {id} {was} {delivery:?} {} {text}", m.edited)?;
         if m.album != 0 {
-            writeln!(told, "album {id} {}", m.album)?;
+            say!(told, "album {id} {}", m.album)?;
         }
         if let Some(media) = m
             .media
@@ -486,14 +494,14 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
             .filter(|media| media.kind != MediaKind::File)
         {
             let (kind, seconds, wave) = (media.kind, media.seconds, media.wave.len());
-            writeln!(
+            say!(
                 told,
                 "media {id} {kind:?} {seconds} {wave} {}",
                 media.unheard
             )?;
         }
         if m.once != Once::No {
-            writeln!(told, "stage {id} {:?} {}", m.once, m.detail)?;
+            say!(told, "stage {id} {:?} {}", m.once, m.detail)?;
         }
     }
     Ok(())
@@ -531,10 +539,10 @@ fn guard<'a>(command: &str, rest: &'a str) -> GuardAsk<'a> {
 
 fn tell_guard(told: &mut UnixStream, news: GuardNews) -> io::Result<()> {
     match news {
-        GuardNews::Done { what, old_left } => writeln!(told, "done {what:?} {old_left}"),
-        GuardNews::Refused { why, wait_ms } => writeln!(told, "guard-refused {why:?} {wait_ms}"),
+        GuardNews::Done { what, old_left } => say!(told, "done {what:?} {old_left}"),
+        GuardNews::Refused { why, wait_ms } => say!(told, "guard-refused {why:?} {wait_ms}"),
         GuardNews::Reserve(name) => {
-            writeln!(told, "reserve {}", name.as_deref().unwrap_or("-"))
+            say!(told, "reserve {}", name.as_deref().unwrap_or("-"))
         }
         // Одним рядком: `номер непрочитане тривога ім'я` через кому.
         GuardNews::Accounts(all) => {
@@ -542,21 +550,21 @@ fn tell_guard(told: &mut UnixStream, news: GuardNews) -> io::Result<()> {
             let rows = rows.map(|r| format!("{} {} {} {}", r.slot, r.unread, r.alert, r.name));
             let rows = rows.collect::<Vec<_>>().join(", ");
             let (shown, entering, full) = (all.shown, all.entering, all.full);
-            writeln!(told, "accounts {shown} {entering:?} {full}: {rows}")
+            say!(told, "accounts {shown} {entering:?} {full}: {rows}")
         }
-        GuardNews::Switched => writeln!(told, "switched"),
-        GuardNews::Notice { what, name } => writeln!(told, "notice {what:?} {name}"),
-        GuardNews::ErasesAfter(times) => writeln!(told, "erases-after {times}"),
+        GuardNews::Switched => say!(told, "switched"),
+        GuardNews::Notice { what, name } => say!(told, "notice {what:?} {name}"),
+        GuardNews::ErasesAfter(times) => say!(told, "erases-after {times}"),
         GuardNews::Devices(devices) => {
             for d in &devices {
                 let (id, current, new, name) = (d.id, d.current, d.unconfirmed, &d.name);
-                writeln!(told, "device {id} {current} {new} {name}")?;
+                say!(told, "device {id} {current} {new} {name}")?;
             }
-            writeln!(told, "devices {}", devices.len())
+            say!(told, "devices {}", devices.len())
         }
-        GuardNews::DeviceRefused { why, wait } => writeln!(told, "device-refused {why:?} {wait}"),
+        GuardNews::DeviceRefused { why, wait } => say!(told, "device-refused {why:?} {wait}"),
         GuardNews::TwoFactor { missing, remind } => {
-            writeln!(told, "two-factor {missing} {remind}")
+            say!(told, "two-factor {missing} {remind}")
         }
     }
 }
@@ -573,7 +581,7 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 sizes,
                 ..
             } => {
-                writeln!(told, "setup {suggested} {sizes:?}")?;
+                say!(told, "setup {suggested} {sizes:?}")?;
                 left(told, header_left)?;
             }
             ToUi::Locked {
@@ -581,53 +589,53 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 dead,
                 not_erased,
             } => {
-                writeln!(told, "locked {wait_ms}{}", if dead { " dead" } else { "" })?;
+                say!(told, "locked {wait_ms}{}", if dead { " dead" } else { "" })?;
                 left(told, not_erased)?;
             }
-            ToUi::Link(link) => writeln!(told, "link {link:?}")?,
+            ToUi::Link(link) => say!(told, "link {link:?}")?,
             ToUi::Login(step) => match step {
-                LoginStep::Phone => writeln!(told, "login phone")?,
+                LoginStep::Phone => say!(told, "login phone")?,
                 LoginStep::Qr { side, modules } => {
                     let hex: String = modules.iter().map(|b| format!("{b:02x}")).collect();
-                    writeln!(told, "login qr {side} {hex}")?;
+                    say!(told, "login qr {side} {hex}")?;
                 }
                 LoginStep::Code { via, digits, .. } => {
-                    writeln!(told, "login code {via:?} {digits}")?;
+                    say!(told, "login code {via:?} {digits}")?;
                 }
-                LoginStep::Password { .. } => writeln!(told, "login password")?,
+                LoginStep::Password { .. } => say!(told, "login password")?,
             },
-            ToUi::LoginRefused { why, wait } => writeln!(told, "login-refused {why:?} {wait}")?,
-            ToUi::Account(name) => writeln!(told, "account {name}")?,
+            ToUi::LoginRefused { why, wait } => say!(told, "login-refused {why:?} {wait}")?,
+            ToUi::Account(name) => say!(told, "account {name}")?,
             ToUi::Chats(list) => {
                 for row in &list.rows {
                     let (chat, unread, title) = (row.chat, row.unread, &row.title);
-                    writeln!(told, "row {chat} {unread} {title} | {}", row.text)?;
+                    say!(told, "row {chat} {unread} {title} | {}", row.text)?;
                 }
                 let (total, loading) = (list.total, list.loading);
-                writeln!(told, "chats {total} {} {loading}", list.rows.len())?;
+                say!(told, "chats {total} {} {loading}", list.rows.len())?;
             }
             ToUi::Chat(info) => {
                 let (chat, writes, unread) = (info.chat, info.can_write, info.unread);
-                writeln!(told, "chat {chat} {writes} {unread} {}", info.title)?;
+                say!(told, "chat {chat} {writes} {unread} {}", info.title)?;
                 if let Some(secret) = info.secret {
-                    writeln!(told, "secret {chat} {:?}", secret.stage)?;
+                    say!(told, "secret {chat} {:?}", secret.stage)?;
                 }
             }
             ToUi::History(history) => {
                 tell_messages(&mut *told, &history.messages)?;
                 let (part, start, end) = (history.part, history.start, history.end);
                 let count = history.messages.len();
-                writeln!(told, "history {part:?} {start} {end} {count}")?;
+                say!(told, "history {part:?} {start} {end} {count}")?;
             }
             ToUi::Messages { chat, messages } => {
                 tell_messages(&mut *told, &messages)?;
-                writeln!(told, "messages {chat} {}", messages.len())?;
+                say!(told, "messages {chat} {}", messages.len())?;
             }
-            ToUi::Gone { chat, ids } => writeln!(told, "gone {chat} {ids:?}")?,
+            ToUi::Gone { chat, ids } => say!(told, "gone {chat} {ids:?}")?,
             ToUi::ChatRefused {
                 chat, why, wait, ..
             } => {
-                writeln!(told, "chat-refused {chat} {why:?} {wait}")?;
+                say!(told, "chat-refused {chat} {why:?} {wait}")?;
             }
             ToUi::Session {
                 failed_before,
@@ -635,23 +643,23 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 status,
                 ..
             } => {
-                writeln!(told, "session {failed_before} {}", lock.strict)?;
+                say!(told, "session {failed_before} {}", lock.strict)?;
                 warnings(told, status)?;
             }
-            ToUi::Progress { done, total } => writeln!(told, "progress {done} {total}")?,
-            ToUi::Refused { why, wait_ms } => writeln!(told, "refused {why:?} {wait_ms}")?,
+            ToUi::Progress { done, total } => say!(told, "progress {done} {total}")?,
+            ToUi::Refused { why, wait_ms } => say!(told, "refused {why:?} {wait_ms}")?,
             ToUi::LockSettings(LockPrefs {
                 strict,
                 panic_erases,
                 on_blur,
                 idle_minutes,
-            }) => writeln!(
+            }) => say!(
                 told,
                 "settings {strict} {panic_erases} {on_blur} {idle_minutes}"
             )?,
             ToUi::Status(status) => warnings(told, status)?,
             ToUi::File(news) => tell_file(told, news, &mut picture)?,
-            ToUi::SecretReady { with, chat } => writeln!(told, "secret-ready {with} {chat}")?,
+            ToUi::SecretReady { with, chat } => say!(told, "secret-ready {with} {chat}")?,
             ToUi::Play(news) => {
                 let frames = matches!(news, PlayNews::Clip { .. } | PlayNews::Film { .. });
                 let frames = frames.then(|| core.given::<1>());
@@ -676,15 +684,15 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 }
                 tell_guard(told, news)?;
             }
-            ToUi::Look(LookNews::Theme(theme)) => writeln!(told, "theme {theme:?}")?,
+            ToUi::Look(LookNews::Theme(theme)) => say!(told, "theme {theme:?}")?,
             ToUi::Look(LookNews::Design { state, text, .. }) => {
-                writeln!(told, "design {state:?} {text}")?;
+                say!(told, "design {state:?} {text}")?;
             }
-            ToUi::Look(LookNews::Picked(bytes)) => writeln!(told, "picked {}", bytes.len())?,
-            ToUi::Look(LookNews::NotPicked(why)) => writeln!(told, "not picked {why:?}")?,
+            ToUi::Look(LookNews::Picked(bytes)) => say!(told, "picked {}", bytes.len())?,
+            ToUi::Look(LookNews::NotPicked(why)) => say!(told, "not picked {why:?}")?,
             // Залежить від комп'ютера, на якому йде перевірка.
             ToUi::Look(LookNews::SystemDark(_)) => {}
-            ToUi::Note(text) => writeln!(told, "note {text}")?,
+            ToUi::Note(text) => say!(told, "note {text}")?,
         }
     }
     Ok(())
@@ -692,7 +700,7 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
 
 fn left(told: &mut UnixStream, something: bool) -> io::Result<()> {
     if something {
-        writeln!(told, "left")
+        say!(told, "left")
     } else {
         Ok(())
     }
@@ -704,5 +712,5 @@ fn warnings(told: &mut UnixStream, status: Status) -> io::Result<()> {
         sleep_unheld,
         ..
     } = status;
-    writeln!(told, "status {lock_unseen} {sleep_unheld}")
+    say!(told, "status {lock_unseen} {sleep_unheld}")
 }
