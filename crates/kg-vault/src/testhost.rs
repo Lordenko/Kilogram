@@ -83,6 +83,8 @@ pub(crate) struct Chip {
     pub(crate) exists: bool,
     /// Відмовляє в записі, але читається.
     pub(crate) stuck: bool,
+    /// Нового місця не дає.
+    pub(crate) full: bool,
     /// Місце, пароль і комірки.
     pub(crate) cells: Option<([u8; 32], [u8; 32], Vec<u8>)>,
 }
@@ -218,6 +220,9 @@ impl HardwareCells for TestHost {
         }
         if !world.tick() {
             return Err(CellsError::Failed);
+        }
+        if world.chip.full {
+            return Err(CellsError::Full);
         }
         world.chip.cells = Some((*key.place, *key.auth, noise.to_vec()));
         Ok(())

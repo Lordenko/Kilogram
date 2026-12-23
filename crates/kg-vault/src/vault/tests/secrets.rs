@@ -168,6 +168,29 @@ fn a_cleared_chip_is_a_loss_that_is_told() {
 }
 
 #[test]
+fn a_full_chip_is_no_chip_and_takes_over_when_there_is_room() {
+    let host = with_chip(65);
+    host.world().chip.full = true;
+    let mut open = create(&host);
+    assert_eq!(open.secret_keys(), SecretKeys::Soft);
+    fill(&mut open);
+    open.lock().unwrap();
+    host.world().chip.full = false;
+    let mut v = vault(&host);
+    let mut open = unlock(&mut v, MAIN).unwrap();
+    assert_eq!(open.secret_keys(), SecretKeys::Hard);
+    assert_eq!(texts(&mut open), ["timer", "plain"]);
+    open.lock().unwrap();
+
+    // Наше стерла чужа програма, а місце зайняла: це втрата, а не вічне «чип мовчить».
+    host.world().chip.cells = None;
+    host.world().chip.full = true;
+    let mut open = unlock(&mut v, MAIN).unwrap();
+    assert!(open.secrets_lost() && texts(&mut open).is_empty());
+    assert_eq!(open.secret_keys(), SecretKeys::Soft);
+}
+
+#[test]
 fn power_loss_during_a_change_loses_no_message() {
     for chip in [true, false] {
         let host = TestHost::new(64);

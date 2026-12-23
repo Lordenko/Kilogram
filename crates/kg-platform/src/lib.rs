@@ -196,6 +196,8 @@ pub enum CellsError {
     Gone,
     /// На їхньому місці чуже: його не чіпати.
     Foreign,
+    /// Чип є, а вільного місця в ньому немає.
+    Full,
     /// Чип відмовив; наступна спроба може вдатись.
     Failed,
 }
@@ -206,6 +208,7 @@ impl fmt::Display for CellsError {
             Self::Unavailable => "hardware cells unavailable",
             Self::Gone => "hardware cells gone",
             Self::Foreign => "hardware cells taken",
+            Self::Full => "no room for hardware cells",
             Self::Failed => "hardware cells operation failed",
         })
     }
@@ -222,7 +225,7 @@ pub trait HardwareCells {
     /// Займає місце під усі комірки й записує в них `noise`.
     ///
     /// # Errors
-    /// [`CellsError::Foreign`] — воно зайняте.
+    /// [`CellsError::Foreign`] — воно зайняте, [`CellsError::Full`] — чип заповнено.
     fn create(&self, key: CellsKey<'_>, noise: &[u8; CELLS_LEN]) -> Result<(), CellsError>;
 
     /// Читає комірку.

@@ -9,10 +9,13 @@
     python3 scripts/live-app.py target/live-app            # збірка розробника: нотатка й пам'ять
     python3 scripts/live-app.py target/live-app --release  # релізна: сувора пісочниця, Argon2id
     python3 scripts/live-app.py target/live-app --chats    # чати з підставним сервером Telegram
+    python3 scripts/live-app.py target/live-app --chats --chip  # те саме зі справжнім TPM
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
 для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
 пам'яті не показує нікому, тож там перевіряється лише шлях екранів і файли.
+`--chip` займає місце в чипі цього комп'ютера й наприкінці звільняє саме його: місця там буває на одне
+сховище, тож зі справжнім сховищем поруч ключ не запускай. Потрібні `tpm2-tools` і група `tss`.
 Знімки вікна лишаються в каталозі з аргументу: подивитись очима. Каталог — на диску, не на `tmpfs`.
 
 Усе йде у вкладеному Hyprland на прихованому робочому столі, з власним віртуальним екраном: вікно
@@ -180,7 +183,7 @@ class App:
         if old is not None:
             wait("смерть старого UI", lambda: not pathlib.Path(f"/proc/{old}").exists(), 5)
         # Перший кадр і фокус поля: раніша клавіша губиться. Найперше вікно ще й читає все з диска.
-        time.sleep(2 if old else 4)
+        time.sleep(2 if old else 7)
 
     def keys(self, *keys, mods=""):
         for key in keys:
@@ -252,6 +255,22 @@ class Server:
         sys.exit(f"НЕ ДОЧЕКАВСЯ від сервера: {start}")
 
 
+class Room:
+    """Місце сховища в чипі: де саме — каже сіль заголовка (`kg-platform-linux/src/tpm.rs`)."""
+
+    def __init__(self, header):
+        salt = header.read_bytes()[16:20]
+        self.index = f"0x{0x0180_0000 | int.from_bytes(salt) & 0x003F_FFFF:X}"
+
+    def taken(self):
+        listed = subprocess.run(["tpm2_getcap", "handles-nv-index"], capture_output=True, text=True, check=True)
+        return int(self.index, 16) in [int(line.split()[-1], 16) for line in listed.stdout.splitlines()]
+
+    def free(self):
+        if self.taken():
+            subprocess.run(["tpm2_nvundefine", "-C", "o", self.index], check=True, capture_output=True)
+
+
 def chats(app, desktop, server, report):
     """Вхід, список, чат, надсилання, копіювання й блокування — очима людини."""
     app.keys(*"380000000000", "enter")
@@ -274,6 +293,9 @@ def chats(app, desktop, server, report):
     for _ in range(8):
         server.say(f"say 5 {' '.join([NOTE] * 250)}")
     server.say("say 5 Дякую!")
+    # Поки не прочитано, у шлях фокуса потрапляє ще й кнопка «вниз»: чекаємо на саму подію.
+    while int(server.expect("read 5 ")) < 709:
+        pass
     time.sleep(1)
     app.shot("c4-sent")
     assert app.leaks(), "пошук не бачить повідомлення в пам'яті ядра, поки воно на екрані"
@@ -310,6 +332,60 @@ def chats(app, desktop, server, report):
     app.keys("enter")
     time.sleep(1)
     app.shot("c9-again")
+    secret(app, server, report)
+
+
+def secret(app, server, report):
+    """Секретний чат із відкритого звичайного: ключ, листування й листи до заблокованого ядра."""
+    def menu(*before):
+        """З поля повз [before] й історію — до меню в шапці; перший пункт бере стрілка."""
+        app.focus(*before, "tab", "tab", mods="SHIFT")
+        app.keys("enter")
+        time.sleep(0.4)
+        app.focus("down")
+
+    # Чат відкрився на непрочитаному або в кінці — залежно від того, хто встиг. Власне повідомлення
+    # завжди веде в кінець, і кнопки «вниз» дорогою до меню немає.
+    app.keys(*NOTE, "enter")
+    server.expect("sent 5 ")
+    time.sleep(2)
+    # Дорогою ще кнопка вкладення: у секретному чаті її немає.
+    menu("tab")
+    app.shot("s1-menu")
+    app.keys("enter")
+    time.sleep(0.5)
+    app.shot("s2-question")
+    # Фокус на «Скасувати»: випадковий Enter нікого не запрошує.
+    app.focus("tab")
+    app.keys("enter")
+    server.expect("secret ")
+    time.sleep(1.5)
+    app.keys(*NOTE, "enter")
+    assert server.expect("heard ") == NOTE, "співрозмовник розшифрував не те"
+    long = " ".join([NOTE] * 250)
+    server.say(f"whisper {long}")
+    server.say("whisper Лише для вас")
+    time.sleep(1)
+    app.shot("s3-chat")
+    assert app.leaks(), "пошук не бачить секретного повідомлення, поки воно на екрані"
+    # Без чипа над полем стоїть застереження, а в ньому — ще одна кнопка.
+    menu(*([] if "KG_DEV_CHIP" in app.env else ["tab"]))
+    app.keys("enter")
+    time.sleep(0.5)
+    app.shot("s4-key")
+    app.focus("esc")
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    report("ядро після блокування секретного чату", app.leaks())
+    server.say(f"whisper {long}")
+    server.say("whisper Поки ви спали")
+    time.sleep(1)
+    report("ядро, поки заблоковане отримує секретне", app.leaks())
+    app.unlock()
+    app.focus("down")
+    app.keys("enter")
+    time.sleep(1)
+    app.shot("s5-unlocked")
 
 
 def picture(path, color, mark):
@@ -469,6 +545,7 @@ def main():
     parser.add_argument("shots", type=pathlib.Path, metavar="каталог", help="для знімків і логів, на диску")
     parser.add_argument("--release", action="store_true", help="релізна збірка замість збірки розробника")
     parser.add_argument("--chats", action="store_true", help="чати з підставним сервером; збірка розробника")
+    parser.add_argument("--chip", action="store_true", help="зі справжнім TPM; збірка розробника")
     options = parser.parse_args()
     release, shots = options.release, options.shots.resolve()
     shots.mkdir(parents=True, exist_ok=True)
@@ -486,11 +563,12 @@ def main():
         if found:
             leaked.append(place)
 
-    begin = time.time()
+    begin, room = time.time(), None
     server = Server(shots / "server.txt") if options.chats else None
     desktop, app = Desktop(shots), None
     try:
-        app = App(shots, desktop, release, **({"KG_DEV_SERVER": server.port} if server else {}))
+        app = App(shots, desktop, release, **({"KG_DEV_SERVER": server.port} if server else {}),
+                  **({"KG_DEV_CHIP": "1"} if options.chip else {}))
         assert app.leaks(os.getpid()), "пошук не бачить міток навіть у власній пам'яті"
         app.next_window()
         app.shot("1-setup")
@@ -505,6 +583,10 @@ def main():
         app.shot("1-creating")
         app.next_window(40)
         app.shot("2-session")
+        if options.chip:
+            room = Room(shots / "data/kilogram/header")
+            assert room.taken(), "сховище не зайняло місця в чипі"
+            print("чип: місце зайнято")
         if server:
             chats(app, desktop, server, report)
         else:
@@ -551,6 +633,8 @@ def main():
             if server:
                 server.process.kill()
             desktop.stop()
+            if room:
+                room.free()
             shutil.rmtree(shots / "data", ignore_errors=True)
             shutil.rmtree(shots / "app", ignore_errors=True)
     if leaked:

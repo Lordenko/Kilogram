@@ -9,6 +9,8 @@ struct Fake {
     owner: Vec<u8>,
     /// Скільки записів ще пройде.
     writes: Option<u32>,
+    /// Скільки індексів уміщається.
+    room: Option<usize>,
 }
 
 struct Space {
@@ -73,6 +75,9 @@ impl Fake {
                 let data = vec![0xFF; public.u16().unwrap().into()];
                 if self.spaces.contains_key(&index) {
                     return Err(RC_NV_DEFINED);
+                }
+                if self.room.is_some_and(|room| self.spaces.len() >= room) {
+                    return Err(RC_NV_SPACE);
                 }
                 let space = Space {
                     attributes,
@@ -232,6 +237,24 @@ fn an_owner_password_means_no_cells() {
     };
     assert_eq!(create(&mut chip, KEY, &noise()), Err(CellsError::Failed));
     assert!(chip.spaces.is_empty());
+}
+
+// AMD fTPM на ПК розробника вміщує рівно одне таке місце (AUDIT.md P18).
+#[test]
+fn a_full_chip_says_so() {
+    let mut chip = Fake {
+        room: Some(1),
+        ..Fake::default()
+    };
+    create(&mut chip, KEY, &noise()).unwrap();
+    let place = [0xC8; 32];
+    let second = CellsKey {
+        place: &place,
+        auth: &AUTH,
+    };
+    assert_eq!(create(&mut chip, second, &noise()), Err(CellsError::Full));
+    destroy(&mut chip, &PLACE).unwrap();
+    create(&mut chip, second, &noise()).unwrap();
 }
 
 #[test]

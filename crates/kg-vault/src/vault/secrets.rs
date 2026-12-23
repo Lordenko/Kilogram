@@ -19,7 +19,7 @@ use crate::{Host, Unlocked, VaultError};
 pub enum SecretKeys {
     /// Частина ключа — у чипі: стерте не відновити й зі старих копій диска.
     Hard,
-    /// Чипа немає: стерте відновить той, хто має старі копії диска й пароль.
+    /// Чипа немає чи в ньому немає місця: стерте відновить той, хто має старі копії диска й пароль.
     Soft,
     /// Чип є в ключі, але мовчить: секретних чатів зараз не прочитати.
     Silent,
@@ -52,7 +52,7 @@ enum Chip {
     Value(SecretArray<CELL_LEN>),
     /// Місця не було, тож воно нове: попереднє значення стерто.
     New(SecretArray<CELL_LEN>),
-    /// На нашому місці чуже: свого там уже немає.
+    /// Свого там немає й не буде: на нашому місці чуже або чип заповнено.
     Taken,
     /// Невідомо.
     Silent,
@@ -248,13 +248,16 @@ impl<H: Host> Vault<H> {
         match read(&self.host) {
             Ok(()) => return Ok(Chip::Value(value)),
             Err(CellsError::Foreign) => return Ok(Chip::Taken),
-            Err(CellsError::Unavailable | CellsError::Failed) => return Ok(Chip::Silent),
+            Err(CellsError::Unavailable | CellsError::Failed | CellsError::Full) => {
+                return Ok(Chip::Silent);
+            }
             Err(CellsError::Gone) => {}
         }
         let mut noise = self.arena.array::<CELLS_LEN>()?;
         self.rng.fill(noise.expose_mut())?;
         match self.host.cells().create(key, noise.expose()) {
-            Err(CellsError::Foreign) => return Ok(Chip::Taken),
+            // Місця немає — це відповідь, а не мовчання: чати, чий ключ зник, уже не повернуться.
+            Err(CellsError::Foreign | CellsError::Full) => return Ok(Chip::Taken),
             Err(_) => return Ok(Chip::Silent),
             Ok(()) => {}
         }

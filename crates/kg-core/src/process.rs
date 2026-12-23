@@ -170,7 +170,15 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
         // Решту знає лише `Watch`.
         ..Status::default()
     };
-    let vault = Vault::new(LinuxHost::new(data), arena.clone());
+    #[cfg(feature = "dev")]
+    let host = if std::env::var_os(dev::CHIP).is_some() {
+        LinuxHost::new(data)
+    } else {
+        LinuxHost::without_chip(data)
+    };
+    #[cfg(not(feature = "dev"))]
+    let host = LinuxHost::new(data);
+    let vault = Vault::new(host, arena.clone());
     let start = Start {
         signals,
         arena,
@@ -239,8 +247,11 @@ pub(crate) mod dev {
 
     /// Сокет шини з підставним порталом замість сесійної.
     pub(crate) const SESSION_BUS: &str = "KG_DEV_SESSION_BUS";
+    /// Займати місце в справжньому TPM. Без неї збірка розробника його не чіпає: сховища перевірок
+    /// видаляють руками, а місця в чипі буває на одне.
+    pub(crate) const CHIP: &str = "KG_DEV_CHIP";
 
-    pub(crate) const VARIABLES: [&str; 9] = [
+    pub(crate) const VARIABLES: [&str; 10] = [
         DUMPABLE,
         UI,
         STUB,
@@ -250,6 +261,7 @@ pub(crate) mod dev {
         TEST_DC,
         SERVER,
         SESSION_BUS,
+        CHIP,
     ];
 }
 

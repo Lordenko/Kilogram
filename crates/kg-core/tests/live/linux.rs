@@ -392,7 +392,7 @@ pub fn main() {
 /// Сховище з паролем-примусом і без резервного профілю.
 fn vault_with_duress(base: &Path) {
     {
-        let host = LinuxHost::new(DataDir::open_in(&base.join("data")).unwrap());
+        let host = LinuxHost::without_chip(DataDir::open_in(&base.join("data")).unwrap());
         let arena = Arena::new(ARENA_CAPACITY).unwrap();
         let mut vault = Vault::new(host, arena.clone());
         let new = |text| NewPassword::new(&arena, text, PepperKind::None).unwrap();
@@ -1046,7 +1046,7 @@ fn permanent_key(base: &Path) -> Vec<u8> {
     for name in files(base) {
         std::fs::copy(base.join("data/kilogram").join(&name), copy.join(&name)).unwrap();
     }
-    let host = LinuxHost::new(DataDir::open_in(&base.join("copy/data")).unwrap());
+    let host = LinuxHost::without_chip(DataDir::open_in(&base.join("copy/data")).unwrap());
     let arena = Arena::new(ARENA_CAPACITY).unwrap();
     let mut vault = Vault::new(host, arena.clone());
     let checked = vault.check(&Password::new(&arena, PASSWORD).unwrap());

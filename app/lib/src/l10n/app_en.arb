@@ -494,7 +494,7 @@
   "fileFailedOther": "It did not work with this file. Try again.",
   "@fileFailedOther": {"description": "An action with a file failed for a reason that is not shown."},
 
-  "warningSoftErase": "This device has no TPM chip, or it does not respond, so what is erased in secret chats can be recovered by anyone who has an old copy of the disk and your password.",
+  "warningSoftErase": "This device has no TPM chip, the chip does not respond, or it has no free space, so what is erased in secret chats can be recovered by anyone who has an old copy of the disk and your password.",
   "@warningSoftErase": {"description": "Warning on the security screen and in a secret chat: erased messages are not protected by the hardware."},
   "warningSecretsLost": "The TPM chip was cleared or replaced: old secret chats can no longer be read.",
   "@warningSecretsLost": {"description": "Warning on the security screen and above the chat list: the key of secret chats is gone for good."},

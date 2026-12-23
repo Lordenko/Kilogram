@@ -54,6 +54,7 @@ const WRITTEN: u32 = 1 << 29;
 
 const RC_HANDLE: u32 = 0x08B;
 const RC_NV_UNINITIALIZED: u32 = 0x14A;
+const RC_NV_SPACE: u32 = 0x14B;
 const RC_NV_DEFINED: u32 = 0x14C;
 
 /// Комірки в TPM цього комп'ютера.
@@ -299,6 +300,7 @@ fn done(chip: &mut impl Chip, command: Command) -> Result<(), CellsError> {
     match answer_body(&answer, true) {
         Ok(_) => Ok(()),
         Err(TpmError::Refused(RC_NV_DEFINED)) => Err(CellsError::Foreign),
+        Err(TpmError::Refused(RC_NV_SPACE)) => Err(CellsError::Full),
         Err(_) => Err(CellsError::Failed),
     }
 }
