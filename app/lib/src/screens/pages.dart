@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/chats.dart';
 import '../design/generated.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
@@ -7,6 +8,7 @@ import '../widgets/screen_body.dart';
 import 'look_view.dart';
 import 'security_view.dart';
 import 'session_view.dart';
+import 'talk_view.dart';
 
 /// Що сторінка знає про відкритий профіль.
 @immutable
@@ -47,9 +49,25 @@ class AppPage {
 /// Головне меню, згори вниз. Новий екран — рядок тут і файл поруч (`ARCHITECTURE.md` §9.3).
 const List<AppPage> appPages = <AppPage>[
   AppPage(icon: AppIcon.contacts, label: _accountLabel, build: _account),
+  talkPage,
   AppPage(icon: AppIcon.palette, label: _lookLabel, build: _look),
   securityPage,
 ];
+
+const AppPage talkPage = AppPage(
+  icon: AppIcon.folderSetup,
+  label: _talkLabel,
+  build: _talk,
+);
+
+String _talkLabel(AppLocalizations l10n, PageScene _) => l10n.talkTitle;
+
+/// Без акаунта чатів немає, а з ними — ні папок, ні перепитувань.
+Widget _talk(BuildContext context, PageScene scene) =>
+    switch (scene.session.chats) {
+      null => AccountView(scene: scene),
+      final Chats chats => TalkView(chats: chats, onBack: scene.onBack),
+    };
 
 const AppPage securityPage = AppPage(
   icon: AppIcon.twoStep,

@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
+import 'pinned_strip.dart';
 
 /// Місця чату, які наповнюють інші частини застосунку: свій віджет — у своєму файлі, тут — рядок.
 /// Порядок і саме місце тримає екран чату (`ARCHITECTURE.md` §9.3).
@@ -11,7 +12,7 @@ import '../design/generated.dart';
 typedef ChatSlot = Widget? Function(BuildContext context, OpenChat chat);
 
 /// Смуги між шапкою й повідомленнями, згори вниз: бот-керівник, закріплене, спонсорське, тема.
-const List<ChatSlot> chatStrips = <ChatSlot>[];
+const List<ChatSlot> chatStrips = <ChatSlot>[pinnedStrip];
 
 /// Панелі над полем, згори вниз.
 const List<ChatSlot> composerPanels = <ChatSlot>[];

@@ -66,7 +66,7 @@ abstract interface class TalkClient {
 
   void unpinAll(int chat);
 
-  /// Переслати повідомлення [ids] одного чату. `false` — їх забагато.
+  /// Переслати повідомлення [ids] одного чату; чат [to] 0 — «Збережене». `false` — їх забагато.
   bool forward(
     List<int> ids, {
     required int from,
@@ -363,6 +363,26 @@ final class FolderRules {
   final bool noMuted;
   final bool noRead;
   final bool noArchived;
+
+  FolderRules copyWith({
+    bool? contacts,
+    bool? strangers,
+    bool? groups,
+    bool? channels,
+    bool? bots,
+    bool? noMuted,
+    bool? noRead,
+    bool? noArchived,
+  }) => FolderRules(
+    contacts: contacts ?? this.contacts,
+    strangers: strangers ?? this.strangers,
+    groups: groups ?? this.groups,
+    channels: channels ?? this.channels,
+    bots: bots ?? this.bots,
+    noMuted: noMuted ?? this.noMuted,
+    noRead: noRead ?? this.noRead,
+    noArchived: noArchived ?? this.noArchived,
+  );
 }
 
 /// Чат, названий у папці прямо.

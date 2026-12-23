@@ -407,6 +407,18 @@ impl Chats<'_> {
         Ok(s.query_row([self.space, chat], header).optional()?)
     }
 
+    /// Чат виду `kind`, якого в акаунта один: «Збережене». `None` — у списку його ще немає.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn only(&self, kind: u8) -> Result<Option<i64>, StoreError> {
+        let mut s = self.conn.prepare(
+            "SELECT d.chat FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat
+             WHERE d.space = ?1 AND p.kind = ?2 LIMIT 1",
+        )?;
+        Ok(s.query_row((self.space, kind), |r| r.get(0)).optional()?)
+    }
+
     /// Чати зі списку й контакти, чия назва підходить: спершу ті, де говорили останніми. Шукає Rust,
     /// а не SQL: `LIKE` не знає великих літер кирилиці.
     ///

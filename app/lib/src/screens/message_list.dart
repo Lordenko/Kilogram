@@ -95,6 +95,7 @@ class MessageListState extends State<MessageList> {
     super.initState();
     _chat
       ..addListener(_onChange)
+      ..onGoTo = goTo
       ..beforeChange = _anchor;
     _scroll.addListener(_onScroll);
     // Те, що вже на екрані, прочитано з миті, коли вікно знову у фокусі.
@@ -114,6 +115,7 @@ class MessageListState extends State<MessageList> {
   void dispose() {
     _chat
       ..removeListener(_onChange)
+      ..onGoTo = null
       ..beforeChange = null;
     _flash?.cancel();
     _lifecycle.dispose();
