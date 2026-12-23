@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 
 import '../generated.dart';
 import '../look.dart';
+import 'picture_painter.dart';
 
 /// Тло чату: чотири кольори, що плавно переходять один в одного, і візерунок поверх. Обчислено так
 /// само, як у Telegram Desktop (`GenerateSmallComplexGradient`), тож кольори шпалер Telegram
@@ -66,6 +67,8 @@ class _ChatBackState extends State<ChatBack> {
           ],
           look.color(ColorRole.chatPattern),
           _pattern?.image,
+          look.picture(look.choice(Metric.chatImage)),
+          look.metric(Metric.chatImageOpacity),
         ),
       ),
     );
@@ -73,11 +76,21 @@ class _ChatBackState extends State<ChatBack> {
 }
 
 class _BackPainter extends CustomPainter {
-  _BackPainter(this.colors, this.line, this.pattern);
+  _BackPainter(
+    this.colors,
+    this.line,
+    this.pattern,
+    this.picture,
+    this.opacity,
+  );
 
   final List<Color> colors;
   final Color line;
   final ui.Image? pattern;
+
+  /// Зображення дизайну і наскільки воно видне.
+  final ui.Image? picture;
+  final double opacity;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -90,6 +103,9 @@ class _BackPainter extends CustomPainter {
         ..scale(size.width, size.height)
         ..drawVertices(_mesh(colors), BlendMode.dst, Paint())
         ..restore();
+    }
+    if (picture case final ui.Image picture) {
+      paintCover(canvas, size, picture, opacity: opacity);
     }
     final ui.Image? pattern = this.pattern;
     if (pattern == null || line.a == 0 || size.isEmpty) {
@@ -120,6 +136,8 @@ class _BackPainter extends CustomPainter {
   bool shouldRepaint(_BackPainter old) =>
       line != old.line ||
       !identical(pattern, old.pattern) ||
+      !identical(picture, old.picture) ||
+      opacity != old.opacity ||
       !_same(colors, old.colors);
 
   static bool _same(List<Color> a, List<Color> b) =>

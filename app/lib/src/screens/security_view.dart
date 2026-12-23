@@ -14,6 +14,7 @@ class SecurityView extends StatefulWidget {
     required this.onChanged,
     required this.callsDirect,
     required this.onCallsDirect,
+    required this.onDesignReset,
     required this.onBack,
     super.key,
   });
@@ -30,6 +31,9 @@ class SecurityView extends StatefulWidget {
 
   /// `null` — попередня зміна ще записується.
   final ValueChanged<bool>? onCallsDirect;
+
+  /// Стандартний дизайн: сюди можна дійти й тоді, коли з чатами вже нічого не вдіяти.
+  final VoidCallback onDesignReset;
   final VoidCallback onBack;
 
   @override
@@ -151,6 +155,11 @@ class _SecurityViewState extends State<SecurityView> {
             value: direct,
             onChanged: widget.onCallsDirect,
           ),
+        ListTile(
+          title: Text(l10n.designReset),
+          subtitle: Text(l10n.designResetHint),
+          onTap: widget.onDesignReset,
+        ),
         OutlinedButton(onPressed: widget.onBack, child: Text(l10n.actionBack)),
       ],
     );

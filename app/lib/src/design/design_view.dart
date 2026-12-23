@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
@@ -6,6 +8,7 @@ import 'look.dart';
 import 'parts/app_icon.dart';
 import 'parts/avatar.dart';
 import 'parts/icon_action.dart';
+import 'parts/picture_painter.dart';
 
 /// Дія кнопки дерева: іконку й підпис знає застосунок, а не дизайн.
 @immutable
@@ -175,7 +178,13 @@ class _Painter {
               null => null,
             },
           ),
-          child: child,
+          child: switch (look.picture(spec[3])) {
+            final ui.Image image => ClipRRect(
+              borderRadius: BorderRadius.circular(spec.pixels(1) ?? 0),
+              child: CustomPaint(painter: PicturePainter(image), child: child),
+            ),
+            null => child,
+          },
         ),
       ),
       DesignNode.gap => SizedBox(
@@ -194,10 +203,15 @@ class _Painter {
         color: _color(spec[1]),
         size: spec.pixels(2),
       ),
-      // Зображення дизайну приходять разом із мостом (`feature/design-loop`).
-      DesignNode.image => SizedBox(
-        width: spec.pixels(1),
-        height: spec.pixels(2),
+      DesignNode.image => ClipRRect(
+        borderRadius: BorderRadius.circular(spec.pixels(3) ?? 0),
+        child: CustomPaint(
+          size: Size(spec.pixels(1)!, spec.pixels(2)!),
+          painter: switch (look.picture(spec[0])) {
+            final ui.Image image => PicturePainter(image),
+            null => null,
+          },
+        ),
       ),
       DesignNode.avatar => switch (pieces.face) {
         final AvatarFace face => Avatar(face: face, size: spec.pixels(0)!),
