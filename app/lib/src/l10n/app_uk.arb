@@ -7,6 +7,7 @@
   "passwordLabel": "Пароль",
   "passwordRepeatLabel": "Повторіть пароль",
   "passwordMinChars": "{count, plural, one{Щонайменше {count} символ} few{Щонайменше {count} символи} many{Щонайменше {count} символів} other{Щонайменше {count} символу}}",
+  "passwordTooFewChars": "{count, plural, one{Закороткий: щонайменше {count} символ} few{Закороткий: щонайменше {count} символи} many{Закороткий: щонайменше {count} символів} other{Закороткий: щонайменше {count} символу}}",
   "passwordMismatch": "Паролі не збігаються",
   "vaultSizeLabel": "Розмір сховища",
   "vaultSizeHint": "Стільки місця на диску буде зайнято одразу.",

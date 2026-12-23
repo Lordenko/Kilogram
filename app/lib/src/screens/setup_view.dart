@@ -102,6 +102,9 @@ class _SetupViewState extends State<SetupView> {
         _repeat.length >= _password.length &&
         _repeat.length > 0 &&
         !_password.matches(_repeat);
+    // Так само й довжина: помилкою вона стає, коли людина вже пише повтор. Без цього кнопка
+    // лишалась сірою, а чому — не казало ніщо (AUDIT.md U27).
+    final bool tooShort = _repeat.length > 0 && !_longEnough;
     return ScreenBody(
       children: <Widget>[
         ScreenTitle(l10n.setupTitle),
@@ -111,6 +114,9 @@ class _SetupViewState extends State<SetupView> {
           controller: _password,
           label: l10n.passwordLabel,
           helperText: l10n.passwordMinChars(widget.screen.minPasswordChars),
+          errorText: tooShort
+              ? l10n.passwordTooFewChars(widget.screen.minPasswordChars)
+              : null,
           autofocus: true,
           textInputAction: TextInputAction.next,
           onSubmitted: _repeatFocus.requestFocus,

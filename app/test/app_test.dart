@@ -131,16 +131,22 @@ void main() {
         expect(find.text(l10n.passwordMinChars(12)), findsOneWidget);
         expect(_enabled(tester), isFalse);
 
-        // Одинадцять символів — замало, хоч повтор і збігається.
+        // Одинадцять символів — замало, хоч повтор і збігається. Поки повтору немає, це ще не
+        // помилка, а недописане.
+        final Finder tooShort = find.text(l10n.passwordTooFewChars(12));
         await tester.enterText(_field(0), 'a' * 11);
+        await tester.pump();
+        expect(tooShort, findsNothing);
         await tester.enterText(_field(1), 'a' * 11);
         await tester.pump();
+        expect(tooShort, findsOneWidget);
         expect(_enabled(tester), isFalse);
 
         await tester.enterText(_field(0), _password);
         await tester.enterText(_field(1), '${_password}x');
         await tester.pump();
         expect(find.text(l10n.passwordMismatch), findsOneWidget);
+        expect(tooShort, findsNothing);
         expect(_enabled(tester), isFalse);
 
         await tester.enterText(_field(1), _password);
