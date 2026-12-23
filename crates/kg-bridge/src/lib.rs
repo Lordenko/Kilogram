@@ -7,6 +7,7 @@
 //! - `duty` — реакції, опитування, відкладене, реклама, картки, боти й посилання (`api::duty`);
 //! - `client` — канал: читає потік, пише команди;
 //! - `chats` — чати з типів `kg_ipc` у типи Dart;
+//! - `guard` — екран безпеки: паролі й пристрої, так само;
 //! - `pictures` — картинки: зі шматків у пікселі, окремим потоком;
 //! - `designs` — перевірка дизайну і його зображення пікселями;
 //! - `once` — кадр одноразового фото;
@@ -41,6 +42,8 @@ mod duty;
     clippy::undocumented_unsafe_blocks
 )]
 mod frb_generated;
+#[cfg(target_os = "linux")]
+mod guard;
 mod marks;
 #[cfg(target_os = "linux")]
 mod moving;

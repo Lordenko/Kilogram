@@ -9,7 +9,7 @@ use kg_e2e::{Group, Secret};
 use kg_secmem::Arena;
 
 use crate::say;
-use crate::world::{ME, now};
+use crate::world::now;
 
 /// Людина, з якою секретний чат: «Оля».
 pub const FRIEND: i64 = 5;
@@ -17,6 +17,8 @@ const HASH: i64 = 8;
 const VERSION: i32 = 3;
 
 pub struct Friend {
+    /// Чий акаунт по той бік.
+    me: i64,
     arena: Arena,
     group: Group,
     /// Номер чату на сервері й сам чат.
@@ -32,8 +34,9 @@ pub struct Friend {
 }
 
 impl Friend {
-    pub fn new() -> Option<Self> {
+    pub fn new(me: i64) -> Option<Self> {
         Some(Self {
+            me,
             arena: Arena::new(64 * 1024).ok()?,
             group: Group::new(VERSION, &TELEGRAM_PRIME, 3).ok()?,
             talk: None,
@@ -72,14 +75,14 @@ impl Friend {
             id,
             access_hash: HASH,
             date: now(),
-            admin_id: ME,
+            admin_id: self.me,
             participant_id: FRIEND,
         };
         let ready = types::EncryptedChat {
             id,
             access_hash: HASH,
             date: now(),
-            admin_id: ME,
+            admin_id: self.me,
             participant_id: FRIEND,
             g_a_or_b: g_b,
             key_fingerprint,
@@ -97,7 +100,7 @@ impl Friend {
             access_hash: HASH,
             date: now(),
             admin_id: FRIEND,
-            participant_id: ME,
+            participant_id: self.me,
             g_a: ours.public().to_vec(),
         };
         self.offered = Some((id, ours));
@@ -119,7 +122,7 @@ impl Friend {
             access_hash: HASH,
             date: now(),
             admin_id: FRIEND,
-            participant_id: ME,
+            participant_id: self.me,
             g_a_or_b,
             key_fingerprint,
         };

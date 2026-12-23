@@ -312,7 +312,7 @@ impl World {
             &later.text.to_bytes(),
         ])?;
         raw.out = true;
-        raw.from_id = Some(peer(ME));
+        raw.from_id = Some(peer(self.me));
         raw.from_scheduled = true;
         Some(raw.into())
     }

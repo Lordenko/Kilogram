@@ -474,6 +474,7 @@ mod live {
         let context = Context {
             arena: crate::test_arena(16 * 1024),
             news,
+            seat: std::rc::Rc::default(),
             api: None,
             times: &TIMES,
             test: true,

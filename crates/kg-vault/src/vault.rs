@@ -1,6 +1,7 @@
 //! Створення сховища, перевірка пароля, відкриття профілю, зміна пароля.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use kg_crypto::{
@@ -59,6 +60,32 @@ fn fits(gib: &u32, free: u64) -> bool {
     groups.is_some_and(|g| container_len(g).is_ok_and(|len| len <= free))
 }
 
+/// Спиняє дію з паролем посеред роботи: з відкритим профілем вона триває дві перевірки Argon2id, а
+/// блокування не мусить чекати на обидві (інваріант 3). Ставить і знімає її ядро; що вже почало
+/// писатись, доробляється.
+#[derive(Clone, Default)]
+pub struct Halt(Arc<AtomicBool>);
+
+impl fmt::Debug for Halt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Halt(..)")
+    }
+}
+
+impl Halt {
+    /// `true` — далі не йти.
+    pub fn set(&self, on: bool) {
+        self.0.store(on, Ordering::SeqCst);
+    }
+
+    fn check(&self) -> Result<(), VaultError> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(VaultError::Interrupted);
+        }
+        Ok(())
+    }
+}
+
 /// Сховище на диску й усе, що про нього відомо без пароля.
 pub struct Vault<H: Host> {
     host: H,
@@ -71,9 +98,10 @@ pub struct Vault<H: Host> {
     unseen_failures: u32,
     /// Живе, доки відкрито профіль.
     open: Weak<()>,
-    /// Скринька заблокованого профілю. Будь-що, що відкриває чи стирає сховище, спершу забирає
-    /// її: далі на тих самих блоках може лежати вже чуже.
-    slit: Option<Slit<H::Device>>,
+    /// Скриньки заблокованого профілю, за простором акаунта. Будь-що, що відкриває чи стирає
+    /// сховище, спершу забирає їх: далі на тих самих блоках може лежати вже чуже.
+    slits: Vec<(u32, Slit<H::Device>)>,
+    halt: Halt,
 }
 
 impl<H: Host> fmt::Debug for Vault<H> {
@@ -160,7 +188,8 @@ impl<H: Host> Vault<H> {
             unread,
             unseen_failures: 0,
             open: Weak::new(),
-            slit: None,
+            slits: Vec::new(),
+            halt: Halt::default(),
         };
         // Після перезавантаження затримка починається від цієї миті, а не від наступного запуску.
         if vault.throttle.has_failures() && !vault.throttle.lost() {
@@ -173,6 +202,12 @@ impl<H: Host> Vault<H> {
     #[must_use]
     pub const fn host(&self) -> &H {
         &self.host
+    }
+
+    /// Чим спинити дію з паролем, поки вона триває в іншому потоці.
+    #[must_use]
+    pub fn halt(&self) -> Halt {
+        self.halt.clone()
     }
 
     /// Чи є сховище.
@@ -422,7 +457,8 @@ impl<H: Host> Vault<H> {
     ///
     /// # Errors
     /// Як [`check`](Self::check) — для `current`, зокрема коли він відкриває інший профіль;
-    /// [`VaultError::PasswordInUse`] — новий уже відкриває цей профіль чи той, про який він знає.
+    /// [`VaultError::PasswordInUse`] — новий уже відкриває цей профіль чи той, про який він знає;
+    /// [`VaultError::Interrupted`] — спинено через [`Halt`], нічого не змінилось.
     /// Помилка [`VaultError::Host`] — діє старий або новий.
     pub fn change_password(
         &mut self,
@@ -451,6 +487,8 @@ impl<H: Host> Vault<H> {
         unlocked: &Unlocked<H::Device>,
         current: &Password,
     ) -> Result<Checked, VaultError> {
+        // Блокування випередило дію: ні спроби, ні пари секунд на неї.
+        self.halt.check()?;
         let checked = self.attempt(header, current)?;
         let ours = match parse_record(checked.record.expose())? {
             SlotRecord::Profile(p) => checked.slot == unlocked.slot && p.mk == unlocked.mk.expose(),
@@ -474,7 +512,9 @@ impl<H: Host> Vault<H> {
         unlocked: &Unlocked<H::Device>,
         new: &NewPassword,
     ) -> Result<SecretArray<32>, VaultError> {
+        self.halt.check()?;
         let kek = self.kek(header, new.get())?;
+        self.halt.check()?;
         let mut scratch = self.arena.array::<RECORD_LEN>()?;
         match open_slots(header, kek.expose(), scratch.expose_mut()) {
             Err(CryptoError::NoMatchingSlot) => Ok(kek),
@@ -516,17 +556,27 @@ impl<H: Host> Vault<H> {
         self.unread || self.throttle.lost()
     }
 
-    /// Вмикає чи вимикає стирання після `after` невдач. Лише з відкритого профілю.
+    /// Вмикає чи вимикає стирання після `after` невдач. Лише з відкритого профілю, а послабити
+    /// межу — лише з поточним паролем: інакше той, хто вихопив відкритий пристрій, спершу зняв би
+    /// її, а тоді підбирав пароль без ризику (`AUDIT.md` S165).
     ///
     /// # Errors
+    /// [`VaultError::WrongPassword`] і [`VaultError::Wait`] — як у решти дій із поточним паролем;
     /// [`VaultError::Size`] — число поза [`crate::ERASE_AFTER_MIN`]…[`crate::ERASE_AFTER_MAX`];
     /// [`VaultError::Host`] — не записано, діє попереднє.
     pub fn set_erase_after(
         &mut self,
-        _unlocked: &Unlocked<H::Device>,
+        unlocked: &Unlocked<H::Device>,
         after: Option<u32>,
+        current: Option<&Password>,
     ) -> Result<(), VaultError> {
         let previous = self.erase_after();
+        if let Some(current) = current {
+            let header = self.header()?;
+            self.reauthorize(&header, unlocked, current)?;
+        } else if weakens(previous, after) {
+            return Err(VaultError::WrongPassword { erase: false });
+        }
         if !self.throttle.set_erase_after(after) {
             return Err(VaultError::Size);
         }
@@ -563,7 +613,7 @@ impl<H: Host> Vault<H> {
 
     /// Дві сесії на одному контейнері мають окремі карти вільного й затерли б блоки одна одної.
     fn must_be_closed(&mut self) -> Result<(), VaultError> {
-        self.slit = None;
+        self.slits.clear();
         if self.open.strong_count() == 0 {
             Ok(())
         } else {
@@ -750,6 +800,15 @@ impl<H: Host> Vault<H> {
             Err(e) if reserve_database_gone(&e) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+}
+
+/// Чи лишає нова межа більше спроб, ніж та, що діє.
+const fn weakens(now: Option<u32>, new: Option<u32>) -> bool {
+    match (now, new) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(now), Some(new)) => new > now,
     }
 }
 

@@ -129,11 +129,21 @@ fn part(session: &mut Stub) -> (Vec<(i64, i64, String, String)>, String) {
 
 /// Вхід вигаданим акаунтом.
 pub fn log_in(session: &mut Stub) {
+    type_in(session, 0);
+    session.wait_for(&["account Перевірка"], LIMIT);
+}
+
+/// Номер і код акаунта `number`.
+pub fn type_in(session: &mut Stub, number: u8) {
     session.wait_for(&["login phone"], LIMIT);
-    session.say("phone +380 00 000 00 00");
+    type_number(session, number);
+}
+
+/// Те саме, коли номер уже питають.
+pub fn type_number(session: &mut Stub, number: u8) {
+    session.say(&format!("phone +380 00 000 00 0{number}"));
     session.wait_for(&["login code"], LIMIT);
     session.say("code 12345");
-    session.wait_for(&["account Перевірка"], LIMIT);
 }
 
 pub fn wait_chats(session: &mut Stub) {
@@ -153,7 +163,8 @@ pub fn open_chat(session: &mut Stub, chat: i64, count: usize) -> Vec<i64> {
             session.say(&format!("older {chat} {}", ids[0]));
         }
     }
-    assert!(ids.is_sorted());
+    // Ще не надіслані — з від'ємними номерами, у кінці: що менший, то новіше.
+    assert!(ids.is_sorted_by_key(|id| (*id < 0, id.abs())), "{ids:?}");
     ids
 }
 

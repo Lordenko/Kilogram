@@ -8,18 +8,22 @@ use kg_ipc::{FileTrouble, MediaKind};
 use kg_secmem::Arena;
 use kg_store::chats::{Attached, Stored, message_flags, peer_flags};
 use kg_store::{ContainerError, FileDevice, MediaId, MediaUpload, StoreError};
-use kg_vault::{Unlocked, VaultError};
+use kg_vault::{Accounts, VaultError};
 
 use crate::chats::queued_kind;
 use crate::files::{Found, Shelf, Shelved};
 use crate::net::{Remote, Spot, bare};
+use crate::seat::Seat;
 
-/// Недописані файли, за номером роботи.
+/// Чия робота і її номер: рахує їх кожен акаунт сам.
+pub(crate) type Job = (Seat, u32);
+
+/// Недописані файли.
 pub(crate) struct Shelves {
     arena: Arena,
-    uploads: BTreeMap<u32, MediaUpload>,
-    /// Файли, яким іще звільняють місце: номер роботи й довжина.
-    waiting: BTreeMap<u32, u64>,
+    uploads: BTreeMap<Job, MediaUpload>,
+    /// Файли, яким іще звільняють місце, та їхня довжина.
+    waiting: BTreeMap<Job, u64>,
 }
 
 impl Shelves {
@@ -38,28 +42,40 @@ impl Shelves {
         self.waiting.clear();
     }
 
-    /// Чи хтось чекає на місце: тоді потрібен [`make_room`](Self::make_room).
-    pub(crate) fn awaits_room(&self) -> bool {
-        !self.waiting.is_empty()
+    /// Акаунта на цьому місці більше немає: те, що він саме забирав чи копіював, зникає одразу
+    /// (`AUDIT.md` S72).
+    pub(crate) fn abandon(&mut self, profile: &mut Accounts<'_, FileDevice>, seat: Seat) {
+        self.waiting.retain(|(own, _), _| *own != seat);
+        let gone = self.uploads.extract_if(.., |(own, _), _| *own == seat);
+        for (_, upload) in gone {
+            if let Ok((db, _)) = profile.parts() {
+                db.abandon_media(upload);
+            }
+        }
     }
 
-    /// Ще один крок до місця для того, хто чекає; відповідь — коли воно є чи вже не буде.
+    /// Хто чекає на місце: для нього потрібен [`make_room`](Self::make_room).
+    pub(crate) fn awaits_room(&self) -> Option<Job> {
+        self.waiting.keys().next().copied()
+    }
+
+    /// Ще один крок до місця для `job`; відповідь — коли воно є чи вже не буде.
     pub(crate) fn make_room(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
-    ) -> Option<(u32, Shelved)> {
-        let (job, len) = self.waiting.pop_first()?;
+        profile: &mut Accounts<'_, FileDevice>,
+        job: Job,
+    ) -> Option<Shelved> {
+        let len = self.waiting.remove(&job)?;
         let done = self.start(profile, job, len);
-        let done = done.unwrap_or_else(|Fault(why)| Some(Shelved::Failed(why)));
-        done.map(|done| (job, done))
+        done.unwrap_or_else(|Fault(why)| Some(Shelved::Failed(why)))
     }
 
     /// `None` — відповіді на це немає.
     pub(crate) fn perform(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
+        profile: &mut Accounts<'_, FileDevice>,
         space: u32,
-        job: u32,
+        job: Job,
         shelf: Shelf,
         now: i32,
     ) -> Option<Shelved> {
@@ -98,9 +114,9 @@ impl Shelves {
 
     fn create(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
+        profile: &mut Accounts<'_, FileDevice>,
         space: u32,
-        job: u32,
+        job: Job,
         len: u64,
         chat: Option<i64>,
     ) -> Result<Option<Shelved>, Fault> {
@@ -118,8 +134,8 @@ impl Shelves {
     /// `None` — місце ще звільняють.
     fn start(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
-        job: u32,
+        profile: &mut Accounts<'_, FileDevice>,
+        job: Job,
         len: u64,
     ) -> Result<Option<Shelved>, Fault> {
         let (db, keys) = profile.parts()?;
@@ -135,8 +151,8 @@ impl Shelves {
 
     fn put(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
-        job: u32,
+        profile: &mut Accounts<'_, FileDevice>,
+        job: Job,
         bytes: &[u8],
     ) -> Result<Shelved, Fault> {
         let upload = self.uploads.get_mut(&job);
@@ -149,8 +165,8 @@ impl Shelves {
     /// Закінчує файл роботи `job`: медіа готове, але на нього ще ніхто не посилається.
     pub(crate) fn finish(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
-        job: u32,
+        profile: &mut Accounts<'_, FileDevice>,
+        job: Job,
     ) -> Result<MediaId, Fault> {
         let upload = self.uploads.remove(&job);
         let upload = upload.ok_or(Fault(FileTrouble::Failed))?;
@@ -160,7 +176,7 @@ impl Shelves {
 
     fn read(
         &self,
-        profile: &mut Unlocked<FileDevice>,
+        profile: &mut Accounts<'_, FileDevice>,
         media: MediaId,
         from: u64,
         len: usize,
@@ -172,7 +188,7 @@ impl Shelves {
 }
 
 fn find(
-    profile: &mut Unlocked<FileDevice>,
+    profile: &mut Accounts<'_, FileDevice>,
     space: u32,
     chat: i64,
     id: i64,

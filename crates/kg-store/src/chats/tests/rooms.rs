@@ -731,6 +731,16 @@ fn a_chat_that_was_only_looked_at_is_not_in_the_list() {
         let asks = chats.apply(1, &[dialog(5, 0, 0, 0)]).unwrap();
         assert!(asks.unsure.is_empty() && chats.header(5).unwrap().is_some());
         assert!(!hole(chats));
+        // Позначений непрочитаним, він однаково не в списку — і не в лічильнику акаунта.
+        let Change::Dialog(looked) = dialog(5, 0, 0, 0) else {
+            return;
+        };
+        let marked = Dialog {
+            marked: true,
+            ..looked
+        };
+        chats.apply(1, &[Change::Dialog(marked)]).unwrap();
+        assert_eq!(chats.count_unread().unwrap(), 0);
 
         chats.meet(1, 6, Some(&stranger(6))).unwrap();
         assert!(chats.header(5).unwrap().is_none());

@@ -1,10 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../accounts/accounts.dart';
 import '../chats/chats.dart';
+import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
+import 'accounts_view.dart';
 import 'bots_view.dart';
 import 'look_view.dart';
 import 'security_view.dart';
@@ -49,7 +52,12 @@ class AppPage {
 
 /// Головне меню, згори вниз. Новий екран — рядок тут і файл поруч (`ARCHITECTURE.md` §9.3).
 const List<AppPage> appPages = <AppPage>[
-  AppPage(icon: AppIcon.contacts, label: _accountLabel, build: _account),
+  AppPage(
+    icon: AppIcon.contacts,
+    label: _accountLabel,
+    build: _account,
+    warns: _accountWarns,
+  ),
   talkPage,
   AppPage(icon: AppIcon.bot, label: _botsLabel, build: _bots),
   AppPage(icon: AppIcon.palette, label: _lookLabel, build: _look),
@@ -86,7 +94,14 @@ const AppPage securityPage = AppPage(
   warns: _securityWarns,
 );
 
-String _accountLabel(AppLocalizations l10n, PageScene _) => l10n.accountOpen;
+/// Скільки непрочитаного в акаунтів, яких на екрані немає.
+String _accountLabel(AppLocalizations l10n, PageScene scene) =>
+    l10n.accountOpen(scene.session.accounts.unreadElsewhere);
+
+bool _accountWarns(PageScene scene) {
+  final Accounts accounts = scene.session.accounts;
+  return accounts.unreadElsewhere > 0 || accounts.alertElsewhere;
+}
 
 Widget _account(BuildContext context, PageScene scene) =>
     AccountView(scene: scene);
@@ -108,6 +123,9 @@ bool _securityWarns(PageScene scene) => scene.warnings > 0;
 Widget _security(BuildContext context, PageScene scene) {
   final SessionView session = scene.session;
   return SecurityView(
+    safety: session.safety,
+    minPasswordChars: session.screen.minPasswordChars,
+    hasAccount: session.chats != null,
     lock: session.lock,
     warnings: session.warnings,
     eraseAfterLost: session.screen.eraseAfterLost,
@@ -136,7 +154,19 @@ class AccountView extends StatelessWidget {
         if (main && session.screen.failedAttempts > 0)
           ErrorNote(l10n.sessionFailedAttempts(session.screen.failedAttempts)),
         if (main && session.secretsLost) ErrorNote(l10n.warningSecretsLost),
+        if (session.accounts.entering == Entering.reserve) ...<Widget>[
+          ScreenTitle(l10n.reserveTitle),
+          Text(l10n.reserveEnter, textAlign: TextAlign.center),
+        ],
         session.telegram,
+        // Однаково в кожному профілі: про інші він не знає, а сказати мусить (інваріант 6).
+        if (main)
+          Text(
+            l10n.accountNewSession,
+            style: Theme.of(context).textTheme.bodySmall,
+            textAlign: TextAlign.center,
+          ),
+        AccountsList(accounts: session.accounts, onSwitch: session.onSwitch),
         const Divider(),
         OutlinedButton.icon(
           onPressed: session.onLock,

@@ -36,7 +36,8 @@ Future<void> openPage(
   String page,
 ) async {
   await openMenu(tester, l10n);
-  await tester.ensureVisible(find.text(page));
+  // У малому вікні пункт — нижче краю, доки меню не прокрутити.
+  await tester.ensureVisible(find.text(page, skipOffstage: false));
   await tester.pump();
   await tester.tap(find.text(page));
   await tester.pump();

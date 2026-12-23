@@ -519,6 +519,8 @@ fn unlocked(settings: LockSettings, hidden: bool, event: Event) -> Step {
             Some(begin_lock(end, settings.panic_erases))
         }
         Event::Lock(_) => Some(begin_lock(end_of(settings.mode), settings.panic_erases)),
+        // Поточний пароль питають і відкритого профілю: межа невдач діє й тут (`AUDIT.md` S161).
+        Event::CheckFailed { erase: true } => Some(begin_lock(End::Erase, settings.panic_erases)),
         Event::Settings(settings) => {
             let settings = settings.for_profile(hidden);
             Some((State::Unlocked { settings, hidden }, Vec::new()))
@@ -566,8 +568,13 @@ fn locking(end: End, panic_erases: bool, retried: bool, event: Event) -> Step {
             actions.extend([Action::WipeOnline, Action::Restart]);
             (State::Restarting, actions)
         }
-        PANIC => {
-            let next = end.max(panic_end(panic_erases));
+        // Перевірка поточного пароля могла скінчитись уже після тригера: межа діє й тоді.
+        PANIC | Event::CheckFailed { erase: true } => {
+            let next = if matches!(event, PANIC) {
+                end.max(panic_end(panic_erases))
+            } else {
+                End::Erase
+            };
             let actions = if end == End::Online {
                 vec![Action::StopCalls, Action::StopNetwork]
             } else {
@@ -687,6 +694,31 @@ mod tests {
         ];
         let entered = |found| last(true, &[&online[..], &[Event::Password, found]].concat());
         assert_eq!(entered(PASS), entered(DURESS));
+    }
+
+    /// Паролем, якого питають налаштування, теж можна перебирати: межа невдач стирає все й тоді, а
+    /// решта невдач відкритого профілю не чіпає.
+    #[test]
+    fn the_limit_of_failures_holds_with_a_profile_open() {
+        for found in [PASS, HIDDEN] {
+            let open = [Event::Password, found, Event::Opened(ONLINE)];
+            assert_eq!(last(true, &[&open[..], &[FAIL]].concat()), []);
+            let limit = [&open[..], &[Event::CheckFailed { erase: true }]].concat();
+            let actions = last(true, &limit);
+            assert!(
+                actions.contains(&Action::StopNetwork) && actions.contains(&Action::CloseStore)
+            );
+            let closed = [&limit[..], &[Event::Closed]].concat();
+            assert_eq!(last(true, &closed), [Action::WipeOnline, Action::EraseAll]);
+            // Тригер випередив відповідь.
+            let late = [&open[..], &[LOCK, Event::CheckFailed { erase: true }]].concat();
+            assert_eq!(
+                last(true, &late).contains(&Action::StopNetwork),
+                found == PASS
+            );
+            let closed = [&late[..], &[Event::Closed]].concat();
+            assert_eq!(last(true, &closed), [Action::WipeOnline, Action::EraseAll]);
+        }
     }
 
     /// Диск завис посеред закриття: без ключів у пам'яті, але стирання не губиться.

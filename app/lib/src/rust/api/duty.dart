@@ -55,7 +55,7 @@ bool createPoll({required NewPollInfo new_}) =>
 void watchLater({required PlatformInt64 chat}) =>
     RustLib.instance.api.crateApiDutyWatchLater(chat: chat);
 
-/// Відкласти повідомлення до `date`; [`when_online`] — доки людина не з'явиться в мережі. `false`
+/// Відкласти повідомлення до `date`; [`kg_ipc::WHEN_ONLINE`] — доки людина не з'явиться в мережі. `false`
 /// — текст задовгий.
 bool sendLater({
   required PlatformInt64 chat,
@@ -72,9 +72,6 @@ bool sendLater({
   text: text,
   marks: marks,
 );
-
-/// Дата «коли людина буде в мережі».
-int whenOnline() => RustLib.instance.api.crateApiDutyWhenOnline();
 
 /// Перенести відкладене на інший час.
 void moveLater({
