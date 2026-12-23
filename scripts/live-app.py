@@ -492,9 +492,16 @@ def system_lock(app, desktop):
         wait("блокування від hyprlock", lambda: not ui.exists())
         print("hyprlock: заблоковано")
     finally:
-        # Так `hyprlock` знімає блокування сам; убитий лишив би екран замкненим.
+        # Так `hyprlock` знімає блокування сам; убитий лишив би екран замкненим. Мить — щоб він
+        # домалював: сигнал посеред малювання він обробляє з уже взятим замком і зависає назавжди
+        # (`AUDIT.md` W31).
+        pause(1)
         locker.send_signal(signal.SIGUSR1)
-        locker.wait(10)
+        try:
+            locker.wait(10)
+        except subprocess.TimeoutExpired:
+            locker.kill()
+            raise
     app.next_window()
 
 
@@ -541,7 +548,8 @@ def session(app, desktop, shots, release, report):
         report("ядро після блокування", app.leaks())
     # Хибний пароль: попередження мусить бути на першому вході після нього і зникнути з другого.
     app.keys(*PASSWORD[1:], "enter")
-    time.sleep(4)
+    # Argon2id бере гігабайт: коли пам'яті бракує, він довший, а набране до відповіді поле не бере.
+    pause(8)
     app.shot("5-wrong")
     app.unlock()
     app.shot("5-warned")
