@@ -15,16 +15,8 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite: не записано нічого.
     pub fn apply(&mut self, layer: i32, changes: &[Change]) -> Result<Touched, StoreError> {
-        // «Відкрито» — останніми: у різниці сервер кладе їх перед повідомленнями, про які йдеться,
-        // і без рядка в базі новина пропала б (`AUDIT.md` U28).
-        let late = |change: &&Change| matches!(change, Change::Opened { .. });
         self.write(layer, |w| {
-            let mut first = changes.iter().filter(|change| !late(change));
-            first.try_for_each(|change| w.one(change))?;
-            changes
-                .iter()
-                .filter(late)
-                .try_for_each(|change| w.one(change))
+            in_turn(changes).try_for_each(|change| w.one(change))
         })
     }
 
@@ -267,6 +259,14 @@ impl Chats<'_> {
         tx.commit()?;
         Ok(touched)
     }
+}
+
+/// Зміни в тому порядку, у якому їх писати. «Відкрито» — останніми: у різниці сервер кладе їх перед
+/// повідомленнями, про які йдеться, і без рядка в базі новина пропала б (`AUDIT.md` U28, C120).
+pub(super) fn in_turn(changes: &[Change]) -> impl Iterator<Item = &Change> {
+    let late = |change: &&Change| matches!(change, Change::Opened { .. });
+    let first = changes.iter().filter(move |change| !late(change));
+    first.chain(changes.iter().filter(late))
 }
 
 const QUEUED: &str =

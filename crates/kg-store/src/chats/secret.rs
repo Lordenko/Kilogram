@@ -497,7 +497,7 @@ impl Chats<'_> {
     ) -> Result<Touched, StoreError> {
         let ring = self.ring;
         self.write(layer, |w| {
-            for change in changes {
+            for change in super::write::in_turn(changes) {
                 match (change, ring) {
                     (Change::Secret(news), Some(ring)) => {
                         hand(&mut Secrets { w, ring, rng }, news)?;

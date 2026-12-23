@@ -697,6 +697,30 @@ fn our_one_time_photo_is_seen_once_told() {
     });
 }
 
+/// Ядро пише лише через `apply_with`: порядок мусить бути той самий і там (`AUDIT.md` C120).
+#[test]
+fn an_opening_named_first_is_written_last() {
+    with("turn", |chats| {
+        fresh(chats, PERSON, 100, 100, 0);
+        let mut once = message(PERSON, 101);
+        once.flags = message_flags::ONE_TIME | message_flags::WHOLE;
+        once.out = true;
+        let changes = [
+            Change::Opened {
+                ids: vec![101],
+                date: Some(8),
+            },
+            Change::New(once),
+        ];
+        let mut rng = kg_crypto::OsEntropy;
+        let hand = &mut |_: &mut Secrets<'_, '_>, _: &SecretNews| Ok(());
+        chats.apply_with(237, &changes, &mut rng, hand).unwrap();
+        let shown = chats.message(PERSON, 101).unwrap().unwrap();
+        assert!(shown.flags & message_flags::SPENT != 0);
+        assert_eq!(shown.detail, "8");
+    });
+}
+
 #[test]
 fn a_quote_of_one_time_media_is_not_kept() {
     let mut once = message(PERSON, 101);
