@@ -217,6 +217,7 @@
   "fileFailedUnreadable": "Не вдалося прочитати файл.",
   "fileFailedChanged": "Файл змінився, поки його читали. Спробуйте ще раз.",
   "fileFailedBusy": "Зараз зайнято іншим файлом. Спробуйте трохи згодом.",
+  "fileFailedTooMany": "За раз — не більше 10 файлів.",
   "fileFailedNoDialog": "Системне вікно вибору файлів не відкрилося. Встановіть xdg-desktop-portal.",
   "fileFailedOther": "З файлом не вдалося. Спробуйте ще раз.",
 

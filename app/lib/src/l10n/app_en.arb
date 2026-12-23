@@ -523,6 +523,8 @@
   "@fileFailedChanged": {"description": "An action with a file failed."},
   "fileFailedBusy": "Another file is in the way. Try again in a moment.",
   "@fileFailedBusy": {"description": "An action with a file failed: one at a time."},
+  "fileFailedTooMany": "No more than 10 files at a time.",
+  "@fileFailedTooMany": {"description": "An action with a file failed: the limit is Telegram's own, 10 per album."},
   "fileFailedNoDialog": "The system file dialog did not open. Install xdg-desktop-portal.",
   "@fileFailedNoDialog": {"description": "An action with a file failed: xdg-desktop-portal is a program name."},
   "fileFailedOther": "It did not work with this file. Try again.",

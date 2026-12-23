@@ -9,7 +9,7 @@ use grammers_crypto::AuthKey;
 use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
-use kg_ipc::{FileTrouble, GuardDone, Refusal, ThemeChoice};
+use kg_ipc::{CacheLimit, FileTrouble, GuardDone, Refusal, ThemeChoice};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
 use kg_store::chats::{Change, SyncState};
@@ -20,8 +20,8 @@ use kg_vault::{
 };
 
 use crate::account;
-use crate::chats::{Answer, Ask, Book, Cargo, Mark};
-use crate::files::{Letter, Shelf, Shelved};
+use crate::chats::{Answer, Ask, Book, Cargo, Mark, Parcel};
+use crate::files::{Envelope, Letter, Shelf, Shelved};
 use crate::guard::{self, Deed, Failed};
 use crate::mailbox::{Inbox, Outbox, mailbox};
 use crate::net::{Account, Batch, Follow, Told};
@@ -59,6 +59,11 @@ pub(crate) enum Task {
     SetEraseAfter(Option<u32>),
     /// Про хмарний пароль нагадати пізніше.
     RemindLater,
+    /// Межа забраних файлів, якщо її міняють, і чи забути їх усі.
+    Cache {
+        limit: Option<CacheLimit>,
+        clear: bool,
+    },
     /// Яку тему вибрала людина.
     SetTheme(ThemeChoice),
     /// Власник побачив кількість невдалих спроб.
@@ -161,6 +166,11 @@ pub(crate) enum Report {
     Guarded(Result<(GuardDone, bool), Failed>),
     /// Що діє тепер.
     ErasesAfter(Option<u32>),
+    /// Скільки займають забрані файли і скільки їм можна.
+    Cache {
+        used: u64,
+        limit: CacheLimit,
+    },
     /// Так само.
     Theme(Option<ThemeChoice>),
     /// Чим секретні чати тримаються тепер: чип міг зникнути чи відмовляти посеред сесії.
@@ -259,6 +269,7 @@ impl Keeper {
             told_keys: SecretKeys::Hard,
             own: Chores::default(),
             reserve: Chores::default(),
+            limit: CacheLimit::Gib1,
         };
         std::thread::Builder::new()
             .name("kg-keeper".into())
@@ -320,6 +331,14 @@ struct Chores {
     sweep: bool,
     /// Чи лишились видалені файли, на місці яких ще не шум.
     erase: bool,
+    /// Чи дивитись, що забраних файлів не більше за межу.
+    trim: bool,
+}
+
+impl Chores {
+    const fn any(self) -> bool {
+        self.sweep || self.erase || self.trim
+    }
 }
 
 /// Акаунти тієї бази, де живе акаунт: своєї чи резервного профілю.
@@ -357,6 +376,8 @@ struct Worker {
     /// Що прибрати у своїй базі й у базі резервного профілю.
     own: Chores,
     reserve: Chores,
+    /// Скільки місця можуть займати забрані файли в кожній із них.
+    limit: CacheLimit,
     reports: Outbox<Report>,
 }
 
@@ -453,9 +474,7 @@ impl Worker {
     }
 
     fn is_untidy(&self) -> bool {
-        let Chores { sweep, erase } = self.own;
-        let there = self.reserve;
-        sweep || erase || there.sweep || there.erase || self.shelves.awaits_room().is_some()
+        self.own.any() || self.reserve.any() || self.shelves.awaits_room().is_some()
     }
 
     const fn chores(&mut self, reserve: bool) -> &mut Chores {
@@ -479,20 +498,29 @@ impl Worker {
             let done = rooms.and_then(|mut rooms| self.shelves.make_room(&mut rooms, job));
             return self.report(done.map(|done| Report::File(job, done)));
         }
-        let reserve = !self.own.sweep && !self.own.erase;
-        let Chores { sweep, .. } = std::mem::take(self.chores(reserve));
+        let reserve = !self.own.any();
+        let Chores { sweep, trim, .. } = std::mem::take(self.chores(reserve));
+        let limit = self.limit.bytes();
         let rooms = self.profile.as_mut().and_then(|p| accounts(p, reserve));
-        let erase = rooms.is_some_and(|mut rooms| {
+        let left = rooms.map(|mut rooms| {
             let Ok((db, _)) = rooms.parts() else {
-                return false;
+                return Chores::default();
+            };
+            let mut left = Chores {
+                sweep: false,
+                erase: true,
+                trim,
             };
             if sweep {
                 let _ = db.delete_lost_files();
-                return true;
+            } else if trim {
+                left.trim = db.trim_files(limit).unwrap_or(false);
+            } else {
+                left.erase = db.erase_step().is_ok_and(|pages| pages > 0);
             }
-            db.erase_step().is_ok_and(|pages| pages > 0)
+            left
         });
-        self.chores(reserve).erase = erase;
+        *self.chores(reserve) = left.unwrap_or_default();
     }
 
     fn tenant(&self, seat: Seat) -> Option<&Tenant> {
@@ -622,6 +650,7 @@ impl Worker {
                 guard::remind_later(self.profile.as_mut()?);
                 return None;
             }
+            Task::Cache { limit, clear } => self.cache(limit, clear),
             Task::SetTheme(theme) => {
                 let saved = self.profile.as_mut().and_then(|p| theme::put(p, theme));
                 Report::Theme(saved.map(|()| theme))
@@ -639,6 +668,35 @@ impl Worker {
                 Report::Note(saved.unwrap_or_default())
             }
         })
+    }
+
+    /// Акаунтів у базі може бути кілька, і межа в них спільна; у бази резервного — така сама своя.
+    fn cache(&mut self, limit: Option<CacheLimit>, clear: bool) -> Report {
+        if let (Some(profile), Some(limit)) = (self.profile.as_mut(), limit)
+            && cache::put(profile, limit).is_some()
+        {
+            self.limit = limit;
+            (self.own.trim, self.reserve.trim) = (true, true);
+        }
+        let mut all = 0_u64;
+        for reserve in [false, true] {
+            let rooms = self.profile.as_mut().and_then(|p| accounts(p, reserve));
+            let Some(mut rooms) = rooms else {
+                continue;
+            };
+            let Ok((db, _)) = rooms.parts() else {
+                continue;
+            };
+            let cleared = clear && db.forget_files().is_ok();
+            let used = db.files_size().unwrap_or(0);
+            self.chores(reserve).erase |= cleared;
+            // Зайве за новою межею піде потроху, а людина бачить, скільки лишиться.
+            all = all.saturating_add(used.min(self.limit.bytes()));
+        }
+        Report::Cache {
+            used: all,
+            limit: self.limit,
+        }
     }
 
     fn create(
@@ -713,6 +771,8 @@ impl Worker {
             #[cfg(feature = "dev")]
             note: note::get(profile),
         };
+        self.limit = cache::get(profile);
+        (self.own.trim, self.reserve.trim) = (true, true);
         self.told_keys = welcome.secret_keys;
         self.refusals = 0;
         // І без акаунта: вихід із нього міг обірватись до стирання (`AUDIT.md` S72).
@@ -899,24 +959,53 @@ impl Worker {
             return Some(Shelved::Failed(FileTrouble::Gone));
         };
         match shelf {
-            Shelf::Send(letter) => match self.shelves.finish(&mut rooms, job) {
-                Ok(media) => Some(self.post(seat, letter, Cargo::Stored(media))),
-                Err(Fault(why)) => Some(Shelved::Failed(why)),
-            },
-            Shelf::SendOnce(letter, bytes) => Some(self.post(seat, letter, Cargo::Once(bytes))),
+            Shelf::Send(envelope, letters) => {
+                // Усі до одного, хай навіть котрийсь не вдався: недописане інакше лишилось би.
+                let done = letters.into_iter().map(|(number, letter)| {
+                    let media = self.shelves.finish(&mut rooms, (seat, number))?;
+                    Ok((letter, Cargo::Stored(media)))
+                });
+                let done: Vec<Result<_, Fault>> = done.collect();
+                match done.into_iter().collect() {
+                    Ok(files) => Some(self.post(seat, *envelope, files)),
+                    Err(Fault(why)) => {
+                        self.chores(reserve).sweep = true;
+                        Some(Shelved::Failed(why))
+                    }
+                }
+            }
+            Shelf::SendOnce(envelope, letter, bytes) => {
+                Some(self.post(seat, *envelope, vec![(letter, Cargo::Once(bytes))]))
+            }
             Shelf::Opened { chat, id } => Some(self.opened(seat, chat, id)),
             shelf => {
                 let done = self.shelves.perform(&mut rooms, space, job, shelf, now());
                 // Кинуте чи обірване вже видалене, лишилось стерти.
-                self.chores(reserve).erase |= matches!(done, None | Some(Shelved::Failed(_)));
+                let chores = self.chores(reserve);
+                chores.erase |= matches!(done, None | Some(Shelved::Failed(_)));
+                chores.trim |= matches!(done, Some(Shelved::Kept(_)));
                 done
             }
         }
     }
 
-    /// Ставить у чергу повідомлення з файлом.
-    fn post(&mut self, seat: Seat, letter: Box<Letter>, cargo: Cargo) -> Shelved {
-        let answer = self.ask(seat, Ask::Post { letter, cargo });
+    /// Ставить у чергу повідомлення з файлами.
+    fn post(&mut self, seat: Seat, envelope: Envelope, files: Vec<(Letter, Cargo)>) -> Shelved {
+        let reserve = self.tenant(seat).is_some_and(|tenant| tenant.reserve);
+        let mut parcels = Vec::with_capacity(files.len());
+        for (letter, cargo) in files {
+            let mut random = [0; 8];
+            if OsEntropy.fill(&mut random).is_err() {
+                self.chores(reserve).sweep = true;
+                return Shelved::Failed(FileTrouble::Failed);
+            }
+            parcels.push(Parcel {
+                letter,
+                cargo,
+                random: i64::from_le_bytes(random),
+            });
+        }
+        let answer = self.ask(seat, Ask::Post { envelope, parcels });
         if let Some(why) = answer.trouble() {
             // На файл ніхто не посилається.
             let reserve = self.tenant(seat).is_some_and(|tenant| tenant.reserve);
@@ -1064,6 +1153,29 @@ pub(crate) const fn refusal(e: VaultError) -> Refusal {
             ..
         })) => Refusal::NoSpace,
         _ => Refusal::Failed,
+    }
+}
+
+/// Скільки місця можуть займати забрані файли.
+mod cache {
+    use kg_ipc::CacheLimit;
+    use kg_store::FileDevice;
+    use kg_vault::Unlocked;
+
+    use super::pref;
+
+    const NAME: &[u8] = b"files/limit";
+
+    pub(super) fn put(profile: &mut Unlocked<FileDevice>, limit: CacheLimit) -> Option<()> {
+        pref::put(profile, NAME, &[limit.code()])
+    }
+
+    /// Гігабайт — кілька тисяч фото: стільки людина гортає назад, не помічаючи завантаження.
+    pub(super) fn get(profile: &mut Unlocked<FileDevice>) -> CacheLimit {
+        match pref::get(profile, NAME).flatten().as_deref() {
+            Some(&[code]) => CacheLimit::from_code(code).unwrap_or(CacheLimit::Gib1),
+            _ => CacheLimit::Gib1,
+        }
     }
 }
 

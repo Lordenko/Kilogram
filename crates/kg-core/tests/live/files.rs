@@ -59,13 +59,26 @@ impl World {
         next_message(session).0
     }
 
-    /// Чого портал попросили; `answer` — що вибрала людина.
+    /// Чого портал попросили; `path` — що вибрала людина.
     fn choose(&self, member: &str, path: &str) -> Message {
+        self.choose_all(member, &[path])
+    }
+
+    fn choose_all(&self, member: &str, paths: &[&str]) -> Message {
         let call = self.portal.call();
         assert_eq!(call.member(), Some(member));
-        let uri = format!("file://{path}");
-        self.portal.emit(chosen(&handle_of(&call), &[&uri]));
+        let uris: Vec<_> = paths.iter().map(|path| format!("file://{path}")).collect();
+        let uris: Vec<_> = uris.iter().map(String::as_str).collect();
+        self.portal.emit(chosen(&handle_of(&call), &uris));
         call
+    }
+
+    /// Одне вибране фото, яке UI вже стиснув.
+    fn pick_photo(&self, session: &mut Stub, path: &str) {
+        session.say("pick");
+        self.choose("OpenFile", path);
+        session.wait_for(&["picked 0/1 "], LIMIT);
+        session.say(&format!("as-photo 0 {path}"));
     }
 
     fn count(&mut self, start: &str) -> usize {
@@ -113,6 +126,8 @@ pub fn run(base: &Path) {
     not_picking(&mut world, &bus, &mut session);
     let mut session = leaving(&world, &core, session);
     sending(&mut world, &mut session);
+    let mut session = albums(&mut world, &core, session);
+    cache(&mut world, &mut session);
     once(&mut world, &core, &mut session);
     locking(&mut world, &core, session);
 }
@@ -199,8 +214,8 @@ fn sending(world: &mut World, session: &mut Stub) {
         session.say("pick");
         world.choose("OpenFile", &path);
         let picked = session.wait_for(&["picked ", "not-picked "], LIMIT);
-        assert_eq!(picked, format!("picked {len} false {name}"));
-        session.say(&format!("send-file {PERSON} 0 підпис {seed}"));
+        assert_eq!(picked, format!("picked 0/1 {len} false {name}"));
+        session.say(&format!("send-picked {PERSON} 0 підпис {seed}"));
         let queued = queued(session, &format!("підпис {seed}"));
         let sent = world.server.expect("media ");
         assert_eq!(sent, format!("file {len} {} 0 {name}", sum(&bytes)));
@@ -208,7 +223,8 @@ fn sending(world: &mut World, session: &mut Stub) {
     }
     let bytes = jpeg(5, 700_000);
     let path = world.write("вибране.jpg", &bytes);
-    session.say(&format!("photo {PERSON} {path}"));
+    world.pick_photo(session, &path);
+    session.say(&format!("send-picked {PERSON} 0"));
     let queued = queued(session, "");
     let sent = world.server.expect("media ");
     // Справжнього імені картинки сервер не бачить.
@@ -217,6 +233,105 @@ fn sending(world: &mut World, session: &mut Stub) {
     let id = delivered(session, queued);
     show(session, id, &bytes);
     assert_eq!(world.count("gave "), 0, "our own photo was downloaded");
+}
+
+/// Кілька вибраних файлів — одне надсилання: фото йдуть альбомом, файли — іншим, і все — байт у
+/// байт. Завмерле на півдорозі доходить після блокування так само разом.
+fn albums(world: &mut World, core: &Core, mut session: Stub) -> Stub {
+    let files = [
+        ("перше.jpg", jpeg(10, 300_000)),
+        ("лист.txt", content(11, 5000)),
+        ("друге.jpg", jpeg(12, 600_000)),
+        ("звіт.txt", content(13, 700_000)),
+    ];
+    let paths: Vec<_> = files
+        .iter()
+        .map(|(name, bytes)| world.write(name, bytes))
+        .collect();
+    let all: Vec<_> = paths.iter().map(String::as_str).collect();
+    let send = |world: &World, session: &mut Stub, text: &str| {
+        session.say("pick many");
+        world.choose_all("OpenFile", &all);
+        for place in 0..files.len() {
+            session.wait_for(&[&format!("picked {place}/4 ")], LIMIT);
+        }
+        session.say(&format!("as-photo 0 {}", paths[0]));
+        session.say(&format!("as-photo 2 {}", paths[2]));
+        session.say(&format!("send-picked {PERSON} 0 {text}"));
+        let texts = [text, "", "", ""];
+        let numbers = texts.map(|text| queued(session, text));
+        assert!(numbers.is_sorted_by(|a, b| a > b), "{numbers:?}");
+        numbers
+    };
+    world.server.said();
+    let numbers = send(world, &mut session, "четверо");
+    let mut ids = Vec::new();
+    while ids.len() < 4 {
+        let (id, was, delivery, _) = message(&session.wait_for(&["message "], LIMIT));
+        if id > 0 {
+            assert!(numbers.contains(&was) && delivery == "Sent", "{was}");
+            ids.push(id);
+        }
+    }
+    world.server.expect("album 2");
+    world.server.expect("album 2");
+    show(&mut session, *ids.iter().min().unwrap(), &files[0].1);
+
+    // Блокування посеред вивантаження.
+    world.server.said();
+    world.server.say("mute on");
+    let numbers = send(world, &mut session, "потім");
+    world.server.expect("took ");
+    let screen = lock_online(core, session);
+    core.assert_clean("an album in flight");
+    core.assert_files_clean();
+    world.server.say("mute off");
+    world.server.say("drop");
+    let mut session = unlock(core, screen, 0);
+    session.say(&format!("open {PERSON} 0"));
+    let mut left = numbers.to_vec();
+    while !left.is_empty() {
+        let (id, was, ..) = message(&session.wait_for(&["message "], LIMIT));
+        left.retain(|number| id < 0 || *number != was);
+    }
+    let said = world.server.said();
+    let whole = said.iter().filter(|line| *line == "album 2").count();
+    assert_eq!(whole, 2, "{said:?}");
+    session.wait_online();
+    wait_chats(&mut session);
+
+    // Чужий альбом: номер спільний.
+    world
+        .server
+        .say(&format!("album {PERSON} 3 2 40x30 {}", paths[0]));
+    let mut numbers = Vec::new();
+    for _ in 0..3 {
+        let line = session.wait_for(&["album "], LIMIT);
+        numbers.push(line.rsplit(' ').next().unwrap().to_owned());
+    }
+    assert!(numbers.iter().all(|number| *number == numbers[0]));
+    session
+}
+
+/// Забрані файли мають межу, а «очистити» лишає лише те, що ще не надіслано.
+fn cache(world: &mut World, session: &mut Stub) {
+    let used = |session: &mut Stub, line: &str| {
+        session.say(line);
+        let said = session.wait_for(&["cache "], LIMIT);
+        let (used, limit) = said["cache ".len()..].split_once(' ').unwrap();
+        (used.parse::<u64>().unwrap(), limit.to_owned())
+    };
+    let bytes = content(14, 200_000);
+    let path = world.write("кеш.jpg", &bytes);
+    let id = world.letter(session, &format!("photo {PERSON} 2 40x30 {path}"));
+    show(session, id, &bytes);
+    let (before, limit) = used(session, "cache");
+    assert!(before >= 200_000 && limit == "Gib1", "{before} {limit}");
+    assert_eq!(used(session, "cache clear"), (0, "Gib1".into()));
+    world.server.said();
+    show(session, id, &bytes);
+    assert_eq!(world.count("gave "), 1, "it was not forgotten");
+    assert_eq!(used(session, "cache 256").1, "Mib256");
 }
 
 /// Файла не буде: портал відмовив або показав на те, чого вже немає.
@@ -317,13 +432,12 @@ fn once(world: &mut World, core: &Core, session: &mut Stub) {
         assert_eq!(again, format!("no-picture Once {PERSON} {id} Gone"));
     }
 
-    session.say(&format!("once-photo {PERSON} {path}"));
+    world.pick_photo(session, &path);
+    session.say(&format!("send-once {PERSON} 10"));
     let queued = queued(session, "");
     let sent = world.server.expect("media ");
-    assert!(
-        sent.starts_with("photo ") && !sent.ends_with(" 0 "),
-        "{sent}"
-    );
+    let right = sent.starts_with("photo ") && sent.ends_with(" 10 ");
+    assert!(right, "{sent}");
     // «Відкрито» — лише за словом сервера, і з часом (`AUDIT.md` U28).
     let id = delivered(session, queued);
     let stage = session.wait_for(&["stage "], LIMIT);
@@ -355,9 +469,10 @@ fn locking(world: &mut World, core: &Core, mut session: Stub) {
     session.wait_for(&["picked "], LIMIT);
     world.server.said();
     world.server.say("mute on");
-    session.say(&format!("send-file {PERSON} 0 пізніше"));
+    session.say(&format!("send-picked {PERSON} 0 пізніше"));
     let file = queued(&mut session, "пізніше");
-    session.say(&format!("once-photo {PERSON} {path}"));
+    world.pick_photo(&mut session, &path);
+    session.say(&format!("send-once {PERSON} view"));
     let once = queued(&mut session, "");
     session.say(&format!("show {PERSON} {id}"));
     world.server.expect("took ");

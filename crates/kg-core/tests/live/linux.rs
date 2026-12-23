@@ -10,6 +10,8 @@ mod fake_logind;
 mod fake_portal;
 mod files;
 mod guard;
+mod pipewire;
+mod play;
 mod secret;
 
 use std::collections::BTreeMap;
@@ -377,11 +379,12 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 14] = [
+    let scenarios: [(&str, Scenario); 15] = [
         ("session", session),
         ("chats", chats::run),
         ("secret", secret::run),
         ("files", files::run),
+        ("play", play::run),
         ("calls", calls::run),
         ("guard", guard::run),
         ("accounts", accounts::run),

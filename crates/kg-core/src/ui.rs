@@ -68,16 +68,17 @@ struct Queue {
     bytes: Vec<u8>,
     sent: usize,
     /// Дескриптори, які йдуть разом із байтом на цьому місці.
-    given: VecDeque<(usize, [OwnedFd; 2])>,
+    given: VecDeque<(usize, Vec<OwnedFd>)>,
 }
 
 impl Queue {
-    fn put(&mut self, frame: &[u8], given: Option<[OwnedFd; 2]>) -> Result<(), Lost> {
+    fn put(&mut self, frame: &[u8], given: Vec<OwnedFd>) -> Result<(), Lost> {
         if self.bytes.len().saturating_add(frame.len()) > QUEUE_MAX {
             return Err(Lost);
         }
-        self.given
-            .extend(given.map(|given| (self.bytes.len(), given)));
+        if !given.is_empty() {
+            self.given.push_back((self.bytes.len(), given));
+        }
         self.bytes.extend_from_slice(frame);
         Ok(())
     }
@@ -90,7 +91,10 @@ impl Queue {
             let end = end.unwrap_or(self.bytes.len());
             let rest = self.bytes.get(self.sent..end).unwrap_or_default();
             let written = match self.given.front().filter(|(at, _)| *at == self.sent) {
-                Some((_, given)) => send_with(&*socket, rest, &given.each_ref().map(AsFd::as_fd)),
+                Some((_, given)) => {
+                    let given: Vec<_> = given.iter().map(AsFd::as_fd).collect();
+                    send_with(&*socket, rest, &given)
+                }
                 None => socket.write(rest),
             };
             match written {
@@ -156,14 +160,14 @@ impl Ui {
 
     pub(crate) fn send(&mut self, message: &ToUi) -> Result<(), Lost> {
         let frame = message.frame().map_err(|_| Lost)?;
-        self.queue.put(&frame, None)?;
+        self.queue.put(&frame, Vec::new())?;
         self.flush()
     }
 
     /// Повідомлення, з яким ідуть дескриптори.
-    pub(crate) fn give(&mut self, message: &ToUi, given: [OwnedFd; 2]) -> Result<(), Lost> {
+    pub(crate) fn give(&mut self, message: &ToUi, given: Vec<OwnedFd>) -> Result<(), Lost> {
         let frame = message.frame().map_err(|_| Lost)?;
-        self.queue.put(&frame, Some(given))?;
+        self.queue.put(&frame, given)?;
         self.flush()
     }
 
@@ -214,6 +218,7 @@ fn dev(
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::io::Read;
 
     use kg_platform_linux::GivenReader;
@@ -227,14 +232,15 @@ mod tests {
         let (ours, theirs) = ipc_pair().unwrap();
         let mut ours = UnixStream::from(ours);
         ours.set_nonblocking(true).unwrap();
-        let pair = || [(); 2].map(|()| std::fs::File::open("/dev/null").unwrap().into());
+        let null = || File::open("/dev/null").unwrap().into();
+        let pair = || vec![null(), null()];
         let filler = vec![0; 1024 * 1024];
         let mut queue = Queue::default();
         for (frame, given) in [
-            (filler.as_slice(), None),
-            (b"first!", Some(pair())),
-            (b"second", Some(pair())),
-            (b"the rest", None),
+            (filler.as_slice(), Vec::new()),
+            (b"first!", pair()),
+            (b"second", pair()),
+            (b"the rest", Vec::new()),
         ] {
             queue.put(frame, given).unwrap();
         }

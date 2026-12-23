@@ -113,6 +113,11 @@ jobs:
             ~/.cargo/git
             target
           key: rust-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # Голосові й відеостікери декодує системний FFmpeg; без нього їхні тести тут падають навмисне.
+      - name: ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

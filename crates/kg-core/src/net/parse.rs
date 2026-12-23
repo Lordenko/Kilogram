@@ -259,11 +259,8 @@ fn media(media: &enums::MessageMedia) -> (Content, String) {
     }
 }
 
-/// Файл, який можна забрати. Стікер показуємо як емодзі, тож сам він не потрібен.
+/// Файл, який можна забрати.
 fn file(attached: &enums::MessageMedia) -> Option<File> {
-    if media(attached).0 == Content::Sticker {
-        return None;
-    }
     let remote = Remote::of(attached)?;
     Some(File {
         id: remote.file,
@@ -357,6 +354,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                     | flag(m.fwd_from.is_some(), message_flags::FORWARDED)
                     | flag(is_formatted(m), message_flags::FORMATTED),
                 file: m.media.as_ref().and_then(file),
+                album: m.grouped_id,
                 tl: Vec::new(),
             }
         }
@@ -378,6 +376,7 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 expires: m.ttl_period.map(|period| m.date.saturating_add(period)),
                 flags: message_flags::SERVICE,
                 file: None,
+                album: None,
                 tl: Vec::new(),
             }
         }
@@ -391,6 +390,9 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
         parsed.file = None;
         parsed.flags |= message_flags::ONE_TIME | once(raw, parsed.out);
     } else {
+        let unread = matches!(raw, enums::Message::Message(m) if m.media_unread);
+        let voice = parsed.content == Content::Voice.code();
+        parsed.flags |= flag(unread && voice, message_flags::UNHEARD);
         parsed.tl = raw_bytes(raw);
     }
     Some(parsed)
@@ -461,6 +463,10 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
         U::ReadMessagesContents(u) => Change::Opened {
             ids: u.messages.clone(),
             date: u.date,
+        },
+        U::ChannelReadMessagesContents(u) => Change::Heard {
+            chat: channel_number(u.channel_id)?,
+            ids: u.messages.clone(),
         },
         U::DeleteChannelMessages(u) => Change::Deleted {
             channel: Some(channel_number(u.channel_id)?),

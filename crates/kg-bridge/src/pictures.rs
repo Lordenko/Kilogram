@@ -11,21 +11,24 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PictureOf, SHOWN_PIXELS_MAX,
-    SHOWN_SIDE_MAX, ToCore,
+    FileAsk, FileNews, FileTrouble, OnceFor, PART_MAX, PHOTO_MAX, PictureOf, PlayTrouble,
+    SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, ToCore,
 };
-use kg_media::{Limits, MediaError, Picture};
+use kg_media::{Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
 
 use crate::api::{
-    FileTroubleWhy, FromCore, MovedInfo, MovingInfo, OnceInfo, PickedInfo, PictureInfo, PictureKind,
+    CacheInfo, CacheLimit, FileTroubleWhy, FromCore, MovedInfo, MovingInfo, OnceInfo, PickedInfo,
+    PictureInfo, PictureKind,
 };
 use crate::client::{EMPTY, send};
 use crate::frb_generated::StreamSink;
-use crate::once;
+use crate::{moving, once, play};
 
 /// Найдовша сторона картинки в чаті й на весь екран.
 const SMALL: u32 = 960;
 const FULL: u32 = 2560;
+/// Сторона нерухомого векторного стікера.
+const STICKER: u16 = 512;
 /// Якість фото, яке надсилаємо: далі файл росте, а різниці не видно.
 const QUALITY: u8 = 87;
 /// Довша за стільки ширин картинка — не фото: сервер її не прийме.
@@ -47,8 +50,8 @@ static ONCE: Mutex<Option<(i64, i64)>> = Mutex::new(None);
 static PARTS: Mutex<Vec<Raw>> = Mutex::new(Vec::new());
 /// Більше разом ядро не шле: найстаріше — від роботи, яку воно кинуло.
 const PARTS_ALIVE: usize = 4;
-/// Скільки разів від вибраного файла відмовились. Фото стискається в іншому потоці, і скасування
-/// мусить наздогнати його й там.
+/// Скільки разів від вибраного відмовились. Надсилає його інший потік, і скасування мусить
+/// наздогнати його й там.
 static UNPICKED: Mutex<u64> = Mutex::new(0);
 
 #[derive(Clone, Copy, Default)]
@@ -59,21 +62,39 @@ struct Wanted {
 
 enum Job {
     Picture(Raw),
-    Once {
-        chat: i64,
-        id: i64,
-        seconds: u32,
-    },
+    Once { chat: i64, id: i64, seconds: u32 },
     CloseOnce,
     Unpick,
-    SendPhoto {
-        chat: i64,
-        reply: i64,
-        text: String,
-        once: bool,
-        /// [`UNPICKED`] на мить, коли людина натиснула «надіслати».
-        unpicked: u64,
-    },
+    Send(Sending),
+}
+
+/// Вибране, де хоч щось іде як фото.
+struct Sending {
+    chat: i64,
+    reply: i64,
+    text: String,
+    /// Котрі з вибраних — фото: решта йде файлами, і людина це бачить.
+    photos: Vec<u8>,
+    once: Option<OnceFor>,
+    /// [`UNPICKED`] на мить, коли людина натиснула «надіслати».
+    unpicked: u64,
+}
+
+impl Sending {
+    fn ask(&self) -> FileAsk<'_> {
+        FileAsk::SendPicked {
+            chat: self.chat,
+            reply: self.reply,
+            once: self.once,
+            text: &self.text,
+        }
+    }
+}
+
+/// Фото з вибраного файла, готове до надсилання: зменшене, стиснуте, без метаданих.
+struct Ready {
+    jpeg: Vec<u8>,
+    sides: (u32, u32),
 }
 
 /// Стиснута картинка, ціла чи поки ні.
@@ -137,42 +158,27 @@ pub(crate) fn unpick() {
     job(Job::Unpick);
 }
 
-/// Файл пішов таким, яким він є: картинка вже не потрібна.
-pub(crate) fn forget_picked() {
-    job(Job::Unpick);
-}
-
 /// `false` — підпис задовгий.
-pub(crate) fn send_photo(chat: i64, reply: i64, text: String, once: bool) -> bool {
-    let ask = photo(chat, reply, &text, once, (1, 1));
-    if ToCore::File(ask).frame().is_err() {
-        return false;
-    }
-    job(Job::SendPhoto {
-        chat,
-        reply,
-        text,
-        once,
-        unpicked: *lock(&UNPICKED),
-    });
-    true
-}
-
-const fn photo(
+pub(crate) fn send_picked(
     chat: i64,
     reply: i64,
-    text: &str,
-    once: bool,
-    (width, height): (u32, u32),
-) -> FileAsk<'_> {
-    FileAsk::SendPhoto {
+    text: String,
+    photos: Vec<u8>,
+    once: Option<OnceFor>,
+) -> bool {
+    let sending = Sending {
         chat,
         reply,
-        width,
-        height,
-        once,
         text,
+        photos,
+        once,
+        unpicked: *lock(&UNPICKED),
+    };
+    if ToCore::File(sending.ask()).frame().is_err() {
+        return false;
     }
+    job(Job::Send(sending));
+    true
 }
 
 fn job(job: Job) {
@@ -191,7 +197,7 @@ impl Pictures {
         let (jobs, inbox) = mpsc::channel();
         let worker = Worker {
             sink: sink.clone(),
-            picked: None,
+            picked: BTreeMap::new(),
             shown: None,
         };
         let thread = std::thread::Builder::new().name("kg-pictures".into());
@@ -223,8 +229,15 @@ impl Pictures {
                     }
                     event.once = Some(once_over(chat, id, Some(trouble(why))));
                 } else {
-                    let wanted = wanted(chat, id);
-                    event.picture = Some(no_picture(of, (chat, id), wanted.full, why));
+                    let still = lock(&WANTED).remove(&(chat, id));
+                    let moves = of == PictureOf::Message && moving::leave((chat, id)).is_some();
+                    if moves {
+                        play::sticker(((chat, id), Err(PlayTrouble::File(why))), &mut event);
+                    }
+                    if still.is_some() || !moves {
+                        let full = still.unwrap_or_default().full;
+                        event.picture = Some(no_picture(of, (chat, id), full, why));
+                    }
                 }
             }
             FileNews::Once { chat, id, seconds } => {
@@ -251,18 +264,37 @@ impl Pictures {
                 });
             }
             FileNews::Picked {
+                place,
+                count,
                 name,
                 size,
                 picture,
             } => {
                 let size = self::size(size);
                 event.picked = Some(PickedInfo {
+                    place,
+                    count,
                     name,
                     size,
                     picture,
                 });
             }
-            FileNews::NotPicked(why) => event.not_picked = Some(trouble(why)),
+            FileNews::NotPicked(why) => {
+                // Відмова буває й посеред вибору: перші файли вже тут.
+                job(Job::Unpick);
+                event.not_picked = Some(trouble(why));
+            }
+            FileNews::Cache { used, limit } => {
+                event.cache = Some(CacheInfo {
+                    used: size(used),
+                    limit: match limit {
+                        kg_ipc::CacheLimit::Mib256 => CacheLimit::Mib256,
+                        kg_ipc::CacheLimit::Gib1 => CacheLimit::Gib1,
+                        kg_ipc::CacheLimit::Gib4 => CacheLimit::Gib4,
+                        kg_ipc::CacheLimit::Whole => CacheLimit::Whole,
+                    },
+                });
+            }
         }
         let _ = self.sink.add(event);
     }
@@ -307,8 +339,9 @@ fn part(of: PictureOf, (chat, id): (i64, i64), (offset, total): (u32, u32), data
 /// якої не видно, а не зниклий застосунок. Тому міст збирається профілем `ui`.
 struct Worker {
     sink: StreamSink<FromCore>,
-    /// Вибране фото: чекає, доки його надішлють.
-    picked: Option<Picture>,
+    /// Вибрані фото за місцем серед вибраного: чекають, доки їх надішлють. Стиснуті одразу: десять
+    /// декодованих зайняли б чверть гігабайта.
+    picked: BTreeMap<u8, Ready>,
     /// Одноразове на екрані: чат, повідомлення, скільки секунд і до якого часу.
     shown: Option<Shown>,
 }
@@ -338,7 +371,7 @@ impl Worker {
 
     fn perform(&mut self, job: Job) {
         match job {
-            Job::Picture(raw) => self.picture(&raw),
+            Job::Picture(raw) => self.picture(raw),
             Job::Once { chat, id, seconds } => {
                 self.shown = Some(Shown {
                     chat,
@@ -353,24 +386,20 @@ impl Worker {
                     self.tell(|event| event.once = Some(once_over(chat, id, None)));
                 }
             }
-            Job::Unpick => self.picked = None,
-            Job::SendPhoto {
-                chat,
-                reply,
-                text,
-                once,
-                unpicked,
-            } => {
-                let ask = |sides| photo(chat, reply, &text, once, sides);
-                let picked = self.picked.take();
-                if picked
-                    .and_then(|p| send_picked(&p, unpicked, ask))
-                    .is_none()
-                {
+            Job::Unpick => self.picked.clear(),
+            Job::Send(sending) => {
+                let mut picked = std::mem::take(&mut self.picked);
+                let photos = sending.photos.iter();
+                let photos = photos.map(|place| Some((*place, picked.remove(place)?)));
+                // Котрогось немає — не йде нічого: файлом замість фото пішли б і координати.
+                let Some(photos) = photos.collect::<Option<Vec<_>>>() else {
+                    let (chat, id) = (sending.chat, 0);
                     let trouble = Some(FileTroubleWhy::Unreadable);
-                    let id = 0;
+                    send(&ToCore::File(FileAsk::Unpick));
                     self.tell(|event| event.moved = Some(MovedInfo { chat, id, trouble }));
-                }
+                    return;
+                };
+                give_photos(&sending, &photos);
             }
         }
     }
@@ -381,8 +410,16 @@ impl Worker {
         let _ = self.sink.add(event);
     }
 
-    fn picture(&mut self, raw: &Raw) {
+    fn picture(&mut self, mut raw: Raw) {
         let (of, chat, id) = (raw.of, raw.chat, raw.id);
+        if of == PictureOf::Message && moving::side((chat, id)).is_some() {
+            // Нерухомого не просили — вистачить і рухомого.
+            let still = lock(&WANTED).contains_key(&(chat, id));
+            if !still {
+                return moving::vector((chat, id), std::mem::take(&mut raw.bytes));
+            }
+            moving::vector((chat, id), raw.bytes.clone());
+        }
         let wanted = match of {
             PictureOf::Message => wanted(chat, id),
             PictureOf::Once | PictureOf::Picked => Wanted::default(),
@@ -450,8 +487,13 @@ impl Worker {
                     let none = no_picture(of, (chat, id), false, why);
                     return self.tell(|event| event.picture = Some(none));
                 }
-                give(picture.clone().fit(SMALL), false);
-                self.picked = Some(picture);
+                let place = u8::try_from(id).ok().zip(compress(&picture));
+                let Some((place, ready)) = place else {
+                    let none = no_picture(of, (chat, id), false, FileTrouble::Unreadable);
+                    return self.tell(|event| event.picture = Some(none));
+                };
+                give(picture.fit(SMALL), false);
+                self.picked.insert(place, ready);
             }
         }
     }
@@ -472,31 +514,49 @@ impl Worker {
     }
 }
 
-/// `None` — не стиснулось чи завелике. `unpicked` — скільки разів відмовлялись, коли просили
-/// надіслати: відмовились ще раз — не надсилаємо нічого.
-fn send_picked<'a>(
-    picture: &Picture,
-    unpicked: u64,
-    ask: impl FnOnce((u32, u32)) -> FileAsk<'a>,
-) -> Option<()> {
+/// `None` — не стиснулось чи завелике.
+fn compress(picture: &Picture) -> Option<Ready> {
     let jpeg = catch_unwind(AssertUnwindSafe(|| picture.to_jpeg(QUALITY)));
     let jpeg = jpeg.ok()?.ok()?;
-    if u32::try_from(jpeg.len()).ok()? > PHOTO_MAX {
-        return None;
-    }
-    // Замок — до кінця: скасування посеред частин прийшло б ядру раніше за решту.
-    let now = lock(&UNPICKED);
-    if *now != unpicked {
-        return Some(());
-    }
-    for part in jpeg.chunks(PART_MAX) {
-        send(&ToCore::File(FileAsk::PhotoPart(part)));
-    }
-    send(&ToCore::File(ask((picture.width(), picture.height())))).then_some(())
+    let fits = u32::try_from(jpeg.len()).is_ok_and(|len| len <= PHOTO_MAX);
+    let sides = (picture.width(), picture.height());
+    fits.then_some(Ready { jpeg, sides })
 }
 
+/// Віддає ядру фото й просить надіслати все разом. Відмовились, поки черга дійшла сюди, — не
+/// надсилає нічого.
+fn give_photos(sending: &Sending, photos: &[(u8, Ready)]) {
+    // Замок — до кінця: скасування посеред частин прийшло б ядру раніше за решту.
+    let now = lock(&UNPICKED);
+    if *now != sending.unpicked {
+        return;
+    }
+    for (place, Ready { jpeg, sides }) in photos {
+        for part in jpeg.chunks(PART_MAX) {
+            send(&ToCore::File(FileAsk::PhotoPart(part)));
+        }
+        send(&ToCore::File(FileAsk::Photo {
+            place: *place,
+            width: sides.0,
+            height: sides.1,
+        }));
+    }
+    send(&ToCore::File(sending.ask()));
+}
+
+/// Вид — за вмістом: стікери приходять тією самою дорогою. Векторний стоїть на середньому кадрі, бо
+/// перший у них часто порожній.
 fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture, MediaError> {
-    let decoded = catch_unwind(AssertUnwindSafe(|| kg_media::decode(bytes, limits)));
+    let decoded = catch_unwind(AssertUnwindSafe(|| {
+        if is_webp(bytes) {
+            return sticker(bytes);
+        }
+        if is_vector(bytes) {
+            let vector = Vector::read(bytes)?;
+            return vector.draw(vector.frames() / 2, STICKER);
+        }
+        kg_media::decode(bytes, limits)
+    }));
     decoded.unwrap_or(Err(MediaError::Damaged))
 }
 
@@ -569,6 +629,7 @@ const fn trouble(from: FileTrouble) -> FileTroubleWhy {
         FileTrouble::Unreadable => FileTroubleWhy::Unreadable,
         FileTrouble::Changed => FileTroubleWhy::Changed,
         FileTrouble::Busy => FileTroubleWhy::Busy,
+        FileTrouble::TooMany => FileTroubleWhy::TooMany,
         FileTrouble::NoDialog => FileTroubleWhy::NoDialog,
         FileTrouble::Failed => FileTroubleWhy::Failed,
     }
