@@ -365,9 +365,10 @@ fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io
             size,
             picture,
             length,
+            raw,
         } => say!(
             told,
-            "picked {place}/{count} {size} {picture} {length} {name}"
+            "picked {place}/{count} {size} {picture} {length} {raw} {name}"
         ),
         FileNews::Cache { used, limit } => say!(told, "cache {used} {limit:?}"),
         FileNews::NotPicked(why) => say!(told, "not-picked {why:?}"),

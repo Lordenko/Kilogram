@@ -4762,6 +4762,7 @@ impl SseDecode for crate::api::PickedInfo {
         let mut var_size = <i64>::sse_decode(deserializer);
         let mut var_picture = <bool>::sse_decode(deserializer);
         let mut var_length = <u32>::sse_decode(deserializer);
+        let mut var_raw = <bool>::sse_decode(deserializer);
         return crate::api::PickedInfo {
             place: var_place,
             count: var_count,
@@ -4769,6 +4770,7 @@ impl SseDecode for crate::api::PickedInfo {
             size: var_size,
             picture: var_picture,
             length: var_length,
+            raw: var_raw,
         };
     }
 }
@@ -6503,6 +6505,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::PickedInfo {
             self.size.into_into_dart().into_dart(),
             self.picture.into_into_dart().into_dart(),
             self.length.into_into_dart().into_dart(),
+            self.raw.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -8589,6 +8592,7 @@ impl SseEncode for crate::api::PickedInfo {
         <i64>::sse_encode(self.size, serializer);
         <bool>::sse_encode(self.picture, serializer);
         <u32>::sse_encode(self.length, serializer);
+        <bool>::sse_encode(self.raw, serializer);
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::send::{avc_setup, hevc_setup};
 
 /// Відео, яке знімає сам тест: по кадру за 100 мс, ключовий — кожен десятий, по п'ять кадрів і по
 /// п'ять семплів звуку в шматку, шматки впереміш. Кожен шматок — сто байтів своєї мітки.
@@ -14,6 +15,19 @@ const CHUNK: usize = 100;
 const SECRET: &[u8] = b"+50.4501+030.5234/";
 const WHEN: &[u8; 4] = b"when";
 
+/// Профіль High, один SPS, один PPS і глибина кольору.
+const H264: &[u8] = b"\x01\x64\0\x1f\xff\xe1\0\x03sps\x01\0\x03pps\xfd\xf8\xf8\0";
+/// AAC-LC, 48 кГц, два канали.
+const AAC: &[u8] = &[5, 2, 0x11, 0x90];
+
+/// Опис звуку, а в ньому — ще й адреса.
+fn sound_setup() -> Vec<u8> {
+    let codec = [[4, 17, 0x40, 0x15].as_slice(), &[0; 11], AAC].concat();
+    let url = [&[0, 1, 0x40, SECRET.len() as u8], SECRET].concat();
+    let stream = [url.as_slice(), &codec, &[6, 1, 2]].concat();
+    [&[0, 0, 0, 0, 3, 0x80, stream.len() as u8], &*stream].concat()
+}
+
 fn put(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
     let len = u32::try_from(content.len() + 8).unwrap();
     [&len.to_be_bytes(), kind.as_slice(), content].concat()
@@ -22,7 +36,14 @@ fn put(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
 fn film_entry() -> Vec<u8> {
     let mut header = vec![0; 78];
     header[50..50 + SECRET.len()].copy_from_slice(SECRET);
-    let boxes = [header, put(b"avcC", b"setup"), put(b"uuid", SECRET)];
+    let setup = [H264, SECRET].concat();
+    let boxes = [
+        header,
+        put(b"avcC", &setup),
+        put(b"uuid", SECRET),
+        put(b"colr", &[b"prof", SECRET].concat()),
+        put(b"pasp", &[&[0, 0, 0, 1, 0, 0, 0, 1], SECRET].concat()),
+    ];
     put(b"avc1", &boxes.concat())
 }
 
@@ -33,16 +54,20 @@ fn voice_entry() -> Vec<u8> {
     header[17] = 2;
     let wave = put(
         b"wave",
-        &[put(b"frma", b"mp4a"), put(b"esds", b"setup")].concat(),
+        &[put(b"frma", b"mp4a"), put(b"esds", &sound_setup())].concat(),
     );
     put(b"mp4a", &[header, wave].concat())
 }
 
-/// Повна коробка: версія з прапорцями й таблиця з чисел.
+/// Повна коробка: версія з прапорцями й таблиця з чисел, а за нею — дописане.
 fn table(kind: &[u8; 4], count: u32, rows: &[u32]) -> Vec<u8> {
     let rows = rows.iter().flat_map(|row| row.to_be_bytes());
     let head = [0_u32, count].into_iter().flat_map(u32::to_be_bytes);
-    put(kind, &head.chain(rows).collect::<Vec<u8>>())
+    let rows = head.chain(rows);
+    put(
+        kind,
+        &rows.chain(SECRET.iter().copied()).collect::<Vec<u8>>(),
+    )
 }
 
 impl Reel {
@@ -71,7 +96,8 @@ impl Reel {
             .collect();
         let sizes: Vec<u32> = [0, count].into_iter().chain(sizes).collect();
         let sizes = sizes.iter().flat_map(|row| row.to_be_bytes());
-        let sizes = [0; 4].into_iter().chain(sizes).collect::<Vec<u8>>();
+        let sizes = [0; 4].into_iter().chain(sizes);
+        let sizes = sizes.chain(SECRET.iter().copied()).collect::<Vec<u8>>();
         let mut samples = vec![
             put(
                 b"stsd",
@@ -106,10 +132,12 @@ impl Reel {
         let turned = [0_u32, 0x1_0000, 0, 0xffff_0000, 0, 0, 0, 0, 0x4000_0000];
         let sides = [640_u32 << 16, 360 << 16];
         let place = turned.into_iter().chain(sides).flat_map(u32::to_be_bytes);
-        let header = [0; 4].into_iter().chain(WHEN.repeat(2)).chain([0; 28]);
+        let header = [0; 4].into_iter().chain(WHEN.repeat(2)).chain([0; 12]);
+        let header = header.chain(WHEN.repeat(2)).chain([0; 8]);
         let header: Vec<u8> = header.chain(place).collect();
         let boxes = [
             put(b"tkhd", &header),
+            put(b"edts", &table(b"elst", 1, &[20_000, 0, 0x1_0000])),
             put(b"meta", SECRET),
             put(b"mdia", &media.concat()),
         ];
@@ -119,6 +147,7 @@ impl Reel {
     fn index(&self, data: u64) -> Vec<u8> {
         let mut header = vec![0; 100];
         header[4..12].copy_from_slice(&WHEN.repeat(2));
+        header[72..72 + SECRET.len()].copy_from_slice(SECRET);
         let boxes = [
             put(b"mvhd", &header),
             self.track(true, data),
@@ -267,6 +296,8 @@ fn what_is_sent_has_only_what_is_shown() {
         let sent = fed(&file, &out.feed);
         assert_eq!(out.size(), Some(sent.len() as u64));
         assert!(!has(&sent, SECRET) && !has(&sent, WHEN) && !has(&sent, b"wave"));
+        assert!(has(&sent, H264) && has(&sent, AAC));
+        assert!(has(&sent, b"elst") && has(&sent, b"pasp") && !has(&sent, b"colr"));
         for (video, name) in [(true, 'v'), (false, 's')] {
             for chunk in [0, 17, 39] {
                 let mark = mark(&sent, video, chunk);
@@ -302,6 +333,35 @@ fn what_is_sent_has_only_what_is_shown() {
     }
 }
 
+/// Кодер HEVC розповідає про себе просто серед налаштувань: лишаються самі набори параметрів.
+#[test]
+fn setups_keep_only_what_starts_a_decoder() {
+    let sets = |kind: u8, content: &[u8]| {
+        let len = content.len() as u8;
+        [&[kind | 0x80, 0, 1, 0, len], content].concat()
+    };
+    let start = [1; 22];
+    let wanted = [sets(32, b"vps"), sets(33, b"sps"), sets(34, b"pps")].concat();
+    let whole = [start.as_slice(), &[4], &wanted, &sets(39, SECRET), SECRET].concat();
+    let kept = hevc_setup(&whole).unwrap();
+    assert_eq!(kept, [start.as_slice(), &[3], &wanted].concat());
+    assert_eq!(hevc_setup(&kept).unwrap(), kept);
+    // Старі програми глибини кольору не писали, а обірване — не налаштування.
+    let short = &H264[..H264.len() - 4];
+    assert_eq!(avc_setup(short).unwrap(), short);
+    let sound = send::sound_setup(&sound_setup()).unwrap();
+    assert_eq!(send::sound_setup(&sound).unwrap(), sound);
+    for len in 0..short.len() {
+        assert_eq!(avc_setup(&short[..len]), None, "{len}");
+    }
+    for len in 0..kept.len() {
+        assert_eq!(hevc_setup(&kept[..len]), None, "{len}");
+    }
+    for len in 0..sound.len() {
+        assert_eq!(send::sound_setup(&sound[..len]), None, "{len}");
+    }
+}
+
 /// Чого не вміємо зібрати без втрат, те йде файлом, а не відео без звуку чи без кадрів.
 #[test]
 fn what_cannot_be_kept_whole_is_not_a_video() {
@@ -329,8 +389,6 @@ fn what_cannot_be_kept_whole_is_not_a_video() {
     }
 }
 
-/// Доріжка, якої не граємо, лишилась би зі старими зміщеннями й повела б декодер туди, куди в каналі
-/// не повернутись.
 /// Після останнього кадру в файлі буває ще щось: декодер дочитав би й це, і довелось би його качати.
 #[test]
 fn nothing_after_the_last_sample_is_asked_for() {
@@ -348,6 +406,8 @@ fn nothing_after_the_last_sample_is_asked_for() {
     }
 }
 
+/// Доріжка, якої не граємо, лишилась би зі старими зміщеннями й повела б декодер туди, куди в каналі
+/// не повернутись.
 #[test]
 fn other_tracks_are_hidden() {
     let reel = Reel {

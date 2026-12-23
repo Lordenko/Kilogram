@@ -1035,19 +1035,30 @@ impl Book {
         if all.iter().any(once) && kind(&header) != ChatKind::Person {
             return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
         }
-        // Підпис до одноразового — теж його вміст: у базі порожньо, а справжній їде далі пам'яттю
-        // (інваріант 15, `AUDIT.md` S73).
-        let captions: Vec<_> = all
+        // Підпис до одноразового і хвиля голосового — теж його вміст: у базі порожньо, а справжні їдуть
+        // далі пам'яттю (інваріант 15, `AUDIT.md` S73, S149).
+        let hidden: Vec<_> = all
             .iter_mut()
-            .map(|out| once(out).then(|| std::mem::take(&mut out.text)))
+            .map(|out| {
+                let wave = |load: &mut Load| std::mem::take(&mut load.wave);
+                once(out).then(|| {
+                    let wave = out.load.as_mut().map(wave);
+                    (std::mem::take(&mut out.text), wave.unwrap_or_default())
+                })
+            })
             .collect();
         let Some((touched, nums)) = db.enqueue(&all, now)? else {
             return Ok(Answer::refuse(chat, ChatRefusal::TooMany));
         };
         let mut answer = self.show(db, touched, now)?;
-        for ((mut out, num), caption) in all.into_iter().zip(nums).zip(captions) {
+        for ((mut out, num), hidden) in all.into_iter().zip(nums).zip(hidden) {
             out.num = num;
-            out.text = caption.unwrap_or(out.text);
+            if let Some((text, wave)) = hidden {
+                out.text = text;
+                if let Some(load) = &mut out.load {
+                    load.wave = wave;
+                }
+            }
             answer.works.push(Work::Send(out));
         }
         Ok(answer)

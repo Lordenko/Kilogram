@@ -289,6 +289,7 @@ impl Pictures {
                 size,
                 picture,
                 length,
+                raw,
             } => {
                 let size = self::size(size);
                 event.picked = Some(PickedInfo {
@@ -298,6 +299,7 @@ impl Pictures {
                     size,
                     picture,
                     length,
+                    raw,
                 });
             }
             FileNews::NotPicked(why) => {

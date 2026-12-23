@@ -405,7 +405,7 @@ fn sending(world: &mut World, core: &Core, session: &mut Stub) {
     };
     let pick_film = |world: &World, session: &mut Stub| {
         let picked = pick(world, session, &path);
-        assert_eq!(picked, format!("picked 0/1 {size} true 2 camera.mp4"));
+        assert_eq!(picked, format!("picked 0/1 {size} true 2 false camera.mp4"));
         // Перший кадр — картинкою.
         let first = session.wait_for(&["picture ", "no-picture "], LIMIT);
         assert!(first.starts_with("picture Picked 0 0 "), "{first}");
@@ -472,7 +472,7 @@ fn sending(world: &mut World, core: &Core, session: &mut Stub) {
     // Кодек, якого не беремо: декодер його й не бачить.
     let strange = world.film("strange.mp4", 1, "-c:v mpeg4");
     let picked = pick(world, session, &strange);
-    assert!(picked.ends_with(" false 0 strange.mp4"), "{picked}");
+    assert!(picked.ends_with(" false 0 true strange.mp4"), "{picked}");
     session.say("unpick");
     // Скасоване посеред обкладинки не лишає по собі процесу.
     session.say("pick");

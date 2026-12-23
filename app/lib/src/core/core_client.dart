@@ -921,6 +921,7 @@ final class FilePicked extends PickEvent {
     required this.size,
     this.picture = false,
     this.length = 0,
+    this.raw = false,
     this.place = 0,
     this.count = 1,
   });
@@ -941,6 +942,9 @@ final class FilePicked extends PickEvent {
 
   /// Скільки триває відео, секунд; 0 — не відео.
   final int length;
+
+  /// Відео чи фото, яке піде лише файлом, з усім, що дописала камера.
+  final bool raw;
 }
 
 /// Вибрана картинка.

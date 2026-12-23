@@ -216,7 +216,7 @@ fn sending(world: &mut World, session: &mut Stub) {
         session.say("pick");
         world.choose("OpenFile", &path);
         let picked = session.wait_for(&["picked ", "not-picked "], LIMIT);
-        assert_eq!(picked, format!("picked 0/1 {len} false 0 {name}"));
+        assert_eq!(picked, format!("picked 0/1 {len} false 0 false {name}"));
         session.say(&format!("send-picked {PERSON} 0 підпис {seed}"));
         let queued = queued(session, &format!("підпис {seed}"));
         let sent = world.server.expect("media ");

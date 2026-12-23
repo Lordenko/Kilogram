@@ -21,14 +21,15 @@ class PickedFile {
 
   bool get isVideo => file.length > 0;
 
-  /// Фото й відео, у яких камера пише місце зйомки. Назва — лише здогад, але іншого немає: вміст
-  /// інших видів ядро не розбирає.
+  /// Фото й відео, у яких камера пише місце зйомки. Де ядро впізнало їх саме, воно каже про це, а
+  /// тут — решта: назва — лише здогад, але вмісту інших видів ядро не розбирає.
   static final RegExp _shot = RegExp(
-    r'\.(jpe?g|png|webp|gif|hei[cf]|avif|tiff?|dng|mp4|mov|m4v|3gp|mkv|webm)$',
+    r'\.(jpe?g|png|webp|gif|hei[cf]|avif|tiff?|dng|cr[23]|nef|arw|mp4|mov|m4v|3gp|mkv|webm|avi|m2?ts)$',
     caseSensitive: false,
   );
 
-  bool get _mayTellPlace => file.picture || _shot.hasMatch(file.name);
+  bool get _mayTellPlace =>
+      file.picture || file.raw || _shot.hasMatch(file.name);
 }
 
 /// Файли, вибрані для надсилання в цей чат: від кнопки до миті, коли вони стали повідомленнями.

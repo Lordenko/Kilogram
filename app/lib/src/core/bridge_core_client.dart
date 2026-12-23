@@ -633,6 +633,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       size: info.size,
       picture: info.picture,
       length: info.length,
+      raw: info.raw,
       place: info.place,
       count: info.count,
     );

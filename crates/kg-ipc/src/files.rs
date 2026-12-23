@@ -348,6 +348,8 @@ pub enum FileNews {
         picture: bool,
         /// Скільки триває відео, секунд; 0 — не відео.
         length: u32,
+        /// Відео чи фото, якого ядро не вміє зібрати заново: піде файлом, з усім, що дописала камера.
+        raw: bool,
     },
     /// Файла не вибрано, або вибраного вже немає: жодного.
     NotPicked(FileTrouble),
@@ -523,7 +525,7 @@ impl FileNews {
             NO_PICTURE | MOVED => Some(2 + MESSAGE_PLACE),
             ONCE => Some(MESSAGE_PLACE + 9),
             MOVING => Some(MESSAGE_PLACE + 16),
-            PICKED => Some(4 + NAME_MAX + 13),
+            PICKED => Some(4 + NAME_MAX + 14),
             CACHE => Some(9),
             NOT_PICKED => Some(1),
             _ => None,
@@ -600,6 +602,7 @@ impl FileNews {
                     size: r.u64()?,
                     picture: r.bool()?,
                     length: r.u32()?,
+                    raw: r.bool()?,
                 }
             }
             CACHE => Self::Cache {
@@ -668,12 +671,14 @@ impl FileNews {
                 size,
                 picture,
                 length,
+                raw,
             } => {
                 body.extend([*place, *count]);
                 put_text(body, name, NAME_MAX)?;
                 body.extend(size.to_le_bytes());
                 body.push((*picture).into());
                 body.extend(length.to_le_bytes());
+                body.push((*raw).into());
             }
             Self::NotPicked(why) => body.push(code(&TROUBLES, why)?),
             Self::Cache { used, limit } => {
@@ -746,6 +751,7 @@ pub(crate) mod samples {
                 size: 9,
                 picture: true,
                 length: 61,
+                raw: true,
             },
         ];
         all.extend(CACHE_LIMITS.map(|limit| FileNews::Cache { used: 7, limit }));
@@ -834,6 +840,7 @@ mod tests {
                 size: 1,
                 picture: false,
                 length: 0,
+                raw: false,
             };
             news.write(&mut body).unwrap();
             ToUi::decode(PICKED, &body).is_ok()

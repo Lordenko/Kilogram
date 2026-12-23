@@ -603,8 +603,8 @@ struct Waiting {
     /// Номер у черзі, від'ємний.
     id: i64,
     size: u64,
-    /// Підпис до одноразового: у базі його немає.
-    caption: Option<String>,
+    /// Підпис і хвиля одноразового: у базі їх немає.
+    hidden: Option<(String, Vec<u8>)>,
     /// Обкладинка відео і номер, під яким її вже має сервер.
     cover: Vec<u8>,
     thumb: Option<i64>,
@@ -823,10 +823,15 @@ impl Files {
         if !fits || !bytes.starts_with(&JPEG) {
             return None;
         }
+        let covering = self.is_covering();
         let files = &mut self.picked.as_mut()?.files;
         let photos = files.iter().filter_map(|file| file.photo.as_ref());
         let held = photos.map(|photo| photo.bytes.len());
         if held.fold(bytes.len(), usize::saturating_add) > PHOTOS_MAX {
+            return None;
+        }
+        // Доки обкладинки ще немає, невідомо й чим файл стане: межа в неї інша, ніж у фото.
+        if covering && usize::from(place).checked_add(1) == Some(files.len()) {
             return None;
         }
         let file = files.get_mut(usize::from(place))?;
@@ -1355,7 +1360,7 @@ impl Files {
             chat: new.chat,
             id,
             size: new.size,
-            caption: None,
+            hidden: None,
             cover: Vec::new(),
             thumb: None,
             crypt: Some(new.key),
@@ -1364,12 +1369,16 @@ impl Files {
     }
 
     /// Чати почато спочатку: чого мережа чекає тепер, і `loads` — чиї файли сервер мусить дістати
-    /// раніше за саме повідомлення. Одноразовим повертає підпис.
+    /// раніше за саме повідомлення. Одноразовим повертає підпис і хвилю.
     pub(crate) fn follow(&mut self, outbox: &mut [Outgoing], loads: Vec<Unloaded>) {
         for out in &mut *outbox {
             let kept = self.waiting.get(&out.random);
-            if let Some(caption) = kept.and_then(|kept| kept.caption.as_ref()) {
-                out.text.clone_from(caption);
+            let Some((text, wave)) = kept.and_then(|kept| kept.hidden.as_ref()) else {
+                continue;
+            };
+            out.text.clone_from(text);
+            if let Some(load) = &mut out.load {
+                load.wave.clone_from(wave);
             }
         }
         let outbox = &*outbox;
@@ -1905,7 +1914,7 @@ impl Files {
             }
             let picture = (bytes.starts_with(&JPEG) || bytes.starts_with(&PNG))
                 && job.total <= u64::from(PICTURE_MAX);
-            if !self.name_picked(number, picture, 0) {
+            if !self.name_picked(number, picture, 0, false) {
                 return;
             }
         }
@@ -1972,7 +1981,7 @@ impl Files {
     }
 
     /// Каже UI про щойно відкритий файл. `false` — на цьому робота `number` скінчилась.
-    fn name_picked(&mut self, number: u32, picture: bool, length: u32) -> bool {
+    fn name_picked(&mut self, number: u32, picture: bool, length: u32, raw: bool) -> bool {
         let picks = self.picked.as_ref();
         let last = picks.and_then(|picks| Some((picks, picks.files.last()?)));
         let Some((picks, Picked { name, size, .. })) = last else {
@@ -1987,6 +1996,7 @@ impl Files {
             size: *size,
             picture,
             length,
+            raw,
         }));
         if !picture {
             self.jobs.remove(&number);
@@ -2017,7 +2027,7 @@ impl Files {
             job.source = Source::Memory(Held::new(cover));
             file.film = Some(film);
         }
-        if self.name_picked(number, length > 0, length) {
+        if self.name_picked(number, length > 0, length, length == 0) {
             self.pull(number);
         }
     }
@@ -2314,7 +2324,7 @@ impl Waiting {
             chat: out.chat,
             id: out.num.saturating_neg(),
             size: load.size,
-            caption: load.media.is_none().then(|| out.text.clone()),
+            hidden: (load.media.is_none()).then(|| (out.text.clone(), load.wave.clone())),
             cover: load.cover.clone(),
             thumb: None,
             crypt: None,

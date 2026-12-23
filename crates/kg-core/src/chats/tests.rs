@@ -1187,11 +1187,27 @@ fn a_one_time_photo_goes_only_to_a_person_and_is_never_shown() {
     let mut base = base();
     base.filled(PERSON, 1..11, 10);
     base.ask(open(PERSON, 0));
-    let answer = base.ask(post(PERSON, Content::OneTime, "підпис"));
+    let mut ask = post(PERSON, Content::OneTime, "підпис");
+    if let Ask::Post { parcels, .. } = &mut ask {
+        parcels[0].letter.wave = vec![9; 63];
+    }
+    let answer = base.ask(ask);
     let [Work::Send(out)] = answer.works.as_slice() else {
         panic!("not sent");
     };
     let load = out.load.as_ref().unwrap();
+    // Серверу хвиля піде, а в базі, як і підпису, її немає.
+    assert_eq!(load.wave, [9; 63]);
+    let kept = base
+        .db
+        .chats(1, None)
+        .snapshot()
+        .unwrap()
+        .outbox
+        .pop()
+        .unwrap();
+    assert!(kept.random == out.random && kept.text.is_empty());
+    assert!(kept.load.unwrap().wave.is_empty());
     assert!(load.media.is_none() && load.seconds == 10);
     assert!(answer.once == Some((out.random, vec![1, 2, 3])));
     assert!(messages(&answer)[0].media.is_none());

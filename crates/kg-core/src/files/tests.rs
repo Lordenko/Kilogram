@@ -352,8 +352,12 @@ impl Bench {
                 count,
                 name,
                 picture,
+                raw,
                 ..
-            } => self.say(format!("picked {place}/{count} {name} {picture}")),
+            } => {
+                let raw = if raw { " raw" } else { "" };
+                self.say(format!("picked {place}/{count} {name} {picture}{raw}"));
+            }
             FileNews::NotPicked(why) => self.say(format!("not picked {why:?}")),
             FileNews::Cache { .. } => panic!("not from here"),
         }
@@ -1080,9 +1084,11 @@ fn a_photo_comes_in_parts_and_a_one_time_one_skips_the_store() {
     assert!(bench.media.is_empty() && bench.once == [photo.clone()]);
     let mut out = out(2, 1, None, photo.len());
     out.text = "підпис".into();
+    out.load.as_mut().unwrap().wave = vec![9; 63];
     bench.files.send(&out, bench.once.pop());
-    // У базі підпису немає: після нового початку його повертає пам'ять.
+    // У базі ні підпису, ні хвилі немає: після нового початку їх повертає пам'ять.
     out.text.clear();
+    out.load.as_mut().unwrap().wave.clear();
     assert_eq!(bench.run(), ["uploaded 2 2 false"]);
     assert!(bench.uploaded == photo);
     // Синхронізація почалась спочатку: файл уже там, а нового одноразового взяти нема де.
@@ -1091,6 +1097,7 @@ fn a_photo_comes_in_parts_and_a_one_time_one_skips_the_store() {
         .follow(std::slice::from_mut(&mut out), Vec::new());
     assert_eq!(bench.run(), ["uploaded 2 2 false"]);
     assert_eq!(out.text, "підпис");
+    assert_eq!(out.load.as_ref().unwrap().wave, [9; 63]);
     out.random = 3;
     bench.files.follow(&mut [out], Vec::new());
     assert_eq!(bench.run(), ["not uploaded 3"]);
@@ -1196,7 +1203,7 @@ fn a_video_that_cannot_be_built_is_a_file() {
         source: film_file(),
         ..Bench::default()
     };
-    assert_eq!(bench.pick_film(None), ["picked 0/1 вибране false"]);
+    assert_eq!(bench.pick_film(None), ["picked 0/1 вибране false raw"]);
     assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
     assert!(bench.letters.pop().unwrap().content == Content::File);
     assert!(bench.media[&900] == bench.source);
@@ -1208,6 +1215,14 @@ fn a_video_that_cannot_be_built_is_a_file() {
     bench.pick_film(Some(shot()));
     let large = [bytes(PART), bytes(9)].concat();
     give(&mut bench, 0, &large);
+    let log = bench.ask(send(None));
+    assert_eq!(log, ["close", "moved 0 Some(Unreadable)"]);
+    // Обкладинка, про яку ще не питали: теж він.
+    pick(&mut bench, 1);
+    bench.files.ask(FileAsk::PhotoPart(&bytes(20)));
+    bench.files.ask(TAKE);
+    bench.files.covered(bench.cover.unwrap(), Some(shot()));
+    bench.run();
     let log = bench.ask(send(None));
     assert_eq!(log, ["close", "moved 0 Some(Unreadable)"]);
     // Передумали, доки вона робиться: запізніла вже нічия, а надіслати нема чого.

@@ -538,11 +538,12 @@ void main() {
           size: 7,
           picture: true,
           length: 9,
+          raw: true,
         ),
       ),
     ) as FilePicked;
     expect((file.name, file.size, file.picture), ('a.jpg', 7, true));
-    expect(file.length, 9);
+    expect((file.length, file.raw), (9, true));
     expect((file.place, file.count), (1, 2));
 
     for (final FileTroubleWhy why in FileTroubleWhy.values) {

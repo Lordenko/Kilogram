@@ -1230,14 +1230,16 @@ void main() {
     testWidgets('a picture we cannot read is told to go as it is', (
       WidgetTester tester,
     ) async {
-      for (final (String name, bool warned) in <(String, bool)>[
-        ('IMG_1.HEIC', true),
-        ('clip.mp4', true),
-        ('notes.txt', false),
+      for (final (String name, bool raw, bool warned) in <(String, bool, bool)>[
+        ('IMG_1.HEIC', false, true),
+        ('clip.mp4', false, true),
+        ('notes.txt', false, false),
+        // Назва мовчить, а ядро впізнало відео.
+        ('VID_1.insv', true, true),
       ]) {
         final _Core core = await _open(tester, <Message>[_photo(1)]);
         await _tap(tester, find.byTooltip(_l10n.attachPick));
-        await _emit(tester, core, FilePicked(name: name, size: 1024));
+        await _emit(tester, core, FilePicked(name: name, size: 1024, raw: raw));
         expect(
           find.text(_l10n.attachPhotoAsFileNote),
           warned ? findsOneWidget : findsNothing,

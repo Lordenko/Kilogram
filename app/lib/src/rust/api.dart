@@ -174,7 +174,7 @@ void pickFiles({required bool many}) =>
 void unpickFiles() => RustLib.instance.api.crateApiUnpickFiles();
 
 /// Надіслати все вибране. `photos` — котрі йдуть як фото чи відео: без координат і решти того, що
-/// записала камера; для них уже мусила прийти `picture`. Решта — файлами, якими вони є. `once` —
+/// камера дописала поруч із кадрами (`AUDIT.md` S148, D146); для них уже мусила прийти `picture`. Решта — файлами, якими вони є. `once` —
 /// одноразове: лише для одного фото чи відео. `false` — підпис задовгий: ядру нічого не надіслано.
 bool sendPicked({
   required PlatformInt64 chat,
@@ -2806,6 +2806,9 @@ class PickedInfo {
   /// Скільки триває відео, секунд; 0 — не відео.
   final int length;
 
+  /// Відео чи фото, яке піде лише файлом, з усім, що дописала камера: про це треба сказати.
+  final bool raw;
+
   const PickedInfo({
     required this.place,
     required this.count,
@@ -2813,6 +2816,7 @@ class PickedInfo {
     required this.size,
     required this.picture,
     required this.length,
+    required this.raw,
   });
 
   @override
@@ -2822,7 +2826,8 @@ class PickedInfo {
       name.hashCode ^
       size.hashCode ^
       picture.hashCode ^
-      length.hashCode;
+      length.hashCode ^
+      raw.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2834,7 +2839,8 @@ class PickedInfo {
           name == other.name &&
           size == other.size &&
           picture == other.picture &&
-          length == other.length;
+          length == other.length &&
+          raw == other.raw;
 }
 
 /// Картинка.

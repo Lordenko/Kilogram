@@ -3962,8 +3962,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PickedInfo dco_decode_picked_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return PickedInfo(
       place: dco_decode_u_8(arr[0]),
       count: dco_decode_u_8(arr[1]),
@@ -3971,6 +3971,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       size: dco_decode_i_64(arr[3]),
       picture: dco_decode_bool(arr[4]),
       length: dco_decode_u_32(arr[5]),
+      raw: dco_decode_bool(arr[6]),
     );
   }
 
@@ -6387,6 +6388,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_size = sse_decode_i_64(deserializer);
     var var_picture = sse_decode_bool(deserializer);
     var var_length = sse_decode_u_32(deserializer);
+    var var_raw = sse_decode_bool(deserializer);
     return PickedInfo(
       place: var_place,
       count: var_count,
@@ -6394,6 +6396,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       size: var_size,
       picture: var_picture,
       length: var_length,
+      raw: var_raw,
     );
   }
 
@@ -8701,6 +8704,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.size, serializer);
     sse_encode_bool(self.picture, serializer);
     sse_encode_u_32(self.length, serializer);
+    sse_encode_bool(self.raw, serializer);
   }
 
   @protected
