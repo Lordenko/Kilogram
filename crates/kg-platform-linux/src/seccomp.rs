@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::OnceLock;
 
 use libc::c_long;
 use seccompiler::{
@@ -239,21 +240,29 @@ pub fn call_engine_filter() -> Result<Vec<u8>, FilterError> {
 }
 
 fn programs() -> Result<[BpfProgram; 2], FilterError> {
-    let any = |calls: &[c_long]| -> BTreeMap<i64, Vec<SeccompRule>> {
-        calls.iter().map(|call| (*call, Vec::new())).collect()
-    };
     let missing = SeccompAction::Errno(bits(libc::ENOSYS));
-    let gentle = compile(any(&MISSING), SeccompAction::Allow, missing)?;
+    let gentle = compile(plain(&MISSING), SeccompAction::Allow, missing)?;
 
-    let mut rules = any(&PLAIN);
-    rules.extend(any(&MISSING));
-    for (call, checks) in GUARDED {
-        let conditions: Result<Vec<_>, _> = checks.iter().map(condition).collect();
-        let rule = SeccompRule::new(conditions?).map_err(|_| FilterError)?;
-        rules.entry(call).or_default().push(rule);
-    }
+    let mut rules = plain(&PLAIN);
+    rules.extend(plain(&MISSING));
+    guard(&mut rules, &GUARDED)?;
     let strict = compile(rules, SeccompAction::KillProcess, SeccompAction::Allow)?;
     Ok([gentle, strict])
+}
+
+type Rules = BTreeMap<i64, Vec<SeccompRule>>;
+
+fn plain(calls: &[c_long]) -> Rules {
+    calls.iter().map(|call| (*call, Vec::new())).collect()
+}
+
+fn guard(rules: &mut Rules, guarded: &[(c_long, &[Check])]) -> Result<(), FilterError> {
+    for (call, checks) in guarded {
+        let conditions: Result<Vec<_>, _> = checks.iter().map(condition).collect();
+        let rule = SeccompRule::new(conditions?).map_err(|_| FilterError)?;
+        rules.entry(*call).or_default().push(rule);
+    }
+    Ok(())
 }
 
 fn condition((argument, mask, value): &Check) -> Result<SeccompCondition, FilterError> {
@@ -270,6 +279,91 @@ fn compile(
     let filter = SeccompFilter::new(rules, otherwise, matched, TargetArch::x86_64);
     let program: Result<BpfProgram, _> = filter.map_err(|_| FilterError)?.try_into();
     program.map_err(|_| FilterError)
+}
+
+/// Що дозволено декодеру ([`crate::decode`]) з будь-якими аргументами: завантажитись, читати
+/// дане, писати готове, рахувати в кількох потоках. Перелік — зі `strace` FFmpeg 9.1 на Ogg, WebM
+/// і записі (dep-auditor, 23/12/2026) і запас для інших версій glibc.
+const DECODER: [c_long; 40] = [
+    libc::SYS_execve,
+    libc::SYS_brk,
+    libc::SYS_madvise,
+    libc::SYS_mremap,
+    libc::SYS_munmap,
+    libc::SYS_arch_prctl,
+    libc::SYS_set_tid_address,
+    libc::SYS_set_robust_list,
+    libc::SYS_rseq,
+    libc::SYS_exit,
+    libc::SYS_exit_group,
+    libc::SYS_futex,
+    libc::SYS_getpid,
+    libc::SYS_gettid,
+    libc::SYS_restart_syscall,
+    libc::SYS_rt_sigaction,
+    libc::SYS_rt_sigprocmask,
+    libc::SYS_rt_sigreturn,
+    libc::SYS_sched_getaffinity,
+    libc::SYS_sched_yield,
+    libc::SYS_clock_gettime,
+    libc::SYS_clock_nanosleep,
+    libc::SYS_nanosleep,
+    libc::SYS_access,
+    libc::SYS_newfstatat,
+    libc::SYS_fstat,
+    libc::SYS_read,
+    libc::SYS_readv,
+    libc::SYS_pread64,
+    libc::SYS_write,
+    libc::SYS_writev,
+    libc::SYS_lseek,
+    libc::SYS_close,
+    libc::SYS_dup,
+    libc::SYS_poll,
+    libc::SYS_fadvise64,
+    libc::SYS_getrandom,
+    libc::SYS_getrusage,
+    libc::SYS_sysinfo,
+    libc::SYS_uname,
+];
+
+const WRITE: u32 = bits(libc::PROT_WRITE);
+
+/// Дозволено декодеру лише з такими аргументами. Машинний код відображає завантажувач бібліотек, а
+/// писати в нього не можна нікому. `prlimit64` — лише про себе: чужий pid дав би обмежити ядро.
+const DECODER_GUARDED: [(c_long, &[Check]); 9] = [
+    (libc::SYS_mmap, &[(2, EXEC, 0)]),
+    (libc::SYS_mmap, &[(2, WRITE, 0)]),
+    (libc::SYS_mprotect, &[(2, EXEC, 0)]),
+    (libc::SYS_clone, &[(0, CLONE, THREAD)]),
+    (libc::SYS_prctl, &[(0, ALL, bits(libc::PR_SET_NAME))]),
+    (libc::SYS_prlimit64, &[(0, ALL, 0)]),
+    (libc::SYS_fcntl, &[(1, ALL, bits(libc::F_GETFL))]),
+    (libc::SYS_fcntl, &[(1, ALL, bits(libc::F_SETFD))]),
+    // Відкрити — лише щоб читати: на старому ядрі ОС, де немає Landlock, це єдина заборона писати.
+    (
+        libc::SYS_openat,
+        &[(2, bits(libc::O_ACCMODE | libc::O_CREAT | libc::O_TRUNC), 0)],
+    ),
+];
+
+/// Фільтр декодера. Діє ще до `execve`, тож чужого коду без нього не буває. Чого немає в переліку —
+/// відмова, а не кінець процесу: інша версія FFmpeg чи glibc попросить іще щось, і без цього
+/// зазвичай обходиться, а зламаному однаково нічого.
+///
+/// # Errors
+/// [`FilterError`] — таблиці суперечать самі собі.
+pub(crate) fn decoder_filter() -> Result<&'static BpfProgram, FilterError> {
+    static FILTER: OnceLock<BpfProgram> = OnceLock::new();
+    if let Some(filter) = FILTER.get() {
+        return Ok(filter);
+    }
+    let mut rules = plain(&DECODER);
+    guard(&mut rules, &DECODER_GUARDED)?;
+    // `clone3` ховає прапорці в пам'яті; з `ENOSYS` glibc бере `clone`, де їх видно.
+    let absent = SeccompAction::Errno(bits(libc::ENOSYS));
+    let filter = compile(rules, absent, SeccompAction::Allow)?;
+    Ok(FILTER.get_or_init(|| filter))
 }
 
 #[cfg(test)]
@@ -414,6 +508,77 @@ mod tests {
         // 32-бітні виклики й x32: номери там інші.
         assert_eq!(answer_on(0x4000_0003, libc::SYS_read, &[]), KILL);
         assert_eq!(answer(libc::SYS_read | 0x4000_0000, &[]), KILL);
+    }
+
+    #[test]
+    fn a_broken_decoder_only_computes() {
+        let answer = |call: c_long, args: &[u64]| {
+            let mut data = u32::try_from(call).unwrap().to_le_bytes().to_vec();
+            data.extend(X86_64.to_le_bytes());
+            data.extend([0; 8]);
+            (0..6).for_each(|i| data.extend(args.get(i).copied().unwrap_or(0).to_le_bytes()));
+            run(decoder_filter().unwrap(), &data)
+        };
+        let (read, write, exec) = (
+            libc::PROT_READ as u64,
+            libc::PROT_WRITE as u64,
+            libc::PROT_EXEC as u64,
+        );
+        for (call, args) in [
+            (libc::SYS_execve, vec![]),
+            (libc::SYS_openat, vec![0, 0, libc::O_CLOEXEC as u64]),
+            (libc::SYS_mmap, vec![0, 4096, read | exec]),
+            (libc::SYS_mmap, vec![0, 4096, read | write]),
+            (libc::SYS_mprotect, vec![0, 4096, read]),
+            (libc::SYS_clone, vec![0x003D_0F00]),
+        ] {
+            assert_eq!(answer(call, &args), ALLOW, "{call} {args:?}");
+        }
+        for (call, args) in [
+            (libc::SYS_openat, vec![0, 0, libc::O_WRONLY as u64]),
+            (libc::SYS_openat, vec![0, 0, libc::O_RDWR as u64]),
+            (libc::SYS_openat, vec![0, 0, libc::O_CREAT as u64]),
+            (libc::SYS_mmap, vec![0, 4096, read | write | exec]),
+            (libc::SYS_mprotect, vec![0, 4096, read | exec]),
+            (libc::SYS_clone, vec![0x11]),
+            (libc::SYS_clone, vec![0x4111]),
+            (libc::SYS_prlimit64, vec![1, 7]),
+            (libc::SYS_prctl, vec![libc::PR_SET_DUMPABLE as u64, 1]),
+        ] {
+            assert_eq!(answer(call, &args), ABSENT, "{call} {args:?}");
+        }
+        for call in [
+            libc::SYS_open,
+            libc::SYS_openat2,
+            libc::SYS_creat,
+            libc::SYS_execveat,
+            libc::SYS_clone3,
+            libc::SYS_fork,
+            libc::SYS_vfork,
+            libc::SYS_kill,
+            libc::SYS_tgkill,
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_readv,
+            libc::SYS_socket,
+            libc::SYS_socketpair,
+            libc::SYS_connect,
+            libc::SYS_sendmsg,
+            libc::SYS_sendto,
+            libc::SYS_ioctl,
+            libc::SYS_io_uring_setup,
+            libc::SYS_memfd_create,
+            libc::SYS_pidfd_getfd,
+            libc::SYS_unlink,
+            libc::SYS_rename,
+            libc::SYS_mkdir,
+            libc::SYS_bpf,
+            libc::SYS_unshare,
+            libc::SYS_shmget,
+            libc::SYS_sched_setscheduler,
+            libc::SYS_setpriority,
+        ] {
+            assert_eq!(answer(call, &[]), ABSENT, "{call}");
+        }
     }
 
     /// Рушій збирається окремо, без Rust: його `ctest` бере фільтр із файла, і той мусить бути цим

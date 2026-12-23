@@ -8,6 +8,8 @@ mod fake_logind;
 #[path = "../../../kg-platform-linux/tests/support/fake_portal.rs"]
 mod fake_portal;
 mod files;
+mod pipewire;
+mod play;
 mod secret;
 
 use std::collections::BTreeMap;
@@ -360,11 +362,12 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 12] = [
+    let scenarios: [(&str, Scenario); 13] = [
         ("session", session),
         ("chats", chats::run),
         ("secret", secret::run),
         ("files", files::run),
+        ("play", play::run),
         ("calls", calls::run),
         ("duress", duress),
         ("triggers", triggers),

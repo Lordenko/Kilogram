@@ -40,7 +40,7 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture, MediaError> {
 }
 
 /// Біле під пікселі: брак пам'яті — помилка, а не кінець процесу.
-fn blank(len: usize) -> Result<Vec<u8>, MediaError> {
+pub(crate) fn blank(len: usize) -> Result<Vec<u8>, MediaError> {
     let mut out = Vec::new();
     out.try_reserve_exact(len)
         .map_err(|_| MediaError::TooLarge)?;
