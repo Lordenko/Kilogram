@@ -1368,7 +1368,7 @@ void main() {
       await tester.pump();
       core.take();
       await _tap(tester, find.byTooltip(_l10n.composerSend));
-      expect(core.take(), <String>['photo 0 secret too once']);
+      expect(core.take(), <String>['photo 0 secret too once 0']);
       expect(
         core.marks.map((Mark mark) => (mark.kind, mark.start, mark.len)),
         <(MarkKind, int, int)>[(MarkKind.bold, 0, 6)],
