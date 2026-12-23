@@ -702,7 +702,7 @@ fn a_recorded_voice_is_queued() {
 /// Дорога у сховище одна, але вибране через це не губиться.
 #[test]
 fn picked_files_wait_for_a_voice() {
-    for unpicked in [false, true] {
+    for (unpicked, left) in [(false, false), (true, false), (false, true)] {
         let mut bench = Bench {
             source: bytes(20),
             ..Bench::default()
@@ -730,6 +730,10 @@ fn picked_files_wait_for_a_voice() {
             let log = bench.ask(FileAsk::Unpick);
             assert_eq!(log, ["moved 0 Some(Cancelled)", "close"]);
             expected.truncate(1);
+        }
+        if left {
+            // На екрані вже інший акаунт, а «надіслати» людина натиснула раніше.
+            bench.files.leave();
         }
         while let Some((job, shelf)) = bench.stuck.as_mut().unwrap().pop() {
             // Наступне голосове не обганяє вибраного.
@@ -1114,11 +1118,11 @@ fn lies_about_the_length_are_noticed() {
     assert_eq!(bench.log, ["get 0", "drop", "no picture Message Changed"]);
 }
 
-/// Після блокування запізнілі відповіді нікому не потрібні, а нова робота їхнього номера не має.
+/// Акаунта вже немає на екрані: картинок і вибраного файла теж, а надсилання їде далі.
 #[test]
-fn nothing_survives_a_lock() {
+fn an_account_off_the_screen_goes_on_sending() {
     let mut bench = Bench {
-        flood: true,
+        offline: true,
         ..Bench::default()
     };
     bench.shelf.insert(5, (true, false, false, None));
@@ -1127,14 +1131,62 @@ fn nothing_survives_a_lock() {
     bench.files.ask(FileAsk::PhotoPart(&bytes(10)));
     bench.files.send(&out(1, 1, None, 10), Some(bytes(10)));
     bench.run();
-    let last = bench.files.last;
-    bench.files.forget();
-    assert!(bench.files.photo.is_empty() && bench.files.deadline().is_none());
-    bench.files.passed(last, Passed::Taken);
-    bench.files.shelved(last, Shelved::Ready);
-    assert!(bench.run().is_empty());
-    bench.ask(show(5));
-    assert!(bench.files.jobs.keys().all(|number| *number > last));
+    let fetch = bench.files.find(Lane::Fetch).unwrap();
+    let upload = bench.files.find(Lane::Upload).unwrap();
+    bench.files.leave();
+    assert!(bench.files.photo.is_empty());
+    let left: Vec<_> = bench.files.jobs.keys().copied().collect();
+    assert_eq!(left, [upload]);
+    // Запізніла картинка нікому не потрібна.
+    let late = Passed::Got {
+        bytes: bytes(10),
+        fresh: None,
+        seconds: 0,
+    };
+    bench.files.passed(fetch, late);
+    bench.files.passed(upload, Passed::Taken);
+    let told = bench.run();
+    assert!(told.contains(&"uploaded 1 1 false".into()), "{told:?}");
+    assert!(bench.picture.is_empty() && bench.drafts.is_empty());
+}
+
+/// Відео того, кого вже немає на екрані, не читається й не чекає: програвач про нього забув.
+#[test]
+fn an_account_off_the_screen_shows_no_films() {
+    let mut bench = Bench {
+        server: bytes(PART * 2 + 10),
+        ..Bench::default()
+    };
+    for id in [1, 2, 3] {
+        bench.shelf.insert(id, (false, false, false, None));
+        bench.kinds.insert(id, MediaKind::Video);
+    }
+    bench.shelf.insert(4, (false, true, false, None));
+    bench.kinds.insert(4, MediaKind::Video);
+    bench.ask(FileAsk::OpenOnce { chat: CHAT, id: 4 });
+    bench.files.film(CHAT, 1);
+    bench.run();
+    assert!(bench.files.once().is_some() && !bench.prints.is_empty());
+    let tape = bench.prints.last().unwrap().tape.clone();
+    bench.offline = true;
+    bench.stuck = Some(Vec::new());
+    bench.files.film(CHAT, 2);
+    bench.files.film(CHAT, 3);
+    bench.files.read(7, tape, 0, 10);
+    bench.run();
+    bench.files.leave();
+    bench.log.clear();
+    assert!(bench.files.once().is_none() && bench.files.films.is_empty());
+    assert!(bench.files.jobs.is_empty() && bench.files.reads.is_empty());
+    // Запізніла відповідь сховища вже ні для кого.
+    for (job, shelf) in bench.stuck.take().unwrap() {
+        if let Some(answer) = bench.shelve(job, shelf) {
+            bench.files.shelved(job, answer);
+        }
+    }
+    bench.log.clear();
+    let log = bench.run();
+    assert!(log.is_empty(), "{log:?}");
 }
 
 /// Файл секретного чату на сервері зашифрований одним ланцюгом. У сховище він лягає вже відкритим,

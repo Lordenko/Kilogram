@@ -92,6 +92,7 @@ void main() {
         session: SessionInfo(
           failedBefore: 3,
           eraseAfterLost: true,
+          minChars: 12,
           lock: LockSettingsInfo(
             strict: true,
             panicErases: false,
@@ -693,6 +694,71 @@ void main() {
         ),
       );
       expect((cache.used, cache.limit.name), (1 << 33, limit.name));
+    }
+  });
+
+  test('accounts keep their rows and what happened to them', () {
+    CoreEvent event(FromCore message) => coreEvent(message, setup: false);
+    for (final EnteringWhere where in EnteringWhere.values) {
+      final AccountsChanged changed = event(
+        FromCore(
+          accounts: AccountsInfo(
+            shown: 2,
+            entering: where,
+            full: true,
+            rows: const <AccountInfo>[
+              AccountInfo(slot: 1, unread: 3, alert: true, name: 'Оля'),
+              AccountInfo(slot: 2, unread: 0, alert: false, name: 'Робота'),
+            ],
+          ),
+        ),
+      ) as AccountsChanged;
+      expect((changed.shown, changed.full), (2, true));
+      expect(changed.entering.name, where.name);
+      expect(changed.rows, hasLength(2));
+      final AccountRow first = changed.rows.first;
+      expect(
+        (first.slot, first.unread, first.alert, first.name),
+        (1, 3, true, 'Оля'),
+      );
+      expect(changed.rows.last.alert, isFalse);
+    }
+    expect(event(const FromCore(switched: true)), isA<AccountSwitched>());
+    for (final AccountNoticeWhat what in AccountNoticeWhat.values) {
+      final AccountNotice notice = event(
+        FromCore(
+          accountNotice: AccountNoticeInfo(what: what, name: 'Оля'),
+        ),
+      ) as AccountNotice;
+      expect((notice.what.name, notice.name), (what.name, 'Оля'));
+    }
+    for (final String? name in <String?>['Оля', null]) {
+      expect(
+        (event(
+          FromCore(reserve: ReserveInfo(name: name)),
+        ) as ReserveChanged).name,
+        name,
+      );
+    }
+  });
+
+  test('deeds with passwords keep their outcome', () {
+    CoreEvent event(FromCore message) => coreEvent(message, setup: false);
+    for (final GuardDoneWhat what in GuardDoneWhat.values) {
+      final GuardSucceeded done = event(
+        FromCore(guardDone: GuardDoneInfo(what: what, oldLeft: true)),
+      ) as GuardSucceeded;
+      expect((done.deed.name, done.oldLeft), (what.name, true));
+    }
+    for (final GuardRefusedWhy why in GuardRefusedWhy.values) {
+      final GuardRefused refused = event(
+        FromCore(guardRefused: GuardRefusedInfo(why: why, waitMs: 1500)),
+      ) as GuardRefused;
+      expect(
+        refused.reason.name,
+        why == GuardRefusedWhy.failed ? 'other' : why.name,
+      );
+      expect(refused.wait, const Duration(milliseconds: 1500));
     }
   });
 

@@ -25,6 +25,7 @@ use kg_platform_linux::{Child, Decode, SpawnError, channel, decode, feed, has_by
 use crate::files::{Envelope, Print, Reel, Tape};
 use crate::net::Remote;
 use crate::pace::Pace;
+use crate::seat::Seat;
 use film::{Asked, Film, Turn};
 use record::{End, Recording};
 
@@ -141,11 +142,14 @@ pub(crate) struct Player {
     /// UI прочитав усе, що йому надіслано. Ні — нових відеостікерів не починаємо: канали їхніх кадрів
     /// чекали б у черзі, доки не скінчаться дескриптори.
     free: bool,
-    recording: Option<Recording>,
+    /// Запис і хто пише.
+    recording: Option<(Seat, Recording)>,
     /// Записане, яке чекає, доки звільниться дорога в чергу.
-    ready: Option<(Envelope, Recorded)>,
-    /// Записане вже дорогою в чергу.
-    posting: bool,
+    ready: Option<(Seat, Envelope, Recorded)>,
+    /// Чиє записане вже дорогою в чергу.
+    posting: Option<Seat>,
+    /// Хто пише, того на екрані вже немає: про його запис мовчимо.
+    away: bool,
     pace: Pace,
     film_pace: Pace,
     /// Убиті, але ще не зібрані: їх забирає викликач.
@@ -222,7 +226,8 @@ impl Player {
             free: false,
             recording: None,
             ready: None,
-            posting: false,
+            posting: None,
+            away: false,
             pace: Pace::new(STARTS, Duration::from_secs(1)),
             film_pace: Pace::new(FILM_STARTS, Duration::from_secs(1)),
             killed: Vec::new(),
@@ -230,8 +235,34 @@ impl Player {
         }
     }
 
-    /// Профіль закривають чи міняють: тиша, а записане забуто. На смерть процесів не чекає.
+    /// Профіль закривають: тиша, а записане забуто. На смерть процесів не чекає.
     pub(crate) fn hush(&mut self) {
+        self.quiet();
+        self.drop_recording();
+        (self.ready, self.posting) = (None, None);
+    }
+
+    /// На екрані інший акаунт або інше вікно: тиша, і мікрофон ніхто не слухає. Голосове, яке
+    /// людина вже надіслала, дописується й іде в чергу того, хто його записав.
+    pub(crate) fn leave(&mut self) {
+        self.quiet();
+        if self.recording.as_ref().is_some_and(|(_, r)| r.is_sent()) {
+            self.away = true;
+        } else {
+            self.drop_recording();
+        }
+    }
+
+    /// Акаунта більше немає: надсилати записане нікому.
+    pub(crate) fn forget(&mut self, seat: Seat) {
+        if self.recording.as_ref().is_some_and(|(own, _)| *own == seat) {
+            self.drop_recording();
+        }
+        self.ready.take_if(|(own, ..)| *own == seat);
+        self.posting.take_if(|own| *own == seat);
+    }
+
+    fn quiet(&mut self) {
         self.wish = None;
         if let Some(voice) = self.voice.take() {
             self.kill_voice(voice);
@@ -245,8 +276,6 @@ impl Player {
                 self.kill(child);
             }
         }
-        self.drop_recording();
-        (self.ready, self.posting) = (None, false);
         // `Drop` для процесу чекав би на його смерть.
         for act in std::mem::take(&mut self.todo) {
             if let Act::Bury(child) = act {
@@ -285,7 +314,10 @@ impl Player {
     pub(crate) fn fds(&self) -> impl Iterator<Item = (BorrowedFd<'_>, bool)> {
         let voice = self.voice.iter().map(Voice::ready);
         let clips = self.clips.iter().map(|clip| clip.decoder.pidfd());
-        let recording = self.recording.iter().map(Recording::ready);
+        let recording = self
+            .recording
+            .iter()
+            .map(|(_, recording)| recording.ready());
         let read = voice.chain(clips).chain(recording).map(|fd| (fd, false));
         read.chain(self.films.iter().flat_map(Film::fds))
     }
@@ -302,7 +334,7 @@ impl Player {
         clips.chain(heard).chain(next).min()
     }
 
-    pub(crate) fn ask(&mut self, ask: PlayAsk) {
+    pub(crate) fn ask(&mut self, seat: Seat, ask: PlayAsk) {
         match ask {
             PlayAsk::ShowClip { chat, id } => self.todo.push_back(Act::Fetch { chat, id }),
             PlayAsk::Voice {
@@ -327,7 +359,7 @@ impl Player {
                 self.todo.push_back(Act::Fetch { chat, id });
             }
             PlayAsk::Stop => self.stop(),
-            PlayAsk::Record => self.record(),
+            PlayAsk::Record => self.record(seat),
             PlayAsk::SendRecord { chat, reply } => {
                 let envelope = Envelope {
                     chat,
@@ -335,12 +367,12 @@ impl Player {
                     text: String::new(),
                 };
                 // Немає — мікрофон зник раніше, ніж людина натиснула: про це вже сказано.
-                if let Some(recording) = &mut self.recording {
+                if let Some((_, recording)) = &mut self.recording {
                     recording.send(envelope);
                 }
             }
             PlayAsk::DropRecord => {
-                if self.drop_recording() {
+                if !self.away && self.drop_recording() {
                     self.not_recording(None);
                 }
             }
@@ -673,18 +705,20 @@ impl Player {
     fn drop_recording(&mut self) -> bool {
         let recording = self.recording.take();
         let was = recording.is_some();
-        for child in recording.into_iter().flat_map(Recording::into_children) {
+        self.away = false;
+        for child in recording.into_iter().flat_map(|(_, r)| r.into_children()) {
             self.kill(child);
         }
         was
     }
 
-    fn record(&mut self) {
-        let busy = self.recording.is_some() || self.ready.is_some() || self.posting;
+    fn record(&mut self, seat: Seat) {
+        let busy = self.recording.is_some() || self.ready.is_some() || self.posting.is_some();
         if busy || !self.pace.allows(Instant::now()) {
             // Те, що пишеться, пишеться й далі: сказати «ні» — означало б, що воно зникло. А про
             // надіслане, яке ще дописується, екран уже не питає: просить новий, і йому — «ні».
-            if self.recording.as_ref().is_none_or(Recording::is_leaving) {
+            let sent = self.recording.as_ref().is_none_or(|(_, r)| r.is_sent());
+            if sent {
                 self.not_recording(Some(PlayTrouble::File(FileTrouble::Busy)));
             }
             return;
@@ -693,7 +727,7 @@ impl Player {
         self.stop();
         self.stop_films(|film| film.asked.loud);
         match Recording::start() {
-            Ok(recording) => self.recording = Some(recording),
+            Ok(recording) => self.recording = Some((seat, recording)),
             Err((why, encoder)) => {
                 if let Some(encoder) = encoder {
                     self.kill(encoder);
@@ -704,16 +738,17 @@ impl Player {
     }
 
     fn turn_recording(&mut self) {
-        let Some(recording) = &mut self.recording else {
+        let Some((seat, recording)) = &mut self.recording else {
             return;
         };
+        let (seat, away) = (*seat, self.away);
         let (heard, end) = recording.turn();
         let news = match end {
             None => heard.map(|(at, level)| PlayNews::Recording { at, level }),
             Some(End::Stopped { at }) => Some(PlayNews::Recorded { at }),
             Some(End::Ready(envelope, voice)) => {
                 self.drop_recording();
-                self.ready = Some((envelope, voice));
+                self.ready = Some((seat, envelope, voice));
                 None
             }
             Some(End::Failed(why)) => {
@@ -721,24 +756,25 @@ impl Player {
                 Some(PlayNews::NotRecording(Some(why)))
             }
         };
-        self.todo.extend(news.map(Act::Tell));
+        self.todo.extend(news.filter(|_| !away).map(Act::Tell));
     }
 
-    /// Записане, яке час надсилати. Не вийшло зараз — [`Self::keep`].
-    pub(crate) fn ready(&mut self) -> Option<(Envelope, Recorded)> {
-        let ready = self.ready.take();
-        self.posting |= ready.is_some();
-        ready
+    /// Записане акаунтом `seat`, яке час надсилати. Не вийшло зараз — [`Self::keep`].
+    pub(crate) fn ready(&mut self, seat: Seat) -> Option<(Envelope, Recorded)> {
+        let (_, envelope, voice) = self.ready.take_if(|(own, ..)| *own == seat)?;
+        self.posting = Some(seat);
+        Some((envelope, voice))
     }
 
-    pub(crate) fn keep(&mut self, envelope: Envelope, voice: Recorded) {
-        (self.ready, self.posting) = (Some((envelope, voice)), false);
+    pub(crate) fn keep(&mut self, seat: Seat, envelope: Envelope, voice: Recorded) {
+        (self.ready, self.posting) = (Some((seat, envelope, voice)), None);
     }
 
-    /// Записане в черзі або, з причиною, — ні.
-    pub(crate) fn sent(&mut self, trouble: Option<FileTrouble>) {
-        self.posting = false;
-        self.not_recording(trouble.map(PlayTrouble::File));
+    /// Записане акаунтом `seat` у черзі або, з причиною, — ні. `shown` — чи він на екрані.
+    pub(crate) fn sent(&mut self, seat: Seat, shown: bool, trouble: Option<FileTrouble>) {
+        if self.posting.take_if(|own| *own == seat).is_some() && shown {
+            self.not_recording(trouble.map(PlayTrouble::File));
+        }
     }
 }
 
@@ -763,4 +799,57 @@ fn clip(reel: Reel) -> Result<Frames, PlayTrouble> {
     };
     let decoder = decode(what, input, to).map_err(no_decoder)?;
     Ok((decoder, frames, (width, height)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::seat::Seats;
+
+    fn recorded(player: &mut Player, seat: Seat) {
+        let envelope = Envelope {
+            chat: 1,
+            reply: 0,
+            text: String::new(),
+        };
+        let voice = Recorded {
+            bytes: vec![1],
+            ms: 1000,
+            wave: Vec::new(),
+        };
+        player.keep(seat, envelope, voice);
+    }
+
+    /// Надіслане голосове — того, хто його записав, навіть коли на екрані вже інший акаунт.
+    #[test]
+    fn a_voice_stays_with_its_account() {
+        let seats = Seats::default();
+        let (own, other) = (seats.next(), seats.next());
+        let mut player = Player::new();
+        recorded(&mut player, own);
+        player.leave();
+        assert!(player.ready(other).is_none());
+        assert!(player.ready(own).is_some());
+        // Доки воно в дорозі, нового не пишемо — і кажемо про це, а не мовчимо.
+        player.ask(other, PlayAsk::Record);
+        let busy = Some(PlayTrouble::File(FileTrouble::Busy));
+        assert!(matches!(
+            player.next(),
+            Some(Act::Tell(PlayNews::NotRecording(why))) if why == busy
+        ));
+        // Чуже «надіслано» — не про нього, а своє не для чужого екрана.
+        player.sent(other, true, None);
+        assert_eq!(player.posting, Some(own));
+        player.sent(own, false, None);
+        assert!(player.posting.is_none() && player.next().is_none());
+
+        recorded(&mut player, own);
+        player.forget(other);
+        assert!(player.ready.is_some());
+        player.forget(own);
+        assert!(player.ready(own).is_none());
+        recorded(&mut player, own);
+        player.hush();
+        assert!(player.ready(own).is_none());
+    }
 }

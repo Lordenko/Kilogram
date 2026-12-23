@@ -97,6 +97,37 @@ fn unread(chats: &Chats<'_>, chat: i64) -> u32 {
     chats.header(chat).unwrap().unwrap().unread
 }
 
+/// Лічильник акаунта, якого немає на екрані: архів мовчить, а позначений чат — одне непрочитане.
+#[test]
+fn the_unread_count_leaves_the_archive_out() {
+    with("count", |chats| {
+        assert_eq!(chats.count_unread().unwrap(), 0);
+        fresh(chats, PERSON, 100, 90, 4);
+        fresh(chats, PERSON + 1, 100, 100, 0);
+        fresh(chats, PERSON + 2, 100, 50, 30);
+        // Чати, а не повідомлення в них.
+        assert_eq!(chats.count_unread().unwrap(), 2);
+        let Change::Dialog(quiet) = dialog(PERSON + 2, 100, 50, 30) else {
+            return;
+        };
+        let Change::Dialog(marked) = dialog(PERSON + 1, 100, 100, 0) else {
+            return;
+        };
+        let changes = [
+            Change::Dialog(Dialog {
+                archived: true,
+                ..quiet
+            }),
+            Change::Dialog(Dialog {
+                marked: true,
+                ..marked
+            }),
+        ];
+        apply(chats, &changes);
+        assert_eq!(chats.count_unread().unwrap(), 2);
+    });
+}
+
 #[test]
 fn history_never_steps_over_a_hole() {
     with("holes", |chats| {

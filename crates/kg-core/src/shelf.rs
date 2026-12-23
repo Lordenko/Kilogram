@@ -8,19 +8,23 @@ use kg_ipc::{FileTrouble, MediaKind};
 use kg_secmem::Arena;
 use kg_store::chats::{Attached, Stored, message_flags, peer_flags};
 use kg_store::{ContainerError, FileDevice, Lock, MediaUpload, StoreError};
-use kg_vault::{Unlocked, VaultError};
+use kg_vault::{Accounts, VaultError};
 
 use crate::chats::queued_kind;
 use crate::files::{Found, Shelf, Shelved, Stash};
 use crate::net::{Remote, Spot, bare};
+use crate::seat::Seat;
 use crate::secret::is_secret;
 
-/// Недописані файли, за номером роботи.
+/// Чия робота і її номер: рахує їх кожен акаунт сам.
+pub(crate) type Job = (Seat, u32);
+
+/// Недописані файли.
 pub(crate) struct Shelves {
     arena: Arena,
-    uploads: BTreeMap<u32, (MediaUpload, Option<Lock>)>,
-    /// Файли, яким іще звільняють місце: номер роботи, довжина й замок.
-    waiting: BTreeMap<u32, (u64, Option<Lock>)>,
+    uploads: BTreeMap<Job, (MediaUpload, Option<Lock>)>,
+    /// Файли, яким іще звільняють місце, їхня довжина й замок.
+    waiting: BTreeMap<Job, (u64, Option<Lock>)>,
 }
 
 impl Shelves {
@@ -39,28 +43,40 @@ impl Shelves {
         self.waiting.clear();
     }
 
-    /// Чи хтось чекає на місце: тоді потрібен [`make_room`](Self::make_room).
-    pub(crate) fn awaits_room(&self) -> bool {
-        !self.waiting.is_empty()
+    /// Акаунта на цьому місці більше немає: те, що він саме забирав чи копіював, зникає одразу
+    /// (`AUDIT.md` S72).
+    pub(crate) fn abandon(&mut self, profile: &mut Accounts<'_, FileDevice>, seat: Seat) {
+        self.waiting.retain(|(own, _), _| *own != seat);
+        let gone = self.uploads.extract_if(.., |(own, _), _| *own == seat);
+        for (_, (upload, _)) in gone {
+            if let Ok((db, _)) = profile.parts() {
+                db.abandon_media(upload);
+            }
+        }
     }
 
-    /// Ще один крок до місця для того, хто чекає; відповідь — коли воно є чи вже не буде.
+    /// Хто чекає на місце: для нього потрібен [`make_room`](Self::make_room).
+    pub(crate) fn awaits_room(&self) -> Option<Job> {
+        self.waiting.keys().next().copied()
+    }
+
+    /// Ще один крок до місця для `job`; відповідь — коли воно є чи вже не буде.
     pub(crate) fn make_room(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
-    ) -> Option<(u32, Shelved)> {
-        let (job, (len, lock)) = self.waiting.pop_first()?;
+        profile: &mut Accounts<'_, FileDevice>,
+        job: Job,
+    ) -> Option<Shelved> {
+        let (len, lock) = self.waiting.remove(&job)?;
         let done = self.start(profile, job, len, lock);
-        let done = done.unwrap_or_else(|Fault(why)| Some(Shelved::Failed(why)));
-        done.map(|done| (job, done))
+        done.unwrap_or_else(|Fault(why)| Some(Shelved::Failed(why)))
     }
 
     /// `None` — відповіді на це немає.
     pub(crate) fn perform(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
+        profile: &mut Accounts<'_, FileDevice>,
         space: u32,
-        job: u32,
+        job: Job,
         shelf: Shelf,
         now: i32,
     ) -> Option<Shelved> {
@@ -105,9 +121,9 @@ impl Shelves {
 
     fn create(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
+        profile: &mut Accounts<'_, FileDevice>,
         space: u32,
-        job: u32,
+        job: Job,
         len: u64,
         (chat, mut lock): (Option<i64>, Option<Lock>),
     ) -> Result<Option<Shelved>, Fault> {
@@ -130,8 +146,8 @@ impl Shelves {
     /// `None` — місце ще звільняють.
     fn start(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
-        job: u32,
+        profile: &mut Accounts<'_, FileDevice>,
+        job: Job,
         len: u64,
         lock: Option<Lock>,
     ) -> Result<Option<Shelved>, Fault> {
@@ -148,8 +164,8 @@ impl Shelves {
 
     fn put(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
-        job: u32,
+        profile: &mut Accounts<'_, FileDevice>,
+        job: Job,
         bytes: &[u8],
     ) -> Result<Shelved, Fault> {
         let upload = self.uploads.get_mut(&job);
@@ -162,8 +178,8 @@ impl Shelves {
     /// Закінчує файл роботи `job`: медіа готове, але на нього ще ніхто не посилається.
     pub(crate) fn finish(
         &mut self,
-        profile: &mut Unlocked<FileDevice>,
-        job: u32,
+        profile: &mut Accounts<'_, FileDevice>,
+        job: Job,
     ) -> Result<Stash, Fault> {
         let upload = self.uploads.remove(&job);
         let (upload, lock) = upload.ok_or(Fault(FileTrouble::Failed))?;
@@ -174,7 +190,7 @@ impl Shelves {
 
     fn read(
         &self,
-        profile: &mut Unlocked<FileDevice>,
+        profile: &mut Accounts<'_, FileDevice>,
         Stash { media, lock }: Stash,
         from: u64,
         len: usize,
@@ -193,7 +209,7 @@ pub(crate) fn open_size(size: u64, lock: Option<Lock>) -> u64 {
 
 /// `show` — картинкою: від відео тоді потрібна лише обкладинка.
 fn find(
-    profile: &mut Unlocked<FileDevice>,
+    profile: &mut Accounts<'_, FileDevice>,
     space: u32,
     (chat, id): (i64, i64),
     show: bool,

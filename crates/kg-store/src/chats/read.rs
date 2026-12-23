@@ -315,6 +315,23 @@ impl Chats<'_> {
         Ok(message)
     }
 
+    /// Скільки чатів поза архівом мають непрочитане або позначені непрочитаними.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn count_unread(&self) -> Result<u32, StoreError> {
+        // Ті самі чати, що й у списку: з решти людина прочитати нічого не може.
+        let sql = format!(
+            "SELECT count(*) FROM tg_dialog d
+                 JOIN tg_peer p ON p.space = d.space AND p.id = d.chat
+             WHERE d.space = ?1 AND d.archived = 0 AND p.flags & {} = 0
+                 AND (d.unread > 0 OR d.marked)",
+            peer_flags::HIDDEN
+        );
+        let count: i64 = self.conn.query_row(&sql, [self.space], |r| r.get(0))?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
     /// Шапка чату; `None` — такого чату в списку немає.
     ///
     /// # Errors

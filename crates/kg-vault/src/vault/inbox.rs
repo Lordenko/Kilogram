@@ -70,8 +70,8 @@ impl<D: Device + Send + 'static> Unlocked<D> {
 }
 
 impl<H: Host> Vault<H> {
-    /// Блокує профіль. `inbox` — чий акаунт лишається на зв'язку й де тримати те, що знатиме
-    /// щілина його скриньки: арена сховища після блокування мусить бути порожня.
+    /// Блокує профіль. `spaces` — чиї акаунти лишаються на зв'язку, `arena` — де тримати те, що
+    /// знатимуть щілини їхніх скриньок: арена сховища після блокування мусить бути порожня.
     ///
     /// # Errors
     /// Як [`Unlocked::lock`]. Скриньки, яку не вдалось підготувати, просто немає: листи чекатимуть
@@ -79,9 +79,10 @@ impl<H: Host> Vault<H> {
     pub fn lock(
         &mut self,
         unlocked: Unlocked<H::Device>,
-        inbox: Option<(u32, &Arena)>,
+        spaces: &[u32],
+        arena: &Arena,
     ) -> Result<(), LockError<H::Device>> {
-        let slit = inbox.and_then(|(space, arena)| {
+        let slit = |space: u32| {
             if unlocked.is_hidden() {
                 return None;
             }
@@ -90,38 +91,44 @@ impl<H: Host> Vault<H> {
             let (_, used) = unlocked.letters(space).ok()?;
             let device = self.host.open_container().ok().flatten()?;
             let db = &unlocked.own.db;
-            db.slit(space, secret.expose(), device, used, arena)
-                .ok()
-                .flatten()
-        });
+            let slit = db.slit(space, secret.expose(), device, used, arena);
+            Some((space, slit.ok().flatten()?))
+        };
+        let slits = spaces.iter().filter_map(|space| slit(*space)).collect();
         unlocked.lock()?;
-        self.slit = slit;
+        self.slits = slits;
         Ok(())
     }
 
-    /// Чи є куди класти листи.
+    /// Чи є куди класти листи акаунта з простором `space`.
     #[must_use]
-    pub const fn has_slit(&self) -> bool {
-        self.slit.is_some()
+    pub fn has_slit(&self, space: u32) -> bool {
+        self.slits.iter().any(|(own, _)| *own == space)
     }
 
     /// Кладе листи заблокованого профілю. Повернулась — листи переживуть збій живлення.
     ///
     /// # Errors
     /// Щілини немає; скринька повна; пристрій відмовив. Невдала щілина більше не пише.
-    pub fn put_letters(&mut self, letters: &[Letter]) -> Result<(), VaultError> {
-        let slit = self.slit.as_mut().ok_or(ContainerError::NotReady);
+    pub fn put_letters(&mut self, space: u32, letters: &[Letter]) -> Result<(), VaultError> {
+        let slit = self.slits.iter_mut().find(|(own, _)| *own == space);
+        let slit = slit.ok_or(ContainerError::NotReady);
         let put = slit
             .map_err(StoreError::from)
-            .and_then(|slit| slit.put(letters, &mut *self.rng));
+            .and_then(|(_, slit)| slit.put(letters, &mut *self.rng));
         if put.is_err() {
-            self.slit = None;
+            self.close_slit(space);
         }
         Ok(put?)
     }
 
-    /// Забуває щілину: на зв'язку вже нікого немає.
-    pub fn close_slit(&mut self) {
-        self.slit = None;
+    /// Забуває щілину: цей акаунт уже не на зв'язку.
+    pub fn close_slit(&mut self, space: u32) {
+        self.slits.retain(|(own, _)| *own != space);
+    }
+
+    /// Забуває всі.
+    pub fn close_slits(&mut self) {
+        self.slits.clear();
     }
 }

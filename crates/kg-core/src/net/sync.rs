@@ -314,6 +314,8 @@ pub(super) struct Sync {
     changes: Vec<Change>,
     told: Vec<Told>,
     rings: Vec<enums::Update>,
+    /// Чи був у різниці новий вхід в акаунт.
+    new_login: bool,
     present: bool,
 }
 
@@ -357,6 +359,7 @@ impl Sync {
             changes: Vec::new(),
             told: Vec::new(),
             rings: Vec::new(),
+            new_login: false,
             present: false,
         };
         for out in snapshot.outbox {
@@ -414,6 +417,11 @@ impl Sync {
     /// Дзвінки, про які розповіла різниця, а не саме з'єднання.
     pub(super) fn take_rings(&mut self) -> Vec<enums::Update> {
         std::mem::take(&mut self.rings)
+    }
+
+    /// Чи ввійшов хтось в акаунт, поки нас не було: список пристроїв — не справа чатів.
+    pub(super) fn take_new_login(&mut self) -> bool {
+        std::mem::take(&mut self.new_login)
     }
 
     /// Чи вважає сервер, що людина в мережі.
@@ -1074,6 +1082,9 @@ impl Sync {
                 let rings = updates.iter().map(|(update, _)| update);
                 let rings = rings.filter(|update| matches!(update, enums::Update::PhoneCall(_)));
                 self.rings.extend(rings.cloned());
+                let login =
+                    |update: &enums::Update| matches!(update, enums::Update::NewAuthorization(_));
+                self.new_login |= updates.iter().any(|(update, _)| login(update));
                 if lost {
                     // Що сталося між двома станами, вже не дізнатись; далі — різниця від названого.
                     self.changes.push(Change::Forget(None));
