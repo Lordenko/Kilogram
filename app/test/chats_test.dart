@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/chats/chat_window.dart';
 import 'package:kilogram/src/core/core_client.dart';
+import 'package:kilogram/src/design/generated.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/chat_view.dart';
@@ -1025,6 +1026,47 @@ void main() {
       expect(_top(tester, 1), greaterThanOrEqualTo(_area(tester).top - 0.01));
       expect(core.take(), isNot(contains(startsWith('open'))));
     });
+  });
+
+  testWidgets('messages of one author in a row stand as one group', (
+    WidgetTester tester,
+  ) async {
+    Message said(int id, int author, int date, {bool out = false}) => Message(
+      id: id,
+      date: date,
+      out: out,
+      authorId: author,
+      author: out ? '' : 'Автор $author',
+      text: 'm$id',
+    );
+    const int day = 1000000;
+    await _open(
+      tester,
+      _history(
+        HistoryPart.opened,
+        <Message>[
+          said(1, 1, day),
+          said(2, 1, day + 60),
+          said(3, 2, day + 61),
+          // Той самий автор, але за чверть години.
+          said(4, 2, day + 1000),
+          said(5, 0, day + 1001, out: true),
+          said(6, 0, day + 1002, out: true),
+        ],
+        start: true,
+        end: true,
+      ),
+      info: _info(kind: ChatKind.group),
+    );
+    double between(int id) =>
+        tester.getTopLeft(find.textContaining('m$id')).dy -
+        tester.getBottomLeft(find.textContaining('m${id - 1}')).dy;
+    expect(between(2), lessThan(between(5)));
+    expect(between(6), between(2));
+    // Хвіст — в останнього з групи, ім'я — у першого.
+    expect(byAppIcon(AppIcon.bubbleTail), findsNWidgets(4));
+    expect(find.textContaining('Автор 1'), findsOneWidget);
+    expect(find.textContaining('Автор 2'), findsNWidgets(2));
   });
 
   group('a quote', () {
