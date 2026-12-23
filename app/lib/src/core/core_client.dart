@@ -2,9 +2,11 @@ import 'dart:typed_data';
 
 import 'calls.dart';
 import 'chats.dart';
+import 'media.dart';
 
 export 'calls.dart';
 export 'chats.dart';
+export 'media.dart';
 
 /// Ядро очима UI-процесу: події від нього й команди до нього (`ARCHITECTURE.md` §2).
 ///
@@ -135,22 +137,59 @@ abstract interface class CoreClient {
   /// Кинути збереження.
   void stopFile(int chat, int id);
 
-  /// Вибрати файл у системному діалозі. Відповідь — [FilePicked] чи [FileNotPicked].
-  void pickFile();
+  /// Вибрати файли в системному діалозі. Відповідь — [FilePicked] на кожен чи [FileNotPicked].
+  void pickFiles();
 
-  /// Вибраного не треба, або його надсилання — спинити, доки він не став повідомленням.
-  void unpickFile();
+  /// Вибраного не треба, або його надсилання — спинити, доки воно не стало повідомленням.
+  void unpickFiles();
 
-  /// Надіслати вибраний файл, яким він є, або — [asPhoto] — як фото: зменшене, без координат і
-  /// решти метаданих; [once] — одноразове, лише для фото. Відповідь — [FileMoving] і [FileMoved] з
-  /// номером 0; `false` — як у [sendText].
+  /// Надіслати все вибране. Ті, чиї місця в [photos], ідуть як фото: зменшені, без координат і
+  /// решти метаданих; решта — якими вони є. [once] — одноразове, лише для одного фото. Відповідь —
+  /// [FileMoving] і [FileMoved] з номером 0; `false` — як у [sendText].
   bool sendPicked(
     int chat,
     String text, {
     int reply = 0,
-    bool asPhoto = false,
-    bool once = false,
+    List<int> photos = const <int>[],
+    OnceLimit? once,
   });
+
+  /// Скільки місця можна забраним фото й файлам. Відповідь на це й на два наступні —
+  /// [CacheChanged].
+  void setCache(CacheLimit limit);
+
+  /// Забути забране: сервер віддасть його знову.
+  void clearCache();
+
+  void askCache();
+
+  /// Показувати стікер у русі, у квадраті [side] пікселів екрана. Повертає місце — номер каналу
+  /// `Texture`; `null` — рухається вже найбільша кількість. Відповідь — [StickerMoving] чи
+  /// [StickerStill].
+  int? playSticker(int chat, int id, {required bool clip, required int side});
+
+  /// Стікера не видно: місце вільне одразу.
+  void stopSticker(int chat, int id);
+
+  /// Грати голосове від місця [from], мілісекунд. Те, що грало, замовкає. Відповідь —
+  /// [VoicePlaying] чи [VoiceSilent].
+  void playVoice(
+    int chat,
+    int id, {
+    required int from,
+    required VoiceSpeed speed,
+  });
+
+  void stopVoice();
+
+  /// Записувати голосове. Відповідь — [RecordChanged], раз на частку секунди.
+  void recordVoice();
+
+  /// Досить: надіслати записане.
+  void sendVoice(int chat, {int reply = 0});
+
+  /// Досить: забути записане.
+  void dropVoice();
 
   /// Подзвонити людині з чату [chat]. Відповідь — [CallChanged], і далі щоразу, як дзвінок
   /// зміниться.
@@ -608,7 +647,94 @@ final class OnceClosed extends OnceEvent {
   final FileTrouble? trouble;
 }
 
-/// Файл, який людина вибирає для надсилання. Чату в нього ще немає.
+/// Стікер пішов: його кадри вже є в каналі `Texture` того місця, яке дав [CoreClient.playSticker].
+final class StickerMoving extends OneChatEvent {
+  const StickerMoving(
+    this.chat,
+    this.id, {
+    required this.width,
+    required this.height,
+  });
+
+  @override
+  final int chat;
+  final int id;
+
+  /// Розмір кадру.
+  final int width;
+  final int height;
+}
+
+/// Стікер не рухатиметься, і його місце вже вільне.
+final class StickerStill extends OneChatEvent {
+  const StickerStill(this.chat, this.id, this.trouble);
+
+  @override
+  final int chat;
+  final int id;
+  final PlayTrouble trouble;
+}
+
+/// Голосове.
+sealed class VoiceEvent extends ChatEvent {
+  const VoiceEvent(this.chat, this.id, this.at);
+
+  final int chat;
+  final int id;
+
+  /// Місце, мілісекунд від початку.
+  final int at;
+}
+
+/// Заграло. Далі час рахує екран.
+final class VoicePlaying extends VoiceEvent {
+  const VoicePlaying(super.chat, super.id, super.at, this.speed);
+
+  final VoiceSpeed speed;
+}
+
+/// Замовкло; місце 0 — дограло до кінця.
+final class VoiceSilent extends VoiceEvent {
+  const VoiceSilent(super.chat, super.id, super.at, [this.trouble]);
+
+  /// `null` — так і мало бути.
+  final PlayTrouble? trouble;
+}
+
+/// Запис голосового. Самого звуку тут немає й не буде: він лишається в ядрі.
+final class RecordChanged extends ChatEvent {
+  const RecordChanged({
+    required this.on,
+    this.listening = false,
+    this.at = 0,
+    this.level = 0,
+    this.trouble,
+  });
+
+  /// Записане є; ні — воно пішло, забуте чи не вдалося.
+  final bool on;
+
+  /// Мікрофон слухає; ні, хоч записане є, — він спинився сам.
+  final bool listening;
+
+  /// Скільки записано, мілісекунд.
+  final int at;
+
+  /// Гучність щойно, від 0 до [Voice.levelMax].
+  final int level;
+  final PlayTrouble? trouble;
+}
+
+/// Скільки займають забрані фото й файли.
+final class CacheChanged extends ChatEvent {
+  const CacheChanged({required this.used, required this.limit});
+
+  /// Байтів.
+  final int used;
+  final CacheLimit limit;
+}
+
+/// Файли, які людина вибирає для надсилання. Чату в них ще немає.
 sealed class PickEvent extends ChatEvent {
   const PickEvent();
 }
@@ -619,7 +745,15 @@ final class FilePicked extends PickEvent {
     required this.name,
     required this.size,
     this.picture = false,
+    this.place = 0,
+    this.count = 1,
   });
+
+  /// Котрий із вибраних, від 0.
+  final int place;
+
+  /// Скільки їх усього: надсилати можна, коли прийшли всі.
+  final int count;
 
   final String name;
 
@@ -632,13 +766,16 @@ final class FilePicked extends PickEvent {
 
 /// Вибрана картинка.
 final class PickedPicture extends PickEvent {
-  const PickedPicture(this.pixels);
+  const PickedPicture(this.pixels, {this.place = 0});
+
+  /// Котрого з вибраних.
+  final int place;
 
   /// `null` — це все ж не фото: надіслати можна лише файлом.
   final Pixels? pixels;
 }
 
-/// Файла не вибрано, або вибраного вже немає.
+/// Нічого не вибрано, або вибраного вже немає.
 final class FileNotPicked extends PickEvent {
   const FileNotPicked(this.trouble);
 

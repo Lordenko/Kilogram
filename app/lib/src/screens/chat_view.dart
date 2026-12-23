@@ -62,7 +62,6 @@ class _ChatViewState extends State<ChatView> {
   final Countdown _flood = Countdown();
   ChatRefused? _refusal;
 
-  Message? _reply;
   Message? _editing;
 
   /// Набране до того, як узялись редагувати.
@@ -83,6 +82,10 @@ class _ChatViewState extends State<ChatView> {
   bool _hadFile = false;
 
   OpenChat get _chat => widget.chat;
+
+  /// Живе в чаті: на те саме відповідає й голосове, а його пише не цей екран.
+  Message? get _reply => _chat.reply;
+  set _reply(Message? message) => _chat.reply = message;
   Attachment get _attachment => _chat.attachment;
 
   @override
@@ -182,6 +185,11 @@ class _ChatViewState extends State<ChatView> {
       : _text.text.trim().isNotEmpty;
 
   void _send() {
+    if (_text.text.isEmpty && !_sendsFile && _chat.recorder.canSend) {
+      // Фокус під час запису — у полі: інакше голосове з клавіатури надсилали б за три Tab.
+      _chat.sendRecording();
+      return;
+    }
     if (!_canSend) {
       return;
     }
@@ -666,7 +674,7 @@ class _ChatViewState extends State<ChatView> {
           ),
           DesignNode.sendButton: (BuildContext context) =>
               (_editing == null && !_sendsFile && _text.text.isEmpty
-                  ? composerIdle?.call(context, _chat)
+                  ? composerIdle(context, _chat)
                   : null) ??
               IconAction(
                 icon: _editing == null ? AppIcon.send : AppIcon.save,

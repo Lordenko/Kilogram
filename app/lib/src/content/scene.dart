@@ -1,6 +1,8 @@
 import 'package:flutter/widgets.dart';
 
 import '../chats/pictures.dart';
+import '../chats/stickers.dart';
+import '../chats/voices.dart';
 import '../core/core_client.dart';
 import '../design/look.dart';
 
@@ -10,6 +12,17 @@ typedef MediaCommands = ({
   VoidCallback retry,
   VoidCallback save,
   VoidCallback stop,
+});
+
+/// Одне з повідомлень альбому.
+typedef AlbumPart = ({
+  Message message,
+  FileMoving? moving,
+  MediaCommands commands,
+
+  /// На ньому стоїть клавіатура.
+  bool selected,
+  ValueChanged<Offset> onMenu,
 });
 
 /// Усе, що вміст бульбашки знає про своє повідомлення.
@@ -22,7 +35,18 @@ class MessageScene {
     required this.moving,
     required this.commands,
     required this.meta,
+    required this.chat,
+    required this.stickers,
+    required this.voices,
+    this.album = const <AlbumPart>[],
   });
+
+  final int chat;
+  final Stickers stickers;
+  final VoiceShow voices;
+
+  /// Усі повідомлення альбому, разом із [message]; порожнє — воно саме по собі.
+  final List<AlbumPart> album;
 
   final Message message;
 

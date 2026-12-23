@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../chats/pictures.dart';
+import '../chats/stickers.dart';
+import '../chats/voices.dart';
 import '../content/contents.dart';
 import '../content/scene.dart';
 import '../core/core_client.dart';
@@ -30,6 +32,10 @@ class MessageBubble extends StatelessWidget {
     required this.pictures,
     required this.moving,
     required this.commands,
+    required this.chat,
+    required this.stickers,
+    required this.voices,
+    this.album = const <AlbumPart>[],
     this.inGroup = false,
     this.joinedUp = false,
     this.joinedDown = false,
@@ -60,6 +66,12 @@ class MessageBubble extends StatelessWidget {
   /// Файл повідомлення в дорозі.
   final FileMoving? moving;
   final MediaCommands commands;
+  final int chat;
+  final Stickers stickers;
+  final VoiceShow voices;
+
+  /// Як у [MessageScene.album]; [message] — перше з них.
+  final List<AlbumPart> album;
 
   /// У групі ліворуч від чужих — аватар.
   final bool inGroup;
@@ -123,13 +135,18 @@ class MessageBubble extends StatelessWidget {
   String _label(AppLocalizations l10n) {
     final String author = message.author.isEmpty ? peer : message.author;
     final Reply? reply = message.reply;
-    final String caption = captionOf(message);
+    final String caption = album.isEmpty
+        ? captionOf(message)
+        : albumCaption(album);
     return <String>[
       if (!message.content.isService) message.out ? l10n.chatYou : author,
       if (reply != null) '${_replyTo(l10n, reply)}: ${_quoted(l10n, reply)}',
-      messageText(l10n, message, peer: peer),
-      if (message.file case final Media media when !media.picture)
-        sizeText(l10n, media.size),
+      if (album.isNotEmpty)
+        l10n.contentAlbum(album.length)
+      else ...<String>[
+        messageText(l10n, message, peer: peer),
+        if (message.file case final Media media) ...mediaTexts(l10n, media),
+      ],
       if (caption.isNotEmpty) caption,
       if (onceText(l10n, message) case final String once when once.isNotEmpty)
         once,
@@ -140,9 +157,18 @@ class MessageBubble extends StatelessWidget {
       clockText(message.date),
       if (message.edited) l10n.messageEdited,
       if (message.out && !message.content.isService)
-        deliveryText(l10n, message.delivery, read: read),
+        deliveryText(l10n, _delivery, read: read),
     ].join(', ');
   }
+
+  /// Альбом дійшов, коли дійшли всі.
+  Delivery get _delivery => album.fold(
+    message.delivery,
+    (Delivery worst, AlbumPart part) =>
+        part.message.delivery.index > worst.index
+        ? part.message.delivery
+        : worst,
+  );
 
   static String _replyTo(AppLocalizations l10n, Reply reply) => l10n
       .messageReplyTo(reply.author.isEmpty ? l10n.chatSomeone : reply.author);
@@ -214,7 +240,11 @@ class MessageBubble extends StatelessWidget {
       pictures: pictures,
       moving: moving,
       commands: commands,
-      meta: _Meta(message: message, read: read),
+      chat: chat,
+      stickers: stickers,
+      voices: voices,
+      album: album,
+      meta: _Meta(message: message, delivery: _delivery, read: read),
     );
     final BubbleContent content = contentOf(context, scene);
     final Widget? forwarded = forwardedOf(context, scene);
@@ -248,8 +278,13 @@ class MessageBubble extends StatelessWidget {
               ),
         content: _Content(
           content: content,
-          meta: _Meta(message: message, read: read),
-          overMeta: _Meta(message: message, read: read, over: true),
+          meta: scene.meta,
+          overMeta: _Meta(
+            message: message,
+            delivery: _delivery,
+            read: read,
+            over: true,
+          ),
           tone: tone,
           bleed: alone
               ? EdgeInsets.zero
@@ -575,9 +610,15 @@ class _Content extends StatelessWidget {
 
 /// «Змінено», час і стан.
 class _Meta extends StatelessWidget {
-  const _Meta({required this.message, required this.read, this.over = false});
+  const _Meta({
+    required this.message,
+    required this.delivery,
+    required this.read,
+    this.over = false,
+  });
 
   final Message message;
+  final Delivery delivery;
   final bool read;
 
   /// Поверх картинки.
@@ -597,7 +638,7 @@ class _Meta extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       spacing: 4,
       children: <Widget>[
-        if (message.delivery == Delivery.failed)
+        if (delivery == Delivery.failed)
           Flexible(
             child: Text(
               l10n.messageFailed,
@@ -610,12 +651,7 @@ class _Meta extends StatelessWidget {
           Flexible(child: Text(l10n.messageEdited, style: style)),
         Text(clockText(message.date), style: style),
         if (message.out)
-          DeliveryIcon(
-            delivery: message.delivery,
-            read: read,
-            tone: tone,
-            over: over,
-          ),
+          DeliveryIcon(delivery: delivery, read: read, tone: tone, over: over),
       ],
     );
   }

@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart' show StringCharacters;
 
+import '../content/scene.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/countdown.dart' show durationText;
 
 /// Назва чату: у збереженого й видаленого акаунта своєї немає.
 String chatTitle(AppLocalizations l10n, ChatKind kind, String title) =>
@@ -90,6 +92,37 @@ String messageText(
     peer: peer,
   ),
 };
+
+/// Що ще сказати про медіа вголос: розмір файла чи тривалість голосового.
+List<String> mediaTexts(AppLocalizations l10n, Media media) =>
+    switch (media.voice) {
+      final Voice voice => <String>[
+        durationText(voice.seconds),
+        if (voice.unheard) l10n.voiceUnheard,
+      ],
+      null when media.picture || media.isSticker => const <String>[],
+      null => <String>[sizeText(l10n, media.size)],
+    };
+
+String playTroubleText(AppLocalizations l10n, PlayTrouble trouble) =>
+    switch (trouble) {
+      PlayTrouble.noDecoder => l10n.playFailedNoDecoder,
+      PlayTrouble.noDevice => l10n.playFailedNoDevice,
+      PlayTrouble.tooShort => l10n.playFailedTooShort,
+      PlayTrouble.gone => l10n.fileFailedGone,
+      PlayTrouble.unreadable => l10n.fileFailedUnreadable,
+      PlayTrouble.noSpace => l10n.fileFailedNoSpace,
+      PlayTrouble.tooLarge => l10n.fileFailedTooLarge,
+      PlayTrouble.other => l10n.playFailedOther,
+    };
+
+/// Підписи альбому: зазвичай один, а решта порожні.
+String albumCaption(List<AlbumPart> album) => <String>[
+  for (final AlbumPart part in album)
+    if (captionOf(part.message) case final String caption
+        when caption.isNotEmpty)
+      caption,
+].join('\n');
 
 /// Підпис до медіа: одноразове не показує й його (інваріант 15).
 String captionOf(Message message) =>

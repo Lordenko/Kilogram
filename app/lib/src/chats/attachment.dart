@@ -6,7 +6,21 @@ import 'package:flutter/foundation.dart';
 import '../core/core_client.dart';
 import 'pictures.dart';
 
-/// Файл, вибраний для надсилання в цей чат: від кнопки до миті, коли він став повідомленням.
+/// Один із вибраних файлів.
+class PickedFile {
+  PickedFile(this.file) : _checking = file.picture;
+
+  final FilePicked file;
+
+  /// Як фото його ще може й не вийти надіслати.
+  bool _checking;
+  ui.Image? _preview;
+
+  /// Саме фото: доки його немає, надіслати файл можна лише файлом.
+  ui.Image? get preview => _preview;
+}
+
+/// Файли, вибрані для надсилання в цей чат: від кнопки до миті, коли вони стали повідомленнями.
 class Attachment extends ChangeNotifier {
   Attachment(this._core, {this._decode = imageOf});
 
@@ -15,53 +29,68 @@ class Attachment extends ChangeNotifier {
 
   /// Діалог на екрані.
   bool _asking = false;
-  FilePicked? _file;
-
-  /// Як фото його ще може й не вийти надіслати.
-  bool _checking = false;
-  ui.Image? _preview;
+  List<PickedFile> _files = <PickedFile>[];
   bool _asPhoto = true;
-  bool _once = false;
+  OnceLimit? _once;
   bool _sending = false;
   FileMoving? _moving;
   bool _disposed = false;
 
-  FilePicked? get file => _file;
+  List<PickedFile> get files => _files;
 
-  /// Саме фото: доки його немає, надіслати файл можна лише файлом.
-  ui.Image? get preview => _preview;
-  bool get isChecking => _checking;
+  /// Перший із вибраних; `null` — не вибрано нічого.
+  FilePicked? get file => _files.firstOrNull?.file;
+
+  /// Ядро називає їх по одному.
+  bool get _complete =>
+      _files.isNotEmpty && _files.length == _files.first.file.count;
+
+  bool get isChecking =>
+      _files.isNotEmpty &&
+      (!_complete || _files.any((PickedFile file) => file._checking));
   bool get isAsking => _asking;
   bool get isSending => _sending;
   FileMoving? get moving => _moving;
 
-  /// Поки не ясно, чи це фото, не надсилаємо: файлом пішли б і координати, яких людина не бачить.
-  bool get isReady => _file != null && !_checking && !_sending;
+  /// Разом, байтів.
+  int get size =>
+      _files.fold(0, (int sum, PickedFile file) => sum + file.file.size);
 
-  bool get asPhoto => _asPhoto && _preview != null;
-  bool get once => _once && asPhoto;
+  /// Поки не ясно, чи це фото, не надсилаємо: файлом пішли б і координати, яких людина не бачить.
+  bool get isReady => _complete && !isChecking && !_sending;
+
+  /// Серед вибраного є фото.
+  bool get hasPhotos => _files.any((PickedFile file) => file._preview != null);
+
+  bool get asPhoto => _asPhoto && hasPhotos;
+
+  /// Одноразовим буває лише одне фото.
+  bool get canOnce => asPhoto && _files.length == 1;
+
+  /// `null` — звичайне.
+  OnceLimit? get once => canOnce ? _once : null;
 
   set asPhoto(bool value) {
     _asPhoto = value;
     notifyListeners();
   }
 
-  set once(bool value) {
+  set once(OnceLimit? value) {
     _once = value;
     notifyListeners();
   }
 
   void pick() {
-    if (!_asking && _file == null) {
+    if (!_asking && _files.isEmpty) {
       _asking = true;
-      _core.pickFile();
+      _core.pickFiles();
       notifyListeners();
     }
   }
 
   void cancel() {
-    if (_file != null) {
-      _core.unpickFile();
+    if (_files.isNotEmpty) {
+      _core.unpickFiles();
       _clear();
     }
   }
@@ -69,17 +98,25 @@ class Attachment extends ChangeNotifier {
   void apply(PickEvent event) {
     switch (event) {
       case FilePicked():
-        if (!_asking) {
-          // Вибрано для чату, який уже закрили: у цей воно потрапити не мусить.
-          _core.unpickFile();
-          return;
+        final bool next =
+            !_complete &&
+            _files.isNotEmpty &&
+            event.count == _files.first.file.count &&
+            event.place == _files.length;
+        if (!next) {
+          if (!_asking || event.place != 0) {
+            // Вибрано для чату, який уже закрили: у цей воно потрапити не мусить.
+            _core.unpickFiles();
+            _clear();
+            return;
+          }
+          _clear();
         }
-        _clear();
-        _file = event;
-        _checking = event.picture;
-      case PickedPicture(:final Pixels? pixels):
-        if (_checking) {
-          unawaited(_check(pixels));
+        _files = <PickedFile>[..._files, PickedFile(event)];
+      case PickedPicture(:final int place, :final Pixels? pixels):
+        if (_files.elementAtOrNull(place) case final PickedFile file
+            when file._checking) {
+          unawaited(_check(file, pixels));
           return;
         }
       case FileNotPicked():
@@ -90,30 +127,34 @@ class Attachment extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _check(Pixels? pixels) async {
-    final FilePicked? file = _file;
+  Future<void> _check(PickedFile file, Pixels? pixels) async {
     ui.Image? image;
     try {
       image = pixels == null ? null : await _decode(pixels);
     } on Object {
       // Нижче: це не фото.
     }
-    if (_disposed || !identical(file, _file)) {
+    if (_disposed || !_files.contains(file)) {
       image?.dispose();
       return;
     }
-    _preview = image;
-    _checking = false;
+    file
+      .._preview = image
+      .._checking = false;
     notifyListeners();
   }
 
-  /// `false` — підпис задовгий: ядро нічого не отримало, і файл досі вибрано.
+  /// `false` — підпис задовгий: ядро нічого не отримало, і файли досі вибрано.
   bool send(int chat, String text, {required int reply}) {
     final bool taken = _core.sendPicked(
       chat,
       text,
       reply: reply,
-      asPhoto: asPhoto,
+      photos: <int>[
+        if (asPhoto)
+          for (final PickedFile file in _files)
+            if (file._preview != null) file.file.place,
+      ],
       once: once,
     );
     _sending = taken;
@@ -128,8 +169,8 @@ class Attachment extends ChangeNotifier {
     }
   }
 
-  /// Файл пішов або не пішов. В обох випадках ядро його вже не тримає, і надіслати той самий ще
-  /// раз не вийде. `false` — про надсилання, якого вже немає.
+  /// Файли пішли або не пішли. В обох випадках ядро їх уже не тримає, і надіслати ті самі ще раз
+  /// не вийде. `false` — про надсилання, якого вже немає.
   bool finish() {
     final bool mine = _sending;
     if (mine) {
@@ -140,12 +181,12 @@ class Attachment extends ChangeNotifier {
 
   void _clear() {
     _asking = false;
-    _file = null;
-    _checking = false;
-    _preview?.dispose();
-    _preview = null;
+    for (final PickedFile file in _files) {
+      file._preview?.dispose();
+    }
+    _files = <PickedFile>[];
     _asPhoto = true;
-    _once = false;
+    _once = null;
     _sending = false;
     _moving = null;
     if (!_disposed) {
@@ -157,8 +198,8 @@ class Attachment extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     // Те, що вже надсилається, — рішення людини: закритий чат його не скасовує.
-    if (_asking || _file != null && !_sending) {
-      _core.unpickFile();
+    if (_asking || _files.isNotEmpty && !_sending) {
+      _core.unpickFiles();
     }
     _clear();
     super.dispose();

@@ -1,0 +1,77 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../chats/file_cache.dart';
+import '../core/core_client.dart';
+import '../design/generated.dart';
+import '../design/parts/settings.dart';
+import '../l10n/generated/app_localizations.dart';
+import '../widgets/screen_body.dart';
+import 'chat_texts.dart';
+
+/// «Завантажені файли»: скільки місця вони займають, скільки їм можна і як їх забути.
+class StorageView extends StatefulWidget {
+  const StorageView({required this.cache, required this.onBack, super.key});
+
+  final FileCache cache;
+  final VoidCallback onBack;
+
+  @override
+  State<StorageView> createState() => _StorageViewState();
+}
+
+class _StorageViewState extends State<StorageView> {
+  @override
+  void initState() {
+    super.initState();
+    widget.cache.ask();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final FileCache cache = widget.cache;
+    return ListenableBuilder(
+      listenable: cache,
+      builder: (BuildContext context, _) => ScreenBody(
+        children: <Widget>[
+          ScreenTitle(l10n.storageTitle),
+          SettingsSection(
+            about: l10n.storageClearAbout,
+            children: <Widget>[
+              Semantics(
+                liveRegion: true,
+                child: SettingsRow(
+                  icon: AppIcon.clear,
+                  label: l10n.storageClear,
+                  value: switch (cache.used) {
+                    final int used => sizeText(l10n, used),
+                    null => l10n.chatLoading,
+                  },
+                  onTap: cache.isBusy || cache.used == 0 ? null : cache.clear,
+                ),
+              ),
+            ],
+          ),
+          SettingsSection(
+            title: l10n.storageLimit,
+            about: l10n.storageLimitAbout,
+            children: <Widget>[
+              for (final CacheLimit limit in CacheLimit.values)
+                SettingsRow(
+                  label: limit == CacheLimit.whole
+                      ? l10n.storageLimitWhole
+                      : sizeText(l10n, limit.bytes),
+                  selected: cache.limit == limit,
+                  onTap: cache.isBusy ? null : () => cache.setLimit(limit),
+                ),
+            ],
+          ),
+          OutlinedButton(
+            onPressed: widget.onBack,
+            child: Text(l10n.actionBack),
+          ),
+        ],
+      ),
+    );
+  }
+}

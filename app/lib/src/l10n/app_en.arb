@@ -478,8 +478,8 @@
     "description": "Under an open one-time photo; time looks like 0:09.",
     "placeholders": {"time": {"type": "String"}}
   },
-  "attachPick": "Add a photo or a file",
-  "@attachPick": {"description": "Button next to the message field: the system asks which file."},
+  "attachPick": "Add photos or files",
+  "@attachPick": {"description": "Button next to the message field: the system asks which files."},
   "attachRemove": "Remove the file",
   "@attachRemove": {"description": "Button: the chosen file will not be sent."},
   "attachOneTime": "One-time",
@@ -733,5 +733,75 @@
   "lookThemeLight": "Light",
   "@lookThemeLight": {"description": "Light theme."},
   "lookThemeDark": "Dark",
-  "@lookThemeDark": {"description": "Dark theme."}
+  "@lookThemeDark": {"description": "Dark theme."},
+
+  "contentAlbum": "{count, plural, one{Album: {count} file} other{Album: {count} files}}",
+  "@contentAlbum": {
+    "description": "What a screen reader says for several photos or files sent together.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "attachCount": "{count, plural, one{{count} file} other{{count} files}}",
+  "@attachCount": {
+    "description": "How many files are chosen for sending.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "attachRemoveAll": "Remove the files",
+  "@attachRemoveAll": {"description": "Button: none of the chosen files will be sent."},
+  "attachOnceLimit": "How long the photo is shown",
+  "@attachOnceLimit": {"description": "Screen reader name of a row of choices: until closed, 3, 10 or 30 seconds."},
+  "attachOnceView": "Until closed",
+  "@attachOnceView": {"description": "Choice in a row next to \"3 seconds\": the one-time photo stays on the screen until the recipient closes it."},
+  "voicePlay": "Play the voice message",
+  "@voicePlay": {"description": "Button and menu item."},
+  "voicePause": "Pause",
+  "@voicePause": {"description": "Button and menu item: pause the voice message."},
+  "voicePlace": "Position in the voice message",
+  "@voicePlace": {"description": "Screen reader name of the slider over the sound wave."},
+  "voiceUnheard": "not played yet",
+  "@voiceUnheard": {"description": "Screen reader: the voice message has not been listened to. Goes in a list after the duration."},
+  "voiceSpeed": "{times}×",
+  "@voiceSpeed": {
+    "description": "Playback speed on a small button: 1×, 1.5× or 2×.",
+    "placeholders": {"times": {"type": "double", "format": "decimalPattern"}}
+  },
+  "voiceSpeedChange": "Change the playback speed",
+  "@voiceSpeedChange": {"description": "Tooltip of that button."},
+  "recordStart": "Record a voice message",
+  "@recordStart": {"description": "Button on the place of the send button while the message field is empty."},
+  "recordOn": "Recording: {time}",
+  "@recordOn": {
+    "description": "Shown while the microphone listens; the time looks like 0:12.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "recordStopped": "The microphone has stopped. Recorded: {time}",
+  "@recordStopped": {
+    "description": "The microphone was unplugged or the longest length was reached; what is recorded can still be sent.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "recordSending": "Sending the voice message…",
+  "@recordSending": {"description": "Shown for a moment after the send button."},
+  "recordDrop": "Delete the recording",
+  "@recordDrop": {"description": "Button: stop recording and forget it."},
+  "recordSend": "Send the voice message",
+  "@recordSend": {"description": "Button: stop recording and send it."},
+  "playFailedNoDecoder": "Voice messages and video stickers need FFmpeg. Install the ffmpeg package.",
+  "@playFailedNoDecoder": {"description": "The system program that decodes sound and video is missing."},
+  "playFailedNoDevice": "There is no sound. Check the speakers and the microphone, and that PipeWire is installed.",
+  "@playFailedNoDevice": {"description": "PipeWire is the sound system of Linux; its name stays as is."},
+  "playFailedTooShort": "The recording is too short.",
+  "@playFailedTooShort": {"description": "A voice message was not sent: almost nothing was recorded."},
+  "playFailedOther": "The sound did not work. Try again.",
+  "@playFailedOther": {"description": "A voice message was not played or not recorded for a reason that is not shown."},
+  "storageTitle": "Downloaded files",
+  "@storageTitle": {"description": "Menu item and screen title: photos and files of messages kept in the vault."},
+  "storageClear": "Clear",
+  "@storageClear": {"description": "Row of the screen; the size of the files is to the right."},
+  "storageClearAbout": "These are the photos and files you opened. Kilogram forgets them here and downloads them from Telegram again when you need them. Messages stay.",
+  "@storageClearAbout": {"description": "Note under the button that clears downloaded files."},
+  "storageLimit": "Space for them",
+  "@storageLimit": {"description": "Heading of a list of sizes, from 256 MB to all the vault has."},
+  "storageLimitWhole": "All the space in the vault",
+  "@storageLimitWhole": {"description": "The last choice in that list."},
+  "storageLimitAbout": "When there is no more space, Kilogram forgets the files you have not opened for the longest time.",
+  "@storageLimitAbout": {"description": "Note under that list."}
 }

@@ -7,14 +7,17 @@ import 'package:kilogram/src/core/bridge_core_client.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/rust/api.dart'
     hide
+        CacheLimit,
         ChatInfo,
         ChatKind,
         CodeVia,
         HistoryPart,
         LinkState,
+        MediaKind,
         OnceStage,
         SecretInfo,
-        SecretStage;
+        SecretStage,
+        VoiceSpeed;
 import 'package:kilogram/src/rust/api.dart' as rust;
 
 CoreEvent _refused(RefusedWhy why, {required bool setup}) => coreEvent(
@@ -311,7 +314,7 @@ void main() {
       canRevoke: false,
       canDelete: true,
       protected: true,
-      album: 0,
+      album: 11,
       media: content == ContentKind.photo
           ? MediaInfo(
               width: 640,
@@ -343,6 +346,23 @@ void main() {
               size: 5,
               picture: false,
               kind: rust.MediaKind.vector,
+              save: true,
+              tinyWidth: 0,
+              tinyHeight: 0,
+              tiny: Uint8List(0),
+            )
+          : content == ContentKind.voice
+          ? MediaInfo(
+              width: 0,
+              height: 0,
+              size: 6,
+              picture: false,
+              kind: rust.MediaKind.voice,
+              voice: VoiceInfo(
+                seconds: 12,
+                wave: Uint8List.fromList(<int>[0, 31]),
+                unheard: true,
+              ),
               save: true,
               tinyWidth: 0,
               tinyHeight: 0,
@@ -402,8 +422,14 @@ void main() {
       final Media file = of(Content.file).media!;
       expect((file.size, file.picture, file.save), (1 << 33, false, true));
       expect(file.tiny, isNull);
-      // Стікер — не файл: доки його нікому показати, лишається сама назва.
-      expect(of(Content.sticker).media, isNull);
+      expect((photo.kind, file.kind), (MediaKind.picture, MediaKind.file));
+      final Media sticker = of(Content.sticker).media!;
+      expect((sticker.kind, sticker.moves), (MediaKind.vector, true));
+      final Media voice = of(Content.voice).media!;
+      expect(voice.kind, MediaKind.voice);
+      expect((voice.voice!.seconds, voice.voice!.unheard), (12, true));
+      expect(voice.voice!.wave, <int>[0, 31]);
+      expect(first.album, 11);
       final Reply reply = first.reply!;
       expect((reply.id, reply.author, reply.text), (7, 'other', 'quote'));
       expect(
@@ -499,8 +525,8 @@ void main() {
     final FilePicked file = event(
       const FromCore(
         picked: PickedInfo(
-          place: 0,
-          count: 1,
+          place: 1,
+          count: 2,
           name: 'a.jpg',
           size: 7,
           picture: true,
@@ -508,6 +534,7 @@ void main() {
       ),
     ) as FilePicked;
     expect((file.name, file.size, file.picture), ('a.jpg', 7, true));
+    expect((file.place, file.count), (1, 2));
 
     for (final FileTroubleWhy why in FileTroubleWhy.values) {
       final String name = why == FileTroubleWhy.failed ? 'other' : why.name;
@@ -523,6 +550,100 @@ void main() {
         ],
         <String>[name, name, name],
       );
+    }
+  });
+
+  test('voices, recordings, stickers and the cache keep their fields', () {
+    T event<T extends CoreEvent>(FromCore message) =>
+        coreEvent(message, setup: false) as T;
+
+    const Map<rust.VoiceSpeed, VoiceSpeed> speeds =
+        <rust.VoiceSpeed, VoiceSpeed>{
+          rust.VoiceSpeed.usual: VoiceSpeed.usual,
+          rust.VoiceSpeed.fast: VoiceSpeed.fast,
+          rust.VoiceSpeed.double: VoiceSpeed.twice,
+        };
+    expect(speeds.keys, unorderedEquals(rust.VoiceSpeed.values));
+    for (final MapEntry<rust.VoiceSpeed, VoiceSpeed>(
+          :rust.VoiceSpeed key,
+          :VoiceSpeed value,
+        )
+        in speeds.entries) {
+      final VoicePlaying playing = event(
+        FromCore(voice: VoicePlay(chat: 1, id: 2, at: 3, speed: key)),
+      );
+      expect(
+        (playing.chat, playing.id, playing.at, playing.speed),
+        (1, 2, 3, value),
+      );
+    }
+    final VoiceSilent ended = event(
+      const FromCore(voice: VoicePlay(chat: 1, id: 2, at: 0)),
+    );
+    expect((ended.at, ended.trouble), (0, null));
+
+    for (final rust.PlayTroubleWhy why in rust.PlayTroubleWhy.values) {
+      final PlayTrouble? trouble = event<VoiceSilent>(
+        FromCore(voice: VoicePlay(chat: 1, id: 2, at: 4, trouble: why)),
+      ).trouble;
+      expect(
+        trouble!.name,
+        why == rust.PlayTroubleWhy.failed ? 'other' : why.name,
+      );
+      expect(
+        event<StickerStill>(
+          FromCore(
+            sticker: StickerInfo(
+              chat: 1,
+              id: 2,
+              width: 0,
+              height: 0,
+              trouble: why,
+            ),
+          ),
+        ).trouble,
+        trouble,
+      );
+      expect(
+        event<RecordChanged>(
+          FromCore(
+            record: RecordInfo(
+              on_: false,
+              listening: false,
+              at: 0,
+              level: 0,
+              trouble: why,
+            ),
+          ),
+        ).trouble,
+        trouble,
+      );
+    }
+    final RecordChanged record = event(
+      const FromCore(
+        record: RecordInfo(on_: true, listening: true, at: 5, level: 6),
+      ),
+    );
+    expect(
+      (record.on, record.listening, record.at, record.level, record.trouble),
+      (true, true, 5, 6, null),
+    );
+    final StickerMoving moving = event(
+      const FromCore(
+        sticker: StickerInfo(chat: 1, id: 2, width: 30, height: 40),
+      ),
+    );
+    expect(
+      (moving.chat, moving.id, moving.width, moving.height),
+      (1, 2, 30, 40),
+    );
+    for (final rust.CacheLimit limit in rust.CacheLimit.values) {
+      final CacheChanged cache = event(
+        FromCore(
+          cache: CacheInfo(used: 1 << 33, limit: limit),
+        ),
+      );
+      expect((cache.used, cache.limit.name), (1 << 33, limit.name));
     }
   });
 

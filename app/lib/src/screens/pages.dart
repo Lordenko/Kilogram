@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/chats.dart';
 import '../design/generated.dart';
 import '../design/parts/app_icon.dart';
 import '../l10n/generated/app_localizations.dart';
@@ -7,6 +8,7 @@ import '../widgets/screen_body.dart';
 import 'look_view.dart';
 import 'security_view.dart';
 import 'session_view.dart';
+import 'storage_view.dart';
 
 /// Що сторінка знає про відкритий профіль.
 @immutable
@@ -48,6 +50,7 @@ class AppPage {
 const List<AppPage> appPages = <AppPage>[
   AppPage(icon: AppIcon.contacts, label: _accountLabel, build: _account),
   AppPage(icon: AppIcon.palette, label: _lookLabel, build: _look),
+  AppPage(icon: AppIcon.storage, label: _storageLabel, build: _storage),
   securityPage,
 ];
 
@@ -70,6 +73,18 @@ Widget _look(BuildContext context, PageScene scene) => LookView(
   onMode: scene.session.onThemeMode,
   onBack: scene.onBack,
 );
+
+String _storageLabel(AppLocalizations l10n, PageScene _) => l10n.storageTitle;
+
+Widget _storage(BuildContext context, PageScene scene) =>
+    switch (scene.session.chats) {
+      final Chats chats => StorageView(
+        cache: chats.cache,
+        onBack: scene.onBack,
+      ),
+      // Меню з цим рядком без акаунта немає.
+      null => AccountView(scene: scene),
+    };
 
 String _securityLabel(AppLocalizations l10n, PageScene scene) =>
     l10n.securityOpen(scene.warnings);

@@ -47,7 +47,7 @@ class _Core extends FakeCoreClient {
   void readChat(int chat, int id) {}
 
   @override
-  void unpickFile() => commands.add('unpick');
+  void unpickFiles() => commands.add('unpick');
 
   @override
   void startSecret(int chat) => commands.add('start $chat');

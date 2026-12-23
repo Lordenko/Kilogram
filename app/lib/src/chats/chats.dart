@@ -7,8 +7,12 @@ import '../core/core_client.dart';
 import 'attachment.dart';
 import 'chat_rows.dart';
 import 'chat_window.dart';
+import 'file_cache.dart';
 import 'once_show.dart';
 import 'pictures.dart';
+import 'recorder.dart';
+import 'stickers.dart';
+import 'voices.dart';
 
 /// Чати відкритого профілю: вікно списку й відкритий чат. Без віджетів: екрани фази 3 матимуть
 /// інший вигляд, а не іншу поведінку.
@@ -29,6 +33,17 @@ class Chats extends ChangeNotifier {
       open?.say(trouble);
     }
   });
+
+  /// Теж не частина чату: замовкле каже, де спинилось, уже після того, як чат закрили.
+  late final VoiceShow voices = VoiceShow(_core, (
+    int chat,
+    PlayTrouble trouble,
+  ) {
+    if (open?.chat == chat) {
+      open?.sayPlay(trouble);
+    }
+  });
+  late final FileCache cache = FileCache(_core);
 
   RowRange? _asked;
   RowRange? _visible;
@@ -56,11 +71,17 @@ class Chats extends ChangeNotifier {
         }
       case OnceEvent():
         once.apply(event);
+      case VoiceEvent():
+        voices.apply(event);
+      case RecordChanged():
+        open?.recorder.apply(event);
+      case CacheChanged():
+        cache.apply(event);
       case PickEvent():
         if (open case final OpenChat open) {
           open.pick(event);
         } else if (event is FilePicked) {
-          _core.unpickFile();
+          _core.unpickFiles();
         }
     }
   }
@@ -91,16 +112,21 @@ class Chats extends ChangeNotifier {
     if (open?.chat == row.chat) {
       return;
     }
-    once.close();
-    open?.dispose();
-    open = OpenChat(_core, row, once: once);
+    _leave();
+    open = OpenChat(_core, row, once: once, voices: voices);
     _core.openChat(row.chat);
     notifyListeners();
   }
 
-  void closeChat() {
+  /// Голосове замовкає разом із чатом: поза ним його нічим було б спинити.
+  void _leave() {
     once.close();
+    voices.stop();
     open?.dispose();
+  }
+
+  void closeChat() {
+    _leave();
     open = null;
     _core.closeChat();
     notifyListeners();
@@ -110,6 +136,8 @@ class Chats extends ChangeNotifier {
   void dispose() {
     _pause?.cancel();
     once.dispose();
+    voices.dispose();
+    cache.dispose();
     open?.dispose();
     super.dispose();
   }
@@ -117,7 +145,7 @@ class Chats extends ChangeNotifier {
 
 /// Відкритий чат: шапка, вікно історії й те, що ядру кажуть не щоразу, а з паузами.
 class OpenChat extends ChangeNotifier {
-  OpenChat(this._core, this._row, {required this.once});
+  OpenChat(this._core, this._row, {required this.once, required this.voices});
 
   static const Duration _readPause = Duration(milliseconds: 300);
   static const Duration _typingPause = Duration(seconds: 5);
@@ -134,6 +162,13 @@ class OpenChat extends ChangeNotifier {
   final ChatRow _row;
   final ChatWindow window = ChatWindow();
   final OnceShow once;
+  final VoiceShow voices;
+  late final Recorder recorder = Recorder(
+    _core,
+    sayPlay,
+    onTurn: notifyListeners,
+  );
+  late final Stickers stickers = Stickers(_core, chat);
   late final Pictures pictures = Pictures(
     (int id, {required bool full}) => _core.showPicture(chat, id, full: full),
   );
@@ -145,6 +180,12 @@ class OpenChat extends ChangeNotifier {
 
   /// Чому з файлом не вийшло, доки цього не закрили.
   FileTrouble? trouble;
+
+  /// Чому не вийшло послухати чи записати, доки цього не закрили.
+  PlayTrouble? playTrouble;
+
+  /// На що відповідає те, що зараз пишуть.
+  Message? reply;
 
   /// Файл щойно збережено.
   bool saved = false;
@@ -234,6 +275,10 @@ class OpenChat extends ChangeNotifier {
         window.remove(event.ids);
         event.ids.forEach(_moving.remove);
         event.ids.forEach(pictures.forget);
+        stickers.forget(event.ids);
+        if (event.ids.any((int id) => voices.isOn(chat, id))) {
+          voices.stop();
+        }
         if (event.ids.contains(viewed?.id)) {
           closePhoto();
         }
@@ -255,6 +300,12 @@ class OpenChat extends ChangeNotifier {
         // Про картинки каже свій слухач: перебудовувати заради них усе вікно нема чого.
         pictures.arrived(event);
         return;
+      case StickerMoving():
+        stickers.moving(event);
+        return;
+      case StickerStill():
+        // Далі — наново оглянути видиме: йому тепер треба нерухома картинка, а місце вільне.
+        stickers.still(event);
       case PictureFailed():
         pictures.failed(event);
         if (event.trouble != FileTrouble.gone || event.id != viewed?.id) {
@@ -331,6 +382,39 @@ class OpenChat extends ChangeNotifier {
       this.trouble = trouble;
       notifyListeners();
     }
+  }
+
+  void sayPlay(PlayTrouble trouble) {
+    forgetRefusal();
+    playTrouble = trouble;
+    notifyListeners();
+  }
+
+  /// На екрані зараз [messages]; [scale] і [calm] — як у [Stickers.show].
+  void show(
+    List<Message> messages, {
+    required double scale,
+    required bool calm,
+  }) {
+    stickers.show(messages, scale: scale, calm: calm);
+    // Рухомому нерухома картинка ні до чого: ядро читало б той самий файл двічі.
+    pictures.show(
+      messages.where((Message message) => !stickers.moves(message.id)),
+    );
+  }
+
+  void startRecording() {
+    forgetRefusal();
+    // Динаміки поруч із мікрофоном записались би теж.
+    voices.stop();
+    recorder.start();
+  }
+
+  void sendRecording() {
+    _beforeSend();
+    recorder.send(chat, reply: reply?.id ?? 0);
+    reply = null;
+    notifyListeners();
   }
 
   void pick(PickEvent event) {
@@ -492,9 +576,10 @@ class OpenChat extends ChangeNotifier {
 
   void forgetRefusal() {
     _savedTimer?.cancel();
-    if (refusal != null || trouble != null || saved) {
+    if (refusal != null || trouble != null || playTrouble != null || saved) {
       refusal = null;
       trouble = null;
+      playTrouble = null;
       saved = false;
       notifyListeners();
     }
@@ -539,6 +624,8 @@ class OpenChat extends ChangeNotifier {
     _askTimer?.cancel();
     _savedTimer?.cancel();
     pictures.dispose();
+    stickers.dispose();
+    recorder.dispose();
     attachment.dispose();
     super.dispose();
   }

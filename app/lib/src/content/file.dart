@@ -19,13 +19,7 @@ BubbleContent fileContent(BuildContext context, MessageScene scene) {
     block: ExcludeFocus(
       child: FileRow(
         id: message.id,
-        name: message.content == Content.file && message.detail.isNotEmpty
-            ? message.detail
-            : messageText(
-                AppLocalizations.of(context),
-                message,
-                peer: scene.peer,
-              ),
+        name: fileName(AppLocalizations.of(context), message, peer: scene.peer),
         media: message.file!,
         moving: scene.moving,
         commands: scene.commands,
@@ -37,6 +31,15 @@ BubbleContent fileContent(BuildContext context, MessageScene scene) {
     hasMeta: caption.isEmpty,
   );
 }
+
+/// Ім'я файла, а немає його — що це таке.
+String fileName(
+  AppLocalizations l10n,
+  Message message, {
+  required String peer,
+}) => message.content == Content.file && message.detail.isNotEmpty
+    ? message.detail
+    : messageText(l10n, message, peer: peer);
 
 /// Файл у бульбашці: кругла кнопка «зберегти» чи «зупинити», назва, розмір чи поступ. Висота від
 /// стану не залежить.

@@ -79,21 +79,27 @@ class _Core extends FakeCoreClient {
   void stopFile(int chat, int id) => commands.add('stop $id');
 
   @override
-  void pickFile() => commands.add('pick');
+  void pickFiles() => commands.add('pick');
 
   @override
-  void unpickFile() => commands.add('unpick');
+  void unpickFiles() => commands.add('unpick');
 
   @override
   bool sendPicked(
     int chat,
     String text, {
     int reply = 0,
-    bool asPhoto = false,
-    bool once = false,
+    List<int> photos = const <int>[],
+    OnceLimit? once,
   }) {
-    final String what = asPhoto ? 'photo' : 'file';
-    commands.add('$what $reply $text${once ? ' once' : ''}');
+    final String what = switch (photos) {
+      [] => 'file',
+      [0] => 'photo',
+      _ => 'photos $photos',
+    };
+    commands.add(
+      '$what $reply $text${once == null ? '' : ' once ${once.seconds}'}',
+    );
     return takes;
   }
 }
@@ -1007,7 +1013,94 @@ void main() {
       core.take();
       await _tap(tester, chip(_l10n.attachOneTime));
       await _tap(tester, find.byTooltip(_l10n.composerSend));
-      expect(core.take(), <String>['photo 0  once']);
+      expect(core.take(), <String>['photo 0  once 0']);
+    });
+
+    testWidgets('how long a one-time photo is shown is chosen', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await picked(tester);
+      await preview(tester, core);
+      final String ten = _l10n.durationSeconds(10);
+      expect(chip(ten), findsNothing);
+      await _tap(tester, chip(_l10n.attachOneTime));
+      expect(
+        tester.widget<RawChip>(chip(_l10n.attachOnceView)).selected,
+        isTrue,
+      );
+      await _tap(tester, chip(ten));
+      expect(tester.widget<RawChip>(chip(ten)).selected, isTrue);
+      await _enter(tester);
+      expect(core.take(), <String>['photo 0  once 10']);
+    });
+
+    Future<_Core> several(WidgetTester tester) async {
+      final _Core core = await _open(tester, <Message>[_photo(1)]);
+      core.take();
+      await _tap(tester, find.byTooltip(_l10n.attachPick));
+      expect(core.take(), <String>['pick']);
+      for (int place = 0; place < 3; place++) {
+        await _emit(
+          tester,
+          core,
+          FilePicked(
+            name: 'file $place',
+            size: 1024,
+            picture: place != 1,
+            place: place,
+            count: 3,
+          ),
+        );
+      }
+      return core;
+    }
+
+    testWidgets('several go together, photos as photos', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await several(tester);
+      expect(find.text(_l10n.attachCount(3)), findsOneWidget);
+      await _emit(tester, core, PickedPicture(_pixels(30, 20)));
+      await _decoded(tester, _image(30));
+      // Друге фото ще не перевірено.
+      await _enter(tester);
+      expect(core.take(), isEmpty);
+      await _emit(tester, core, PickedPicture(_pixels(31, 20), place: 2));
+      await _decoded(tester, _image(31));
+      expect(find.text('3 KB'), findsOneWidget);
+      // Одноразовим буває лише одне фото.
+      expect(chip(_l10n.attachOneTime), findsNothing);
+      await _type(tester, 'look');
+      await _enter(tester);
+      expect(core.take(), <String>['photos [0, 2] 0 look']);
+      await _emit(tester, core, const FileMoved(_chat, 0));
+      expect(find.text(_l10n.attachCount(3)), findsNothing);
+    });
+
+    testWidgets('several can all go as files', (WidgetTester tester) async {
+      final _Core core = await several(tester);
+      await _emit(tester, core, PickedPicture(_pixels(30, 20)));
+      await _emit(tester, core, const PickedPicture(null, place: 2));
+      await _decoded(tester, _image(30));
+      await _tap(tester, chip(_l10n.contentFile));
+      expect(find.text(_l10n.attachPhotoAsFileNote), findsOneWidget);
+      await _enter(tester);
+      expect(core.take(), <String>['file 0 ']);
+    });
+
+    testWidgets('one that came out of turn is not taken', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_photo(1)]);
+      await _tap(tester, find.byTooltip(_l10n.attachPick));
+      core.take();
+      await _emit(
+        tester,
+        core,
+        const FilePicked(name: 'b', size: 1, place: 1, count: 2),
+      );
+      expect(core.take(), <String>['unpick']);
+      expect(find.text(_l10n.attachCount(2)), findsNothing);
     });
 
     testWidgets('one-time is only for a person', (WidgetTester tester) async {

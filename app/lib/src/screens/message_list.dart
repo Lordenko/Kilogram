@@ -5,8 +5,10 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/albums.dart';
 import '../chats/chat_window.dart';
 import '../chats/chats.dart';
+import '../content/scene.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
@@ -75,6 +77,10 @@ class MessageListState extends State<MessageList> {
   bool _lookScheduled = false;
   bool _shown = true;
 
+  /// Пікселів екрана на один логічний, і чи просила людина обходитись без анімацій.
+  double _scale = 1;
+  bool _calm = false;
+
   /// Повідомлення, на якому стоїть клавіатура.
   int? _selected;
   int? _menuFor;
@@ -105,6 +111,8 @@ class MessageListState extends State<MessageList> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _shown = Visibility.of(context);
+    _scale = MediaQuery.devicePixelRatioOf(context);
+    _calm = MediaQuery.disableAnimationsOf(context);
     // Інша ширина — інші висоти: без опори читане з'їхало б.
     MediaQuery.sizeOf(context);
     _anchor();
@@ -261,9 +269,11 @@ class MessageListState extends State<MessageList> {
     if (_position.extentAfter < ahead) {
       _chat.askNewer();
     }
-    if (_shown) {
-      _chat.pictures.show(_visible());
-    }
+    _chat.show(
+      _shown ? _visible().toList() : const <Message>[],
+      scale: _scale,
+      calm: _calm,
+    );
     if (_shown &&
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       _tellSeen();
@@ -507,22 +517,25 @@ class MessageListState extends State<MessageList> {
         ),
       );
     }
-    final int pivot = _window.pivotIndex;
+    // Альбом — один рядок: стоїть на місці першого зі своїх повідомлень.
+    final int pivot = albumStart(messages, _window.pivotIndex);
     // День — окремий рядок, а не частина повідомлення: інакше довантажене зсувало б його.
     final List<Widget> older = <Widget>[
       if (_startsDay(pivot)) _Day(messages[pivot].date),
-      for (int i = pivot - 1; i >= 0; i--) ...<Widget>[
-        _row(i),
-        if (_startsDay(i)) _Day(messages[i].date),
-      ],
+      for (int i = pivot - 1; i >= 0; i--)
+        if (albumStart(messages, i) == i) ...<Widget>[
+          _row(i),
+          if (_startsDay(i)) _Day(messages[i].date),
+        ],
       if (!_window.start) ServicePill(l10n.chatLoading),
     ];
     final List<Widget> newer = <Widget>[
       _row(pivot),
-      for (int i = pivot + 1; i < messages.length; i++) ...<Widget>[
-        if (_startsDay(i)) _Day(messages[i].date),
-        _row(i),
-      ],
+      for (
+        int i = albumEnd(messages, pivot);
+        i < messages.length;
+        i = albumEnd(messages, i)
+      ) ...<Widget>[if (_startsDay(i)) _Day(messages[i].date), _row(i)],
       if (_window.end)
         const SizedBox(height: _underLast)
       else
@@ -595,19 +608,23 @@ class MessageListState extends State<MessageList> {
   Widget _row(int index) {
     final List<Message> messages = _window.messages;
     final Message message = messages[index];
+    final int end = albumEnd(messages, index);
+    final List<Message> album = messages.sublist(index, end);
     return _Row(
       key: ValueKey<int>(message.id),
-      message: message,
+      messages: album,
       joinedUp:
           index > 0 &&
           !_startsDay(index) &&
           _joins(messages[index - 1], message),
       joinedDown:
-          index + 1 < messages.length &&
-          !_startsDay(index + 1) &&
-          _joins(message, messages[index + 1]),
-      selected: _selected == message.id && _focus.hasFocus,
-      flashed: _flashed == message.id,
+          end < messages.length &&
+          !_startsDay(end) &&
+          _joins(messages[end - 1], messages[end]),
+      selected: _focus.hasFocus && album.any((Message m) => m.id == _selected)
+          ? _selected
+          : null,
+      flashed: album.any((Message m) => m.id == _flashed),
       list: this,
     );
   }
@@ -622,10 +639,10 @@ class MessageListState extends State<MessageList> {
       (after.date - before.date).abs() < _joinSeconds;
 }
 
-/// Повідомлення, яке знає список: за його місцем на екрані ставиться опора.
+/// Повідомлення чи альбом, які знає список: за їхнім місцем на екрані ставиться опора.
 class _Row extends StatefulWidget {
   const _Row({
-    required this.message,
+    required this.messages,
     required this.joinedUp,
     required this.joinedDown,
     required this.selected,
@@ -634,10 +651,13 @@ class _Row extends StatefulWidget {
     super.key,
   });
 
-  final Message message;
+  /// Одне або весь альбом.
+  final List<Message> messages;
   final bool joinedUp;
   final bool joinedDown;
-  final bool selected;
+
+  /// Котре з них вибрано з клавіатури.
+  final int? selected;
   final bool flashed;
   final MessageListState list;
 
@@ -646,41 +666,76 @@ class _Row extends StatefulWidget {
 }
 
 class _RowState extends State<_Row> {
-  int get _id => widget.message.id;
-
   @override
   void initState() {
     super.initState();
-    widget.list._rows[_id] = this;
+    _enter();
+  }
+
+  /// Місце в альбомі одне на всіх: гортаючи до будь-якого з них, показуємо його весь.
+  void _enter() {
+    for (final Message message in widget.messages) {
+      widget.list._rows[message.id] = this;
+    }
+  }
+
+  void _leave(List<Message> messages) {
+    for (final Message message in messages) {
+      // З новою опорою новий рядок того самого повідомлення з'являється раніше, ніж зникає старий.
+      if (widget.list._rows[message.id] == this) {
+        widget.list._rows.remove(message.id);
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(_Row old) {
+    super.didUpdateWidget(old);
+    _leave(old.messages);
+    _enter();
   }
 
   @override
   void dispose() {
-    // З новою опорою новий рядок того самого повідомлення з'являється раніше, ніж зникає старий.
-    if (widget.list._rows[_id] == this) {
-      widget.list._rows.remove(_id);
-    }
+    _leave(widget.messages);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final OpenChat chat = widget.list._chat;
-    final Message message = widget.message;
+    final List<Message> messages = widget.messages;
+    final Message message = messages.first;
     final int quoted = message.reply?.id ?? 0;
+    void menu(int id, Offset at) => widget.list._openMenu(id, at);
     return MessageBubble(
       message: message,
       peer: chatTitle(AppLocalizations.of(context), chat.kind, chat.title),
-      read: message.id > 0 && message.id <= (chat.info?.readOut ?? 0),
+      album: <AlbumPart>[
+        if (messages.length > 1)
+          for (final Message message in messages)
+            (
+              message: message,
+              moving: chat.movingOf(message.id),
+              commands: chat.commandsFor(message),
+              selected: widget.selected == message.id,
+              onMenu: (Offset at) => menu(message.id, at),
+            ),
+      ],
+      read:
+          messages.last.id > 0 && messages.last.id <= (chat.info?.readOut ?? 0),
       inGroup: chat.kind == ChatKind.group,
       joinedUp: widget.joinedUp,
       joinedDown: widget.joinedDown,
-      selected: widget.selected,
+      selected: widget.selected != null,
       flashed: widget.flashed,
-      onMenu: (Offset at) => widget.list._openMenu(_id, at),
+      onMenu: (Offset at) => menu(widget.selected ?? message.id, at),
       onQuote: quoted == 0 ? null : () => widget.list.goTo(quoted),
       pictures: chat.pictures,
-      moving: chat.movingOf(_id),
+      stickers: chat.stickers,
+      voices: chat.voices,
+      chat: chat.chat,
+      moving: chat.movingOf(message.id),
       commands: chat.commandsFor(message),
     );
   }

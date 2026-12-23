@@ -10,7 +10,7 @@ import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
 import 'chat_texts.dart';
 
-/// Вибраний файл над полем: що це, як його надіслати й скільки вже пройшло.
+/// Вибрані файли над полем: що це, як їх надіслати й скільки вже пройшло.
 class AttachPanel extends StatelessWidget {
   const AttachPanel({
     required this.attachment,
@@ -24,6 +24,8 @@ class AttachPanel extends StatelessWidget {
   static const double _preview = 72;
 
   final Attachment attachment;
+
+  /// Перший із вибраних.
   final FilePicked file;
 
   /// З ким чат: одноразове — лише людині.
@@ -35,44 +37,40 @@ class AttachPanel extends StatelessWidget {
   /// Вибір зроблено: фокус — назад у поле, щоб Enter надсилав.
   final VoidCallback onChanged;
 
+  bool get _many => file.count > 1;
+
   @override
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final Look look = Look.of(context);
     final TextStyle small = look.text(TextRole.small, ColorRole.windowSubFg);
     final FileMoving? moving = attachment.moving;
+    final String name = _many ? l10n.attachCount(file.count) : file.name;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8,
       children: <Widget>[
+        if (_many)
+          SizedBox(
+            height: _preview,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: attachment.files.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, int index) =>
+                  _face(l10n, look, attachment.files[index]),
+            ),
+          ),
         Row(
           spacing: 8,
           children: <Widget>[
-            SizedBox.square(
-              dimension: _preview,
-              child: attachment.preview == null
-                  ? Center(
-                      child: AppIconView(
-                        AppIcon.file,
-                        color: look.color(ColorRole.composerIcon),
-                      ),
-                    )
-                  : Semantics(
-                      image: true,
-                      label: l10n.contentPhoto,
-                      child: RawImage(
-                        image: attachment.preview,
-                        fit: BoxFit.contain,
-                        filterQuality: FilterQuality.medium,
-                      ),
-                    ),
-            ),
+            if (!_many) _face(l10n, look, attachment.files.first),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    file.name,
+                    name,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: look.text(TextRole.body, ColorRole.windowBoldFg),
@@ -81,7 +79,7 @@ class AttachPanel extends StatelessWidget {
                     attachment.isChecking
                         ? l10n.chatLoading
                         : moving == null
-                        ? sizeText(l10n, file.size)
+                        ? sizeText(l10n, attachment.size)
                         : progressText(l10n, moving),
                     style: small,
                   ),
@@ -90,7 +88,7 @@ class AttachPanel extends StatelessWidget {
             ),
             IconAction(
               icon: AppIcon.close,
-              tip: l10n.attachRemove,
+              tip: _many ? l10n.attachRemoveAll : l10n.attachRemove,
               onPressed: () {
                 attachment.cancel();
                 onChanged();
@@ -102,21 +100,47 @@ class AttachPanel extends StatelessWidget {
           LinearProgressIndicator(
             value: moving?.fraction,
             semanticsLabel: moving == null
-                ? file.name
+                ? name
                 : l10n.fileSending(progressText(l10n, moving)),
           )
-        else if (attachment.preview != null)
+        else if (attachment.hasPhotos)
           _choices(l10n),
+        if (!attachment.isSending && attachment.once != null) _limits(l10n),
         // Інваріант 15: сказати до надсилання, а не після.
-        if (attachment.once)
+        if (attachment.once != null)
           Text(l10n.attachOneTimeNote, style: small)
         // Фото ми перекодовуємо без метаданих, а файл іде байт у байт.
-        else if (attachment.preview != null && !attachment.asPhoto)
+        else if (attachment.hasPhotos && !attachment.asPhoto)
           Text(l10n.attachPhotoAsFileNote, style: small),
         if (tooLong) ErrorNote(l10n.attachCaptionTooLong(captionMax)),
       ],
     );
   }
+
+  /// Мініатюра фото чи іконка файла.
+  Widget _face(AppLocalizations l10n, Look look, PickedFile picked) =>
+      SizedBox.square(
+        dimension: _preview,
+        child: picked.preview == null
+            ? Tooltip(
+                message: picked.file.name,
+                child: Center(
+                  child: AppIconView(
+                    AppIcon.file,
+                    color: look.color(ColorRole.composerIcon),
+                  ),
+                ),
+              )
+            : Semantics(
+                image: true,
+                label: l10n.contentPhoto,
+                child: RawImage(
+                  image: picked.preview,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.medium,
+                ),
+              ),
+      );
 
   /// Ряд, що переноситься: у малому вікні з великим шрифтом інше не влізло б.
   Widget _choices(AppLocalizations l10n) => Wrap(
@@ -135,15 +159,41 @@ class AttachPanel extends StatelessWidget {
             onChanged();
           },
         ),
-      if (attachment.asPhoto && kind == ChatKind.person)
+      if (attachment.canOnce && kind == ChatKind.person)
         FilterChip(
           label: Text(l10n.attachOneTime),
-          selected: attachment.once,
+          selected: attachment.once != null,
           onSelected: (bool once) {
-            attachment.once = once;
+            attachment.once = once ? OnceLimit.view : null;
             onChanged();
           },
         ),
     ],
+  );
+
+  /// Скільки одноразове буде на екрані співрозмовника.
+  Widget _limits(AppLocalizations l10n) => Semantics(
+    container: true,
+    explicitChildNodes: true,
+    label: l10n.attachOnceLimit,
+    child: Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: <Widget>[
+        for (final OnceLimit limit in OnceLimit.values)
+          ChoiceChip(
+            label: Text(
+              limit == OnceLimit.view
+                  ? l10n.attachOnceView
+                  : l10n.durationSeconds(limit.seconds),
+            ),
+            selected: attachment.once == limit,
+            onSelected: (_) {
+              attachment.once = limit;
+              onChanged();
+            },
+          ),
+      ],
+    ),
   );
 }

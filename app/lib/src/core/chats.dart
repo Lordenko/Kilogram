@@ -4,6 +4,8 @@ library;
 
 import 'dart:typed_data';
 
+import 'media.dart';
+
 /// З ким чат.
 enum ChatKind {
   person,
@@ -37,7 +39,7 @@ enum OnceStage {
   seen,
 }
 
-/// Що в повідомленні. Показуємо поки лише фото, решту медіа — зберігаємо у файл.
+/// Що в повідомленні. Чого показати ще не вміємо (`content/contents.dart`), те зберігаємо у файл.
 enum Content {
   text,
   photo,
@@ -258,6 +260,7 @@ final class Message {
     this.protected = false,
     this.media,
     this.once = OnceStage.no,
+    this.album = 0,
   });
 
   /// Додатний — від сервера; від'ємний — ще не надіслане, що менший, то новіше.
@@ -304,6 +307,9 @@ final class Message {
   /// Чи відкривали одноразове.
   final OnceStage once;
 
+  /// Однаковий у сусідніх, надісланих разом; 0 — не в альбомі.
+  final int album;
+
   /// Одноразове фото, яке можна відкрити тут.
   bool get canOpen => once == OnceStage.fresh;
 
@@ -324,6 +330,8 @@ final class Media {
     this.picture = false,
     this.save = false,
     this.tiny,
+    this.kind = MediaKind.file,
+    this.voice,
   });
 
   /// Сторони зі слів відправника: сама картинка може бути й іншою; 0 — невідомо.
@@ -341,6 +349,19 @@ final class Media {
 
   /// Мініатюра: місце під картинку не порожнє, доки її немає.
   final Pixels? tiny;
+  final MediaKind kind;
+
+  /// Лише в голосового.
+  final Voice? voice;
+
+  /// Чи рухається.
+  bool get moves => kind == MediaKind.vector || kind == MediaKind.clip;
+
+  /// Стікер будь-якого виду.
+  bool get isSticker => moves || kind == MediaKind.sticker;
+
+  /// Чи є нерухома картинка: фото, стікер чи один кадр векторного.
+  bool get still => picture || isSticker && kind != MediaKind.clip;
 }
 
 /// Уже декодована картинка: стиснутих байтів UI не бачить (інваріант 10).
@@ -350,7 +371,7 @@ final class Pixels {
   final int width;
   final int height;
 
-  /// Непрозорі, рядок за рядком.
+  /// Рядок за рядком, кольори помножено на прозорість; прозорим буває лише стікер.
   final Uint8List rgba;
 }
 
