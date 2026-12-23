@@ -2,7 +2,7 @@
 //! сповіщення й що в ньому написати, вирішує ядро: тут лише те, що сказав сервер.
 
 use super::write::Writer;
-use super::{Chats, OptionalExtension, StoreError, params};
+use super::{Chats, OptionalExtension, Room, StoreError, params};
 
 /// Міграція 7: до якого часу чат мовчить. Завантажені раніше списки цього не мають, тож сервер
 /// мусить назвати чати ще раз.
@@ -55,24 +55,6 @@ pub struct Rings {
 }
 
 impl Chats<'_> {
-    /// До якого часу мовчить чат, Unix; `common` — що діє, коли свого в нього немає. 0 — не
-    /// мовчить чи сервер ще не казав.
-    ///
-    /// # Errors
-    /// Помилка SQLite.
-    pub fn hushed(&self, chat: i64, common: Hush) -> Result<i32, StoreError> {
-        let sql = "SELECT until FROM tg_mute WHERE space = ?1 AND scope = ?2 AND chat = ?3";
-        let mut s = self.conn.prepare(sql)?;
-        for hush in [Hush::Chat(chat), common] {
-            let (scope, chat) = hush.row();
-            let row = s.query_row(params![self.space, scope, chat], |r| r.get(0));
-            if let Some(until) = row.optional()? {
-                return Ok(until);
-            }
-        }
-        Ok(0)
-    }
-
     /// Чиїх спільних налаштувань сервер ще не назвав.
     pub(super) fn unhushed(&self) -> Result<Vec<Hush>, StoreError> {
         let known: Vec<u8> = self.all(
@@ -85,24 +67,54 @@ impl Chats<'_> {
 }
 
 impl Writer<'_> {
-    pub(super) fn hush(&self, whom: Hush, until: Option<i32>) -> Result<(), StoreError> {
+    pub(super) fn hush(&mut self, whom: Hush, until: Option<i32>) -> Result<(), StoreError> {
         let (scope, chat) = whom.row();
-        let Some(until) = until else {
+        let changed = if let Some(until) = until {
+            let sql = "INSERT INTO tg_mute VALUES (?1, ?2, ?3, ?4)
+                ON CONFLICT DO UPDATE SET until = excluded.until WHERE until != excluded.until";
+            let mut s = self.tx.prepare(sql)?;
+            s.execute(params![self.space, scope, chat, until])?
+        } else {
             let sql = "DELETE FROM tg_mute WHERE space = ?1 AND scope = ?2 AND chat = ?3";
-            self.tx.execute(sql, params![self.space, scope, chat])?;
-            return Ok(());
+            self.tx.execute(sql, params![self.space, scope, chat])?
         };
-        let sql = "INSERT INTO tg_mute VALUES (?1, ?2, ?3, ?4)
-                   ON CONFLICT DO UPDATE SET until = excluded.until WHERE until != excluded.until";
-        let mut s = self.tx.prepare(sql)?;
-        s.execute(params![self.space, scope, chat, until])?;
+        // Від цього залежить і значок у списку, і чи чат у папці «без вимкнених».
+        if changed != 0 {
+            self.touched.list = true;
+            if let Hush::Chat(chat) = whom {
+                self.touched.headers.insert(chat);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn topic_hush(&mut self, room: Room, until: Option<i32>) -> Result<(), StoreError> {
+        let sql = "UPDATE tg_topic SET muted = ?4 WHERE space = ?1 AND chat = ?2 AND id = ?3";
+        let place = params![self.space, room.chat, room.topic, until];
+        if self.tx.prepare(sql)?.execute(place)? != 0 {
+            self.show_room(room);
+        }
         Ok(())
     }
 
     /// Прочитане ще до того, як дійшло сюди, не дзвонить: різниця приносить і таке.
     pub(super) fn ring(&mut self, chat: i64, id: i32, ring: Rings) -> Result<(), StoreError> {
-        if self.known(chat)?.is_some_and(|known| id > known.read_in) {
-            let all = self.touched.rings.entry(chat).or_default();
+        let Some(known) = self.known(chat)? else {
+            return Ok(());
+        };
+        // Тему називає саме повідомлення, і прочитано її окремо від решти групи.
+        let sql = "SELECT topic FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
+        let place = params![self.space, chat, id];
+        let topic = self.tx.prepare(sql)?.query_row(place, |r| r.get(0));
+        let topic = topic.optional()?.unwrap_or(0);
+        let room = Room { chat, topic };
+        let read = match topic {
+            0 => known.read_in,
+            // Теми, якої ще не названо, ніхто й не читав.
+            _ => self.known(room)?.map_or(0, |known| known.read_in),
+        };
+        if id > read {
+            let all = self.touched.rings.entry(room).or_default();
             all.loud |= ring.loud;
             all.mentioned |= ring.mentioned;
         }

@@ -20,12 +20,15 @@
 
 mod calls;
 mod devices;
+mod extra;
+mod facts;
 mod files;
 mod guest;
 mod keys;
 mod letters;
 mod link;
 mod login;
+mod marks;
 mod online;
 mod parse;
 mod privacy;
@@ -54,18 +57,24 @@ use tokio::task::{JoinError, JoinSet, LocalSet};
 use self::calls::Board;
 pub(crate) use self::calls::Line;
 pub(crate) use self::devices::DeviceAsk;
+pub(crate) use self::facts::{acquaint, facts, poll_of};
 pub(crate) use self::files::{Passed, Piece, Spot, Uploaded};
 use self::guest::{Cue, Guest, Left};
 pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
 use self::online::Works;
-pub(crate) use self::parse::{bare, channel_number, cut, line};
+pub(crate) use self::parse::{bare, channel_number, cut, line, one_line};
 pub(crate) use self::privacy::PrivacyAsk;
 pub(crate) use self::remote::{Keys, Remote, played_max};
 use self::route::Road;
 pub(crate) use self::route::Route;
 pub(crate) use self::secret::{Parcel, SecretWork};
-pub(crate) use self::sync::{Batch, Page, Side, Told, Work, mime};
+#[cfg(test)]
+pub(crate) use self::sync::Manager;
+pub(crate) use self::sync::{
+    Ad, Allowed, Ballot, Batch, Connected, Connection, DutyTold, DutyWork, Found, Full, Notice,
+    Page, Postponed, Search, SearchWork, Side, TalkWork, Told, TopicEdit, Work, mime,
+};
 use crate::files::Unloaded;
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
 use crate::seat::Seat;

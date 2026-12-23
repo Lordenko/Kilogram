@@ -8,6 +8,7 @@ import '../design/look.dart';
 import '../design/parts/app_icon.dart';
 import '../design/parts/avatar.dart';
 import '../design/parts/badge.dart';
+import '../design/parts/trust_badge.dart';
 import '../l10n/generated/app_localizations.dart';
 import 'chat_texts.dart';
 import 'delivery_icon.dart';
@@ -19,10 +20,23 @@ class ChatRowTile extends StatefulWidget {
     required this.open,
     required this.focused,
     required this.onTap,
+    this.onMenu,
+    this.topic,
+    this.about,
+    this.typing = '',
     super.key,
   });
 
   final ChatRow row;
+
+  /// Рядок — тема групи, а не чат.
+  final Topic? topic;
+
+  /// Що сказати замість останнього повідомлення; `null` — нічого свого.
+  final String? about;
+
+  /// Хто зараз набирає; порожнє — ніхто.
+  final String typing;
 
   /// Цей чат відкрито.
   final bool open;
@@ -30,6 +44,9 @@ class ChatRowTile extends StatefulWidget {
   /// На рядку стоїть клавіатура.
   final bool focused;
   final VoidCallback onTap;
+
+  /// Відкрити меню рядка в точці екрана; `null` — меню немає.
+  final ValueChanged<Offset>? onMenu;
 
   @override
   State<ChatRowTile> createState() => _ChatRowTileState();
@@ -42,7 +59,16 @@ class _ChatRowTileState extends State<ChatRowTile> {
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final ChatRow row = widget.row;
-    final _Preview preview = _Preview.of(l10n, row);
+    final Topic? topic = widget.topic;
+    final _Preview preview = switch (widget.about) {
+      final String about => _Preview('', about, named: true),
+      null when widget.typing.isNotEmpty => _Preview(
+        '',
+        widget.typing,
+        named: true,
+      ),
+      null => _Preview.of(l10n, row),
+    };
     final String time = row.date == 0 ? '' : _time(l10n, row.date);
     return Semantics(
       container: true,
@@ -55,12 +81,16 @@ class _ChatRowTileState extends State<ChatRowTile> {
         // Перед назвою: звичайний чат із тією самою людиною зветься так само.
         if (row.kind == ChatKind.secret) l10n.secretChat,
         chatTitle(l10n, row.kind, row.title),
+        if (row.more.trust != Trust.none) trustText(l10n, row.more.trust),
         if (row.unread > 0) l10n.chatUnread(row.unread),
         if (row.unread == 0 && row.marked) l10n.chatMarkedUnread,
         if (preview.isNotEmpty) preview.toString(),
         if (time.isNotEmpty) time,
         if (_hasState(row)) deliveryText(l10n, row.delivery, read: row.read),
         if (row.pinned) l10n.chatPinned,
+        if (row.more.muted) l10n.talkMuted,
+        if (topic?.closed ?? false) l10n.talkTopicClosed,
+        if (topic?.hidden ?? false) l10n.talkTopicHidden,
       ].join(', '),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
@@ -69,6 +99,13 @@ class _ChatRowTileState extends State<ChatRowTile> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
+          onSecondaryTapUp: widget.onMenu == null
+              ? null
+              : (TapUpDetails tap) => widget.onMenu!(tap.globalPosition),
+          onLongPressStart: widget.onMenu == null
+              ? null
+              : (LongPressStartDetails press) =>
+                    widget.onMenu!(press.globalPosition),
           child: ChatRowBack(
             tone: Tone(over: _over, active: widget.open),
             focused: widget.focused,
@@ -77,6 +114,7 @@ class _ChatRowTileState extends State<ChatRowTile> {
               pieces: _RowPieces(
                 l10n: l10n,
                 row: row,
+                topic: topic,
                 preview: preview,
                 time: time,
                 tone: Tone(over: _over, active: widget.open),
@@ -105,6 +143,8 @@ class _ChatRowTileState extends State<ChatRowTile> {
 /// Чи є що казати про доставку останнього повідомлення.
 bool _hasState(ChatRow row) =>
     row.out &&
+    // Набране поверх нього ще нікуди не йшло.
+    row.more.draft.isEmpty &&
     row.date != 0 &&
     !row.content.isService &&
     row.kind != ChatKind.saved;
@@ -160,9 +200,17 @@ class ChatRowBack extends StatelessWidget {
 /// Останнє повідомлення одним рядком: хто й що.
 @immutable
 class _Preview {
-  const _Preview(this.who, this.what, {required this.named});
+  const _Preview(
+    this.who,
+    this.what, {
+    required this.named,
+    this.draft = false,
+  });
 
   factory _Preview.of(AppLocalizations l10n, ChatRow row) {
+    if (row.more.draft case final String draft when draft.isNotEmpty) {
+      return _Preview(l10n.talkDraft, draft, named: false, draft: true);
+    }
     if (row.date == 0) {
       return const _Preview('', '', named: false);
     }
@@ -188,6 +236,9 @@ class _Preview {
   /// Не текст людини, а назва вмісту.
   final bool named;
 
+  /// Набране й не надіслане.
+  final bool draft;
+
   bool get isNotEmpty => what.isNotEmpty || who.isNotEmpty;
 
   @override
@@ -198,6 +249,7 @@ class _RowPieces extends Pieces {
   const _RowPieces({
     required this.l10n,
     required this.row,
+    required this.topic,
     required this.preview,
     required this.time,
     required this.tone,
@@ -205,6 +257,7 @@ class _RowPieces extends Pieces {
 
   final AppLocalizations l10n;
   final ChatRow row;
+  final Topic? topic;
   final _Preview preview;
   final String time;
 
@@ -212,8 +265,13 @@ class _RowPieces extends Pieces {
   final Tone tone;
 
   @override
-  AvatarFace get face =>
-      AvatarFace.chat(row.chat, row.kind, chatTitle(l10n, row.kind, row.title));
+  AvatarFace get face => topic != null
+      ? AvatarFace(letters: initials(row.title), colour: _topicColour(topic!))
+      : AvatarFace.chat(
+          row.chat,
+          row.kind,
+          chatTitle(l10n, row.kind, row.title),
+        );
 
   @override
   bool flag(DesignFlag flag) => switch (flag) {
@@ -223,6 +281,7 @@ class _RowPieces extends Pieces {
     DesignFlag.isBot => row.kind == ChatKind.bot,
     DesignFlag.isSaved => row.kind == ChatKind.saved,
     DesignFlag.isPinned => row.pinned,
+    DesignFlag.isMuted => row.more.muted,
     DesignFlag.isOpen => tone.active,
     DesignFlag.isOut => row.out,
     DesignFlag.hasUnread => row.unread > 0 || row.marked,
@@ -245,7 +304,15 @@ class _RowPieces extends Pieces {
         color: look.color(ColorRole.listSecret, tone),
         size: 16,
       ),
+      DesignNode.peerBadges => TrustBadge.of(row.more.trust, tone: tone),
       DesignNode.kindIcon => switch (row.kind) {
+        _ when topic != null =>
+          topic!.closed ? _icon(look, AppIcon.lock, ColorRole.listIcon) : null,
+        ChatKind.group when row.more.forum => _icon(
+          look,
+          AppIcon.forum,
+          ColorRole.listIcon,
+        ),
         ChatKind.group => _icon(look, AppIcon.group, ColorRole.listIcon),
         ChatKind.channel => _icon(look, AppIcon.channel, ColorRole.listIcon),
         ChatKind.bot => _icon(look, AppIcon.bot, ColorRole.listIcon),
@@ -264,7 +331,10 @@ class _RowPieces extends Pieces {
               TextSpan(
                 text: '${preview.who}: ',
                 style: TextStyle(
-                  color: look.color(ColorRole.listService, tone),
+                  color: look.color(
+                    preview.draft ? ColorRole.listDraft : ColorRole.listService,
+                    tone,
+                  ),
                 ),
               ),
             TextSpan(
@@ -287,7 +357,13 @@ class _RowPieces extends Pieces {
       ),
       DesignNode.unread when row.unread > 0 || row.marked => CountBadge(
         count: row.unread,
+        muted: row.more.muted,
         tone: tone,
+      ),
+      DesignNode.mute when row.more.muted => _icon(
+        look,
+        AppIcon.muted,
+        ColorRole.listUnreadMutedBg,
       ),
       DesignNode.pin when row.pinned => _icon(
         look,
@@ -297,6 +373,16 @@ class _RowPieces extends Pieces {
       _ => null,
     };
   }
+
+  /// Кольорів у тем шість (`api/forum`): кожному — найближчий колір аватара.
+  static int _topicColour(Topic topic) => switch (topic.color) {
+    0xFB6F5F => 0,
+    0xFFD67E => 1,
+    0xCB86DB => 2,
+    0x8EEE98 => 3,
+    0xFF93B2 => 6,
+    _ => 5,
+  };
 
   Widget _icon(Look look, AppIcon icon, ColorRole color) =>
       AppIconView(icon, color: look.color(color, tone));

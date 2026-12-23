@@ -425,6 +425,7 @@ Optional, and most designs need none: a picture is written into the file itself.
     ]},
     "list": {"type": "column", "align": "stretch", "children": [
       {"type": "list_header"},
+      {"type": "folders_strip"},
       {"type": "notices"},
       {"type": "chat_list", "flex": 1}
     ]},

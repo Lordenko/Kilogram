@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../chats/chats.dart';
+import '../chats/marks.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
@@ -14,7 +15,7 @@ import 'scene.dart';
 /// Файл і медіа, які поки лише зберігаємо.
 BubbleContent fileContent(BuildContext context, MessageScene scene) {
   final Message message = scene.message;
-  final String caption = captionOf(message);
+  final Marked caption = markedCaption(message);
   return BubbleContent(
     block: ExcludeFocus(
       child: FileRow(

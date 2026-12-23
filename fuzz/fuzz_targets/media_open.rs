@@ -2,7 +2,9 @@
 //! буфером, а розкладка завжди сама з собою узгоджена.
 #![no_main]
 
-use kg_crypto::{KEY_LEN, MEDIA_SALT_LEN, MediaLayout, SEALED_CHUNK_LEN, first_sealed_len, open_media};
+use kg_crypto::{
+    KEY_LEN, MEDIA_SALT_LEN, MediaLayout, SEALED_CHUNK_LEN, first_sealed_len, open_media,
+};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|input: (u64, u64, u32, &[u8])| {
@@ -24,7 +26,10 @@ fuzz_target!(|input: (u64, u64, u32, &[u8])| {
     if let Ok(layout) = MediaLayout::for_len(data_len) {
         let count = layout.chunk_count();
         assert!(count >= 1);
-        assert_eq!(first_sealed_len(layout.file_len()), Ok(layout.sealed_len(0).unwrap()));
+        assert_eq!(
+            first_sealed_len(layout.file_len()),
+            Ok(layout.sealed_len(0).unwrap())
+        );
         let last = layout.chunk_file_range(count - 1).unwrap();
         assert_eq!(last.end, layout.file_len());
         assert!(layout.chunk_file_range(count).is_none());

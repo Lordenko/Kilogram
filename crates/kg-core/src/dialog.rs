@@ -1,4 +1,4 @@
-//! Вибір файла людиною: діалог порталу в окремому процесі.
+//! Вибір файла людиною й сайт для браузера: портал в окремому процесі.
 //!
 //! Портал упізнає того, хто просить, за `/proc/<pid>/root`, а в ядра цей шлях закритий:
 //! `PR_SET_DUMPABLE(0)` береже ключі від сусідніх процесів (інваріант 3). Послабити його хоч на
@@ -8,7 +8,7 @@
 //! Прохання йде каналом, а не аргументами: ім'я файла вигадала чужа людина, а
 //! `/proc/<pid>/cmdline` читають усі.
 //!
-//! - Ядро → дитина: байт виду, заголовок і — для збереження — ім'я; перед кожним рядком — його
+//! - Ядро → дитина: байт виду, заголовок (для сайту — адреса) і — для збереження — ім'я; перед кожним рядком — його
 //!   довжина, `u16` LE. Далі ядро мовчить: кінець потоку означає «діалог більше не потрібен».
 //! - Дитина → ядро: байт відповіді, для вибраного — ще й кількість шляхів і самі вони, кожен із NUL
 //!   у кінці. Кінець без повної відповіді — не вийшло; чому саме, людині не поможе.
@@ -39,12 +39,14 @@ pub(crate) const ARGUMENT: &str = "--file-dialog";
 const OPEN: u8 = 1;
 const SAVE: u8 = 2;
 const OPEN_MANY: u8 = 3;
+const LINK: u8 = 4;
 const CHOSEN: u8 = 1;
 const CANCELLED: u8 = 2;
 const TOO_MANY: u8 = 3;
+const OPENED: u8 = 4;
 
-/// Найдовший рядок прохання.
-const TEXT_MAX: usize = 1024;
+/// Найдовший рядок прохання: адреса, а заголовки й імена коротші.
+const TEXT_MAX: usize = kg_ipc::URL_MAX;
 /// Найдовший шлях: `PATH_MAX` рахує й кінцевий NUL.
 const PATH_LIMIT: usize = 4095;
 
@@ -61,6 +63,8 @@ pub(crate) enum Want<'a> {
     Design,
     /// Місце, куди записати; `name` — що запропонувати, хоч би хто це ім'я вигадав.
     Save { name: &'a str },
+    /// Сайт, який треба відкрити.
+    Link { url: &'a str },
 }
 
 /// Чим скінчилось.
@@ -69,6 +73,8 @@ pub(crate) enum Choice {
     /// Абсолютні шляхи: від одного до [`PATHS_MAX`].
     Chosen(Vec<PathBuf>),
     Cancelled,
+    /// Сайт відкрито.
+    Opened,
     /// Вибрано більше, ніж можна.
     TooMany,
     /// Порталу немає, він відмовив чи процес зник.
@@ -168,6 +174,7 @@ fn choice(answer: &[u8]) -> Choice {
     match answer {
         [CANCELLED] => Choice::Cancelled,
         [TOO_MANY] => Choice::TooMany,
+        [OPENED] => Choice::Opened,
         [CHOSEN, count, paths @ ..] => {
             let paths = chosen(*count, paths);
             paths.map_or(Choice::Failed, Choice::Chosen)
@@ -267,6 +274,10 @@ fn request(want: &Want<'_>, titles: &Titles) -> Vec<u8> {
             text(&safe_file_name(name));
             SAVE
         }
+        Want::Link { url } => {
+            text(url);
+            LINK
+        }
     };
     out.insert(0, kind);
     out
@@ -290,11 +301,21 @@ fn ask(mut core: UnixStream) -> Result<(), Lost> {
     core.read_exact(&mut kind).map_err(|_| Lost)?;
     let title = text(&mut core)?;
     let name = match kind {
-        [OPEN | OPEN_MANY] => None,
+        [OPEN | OPEN_MANY | LINK] => None,
         [SAVE] => Some(text(&mut core)?),
         _ => return Err(Lost),
     };
+    // Адресу ядро вже перевірило; тут — щоб помилка в ньому не відкрила файл чи чужу програму.
+    let starts = |scheme: &str| {
+        let start = title.get(..scheme.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    };
+    let site = starts("https://") || starts("http://");
+    if kind == [LINK] && !site {
+        return Err(Lost);
+    }
     let request = match &name {
+        None if kind == [LINK] => FileRequest::Link { url: &title },
         None => FileRequest::Open {
             title: &title,
             many: kind == [OPEN_MANY],
@@ -314,6 +335,7 @@ fn ask(mut core: UnixStream) -> Result<(), Lost> {
         match dialog.poll().map_err(|_| Lost)? {
             Some(FileChoice::Chosen(paths)) => break chosen_answer(&paths),
             Some(FileChoice::Cancelled) => break vec![CANCELLED],
+            Some(FileChoice::Opened) => break vec![OPENED],
             None => wait(&dialog, &core)?,
         }
     };
@@ -398,7 +420,7 @@ impl Trial {
         match choice {
             Choice::Chosen(paths) => Ok(paths),
             Choice::Cancelled => Err(false),
-            Choice::TooMany | Choice::Failed => Err(true),
+            Choice::TooMany | Choice::Opened | Choice::Failed => Err(true),
         }
     }
 }
@@ -434,6 +456,7 @@ mod tests {
         assert!(answered(&[&[CHOSEN, 1, b'/', 0xff, 0]]) != Some(Choice::Failed));
         assert!(answered(&[&[CHOSEN, 2], b"/b\0", b"/a\0"]) == chosen(&["/b", "/a"]));
         assert!(answered(&[&[CANCELLED]]) == Some(Choice::Cancelled));
+        assert!(answered(&[&[OPENED]]) == Some(Choice::Opened));
         assert!(answered(&[&[TOO_MANY]]) == Some(Choice::TooMany));
         let longest = format!("/{}", "a".repeat(PATH_LIMIT - 1));
         let all = [longest.as_str(); PATHS_MAX];
@@ -450,10 +473,11 @@ mod tests {
         let long = [b"\x01\x01/".as_slice(), &[b'a'; PATH_LIMIT], &[0]].concat();
         let endless = vec![b'/'; 64 * 1024];
         let many = [[CHOSEN, 11].as_slice(), &b"/a\0".repeat(11)].concat();
-        let broken: [&[&[u8]]; 16] = [
+        let broken: [&[&[u8]]; 17] = [
             &[],
             &[&[0]],
-            &[&[4]],
+            &[&[5]],
+            &[&[OPENED], b"/a"],
             &[&[CANCELLED, CANCELLED]],
             &[&[TOO_MANY, 0]],
             &[&[CHOSEN]],
@@ -491,6 +515,8 @@ mod tests {
         assert_eq!(opened, b"\x03\x0c\0Choose files");
         let long = "a".repeat(100_000);
         assert!(request(&Want::Save { name: &long }, &titles).len() < TEXT_MAX);
+        let link = request(&Want::Link { url: "https://a.b" }, &titles);
+        assert_eq!(link, b"\x04\x0b\0https://a.b");
     }
 
     #[test]

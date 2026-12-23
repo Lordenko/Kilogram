@@ -2,7 +2,9 @@ use grammers_tl_types::Identifiable;
 
 use super::*;
 
+mod duty;
 mod secret;
+mod talk;
 
 const ME: i64 = 7;
 const PERSON: i64 = 5;
@@ -160,10 +162,13 @@ fn letter(random: i64, chat: i64) -> Outgoing {
         num: 0,
         random,
         chat,
+        topic: 0,
         text: format!("лист {random}"),
+        marks: Vec::new(),
         reply: 0,
         load: None,
         album: None,
+        forward: None,
     }
 }
 
@@ -183,17 +188,20 @@ fn known() -> Snapshot {
             behind: false,
         }],
         hashes: vec![(PERSON, 500), (CHANNEL, 300), (ME, 700)],
-        outbox: Vec::new(),
-        unhushed: Vec::new(),
-        reads: Vec::new(),
-        opened: Vec::new(),
-        heard: Vec::new(),
+        ..Snapshot::default()
     }
+}
+
+/// Синхронізація без того, про що вона питає на початку щоразу: папок і «без звуку».
+fn started(snapshot: Snapshot) -> Sync {
+    let mut sync = Sync::new(ME, 1, snapshot);
+    sync.talk = Talk::new();
+    sync
 }
 
 /// Акаунт, який наздогнав сервер.
 fn settled(snapshot: Snapshot) -> Sync {
-    let mut sync = Sync::new(ME, 1, snapshot);
+    let mut sync = started(snapshot);
     answer(&mut sync, Ask::Difference, no_difference());
     sync
 }
@@ -216,14 +224,14 @@ fn changes(sync: &mut Sync) -> Vec<Change> {
 }
 
 fn page(sync: &mut Sync, from: i32, side: Side, answer: enums::messages::Messages) -> (i32, i32) {
-    let chat = PERSON;
-    sync.add(Work::Page(Page { chat, from, side }));
+    let room = PERSON.into();
+    sync.add(Work::Page(Page { room, from, side }));
     let (ask, _) = is_work(sync.next());
     sync.answered(ask, Ok(answer.to_bytes()));
     let mut found = None;
     for change in changes(sync) {
-        if let Change::Page { chat, lo, next, .. } = change {
-            assert!(chat == PERSON && found.is_none());
+        if let Change::Page { room, lo, next, .. } = change {
+            assert!(room == PERSON.into() && found.is_none());
             found = Some((lo, next));
         }
     }
@@ -247,7 +255,7 @@ fn slice(count: i32, ids: &[i32]) -> enums::messages::Messages {
 
 #[test]
 fn a_new_account_loads_both_folders() {
-    let mut sync = Sync::new(ME, 1, Snapshot::default());
+    let mut sync = started(Snapshot::default());
     answer(
         &mut sync,
         Ask::State,
@@ -303,7 +311,7 @@ fn a_new_account_loads_both_folders() {
 
 #[test]
 fn a_chat_that_appears_while_the_list_loads_stays() {
-    let mut sync = Sync::new(ME, 1, Snapshot::default());
+    let mut sync = started(Snapshot::default());
     answer(
         &mut sync,
         Ask::State,
@@ -334,7 +342,7 @@ fn a_chat_that_appears_while_the_list_loads_stays() {
 #[test]
 fn the_difference_comes_before_the_outbox() {
     let outbox = vec![letter(1, PERSON), letter(2, PERSON)];
-    let mut sync = Sync::new(ME, 1, Snapshot { outbox, ..known() });
+    let mut sync = started(Snapshot { outbox, ..known() });
     // Перший лист дійшов, а відповідь загубилась.
     let sent = types::UpdateMessageId {
         id: 20,
@@ -356,7 +364,7 @@ fn the_difference_comes_before_the_outbox() {
 
 #[test]
 fn an_interrupted_request_is_asked_again() {
-    let mut sync = Sync::new(ME, 1, known());
+    let mut sync = started(known());
     let first = sync.next().unwrap();
     assert!(sync.next().unwrap() == first);
     sync.answered(first.0, Ok(no_difference()));
@@ -371,7 +379,7 @@ fn an_interrupted_request_is_asked_again() {
     assert!(is_work(sync.next()) == first);
     sync.add(Work::Cancel(1));
     let page = Page {
-        chat: PERSON,
+        room: PERSON.into(),
         from: 9,
         side: Side::Older,
     };
@@ -421,7 +429,7 @@ fn a_flood_wait_stops_only_its_kind() {
     let left = sync.deadline().duration_since(Instant::now());
     assert!((55..=60).contains(&left.as_secs()), "{left:?}");
     sync.add(Work::Read {
-        chat: PERSON,
+        room: PERSON.into(),
         upto: 4,
     });
     let (ask, _) = is_work(sync.next());
@@ -435,14 +443,14 @@ fn a_flood_wait_stops_only_its_kind() {
 
 #[test]
 fn a_paused_difference_does_not_spin() {
-    let mut sync = Sync::new(ME, 1, known());
+    let mut sync = started(known());
     let (ask, _) = sync.next().unwrap();
     sync.answered(ask, Err(refused(500, "INTERNAL", None)));
     assert!(sync.next().is_none());
     let left = sync.deadline().duration_since(Instant::now());
     assert!(left > TROUBLE / 2, "{left:?}");
 
-    let mut sync = Sync::new(ME, 1, Snapshot::default());
+    let mut sync = started(Snapshot::default());
     let (ask, _) = sync.next().unwrap();
     sync.answered(ask, Ok(b"garbage".to_vec()));
     assert!(sync.next().is_none());
@@ -556,7 +564,7 @@ fn user_id_bytes(id: i64) -> [u8; 8] {
 
 #[test]
 fn a_lost_history_starts_the_list_over() {
-    let mut sync = Sync::new(ME, 1, known());
+    let mut sync = started(known());
     let lost = types::updates::DifferenceTooLong { pts: 999 };
     let lost = enums::updates::Difference::TooLong(lost).to_bytes();
     answer(&mut sync, Ask::Difference, lost);
@@ -724,10 +732,11 @@ fn a_bad_peek_costs_one_chat() {
 fn works_have_a_limit_and_the_last_wish_wins() {
     let mut sync = settled(known());
     for upto in 1..200 {
-        sync.add(Work::Read { chat: PERSON, upto });
-        sync.add(Work::Typing(PERSON));
+        let room = PERSON.into();
+        sync.add(Work::Read { room, upto });
+        sync.add(Work::Typing(PERSON.into()));
         sync.add(Work::Page(Page {
-            chat: PERSON,
+            room: PERSON.into(),
             from: upto,
             side: Side::Older,
         }));
@@ -900,8 +909,9 @@ fn a_server_timeout_does_not_lose_a_letter() {
 fn pages_of_both_sides_wait_together() {
     use Side::{Around, Newer, Older};
     let mut sync = settled(known());
-    let add = |sync: &mut Sync, chat, from, side| {
-        sync.add(Work::Page(Page { chat, from, side }));
+    let add = |sync: &mut Sync, chat: i64, from, side| {
+        let room = chat.into();
+        sync.add(Work::Page(Page { room, from, side }));
         let pages = sync.works.iter().filter_map(|q| match &q.work {
             Work::Page(page) => Some(page.from),
             _ => None,
@@ -926,6 +936,7 @@ fn a_refused_change_names_its_message() {
         chat: PERSON,
         id: 4,
         text: "нове".into(),
+        marks: Vec::new(),
     });
     let (ask, _) = is_work(sync.next());
     sync.answered(ask, Err(refused(400, "MESSAGE_EDIT_TIME_EXPIRED", None)));
@@ -941,8 +952,8 @@ fn a_refused_change_names_its_message() {
 #[test]
 fn a_failed_record_stops_every_request() {
     let outbox = vec![letter(1, PERSON)];
-    let mut sync = Sync::new(ME, 1, Snapshot { outbox, ..known() });
-    sync.add(Work::Typing(PERSON));
+    let mut sync = started(Snapshot { outbox, ..known() });
+    sync.add(Work::Typing(PERSON.into()));
     sync.rest(TROUBLE);
     assert!(sync.next().is_none());
     // Коротша пауза не скасовує довшої, а довша — діє.
@@ -1136,6 +1147,31 @@ fn an_album_goes_as_one_request() {
     assert_eq!(changes(&mut sync).len(), 3);
     assert_eq!(sync.told().len(), 1);
     assert!(sync.works.is_empty());
+}
+
+/// Оформлення підпису йде з ним, а чернетки альбом не чіпає: поки йшли файли, могли набрати нову.
+#[test]
+fn a_caption_of_an_album_keeps_its_look() {
+    for text in ["", "підпис"] {
+        let mut sync = settled(known());
+        let marks = vec![kg_ipc::Mark::plain(kg_ipc::MarkKind::Bold, 0, 6)];
+        sync.add(Work::Send(Outgoing {
+            text: text.into(),
+            marks: kg_ipc::pack(text, marks).0,
+            ..album_part(1)
+        }));
+        sync.add(Work::Send(Outgoing {
+            text: String::new(),
+            ..album_part(2)
+        }));
+        take_parts(&mut sync, &[1, 2]);
+        let (_, body) = sync.next().unwrap();
+        let request = functions::messages::SendMultiMedia::from_bytes(&body[4..]).unwrap();
+        assert!(!request.clear_draft);
+        let marked = request.multi_media.iter();
+        let marked = marked.map(|enums::InputSingleMedia::Media(one)| one.entities.is_some());
+        assert_eq!(marked.collect::<Vec<_>>(), [!text.is_empty(), false]);
+    }
 }
 
 #[test]

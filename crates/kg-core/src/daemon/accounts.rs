@@ -196,6 +196,7 @@ impl Daemon {
             self.outside.send((seat, 0), Errand::Abandon);
         }
         self.close_dialog();
+        self.close_opener();
         self.design_pick = None;
         self.blur_by = None;
         self.others.clear();
@@ -263,6 +264,7 @@ impl Daemon {
     /// Те, що було на екрані, туди більше не йде. Вхід, якого не скінчили, кидаємо.
     fn hide(&mut self) -> Result<(), Fatal> {
         self.end_dialog();
+        self.close_opener();
         if !self.me.saved {
             self.leave();
         } else {
@@ -276,6 +278,7 @@ impl Daemon {
         self.absent();
         let desk = &mut self.me.desk;
         (desk.window, desk.stale, desk.typing) = (None, false, None);
+        desk.room = None;
         // Поза межею `ask`: прохань там уже може бути повно, а вікно чату мусить закритись.
         let view = |old: &Ask| matches!(old, Ask::Open { .. } | Ask::Close | Ask::Page { .. });
         desk.asks.retain(|old| !view(old));
@@ -413,6 +416,8 @@ impl Daemon {
         }
         if shown {
             self.end_dialog();
+            // Браузер відповів би вже наступному акаунту.
+            self.close_opener();
             self.miss_design()?;
         }
         self.leave();
@@ -508,6 +513,8 @@ impl Daemon {
         }
         self.present();
         self.tell_reserve()?;
-        self.greet_known()
+        self.greet_known()?;
+        let notices = std::mem::take(&mut self.me.desk.notices);
+        notices.iter().try_for_each(|notice| self.tell(notice))
     }
 }

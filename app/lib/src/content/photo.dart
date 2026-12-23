@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/marks.dart';
 import '../chats/pictures.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
@@ -14,7 +15,7 @@ import 'scene.dart';
 
 /// Фото від краю до краю, підпис під ним.
 BubbleContent photoContent(BuildContext context, MessageScene scene) {
-  final String caption = captionOf(scene.message);
+  final Marked caption = markedCaption(scene.message);
   final Media media = scene.message.file!;
   return BubbleContent(
     // Кнопки тут — для миші й зчитувача екрана: за Tab довелося б обходити кожне повідомлення.

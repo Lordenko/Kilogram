@@ -18,7 +18,11 @@ class _Core extends FakeCoreClient {
   final List<String> commands = <String>[];
 
   @override
-  void showChats({required int first, required int count}) {}
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  }) {}
 
   @override
   void changePassword({required String current, required String fresh}) =>

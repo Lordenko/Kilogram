@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../chats/films.dart';
+import '../chats/marks.dart';
 import '../chats/pictures.dart';
 import '../chats/stickers.dart';
 import '../chats/voices.dart';
@@ -72,7 +73,7 @@ class MessageScene {
 class BubbleContent {
   const BubbleContent({
     this.block,
-    this.text = '',
+    this.text = Marked.empty,
     this.italic = false,
     this.edge = false,
     this.width,
@@ -84,7 +85,7 @@ class BubbleContent {
   final Widget? block;
 
   /// Текст чи підпис; час і стан стають у його останній рядок.
-  final String text;
+  final Marked text;
 
   /// Не слова автора, а назва вмісту.
   final bool italic;
