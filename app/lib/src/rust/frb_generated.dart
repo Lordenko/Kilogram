@@ -2081,7 +2081,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       canDelete: dco_decode_bool(arr[14]),
       protected: dco_decode_bool(arr[15]),
       media: dco_decode_opt_box_autoadd_media_info(arr[16]),
-      canOpen: dco_decode_bool(arr[17]),
+      once: dco_decode_once_stage(arr[17]),
     );
   }
 
@@ -2139,6 +2139,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       height: dco_decode_u_32(arr[5]),
       trouble: dco_decode_opt_box_autoadd_file_trouble_why(arr[6]),
     );
+  }
+
+  @protected
+  OnceStage dco_decode_once_stage(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return OnceStage.values[raw as int];
   }
 
   @protected
@@ -3293,7 +3299,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_canDelete = sse_decode_bool(deserializer);
     var var_protected = sse_decode_bool(deserializer);
     var var_media = sse_decode_opt_box_autoadd_media_info(deserializer);
-    var var_canOpen = sse_decode_bool(deserializer);
+    var var_once = sse_decode_once_stage(deserializer);
     return MessageInfo(
       id: var_id,
       was: var_was,
@@ -3312,7 +3318,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       canDelete: var_canDelete,
       protected: var_protected,
       media: var_media,
-      canOpen: var_canOpen,
+      once: var_once,
     );
   }
 
@@ -3367,6 +3373,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       height: var_height,
       trouble: var_trouble,
     );
+  }
+
+  @protected
+  OnceStage sse_decode_once_stage(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return OnceStage.values[inner];
   }
 
   @protected
@@ -4698,7 +4711,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.canDelete, serializer);
     sse_encode_bool(self.protected, serializer);
     sse_encode_opt_box_autoadd_media_info(self.media, serializer);
-    sse_encode_bool(self.canOpen, serializer);
+    sse_encode_once_stage(self.once, serializer);
   }
 
   @protected
@@ -4735,6 +4748,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.width, serializer);
     sse_encode_u_32(self.height, serializer);
     sse_encode_opt_box_autoadd_file_trouble_why(self.trouble, serializer);
+  }
+
+  @protected
+  void sse_encode_once_stage(OnceStage self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected

@@ -324,7 +324,14 @@ fn once(world: &mut World, core: &Core, session: &mut Stub) {
         sent.starts_with("photo ") && !sent.ends_with(" 0 "),
         "{sent}"
     );
-    delivered(session, queued);
+    // «Відкрито» — лише за словом сервера, і з часом (`AUDIT.md` U28).
+    let id = delivered(session, queued);
+    let stage = session.wait_for(&["stage "], LIMIT);
+    assert_eq!(stage, format!("stage {id} Waiting "));
+    world.server.say(&format!("viewed {PERSON} {id}"));
+    let stage = session.wait_for(&[&format!("stage {id} Seen ")], LIMIT);
+    let when = stage.rsplit(' ').next().map(str::parse::<i64>);
+    assert!(matches!(when, Some(Ok(when)) if when > 0), "{stage}");
     settle(core);
 }
 

@@ -849,6 +849,7 @@ void main() {
               content: Content.oneTime,
               text: 'hidden',
               detail: 'hidden',
+              once: OnceStage.viewed,
             ),
           ],
           start: true,
@@ -856,7 +857,8 @@ void main() {
         ),
       );
       expect(find.textContaining('hidden'), findsNothing);
-      expect(find.text(_l10n.messageOneTime), findsOneWidget);
+      expect(find.text(_l10n.contentOneTime), findsOneWidget);
+      expect(find.text(_l10n.onceViewed), findsOneWidget);
       await _menu(tester, 1);
       await _choose(tester, _l10n.messageCopy);
       expect(copied, <String>[_message(1).text]);
@@ -1310,7 +1312,7 @@ void main() {
     for (final String quote in <String>[
       _l10n.messageReplyMissing,
       _l10n.contentPhoto,
-      _l10n.messageOneTime,
+      _l10n.contentOneTime,
     ]) {
       expect(find.text('Хтось\n$quote'), findsOneWidget);
     }

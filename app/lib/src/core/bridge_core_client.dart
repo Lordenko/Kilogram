@@ -486,7 +486,7 @@ Message _message(rust.MessageInfo info) => Message(
     final rust.MediaInfo media => _media(media),
     null => null,
   },
-  canOpen: info.canOpen,
+  once: _once(info.once),
 );
 
 Media _media(rust.MediaInfo info) => Media(
@@ -564,6 +564,15 @@ Delivery _delivery(rust.DeliveryState state) => switch (state) {
   rust.DeliveryState.sent => Delivery.sent,
   rust.DeliveryState.pending => Delivery.pending,
   rust.DeliveryState.failed => Delivery.failed,
+};
+
+OnceStage _once(rust.OnceStage stage) => switch (stage) {
+  rust.OnceStage.no => OnceStage.no,
+  rust.OnceStage.fresh => OnceStage.fresh,
+  rust.OnceStage.viewed => OnceStage.viewed,
+  rust.OnceStage.foreign => OnceStage.foreign,
+  rust.OnceStage.waiting => OnceStage.waiting,
+  rust.OnceStage.seen => OnceStage.seen,
 };
 
 Content _content(rust.ContentKind kind) => switch (kind) {

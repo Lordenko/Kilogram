@@ -142,6 +142,25 @@ fn message(random: i64, timer: i32, text: &str) -> SecretMessage {
     }
 }
 
+/// `AUDIT.md` S83: прапорці лежать повз кільце, і після стирання комірки за ними було б видно, що
+/// тут було одноразове.
+#[test]
+fn the_kind_of_a_message_is_never_in_the_open() {
+    let mut base = Base::new("kind");
+    let mut once = message(1, 10, "");
+    once.content = 13;
+    once.flags = message_flags::KIND | message_flags::PENDING;
+    let id = base.work(|s| s.add(&once));
+    let sql = "SELECT content, flags FROM tg_message WHERE id = ?1";
+    let open: (u8, u32) = base
+        .db
+        .conn()
+        .query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(open, (0, message_flags::PENDING));
+    assert_eq!(base.history().messages[0].content, 13);
+}
+
 fn packet(number_: u32, bytes: &[u8]) -> SecretPacket {
     SecretPacket {
         chat: number(),

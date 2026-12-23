@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -1486,8 +1486,8 @@ class MessageInfo {
   /// Фото чи файл, який можна забрати.
   final MediaInfo? media;
 
-  /// Одноразове фото, якого ще не відкривали.
-  final bool canOpen;
+  /// Чи відкривали одноразове.
+  final OnceStage once;
 
   const MessageInfo({
     required this.id,
@@ -1507,7 +1507,7 @@ class MessageInfo {
     required this.canDelete,
     required this.protected,
     this.media,
-    required this.canOpen,
+    required this.once,
   });
 
   @override
@@ -1529,7 +1529,7 @@ class MessageInfo {
       canDelete.hashCode ^
       protected.hashCode ^
       media.hashCode ^
-      canOpen.hashCode;
+      once.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1553,7 +1553,7 @@ class MessageInfo {
           canDelete == other.canDelete &&
           protected == other.protected &&
           media == other.media &&
-          canOpen == other.canOpen;
+          once == other.once;
 }
 
 /// Повідомлення відкритого чату.
@@ -1695,6 +1695,27 @@ class OnceInfo {
           width == other.width &&
           height == other.height &&
           trouble == other.trouble;
+}
+
+/// Те саме, що `kg_ipc::Once`: чи відкривали одноразове.
+enum OnceStage {
+  /// Не одноразове або невідомо: казати нічого.
+  no,
+
+  /// Чуже фото, яке можна відкрити тут.
+  fresh,
+
+  /// Чуже, вже відкрите.
+  viewed,
+
+  /// Чуже, ще не відкрите, але ця версія його не показує.
+  foreign,
+
+  /// Своє, ще не відкрите.
+  waiting,
+
+  /// Своє, відкрите співрозмовником; коли — у подробиці.
+  seen,
 }
 
 /// Файл, який вибрала людина. Ні шляху, ні вмісту Dart не бачить.

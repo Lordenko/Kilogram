@@ -125,7 +125,7 @@ class FakeChats {
             Content.video => const Media(size: 34567890, save: true),
             _ => null,
           },
-          canOpen: content == Content.oneTime,
+          once: content == Content.oneTime ? OnceStage.fresh : OnceStage.no,
         ),
       );
     }
@@ -243,6 +243,7 @@ class FakeChats {
         Content.file => Media(size: file?.size ?? 0),
         _ => null,
       },
+      once: content == Content.oneTime ? OnceStage.waiting : OnceStage.no,
       reply: to == null
           ? null
           : Reply(
@@ -284,7 +285,7 @@ class FakeChats {
         return;
       }
       if (_chats[id]?.find(message) case final Message once) {
-        _put(_chats[id]!, once.copyWith(canOpen: false));
+        _put(_chats[id]!, once.copyWith(once: OnceStage.viewed));
       }
       _emit(
         OnceOpened(
@@ -655,7 +656,7 @@ extension on Message {
     bool? canEdit,
     bool? canRevoke,
     bool? canDelete,
-    bool? canOpen,
+    OnceStage? once,
   }) => Message(
     id: id ?? this.id,
     was: was ?? this.was,
@@ -674,6 +675,6 @@ extension on Message {
     canDelete: canDelete ?? this.canDelete,
     protected: protected,
     media: media,
-    canOpen: canOpen ?? this.canOpen,
+    once: once ?? this.once,
   );
 }

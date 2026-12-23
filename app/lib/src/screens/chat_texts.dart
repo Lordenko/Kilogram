@@ -157,6 +157,24 @@ bool sameDay(int a, int b) {
       first.day == second.day;
 }
 
+/// Чи відкривали одноразове; порожнє — казати нічого. «Ще не відкрито» — лише про те, що дійшло.
+String onceText(AppLocalizations l10n, Message message) {
+  final int at = message.seenAt;
+  return switch (message.once) {
+    OnceStage.no || OnceStage.fresh => '',
+    OnceStage.viewed => l10n.onceViewed,
+    OnceStage.foreign => l10n.onceForeign,
+    OnceStage.waiting =>
+      message.delivery == Delivery.sent ? l10n.onceWaiting : '',
+    OnceStage.seen when at == 0 => l10n.onceSeen,
+    OnceStage.seen => l10n.onceSeenAt(
+      sameDay(at, message.date)
+          ? clockText(at)
+          : '${dateText(at)} ${clockText(at)}',
+    ),
+  };
+}
+
 /// `09:05`.
 String clockText(int unix) {
   final DateTime time = timeOf(unix);

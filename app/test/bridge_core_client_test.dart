@@ -12,6 +12,7 @@ import 'package:kilogram/src/rust/api.dart'
         CodeVia,
         HistoryPart,
         LinkState,
+        OnceStage,
         SecretInfo,
         SecretStage;
 import 'package:kilogram/src/rust/api.dart' as rust;
@@ -333,7 +334,15 @@ void main() {
               tiny: Uint8List(0),
             )
           : null,
-      canOpen: content == ContentKind.oneTime,
+      once: content == ContentKind.oneTime
+          ? rust.OnceStage.fresh
+          : rust.OnceStage.no,
+    );
+    expect(
+      <String>[for (final OnceStage stage in OnceStage.values) stage.name],
+      <String>[
+        for (final rust.OnceStage stage in rust.OnceStage.values) stage.name,
+      ],
     );
     for (final rust.HistoryPart part in rust.HistoryPart.values) {
       final History history = (coreEvent(
