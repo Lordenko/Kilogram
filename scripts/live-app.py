@@ -17,7 +17,8 @@
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
 для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
-пам'яті не показує нікому, тож там перевіряється лише шлях екранів і файли.
+пам'яті не показує нікому, тож там перевіряється лише шлях екранів і файли. Справжнього чипа воно
+торкнулось би саме, тож сховище там без прив'язки.
 `--chip` займає місце в чипі цього комп'ютера й наприкінці звільняє саме його: місця там буває на одне
 сховище, тож зі справжнім сховищем поруч ключ не запускай. Потрібні `tpm2-tools` і група `tss`.
 Знімки вікна лишаються в каталозі з аргументу: подивитись очима. Каталог — на диску, не на `tmpfs`.
@@ -919,6 +920,9 @@ def notes(app, desktop, server, notices, report):
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
     app.next_window()
     returned("--panic")
+    # Вікно на прихованому столі клавіш не бере: до нього йде людина.
+    desktop.dispatch(f"focus({{ window = 'address:{app.window['address']}' }})")
+    pause(1)
     app.unlock()
 
 
@@ -1143,6 +1147,13 @@ def main():
         assert app.leaks(os.getpid()), "пошук не бачить міток навіть у власній пам'яті"
         app.next_window()
         app.shot("1-setup")
+        if release:
+            # Релізне ядро бере справжній чип, а місця в ньому людини: без прив'язки. Перемикач —
+            # останній на екрані, доки кнопку вимкнено.
+            app.focus("tab", mods="SHIFT")
+            app.keys("space")
+            app.shot("1-unbound")
+            app.focus("tab")
         # Найменший розмір — перший у ряду під полями.
         app.keys(*PASSWORD)
         app.focus("tab", "tab")
@@ -1154,6 +1165,8 @@ def main():
         app.shot("1-creating")
         app.next_window(40)
         app.shot("2-session")
+        if release and pathlib.Path("/dev/tpmrm0").exists():
+            assert not Room(shots / "data/kilogram/header").taken(), "сховище без прив'язки зайняло місце в чипі"
         if options.chip:
             room = Room(shots / "data/kilogram/header")
             assert room.taken(), "сховище не зайняло місця в чипі"
