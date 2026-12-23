@@ -172,18 +172,33 @@ impl Movie {
             first = first.min(track.chunk(index, 0)?);
             start = start.min(track.chunk(index, track.chunk_of(index, sample))?);
         }
+        // Дочитавши останній кадр, декодер пропускає в каналі решту даних — тобто читає її: усе, що
+        // лежить далі, сервер віддавав би ні на що.
+        let end = self
+            .end()
+            .filter(|end| (start..=self.size).contains(end) && *end != start);
+        let end = end.unwrap_or(self.size);
         // Доріжки бувають і впереміш, і одна за одною: перший шматок найдальшої може лежати далі.
-        let whole = first.min(start)..self.size;
+        let whole = first.min(start)..end;
         let ranges = if start <= first.saturating_add(PROBE) {
             vec![whole]
         } else {
-            vec![first..first.checked_add(PROBE)?, start..self.size]
+            vec![first..first.checked_add(PROBE)?, start..end]
         };
         if ranges.iter().any(|range| range.start >= range.end) {
             return None;
         }
         let head = self.head(&ranges)?;
         Some(Feed { head, ranges })
+    }
+
+    /// Де закінчується останній семпл того, що граємо. `None` — індекс цього не каже.
+    fn end(&self) -> Option<u64> {
+        let mut spans = Vec::new();
+        for track in &self.tracks {
+            track.spans(&self.index, &mut spans)?;
+        }
+        spans.iter().map(|span| span.end).max()
     }
 
     /// Індекс, у якому зміщення показують на місце тих самих байтів у каналі.

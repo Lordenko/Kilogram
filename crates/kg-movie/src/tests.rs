@@ -45,6 +45,7 @@ impl Reel {
         let mut samples = vec![
             table(b"stts", 1, &[count, long]),
             table(b"stsc", 1, &[1, 5, 1]),
+            table(b"stsz", CHUNK as u32 / 5, &[count]),
             offsets,
         ];
         if video {
@@ -190,6 +191,23 @@ fn a_short_one_goes_whole() {
 
 /// Доріжка, якої не граємо, лишилась би зі старими зміщеннями й повела б декодер туди, куди в каналі
 /// не повернутись.
+/// Після останнього кадру в файлі буває ще щось: декодер дочитав би й це, і довелось би його качати.
+#[test]
+fn nothing_after_the_last_sample_is_asked_for() {
+    let reel = Reel {
+        chunks: 400,
+        late: false,
+        wide: false,
+    };
+    let mut file = reel.file();
+    let end = file.len() as u64;
+    file.resize(file.len() + (3 << 20), 0);
+    let movie = find(&file).unwrap();
+    for at in [0, 20_000, 199_000] {
+        assert_eq!(movie.from(at).unwrap().ranges.last().unwrap().end, end);
+    }
+}
+
 #[test]
 fn other_tracks_are_hidden() {
     let reel = Reel {
