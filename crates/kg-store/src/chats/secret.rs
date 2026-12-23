@@ -497,7 +497,7 @@ impl Chats<'_> {
     ) -> Result<Touched, StoreError> {
         let ring = self.ring;
         self.write(layer, |w| {
-            for change in changes {
+            for change in super::write::in_turn(changes) {
                 match (change, ring) {
                     (Change::Secret(news), Some(ring)) => {
                         hand(&mut Secrets { w, ring, rng }, news)?;
@@ -599,19 +599,15 @@ impl Secrets<'_, '_> {
                  (SELECT title FROM tg_peer WHERE space = ?1 AND id = ?4), ''), 0, 0, x'')",
         )?
         .execute(params![self.space(), new.chat, kind, new.user, new.hash])?;
-        tx.prepare(
-            "INSERT OR IGNORE INTO tg_dialog VALUES (?1, ?2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)",
-        )?
-        .execute([self.space(), new.chat])?;
+        self.w.new_dialog(new.chat)?;
         self.changed(new.chat);
         Ok(true)
     }
 
     /// Рядок чату в списку чи шапка застаріли.
     fn changed(&mut self, chat: i64) {
-        self.w.touched.headers.insert(chat);
-        self.w.touched.list = true;
-        self.w.settling.insert(chat);
+        self.w.show_room(chat.into());
+        self.w.settling.insert(chat.into());
     }
 
     /// Стан протоколу, як його записано.
@@ -723,6 +719,7 @@ impl Secrets<'_, '_> {
             "DELETE FROM tg_message WHERE space = ?1 AND chat = ?2",
             "DELETE FROM tg_secret WHERE space = ?1 AND chat = ?2",
             "DELETE FROM tg_dialog WHERE space = ?1 AND chat = ?2",
+            "DELETE FROM tg_folder_chat WHERE space = ?1 AND chat = ?2",
             "DELETE FROM tg_peer WHERE space = ?1 AND id = ?2",
         ] {
             self.w.tx.execute(sql, [self.space(), chat])?;
@@ -782,7 +779,7 @@ impl Secrets<'_, '_> {
         if !m.out {
             let unread = self.w.known(m.chat)?.map_or(0, |known| known.unread);
             self.w.set_unread(m.chat, unread.saturating_add(1))?;
-            let ring = self.w.touched.rings.entry(m.chat).or_default();
+            let ring = self.w.touched.rings.entry(m.chat.into()).or_default();
             ring.loud = true;
         }
         Ok(id)
@@ -817,7 +814,7 @@ impl Secrets<'_, '_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn read(&mut self, chat: i64, upto: i32, now: i32) -> Result<Option<i32>, StoreError> {
-        let fresh = self.w.read_here(chat, upto)?;
+        let fresh = self.w.read_here(chat.into(), upto)?;
         self.start_timers(chat, Timers::ReadHere(upto), now)?;
         if fresh {
             self.date(chat, upto)

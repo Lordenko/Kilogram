@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../accounts/accounts.dart';
+import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/parts/app_icon.dart';
@@ -11,6 +12,7 @@ import 'look_view.dart';
 import 'security_view.dart';
 import 'session_view.dart';
 import 'system_pages.dart';
+import 'talk_view.dart';
 
 /// Що сторінка знає про відкритий профіль.
 @immutable
@@ -60,9 +62,25 @@ const List<AppPage> appPages = <AppPage>[
     build: _account,
     warns: _accountWarns,
   ),
+  talkPage,
   AppPage(icon: AppIcon.palette, label: _lookLabel, build: _look),
   securityPage,
 ];
+
+const AppPage talkPage = AppPage(
+  icon: AppIcon.folderSetup,
+  label: _talkLabel,
+  build: _talk,
+);
+
+String _talkLabel(AppLocalizations l10n, PageScene _) => l10n.talkTitle;
+
+/// Без акаунта чатів немає, а з ними — ні папок, ні перепитувань.
+Widget _talk(BuildContext context, PageScene scene) =>
+    switch (scene.session.chats) {
+      null => AccountView(scene: scene),
+      final Chats chats => TalkView(chats: chats, onBack: scene.onBack),
+    };
 
 const AppPage securityPage = AppPage(
   icon: AppIcon.twoStep,

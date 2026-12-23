@@ -1,7 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/marks.dart';
 import '../chats/pictures.dart';
 import '../content/contents.dart';
+import '../content/forwarded.dart';
+import '../content/marked.dart';
 import '../content/scene.dart';
 import '../core/core_client.dart';
 import '../design/design_view.dart';
@@ -126,11 +129,16 @@ class MessageBubble extends StatelessWidget {
     final String caption = captionOf(message);
     return <String>[
       if (!message.content.isService) message.out ? l10n.chatYou : author,
+      if (message.more.origin case final Origin origin)
+        originText(l10n, origin),
       if (reply != null) '${_replyTo(l10n, reply)}: ${_quoted(l10n, reply)}',
-      messageText(l10n, message, peer: peer),
+      if (message.content == Content.text)
+        covered(message.text, message.more.marks)
+      else
+        messageText(l10n, message, peer: peer),
       if (message.file case final Media media when !media.picture)
         sizeText(l10n, media.size),
-      if (caption.isNotEmpty) caption,
+      if (caption.isNotEmpty) covered(caption, message.more.marks),
       if (onceText(l10n, message) case final String once when once.isNotEmpty)
         once,
       if (moving case final FileMoving moving)
@@ -139,6 +147,7 @@ class MessageBubble extends StatelessWidget {
             : l10n.fileSending(progressText(l10n, moving)),
       clockText(message.date),
       if (message.edited) l10n.messageEdited,
+      if (message.more.pinned) l10n.chatPinned,
       if (message.out && !message.content.isService)
         deliveryText(l10n, message.delivery, read: read),
     ].join(', ');
@@ -527,9 +536,9 @@ class _Content extends StatelessWidget {
     );
     final Widget text = ExcludeSemantics(
       child: MetaText(
-        body: Text(
-          content.text,
-          textWidthBasis: TextWidthBasis.longestLine,
+        body: MarkedText(
+          text: content.text,
+          tone: tone,
           style: content.italic
               ? style.copyWith(fontStyle: FontStyle.italic)
               : style,
@@ -604,6 +613,14 @@ class _Meta extends StatelessWidget {
               style: over
                   ? style
                   : style.copyWith(color: look.color(ColorRole.dangerFg)),
+            ),
+          ),
+        if (message.more.pinned)
+          AppIconView(
+            AppIcon.bubblePin,
+            color: look.color(
+              over ? ColorRole.mediaFg : ColorRole.bubbleDate,
+              tone,
             ),
           ),
         if (message.edited)

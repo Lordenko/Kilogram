@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart' show StringCharacters;
 
+import '../chats/marks.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
 
@@ -91,11 +92,48 @@ String messageText(
   ),
 };
 
+/// Назва теми: головну в кожній групі звуть однаково, і назви її сервер може не дати.
+String topicTitle(AppLocalizations l10n, int topic, String title) =>
+    title.isNotEmpty
+    ? title
+    : topic == 1
+    ? l10n.talkGeneral
+    : l10n.talkTopic;
+
+/// Хто зараз набирає; порожнє — ніхто.
+String typingText(AppLocalizations l10n, List<TypingChanged> typists) {
+  if (typists.isEmpty) {
+    return '';
+  }
+  if (typists.length > 1) {
+    return l10n.talkTypingMany(typists.length);
+  }
+  final TypingChanged one = typists.single;
+  final String act = switch (one.act) {
+    TypingAct.nothing => '',
+    TypingAct.text => l10n.talkTyping,
+    TypingAct.voice => l10n.talkTypingVoice,
+    TypingAct.video => l10n.talkTypingVideo,
+    TypingAct.round => l10n.talkTypingRound,
+    TypingAct.photo => l10n.talkTypingPhoto,
+    TypingAct.file => l10n.talkTypingFile,
+    TypingAct.sticker => l10n.talkTypingSticker,
+    TypingAct.game => l10n.talkTypingGame,
+  };
+  return one.name.isEmpty ? act : l10n.talkTypingWho(one.name, act);
+}
+
 /// Підпис до медіа: одноразове не показує й його (інваріант 15).
 String captionOf(Message message) =>
     message.content == Content.text || message.content == Content.oneTime
     ? ''
     : message.text;
+
+/// Те саме з оформленням.
+Marked markedCaption(Message message) {
+  final String caption = captionOf(message);
+  return caption.isEmpty ? Marked.empty : Marked(caption, message.more.marks);
+}
 
 /// `5 хвилин`: найбільшою одиницею, яка вкладається без остачі. Округлене число збрехало б про те,
 /// коли повідомлення зникне.
@@ -131,6 +169,7 @@ String refusalText(AppLocalizations l10n, ChatRefusal reason) =>
       ChatRefusal.tooLong => l10n.chatFailedTooLong,
       ChatRefusal.gone => l10n.chatFailedGone,
       ChatRefusal.tooMany => l10n.chatFailedTooMany,
+      ChatRefusal.requested => l10n.talkJoinRequested,
       ChatRefusal.other => l10n.chatFailedOther,
     };
 

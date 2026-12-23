@@ -108,13 +108,19 @@ class Attachment extends ChangeNotifier {
   }
 
   /// `false` — підпис задовгий: ядро нічого не отримало, і файл досі вибрано.
-  bool send(int chat, String text, {required int reply}) {
+  bool send(
+    int chat,
+    String text, {
+    required int reply,
+    List<Mark> marks = const <Mark>[],
+  }) {
     final bool taken = _core.sendPicked(
       chat,
       text,
       reply: reply,
       asPhoto: asPhoto,
       once: once,
+      marks: marks,
     );
     _sending = taken;
     notifyListeners();

@@ -4,14 +4,18 @@
 use std::fmt;
 
 use crate::calls::{CallAsk, CallNews};
-use crate::chats::{self, ChatInfo, ChatList, ChatRefusal, History, MESSAGE_MAX, Message};
+use crate::chats::{
+    self, ChatInfo, ChatList, ChatRefusal, ChatView, History, MESSAGE_MAX, Message,
+};
 use crate::files::{FileAsk, FileNews};
 use crate::frame::{HEADER_LEN, MAX_BODY};
 use crate::guard::{GuardAsk, GuardNews, TWO_PASSWORDS_MAX};
 use crate::look::{LookAsk, LookNews};
+use crate::marks::{MARKS_BYTES_MAX, unpack};
 use crate::play::{PlayAsk, PlayNews};
 use crate::system::{SystemAsk, SystemNews};
-use crate::wire::{Reader, WireError, by_code, code};
+use crate::talk::{TalkAsk, TalkNews};
+use crate::wire::{Reader, WireError, by_code, code, put_bytes};
 
 /// Пароль, як його ввели: до нормалізації символ може займати більше, ніж після.
 pub const PASSWORD_MAX: usize = 4096;
@@ -151,6 +155,8 @@ pub enum ToCore<'a> {
     /// Яке вікно списку чатів видно. Відповідь — [`ToUi::Chats`], і далі щоразу, як воно
     /// зміниться.
     Chats {
+        /// Котра частина списку.
+        view: ChatView,
         /// Номер першого рядка.
         first: u32,
         /// Скільки рядків.
@@ -178,8 +184,12 @@ pub enum ToCore<'a> {
     Send {
         /// Чат.
         chat: i64,
+        /// Тема; 0 — без теми.
+        topic: i32,
         /// На яке повідомлення відповідь; 0 — ні на яке.
         reply: i64,
+        /// Оформлення: байти [`pack`](crate::pack).
+        marks: &'a [u8],
         /// Текст.
         text: &'a str,
     },
@@ -189,6 +199,8 @@ pub enum ToCore<'a> {
         chat: i64,
         /// Повідомлення.
         id: i64,
+        /// Його оформлення: байти [`pack`](crate::pack).
+        marks: &'a [u8],
         /// Новий текст.
         text: &'a str,
     },
@@ -250,6 +262,8 @@ pub enum ToCore<'a> {
     File(FileAsk<'a>),
     /// Про дзвінок.
     Call(CallAsk),
+    /// Про теми, папки, закріплення, пересилання й чернетки.
+    Talk(TalkAsk<'a>),
     /// Про паролі, інші профілі й пристрої.
     Guard(GuardAsk<'a>),
     /// Про проксі й сповіщення.
@@ -661,6 +675,8 @@ pub enum ToUi {
     Messages {
         /// Чат.
         chat: i64,
+        /// Тема; 0 — без теми.
+        topic: i32,
         /// Повідомлення.
         messages: Vec<Message>,
     },
@@ -693,6 +709,8 @@ pub enum ToUi {
     File(FileNews),
     /// Про дзвінок.
     Call(CallNews),
+    /// Про теми, папки, закріплення, чернетки й «набирає».
+    Talk(TalkNews),
     /// Про паролі, інші профілі й пристрої.
     Guard(GuardNews),
     /// Про проксі й сповіщення.
@@ -757,6 +775,7 @@ impl<'a> ToCore<'a> {
             Self::SecretTimer { .. } => SECRET_TIMER,
             Self::File(ask) => ask.kind(),
             Self::Call(ask) => ask.kind(),
+            Self::Talk(ask) => ask.kind(),
             Self::Guard(ask) => ask.kind(),
             Self::System(ask) => ask.kind(),
             Self::Play(ask) => ask.kind(),
@@ -776,17 +795,18 @@ impl<'a> ToCore<'a> {
             PHONE | CODE => Some(LOGIN_TEXT_MAX),
             LOCK | BYE | SEEN | ACTIVE | FILMING | BLURRED | FOCUSED | START_OVER | QR | RESEND
             | BACK | LOG_OUT | CLOSE_CHAT => Some(0),
-            CHATS => Some(6),
+            CHATS => Some(6 + ChatView::LEN),
             TYPING | START_SECRET | ACCEPT_SECRET => Some(8),
             CLOSE_SECRET => Some(10),
             SECRET_TIMER => Some(12),
             OPEN_CHAT | RETRY | READ => Some(16),
             PAGE | DELETE => Some(17),
-            SEND | EDIT => Some(16 + MESSAGE_MAX),
+            SEND | EDIT => Some(20 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
             SET_LOCK => Some(LockPrefs::LEN),
             #[cfg(feature = "dev")]
             PUT_NOTE => Some(NOTE_MAX),
             0x40..=0x4f => CallAsk::limit(kind),
+            0x50..=0x5f => TalkAsk::limit(kind),
             0x77 | 0x79 | 0x7c => SystemAsk::limit(kind),
             0x70..=0x7e => GuardAsk::limit(kind),
             0x65..=0x6f => PlayAsk::limit(kind),
@@ -837,6 +857,7 @@ impl<'a> ToCore<'a> {
             BACK => Self::Back,
             LOG_OUT => Self::LogOut,
             CHATS => Self::Chats {
+                view: ChatView::read(&mut r)?,
                 first: r.u32()?,
                 count: r.u16()?,
             },
@@ -850,16 +871,27 @@ impl<'a> ToCore<'a> {
                 from: r.i64()?,
                 newer: r.bool()?,
             },
-            SEND => Self::Send {
-                chat: r.i64()?,
-                reply: r.i64()?,
-                text: r.text()?,
-            },
-            EDIT => Self::Edit {
-                chat: r.i64()?,
-                id: r.i64()?,
-                text: r.text()?,
-            },
+            SEND => {
+                let (chat, topic, reply) = (r.i64()?, r.i32()?, r.i64()?);
+                let (marks, text) = marked(&mut r)?;
+                Self::Send {
+                    chat,
+                    topic,
+                    reply,
+                    marks,
+                    text,
+                }
+            }
+            EDIT => {
+                let (chat, id) = (r.i64()?, r.i64()?);
+                let (marks, text) = marked(&mut r)?;
+                Self::Edit {
+                    chat,
+                    id,
+                    marks,
+                    text,
+                }
+            }
             DELETE => Self::Delete {
                 chat: r.i64()?,
                 id: r.i64()?,
@@ -888,6 +920,7 @@ impl<'a> ToCore<'a> {
             #[cfg(feature = "dev")]
             PUT_NOTE => Self::PutNote(r.text()?),
             0x40..=0x4f => Self::Call(CallAsk::read(kind, &mut r)?),
+            0x50..=0x5f => Self::Talk(TalkAsk::read(kind, &mut r)?),
             0x77 | 0x79 | 0x7c => Self::System(SystemAsk::read(kind, &mut r)?),
             0x70..=0x7e => Self::Guard(GuardAsk::read(kind, &mut r)?),
             0x65..=0x6f => Self::Play(PlayAsk::read(kind, &mut r)?),
@@ -942,7 +975,8 @@ impl<'a> ToCore<'a> {
             | Self::Back
             | Self::LogOut
             | Self::CloseChat => "",
-            Self::Chats { first, count } => {
+            Self::Chats { view, first, count } => {
+                view.write(&mut head);
                 head.extend(first.to_le_bytes());
                 head.extend(count.to_le_bytes());
                 ""
@@ -971,12 +1005,28 @@ impl<'a> ToCore<'a> {
             }
             Self::Send {
                 chat,
-                reply: id,
+                topic,
+                reply,
+                marks,
                 text,
+            } => {
+                unpack(text, marks)?;
+                head.extend(chat.to_le_bytes());
+                head.extend(topic.to_le_bytes());
+                head.extend(reply.to_le_bytes());
+                put_bytes(&mut head, marks, MARKS_BYTES_MAX)?;
+                text
             }
-            | Self::Edit { chat, id, text } => {
+            Self::Edit {
+                chat,
+                id,
+                marks,
+                text,
+            } => {
+                unpack(text, marks)?;
                 number(chat);
                 number(id);
+                put_bytes(&mut head, marks, MARKS_BYTES_MAX)?;
                 text
             }
             Self::Typing { chat } | Self::StartSecret { chat } | Self::AcceptSecret { chat } => {
@@ -998,7 +1048,7 @@ impl<'a> ToCore<'a> {
                 ""
             }
             Self::File(ask) => {
-                let (head, tail) = ask.write();
+                let (head, tail) = ask.write()?;
                 return build(ask.kind(), Self::limit(ask.kind()), &[&head, tail]);
             }
             Self::Play(ask) => {
@@ -1007,6 +1057,10 @@ impl<'a> ToCore<'a> {
             }
             Self::Call(ask) => {
                 ask.write(&mut head);
+                ""
+            }
+            Self::Talk(ask) => {
+                ask.write(&mut head)?;
                 ""
             }
             Self::Guard(ask) => {
@@ -1053,6 +1107,7 @@ impl ToUi {
             Self::SecretReady { .. } => SECRET_READY,
             Self::File(news) => news.kind(),
             Self::Call(news) => news.kind(),
+            Self::Talk(news) => news.kind(),
             Self::Guard(news) => news.kind(),
             Self::System(news) => news.kind(),
             Self::Play(news) => news.kind(),
@@ -1084,6 +1139,7 @@ impl ToUi {
             #[cfg(feature = "dev")]
             NOTE => Some(NOTE_MAX),
             0x140..=0x14f => CallNews::limit(kind),
+            0x150..=0x15f => TalkNews::limit(kind),
             0x17a..=0x17e => SystemNews::limit(kind),
             0x170..=0x179 => GuardNews::limit(kind),
             0x161..=0x16f => PlayNews::limit(kind),
@@ -1142,6 +1198,7 @@ impl ToUi {
             HISTORY => Self::History(History::read(&mut r)?),
             MESSAGES => Self::Messages {
                 chat: r.i64()?,
+                topic: r.i32()?,
                 messages: chats::read_messages(&mut r)?,
             },
             GONE => Self::Gone {
@@ -1161,6 +1218,7 @@ impl ToUi {
             #[cfg(feature = "dev")]
             NOTE => Self::Note(r.text()?.to_owned()),
             0x140..=0x14f => Self::Call(CallNews::read(kind, &mut r)?),
+            0x150..=0x15f => Self::Talk(TalkNews::read(kind, &mut r)?),
             0x17a..=0x17e => Self::System(SystemNews::read(kind, &mut r)?),
             0x170..=0x179 => Self::Guard(GuardNews::read(kind, &mut r)?),
             0x161..=0x16f => Self::Play(PlayNews::read(kind, &mut r)?),
@@ -1231,8 +1289,13 @@ impl ToUi {
             Self::Chats(list) => list.write(&mut body)?,
             Self::Chat(info) => info.write(&mut body)?,
             Self::History(history) => history.write(&mut body)?,
-            Self::Messages { chat, messages } => {
+            Self::Messages {
+                chat,
+                topic,
+                messages,
+            } => {
                 body.extend(chat.to_le_bytes());
+                body.extend(topic.to_le_bytes());
                 chats::write_messages(&mut body, messages)?;
             }
             Self::Gone { chat, ids } => {
@@ -1256,6 +1319,7 @@ impl ToUi {
             }
             Self::File(news) => news.write(&mut body)?,
             Self::Call(news) => news.write(&mut body)?,
+            Self::Talk(news) => news.write(&mut body)?,
             Self::Guard(news) => news.write(&mut body)?,
             Self::System(news) => news.write(&mut body)?,
             Self::Play(news) => news.write(&mut body)?,
@@ -1265,6 +1329,14 @@ impl ToUi {
         }
         build(self.kind(), Self::limit(self.kind()), &[&body])
     }
+}
+
+/// Мітки й текст за ними, до кінця тіла. Чужі мітки далі не йдуть: меж там уже не перевіряють.
+pub(crate) fn marked<'a>(r: &mut Reader<'a>) -> Result<(&'a [u8], &'a str), WireError> {
+    let marks = r.part(MARKS_BYTES_MAX)?;
+    let text = r.text()?;
+    unpack(text, marks)?;
+    Ok((marks, text))
 }
 
 fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, WireError> {
@@ -1287,7 +1359,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::{calls, files, guard, look, play, system};
+    use crate::{calls, files, guard, look, play, system, talk};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1336,6 +1408,7 @@ mod tests {
             ToCore::Back,
             ToCore::LogOut,
             ToCore::Chats {
+                view: ChatView::Folder(7),
                 first: 100,
                 count: 50,
             },
@@ -1351,12 +1424,16 @@ mod tests {
             },
             ToCore::Send {
                 chat: 5,
+                topic: 6,
                 reply: 7,
+                // Курсив на перших двох.
+                marks: &[1, 0, 0, 2, 0],
                 text: "привіт",
             },
             ToCore::Edit {
                 chat: 5,
                 id: 8,
+                marks: &[],
                 text: "",
             },
             ToCore::Delete {
@@ -1383,6 +1460,7 @@ mod tests {
         ];
         all.extend(files::samples::asks().into_iter().map(ToCore::File));
         all.extend(calls::samples::asks().into_iter().map(ToCore::Call));
+        all.extend(talk::samples::asks().into_iter().map(ToCore::Talk));
         all.extend(guard::samples::asks().into_iter().map(ToCore::Guard));
         all.extend(system::samples::asks().into_iter().map(ToCore::System));
         all.extend(play::samples::asks().into_iter().map(ToCore::Play));
@@ -1432,6 +1510,7 @@ mod tests {
         all.extend(samples::histories().into_iter().map(ToUi::History));
         all.push(ToUi::Messages {
             chat: 5,
+            topic: 6,
             messages: samples::messages(),
         });
         all.push(ToUi::Gone {
@@ -1447,6 +1526,7 @@ mod tests {
         all.extend(REFUSALS.map(|why| ToUi::Refused { why, wait_ms: 5 }));
         all.extend(files::samples::news().into_iter().map(ToUi::File));
         all.extend(calls::samples::news().into_iter().map(ToUi::Call));
+        all.extend(talk::samples::news().into_iter().map(ToUi::Talk));
         all.extend(guard::samples::news().into_iter().map(ToUi::Guard));
         all.extend(system::samples::news().into_iter().map(ToUi::System));
         all.extend(play::samples::news().into_iter().map(ToUi::Play));

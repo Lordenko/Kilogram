@@ -30,7 +30,11 @@ class _Core extends FakeCoreClient {
   }
 
   @override
-  void showChats({required int first, required int count}) {}
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  }) {}
 
   @override
   void openChat(int chat, {int at = 0}) {}
@@ -236,7 +240,12 @@ void main() {
     expect(_layer, findsNothing);
     expect(find.textContaining(_l10n.callIncomingVideo), findsOneWidget);
     expect(find.textContaining('Оля ·'), findsOneWidget);
-    final EditableText field = tester.widget(find.byType(EditableText));
+    final EditableText field = tester.widget(
+      find.descendant(
+        of: find.byType(MessageField),
+        matching: find.byType(EditableText),
+      ),
+    );
     expect(field.focusNode.hasFocus, isTrue);
     // Поки дзвонять, другого дзвінка не почати.
     await tester.tap(_tip(_l10n.callVoice), warnIfMissed: false);

@@ -8,6 +8,7 @@ import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/design/generated.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
+import 'package:kilogram/src/screens/chat_list_view.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support.dart';
@@ -80,7 +81,11 @@ class _Core extends FakeCoreClient {
 
   // Чати перевіряє chats_test.dart: тут вони порожні.
   @override
-  void showChats({required int first, required int count}) {}
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  }) {}
 
   @override
   void userActive() => activity++;
@@ -573,7 +578,7 @@ void main() {
         await _emit(tester, core, const AccountChanged('Оля'));
         await _emit(tester, core, const LinkChanged(LinkState.online));
         // Головний екран — чати; акаунт — у меню.
-        expect(find.text(l10n.chatsTitle), findsOneWidget);
+        expect(find.byType(ChatListView), findsOneWidget);
         await openMenu(tester, l10n);
         expect(find.text(l10n.linkOnline), findsOneWidget);
         expect(find.text('Оля'), findsOneWidget);
@@ -581,7 +586,7 @@ void main() {
         expect(find.text(l10n.menuOpen), findsNothing);
         expect(find.text('Оля'), findsOneWidget);
         await _tap(tester, find.text(l10n.actionBack));
-        expect(find.text(l10n.chatsTitle), findsOneWidget);
+        expect(find.byType(ChatListView), findsOneWidget);
       });
 
       testWidgets('login by a QR code', (WidgetTester tester) async {

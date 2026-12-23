@@ -1,9 +1,10 @@
 //! Читання: рядки списку, шапка, суцільні шматки історії.
 
+use super::folders::MUTED;
 use super::secret::{Body, SealedBody, open_body};
 use super::{
-    Chats, File, Load, MediaId, OptionalExtension, SqlRow, StoreError, message_flags, params,
-    peer_flags,
+    Chats, Draft, File, Load, MediaId, OptionalExtension, Origin, Room, Shelf, SqlRow, StoreError,
+    message_flags, params, peer_flags,
 };
 
 /// Рядок списку чатів.
@@ -13,6 +14,19 @@ pub struct ChatRow {
     pub header: Header,
     /// Останнє повідомлення, зокрема ще не надіслане. Текст — лише початок.
     pub last: Option<Shown>,
+    /// Чернетка.
+    pub draft: Option<Draft>,
+}
+
+/// Чат чи контакт, знайдений за назвою.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Named {
+    /// Номер.
+    pub chat: i64,
+    /// Вид.
+    pub kind: u8,
+    /// Назва.
+    pub title: String,
 }
 
 /// Чат без повідомлень.
@@ -40,6 +54,8 @@ pub struct Header {
     pub pinned: bool,
     /// В архіві.
     pub archived: bool,
+    /// До якого часу мовчить; 0 — не мовчить.
+    pub muted: i32,
 }
 
 /// Повідомлення, як його показують.
@@ -47,6 +63,8 @@ pub struct Header {
 pub struct Shown {
     /// Номер; від'ємний — ще в черзі.
     pub id: i64,
+    /// Тема; 0 — не група з темами.
+    pub topic: i32,
     /// Час, Unix.
     pub date: i32,
     /// Хто написав; 0 — невідомо чи сам чат.
@@ -59,8 +77,12 @@ pub struct Shown {
     pub content: u8,
     /// Текст чи підпис.
     pub text: String,
+    /// Оформлення тексту.
+    pub marks: Vec<u8>,
     /// Подробиця вмісту.
     pub detail: String,
+    /// Від кого переслано; ім'я порожнє — не знаємо.
+    pub origin: Option<Origin>,
     /// На що це відповідь.
     pub reply: Option<Quoted>,
     /// Чи редаговане.
@@ -100,6 +122,8 @@ pub struct Quoted {
     pub content: Option<u8>,
     /// Уривок.
     pub text: String,
+    /// Оформлення всього тексту, від якого цей уривок: зі схованим його не показують.
+    pub marks: Vec<u8>,
 }
 
 /// Суцільний шматок історії, від старіших до новіших.
@@ -129,18 +153,34 @@ const EXCERPT: u32 = 256;
 
 const SHOWN: &str = "SELECT m.id, m.date, m.sender, coalesce(p.title, ''), m.out, m.content,
         substr(m.text, 1, ?4), m.detail, m.reply, m.quote, m.edited, m.flags, m.joined, m.file,
-        m.place, f.media IS NOT NULL, m.cell, m.sealed, m.album
+        m.place, f.media IS NOT NULL, m.cell, m.sealed, m.topic, m.marks, m.origin,
+        coalesce(nullif(o.title, ''), m.origin_name), m.threaded, m.album
     FROM tg_message m LEFT JOIN tg_peer p ON p.space = m.space AND p.id = m.sender
+        LEFT JOIN tg_peer o ON o.space = m.space AND o.id = m.origin
         LEFT JOIN tg_file f ON f.space = m.space AND f.file = m.file
     WHERE m.space = ?1 AND m.chat = ?2 AND";
 
 /// Скільки символів тексту брати: для показу — весь.
 const WHOLE: u32 = u32::MAX;
 
+impl Row {
+    /// Чи немає пропуску перед ним у цій розмові.
+    const fn is_joined(&self, room: Room) -> bool {
+        if room.topic == 0 {
+            self.joined
+        } else {
+            self.threaded
+        }
+    }
+}
+
 /// Рядок історії, як він лежить у базі.
 struct Row {
     message: Shown,
+    /// Чи немає пропуску перед ним у чаті.
     joined: bool,
+    /// І в його темі.
+    threaded: bool,
     /// Вміст секретного чату: у самому `message` його ще немає.
     sealed: Option<SealedBody>,
 }
@@ -148,20 +188,31 @@ struct Row {
 fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
     let reply: Option<i32> = r.get(8)?;
     let quote: String = r.get(9)?;
+    let origin: Option<i64> = r.get(20)?;
     let message = Shown {
         id: r.get(0)?,
+        topic: r.get(18)?,
         date: r.get(1)?,
         sender: r.get(2)?,
         author: r.get(3)?,
         out: r.get(4)?,
         content: r.get(5)?,
         text: r.get(6)?,
+        marks: r.get(19)?,
         detail: r.get(7)?,
+        origin: match origin {
+            Some(peer) => Some(Origin {
+                peer,
+                name: r.get(21)?,
+            }),
+            None => None,
+        },
         reply: reply.map(|id| Quoted {
             id,
             author: String::new(),
             content: None,
             text: quote,
+            marks: Vec::new(),
         }),
         edited: r.get(10)?,
         flags: r.get(11)?,
@@ -176,12 +227,13 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
             }),
             None => None,
         },
-        album: r.get(18)?,
+        album: r.get(23)?,
     };
     let cell: Option<u16> = r.get(16)?;
     Ok(Row {
         message,
         joined: r.get(12)?,
+        threaded: r.get(22)?,
         sealed: match cell {
             Some(cell) => Some(SealedBody {
                 cell,
@@ -192,10 +244,21 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
     })
 }
 
-const HEADER: &str = "SELECT d.chat, p.kind, p.title, p.flags, d.top, d.read_in, d.read_out,
-        d.unread, d.marked, d.pinned > 0, d.archived
-    FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat
-    WHERE d.space = ?1 AND";
+/// Чи є чат у списку: з каналу не вийшли, а з пошуку його не просто відкрили подивитись.
+pub(super) fn listed() -> String {
+    let hidden = peer_flags::HIDDEN;
+    format!("p.flags & {hidden} = 0 AND (d.guest = 0 OR d.top > 0)")
+}
+
+/// `pinned` — чим каже закріплення: у папці воно своє.
+fn header_sql(pinned: &str, joins: &str) -> String {
+    format!(
+        "SELECT d.chat, p.kind, p.title, p.flags, d.top, d.read_in, d.read_out,
+             d.unread, d.marked, {pinned}, d.archived, {MUTED}
+         FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat {joins}
+         WHERE d.space = ?1 AND"
+    )
+}
 
 fn header(r: &SqlRow<'_>) -> rusqlite::Result<Header> {
     Ok(Header {
@@ -210,6 +273,7 @@ fn header(r: &SqlRow<'_>) -> rusqlite::Result<Header> {
         marked: r.get(8)?,
         pinned: r.get(9)?,
         archived: r.get(10)?,
+        muted: r.get(11)?,
     })
 }
 
@@ -224,39 +288,63 @@ impl Chats<'_> {
         Ok(row.optional()?.unwrap_or(false))
     }
 
-    /// Рядки списку від `first` і скільки їх усього.
+    /// Рядки списку від `first` і скільки їх усього. `now` — щоб знати, які чати мовчать. Папки
+    /// немає — немає й рядків.
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn list(&self, first: u32, count: u16) -> Result<(u32, Vec<ChatRow>), StoreError> {
-        let shown = format!("p.flags & {} = 0", peer_flags::HIDDEN);
+    pub fn list(
+        &self,
+        shelf: Shelf,
+        first: u32,
+        count: u16,
+        now: i32,
+    ) -> Result<(u32, Vec<ChatRow>), StoreError> {
+        let (folder, flags) = match shelf {
+            Shelf::Folder(id) => match self.folder_flags(id)? {
+                Some(flags) => (id, flags),
+                None => return Ok((0, Vec::new())),
+            },
+            _ => (0, 0),
+        };
+        let (joins, only, pinned, order) = Self::shelf(shelf);
+        let shown = format!("{} AND {only}", listed());
+        // Параметри ті самі, що й нижче, хоч місце у списку тут ні до чого.
         let sql = format!(
             "SELECT count(*) FROM tg_dialog d JOIN tg_peer p
-                 ON p.space = d.space AND p.id = d.chat WHERE d.space = ?1 AND {shown}"
+                 ON p.space = d.space AND p.id = d.chat {joins}
+             WHERE d.space = ?1 AND {shown} AND ?5 >= 0 AND ?6 >= 0"
         );
-        let total = self
-            .conn
-            .prepare(&sql)?
-            .query_row([self.space], |r| r.get(0))?;
+        let place = params![self.space, folder, flags, now, first, count];
+        let total = self.conn.prepare(&sql)?.query_row(place, |r| r.get(0))?;
         let sql = format!(
-            "{HEADER} {shown} ORDER BY d.archived, d.pinned DESC, d.date DESC, d.chat
-             LIMIT ?3 OFFSET ?2"
+            "{} {shown} ORDER BY {order} LIMIT ?6 OFFSET ?5",
+            header_sql(pinned, joins)
         );
         let mut s = self.conn.prepare(&sql)?;
-        let headers = s.query_map(params![self.space, first, count], header)?;
+        let headers = s.query_map(place, header)?;
         let rows = headers.map(|header| {
             let header = header?;
-            let last = self.last(&header)?;
-            Ok(ChatRow { header, last })
+            Ok(ChatRow {
+                last: self.last(header.chat.into(), header.top)?,
+                draft: self.draft(header.chat.into())?,
+                header,
+            })
         });
         Ok((total, rows.collect::<Result<_, StoreError>>()?))
     }
 
-    fn last(&self, header: &Header) -> Result<Option<Shown>, StoreError> {
-        if let Some(queued) = self.outbox(header.chat)?.pop() {
+    /// Останнє в розмові: ненадіслане або `top`.
+    pub(super) fn last(&self, room: Room, top: i32) -> Result<Option<Shown>, StoreError> {
+        if let Some(queued) = self.outbox(room)?.pop() {
             return Ok(Some(queued));
         }
-        self.row(header.chat, header.top, EXCERPT)
+        self.excerpt(room.chat, top)
+    }
+
+    /// Повідомлення з початком тексту й без того, на що воно відповідає.
+    pub(super) fn excerpt(&self, chat: i64, id: i32) -> Result<Option<Shown>, StoreError> {
+        self.row(chat, id, EXCERPT)
     }
 
     fn row(&self, chat: i64, id: i32, length: u32) -> Result<Option<Shown>, StoreError> {
@@ -305,6 +393,7 @@ impl Chats<'_> {
                 author: String::new(),
                 content: None,
                 text: String::new(),
+                marks: Vec::new(),
             });
             message.file = file.map(|file| Attached::There { file, here: false });
         }
@@ -320,9 +409,9 @@ impl Chats<'_> {
         let sql = format!(
             "SELECT count(*) FROM tg_dialog d
                  JOIN tg_peer p ON p.space = d.space AND p.id = d.chat
-             WHERE d.space = ?1 AND d.archived = 0 AND p.flags & {} = 0
+             WHERE d.space = ?1 AND d.archived = 0 AND {}
                  AND (d.unread > 0 OR d.marked)",
-            peer_flags::HIDDEN
+            listed()
         );
         let count: i64 = self.conn.query_row(&sql, [self.space], |r| r.get(0))?;
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
@@ -333,8 +422,70 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn header(&self, chat: i64) -> Result<Option<Header>, StoreError> {
-        let mut s = self.conn.prepare(&format!("{HEADER} d.chat = ?2"))?;
+        let sql = format!("{} d.chat = ?2", header_sql("d.pinned > 0", ""));
+        let mut s = self.conn.prepare(&sql)?;
         Ok(s.query_row([self.space, chat], header).optional()?)
+    }
+
+    /// Чат виду `kind`, якого в акаунта один: «Збережене». `None` — у списку його ще немає.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn only(&self, kind: u8) -> Result<Option<i64>, StoreError> {
+        let mut s = self.conn.prepare(
+            "SELECT d.chat FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat
+             WHERE d.space = ?1 AND p.kind = ?2 LIMIT 1",
+        )?;
+        Ok(s.query_row((self.space, kind), |r| r.get(0)).optional()?)
+    }
+
+    /// Чати зі списку й контакти, чия назва підходить: спершу ті, де говорили останніми. Шукає Rust,
+    /// а не SQL: `LIKE` не знає великих літер кирилиці.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn named(
+        &self,
+        fits: impl Fn(&str) -> bool,
+        limit: usize,
+    ) -> Result<Vec<Named>, StoreError> {
+        let sql = format!(
+            "SELECT p.id, p.kind, p.title FROM tg_peer p
+                 LEFT JOIN tg_dialog d ON d.space = p.space AND d.chat = p.id
+             WHERE p.space = ?1 AND p.title <> ''
+                 AND ((d.chat IS NOT NULL AND {}) OR p.flags & {} <> 0)
+             ORDER BY coalesce(d.date, 0) DESC, p.title, p.id",
+            listed(),
+            peer_flags::CONTACT
+        );
+        let mut s = self.conn.prepare(&sql)?;
+        let mut rows = s.query([self.space])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let title: String = row.get(2)?;
+            if fits(&title) {
+                found.push(Named {
+                    chat: row.get(0)?,
+                    kind: row.get(1)?,
+                    title,
+                });
+                if found.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Ім'я людини чи назва чату; порожнє — невідомі.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn title(&self, id: i64) -> Result<String, StoreError> {
+        let sql = "SELECT title FROM tg_peer WHERE space = ?1 AND id = ?2";
+        let mut s = self.conn.prepare(sql)?;
+        let row = s.query_row([self.space, id], |r| r.get(0));
+        Ok(row.optional()?.unwrap_or_default())
     }
 
     /// Одне повідомлення; від'ємний номер — із черги.
@@ -346,26 +497,28 @@ impl Chats<'_> {
             return Ok(None);
         };
         if id < 0 {
-            let queued = self.outbox(chat)?;
+            let queued = self.outbox(chat.into())?;
             return Ok(queued.into_iter().find(|m| m.id == id));
         }
         let found = self.row(chat, place, WHOLE)?;
         found.map(|m| self.quoted(chat, m)).transpose()
     }
 
-    /// Ненадіслані повідомлення чату, від найстарішого.
+    /// Ненадіслані повідомлення розмови, від найстарішого.
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn outbox(&self, chat: i64) -> Result<Vec<Shown>, StoreError> {
-        let mut s = self.conn.prepare(
+    pub fn outbox(&self, room: Room) -> Result<Vec<Shown>, StoreError> {
+        let mut s = self.conn.prepare(&format!(
             "SELECT num, date, text, reply, failed, content, detail, media, size, width, height,
-                 seconds, album, length, wave
-             FROM tg_outbox WHERE space = ?1 AND chat = ?2 ORDER BY num",
-        )?;
-        let rows = s.query_map([self.space, chat], |r| {
+                 seconds, album, length, wave, topic, marks, source, bare
+             FROM tg_outbox WHERE space = ?1 AND chat = ?2{} ORDER BY num",
+            room.only()
+        ))?;
+        let rows = s.query_map([self.space, room.chat], |r| {
             let reply: i32 = r.get(3)?;
             let (content, detail): (u8, String) = (r.get(5)?, r.get(6)?);
+            let forwarded = r.get::<_, i64>(17)? != 0;
             let load = Load {
                 content,
                 name: detail.clone(),
@@ -378,27 +531,35 @@ impl Chats<'_> {
             };
             Ok(Shown {
                 id: r.get::<_, i64>(0)?.saturating_neg(),
+                topic: r.get(15)?,
                 date: r.get(1)?,
                 sender: 0,
                 author: String::new(),
                 out: true,
                 content,
                 text: r.get(2)?,
+                marks: r.get(16)?,
                 detail,
+                origin: None,
                 reply: (reply != 0).then(|| Quoted {
                     id: reply,
                     author: String::new(),
                     content: None,
                     text: String::new(),
+                    marks: Vec::new(),
                 }),
                 edited: false,
-                flags: 0,
+                flags: if forwarded && r.get::<_, u8>(18)? == 0 {
+                    message_flags::FORWARDED
+                } else {
+                    0
+                },
                 failed: r.get(4)?,
-                file: (content != 0).then_some(Attached::Queued(load)),
+                file: (content != 0 && !forwarded).then_some(Attached::Queued(load)),
                 album: r.get(12)?,
             })
         })?;
-        rows.map(|m| self.quoted(chat, m?)).collect()
+        rows.map(|m| self.quoted(room.chat, m?)).collect()
     }
 
     /// Додає уривок повідомлення, на яке відповідають, якщо воно тут є.
@@ -413,11 +574,33 @@ impl Chats<'_> {
                 reply.text = if origin.text.is_empty() {
                     origin.detail
                 } else {
+                    reply.marks = origin.marks;
                     origin.text
                 };
             }
         }
         Ok(message)
+    }
+
+    /// Кінець розмови на сервері; 0 — повідомлень немає чи про неї нічого не відомо.
+    fn end(&self, room: Room) -> Result<i32, StoreError> {
+        Ok(if room.topic == 0 {
+            self.header(room.chat)?.map_or(0, |header| header.top)
+        } else {
+            self.topic(room)?.map_or(0, |topic| topic.top)
+        })
+    }
+
+    /// Чи є в розмові щось, сервер іще не казав: чат щойно відкрили з пошуку, або теми ми не
+    /// знаємо.
+    fn is_unasked(&self, room: Room) -> Result<bool, StoreError> {
+        if room.topic != 0 {
+            return Ok(self.topic(room)?.is_none());
+        }
+        let sql = "SELECT guest = 1 AND blank = 0 FROM tg_dialog WHERE space = ?1 AND chat = ?2";
+        let mut s = self.conn.prepare(sql)?;
+        let row = s.query_row([self.space, room.chat], |r| r.get(0));
+        Ok(row.optional()?.unwrap_or(false))
     }
 
     /// Старіші за `from`; `None` — від останнього на сервері. `fetched` — щойно прийшла сторінка,
@@ -427,15 +610,17 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn older(
         &self,
-        chat: i64,
+        room: Room,
         from: Option<i32>,
         limit: u16,
         fetched: bool,
     ) -> Result<Stretch, StoreError> {
-        let known = self.header(chat)?.map_or(0, |header| header.top);
+        let known = self.end(room)?;
+        let empty = known == 0 && !self.is_unasked(room)?;
         let whole = match from {
-            Some(from) => self.is_joined(chat, from)?.unwrap_or(known == 0),
-            None => known == 0 || self.is_joined(chat, known)?.is_some(),
+            Some(from) => self.is_joined(room, from)?.unwrap_or(empty),
+            None if known == 0 => empty,
+            None => self.is_joined(room, known)?.is_some(),
         };
         if !whole && !fetched {
             return Ok(Stretch {
@@ -443,17 +628,19 @@ impl Chats<'_> {
                 ..Stretch::default()
             });
         }
-        let mut s = self
-            .conn
-            .prepare(&format!("{SHOWN} m.id < ?3 ORDER BY m.id DESC LIMIT ?5"))?;
+        let mut s = self.conn.prepare(&format!(
+            "{SHOWN} m.id < ?3{} ORDER BY m.id DESC LIMIT ?5",
+            only(room)
+        ))?;
         let from = from.unwrap_or(i32::MAX);
-        let rows = s.query_map(params![self.space, chat, from, WHOLE, limit], shown)?;
+        let place = params![self.space, room.chat, from, WHOLE, limit];
+        let rows = s.query_map(place, shown)?;
         let mut stretch = Stretch::default();
         for row in rows {
             let row = row?;
-            let joined = row.joined;
-            let message = self.unseal(chat, row, WHOLE)?;
-            stretch.messages.push(self.quoted(chat, message)?);
+            let joined = row.is_joined(room);
+            let message = self.unseal(room.chat, row, WHOLE)?;
+            stretch.messages.push(self.quoted(room.chat, message)?);
             if !joined {
                 stretch.hole = true;
                 break;
@@ -470,25 +657,27 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn newer(
         &self,
-        chat: i64,
+        room: Room,
         from: i32,
         limit: u16,
         fetched: bool,
     ) -> Result<Stretch, StoreError> {
-        let top = self.header(chat)?.map_or(0, |header| header.top);
-        let mut s = self
-            .conn
-            .prepare(&format!("{SHOWN} m.id > ?3 ORDER BY m.id LIMIT ?5"))?;
-        let rows = s.query_map(params![self.space, chat, from, WHOLE, limit], shown)?;
+        let top = self.end(room)?;
+        let mut s = self.conn.prepare(&format!(
+            "{SHOWN} m.id > ?3{} ORDER BY m.id LIMIT ?5",
+            only(room)
+        ))?;
+        let place = params![self.space, room.chat, from, WHOLE, limit];
+        let rows = s.query_map(place, shown)?;
         let mut stretch = Stretch::default();
         for row in rows {
             let row = row?;
-            if !row.joined && !(fetched && stretch.messages.is_empty()) {
+            if !row.is_joined(room) && !(fetched && stretch.messages.is_empty()) {
                 stretch.hole = true;
                 return Ok(stretch);
             }
-            let message = self.unseal(chat, row, WHOLE)?;
-            stretch.messages.push(self.quoted(chat, message)?);
+            let message = self.unseal(room.chat, row, WHOLE)?;
+            stretch.messages.push(self.quoted(room.chat, message)?);
         }
         let last = stretch.messages.last().map_or(from.into(), |m| m.id);
         stretch.done = last >= i64::from(top);
@@ -501,12 +690,14 @@ impl Chats<'_> {
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn first_unread(&self, chat: i64, after: i32) -> Result<Unread, StoreError> {
-        let mut s = self.conn.prepare(
-            "SELECT id, out, joined FROM tg_message WHERE space = ?1 AND chat = ?2 AND id > ?3
-             ORDER BY id",
-        )?;
-        let mut rows = s.query(params![self.space, chat, after])?;
+    pub fn first_unread(&self, room: Room, after: i32) -> Result<Unread, StoreError> {
+        let mut s = self.conn.prepare(&format!(
+            "SELECT id, out, {} FROM tg_message
+             WHERE space = ?1 AND chat = ?2 AND id > ?3{} ORDER BY id",
+            room.joined(),
+            room.only()
+        ))?;
+        let mut rows = s.query(params![self.space, room.chat, after])?;
         while let Some(r) = rows.next()? {
             if !r.get::<_, bool>(2)? {
                 return Ok(Unread::Hole);
@@ -522,21 +713,34 @@ impl Chats<'_> {
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn nearest(&self, chat: i64, id: i32) -> Result<Option<i32>, StoreError> {
-        let mut s = self.conn.prepare(
+    pub fn nearest(&self, room: Room, id: i32) -> Result<Option<i32>, StoreError> {
+        let only = room.only();
+        let mut s = self.conn.prepare(&format!(
             "SELECT coalesce(
-                 (SELECT min(id) FROM tg_message WHERE space = ?1 AND chat = ?2 AND id >= ?3),
-                 (SELECT max(id) FROM tg_message WHERE space = ?1 AND chat = ?2 AND id < ?3))",
-        )?;
-        Ok(s.query_row(params![self.space, chat, id], |r| r.get(0))?)
+                 (SELECT min(id) FROM tg_message
+                  WHERE space = ?1 AND chat = ?2 AND id >= ?3{only}),
+                 (SELECT max(id) FROM tg_message
+                  WHERE space = ?1 AND chat = ?2 AND id < ?3{only}))"
+        ))?;
+        Ok(s.query_row(params![self.space, room.chat, id], |r| r.get(0))?)
     }
 
-    /// Чи немає пропуску просто під повідомленням; `None` — його самого немає.
-    fn is_joined(&self, chat: i64, id: i32) -> Result<Option<bool>, StoreError> {
-        let mut s = self
-            .conn
-            .prepare("SELECT joined FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3")?;
-        let row = s.query_row(params![self.space, chat, id], |r| r.get(0));
+    /// Чи немає пропуску просто під повідомленням; `None` — його самого в розмові немає.
+    fn is_joined(&self, room: Room, id: i32) -> Result<Option<bool>, StoreError> {
+        let mut s = self.conn.prepare(&format!(
+            "SELECT {} FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3{}",
+            room.joined(),
+            room.only()
+        ))?;
+        let row = s.query_row(params![self.space, room.chat, id], |r| r.get(0));
         Ok(row.optional()?)
+    }
+}
+
+/// [`Room::only`] для запиту, у якому тему має не лише `m`.
+fn only(room: Room) -> String {
+    match room.topic {
+        0 => String::new(),
+        topic => format!(" AND m.topic = {topic}"),
     }
 }

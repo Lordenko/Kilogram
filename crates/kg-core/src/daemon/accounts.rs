@@ -276,6 +276,7 @@ impl Daemon {
         self.absent();
         let desk = &mut self.me.desk;
         (desk.window, desk.stale, desk.typing) = (None, false, None);
+        desk.room = None;
         // Поза межею `ask`: прохань там уже може бути повно, а вікно чату мусить закритись.
         let view = |old: &Ask| matches!(old, Ask::Open { .. } | Ask::Close | Ask::Page { .. });
         desk.asks.retain(|old| !view(old));
@@ -508,6 +509,8 @@ impl Daemon {
         }
         self.present();
         self.tell_reserve()?;
-        self.greet_known()
+        self.greet_known()?;
+        let notices = std::mem::take(&mut self.me.desk.notices);
+        notices.iter().try_for_each(|notice| self.tell(notice))
     }
 }
