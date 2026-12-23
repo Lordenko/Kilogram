@@ -74,6 +74,34 @@ pub fn retry(problems: &[crate::Problem]) -> String {
     text
 }
 
+/// Файл дизайну з відповіді нейронки: вона любить додати пояснення й огорожу Markdown. Блоків
+/// може бути кілька — береться найдовший, де є ознака формату.
+pub fn extract(answer: &str) -> &str {
+    let mut best: Option<&str> = None;
+    let mut rest = answer;
+    while let Some((_, after)) = rest.split_once("```") {
+        // Перший рядок огорожі — назва мови.
+        let body = after.split_once('\n').map_or("", |(_, body)| body);
+        let (block, next) = body.split_once("```").unwrap_or((body, ""));
+        let longer = best.is_none_or(|best| block.len() > best.len());
+        if longer && block.contains(MARK) {
+            best = Some(block);
+        }
+        rest = next;
+    }
+    best.unwrap_or_else(|| {
+        // Без огорожі: від першої дужки до останньої. Інакше — як є: про це скаже розбір.
+        let inside = answer.find('{').zip(answer.rfind('}'));
+        inside
+            .and_then(|(from, to)| answer.get(from..=to))
+            .unwrap_or(answer)
+    })
+    .trim()
+}
+
+/// Ключ, з якого файл дизайну видно серед іншого тексту.
+const MARK: &str = "\"kilogram_design\"";
+
 const INTRO: &str = r##"# Kilogram design, format 1
 
 Kilogram is an unofficial messenger client. Its look is a JSON file: colours, text sizes, component
@@ -103,7 +131,8 @@ sizes and the layout of the chat screens. You write that file.
 }
 ```
 
-Every section except `kilogram_design` and `name` is optional.
+Every section except `kilogram_design` and `name` is optional. `base` is `standard` or `contrast`: the
+second is made for people who see poorly.
 
 ## What gets a design rejected
 

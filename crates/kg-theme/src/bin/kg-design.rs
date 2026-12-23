@@ -25,7 +25,7 @@ fn main() -> ExitCode {
         _ => (USAGE.to_owned(), ExitCode::from(2)),
     };
     // Закритий канал (`| head`) — не помилка дизайну.
-    let _ = writeln!(std::io::stdout(), "{text}");
+    let _ = writeln!(std::io::stdout(), "{}", text.trim_end());
     code
 }
 

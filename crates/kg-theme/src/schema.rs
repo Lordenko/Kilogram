@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use crate::BUILT_IN;
 use crate::words::{
     self, COMMON, COMPONENTS, Children, FONTS, ICONS, Kind, PAINTS, Prop, SCREENS, Screen, TEXTS,
     WEIGHTS, WIDGETS,
@@ -61,7 +62,7 @@ pub fn schema() -> String {
          \"additionalProperties\":false,\"required\":[\"kilogram_design\",\"name\"],\
          \"properties\":{{\"kilogram_design\":{{\"const\":1}},\
          \"name\":{{\"type\":\"string\",\"minLength\":1,\"maxLength\":64}},\
-         \"base\":{{\"enum\":[\"standard\"],\"default\":\"standard\"}},\
+         \"base\":{{\"enum\":[{bases}],\"default\":\"standard\"}},\
          \"tokens\":{{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{{\
          \"light\":{{\"$ref\":\"#/$defs/colors\"}},\"dark\":{{\"$ref\":\"#/$defs/colors\"}},\
          \"font\":{{\"enum\":[{fonts}]}},\
@@ -77,6 +78,7 @@ pub fn schema() -> String {
          \"pattern\":\"^#([0-9a-fA-F]{{6}}|[0-9a-fA-F]{{8}})$\"}},{{\"enum\":[{slots}]}}]}},\
          \"colors\":{{\"type\":\"object\",\"additionalProperties\":false,\
          \"properties\":{{{colors}}}}},{widgets}}}}}",
+        bases = list(BUILT_IN.iter().map(|(name, _)| *name)),
         fonts = list(FONTS.iter().map(|(key, _)| *key)),
         slots = list(words::slot_keys()),
     )

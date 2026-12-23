@@ -1,5 +1,7 @@
 //! Дизайн із файла: розбір за словником, накладання на основу, розв'язання кольорів.
 
+use kg_media::Limits;
+
 use crate::color::Color;
 use crate::json::{self, Node, Value};
 use crate::near::nearest;
@@ -13,8 +15,11 @@ use crate::{FILE_MAX, NONE, TEXT_MAX, base64, check};
 /// Версія формату.
 const VERSION: f64 = 1.0;
 /// Вбудовані дизайни: назва для `base` і файл.
-pub(crate) const BUILT_IN: &[(&str, &str)] =
-    &[("standard", include_str!("../designs/standard.json"))];
+pub const BUILT_IN: &[(&str, &str)] = &[
+    ("standard", include_str!("../designs/standard.json")),
+    // Доступність (F113): WCAG тримає кожна пара, без жодного попередження.
+    ("contrast", include_str!("../designs/contrast.json")),
+];
 
 const NAME_MAX: usize = 64;
 /// Скільки помилок показуємо: більше не вміщається ні на екран, ні в запит до нейронки.
@@ -27,9 +32,10 @@ const NODES_MAX: usize = 1000;
 const IMAGES_MAX: usize = 8;
 const TEXT_SIZE_MAX: f64 = 28.0;
 
-/// Зображення дизайну не більші за фото Telegram.
-const IMAGE: kg_media::Limits = kg_media::Limits {
-    bytes: 3 << 20,
+/// Зображення дизайну не більші за фото Telegram, і всі разом — не більші за одне таке: пікселі
+/// кожного лежать у пам'яті вікна, доки дизайн діє.
+const IMAGE: Limits = Limits {
+    bytes: 730 << 10,
     side: 2560,
     pixels: 2560 * 2560,
 };
@@ -386,7 +392,7 @@ impl Reader {
     /// Повертає, скільки байтів файла зайняли зображення.
     fn images(&mut self, node: &Node, draft: &mut Draft) -> usize {
         let mut spent = 0_usize;
-        let mut bytes = 0_usize;
+        let mut left = IMAGE;
         for (name, node) in self.map("/images", node) {
             let at = step("/images", name);
             if draft.images.len() >= IMAGES_MAX {
@@ -411,29 +417,40 @@ impl Reader {
                 self.wrong(&at, node, expected);
                 continue;
             };
-            bytes = bytes.saturating_add(file.len());
-            if bytes > IMAGE.bytes {
-                self.wrong(
-                    &at,
-                    node,
-                    &format!("images up to {} MiB together", IMAGE.bytes >> 20),
-                );
+            let Some(bytes) = left.bytes.checked_sub(file.len()) else {
+                let expected = format!("images up to {} KiB together", IMAGE.bytes >> 10);
+                self.wrong(&at, node, &expected);
                 break;
-            }
-            match kg_media::decode(&file, &IMAGE) {
-                Ok(picture) => draft.images.push(Image {
-                    name: name.clone(),
-                    ends: ends(picture.rgba()),
-                    opaque: picture
-                        .rgba()
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .all(|p| p[3] == 0xff),
-                    bytes: file,
-                }),
+            };
+            left.bytes = bytes;
+            match kg_media::decode(
+                &file,
+                &Limits {
+                    bytes: IMAGE.bytes,
+                    ..left
+                },
+            ) {
+                Ok(picture) => {
+                    let (width, height) = (picture.width().into(), picture.height().into());
+                    let pixels = u64::saturating_mul(width, height);
+                    left.pixels = left.pixels.saturating_sub(pixels);
+                    draft.images.push(Image {
+                        name: name.clone(),
+                        ends: ends(picture.rgba()),
+                        opaque: picture
+                            .rgba()
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|p| p[3] == 0xff),
+                        bytes: file,
+                    });
+                }
                 Err(error) => {
-                    let expected = format!("a PNG or JPEG up to {} px", IMAGE.side);
+                    let expected = format!(
+                        "a PNG or JPEG up to {0} px, all together up to {0} by {0}",
+                        IMAGE.side
+                    );
                     let problem = Problem::error(&at, node.line, &expected, &error.to_string());
                     self.add(problem);
                 }

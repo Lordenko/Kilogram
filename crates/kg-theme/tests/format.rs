@@ -657,6 +657,16 @@ fn limits_hold() {
     assert!(design.is_none());
 }
 
+/// Кожне зображення — у межах, а разом — удвічі більше пам'яті, ніж дизайнові можна.
+#[test]
+fn pictures_share_one_limit() {
+    let file = include_str!("../../../fuzz/seeds/design/two_large_pictures.json");
+    let (design, problems) = read(file);
+    assert!(design.is_none());
+    let found: Vec<_> = problems.iter().map(|p| p.pointer.as_str()).collect();
+    assert_eq!(found, ["/images/two"], "{problems:?}");
+}
+
 #[test]
 fn the_vocabulary_is_consistent() {
     let slots: Vec<_> = words::slot_keys().collect();
