@@ -140,7 +140,8 @@ class RecordPanel extends StatelessWidget {
                 ),
               ),
             ),
-            Flexible(
+            // `Flexible` віддав би незайняте кінцю рядка, і кнопки відійшли б від краю.
+            Expanded(
               child: Semantics(
                 liveRegion: recorder.stage == RecordStage.stopped,
                 child: Text(switch (recorder.stage) {
