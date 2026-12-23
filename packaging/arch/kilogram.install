@@ -1,0 +1,22 @@
+# Дані людини пакет не чіпає ніколи: видалити його — не прохання стерти сховище (AUDIT.md D71).
+
+post_install() {
+  cat <<'TEXT'
+Kilogram is an unofficial client that uses the Telegram API.
+  Help: /usr/share/doc/kilogram/linux.md (linux.uk.md in Ukrainian).
+  To bind your data to the TPM chip of this computer, let your user reach it first:
+    gpasswd -a <user> tss     (then log in again)
+TEXT
+}
+
+post_upgrade() {
+  echo 'If Kilogram is running, close and start it again: the old copy cannot open a new window.'
+}
+
+post_remove() {
+  cat <<'TEXT'
+Your Kilogram data stays: ~/.local/share/kilogram of every user, encrypted.
+  If it is bound to the TPM chip, erase it from Kilogram before deleting the folder; otherwise
+  its place in the chip stays taken. See https://github.com/Lordenko/Kilogram, docs/linux.md.
+TEXT
+}

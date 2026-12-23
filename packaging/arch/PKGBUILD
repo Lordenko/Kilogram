@@ -1,0 +1,80 @@
+# Maintainer: Lordenko (https://github.com/Lordenko/Kilogram)
+#
+# Збирає пакет із того дерева, у якому лежить: випуск — через `python3 scripts/package.py --sign`,
+# який спершу звіряє дерево, а потім — готовий пакет (PIPELINE.md, «Пакет для Arch»). Rust і Flutter —
+# закріплених версій (rust-toolchain.toml, .github/workflows/ci.yml), а не з pacman, тож у makedepends
+# їх немає.
+
+pkgname=kilogram
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Unofficial messenger client that uses the Telegram API and keeps its data encrypted'
+arch=(x86_64)
+url='https://github.com/Lordenko/Kilogram'
+license=(GPL-3.0-or-later)
+# Після glibc — рушій дзвінків, вікно, голосові й відеостікери, звук, вибір файлів.
+depends=(glibc libgcc libstdc++ abseil-cpp libvpx openssl opus zlib gtk3 ffmpeg pipewire-audio
+  xdg-desktop-portal)
+makedepends=(clang cmake git libjpeg-turbo ninja pkgconf python)
+# Прапорці LTO з makepkg дістались би C у залежностях Rust, а зайве прибираємо самі: снапшот Dart
+# (libapp.so) — не звичайна бібліотека.
+options=(!strip !debug !lto)
+install=kilogram.install
+
+_root="$(realpath "$startdir/../..")"
+_id=io.github.lordenko.kilogram
+
+build() {
+  cd "$_root"
+  # Каталоги того, хто збирає, у пакеті ні до чого.
+  local home="$HOME" root="$_root"
+  export RUSTFLAGS="--remap-path-prefix=$home=/build --remap-path-prefix=$root=/build/kilogram"
+  export CFLAGS+=" -ffile-prefix-map=$home=/build -ffile-prefix-map=$root=/build/kilogram"
+  export CXXFLAGS+=" -ffile-prefix-map=$home=/build -ffile-prefix-map=$root=/build/kilogram"
+  export CARGO_INCREMENTAL=0
+  # Один каталог на ядро й міст: залежності в них спільні.
+  CARGO_TARGET_DIR="$srcdir/cargo" cargo build --release --locked --package kg-core --bin kilogram
+
+  # Готовий рушій — лише для перевірки пакета: випуск із ним scripts/package.py не зробить.
+  if [[ -z ${KILOGRAM_ENGINE:-} ]]; then
+    cmake -S third_party/calls -B "$srcdir/calls" -G Ninja
+    cmake --build "$srcdir/calls" --target kilogram-call
+  fi
+
+  cd app
+  flutter pub get --enforce-lockfile
+  flutter build linux --release
+}
+
+package() {
+  local lib="$pkgdir/usr/lib/$pkgname" share="$pkgdir/usr/share"
+  local licenses="$share/licenses/$pkgname"
+  local engine="${KILOGRAM_ENGINE:-$srcdir/calls}"
+  cd "$_root"
+
+  install -dm755 "$lib/ui" "$lib/call" "$pkgdir/usr/bin"
+  cp -r --no-preserve=mode,ownership app/build/linux/x64/release/bundle/. "$lib/ui/"
+  # Програми — без права читати: `execve` нечитабельного файла одразу закриває пам'ять процесу від
+  # решти процесів людини, а не після першого `prctl` (AUDIT.md D30).
+  install -m711 "$srcdir/cargo/release/kilogram" "$lib/kilogram"
+  install -m711 "$engine/kilogram-call" "$lib/call/kilogram-call"
+  install -m644 "$engine/libkilogram_calls.so" "$lib/call/libkilogram_calls.so"
+  chmod 711 "$lib/ui/kilogram-ui"
+  strip --strip-all "$lib/kilogram" "$lib/ui/kilogram-ui" "$lib/call/kilogram-call"
+  strip --strip-unneeded "$lib/ui/lib/libkg_bridge.so" "$lib/call/libkilogram_calls.so"
+  ln -s "/usr/lib/$pkgname/kilogram" "$pkgdir/usr/bin/kilogram"
+
+  install -Dm644 "packaging/linux/$_id.desktop" -t "$share/applications"
+  install -Dm644 "packaging/linux/$_id.svg" -t "$share/icons/hicolor/scalable/apps"
+  install -Dm644 docs/linux.md docs/linux.uk.md -t "$share/doc/$pkgname"
+
+  # Шрифти, іконки зразка й чужий код — з їхніми ліцензіями (AUDIT.md D101).
+  install -Dm644 LICENSE -t "$licenses"
+  install -Dm644 app/assets/fonts/*.OFL.txt app/assets/fonts/README.md -t "$licenses/fonts"
+  install -Dm644 third_party/tdesktop/{LEGAL,README.md} -t "$licenses/tdesktop"
+  install -Dm644 third_party/calls/tgcalls/LICENSE -t "$licenses/tgcalls"
+  if [[ -e third_party/calls/tg_owt/LICENSE ]]; then
+    install -Dm644 third_party/calls/tg_owt/LICENSE -t "$licenses/tg_owt"
+  fi
+  python3 scripts/package.py --licenses "$licenses/rust"
+}

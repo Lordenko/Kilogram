@@ -176,6 +176,10 @@ class App:
             if not core.exists():
                 shutil.copytree(BUNDLES / "release/bundle", core.parent / "ui")
                 shutil.copy(ROOT / "target/release/kilogram", core)
+                # І так само нечитабельні: у пакеті власник — root, а людині лишається виконання
+                # (`AUDIT.md` D30).
+                for program in (core, core.parent / "ui/kilogram-ui"):
+                    program.chmod(0o111)
         else:
             env |= {"KG_DEV_DUMPABLE": "1", "KG_DEV_FAST": "1",
                     "KG_DEV_UI": str(BUNDLES / "debug/bundle/kilogram-ui")}
