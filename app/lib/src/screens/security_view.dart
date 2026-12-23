@@ -92,6 +92,11 @@ class _SecurityViewState extends State<SecurityView> {
               ),
           ],
         ),
+        Text(
+          l10n.lockIdleHint,
+          style: Theme.of(context).textTheme.bodySmall,
+          textAlign: TextAlign.center,
+        ),
         SwitchListTile(
           title: Text(l10n.lockOnBlur),
           subtitle: Text(l10n.lockOnBlurHint),

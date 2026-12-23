@@ -71,18 +71,17 @@ impl Server {
     /// Чекає на рядок, що починається зі `start`, і повертає його решту.
     pub fn expect(&mut self, start: &str) -> String {
         let begin = Instant::now();
-        let mut skipped = Vec::new();
+        let mut passed = Vec::new();
         loop {
             let left = LIMIT.saturating_sub(begin.elapsed());
             let early = self.early.pop_front();
             let Some(line) = early.or_else(|| self.lines.recv_timeout(left).ok()) else {
-                panic!("the server has not said {start:?}, only {skipped:?}");
+                panic!("the server has not said {start:?}, but {passed:?}");
             };
             if let Some(rest) = line.strip_prefix(start) {
                 return rest.to_owned();
             }
-            // Назва без подробиць: досить, щоб побачити, що сталось замість очікуваного.
-            skipped.push(line.chars().take(40).collect::<String>());
+            passed.push(line);
         }
     }
 

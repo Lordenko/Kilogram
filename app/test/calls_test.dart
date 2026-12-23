@@ -47,6 +47,9 @@ class _Core extends FakeCoreClient {
   void hangUp() => commands.add('hang up');
 
   @override
+  void filming() => commands.add('filming');
+
+  @override
   void setMicrophone({required bool on}) => commands.add('microphone $on');
 
   @override
@@ -297,6 +300,35 @@ void main() {
     // Камера, якої немає, вимикається, а не вмикається ще раз.
     await _press(tester, _l10n.callCameraOff);
     expect(core.take(), <String>['microphone true', 'camera false']);
+  });
+
+  testWidgets('a living window says so while our own camera is on', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester);
+    await _press(tester, _l10n.callVoice);
+    Future<List<String>> after(Call call) async {
+      await _emit(tester, core, CallChanged(call));
+      core.take();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      return core.take();
+    }
+
+    expect(await after(_call(CallStage.talking, camera: Gear.on)), <String>[
+      'filming',
+      'filming',
+    ]);
+    expect(
+      await after(_call(CallStage.talking, theirCamera: true)),
+      isEmpty,
+      reason: 'their camera is not ours',
+    );
+    expect(await after(_call(CallStage.talking, camera: Gear.broken)), isEmpty);
+    expect(
+      await after(_call(CallStage.ended, end: CallEnd.hungUp, camera: Gear.on)),
+      isEmpty,
+    );
   });
 
   testWidgets('chats stay at hand during a call', (WidgetTester tester) async {

@@ -471,6 +471,49 @@ def calls(app, desktop, server):
     print("дзвінок звідси: розмова й кінець")
 
 
+def filmed(app, desktop, server):
+    """Своя камера (намальована) проти бездіяльності; п'ять хвилин тут — п'ять секунд."""
+    def camera():
+        """Процес камери цього ядра."""
+        for stat in pathlib.Path("/proc").glob("[0-9]*/stat"):
+            try:
+                name, rest = stat.read_text().split("(", 1)[1].rsplit(")", 1)
+            except OSError:
+                continue
+            if name == "kilogram-camera" and int(rest.split()[1]) == app.core.pid:
+                return True
+        return False
+
+    app.next_window()
+    app.unlock()
+    app.focus("down")
+    app.keys("enter")
+    pause(1)
+    server.say("pick up")
+    # З поля назад: вкладення, історія, меню чату, дзвінок із камерою.
+    app.focus(*["tab"] * 4, mods="SHIFT")
+    app.keys("enter")
+    server.expect("peer Talking")
+    wait("камера", camera)
+    pause(1)
+    app.shot("v1-own-camera")
+    # Людина дивиться в інше вікно: це, якого не видно, мусить лишатись живим.
+    desktop.dispatch("focus({ workspace = 'name:other' })")
+    ui = app.window["pid"]
+    time.sleep(12)
+    said = server.said("peer ")
+    assert pathlib.Path(f"/proc/{ui}").exists() and camera() and not said, f"камера згасла: {said}"
+    print("своя камера: 12 с без дій, вікна не видно — розмова й камера живі")
+    os.kill(ui, signal.SIGSTOP)
+    app.next_window(10)
+    assert not camera(), "вікно зависло, а камера знімає"
+    app.shot("v2-hung")
+    print("зависле вікно: заблоковано, камера згасла")
+    app.focus("tab", mods="SHIFT")
+    app.keys("enter")
+    assert server.expect("peer ", 5) == "Ended(HungUp)", "слухавку не покладено"
+
+
 def picture(path, color, mark):
     """Справжній JPEG, повний міток: довга мітка доводить більше за коротку (`AUDIT.md` W8)."""
     subprocess.run(["magick", "-size", "640x400", f"gradient:{color}-black", "-set", "comment",
@@ -705,6 +748,9 @@ def main():
         assert app.core.wait(10) == 0, "ядро після закриття вікна вийшло з помилкою"
         print("закриття вікна: ядро вийшло" if not server else "SIGTERM: ядро вийшло")
         assert not pathlib.Path(f"/proc/{ui}").exists(), "UI пережив ядро"
+        if options.calls:
+            app = App(shots, desktop, release, KG_DEV_HASTE="1", KG_DEV_DRAWN_CAMERA="1", **more)
+            filmed(app, desktop, server)
         if not release and not server:
             # П'ять хвилин із налаштувань тут — п'ять секунд.
             app = App(shots, desktop, release, KG_DEV_HASTE="1")

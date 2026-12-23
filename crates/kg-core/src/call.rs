@@ -65,6 +65,8 @@ pub(crate) struct Talk {
     their_camera: bool,
     /// Що вже сказано рушієві: мікрофон і камера.
     told: Option<(bool, bool)>,
+    /// Своя камера вже дала кадр: доти її процес лише відкриває пристрій, і той може мовчати.
+    frames: bool,
     /// Профіль заблоковано.
     covered: bool,
     /// UI ще не бачив останньої зміни.
@@ -99,6 +101,7 @@ impl Talk {
             their_microphone: true,
             their_camera: false,
             told: None,
+            frames: false,
             covered: true,
             changed: false,
             pictured: false,
@@ -330,6 +333,12 @@ impl Talk {
         })
     }
 
+    /// Чи знімає зараз своя камера. Співрозмовникова не рахується: чужий не вирішує, коли
+    /// блокувати профіль.
+    pub(crate) const fn films(&self) -> bool {
+        self.frames && matches!(self.told, Some((_, true)))
+    }
+
     /// Дескриптори процесів дзвінка і чи чекає хтось із них на запис.
     pub(crate) fn sockets(&self) -> impl Iterator<Item = (BorrowedFd<'_>, bool)> {
         self.phone.iter().flat_map(Phone::sockets)
@@ -344,7 +353,12 @@ impl Talk {
             match heard {
                 Heard::Signal(data) => self.lines.push(Line::Signal(data)),
                 Heard::Link(link) => self.lines.push(Line::Link(link)),
-                Heard::EngineLost => self.lines.push(Line::EngineLost),
+                Heard::EngineLost => {
+                    self.lines.push(Line::EngineLost);
+                    // Не чекаючи на автомат: знімати вже нікому.
+                    self.camera = Wish::default();
+                    self.changed = true;
+                }
                 Heard::Remote { microphone, camera } => {
                     self.their_microphone = microphone;
                     self.their_camera = camera;
@@ -361,6 +375,7 @@ impl Talk {
                 Heard::Camera(works) => {
                     self.changed |= self.camera.broken == works;
                     self.camera.broken = !works;
+                    self.frames = works;
                 }
             }
         }
@@ -385,6 +400,7 @@ impl Talk {
         self.killed
             .extend(phone.into_iter().flat_map(Phone::hang_up));
         self.told = None;
+        self.frames = false;
     }
 
     /// Приводить процеси до того, що має бути зараз.
@@ -429,6 +445,7 @@ impl Talk {
         // Доки не домовились, кадрів показувати нікому.
         let asked = !matches!(stage, Stage::Incoming | Stage::Dialing | Stage::Ringing);
         let camera = asked && !self.covered && self.camera.on && !self.camera.broken;
+        self.frames &= camera;
         let before = self.told.replace((microphone, camera));
         if talks && before.is_none_or(|(on, _)| on != microphone) {
             // Не дійшло — рушій завис чи впав, і про це скаже `turn`.
@@ -519,6 +536,33 @@ mod tests {
         assert_eq!(tune(&talk), Tune::Talk { microphone: false });
         talk.ask(CallAsk::Microphone(true));
         assert_eq!(tune(&talk), Tune::Talk { microphone: true });
+    }
+
+    /// Профіль відкритим тримає лише своя камера, поки вона знімає.
+    #[test]
+    fn only_our_own_working_camera_counts() {
+        let mut talk = talk();
+        show(&mut talk, Stage::Talking);
+        talk.their_camera = true;
+        assert!(!talk.films());
+        for stops in [
+            Talk::cover as fn(&mut Talk),
+            |talk| talk.ask(CallAsk::Camera(false)),
+            |talk| show(talk, Stage::Ended(End::HungUp)),
+            |talk| {
+                talk.hush();
+            },
+        ] {
+            let mut talk = self::talk();
+            show(&mut talk, Stage::Talking);
+            talk.camera.on = true;
+            talk.told = Some((true, true));
+            assert!(!talk.films(), "no frame yet");
+            talk.frames = true;
+            assert!(talk.films());
+            stops(&mut talk);
+            assert!(!talk.films());
+        }
     }
 
     /// Між «зупини рушій» і «скінчено» жоден процес не з'являється знову (`AUDIT.md` U26).

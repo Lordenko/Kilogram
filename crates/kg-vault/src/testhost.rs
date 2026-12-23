@@ -135,7 +135,9 @@ impl TestHost {
             unreadable: None,
             hardware_destroyed: false,
             chip: Chip::default(),
-            seed,
+            // Лічильник хоста росте, тож сусідні числа дали б двом тестам ті самі ключі, і пошук у
+            // пам'яті знайшов би чужий відкритий (`AUDIT.md` W32).
+            seed: seed << 20,
         })
     }
 

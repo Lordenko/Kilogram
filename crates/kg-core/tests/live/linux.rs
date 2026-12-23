@@ -626,8 +626,14 @@ fn triggers(base: &Path) {
     let quiet = Instant::now();
     session.say("note still open");
     assert_eq!(session.expect("note"), "still open");
-    let screen = locked();
+    // Слова «знімаю» без камери, що знімає, нічого не варті.
+    while alive(session.pid) {
+        assert!(quiet.elapsed() < Duration::from_secs(6), "held by words");
+        let _ = writeln!(session.to, "filming");
+        std::thread::sleep(Duration::from_millis(300));
+    }
     let took = quiet.elapsed();
+    let screen = locked();
     assert!(
         took > Duration::from_millis(1900) && took < Duration::from_secs(6),
         "{took:?}"

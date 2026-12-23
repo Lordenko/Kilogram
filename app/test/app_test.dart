@@ -295,6 +295,7 @@ void main() {
         expect(find.text(l10n.securityTitle), findsOneWidget);
         expect(selected(5), isTrue);
 
+        expect(find.text(l10n.lockIdleHint), findsOneWidget);
         await _tap(tester, find.text(l10n.lockIdleMinutes(15)));
         expect(core.commands, <String>['set false false false 15']);
         expect(selected(5), isTrue, reason: 'nothing is saved yet');
