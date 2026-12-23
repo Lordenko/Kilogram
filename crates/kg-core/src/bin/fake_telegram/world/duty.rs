@@ -158,8 +158,8 @@ impl World {
                 }
                 self.settings_changed(chat)?;
             }
-            // Співрозмовник захистив чат чи зняв свій захист.
-            "guard" => {
+            // Співрозмовник захистив чат чи зняв свій захист. `guard` — це вже хмарний пароль.
+            "shield" => {
                 self.guard(chat, word == "on", false, None)?;
                 self.push_last(chat, true);
             }

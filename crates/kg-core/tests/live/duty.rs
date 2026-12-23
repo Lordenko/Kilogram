@@ -142,12 +142,12 @@ fn guards(server: &mut Server, session: &mut Stub) {
     session.say(&format!("card {PERSON}"));
     let card = guard(session, "Off false");
     assert!(card.ends_with(&format!(" Про {PERSON}")), "{card}");
-    server.say(&format!("guard {PERSON} on"));
+    server.say(&format!("shield {PERSON} on"));
     guard(session, "Theirs true");
     // Чужого захисту самі не знімемо: сервер передасть прохання.
     session.say(&format!("protect {PERSON} off"));
     server.expect(&format!("guarded {PERSON} false None"));
-    server.say(&format!("guard {PERSON} off"));
+    server.say(&format!("shield {PERSON} off"));
     guard(session, "Off ");
 
     server.say("premium");
