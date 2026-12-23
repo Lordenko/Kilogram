@@ -94,7 +94,7 @@ void main() {
       ),
     );
     await _emit(tester, core, const NotifyChanged(NotifyMode.plain));
-    await _tap(tester, find.byTooltip(_l10n.securityTitle));
+    await openPage(tester, _l10n, _l10n.securityTitle);
     expect(find.text(_l10n.notifyTitle), findsOneWidget);
     await _emit(tester, core, const NoteOpened(5));
     expect(find.text(_l10n.notifyTitle), findsNothing);
