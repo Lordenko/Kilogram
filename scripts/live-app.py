@@ -55,9 +55,9 @@ ONCE = "71940385526174"
 CLUB = -1_000_000_000_050
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
     "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "menu": 135, "esc": 9, "d": 40}
-# Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопка QR-коду, блокування,
-# безпека й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
-LOCK, SECURITY, NOTE_FIELD = 2, 3, 4
+# Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопки QR-коду, проксі,
+# блокування, безпеки й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
+LOCK, SECURITY, NOTE_FIELD = 3, 4, 5
 # За цією позначкою менеджери буфера не пишуть скопійоване в історію.
 SECRET_HINT = "x-kde-passwordManagerHint"
 # Скільки поспіль байтів мітки вважати витоком.
@@ -825,6 +825,13 @@ def notes(app, desktop, server, notices, report):
 
     def here():
         return json.loads(desktop.hypr("-j", "activeworkspace"))["name"]
+
+    def returned(how):
+        """Нове вікно — на столі попереднього, а людина — там, де була."""
+        assert place() == home, f"{how}: вікно на столі {place()}, а було на {home}"
+        assert here() == "other", f"{how}: вікно забрало людину з її столу"
+        opened, moved = (next(at for at, what in seen if what == name) for name in ("openwindow", "movewindow"))
+        print(f"{how}: вікно на своєму столі за {(moved - opened) * 1000:.0f} мс, фокус не зачеплено")
     home = place()
     server.say(f"say 5 {NOTE}")
     time.sleep(2)
@@ -836,18 +843,14 @@ def notes(app, desktop, server, notices, report):
     desktop.dispatch(f"focus({{ workspace = '{home}' }})")
     notices.gone("сповіщення прибрано, щойно людина повернулась")
     desktop.dispatch("focus({ workspace = 'name:other' })")
-    # Ядро дивиться, де вікно, коли те втрачає фокус; і не шле сповіщень частіше, ніж раз на 3 с.
+    # Сповіщень ядро не шле частіше, ніж раз на 3 с.
     time.sleep(3.5)
     server.say(f"say 5 {NOTE}")
     notices.shown("друге сповіщення")
     seen.clear()
-    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    system_lock(app, desktop)
+    returned("hyprlock")
     notices.gone("сповіщення прибрано при блокуванні")
-    app.next_window()
-    assert place() == home, f"вікно на столі {place()}, а було на {home}"
-    assert here() == "other", "вікно забрало людину з її столу"
-    (opened, _), (moved, _) = [next(e for e in seen if e[1] == name) for name in ("openwindow", "movewindow")]
-    print(f"вікно після блокування: на своєму столі за {(moved - opened) * 1000:.0f} мс, фокус не зачеплено")
     time.sleep(3.5)
     server.say(f"say 5 {NOTE}")
     notices.shown("сповіщення заблокованого ядра")
@@ -862,6 +865,14 @@ def notes(app, desktop, server, notices, report):
     report("історія dunst", [m for m in (NOTE, PASSWORD) if m in said + notices.ctl("history")])
     app.unlock()
     app.shot("n4-unlocked")
+    # Паніка замінює й саме ядро: стіл мусить пережити і це.
+    desktop.dispatch("focus({ workspace = 'name:other' })")
+    time.sleep(1)
+    seen.clear()
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    returned("--panic")
+    app.unlock()
 
 
 def picture(path, color, mark):
@@ -982,9 +993,10 @@ def triggers(app, desktop):
     # Екран довгий, і збірка розробника малює його довше за решту.
     pause(3)
     app.shot("7-security")
-    # Після чотирьох дій із паролями й п'яти варіантів часу — «блокувати, коли ви виходите з вікна».
+    # Після чотирьох дій із паролями, сповіщень, проксі й п'яти варіантів часу — «блокувати, коли ви
+    # виходите з вікна».
     # По одному: кожен крок ще й гортає екран, і клавіша посеред гортання губиться.
-    for _ in range(10):
+    for _ in range(12):
         app.focus("tab")
     app.keys("space")
     app.shot("7-on-blur")

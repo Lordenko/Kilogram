@@ -80,6 +80,20 @@ impl Workspace {
         let prefix = if special { "" } else { "name:" };
         Some(Self(format!("{prefix}{name}")))
     }
+
+    /// Рядок, яким стіл переживає заміну образу процесу.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
+    /// Стіл із [`Workspace::name`]. Рядок міг підсунути й хтось інший, тож правила ті самі.
+    #[must_use]
+    pub fn known(name: &str) -> Option<Self> {
+        let id = name.parse().unwrap_or(0);
+        let plain = name.strip_prefix("name:").unwrap_or(name);
+        Self::new(id, plain).filter(|Self(same)| same == name)
+    }
 }
 
 /// Сокет запитів одного Hyprland.
@@ -323,6 +337,29 @@ mod tests {
         assert_eq!(found(79), None);
         assert_eq!(found(80), None);
         assert_eq!(find_workspace(b"[]", 1), Some(None));
+    }
+
+    #[test]
+    fn a_workspace_survives_a_new_image_of_the_process() {
+        for pid in [41, 77, 78] {
+            let place = find_workspace(CLIENTS.as_bytes(), pid).unwrap().unwrap();
+            assert_eq!(Workspace::known(place.name()), Some(place));
+        }
+        let foreign = [
+            "",
+            "0",
+            "-5",
+            "+3",
+            "3 ",
+            "mail",
+            "name:",
+            "name:special:x",
+            "name:a'b",
+            "special:a;b",
+        ];
+        for name in foreign {
+            assert_eq!(Workspace::known(name), None, "{name}");
+        }
     }
 
     #[test]
