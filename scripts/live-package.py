@@ -3,8 +3,8 @@
 
     python3 scripts/live-package.py target/package/kilogram-0.1.0-1-x86_64.pkg.tar.zst
 
-Усе діється у власному просторі імен: корінь — overlay, де нижній шар — справжня система, а верхній —
-у пам'яті. Система нічого не помічає, і прав адміністратора не треба. Вікна тут немає: ядро мусить
+Усе діється у власному просторі імен: `/usr`, `/etc` і база pacman — overlay, де нижній шар —
+справжня система, а верхній — у пам'яті. Система нічого не помічає, і прав адміністратора не треба. Вікна тут немає: ядро мусить
 дійти до запуску UI, а UI — до GTK (сценарії у вікні — `live-app.py --release`).
 """
 
@@ -28,18 +28,35 @@ def outside(package):
     return subprocess.run(command, env=environment, check=False).returncode
 
 
+def layer(root, path, *ours):
+    """Шар у пам'яті поверх каталогу системи. Писати вийде лише в ньому самому й у каталогах `ours`:
+    решта належить справжньому root, а його в цьому просторі немає."""
+    upper, work = (root.parent / name / path.replace("/", "-") for name in ("upper", "work"))
+    for place in (upper, work, root / path, *(upper / name for name in ours)):
+        place.mkdir(parents=True, exist_ok=True)
+    options = f"lowerdir=/{path},upperdir={upper},workdir={work},userxattr"
+    subprocess.run(["mount", "-t", "overlay", "overlay", "-o", options, root / path], check=True)
+
+
 def enter():
-    """Підмінює корінь: далі все, що пишеться, лишається в пам'яті."""
+    """Збирає корінь: далі все, що пишеться, лишається в пам'яті. Увесь `/` одним шаром не накрити:
+    каталогів, під якими ще щось змонтовано, ядро чужому простору не дає."""
     work = pathlib.Path("/tmp")
     subprocess.run(["mount", "-t", "tmpfs", "tmpfs", work], check=True)
-    for name in ("upper", "work", "root"):
-        (work / name).mkdir()
     root = work / "root"
-    options = f"lowerdir=/,upperdir={work}/upper,workdir={work}/work,userxattr"
-    subprocess.run(["mount", "-t", "overlay", "overlay", "-o", options, root], check=True)
+    root.mkdir()
+    # Окремо змонтований: інакше pacman не знайде, скільки місця на `/`.
+    subprocess.run(["mount", "-t", "tmpfs", "tmpfs", root], check=True)
+    for name in ("proc", "dev", "tmp", "run", "var/cache/pacman/pkg", "var/log"):
+        (root / name).mkdir(parents=True)
+    for name in ("bin", "sbin", "lib", "lib64"):
+        (root / name).symlink_to(os.readlink(f"/{name}"))
+    layer(root, "usr", "bin", "lib", *(f"share/{name}" for name in (
+        "applications", "doc", "licenses", "icons/hicolor/scalable/apps")))
+    layer(root, "etc")
+    layer(root, "var/lib/pacman", "local")
     subprocess.run(["mount", "-t", "proc", "proc", root / "proc"], check=True)
     subprocess.run(["mount", "--rbind", "/dev", root / "dev"], check=True)
-    subprocess.run(["mount", "-t", "tmpfs", "tmpfs", root / "tmp"], check=True)
     return root
 
 

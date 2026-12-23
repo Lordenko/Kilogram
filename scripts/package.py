@@ -7,6 +7,11 @@
 
 api_id і api_hash — із середовища або з .secrets/telegram.env, тож випуск робить власник; скрипт їх
 не друкує. Пакет і підпис — у target/package/.
+
+Збірка йде у власному просторі імен, де дерево лежить у /mnt/kilogram, а джерела крейтів — у
+/mnt/cargo: makepkg, OpenSSL і Dart записують у пакет, де їх збирали, а домівка того, хто це робив,
+людям ні до чого. З тієї ж причини
+makepkg бачить лише ті встановлені пакети, що потрібні збірці.
 """
 
 import argparse
@@ -15,6 +20,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
@@ -23,6 +29,27 @@ OUT = ROOT / "target/package"
 ARCH = ROOT / "packaging/arch"
 # Відкритий ключ, яким люди перевіряють підпис. Кладе його власник разом із першим випуском.
 PUBLIC_KEY = ARCH / "kilogram.asc"
+PACKAGER = "Kilogram <https://github.com/Lordenko/Kilogram>"
+# Кеші розробника пам'ятають, де лежить дерево: у збірки вони свої.
+CACHES = ("app/build", "app/.dart_tool", "app/linux/flutter/ephemeral")
+# Монтувати може лише root простору імен, а makepkg від root не працює: звідси другий простір.
+INSIDE = """
+set -e
+mount -t tmpfs tmpfs /mnt
+mkdir /mnt/kilogram /mnt/cargo
+mount --bind "$1" /mnt/kilogram
+mount --bind "$4" /mnt/cargo
+for cache in %s; do mount --bind "$1/target/package/caches/$cache" "/mnt/kilogram/$cache"; done
+cd /mnt/kilogram/packaging/arch
+user=$2 group=$3
+shift 4
+exec unshare --user --map-user="$user" --map-group="$group" makepkg "$@"
+""" % " ".join(CACHES)
+# makepkg пише в пакет усе, що показав `pacman -Qi`.
+PACMAN = """#!/bin/sh
+[ "$*" = -Qi ] && exec /usr/bin/pacman -Qi %s
+exec /usr/bin/pacman "$@"
+"""
 PROGRAMS = {"kilogram", "ui/kilogram-ui", "call/kilogram-call"}
 LICENSES = {"LICENSE", "fonts/OpenSans.OFL.txt", "fonts/NotoColorEmoji.OFL.txt", "tdesktop/README.md",
             "tdesktop/LEGAL", "tgcalls/LICENSE", "rust/OVERVIEW.txt"}
@@ -61,6 +88,12 @@ def ready_for_release():
         sys.exit("\n".join(wrong))
 
 
+def needs():
+    """Пакети, з якими збирають і без яких не запустити."""
+    recipe = said("makepkg", "--printsrcinfo", cwd=ARCH)
+    return set(re.findall(r"^\t(?:make)?depends = ([\w.+-]+)", recipe, re.M))
+
+
 def api():
     spec = importlib.util.spec_from_file_location("login", ROOT / "scripts/live-login.py")
     login = importlib.util.module_from_spec(spec)
@@ -77,13 +110,26 @@ def build(options):
         environment |= api()
     if options.engine:
         environment["KILOGRAM_ENGINE"] = str(options.engine.resolve())
-    OUT.mkdir(parents=True, exist_ok=True)
-    environment |= {"BUILDDIR": str(OUT), "PKGDEST": str(OUT), "LANG": "C.UTF-8"}
-    signing = ["--sign", "--key", options.sign] if options.sign else ["--nosign"]
-    subprocess.run(["makepkg", "--force", *signing], cwd=ARCH, env=environment, check=True)
+    if options.sign:
+        shutil.rmtree(OUT / "caches", ignore_errors=True)
+    for cache in CACHES:
+        (OUT / "caches" / cache).mkdir(parents=True, exist_ok=True)
+        (ROOT / cache).mkdir(parents=True, exist_ok=True)
+    pacman = OUT / "pacman"
+    pacman.write_text(PACMAN % " ".join(sorted(needs())))
+    pacman.chmod(0o755)
+    out = "/mnt/kilogram/target/package"
+    cargo = os.environ.get("CARGO_HOME", pathlib.Path.home() / ".cargo")
+    environment |= {"BUILDDIR": out, "PKGDEST": out, "PACMAN": f"{out}/pacman", "PACKAGER": PACKAGER,
+                    "CARGO_HOME": "/mnt/cargo", "LANG": "C.UTF-8"}
+    subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "sh", "-c", INSIDE, "package", ROOT,
+                    str(os.getuid()), str(os.getgid()), cargo, "--force", "--nosign",
+                    *(["--cleanbuild"] if options.sign else [])], env=environment, check=True)
     package = OUT / f"kilogram-{version()}-1-x86_64.pkg.tar.zst"
-    check(package, release=bool(options.sign))
-    return package
+    check(package, release=bool(options.sign), borrowed=bool(options.engine))
+    # Підпис — лише на тому, що звірено.
+    if options.sign:
+        subprocess.run(["gpg", "--yes", "--local-user", options.sign, "--detach-sign", package], check=True)
 
 
 def files(package):
@@ -95,7 +141,8 @@ def files(package):
     return found
 
 
-def check(package, release=False):
+def check(package, release=False, borrowed=False):
+    """`borrowed` — рушій дзвінків готовий, із дерева розробника: його шляхи в ньому лишаться."""
     found = files(package)
     wrong = [f"{path}: власник {owner}" for path, (_, owner, _) in found.items() if owner != "0:0"]
     wrong += [f"{path}: права {mode}" for path, (mode, _, _) in found.items()
@@ -107,12 +154,16 @@ def check(package, release=False):
     needed = LICENSES | ({"tg_owt/LICENSE"} if release else set())
     wrong += [f"немає ліцензії {name}" for name in sorted(needed)
               if f"usr/share/licenses/kilogram/{name}" not in found]
+    told = subprocess.run(["bsdtar", "-xOf", package, ".BUILDINFO"], check=True, capture_output=True, text=True)
+    if len(re.findall(r"^installed = ", told.stdout, re.M)) > len(needs()):
+        wrong.append(".BUILDINFO: список усіх пакетів того, хто збирав")
     home = str(pathlib.Path.home()).encode()
     for path, (mode, _, _) in found.items():
         if mode[0] != "-":
             continue
         body = subprocess.run(["bsdtar", "-xOf", package, path], check=True, capture_output=True).stdout
-        wrong += [f"{path}: {mark.decode()}" for mark in (home, *DEVELOPER) if mark in body]
+        marks = DEVELOPER if borrowed and "/call/" in path else (home, *DEVELOPER)
+        wrong += [f"{path}: {mark.decode()}" for mark in marks if mark in body]
     if wrong:
         sys.exit("пакет не годиться:\n  " + "\n  ".join(wrong))
     size = package.stat().st_size // 1_000_000

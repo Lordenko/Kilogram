@@ -26,11 +26,9 @@ _id=io.github.lordenko.kilogram
 
 build() {
   cd "$_root"
-  # Каталоги того, хто збирає, у пакеті ні до чого.
-  local home="$HOME" root="$_root"
-  export RUSTFLAGS="--remap-path-prefix=$home=/build --remap-path-prefix=$root=/build/kilogram"
-  export CFLAGS+=" -ffile-prefix-map=$home=/build -ffile-prefix-map=$root=/build/kilogram"
-  export CXXFLAGS+=" -ffile-prefix-map=$home=/build -ffile-prefix-map=$root=/build/kilogram"
+  # Каталогів того, хто збирає, тут не ховаємо: дерево й джерела крейтів scripts/package.py кладе в
+  # /mnt. Прапорцями не вийде: OpenSSL записує в програму й самі прапорці.
+  unset RUSTFLAGS
   export CARGO_INCREMENTAL=0
   # Один каталог на ядро й міст: залежності в них спільні.
   CARGO_TARGET_DIR="$srcdir/cargo" cargo build --release --locked --package kg-core --bin kilogram

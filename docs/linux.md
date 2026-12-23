@@ -9,7 +9,8 @@ Supported: Arch Linux, Wayland, kernel 6.12 or newer. Everything here was tried 
 1. Download three files from the [release page](https://github.com/Lordenko/Kilogram/releases): the package `kilogram-…-x86_64.pkg.tar.zst`, its signature `….sig`, and the public key `kilogram.asc`.
 2. Check the key: `gpg --show-keys --with-fingerprint kilogram.asc`. The fingerprint must match the one in `packaging/arch/kilogram.asc` of the repository.
 3. Trust it once: `sudo pacman-key --add kilogram.asc`, then `sudo pacman-key --lsign-key <fingerprint>`.
-4. Install: `sudo pacman -U kilogram-…-x86_64.pkg.tar.zst`. Keep the signature next to the package: pacman checks it and refuses a damaged or replaced file.
+4. Check the package: `pacman-key --verify kilogram-…-x86_64.pkg.tar.zst.sig`. It must say “Good signature” and name the same key. Do not skip this: for a file from your disk pacman checks a signature that lies next to it, but by default says nothing when there is none.
+5. Install: `sudo pacman -U kilogram-…-x86_64.pkg.tar.zst`.
 
 Update the same way. If Kilogram is running, close it and start it again after the update.
 
@@ -51,10 +52,10 @@ Kilogram also locks before sleep and after a time without your actions. That tim
 hl.bind("SUPER + SHIFT + End", hl.dsp.exec_cmd("kilogram --panic"))
 ```
 
-If you turned on “Panic erases everything” on the “Security” screen, the same command erases the vault without asking.
+If you turned on “Panic erases everything” on the “Security” screen, the same command erases the vault without asking. This works while Kilogram is unlocked, or locked but still waiting for calls and messages. Before the first unlock after a start, and after a full lock, Kilogram does not know this setting yet, so the command only locks.
 
 ## Remove
 
 `sudo pacman -R kilogram` removes the program, not your data: that is the encrypted folder `~/.local/share/kilogram`.
 
-To remove the data too, do it from Kilogram **before** you remove the package: turn on “Panic erases everything” and run `kilogram --panic`. This frees the place in the chip as well. If you simply delete the folder, that place stays taken; the screen for a new vault will offer to free it when the chip has no room.
+To remove the data too, do it from Kilogram **before** you remove the package: unlock it, turn on “Panic erases everything” and run `kilogram --panic`. This frees the place in the chip as well. If you simply delete the folder, that place stays taken; the screen for a new vault will offer to free it when the chip has no room.
