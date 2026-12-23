@@ -131,6 +131,9 @@ pub struct World {
     devices: Vec<(i64, bool)>,
     /// Чи є хмарний пароль.
     guarded: bool,
+    /// Хто бачить «востаннє в мережі», і чи сховано час прочитання.
+    seen_by: Vec<enums::PrivacyRule>,
+    hides_read: bool,
     /// До якого часу мовчать сповіщення: чат чи `people`, `groups`, `channels`.
     hushed: HashMap<String, i32>,
 }
@@ -141,6 +144,27 @@ pub fn now() -> i32 {
 }
 
 /// Об'єкт, у якому немає нічого, крім обов'язкового.
+/// Правило, яке надіслав застосунок, — таким, як його віддає сервер. Інших тут не буває.
+fn kept_rule(rule: enums::InputPrivacyRule) -> Option<enums::PrivacyRule> {
+    use enums::{InputPrivacyRule as In, PrivacyRule as Out};
+    Some(match rule {
+        In::InputPrivacyValueAllowAll => Out::PrivacyValueAllowAll,
+        In::InputPrivacyValueAllowContacts => Out::PrivacyValueAllowContacts,
+        In::InputPrivacyValueDisallowAll => Out::PrivacyValueDisallowAll,
+        In::InputPrivacyValueDisallowUsers(own) => {
+            let known = own.users.into_iter().map(|user| match user {
+                enums::InputUser::User(user) if user.access_hash == hash(user.user_id) => {
+                    Some(user.user_id)
+                }
+                _ => None,
+            });
+            let users = known.collect::<Option<_>>()?;
+            types::PrivacyValueDisallowUsers { users }.into()
+        }
+        _ => return None,
+    })
+}
+
 fn blank<T: Deserializable>(parts: &[&[u8]]) -> Option<T> {
     T::from_bytes(&parts.concat()).ok()
 }
@@ -244,6 +268,8 @@ impl World {
             too_long: false,
             devices: vec![(11, false)],
             guarded: false,
+            seen_by: vec![enums::PrivacyRule::PrivacyValueAllowAll],
+            hides_read: false,
             hushed: HashMap::new(),
         }
     }
@@ -541,6 +567,12 @@ impl World {
                 self.push_updates(vec![update.into()]);
             }
             "guard" => self.guarded = first != "off",
+            // Виняток, заданий в іншому застосунку.
+            "hide-from" => {
+                let users = vec![chat];
+                self.seen_by
+                    .insert(0, types::PrivacyValueDisallowUsers { users }.into());
+            }
             // Сеанс завершили з іншого пристрою.
             "revoke" => self.trusted.clear(),
             _ => return None,
@@ -775,6 +807,30 @@ impl World {
         Ok(done.to_bytes())
     }
 
+    fn privacy(&self) -> enums::account::PrivacyRules {
+        types::account::PrivacyRules {
+            rules: self.seen_by.clone(),
+            chats: Vec::new(),
+            users: self.users(),
+        }
+        .into()
+    }
+
+    /// Крім прочитання, людина змінила ще дещо — в іншому застосунку.
+    fn settings(&self) -> enums::GlobalPrivacySettings {
+        types::GlobalPrivacySettings {
+            archive_and_mute_new_noncontact_peers: true,
+            keep_archived_unmuted: false,
+            keep_archived_folders: true,
+            hide_read_marks: self.hides_read,
+            new_noncontact_peers_require_premium: false,
+            display_gifts_button: false,
+            noncontact_peers_paid_stars: Some(5),
+            disallowed_gifts: None,
+        }
+        .into()
+    }
+
     /// Цей пристрій і решта.
     fn sessions_of_the_account(&self) -> enums::account::Authorizations {
         let session = |hash, current, unconfirmed| {
@@ -973,6 +1029,37 @@ impl World {
             }
             Some(enums::account::Password::Password(state).to_bytes())
         });
+        on!("privacy", functions::account::GetPrivacy, |world, _| {
+            Some(world.privacy().to_bytes())
+        });
+        on!(
+            "set-privacy",
+            functions::account::SetPrivacy,
+            |world, request| {
+                world.seen_by = request
+                    .rules
+                    .into_iter()
+                    .map(kept_rule)
+                    .collect::<Option<_>>()?;
+                Some(world.privacy().to_bytes())
+            }
+        );
+        on!(
+            "settings",
+            functions::account::GetGlobalPrivacySettings,
+            |world, _| Some(world.settings().to_bytes())
+        );
+        on!(
+            "set-settings",
+            functions::account::SetGlobalPrivacySettings,
+            |world, request| {
+                let enums::GlobalPrivacySettings::Settings(asked) = request.settings;
+                world.hides_read = asked.hide_read_marks;
+                // Решту застосунок мусить повернути такою, як була.
+                let enums::GlobalPrivacySettings::Settings(own) = world.settings();
+                (asked == own).then(|| world.settings().to_bytes())
+            }
+        );
         on!("who", functions::users::GetUsers, |world, request| {
             let found = match request.id.first()? {
                 enums::InputUser::User(asked) => {

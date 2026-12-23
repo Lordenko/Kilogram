@@ -39,6 +39,8 @@ pub(super) struct Known {
     /// сервер від імені людини.
     listing: bool,
     acting: bool,
+    /// Те саме про приватність.
+    pub(super) settling: bool,
     /// Чи немає хмарного пароля; `None` — сервер ще не сказав.
     missing: Option<bool>,
 }

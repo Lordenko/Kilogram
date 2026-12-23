@@ -9,6 +9,29 @@ enum NotifyMode {
   names,
 }
 
+/// Хто бачить, коли людина востаннє була в мережі.
+enum LastSeen { everybody, contacts, nobody }
+
+/// Приватність акаунта: так, як її знає сервер Telegram.
+final class AccountPrivacy {
+  const AccountPrivacy({
+    required this.lastSeen,
+    this.hasExceptions = false,
+    this.hidesRead = false,
+  });
+
+  final LastSeen lastSeen;
+
+  /// Чи є винятки, задані в іншому застосунку.
+  final bool hasExceptions;
+
+  /// Чи сховано час прочитання.
+  final bool hidesRead;
+}
+
+/// Чому приватності не показано чи не змінено.
+enum PrivacyFailure { offline, tooMany, other }
+
 /// Чому проксі не записано.
 enum ProxyFailure {
   /// Це не посилання на MTProxy.

@@ -1,5 +1,5 @@
-//! Те, що стосується системи, а не чатів: дорога до серверів, сповіщення й чип, до якого
-//! прив'язують сховище (`ARCHITECTURE.md` §1.14).
+//! Те, що стосується системи, а не чатів: дорога до серверів, сповіщення, чип, до якого прив'язують
+//! сховище, і офіційна приватність акаунта (`ARCHITECTURE.md` §1.14).
 
 use crate::wire::{Reader, WireError, by_code, code, put_text};
 
@@ -16,6 +16,7 @@ const PROXY: u16 = 0x17a;
 const NOTIFY: u16 = 0x17b;
 const OPEN: u16 = 0x17c;
 const CHIP: u16 = 0x17d;
+const PRIVACY: u16 = 0x17e;
 
 /// Що показувати про нове повідомлення поза вікном.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,9 +43,59 @@ pub enum SystemAsk<'a> {
     Notify(Notify),
     /// Звільнити в чипі місця, зайняті сховищами Kilogram. Лише екран створення.
     FreeChip,
+    /// Сказати про приватність акаунта на екрані. Відповідь на це й на решту — завжди
+    /// [`SystemNews::Privacy`].
+    Privacy,
+    /// Хто бачить, коли людина востаннє була в мережі.
+    LastSeen(LastSeen),
+    /// Чи ховати час прочитання від тих, хто не бачить «востаннє в мережі».
+    HideRead(bool),
 }
 
-const PLAINS: [SystemAsk<'static>; 7] = [
+/// Хто бачить, коли людина востаннє була в мережі.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastSeen {
+    /// Усі.
+    Everybody,
+    /// Лише контакти.
+    Contacts,
+    /// Ніхто.
+    Nobody,
+}
+
+const LAST_SEEN: [LastSeen; 3] = [LastSeen::Everybody, LastSeen::Contacts, LastSeen::Nobody];
+
+/// Приватність акаунта: так, як її знає сервер.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Privacy {
+    /// Загальне правило.
+    pub last_seen: LastSeen,
+    /// Чи є винятки з нього, задані в іншому застосунку.
+    pub exceptions: bool,
+    /// Чи сховано час прочитання.
+    pub hides_read: bool,
+}
+
+/// Чому приватності не показано чи не змінено.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivacyRefusal {
+    /// Немає зв'язку.
+    Offline,
+    /// Сервер просить зачекати.
+    TooMany,
+    /// Інше.
+    Failed,
+}
+
+/// `None` — усе гаразд.
+const PRIVACY_REFUSALS: [Option<PrivacyRefusal>; 4] = [
+    None,
+    Some(PrivacyRefusal::Offline),
+    Some(PrivacyRefusal::TooMany),
+    Some(PrivacyRefusal::Failed),
+];
+
+const PLAINS: [SystemAsk<'static>; 13] = [
     SystemAsk::UseProxy(false),
     SystemAsk::UseProxy(true),
     SystemAsk::ForgetProxy,
@@ -52,6 +103,12 @@ const PLAINS: [SystemAsk<'static>; 7] = [
     SystemAsk::Notify(Notify::Plain),
     SystemAsk::Notify(Notify::Names),
     SystemAsk::FreeChip,
+    SystemAsk::Privacy,
+    SystemAsk::LastSeen(LastSeen::Everybody),
+    SystemAsk::LastSeen(LastSeen::Contacts),
+    SystemAsk::LastSeen(LastSeen::Nobody),
+    SystemAsk::HideRead(false),
+    SystemAsk::HideRead(true),
 ];
 
 const NOTIFIES: [Notify; 3] = [Notify::Off, Notify::Plain, Notify::Names];
@@ -101,13 +158,20 @@ pub enum SystemNews {
         /// Скільки місць у ньому вже займають сховища Kilogram.
         places: u32,
     },
+    /// Приватність акаунта на екрані.
+    Privacy {
+        /// Що каже сервер; `None` — ще не відомо.
+        now: Option<Privacy>,
+        /// `None` — виконано.
+        refused: Option<PrivacyRefusal>,
+    },
 }
 
 impl<'a> SystemAsk<'a> {
     pub(crate) const fn kind(self) -> u16 {
         match self {
             Self::SetProxy(_) => SET_PROXY,
-            Self::UseProxy(_) | Self::ForgetProxy | Self::Notify(_) | Self::FreeChip => PLAIN,
+            _ => PLAIN,
         }
     }
 
@@ -130,9 +194,7 @@ impl<'a> SystemAsk<'a> {
     pub(crate) fn write(self, head: &mut Vec<u8>) -> Result<&'a str, WireError> {
         match self {
             Self::SetProxy(link) => return Ok(link),
-            Self::UseProxy(_) | Self::ForgetProxy | Self::Notify(_) | Self::FreeChip => {
-                head.push(code(&PLAINS, &self)?);
-            }
+            _ => head.push(code(&PLAINS, &self)?),
         }
         Ok("")
     }
@@ -145,6 +207,7 @@ impl SystemNews {
             Self::Notify(_) => NOTIFY,
             Self::Open(_) => OPEN,
             Self::Chip { .. } => CHIP,
+            Self::Privacy { .. } => PRIVACY,
         }
     }
 
@@ -153,6 +216,7 @@ impl SystemNews {
             PROXY => Some(2 + 2 + 1 + 2 + HOST_MAX),
             NOTIFY => Some(1),
             OPEN | CHIP => Some(8),
+            PRIVACY => Some(5),
             _ => None,
         }
     }
@@ -178,6 +242,19 @@ impl SystemNews {
                 min_chars: r.u32()?,
                 places: r.u32()?,
             }),
+            PRIVACY => {
+                let refused = by_code(&PRIVACY_REFUSALS, r.u8()?)?;
+                let now = if r.bool()? {
+                    Some(Privacy {
+                        last_seen: by_code(&LAST_SEEN, r.u8()?)?,
+                        exceptions: r.bool()?,
+                        hides_read: r.bool()?,
+                    })
+                } else {
+                    None
+                };
+                Ok(Self::Privacy { now, refused })
+            }
             _ => Err(WireError::Kind),
         }
     }
@@ -198,6 +275,15 @@ impl SystemNews {
             Self::Chip { min_chars, places } => {
                 body.extend(min_chars.to_le_bytes());
                 body.extend(places.to_le_bytes());
+            }
+            Self::Privacy { now, refused } => {
+                body.push(code(&PRIVACY_REFUSALS, refused)?);
+                body.push(now.is_some().into());
+                if let Some(now) = now {
+                    body.push(code(&LAST_SEEN, &now.last_seen)?);
+                    body.push(now.exceptions.into());
+                    body.push(now.hides_read.into());
+                }
             }
         }
         Ok(())
@@ -221,6 +307,17 @@ pub(crate) mod samples {
             min_chars: 8,
             places: 2,
         });
+        for refused in PRIVACY_REFUSALS {
+            all.push(SystemNews::Privacy { now: None, refused });
+            all.extend(LAST_SEEN.map(|last_seen| {
+                let now = Some(Privacy {
+                    last_seen,
+                    exceptions: refused.is_some(),
+                    hides_read: refused.is_none(),
+                });
+                SystemNews::Privacy { now, refused }
+            }));
+        }
         for refused in PROXY_REFUSALS {
             for on in [false, true] {
                 let host = "h".repeat(HOST_MAX);

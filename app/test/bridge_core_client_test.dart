@@ -609,6 +609,28 @@ void main() {
       expect(changed.mode.name, mode.name);
     }
     expect((event(const FromCore(open: -7)) as NoteOpened).chat, -7);
+    for (final rust.LastSeenBy by in rust.LastSeenBy.values) {
+      final PrivacyChanged changed = event(
+        FromCore(
+          privacy: PrivacyNews(
+            now: PrivacyInfo(lastSeen: by, exceptions: true, hidesRead: false),
+          ),
+        ),
+      ) as PrivacyChanged;
+      expect(changed.failure, isNull);
+      expect(changed.now?.lastSeen.name, by.name);
+      expect(changed.now?.hasExceptions, isTrue);
+      expect(changed.now?.hidesRead, isFalse);
+    }
+    for (final PrivacyRefusedWhy why in PrivacyRefusedWhy.values) {
+      final PrivacyChanged refused =
+          event(FromCore(privacy: PrivacyNews(refused: why))) as PrivacyChanged;
+      expect(refused.now, isNull);
+      expect(
+        refused.failure?.name,
+        why == PrivacyRefusedWhy.failed ? 'other' : why.name,
+      );
+    }
   });
 
   test('deeds with passwords keep their outcome', () {

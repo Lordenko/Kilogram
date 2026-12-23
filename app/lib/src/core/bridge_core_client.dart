@@ -296,6 +296,21 @@ class BridgeCoreClient implements CoreClient {
   );
 
   @override
+  void showPrivacy() => rust.showPrivacy();
+
+  @override
+  void setLastSeen(LastSeen seen) => rust.setLastSeen(
+    by: switch (seen) {
+      LastSeen.everybody => rust.LastSeenBy.everybody,
+      LastSeen.contacts => rust.LastSeenBy.contacts,
+      LastSeen.nobody => rust.LastSeenBy.nobody,
+    },
+  );
+
+  @override
+  void hideRead({required bool hide}) => rust.hideRead(hide_: hide);
+
+  @override
   void setTheme(ThemeChoice theme) => rust.setTheme(
     theme: switch (theme) {
       ThemeChoice.system => rust.ThemeChoice.system,
@@ -967,6 +982,28 @@ CoreEvent? _systemEvent(rust.FromCore message) {
   }
   if (message.open case final int chat) {
     return NoteOpened(chat);
+  }
+  if (message.privacy case final rust.PrivacyNews news) {
+    final rust.PrivacyInfo? now = news.now;
+    return PrivacyChanged(
+      now == null
+          ? null
+          : AccountPrivacy(
+              lastSeen: switch (now.lastSeen) {
+                rust.LastSeenBy.everybody => LastSeen.everybody,
+                rust.LastSeenBy.contacts => LastSeen.contacts,
+                rust.LastSeenBy.nobody => LastSeen.nobody,
+              },
+              hasExceptions: now.exceptions,
+              hidesRead: now.hidesRead,
+            ),
+      failure: switch (news.refused) {
+        null => null,
+        rust.PrivacyRefusedWhy.offline => PrivacyFailure.offline,
+        rust.PrivacyRefusedWhy.tooMany => PrivacyFailure.tooMany,
+        rust.PrivacyRefusedWhy.failed => PrivacyFailure.other,
+      },
+    );
   }
   return null;
 }

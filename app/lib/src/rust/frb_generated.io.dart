@@ -151,6 +151,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlayTroubleWhy dco_decode_box_autoadd_play_trouble_why(dynamic raw);
 
   @protected
+  PrivacyInfo dco_decode_box_autoadd_privacy_info(dynamic raw);
+
+  @protected
+  PrivacyNews dco_decode_box_autoadd_privacy_news(dynamic raw);
+
+  @protected
+  PrivacyRefusedWhy dco_decode_box_autoadd_privacy_refused_why(dynamic raw);
+
+  @protected
   ProgressInfo dco_decode_box_autoadd_progress_info(dynamic raw);
 
   @protected
@@ -311,6 +320,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
+
+  @protected
+  LastSeenBy dco_decode_last_seen_by(dynamic raw);
 
   @protected
   LinkState dco_decode_link_state(dynamic raw);
@@ -503,6 +515,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlayTroubleWhy? dco_decode_opt_box_autoadd_play_trouble_why(dynamic raw);
 
   @protected
+  PrivacyInfo? dco_decode_opt_box_autoadd_privacy_info(dynamic raw);
+
+  @protected
+  PrivacyNews? dco_decode_opt_box_autoadd_privacy_news(dynamic raw);
+
+  @protected
+  PrivacyRefusedWhy? dco_decode_opt_box_autoadd_privacy_refused_why(
+    dynamic raw,
+  );
+
+  @protected
   ProgressInfo? dco_decode_opt_box_autoadd_progress_info(dynamic raw);
 
   @protected
@@ -579,6 +602,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlayTroubleWhy dco_decode_play_trouble_why(dynamic raw);
+
+  @protected
+  PrivacyInfo dco_decode_privacy_info(dynamic raw);
+
+  @protected
+  PrivacyNews dco_decode_privacy_news(dynamic raw);
+
+  @protected
+  PrivacyRefusedWhy dco_decode_privacy_refused_why(dynamic raw);
 
   @protected
   ProgressInfo dco_decode_progress_info(dynamic raw);
@@ -817,6 +849,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PrivacyInfo sse_decode_box_autoadd_privacy_info(SseDeserializer deserializer);
+
+  @protected
+  PrivacyNews sse_decode_box_autoadd_privacy_news(SseDeserializer deserializer);
+
+  @protected
+  PrivacyRefusedWhy sse_decode_box_autoadd_privacy_refused_why(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ProgressInfo sse_decode_box_autoadd_progress_info(
     SseDeserializer deserializer,
   );
@@ -989,6 +1032,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
+  LastSeenBy sse_decode_last_seen_by(SseDeserializer deserializer);
 
   @protected
   LinkState sse_decode_link_state(SseDeserializer deserializer);
@@ -1231,6 +1277,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PrivacyInfo? sse_decode_opt_box_autoadd_privacy_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivacyNews? sse_decode_opt_box_autoadd_privacy_news(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivacyRefusedWhy? sse_decode_opt_box_autoadd_privacy_refused_why(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ProgressInfo? sse_decode_opt_box_autoadd_progress_info(
     SseDeserializer deserializer,
   );
@@ -1347,6 +1408,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlayTroubleWhy sse_decode_play_trouble_why(SseDeserializer deserializer);
+
+  @protected
+  PrivacyInfo sse_decode_privacy_info(SseDeserializer deserializer);
+
+  @protected
+  PrivacyNews sse_decode_privacy_news(SseDeserializer deserializer);
+
+  @protected
+  PrivacyRefusedWhy sse_decode_privacy_refused_why(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ProgressInfo sse_decode_progress_info(SseDeserializer deserializer);
@@ -1667,6 +1739,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_privacy_info(
+    PrivacyInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_privacy_news(
+    PrivacyNews self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_privacy_refused_why(
+    PrivacyRefusedWhy self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_progress_info(
     ProgressInfo self,
     SseSerializer serializer,
@@ -1905,6 +1995,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_last_seen_by(LastSeenBy self, SseSerializer serializer);
 
   @protected
   void sse_encode_link_state(LinkState self, SseSerializer serializer);
@@ -2225,6 +2318,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_privacy_info(
+    PrivacyInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_privacy_news(
+    PrivacyNews? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_privacy_refused_why(
+    PrivacyRefusedWhy? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_progress_info(
     ProgressInfo? self,
     SseSerializer serializer,
@@ -2362,6 +2473,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_play_trouble_why(
     PlayTroubleWhy self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_privacy_info(PrivacyInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_privacy_news(PrivacyNews self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_privacy_refused_why(
+    PrivacyRefusedWhy self,
     SseSerializer serializer,
   );
 

@@ -153,6 +153,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     notify: None,
     open: None,
     chip: None,
+    privacy: None,
     sticker: None,
     voice: None,
     record: None,

@@ -18,6 +18,7 @@ use super::files::Home;
 use super::keys::{Reserve, Temporary, server_now};
 use super::letters::{self, Letters};
 use super::link::{ANSWER, CallError, Link, spare_key};
+use super::privacy::PrivacyAsk;
 use super::sync::{Pauses, Sync, Work};
 use super::{Account, Context, Dc, FAREWELL, Follow, News};
 
@@ -216,6 +217,14 @@ impl Online {
         let online = self.link.is_some();
         if let Some(devices) = &mut self.devices {
             devices.ask(ask, online);
+        }
+    }
+
+    /// Так само — від приватності.
+    pub(super) fn ask_privacy(&mut self, ask: PrivacyAsk) {
+        let online = self.link.is_some();
+        if let Some(devices) = &mut self.devices {
+            devices.ask_privacy(ask, online);
         }
     }
 

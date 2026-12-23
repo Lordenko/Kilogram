@@ -223,3 +223,105 @@ class _NotifyPageState extends State<NotifyPage> {
     );
   }
 }
+
+/// Хто бачить «востаннє в мережі» і час прочитання. Правила діють на сервері, для всіх пристроїв.
+class PrivacyPage extends StatefulWidget {
+  const PrivacyPage({required this.settings, required this.onBack, super.key});
+
+  final SystemSettings settings;
+  final VoidCallback onBack;
+
+  @override
+  State<PrivacyPage> createState() => _PrivacyPageState();
+}
+
+class _PrivacyPageState extends State<PrivacyPage> {
+  @override
+  void initState() {
+    super.initState();
+    widget.settings.showPrivacy();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.settings,
+    builder: (BuildContext context, Widget? child) => _screen(context),
+  );
+
+  Widget _screen(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final SystemSettings settings = widget.settings;
+    final bool ready = !settings.isAskingPrivacy;
+    return ScreenBody(
+      children: <Widget>[
+        ScreenTitle(l10n.privacyTitle),
+        Text(l10n.privacyIntro, textAlign: TextAlign.center),
+        if (settings.privacyFailure case final PrivacyFailure failure)
+          ErrorNote(switch (failure) {
+            PrivacyFailure.offline => l10n.privacyOffline,
+            PrivacyFailure.tooMany => l10n.privacyTooMany,
+            PrivacyFailure.other => l10n.privacyFailed,
+          }),
+        if (!ready) const LinearProgressIndicator(),
+        if (settings.privacy case final AccountPrivacy now)
+          ..._choices(context, l10n, now, ready: ready),
+        OutlinedButton(onPressed: widget.onBack, child: Text(l10n.actionBack)),
+      ],
+    );
+  }
+
+  List<Widget> _choices(
+    BuildContext context,
+    AppLocalizations l10n,
+    AccountPrivacy now, {
+    required bool ready,
+  }) {
+    final SystemSettings settings = widget.settings;
+    // Час прочитання Telegram ховає від тих, хто не бачить «востаннє»: коли бачать усі, ховати його
+    // нема від кого. Увімкнене вимкнути можна завжди.
+    final bool hides =
+        now.lastSeen != LastSeen.everybody ||
+        now.hasExceptions ||
+        now.hidesRead;
+    return <Widget>[
+      Text(
+        l10n.privacyLastSeen,
+        style: Theme.of(context).textTheme.titleMedium,
+        textAlign: TextAlign.center,
+      ),
+      RadioGroup<LastSeen>(
+        groupValue: now.lastSeen,
+        onChanged: (LastSeen? seen) {
+          if (seen != null && ready) {
+            settings.setLastSeen(seen);
+          }
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (final (LastSeen seen, String title) in <(LastSeen, String)>[
+              (LastSeen.everybody, l10n.privacyEverybody),
+              (LastSeen.contacts, l10n.privacyContacts),
+              (LastSeen.nobody, l10n.privacyNobody),
+            ])
+              RadioListTile<LastSeen>(
+                value: seen,
+                enabled: ready,
+                title: Text(title),
+              ),
+          ],
+        ),
+      ),
+      if (now.hasExceptions)
+        Text(l10n.privacyExceptions, textAlign: TextAlign.center),
+      SwitchListTile(
+        title: Text(l10n.privacyHideRead),
+        subtitle: Text(l10n.privacyHideReadHint),
+        value: now.hidesRead,
+        onChanged: ready && hides
+            ? (bool hide) => settings.hideRead(hide: hide)
+            : null,
+      ),
+    ];
+  }
+}

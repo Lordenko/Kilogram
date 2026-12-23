@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use kg_calls::machine::{Do as CallDo, Stage as CallStage};
 use kg_ipc::{
     BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, FileAsk, FileNews, GuardAsk, LockPrefs,
-    LoginRefusal, LoginStep, LookAsk, LookNews, Refusal, Status, SystemNews, ThemeChoice, ToCore,
-    ToUi,
+    LoginRefusal, LoginStep, LookAsk, LookNews, Refusal, Status, SystemAsk, SystemNews,
+    ThemeChoice, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
@@ -1361,6 +1361,7 @@ impl Daemon {
             News::Devices(devices) => self.devices(devices),
             News::DeviceRefused { why, wait } => self.devices_refused(why, wait),
             News::TwoFactor { missing } => self.two_factor(missing),
+            News::Privacy { now, refused } => self.privacy(now, refused),
             News::Me { name, premium } => self.renamed(name, premium),
             News::LoggedOut(why) => self.signed_out(why),
             News::Passed(job, passed) => {
@@ -2005,7 +2006,13 @@ const fn is_about_account(message: &ToCore<'_>) -> bool {
                     | CallAsk::Camera(_)
                     | CallAsk::Direct(_)
             )
-            | ToCore::System(_)
+            | ToCore::System(
+                SystemAsk::SetProxy(_)
+                    | SystemAsk::UseProxy(_)
+                    | SystemAsk::ForgetProxy
+                    | SystemAsk::Notify(_)
+                    | SystemAsk::FreeChip
+            )
             | ToCore::Guard(
                 GuardAsk::ChangePassword { .. }
                     | GuardAsk::AddDuress { .. }

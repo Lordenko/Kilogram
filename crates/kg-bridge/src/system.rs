@@ -1,8 +1,11 @@
 //! Проксі, сповіщення й чип: з протоколу — в DTO.
 
-use kg_ipc::{Notify, ProxyRefusal, SystemNews};
+use kg_ipc::{LastSeen, Notify, PrivacyRefusal, ProxyRefusal, SystemNews};
 
-use crate::api::{ChipInfo, FromCore, NotifyMode, ProxyInfo, ProxyNews, ProxyRefusedWhy};
+use crate::api::{
+    ChipInfo, FromCore, LastSeenBy, NotifyMode, PrivacyInfo, PrivacyNews, PrivacyRefusedWhy,
+    ProxyInfo, ProxyNews, ProxyRefusedWhy,
+};
 
 pub(crate) fn show(news: SystemNews, event: &mut FromCore) {
     match news {
@@ -23,6 +26,24 @@ pub(crate) fn show(news: SystemNews, event: &mut FromCore) {
         SystemNews::Chip { min_chars, places } => {
             event.chip = Some(ChipInfo { min_chars, places });
         }
+        SystemNews::Privacy { now, refused } => {
+            event.privacy = Some(PrivacyNews {
+                now: now.map(|own| PrivacyInfo {
+                    last_seen: match own.last_seen {
+                        LastSeen::Everybody => LastSeenBy::Everybody,
+                        LastSeen::Contacts => LastSeenBy::Contacts,
+                        LastSeen::Nobody => LastSeenBy::Nobody,
+                    },
+                    exceptions: own.exceptions,
+                    hides_read: own.hides_read,
+                }),
+                refused: refused.map(|why| match why {
+                    PrivacyRefusal::Offline => PrivacyRefusedWhy::Offline,
+                    PrivacyRefusal::TooMany => PrivacyRefusedWhy::TooMany,
+                    PrivacyRefusal::Failed => PrivacyRefusedWhy::Failed,
+                }),
+            });
+        }
         SystemNews::Notify(mode) => {
             event.notify = Some(match mode {
                 Notify::Off => NotifyMode::Off,
@@ -30,6 +51,14 @@ pub(crate) fn show(news: SystemNews, event: &mut FromCore) {
                 Notify::Names => NotifyMode::Names,
             });
         }
+    }
+}
+
+pub(crate) const fn last_seen(by: LastSeenBy) -> LastSeen {
+    match by {
+        LastSeenBy::Everybody => LastSeen::Everybody,
+        LastSeenBy::Contacts => LastSeen::Contacts,
+        LastSeenBy::Nobody => LastSeen::Nobody,
     }
 }
 

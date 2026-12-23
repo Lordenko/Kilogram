@@ -18,7 +18,7 @@ use kg_ipc::{
     LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor, PlayAsk, PlayNews, Receiver,
     Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
-use kg_ipc::{Notify, SystemAsk, SystemNews};
+use kg_ipc::{LastSeen, Notify, SystemAsk, SystemNews};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
 /// Про інший акаунт на екрані каже `arrived`, а не заглушка сама: так перевіряють прохання, що
@@ -136,6 +136,14 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 "names" => Notify::Names,
                 _ => Notify::Plain,
             })),
+            "privacy" => ToCore::System(match rest {
+                "everybody" => SystemAsk::LastSeen(LastSeen::Everybody),
+                "contacts" => SystemAsk::LastSeen(LastSeen::Contacts),
+                "nobody" => SystemAsk::LastSeen(LastSeen::Nobody),
+                "hide-read" => SystemAsk::HideRead(true),
+                "show-read" => SystemAsk::HideRead(false),
+                _ => SystemAsk::Privacy,
+            }),
             "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick"
             | "send-picked" | "send-once" | "cache" => file_command(command, rest),
             "clip" | "voice" | "hush" | "record" | "send-record" | "drop-record" => {
@@ -648,6 +656,20 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
             ToUi::System(SystemNews::Open(chat)) => writeln!(told, "open-note {chat}")?,
             ToUi::System(SystemNews::Chip { min_chars, places }) => {
                 writeln!(told, "chip {min_chars} {places}")?;
+            }
+            ToUi::System(SystemNews::Privacy { now, refused }) => {
+                let now = now.map_or_else(
+                    || "unknown".into(),
+                    |own| {
+                        let except = if own.exceptions { " except" } else { "" };
+                        let hidden = if own.hides_read { " hidden" } else { "" };
+                        format!("{:?}{except}{hidden}", own.last_seen)
+                    },
+                );
+                match refused {
+                    Some(why) => writeln!(told, "privacy-refused {why:?} {now}")?,
+                    None => writeln!(told, "privacy {now}")?,
+                }
             }
             ToUi::Look(LookNews::Theme(theme)) => writeln!(told, "theme {theme:?}")?,
             // Залежить від комп'ютера, на якому йде перевірка.

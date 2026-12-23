@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `play`, `send`, `system`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -356,6 +356,17 @@ void freeChip() => RustLib.instance.api.crateApiFreeChip();
 /// Які сповіщення показувати. Відповідь — `notify`.
 void setNotify({required NotifyMode mode}) =>
     RustLib.instance.api.crateApiSetNotify(mode: mode);
+
+/// Показати приватність акаунта. Відповідь на це й далі — `privacy`.
+void showPrivacy() => RustLib.instance.api.crateApiShowPrivacy();
+
+/// Хто бачить, коли людина востаннє була в мережі.
+void setLastSeen({required LastSeenBy by}) =>
+    RustLib.instance.api.crateApiSetLastSeen(by: by);
+
+/// Чи ховати час прочитання.
+void hideRead({required bool hide_}) =>
+    RustLib.instance.api.crateApiHideRead(hide_: hide_);
 
 /// Показати пристрої. Відповідь на це й далі — `devices` чи `device_refused`.
 void showDevices() => RustLib.instance.api.crateApiShowDevices();
@@ -1438,6 +1449,9 @@ class FromCore {
   /// Чи можна прив'язати нове сховище до чипа.
   final ChipInfo? chip;
 
+  /// Приватність акаунта.
+  final PrivacyNews? privacy;
+
   /// Рухомий стікер пішов чи не піде.
   final StickerInfo? sticker;
 
@@ -1500,6 +1514,7 @@ class FromCore {
     this.notify,
     this.open,
     this.chip,
+    this.privacy,
     this.sticker,
     this.voice,
     this.record,
@@ -1553,6 +1568,7 @@ class FromCore {
       notify.hashCode ^
       open.hashCode ^
       chip.hashCode ^
+      privacy.hashCode ^
       sticker.hashCode ^
       voice.hashCode ^
       record.hashCode ^
@@ -1608,6 +1624,7 @@ class FromCore {
           notify == other.notify &&
           open == other.open &&
           chip == other.chip &&
+          privacy == other.privacy &&
           sticker == other.sticker &&
           voice == other.voice &&
           record == other.record &&
@@ -1812,6 +1829,18 @@ enum HistoryPart {
 
   /// Новіші за найновіше у вікні.
   newer,
+}
+
+/// Те саме, що `kg_ipc::LastSeen`.
+enum LastSeenBy {
+  /// Усі.
+  everybody,
+
+  /// Лише контакти.
+  contacts,
+
+  /// Ніхто.
+  nobody,
 }
 
 /// Те саме, що `kg_ipc::Link`.
@@ -2581,6 +2610,71 @@ enum PlayTroubleWhy {
 
   /// Завеликий.
   tooLarge,
+
+  /// Інше.
+  failed,
+}
+
+/// Те саме, що `kg_ipc::Privacy`.
+class PrivacyInfo {
+  /// Хто бачить, коли людина востаннє була в мережі.
+  final LastSeenBy lastSeen;
+
+  /// Чи є винятки, задані в іншому застосунку.
+  final bool exceptions;
+
+  /// Чи сховано час прочитання.
+  final bool hidesRead;
+
+  const PrivacyInfo({
+    required this.lastSeen,
+    required this.exceptions,
+    required this.hidesRead,
+  });
+
+  @override
+  int get hashCode =>
+      lastSeen.hashCode ^ exceptions.hashCode ^ hidesRead.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PrivacyInfo &&
+          runtimeType == other.runtimeType &&
+          lastSeen == other.lastSeen &&
+          exceptions == other.exceptions &&
+          hidesRead == other.hidesRead;
+}
+
+/// Приватність акаунта й чому прохання не виконано.
+class PrivacyNews {
+  /// `None` — ще не відома.
+  final PrivacyInfo? now;
+
+  /// `None` — виконано.
+  final PrivacyRefusedWhy? refused;
+
+  const PrivacyNews({this.now, this.refused});
+
+  @override
+  int get hashCode => now.hashCode ^ refused.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PrivacyNews &&
+          runtimeType == other.runtimeType &&
+          now == other.now &&
+          refused == other.refused;
+}
+
+/// Чому приватності не показано чи не змінено.
+enum PrivacyRefusedWhy {
+  /// Немає зв'язку.
+  offline,
+
+  /// Сервер просить зачекати.
+  tooMany,
 
   /// Інше.
   failed,

@@ -28,6 +28,7 @@ mod link;
 mod login;
 mod online;
 mod parse;
+mod privacy;
 mod remote;
 mod route;
 mod secret;
@@ -43,7 +44,7 @@ use std::time::{Duration, Instant};
 use grammers_crypto::AuthKey;
 use kg_calls::machine::Do as CallDo;
 use kg_crypto::wipe_call_stack;
-use kg_ipc::{Device, DeviceRefusal, Link, LoginRefusal, LoginStep};
+use kg_ipc::{Device, DeviceRefusal, Link, LoginRefusal, LoginStep, PrivacyRefusal};
 use kg_secmem::Arena;
 use kg_store::Letter;
 use kg_store::chats::Snapshot;
@@ -59,6 +60,7 @@ pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
 use self::online::Works;
 pub(crate) use self::parse::{bare, channel_number, cut, line};
+pub(crate) use self::privacy::PrivacyAsk;
 pub(crate) use self::remote::{Remote, played_max};
 use self::route::Road;
 pub(crate) use self::route::Route;
@@ -187,6 +189,8 @@ pub(crate) enum Act {
     LogOut,
     /// Про пристрої акаунта. Відповідь — [`News::Devices`] чи [`News::DeviceRefused`].
     Devices(DeviceAsk),
+    /// Про приватність акаунта. Відповідь — завжди [`News::Privacy`].
+    Privacy(PrivacyAsk),
     /// Слухати листи секретних чатів, поки заблоковано: `qts` і час, до яких усе вже в базі.
     /// `None` — класти їх більше нікуди.
     Letters(Option<(i32, i32)>),
@@ -225,6 +229,11 @@ pub(crate) enum News {
     Line(i32, AuthKey),
     /// Пристрої акаунта: на прохання й щоразу, як з'явиться новий вхід.
     Devices(Vec<Device>),
+    /// Приватність акаунта: що відомо і чому не вийшло.
+    Privacy {
+        now: Option<kg_ipc::Privacy>,
+        refused: Option<PrivacyRefusal>,
+    },
     DeviceRefused {
         why: DeviceRefusal,
         wait: u32,

@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/core_client.dart';
 
-/// Проксі й сповіщення відкритого профілю: те, що сказало ядро.
+/// Проксі, сповіщення й приватність акаунта на екрані: те, що сказало ядро.
 class SystemSettings extends ChangeNotifier {
   SystemSettings(this._core);
 
@@ -13,6 +13,9 @@ class SystemSettings extends ChangeNotifier {
   bool _savingProxy = false;
   NotifyMode? _notify;
   bool _savingNotify = false;
+  AccountPrivacy? _privacy;
+  PrivacyFailure? _privacyFailure;
+  bool _askingPrivacy = false;
 
   /// `null` — проксі немає.
   ProxyServer? get proxy => _proxy;
@@ -29,6 +32,15 @@ class SystemSettings extends ChangeNotifier {
   /// Те, що показувати, поки зміна записується.
   NotifyMode get shownNotify => _notify ?? NotifyMode.plain;
 
+  /// `null` — сервер ще не сказав.
+  AccountPrivacy? get privacy => _privacy;
+
+  /// Чому останнє прохання не виконано.
+  PrivacyFailure? get privacyFailure => _privacyFailure;
+
+  /// На відповідь сервера ще чекаємо.
+  bool get isAskingPrivacy => _askingPrivacy;
+
   void apply(SystemEvent event) {
     switch (event) {
       case ProxyChanged():
@@ -38,6 +50,10 @@ class SystemSettings extends ChangeNotifier {
       case NotifyChanged():
         _notify = event.mode;
         _savingNotify = false;
+      case PrivacyChanged():
+        _privacy = event.now;
+        _privacyFailure = event.failure;
+        _askingPrivacy = false;
     }
     notifyListeners();
   }
@@ -55,6 +71,27 @@ class SystemSettings extends ChangeNotifier {
     _proxyFailure = null;
     _savingProxy = true;
     // До надсилання: на задовге посилання відповідь приходить одразу.
+    notifyListeners();
+    send();
+  }
+
+  /// Екран відкрили: те, що було відомо, могло змінитись в іншому застосунку, а сам акаунт — бути
+  /// вже іншим.
+  void showPrivacy() {
+    _privacy = null;
+    _privacyFailure = null;
+    _askingPrivacy = true;
+    _core.showPrivacy();
+  }
+
+  void setLastSeen(LastSeen seen) => _askPrivacy(() => _core.setLastSeen(seen));
+
+  void hideRead({required bool hide}) =>
+      _askPrivacy(() => _core.hideRead(hide: hide));
+
+  void _askPrivacy(VoidCallback send) {
+    _privacyFailure = null;
+    _askingPrivacy = true;
     notifyListeners();
     send();
   }

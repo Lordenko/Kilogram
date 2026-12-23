@@ -440,6 +440,23 @@ class FakeCoreClient implements CoreClient {
   @override
   void setNotify(NotifyMode mode) => _tell(NotifyChanged(mode));
 
+  AccountPrivacy _privacy = const AccountPrivacy(lastSeen: LastSeen.everybody);
+
+  @override
+  void showPrivacy() => _tell(PrivacyChanged(_privacy));
+
+  @override
+  void setLastSeen(LastSeen seen) {
+    _privacy = AccountPrivacy(lastSeen: seen, hidesRead: _privacy.hidesRead);
+    showPrivacy();
+  }
+
+  @override
+  void hideRead({required bool hide}) {
+    _privacy = AccountPrivacy(lastSeen: _privacy.lastSeen, hidesRead: hide);
+    showPrivacy();
+  }
+
   @override
   void setTheme(ThemeChoice theme) => emit(ThemeChanged(theme));
 

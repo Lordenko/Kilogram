@@ -6,6 +6,8 @@ import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations_uk.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 /// Фейк, що записує команди про проксі й сповіщення: відповіді шле тест.
 class _Core extends FakeCoreClient {
   _Core() : super(first: const SessionScreen());
@@ -29,6 +31,15 @@ class _Core extends FakeCoreClient {
 
   @override
   void setNotify(NotifyMode mode) => commands.add('notify ${mode.name}');
+
+  @override
+  void showPrivacy() => commands.add('privacy');
+
+  @override
+  void setLastSeen(LastSeen seen) => commands.add('seen ${seen.name}');
+
+  @override
+  void hideRead({required bool hide}) => commands.add('hide $hide');
 }
 
 const ProxyServer _on = ProxyServer(host: 'proxy.example', port: 443, on: true);
@@ -184,5 +195,61 @@ void main() {
     await _emit(tester, core, const NotifyChanged(NotifyMode.off));
     expect(core.commands.last, 'notify off');
     expect(chosen(), NotifyMode.off);
+  });
+
+  testWidgets('privacy shows only what the server said', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _start(tester);
+    // Без акаунта питати нема про кого.
+    await _tap(tester, find.text(_l10n.securityOpen(0)));
+    expect(find.text(_l10n.privacyTitle), findsNothing);
+    await _tap(tester, find.text(_l10n.actionBack));
+    await _emit(tester, core, const AccountChanged('Оля'));
+    await openPage(tester, _l10n, _l10n.securityTitle);
+    await _tap(tester, find.text(_l10n.privacyTitle));
+    expect(core.commands, <String>['privacy']);
+    expect(find.byType(RadioGroup<LastSeen>), findsNothing);
+
+    LastSeen? chosen() => tester
+        .widget<RadioGroup<LastSeen>>(find.byType(RadioGroup<LastSeen>))
+        .groupValue;
+    bool canHide() =>
+        tester
+            .widget<SwitchListTile>(
+              find.widgetWithText(SwitchListTile, _l10n.privacyHideRead),
+            )
+            .onChanged !=
+        null;
+    await _emit(
+      tester,
+      core,
+      const PrivacyChanged(AccountPrivacy(lastSeen: LastSeen.everybody)),
+    );
+    // Бачать усі: ховати час прочитання нема від кого.
+    expect(canHide(), isFalse);
+    expect(find.text(_l10n.privacyExceptions), findsNothing);
+
+    await _tap(tester, find.text(_l10n.privacyNobody));
+    expect(core.commands.last, 'seen nobody');
+    // Поки сервер не відповів, діє старе, а нового прохання не взяти.
+    expect(chosen(), LastSeen.everybody);
+    await _tap(tester, find.text(_l10n.privacyContacts));
+    expect(core.commands.last, 'seen nobody');
+    await _emit(
+      tester,
+      core,
+      const PrivacyChanged(
+        AccountPrivacy(lastSeen: LastSeen.everybody, hasExceptions: true),
+        failure: PrivacyFailure.tooMany,
+      ),
+    );
+    expect(chosen(), LastSeen.everybody);
+    expect(find.text(_l10n.privacyTooMany), findsOneWidget);
+    expect(find.text(_l10n.privacyExceptions), findsOneWidget);
+    expect(canHide(), isTrue);
+    await _tap(tester, find.text(_l10n.privacyHideRead));
+    expect(core.commands.last, 'hide true');
+    expect(find.text(_l10n.privacyTooMany), findsNothing);
   });
 }

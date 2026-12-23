@@ -254,6 +254,15 @@ abstract interface class CoreClient {
   /// Які сповіщення показувати. Відповідь — [NotifyChanged].
   void setNotify(NotifyMode mode);
 
+  /// Показати приватність акаунта. Відповідь на це й далі до [hideRead] — [PrivacyChanged].
+  void showPrivacy();
+
+  /// Хто бачить, коли людина востаннє була в мережі.
+  void setLastSeen(LastSeen seen);
+
+  /// Чи ховати час прочитання.
+  void hideRead({required bool hide});
+
   /// Світла, темна чи як у системі. Відповідь — [ThemeChanged].
   void setTheme(ThemeChoice theme);
 
@@ -916,6 +925,17 @@ final class NotifyChanged extends SystemEvent {
   const NotifyChanged(this.mode);
 
   final NotifyMode mode;
+}
+
+/// Приватність акаунта на екрані.
+final class PrivacyChanged extends SystemEvent {
+  const PrivacyChanged(this.now, {this.failure});
+
+  /// `null` — ще не відома.
+  final AccountPrivacy? now;
+
+  /// Чому прохання не виконано; `null` — виконано.
+  final PrivacyFailure? failure;
 }
 
 /// Чип цього комп'ютера. Приходить після [SetupScreen]: відповідає він не одразу.

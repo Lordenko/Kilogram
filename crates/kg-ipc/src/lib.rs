@@ -52,7 +52,10 @@ pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
 };
-pub use system::{Notify, PROXY_LINK_MAX, ProxyInfo, ProxyRefusal, SystemAsk, SystemNews};
+pub use system::{
+    LastSeen, Notify, PROXY_LINK_MAX, Privacy, PrivacyRefusal, ProxyInfo, ProxyRefusal, SystemAsk,
+    SystemNews,
+};
 pub use wire::WireError;
 
 /// Збірка протоколу: FNV-1a вихідного коду схеми й кадрів і версії пакета. Ядро й UI з різних

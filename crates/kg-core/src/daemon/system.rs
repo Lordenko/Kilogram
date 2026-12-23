@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use grammers_mtproto::transport::ProxyLink;
-use kg_ipc::{Notify, ProxyRefusal, SystemAsk, SystemNews, ToUi};
+use kg_ipc::{Link, Notify, Privacy, PrivacyRefusal, ProxyRefusal, SystemAsk, SystemNews, ToUi};
 
-use super::{Daemon, Screen};
+use super::{Daemon, Screen, Stage};
 use crate::keeper::Task;
-use crate::net::Order;
+use crate::net::{Act, Order, PrivacyAsk};
 use crate::process::Fatal;
 use crate::system::{Saved, Setting, Settings};
 
@@ -86,8 +86,35 @@ impl Daemon {
             SystemAsk::ForgetProxy => self.system.proxy = Some(Setting::Proxy(None)),
             SystemAsk::Notify(mode) => self.system.notify = Some(Setting::Notify(mode)),
             SystemAsk::FreeChip => return Ok(()),
+            SystemAsk::Privacy => return self.ask_privacy(PrivacyAsk::Show),
+            SystemAsk::LastSeen(seen) => return self.ask_privacy(PrivacyAsk::LastSeen(seen)),
+            SystemAsk::HideRead(hide) => return self.ask_privacy(PrivacyAsk::HideRead(hide)),
         }
         self.save_wanted()
+    }
+
+    /// По одному проханню: зламаний UI засипав би сервер від імені людини. На те, що прийшло
+    /// зарано, відповість попереднє.
+    fn ask_privacy(&mut self, ask: PrivacyAsk) -> Result<(), Fatal> {
+        if !matches!(self.me.stage, Stage::Account(_)) || self.me.desk.epoch.is_none() {
+            return Ok(());
+        }
+        if self.me.link != Link::Online {
+            return self.privacy(None, Some(PrivacyRefusal::Offline));
+        }
+        if !std::mem::replace(&mut self.me.known.settling, true) {
+            self.net.at(self.me.seat, Act::Privacy(ask));
+        }
+        Ok(())
+    }
+
+    pub(super) fn privacy(
+        &mut self,
+        now: Option<Privacy>,
+        refused: Option<PrivacyRefusal>,
+    ) -> Result<(), Fatal> {
+        self.me.known.settling = false;
+        self.tell(&ToUi::System(SystemNews::Privacy { now, refused }))
     }
 
     /// Питання до чипа — по одному: зламаний UI засипав би ними чергу сховища.

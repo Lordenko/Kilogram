@@ -62,7 +62,17 @@ class SecurityView extends StatefulWidget {
   State<SecurityView> createState() => _SecurityViewState();
 }
 
-enum _Page { password, reserve, duress, hidden, devices, limit, proxy, notify }
+enum _Page {
+  password,
+  reserve,
+  duress,
+  hidden,
+  devices,
+  limit,
+  proxy,
+  notify,
+  privacy,
+}
 
 class _SecurityViewState extends State<SecurityView> {
   static const List<int> _idleMinutes = <int>[1, 5, 15, 30, 60];
@@ -170,6 +180,7 @@ class _SecurityViewState extends State<SecurityView> {
       onBack: _back,
     ),
     _Page.notify => NotifyPage(settings: widget.system, onBack: _back),
+    _Page.privacy => PrivacyPage(settings: widget.system, onBack: _back),
   };
 
   /// Рядки однакові в кожному профілі: що з цього вже є, екран не каже (інваріант 6).
@@ -200,8 +211,15 @@ class _SecurityViewState extends State<SecurityView> {
             l10n.hiddenTitle,
             l10n.hiddenHint,
           ),
-          if (widget.hasAccount)
+          if (widget.hasAccount) ...<(_Page, IconData, String, String)>[
             (_Page.devices, Icons.devices, l10n.devicesTitle, l10n.devicesHint),
+            (
+              _Page.privacy,
+              Icons.visibility_off_outlined,
+              l10n.privacyTitle,
+              l10n.privacyHint,
+            ),
+          ],
           (
             _Page.notify,
             Icons.notifications_none,

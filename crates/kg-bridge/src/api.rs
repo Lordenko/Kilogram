@@ -97,6 +97,8 @@ pub struct FromCore {
     pub open: Option<i64>,
     /// Чи можна прив'язати нове сховище до чипа.
     pub chip: Option<ChipInfo>,
+    /// Приватність акаунта.
+    pub privacy: Option<PrivacyNews>,
     /// Рухомий стікер пішов чи не піде.
     pub sticker: Option<StickerInfo>,
     /// Голосове грає чи замовкло.
@@ -1103,6 +1105,48 @@ pub enum ProxyRefusedWhy {
     Failed,
 }
 
+/// Приватність акаунта й чому прохання не виконано.
+#[derive(Clone, Copy)]
+pub struct PrivacyNews {
+    /// `None` — ще не відома.
+    pub now: Option<PrivacyInfo>,
+    /// `None` — виконано.
+    pub refused: Option<PrivacyRefusedWhy>,
+}
+
+/// Те саме, що `kg_ipc::Privacy`.
+#[derive(Clone, Copy)]
+pub struct PrivacyInfo {
+    /// Хто бачить, коли людина востаннє була в мережі.
+    pub last_seen: LastSeenBy,
+    /// Чи є винятки, задані в іншому застосунку.
+    pub exceptions: bool,
+    /// Чи сховано час прочитання.
+    pub hides_read: bool,
+}
+
+/// Те саме, що `kg_ipc::LastSeen`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastSeenBy {
+    /// Усі.
+    Everybody,
+    /// Лише контакти.
+    Contacts,
+    /// Ніхто.
+    Nobody,
+}
+
+/// Чому приватності не показано чи не змінено.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivacyRefusedWhy {
+    /// Немає зв'язку.
+    Offline,
+    /// Сервер просить зачекати.
+    TooMany,
+    /// Інше.
+    Failed,
+}
+
 /// Те саме, що `kg_ipc::Notify`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotifyMode {
@@ -1846,6 +1890,24 @@ pub fn free_chip() {
 #[frb(sync)]
 pub fn set_notify(mode: NotifyMode) {
     system(kg_ipc::SystemAsk::Notify(crate::system::mode(mode)));
+}
+
+/// Показати приватність акаунта. Відповідь на це й далі — `privacy`.
+#[frb(sync)]
+pub fn show_privacy() {
+    system(kg_ipc::SystemAsk::Privacy);
+}
+
+/// Хто бачить, коли людина востаннє була в мережі.
+#[frb(sync)]
+pub fn set_last_seen(by: LastSeenBy) {
+    system(kg_ipc::SystemAsk::LastSeen(crate::system::last_seen(by)));
+}
+
+/// Чи ховати час прочитання.
+#[frb(sync)]
+pub fn hide_read(hide: bool) {
+    system(kg_ipc::SystemAsk::HideRead(hide));
 }
 
 /// Показати пристрої. Відповідь на це й далі — `devices` чи `device_refused`.

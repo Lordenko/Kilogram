@@ -1,4 +1,5 @@
-//! Сам акаунт: пристрої, хмарний пароль, ім'я й Premium. Список сесій, новий вхід, завершення чужих
+//! Сам акаунт: пристрої, хмарний пароль, ім'я й Premium, приватність ([`super::privacy`]). Список
+//! сесій, новий вхід, завершення чужих
 //! (<https://core.telegram.org/api/auth#confirming-login>, `FEATURES.md` F316).
 //!
 //! Живе, лише поки профіль відкрито: заблоковане ядро про пристрої не питає. Запити йдуть поруч із
@@ -11,12 +12,13 @@ use std::time::Duration;
 use grammers_mtsender::RpcError;
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types::{Deserializable, RemoteCall, Serializable, enums, functions, types};
-use kg_ipc::{DEVICE_TEXT_MAX, DEVICES_MAX, Device, DeviceRefusal};
+use kg_ipc::{DEVICE_TEXT_MAX, DEVICES_MAX, Device, DeviceRefusal, PrivacyRefusal};
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::Instant;
 
 use super::link::{ANSWER, Answer, CallError, Link};
 use super::login::{clean, full_name};
+use super::privacy::{Privacy, PrivacyAsk, Step};
 use super::{Context, News};
 
 /// Пауза після відмови, коли сервер не сказав своєї.
@@ -39,6 +41,7 @@ enum Want {
     Password,
     /// Як звуть людину і чи має вона Premium: від цього — рядок у списку й межа акаунтів.
     Me,
+    Privacy(Step),
 }
 
 /// Запит без подробиць: пауза, про яку просить сервер, — у кожного своя.
@@ -50,6 +53,10 @@ enum Method {
     Confirm,
     Password,
     Me,
+    LastSeen,
+    SetLastSeen,
+    Settings,
+    SetSettings,
 }
 
 impl Want {
@@ -61,6 +68,10 @@ impl Want {
             Self::Ask(DeviceAsk::Confirm(_)) => Method::Confirm,
             Self::Password => Method::Password,
             Self::Me => Method::Me,
+            Self::Privacy(Step::Seen) => Method::LastSeen,
+            Self::Privacy(Step::SetSeen(_)) => Method::SetLastSeen,
+            Self::Privacy(Step::Settings) => Method::Settings,
+            Self::Privacy(Step::HideRead(_)) => Method::SetSettings,
         }
     }
 }
@@ -81,6 +92,7 @@ pub(super) struct Devices {
     pauses: Vec<(Method, Instant)>,
     /// Останній список, який знає екран.
     list: Option<Vec<Device>>,
+    privacy: Privacy,
 }
 
 impl Devices {
@@ -92,6 +104,7 @@ impl Devices {
             flights: Vec::new(),
             pauses: Vec::new(),
             list: None,
+            privacy: Privacy::default(),
         }
     }
 
@@ -122,6 +135,45 @@ impl Devices {
         }
     }
 
+    /// Приватність питаємо, лише коли людина відкрила її екран. Відповідь — завжди.
+    pub(super) fn ask_privacy(&mut self, ask: PrivacyAsk, online: bool) {
+        let steps = ask.steps();
+        if !online {
+            return self.refuse_privacy(PrivacyRefusal::Offline);
+        }
+        if steps
+            .iter()
+            .any(|s| self.paused(Want::Privacy(*s)).is_some())
+        {
+            return self.refuse_privacy(PrivacyRefusal::TooMany);
+        }
+        steps
+            .iter()
+            .for_each(|step| self.want(Want::Privacy(*step)));
+    }
+
+    /// Далі — нічого з того, що чекало: одна відповідь на одне прохання.
+    fn refuse_privacy(&mut self, why: PrivacyRefusal) {
+        let mine = |want: &Want| matches!(want, Want::Privacy(_));
+        self.waiting.retain(|want| !mine(want));
+        self.flights.retain(|flight| !mine(&flight.want));
+        self.context.tell(News::Privacy {
+            now: self.privacy.shown(),
+            refused: Some(why),
+        });
+    }
+
+    fn know_privacy(&mut self, step: Step, body: &[u8]) {
+        if !self.privacy.answered(step, body) {
+            return self.refuse_privacy(PrivacyRefusal::Failed);
+        }
+        // Друга половина ще летить.
+        if let Some(now) = self.privacy.shown() {
+            let now = Some(now);
+            self.context.tell(News::Privacy { now, refused: None });
+        }
+    }
+
     /// Те, що вже чекає, удруге не потрібне.
     fn want(&mut self, want: Want) {
         if !self.waiting.contains(&want) {
@@ -138,9 +190,11 @@ impl Devices {
                 self.waiting.push_back(want);
                 continue;
             }
-            match (link.post(request(want)), now.checked_add(ANSWER)) {
-                (Ok(answer), Some(by)) => self.flights.push(Flight { want, by, answer }),
+            let posted = request(want, &self.privacy).and_then(|body| link.post(body).ok());
+            match (posted, now.checked_add(ANSWER), want) {
+                (Some(answer), Some(by), _) => self.flights.push(Flight { want, by, answer }),
                 // Головний потік чекає на відповідь: без неї він не взяв би наступного прохання.
+                (.., Want::Privacy(_)) => self.refuse_privacy(PrivacyRefusal::Failed),
                 _ => self.refuse(DeviceRefusal::Failed, Duration::ZERO),
             }
         }
@@ -186,6 +240,8 @@ impl Devices {
     fn lost(&mut self, want: Want) {
         match want {
             Want::Ask(DeviceAsk::List) | Want::Password | Want::Me => self.want(want),
+            // Дійшло чи ні, видно буде, коли екран відкриють знову.
+            Want::Privacy(_) => self.refuse_privacy(PrivacyRefusal::Offline),
             Want::Ask(_) => {
                 self.refuse(DeviceRefusal::Offline, Duration::ZERO);
                 // Дійшло чи ні, видно зі списку.
@@ -208,6 +264,7 @@ impl Devices {
                 }
             }
             Want::Ask(ask) => self.obeyed(ask),
+            Want::Privacy(step) => self.know_privacy(step, body),
             Want::Password => {
                 let state =
                     <functions::account::GetPassword as RemoteCall>::Return::from_bytes(body);
@@ -272,6 +329,13 @@ impl Devices {
                 self.rest(want, pause);
                 self.want(want);
             }
+            Want::Privacy(_) => {
+                if let Some(pause) = flood {
+                    self.rest(want, pause);
+                    return self.refuse_privacy(PrivacyRefusal::TooMany);
+                }
+                self.refuse_privacy(PrivacyRefusal::Failed);
+            }
             Want::Ask(ask) => {
                 self.refuse(refusal(&error), flood.unwrap_or_default());
                 if ask == DeviceAsk::List {
@@ -298,8 +362,8 @@ impl Devices {
     }
 }
 
-fn request(want: Want) -> Vec<u8> {
-    match want {
+fn request(want: Want, privacy: &Privacy) -> Option<Vec<u8>> {
+    Some(match want {
         Want::Ask(DeviceAsk::List) => functions::account::GetAuthorizations {}.to_bytes(),
         Want::Ask(DeviceAsk::End(hash)) => {
             functions::account::ResetAuthorization { hash }.to_bytes()
@@ -317,7 +381,8 @@ fn request(want: Want) -> Vec<u8> {
             id: vec![enums::InputUser::UserSelf],
         }
         .to_bytes(),
-    }
+        Want::Privacy(step) => return privacy.request(step),
+    })
 }
 
 fn refusal(error: &CallError) -> DeviceRefusal {
