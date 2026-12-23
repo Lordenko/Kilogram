@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/core/core_client.dart';
+import 'package:kilogram/src/design/generated.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/chat_texts.dart';
@@ -10,6 +11,8 @@ import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/screens/secret_key_view.dart';
 import 'package:kilogram/src/widgets/window_layer.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support.dart';
 
 const int _person = 900001;
 const int _other = 900002;
@@ -214,7 +217,7 @@ void main() {
     final SemanticsHandle handle = tester.ensureSemantics();
     await _show(tester);
     Finder lock(int chat) =>
-        find.descendant(of: _row(chat), matching: find.byIcon(Icons.lock));
+        find.descendant(of: _row(chat), matching: byAppIcon(AppIcon.lock));
     expect(lock(_secret), findsOneWidget);
     expect(lock(_person), findsNothing);
     expect(find.bySemanticsLabel('${_l10n.secretChat}, Оля'), findsOneWidget);
@@ -261,7 +264,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(ChatView),
-          matching: find.byIcon(Icons.lock),
+          matching: byAppIcon(AppIcon.lock),
         ),
         findsOneWidget,
       );
@@ -771,7 +774,7 @@ void main() {
       await _openChat(tester, core, _secret);
       await _emit(tester, core, _header(SecretStage.open));
       expect(warning, findsNothing);
-      await _tap(tester, find.byTooltip(_l10n.securityOpen(1)));
+      await openPage(tester, _l10n, _l10n.securityOpen(1));
       expect(warning, findsOneWidget);
     });
 
@@ -786,7 +789,7 @@ void main() {
       expect(warning, findsOneWidget);
       await _tap(tester, find.byTooltip(_l10n.actionClose));
       expect(warning, findsNothing);
-      await _tap(tester, find.byTooltip(_l10n.securityOpen(1)));
+      await openPage(tester, _l10n, _l10n.securityOpen(1));
       expect(warning, findsOneWidget);
       // Без акаунта списку немає, а сказати треба однаково.
       await _tap(tester, find.text(_l10n.actionBack));
@@ -819,12 +822,23 @@ void main() {
           secret: SecretInfo(stage: stage, timer: 59, keyPrint: _print),
         ),
       );
+      // Рядок вищий за те, що лишилось від списку: торкнутись можна лише його верху.
+      Future<void> openChat(int chat) async {
+        await tester.ensureVisible(_row(chat));
+        await tester.pump();
+        await tester.tapAt(
+          tester.getTopLeft(_row(chat)) + const Offset(20, 10),
+        );
+        await tester.pump();
+        await tester.pump();
+      }
+
       Future<void> choose(String action) async {
         await _tap(tester, _menuButton(l10n));
         await _tap(tester, find.widgetWithText(MenuItemButton, action));
       }
 
-      await _tap(tester, _row(_secret));
+      await openChat(_secret);
       await _emit(tester, core, _history(_secret));
       for (final SecretStage stage in SecretStage.values) {
         await _emit(tester, core, header(stage));
@@ -864,7 +878,7 @@ void main() {
           ),
         ),
       );
-      await _tap(tester, _row(_person));
+      await openChat(_person);
       await _emit(
         tester,
         core,

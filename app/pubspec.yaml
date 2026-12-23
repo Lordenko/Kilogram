@@ -26,3 +26,30 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   generate: true
+  # Джерела й ліцензії — third_party/tdesktop/README.md і assets/fonts/README.md.
+  assets:
+    - assets/icons/
+    - assets/pattern.png
+  # Родини, які може назвати дизайн, — FONTS у crates/kg-theme/src/words.rs; решта — запасні.
+  fonts:
+    - family: Open Sans
+      fonts:
+        - asset: assets/fonts/OpenSans.ttf
+        - asset: assets/fonts/OpenSans-Italic.ttf
+          style: italic
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter.ttf
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/Roboto.ttf
+    - family: Vazirmatn
+      fonts:
+        - asset: assets/fonts/Vazirmatn.ttf
+    - family: Noto Sans Mono
+      fonts:
+        - asset: assets/fonts/NotoSansMono.ttf
+    # Під своєю назвою: інакше взяв би гору однойменний системний.
+    - family: KgEmoji
+      fonts:
+        - asset: assets/fonts/NotoColorEmoji.ttf

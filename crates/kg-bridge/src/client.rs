@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use kg_ipc::{
-    BUILD, CallNews, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, PlayNews, Receiver,
-    Refusal, Status, Step, ToCore, ToUi,
+    BUILD, CallNews, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, LookNews, PlayNews,
+    Receiver, Refusal, Status, Step, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
@@ -17,7 +17,7 @@ use crate::{calls, chats, moving, play, screens};
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
     LoginRefusedInfo, LoginRefusedWhy, LoginStepKind, ProgressInfo, RefusedInfo, RefusedWhy,
-    SecretReadyInfo, SessionInfo, SetupInfo, WarningsInfo,
+    SecretReadyInfo, SessionInfo, SetupInfo, ThemeChoice, WarningsInfo,
 };
 use crate::frb_generated::StreamSink;
 
@@ -142,6 +142,8 @@ pub(crate) const EMPTY: FromCore = FromCore {
     sticker: None,
     voice: None,
     record: None,
+    theme: None,
+    system_dark: None,
     note: None,
 };
 
@@ -236,10 +238,22 @@ fn show(message: ToUi) -> FromCore {
             CallNews::Pictures => {}
         },
         ToUi::Play(news) => play::show(news, &mut event),
+        ToUi::Look(news) => match news {
+            LookNews::Theme(theme) => event.theme = Some(theme_choice(theme)),
+            LookNews::SystemDark(dark) => event.system_dark = Some(dark),
+        },
         #[cfg(feature = "dev")]
         ToUi::Note(text) => event.note = Some(text),
     }
     event
+}
+
+const fn theme_choice(theme: kg_ipc::ThemeChoice) -> ThemeChoice {
+    match theme {
+        kg_ipc::ThemeChoice::System => ThemeChoice::System,
+        kg_ipc::ThemeChoice::Light => ThemeChoice::Light,
+        kg_ipc::ThemeChoice::Dark => ThemeChoice::Dark,
+    }
 }
 
 const fn lock_settings(prefs: LockPrefs) -> LockSettingsInfo {

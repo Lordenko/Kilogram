@@ -28,14 +28,14 @@ use crate::dbus::conn::{BUS_NAME, BusError, Connection, Received};
 use crate::dbus::wire::{Kind, Message, NO_REPLY_EXPECTED, Type, Value};
 use crate::logind::MAX_PER_POLL;
 
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+pub(crate) const PORTAL: &str = "org.freedesktop.portal.Desktop";
+pub(crate) const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const BUS_PATH: &str = "/org/freedesktop/DBus";
 
 /// Скільки чекати на кожен крок: автентифікацію, запуск порталу, його відповідь на виклик.
-const TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Найдовше запропоноване ім'я в байтах: межа файлових систем — 255, решта — на « (1)» чи
 /// тимчасовий суфікс того, хто пише.
@@ -103,6 +103,19 @@ impl fmt::Display for PortalError {
 
 impl std::error::Error for PortalError {}
 
+impl PortalError {
+    /// Чи може та сама розмова вдатись згодом. Повільний портал на старті сесії — не відповідь; а
+    /// що порталу немає чи він такого не вміє, вже сказано.
+    #[must_use]
+    pub const fn may_pass(self) -> bool {
+        match self {
+            Self::OwnerChanged => true,
+            Self::Bus(error) => !matches!(error, BusError::Call | BusError::Auth),
+            Self::Unavailable | Self::NotOurs | Self::BadAnswer => false,
+        }
+    }
+}
+
 impl From<BusError> for PortalError {
     fn from(e: BusError) -> Self {
         Self::Bus(e)
@@ -147,39 +160,7 @@ impl FileDialog {
 
     /// Те саме на шині за шляхом сокета: для тестів із приватним `dbus-daemon`.
     pub fn open_at(bus: &Path, request: &FileRequest<'_>) -> Result<Self, PortalError> {
-        let mut conn = Connection::connect(bus, TIMEOUT).map_err(|e| match e {
-            BusError::Os(c)
-                if c == Errno::NOENT.raw_os_error() || c == Errno::CONNREFUSED.raw_os_error() =>
-            {
-                PortalError::Unavailable
-            }
-            e => PortalError::Bus(e),
-        })?;
-        if conn.peer_uid()? != geteuid().as_raw() {
-            return Err(PortalError::NotOurs);
-        }
-        // Портал запускає сама шина, коли він уперше потрібен. Робимо це до підписки на зміну
-        // власника, щоб його поява не виглядала підміною.
-        if portal_owner(&mut conn) == Err(BusError::NoOwner) {
-            let start = vec![Value::Str(PORTAL.into()), Value::U32(0)];
-            match call_bus(&mut conn, "StartServiceByName", start) {
-                Ok(_) => {}
-                Err(BusError::Call) => return Err(PortalError::Unavailable),
-                Err(e) => return Err(e.into()),
-            }
-        }
-        // Спершу підписка, потім питання: так зміна власника між ними не загубиться.
-        add_match(
-            &mut conn,
-            &format!(
-                "type='signal',sender='{BUS_NAME}',interface='{BUS_NAME}',member='NameOwnerChanged',arg0='{PORTAL}'"
-            ),
-        )?;
-        let owner = portal_owner(&mut conn).map_err(|e| match e {
-            BusError::NoOwner => PortalError::Unavailable,
-            e => PortalError::Bus(e),
-        })?;
-
+        let (mut conn, owner) = connect(bus)?;
         let token = random_token()?;
         let handle = request_path(conn.unique_name(), &token);
         // До виклику: відповідь може прийти раніше, ніж ми дізнаємось шлях із нього.
@@ -264,18 +245,8 @@ fn judge(
     if m.kind != Kind::Signal {
         return None;
     }
-    if m.sender() == Some(BUS_NAME)
-        && m.interface() == Some(BUS_NAME)
-        && m.member() == Some("NameOwnerChanged")
-    {
-        return match m.body.as_slice() {
-            [Value::Str(name), Value::Str(_), Value::Str(new)]
-                if name == PORTAL && new != owner =>
-            {
-                Some(Err(PortalError::OwnerChanged))
-            }
-            _ => None,
-        };
+    if owner_changed(m, owner) {
+        return Some(Err(PortalError::OwnerChanged));
     }
     // Підписка вже фільтрує, але сигнал можна надіслати й адресно, повз неї.
     if m.sender() != Some(owner)
@@ -452,6 +423,55 @@ fn random_token() -> Result<String, BusError> {
     Ok(format!("kilogram_{:032x}", u128::from_ne_bytes(bytes)))
 }
 
+/// З'єднання з порталом на шині `bus` і унікальне ім'я його власника. Про зміну власника скаже
+/// сигнал, який упізнає [`owner_changed`].
+pub(crate) fn connect(bus: &Path) -> Result<(Connection, String), PortalError> {
+    let mut conn = Connection::connect(bus, TIMEOUT).map_err(|e| match e {
+        BusError::Os(c)
+            if c == Errno::NOENT.raw_os_error() || c == Errno::CONNREFUSED.raw_os_error() =>
+        {
+            PortalError::Unavailable
+        }
+        e => PortalError::Bus(e),
+    })?;
+    if conn.peer_uid()? != geteuid().as_raw() {
+        return Err(PortalError::NotOurs);
+    }
+    // Портал запускає сама шина, коли він уперше потрібен. Робимо це до підписки на зміну
+    // власника, щоб його поява не виглядала підміною.
+    if portal_owner(&mut conn) == Err(BusError::NoOwner) {
+        let start = vec![Value::Str(PORTAL.into()), Value::U32(0)];
+        match call_bus(&mut conn, "StartServiceByName", start) {
+            Ok(_) => {}
+            Err(BusError::Call) => return Err(PortalError::Unavailable),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    // Спершу підписка, потім питання: так зміна власника між ними не загубиться.
+    add_match(
+        &mut conn,
+        &format!(
+            "type='signal',sender='{BUS_NAME}',interface='{BUS_NAME}',member='NameOwnerChanged',arg0='{PORTAL}'"
+        ),
+    )?;
+    let owner = portal_owner(&mut conn).map_err(|e| match e {
+        BusError::NoOwner => PortalError::Unavailable,
+        e => PortalError::Bus(e),
+    })?;
+    Ok((conn, owner))
+}
+
+/// Чи каже шина, що ім'ям порталу володіє вже не `owner`.
+pub(crate) fn owner_changed(m: &Message, owner: &str) -> bool {
+    m.sender() == Some(BUS_NAME)
+        && m.interface() == Some(BUS_NAME)
+        && m.member() == Some("NameOwnerChanged")
+        && matches!(
+            m.body.as_slice(),
+            [Value::Str(name), Value::Str(_), Value::Str(new)] if name == PORTAL && new != owner
+        )
+}
+
 /// Унікальне ім'я поточного власника порталу.
 fn portal_owner(conn: &mut Connection) -> Result<String, BusError> {
     let r = call_bus(conn, "GetNameOwner", vec![Value::Str(PORTAL.into())])?;
@@ -471,7 +491,7 @@ fn subscribe(conn: &mut Connection, handle: &str) -> Result<(), BusError> {
     )
 }
 
-fn add_match(conn: &mut Connection, rule: &str) -> Result<(), BusError> {
+pub(crate) fn add_match(conn: &mut Connection, rule: &str) -> Result<(), BusError> {
     call_bus(conn, "AddMatch", vec![Value::Str(rule.into())]).map(|_| ())
 }
 
@@ -494,6 +514,22 @@ mod tests {
 
     const OWNER: &str = ":1.7";
     const HANDLE: &str = "/org/freedesktop/portal/desktop/request/1_9/t";
+
+    #[test]
+    fn only_a_passing_trouble_is_worth_a_retry() {
+        for error in [BusError::Timeout, BusError::Closed, BusError::NoOwner] {
+            assert!(PortalError::from(error).may_pass(), "{error}");
+        }
+        assert!(PortalError::OwnerChanged.may_pass());
+        for error in [
+            PortalError::Unavailable,
+            PortalError::NotOurs,
+            PortalError::BadAnswer,
+            BusError::Call.into(),
+        ] {
+            assert!(!error.may_pass(), "{error}");
+        }
+    }
 
     #[test]
     fn file_uris_become_raw_paths() {

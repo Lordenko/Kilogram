@@ -12,8 +12,9 @@ use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
 use kg_ipc::{
-    BUILD, CacheLimit, CallAsk, CallNews, FileAsk, FileNews, Heap, LockPrefs, LoginStep, MediaKind,
-    Message, Once, OnceFor, PlayAsk, PlayNews, Receiver, Speed, Status, Step, ToCore, ToUi,
+    BUILD, CacheLimit, CallAsk, CallNews, FileAsk, FileNews, Heap, LockPrefs, LoginStep, LookAsk,
+    LookNews, MediaKind, Message, Once, OnceFor, PlayAsk, PlayNews, Receiver, Speed, Status, Step,
+    ThemeChoice, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
@@ -113,7 +114,7 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
                 continue;
             }
             "crash" => return Err(io::ErrorKind::Other.into()),
-            _ => match call_command(command, rest) {
+            _ => match call_command(command, rest).or_else(|| look_command(command, rest)) {
                 Some(message) => message,
                 None => continue,
             },
@@ -338,6 +339,16 @@ fn call_command(command: &str, rest: &str) -> Option<ToCore<'static>> {
     }))
 }
 
+/// Команда вигляду.
+fn look_command(command: &str, rest: &str) -> Option<ToCore<'static>> {
+    let theme = match rest {
+        "light" => ThemeChoice::Light,
+        "dark" => ThemeChoice::Dark,
+        _ => ThemeChoice::System,
+    };
+    (command == "theme").then_some(ToCore::Look(LookAsk::Theme(theme)))
+}
+
 /// Команда чату: до двох чисел, далі текст.
 fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
     let (first, rest) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -507,6 +518,9 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
                 }
             }
             ToUi::Call(news) => tell_call(told, news)?,
+            ToUi::Look(LookNews::Theme(theme)) => writeln!(told, "theme {theme:?}")?,
+            // Залежить від комп'ютера, на якому йде перевірка.
+            ToUi::Look(LookNews::SystemDark(_)) => {}
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }

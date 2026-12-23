@@ -1,0 +1,7 @@
+{"kilogram_design": 1, "name": "T", "base": "standard", /* c */
+"tokens": {"light": {"window_bg": "#fffff0", "line": "shadow"}, "font": "inter", "text": {"body": {"size": 14, "weight": "bold"}}},
+"components": {"bubble": {"radius": 4.5, "tail": false}, "avatar": {"shape": "square"}},
+"images": {"p": "data:image/png;base64,iVBORw0KGgo="},
+"screens": {"chat_row": {"type": "row", "gap": 4, "children": [{"type": "secret_badge"}, {"type": "peer_badges"},
+{"type": "stack", "flex": 1, "children": [{"type": "surface", "color": "accent_bg", "child": {"type": "gap", "size": 4}},
+{"type": "text", "field": "title", "style": "list_name", "color": "list_name", "show_if": "is_group"}]}]}},}

@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `play`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -280,6 +280,10 @@ void setCamera({required bool on_}) =>
 /// Чи можна з'єднуватись із контактами напряму. Відповідь — `call_direct`.
 void setCallDirect({required bool on_}) =>
     RustLib.instance.api.crateApiSetCallDirect(on_: on_);
+
+/// Вибрати тему. Відповідь — `theme`.
+void setTheme({required ThemeChoice theme}) =>
+    RustLib.instance.api.crateApiSetTheme(theme: theme);
 
 /// Заблокувати зараз.
 void lock() => RustLib.instance.api.crateApiLock();
@@ -1060,6 +1064,12 @@ class FromCore {
   /// Мікрофон слухає чи вже ні.
   final RecordInfo? record;
 
+  /// Яку тему вибрала людина.
+  final ThemeChoice? theme;
+
+  /// Чи просить система темне.
+  final bool? systemDark;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -1096,6 +1106,8 @@ class FromCore {
     this.sticker,
     this.voice,
     this.record,
+    this.theme,
+    this.systemDark,
     this.note,
   });
 
@@ -1133,6 +1145,8 @@ class FromCore {
       sticker.hashCode ^
       voice.hashCode ^
       record.hashCode ^
+      theme.hashCode ^
+      systemDark.hashCode ^
       note.hashCode;
 
   @override
@@ -1172,6 +1186,8 @@ class FromCore {
           sticker == other.sticker &&
           voice == other.voice &&
           record == other.record &&
+          theme == other.theme &&
+          systemDark == other.systemDark &&
           note == other.note;
 }
 
@@ -2382,6 +2398,14 @@ class StickerInfo {
           width == other.width &&
           height == other.height &&
           trouble == other.trouble;
+}
+
+/// Вибір теми.
+enum ThemeChoice {
+  /// Як у системі.
+  system,
+  light,
+  dark,
 }
 
 /// Голосове: те, що відомо й без файла.
