@@ -25,7 +25,7 @@ mod logind {
     use kg_platform_linux::{LogindError, LogindMonitor};
 
     use super::fake_logind::{
-        Bus, FakeLogind, SESSION, STEP, lock_signal, sleep_signal, wait_readable,
+        Bus, FakeLogind, SESSION, STEP, hint_signal, lock_signal, sleep_signal, wait_readable,
     };
 
     /// Обробляє, доки умова не виконається чи не мине `STEP`.
@@ -167,6 +167,34 @@ mod logind {
                 }
             }
         }
+    }
+
+    /// Екран блокування, якого ніхто не просив через logind, видно з `LockedHint`; те, що екран
+    /// уже заблоковано, — теж, і рівно раз (`AUDIT.md` D48).
+    #[test]
+    fn the_locked_hint_is_a_lock() {
+        let bus = Bus::start("hint");
+        let logind = FakeLogind::start(&bus.socket);
+        let mut m = LogindMonitor::connect_at(&bus.socket).unwrap();
+        poll_until(&mut m, |_, m| m.has_sleep_delay());
+        let mut intruder = Connection::connect(&bus.socket, STEP).unwrap();
+        intruder.send(hint_signal(true), &[]).unwrap();
+        logind.hint(false);
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < deadline {
+            wait_readable(m.as_fd(), Duration::from_millis(20));
+            assert_eq!(m.poll().unwrap(), None);
+        }
+        logind.hint(true);
+        poll_until(&mut m, |t, _| t == [LockTrigger::SessionLocked]);
+
+        let mut late = LogindMonitor::connect_at(&bus.socket).unwrap();
+        assert!(late.has_buffered());
+        assert_eq!(late.poll().unwrap(), Some(LockTrigger::SessionLocked));
+        poll_until(&mut late, |t, m| {
+            assert!(t.is_empty(), "{t:?}");
+            m.has_sleep_delay()
+        });
     }
 
     #[test]

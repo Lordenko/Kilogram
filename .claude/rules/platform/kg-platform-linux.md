@@ -5,7 +5,7 @@ paths:
 
 # `kg-platform-linux`
 
-Чому так — `AUDIT.md` P2, P4, P7, P18, P140, P141, S50, S61, S140, S141, D30, D71, D87, D88; `ARCHITECTURE.md` §1.5–1.6; інваріанти 12 і 17.
+Чому так — `AUDIT.md` D48, P2, P4, P7, P18, P140, P141, S50, S61, S140, S141, D30, D71, D87, D88; `ARCHITECTURE.md` §1.5–1.6; інваріанти 12 і 17.
 
 ## Правила
 
