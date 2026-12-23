@@ -256,6 +256,7 @@ class _SessionViewState extends State<SessionView> {
                 onActive: widget.onActive,
                 onLock: widget.onLock,
                 onSecurity: scene.onSecurity,
+                onFolders: () => _open(talkPage),
                 account: widget.account,
                 menu: <MainMenuEntry>[
                   for (final AppPage page in appPages)

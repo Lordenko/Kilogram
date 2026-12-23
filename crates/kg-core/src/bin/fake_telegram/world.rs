@@ -9,6 +9,10 @@ use crate::files::{Files, HOME, Media};
 use crate::friend::Friend;
 use crate::say;
 
+mod talk;
+
+use self::talk::{ChatTalk, LetterTalk};
+
 /// Каналам передує `-100`, як у Bot API: так їх зве й ядро.
 const CHANNELS: i64 = -1_000_000_000_000;
 const DAY: i32 = 86_400;
@@ -42,6 +46,7 @@ struct Chat {
     read_in: i32,
     read_out: i32,
     flow: Flow,
+    talk: ChatTalk,
 }
 
 struct Letter {
@@ -58,6 +63,7 @@ struct Letter {
     album: Option<i64>,
     /// Голосове вже прослухали.
     heard: bool,
+    talk: LetterTalk,
 }
 
 /// Що сталося в потоці подій, по одному `pts` на кожну.
@@ -99,6 +105,15 @@ enum What {
     Opened {
         id: i32,
     },
+    Pinned {
+        chat: i64,
+        id: i32,
+        on: bool,
+    },
+    Moved {
+        chat: i64,
+        folder_id: i32,
+    },
 }
 
 pub struct World {
@@ -127,6 +142,7 @@ pub struct World {
     later: Vec<enums::Update>,
     muted: bool,
     too_long: bool,
+    folders: Vec<(i32, enums::DialogFilter)>,
     /// Інші сесії акаунта: номер і чи не підтверджено.
     devices: Vec<(i64, bool)>,
     /// Чи є хмарний пароль.
@@ -266,6 +282,7 @@ impl World {
             later: Vec::new(),
             muted: false,
             too_long: false,
+            folders: Vec::new(),
             devices: vec![(11, false)],
             guarded: false,
             seen_by: vec![enums::PrivacyRule::PrivacyValueAllowAll],
@@ -329,6 +346,7 @@ impl World {
             read_in: 0,
             read_out: 0,
             flow: Flow::default(),
+            talk: ChatTalk::default(),
         });
         let mut date = from;
         for n in 1..=count {
@@ -387,6 +405,7 @@ impl World {
             mentioned: false,
             album: None,
             heard: false,
+            talk: LetterTalk::default(),
         });
         self.happen(chat, What::New { chat, id });
         id
@@ -576,7 +595,8 @@ impl World {
             }
             // Сеанс завершили з іншого пристрою.
             "revoke" => self.trusted.clear(),
-            _ => return None,
+            "notice" => self.notice(line.split_once(' ')?.1),
+            _ => return self.talk_command(command, chat, rest),
         }
         Some(())
     }
@@ -693,6 +713,7 @@ impl World {
                 date: Some(event.date),
             }
             .into(),
+            ref what @ (What::Pinned { .. } | What::Moved { .. }) => Self::talk_update(what, pts)?,
         })
     }
 
@@ -709,6 +730,9 @@ impl World {
 
     fn raw(&self, chat: i64, id: i32) -> Option<enums::Message> {
         let letter = self.letters.iter().find(|l| l.chat == chat && l.id == id)?;
+        if let Some(service) = self.service(letter) {
+            return Some(service);
+        }
         let mut raw: types::Message = blank(&[
             &[0; 8],
             &id.to_le_bytes(),
@@ -734,6 +758,7 @@ impl World {
             header.reply_to_msg_id = Some(to);
             raw.reply_to = Some(header.into());
         }
+        self.dress(&mut raw, letter)?;
         Some(raw.into())
     }
 
@@ -772,6 +797,10 @@ impl World {
             channel.access_hash = Some(hash(id));
             channel.megagroup = chat.writes;
             channel.broadcast = !chat.writes;
+            channel.creator = chat.talk.forum;
+            channel.forum = chat.talk.forum;
+            channel.left = chat.talk.away;
+            channel.username.clone_from(&chat.talk.name);
             Some(channel.into())
         };
         self.chats
@@ -934,6 +963,7 @@ impl World {
                 reply: request.reply_to.as_ref(),
                 random_id: request.random_id,
                 text: &request.message,
+                entities: request.entities.as_ref(),
             };
             // Те саме число вдруге: файла вже немає, але й не треба.
             let media = match self.randoms.contains_key(&request.random_id) {
@@ -955,22 +985,29 @@ impl World {
         self.refusals.remove(place).map(|(_, refusal)| Err(refusal))
     }
 
+    /// Відповідь на запит виду `R`, якщо це він; `None` від `handle` — такого чату немає.
+    fn on<R: Identifiable + Deserializable>(
+        &mut self,
+        name: &'static str,
+        body: &[u8],
+        handle: fn(&mut Self, R) -> Option<Vec<u8>>,
+    ) -> Option<(&'static str, Answer)> {
+        let request = parse::<R>(body)?;
+        let answer = if let Some(refusal) = self.refused(name) {
+            say(&format!("refused {name}"));
+            refusal
+        } else {
+            handle(self, request).map_or_else(|| refuse(400, "PEER_ID_INVALID"), Ok)
+        };
+        Some((name, answer))
+    }
+
     /// Запит того, хто ввійшов: як він зветься й що на нього відповісти.
     fn account(&mut self, body: &[u8]) -> Option<(&'static str, Answer)> {
         macro_rules! on {
             ($name:literal, $kind:ty, $handle:expr) => {
-                if let Some(request) = parse::<$kind>(body) {
-                    let handle: fn(&mut Self, $kind) -> Option<Vec<u8>> = $handle;
-                    let answer = match self.refused($name) {
-                        Some(refusal) => {
-                            say(concat!("refused ", $name));
-                            refusal
-                        }
-                        None => {
-                            handle(self, request).map_or_else(|| refuse(400, "PEER_ID_INVALID"), Ok)
-                        }
-                    };
-                    return Some(($name, answer));
+                if let Some(done) = self.on::<$kind>($name, body, $handle) {
+                    return Some(done);
                 }
             };
         }
@@ -1094,7 +1131,7 @@ impl World {
                 let pinned = world
                     .chats
                     .iter()
-                    .filter(|c| c.pinned && request.folder_id == 0);
+                    .filter(|c| c.pinned && request.folder_id == i32::from(c.talk.archived));
                 let pinned = pinned.map(|chat| chat.id).collect::<Vec<_>>();
                 world.peer_dialogs(&pinned)
             }
@@ -1138,6 +1175,7 @@ impl World {
                     reply: request.reply_to.as_ref(),
                     random_id: request.random_id,
                     text: &request.message,
+                    entities: request.entities.as_ref(),
                 };
                 world.send(&sent, None)
             }
@@ -1281,7 +1319,7 @@ impl World {
             say(if request.offline { "offline" } else { "online" });
             Some(true.to_bytes())
         });
-        self.secret(body)
+        self.talk(body).or_else(|| self.secret(body))
     }
 
     /// Секретний чат: сервер лише переносить.
@@ -1354,7 +1392,8 @@ impl World {
         // Про канали сервер каже лише, що там щось є.
         let late = |chat: &Chat| {
             let last = chat.flow.log.last()?;
-            (is_channel(chat.id) && last.date >= request.date).then(|| {
+            let ours = is_channel(chat.id) && !chat.talk.away;
+            (ours && last.date >= request.date).then(|| {
                 types::UpdateChannelTooLong {
                     channel_id: channel_id(chat.id),
                     pts: Some(chat.flow.pts()),
@@ -1475,7 +1514,7 @@ impl World {
                 notify_settings: raw.into(),
                 pts: is_channel(chat.id).then(|| chat.flow.pts()),
                 draft: None,
-                folder_id: None,
+                folder_id: chat.talk.archived.then_some(1),
                 ttl_period: None,
             }
             .into(),
@@ -1516,11 +1555,11 @@ impl World {
             let top = self.top(chat.id).map_or((0, 0), |l| (l.date, l.id));
             (chat.pinned, top.0, top.1, chat.id)
         };
-        let mut all: Vec<_> = self.chats.iter().map(place).collect();
+        let archived = request.folder_id == Some(1);
+        let shown = |chat: &&Chat| chat.talk.archived == archived && !chat.talk.away;
+        let mut all: Vec<_> = self.chats.iter().filter(shown).map(place).collect();
         all.sort_unstable_by(|a, b| b.cmp(a));
-        all.retain(|(pinned, ..)| {
-            request.folder_id != Some(1) && !(*pinned && request.exclude_pinned)
-        });
+        all.retain(|(pinned, ..)| !(*pinned && request.exclude_pinned));
         let count = i32::try_from(all.len()).ok()?;
         if request.offset_id != 0 {
             let from = (request.offset_date, request.offset_id);
@@ -1555,10 +1594,25 @@ impl World {
 
     /// Вікно в списку від найновішого: `offset_id` — перше, старіше за яке, `add_offset` — зсув.
     fn history(&mut self, request: functions::messages::GetHistory) -> Option<Vec<u8>> {
-        let chat = number(&request.peer)?;
-        let (from, shift, limit) = (request.offset_id, request.add_offset, request.limit);
-        say(&format!("asked history {chat} {from} {shift} {limit}"));
-        let own = self.letters.iter().filter(|l| l.chat == chat);
+        let place = (request.offset_id, request.add_offset, request.limit);
+        self.page(number(&request.peer)?, 0, place)
+    }
+
+    /// `topic` 0 — увесь чат.
+    fn page(&mut self, chat: i64, topic: i32, place: (i32, i32, i32)) -> Option<Vec<u8>> {
+        let (from, shift, limit) = place;
+        let room = if topic == 0 {
+            chat.to_string()
+        } else {
+            format!("{chat}/{topic}")
+        };
+        say(&format!("asked history {room} {from} {shift} {limit}"));
+        let inside = |l: &&Letter| topic == 0 || l.talk.topic.max(1) == topic;
+        let own = self
+            .letters
+            .iter()
+            .filter(|l| l.chat == chat)
+            .filter(inside);
         let mut ids: Vec<i32> = own.map(|l| l.id).collect();
         ids.sort_unstable_by(|a, b| b.cmp(a));
         let start = ids.iter().filter(|id| from != 0 && **id >= from).count();
@@ -1635,6 +1689,7 @@ impl World {
                 reply: request.reply_to.as_ref(),
                 random_id: part.random_id,
                 text: &part.message,
+                entities: part.entities.as_ref(),
             };
             let Some((chat, id)) = self.place(&sent, Some(media), album) else {
                 return refuse(400, "PEER_ID_INVALID");
@@ -1685,10 +1740,7 @@ impl World {
         album: Option<i64>,
     ) -> Option<(i64, i32)> {
         let chat = number(request.peer)?;
-        let reply = match request.reply {
-            Some(enums::InputReplyTo::Message(to)) => Some(to.reply_to_msg_id),
-            _ => None,
-        };
+        let (topic, reply) = self.addressed(chat, request.reply);
         let random_id = request.random_id;
         // Те саме число вдруге — те саме повідомлення.
         let id = match self.randoms.get(&random_id) {
@@ -1700,6 +1752,11 @@ impl World {
                 let id = self.add(chat, request.text.to_owned(), true, reply, now());
                 let letter = self.letter(chat, id)?;
                 (letter.media, letter.album) = (media, album);
+                letter.talk.topic = topic;
+                letter.talk.entities = request.entities.cloned();
+                if let Some(entities) = request.entities {
+                    say(&format!("formatted {chat} {id} {}", entities.len()));
+                }
                 self.randoms.insert(random_id, (chat, id));
                 say(&format!("sent {chat} {id} {}", request.text));
                 id
@@ -1715,6 +1772,7 @@ struct Sent<'a> {
     reply: Option<&'a enums::InputReplyTo>,
     random_id: i64,
     text: &'a str,
+    entities: Option<&'a Vec<enums::MessageEntity>>,
 }
 
 fn numbers(messages: &[enums::InputMessage]) -> Vec<i32> {

@@ -676,5 +676,6 @@ extension on Message {
     protected: protected,
     media: media,
     once: once ?? this.once,
+    more: more,
   );
 }

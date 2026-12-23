@@ -54,6 +54,7 @@ fn list_in_silence(session: &mut Stub, part: &str) {
         let line = session.line(LIMIT);
         assert!(!line.contains(LETTER), "{line}");
         assert!(!line.starts_with("message "), "{line}");
+        assert!(!line.starts_with("notice "), "{line}");
         if line.starts_with("accounts ") && line.contains(part) {
             return;
         }
@@ -82,7 +83,9 @@ fn two(server: &mut Server, mut session: Stub) -> Stub {
     session.say("chats 0 20");
     session.wait_for(&["chats 2 "], LIMIT);
 
-    // Перший на зв'язку далі: пише в базу, а на екрані росте лише число.
+    // Перший на зв'язку далі: пише в базу, а на екрані росте лише число. Слово самого Telegram
+    // чекає, доки його акаунт покажуть.
+    server.say("notice Слово першому");
     server.say(&format!("say {PERSON} {LETTER} першому"));
     list_in_silence(&mut session, "1 1 false Перевірка");
     open_chat(&mut session, PERSON, 5);
@@ -90,6 +93,7 @@ fn two(server: &mut Server, mut session: Stub) -> Stub {
     assert_eq!(next_message(&mut session).3, "другому");
 
     switch(&mut session, 1, "Перевірка");
+    session.wait_for(&["notice true Слово першому"], LIMIT);
     open_chat(&mut session, PERSON, 100);
     server.say(&format!("@1 say {PERSON} ще раз другому"));
     server.say(&format!("say {PERSON} ще раз першому"));

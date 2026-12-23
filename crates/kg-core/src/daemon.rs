@@ -17,15 +17,15 @@ use std::time::{Duration, Instant};
 
 use kg_calls::machine::{Do as CallDo, Stage as CallStage};
 use kg_ipc::{
-    BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, DESIGN_MAX, FileAsk, FileNews, FileTrouble,
-    GuardAsk, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, Refusal, Status, SystemAsk,
-    SystemNews, ThemeChoice, ToCore, ToUi,
+    BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView, DESIGN_MAX, FileAsk, FileNews,
+    FileTrouble, GuardAsk, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, PlayAsk, Refusal,
+    Status, SystemAsk, SystemNews, TalkNews, ThemeChoice, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::hyprland::Workspace;
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
 use kg_secmem::Arena;
-use kg_store::chats::Change;
+use kg_store::chats::{Change, Room};
 use kg_vault::{
     Action, Event, Leftover, LinuxHost, LockMode, LockSettings, Machine, NewPassword, Password,
     SecretKeys, ServerActions, Vault, VaultError, offered_gib, suggested_gib,
@@ -80,6 +80,8 @@ const TYPED_MAX: u8 = 2;
 
 /// Дій у чатах, що чекають на сховище. Людина стільки не встигне.
 const ASKS_MAX: usize = 16;
+/// Сповіщень Telegram, що чекають, доки акаунт покажуть.
+const NOTICES_MAX: usize = 8;
 /// Змін від сервера в одному записі.
 const CHANGES_MAX: usize = 500;
 /// Як часто казати серверу «набирає» і «в мережі»: перше гасне за 6 секунд, друге — за 5 хвилин.
@@ -185,15 +187,28 @@ struct Desk {
     epoch: Option<u32>,
     /// Чого хоче UI, у порядку прохань.
     asks: VecDeque<Ask>,
-    /// Яке вікно списку показано і чи воно застаріло.
-    window: Option<(u32, u16)>,
+    /// Яке вікно якого списку показано і чи воно застаріло.
+    window: Option<(ChatView, u32, u16)>,
     stale: bool,
     /// Зміни, які сховище ще не взяло. У його черзі — не більше однієї: блокування не мусить
     /// чекати за всіма, а незаписане сервер назве знову.
     batches: VecDeque<Batch>,
     applying: bool,
+    /// Яку розмову показано: набирають і вибирають файл — саме для неї.
+    room: Option<Room>,
     typing: Option<Instant>,
     present: Option<Instant>,
+    /// Сповіщення самого Telegram, що прийшли, поки на екрані був інший акаунт: показати їх —
+    /// умова API.
+    notices: Vec<ToUi>,
+}
+
+impl Desk {
+    /// Розмова цього чату, яку показано; інша — увесь чат.
+    fn shown(&self, chat: i64) -> Room {
+        let room = self.room.filter(|room| room.chat == chat);
+        room.unwrap_or_else(|| chat.into())
+    }
 }
 
 /// Завдання сховища, поки якого нового пароля не беруть.
@@ -1041,7 +1056,14 @@ impl Daemon {
         if lost {
             self.keeper.send(Task::Restart(self.me.seat))?;
         }
-        answer.tell.iter().try_for_each(|told| self.tell(told))
+        let mut tell = answer.tell;
+        if self.me.seat != self.shown {
+            let notice = |told: &mut ToUi| matches!(told, ToUi::Talk(TalkNews::Notice(_)));
+            let notices = &mut self.me.desk.notices;
+            notices.extend(tell.extract_if(.., notice));
+            notices.truncate(NOTICES_MAX);
+        }
+        tell.iter().try_for_each(|told| self.tell(told))
     }
 
     /// Дій забагато: ця не дійшла ні до сховища, ні до мережі.
@@ -1081,9 +1103,9 @@ impl Daemon {
         // ніж його встигають показати.
         let reads = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
         let ask = desk.asks.pop_front().or_else(|| {
-            let (first, count) = desk.window.filter(|_| desk.stale && reads)?;
+            let (view, first, count) = desk.window.filter(|_| desk.stale && reads)?;
             desk.stale = false;
-            Some(Ask::List { first, count })
+            Some(Ask::List { view, first, count })
         });
         if let Some(ask) = ask {
             self.asked = true;
@@ -1247,18 +1269,7 @@ impl Daemon {
     /// [`ASKS_MAX`] не беремо: зламаний UI засипав би пам'ять.
     fn ask(&mut self, ask: Ask) -> Result<(), Fatal> {
         let asks = &mut self.me.desk.asks;
-        match &ask {
-            Ask::Open { .. } | Ask::Close => {
-                asks.retain(|old| !matches!(old, Ask::Open { .. } | Ask::Close | Ask::Page { .. }))
-            }
-            Ask::Page { newer, .. } => {
-                asks.retain(|old| !matches!(old, Ask::Page { newer: n, .. } if n == newer));
-            }
-            Ask::Read { chat, .. } => {
-                asks.retain(|old| !matches!(old, Ask::Read { chat: c, .. } if c == chat));
-            }
-            _ => {}
-        }
+        outdate(asks, &ask);
         if asks.len() < ASKS_MAX {
             asks.push_back(ask);
             return Ok(());
@@ -1273,9 +1284,9 @@ impl Daemon {
         let (true, Some(epoch)) = (self.screen == Screen::Session, self.me.desk.epoch) else {
             return Ok(());
         };
-        self.ask(match *message {
-            ToCore::Chats { first, count } => {
-                self.me.desk.window = Some((first, count));
+        let ask = match *message {
+            ToCore::Chats { view, first, count } => {
+                self.me.desk.window = Some((view, first, count));
                 self.me.desk.stale = true;
                 return Ok(());
             }
@@ -1283,23 +1294,41 @@ impl Daemon {
                 let fresh = |at: Instant| at.elapsed() < TYPING;
                 if !self.me.desk.typing.is_some_and(fresh) {
                     self.me.desk.typing = Some(Instant::now());
-                    let _ = self.net.work(self.me.seat, epoch, Work::Typing(chat));
+                    let room = self.me.desk.shown(chat);
+                    let _ = self.net.work(self.me.seat, epoch, Work::Typing(room));
                 }
                 return Ok(());
             }
-            ToCore::OpenChat { chat, at } => Ask::Open { chat, at },
+            ToCore::OpenChat { chat, at } => Ask::Open {
+                room: chat.into(),
+                at,
+            },
             ToCore::CloseChat => Ask::Close,
             ToCore::Page { chat, from, newer } => Ask::Page { chat, from, newer },
-            ToCore::Send { chat, reply, text } => Ask::Send {
+            ToCore::Send {
                 chat,
+                topic,
+                reply,
+                marks,
+                text,
+            } => Ask::Send {
+                room: Room { chat, topic },
                 reply,
                 text: text.to_owned(),
+                marks: marks.to_vec(),
             },
-            ToCore::Edit { chat, id, text } => Ask::Edit {
+            ToCore::Edit {
+                chat,
+                id,
+                marks,
+                text,
+            } => Ask::Edit {
                 chat,
                 id,
                 text: text.to_owned(),
+                marks: marks.to_vec(),
             },
+            ToCore::Talk(ask) => ask.into(),
             ToCore::Delete { chat, id, for_all } => Ask::Delete { chat, id, for_all },
             ToCore::Retry { chat, id } => Ask::Retry { chat, id },
             ToCore::Read { chat, id } => Ask::Read { chat, id },
@@ -1319,15 +1348,31 @@ impl Daemon {
             ToCore::File(FileAsk::ClearCache) => return self.cache(None, true),
             ToCore::File(FileAsk::AskCache) => return self.cache(None, false),
             ToCore::File(ask) => {
-                self.me.files.ask(ask);
+                let chat = match ask {
+                    FileAsk::SendPicked { chat, .. } => chat,
+                    _ => 0,
+                };
+                let topic = self.me.desk.shown(chat).topic;
+                self.me.files.ask(ask, topic);
                 return Ok(());
             }
             ToCore::Play(ask) => {
-                self.player.ask(self.me.seat, ask);
+                let chat = match ask {
+                    PlayAsk::SendRecord { chat, .. } => chat,
+                    _ => 0,
+                };
+                let topic = self.me.desk.shown(chat).topic;
+                self.player.ask(self.me.seat, ask, topic);
                 return self.act();
             }
             _ => return Ok(()),
-        })
+        };
+        match &ask {
+            Ask::Open { room, .. } => self.me.desk.room = Some(*room),
+            Ask::Close => self.me.desk.room = None,
+            _ => {}
+        }
+        self.ask(ask)
     }
 
     fn news(&mut self, seat: Seat, news: News) -> Result<(), Fatal> {
@@ -2268,6 +2313,32 @@ fn timespec(d: Duration) -> Timespec {
     }
 }
 
+/// Прибирає з черги те, що з новим проханням уже ні до чого.
+fn outdate(asks: &mut VecDeque<Ask>, new: &Ask) {
+    match new {
+        Ask::Open { .. } | Ask::Close => {
+            asks.retain(|old| !matches!(old, Ask::Open { .. } | Ask::Close | Ask::Page { .. }));
+        }
+        Ask::Page { newer, .. } => {
+            asks.retain(|old| !matches!(old, Ask::Page { newer: n, .. } if n == newer));
+        }
+        Ask::Read { chat, .. } => {
+            // Прочитане до `Open` — про попередню розмову: у групі з темами чат той самий.
+            let turned = |old: &Ask| matches!(old, Ask::Open { .. } | Ask::Close);
+            let from = asks.iter().rposition(turned).unwrap_or(0);
+            let mut place = 0..;
+            asks.retain(|old| {
+                let before = place.next().is_some_and(|place| place < from);
+                before || !matches!(old, Ask::Read { chat: c, .. } if c == chat)
+            });
+        }
+        Ask::Talk(new) => {
+            asks.retain(|old| !matches!(old, Ask::Talk(old) if new.replaces(old)));
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2280,5 +2351,27 @@ mod tests {
         }
         assert!(End::Restart(None).unattended() == End::Exit);
         assert!(End::Exit.unattended() == End::Exit);
+    }
+
+    #[test]
+    fn what_was_read_in_a_topic_outlives_the_next_topic() {
+        let open = |topic| {
+            let room = Room { chat: 5, topic };
+            Ask::Open { room, at: 0 }
+        };
+        let read = |id| Ask::Read { chat: 5, id };
+        let mut asks = VecDeque::new();
+        for ask in [read(10), read(11), open(2), read(20), read(21)] {
+            outdate(&mut asks, &ask);
+            asks.push_back(ask);
+        }
+        let reads: Vec<_> = asks
+            .iter()
+            .filter_map(|ask| match ask {
+                Ask::Read { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reads, [11, 21]);
     }
 }

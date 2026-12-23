@@ -10,7 +10,7 @@ use grammers_crypto::AuthKey;
 use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
-use kg_ipc::{CacheLimit, FileTrouble, GuardDone, Refusal, ThemeChoice};
+use kg_ipc::{CacheLimit, ChatPrefs, FileTrouble, GuardDone, Refusal, TalkNews, ThemeChoice, ToUi};
 use kg_platform::{HardwareKeyError, PepperKind};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
@@ -22,7 +22,7 @@ use kg_vault::{
 };
 
 use crate::account;
-use crate::chats::{Answer, Ask, Book, Cargo, Mark, Parcel};
+use crate::chats::{Answer, Ask, Book, Cargo, Parcel, Stamp, Talking};
 use crate::files::{Envelope, Letter, Shelf, Shelved};
 use crate::guard::{self, Deed, Failed, min_chars};
 use crate::mailbox::{Inbox, Outbox, mailbox};
@@ -665,8 +665,9 @@ impl Worker {
             }
             Task::Apply(seat, batch) => self.apply(seat, &batch),
             Task::Told(seat, told) => {
-                let (_, tenant) = self.at(seat)?;
-                let answer = tenant.book.told(told);
+                let (mut rooms, tenant) = self.at(seat)?;
+                let chats = rooms.chats(tenant.space);
+                let answer = tenant.book.told(&chats, told).unwrap_or_default();
                 self.answered(seat, Whom::Nobody, answer)
             }
             Task::Restart(seat) => self.restart(seat)?,
@@ -997,16 +998,21 @@ impl Worker {
     }
 
     fn ask(&mut self, seat: Seat, ask: Ask) -> Answer {
+        if let Ask::Talk(Talking::Prefs(new)) = ask {
+            return self.prefs(new);
+        }
         let (chat, edit) = (ask.chat(), ask.edit());
         let reads = matches!(ask, Ask::Read { .. });
         let done = self.at(seat).map(|(mut rooms, tenant)| {
             let mut random = [0; 8];
             OsEntropy.fill(&mut random).map_err(StoreError::from)?;
-            let mark = Mark {
+            let stamp = Stamp {
                 now: now(),
                 random: i64::from_le_bytes(random),
             };
-            let answer = tenant.book.ask(&mut rooms.chats(tenant.space), ask, mark)?;
+            let answer = tenant
+                .book
+                .ask(&mut rooms.chats(tenant.space), ask, stamp)?;
             if reads {
                 // Прочитане з таймером почало відлік: зв'язку, який би про це нагадав, може не
                 // бути.
@@ -1022,6 +1028,20 @@ impl Worker {
             (Some(Err(_)), Some(chat)) => Answer::failed(chat, edit),
             _ => Answer::default(),
         }
+    }
+
+    /// Про що перепитувати. UI бачить лише записане.
+    fn prefs(&mut self, new: Option<ChatPrefs>) -> Answer {
+        let mut answer = Answer::default();
+        if let Some(profile) = &mut self.profile {
+            let saved = new.is_none_or(|new| prefs::put(profile, new).is_some());
+            if !saved {
+                answer = Answer::failed(0, 0);
+            }
+            let now = prefs::get(profile);
+            answer.tell.push(ToUi::Talk(TalkNews::Prefs(now)));
+        }
+        answer
     }
 
     fn file(&mut self, job: Job, shelf: Shelf) -> Option<Shelved> {
@@ -1363,6 +1383,43 @@ mod pref {
         let store = db.namespace(Namespace::new(KeyKind::PREFS, 0)?, &keys);
         let saved = store.ok()?.get(name).ok()?;
         Some(saved.map(|saved| saved.value().to_vec()))
+    }
+}
+
+/// Про що перепитувати в чатах. Одне на профіль: звичка в людини одна, хоч скільки в неї акаунтів.
+mod prefs {
+    use kg_crypto::{KeyKind, Namespace, OsEntropy};
+    use kg_ipc::ChatPrefs;
+    use kg_store::FileDevice;
+    use kg_vault::Unlocked;
+
+    const NAME: &[u8] = b"chats/confirm";
+    /// Видаляємо одразу в усіх: лишене в іншого — це слід, про який людина не подумала (F67).
+    const DEFAULT: ChatPrefs = ChatPrefs {
+        confirm: false,
+        for_all: true,
+    };
+
+    pub(super) fn put(profile: &mut Unlocked<FileDevice>, prefs: ChatPrefs) -> Option<()> {
+        let (db, keys) = profile.parts().ok()?;
+        let store = db.namespace(Namespace::new(KeyKind::PREFS, 0)?, &keys);
+        let value = [prefs.bits()];
+        store.ok()?.put(NAME, &value, &mut OsEntropy).ok()
+    }
+
+    pub(super) fn get(profile: &mut Unlocked<FileDevice>) -> ChatPrefs {
+        let mut read = || {
+            let (db, keys) = profile.parts().ok()?;
+            let store = db
+                .namespace(Namespace::new(KeyKind::PREFS, 0)?, &keys)
+                .ok()?;
+            let saved = store.get(NAME).ok()??;
+            let [bits] = saved.value() else {
+                return None;
+            };
+            ChatPrefs::from_bits(*bits)
+        };
+        read().unwrap_or(DEFAULT)
     }
 }
 

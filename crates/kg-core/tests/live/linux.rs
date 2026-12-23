@@ -18,6 +18,7 @@ mod pipewire;
 mod play;
 mod proxy;
 mod secret;
+mod talk;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -267,8 +268,8 @@ impl Stub {
         writeln!(self.to, "{line}").unwrap();
     }
 
-    /// Наступний рядок, не пізніше ніж за `limit`.
-    fn line(&mut self, limit: Duration) -> String {
+    /// Наступний рядок; `None` — за `limit` його не було.
+    fn next_line(&mut self, limit: Duration) -> Option<String> {
         let begin = Instant::now();
         let mut line = String::new();
         loop {
@@ -281,13 +282,20 @@ impl Stub {
             if line.ends_with('\n') {
                 break;
             }
-            assert!(begin.elapsed() < limit, "the core is silent");
+            if begin.elapsed() >= limit {
+                return None;
+            }
         }
         line.pop();
         if let Some(link) = line.strip_prefix("link ") {
             link.clone_into(&mut self.link);
         }
-        line
+        Some(line)
+    }
+
+    #[track_caller]
+    fn line(&mut self, limit: Duration) -> String {
+        self.next_line(limit).expect("the core is silent")
     }
 
     /// Наступний рядок, крім прогресу й попереджень; мусить починатись із `word`. Повертає решту.
@@ -304,13 +312,19 @@ impl Stub {
     }
 
     /// Перший рядок, що починається з одного зі слів; решту минає.
+    #[track_caller]
     fn wait_for(&mut self, words: &[&str], limit: Duration) -> String {
         let begin = Instant::now();
+        let mut passed = Vec::new();
         loop {
-            let line = self.line(limit.saturating_sub(begin.elapsed()));
+            let Some(line) = self.next_line(limit.saturating_sub(begin.elapsed())) else {
+                let last = passed.split_off(passed.len().saturating_sub(20));
+                panic!("the core has not said {words:?}, but {last:#?}");
+            };
             if words.iter().any(|word| line.starts_with(word)) {
                 return line;
             }
+            passed.push(line);
         }
     }
 
@@ -390,9 +404,10 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 18] = [
+    let scenarios: [(&str, Scenario); 19] = [
         ("session", session),
         ("chats", chats::run),
+        ("talk", talk::run),
         ("secret", secret::run),
         ("files", files::run),
         ("play", play::run),

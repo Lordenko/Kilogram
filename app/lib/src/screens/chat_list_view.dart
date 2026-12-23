@@ -8,15 +8,22 @@ import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
+import '../design/parts/menu_entry.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/row_menu.dart';
 import 'chat_row_tile.dart';
+import 'chat_texts.dart';
+import 'folder_places.dart';
 
 /// Список чатів. Рядки — однієї висоти: місце кожного відоме й тоді, коли самого рядка ядро ще
 /// не дало.
 class ChatListView extends StatefulWidget {
-  const ChatListView({required this.chats, super.key});
+  const ChatListView({required this.chats, required this.focus, super.key});
 
   final Chats chats;
+
+  /// Стрілки по чатах; тримає екран, бо вертає їх сюди після тем.
+  final FocusNode focus;
 
   @override
   State<ChatListView> createState() => _ChatListViewState();
@@ -24,7 +31,7 @@ class ChatListView extends StatefulWidget {
 
 class _ChatListViewState extends State<ChatListView> {
   final ScrollController _scroll = ScrollController();
-  final FocusNode _focus = FocusNode();
+  final GlobalKey<RowMenuState> _menu = GlobalKey<RowMenuState>();
 
   double _rowHeight = 0;
   double _headingHeight = 0;
@@ -39,11 +46,14 @@ class _ChatListViewState extends State<ChatListView> {
 
   ChatList get _list => widget.chats.list;
 
+  FocusNode get _focus => widget.focus;
+
   @override
   void initState() {
     super.initState();
     _archive = archiveStart(_list, null);
     widget.chats.addListener(_onChange);
+    widget.chats.typists.addListener(_rebuild);
     _scroll.addListener(_look);
   }
 
@@ -58,10 +68,12 @@ class _ChatListViewState extends State<ChatListView> {
   @override
   void dispose() {
     widget.chats.removeListener(_onChange);
+    widget.chats.typists.removeListener(_rebuild);
     _scroll.dispose();
-    _focus.dispose();
     super.dispose();
   }
+
+  void _rebuild() => setState(() {});
 
   void _onChange() {
     final int? archive = archiveStart(_list, _archive);
@@ -123,6 +135,12 @@ class _ChatListViewState extends State<ChatListView> {
               LogicalKeyboardKey.space
           when event is KeyDownEvent:
         _openCursor();
+      case LogicalKeyboardKey.contextMenu when event is KeyDownEvent:
+        _menuAtCursor();
+      case LogicalKeyboardKey.f10
+          when event is KeyDownEvent &&
+              HardwareKeyboard.instance.isShiftPressed:
+        _menuAtCursor();
       default:
         return KeyEventResult.ignored;
     }
@@ -158,7 +176,7 @@ class _ChatListViewState extends State<ChatListView> {
     final ChatRow? row = rowAt(_list, now);
     // Рядок, якого ще не було видно, коли на нього стали: відкриваємо лише побачене.
     if (row != null && row.chat == _cursor) {
-      widget.chats.openChat(row);
+      widget.chats.tap(row);
     } else if (row != null) {
       setState(() => _cursor = row.chat);
     }
@@ -167,7 +185,68 @@ class _ChatListViewState extends State<ChatListView> {
   void _open(ChatRow row, int index) {
     _cursor = row.chat;
     _cursorIndex = index;
-    widget.chats.openChat(row);
+    widget.chats.tap(row);
+  }
+
+  void _menuAtCursor() {
+    final int now = _cursorNow;
+    final ChatRow? row = rowAt(_list, now);
+    final RenderObject? box = context.findRenderObject();
+    if (row != null && box is RenderBox) {
+      final double y =
+          _topOf(now * _rowHeight + 1) - _scroll.offset + _rowHeight / 2;
+      _menu.currentState?.open(
+        row,
+        box.localToGlobal(Offset(box.size.width / 2, y)),
+      );
+    }
+  }
+
+  /// Що можна зробити з рядком.
+  List<Widget> _items(Object of) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final Chats chats = widget.chats;
+    final ChatRow row = of as ChatRow;
+    final bool secret = row.kind == ChatKind.secret;
+    final int here = chats.place.folder;
+    // Склад спільної папки міняє лише її господар, а про секретний чат сервер не знає (F107).
+    final List<Folder> folders = <Folder>[
+      for (final Folder folder in chats.folders.folders)
+        if (folder.id != 0 && folder.id != here && (!secret || folder.id < 0))
+          folder,
+    ];
+    return <Widget>[
+      if (!secret) ...<Widget>[
+        MenuEntry(
+          icon: row.pinned ? AppIcon.unpin : AppIcon.pin,
+          label: row.pinned ? l10n.talkUnpin : l10n.talkPin,
+          onPressed: () => chats.pin(row, on: !row.pinned),
+        ),
+        MenuEntry(
+          icon: row.archived ? AppIcon.unarchive : AppIcon.archive,
+          label: row.archived ? l10n.talkUnarchive : l10n.talkArchive,
+          onPressed: () => chats.archive(row, on: !row.archived),
+        ),
+      ],
+      if (folders.isNotEmpty)
+        SubmenuButton(
+          menuChildren: <Widget>[
+            for (final Folder folder in folders)
+              MenuEntry(
+                icon: folderIcon(folder.emoticon),
+                label: folder.title,
+                onPressed: () => chats.moveToFolder(row, folder.id, add: true),
+              ),
+          ],
+          child: Text(l10n.talkToFolder),
+        ),
+      if (here != 0)
+        MenuEntry(
+          icon: AppIcon.remove,
+          label: l10n.talkFromFolder,
+          onPressed: () => chats.moveToFolder(row, here, add: false),
+        ),
+    ];
   }
 
   @override
@@ -202,30 +281,35 @@ class _ChatListViewState extends State<ChatListView> {
                     _cursor ??= rowAt(_list, _cursorIndex)?.chat;
                   }
                 }),
-                child: CustomScrollView(
-                  controller: _scroll,
-                  slivers: <Widget>[
-                    _rows(0, before),
-                    if (before < total)
-                      SliverToBoxAdapter(
-                        child: SizedBox(
-                          height: _headingHeight,
-                          child: Center(
-                            child: Semantics(
-                              header: true,
-                              child: Text(
-                                l10n.chatArchive,
-                                style: look.text(
-                                  TextRole.section,
-                                  ColorRole.windowSubFg,
+                child: RowMenu(
+                  key: _menu,
+                  label: l10n.chatActions,
+                  items: _items,
+                  child: CustomScrollView(
+                    controller: _scroll,
+                    slivers: <Widget>[
+                      _rows(l10n, 0, before),
+                      if (before < total)
+                        SliverToBoxAdapter(
+                          child: SizedBox(
+                            height: _headingHeight,
+                            child: Center(
+                              child: Semantics(
+                                header: true,
+                                child: Text(
+                                  l10n.chatArchive,
+                                  style: look.text(
+                                    TextRole.section,
+                                    ColorRole.windowSubFg,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    if (before < total) _rows(before, total - before),
-                  ],
+                      if (before < total) _rows(l10n, before, total - before),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -235,25 +319,28 @@ class _ChatListViewState extends State<ChatListView> {
     );
   }
 
-  Widget _rows(int from, int count) => SliverFixedExtentList.builder(
-    itemExtent: _rowHeight,
-    itemCount: count,
-    itemBuilder: (_, int at) {
-      final int index = from + at;
-      final ChatRow? row = rowAt(_list, index);
-      final bool focused = _focus.hasFocus && index == _cursorNow;
-      return row == null
-          ? _Placeholder(focused: focused)
-          : ChatRowTile(
-              // Інший чат на цьому місці — інший рядок: інакше початий дотик відкрив би його.
-              key: ValueKey<int>(row.chat),
-              row: row,
-              open: widget.chats.open?.chat == row.chat,
-              focused: focused,
-              onTap: () => _open(row, index),
-            );
-    },
-  );
+  Widget _rows(AppLocalizations l10n, int from, int count) =>
+      SliverFixedExtentList.builder(
+        itemExtent: _rowHeight,
+        itemCount: count,
+        itemBuilder: (_, int at) {
+          final int index = from + at;
+          final ChatRow? row = rowAt(_list, index);
+          final bool focused = _focus.hasFocus && index == _cursorNow;
+          return row == null
+              ? _Placeholder(focused: focused)
+              : ChatRowTile(
+                  // Інший чат на цьому місці — інший рядок: інакше початий дотик відкрив би його.
+                  key: ValueKey<int>(row.chat),
+                  row: row,
+                  open: widget.chats.open?.chat == row.chat,
+                  focused: focused,
+                  typing: typingText(l10n, widget.chats.typists.of(row.chat)),
+                  onTap: () => _open(row, index),
+                  onMenu: (Offset at) => _menu.currentState?.open(row, at),
+                );
+        },
+      );
 }
 
 /// Рядок, якого ядро ще не дало.

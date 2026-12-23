@@ -59,7 +59,7 @@ fn slice(bytes: &[u8], from: u64, len: usize) -> Vec<u8> {
 
 impl Bench {
     fn ask(&mut self, ask: FileAsk<'_>) -> Vec<String> {
-        self.files.ask(ask);
+        self.files.ask(ask, 0);
         self.run()
     }
 
@@ -288,8 +288,11 @@ fn out(random: i64, num: i64, media: Option<i64>, size: usize) -> Outgoing {
         num,
         random,
         chat: CHAT,
+        topic: 0,
         text: String::new(),
+        marks: Vec::new(),
         reply: 0,
+        forward: None,
         load: Some(Load {
             content: Content::File.code(),
             name: "вибране".into(),
@@ -321,6 +324,7 @@ fn send(once: Option<OnceFor>) -> FileAsk<'static> {
         chat: CHAT,
         reply: 4,
         once,
+        marks: &[],
         text: "підпис",
     }
 }
@@ -439,8 +443,10 @@ fn a_recorded_voice_is_queued() {
     };
     let envelope = Envelope {
         chat: CHAT,
+        topic: 0,
         reply: 4,
         text: String::new(),
+        marks: Vec::new(),
     };
     let mut bench = Bench {
         source: bytes(20),
@@ -488,8 +494,10 @@ fn picked_files_wait_for_a_voice() {
         };
         let envelope = Envelope {
             chat: CHAT,
+            topic: 0,
             reply: 0,
             text: String::new(),
+            marks: Vec::new(),
         };
         let post = |bench: &mut Bench| bench.files.send_voice(envelope.clone(), voice.clone());
         assert!(post(&mut bench).is_ok());
@@ -540,7 +548,7 @@ fn a_slow_window_gets_one_piece_at_a_time() {
     bench.busy = true;
     for id in 0..=LOOKS_MAX as i64 + 1 {
         bench.shelf.insert(id, (true, false, false, Some(5)));
-        bench.files.ask(show(id));
+        bench.files.ask(show(id), 0);
     }
     assert_eq!(bench.files.looks.len(), LOOKS_MAX);
     let refused = "no picture Message Busy".to_owned();
@@ -768,7 +776,7 @@ fn several_files_are_sent_together_or_not_at_all() {
     // Місця забракло на другому: першого теж немає.
     bench.media.clear();
     pick(&mut bench, 2);
-    bench.files.ask(send(None));
+    bench.files.ask(send(None), 0);
     while bench.drafts.is_empty() || bench.files.batch.as_ref().unwrap().ready.is_empty() {
         bench.files.turn(true);
         let what = bench.files.next().unwrap();
@@ -872,7 +880,7 @@ fn lies_about_the_length_are_noticed() {
         ..Bench::default()
     };
     bench.shelf.insert(5, (true, false, false, None));
-    bench.files.ask(show(5));
+    bench.files.ask(show(5), 0);
     bench.files.turn(true);
     // Знайшли на повний шматок, а сервер віддав половину.
     let mut half = false;
@@ -897,7 +905,7 @@ fn an_account_off_the_screen_goes_on_sending() {
     bench.shelf.insert(5, (true, false, false, None));
     bench.server = bytes(10);
     bench.ask(show(5));
-    bench.files.ask(FileAsk::PhotoPart(&bytes(10)));
+    bench.files.ask(FileAsk::PhotoPart(&bytes(10)), 0);
     bench.files.send(&out(1, 1, None, 10), Some(bytes(10)));
     bench.run();
     let fetch = bench.files.find(Lane::Fetch).unwrap();

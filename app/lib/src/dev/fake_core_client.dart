@@ -249,9 +249,16 @@ class FakeCoreClient implements CoreClient {
     }
   }
 
+  /// Екранів тем, папок і пошуку ще немає, тож відповідати нікому.
   @override
-  void showChats({required int first, required int count}) =>
-      _chats.show(first: first, count: count);
+  TalkClient get talk => const _SilentTalk();
+
+  @override
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  }) => _chats.show(first: first, count: count);
 
   @override
   void openChat(int chat, {int at = 0}) => _chats.open(chat, at);
@@ -264,13 +271,24 @@ class FakeCoreClient implements CoreClient {
       _chats.load(chat, from: from, newer: newer);
 
   @override
-  bool sendText(int chat, String text, {int reply = 0}) {
+  bool sendText(
+    int chat,
+    String text, {
+    int topic = 0,
+    int reply = 0,
+    List<Mark> marks = const <Mark>[],
+  }) {
     _chats.send(chat, text, reply);
     return true;
   }
 
   @override
-  bool editText(int chat, int id, String text) {
+  bool editText(
+    int chat,
+    int id,
+    String text, {
+    List<Mark> marks = const <Mark>[],
+  }) {
     _chats.edit(chat, id, text);
     return true;
   }
@@ -331,6 +349,7 @@ class FakeCoreClient implements CoreClient {
     int reply = 0,
     bool asPhoto = false,
     bool once = false,
+    List<Mark> marks = const <Mark>[],
   }) => _chats.sendPicked(chat, text, reply, switch ((asPhoto, once)) {
     (false, _) => Content.file,
     (true, false) => Content.photo,
@@ -572,4 +591,12 @@ class FakeCoreClient implements CoreClient {
     _trial?.cancel();
     unawaited(_events.close());
   }
+}
+
+/// Бере всі команди й мовчить.
+class _SilentTalk implements TalkClient {
+  const _SilentTalk();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => true;
 }

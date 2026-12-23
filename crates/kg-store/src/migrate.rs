@@ -43,6 +43,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_7,
     },
+    // 8 — теми, папки, чернетки, оформлення й пересилання (фаза 3, потік «чати»).
+    Migration {
+        sql: crate::chats::MIGRATION_8,
+    },
 ];
 
 /// Доводить схему до `list.len()`.
@@ -88,6 +92,7 @@ mod tests {
         "89565c0728682851e88808d3be82f96991d6c4d2fcbc767309e069245420990b",
         // 7 — вимкнені чати, Безпека-2 фази 3.
         "4e825337edaf319449c850f1b650fc5f33ea74218fe986b05e75a7498f8e58c3",
+        "7d299747f57b388c7d13312875f6235ea36eafed5023e5857910c024e4d33929",
     ];
 
     #[test]

@@ -6,7 +6,10 @@
 
 use flutter_rust_bridge::frb;
 
+use self::talk::{ChatMore, ChatPlace, ChatRowMore, MarkInfo, MessageMore, TalkInfo};
 use crate::frb_generated::StreamSink;
+
+pub mod talk;
 
 /// Одне повідомлення ядра: заповнене рівно одне поле.
 #[derive(Clone)]
@@ -69,6 +72,8 @@ pub struct FromCore {
     pub covered_call: Option<CoveredCall>,
     /// Чи можна з'єднуватись із контактами напряму.
     pub call_direct: Option<bool>,
+    /// Теми, папки, чернетки, знайдене.
+    pub talk: Option<TalkInfo>,
     /// Дію з паролем зроблено.
     pub guard_done: Option<GuardDoneInfo>,
     /// Дії з паролем не зроблено.
@@ -427,11 +432,15 @@ pub struct ChatRowInfo {
     pub pinned: bool,
     /// В архіві.
     pub archived: bool,
+    /// Решта: теми, мовчання, чернетка.
+    pub more: ChatRowMore,
 }
 
 /// Те саме, що `kg_ipc::ChatList`.
 #[derive(Clone)]
 pub struct ChatListInfo {
+    /// Який це список.
+    pub place: ChatPlace,
     /// Номер першого рядка.
     pub first: u32,
     /// Усього чатів.
@@ -463,6 +472,8 @@ pub struct ChatInfo {
     pub unread: u32,
     /// Лише в секретного чату.
     pub secret: Option<SecretInfo>,
+    /// Решта: тема, права, мовчання.
+    pub more: ChatMore,
 }
 
 /// Те саме, що `kg_ipc::SecretStage`.
@@ -542,6 +553,8 @@ pub struct MessageInfo {
     pub album: i64,
     /// Чи відкривали одноразове.
     pub once: OnceStage,
+    /// Решта: тема, оформлення, автор пересланого.
+    pub more: MessageMore,
 }
 
 /// Те саме, що `kg_ipc::Media`; мініатюру вже декодовано.
@@ -855,6 +868,8 @@ pub enum HistoryPart {
 pub struct HistoryInfo {
     /// Чат.
     pub chat: i64,
+    /// Тема; 0 — без теми.
+    pub topic: i32,
     /// Куди це.
     pub part: HistoryPart,
     /// Старіших немає.
@@ -872,6 +887,8 @@ pub struct HistoryInfo {
 pub struct MessagesInfo {
     /// Чат.
     pub chat: i64,
+    /// Тема; 0 — без теми.
+    pub topic: i32,
     /// Нові чи змінені.
     pub messages: Vec<MessageInfo>,
 }
@@ -911,6 +928,8 @@ pub enum ChatRefusedWhy {
     Gone,
     /// Забагато дій.
     TooMany,
+    /// Заявку на вступ надіслано.
+    Requested,
     /// Інше.
     Failed,
 }
@@ -1440,12 +1459,6 @@ pub fn log_out() {
     send(&kg_ipc::ToCore::LogOut);
 }
 
-/// Яке вікно списку чатів видно. Відповідь — `chats`, і далі щоразу, як воно зміниться.
-#[frb(sync)]
-pub fn show_chats(first: u32, count: u16) {
-    send(&kg_ipc::ToCore::Chats { first, count });
-}
-
 /// Відкрити чат біля повідомлення `at`; 0 — з кінця. Відповідь — `chat` і `history`.
 #[frb(sync)]
 pub fn open_chat(chat: i64, at: i64) {
@@ -1464,23 +1477,26 @@ pub fn load_history(chat: i64, from: i64, newer: bool) {
     send(&kg_ipc::ToCore::Page { chat, from, newer });
 }
 
-/// Надіслати текст; `reply` — 0 чи номер повідомлення. `false` — задовгий: ядру нічого не
-/// надіслано.
+/// Надіслати текст; `topic` — 0 чи тема, `reply` — 0 чи номер повідомлення. `false` — задовгий:
+/// ядру нічого не надіслано.
 #[frb(sync)]
-pub fn send_text(chat: i64, reply: i64, text: String) -> bool {
+pub fn send_text(chat: i64, topic: i32, reply: i64, text: String, marks: Vec<MarkInfo>) -> bool {
     send(&kg_ipc::ToCore::Send {
         chat,
+        topic,
         reply,
+        marks: &crate::marks::pack(&text, marks),
         text: &text,
     })
 }
 
 /// Замінити текст свого повідомлення. `false` — як у [`send_text`].
 #[frb(sync)]
-pub fn edit_text(chat: i64, id: i64, text: String) -> bool {
+pub fn edit_text(chat: i64, id: i64, text: String, marks: Vec<MarkInfo>) -> bool {
     send(&kg_ipc::ToCore::Edit {
         chat,
         id,
+        marks: &crate::marks::pack(&text, marks),
         text: &text,
     })
 }
@@ -1598,6 +1614,7 @@ pub fn send_picked(
     chat: i64,
     reply: i64,
     text: String,
+    marks: Vec<MarkInfo>,
     photos: Vec<u8>,
     once: Option<OnceLimit>,
 ) -> bool {
@@ -1608,10 +1625,13 @@ pub fn send_picked(
         OnceLimit::Thirty => kg_ipc::OnceFor::Thirty,
     });
     #[cfg(target_os = "linux")]
-    return crate::pictures::send_picked(chat, reply, text, photos, once);
+    {
+        let caption = (crate::marks::pack(&text, marks), text);
+        crate::pictures::send_picked(chat, reply, caption, photos, once)
+    }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (chat, reply, text, photos, once);
+        let _ = (chat, reply, text, marks, photos, once);
         false
     }
 }

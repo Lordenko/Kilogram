@@ -279,7 +279,8 @@ impl Player {
         clips.chain(heard).chain(next).min()
     }
 
-    pub(crate) fn ask(&mut self, seat: Seat, ask: PlayAsk) {
+    /// `topic` — тема, яку показано: у ній і стоятиме голосове.
+    pub(crate) fn ask(&mut self, seat: Seat, ask: PlayAsk, topic: i32) {
         match ask {
             PlayAsk::ShowClip { chat, id } => self.todo.push_back(Act::Fetch { chat, id }),
             PlayAsk::Voice {
@@ -307,8 +308,10 @@ impl Player {
             PlayAsk::SendRecord { chat, reply } => {
                 let envelope = Envelope {
                     chat,
+                    topic,
                     reply,
                     text: String::new(),
+                    marks: Vec::new(),
                 };
                 // Немає — мікрофон зник раніше, ніж людина натиснула: про це вже сказано.
                 if let Some((_, recording)) = &mut self.recording {
@@ -618,8 +621,10 @@ mod tests {
     fn recorded(player: &mut Player, seat: Seat) {
         let envelope = Envelope {
             chat: 1,
+            topic: 0,
             reply: 0,
             text: String::new(),
+            marks: Vec::new(),
         };
         let voice = Recorded {
             bytes: vec![1],
@@ -640,7 +645,7 @@ mod tests {
         assert!(player.ready(other).is_none());
         assert!(player.ready(own).is_some());
         // Доки воно в дорозі, нового не пишемо — і кажемо про це, а не мовчимо.
-        player.ask(other, PlayAsk::Record);
+        player.ask(other, PlayAsk::Record, 0);
         let busy = Some(PlayTrouble::File(FileTrouble::Busy));
         assert!(matches!(
             player.next(),
