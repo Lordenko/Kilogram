@@ -110,6 +110,9 @@ fn folder(r: &SqlRow<'_>) -> rusqlite::Result<(Folder, i32)> {
 const FOLDERS: &str =
     "SELECT id, title, emoticon, flags, layer, tl FROM tg_folder WHERE space = ?1";
 
+const MEMBERS: &str = "SELECT chat, how FROM tg_folder_chat WHERE space = ?1 AND folder = ?2
+    ORDER BY how DESC, chat";
+
 impl Chats<'_> {
     /// Прапорці папки; `None` — такої немає.
     pub(super) fn folder_flags(&self, id: i32) -> Result<Option<u32>, StoreError> {
@@ -127,15 +130,16 @@ impl Chats<'_> {
         let Some((mut found, layer)) = rows.next()?.map(folder).transpose()? else {
             return Ok(None);
         };
-        found.chats = self.members(id)?;
+        found.chats = self.members(&mut self.conn.prepare(MEMBERS)?, id)?;
         Ok(Some((found, layer)))
     }
 
-    fn members(&self, folder: i32) -> Result<Vec<(i64, i32)>, StoreError> {
-        let sql = "SELECT chat, how FROM tg_folder_chat WHERE space = ?1 AND folder = ?2
-                   ORDER BY how DESC, chat";
-        let mut s = self.conn.prepare(sql)?;
-        let rows = s.query_map(params![self.space, folder], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    fn members(
+        &self,
+        query: &mut rusqlite::Statement<'_>,
+        folder: i32,
+    ) -> Result<Vec<(i64, i32)>, StoreError> {
+        let rows = query.query_map(params![self.space, folder], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -148,23 +152,24 @@ impl Chats<'_> {
             .conn
             .prepare(&format!("{FOLDERS} ORDER BY place, id"))?;
         let rows = s.query_map([self.space], folder)?;
+        // Готуються один раз на всі папки: лічильники рахуються після кожної зміни в чатах.
+        let mut members = self.conn.prepare(MEMBERS)?;
+        let mut count = self.conn.prepare(&format!(
+            "SELECT count(*) FROM tg_dialog d JOIN tg_peer p
+                 ON p.space = d.space AND p.id = d.chat {HOW}
+             WHERE d.space = ?1 AND {} AND (d.unread > 0 OR d.marked)
+                 AND {}",
+            listed(),
+            belongs()
+        ))?;
         rows.map(|row| {
             let (mut folder, layer) = row?;
-            folder.chats = self.members(folder.id)?;
+            folder.chats = self.members(&mut members, folder.id)?;
             let unread = if folder.id == 0 {
                 self.unread_in(false)?
             } else {
-                let sql = format!(
-                    "SELECT count(*) FROM tg_dialog d JOIN tg_peer p
-                         ON p.space = d.space AND p.id = d.chat {HOW}
-                     WHERE d.space = ?1 AND {} AND (d.unread > 0 OR d.marked)
-                         AND {}",
-                    listed(),
-                    belongs()
-                );
-                let mut s = self.conn.prepare(&sql)?;
                 let place = params![self.space, folder.id, folder.flags, now];
-                s.query_row(place, |r| r.get(0))?
+                count.query_row(place, |r| r.get(0))?
             };
             Ok(FolderRow {
                 folder,

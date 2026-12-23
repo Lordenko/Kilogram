@@ -1,17 +1,20 @@
-//! Кадри для `Texture`: одноразове фото й відеодзвінок. Пікселі не йдуть у купу Dart, де їх ніхто не
+//! Кадри для `Texture`: одноразове фото, відеодзвінок і рухомі стікери. Пікселі не йдуть у купу Dart, де їх ніхто не
 //! стирає: runner бере їх звідси просто перед тим, як намалювати (інваріант 15).
 //!
 //! Runner знаходить ці функції через `dlsym` у вже завантаженій бібліотеці мосту
 //! (`app/linux/runner/bridge_texture.cc`). Кличе їх потік малювання, тож між ними кадр міг зникнути
 //! чи змінитись: тому копіювання звіряє довжину.
 
+use crate::moving;
 use crate::once;
 use crate::screens::{Whose, screen};
 
-/// Номери кадрів; ті самі — у `bridge_texture.cc`.
+/// Номери кадрів; ті самі — у `bridge_texture.cc`, разом із [`moving::PLACES`].
 const ONCE: u32 = 0;
 const THEIRS: u32 = 1;
 const OURS: u32 = 2;
+/// Перший із [`moving::PLACES`] рухомих стікерів.
+const STICKERS: u32 = 3;
 
 /// Екран дзвінка за номером кадру.
 const fn whose(which: u32) -> Option<Whose> {
@@ -22,22 +25,31 @@ const fn whose(which: u32) -> Option<Whose> {
     }
 }
 
+/// Рухомий стікер за номером кадру.
+fn sticker(which: u32) -> Option<&'static moving::Screen> {
+    let place = which.checked_sub(STICKERS)?;
+    moving::screen(usize::try_from(place).ok()?)
+}
+
 /// Сторони кадру: ширина в старших 32 бітах, висота в молодших; 0 — показувати нічого.
 #[unsafe(no_mangle)]
 pub extern "C" fn kg_texture_size(which: u32) -> u64 {
     let (width, height) = match (which, whose(which)) {
         (ONCE, _) => once::size(),
         (_, Some(whose)) => screen(whose).size(),
-        _ => (0, 0),
+        _ => sticker(which).map_or((0, 0), moving::Screen::size),
     };
     u64::from(width) << 32 | u64::from(height)
 }
 
-/// Число, яке міняється з кожним новим кадром дзвінка. Не чекає ні на що: runner питає його щокадру
+/// Число, яке міняється з кожним новим кадром дзвінка чи стікера. Не чекає ні на що: runner питає його щокадру
 /// з головного потоку.
 #[unsafe(no_mangle)]
 pub extern "C" fn kg_texture_fresh(which: u32) -> u32 {
-    whose(which).map_or(0, |whose| screen(whose).fresh())
+    match whose(which) {
+        Some(whose) => screen(whose).fresh(),
+        None => sticker(which).map_or(0, moving::Screen::fresh),
+    }
 }
 
 /// Копіює пікселі RGBA; `false` — кадр уже не той, про який казав [`kg_texture_size`].
@@ -58,7 +70,7 @@ pub unsafe extern "C" fn kg_texture_copy(which: u32, out: *mut u8, len: usize) -
     match (which, whose(which)) {
         (ONCE, _) => once::with(copy),
         (_, Some(whose)) => screen(whose).with(copy),
-        _ => false,
+        _ => sticker(which).is_some_and(|sticker| sticker.with(copy)),
     }
 }
 
@@ -76,7 +88,7 @@ mod tests {
         let packed = u64::from(size.0) << 32 | u64::from(size.1);
         assert_eq!(kg_texture_size(ONCE), packed);
         // Чужий номер — чужий кадр.
-        for other in [THEIRS, OURS, 3] {
+        for other in [THEIRS, OURS, 100] {
             assert_eq!((kg_texture_size(other), kg_texture_fresh(other)), (0, 0));
         }
         let mut out = vec![0; pixels.len()];
@@ -85,7 +97,7 @@ mod tests {
             unsafe { kg_texture_copy(which, out.as_mut_ptr(), len) }
         };
         assert!(!copy(ONCE, pixels.len() - 1));
-        assert!(!copy(THEIRS, 0) && !copy(3, pixels.len()));
+        assert!(!copy(THEIRS, 0) && !copy(100, pixels.len()));
         assert!(copy(ONCE, pixels.len()));
         once::clear();
         assert!(!copy(ONCE, pixels.len()));

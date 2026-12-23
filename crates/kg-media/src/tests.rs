@@ -297,3 +297,89 @@ fn a_tiny_preview_gets_its_header_back() {
     }
     assert!(decode(&tiny(&[1, 0, 0]).unwrap(), &Limits::RECEIVED).is_err());
 }
+
+fn seed(name: &str) -> Vec<u8> {
+    std::fs::read(format!("../../fuzz/seeds/stickers/{name}.webp")).unwrap()
+}
+
+/// Піксель посередині кожної чверті.
+fn middles(p: &Picture) -> [[u8; 4]; 4] {
+    let (w, h) = (p.width / 4, p.height / 4);
+    [(w, h), (w * 3, h), (w, h * 3), (w * 3, h * 3)].map(|(x, y)| {
+        let start = ((y * p.width + x) * 4) as usize;
+        p.rgba[start..start + 4].try_into().unwrap()
+    })
+}
+
+#[test]
+fn a_sticker_keeps_its_transparency() {
+    let clear = [
+        [255, 0, 0, 255],
+        [0, 128, 0, 128],
+        [0, 0, 255, 255],
+        [0, 0, 0, 0],
+    ];
+    let solid = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 255, 255],
+    ];
+    for (name, expected, slack) in [
+        ("lossless", clear, 0),
+        ("alpha", clear, 12),
+        ("opaque", solid, 12),
+        ("opaque_lossless", solid, 0),
+    ] {
+        let picture = sticker(&seed(name)).unwrap();
+        assert_eq!((picture.width(), picture.height()), (32, 32));
+        for (got, want) in middles(&picture).iter().zip(expected) {
+            let near = got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= slack);
+            assert!(near, "{name}: {got:?} instead of {want:?}");
+        }
+        // Зменшений лишається прозорим, а не лягає на біле.
+        let small = picture.fit(8);
+        assert_eq!(middles(&small)[3][3], expected[3][3], "{name}");
+    }
+}
+
+#[test]
+fn only_a_still_webp_of_a_sane_size_is_a_sticker() {
+    let refused = |bytes: &[u8]| sticker(bytes).err();
+    assert_eq!(refused(&seed("moving")), Some(MediaError::Unknown));
+    let jpeg = quarters(8, 8).to_jpeg(90).unwrap();
+    assert_eq!(refused(&jpeg), Some(MediaError::Unknown));
+    assert_eq!(refused(&vec![0; (1 << 20) + 1]), Some(MediaError::TooLarge));
+    // Кадр бреше про розмір: до декодера, який виділив би за ним пам'ять, не доходить.
+    let mut huge = seed("alpha");
+    let at = huge.windows(4).position(|w| w == b"VP8 ").unwrap() + 8 + 6;
+    huge[at..at + 4].copy_from_slice(&[0xff, 0x3f, 0xff, 0x3f]);
+    assert_eq!(refused(&huge), Some(MediaError::TooLarge));
+    // Полотно бреше так само.
+    let mut huge = seed("alpha");
+    huge[24..30].copy_from_slice(&[0xff, 3, 0, 0xff, 3, 0]);
+    assert_eq!(refused(&huge), Some(MediaError::TooLarge));
+    for name in ["lossless", "alpha", "opaque", "opaque_lossless"] {
+        let whole = seed(name);
+        for end in 0..whole.len() {
+            let _ = sticker(&whole[..end]);
+        }
+    }
+}
+
+#[test]
+fn a_frame_is_multiplied_and_packed() {
+    let raw = [[200, 100, 0, 128], [255; 4]].concat();
+    assert!(Picture::from_frame(2, 2, raw.clone()).is_none());
+    assert!(Picture::from_frame(0, 2, Vec::new()).is_none());
+    let frame = Picture::from_frame(2, 1, raw).unwrap();
+    assert_eq!(frame.rgba(), [[100, 50, 0, 128], [255; 4]].concat());
+    let long = frame.rgba().repeat(1000);
+    let packed = pack(&long);
+    assert!(packed.len() < long.len() / 10);
+    let mut back = vec![0; long.len()];
+    assert!(unpack(&packed, &mut back));
+    assert_eq!(back, long);
+    back.push(0);
+    assert!(!unpack(&packed, &mut back) && !unpack(&[], &mut back));
+}

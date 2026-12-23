@@ -16,7 +16,8 @@
 //!
 //! Процеси дзвінка (`ARCHITECTURE.md` §1.10) і читають лише те, без чого не запустяться, — системні
 //! бібліотеки й себе: [`Sandbox::engine`] — рушій, [`Sandbox::sound`] — посередник до PipeWire,
-//! [`Sandbox::camera`] — до камери. Після старту рушій ще й сам ставить фільтр syscalls.
+//! [`Sandbox::camera`] — до камери. Після старту рушій ще й сам ставить фільтр syscalls. Декодер
+//! голосових і відео ([`Sandbox::decoder`]) — чужа програма, тож фільтр діє ще до неї.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -144,6 +145,17 @@ impl Sandbox {
             allow(ruleset, player, READ & !FS_READ_DIR)?;
             // Налаштування PipeWire; власні з домівки не беремо.
             allow(ruleset, Path::new("/etc/pipewire"), READ)
+        })
+    }
+
+    /// Для декодера чужих звуку й відео `program` ([`decode`](crate::decode)): системні бібліотеки
+    /// й він сам. Ні мережі, ні сокетів, ні пристроїв, і писати нікуди.
+    ///
+    /// # Errors
+    /// Як у [`Self::ui`].
+    pub fn decoder(program: &Path) -> Result<Self, SpawnError> {
+        Self::blind(None, Net::None, |ruleset| {
+            allow(ruleset, program, READ & !FS_READ_DIR)
         })
     }
 

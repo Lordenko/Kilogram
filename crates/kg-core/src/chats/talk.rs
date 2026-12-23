@@ -924,6 +924,7 @@ impl Book {
                 marks: if whole { shown.marks } else { Vec::new() },
                 reply: 0,
                 load: None,
+                album: None,
                 forward: Some(Forward {
                     chat: from,
                     id,

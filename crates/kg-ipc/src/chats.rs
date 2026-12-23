@@ -3,6 +3,7 @@
 //! не вся історія.
 
 use crate::marks::{Mark, marks_len, put_marks, read_marks};
+use crate::play::{MediaKind, WAVE_MAX};
 use crate::talk::TopicInfo;
 use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
 
@@ -405,6 +406,8 @@ pub struct Message {
     pub detail: String,
     /// Фото чи файл, який можна отримати.
     pub media: Option<Media>,
+    /// Альбом: сусідні повідомлення з тим самим числом показують разом; 0 — саме.
+    pub album: i64,
     /// Чи відкривали одноразове.
     pub once: Once,
     /// На що це відповідь.
@@ -440,8 +443,14 @@ pub struct Media {
     pub height: u32,
     /// Довжина, байтів.
     pub size: u64,
-    /// Картинку можна показати тут.
-    pub picture: bool,
+    /// Чим він є для екрана.
+    pub kind: MediaKind,
+    /// Скільки триває, секунд; 0 — невідомо або не триває.
+    pub seconds: u32,
+    /// Хвиля голосового: по 5 біт на стовпчик, молодшими вперед; порожня — немає.
+    pub wave: Vec<u8>,
+    /// Голосового ще не слухали: чужого — ви, свого — співрозмовник.
+    pub unheard: bool,
     /// Файл можна зберегти: чат не захищено.
     pub save: bool,
     /// Мініатюра; порожня — немає.
@@ -741,8 +750,11 @@ impl Media {
             width: r.u32()?,
             height: r.u32()?,
             size: r.u64()?,
-            picture: r.bool()?,
+            kind: MediaKind::from_code(r.u8()?).ok_or(WireError::Value)?,
             save: r.bool()?,
+            unheard: r.bool()?,
+            seconds: r.u32()?,
+            wave: r.bytes(WAVE_MAX)?,
             tiny: r.bytes(TINY_MAX)?,
         })
     }
@@ -751,7 +763,10 @@ impl Media {
         body.extend(self.width.to_le_bytes());
         body.extend(self.height.to_le_bytes());
         body.extend(self.size.to_le_bytes());
-        body.extend([self.picture, self.save].map(u8::from));
+        body.push(self.kind.code());
+        body.extend([self.save, self.unheard].map(u8::from));
+        body.extend(self.seconds.to_le_bytes());
+        put_bytes(body, &self.wave, WAVE_MAX)?;
         put_bytes(body, &self.tiny, TINY_MAX)
     }
 }
@@ -769,7 +784,7 @@ impl Message {
         let base = marks_len(&self.marks)
             .saturating_add(tiny)
             .saturating_add(origin)
-            .saturating_add(108);
+            .saturating_add(124 + WAVE_MAX);
         texts.map(String::len).fold(base, usize::saturating_add)
     }
 
@@ -791,6 +806,7 @@ impl Message {
             } else {
                 None
             },
+            album: r.i64()?,
             once: by_code(&ONCES, r.u8()?)?,
             reply: if r.bool()? {
                 Some(Reply::read(r)?)
@@ -834,6 +850,7 @@ impl Message {
         if let Some(media) = &self.media {
             media.write(body)?;
         }
+        body.extend(self.album.to_le_bytes());
         body.push(code(&ONCES, &self.once)?);
         body.push(self.reply.is_some().into());
         if let Some(reply) = &self.reply {
@@ -995,10 +1012,18 @@ pub(crate) mod samples {
                 width: 640,
                 height: 480,
                 size: 1 << 33,
-                picture: content == Content::Photo,
+                kind: if content == Content::Photo {
+                    MediaKind::Picture
+                } else {
+                    MediaKind::Voice
+                },
+                seconds: 61,
+                wave: vec![9; WAVE_MAX],
+                unheard: content == Content::File,
                 save: content == Content::File,
                 tiny: vec![1, 30, 40, 5],
             }),
+            album: i64::from(content == Content::Photo).saturating_neg(),
             once: Once::No,
             reply: (content == Content::Text).then(|| Reply {
                 id: 3,

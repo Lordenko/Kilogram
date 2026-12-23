@@ -48,6 +48,7 @@ fn message(chat: i64, id: i32) -> Message {
         expires: None,
         flags: 0,
         file: None,
+        album: None,
         tl: vec![9],
     }
 }
@@ -320,6 +321,7 @@ fn a_sent_message_replaces_the_queued_one() {
         forward: None,
         reply: 100,
         load: None,
+        album: None,
     };
     with("outbox", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
@@ -387,6 +389,55 @@ fn a_sent_message_replaces_the_queued_one() {
     });
 }
 
+/// Частини альбому стають у чергу разом або ніяк, а повторена йде вже сама.
+#[test]
+fn an_album_is_queued_whole() {
+    let out = |random| Outgoing {
+        num: 0,
+        random,
+        chat: PERSON,
+        topic: 0,
+        text: String::new(),
+        marks: Vec::new(),
+        forward: None,
+        reply: 0,
+        load: None,
+        album: Some(-7),
+    };
+    with("album", |chats| {
+        fresh(chats, PERSON, 100, 100, 0);
+        let all: Vec<_> = (1..=3).map(out).collect();
+        let (touched, queued) = chats.enqueue(all, 5000).unwrap().unwrap();
+        assert_eq!((queued.len(), touched.messages.len()), (3, 3));
+        assert!(queued.is_sorted_by_key(|out| out.num));
+        let second = queued[1].num;
+        let queued = chats.snapshot().unwrap().outbox;
+        assert!(queued.iter().all(|out| out.album == Some(-7)));
+        apply(chats, &[Change::SendFailed { random: 2 }]);
+        let (_, again) = chats.retry(PERSON, -second).unwrap().unwrap();
+        assert_eq!(again.album, None);
+        let shown = chats.outbox(PERSON.into()).unwrap();
+        let albums: Vec<_> = shown.iter().map(|m| m.album).collect();
+        assert_eq!(albums, [Some(-7), None, Some(-7)]);
+        // Номер альбому від сервера приходить разом із повідомленням.
+        apply(chats, &[Change::Sent { random: 1, id: 101 }]);
+        let album = |chats: &Chats<'_>| chats.message(PERSON, 101).unwrap().unwrap().album;
+        assert_eq!(album(chats), Some(-7));
+        let mut whole = message(PERSON, 101);
+        whole.album = Some(77);
+        apply(chats, &[Change::New(whole.clone())]);
+        assert_eq!(album(chats), Some(77));
+        whole.id = 102;
+        apply(chats, &[Change::New(whole)]);
+        let history = chats.older(PERSON.into(), None, 2, false).unwrap().messages;
+        assert!(history.iter().all(|m| m.album == Some(77)));
+        // Для всіх місця немає — отже, ні для кого.
+        let many: Vec<_> = (10..=i64::from(OUTBOX_MAX) + 8).map(out).collect();
+        assert!(chats.enqueue(many, 0).unwrap().is_none());
+        assert_eq!(chats.outbox(PERSON.into()).unwrap().len(), 2);
+    });
+}
+
 #[test]
 fn the_list_is_ordered_like_everywhere_else() {
     with("list", |chats| {
@@ -421,6 +472,7 @@ fn the_list_is_ordered_like_everywhere_else() {
             text: "чекає".into(),
             reply: 0,
             load: None,
+            album: None,
         };
         chats.enqueue(vec![waiting], 9999).unwrap().unwrap();
         assert_eq!(order(chats), [4, 3, 5, 2, 1]);
@@ -588,6 +640,7 @@ fn a_chat_that_is_gone_leaves_no_history() {
         text: "своє".into(),
         reply: 0,
         load: None,
+        album: None,
     };
     let empty = |chats: &Chats<'_>| {
         let left = chats.older(CHANNEL.into(), None, 50, true).unwrap();
@@ -678,6 +731,64 @@ fn media_opened_elsewhere_stays_opened() {
         chats.conn.execute(sql, [message_flags::ONE_TIME]).unwrap();
         apply(chats, &[Change::Edited(once.clone())]);
         assert_eq!(flags(chats), once.flags);
+    });
+}
+
+/// Чуже голосове прослухано тут: сервер, що цього ще не знає, новим його вже не зробить, а своє
+/// «прослухано» каже лише він.
+#[test]
+fn a_voice_is_heard_once() {
+    let voice = |chat, id, out| {
+        let mut voice = message(chat, id);
+        (voice.flags, voice.out) = (message_flags::UNHEARD, out);
+        voice
+    };
+    let unheard = |chats: &Chats<'_>, chat, id| {
+        let shown = chats.message(chat, id).unwrap().unwrap();
+        shown.flags & message_flags::UNHEARD != 0
+    };
+    let here = |chat, id| Change::HeardHere { chat, id };
+    with("heard", |chats| {
+        fresh(chats, PERSON, 100, 100, 0);
+        fresh(chats, CHANNEL, 100, 100, 0);
+        for chat in [PERSON, CHANNEL] {
+            apply(chats, &[Change::New(voice(chat, 101, false))]);
+            assert!(unheard(chats, chat, 101));
+            let touched = apply(chats, &[here(chat, 101)]);
+            assert!(touched.messages.contains_key(&(chat, 101)));
+            // Удруге — вже нічого нового.
+            assert!(apply(chats, &[here(chat, 101)]).messages.is_empty());
+            apply(chats, &[Change::Edited(voice(chat, 101, false))]);
+            assert!(!unheard(chats, chat, 101));
+        }
+        let mut waiting = chats.snapshot().unwrap().heard;
+        waiting.sort_unstable();
+        assert_eq!(waiting, [(CHANNEL, 101), (PERSON, 101)]);
+        // Історію забули й забрали знову, а сервер відповіді ще не дав.
+        chats.conn.execute("DELETE FROM tg_message", []).unwrap();
+        apply(chats, &[Change::New(voice(PERSON, 101, false))]);
+        assert!(!unheard(chats, PERSON, 101));
+        for chat in [PERSON, CHANNEL] {
+            apply(chats, &[Change::HeardTold { chat, id: 101 }]);
+        }
+        assert!(chats.snapshot().unwrap().heard.is_empty());
+
+        // Своє від того, що його слухали тут, прослуханим не стає.
+        apply(chats, &[Change::New(voice(PERSON, 102, true))]);
+        assert!(apply(chats, &[here(PERSON, 102)]).messages.is_empty());
+        assert!(unheard(chats, PERSON, 102) && chats.snapshot().unwrap().heard.is_empty());
+        let told = |ids: Vec<i32>| Change::Opened { ids, date: Some(9) };
+        apply(chats, &[told(vec![102])]);
+        assert!(!unheard(chats, PERSON, 102));
+        // У каналу своя нумерація, і про нього сервер каже окремо.
+        apply(chats, &[Change::New(voice(CHANNEL, 102, false))]);
+        apply(chats, &[told(vec![102])]);
+        assert!(unheard(chats, CHANNEL, 102));
+        let (chat, ids) = (CHANNEL, vec![102]);
+        // У різниці новина стоїть перед самим повідомленням.
+        let next = Change::New(voice(CHANNEL, 103, false));
+        apply(chats, &[Change::Heard { chat, ids }, next]);
+        assert!(!unheard(chats, CHANNEL, 102) && unheard(chats, CHANNEL, 103));
     });
 }
 

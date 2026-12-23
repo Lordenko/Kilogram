@@ -11,6 +11,7 @@ use crate::files::{FileAsk, FileNews};
 use crate::frame::{HEADER_LEN, MAX_BODY};
 use crate::look::{LookAsk, LookNews};
 use crate::marks::{MARKS_BYTES_MAX, unpack};
+use crate::play::{PlayAsk, PlayNews};
 use crate::talk::{TalkAsk, TalkNews};
 use crate::wire::{Reader, WireError, by_code, code, put_bytes};
 
@@ -259,6 +260,8 @@ pub enum ToCore<'a> {
     Call(CallAsk),
     /// Про теми, папки, закріплення, пересилання й чернетки.
     Talk(TalkAsk<'a>),
+    /// Голосові й відеостікери.
+    Play(PlayAsk),
     /// Вигляд.
     Look(LookAsk),
     /// Записати нотатку перевірки.
@@ -689,6 +692,8 @@ pub enum ToUi {
     Call(CallNews),
     /// Про теми, папки, закріплення, чернетки й «набирає».
     Talk(TalkNews),
+    /// Голосові й відеостікери.
+    Play(PlayNews),
     /// Вигляд.
     Look(LookNews),
     /// Нотатка перевірки.
@@ -748,6 +753,7 @@ impl<'a> ToCore<'a> {
             Self::File(ask) => ask.kind(),
             Self::Call(ask) => ask.kind(),
             Self::Talk(ask) => ask.kind(),
+            Self::Play(ask) => ask.kind(),
             Self::Look(ask) => ask.kind(),
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
@@ -776,6 +782,7 @@ impl<'a> ToCore<'a> {
             PUT_NOTE => Some(NOTE_MAX),
             0x40..=0x4f => CallAsk::limit(kind),
             0x50..=0x5f => TalkAsk::limit(kind),
+            0x65..=0x6f => PlayAsk::limit(kind),
             0x80..=0x8f => LookAsk::limit(kind),
             _ => FileAsk::limit(kind),
         }
@@ -886,6 +893,7 @@ impl<'a> ToCore<'a> {
             PUT_NOTE => Self::PutNote(r.text()?),
             0x40..=0x4f => Self::Call(CallAsk::read(kind, &mut r)?),
             0x50..=0x5f => Self::Talk(TalkAsk::read(kind, &mut r)?),
+            0x65..=0x6f => Self::Play(PlayAsk::read(kind, &mut r)?),
             0x80..=0x8f => Self::Look(LookAsk::read(kind, &mut r)?),
             _ => Self::File(FileAsk::read(kind, &mut r)?),
         };
@@ -1008,6 +1016,10 @@ impl<'a> ToCore<'a> {
                 let (head, tail) = ask.write();
                 return build(ask.kind(), Self::limit(ask.kind()), &[&head, tail]);
             }
+            Self::Play(ask) => {
+                ask.write(&mut head)?;
+                ""
+            }
             Self::Call(ask) => {
                 ask.write(&mut head);
                 ""
@@ -1055,6 +1067,7 @@ impl ToUi {
             Self::File(news) => news.kind(),
             Self::Call(news) => news.kind(),
             Self::Talk(news) => news.kind(),
+            Self::Play(news) => news.kind(),
             Self::Look(news) => news.kind(),
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
@@ -1084,6 +1097,7 @@ impl ToUi {
             NOTE => Some(NOTE_MAX),
             0x140..=0x14f => CallNews::limit(kind),
             0x150..=0x15f => TalkNews::limit(kind),
+            0x161..=0x16f => PlayNews::limit(kind),
             0x180..=0x18f => LookNews::limit(kind),
             _ => FileNews::limit(kind),
         }
@@ -1159,6 +1173,7 @@ impl ToUi {
             NOTE => Self::Note(r.text()?.to_owned()),
             0x140..=0x14f => Self::Call(CallNews::read(kind, &mut r)?),
             0x150..=0x15f => Self::Talk(TalkNews::read(kind, &mut r)?),
+            0x161..=0x16f => Self::Play(PlayNews::read(kind, &mut r)?),
             0x180..=0x18f => Self::Look(LookNews::read(kind, &mut r)?),
             _ => Self::File(FileNews::read(kind, &mut r)?),
         };
@@ -1255,6 +1270,7 @@ impl ToUi {
             Self::File(news) => news.write(&mut body)?,
             Self::Call(news) => news.write(&mut body)?,
             Self::Talk(news) => news.write(&mut body)?,
+            Self::Play(news) => news.write(&mut body)?,
             Self::Look(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
@@ -1291,7 +1307,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::{calls, files, look, talk};
+    use crate::{calls, files, look, play, talk};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1392,6 +1408,7 @@ mod tests {
         all.extend(files::samples::asks().into_iter().map(ToCore::File));
         all.extend(calls::samples::asks().into_iter().map(ToCore::Call));
         all.extend(talk::samples::asks().into_iter().map(ToCore::Talk));
+        all.extend(play::samples::asks().into_iter().map(ToCore::Play));
         all.extend(look::samples::asks().into_iter().map(ToCore::Look));
         all
     }
@@ -1454,6 +1471,7 @@ mod tests {
         all.extend(files::samples::news().into_iter().map(ToUi::File));
         all.extend(calls::samples::news().into_iter().map(ToUi::Call));
         all.extend(talk::samples::news().into_iter().map(ToUi::Talk));
+        all.extend(play::samples::news().into_iter().map(ToUi::Play));
         all.extend(look::samples::news().into_iter().map(ToUi::Look));
         all.extend(LINKS.map(ToUi::Link));
         all.extend(LOGIN_REFUSALS.map(|why| ToUi::LoginRefused { why, wait: 7 }));

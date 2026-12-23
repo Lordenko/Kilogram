@@ -12,7 +12,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+flate2.workspace = true
+image-webp.workspace = true
 jpeg-encoder.workspace = true
 kg-secmem = { path = "../kg-secmem" }
+log.workspace = true
 png.workspace = true
+tiny-skia.workspace = true
 zune-jpeg.workspace = true

@@ -52,6 +52,16 @@ version = "0.1.27"
 criteria = "safe-to-deploy"
 notes = "Повідомлення в Dart. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
+[[exemptions.arrayref]]
+version = "0.3.9"
+criteria = "safe-to-deploy"
+notes = "kg-media, через tiny-skia: зрізи як масиви, перевірені на розмір під час компіляції; 0.3.10 був шкідливий (RUSTSEC-2026-0260), тож лише ця версія; вердикт dep-auditor 23/12/2026. Борг AUDIT.md D26"
+
+[[exemptions.arrayvec]]
+version = "0.7.9"
+criteria = "safe-to-deploy"
+notes = "kg-media, через tiny-skia: масив із довжиною для країв і смуг, лише в UI-процесі; вердикт dep-auditor 23/12/2026. Борг AUDIT.md D26"
+
 [[exemptions.build-target]]
 version = "0.4.0"
 criteria = "safe-to-deploy"
@@ -61,6 +71,11 @@ notes = "Build.rs мосту: назва цілі збірки. Міст FRB, л
 version = "1.25.2"
 criteria = "safe-to-deploy"
 notes = "Перетворення буферів мосту. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
+
+[[exemptions.byteorder-lite]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "kg-media, через image-webp: читання чисел, гілка byteorder без unsafe, дерево image-rs; вердикт dep-auditor 23/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.crypto-primes]]
 version = "0.7.2"
@@ -102,6 +117,11 @@ version = "0.14.7"
 criteria = "safe-to-deploy"
 notes = "Через md-5 у рантаймі мосту, не криптографія Kilogram. Міст FRB, лише в UI-процесі, де ключів немає; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
 
+[[exemptions.image-webp]]
+version = "0.2.5"
+criteria = "safe-to-deploy"
+notes = "kg-media: стікери WebP; forbid(unsafe_code), дерево image-rs; розмір кадру й відсутність анімації перевіряє sticker.rs до декодера (AUDIT.md D66); вердикт dep-auditor 23/12/2026. Борг AUDIT.md D26"
+
 [[exemptions.jpeg-encoder]]
 version = "0.7.1"
 criteria = "safe-to-deploy"
@@ -111,6 +131,11 @@ notes = "kg-media: кодувальник без SIMD і без std, forbid(unsa
 version = "0.40.0"
 criteria = "safe-to-deploy"
 notes = "kg-store (PR 5a): прив'язки й build.rs, що збирає sqlcipher-src через cc; build.rs прочитано dep-auditor 14/12/2026 (нічого не завантажує, Command не кличе). Борг AUDIT.md D34"
+
+[[exemptions.log]]
+version = "0.4.35"
+criteria = "safe-to-deploy"
+notes = "kg-media, через tiny-skia: дерево rust-lang; у релізі вимкнено статично фічею release_max_level_off, приймача журналу немає (інваріант 8); вердикт dep-auditor 23/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.openssl-sys]]
 version = "0.9.118"
@@ -126,6 +151,11 @@ notes = "kg-media: forbid(unsafe_code), дерево image-rs; відома па
 version = "1.8.0"
 criteria = "safe-to-deploy"
 notes = "QR для входу в ядрі: forbid(unsafe_code), без залежностей і build.rs; вердикт dep-auditor 22/12/2026. Борг AUDIT.md D26"
+
+[[exemptions.quick-error]]
+version = "2.0.1"
+criteria = "safe-to-deploy"
+notes = "kg-media, через image-webp: макрос помилок, без unsafe і залежностей; вердикт dep-auditor 23/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.r-efi]]
 version = "6.0.0"
@@ -161,6 +191,21 @@ notes = "kg-store (PR 5a): C-амальгамація SQLCipher 4.20.0, один
 version = "0.6.3"
 criteria = "safe-to-deploy"
 notes = "Лише wasm (через rusqlite): на наших трьох цілях не збирається, cargo vet бачить весь Cargo.lock. Борг AUDIT.md D26, D34"
+
+[[exemptions.strict-num]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "kg-media, через tiny-skia: скінченні числа з комою; вердикт dep-auditor 23/12/2026. Борг AUDIT.md D26"
+
+[[exemptions.tiny-skia]]
+version = "0.12.0"
+criteria = "safe-to-deploy"
+notes = "kg-media: растеризація векторних стікерів без simd і png-format; недовірене сюди доходить лише скінченними числами в межах, лише в UI-процесі (AUDIT.md D66); вердикт dep-auditor 23/12/2026. Борг AUDIT.md D26"
+
+[[exemptions.tiny-skia-path]]
+version = "0.12.0"
+criteria = "safe-to-deploy"
+notes = "kg-media, через tiny-skia: контури й лінії; вердикт dep-auditor 23/12/2026. Борг AUDIT.md D26"
 
 [[exemptions.typenum]]
 version = "1.20.1"

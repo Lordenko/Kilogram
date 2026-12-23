@@ -29,7 +29,7 @@ fn shares(old: u32, new: u32) -> Vec<Share> {
         .collect()
 }
 
-/// Середнє з вагами; альфа однаково 255.
+/// Середнє з вагами. Кольори вже помножено на прозорість, тож усереднюються так само, як і вона.
 fn blend<'a>(pixels: impl Iterator<Item = (&'a [u8; PIXEL], &'a u64)>) -> [u8; PIXEL] {
     let (mut sum, mut total) = ([0_u64; PIXEL], 0_u64);
     for (pixel, share) in pixels {

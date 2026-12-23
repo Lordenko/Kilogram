@@ -89,8 +89,15 @@ tokio = { version = "=1.54.1", default-features = false, features = ["io-util", 
 # файлах, а 0.5.17 стане старшою за 14 днів 30/12/2026 (правило 6) — тоді й перейти; zune-core у
 # Cargo.lock — свідомо 0.5.4. jpeg-encoder без `std` не вміє й писати у файл. Відомі вади й обходи —
 # у kg-media, `AUDIT.md` D66.
+image-webp = { version = "=0.2.5", default-features = false }
 jpeg-encoder = { version = "=0.7.1", default-features = false }
 png = { version = "=0.18.1", default-features = false }
+# Векторні стікери (kg-media; вердикт dep-auditor 23/12/2026): лише растеризація контурів, розбір —
+# наш. Без `simd` (платформний unsafe) і `png-format`. `arrayref` у Cargo.lock — саме 0.3.9: 0.3.10
+# був шкідливий (RUSTSEC-2026-0260). `log` — тут лише заради фічі: tiny-skia пише в нього, а в
+# релізі журнал бібліотек вимкнено статично (інваріант 8).
+log = { version = "=0.4.35", default-features = false, features = ["release_max_level_off"] }
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std"] }
 zune-jpeg = { version = "=0.5.16-rc3", default-features = false, features = ["std"] }
 # QR-код входу (kg-core; вердикт dep-auditor 22/12/2026): без залежностей, без unsafe.
 qrcodegen = "=1.8.0"
@@ -133,6 +140,21 @@ opt-level = 3
 opt-level = 2
 
 [profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.image-webp]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
 opt-level = 3
 
 [profile.dev.package.jpeg-encoder]

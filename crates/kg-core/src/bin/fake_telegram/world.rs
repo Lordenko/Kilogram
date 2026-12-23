@@ -21,6 +21,8 @@ const CHANNELS: i64 = -1_000_000_000_000;
 /// Код входу; решту сервер відхиляє.
 const CODE: &str = "12345";
 const DAY: i32 = 86_400;
+/// Номер чужого альбому; своїм номер дає перше число.
+const ALBUM: i64 = 555;
 
 pub enum Push {
     /// Оновлення, яких ніхто не просив.
@@ -60,6 +62,9 @@ struct Letter {
     edited: bool,
     reply: Option<i32>,
     media: Option<Media>,
+    album: Option<i64>,
+    /// Голосове вже прослухали.
+    heard: bool,
     talk: LetterTalk,
 }
 
@@ -322,6 +327,8 @@ impl World {
             edited: false,
             reply,
             media: None,
+            album: None,
+            heard: false,
             talk: LetterTalk::default(),
         });
         self.happen(chat, What::New { chat, id });
@@ -358,6 +365,28 @@ impl World {
                 self.letter(chat, id)?.media = Some(media);
                 say(&format!("said {chat} {id}"));
                 self.push_last(chat, true);
+            }
+            // Чуже: `special <чат> <датацентр> <вид> <сторони чи секунди> <шлях>`.
+            "special" => {
+                self.chat(chat)?;
+                let media = self.files.special(rest)?;
+                let id = self.add(chat, String::new(), false, None, now());
+                self.letter(chat, id)?.media = Some(media);
+                say(&format!("said {chat} {id}"));
+                self.push_last(chat, true);
+            }
+            // Чуже: `album <чат> <скільки> <датацентр> <сторони> <шлях>`.
+            "album" => {
+                self.chat(chat)?;
+                let (count, rest) = rest.split_once(' ')?;
+                for _ in 0..count.parse().ok()? {
+                    let media = self.files.put(rest, None)?;
+                    let id = self.add(chat, String::new(), false, None, now());
+                    let letter = self.letter(chat, id)?;
+                    (letter.media, letter.album) = (Some(media), Some(ALBUM));
+                    say(&format!("said {chat} {id}"));
+                    self.push_last(chat, true);
+                }
             }
             "expire" => self.files.expire(),
             // Тут перше слово — ще не номер чату.
@@ -402,8 +431,10 @@ impl World {
             "viewed" => {
                 let id = rest.parse().ok()?;
                 let letter = self.letter(chat, id).filter(|letter| letter.out)?;
-                let once = letter.media.as_mut().filter(|media| media.is_once())?;
-                once.open();
+                match letter.media.as_mut()? {
+                    media if media.is_once() => media.open(),
+                    _ => letter.heard = true,
+                }
                 self.happen(chat, What::Opened { id });
                 self.push_last(chat, true);
             }
@@ -580,6 +611,9 @@ impl World {
             raw.from_id = Some(peer(5));
         }
         raw.media = letter.media.and_then(|media| self.files.show(media));
+        let voice = letter.media.is_some_and(|media| self.files.is_voice(media));
+        raw.media_unread = voice && !letter.heard;
+        raw.grouped_id = letter.album;
         raw.edit_date = letter.edited.then(now);
         if let Some(to) = letter.reply {
             let mut header: types::MessageReplyHeader = blank(&[&[0; 4]])?;
@@ -776,6 +810,14 @@ impl World {
                 refused.unwrap_or_else(|| self.files.save(r.file_id, r.file_part, r.bytes)),
             );
         }
+        if let Some(request) = parse::<functions::messages::UploadMedia>(body) {
+            let refused = self.refused("upload");
+            return Some(refused.unwrap_or_else(|| self.files.upload(&request.media)));
+        }
+        if let Some(request) = parse::<functions::messages::SendMultiMedia>(body) {
+            let refused = self.refused("send-album");
+            return Some(refused.unwrap_or_else(|| self.album(&request)));
+        }
         if let Some(request) = parse::<functions::messages::SendMedia>(body) {
             if let Some(refusal) = self.refused("send") {
                 return Some(refusal);
@@ -942,9 +984,16 @@ impl World {
                     let mine = |l: &&mut Letter| l.id == *id && !is_channel(l.chat);
                     let letter = world.letters.iter_mut().find(mine)?;
                     let chat = letter.chat;
-                    let once = letter.media.as_mut().filter(|media| media.is_once())?;
-                    once.open();
-                    say(&format!("opened {chat} {id}"));
+                    match letter.media.as_mut()? {
+                        media if media.is_once() => {
+                            media.open();
+                            say(&format!("opened {chat} {id}"));
+                        }
+                        _ => {
+                            letter.heard = true;
+                            say(&format!("heard {chat} {id}"));
+                        }
+                    }
                     world.happen(chat, What::Opened { id: *id });
                 }
                 let count = i32::try_from(request.id.len()).ok()?;
@@ -1389,30 +1438,46 @@ impl World {
         enums::messages::Messages::Messages(messages).to_bytes()
     }
 
+    /// Усі частини або жодна, як і в справжнього сервера.
+    fn album(&mut self, request: &functions::messages::SendMultiMedia) -> Answer {
+        let parts = request.multi_media.iter();
+        let parts: Vec<_> = parts
+            .map(|enums::InputSingleMedia::Media(part)| part)
+            .collect();
+        if !(2..=10).contains(&parts.len()) {
+            return refuse(400, "MULTI_MEDIA_TOO_LONG");
+        }
+        let mut files = Vec::new();
+        for part in &parts {
+            match self.files.attach(&part.media) {
+                Ok(media) => files.push(media),
+                Err(refusal) => return refusal,
+            }
+        }
+        let album = parts.first().map(|part| part.random_id.saturating_abs());
+        let mut updates = Vec::new();
+        for (part, media) in parts.iter().zip(files) {
+            let sent = Sent {
+                peer: &request.peer,
+                reply: request.reply_to.as_ref(),
+                random_id: part.random_id,
+                text: &part.message,
+                entities: part.entities.as_ref(),
+            };
+            let Some((chat, id)) = self.place(&sent, Some(media), album) else {
+                return refuse(400, "PEER_ID_INVALID");
+            };
+            let random_id = part.random_id;
+            updates.push(types::UpdateMessageId { id, random_id }.into());
+            updates.extend(self.last_update(chat));
+        }
+        say(&format!("album {}", parts.len()));
+        Ok(self.updates(updates).to_bytes())
+    }
+
     fn send(&mut self, request: &Sent<'_>, media: Option<Media>) -> Option<Vec<u8>> {
-        let chat = number(request.peer)?;
-        let (topic, reply) = self.addressed(chat, request.reply);
+        let (chat, id) = self.place(request, media, None)?;
         let random_id = request.random_id;
-        // Те саме число вдруге — те саме повідомлення.
-        let id = match self.randoms.get(&random_id) {
-            Some((_, id)) => {
-                say(&format!("sent again {chat} {id}"));
-                *id
-            }
-            None => {
-                let id = self.add(chat, request.text.to_owned(), true, reply, now());
-                let letter = self.letter(chat, id)?;
-                letter.media = media;
-                letter.talk.topic = topic;
-                letter.talk.entities = request.entities.cloned();
-                if let Some(entities) = request.entities {
-                    say(&format!("formatted {chat} {id} {}", entities.len()));
-                }
-                self.randoms.insert(random_id, (chat, id));
-                say(&format!("sent {chat} {id} {}", request.text));
-                id
-            }
-        };
         let pts = self.flow(chat).pts();
         // Файл у короткій відповіді не вміщається: сервер шле повідомлення цілим.
         let short = self.letter(chat, id).is_none_or(|l| l.media.is_none());
@@ -1438,6 +1503,39 @@ impl World {
             pts,
         )?;
         Some(self.updates(vec![number, new]).to_bytes())
+    }
+
+    /// Нове своє повідомлення: чат і номер.
+    fn place(
+        &mut self,
+        request: &Sent<'_>,
+        media: Option<Media>,
+        album: Option<i64>,
+    ) -> Option<(i64, i32)> {
+        let chat = number(request.peer)?;
+        let (topic, reply) = self.addressed(chat, request.reply);
+        let random_id = request.random_id;
+        // Те саме число вдруге — те саме повідомлення.
+        let id = match self.randoms.get(&random_id) {
+            Some((_, id)) => {
+                say(&format!("sent again {chat} {id}"));
+                *id
+            }
+            None => {
+                let id = self.add(chat, request.text.to_owned(), true, reply, now());
+                let letter = self.letter(chat, id)?;
+                (letter.media, letter.album) = (media, album);
+                letter.talk.topic = topic;
+                letter.talk.entities = request.entities.cloned();
+                if let Some(entities) = request.entities {
+                    say(&format!("formatted {chat} {id} {}", entities.len()));
+                }
+                self.randoms.insert(random_id, (chat, id));
+                say(&format!("sent {chat} {id} {}", request.text));
+                id
+            }
+        };
+        Some((chat, id))
     }
 }
 

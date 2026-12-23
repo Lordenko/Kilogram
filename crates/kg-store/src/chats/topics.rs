@@ -234,7 +234,7 @@ impl Chats<'_> {
         let only = room.only();
         let sql = format!(
             "SELECT id FROM tg_message INDEXED BY tg_message_pinned
-             WHERE space = ?1 AND chat = ?2 AND flags & 2048 <> 0{only} ORDER BY id DESC"
+             WHERE space = ?1 AND chat = ?2 AND flags & 4096 <> 0{only} ORDER BY id DESC"
         );
         let mut s = self.conn.prepare(&sql)?;
         let rows = s.query_map([self.space, room.chat], |r| r.get(0))?;
@@ -524,7 +524,7 @@ impl Writer<'_> {
             .tx
             .prepare(
                 "SELECT id FROM tg_message INDEXED BY tg_message_pinned
-                 WHERE space = ?1 AND chat = ?2 AND flags & 2048 <> 0",
+                 WHERE space = ?1 AND chat = ?2 AND flags & 4096 <> 0",
             )?
             .query_map([self.space, chat], |r| r.get(0))?
             .collect::<Result<_, _>>()?;

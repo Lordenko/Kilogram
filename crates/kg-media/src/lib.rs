@@ -7,7 +7,8 @@
 //!
 //! - Межі — до виділення пам'яті: розмір файла, сторони й площа беруться із заголовка.
 //! - Вид — за вмістом, а не за назвою.
-//! - Пікселі непрозорі: прозоре лягає на біле, як це зробив би й сервер, перетворюючи фото на JPEG.
+//! - Пікселі фото непрозорі: прозоре лягає на біле, як це зробив би й сервер, перетворюючи його на
+//!   JPEG. Прозорість лишається лише у стікера.
 //! - Повернуте за EXIF — уже повернуте: далі EXIF немає, і без цього фото лежало б на боці.
 #![forbid(unsafe_code)]
 #![deny(
@@ -19,13 +20,19 @@
 )]
 
 mod decode;
+mod pack;
 mod resize;
+mod sticker;
+mod vector;
 
 use std::fmt;
 
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 
 pub use decode::{decode, kind};
+pub use pack::{pack, unpack};
+pub use sticker::{is_webp, sticker};
+pub use vector::{Vector, is_vector};
 
 /// Байтів на піксель: RGBA.
 const PIXEL: usize = 4;
@@ -102,7 +109,7 @@ impl Limits {
     }
 }
 
-/// Непрозоре зображення RGBA, рядок за рядком. Кинуте — стирається.
+/// Зображення RGBA, рядок за рядком; кольори помножено на прозорість. Кинуте — стирається.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Picture {
     width: u32,
@@ -148,13 +155,30 @@ impl Picture {
         std::mem::take(&mut self.rgba)
     }
 
+    /// Кадр відео з прозорістю: кольори ще не помножено. `None` — байтів не стільки, скільки треба.
+    #[must_use]
+    pub fn from_frame(width: u16, height: u16, mut rgba: Vec<u8>) -> Option<Self> {
+        let area = usize::from(width).checked_mul(height.into())?;
+        if area == 0 || area.checked_mul(PIXEL)? != rgba.len() {
+            return None;
+        }
+        for pixel in rgba.as_chunks_mut::<PIXEL>().0 {
+            *pixel = sticker::multiplied(*pixel);
+        }
+        Some(Self {
+            width: width.into(),
+            height: height.into(),
+            rgba,
+        })
+    }
+
     /// Зменшує так, щоб довша сторона була не більша за `side`; менше не чіпає.
     #[must_use]
     pub fn fit(self, side: u32) -> Self {
         resize::fit(self, side)
     }
 
-    /// JPEG без жодних метаданих.
+    /// JPEG без жодних метаданих. Прозорого в ньому немає, тож це не для стікерів.
     ///
     /// # Errors
     /// [`MediaError::TooLarge`] — сторона понад 65535.

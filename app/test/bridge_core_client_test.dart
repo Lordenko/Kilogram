@@ -336,12 +336,14 @@ void main() {
       canRevoke: false,
       canDelete: true,
       protected: true,
+      album: 0,
       media: content == ContentKind.photo
           ? MediaInfo(
               width: 640,
               height: 480,
               size: 9,
               picture: true,
+              kind: rust.MediaKind.picture,
               save: false,
               tinyWidth: 1,
               tinyHeight: 1,
@@ -353,6 +355,19 @@ void main() {
               height: 0,
               size: 1 << 33,
               picture: false,
+              kind: rust.MediaKind.file,
+              save: true,
+              tinyWidth: 0,
+              tinyHeight: 0,
+              tiny: Uint8List(0),
+            )
+          : content == ContentKind.sticker
+          ? MediaInfo(
+              width: 512,
+              height: 512,
+              size: 5,
+              picture: false,
+              kind: rust.MediaKind.vector,
               save: true,
               tinyWidth: 0,
               tinyHeight: 0,
@@ -420,6 +435,8 @@ void main() {
       final Media file = of(Content.file).media!;
       expect((file.size, file.picture, file.save), (1 << 33, false, true));
       expect(file.tiny, isNull);
+      // Стікер — не файл: доки його нікому показати, лишається сама назва.
+      expect(of(Content.sticker).media, isNull);
       final Reply reply = first.reply!;
       expect((reply.id, reply.author, reply.text), (7, 'other', 'quote'));
       expect(
@@ -517,7 +534,15 @@ void main() {
         event(const FromCore(moved: MovedInfo(chat: 1, id: 2))) as FileMoved;
     expect((moved.chat, moved.id, moved.trouble), (1, 2, null));
     final FilePicked file = event(
-      const FromCore(picked: PickedInfo(name: 'a.jpg', size: 7, picture: true)),
+      const FromCore(
+        picked: PickedInfo(
+          place: 0,
+          count: 1,
+          name: 'a.jpg',
+          size: 7,
+          picture: true,
+        ),
+      ),
     ) as FilePicked;
     expect((file.name, file.size, file.picture), ('a.jpg', 7, true));
 

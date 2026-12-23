@@ -209,6 +209,7 @@ fn row(chat: i64, id: i32) -> Row {
         flags: 0,
         file: None,
         tl: vec![1],
+        album: None,
     }
 }
 
@@ -648,6 +649,7 @@ fn what_can_be_done_with_a_message() {
         flags,
         failed: false,
         file: None,
+        album: None,
     };
     let can = |header: Header, shown: &Shown| {
         let message = View::new(&header, NOW).message(shown);
@@ -1094,23 +1096,83 @@ fn a_page_does_not_push_out_the_opening_of_a_chat() {
 }
 
 fn post(chat: i64, content: Content, text: &str) -> Ask {
-    let letter = Letter {
+    let envelope = Envelope {
         chat,
         topic: 0,
         reply: 0,
         text: text.into(),
-        content,
-        name: "звіт.pdf".into(),
-        size: 3,
-        sides: (4, 3),
     };
-    let cargo = if content == Content::OneTime {
-        Cargo::Once(vec![1, 2, 3])
-    } else {
-        Cargo::Stored(MediaId::from_raw(9))
+    let parcels = vec![parcel(content, 1)];
+    Ask::Post { envelope, parcels }
+}
+
+fn parcel(content: Content, random: i64) -> Parcel {
+    let once = content == Content::OneTime;
+    Parcel {
+        letter: Letter {
+            content,
+            name: "звіт.pdf".into(),
+            size: 3,
+            sides: (4, 3),
+            seconds: if once { 10 } else { 0 },
+            length: 0,
+            wave: Vec::new(),
+        },
+        cargo: if once {
+            Cargo::Once(vec![1, 2, 3])
+        } else {
+            Cargo::Stored(MediaId::from_raw(9))
+        },
+        random,
+    }
+}
+
+/// Фото й файли — два альбоми; підпис і відповідь — по одному на все вибране.
+#[test]
+fn picked_files_become_albums() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    base.ask(open(PERSON, 0));
+    let mut last = 0;
+    let mut sent = |contents: &[Content]| {
+        let parcels = contents.iter().map(|one| {
+            last += 1;
+            parcel(*one, last)
+        });
+        let (reply, text) = (7, "підпис".into());
+        let answer = base.ask(Ask::Post {
+            envelope: Envelope {
+                chat: PERSON,
+                topic: 0,
+                reply,
+                text,
+            },
+            parcels: parcels.collect(),
+        });
+        let shown: Vec<_> = messages(&answer).iter().map(|m| m.album).collect();
+        let works = answer.works.into_iter().map(|work| match work {
+            Work::Send(out) => out,
+            _ => panic!("not sent"),
+        });
+        (works.collect::<Vec<_>>(), shown)
     };
-    let letter = Box::new(letter);
-    Ask::Post { letter, cargo }
+    let (works, shown) = sent(&[Content::File, Content::Photo, Content::File, Content::Photo]);
+    let numbers: Vec<_> = works.iter().map(|out| out.random).collect();
+    assert_eq!(numbers, [2, 4, 1, 3]);
+    let albums: Vec<_> = works.iter().map(|out| out.album.unwrap()).collect();
+    assert!(albums[0] == albums[1] && albums[2] == albums[3] && albums[0] != albums[2]);
+    assert!(albums.iter().all(|album| *album < 0) && shown == albums);
+    let texts: Vec<_> = works.iter().map(|out| out.text.as_str()).collect();
+    assert_eq!(texts, ["підпис", "", "", ""]);
+    let replies: Vec<_> = works.iter().map(|out| out.reply).collect();
+    assert_eq!(replies, [7, 7, 0, 0]);
+    // Самі файли: підпис — під останнім.
+    let (works, _) = sent(&[Content::File, Content::File]);
+    let texts: Vec<_> = works.iter().map(|out| out.text.as_str()).collect();
+    assert_eq!(texts, ["", "підпис"]);
+    // Одне — не альбом.
+    let (works, shown) = sent(&[Content::Photo]);
+    assert!(works[0].album.is_none() && works[0].text == "підпис" && shown == [0]);
 }
 
 #[test]
@@ -1122,7 +1184,7 @@ fn a_file_goes_with_or_without_a_caption() {
     assert!(answer.trouble().is_none() && answer.once.is_none());
     let shown = messages(&answer)[0];
     let media = shown.media.as_ref().unwrap();
-    assert!(media.picture && !media.save && (media.width, media.height) == (4, 3));
+    assert!(media.kind.is_picture() && !media.save && (media.width, media.height) == (4, 3));
     let [Work::Send(out)] = answer.works.as_slice() else {
         panic!("not sent");
     };
@@ -1147,7 +1209,8 @@ fn a_one_time_photo_goes_only_to_a_person_and_is_never_shown() {
     let [Work::Send(out)] = answer.works.as_slice() else {
         panic!("not sent");
     };
-    assert!(out.load.as_ref().unwrap().media.is_none());
+    let load = out.load.as_ref().unwrap();
+    assert!(load.media.is_none() && load.seconds == 10);
     assert!(answer.once == Some((out.random, vec![1, 2, 3])));
     assert!(messages(&answer)[0].media.is_none());
     // Підпис — теж вміст: серверу — так, а в базу й на екран — ні.
@@ -1192,6 +1255,30 @@ fn a_one_time_photo_opens_once() {
         assert_eq!(messages(&answer)[0].once, before);
         let answer = base.apply(vec![told(id)]);
         assert_eq!(messages(&answer)[0].once, Once::Viewed);
+    }
+}
+
+/// Прослухане чуже — вже не нове, і відправник про це дізнається; своє — лише за словом сервера.
+#[test]
+fn a_voice_is_heard_and_told_once() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    let mut voice = row(PERSON, 11);
+    voice.content = Content::Voice.code();
+    voice.flags = message_flags::UNHEARD;
+    let mut ours = voice.clone();
+    (ours.id, ours.out) = (12, true);
+    base.apply(vec![Change::New(voice), Change::New(ours)]);
+    base.ask(open(PERSON, 0));
+    let heard = |id| Ask::Heard { chat: PERSON, id };
+    let answer = base.ask(heard(11));
+    let work = Work::Heard {
+        chat: PERSON,
+        id: 11,
+    };
+    assert!(answer.works == [work] && messages(&answer).len() == 1);
+    for id in [11, 12, -3, i64::MAX] {
+        assert!(base.ask(heard(id)).works.is_empty(), "{id}");
     }
 }
 
@@ -1249,8 +1336,8 @@ fn a_protected_file_is_shown_but_not_saved() {
     let answer = base.ask(open(PERSON, 0));
     let shown = &history(&answer).messages;
     let media = |place: usize| shown[place].media.as_ref().unwrap();
-    assert!(media(10).picture && media(10).save && media(10).size == 1000);
-    assert!(media(11).picture && !media(11).save);
+    assert!(media(10).kind.is_picture() && media(10).save && media(10).size == 1000);
+    assert!(media(11).kind.is_picture() && !media(11).save);
 }
 
 #[test]

@@ -9,7 +9,7 @@ use grammers_crypto::AuthKey;
 use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
-use kg_ipc::{ChatPrefs, FileTrouble, Refusal, TalkNews, ThemeChoice, ToUi};
+use kg_ipc::{CacheLimit, ChatPrefs, FileTrouble, Refusal, TalkNews, ThemeChoice, ToUi};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
 use kg_store::chats::{Change, SyncState};
@@ -20,8 +20,8 @@ use kg_vault::{
 };
 
 use crate::account;
-use crate::chats::{Answer, Ask, Book, Cargo, Stamp, Talking};
-use crate::files::{Letter, Shelf, Shelved};
+use crate::chats::{Answer, Ask, Book, Cargo, Parcel, Stamp, Talking};
+use crate::files::{Envelope, Letter, Shelf, Shelved};
 use crate::mailbox::{Inbox, Outbox, mailbox};
 use crate::net::{Account, Batch, Follow, Told};
 use crate::process::Fatal;
@@ -51,6 +51,11 @@ pub(crate) enum Task {
     SetLock(LockSettings),
     /// Чи можна дзвонити контактам напряму.
     SetDirect(bool),
+    /// Межа забраних файлів, якщо її міняють, і чи забути їх усі.
+    Cache {
+        limit: Option<CacheLimit>,
+        clear: bool,
+    },
     /// Яку тему вибрала людина.
     SetTheme(ThemeChoice),
     /// Власник побачив кількість невдалих спроб.
@@ -121,6 +126,11 @@ pub(crate) enum Report {
     Settings(Option<LockSettings>),
     /// Так само: `None` — діє попереднє.
     Direct(Option<bool>),
+    /// Скільки займають забрані файли і скільки їм можна.
+    Cache {
+        used: u64,
+        limit: CacheLimit,
+    },
     /// Так само.
     Theme(Option<ThemeChoice>),
     /// Чим секретні чати тримаються тепер: чип міг зникнути чи відмовляти посеред сесії.
@@ -210,6 +220,8 @@ impl Keeper {
             told_keys: SecretKeys::Hard,
             sweep: false,
             erase: false,
+            trim: false,
+            limit: CacheLimit::Gib1,
         };
         std::thread::Builder::new()
             .name("kg-keeper".into())
@@ -275,13 +287,16 @@ struct Worker {
     sweep: bool,
     /// Чи лишились видалені файли, на місці яких ще не шум.
     erase: bool,
+    /// Чи дивитись, що забраних файлів не більше за межу, і сама вона.
+    trim: bool,
+    limit: CacheLimit,
     reports: Outbox<Report>,
 }
 
 impl Worker {
     fn run(mut self, inbox: &mpsc::Receiver<Task>) {
         loop {
-            if self.sweep || self.erase || self.shelves.awaits_room() {
+            if self.sweep || self.trim || self.erase || self.shelves.awaits_room() {
                 match inbox.try_recv() {
                     Ok(task) => self.obey(task),
                     // Потроху й лише без діла: шум на місці великого файла — це секунди, а
@@ -387,6 +402,9 @@ impl Worker {
         if sweep {
             let _ = db.delete_lost_files();
             self.erase = true;
+        } else if self.trim {
+            self.trim = db.trim_files(self.limit.bytes()).unwrap_or(false);
+            self.erase = true;
         } else {
             self.erase = db.erase_step().is_ok_and(|pages| pages > 0);
         }
@@ -481,6 +499,7 @@ impl Worker {
                 let saved = self.profile.as_mut().and_then(|p| direct::put(p, on));
                 Report::Direct(saved.map(|()| on))
             }
+            Task::Cache { limit, clear } => self.cache(limit, clear),
             Task::SetTheme(theme) => {
                 let saved = self.profile.as_mut().and_then(|p| theme::put(p, theme));
                 Report::Theme(saved.map(|()| theme))
@@ -498,6 +517,29 @@ impl Worker {
                 Report::Note(saved.unwrap_or_default())
             }
         })
+    }
+
+    fn cache(&mut self, limit: Option<CacheLimit>, clear: bool) -> Report {
+        let mut used = 0;
+        if let Some(profile) = self.profile.as_mut() {
+            if let Some(limit) = limit
+                && cache::put(profile, limit).is_some()
+            {
+                self.limit = limit;
+                self.trim = true;
+            }
+            if let Ok((db, _)) = profile.parts() {
+                if clear && db.forget_files().is_ok() {
+                    self.erase = true;
+                }
+                used = db.files_size().unwrap_or(0);
+            }
+        }
+        // Зайве за новою межею піде потроху, а людина бачить, скільки лишиться.
+        Report::Cache {
+            used: used.min(self.limit.bytes()),
+            limit: self.limit,
+        }
     }
 
     fn create(
@@ -562,6 +604,8 @@ impl Worker {
             #[cfg(feature = "dev")]
             note: note::get(profile),
         };
+        self.limit = cache::get(profile);
+        self.trim = true;
         self.told_keys = welcome.secret_keys;
         self.refusals = 0;
         // І без акаунта: вихід із нього міг обірватись до стирання (`AUDIT.md` S72).
@@ -643,6 +687,7 @@ impl Worker {
     fn forget_chats(&mut self) {
         self.shelves.forget();
         self.sweep = false;
+        self.trim = false;
         self.erase = false;
         self.chats = None;
         self.expires = None;
@@ -699,24 +744,51 @@ impl Worker {
             return Some(Shelved::Failed(FileTrouble::Gone));
         };
         match shelf {
-            Shelf::Send(letter) => match self.shelves.finish(profile, job) {
-                Ok(media) => Some(self.post(letter, Cargo::Stored(media))),
-                Err(Fault(why)) => Some(Shelved::Failed(why)),
-            },
-            Shelf::SendOnce(letter, bytes) => Some(self.post(letter, Cargo::Once(bytes))),
+            Shelf::Send(envelope, letters) => {
+                // Усі до одного, хай навіть котрийсь не вдався: недописане інакше лишилось би.
+                let done = letters.into_iter().map(|(number, letter)| {
+                    let media = self.shelves.finish(profile, number)?;
+                    Ok((letter, Cargo::Stored(media)))
+                });
+                let done: Vec<Result<_, Fault>> = done.collect();
+                match done.into_iter().collect() {
+                    Ok(files) => Some(self.post(*envelope, files)),
+                    Err(Fault(why)) => {
+                        self.sweep = true;
+                        Some(Shelved::Failed(why))
+                    }
+                }
+            }
+            Shelf::SendOnce(envelope, letter, bytes) => {
+                Some(self.post(*envelope, vec![(letter, Cargo::Once(bytes))]))
+            }
             Shelf::Opened { chat, id } => Some(self.opened(chat, id)),
             shelf => {
                 let done = self.shelves.perform(profile, *space, job, shelf, now());
                 // Кинуте чи обірване вже видалене, лишилось стерти.
                 self.erase |= matches!(done, None | Some(Shelved::Failed(_)));
+                self.trim |= matches!(done, Some(Shelved::Kept(_)));
                 done
             }
         }
     }
 
-    /// Ставить у чергу повідомлення з файлом.
-    fn post(&mut self, letter: Box<Letter>, cargo: Cargo) -> Shelved {
-        let answer = self.ask(Ask::Post { letter, cargo });
+    /// Ставить у чергу повідомлення з файлами.
+    fn post(&mut self, envelope: Envelope, files: Vec<(Letter, Cargo)>) -> Shelved {
+        let mut parcels = Vec::with_capacity(files.len());
+        for (letter, cargo) in files {
+            let mut random = [0; 8];
+            if OsEntropy.fill(&mut random).is_err() {
+                self.sweep = true;
+                return Shelved::Failed(FileTrouble::Failed);
+            }
+            parcels.push(Parcel {
+                letter,
+                cargo,
+                random: i64::from_le_bytes(random),
+            });
+        }
+        let answer = self.ask(Ask::Post { envelope, parcels });
         if let Some(why) = answer.trouble() {
             // На файл ніхто не посилається.
             self.sweep = true;
@@ -867,6 +939,29 @@ pub(crate) const fn refusal(e: VaultError) -> Refusal {
             ..
         })) => Refusal::NoSpace,
         _ => Refusal::Failed,
+    }
+}
+
+/// Скільки місця можуть займати забрані файли.
+mod cache {
+    use kg_ipc::CacheLimit;
+    use kg_store::FileDevice;
+    use kg_vault::Unlocked;
+
+    use super::pref;
+
+    const NAME: &[u8] = b"files/limit";
+
+    pub(super) fn put(profile: &mut Unlocked<FileDevice>, limit: CacheLimit) -> Option<()> {
+        pref::put(profile, NAME, &[limit.code()])
+    }
+
+    /// Гігабайт — кілька тисяч фото: стільки людина гортає назад, не помічаючи завантаження.
+    pub(super) fn get(profile: &mut Unlocked<FileDevice>) -> CacheLimit {
+        match pref::get(profile, NAME).flatten().as_deref() {
+            Some(&[code]) => CacheLimit::from_code(code).unwrap_or(CacheLimit::Gib1),
+            _ => CacheLimit::Gib1,
+        }
     }
 }
 

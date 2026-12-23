@@ -161,13 +161,16 @@ abstract interface class CoreClient {
   /// Вибраного не треба, або його надсилання — спинити, доки він не став повідомленням.
   void unpickFile();
 
-  /// Надіслати вибраний файл, яким він є. Відповідь — [FileMoving] і [FileMoved] з номером 0;
-  /// `false` — як у [sendText].
-  bool sendFile(int chat, String text, {int reply = 0});
-
-  /// Надіслати вибрану картинку як фото: зменшене, без координат і решти метаданих; [once] —
-  /// одноразове. Відповідь і `false` — як у [sendFile].
-  bool sendPhoto(int chat, String text, {int reply = 0, bool once = false});
+  /// Надіслати вибраний файл, яким він є, або — [asPhoto] — як фото: зменшене, без координат і
+  /// решти метаданих; [once] — одноразове, лише для фото. Відповідь — [FileMoving] і [FileMoved] з
+  /// номером 0; `false` — як у [sendText].
+  bool sendPicked(
+    int chat,
+    String text, {
+    int reply = 0,
+    bool asPhoto = false,
+    bool once = false,
+  });
 
   /// Подзвонити людині з чату [chat]. Відповідь — [CallChanged], і далі щоразу, як дзвінок
   /// зміниться.
