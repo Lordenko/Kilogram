@@ -1,0 +1,325 @@
+//! Системні сповіщення (`org.freedesktop.Notifications`, `AUDIT.md` D88).
+//!
+//! Шле їх ядро: сесійної шини UI-процес не має. Сповіщення показує чужа програма (dunst, mako,
+//! swaync), і вона ж тримає історію, яку читає будь-який процес користувача. Тому:
+//!
+//! - тексту повідомлення тут немає ніколи (інваріант 7), а заголовок чистить [`safe_title`];
+//! - закрити — означає ще й прибрати з історії, де програма це вміє: dunst кладе в неї і
+//!   закрите, і позначене `transient`.
+//!
+//! Сигнали приймаються лише від власника служби; номери в них — чиї завгодно, тож свої впізнає
+//! той, хто показував.
+
+#![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
+use std::fmt;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::path::Path;
+
+use crate::dbus::conn::{BusError, Connection};
+use crate::dbus::service::{ServiceError, TIMEOUT, add_match, attach, options, owner_changed};
+use crate::dbus::wire::{Kind, Message, NO_REPLY_EXPECTED, Type, Value};
+use crate::logind::MAX_PER_POLL;
+use crate::portal::{is_direction_mark, session_bus};
+
+const SERVICE: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
+/// Чим dunst прибирає з історії.
+const DUNST: &str = "org.dunstproject.cmd0";
+
+const APP: &str = "Kilogram";
+const DESKTOP_ENTRY: &str = "io.github.lordenko.kilogram";
+/// Найдовший заголовок у символах.
+const TITLE_MAX: usize = 64;
+
+/// Що показати.
+#[derive(Clone, Copy)]
+pub struct Note<'a> {
+    /// Перший рядок.
+    pub title: &'a str,
+    /// Другий; порожній — немає.
+    pub body: &'a str,
+    /// Дзвінок: не зникає сам і показується наполегливіше.
+    pub call: bool,
+}
+
+/// Що сталось зі сповіщенням.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteEvent {
+    /// На нього натиснули.
+    Opened(u32),
+    /// Людина його відкинула. Про решту, зокрема коли вийшов час, не кажемо: в історії воно ще є.
+    Dismissed(u32),
+}
+
+/// Чому сповіщень немає.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotifyError {
+    /// Показувати їх у цьому сеансі нікому.
+    Unavailable,
+    /// Програма сповіщень змінилась: показане зникло разом зі старою.
+    OwnerChanged,
+    /// Сокет сесійної шини слухає інший користувач.
+    NotOurs,
+    /// Помилка з'єднання чи протоколу.
+    Bus(BusError),
+}
+
+impl fmt::Display for NotifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable => f.write_str("no notification service in this session"),
+            Self::OwnerChanged => f.write_str("notification service owner changed"),
+            Self::NotOurs => f.write_str("session bus socket belongs to another user"),
+            Self::Bus(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for NotifyError {}
+
+impl From<BusError> for NotifyError {
+    fn from(e: BusError) -> Self {
+        Self::Bus(e)
+    }
+}
+
+impl From<ServiceError> for NotifyError {
+    fn from(e: ServiceError) -> Self {
+        match e {
+            ServiceError::Unavailable => Self::Unavailable,
+            ServiceError::NotOurs => Self::NotOurs,
+            ServiceError::Bus(e) => Self::Bus(e),
+        }
+    }
+}
+
+/// З'єднання з програмою сповіщень. Кожен виклик чекає на чужий процес, тож не з головного
+/// потоку.
+pub struct Notifier {
+    conn: Connection,
+    owner: String,
+    dunst: bool,
+}
+
+/// Без буферів з'єднання: у них — заголовки.
+impl fmt::Debug for Notifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Notifier").finish_non_exhaustive()
+    }
+}
+
+impl Notifier {
+    /// Програма сповіщень на сесійній шині користувача.
+    ///
+    /// # Errors
+    /// Див. [`NotifyError`].
+    pub fn connect() -> Result<Self, NotifyError> {
+        Self::connect_at(&session_bus())
+    }
+
+    /// Те саме на шині за шляхом сокета: для перевірок із приватним `dbus-daemon`.
+    ///
+    /// # Errors
+    /// Див. [`NotifyError`].
+    pub fn connect_at(bus: &Path) -> Result<Self, NotifyError> {
+        let (mut conn, owner) = attach(bus, SERVICE)?;
+        for member in ["ActionInvoked", "NotificationClosed"] {
+            add_match(
+                &mut conn,
+                &format!(
+                    "type='signal',sender='{SERVICE}',interface='{SERVICE}',member='{member}',path='{PATH}'"
+                ),
+            )?;
+        }
+        let mut notifier = Self {
+            conn,
+            owner,
+            dunst: false,
+        };
+        let about = notifier.call("GetServerInformation", Vec::new())?;
+        notifier.dunst = matches!(about.first(), Some(Value::Str(name)) if name == "dunst");
+        Ok(notifier)
+    }
+
+    fn call(&mut self, member: &str, body: Vec<Value>) -> Result<Vec<Value>, NotifyError> {
+        let call = Message::method_call(&self.owner, PATH, SERVICE, member, body);
+        let reply = self.conn.call(call, &self.owner, TIMEOUT)?;
+        Ok(reply.message.body)
+    }
+
+    /// Показує сповіщення замість `replaces` (0 — нове) і каже його номер.
+    ///
+    /// # Errors
+    /// Див. [`NotifyError`]; [`BusError::Call`] — програма відмовила саме в цьому.
+    pub fn show(&mut self, note: &Note<'_>, replaces: u32) -> Result<u32, NotifyError> {
+        let strings = Type::Basic(b's');
+        let (category, urgency, expires) = if note.call {
+            ("call.incoming", 2, 0)
+        } else {
+            ("im.received", 1, -1)
+        };
+        let title = safe_title(note.title);
+        let actions = ["default", &title].map(|s| Value::Str(s.into()));
+        let mut hints = vec![
+            ("urgency", Value::Byte(urgency)),
+            ("category", Value::Str(category.into())),
+            ("desktop-entry", Value::Str(DESKTOP_ENTRY.into())),
+            ("transient", Value::Bool(true)),
+        ];
+        if !note.call {
+            // Дзвінок дзвонить сам.
+            hints.push(("sound-name", Value::Str("message-new-instant".into())));
+        }
+        let body = vec![
+            Value::Str(APP.into()),
+            Value::U32(replaces),
+            Value::Str(DESKTOP_ENTRY.into()),
+            Value::Str(title),
+            Value::Str(note.body.into()),
+            Value::Array(strings, actions.to_vec()),
+            options(hints),
+            Value::I32(expires),
+        ];
+        match self.call("Notify", body)?.as_slice() {
+            [Value::U32(id)] if *id != 0 => Ok(*id),
+            _ => Err(BusError::Unexpected.into()),
+        }
+    }
+
+    /// Закриває й прибирає з історії. Без відповіді: закритого раніше вже немає, і це не помилка.
+    ///
+    /// # Errors
+    /// Див. [`NotifyError`].
+    pub fn close(&mut self, id: u32) -> Result<(), NotifyError> {
+        self.tell(SERVICE, "CloseNotification", id)?;
+        if self.dunst {
+            self.tell(DUNST, "NotificationRemoveFromHistory", id)?;
+        }
+        Ok(())
+    }
+
+    fn tell(&mut self, interface: &str, member: &str, id: u32) -> Result<(), NotifyError> {
+        let body = vec![Value::U32(id)];
+        let mut call = Message::method_call(&self.owner, PATH, interface, member, body);
+        call.flags = NO_REPLY_EXPECTED;
+        self.conn.send(call, &[])?;
+        Ok(())
+    }
+
+    /// Обробляє те, що вже прийшло, без очікування; `None` — поки нічого.
+    ///
+    /// # Errors
+    /// Див. [`NotifyError`]; після помилки з'єднання слід кинути.
+    pub fn poll(&mut self) -> Result<Option<NoteEvent>, NotifyError> {
+        for _ in 0..MAX_PER_POLL {
+            let Some(r) = self.conn.receive()? else {
+                return Ok(None);
+            };
+            if owner_changed(&r.message, SERVICE, &self.owner) {
+                return Err(NotifyError::OwnerChanged);
+            }
+            if let Some(event) = judge(&r.message, &self.owner) {
+                return Ok(Some(event));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Чи лишилось у буфері готове до обробки: дескриптор про таке не скаже.
+    #[must_use]
+    pub fn has_buffered(&self) -> bool {
+        self.conn.has_buffered()
+    }
+}
+
+impl AsFd for Notifier {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.conn.as_fd()
+    }
+}
+
+/// Що сказала програма сповіщень; `None` — не про нас.
+fn judge(m: &Message, owner: &str) -> Option<NoteEvent> {
+    // Підписка вже фільтрує, але сигнал можна надіслати й адресно, повз неї.
+    if m.kind != Kind::Signal || m.sender() != Some(owner) || m.interface() != Some(SERVICE) {
+        return None;
+    }
+    match (m.member()?, m.body.as_slice()) {
+        ("ActionInvoked", [Value::U32(id), Value::Str(action)]) if action == "default" => {
+            Some(NoteEvent::Opened(*id))
+        }
+        // 2 — відкинула людина.
+        ("NotificationClosed", [Value::U32(id), Value::U32(2)]) => Some(NoteEvent::Dismissed(*id)),
+        _ => None,
+    }
+}
+
+/// Назва чату для сповіщення: її вигадала чужа людина. Без керівних символів і символів
+/// напрямку, в один рядок і не довша за [`TITLE_MAX`].
+#[must_use]
+pub fn safe_title(title: &str) -> String {
+    let mut clean = String::new();
+    let mut left = TITLE_MAX;
+    for c in title.trim().chars() {
+        let c = if c.is_whitespace() { ' ' } else { c };
+        if c.is_control() || is_direction_mark(c) {
+            continue;
+        }
+        if left == 0 {
+            clean.push('…');
+            break;
+        }
+        left = left.saturating_sub(1);
+        clean.push(c);
+    }
+    clean
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+mod tests {
+    use super::*;
+    use crate::dbus::wire::field;
+
+    fn signal(sender: &str, member: &str, body: Vec<Value>) -> Message {
+        let mut m = Message::signal(PATH, SERVICE, member, body);
+        m.fields.push((field::SENDER, Value::Str(sender.into())));
+        m
+    }
+
+    #[test]
+    fn only_the_service_speaks_for_a_notification() {
+        let opened = |sender, action: &str| {
+            let body = vec![Value::U32(7), Value::Str(action.into())];
+            judge(&signal(sender, "ActionInvoked", body), ":1.5")
+        };
+        assert_eq!(opened(":1.5", "default"), Some(NoteEvent::Opened(7)));
+        assert_eq!(opened(":1.6", "default"), None);
+        assert_eq!(opened(":1.5", "other"), None);
+        for (reason, event) in [
+            (1, None),
+            (2, Some(NoteEvent::Dismissed(7))),
+            (3, None),
+            (9, None),
+        ] {
+            let body = vec![Value::U32(7), Value::U32(reason)];
+            assert_eq!(
+                judge(&signal(":1.5", "NotificationClosed", body), ":1.5"),
+                event
+            );
+        }
+        let short = signal(":1.5", "NotificationClosed", vec![Value::U32(7)]);
+        assert_eq!(judge(&short, ":1.5"), None);
+    }
+
+    #[test]
+    fn titles_from_strangers_are_cleaned() {
+        assert_eq!(safe_title("  Оля\n\u{7}Коваль "), "Оля Коваль");
+        assert_eq!(safe_title("a\u{202E}b"), "ab");
+        assert_eq!(safe_title(&"я".repeat(64)), "я".repeat(64));
+        assert_eq!(safe_title(&"я".repeat(65)), format!("{}…", "я".repeat(64)));
+        assert_eq!(safe_title("\u{202E}\n"), "");
+    }
+}

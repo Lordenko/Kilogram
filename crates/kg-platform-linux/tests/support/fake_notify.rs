@@ -1,0 +1,178 @@
+//! Підставна програма сповіщень на приватній шині: дає номери, пам'ятає показане й переказує тесту,
+//! що в неї просили. Сповіщень людині не видно. Файл спільний: ним користуються й живі перевірки
+//! `kg-core`.
+
+use std::os::fd::AsFd;
+use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use kg_platform_linux::dbus::conn::Connection;
+use kg_platform_linux::dbus::wire::{Kind, Message, Value};
+
+pub use super::bus::{Bus, STEP, wait_readable};
+
+pub const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
+
+/// Що просили.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Show {
+        id: u32,
+        replaces: u32,
+        title: String,
+        body: String,
+        /// Терміновість із підказок.
+        urgency: u8,
+    },
+    Close(u32),
+    /// Прибрати з історії: так уміє лише dunst.
+    Forget(u32),
+}
+
+pub struct FakeNotify {
+    emits: mpsc::Sender<Message>,
+    pub asked: mpsc::Receiver<Asked>,
+    stop: Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>,
+}
+
+impl FakeNotify {
+    pub fn start(socket: &Path, name: &'static str) -> Self {
+        let (emits, to_emit) = mpsc::channel::<Message>();
+        let (told, asked) = mpsc::channel();
+        let (ready_tx, ready) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel();
+        let socket = socket.to_path_buf();
+        let thread = thread::spawn(move || {
+            let mut c = own_name(&socket);
+            ready_tx.send(()).unwrap();
+            let mut last = 0;
+            while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                while let Ok(m) = to_emit.try_recv() {
+                    c.send(m, &[]).unwrap();
+                }
+                wait_readable(c.as_fd(), Duration::from_millis(10));
+                while let Some(r) = c.receive().unwrap() {
+                    if r.message.kind == Kind::MethodCall {
+                        serve(&mut c, &r.message, name, &mut last, &told);
+                    }
+                }
+            }
+        });
+        ready.recv_timeout(STEP).unwrap();
+        Self {
+            emits,
+            asked,
+            stop: Some((stop, thread)),
+        }
+    }
+
+    pub fn next(&self) -> Asked {
+        self.asked.recv_timeout(STEP).unwrap()
+    }
+
+    /// Людина натиснула на сповіщення.
+    pub fn open(&self, id: u32) {
+        let body = vec![Value::U32(id), Value::Str("default".into())];
+        self.emit("ActionInvoked", body);
+    }
+
+    /// Сповіщення зникло; `reason` — як у специфікації: 1 — вийшов час, 2 — відкинула людина.
+    pub fn closed(&self, id: u32, reason: u32) {
+        let body = vec![Value::U32(id), Value::U32(reason)];
+        self.emit("NotificationClosed", body);
+    }
+
+    fn emit(&self, member: &str, body: Vec<Value>) {
+        let signal = Message::signal(PATH, NOTIFICATIONS, member, body);
+        self.emits.send(signal).unwrap();
+    }
+}
+
+impl Drop for FakeNotify {
+    fn drop(&mut self) {
+        if let Some((stop, thread)) = self.stop.take() {
+            let _ = stop.send(());
+            let _ = thread.join();
+        }
+    }
+}
+
+fn own_name(socket: &Path) -> Connection {
+    let mut c = Connection::connect(socket, STEP).unwrap();
+    let bus = "org.freedesktop.DBus";
+    let name = vec![Value::Str(NOTIFICATIONS.into()), Value::U32(4)];
+    let call = Message::method_call(bus, "/org/freedesktop/DBus", bus, "RequestName", name);
+    let r = c.call(call, bus, STEP).unwrap();
+    assert_eq!(r.message.body, vec![Value::U32(1)]);
+    c
+}
+
+fn serve(
+    c: &mut Connection,
+    call: &Message,
+    name: &str,
+    last: &mut u32,
+    told: &mpsc::Sender<Asked>,
+) {
+    let (asked, body) = match (call.member().unwrap(), call.body.as_slice()) {
+        ("GetServerInformation", []) => {
+            let about = [name, "tests", "1", "1.2"].map(|s| Value::Str(s.into()));
+            (None, about.to_vec())
+        }
+        (
+            "Notify",
+            [
+                Value::Str(_),
+                Value::U32(replaces),
+                Value::Str(_),
+                Value::Str(title),
+                Value::Str(body),
+                Value::Array(_, actions),
+                Value::Array(_, hints),
+                Value::I32(_),
+            ],
+        ) => {
+            assert_eq!(actions.first(), Some(&Value::Str("default".into())));
+            let urgency = hints.iter().find_map(|hint| match hint {
+                Value::DictEntry(key, value) if **key == Value::Str("urgency".into()) => {
+                    match &**value {
+                        Value::Variant(value) => match **value {
+                            Value::Byte(urgency) => Some(urgency),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                }
+                _ => None,
+            });
+            let id = if *replaces == 0 {
+                *last += 1;
+                *last
+            } else {
+                *replaces
+            };
+            let asked = Asked::Show {
+                id,
+                replaces: *replaces,
+                title: title.clone(),
+                body: body.clone(),
+                urgency: urgency.unwrap(),
+            };
+            (Some(asked), vec![Value::U32(id)])
+        }
+        ("CloseNotification", [Value::U32(id)]) => (Some(Asked::Close(*id)), Vec::new()),
+        ("NotificationRemoveFromHistory", [Value::U32(id)]) => {
+            assert_eq!(call.interface(), Some("org.dunstproject.cmd0"));
+            (Some(Asked::Forget(*id)), Vec::new())
+        }
+        other => panic!("unexpected call: {other:?}"),
+    };
+    // Тих, хто відповіді не чекає, шина однаково пропустить.
+    c.send(Message::method_return(call, body), &[]).unwrap();
+    if let Some(asked) = asked {
+        let _ = told.send(asked);
+    }
+}

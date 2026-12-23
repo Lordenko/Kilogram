@@ -20,6 +20,8 @@
 //! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
 //!   клієнт D-Bus ([`dbus`]).
 //! - [`FileDialog`] — вибір файла через портал робочого столу: шлях називає людина, а не UI.
+//! - [`Notifier`] — системні сповіщення: показати, закрити й прибрати з історії.
+//! - [`dns`] — запит і відповідь DNS: `getaddrinfo` у процес із ключами не пускаємо.
 //! - [`TpmCells`] — комірки TPM, які чип забуває: ключі секретних чатів (інваріант 16б).
 //! - [`call_engine_filter`] — фільтр syscalls для рушія дзвінків (лише x86-64).
 //! - [`new_ring`], [`RingWriter`], [`RingReader`] — звук і кадри дзвінка в спільній пам'яті.
@@ -47,9 +49,12 @@ mod container;
 #[cfg(target_os = "linux")]
 mod datadir;
 /// Кодек і з'єднання D-Bus. Публічний, щоб ціль фазингу `dbus_message` бачила розбір;
-/// ядру потрібні лише [`LogindMonitor`] і [`FileDialog`].
+/// ядру потрібні лише [`LogindMonitor`], [`FileDialog`] і [`Notifier`].
 #[cfg(target_os = "linux")]
 pub mod dbus;
+/// Адреса сервера проксі за іменем. Надсилає й чекає потік мережі ядра.
+#[cfg(target_os = "linux")]
+pub mod dns;
 #[cfg(target_os = "linux")]
 mod exec;
 #[cfg(target_os = "linux")]
@@ -60,6 +65,8 @@ mod install;
 mod ipc;
 #[cfg(target_os = "linux")]
 mod logind;
+#[cfg(target_os = "linux")]
+mod notify;
 #[cfg(target_os = "linux")]
 mod panic;
 #[cfg(target_os = "linux")]
@@ -103,6 +110,8 @@ pub use install::{InstallStatus, bundle_install_status, install_status, path_ins
 pub use ipc::{GivenReader, ipc_pair, send_with};
 #[cfg(target_os = "linux")]
 pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
+#[cfg(target_os = "linux")]
+pub use notify::{Note, NoteEvent, Notifier, NotifyError, safe_title};
 #[cfg(target_os = "linux")]
 pub use panic::{send_panic, send_show};
 #[cfg(target_os = "linux")]
