@@ -14,6 +14,7 @@
       "link_fg": "#168acd",
       "line": "#00000018",
       "shadow": "#00000040",
+      "layer_bg": "#0000007f",
       "good_fg": "#4ab44a",
       "danger_fg": "#d14e4e",
       "danger_bg_over": "#fcdfde",
@@ -194,6 +195,7 @@
       "link_fg": "#6ab3f3",
       "line": "#04080e56",
       "shadow": "#00000040",
+      "layer_bg": "#0000007f",
       "good_fg": "#5598db",
       "danger_fg": "#ec3942",
       "danger_bg_over": "#592a2a64",
@@ -389,7 +391,7 @@
     "avatar": {"shape": "circle"},
     "list": {"row_height": 62, "row_radius": 0, "row_inset": 0},
     "chat": {"image_opacity": 1, "service_radius": 12},
-    "bubble": {"max_width": 430, "radius": 16, "radius_joined": 6, "tail": true, "padding_x": 11, "padding_y": 8, "gap": 6, "gap_joined": 2, "margin_near": 16, "margin_far": 56, "avatar": 33},
+    "bubble": {"max_width": 430, "radius": 16, "radius_joined": 6, "tail": true, "padding_x": 11, "padding_y": 8, "gap": 8, "gap_joined": 2, "margin_near": 16, "margin_far": 56, "avatar": 33},
     "composer": {"min_height": 46, "max_height": 224},
     "menu": {"radius": 8, "item_height": 32},
     "button": {"radius": 4, "height": 36},
@@ -419,7 +421,7 @@
     "chat_row": {"type": "pad", "left": 10, "right": 10, "top": 8, "bottom": 8, "child":
       {"type": "row", "gap": 12, "align": "center", "children": [
         {"type": "avatar", "size": 46},
-        {"type": "column", "flex": 1, "align": "stretch", "justify": "between", "children": [
+        {"type": "pad", "flex": 1, "top": 2, "bottom": 2, "child": {"type": "column", "align": "stretch", "justify": "between", "children": [
           {"type": "row", "gap": 4, "align": "center", "children": [
             {"type": "secret_badge"},
             {"type": "kind_icon"},
@@ -436,11 +438,12 @@
             {"type": "unread"},
             {"type": "pin", "hide_if": "has_unread"}
           ]}
-        ]}
+        ]}}
       ]}
     },
     "chat": {"type": "column", "align": "stretch", "children": [
       {"type": "chat_header"},
+      {"type": "line", "color": "line"},
       {"type": "strips"},
       {"type": "messages", "flex": 1},
       {"type": "composer"}

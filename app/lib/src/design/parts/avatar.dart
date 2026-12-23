@@ -1,0 +1,115 @@
+import 'package:flutter/widgets.dart';
+
+import '../../core/chats.dart';
+import '../generated.dart';
+import '../look.dart';
+import 'app_icon.dart';
+
+/// Що на аватарі без фото.
+@immutable
+class AvatarFace {
+  const AvatarFace({required this.letters, required this.colour}) : icon = null;
+
+  const AvatarFace.saved()
+    : letters = '',
+      colour = -1,
+      icon = AppIcon.savedAvatar;
+
+  /// Чат: у збереженого свій значок.
+  factory AvatarFace.chat(int chat, ChatKind kind, String title) =>
+      kind == ChatKind.saved
+      ? const AvatarFace.saved()
+      : AvatarFace(letters: initials(title), colour: peerColour(chat));
+
+  final String letters;
+
+  /// Від 0 до 6.
+  final int colour;
+  final AppIcon? icon;
+}
+
+/// Перші літери першого й останнього слова.
+String initials(String title) {
+  final List<String> words = title.trim().split(RegExp(r'\s+'));
+  final String first = words.first.characters.take(1).toString();
+  final String last = words.length > 1
+      ? words.last.characters.take(1).toString()
+      : '';
+  return '$first$last'.toUpperCase();
+}
+
+/// Кольорів людей.
+const int _colours = 7;
+
+/// Колір людини, групи чи каналу — той самий, що в інших застосунках: остача їхнього власного
+/// номера. Номер групи в ядрі від'ємний, номер каналу — ще й зі зсувом (Bot API).
+int peerColour(int id) {
+  const int channels = 1000000000000;
+  final int bare = id >= 0
+      ? id
+      : id <= -channels
+      ? -id - channels
+      : -id;
+  return bare % _colours;
+}
+
+/// Колір імені людини в групі.
+ColorRole peerRole(int id) =>
+    ColorRole.values[ColorRole.peer1.index + peerColour(id)];
+
+/// Аватар: форму дає дизайн. Літера росте разом із колом, а не зі шрифтом системи.
+class Avatar extends StatelessWidget {
+  const Avatar({required this.face, required this.size, super.key});
+
+  final AvatarFace face;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final Look look = Look.of(context);
+    final bool saved = face.icon != null;
+    final Color fg = look.color(ColorRole.avatarFg);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            look.color(
+              saved
+                  ? ColorRole.avatarSaved
+                  : ColorRole.values[ColorRole.avatar1.index + face.colour],
+            ),
+            look.color(
+              saved
+                  ? ColorRole.avatarSavedEnd
+                  : ColorRole.values[ColorRole.avatar1End.index + face.colour],
+            ),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(avatarRadius(look, size)),
+      ),
+      child: switch (face.icon) {
+        final AppIcon icon => AppIconView(icon, color: fg, size: size * 0.55),
+        null => Text(
+          face.letters,
+          textScaler: TextScaler.noScaling,
+          style: look
+              .text(TextRole.section, ColorRole.avatarFg)
+              .copyWith(fontSize: size * 13 / 33),
+        ),
+      },
+    );
+  }
+}
+
+/// Радіус кутів аватара з боком [size].
+double avatarRadius(Look look, double size) =>
+    switch (look.choice(Metric.avatarShape)) {
+      1 => size / 4,
+      2 => 0,
+      _ => size / 2,
+    };

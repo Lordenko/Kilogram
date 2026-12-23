@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 void main() {
   late MessageController controller;
   late List<String> sent;
@@ -19,7 +21,7 @@ void main() {
     final FocusNode focus = FocusNode();
     addTearDown(focus.dispose);
     await tester.pumpWidget(
-      MaterialApp(
+      lookApp(
         home: Scaffold(
           body: MessageField(
             controller: controller,

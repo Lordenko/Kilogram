@@ -1,6 +1,9 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../design/generated.dart';
+import '../design/look.dart';
+
 /// Текст повідомлення в полі.
 class MessageController extends ChangeNotifier {
   MessageController() {
@@ -148,7 +151,8 @@ class _MessageFieldState extends State<MessageField> {
   Widget build(BuildContext context) {
     final int length = widget.controller.text.length;
     final int max = widget.maxLength;
-    return Focus(
+    final Look look = Look.of(context);
+    final Widget field = Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: _onKey,
@@ -157,7 +161,9 @@ class _MessageFieldState extends State<MessageField> {
         controller: widget.controller._text,
         focusNode: widget.focusNode,
         minLines: 1,
-        maxLines: 6,
+        maxLines: null,
+        style: look.text(TextRole.composer, ColorRole.composerFg),
+        cursorColor: look.color(ColorRole.composerFg),
         keyboardType: TextInputType.multiline,
         // Не `newline`: тоді Enter ставив би новий рядок сам.
         textInputAction: TextInputAction.send,
@@ -174,14 +180,26 @@ class _MessageFieldState extends State<MessageField> {
         onEditingComplete: () {},
         onSubmitted: _onEnter,
         decoration: InputDecoration(
-          labelText: widget.label,
-          floatingLabelBehavior: FloatingLabelBehavior.always,
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(vertical: 14),
+          hintText: widget.label,
+          hintMaxLines: 1,
+          hintStyle: look.text(TextRole.composer, ColorRole.placeholderFg),
           counterText: length > max - MessageField._nearLimit
               ? '$length / $max'
               : null,
-          border: const OutlineInputBorder(),
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
         ),
       ),
+    );
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: look.metric(Metric.composerMaxHeight),
+      ),
+      // Підказка зникає з першою літерою, а кому пишуть, зчитувач екрана мусить казати й далі.
+      child: Semantics(label: length == 0 ? null : widget.label, child: field),
     );
   }
 }

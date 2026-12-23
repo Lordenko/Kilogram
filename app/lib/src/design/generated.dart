@@ -39,335 +39,338 @@ enum ColorRole {
   /// shadow under menus and floating buttons
   shadow(10, Vary.one),
 
+  /// shade over the window behind the main menu
+  layerBg(11, Vary.one),
+
   /// text about success on window_bg
-  goodFg(11, Vary.one),
+  goodFg(12, Vary.one),
 
   /// destructive actions and errors on window_bg
-  dangerFg(12, Vary.one),
+  dangerFg(13, Vary.one),
 
   /// background of a destructive action under the pointer
-  dangerBgOver(13, Vary.one),
+  dangerBgOver(14, Vary.one),
 
   /// main button
-  buttonBg(14, Vary.one),
+  buttonBg(15, Vary.one),
 
   /// main button under the pointer
-  buttonBgOver(15, Vary.one),
+  buttonBgOver(16, Vary.one),
 
   /// text on the main button
-  buttonFg(16, Vary.one),
+  buttonFg(17, Vary.one),
 
   /// background of a text button under the pointer
-  buttonLightBgOver(17, Vary.one),
+  buttonLightBgOver(18, Vary.one),
 
   /// icons on window_bg
-  iconFg(18, Vary.one),
+  iconFg(19, Vary.one),
 
   /// icons on window_bg under the pointer
-  iconFgOver(19, Vary.one),
+  iconFgOver(20, Vary.one),
 
   /// text and icons that cannot be used now
-  disabledFg(20, Vary.one),
+  disabledFg(21, Vary.one),
 
   /// border of a text field
-  inputLine(21, Vary.one),
+  inputLine(22, Vary.one),
 
   /// border of the focused text field
-  inputLineActive(22, Vary.one),
+  inputLineActive(23, Vary.one),
 
   /// hint inside an empty text field
-  placeholderFg(23, Vary.one),
+  placeholderFg(24, Vary.one),
 
   /// search field
-  searchBg(24, Vary.one),
+  searchBg(25, Vary.one),
 
   /// focused search field
-  searchBgActive(25, Vary.one),
+  searchBgActive(26, Vary.one),
 
   /// scroll bar
-  scrollBar(26, Vary.one),
+  scrollBar(27, Vary.one),
 
   /// frame around what the keyboard is on
-  focus(27, Vary.one),
+  focus(28, Vary.one),
 
   /// badge of a secret chat
-  secretFg(28, Vary.one),
+  secretFg(29, Vary.one),
 
   /// chat list row
-  listBg(29, Vary.row),
+  listBg(30, Vary.row),
 
   /// chat title
-  listName(32, Vary.row),
+  listName(33, Vary.row),
 
   /// group, channel and bot icon before the title
-  listIcon(35, Vary.row),
+  listIcon(36, Vary.row),
 
   /// last message
-  listText(38, Vary.row),
+  listText(39, Vary.row),
 
   /// author of the last message, kind of media
-  listService(41, Vary.row),
+  listService(42, Vary.row),
 
   /// time of the last message
-  listDate(44, Vary.row),
+  listDate(45, Vary.row),
 
   /// word Draft
-  listDraft(47, Vary.row),
+  listDraft(48, Vary.row),
 
   /// ticks of a sent message
-  listSent(50, Vary.row),
+  listSent(51, Vary.row),
 
   /// clock of a message on its way
-  listSending(53, Vary.row),
+  listSending(54, Vary.row),
 
   /// unread counter
-  listUnreadBg(56, Vary.row),
+  listUnreadBg(57, Vary.row),
 
   /// unread counter of a muted chat, pin
-  listUnreadMutedBg(59, Vary.row),
+  listUnreadMutedBg(60, Vary.row),
 
   /// number in the unread counter
-  listUnreadFg(62, Vary.row),
+  listUnreadFg(63, Vary.row),
 
   /// verified badge
-  listVerifiedBg(65, Vary.row),
+  listVerifiedBg(66, Vary.row),
 
   /// tick inside the verified badge
-  listVerifiedFg(68, Vary.row),
+  listVerifiedFg(69, Vary.row),
 
   /// scam and fake badge
-  listScam(71, Vary.row),
+  listScam(72, Vary.row),
 
   /// lock of a secret chat
-  listSecret(74, Vary.row),
+  listSecret(75, Vary.row),
 
   /// dot of a person who is online
-  listOnline(77, Vary.row),
+  listOnline(78, Vary.row),
 
   /// column of folders
-  foldersBg(80, Vary.row),
+  foldersBg(81, Vary.row),
 
   /// folder name
-  foldersFg(83, Vary.row),
+  foldersFg(84, Vary.row),
 
   /// folder icon
-  foldersIcon(86, Vary.row),
+  foldersIcon(87, Vary.row),
 
   /// unread counter of a folder
-  foldersBadgeBg(89, Vary.one),
+  foldersBadgeBg(90, Vary.one),
 
   /// unread counter of a folder with muted chats only
-  foldersBadgeMutedBg(90, Vary.one),
+  foldersBadgeMutedBg(91, Vary.one),
 
   /// number in the counter of a folder
-  foldersBadgeFg(91, Vary.one),
+  foldersBadgeFg(92, Vary.one),
 
   /// bar above the chat and above the chat list
-  headerBg(92, Vary.one),
+  headerBg(93, Vary.one),
 
   /// chat title in the bar
-  headerTitle(93, Vary.one),
+  headerTitle(94, Vary.one),
 
   /// line under the title
-  headerStatus(94, Vary.one),
+  headerStatus(95, Vary.one),
 
   /// typing and online in that line
-  headerStatusActive(95, Vary.one),
+  headerStatusActive(96, Vary.one),
 
   /// chat background, top left corner of the gradient
-  chatBg1(96, Vary.one),
+  chatBg1(97, Vary.one),
 
   /// chat background, top right corner
-  chatBg2(97, Vary.one),
+  chatBg2(98, Vary.one),
 
   /// chat background, bottom right corner
-  chatBg3(98, Vary.one),
+  chatBg3(99, Vary.one),
 
   /// chat background, bottom left corner
-  chatBg4(99, Vary.one),
+  chatBg4(100, Vary.one),
 
   /// built-in line pattern over the gradient; transparent hides it
-  chatPattern(100, Vary.one),
+  chatPattern(101, Vary.one),
 
   /// pill with a date or an event over the chat background
-  serviceBg(101, Vary.one),
+  serviceBg(102, Vary.one),
 
   /// text in that pill
-  serviceFg(102, Vary.one),
+  serviceFg(103, Vary.one),
 
   /// strip above the first unread message
-  unreadBarBg(103, Vary.one),
+  unreadBarBg(104, Vary.one),
 
   /// text of that strip
-  unreadBarFg(104, Vary.one),
+  unreadBarFg(105, Vary.one),
 
   /// layer over a selected or highlighted message
-  select(105, Vary.one),
+  select(106, Vary.one),
 
   /// round button that scrolls to the end
-  toEndBg(106, Vary.one),
+  toEndBg(107, Vary.one),
 
   /// arrow in that button
-  toEndFg(107, Vary.one),
+  toEndFg(108, Vary.one),
 
   /// message bubble
-  bubbleBg(108, Vary.side),
+  bubbleBg(109, Vary.side),
 
   /// thin shadow under the bubble
-  bubbleShadow(110, Vary.side),
+  bubbleShadow(111, Vary.side),
 
   /// message text
-  bubbleText(112, Vary.side),
+  bubbleText(113, Vary.side),
 
   /// links in the text
-  bubbleLink(114, Vary.side),
+  bubbleLink(115, Vary.side),
 
   /// monospace text
-  bubbleMono(116, Vary.side),
+  bubbleMono(117, Vary.side),
 
   /// forwarded from, quote title, file actions
-  bubbleService(118, Vary.side),
+  bubbleService(119, Vary.side),
 
   /// time, edited, file size
-  bubbleDate(120, Vary.side),
+  bubbleDate(121, Vary.side),
 
   /// ticks and clock next to the time
-  bubbleState(122, Vary.side),
+  bubbleState(123, Vary.side),
 
   /// vertical line of a quote
-  bubbleQuoteLine(124, Vary.side),
+  bubbleQuoteLine(125, Vary.side),
 
   /// round button of a file or a voice message
-  bubbleFileBg(126, Vary.side),
+  bubbleFileBg(127, Vary.side),
 
   /// icon in that button
-  bubbleFileFg(128, Vary.side),
+  bubbleFileFg(129, Vary.side),
 
   /// part of a voice message still to hear
-  bubbleWave(130, Vary.side),
+  bubbleWave(131, Vary.side),
 
   /// part already heard
-  bubbleWaveActive(132, Vary.side),
+  bubbleWaveActive(133, Vary.side),
 
   /// reaction
-  bubbleReactionBg(134, Vary.side),
+  bubbleReactionBg(135, Vary.side),
 
   /// number of a reaction
-  bubbleReactionFg(136, Vary.side),
+  bubbleReactionFg(137, Vary.side),
 
   /// reaction with yours in it
-  bubbleReactionMineBg(138, Vary.side),
+  bubbleReactionMineBg(139, Vary.side),
 
   /// its number
-  bubbleReactionMineFg(140, Vary.side),
+  bubbleReactionMineFg(141, Vary.side),
 
   /// pill with time over a picture
-  mediaBg(142, Vary.one),
+  mediaBg(143, Vary.one),
 
   /// text in that pill
-  mediaFg(143, Vary.one),
+  mediaFg(144, Vary.one),
 
   /// button of a bot under its message
-  keyboardBg(144, Vary.one),
+  keyboardBg(145, Vary.one),
 
   /// text of that button
-  keyboardFg(145, Vary.one),
+  keyboardFg(146, Vary.one),
 
   /// name of a person in a group, colour 1 of 7
-  peer1(146, Vary.one),
+  peer1(147, Vary.one),
 
   /// colour 2
-  peer2(147, Vary.one),
+  peer2(148, Vary.one),
 
   /// colour 3
-  peer3(148, Vary.one),
+  peer3(149, Vary.one),
 
   /// colour 4
-  peer4(149, Vary.one),
+  peer4(150, Vary.one),
 
   /// colour 5
-  peer5(150, Vary.one),
+  peer5(151, Vary.one),
 
   /// colour 6
-  peer6(151, Vary.one),
+  peer6(152, Vary.one),
 
   /// colour 7
-  peer7(152, Vary.one),
+  peer7(153, Vary.one),
 
   /// avatar without a photo, colour 1 of 7, top
-  avatar1(153, Vary.one),
+  avatar1(154, Vary.one),
 
   /// colour 2, top
-  avatar2(154, Vary.one),
+  avatar2(155, Vary.one),
 
   /// colour 3, top
-  avatar3(155, Vary.one),
+  avatar3(156, Vary.one),
 
   /// colour 4, top
-  avatar4(156, Vary.one),
+  avatar4(157, Vary.one),
 
   /// colour 5, top
-  avatar5(157, Vary.one),
+  avatar5(158, Vary.one),
 
   /// colour 6, top
-  avatar6(158, Vary.one),
+  avatar6(159, Vary.one),
 
   /// colour 7, top
-  avatar7(159, Vary.one),
+  avatar7(160, Vary.one),
 
   /// colour 1, bottom
-  avatar1End(160, Vary.one),
+  avatar1End(161, Vary.one),
 
   /// colour 2, bottom
-  avatar2End(161, Vary.one),
+  avatar2End(162, Vary.one),
 
   /// colour 3, bottom
-  avatar3End(162, Vary.one),
+  avatar3End(163, Vary.one),
 
   /// colour 4, bottom
-  avatar4End(163, Vary.one),
+  avatar4End(164, Vary.one),
 
   /// colour 5, bottom
-  avatar5End(164, Vary.one),
+  avatar5End(165, Vary.one),
 
   /// colour 6, bottom
-  avatar6End(165, Vary.one),
+  avatar6End(166, Vary.one),
 
   /// colour 7, bottom
-  avatar7End(166, Vary.one),
+  avatar7End(167, Vary.one),
 
   /// avatar of Saved messages, top
-  avatarSaved(167, Vary.one),
+  avatarSaved(168, Vary.one),
 
   /// avatar of Saved messages, bottom
-  avatarSavedEnd(168, Vary.one),
+  avatarSavedEnd(169, Vary.one),
 
   /// avatar of the archive
-  avatarArchive(169, Vary.one),
+  avatarArchive(170, Vary.one),
 
   /// letters in an avatar
-  avatarFg(170, Vary.one),
+  avatarFg(171, Vary.one),
 
   /// area with the message field
-  composerBg(171, Vary.one),
+  composerBg(172, Vary.one),
 
   /// text in the message field
-  composerFg(172, Vary.one),
+  composerFg(173, Vary.one),
 
   /// icons around the field
-  composerIcon(173, Vary.one),
+  composerIcon(174, Vary.one),
 
   /// the same icons under the pointer
-  composerIconOver(174, Vary.one),
+  composerIconOver(175, Vary.one),
 
   /// send button
-  composerSend(175, Vary.one),
+  composerSend(176, Vary.one),
 
   /// title of the message being answered or edited
-  composerTitle(176, Vary.one),
+  composerTitle(177, Vary.one),
 
   /// recording in progress
-  composerRecord(177, Vary.one);
+  composerRecord(178, Vary.one);
 
   const ColorRole(this.slot, this.vary);
 
@@ -377,7 +380,7 @@ enum ColorRole {
 }
 
 /// Кольорів у таблиці.
-const int colorSlots = 178;
+const int colorSlots = 179;
 
 /// Роль тексту.
 enum TextRole {
@@ -686,8 +689,8 @@ enum AppIcon {
   folderParty('folder_party'),
   folderTrade('folder_trade');
 
-  const AppIcon(this.file);
-  final String file;
+  const AppIcon(this.asset);
+  final String asset;
 }
 
 /// Дерево дизайну.
@@ -837,6 +840,7 @@ const List<int> standardDesign = [
   -15299891,
   402653184,
   1073741824,
+  2130706432,
   -11881398,
   -3060146,
   -204834,
@@ -1015,6 +1019,7 @@ const List<int> standardDesign = [
   -9784333,
   1443104782,
   1073741824,
+  2130706432,
   -11167525,
   -1296062,
   1683565098,
@@ -1236,7 +1241,7 @@ const List<int> standardDesign = [
   1,
   1100,
   800,
-  600,
+  800,
   200,
   1600,
   5600,
@@ -1306,7 +1311,7 @@ const List<int> standardDesign = [
   -2147483648,
   -2147483648,
   1,
-  52,
+  53,
   -2147483648,
   -2147483648,
   -2147483648,
@@ -1333,7 +1338,7 @@ const List<int> standardDesign = [
   -2147483648,
   0,
   0,
-  18,
+  19,
   4000,
   4000,
   21,
@@ -1347,7 +1352,7 @@ const List<int> standardDesign = [
   -2147483648,
   0,
   2,
-  18,
+  19,
   3600,
   4000,
   3,
@@ -1373,8 +1378,17 @@ const List<int> standardDesign = [
   -2147483648,
   0,
   4600,
-  1,
+  3,
   100,
+  -2147483648,
+  -2147483648,
+  1,
+  -2147483648,
+  200,
+  -2147483648,
+  200,
+  1,
+  0,
   -2147483648,
   -2147483648,
   2,
@@ -1414,7 +1428,7 @@ const List<int> standardDesign = [
   0,
   1,
   5,
-  30,
+  31,
   -2147483648,
   -2147483648,
   24,
@@ -1439,7 +1453,7 @@ const List<int> standardDesign = [
   0,
   2,
   7,
-  34,
+  35,
   -2147483648,
   -2147483648,
   0,
@@ -1469,7 +1483,7 @@ const List<int> standardDesign = [
   0,
   -2147483648,
   -2147483648,
-  4,
+  5,
   -2147483648,
   3,
   -2147483648,
@@ -1478,6 +1492,12 @@ const List<int> standardDesign = [
   -2147483648,
   -2147483648,
   0,
+  8,
+  0,
+  -2147483648,
+  -2147483648,
+  0,
+  9,
   32,
   0,
   -2147483648,
@@ -1498,7 +1518,7 @@ const List<int> standardDesign = [
   -2147483648,
   -2147483648,
   1,
-  52,
+  53,
   -2147483648,
   -2147483648,
   -2147483648,
@@ -1552,7 +1572,7 @@ const List<int> standardDesign = [
   0,
   1,
   10,
-  53,
+  54,
   -2147483648,
   -2147483648,
   24,
@@ -1571,7 +1591,7 @@ const List<int> standardDesign = [
   -2147483648,
   0,
   3,
-  18,
+  19,
   4000,
   4000,
   37,
@@ -1631,7 +1651,7 @@ const List<int> standardDesign = [
   -2147483648,
   0,
   4,
-  116,
+  117,
   4400,
   4600,
   44,
@@ -1645,7 +1665,7 @@ const List<int> standardDesign = [
   -2147483648,
   0,
   5,
-  116,
+  117,
   4400,
   4600,
   45,

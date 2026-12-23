@@ -6,9 +6,10 @@ import 'package:material_ui/material_ui.dart';
 import '../chats/chat_rows.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
+import '../design/generated.dart';
+import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
-import 'chat_texts.dart';
-import 'message_bubble.dart' show DeliveryIcon;
+import 'chat_row_tile.dart';
 
 /// Список чатів. Рядки — однієї висоти: місце кожного відоме й тоді, коли самого рядка ядро ще
 /// не дало.
@@ -49,9 +50,9 @@ class _ChatListViewState extends State<ChatListView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final TextScaler scaler = MediaQuery.textScalerOf(context);
-    _rowHeight = 20 + math.max(44, scaler.scale(24) + scaler.scale(20));
-    _headingHeight = 8 + scaler.scale(20);
+    final Look look = Look.of(context);
+    _rowHeight = look.grown(context, Metric.listRowHeight);
+    _headingHeight = 8 + MediaQuery.textScalerOf(context).scale(20);
   }
 
   @override
@@ -172,13 +173,14 @@ class _ChatListViewState extends State<ChatListView> {
   @override
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
+    final Look look = Look.of(context);
     final int total = _list.total;
     final int before = math.min(_archive ?? total, total);
     // Перший запит іде й з порожнього списку: доки не спитати, ядро рядків не дасть.
     WidgetsBinding.instance.addPostFrameCallback((_) => _look());
     return Column(
       children: <Widget>[
-        if (_list.loading) const LinearProgressIndicator(),
+        if (_list.loading) const LinearProgressIndicator(minHeight: 2),
         Expanded(
           child: Stack(
             children: <Widget>[
@@ -186,6 +188,7 @@ class _ChatListViewState extends State<ChatListView> {
                 Center(
                   child: Text(
                     _list.loading ? l10n.chatLoading : l10n.sessionEmpty,
+                    style: look.text(TextRole.body, ColorRole.windowSubFg),
                   ),
                 ),
               Focus(
@@ -212,7 +215,10 @@ class _ChatListViewState extends State<ChatListView> {
                               header: true,
                               child: Text(
                                 l10n.chatArchive,
-                                style: Theme.of(context).textTheme.labelMedium,
+                                style: look.text(
+                                  TextRole.section,
+                                  ColorRole.windowSubFg,
+                                ),
                               ),
                             ),
                           ),
@@ -238,7 +244,7 @@ class _ChatListViewState extends State<ChatListView> {
       final bool focused = _focus.hasFocus && index == _cursorNow;
       return row == null
           ? _Placeholder(focused: focused)
-          : _Tile(
+          : ChatRowTile(
               // Інший чат на цьому місці — інший рядок: інакше початий дотик відкрив би його.
               key: ValueKey<int>(row.chat),
               row: row,
@@ -250,16 +256,6 @@ class _ChatListViewState extends State<ChatListView> {
   );
 }
 
-BoxDecoration _frame(BuildContext context, {required bool focused}) =>
-    BoxDecoration(
-      border: Border.all(
-        color: focused
-            ? Theme.of(context).colorScheme.primary
-            : Colors.transparent,
-        width: 2,
-      ),
-    );
-
 /// Рядок, якого ядро ще не дало.
 class _Placeholder extends StatelessWidget {
   const _Placeholder({required this.focused});
@@ -267,156 +263,9 @@ class _Placeholder extends StatelessWidget {
   final bool focused;
 
   @override
-  Widget build(BuildContext context) => Container(
-    decoration: _frame(context, focused: focused),
-    padding: const EdgeInsets.symmetric(horizontal: 10),
-    alignment: Alignment.centerLeft,
-    child: CircleAvatar(
-      radius: 22,
-      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-    ),
+  Widget build(BuildContext context) => ChatRowBack(
+    tone: const Tone(),
+    focused: focused,
+    child: const SizedBox.expand(),
   );
-}
-
-class _Tile extends StatelessWidget {
-  const _Tile({
-    required this.row,
-    required this.open,
-    required this.focused,
-    required this.onTap,
-    super.key,
-  });
-
-  final ChatRow row;
-  final bool open;
-  final bool focused;
-  final VoidCallback onTap;
-
-  /// Останнє повідомлення одним рядком.
-  String _preview(AppLocalizations l10n, String title) {
-    if (row.date == 0) {
-      return '';
-    }
-    final String who = row.out ? l10n.chatYou : row.author;
-    final String what = contentText(
-      l10n,
-      row.content,
-      name: who,
-      detail: row.text,
-      out: row.out,
-      peer: title,
-    );
-    return who.isEmpty || row.content.isService || row.kind == ChatKind.saved
-        ? what
-        : '$who: $what';
-  }
-
-  static String _time(int date) =>
-      sameDay(date, DateTime.now().millisecondsSinceEpoch ~/ 1000)
-      ? clockText(date)
-      : dateText(date);
-
-  @override
-  Widget build(BuildContext context) {
-    final AppLocalizations l10n = AppLocalizations.of(context);
-    final ThemeData theme = Theme.of(context);
-    final ColorScheme colors = theme.colorScheme;
-    final String title = chatTitle(l10n, row.kind, row.title);
-    final String preview = _preview(l10n, title);
-    final bool secret = row.kind == ChatKind.secret;
-    final bool state = row.out && row.date != 0 && !row.content.isService;
-    return Semantics(
-      container: true,
-      excludeSemantics: true,
-      button: true,
-      selected: open,
-      focused: focused,
-      onTap: onTap,
-      label: <String>[
-        // Перед назвою: звичайний чат із тією самою людиною зветься так само.
-        if (secret) l10n.secretChat,
-        title,
-        if (row.unread > 0) l10n.chatUnread(row.unread),
-        if (row.unread == 0 && row.marked) l10n.chatMarkedUnread,
-        if (preview.isNotEmpty) preview,
-        if (row.date != 0) _time(row.date),
-        if (state) deliveryText(l10n, row.delivery, read: row.read),
-        if (row.pinned) l10n.chatPinned,
-      ].join(', '),
-      child: InkWell(
-        canRequestFocus: false,
-        onTap: onTap,
-        child: Container(
-          decoration: _frame(
-            context,
-            focused: focused,
-          ).copyWith(color: open ? colors.secondaryContainer : null),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Row(
-            spacing: 10,
-            children: <Widget>[
-              CircleAvatar(
-                radius: 22,
-                // Літера росте разом із шрифтом, а коло — ні.
-                child: Text(initialOf(title), textScaler: TextScaler.noScaling),
-              ),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    Row(
-                      spacing: 4,
-                      children: <Widget>[
-                        if (secret)
-                          Icon(Icons.lock, size: 16, color: colors.primary),
-                        Expanded(
-                          child: _line(title, theme.textTheme.titleMedium),
-                        ),
-                        if (state)
-                          DeliveryIcon(delivery: row.delivery, read: row.read),
-                        if (row.date != 0)
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 160),
-                            child: _line(
-                              _time(row.date),
-                              theme.textTheme.bodySmall,
-                            ),
-                          ),
-                      ],
-                    ),
-                    Row(
-                      spacing: 4,
-                      children: <Widget>[
-                        Expanded(
-                          child: _line(preview, theme.textTheme.bodyMedium),
-                        ),
-                        if (row.pinned)
-                          Icon(
-                            Icons.push_pin_outlined,
-                            size: 16,
-                            color: colors.outline,
-                          ),
-                        if (row.unread > 0)
-                          Badge(
-                            label: Text(
-                              row.unread.toString(),
-                              textScaler: TextScaler.noScaling,
-                            ),
-                          )
-                        else if (row.marked)
-                          const Badge(),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  static Widget _line(String text, TextStyle? style) =>
-      Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
 }

@@ -8,13 +8,17 @@ import 'package:material_ui/material_ui.dart';
 import '../chats/chat_window.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
+import '../design/generated.dart';
+import '../design/look.dart';
+import '../design/parts/badge.dart';
+import '../design/parts/icon_action.dart';
+import '../design/parts/menu_entry.dart';
+import '../design/parts/service_pill.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/anchored_scroll.dart';
+import 'chat_slots.dart';
 import 'chat_texts.dart';
 import 'message_bubble.dart';
-
-/// Пункт меню повідомлення.
-typedef MessageAction = ({String label, VoidCallback run});
 
 /// Повідомлення відкритого чату: два списки, що ростуть у різні боки від опори вікна. Чому саме
 /// так — `docs/research/ui.md` §8.
@@ -37,6 +41,12 @@ class MessageListState extends State<MessageList> {
 
   /// За скільки екранів до краю просити наступну частину.
   static const double _ahead = 2;
+
+  /// Довша мовчанка — уже нова група.
+  static const int _joinSeconds = 15 * 60;
+
+  /// Під останнім повідомленням.
+  static const double _underLast = 8;
 
   final Map<int, _RowState> _rows = <int, _RowState>{};
   final GlobalKey _area = GlobalKey();
@@ -462,14 +472,16 @@ class MessageListState extends State<MessageList> {
       if (message != null)
         for (final (int index, MessageAction action)
             in widget.actions(message).indexed)
-          MenuItemButton(
+          MenuEntry(
+            icon: action.icon,
+            danger: action.danger,
             focusNode: index == 0 ? _firstAction : null,
             onPressed: () {
               // Меню вже немає: без цього фокус пішов би в поле, а не назад до повідомлення.
               _focus.requestFocus();
               action.run();
             },
-            child: Text(action.label),
+            label: action.label,
           ),
     ];
   }
@@ -490,7 +502,9 @@ class MessageListState extends State<MessageList> {
     if (messages.isEmpty) {
       return Center(
         key: _area,
-        child: Text(_window.isLoading ? l10n.chatLoading : l10n.chatEmpty),
+        child: ServicePill(
+          _window.isLoading ? l10n.chatLoading : l10n.chatEmpty,
+        ),
       );
     }
     final int pivot = _window.pivotIndex;
@@ -498,18 +512,21 @@ class MessageListState extends State<MessageList> {
     final List<Widget> older = <Widget>[
       if (_startsDay(pivot)) _Day(messages[pivot].date),
       for (int i = pivot - 1; i >= 0; i--) ...<Widget>[
-        _row(messages[i]),
+        _row(i),
         if (_startsDay(i)) _Day(messages[i].date),
       ],
-      if (!_window.start) _Note(l10n.chatLoading),
+      if (!_window.start) ServicePill(l10n.chatLoading),
     ];
     final List<Widget> newer = <Widget>[
-      _row(messages[pivot]),
+      _row(pivot),
       for (int i = pivot + 1; i < messages.length; i++) ...<Widget>[
         if (_startsDay(i)) _Day(messages[i].date),
-        _row(messages[i]),
+        _row(i),
       ],
-      if (!_window.end) _Note(l10n.chatLoading),
+      if (_window.end)
+        const SizedBox(height: _underLast)
+      else
+        ServicePill(l10n.chatLoading),
     ];
     return MenuAnchor(
       controller: _menu,
@@ -575,19 +592,41 @@ class MessageListState extends State<MessageList> {
         itemBuilder: (_, int index) => rows[index],
       );
 
-  Widget _row(Message message) => _Row(
-    key: ValueKey<int>(message.id),
-    message: message,
-    selected: _selected == message.id && _focus.hasFocus,
-    flashed: _flashed == message.id,
-    list: this,
-  );
+  Widget _row(int index) {
+    final List<Message> messages = _window.messages;
+    final Message message = messages[index];
+    return _Row(
+      key: ValueKey<int>(message.id),
+      message: message,
+      joinedUp:
+          index > 0 &&
+          !_startsDay(index) &&
+          _joins(messages[index - 1], message),
+      joinedDown:
+          index + 1 < messages.length &&
+          !_startsDay(index + 1) &&
+          _joins(message, messages[index + 1]),
+      selected: _selected == message.id && _focus.hasFocus,
+      flashed: _flashed == message.id,
+      list: this,
+    );
+  }
+
+  /// Чи стоять два сусідні повідомлення однією групою: той самий автор, і між ними недовго.
+  static bool _joins(Message before, Message after) =>
+      !before.content.isService &&
+      !after.content.isService &&
+      before.out == after.out &&
+      before.authorId == after.authorId &&
+      (after.date - before.date).abs() < _joinSeconds;
 }
 
 /// Повідомлення, яке знає список: за його місцем на екрані ставиться опора.
 class _Row extends StatefulWidget {
   const _Row({
     required this.message,
+    required this.joinedUp,
+    required this.joinedDown,
     required this.selected,
     required this.flashed,
     required this.list,
@@ -595,6 +634,8 @@ class _Row extends StatefulWidget {
   });
 
   final Message message;
+  final bool joinedUp;
+  final bool joinedDown;
   final bool selected;
   final bool flashed;
   final MessageListState list;
@@ -630,6 +671,9 @@ class _RowState extends State<_Row> {
       message: message,
       peer: chatTitle(AppLocalizations.of(context), chat.kind, chat.title),
       read: message.id > 0 && message.id <= (chat.info?.readOut ?? 0),
+      inGroup: chat.kind == ChatKind.group,
+      joinedUp: widget.joinedUp,
+      joinedDown: widget.joinedDown,
       selected: widget.selected,
       flashed: widget.flashed,
       onMenu: (Offset at) => widget.list._openMenu(_id, at),
@@ -641,23 +685,6 @@ class _RowState extends State<_Row> {
   }
 }
 
-/// Рядок посередині: не повідомлення.
-class _Note extends StatelessWidget {
-  const _Note(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
-    child: Text(
-      text,
-      textAlign: TextAlign.center,
-      style: Theme.of(context).textTheme.labelMedium,
-    ),
-  );
-}
-
 class _Day extends StatelessWidget {
   const _Day(this.date);
 
@@ -665,25 +692,52 @@ class _Day extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      Semantics(header: true, child: _Note(dateText(date)));
+      Semantics(header: true, child: ServicePill(dateText(date)));
 }
 
+/// Кругла кнопка «до кінця» з лічильником над нею.
 class _ToEnd extends StatelessWidget {
   const _ToEnd({required this.unread, required this.onPressed});
+
+  static const double _size = 42;
 
   final int unread;
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => Badge.count(
-    count: unread,
-    isLabelVisible: unread > 0,
-    child: FloatingActionButton.small(
-      // Анімації між екранами немає, а однакова мітка двох кнопок — помилка.
-      heroTag: null,
-      onPressed: onPressed,
-      tooltip: AppLocalizations.of(context).chatToEnd(unread),
-      child: const Icon(Icons.arrow_downward),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final Look look = Look.of(context);
+    return Stack(
+      clipBehavior: Clip.none,
+      alignment: Alignment.topCenter,
+      children: <Widget>[
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: look.color(ColorRole.toEndBg),
+            shape: BoxShape.circle,
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: look.color(ColorRole.shadow),
+                offset: const Offset(0, 1),
+                blurRadius: 2,
+              ),
+            ],
+          ),
+          child: IconAction(
+            icon: AppIcon.down,
+            tip: AppLocalizations.of(context).chatToEnd(unread),
+            color: ColorRole.toEndFg,
+            size: const Size.square(_size),
+            onPressed: onPressed,
+          ),
+        ),
+        if (unread > 0)
+          Positioned(
+            top: -CountBadge.height / 2,
+            // Число — у підписі кнопки.
+            child: ExcludeSemantics(child: CountBadge(count: unread)),
+          ),
+      ],
+    );
+  }
 }

@@ -12,6 +12,8 @@ import 'package:kilogram/src/screens/chat_view.dart';
 import 'package:kilogram/src/screens/message_list.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 const int _chat = 900001;
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
 
@@ -194,6 +196,10 @@ Future<_Core> _open(
   return core;
 }
 
+/// Рядок списку чатів у вбудованому дизайні й місце під останнім повідомленням.
+const int _rowHeight = 62;
+const double _underLast = 8;
+
 Finder _at(int id) => find.descendant(
   of: find.byType(MessageList),
   matching: find.byKey(ValueKey<int>(id)),
@@ -264,7 +270,7 @@ void main() {
         _history(HistoryPart.opened, _range(1, 60), end: true),
       );
       double gap(int id) =>
-          _area(tester).bottom - tester.getBottomLeft(_at(id)).dy;
+          _area(tester).bottom - _underLast - tester.getBottomLeft(_at(id)).dy;
       expect(gap(60), closeTo(0, 0.01));
       await _emit(tester, core, MessagesChanged(_chat, _range(61, 64)));
       expect(gap(64), closeTo(0, 0.01));
@@ -316,7 +322,7 @@ void main() {
       await tester.pump();
       expect(
         tester.getBottomLeft(_at(100)).dy,
-        closeTo(_area(tester).bottom, 0.01),
+        closeTo(_area(tester).bottom - _underLast, 0.01),
       );
     });
 
@@ -606,7 +612,7 @@ void main() {
       expect(core.take(), <String>['read 5']);
       await tester.pump(const Duration(seconds: 1));
 
-      await tester.tap(find.byTooltip(_l10n.securityOpen(0)));
+      await openPage(tester, _l10n, _l10n.securityOpen(0));
       await tester.pump();
       await _emit(tester, core, MessagesChanged(_chat, _range(6, 6)));
       await tester.pump(const Duration(seconds: 1));
@@ -699,7 +705,7 @@ void main() {
         ]),
       );
       double gap(int id) =>
-          _area(tester).bottom - tester.getBottomLeft(_at(id)).dy;
+          _area(tester).bottom - _underLast - tester.getBottomLeft(_at(id)).dy;
       expect(gap(-1), closeTo(0, 0.01));
       await _emit(
         tester,
@@ -1077,7 +1083,7 @@ void main() {
       expect(find.byTooltip(_l10n.actionBack), findsNothing);
       await tester.enterText(find.byType(TextField), 'draft');
 
-      tester.view.physicalSize = const Size(719, 700);
+      tester.view.physicalSize = const Size(689, 700);
       await tester.pump();
       await tester.pump();
       expect(find.text(_l10n.chatsTitle), findsNothing);
@@ -1089,7 +1095,7 @@ void main() {
       expect(core.take(), <String>['close chat']);
       expect(find.text(_l10n.chatsTitle), findsOneWidget);
       expect(find.byType(ChatView), findsNothing);
-      tester.view.physicalSize = const Size(720, 700);
+      tester.view.physicalSize = const Size(690, 700);
       await tester.pump();
       expect(find.text(_l10n.chatNothingOpen), findsOneWidget);
     });
@@ -1143,7 +1149,7 @@ void main() {
           .skip(1)
           .map(int.parse)
           .toList();
-      final int seen = 50 * 300 ~/ 64;
+      final int seen = 50 * 300 ~/ _rowHeight;
       expect(last.first, lessThanOrEqualTo(seen));
       expect(last.first + last.last, greaterThan(seen + 9));
       expect(last.last, lessThanOrEqualTo(chatRowsMax));
@@ -1222,7 +1228,7 @@ void main() {
       expect(find.text(_l10n.chatArchive), findsNothing);
       await _emit(tester, core, part(490, 140));
       expect(tester.getTopLeft(row).dy, closeTo(top, 0.01));
-      scroll.jumpTo(scroll.offset - 603 * 64 + 500 * 64);
+      scroll.jumpTo(scroll.offset - 103 * _rowHeight);
       await tester.pump();
       expect(find.text(_l10n.chatArchive), findsOneWidget);
     });
@@ -1240,7 +1246,7 @@ void main() {
       );
       await _emit(tester, core, rows(<int>[11, 12, 13]));
       await tester.tap(find.byTooltip(_l10n.sessionLock), buttons: 0);
-      for (int n = 0; n < 4; n++) {
+      for (int n = 0; n < 3; n++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pump();
       }
@@ -1314,7 +1320,7 @@ void main() {
       _l10n.contentPhoto,
       _l10n.contentOneTime,
     ]) {
-      expect(find.text('Хтось\n$quote'), findsOneWidget);
+      expect(find.text(quote), findsOneWidget);
     }
     expect(find.textContaining('hidden'), findsNothing);
     handle.dispose();

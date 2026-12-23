@@ -59,7 +59,7 @@ pub fn dart(standard: &Design) -> String {
         "Іконка: файл у `assets/icons/`.",
         "AppIcon",
         icons,
-        "const AppIcon(this.file);\nfinal String file;\n",
+        "const AppIcon(this.asset);\nfinal String asset;\n",
     );
     let screens = SCREENS
         .iter()

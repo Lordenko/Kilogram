@@ -4,13 +4,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/widgets/password_field.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 void main() {
   late PasswordController controller;
   setUp(() => controller = PasswordController());
   tearDown(() => controller.dispose());
 
   Future<void> show(WidgetTester tester) => tester.pumpWidget(
-    MaterialApp(
+    lookApp(
       home: Scaffold(
         body: PasswordField(
           controller: controller,

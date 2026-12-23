@@ -40,6 +40,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 ASSETS = ROOT / 'app' / 'assets'
 SUMS = HERE / 'SHA256SUMS'
+SIZES = ROOT / 'app' / 'lib' / 'src' / 'design' / 'icon_sizes.dart'
 WORDS = ROOT / 'crates' / 'kg-theme' / 'src' / 'words.rs'
 
 
@@ -69,6 +70,19 @@ def save(alpha: Image.Image) -> bytes:
     white = Image.new('L', alpha.size, 255)
     Image.merge('LA', (white, alpha)).save(out, 'PNG', optimize=True)
     return out.getvalue()
+
+
+def sizes(files: dict[str, bytes]) -> str:
+    """Розміри іконок для Dart: картинка вантажиться не одразу, а місце під неї потрібне з першого
+    кадру."""
+    lines = []
+    for key, source in icons():
+        width, height = Image.open(io.BytesIO(files[f'{RESOURCES}icons/{source}.png'])).size
+        lines.append(f"  '{key}': ({width}, {height}),\n")
+    return ('// Згенеровано third_party/tdesktop/import.py, руками не правити.\n\n'
+            '/// Розмір іконки в пікселях за назвою файла.\n'
+            'const Map<String, (double, double)> iconSizes = <String, (double, double)>{\n'
+            + ''.join(lines) + '};\n')
 
 
 def pattern(data: bytes) -> bytes:
@@ -119,6 +133,7 @@ def main() -> None:
     for old in (ASSETS / 'icons').rglob('*.png'):
         if old not in wanted:
             old.unlink()
+    SIZES.write_text(sizes(files), encoding='utf-8')
     size = sum(place.stat().st_size for place in wanted)
     print(f'{len(wanted)} файлів, {size // 1024} КіБ')
 

@@ -1,10 +1,20 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../chats/pictures.dart';
+import '../content/contents.dart';
+import '../content/scene.dart';
 import '../core/core_client.dart';
+import '../design/design_view.dart';
+import '../design/generated.dart';
+import '../design/look.dart';
+import '../design/parts/app_icon.dart';
+import '../design/parts/avatar.dart';
+import '../design/parts/service_pill.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/bleed.dart';
+import '../widgets/meta_text.dart';
 import 'chat_texts.dart';
-import 'message_media.dart';
+import 'delivery_icon.dart';
 
 /// Одне повідомлення. Для зчитувача екрана — один вузол: автор, текст, час і стан, а в ньому —
 /// лише кнопки медіа. Із клавіатури те саме робить меню.
@@ -20,10 +30,11 @@ class MessageBubble extends StatelessWidget {
     required this.pictures,
     required this.moving,
     required this.commands,
+    this.inGroup = false,
+    this.joinedUp = false,
+    this.joinedDown = false,
     super.key,
   });
-
-  static const double _maxWidth = 480;
 
   final Message message;
 
@@ -50,31 +61,20 @@ class MessageBubble extends StatelessWidget {
   final FileMoving? moving;
   final MediaCommands commands;
 
-  String _text(AppLocalizations l10n) => switch (message.content) {
-    Content.text => message.text,
-    // Відкрити тут можна лише фото, решта може бути й відео.
-    Content.oneTime when message.canOpen => l10n.onceFresh,
-    Content.oneTime => l10n.contentOneTime,
-    final Content content => contentText(
-      l10n,
-      content,
-      name: message.out ? l10n.chatYou : message.author,
-      detail: message.detail,
-      out: message.out,
-      peer: peer,
-    ),
-  };
+  /// У групі ліворуч від чужих — аватар.
+  final bool inGroup;
 
-  /// Підпис до медіа: одноразове не показує й його (інваріант 15).
-  String get _caption =>
-      message.content == Content.text || message.content == Content.oneTime
-      ? ''
-      : message.text;
+  /// Одразу над цим — повідомлення того самого автора.
+  final bool joinedUp;
+
+  /// І одразу під ним.
+  final bool joinedDown;
 
   @override
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
-    final ColorScheme colors = Theme.of(context).colorScheme;
+    final Look look = Look.of(context);
+    final Color flash = look.color(ColorRole.select);
     return Semantics(
       container: true,
       explicitChildNodes: true,
@@ -91,19 +91,25 @@ class MessageBubble extends StatelessWidget {
             onMenu(press.globalPosition),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-          decoration: BoxDecoration(
-            color: flashed
-                ? colors.tertiaryContainer
-                : colors.tertiaryContainer.withAlpha(0),
+          padding: EdgeInsets.only(
+            top: look.metric(
+              joinedUp ? Metric.bubbleGapJoined : Metric.bubbleGap,
+            ),
+          ),
+          color: flashed ? flash : flash.withAlpha(0),
+          foregroundDecoration: BoxDecoration(
             border: Border.all(
-              color: selected ? colors.primary : Colors.transparent,
+              color: selected
+                  ? look.color(ColorRole.focus)
+                  : Colors.transparent,
               width: 2,
             ),
           ),
           child: message.content.isService
-              ? ExcludeSemantics(child: _service(context, l10n))
-              : _bubble(context, l10n),
+              ? ExcludeSemantics(
+                  child: ServicePill(messageText(l10n, message, peer: peer)),
+                )
+              : _placed(context, l10n, look),
         ),
       ),
     );
@@ -117,13 +123,14 @@ class MessageBubble extends StatelessWidget {
   String _label(AppLocalizations l10n) {
     final String author = message.author.isEmpty ? peer : message.author;
     final Reply? reply = message.reply;
+    final String caption = captionOf(message);
     return <String>[
       if (!message.content.isService) message.out ? l10n.chatYou : author,
       if (reply != null) '${_replyTo(l10n, reply)}: ${_quoted(l10n, reply)}',
-      _text(l10n),
+      messageText(l10n, message, peer: peer),
       if (message.file case final Media media when !media.picture)
         sizeText(l10n, media.size),
-      if (_caption.isNotEmpty) _caption,
+      if (caption.isNotEmpty) caption,
       if (onceText(l10n, message) case final String once when once.isNotEmpty)
         once,
       if (moving case final FileMoving moving)
@@ -154,183 +161,461 @@ class MessageBubble extends StatelessWidget {
         _ => reply.text,
       };
 
-  Widget _service(BuildContext context, AppLocalizations l10n) => Text(
-    _text(l10n),
-    textAlign: TextAlign.center,
-    style: Theme.of(context).textTheme.bodySmall,
-  );
-
-  Widget _bubble(BuildContext context, AppLocalizations l10n) {
-    final ThemeData theme = Theme.of(context);
-    final ColorScheme colors = theme.colorScheme;
-    final Reply? reply = message.reply;
-    return Align(
-      alignment: message.out ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: _maxWidth),
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-        decoration: BoxDecoration(
-          color: message.out
-              ? colors.primaryContainer
-              : colors.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            ..._silent(<Widget>[
-              if (message.author.isNotEmpty && !message.out)
-                Text(
-                  message.author,
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: colors.primary,
-                  ),
-                ),
-              if (reply != null)
-                GestureDetector(
-                  onTap: onQuote,
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(vertical: 4),
-                    padding: const EdgeInsets.only(left: 8),
-                    decoration: BoxDecoration(
-                      border: Border(
-                        left: BorderSide(color: colors.primary, width: 3),
-                      ),
-                    ),
-                    child: Text(
-                      <String>[
-                        if (reply.author.isEmpty)
-                          l10n.chatSomeone
-                        else
-                          reply.author,
-                        _quoted(l10n, reply),
-                      ].join('\n'),
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ),
-                ),
-            ]),
-            _content(theme, l10n),
-            ..._silent(<Widget>[
-              if (_caption.isNotEmpty)
-                Text(_caption, style: theme.textTheme.bodyLarge),
-              Wrap(
-                spacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  if (message.edited)
-                    Text(l10n.messageEdited, style: theme.textTheme.bodySmall),
-                  Text(
-                    clockText(message.date),
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  if (message.out)
-                    DeliveryIcon(delivery: message.delivery, read: read),
-                  if (message.delivery == Delivery.failed)
-                    Text(
-                      l10n.messageFailed,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colors.error,
-                      ),
-                    ),
-                ],
-              ),
-            ]),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Усе це вже сказано в підписі вузла.
-  static Iterable<Widget> _silent(List<Widget> parts) =>
-      parts.map((Widget part) => ExcludeSemantics(child: part));
-
-  /// Кнопки тут — для миші й зчитувача екрана: за Tab довелося б обходити кожне повідомлення.
-  Widget _content(ThemeData theme, AppLocalizations l10n) {
-    final Media? file = message.file;
-    final FileMoving? moving = this.moving;
-    if (file != null) {
-      return ExcludeFocus(
-        child: file.picture
-            ? PhotoBox(
-                id: message.id,
-                media: file,
-                pictures: pictures,
-                moving: moving,
-                commands: commands,
-              )
-            : FileRow(
-                id: message.id,
-                name:
-                    message.content == Content.file && message.detail.isNotEmpty
-                    ? message.detail
-                    : _text(l10n),
-                media: file,
-                moving: moving,
-                commands: commands,
-              ),
-      );
-    }
-    final TextStyle? style = theme.textTheme.bodyLarge;
-    final Widget text = ExcludeSemantics(
-      child: Text(
-        _text(l10n),
-        style: message.content == Content.text
-            ? style
-            : style?.copyWith(fontStyle: FontStyle.italic),
-      ),
-    );
-    final String once = onceText(l10n, message);
-    if (!message.canOpen && moving == null && once.isEmpty) {
-      return text;
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  /// Бульбашка на своєму боці, з аватаром у групі.
+  Widget _placed(BuildContext context, AppLocalizations l10n, Look look) {
+    final double near = look.metric(Metric.bubbleMarginNear);
+    final double far = look.metric(Metric.bubbleMarginFar);
+    final double avatar = look.metric(Metric.bubbleAvatar);
+    final bool faced = inGroup && !message.out;
+    // Аватар із проміжком; крайній лівий край у нього той самий, що у хвоста бульбашки.
+    final double face = faced ? avatar + 7 : 0;
+    return Stack(
       children: <Widget>[
-        text,
-        if (once.isNotEmpty)
-          ExcludeSemantics(child: Text(once, style: theme.textTheme.bodySmall)),
-        if (message.canOpen)
-          ExcludeFocus(
-            child: TextButton.icon(
-              onPressed: commands.open,
-              icon: const Icon(Icons.visibility_outlined),
-              label: Text(l10n.onceOpen),
+        Padding(
+          padding: message.out
+              ? EdgeInsets.only(left: far, right: near)
+              : EdgeInsets.only(left: near + face, right: far),
+          child: Align(
+            alignment: message.out
+                ? Alignment.centerRight
+                : Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: look.metric(Metric.bubbleMaxWidth),
+              ),
+              child: _bubble(context, l10n, look),
             ),
           ),
-        if (moving != null)
-          ExcludeSemantics(
-            child: Text(
-              progressText(l10n, moving),
-              style: theme.textTheme.bodySmall,
+        ),
+        if (faced && !joinedDown)
+          Positioned(
+            left: near,
+            bottom: 0,
+            child: ExcludeSemantics(
+              child: Avatar(
+                face: AvatarFace.chat(
+                  message.authorId,
+                  ChatKind.person,
+                  message.author.isEmpty ? peer : message.author,
+                ),
+                size: avatar,
+              ),
             ),
           ),
       ],
     );
   }
+
+  Widget _bubble(BuildContext context, AppLocalizations l10n, Look look) {
+    final Tone tone = Tone(out: message.out);
+    final MessageScene scene = MessageScene(
+      message: message,
+      peer: peer,
+      pictures: pictures,
+      moving: moving,
+      commands: commands,
+      meta: _Meta(message: message, read: read),
+    );
+    final BubbleContent content = contentOf(context, scene);
+    final Widget? forwarded = forwardedOf(context, scene);
+    final Widget? reactions = reactionsOf(context, scene);
+    final double x = look.metric(Metric.bubblePaddingX);
+    final double y = look.metric(Metric.bubblePaddingY);
+    final bool named = inGroup && !joinedUp && message.author.isNotEmpty;
+    final Reply? reply = message.reply;
+    final bool headed = named || reply != null || forwarded != null;
+    // Лише картинка: поля їй ні до чого.
+    final bool alone =
+        content.edge && !headed && reactions == null && content.text.isEmpty;
+    final Widget inside = DesignView(
+      screen: DesignScreen.bubble,
+      pieces: _BubblePieces(
+        message: message,
+        inGroup: inGroup,
+        author: named && !message.out
+            ? _Author(id: message.authorId, name: message.author)
+            : null,
+        forwarded: forwarded,
+        reactions: reactions,
+        quote: reply == null
+            ? null
+            : _Quote(
+                title: reply.author.isEmpty ? l10n.chatSomeone : reply.author,
+                text: _quoted(l10n, reply),
+                tone: tone,
+                onTap: onQuote,
+              ),
+        content: _Content(
+          content: content,
+          meta: _Meta(message: message, read: read),
+          overMeta: _Meta(message: message, read: read, over: true),
+          tone: tone,
+          bleed: alone
+              ? EdgeInsets.zero
+              : EdgeInsets.fromLTRB(
+                  x,
+                  headed ? 0 : y,
+                  x,
+                  content.text.isEmpty && reactions == null ? y : 0,
+                ),
+        ),
+      ),
+    );
+    if (content.bare && !headed) {
+      return inside;
+    }
+    return _Frame(
+      tone: tone,
+      joinedUp: joinedUp,
+      joinedDown: joinedDown,
+      clip: content.edge,
+      child: Padding(
+        padding: alone
+            ? EdgeInsets.zero
+            : EdgeInsets.symmetric(horizontal: x, vertical: y),
+        // Цитата — завширшки з бульбашку, а ширину бульбашки дає найдовше з усього.
+        child: reply == null ? inside : IntrinsicWidth(child: inside),
+      ),
+    );
+  }
 }
 
-/// Чекає, дійшло, прочитано чи не дійшло.
-class DeliveryIcon extends StatelessWidget {
-  const DeliveryIcon({required this.delivery, required this.read, super.key});
+class _BubblePieces extends Pieces {
+  const _BubblePieces({
+    required this.message,
+    required this.inGroup,
+    required this.author,
+    required this.forwarded,
+    required this.quote,
+    required this.content,
+    required this.reactions,
+  });
 
-  final Delivery delivery;
-  final bool read;
+  final Message message;
+  final bool inGroup;
+  final Widget? author;
+  final Widget? forwarded;
+  final Widget? quote;
+  final Widget content;
+  final Widget? reactions;
+
+  @override
+  Tone get tone => Tone(out: message.out);
+
+  @override
+  bool flag(DesignFlag flag) => switch (flag) {
+    DesignFlag.isOut => message.out,
+    DesignFlag.isGroup => inGroup,
+    _ => false,
+  };
+
+  @override
+  Widget? part(BuildContext context, DesignNode part) => switch (part) {
+    DesignNode.author => author,
+    DesignNode.forwarded => forwarded,
+    DesignNode.quote => quote,
+    DesignNode.content => content,
+    DesignNode.reactions => reactions,
+    _ => null,
+  };
+}
+
+/// Фон бульбашки: малі кути там, де поруч того самого автора, і хвіст в останньої.
+class _Frame extends StatelessWidget {
+  const _Frame({
+    required this.tone,
+    required this.joinedUp,
+    required this.joinedDown,
+    required this.clip,
+    required this.child,
+  });
+
+  final Tone tone;
+  final bool joinedUp;
+  final bool joinedDown;
+
+  /// Вміст сягає країв, тож кути обрізають і його.
+  final bool clip;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final ColorScheme colors = Theme.of(context).colorScheme;
-    return Icon(
-      switch (delivery) {
-        Delivery.pending => Icons.schedule,
-        Delivery.failed => Icons.error_outline,
-        Delivery.sent => read ? Icons.done_all : Icons.done,
-      },
-      size: 16,
-      color: delivery == Delivery.failed ? colors.error : colors.primary,
+    final Look look = Look.of(context);
+    final Radius big = Radius.circular(look.metric(Metric.bubbleRadius));
+    final Radius small = Radius.circular(
+      look.metric(Metric.bubbleRadiusJoined),
+    );
+    final bool tail = !joinedDown && look.flag(Metric.bubbleTail);
+    final Radius up = joinedUp ? small : big;
+    final Radius down = joinedDown ? small : (tail ? Radius.zero : big);
+    final BorderRadius corners = tone.out
+        ? BorderRadius.only(
+            topLeft: big,
+            topRight: up,
+            bottomLeft: big,
+            bottomRight: down,
+          )
+        : BorderRadius.only(
+            topLeft: up,
+            topRight: big,
+            bottomLeft: down,
+            bottomRight: big,
+          );
+    final Color back = look.color(ColorRole.bubbleBg, tone);
+    return Stack(
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: back,
+            borderRadius: corners,
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: look.color(ColorRole.bubbleShadow, tone),
+                offset: const Offset(0, 1),
+              ),
+            ],
+          ),
+          child: clip ? ClipRRect(borderRadius: corners, child: child) : child,
+        ),
+        if (tail)
+          Positioned(
+            left: tone.out ? null : -_tail,
+            right: tone.out ? -_tail : null,
+            bottom: 0,
+            child: Transform.flip(
+              flipX: tone.out,
+              child: AppIconView(AppIcon.bubbleTail, color: back),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Ширина хвоста.
+  static const double _tail = 6;
+}
+
+class _Author extends StatelessWidget {
+  const _Author({required this.id, required this.name});
+
+  final int id;
+  final String name;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+    child: Text(
+      name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: Look.of(context).text(TextRole.author, peerRole(id)),
+    ),
+  );
+}
+
+/// На що відповідають: смужка, автор і рядок тексту.
+class _Quote extends StatelessWidget {
+  const _Quote({
+    required this.title,
+    required this.text,
+    required this.tone,
+    required this.onTap,
+  });
+
+  final String title;
+  final String text;
+  final Tone tone;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final Look look = Look.of(context);
+    final Color line = look.color(ColorRole.bubbleQuoteLine, tone);
+    return ExcludeSemantics(
+      child: GestureDetector(
+        onTap: onTap,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(5),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(7, 3, 8, 3),
+            decoration: BoxDecoration(
+              color: line.withAlpha(26),
+              border: Border(left: BorderSide(color: line, width: 3)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: look.text(
+                    TextRole.author,
+                    ColorRole.bubbleService,
+                    tone,
+                  ),
+                ),
+                Text(
+                  // Переноси зробили б із двох рядків цитати один.
+                  text.replaceAll('\n', ' '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: look.text(
+                    TextRole.message,
+                    ColorRole.bubbleText,
+                    tone,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Блок медіа, текст і час.
+class _Content extends StatelessWidget {
+  const _Content({
+    required this.content,
+    required this.meta,
+    required this.overMeta,
+    required this.tone,
+    required this.bleed,
+  });
+
+  final BubbleContent content;
+  final Widget meta;
+  final Widget overMeta;
+  final Tone tone;
+
+  /// Поля бульбашки, через які картинка сягає краю.
+  final EdgeInsets bleed;
+
+  @override
+  Widget build(BuildContext context) {
+    final Look look = Look.of(context);
+    Widget? block = content.block;
+    if (block != null && content.edge) {
+      if (content.text.isEmpty && !content.hasMeta) {
+        block = Stack(
+          children: <Widget>[
+            block,
+            Positioned(right: 4, bottom: 4, child: _pill(look, overMeta)),
+          ],
+        );
+      }
+      block = bleed == EdgeInsets.zero ? block : Bleed(by: bleed, child: block);
+    }
+    if (content.text.isEmpty) {
+      return block == null
+          ? _line(meta)
+          : content.edge || content.hasMeta
+          ? block
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[block, _line(meta)],
+            );
+    }
+    final TextStyle style = look.text(
+      TextRole.message,
+      ColorRole.bubbleText,
+      tone,
+    );
+    final Widget text = ExcludeSemantics(
+      child: MetaText(
+        body: Text(
+          content.text,
+          textWidthBasis: TextWidthBasis.longestLine,
+          style: content.italic
+              ? style.copyWith(fontStyle: FontStyle.italic)
+              : style,
+        ),
+        meta: meta,
+      ),
+    );
+    if (block == null) {
+      return text;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 6,
+      children: <Widget>[
+        block,
+        // Підпис не ширший за картинку: інакше праворуч від неї лишалось би порожнє.
+        if (content.width case final double width)
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: width - bleed.horizontal),
+            child: text,
+          )
+        else
+          text,
+      ],
+    );
+  }
+
+  static Widget _line(Widget meta) => ExcludeSemantics(child: meta);
+
+  static Widget _pill(Look look, Widget meta) => ExcludeSemantics(
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: look.color(ColorRole.mediaBg),
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        child: meta,
+      ),
+    ),
+  );
+}
+
+/// «Змінено», час і стан.
+class _Meta extends StatelessWidget {
+  const _Meta({required this.message, required this.read, this.over = false});
+
+  final Message message;
+  final bool read;
+
+  /// Поверх картинки.
+  final bool over;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final Look look = Look.of(context);
+    final Tone tone = Tone(out: message.out);
+    final TextStyle style = look.text(
+      TextRole.messageDate,
+      over ? ColorRole.mediaFg : ColorRole.bubbleDate,
+      tone,
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 4,
+      children: <Widget>[
+        if (message.delivery == Delivery.failed)
+          Flexible(
+            child: Text(
+              l10n.messageFailed,
+              style: over
+                  ? style
+                  : style.copyWith(color: look.color(ColorRole.dangerFg)),
+            ),
+          ),
+        if (message.edited)
+          Flexible(child: Text(l10n.messageEdited, style: style)),
+        Text(clockText(message.date), style: style),
+        if (message.out)
+          DeliveryIcon(
+            delivery: message.delivery,
+            read: read,
+            tone: tone,
+            over: over,
+          ),
+      ],
     );
   }
 }

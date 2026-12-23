@@ -5,12 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/chats/once_show.dart';
+import 'package:kilogram/src/content/file.dart';
+import 'package:kilogram/src/content/photo.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/chat_texts.dart';
 import 'package:kilogram/src/screens/message_list.dart';
-import 'package:kilogram/src/screens/message_media.dart';
 import 'package:kilogram/src/screens/once_view.dart';
 import 'package:kilogram/src/screens/photo_view.dart';
 import 'package:kilogram/src/widgets/window_layer.dart';
@@ -180,6 +181,7 @@ Future<_Core> _open(
   await tester.pumpWidget(KilogramApp(core: core));
   await tester.pump();
   await _emit(tester, core, const AccountChanged('Я'));
+  await _emit(tester, core, const LinkChanged(LinkState.online));
   await _emit(
     tester,
     core,

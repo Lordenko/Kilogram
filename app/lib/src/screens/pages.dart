@@ -1,0 +1,130 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../design/generated.dart';
+import '../l10n/generated/app_localizations.dart';
+import '../widgets/screen_body.dart';
+import 'look_view.dart';
+import 'security_view.dart';
+import 'session_view.dart';
+
+/// Що сторінка знає про відкритий профіль.
+@immutable
+class PageScene {
+  const PageScene({
+    required this.session,
+    required this.warnings,
+    required this.onBack,
+    required this.onSecurity,
+  });
+
+  final SessionView session;
+
+  /// Скільки попереджень на екрані «Безпека».
+  final int warnings;
+  final VoidCallback onBack;
+  final VoidCallback onSecurity;
+}
+
+/// Екран, що відкривається поверх чатів із головного меню.
+@immutable
+class AppPage {
+  const AppPage({
+    required this.icon,
+    required this.label,
+    required this.build,
+    this.warns,
+  });
+
+  final AppIcon icon;
+  final String Function(AppLocalizations l10n, PageScene scene) label;
+  final Widget Function(BuildContext context, PageScene scene) build;
+
+  /// Чи ставити крапку: там є що подивитись.
+  final bool Function(PageScene scene)? warns;
+}
+
+/// Головне меню, згори вниз. Новий екран — рядок тут і файл поруч (`ARCHITECTURE.md` §9.3).
+const List<AppPage> appPages = <AppPage>[
+  AppPage(icon: AppIcon.contacts, label: _accountLabel, build: _account),
+  AppPage(icon: AppIcon.palette, label: _lookLabel, build: _look),
+  securityPage,
+];
+
+const AppPage securityPage = AppPage(
+  icon: AppIcon.twoStep,
+  label: _securityLabel,
+  build: _security,
+  warns: _securityWarns,
+);
+
+String _accountLabel(AppLocalizations l10n, PageScene _) => l10n.accountOpen;
+
+Widget _account(BuildContext context, PageScene scene) =>
+    AccountView(scene: scene);
+
+String _lookLabel(AppLocalizations l10n, PageScene _) => l10n.lookTitle;
+
+Widget _look(BuildContext context, PageScene scene) => LookView(
+  mode: scene.session.themeMode,
+  onMode: scene.session.onThemeMode,
+  onBack: scene.onBack,
+);
+
+String _securityLabel(AppLocalizations l10n, PageScene scene) =>
+    l10n.securityOpen(scene.warnings);
+
+bool _securityWarns(PageScene scene) => scene.warnings > 0;
+
+Widget _security(BuildContext context, PageScene scene) {
+  final SessionView session = scene.session;
+  return SecurityView(
+    lock: session.lock,
+    warnings: session.warnings,
+    eraseAfterLost: session.screen.eraseAfterLost,
+    onChanged: session.onLockPrefs,
+    callsDirect: session.callsDirect,
+    onCallsDirect: session.onCallsDirect,
+    onBack: scene.onBack,
+  );
+}
+
+/// Вхід чи акаунт, блокування й безпека. Без акаунта він же й головний.
+class AccountView extends StatelessWidget {
+  const AccountView({required this.scene, super.key});
+
+  final PageScene scene;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    final SessionView session = scene.session;
+    final bool main = session.chats == null;
+    return ScreenBody(
+      children: <Widget>[
+        // З акаунтом про них каже головний екран.
+        if (main && session.screen.failedAttempts > 0)
+          ErrorNote(l10n.sessionFailedAttempts(session.screen.failedAttempts)),
+        if (main && session.secretsLost) ErrorNote(l10n.warningSecretsLost),
+        session.telegram,
+        const Divider(),
+        OutlinedButton.icon(
+          onPressed: session.onLock,
+          icon: const Icon(Icons.lock_outline),
+          label: Text(l10n.sessionLock),
+        ),
+        OutlinedButton.icon(
+          onPressed: scene.onSecurity,
+          icon: Icon(
+            scene.warnings == 0
+                ? Icons.shield_outlined
+                : Icons.gpp_maybe_outlined,
+          ),
+          label: Text(l10n.securityOpen(scene.warnings)),
+        ),
+        if (!main)
+          OutlinedButton(onPressed: scene.onBack, child: Text(l10n.actionBack)),
+        ?session.dev,
+      ],
+    );
+  }
+}

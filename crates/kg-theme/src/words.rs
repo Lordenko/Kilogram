@@ -71,6 +71,7 @@ pub const PAINTS: &[Paint] = &[
     one("link_fg", "links and text buttons on window_bg"),
     one("line", "thin lines between panes"),
     one("shadow", "shadow under menus and floating buttons"),
+    one("layer_bg", "shade over the window behind the main menu"),
     one("good_fg", "text about success on window_bg"),
     one("danger_fg", "destructive actions and errors on window_bg"),
     one(

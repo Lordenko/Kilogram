@@ -190,6 +190,15 @@ class BridgeCoreClient implements CoreClient {
   void setCallDirect({required bool on}) => rust.setCallDirect(on_: on);
 
   @override
+  void setTheme(ThemeChoice theme) => rust.setTheme(
+    theme: switch (theme) {
+      ThemeChoice.system => rust.ThemeChoice.system,
+      ThemeChoice.light => rust.ThemeChoice.light,
+      ThemeChoice.dark => rust.ThemeChoice.dark,
+    },
+  );
+
+  @override
   void lock() => rust.lock();
 
   @override
@@ -374,6 +383,16 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       rust.CoveredCall.incoming => CoveredCall.incoming,
       rust.CoveredCall.going => CoveredCall.going,
     });
+  }
+  if (message.theme case final rust.ThemeChoice theme) {
+    return ThemeChanged(switch (theme) {
+      rust.ThemeChoice.system => ThemeChoice.system,
+      rust.ThemeChoice.light => ThemeChoice.light,
+      rust.ThemeChoice.dark => ThemeChoice.dark,
+    });
+  }
+  if (message.systemDark case final bool dark) {
+    return SystemThemeChanged(dark: dark);
   }
   if (message.callDirect case final bool direct) {
     return CallDirectChanged(direct: direct);

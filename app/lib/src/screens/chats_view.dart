@@ -3,10 +3,17 @@ import 'package:material_ui/material_ui.dart';
 import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
+import '../design/design_view.dart';
+import '../design/generated.dart';
+import '../design/look.dart';
+import '../design/parts/chat_back.dart';
+import '../design/parts/icon_action.dart';
+import '../design/parts/service_pill.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
 import 'chat_list_view.dart';
 import 'chat_view.dart';
+import 'main_menu.dart';
 import 'once_view.dart';
 import 'photo_view.dart';
 import 'secret_key_view.dart';
@@ -23,13 +30,11 @@ class ChatsView extends StatefulWidget {
     required this.onActive,
     required this.onLock,
     required this.onSecurity,
-    required this.onAccount,
+    required this.account,
+    required this.menu,
     required this.calls,
     super.key,
   });
-
-  /// Від якої ширини видно обидві частини.
-  static const double wide = 720;
 
   final Chats chats;
   final LinkState link;
@@ -48,7 +53,12 @@ class ChatsView extends StatefulWidget {
   final VoidCallback onActive;
   final VoidCallback onLock;
   final VoidCallback onSecurity;
-  final VoidCallback onAccount;
+
+  /// Ім'я акаунта.
+  final String account;
+
+  /// Що в головному меню.
+  final List<MainMenuEntry> menu;
   final CallShow calls;
 
   @override
@@ -56,7 +66,10 @@ class ChatsView extends StatefulWidget {
 }
 
 class _ChatsViewState extends State<ChatsView> {
-  static const double _listWidth = 320;
+  /// Частини переходять із місця на місце разом зі своїм станом: ні зміна ширини вікна, ні «назад»
+  /// не гублять ні місця в списку, ні набраного.
+  final GlobalKey _listPane = GlobalKey();
+  final GlobalKey _chatPane = GlobalKey();
 
   /// Власник закрив повідомлення про невдалі спроби.
   bool _attemptsClosed = false;
@@ -65,6 +78,7 @@ class _ChatsViewState extends State<ChatsView> {
   /// екран «Безпека».
   bool _lostClosed = false;
   bool _softClosed = false;
+  bool _menuOpen = false;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -80,44 +94,39 @@ class _ChatsViewState extends State<ChatsView> {
   );
 
   Widget _panes(BuildContext context, Size size) {
-    final double width = size.width;
+    final Look look = Look.of(context);
     final OpenChat? open = widget.chats.open;
-    final bool wide = width >= ChatsView.wide;
-    // Обидві частини — завжди в дереві: зміна ширини чи «назад» не губить ні місця в списку, ні
-    // набраного.
+    final double listWidth = look.metric(Metric.windowListWidth);
+    final bool wide =
+        size.width >= listWidth + look.metric(Metric.windowChatMinWidth);
+    // Tab обходить частини по черзі: за самим розташуванням меню чату стояло б між кнопками
+    // списку й самим списком (AUDIT.md U17).
+    final Widget list = FocusTraversalGroup(
+      key: _listPane,
+      child: _list(context, size.height),
+    );
+    final Widget chat = FocusTraversalGroup(
+      key: _chatPane,
+      child: _chat(context, open, wide: wide),
+    );
     return Stack(
       children: <Widget>[
-        _pane(
-          left: 0,
-          width: wide ? _listWidth : width,
-          visible: wide || open == null,
-          child: _list(context, size.height),
-        ),
-        if (wide)
-          const Positioned(
-            left: _listWidth,
-            top: 0,
-            bottom: 0,
-            child: VerticalDivider(width: 1),
-          ),
-        _pane(
-          key: const ValueKey<String>('chat'),
-          left: wide ? _listWidth + 1 : 0,
-          width: wide ? width - _listWidth - 1 : width,
-          visible: wide || open != null,
-          child: open == null
-              ? Center(
-                  child: Text(AppLocalizations.of(context).chatNothingOpen),
+        Positioned.fill(
+          child: wide
+              ? DesignView(
+                  screen: DesignScreen.main,
+                  pieces: PartPieces(<DesignNode, WidgetBuilder>{
+                    DesignNode.listPane: (_) =>
+                        SizedBox(width: listWidth, child: list),
+                    DesignNode.chatPane: (_) => chat,
+                  }),
                 )
-              : ChatView(
-                  key: ObjectKey(open),
-                  chat: open,
-                  calls: widget.calls,
-                  onActive: widget.onActive,
-                  onSoftEraseClosed: widget.softErase && !_softClosed
-                      ? () => setState(() => _softClosed = true)
-                      : null,
-                  onBack: wide ? null : widget.chats.closeChat,
+              : Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    _shown(list, visible: open == null),
+                    _shown(chat, visible: open != null),
+                  ],
                 ),
         ),
         // Поверх обох частин: фото займає все вікно.
@@ -135,32 +144,44 @@ class _ChatsViewState extends State<ChatsView> {
           key: const ValueKey<String>('once'),
           child: OnceView(once: widget.chats.once),
         ),
+        if (_menuOpen)
+          Positioned.fill(
+            key: const ValueKey<String>('menu'),
+            child: MainMenu(
+              account: widget.account,
+              link: widget.link,
+              entries: widget.menu,
+              onClose: () => setState(() => _menuOpen = false),
+            ),
+          ),
       ],
     );
   }
 
-  static Widget _pane({
-    required double left,
-    required double width,
-    required bool visible,
-    required Widget child,
-    Key? key,
-  }) => Positioned(
-    key: key,
-    left: left,
-    width: width,
-    top: 0,
-    bottom: 0,
-    child: Visibility(
-      visible: visible,
-      maintainState: true,
-      // Tab обходить частини по черзі: за самим розташуванням меню чату стояло б між кнопками
-      // списку й самим списком (AUDIT.md U17).
-      child: FocusTraversalGroup(
-        child: SizedBox(width: width, child: child),
-      ),
-    ),
-  );
+  static Widget _shown(Widget pane, {required bool visible}) =>
+      Visibility(visible: visible, maintainState: true, child: pane);
+
+  Widget _chat(BuildContext context, OpenChat? open, {required bool wide}) =>
+      open == null
+      ? Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            const ChatBack(),
+            Center(
+              child: ServicePill(AppLocalizations.of(context).chatNothingOpen),
+            ),
+          ],
+        )
+      : ChatView(
+          key: ObjectKey(open),
+          chat: open,
+          calls: widget.calls,
+          onActive: widget.onActive,
+          onSoftEraseClosed: widget.softErase && !_softClosed
+              ? () => setState(() => _softClosed = true)
+              : null,
+          onBack: wide ? null : widget.chats.closeChat,
+        );
 
   static Widget _note(
     AppLocalizations l10n,
@@ -169,17 +190,17 @@ class _ChatsViewState extends State<ChatsView> {
   }) => Row(
     children: <Widget>[
       Expanded(child: ErrorNote(text)),
-      IconButton(
+      IconAction(
+        icon: AppIcon.close,
+        tip: l10n.actionClose,
         onPressed: onClose,
-        tooltip: l10n.actionClose,
-        icon: const Icon(Icons.close),
       ),
     ],
   );
 
   Widget _list(BuildContext context, double height) {
     final AppLocalizations l10n = AppLocalizations.of(context);
-    final TextTheme text = Theme.of(context).textTheme;
+    final Look look = Look.of(context);
     final List<Widget> notes = <Widget>[
       if (widget.failedAttempts > 0 && !_attemptsClosed)
         _note(
@@ -194,63 +215,117 @@ class _ChatsViewState extends State<ChatsView> {
           onClose: () => setState(() => _lostClosed = true),
         ),
     ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Stack(
       children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.all(8),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      l10n.chatsTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.titleMedium,
-                    ),
-                    Text(
-                      linkText(l10n, widget.link),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodySmall,
-                    ),
-                  ],
+        Positioned.fill(
+          child: DesignView(
+            screen: DesignScreen.list,
+            pieces: PartPieces(<DesignNode, WidgetBuilder>{
+              DesignNode.listHeader: (_) => SizedBox(
+                height: look.grown(context, Metric.windowHeaderHeight),
+                child: _header(l10n, look),
+              ),
+              if (notes.isNotEmpty)
+                // Не більше за третину: у малому вікні з великим шрифтом витіснило б сам список.
+                DesignNode.notices: (_) => ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: height / 3),
+                  child: SingleChildScrollView(child: Column(children: notes)),
                 ),
-              ),
-              IconButton(
-                onPressed: widget.onAccount,
-                tooltip: l10n.accountOpen,
-                icon: const Icon(Icons.account_circle_outlined),
-              ),
-              IconButton(
-                onPressed: widget.onSecurity,
-                tooltip: l10n.securityOpen(widget.warnings),
-                icon: Icon(
-                  widget.warnings == 0
-                      ? Icons.shield_outlined
-                      : Icons.gpp_maybe_outlined,
-                ),
-              ),
-              IconButton(
-                onPressed: widget.onLock,
-                tooltip: l10n.sessionLock,
-                icon: const Icon(Icons.lock_outline),
-              ),
-            ],
+              DesignNode.chatList: (_) => ChatListView(chats: widget.chats),
+            }),
           ),
         ),
-        const Divider(height: 1),
-        if (notes.isNotEmpty)
-          // Не більше за третину: у малому вікні з великим шрифтом витіснило б сам список.
-          ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: height / 3),
-            child: SingleChildScrollView(child: Column(children: notes)),
+        if (widget.link != LinkState.online)
+          // Крізь неї можна натиснути чат, який вона закрила.
+          Positioned(
+            left: 8,
+            right: 8,
+            bottom: 8,
+            child: IgnorePointer(
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                child: _LinkPill(widget.link),
+              ),
+            ),
           ),
-        Expanded(child: ChatListView(chats: widget.chats)),
       ],
+    );
+  }
+
+  Widget _header(AppLocalizations l10n, Look look) => DesignView(
+    screen: DesignScreen.listHeader,
+    pieces: PartPieces(
+      <DesignNode, WidgetBuilder>{
+        // Поле пошуку приносить потік чатів (F310).
+        DesignNode.searchField: (_) => Text(
+          l10n.chatsTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: look.text(TextRole.headerTitle, ColorRole.headerTitle),
+        ),
+      },
+      texts: <DesignField, String>{DesignField.account: widget.account},
+      flags: <DesignFlag>{if (widget.warnings > 0) DesignFlag.hasWarnings},
+      actions: <DesignAction, PieceAction>{
+        DesignAction.openMenu: PieceAction(
+          icon: AppIcon.menu,
+          tip: l10n.menuOpen,
+          dot: widget.warnings > 0,
+          run: () => setState(() => _menuOpen = true),
+        ),
+        DesignAction.openSecurity: PieceAction(
+          icon: AppIcon.twoStep,
+          tip: l10n.securityOpen(widget.warnings),
+          run: widget.onSecurity,
+        ),
+        DesignAction.lock: PieceAction(
+          icon: AppIcon.lock,
+          tip: l10n.sessionLock,
+          run: widget.onLock,
+        ),
+      },
+    ),
+  );
+}
+
+/// Немає зв'язку: рядок у кутку списку, як у зразка.
+class _LinkPill extends StatelessWidget {
+  const _LinkPill(this.link);
+
+  final LinkState link;
+
+  @override
+  Widget build(BuildContext context) {
+    final Look look = Look.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: look.color(ColorRole.windowBg),
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: <BoxShadow>[
+          BoxShadow(color: look.color(ColorRole.shadow), blurRadius: 4),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 8, 14, 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 8,
+          children: <Widget>[
+            const ExcludeSemantics(
+              child: SizedBox.square(
+                dimension: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+            Flexible(
+              child: Text(
+                linkText(AppLocalizations.of(context), link),
+                style: look.text(TextRole.body, ColorRole.windowSubFg),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
