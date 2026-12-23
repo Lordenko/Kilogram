@@ -402,10 +402,7 @@ impl Book {
                 }
                 Ok(answer)
             }
-            Ask::Talk(talking) => match self.whisper_draft(talking) {
-                Ok(answer) => Ok(answer),
-                Err(talking) => self.talk(db, talking, stamp),
-            },
+            Ask::Talk(talking) => self.talk(db, talking, stamp),
             // Ці виконує `grant`.
             Ask::StartSecret(_)
             | Ask::AcceptSecret(_)
@@ -970,6 +967,9 @@ impl Book {
         if !touched.unsure.is_empty() {
             let chats = touched.unsure.iter().copied().collect();
             answer.works.push(Work::Peek(chats));
+        }
+        for chat in touched.forgotten.iter().flatten() {
+            self.whispered(*chat);
         }
         let more = self.show_talk(db, &touched, now)?;
         join(&mut answer, more);

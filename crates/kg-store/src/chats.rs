@@ -533,6 +533,15 @@ pub struct Forward {
     pub bare: u8,
 }
 
+impl Outgoing {
+    /// Чи набрано це в полі вводу: тоді чернетка розмови вже зайва. Файл без підпису й переслане
+    /// йдуть повз поле.
+    #[must_use]
+    pub fn is_typed(&self) -> bool {
+        self.forward.is_none() && (self.load.is_none() || !self.text.is_empty())
+    }
+}
+
 /// Файл, що чекає на надсилання.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Load {

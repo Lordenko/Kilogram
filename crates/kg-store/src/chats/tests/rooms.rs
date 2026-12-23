@@ -192,11 +192,29 @@ fn an_unknown_topic_is_asked_about_and_a_dead_one_is_gone() {
         assert_eq!(unread(chats, FORUM), 2);
         let gone = Change::Deleted {
             channel: Some(FORUM),
-            ids: vec![101],
+            ids: vec![105, 101],
         };
         apply(chats, &[gone]);
         assert!(chats.topic(room(101)).unwrap().is_none());
         assert_eq!(unread(chats, FORUM), 0);
+        // Група знову закінчується тим, що було до теми.
+        assert_eq!(chats.header(FORUM).unwrap().unwrap().top, 100);
+        // Теми ми не знаємо: порожньо в ній чи ні, скаже лише сервер.
+        assert_eq!(whole(chats, 77), (vec![], false, true));
+        // «General» починається не з першого повідомлення групи, тож і не зникає з ним.
+        let first = Change::Page {
+            room: room(1),
+            lo: 0,
+            next: 98,
+            messages: vec![said(1, 1)],
+        };
+        let gone = Change::Deleted {
+            channel: Some(FORUM),
+            ids: vec![1],
+        };
+        apply(chats, &[first, gone]);
+        assert_eq!(whole(chats, 1), (vec![98], true, false));
+        assert!(chats.topic(room(1)).unwrap().is_some());
         // Без завантаженого списку тем про кожну нову не питаємо.
         apply(chats, &[Change::Forget(Some(FORUM))]);
         assert!(!chats.has_topics(FORUM).unwrap());
@@ -216,6 +234,37 @@ fn a_group_that_became_a_forum_starts_over() {
         // Сказане без теми — у «General».
         apply(chats, &[Change::New(message(FORUM, 102))]);
         assert_eq!(chats.message(FORUM, 102).unwrap().unwrap().topic, GENERAL);
+    });
+}
+
+/// Чернетка на старому місці йшла б серверу вічно: відповідь називає вже нове.
+#[test]
+fn an_unsent_draft_moves_when_the_group_changes_its_kind() {
+    with("draft-moves", |chats| {
+        fresh(chats, FORUM, 100, 100, 0);
+        chats
+            .set_draft(&draft(FORUM.into(), "лист", 5000))
+            .unwrap()
+            .unwrap();
+        let waits = |chats: &Chats<'_>| {
+            let drafts = chats.snapshot().unwrap().drafts;
+            drafts.iter().map(|d| d.room.topic).collect::<Vec<_>>()
+        };
+        apply(chats, &[who(FORUM, peer_flags::FORUM)]);
+        assert_eq!(
+            (waits(chats), typed(chats, room(1))),
+            (vec![1], "лист".into())
+        );
+        // Назад: чернетки решти тем лишитись нема де.
+        chats.set_draft(&draft(room(9), "інша", 6000)).unwrap();
+        apply(chats, &[who(FORUM, peer_flags::GROUP)]);
+        assert_eq!(
+            (waits(chats), typed(chats, room(0))),
+            (vec![0], "лист".into())
+        );
+        let (room, date) = (FORUM.into(), 5000);
+        apply(chats, &[Change::DraftTold { room, date }]);
+        assert!(waits(chats).is_empty());
     });
 }
 
@@ -341,6 +390,27 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
         assert_eq!(typed(chats, room(10)), "у тему");
         assert_eq!(chats.outbox(room(1)).unwrap().len(), 1);
         assert!(chats.outbox(room(10)).unwrap().is_empty());
+        // Файл без підпису йде повз поле вводу, а підпис набрано саме в ньому.
+        let file = |random, text: &str| Outgoing {
+            topic: 10,
+            text: text.into(),
+            load: Some(Load {
+                content: 1,
+                name: String::new(),
+                media: None,
+                size: 0,
+                sides: (1, 1),
+            }),
+            ..out(FORUM, random)
+        };
+        for (random, text, left) in [(7, "", "у тему"), (8, "підпис", "")] {
+            chats
+                .enqueue(vec![file(random, text)], 6000)
+                .unwrap()
+                .unwrap();
+            assert_eq!(typed(chats, room(10)), left);
+        }
+        chats.set_draft(&draft(room(10), "знову", 7000)).unwrap();
         apply(chats, &[Change::Sent { random: 1, id: 101 }]);
         let shown = chats.message(FORUM, 101).unwrap().unwrap();
         assert_eq!((shown.topic, shown.marks), (1, vec![1, 2]));
@@ -656,6 +726,13 @@ fn a_chat_that_was_only_looked_at_is_not_in_the_list() {
         // Перше слово: старіших за нього немає, і питати про них нічого.
         let all = chats.older(5.into(), None, 9, false).unwrap();
         assert!(all.done && !all.hole && all.messages.len() == 1);
+
+        // Написали першими — і він лишається, хоч далі відкрили іншого.
+        chats.meet(1, 6, None).unwrap().unwrap();
+        assert_eq!(listed(chats), [5]);
+        // Список чатів перечитали: про щойно відкритий сервер у ньому не каже.
+        chats.apply(1, &[Change::Listed(Some(vec![5]))]).unwrap();
+        assert!(chats.header(6).unwrap().is_some());
 
         // Канал, де нас немає: історію видно, а в списку й лічильниках його немає.
         let channel = -1_000_000_000_060;

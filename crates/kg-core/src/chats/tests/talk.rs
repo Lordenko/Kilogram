@@ -1,8 +1,8 @@
 //! Теми, папки, закріплене, пересилання й чернетки.
 
 use kg_ipc::{
-    Bare, ChatAct, DraftInfo, FolderAsk, FolderList, MarkKind, Numbers, PinAct, PinList, Places,
-    TalkAsk, TalkNews, TopicAct, TopicList, TypingAct, TypingInfo, folder_bits,
+    Bare, ChatAct, ChatPrefs, DraftInfo, FolderAsk, FolderList, MarkKind, Numbers, PinAct, PinList,
+    Places, TalkAsk, TalkNews, TopicAct, TopicList, TypingAct, TypingInfo, folder_bits,
 };
 use kg_store::chats::{Draft, Folder, GENERAL, Topic, folder_flags, topic_flags};
 
@@ -362,10 +362,30 @@ fn a_local_folder_never_reaches_the_server() {
     let answer = talk(&mut base, TalkAsk::Folders(FolderAsk::Delete(id)));
     assert!(answer.works.is_empty());
     assert!(folders(&answer).unwrap().folders.is_empty());
+
+    // Список папок мусить улізти в один кадр, а рахувати ці нікому, крім нас.
+    for _ in 0..100 {
+        talk(&mut base, save(0, true, "Своя", &chats));
+    }
+    let refused = |answer: &Answer| {
+        let why = answer.tell.iter().find_map(|told| match told {
+            ToUi::ChatRefused { why, .. } => Some(*why),
+            _ => None,
+        });
+        why == Some(ChatRefusal::TooMany)
+    };
+    assert!(refused(&talk(&mut base, save(0, true, "Зайва", &chats))));
+    let many: Vec<(i64, i32)> = (1..=1000).map(|chat| (chat, 0)).collect();
+    let many = Places::pack(&many);
+    assert!(!refused(&talk(&mut base, save(-1, true, "Повна", &many))));
+    let view = ChatView::Folder(-1);
+    let (chat, on) = (GROUP, true);
+    let pin = TalkAsk::Arrange(ChatAct::Pin { view, chat, on });
+    assert!(refused(&talk(&mut base, pin)));
 }
 
 #[test]
-fn a_shared_folder_changes_only_after_the_server() {
+fn a_shared_folder_changes_at_once_and_goes_to_the_server() {
     let mut base = base();
     base.filled(PERSON, 1..4, 1);
     let folder = |id, title: &str| Folder {
@@ -390,10 +410,23 @@ fn a_shared_folder_changes_only_after_the_server() {
         (asked.id, asked.title.as_str(), asked.tl.as_slice()),
         (2, "Дім", &[9][..])
     );
-    assert!(folders(&answer).is_none());
+    assert_eq!(folders(&answer).unwrap().folders[1].title, "Дім");
+    // Друга зміна йде від першої, хоч сервер на ту ще не відповів.
+    let (view, chat, on) = (ChatView::Folder(2), GROUP, true);
+    let add = TalkAsk::Arrange(ChatAct::Pin { view, chat, on });
+    let answer = talk(&mut base, add);
+    let TalkWork::Folder(asked) = work(&answer) else {
+        panic!();
+    };
+    assert_eq!((asked.title.as_str(), asked.chats.len()), ("Дім", 2));
     // Нова — під найменшим вільним номером.
     let answer = talk(&mut base, save(0, false, "Ще", &chats));
     assert!(matches!(work(&answer), TalkWork::Folder(new) if new.id == 3 && new.tl.is_empty()));
+    let answer = talk(&mut base, save(0, false, "І ще", &chats));
+    assert!(matches!(work(&answer), TalkWork::Folder(new) if new.id == 4));
+    let answer = talk(&mut base, TalkAsk::Folders(FolderAsk::Delete(4)));
+    assert!(work(&answer) == &TalkWork::FolderGone(4));
+    assert_eq!(folders(&answer).unwrap().folders.len(), 3);
     for (title, chats, why) in [
         ("", chats.as_slice(), ChatRefusal::Failed),
         ("Порожня", &[][..], ChatRefusal::Failed),
@@ -409,7 +442,7 @@ fn a_shared_folder_changes_only_after_the_server() {
         let ids = Numbers::new(&ids).unwrap();
         talk(base, TalkAsk::Folders(FolderAsk::Order(ids)))
     };
-    let answer = order(&mut base, &[0, -1, 2]);
+    let answer = order(&mut base, &[0, -1, 2, 3]);
     assert!(answer.works.is_empty());
     let places: Vec<_> = folders(&answer)
         .unwrap()
@@ -417,9 +450,26 @@ fn a_shared_folder_changes_only_after_the_server() {
         .iter()
         .map(|f| f.id)
         .collect();
-    assert_eq!(places, [0, -1, 2]);
-    let answer = order(&mut base, &[2, 0, -1]);
-    assert!(work(&answer) == &TalkWork::FolderOrder(vec![2, 0, -1]));
+    assert_eq!(places, [0, -1, 2, 3]);
+    let answer = order(&mut base, &[2, 0, -1, 3]);
+    assert!(work(&answer) == &TalkWork::FolderOrder(vec![2, 0, -1, 3]));
+}
+
+#[test]
+fn a_question_does_not_replace_a_choice() {
+    use crate::chats::search::Seek;
+    let prefs = ChatPrefs {
+        confirm: true,
+        for_all: true,
+    };
+    let choice = || Talking::Prefs(Some(prefs));
+    let question = || Talking::Prefs(None);
+    assert!(choice().replaces(&question()) && choice().replaces(&choice()));
+    assert!(question().replaces(&question()) && !question().replaces(&choice()));
+    let more = || Talking::Search(Seek::More(1));
+    let stop = || Talking::Search(Seek::Stop);
+    assert!(more().replaces(&more()) && !more().replaces(&stop()));
+    assert!(stop().replaces(&more()));
 }
 
 #[test]

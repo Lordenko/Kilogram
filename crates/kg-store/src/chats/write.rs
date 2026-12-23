@@ -492,11 +492,14 @@ impl Writer<'_> {
             .prepare("SELECT chat FROM tg_dialog WHERE space = ?1")?
             .query_map([self.space], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
-        // Про секретні чати сервер у списку не каже: вони живуть лише тут.
-        known
-            .into_iter()
-            .filter(|chat| !all.contains(chat) && secret_id(*chat).is_none())
-            .try_for_each(|chat| self.drop_dialog(chat))
+        for chat in known.into_iter().filter(|chat| !all.contains(chat)) {
+            // Про секретні чати сервер у списку не каже: вони живуть лише тут. Чату, відкритого з
+            // пошуку, у ньому теж нема, а людина його саме читає.
+            if secret_id(chat).is_none() && !self.is("guest", chat)? {
+                self.drop_dialog(chat)?;
+            }
+        }
+        Ok(())
     }
 
     fn peer(&mut self, peer: &Peer) -> Result<(), StoreError> {
@@ -973,9 +976,8 @@ impl Writer<'_> {
                 forward.map_or(0, |f| f.bare),
             ])?;
         out.num = self.tx.last_insert_rowid();
-        // Чернетку сервер стирає сам, коли приймає повідомлення (`clear_draft`), а пересилання її
-        // не чіпає.
-        if load.is_none() && forward.is_none() {
+        // Чернетку сервер стирає сам, коли приймає повідомлення чи підпис (`clear_draft`).
+        if out.is_typed() {
             self.drop_draft(room)?;
         }
         self.show_queued(out.chat, out.num);
@@ -1031,11 +1033,23 @@ impl Writer<'_> {
         let starts = topic.is_some_and(|room| room.topic == m.id);
         self.insert(m, joined, threaded || starts)?;
         self.follow(chat, &dialog, m)?;
+        self.welcome(m.chat)?;
         match (known, topic) {
             (Some((room, known)), _) => self.follow(room, &known, m)?,
             (None, Some(room)) => self.topic_stale(room)?,
             (None, None) => {}
         }
+        Ok(())
+    }
+
+    /// Чат, знайдений пошуком, ожив: тепер він такий самий, як решта, і наступний знайдений його не
+    /// заступить. Канал, де нас немає, лишається лише переглянутим.
+    fn welcome(&self, chat: i64) -> Result<(), StoreError> {
+        let sql = "UPDATE tg_dialog SET guest = 0 WHERE space = ?1 AND chat = ?2 AND guest = 1
+                       AND NOT EXISTS (SELECT 1 FROM tg_peer p
+                           WHERE p.space = ?1 AND p.id = ?2 AND p.flags & ?3 <> 0)";
+        let place = params![self.space, chat, super::peer_flags::HIDDEN];
+        self.tx.prepare(sql)?.execute(place)?;
         Ok(())
     }
 
@@ -1152,8 +1166,9 @@ impl Writer<'_> {
             self.touched.pins.insert(chat);
         }
         self.settling.insert(whole);
-        if topic == id {
-            // Разом із першим повідомленням зникає й сама тема.
+        if topic == id && topic != super::GENERAL {
+            // Разом із першим повідомленням зникає й сама тема, а «General» починається не з нього.
+            self.lose(whole, joined, id, out)?;
             return self.topic_gone(room);
         }
         self.settle_topic(chat, topic);

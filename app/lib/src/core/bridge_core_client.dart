@@ -572,6 +572,7 @@ ChatRefusal refusalFrom(rust.ChatRefusedWhy why) => switch (why) {
   rust.ChatRefusedWhy.tooLong => ChatRefusal.tooLong,
   rust.ChatRefusedWhy.gone => ChatRefusal.gone,
   rust.ChatRefusedWhy.tooMany => ChatRefusal.tooMany,
+  rust.ChatRefusedWhy.requested => ChatRefusal.requested,
   rust.ChatRefusedWhy.failed => ChatRefusal.other,
 };
 

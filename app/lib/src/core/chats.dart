@@ -420,7 +420,17 @@ final class History {
   final List<Message> messages;
 }
 
-enum ChatRefusal { offline, forbidden, tooLong, gone, tooMany, other }
+enum ChatRefusal {
+  offline,
+  forbidden,
+  tooLong,
+  gone,
+  tooMany,
+
+  /// Приєднатись дозволяє адміністратор: заявку надіслано.
+  requested,
+  other,
+}
 
 /// Чому з файлом не вийшло.
 enum FileTrouble {

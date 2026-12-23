@@ -953,21 +953,7 @@ impl Daemon {
     /// [`ASKS_MAX`] не беремо: зламаний UI засипав би пам'ять.
     fn ask(&mut self, ask: Ask) -> Result<(), Fatal> {
         let asks = &mut self.desk.asks;
-        match &ask {
-            Ask::Open { .. } | Ask::Close => {
-                asks.retain(|old| !matches!(old, Ask::Open { .. } | Ask::Close | Ask::Page { .. }))
-            }
-            Ask::Page { newer, .. } => {
-                asks.retain(|old| !matches!(old, Ask::Page { newer: n, .. } if n == newer));
-            }
-            Ask::Read { chat, .. } => {
-                asks.retain(|old| !matches!(old, Ask::Read { chat: c, .. } if c == chat));
-            }
-            Ask::Talk(new) => {
-                asks.retain(|old| !matches!(old, Ask::Talk(old) if new.replaces(old)));
-            }
-            _ => {}
-        }
+        outdate(asks, &ask);
         if asks.len() < ASKS_MAX {
             asks.push_back(ask);
             return Ok(());
@@ -1740,6 +1726,32 @@ fn timespec(d: Duration) -> Timespec {
     }
 }
 
+/// Прибирає з черги те, що з новим проханням уже ні до чого.
+fn outdate(asks: &mut VecDeque<Ask>, new: &Ask) {
+    match new {
+        Ask::Open { .. } | Ask::Close => {
+            asks.retain(|old| !matches!(old, Ask::Open { .. } | Ask::Close | Ask::Page { .. }));
+        }
+        Ask::Page { newer, .. } => {
+            asks.retain(|old| !matches!(old, Ask::Page { newer: n, .. } if n == newer));
+        }
+        Ask::Read { chat, .. } => {
+            // Прочитане до `Open` — про попередню розмову: у групі з темами чат той самий.
+            let turned = |old: &Ask| matches!(old, Ask::Open { .. } | Ask::Close);
+            let from = asks.iter().rposition(turned).unwrap_or(0);
+            let mut place = 0..;
+            asks.retain(|old| {
+                let before = place.next().is_some_and(|place| place < from);
+                before || !matches!(old, Ask::Read { chat: c, .. } if c == chat)
+            });
+        }
+        Ask::Talk(new) => {
+            asks.retain(|old| !matches!(old, Ask::Talk(old) if new.replaces(old)));
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1752,5 +1764,27 @@ mod tests {
         }
         assert!(End::Restart(None).unattended() == End::Exit);
         assert!(End::Exit.unattended() == End::Exit);
+    }
+
+    #[test]
+    fn what_was_read_in_a_topic_outlives_the_next_topic() {
+        let open = |topic| {
+            let room = Room { chat: 5, topic };
+            Ask::Open { room, at: 0 }
+        };
+        let read = |id| Ask::Read { chat: 5, id };
+        let mut asks = VecDeque::new();
+        for ask in [read(10), read(11), open(2), read(20), read(21)] {
+            outdate(&mut asks, &ask);
+            asks.push_back(ask);
+        }
+        let reads: Vec<_> = asks
+            .iter()
+            .filter_map(|ask| match ask {
+                Ask::Read { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reads, [11, 21]);
     }
 }

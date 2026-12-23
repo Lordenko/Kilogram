@@ -652,6 +652,35 @@ fn a_folder_is_read_whole() {
     assert_eq!(folder(&enums::DialogFilter::Default, ME).id, 0);
 }
 
+/// Від'ємні номери — папки цього пристрою: чужим словом їх не змінити й не стерти.
+#[test]
+fn the_server_cannot_touch_a_folder_of_this_device() {
+    let folder = |id| {
+        let title = types::TextWithEntities {
+            text: "Робота".into(),
+            entities: Vec::new(),
+        };
+        let filter = types::DialogFilterChatlist {
+            has_my_invites: false,
+            title_noanimate: false,
+            id,
+            title: title.into(),
+            emoticon: None,
+            color: None,
+            pinned_peers: Vec::new(),
+            include_peers: Vec::new(),
+        };
+        Some(enums::DialogFilter::Chatlist(filter))
+    };
+    let told = |id, filter| super::update(&types::UpdateDialogFilter { id, filter }.into(), ME);
+    assert!(matches!(told(3, folder(3)), Some(Change::Folder(f)) if f.id == 3));
+    assert!(told(3, folder(-1)).is_none() && told(-1, folder(-1)).is_none());
+    assert!(told(3, None) == Some(Change::FolderGone(3)) && told(-1, None).is_none());
+    let order = vec![2, -1, 0];
+    let order = super::update(&types::UpdateDialogFilterOrder { order }.into(), ME);
+    assert!(order == Some(Change::FolderOrder(vec![2, 0])));
+}
+
 #[test]
 fn a_draft_knows_its_place() {
     let update = |draft: enums::DraftMessage, top_msg_id| {

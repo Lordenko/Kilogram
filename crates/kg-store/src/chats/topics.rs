@@ -542,8 +542,14 @@ impl Writer<'_> {
     pub(super) fn renew_forum(&mut self, chat: i64, was: bool) -> Result<(), StoreError> {
         if self.is_forum(chat)? != was && self.known(chat)?.is_some() {
             self.forget(Some(chat))?;
-            let sql = "DELETE FROM tg_draft WHERE space = ?1 AND chat = ?2 AND told = 1";
-            self.tx.prepare(sql)?.execute([self.space, chat])?;
+            // Ненадіслане переходить у «General» і назад. Лишене на старому місці, воно йшло б
+            // серверу знову й знову: відповідь називає вже нове.
+            let gone = "DELETE FROM tg_draft WHERE space = ?1 AND chat = ?2
+                            AND (told = 1 OR topic NOT IN (0, 1))";
+            self.tx.prepare(gone)?.execute([self.space, chat])?;
+            let moved = "UPDATE OR REPLACE tg_draft SET topic = ?3 WHERE space = ?1 AND chat = ?2";
+            let place = params![self.space, chat, if was { 0 } else { GENERAL }];
+            self.tx.prepare(moved)?.execute(place)?;
             self.touched.unsure.insert(chat);
         }
         Ok(())

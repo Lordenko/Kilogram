@@ -255,9 +255,26 @@ impl Sync {
         true
     }
 
+    /// Чи чекає ще зміна цієї папки; `None` — будь-якої.
+    fn folder_waits(&self, id: Option<i32>) -> bool {
+        self.works.iter().any(|queued| match &queued.work {
+            Work::Talk(TalkWork::Folder(Folder { id: own, .. }) | TalkWork::FolderGone(own)) => {
+                id.is_none_or(|id| id == *own)
+            }
+            _ => false,
+        })
+    }
+
+    /// Не вийшло, а в базі вже так, як хотіла людина: що є насправді, скаже сервер.
+    pub(super) fn talk_refused(&mut self, work: &TalkWork) {
+        if matches!(work, TalkWork::Folder(_) | TalkWork::FolderGone(_)) {
+            self.talk.folders = true;
+        }
+    }
+
     /// Сказане в розмові робить її чернетку зайвою: стирає її й сервер.
     pub(super) fn sent_draft(&mut self, out: &Outgoing) {
-        if out.load.is_none() && out.forward.is_none() {
+        if out.is_typed() {
             let (chat, topic) = (out.chat, out.topic);
             let same = |room: Room| room == Room { chat, topic };
             self.works
@@ -352,7 +369,8 @@ impl Sync {
     }
 
     fn next_folders(&self) -> Option<(TalkAsk, Vec<u8>)> {
-        if self.talk.folders {
+        // Поки зміна в дорозі, сервер назвав би те, що було до неї.
+        if self.talk.folders && !self.folder_waits(None) {
             let request = functions::messages::GetDialogFilters {};
             return Some((TalkAsk::Folders, request.to_bytes()));
         }
@@ -385,10 +403,12 @@ impl Sync {
                 Err(e) => self.trouble(Kind::Topics, e.as_ref()),
             },
             TalkAsk::Folders => match read::<enums::messages::DialogFilters>(answer) {
+                Ok(_) if self.folder_waits(None) => {}
                 Ok(enums::messages::DialogFilters::Filters(d)) => {
                     self.talk.folders = false;
                     let known = d.filters.iter().take(FOLDERS_MAX);
-                    let mut all: Vec<Folder> = known.map(|f| parse::folder(f, self.me)).collect();
+                    let known = known.filter_map(|f| parse::server_folder(f, self.me));
+                    let mut all: Vec<Folder> = known.collect();
                     if all.iter().all(|folder| folder.id != 0) {
                         all.insert(0, parse::folder(&enums::DialogFilter::Default, self.me));
                     }
@@ -882,6 +902,9 @@ impl Sync {
                 on: *on,
             }),
             TalkWork::UnpinAll(room) => return self.erased(room.chat, body),
+            // Уже змінена знову: далі відповість та зміна.
+            TalkWork::Folder(Folder { id, .. }) | TalkWork::FolderGone(id)
+                if self.folder_waits(Some(*id)) => {}
             TalkWork::Folder(folder) => {
                 let filter = self.filter(folder);
                 let folder = parse::folder(&filter, self.me);

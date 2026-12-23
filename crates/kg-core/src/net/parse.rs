@@ -365,6 +365,11 @@ pub(super) fn folder(filter: &enums::DialogFilter, me: i64) -> Folder {
     }
 }
 
+/// Папка зі слів сервера; `None` — номер папки цього пристрою.
+pub(super) fn server_folder(filter: &enums::DialogFilter, me: i64) -> Option<Folder> {
+    Some(folder(filter, me)).filter(|folder| folder.id >= 0)
+}
+
 /// Рядок списку, `pts` каналу й чернетка; `None` — тека чи спільнота.
 pub(super) fn dialog(dialog: &enums::Dialog) -> Option<(Dialog, Option<i32>, Draft)> {
     let enums::Dialog::Dialog(d) = dialog else {
@@ -771,11 +776,15 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
                 enums::NotifyPeer::NotifyCommunity(_) => return None,
             }
         }
+        // Від'ємні номери — папки цього пристрою: сервер про них не знає і чіпати їх не може.
         U::DialogFilter(u) => match &u.filter {
-            Some(filter) => Change::Folder(folder(filter, me)),
+            Some(filter) => Change::Folder(server_folder(filter, me)?),
+            None if u.id < 0 => return None,
             None => Change::FolderGone(u.id),
         },
-        U::DialogFilterOrder(u) => Change::FolderOrder(u.order.clone()),
+        U::DialogFilterOrder(u) => {
+            Change::FolderOrder(u.order.iter().copied().filter(|id| *id >= 0).collect())
+        }
         U::MessageId(u) => Change::Sent {
             random: u.random_id,
             id: u.id,

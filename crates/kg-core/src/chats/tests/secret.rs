@@ -920,6 +920,7 @@ fn a_chat_that_was_not_written_is_told_about() {
 /// Чернетка секретного чату не лягає ні в базу, ні на сервер (інваріант 16).
 #[test]
 fn a_draft_of_a_secret_chat_lives_in_memory() {
+    let long = "я".repeat(4097);
     let (mut world, chat) = World::open();
     let text = "не для сервера";
     let draft = |text| {
@@ -958,6 +959,23 @@ fn a_draft_of_a_secret_chat_lives_in_memory() {
     world.sides[A].tell.clear();
     world.ask(A, open(chat, 0));
     assert!(drafts(&world.sides[A]).is_empty());
+
+    // Зайвого в пам'яті не тримаємо: ні задовгого, ні для чату, якого немає чи вже не стало.
+    world.ask(A, draft(&long));
+    assert_eq!(world.sides[A].refusals(), [ChatRefusal::TooLong]);
+    world.ask(A, draft("ще не надіслане"));
+    let (forget, for_all) = (true, false);
+    let close = Ask::CloseSecret {
+        chat,
+        forget,
+        for_all,
+    };
+    world.ask(A, close);
+    assert!(world.sides[A].base.book.secret_draft(chat).is_empty());
+    world.sides[A].tell.clear();
+    world.ask(A, draft("запізніле"));
+    assert_eq!(world.sides[A].refusals(), [ChatRefusal::Gone]);
+    assert!(world.sides[A].base.book.secret_draft(chat).is_empty());
 }
 
 /// Ні закріпити, ні в архів, ні переслати: сервер секретного чату не знає й знати не мусить.

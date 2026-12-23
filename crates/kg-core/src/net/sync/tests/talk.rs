@@ -400,8 +400,6 @@ fn a_folder_keeps_what_we_do_not_show() {
         filter: Some(new.into()),
     };
     assert_eq!(body, request.to_bytes());
-    // Доки сервер не погодився, папка стара.
-    assert!(changes(&mut sync).is_empty());
     sync.answered(ask, Ok(true.to_bytes()));
     let kept = changes(&mut sync);
     let [Change::Folder(kept)] = kept.as_slice() else {
@@ -630,6 +628,58 @@ fn joining_a_channel_brings_its_dialog() {
     sync.answered(ask, Ok(bot));
     let why = ChatRefusal::Forbidden;
     assert!(matches!(sync.told()[..], [Told::Refused { why: w, .. }] if w == why));
+    // Приймає адміністратор: це не збій, заявка вже в нього.
+    sync.add(join(true));
+    let (ask, _) = is_work(sync.next());
+    sync.answered(ask, Err(refused(400, "INVITE_REQUEST_SENT", None)));
+    let why = ChatRefusal::Requested;
+    assert!(matches!(sync.told()[..], [Told::Refused { why: w, .. }] if w == why));
+}
+
+/// Папку міняємо в себе одразу, тож відповідь на стару зміну чи старий перелік її б повернули.
+#[test]
+fn a_change_of_a_folder_waits_for_its_own_answer() {
+    let mut sync = settled(known());
+    let folder = |title: &str| Folder {
+        id: 4,
+        title: title.into(),
+        emoticon: String::new(),
+        flags: folder_flags::BOTS,
+        tl: Vec::new(),
+        chats: Vec::new(),
+    };
+    let change = |title| Work::Talk(TalkWork::Folder(folder(title)));
+    let title = |sync: &mut Sync| match changes(sync).as_slice() {
+        [] => String::new(),
+        [Change::Folder(folder)] => folder.title.clone(),
+        _ => panic!(),
+    };
+    sync.add(change("перша"));
+    let (first, _) = is_work(sync.next());
+    sync.add(change("друга"));
+    sync.answered(first, Ok(true.to_bytes()));
+    assert_eq!(title(&mut sync), "");
+    // Перелік питаємо лише після зміни: до неї в ньому старе.
+    sync.learn(vec![(enums::Update::DialogFilters, state_of(1))], &[], &[]);
+    let (second, _) = is_work(sync.next());
+    assert!(
+        sync.next()
+            .is_none_or(|(ask, _)| ask != talk(TalkAsk::Folders))
+    );
+    sync.answered(second, Ok(true.to_bytes()));
+    assert_eq!(title(&mut sync), "друга");
+    assert_eq!(sync.next().unwrap().0, talk(TalkAsk::Folders));
+    sync.talk = Talk::new();
+    // Відмова: у нас уже нове, а в сервера — ні.
+    sync.add(change("третя"));
+    let (third, _) = is_work(sync.next());
+    sync.answered(third, Err(refused(400, "FILTER_ID_INVALID", None)));
+    assert_eq!(sync.next().unwrap().0, talk(TalkAsk::Folders));
+    // Зв'язок зник, поки зміна чекала.
+    sync.talk = Talk::new();
+    sync.add(Work::Talk(TalkWork::FolderGone(4)));
+    sync.offline();
+    assert_eq!(sync.next().unwrap().0, talk(TalkAsk::Folders));
 }
 
 #[test]

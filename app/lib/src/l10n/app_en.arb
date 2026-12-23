@@ -718,5 +718,7 @@
   "lockCallIncoming": "Incoming call. Unlock Kilogram to answer.",
   "@lockCallIncoming": {"description": "On the lock screen: it does not say who is calling."},
   "lockCallGoing": "A call is going on, and your microphone may be on. The camera is off.",
-  "@lockCallGoing": {"description": "On the lock screen: it does not say with whom."}
+  "@lockCallGoing": {"description": "On the lock screen: it does not say with whom."},
+  "talkJoinRequested": "Request sent. Wait for an administrator to approve it.",
+  "@talkJoinRequested": {"description": "A channel or a group approves new members by hand: the request to join is sent."}
 }

@@ -7,8 +7,9 @@
 use kg_crypto::{Entropy, OsEntropy};
 use kg_ipc::{
     Bare, ChatAct, ChatPrefs, ChatRefusal, ChatView, Content, DraftInfo, FORWARD_MAX, FolderAsk,
-    FolderBody, FolderChat, FolderInfo, FolderList, Notice, PinAct, PinList, TOPIC_ROWS_MAX,
-    TalkAsk, TalkNews, ToUi, TopicAct, TopicInfo, TopicList, TopicRow, TypingInfo, unpack,
+    FolderBody, FolderChat, FolderInfo, FolderList, Notice, PLACES_MAX, PinAct, PinList,
+    TOPIC_ROWS_MAX, TalkAsk, TalkNews, ToUi, TopicAct, TopicInfo, TopicList, TopicRow, TypingInfo,
+    unpack,
 };
 use kg_store::StoreError;
 use kg_store::chats::{
@@ -31,6 +32,8 @@ const FOLDER_TITLE: usize = 12;
 const TOPIC_TITLE: usize = 128;
 /// Папки сервера починаються звідси: 0 — «Усі чати», 1 він лишив собі.
 const FIRST_FOLDER: i32 = 2;
+/// Папок лише на цьому пристрої.
+const OWN_FOLDERS_MAX: usize = 100;
 /// Прапорці папки, які вибирає людина.
 const FOLDER_FLAGS: u32 =
     folder_flags::NO_MUTED | folder_flags::NO_READ | folder_flags::NO_ARCHIVED | FOLDER_KINDS;
@@ -120,10 +123,11 @@ impl Talking {
     /// Чи `old`, що ще чекає, уже ні до чого.
     pub(crate) fn replaces(&self, old: &Self) -> bool {
         match (self, old) {
-            (Self::Topics { .. }, Self::Topics { .. })
-            | (Self::Folders, Self::Folders)
-            | (Self::Search(_), Self::Search(_))
-            | (Self::Prefs(_), Self::Prefs(_)) => true,
+            (Self::Topics { .. }, Self::Topics { .. }) | (Self::Folders, Self::Folders) => true,
+            // Дочитати знайдене чи просто спитати — не привід забути новий пошук чи новий вибір.
+            (Self::Search(Seek::More(_)), Self::Search(old)) => matches!(old, Seek::More(_)),
+            (Self::Search(_), Self::Search(_)) => true,
+            (Self::Prefs(new), Self::Prefs(old)) => new.is_some() || old.is_none(),
             (Self::Draft(new), Self::Draft(old)) => new.room == old.room,
             _ => false,
         }
@@ -395,13 +399,13 @@ impl Book {
             Talking::SaveFolder { folder, local } => self.save_folder(db, folder, local, stamp.now),
             Talking::DropFolder(id) => match id {
                 0 => Ok(Answer::refuse(0, ChatRefusal::Forbidden)),
-                1.. => {
-                    answer.works.push(Work::Talk(TalkWork::FolderGone(id)));
-                    Ok(answer)
-                }
-                _ => {
+                id => {
                     let touched = db.apply(LAYER, &[Change::FolderGone(id)])?;
-                    self.show(db, touched, stamp.now)
+                    let mut answer = self.show(db, touched, stamp.now)?;
+                    if id > 0 {
+                        answer.works.push(Work::Talk(TalkWork::FolderGone(id)));
+                    }
+                    Ok(answer)
                 }
             },
             Talking::OrderFolders(order) => self.order_folders(db, order, stamp.now),
@@ -465,6 +469,7 @@ impl Book {
                 bare,
                 ids,
             } => self.forward(db, (from, &ids), to, bare, stamp.now),
+            Talking::Draft(draft) if is_secret(draft.room.chat) => self.whisper_draft(db, draft),
             Talking::Draft(draft) => self.draft(db, draft, stamp.now),
             Talking::Search(seek) => self.seek(db, seek),
             Talking::Join { chat, on } => {
@@ -487,27 +492,26 @@ impl Book {
         }
     }
 
-    /// Прохання про секретний чат; `Err` — воно не про нього.
-    pub(super) fn whisper_draft(&mut self, talking: Talking) -> Result<Answer, Talking> {
-        match talking {
-            Talking::Draft(draft) if is_secret(draft.room.chat) => {
-                let chat = draft.room.chat;
-                if draft.text.is_empty() {
-                    self.watching.secret.remove(&chat);
-                } else {
-                    self.watching.secret.insert(chat, draft);
-                }
-                let list = true;
-                Ok(Answer {
-                    list,
-                    ..Answer::default()
-                })
-            }
-            talking => Err(talking),
+    /// Чернетка секретного чату: лише в пам'яті, тож і межі їй ставимо самі (`AUDIT.md` S120).
+    fn whisper_draft(&mut self, db: &Chats<'_>, draft: Draft) -> Result<Answer, StoreError> {
+        let chat = draft.room.chat;
+        if draft.text.is_empty() {
+            self.watching.secret.remove(&chat);
+        } else if db.header(chat)?.is_none() {
+            return Ok(Answer::refuse(chat, ChatRefusal::Gone));
+        } else if draft.text.encode_utf16().count() > TEXT_MAX {
+            return Ok(Answer::refuse(chat, ChatRefusal::TooLong));
+        } else {
+            self.watching.secret.insert(chat, draft);
         }
+        let list = true;
+        Ok(Answer {
+            list,
+            ..Answer::default()
+        })
     }
 
-    /// Сказане в секретному чаті робить чернетку зайвою.
+    /// Сказане чи стертий чат роблять чернетку секретного чату зайвою.
     pub(super) fn whispered(&mut self, chat: i64) {
         self.watching.secret.remove(&chat);
     }
@@ -727,6 +731,18 @@ impl Book {
             if folder.id < 0 && db.folder(folder.id)?.is_none() {
                 return refuse(ChatRefusal::Gone);
             }
+            // Серверних рахує сервер, а цих — ніхто: список папок мусить улізти в один кадр.
+            let own = |id: i32| id < 0;
+            if folder.id == 0
+                && db
+                    .folders(now)?
+                    .iter()
+                    .filter(|row| own(row.folder.id))
+                    .count()
+                    >= OWN_FOLDERS_MAX
+            {
+                return refuse(ChatRefusal::TooMany);
+            }
             let (touched, _) = db.save_folder(&folder)?;
             return self.show(db, touched, now);
         }
@@ -748,7 +764,19 @@ impl Book {
             folder.flags |= old.flags & folder_flags::SHARED;
             folder.tl = old.tl;
         }
-        let mut answer = Answer::default();
+        self.shared_folder(db, folder, now)
+    }
+
+    /// Серверна папка міняється тут одразу, а серверу йде цілою: наступна зміна мусить іти від цієї,
+    /// хоч би відповіді ще й не було. Відмовить — мережа перечитає папки (`AUDIT.md` C124).
+    fn shared_folder(
+        &mut self,
+        db: &mut Chats<'_>,
+        folder: Folder,
+        now: i32,
+    ) -> Result<Answer, StoreError> {
+        let touched = db.apply(LAYER, &[Change::Folder(folder.clone())])?;
+        let mut answer = self.show(db, touched, now)?;
         answer.works.push(Work::Talk(TalkWork::Folder(folder)));
         Ok(answer)
     }
@@ -764,6 +792,9 @@ impl Book {
             return Ok(Answer::refuse(0, ChatRefusal::Gone));
         };
         change(&mut folder);
+        if folder.chats.len() > PLACES_MAX {
+            return Ok(Answer::refuse(0, ChatRefusal::TooMany));
+        }
         if id < 0 {
             let (touched, _) = db.save_folder(&folder)?;
             return self.show(db, touched, now);
@@ -771,9 +802,7 @@ impl Book {
         if folder.chats.iter().any(|(chat, _)| is_secret(*chat)) {
             return Ok(Answer::refuse(0, ChatRefusal::Forbidden));
         }
-        let mut answer = Answer::default();
-        answer.works.push(Work::Talk(TalkWork::Folder(folder)));
-        Ok(answer)
+        self.shared_folder(db, folder, now)
     }
 
     /// Свої папки сервер не бачить: якщо його порядку не чіпали, то й питати його нема про що.

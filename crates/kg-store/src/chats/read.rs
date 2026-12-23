@@ -555,12 +555,16 @@ impl Chats<'_> {
         })
     }
 
-    /// Чат щойно відкрили з пошуку, і чи є в ньому щось, сервер іще не казав.
-    fn is_unasked(&self, chat: i64) -> Result<bool, StoreError> {
+    /// Чи є в розмові щось, сервер іще не казав: чат щойно відкрили з пошуку, або теми ми не
+    /// знаємо.
+    fn is_unasked(&self, room: Room) -> Result<bool, StoreError> {
+        if room.topic != 0 {
+            return Ok(self.topic(room)?.is_none());
+        }
         let sql = "SELECT guest = 1 AND blank = 0 FROM tg_dialog WHERE space = ?1 AND chat = ?2";
         let mut s = self.conn.prepare(sql)?;
-        let row = s.query_row([self.space, chat], |r| r.get(0)).optional()?;
-        Ok(row.unwrap_or(false))
+        let row = s.query_row([self.space, room.chat], |r| r.get(0));
+        Ok(row.optional()?.unwrap_or(false))
     }
 
     /// Старіші за `from`; `None` — від останнього на сервері. `fetched` — щойно прийшла сторінка,
@@ -576,9 +580,10 @@ impl Chats<'_> {
         fetched: bool,
     ) -> Result<Stretch, StoreError> {
         let known = self.end(room)?;
+        let empty = known == 0 && !self.is_unasked(room)?;
         let whole = match from {
-            Some(from) => self.is_joined(room, from)?.unwrap_or(known == 0),
-            None if known == 0 => !self.is_unasked(room.chat)?,
+            Some(from) => self.is_joined(room, from)?.unwrap_or(empty),
+            None if known == 0 => empty,
             None => self.is_joined(room, known)?.is_some(),
         };
         if !whole && !fetched {

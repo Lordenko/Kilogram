@@ -17,6 +17,8 @@ use crate::net::parse;
 const PAGE: i32 = 50;
 /// Чатів за іменем.
 const NAMES: i32 = 20;
+/// Більшого за це сервер на такий запит не дає, а кадр для UI не гумовий.
+const FOUND_MAX: usize = 100;
 
 /// Що шукати.
 #[derive(Clone, PartialEq, Eq)]
@@ -270,6 +272,7 @@ impl Sync {
         let named = messages.len();
         let messages: Vec<_> = messages
             .iter()
+            .take(FOUND_MAX)
             .filter_map(|m| parse::message(m, me))
             .collect();
         let Some(now) = self.seeking(number) else {
@@ -330,7 +333,12 @@ impl Sync {
         let names: std::collections::HashMap<i64, String> = names.chain(channels).collect();
         let peers = self.met(&found.users, &found.chats);
         let mut chats = Vec::new();
-        for peer in found.my_results.iter().chain(&found.results) {
+        for peer in found
+            .my_results
+            .iter()
+            .chain(&found.results)
+            .take(FOUND_MAX)
+        {
             let Some(chat) = parse::number(peer) else {
                 continue;
             };

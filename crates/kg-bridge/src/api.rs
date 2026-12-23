@@ -726,6 +726,8 @@ pub enum ChatRefusedWhy {
     Gone,
     /// Забагато дій.
     TooMany,
+    /// Заявку на вступ надіслано.
+    Requested,
     /// Інше.
     Failed,
 }

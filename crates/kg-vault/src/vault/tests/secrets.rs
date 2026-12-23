@@ -1,6 +1,6 @@
 //! Ключі секретних чатів: чип, його мовчання й збій живлення посеред заміни.
 
-use kg_store::chats::{SecretChat, SecretMessage, secret_number};
+use kg_store::chats::{SecretChat, SecretMessage, Shelf, secret_number};
 
 use super::*;
 use crate::testhost::Chip;
@@ -54,7 +54,10 @@ fn fill(open: &mut Unlocked<Disk>) {
 }
 
 fn texts(open: &mut Unlocked<Disk>) -> Vec<String> {
-    let history = open.chats(SPACE).older(chat(), None, 50, false).unwrap();
+    let history = open
+        .chats(SPACE)
+        .older(chat().into(), None, 50, false)
+        .unwrap();
     history.messages.into_iter().map(|m| m.text).collect()
 }
 
@@ -128,7 +131,8 @@ fn a_silent_chip_hides_secret_chats_and_loses_nothing() {
     host.world().chip.exists = false;
     let mut open = unlock(&mut v, MAIN).unwrap();
     assert_eq!(open.secret_keys(), SecretKeys::Silent);
-    assert!(!open.secrets_lost() && open.chats(SPACE).list(0, 5).is_ok());
+    let list = open.chats(SPACE).list(Shelf::All, 0, 5, 0);
+    assert!(!open.secrets_lost() && list.is_ok());
     assert_eq!(v.burn_secrets(&mut open), Ok(false));
     open.lock().unwrap();
     host.world().chip.exists = true;

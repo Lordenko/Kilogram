@@ -3,7 +3,7 @@
 use kg_crypto::OsEntropy;
 
 use super::*;
-use crate::chats::{Peer, Shelf, Stretch, SyncState};
+use crate::chats::{Folder, Peer, Shelf, Stretch, SyncState};
 use crate::db::Database;
 use crate::db::tests::{Dir, arena_of, canary, contains, key};
 use crate::ring::{RingKey, RingOpened};
@@ -461,6 +461,15 @@ fn without_the_chip_the_ring_waits_and_a_new_one_starts_clean() {
     let base = Base::new("chip");
     let (mut db, arena, _dir) = base.crash();
     let soft = RingKey { chip: None, ..OLD };
+    let folder = Folder {
+        id: 0,
+        title: "Own".to_owned(),
+        emoticon: String::new(),
+        flags: 0,
+        tl: Vec::new(),
+        chats: vec![(number(), 0), (USER, 0)],
+    };
+    let (_, own) = db.chats(SPACE, None).save_folder(&folder).unwrap();
     assert!(db.ring_state().unwrap().unwrap().hard);
     assert!(matches!(db.open_ring(soft, &arena), Ok(RingOpened::NoChip)));
     let ring = db.create_ring(soft, &mut OsEntropy, &arena).unwrap();
@@ -468,6 +477,8 @@ fn without_the_chip_the_ring_waits_and_a_new_one_starts_clean() {
     let chats = db.chats(SPACE, Some(&ring));
     assert!(chats.secrets().unwrap().is_empty());
     assert_eq!(chats.list(Shelf::All, 0, 9, 0).unwrap().0, 0);
+    // Номер секретного чату сам каже, що такий був.
+    assert_eq!(chats.folder(own).unwrap().unwrap().0.chats, [(USER, 0)]);
     // М'яке кільце чип не заважає відкрити.
     assert!(matches!(db.open_ring(NEW, &arena), Ok(RingOpened::Open(_))));
 }

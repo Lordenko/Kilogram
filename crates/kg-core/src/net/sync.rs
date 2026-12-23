@@ -805,7 +805,8 @@ impl Sync {
             }) => functions::messages::SendMedia {
                 silent: false,
                 background: false,
-                clear_draft: false,
+                // Підпис набирають у тому ж полі, що й текст.
+                clear_draft: !text.is_empty(),
                 noforwards: false,
                 update_stickersets_order: false,
                 invert_media: false,
@@ -1490,10 +1491,13 @@ impl Sync {
             Work::Send(out) => (out.chat, 0),
             Work::Edit { chat, id, .. } => (*chat, (*id).into()),
             Work::Delete { chat, .. } => (*chat, 0),
-            Work::Talk(work) => match work.blames() {
-                Some(chat) => (chat, 0),
-                None => return,
-            },
+            Work::Talk(work) => {
+                self.talk_refused(work);
+                match work.blames() {
+                    Some(chat) => (chat, 0),
+                    None => return,
+                }
+            }
             // Цього людина не просила прямо, тож і не чекає.
             _ => return,
         };
@@ -1709,6 +1713,8 @@ pub(super) fn refusal(error: &RpcError) -> ChatRefusal {
     let name = error.name.as_str();
     if name == "MESSAGE_TOO_LONG" {
         ChatRefusal::TooLong
+    } else if name == "INVITE_REQUEST_SENT" {
+        ChatRefusal::Requested
     } else if name == "PEER_FLOOD" || name.ends_with("TOO_MUCH") {
         ChatRefusal::TooMany
     } else if GONE.contains(&name) {

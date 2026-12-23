@@ -627,6 +627,9 @@ enum ChatRefusedWhy {
   /// Забагато дій.
   tooMany,
 
+  /// Заявку на вступ надіслано.
+  requested,
+
   /// Інше.
   failed,
 }
