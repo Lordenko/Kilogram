@@ -709,10 +709,10 @@ impl World {
             .any(|kind| body.starts_with(&kind.to_le_bytes()))
     }
 
-    /// Ці запити веде той, хто керує сервером.
+    /// Ці запити веде той, хто керує сервером. Групу ключа питають і секретні чати, тож її сервер
+    /// каже сам.
     pub fn is_about_calls(body: &[u8]) -> bool {
         let kinds = [
-            functions::messages::GetDhConfig::CONSTRUCTOR_ID,
             functions::phone::RequestCall::CONSTRUCTOR_ID,
             functions::phone::ReceivedCall::CONSTRUCTOR_ID,
             functions::phone::AcceptCall::CONSTRUCTOR_ID,

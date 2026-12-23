@@ -21,7 +21,7 @@ pub fn run(base: &Path) {
     session.say(&format!("secret {PERSON}"));
     let ready = session.wait_for(&["secret-ready ", "chat-refused"], LIMIT);
     let chat = ready.strip_prefix(&format!("secret-ready {PERSON} "));
-    let chat: i64 = chat.unwrap().parse().unwrap();
+    let chat: i64 = chat.expect(&ready).parse().unwrap();
     session.say(&format!("open {chat} 0"));
     session.wait_for(&[&format!("secret {chat} Open")], LIMIT);
     session.say(&format!("send {chat} 0 {HELLO}"));
