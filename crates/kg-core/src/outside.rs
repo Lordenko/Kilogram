@@ -32,6 +32,8 @@ pub(crate) enum Errand {
     Open { place: u8, path: PathBuf },
     /// Прочитати `len` байтів відкритого, починаючи з `from`; за кінцем файла — менше.
     Read { place: u8, from: u64, len: usize },
+    /// Прочитати весь файл, не довший за `most`. Відкритих для читання не чіпає.
+    Take { path: PathBuf, most: usize },
     /// Почати писати; під вибраним іменем файл з'явиться лише з [`Errand::Finish`].
     Create(PathBuf),
     /// Дописати в кінець.
@@ -155,6 +157,12 @@ impl Worker {
                 self.open(place, &path)
             }
             Errand::Read { place, from, len } => self.read(place, from, len),
+            Errand::Take { path, most } => {
+                Source::open(&path).and_then(|source| match usize::try_from(source.stamp.size) {
+                    Ok(size) if size <= most => source.read(0, size).map(Outcome::Read),
+                    _ => Err(Trouble::TooLarge),
+                })
+            }
             Errand::Create(path) => {
                 self.draft = None;
                 Draft::new(&path).map(|draft| {

@@ -41,7 +41,11 @@ const AVATAR_GAP: f64 = 7.0;
 const GROUNDS_MOST: usize = 32;
 
 pub fn check(design: &Design, problems: &mut Vec<Problem>) {
-    let mut checker = Checker { design, problems };
+    let mut checker = Checker {
+        design,
+        problems,
+        faults: None,
+    };
     for (theme, palette) in [("light", &design.light), ("dark", &design.dark)] {
         checker.solid(theme, palette);
         checker.pairs(theme, palette);
@@ -51,9 +55,42 @@ pub fn check(design: &Design, problems: &mut Vec<Problem>) {
     }
 }
 
+/// Кольори теми, яких одне на одному не розгледіти.
+pub fn faults(design: &Design, dark: bool) -> Vec<Fault> {
+    let mut checker = Checker {
+        design,
+        problems: &mut Vec::new(),
+        faults: Some(Vec::new()),
+    };
+    let (theme, palette) = if dark {
+        ("dark", &design.dark)
+    } else {
+        ("light", &design.light)
+    };
+    checker.pairs(theme, palette);
+    for (screen, tree) in SCREENS.iter().zip(&design.screens) {
+        checker.painted(screen, tree, theme, palette);
+    }
+    checker.faults.unwrap_or_default()
+}
+
+/// Кольору `over` на `ground` не видно.
+pub struct Fault {
+    pub over: usize,
+    pub ground: Ground,
+    /// Менше — помилка.
+    pub least: f64,
+    /// Менше — попередження.
+    pub good: f64,
+    /// Чого бракує, словами.
+    pub pair: String,
+}
+
 struct Checker<'a> {
     design: &'a Design,
     problems: &'a mut Vec<Problem>,
+    /// Замість помилок про контраст — їхній перелік для `adapt`.
+    faults: Option<Vec<Fault>>,
 }
 
 /// Одне поєднання умов: біт — номер у `Screen::flags`.
@@ -197,21 +234,31 @@ impl Checker<'_> {
         }
 
         for (theme, palette) in [("light", &self.design.light), ("dark", &self.design.dark)] {
-            // Стани, які міняють кольори: рядок списку, чия бульбашка.
-            let looks: &[(usize, usize)] = match screen.key {
-                "chat_row" => &[(0, 0), (1, 0), (2, 0)],
-                "bubble" => &[(0, 0), (0, 1)],
-                _ => &[(0, 0)],
+            self.painted(screen, tree, theme, palette);
+        }
+    }
+
+    fn painted(
+        &mut self,
+        screen: &'static Screen,
+        tree: &Branch,
+        theme: &'static str,
+        palette: &Palette,
+    ) {
+        // Стани, які міняють кольори: рядок списку, чия бульбашка.
+        let looks: &[(usize, usize)] = match screen.key {
+            "chat_row" => &[(0, 0), (1, 0), (2, 0)],
+            "bubble" => &[(0, 0), (0, 1)],
+            _ => &[(0, 0)],
+        };
+        for look in looks {
+            let light = Light {
+                theme,
+                palette,
+                look: *look,
             };
-            for look in looks {
-                let light = Light {
-                    theme,
-                    palette,
-                    look: *look,
-                };
-                let under = self.grounds(&light, screen.under);
-                self.colors(screen, tree, &light, &under);
-            }
+            let under = self.grounds(&light, screen.under);
+            self.colors(screen, tree, &light, &under);
         }
     }
 
@@ -594,7 +641,10 @@ impl Checker<'_> {
         if words::lies_on(paint).contains(&"chat_bg_1") {
             let at = words::metrics().position(|(c, prop)| c.key == "chat" && prop.key == "image");
             let image = at.and_then(|at| self.design.metrics.get(at));
-            under.extend(image.and_then(|at| self.image(*at, &[])));
+            if let Some(image) = image.and_then(|at| self.image(*at, &under)) {
+                let shown = self.metric("chat", "image_opacity");
+                under = vec![image.mixed(&under, shown)];
+            }
         }
         under
             .into_iter()
@@ -644,15 +694,21 @@ impl Checker<'_> {
 
     /// Тло дітей вузла.
     fn ground(&self, tree: &Branch, light: &Light<'_>, under: &[Ground]) -> Vec<Ground> {
-        let picture = tree
-            .cell("surface", "image")
-            .and_then(|at| self.image(at, under));
-        let mut ground = picture.map_or_else(|| under.to_vec(), |picture| vec![picture]);
+        let mut ground = under.to_vec();
         if let Some(paint) = tree.cell("surface", "color").and_then(paint_key) {
             let (slot, color) = light.slot_named(paint);
             for ground in &mut ground {
                 *ground = ground.under(color, Some(slot));
             }
+        }
+        // Картинка — над кольором, як у CSS.
+        let picture = tree.cell("surface", "image");
+        if let Some(picture) = picture.and_then(|at| self.image(at, &ground)) {
+            ground = vec![picture];
+        }
+        // У заокругленому куті вміст лежить уже на тлі батька.
+        if !clears_corners(tree) {
+            merge(&mut ground, under);
         }
         ground
     }
@@ -751,6 +807,18 @@ impl Checker<'_> {
         };
         let at = format!("/tokens/{}/{}", light.theme, key(over_slot));
         let expected = format!("contrast at least {good}:1 with {below}");
+        if let Some(faults) = &mut self.faults {
+            if !warning && faults.len() < PROBLEMS_ENOUGH {
+                faults.push(Fault {
+                    over: over_slot,
+                    ground: *ground,
+                    least,
+                    good,
+                    pair: expected,
+                });
+            }
+            return;
+        }
         let got = format!("{top} with {seen:.2}:1");
         let line = if over_line == 0 {
             under_line
@@ -767,11 +835,11 @@ impl Checker<'_> {
 
 /// Колір, на якому лежить інший, і його роль.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Ground {
+pub struct Ground {
     /// Найтемніше й найсвітліше, що там буває, обидва непрозорі. Різні — це картинка: на ній є й
     /// усе між ними.
     ends: [Color; 2],
-    slot: Option<usize>,
+    pub slot: Option<usize>,
 }
 
 impl Ground {
@@ -789,7 +857,28 @@ impl Ground {
         }
     }
 
-    fn contrast(self, top: Color) -> f64 {
+    /// Картинка, крізь яку видно `under`: від найтемнішої суміші до найсвітлішої.
+    fn mixed(self, under: &[Self], shown: f64) -> Self {
+        let behind = under.iter().flat_map(|ground| ground.ends);
+        let mixed = behind.flat_map(|below| self.ends.map(|end| below.towards(end, shown)));
+        let bright = |color: &Color| color.over(*color).luminance();
+        let by = |one: &Color, two: &Color| bright(one).total_cmp(&bright(two));
+        let ends = mixed.clone().min_by(by).zip(mixed.max_by(by));
+        Self {
+            ends: ends.map_or(self.ends, |(dark, light)| [dark, light]),
+            slot: None,
+        }
+    }
+
+    /// Те саме місце, якби тло було непрозорим кольором `color`.
+    pub fn painted(self, color: Color) -> Self {
+        Self {
+            ends: [color; 2],
+            ..self
+        }
+    }
+
+    pub fn contrast(self, top: Color) -> f64 {
         let seen = self.ends.map(|end| {
             let (above, below) = (top.over(end), end.over(end));
             (above.contrast(below), above.luminance() - below.luminance())
@@ -842,6 +931,25 @@ fn together<'a>(children: impl Iterator<Item = (&'a Branch, Known)> + Clone) -> 
     } else {
         children.map(|(_, known)| known).max().unwrap_or_default()
     }
+}
+
+/// Чи не дістає вміст поверхні до її заокруглених кутів.
+fn clears_corners(tree: &Branch) -> bool {
+    let radius = tree.cell("surface", "radius").map_or(0.0, pixels);
+    if radius <= 0.0 {
+        return true;
+    }
+    let inside = tree.children.first().filter(|child| child.is("pad"));
+    let Some(inside) = inside else {
+        return false;
+    };
+    let least = |one, two| {
+        let side = |key| inside.cell("pad", key).map_or(0.0, pixels);
+        f64::min(side(one), side(two))
+    };
+    let (x, y) = (least("left", "right"), least("top", "bottom"));
+    let (x, y) = (f64::max(radius - x, 0.0), f64::max(radius - y, 0.0));
+    x * x + y * y <= radius * radius
 }
 
 /// Росте вшир і вгору.

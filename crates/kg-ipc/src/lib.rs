@@ -40,7 +40,7 @@ pub use files::{
     PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX,
 };
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
-pub use look::{LookAsk, LookNews, ThemeChoice};
+pub use look::{DESIGN_MAX, DesignState, LookAsk, LookNews, ThemeChoice};
 pub use marks::{MARKS_BYTES_MAX, MARKS_MAX, Mark, MarkKind, URL_MAX, cover, pack, unpack};
 pub use play::{
     CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, LEVEL_MAX, MediaKind, PlayAsk, PlayNews,

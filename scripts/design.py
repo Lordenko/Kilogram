@@ -1,25 +1,68 @@
 #!/usr/bin/env python3
-"""Генерує `app/lib/src/design/generated.dart` зі словника й стандартного дизайну `kg-theme`.
+"""Генерує з таблиць `kg-theme` Dart (`app/lib/src/design/generated.dart`) і набір для нейронки
+(`docs/design-kit.md`).
 
-Запускай після зміни `crates/kg-theme/src/words.rs` чи `designs/standard.json`; результат — у той
-самий коміт. Свіжість стереже тест `generated_dart_is_fresh`.
+Запускай після зміни `crates/kg-theme/src/` чи `designs/`; результат — у той самий коміт. Свіжість
+стережуть тести `generated_dart_is_fresh` і `the_kit_in_the_repository_is_fresh`.
+
+`--watch` — робота над стандартним дизайном: щоразу, як міняється `designs/standard.json`, Dart
+генерується наново, а `flutter run` показує це після `r` (гаряче перезавантаження, F202).
 """
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip())
-OUT = ROOT / 'app' / 'lib' / 'src' / 'design' / 'generated.dart'
+DART = ROOT / 'app' / 'lib' / 'src' / 'design' / 'generated.dart'
+KIT = ROOT / 'docs' / 'design-kit.md'
+
+
+SOURCES = ROOT / 'crates' / 'kg-theme'
+
+
+def write(what: str, path: Path) -> bool:
+    made = subprocess.run(['cargo', 'run', '-q', '-p', 'kg-theme', '--bin', 'kg-design', '--', what],
+                          cwd=ROOT, capture_output=True, text=True)
+    if made.returncode != 0:
+        print(made.stdout + made.stderr, file=sys.stderr)
+        return False
+    path.write_text(made.stdout, encoding='utf-8')
+    print(path.relative_to(ROOT))
+    return True
+
+
+def dart() -> bool:
+    if not write('dart', DART):
+        return False
+    subprocess.run(['dart', 'format', str(DART)], cwd=ROOT / 'app', check=True, stdout=subprocess.DEVNULL)
+    return True
+
+
+def newest() -> float:
+    files = [*(SOURCES / 'src').glob('*.rs'), *(SOURCES / 'designs').rglob('*.json')]
+    return max(file.stat().st_mtime for file in files)
+
+
+def watch() -> None:
+    seen = 0.0
+    while True:
+        now = newest()
+        if now != seen:
+            # Помилка в дизайні — не кінець роботи: наступне збереження її виправить.
+            seen = now
+            dart()
+        time.sleep(0.5)
 
 
 def main() -> None:
-    made = subprocess.run(['cargo', 'run', '-q', '-p', 'kg-theme', '--bin', 'kg-design', '--', 'dart'],
-                          cwd=ROOT, capture_output=True, text=True)
-    if made.returncode != 0:
-        sys.exit(made.stdout + made.stderr)
-    OUT.write_text(made.stdout, encoding='utf-8')
-    subprocess.run(['dart', 'format', str(OUT)], cwd=ROOT / 'app', check=True, stdout=subprocess.DEVNULL)
-    print(OUT.relative_to(ROOT))
+    if sys.argv[1:] == ['--watch']:
+        try:
+            watch()
+        except KeyboardInterrupt:
+            return
+    if not (dart() and write('kit', KIT)):
+        sys.exit(1)
 
 
 if __name__ == '__main__':

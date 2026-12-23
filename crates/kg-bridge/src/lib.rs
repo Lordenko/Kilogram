@@ -7,6 +7,7 @@
 //! - `client` — канал: читає потік, пише команди;
 //! - `chats` — чати з типів `kg_ipc` у типи Dart;
 //! - `pictures` — картинки: зі шматків у пікселі, окремим потоком;
+//! - `designs` — перевірка дизайну і його зображення пікселями;
 //! - `once` — кадр одноразового фото;
 //! - `moving` — рухомі стікери: кадри за годинником, `play` — голосові й запис у типи Dart;
 //! - `calls` — дзвінок із типів `kg_ipc` у типи Dart, `screens` — його кадри;
@@ -28,6 +29,8 @@ mod chats;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod client;
+#[cfg(target_os = "linux")]
+mod designs;
 #[allow(
     unsafe_code,
     clippy::unwrap_used,

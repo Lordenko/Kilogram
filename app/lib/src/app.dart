@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'calls/call_show.dart';
 import 'chats/chats.dart';
 import 'core/core_client.dart';
+import 'design/design_show.dart';
 import 'design/look.dart';
 import 'dev/note_panel.dart';
 import 'l10n/generated/app_localizations.dart';
@@ -56,6 +57,8 @@ class _KilogramAppState extends State<KilogramApp> {
   /// Система просить темне.
   bool _systemDark = false;
   ThemeChoice? _theme;
+
+  DesignShow? _designs;
 
   /// Вибір теми надіслано, відповіді ще немає.
   bool _savingTheme = false;
@@ -112,6 +115,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _lifecycle.dispose();
     _chats?.dispose();
     _calls?.dispose();
+    _designs?.dispose();
     super.dispose();
   }
 
@@ -153,6 +157,8 @@ class _KilogramAppState extends State<KilogramApp> {
   }
 
   void _forget() {
+    _disposeLater(_designs);
+    _designs = null;
     _unfocused?.cancel();
     _screen = null;
     _progress = null;
@@ -192,12 +198,18 @@ class _KilogramAppState extends State<KilogramApp> {
   void _apply(CoreEvent event) {
     switch (event) {
       case CoreScreen():
-        // Тему профілю ядро каже раніше за його екран.
+        // Тему й дизайн профілю ядро каже раніше за його екран.
         final ThemeChoice? theme = _theme;
+        final DesignShow? designs = _designs;
+        final bool opened = event is SessionScreen;
+        if (opened) {
+          _designs = null;
+        }
         _forget();
         _screen = event;
-        if (event is SessionScreen) {
+        if (opened) {
           _theme = theme;
+          _designs = designs ?? DesignShow(widget.core);
           _lock = event.lock;
           _warnings = event.warnings;
           _calls = CallShow(widget.core);
@@ -245,6 +257,8 @@ class _KilogramAppState extends State<KilogramApp> {
       case ThemeChanged():
         _theme = event.theme;
         _savingTheme = false;
+      case DesignEvent():
+        (_designs ??= DesignShow(widget.core)).apply(event);
       case NoteChanged():
         _note = event.text;
     }
@@ -372,6 +386,7 @@ class _KilogramAppState extends State<KilogramApp> {
         account: _account ?? '',
         themeMode: _theme,
         onThemeMode: _savingTheme ? null : _setTheme,
+        designs: _designs!,
         link: _link,
         chats: _chats,
         calls: _calls!,

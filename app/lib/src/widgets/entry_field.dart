@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Поле для номера телефону й коду. Паролі — лише в `PasswordField`.
+/// Поле для номера телефону, коду й побажання до дизайну. Паролі — лише в `PasswordField`.
 ///
 /// Клавіатура не вчиться на введеному й нічого не підказує (інваріант 7), але вставити код із
 /// буфера можна.
@@ -15,11 +15,14 @@ class EntryField extends StatelessWidget {
     this.helperText,
     this.keyboardType = TextInputType.text,
     this.enabled = true,
+    this.autofocus = true,
+    this.maxLength = _codeMax,
+    this.maxLines = 1,
     super.key,
   });
 
   /// Довше за найдовшу фразу з SMS; решту ядро однаково не взяло б.
-  static const int _maxLength = 128;
+  static const int _codeMax = 128;
 
   final TextEditingController controller;
   final String label;
@@ -31,23 +34,32 @@ class EntryField extends StatelessWidget {
   final String? helperText;
   final TextInputType keyboardType;
   final bool enabled;
+  final bool autofocus;
+  final int maxLength;
+
+  /// Більше за один — Enter починає новий рядок.
+  final int maxLines;
 
   @override
   Widget build(BuildContext context) => TextField(
     controller: controller,
     focusNode: focusNode,
     enabled: enabled,
-    autofocus: true,
-    keyboardType: keyboardType,
+    autofocus: autofocus,
+    minLines: 1,
+    maxLines: maxLines,
+    keyboardType: maxLines > 1 ? TextInputType.multiline : keyboardType,
     autocorrect: false,
     enableSuggestions: false,
     enableIMEPersonalizedLearning: false,
     stylusHandwritingEnabled: false,
     autofillHints: null,
     inputFormatters: <TextInputFormatter>[
-      LengthLimitingTextInputFormatter(_maxLength),
+      LengthLimitingTextInputFormatter(maxLength),
     ],
-    textInputAction: TextInputAction.done,
+    textInputAction: maxLines > 1
+        ? TextInputAction.newline
+        : TextInputAction.done,
     onChanged: (_) => onChanged(),
     // Власний обробник і тоді, коли робити нічого: типовий забрав би фокус.
     onEditingComplete: () {},
