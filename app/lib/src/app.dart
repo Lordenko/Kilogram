@@ -9,6 +9,7 @@ import 'calls/call_show.dart';
 import 'chats/chats.dart';
 import 'core/core_client.dart';
 import 'design/design_show.dart';
+import 'design/generated.dart' show ColorRole;
 import 'design/look.dart';
 import 'dev/note_panel.dart';
 import 'l10n/generated/app_localizations.dart';
@@ -452,7 +453,8 @@ class _KilogramAppState extends State<KilogramApp> {
   Widget _home() {
     final CoreScreen? screen = _screen;
     return switch (screen) {
-      null => const Scaffold(),
+      // Далі майже завжди екран блокування: у світлій системі біле вікно блимнуло б перед ним.
+      null => Scaffold(backgroundColor: Look.lock.color(ColorRole.windowBg)),
       SetupScreen() => SetupView(
         key: ObjectKey(screen),
         screen: screen,

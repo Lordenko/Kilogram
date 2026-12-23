@@ -30,7 +30,7 @@ pub mod words;
 
 pub use color::Color;
 pub use dart::dart;
-pub use design::{BUILT_IN, Design, Image, read, standard};
+pub use design::{BUILT_IN, Design, Image, LOCK, lock, read, standard};
 pub use encode::{NONE, encode};
 pub use kit::{EXAMPLES, WISH_MAX, extract, kit, prompt, retry};
 pub use problem::Problem;

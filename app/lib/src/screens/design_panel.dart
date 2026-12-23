@@ -157,6 +157,7 @@ class _DesignPanelState extends State<DesignPanel> {
       children: <Widget>[
         SettingsSection(
           title: l10n.design,
+          about: l10n.designScope,
           children: <Widget>[
             SettingsRow(
               label: l10n.designStandard,
