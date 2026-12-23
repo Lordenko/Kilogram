@@ -16,10 +16,19 @@ import 'package:kilogram/src/rust/api.dart'
         SecretInfo,
         SecretStage;
 import 'package:kilogram/src/rust/api.dart' as rust;
+import 'package:kilogram/src/rust/api/talk.dart' as talk;
 
 CoreEvent _refused(RefusedWhy why, {required bool setup}) => coreEvent(
   FromCore(refused: RefusedInfo(why: why, waitMs: 1500)),
   setup: setup,
+);
+
+const talk.ChatMore _more = talk.ChatMore(
+  forum: false,
+  canPin: false,
+  muted: false,
+  canJoin: false,
+  canLeave: false,
 );
 
 const WarningsInfo _noWarnings = WarningsInfo(
@@ -195,6 +204,10 @@ void main() {
         final ChatList list = (coreEvent(
           FromCore(
             chats: ChatListInfo(
+              place: const talk.ChatPlace(
+                kind: talk.ChatPlaceKind.folder,
+                folder: 4,
+              ),
               first: 7,
               total: 9,
               loading: true,
@@ -214,6 +227,11 @@ void main() {
                   marked: true,
                   pinned: false,
                   archived: true,
+                  more: const talk.ChatRowMore(
+                    forum: true,
+                    muted: false,
+                    draft: 'draft',
+                  ),
                 ),
               ],
             ),
@@ -221,6 +239,7 @@ void main() {
           setup: false,
         ) as ChatsChanged).list;
         expect((list.first, list.total, list.loading), (7, 9, true));
+        expect((list.place.kind.name, list.place.folder), ('folder', 4));
         final ChatRow row = list.rows.single;
         expect(row.kind.name, kind.name);
         expect(row.delivery.name, delivery.name);
@@ -232,6 +251,10 @@ void main() {
         expect(
           (row.out, row.read, row.marked, row.pinned, row.archived),
           (true, false, true, false, true),
+        );
+        expect(
+          (row.more.forum, row.more.muted, row.more.draft),
+          (true, false, 'draft'),
         );
       }
     }
@@ -246,6 +269,7 @@ void main() {
           readOut: 2,
           readIn: 3,
           unread: 4,
+          more: _more,
         ),
       ),
       setup: false,
@@ -273,6 +297,7 @@ void main() {
             readIn: 0,
             unread: 0,
             secret: rust.SecretInfo(stage: stage, timer: 30, keyPrint: print),
+            more: _more,
           ),
         ),
         setup: false,
@@ -337,6 +362,13 @@ void main() {
       once: content == ContentKind.oneTime
           ? rust.OnceStage.fresh
           : rust.OnceStage.no,
+      more: const talk.MessageMore(
+        topic: 0,
+        marks: [],
+        pinned: false,
+        canForward: false,
+        canPin: false,
+      ),
     );
     expect(
       <String>[for (final OnceStage stage in OnceStage.values) stage.name],
@@ -349,6 +381,7 @@ void main() {
         FromCore(
           history: HistoryInfo(
             chat: 1,
+            topic: 5,
             part_: part,
             start: true,
             end: false,
@@ -359,7 +392,7 @@ void main() {
         setup: false,
       ) as HistoryLoaded).history;
       expect(history.part.name, part.name);
-      expect((history.chat, history.at), (1, 8));
+      expect((history.chat, history.topic, history.at), (1, 5, 8));
       expect((history.start, history.end), (true, false));
       expect(
         <String>[for (final Message m in history.messages) m.content.name],
@@ -403,12 +436,16 @@ void main() {
       FromCore(
         messages: MessagesInfo(
           chat: 9,
+          topic: 6,
           messages: <MessageInfo>[message(ContentKind.text)],
         ),
       ),
       setup: false,
     ) as MessagesChanged;
-    expect((changed.chat, changed.messages.single.id), (9, -3));
+    expect(
+      (changed.chat, changed.topic, changed.messages.single.id),
+      (9, 6, -3),
+    );
     final MessagesGone gone = coreEvent(
       FromCore(
         gone: GoneInfo(chat: 9, ids: frb.Int64List.fromList(<int>[1, -2])),

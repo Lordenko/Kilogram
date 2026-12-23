@@ -71,7 +71,11 @@ class _Core extends FakeCoreClient {
 
   // Чати перевіряє chats_test.dart: тут вони порожні.
   @override
-  void showChats({required int first, required int count}) {}
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  }) {}
 
   @override
   void userActive() => activity++;

@@ -34,8 +34,11 @@ class _Core extends FakeCoreClient {
   void userActive() {}
 
   @override
-  void showChats({required int first, required int count}) =>
-      commands.add('chats $first $count');
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  }) => commands.add('chats $first $count');
 
   @override
   void openChat(int chat, {int at = 0}) => commands.add('open $chat $at');
@@ -48,13 +51,24 @@ class _Core extends FakeCoreClient {
       commands.add('${newer ? 'newer' : 'older'} $from');
 
   @override
-  bool sendText(int chat, String text, {int reply = 0}) {
+  bool sendText(
+    int chat,
+    String text, {
+    int topic = 0,
+    int reply = 0,
+    List<Mark> marks = const <Mark>[],
+  }) {
     commands.add('send $reply $text');
     return true;
   }
 
   @override
-  bool editText(int chat, int id, String text) {
+  bool editText(
+    int chat,
+    int id,
+    String text, {
+    List<Mark> marks = const <Mark>[],
+  }) {
     commands.add('edit $id $text');
     return true;
   }

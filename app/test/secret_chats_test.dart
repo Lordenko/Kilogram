@@ -29,7 +29,11 @@ class _Core extends FakeCoreClient {
   }
 
   @override
-  void showChats({required int first, required int count}) {}
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  }) {}
 
   @override
   void openChat(int chat, {int at = 0}) => commands.add('open $chat');

@@ -130,8 +130,7 @@ def chat():
 
 def bridge(name, rust, dart):
     """Згенероване лежить у git, тож мусить збігатися з `api.rs`. Єдина перевірка, що пише в дерево: генератор інакше не вміє."""
-    files = [ROOT / rust / 'src/frb_generated.rs', *(ROOT / dart / 'lib/src/rust' / name for name in
-             ('api.dart', 'frb_generated.dart', 'frb_generated.io.dart'))]
+    files = [ROOT / rust / 'src/frb_generated.rs', *sorted((ROOT / dart / 'lib/src/rust').rglob('*.dart'))]
     before = [path.read_bytes() for path in files]
     if run(name, ['flutter_rust_bridge_codegen', 'generate'], ROOT / dart) \
             and before != [path.read_bytes() for path in files]:

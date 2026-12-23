@@ -7,6 +7,7 @@ import '../core/core_client.dart';
 import 'attachment.dart';
 import 'chat_rows.dart';
 import 'chat_window.dart';
+import 'marks.dart';
 import 'once_show.dart';
 import 'pictures.dart';
 
@@ -47,6 +48,9 @@ class Chats extends ChangeNotifier {
         if (open?.isLeft ?? false) {
           closeChat();
         }
+      case TalkChanged():
+        // Екранів тем, папок і пошуку ще немає (AUDIT.md D86): показати нікому.
+        break;
       case SecretReady():
         // Поки сервер відповідав, людина могла піти в інший чат: звідти її не забираємо.
         if (open case final OpenChat from when from.chat == event.from) {
@@ -450,7 +454,12 @@ class OpenChat extends ChangeNotifier {
   /// `false` — задовге: ядро його не отримало.
   bool send(String text, {int reply = 0}) {
     _beforeSend();
-    return _core.sendText(chat, text, reply: reply);
+    return _core.sendText(
+      chat,
+      text,
+      topic: info?.more.topic?.topic ?? 0,
+      reply: reply,
+    );
   }
 
   /// Надіслати вибраний файл із підписом [text]. `false` — задовгий. Прийняте ще не надіслане:
@@ -470,7 +479,12 @@ class OpenChat extends ChangeNotifier {
 
   bool edit(Message message, String text) {
     forgetRefusal();
-    final bool taken = _core.editText(chat, message.id, text);
+    final bool taken = _core.editText(
+      chat,
+      message.id,
+      text,
+      marks: marksAfterEdit(message.text, text, message.more.marks),
+    );
     if (taken) {
       _edits[message.id] = (message, text);
     }
