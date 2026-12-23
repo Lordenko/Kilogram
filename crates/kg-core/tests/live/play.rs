@@ -628,6 +628,9 @@ fn leaving(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut St
 fn locking(world: &mut World, pipewire: &PipeWire, core: &Core, mut session: Stub) -> Stub {
     let long = world.voice("long.ogg", 30);
     let (id, _) = world.letter(&mut session, &format!("2 audio/ogg 30 {long}"));
+    // Непрочитаного назбиралось на півсторінки: чат відкрився б на його початку, і про нове внизу ядро
+    // мовчало б, доки людина туди не догорне (C8).
+    session.say(&format!("read {PERSON} {id}"));
     session.say(&format!("voice {PERSON} {id} 0 100"));
     session.wait_for(&["playing "], LIMIT);
     within("nothing plays", || pipewire.players() == 1);
