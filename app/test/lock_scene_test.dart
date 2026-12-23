@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/design/generated.dart';
@@ -102,6 +103,33 @@ void main() {
     }
   });
 
+  testWidgets('it is seen which button the keyboard is on', (
+    WidgetTester tester,
+  ) async {
+    await _show(tester);
+    await tester.enterText(find.byType(TextField), 'correct horse');
+    await tester.pump();
+    BorderSide ring() {
+      final Material button = tester.widget(
+        find.descendant(
+          of: find.byType(FilledButton),
+          matching: find.byType(Material),
+        ),
+      );
+      return (button.shape! as OutlinedBorder).side;
+    }
+
+    expect(ring(), BorderSide.none);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    // Просвіт між кнопкою й кільцем: порівнюємо його з тлом, а не з латунню.
+    expect(ring().strokeInset, lessThan(0));
+    expect(
+      _contrast(ring().color, Look.lock.color(ColorRole.windowBgOver)),
+      greaterThan(3),
+    );
+  });
+
   testWidgets('the weight swings after every refusal, and stops', (
     WidgetTester tester,
   ) async {
@@ -120,6 +148,7 @@ void main() {
     expect(turns.single, isNot(0));
   });
 
+  // На Linux прохання системи сюди ще не доходить (`AUDIT.md` D105).
   testWidgets('nothing swings where the system asks for less motion', (
     WidgetTester tester,
   ) async {

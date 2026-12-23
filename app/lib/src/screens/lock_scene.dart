@@ -64,7 +64,18 @@ class _LockSceneState extends State<LockScene>
     return LookScope(
       look: look,
       child: Theme(
-        data: look.theme.copyWith(inputDecorationTheme: _field(look)),
+        data: look.theme.copyWith(
+          inputDecorationTheme: _field(look),
+          filledButtonTheme: FilledButtonThemeData(
+            style: _ringed(look, look.theme.filledButtonTheme.style),
+          ),
+          outlinedButtonTheme: OutlinedButtonThemeData(
+            style: _ringed(look, look.theme.outlinedButtonTheme.style),
+          ),
+          textButtonTheme: TextButtonThemeData(
+            style: _ringed(look, look.theme.textButtonTheme.style),
+          ),
+        ),
         child: ScreenBody(
           maxWidth: 340,
           children: <Widget>[
@@ -114,6 +125,20 @@ class _LockSceneState extends State<LockScene>
       ),
     );
   }
+
+  /// Кнопка, на якій клавіатура, — у світлому кільці з просвітом: на латуні інакше не видно, що
+  /// натисне Enter, а тут буває й «Почати спочатку».
+  static ButtonStyle _ringed(Look look, ButtonStyle? style) => style!.copyWith(
+    side: WidgetStateProperty.resolveWith(
+      (Set<WidgetState> states) => states.contains(WidgetState.focused)
+          ? BorderSide(
+              color: look.color(ColorRole.windowFg),
+              width: 2,
+              strokeAlign: 5,
+            )
+          : style.side?.resolve(states),
+    ),
+  );
 
   static InputDecorationThemeData _field(Look look) {
     OutlineInputBorder border(ColorRole role, [double width = 1]) =>
