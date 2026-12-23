@@ -19,6 +19,7 @@ kg-platform = { path = "../kg-platform" }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 rustix.workspace = true
+seccompiler.workspace = true
 
 # Жива перевірка сховища на справжньому файлі — `tests/container.rs`.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -30,4 +31,9 @@ kg-store = { path = "../kg-store" }
 # потоку), а libtest ганяє тести в інших: ці тести — без libtest, із власним main.
 [[test]]
 name = "spawn"
+harness = false
+
+# Фільтр не знімається: кожна спроба — окремий процес.
+[[test]]
+name = "seccomp"
 harness = false

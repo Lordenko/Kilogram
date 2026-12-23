@@ -171,6 +171,25 @@ class BridgeCoreClient implements CoreClient {
       rust.sendPhoto(chat: chat, reply: reply, text: text, once: once);
 
   @override
+  void dial(int chat, {required bool video}) =>
+      rust.dial(chat: chat, video: video);
+
+  @override
+  void answerCall({required bool video}) => rust.answerCall(video: video);
+
+  @override
+  void hangUp() => rust.hangUp();
+
+  @override
+  void setMicrophone({required bool on}) => rust.setMicrophone(on_: on);
+
+  @override
+  void setCamera({required bool on}) => rust.setCamera(on_: on);
+
+  @override
+  void setCallDirect({required bool on}) => rust.setCallDirect(on_: on);
+
+  @override
   void lock() => rust.lock();
 
   @override
@@ -335,6 +354,26 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   }
   if (message.picture case final rust.PictureInfo info) {
     return _picture(info);
+  }
+  if (message.call case final rust.CallInfo info) {
+    return CallChanged(_call(info));
+  }
+  if (message.callFrame case final rust.CallFrameInfo info) {
+    return CallFrameChanged(
+      ours: info.ours,
+      width: info.width,
+      height: info.height,
+    );
+  }
+  if (message.coveredCall case final rust.CoveredCall call) {
+    return CallCoveredChanged(switch (call) {
+      rust.CoveredCall.nothing => CoveredCall.nothing,
+      rust.CoveredCall.incoming => CoveredCall.incoming,
+      rust.CoveredCall.going => CoveredCall.going,
+    });
+  }
+  if (message.callDirect case final bool direct) {
+    return CallDirectChanged(direct: direct);
   }
   if (message.once case final rust.OnceInfo info) {
     return info.open
@@ -616,4 +655,46 @@ UnlockFailure _unlockFailure(rust.RefusedWhy why) => switch (why) {
   rust.RefusedWhy.rolledBack ||
   rust.RefusedWhy.noSpace ||
   rust.RefusedWhy.failed => UnlockFailure.other,
+};
+
+Call _call(rust.CallInfo info) => Call(
+  chat: info.chat,
+  name: info.name,
+  outgoing: info.outgoing,
+  video: info.video,
+  stage: switch (info.stage) {
+    rust.CallStageKind.dialing => CallStage.dialing,
+    rust.CallStageKind.ringing => CallStage.ringing,
+    rust.CallStageKind.incoming => CallStage.incoming,
+    rust.CallStageKind.connecting => CallStage.connecting,
+    rust.CallStageKind.talking => CallStage.talking,
+    rust.CallStageKind.reconnecting => CallStage.reconnecting,
+    rust.CallStageKind.ended => CallStage.ended,
+  },
+  end: switch (info.end) {
+    null => null,
+    rust.CallEndWhy.hungUp => CallEnd.hungUp,
+    rust.CallEndWhy.busy => CallEnd.busy,
+    rust.CallEndWhy.missed => CallEnd.missed,
+    rust.CallEndWhy.elsewhere => CallEnd.elsewhere,
+    rust.CallEndWhy.forbidden => CallEnd.forbidden,
+    rust.CallEndWhy.version => CallEnd.version,
+    rust.CallEndWhy.unsafe => CallEnd.unsafe,
+    rust.CallEndWhy.lost => CallEnd.lost,
+    rust.CallEndWhy.failed => CallEnd.other,
+  },
+  talked: Duration(seconds: info.seconds),
+  emoji: info.emoji,
+  direct: info.direct,
+  microphone: _gear(info.microphone),
+  camera: _gear(info.camera),
+  speaker: info.speaker,
+  theirMicrophone: info.theirMicrophone,
+  theirCamera: info.theirCamera,
+);
+
+Gear _gear(rust.GearState gear) => switch (gear) {
+  rust.GearState.off => Gear.off,
+  rust.GearState.on_ => Gear.on,
+  rust.GearState.broken => Gear.broken,
 };

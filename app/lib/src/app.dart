@@ -4,6 +4,7 @@ import 'dart:ui' show AppExitResponse;
 import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
 
+import 'calls/call_show.dart';
 import 'chats/chats.dart';
 import 'core/core_client.dart';
 import 'dev/note_panel.dart';
@@ -44,6 +45,14 @@ class _KilogramAppState extends State<KilogramApp> {
 
   /// Є, поки є акаунт.
   Chats? _chats;
+
+  /// Є, поки профіль відкрито.
+  CallShow? _calls;
+  CoveredCall _covered = CoveredCall.nothing;
+  bool? _callsDirect;
+
+  /// Дозвіл на з'єднання напряму надіслано, відповіді ще немає.
+  bool _savingDirect = false;
 
   /// Крок входу чи вихід надіслано, відповіді ще немає.
   bool _loginBusy = false;
@@ -96,6 +105,7 @@ class _KilogramAppState extends State<KilogramApp> {
     unawaited(_events.cancel());
     _lifecycle.dispose();
     _chats?.dispose();
+    _calls?.dispose();
     super.dispose();
   }
 
@@ -151,15 +161,23 @@ class _KilogramAppState extends State<KilogramApp> {
     _loginFailure = null;
     _forgetAccount();
     _loginBusy = false;
+    _disposeLater(_calls);
+    _calls = null;
+    _covered = CoveredCall.nothing;
+    _callsDirect = null;
+    _savingDirect = false;
   }
 
   void _forgetAccount() {
     _account = null;
-    final Chats? chats = _chats;
+    _disposeLater(_chats);
     _chats = null;
-    if (chats != null) {
-      // Після кадру: екрани, що слухають, ще в дереві.
-      WidgetsBinding.instance.addPostFrameCallback((_) => chats.dispose());
+  }
+
+  /// Після кадру: екрани, що слухають, ще в дереві.
+  void _disposeLater(ChangeNotifier? shown) {
+    if (shown != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => shown.dispose());
     }
   }
 
@@ -171,6 +189,7 @@ class _KilogramAppState extends State<KilogramApp> {
         if (event is SessionScreen) {
           _lock = event.lock;
           _warnings = event.warnings;
+          _calls = CallShow(widget.core);
           _expectFocus();
         }
       case SetupProgress():
@@ -203,6 +222,13 @@ class _KilogramAppState extends State<KilogramApp> {
         _loginBusy = false;
       case ChatEvent():
         _chats?.apply(event);
+      case CallCoveredChanged():
+        _covered = event.call;
+      case CallDirectChanged():
+        _callsDirect = event.direct;
+        _savingDirect = false;
+      case CallEvent():
+        _calls?.apply(event);
       case NoteChanged():
         _note = event.text;
     }
@@ -229,6 +255,13 @@ class _KilogramAppState extends State<KilogramApp> {
   void _setLockPrefs(LockPrefs prefs) {
     setState(() => _savingLock = true);
     widget.core.setLockPrefs(prefs);
+  }
+
+  // Так кличе перемикач.
+  // ignore: avoid_positional_boolean_parameters
+  void _setCallsDirect(bool on) {
+    setState(() => _savingDirect = true);
+    widget.core.setCallDirect(on: on);
   }
 
   /// Команда входу; [send] — вона сама.
@@ -290,6 +323,8 @@ class _KilogramAppState extends State<KilogramApp> {
         failure: _unlockFailure,
         onUnlock: (String password) => widget.core.unlock(password: password),
         onStartOver: widget.core.startOver,
+        call: _covered,
+        onHangUp: widget.core.hangUp,
       ),
       SessionScreen() => SessionView(
         key: ObjectKey(screen),
@@ -304,6 +339,9 @@ class _KilogramAppState extends State<KilogramApp> {
         telegram: _telegram(),
         link: _link,
         chats: _chats,
+        calls: _calls!,
+        callsDirect: _callsDirect,
+        onCallsDirect: _savingDirect ? null : _setCallsDirect,
         dev: kReleaseMode
             ? null
             : NotePanel(note: _note, onSave: widget.core.putNote),

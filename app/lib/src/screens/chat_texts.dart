@@ -29,7 +29,7 @@ String contentText(
     // Число є лише в секретного чату.
     if (int.tryParse(detail) case final int seconds) {
       return seconds > 0
-          ? l10n.contentTimerSet(durationText(l10n, seconds))
+          ? l10n.contentTimerSet(timerText(l10n, seconds))
           : l10n.contentTimerOff;
     }
   }
@@ -73,7 +73,7 @@ String contentText(
 
 /// `5 хвилин`: найбільшою одиницею, яка вкладається без остачі. Округлене число збрехало б про те,
 /// коли повідомлення зникне.
-String durationText(AppLocalizations l10n, int seconds) {
+String timerText(AppLocalizations l10n, int seconds) {
   const int minute = 60;
   const int hour = 60 * minute;
   const int day = 24 * hour;

@@ -1,0 +1,73 @@
+# Джерела рушія дзвінків. Звіряти з upstream: щоденна перевірка версій (AUDIT.md D8) і перед кожним
+# оновленням. Дати — ISO 8601.
+
+[tgcalls]
+url = "https://github.com/TelegramMessenger/tgcalls"
+branch = "development"
+commit = "4f025c69cf3001c7bfac995264b9bba29c26612c"
+committed = 2026-12-21
+checked = 2026-12-22
+kind = "copy" # third_party/calls/tgcalls
+license = "LGPL-3.0"
+protocol = ["7.0.0", "8.0.0", "9.0.0", "10.0.0", "11.0.0", "12.0.0", "13.0.0"]
+patches = ["tgcalls/0001-no-debug-log.patch", "tgcalls/0002-opus-only.patch"]
+
+[json11]
+url = "https://github.com/dropbox/json11"
+commit = "" # tgcalls версії не вказує
+checked = 2026-12-22
+kind = "bundled" # tgcalls/third-party
+license = "MIT"
+
+[tg_owt]
+url = "https://github.com/desktop-app/tg_owt"
+branch = "master"
+commit = "b0f60203a4348eb4062346a18276170a499f9234"
+committed = 2026-12-09
+checked = 2026-12-22
+kind = "submodule" # third_party/calls/tg_owt
+webrtc_milestone = 159
+license = "BSD-3-Clause"
+patches = ["tg_owt/0001-only-opus-and-vp8.patch", "tg_owt/0002-no-sframe.patch", "tg_owt/0003-bundled-libsrtp.patch"]
+
+[libyuv]
+url = "https://gitlab.com/chromiumsrc/libyuv.git"
+commit = "1e2e3a35993609da1d89ac170b907719d555f4b3"
+version = "1974"
+committed = 2026-10-07
+checked = 2026-12-22
+kind = "submodule" # tg_owt/src/third_party/libyuv
+license = "BSD-3-Clause"
+
+[libsrtp]
+url = "https://github.com/cisco/libsrtp"
+commit = "64e5ecf17f546428a3ecd23851489a959a8ba0dd"
+version = "2.8.3" # перша без GHSA-6m4c-fvfp-623v
+committed = 2026-12-04
+checked = 2026-12-22 # advisories: GitHub, OSV, NVD
+kind = "submodule" # tg_owt/src/third_party/libsrtp
+license = "BSD-3-Clause"
+
+[pffft]
+url = "https://bitbucket.org/jpommier/pffft"
+commit = "483453d8f766"
+checked = 2026-12-22
+kind = "bundled" # tg_owt/src/third_party/pffft
+license = "BSD-like (FFTPACK)"
+
+[rnnoise]
+url = "https://github.com/xiph/rnnoise"
+commit = "91ef401"
+checked = 2026-12-22
+kind = "bundled" # tg_owt/src/third_party/rnnoise
+license = "BSD-3-Clause"
+
+# Системні: версію дає дистрибутив, пороги перевіряє CMake (наші — у third_party/calls/CMakeLists.txt,
+# решта — у tg_owt). tested — з чим збірка й тести пройшли.
+[system]
+abseil = { min = "20260107", tested = "20260817.0" }
+openssl = { min = "3.0", tested = "4.1.1" }
+opus = { min = "1.5", tested = "1.6.1" }
+libvpx = { min = "1.10.0", tested = "1.17.0" }
+libjpeg-turbo = { tested = "3.2.1" }
+zlib = { tested = "1.4" }

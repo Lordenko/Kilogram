@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../calls/call_show.dart';
 import '../chats/attachment.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
@@ -21,6 +22,7 @@ import 'secret_panels.dart';
 class ChatView extends StatefulWidget {
   const ChatView({
     required this.chat,
+    required this.calls,
     required this.onActive,
     this.onBack,
     this.onSoftEraseClosed,
@@ -28,6 +30,7 @@ class ChatView extends StatefulWidget {
   });
 
   final OpenChat chat;
+  final CallShow calls;
 
   /// Людина набирає: клавіш, з'їдених методом вводу, більше ніхто не побачить (AUDIT.md D45).
   final VoidCallback onActive;
@@ -369,6 +372,13 @@ class _ChatViewState extends State<ChatView> {
                     semanticLabel: l10n.secretChat,
                   ),
                 Expanded(child: _heading(l10n, title)),
+                // У видаленого акаунта назви немає, і дзвонити нікому.
+                if (_chat.kind == ChatKind.person && _chat.title.isNotEmpty)
+                  ListenableBuilder(
+                    listenable: widget.calls,
+                    builder: (BuildContext context, Widget? _) =>
+                        _callButtons(l10n),
+                  ),
                 ?_menu(l10n),
               ],
             ),
@@ -415,11 +425,32 @@ class _ChatViewState extends State<ChatView> {
             secret.stage == SecretStage.open &&
             secret.timer > 0)
           Text(
-            l10n.secretTimerNow(durationText(l10n, secret.timer)),
+            l10n.secretTimerNow(timerText(l10n, secret.timer)),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: text.bodySmall,
           ),
+      ],
+    );
+  }
+
+  Widget _callButtons(AppLocalizations l10n) {
+    VoidCallback? dial({required bool video}) => widget.calls.isFree
+        ? () => widget.calls.dial(_chat.chat, title: _chat.title, video: video)
+        : null;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        IconButton(
+          onPressed: dial(video: false),
+          tooltip: l10n.callVoice,
+          icon: const Icon(Icons.call_outlined),
+        ),
+        IconButton(
+          onPressed: dial(video: true),
+          tooltip: l10n.callVideo,
+          icon: const Icon(Icons.videocam_outlined),
+        ),
       ],
     );
   }

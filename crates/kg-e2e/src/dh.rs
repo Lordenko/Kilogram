@@ -183,6 +183,8 @@ impl SharedKey {
 }
 
 #[cfg(test)]
+// Заблокованої пам'яті на Windows іще немає (`kg-secmem`).
+#[cfg(unix)]
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub(crate) mod tests {
     use grammers_crypto::AuthKey;

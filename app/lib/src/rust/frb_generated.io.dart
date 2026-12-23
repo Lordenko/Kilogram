@@ -34,6 +34,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw);
+
+  @protected
+  CallEndWhy dco_decode_box_autoadd_call_end_why(dynamic raw);
+
+  @protected
+  CallFrameInfo dco_decode_box_autoadd_call_frame_info(dynamic raw);
+
+  @protected
+  CallInfo dco_decode_box_autoadd_call_info(dynamic raw);
+
+  @protected
   ChatInfo dco_decode_box_autoadd_chat_info(dynamic raw);
 
   @protected
@@ -44,6 +56,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContentKind dco_decode_box_autoadd_content_kind(dynamic raw);
+
+  @protected
+  CoveredCall dco_decode_box_autoadd_covered_call(dynamic raw);
 
   @protected
   FileTroubleWhy dco_decode_box_autoadd_file_trouble_why(dynamic raw);
@@ -118,6 +133,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WarningsInfo dco_decode_box_autoadd_warnings_info(dynamic raw);
 
   @protected
+  CallEndWhy dco_decode_call_end_why(dynamic raw);
+
+  @protected
+  CallFrameInfo dco_decode_call_frame_info(dynamic raw);
+
+  @protected
+  CallInfo dco_decode_call_info(dynamic raw);
+
+  @protected
+  CallStageKind dco_decode_call_stage_kind(dynamic raw);
+
+  @protected
   ChatInfo dco_decode_chat_info(dynamic raw);
 
   @protected
@@ -142,6 +169,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ContentKind dco_decode_content_kind(dynamic raw);
 
   @protected
+  CoveredCall dco_decode_covered_call(dynamic raw);
+
+  @protected
   DeliveryState dco_decode_delivery_state(dynamic raw);
 
   @protected
@@ -149,6 +179,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FromCore dco_decode_from_core(dynamic raw);
+
+  @protected
+  GearState dco_decode_gear_state(dynamic raw);
 
   @protected
   GoneInfo dco_decode_gone_info(dynamic raw);
@@ -167,6 +200,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LinkState dco_decode_link_state(dynamic raw);
+
+  @protected
+  List<String> dco_decode_list_String(dynamic raw);
 
   @protected
   List<ChatRowInfo> dco_decode_list_chat_row_info(dynamic raw);
@@ -223,6 +259,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
+  CallEndWhy? dco_decode_opt_box_autoadd_call_end_why(dynamic raw);
+
+  @protected
+  CallFrameInfo? dco_decode_opt_box_autoadd_call_frame_info(dynamic raw);
+
+  @protected
+  CallInfo? dco_decode_opt_box_autoadd_call_info(dynamic raw);
+
+  @protected
   ChatInfo? dco_decode_opt_box_autoadd_chat_info(dynamic raw);
 
   @protected
@@ -233,6 +281,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContentKind? dco_decode_opt_box_autoadd_content_kind(dynamic raw);
+
+  @protected
+  CoveredCall? dco_decode_opt_box_autoadd_covered_call(dynamic raw);
 
   @protected
   FileTroubleWhy? dco_decode_opt_box_autoadd_file_trouble_why(dynamic raw);
@@ -372,6 +423,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
+  CallEndWhy sse_decode_box_autoadd_call_end_why(SseDeserializer deserializer);
+
+  @protected
+  CallFrameInfo sse_decode_box_autoadd_call_frame_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CallInfo sse_decode_box_autoadd_call_info(SseDeserializer deserializer);
+
+  @protected
   ChatInfo sse_decode_box_autoadd_chat_info(SseDeserializer deserializer);
 
   @protected
@@ -386,6 +451,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContentKind sse_decode_box_autoadd_content_kind(SseDeserializer deserializer);
+
+  @protected
+  CoveredCall sse_decode_box_autoadd_covered_call(SseDeserializer deserializer);
 
   @protected
   FileTroubleWhy sse_decode_box_autoadd_file_trouble_why(
@@ -474,6 +542,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CallEndWhy sse_decode_call_end_why(SseDeserializer deserializer);
+
+  @protected
+  CallFrameInfo sse_decode_call_frame_info(SseDeserializer deserializer);
+
+  @protected
+  CallInfo sse_decode_call_info(SseDeserializer deserializer);
+
+  @protected
+  CallStageKind sse_decode_call_stage_kind(SseDeserializer deserializer);
+
+  @protected
   ChatInfo sse_decode_chat_info(SseDeserializer deserializer);
 
   @protected
@@ -498,6 +578,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ContentKind sse_decode_content_kind(SseDeserializer deserializer);
 
   @protected
+  CoveredCall sse_decode_covered_call(SseDeserializer deserializer);
+
+  @protected
   DeliveryState sse_decode_delivery_state(SseDeserializer deserializer);
 
   @protected
@@ -505,6 +588,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FromCore sse_decode_from_core(SseDeserializer deserializer);
+
+  @protected
+  GearState sse_decode_gear_state(SseDeserializer deserializer);
 
   @protected
   GoneInfo sse_decode_gone_info(SseDeserializer deserializer);
@@ -523,6 +609,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LinkState sse_decode_link_state(SseDeserializer deserializer);
+
+  @protected
+  List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
   List<ChatRowInfo> sse_decode_list_chat_row_info(SseDeserializer deserializer);
@@ -579,6 +668,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
+  CallEndWhy? sse_decode_opt_box_autoadd_call_end_why(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CallFrameInfo? sse_decode_opt_box_autoadd_call_frame_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CallInfo? sse_decode_opt_box_autoadd_call_info(SseDeserializer deserializer);
+
+  @protected
   ChatInfo? sse_decode_opt_box_autoadd_chat_info(SseDeserializer deserializer);
 
   @protected
@@ -593,6 +698,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContentKind? sse_decode_opt_box_autoadd_content_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CoveredCall? sse_decode_opt_box_autoadd_covered_call(
     SseDeserializer deserializer,
   );
 
@@ -778,6 +888,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_call_end_why(
+    CallEndWhy self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_call_frame_info(
+    CallFrameInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_call_info(
+    CallInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_chat_info(
     ChatInfo self,
     SseSerializer serializer,
@@ -798,6 +929,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_content_kind(
     ContentKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_covered_call(
+    CoveredCall self,
     SseSerializer serializer,
   );
 
@@ -943,6 +1080,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_call_end_why(CallEndWhy self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_call_frame_info(CallFrameInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_call_info(CallInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_call_stage_kind(CallStageKind self, SseSerializer serializer);
+
+  @protected
   void sse_encode_chat_info(ChatInfo self, SseSerializer serializer);
 
   @protected
@@ -973,6 +1122,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_content_kind(ContentKind self, SseSerializer serializer);
 
   @protected
+  void sse_encode_covered_call(CoveredCall self, SseSerializer serializer);
+
+  @protected
   void sse_encode_delivery_state(DeliveryState self, SseSerializer serializer);
 
   @protected
@@ -983,6 +1135,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_from_core(FromCore self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_gear_state(GearState self, SseSerializer serializer);
 
   @protected
   void sse_encode_gone_info(GoneInfo self, SseSerializer serializer);
@@ -1001,6 +1156,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_link_state(LinkState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_chat_row_info(
@@ -1081,6 +1239,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_call_end_why(
+    CallEndWhy? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_call_frame_info(
+    CallFrameInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_call_info(
+    CallInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_chat_info(
     ChatInfo? self,
     SseSerializer serializer,
@@ -1101,6 +1280,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_content_kind(
     ContentKind? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_covered_call(
+    CoveredCall? self,
     SseSerializer serializer,
   );
 

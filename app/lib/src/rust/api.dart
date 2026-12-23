@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `file`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `call`, `file`, `send`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -202,6 +202,30 @@ void blurred() => RustLib.instance.api.crateApiBlurred();
 /// До вікна повернувся фокус.
 void focused() => RustLib.instance.api.crateApiFocused();
 
+/// Подзвонити людині з чату `chat`; `video` — одразу з камерою. Відповідь — `call`, і далі щоразу,
+/// як дзвінок зміниться.
+void dial({required PlatformInt64 chat, required bool video}) =>
+    RustLib.instance.api.crateApiDial(chat: chat, video: video);
+
+/// Відповісти на дзвінок.
+void answerCall({required bool video}) =>
+    RustLib.instance.api.crateApiAnswerCall(video: video);
+
+/// Покласти слухавку чи відхилити.
+void hangUp() => RustLib.instance.api.crateApiHangUp();
+
+/// Увімкнути чи вимкнути свій мікрофон.
+void setMicrophone({required bool on_}) =>
+    RustLib.instance.api.crateApiSetMicrophone(on_: on_);
+
+/// Увімкнути чи вимкнути свою камеру.
+void setCamera({required bool on_}) =>
+    RustLib.instance.api.crateApiSetCamera(on_: on_);
+
+/// Чи можна з'єднуватись із контактами напряму. Відповідь — `call_direct`.
+void setCallDirect({required bool on_}) =>
+    RustLib.instance.api.crateApiSetCallDirect(on_: on_);
+
 /// Заблокувати зараз.
 void lock() => RustLib.instance.api.crateApiLock();
 
@@ -211,6 +235,190 @@ void bye() => RustLib.instance.api.crateApiBye();
 /// Записати нотатку живої перевірки. У збірці без `dev` — нічого.
 void putNote({required String text}) =>
     RustLib.instance.api.crateApiPutNote(text: text);
+
+/// Те саме, що `kg_ipc::CallEnd`.
+enum CallEndWhy {
+  /// Хтось поклав слухавку.
+  hungUp,
+
+  /// Співрозмовник відхилив чи говорить з іншим.
+  busy,
+
+  /// Ніхто не відповів.
+  missed,
+
+  /// Відповіли з іншого пристрою.
+  elsewhere,
+
+  /// Співрозмовник не дозволяє собі дзвонити.
+  forbidden,
+
+  /// Спільної версії протоколу немає.
+  version,
+
+  /// Ключі не збіглись.
+  unsafe,
+
+  /// Зв'язок утрачено.
+  lost,
+
+  /// Інше.
+  failed,
+}
+
+/// Розмір кадрів дзвінка. Самих пікселів тут немає: їх малює `Texture`
+/// (`app/linux/runner/bridge_texture.h`).
+class CallFrameInfo {
+  /// Своя камера чи співрозмовник.
+  final bool ours;
+
+  /// Ширина, вже повернутого.
+  final int width;
+
+  /// Висота.
+  final int height;
+
+  const CallFrameInfo({
+    required this.ours,
+    required this.width,
+    required this.height,
+  });
+
+  @override
+  int get hashCode => ours.hashCode ^ width.hashCode ^ height.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CallFrameInfo &&
+          runtimeType == other.runtimeType &&
+          ours == other.ours &&
+          width == other.width &&
+          height == other.height;
+}
+
+/// Те саме, що `kg_ipc::CallInfo`.
+class CallInfo {
+  /// Чат із співрозмовником.
+  final PlatformInt64 chat;
+
+  /// Його ім'я; порожнє — ще невідоме.
+  final String name;
+
+  /// Дзвонимо ми.
+  final bool outgoing;
+
+  /// Дзвінок почато з камерою.
+  final bool video;
+
+  /// Де він зараз.
+  final CallStageKind stage;
+
+  /// Чим закінчився; лише для [`CallStageKind::Ended`].
+  final CallEndWhy? end;
+
+  /// Скільки секунд триває розмова.
+  final int seconds;
+
+  /// Емодзі, які співрозмовники звіряють голосом: чотири або жодного.
+  final List<String> emoji;
+
+  /// З'єднання напряму: співрозмовник бачить нашу IP-адресу.
+  final bool direct;
+
+  /// Свій мікрофон.
+  final GearState microphone;
+
+  /// Своя камера.
+  final GearState camera;
+
+  /// Чи є чим слухати.
+  final bool speaker;
+
+  /// Чи ввімкнено мікрофон співрозмовника.
+  final bool theirMicrophone;
+
+  /// Чи ввімкнено його камеру.
+  final bool theirCamera;
+
+  const CallInfo({
+    required this.chat,
+    required this.name,
+    required this.outgoing,
+    required this.video,
+    required this.stage,
+    this.end,
+    required this.seconds,
+    required this.emoji,
+    required this.direct,
+    required this.microphone,
+    required this.camera,
+    required this.speaker,
+    required this.theirMicrophone,
+    required this.theirCamera,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      name.hashCode ^
+      outgoing.hashCode ^
+      video.hashCode ^
+      stage.hashCode ^
+      end.hashCode ^
+      seconds.hashCode ^
+      emoji.hashCode ^
+      direct.hashCode ^
+      microphone.hashCode ^
+      camera.hashCode ^
+      speaker.hashCode ^
+      theirMicrophone.hashCode ^
+      theirCamera.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CallInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          name == other.name &&
+          outgoing == other.outgoing &&
+          video == other.video &&
+          stage == other.stage &&
+          end == other.end &&
+          seconds == other.seconds &&
+          emoji == other.emoji &&
+          direct == other.direct &&
+          microphone == other.microphone &&
+          camera == other.camera &&
+          speaker == other.speaker &&
+          theirMicrophone == other.theirMicrophone &&
+          theirCamera == other.theirCamera;
+}
+
+/// Те саме, що `kg_ipc::CallStage`.
+enum CallStageKind {
+  /// Шукаємо співрозмовника.
+  dialing,
+
+  /// У нього дзвонить.
+  ringing,
+
+  /// Дзвонять нам.
+  incoming,
+
+  /// З'єднуємось.
+  connecting,
+
+  /// Розмова.
+  talking,
+
+  /// Зв'язок зник, відновлюємо.
+  reconnecting,
+
+  /// Кінець; далі про цей дзвінок нічого не буде.
+  ended,
+}
 
 /// Те саме, що `kg_ipc::ChatInfo`: шапка відкритого чату.
 class ChatInfo {
@@ -599,6 +807,18 @@ enum ContentKind {
   screenshot,
 }
 
+/// Те саме, що `kg_ipc::Covered`: дзвінок очима екрана блокування.
+enum CoveredCall {
+  /// Дзвінка немає.
+  nothing,
+
+  /// Дзвонять.
+  incoming,
+
+  /// Розмова чи дзвінок від нас.
+  going,
+}
+
 /// Те саме, що `kg_ipc::Delivery`.
 enum DeliveryState {
   /// На сервері.
@@ -721,6 +941,18 @@ class FromCore {
   /// Файл не вибрано.
   final FileTroubleWhy? notPicked;
 
+  /// Дзвінок змінився.
+  final CallInfo? call;
+
+  /// Розмір кадрів дзвінка.
+  final CallFrameInfo? callFrame;
+
+  /// Дзвінок під час блокування.
+  final CoveredCall? coveredCall;
+
+  /// Чи можна з'єднуватись із контактами напряму.
+  final bool? callDirect;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -749,6 +981,10 @@ class FromCore {
     this.moved,
     this.picked,
     this.notPicked,
+    this.call,
+    this.callFrame,
+    this.coveredCall,
+    this.callDirect,
     this.note,
   });
 
@@ -778,6 +1014,10 @@ class FromCore {
       moved.hashCode ^
       picked.hashCode ^
       notPicked.hashCode ^
+      call.hashCode ^
+      callFrame.hashCode ^
+      coveredCall.hashCode ^
+      callDirect.hashCode ^
       note.hashCode;
 
   @override
@@ -809,7 +1049,23 @@ class FromCore {
           moved == other.moved &&
           picked == other.picked &&
           notPicked == other.notPicked &&
+          call == other.call &&
+          callFrame == other.callFrame &&
+          coveredCall == other.coveredCall &&
+          callDirect == other.callDirect &&
           note == other.note;
+}
+
+/// Те саме, що `kg_ipc::Gear`.
+enum GearState {
+  /// Вимкнено.
+  off,
+
+  /// Увімкнено.
+  on_,
+
+  /// Увімкнули б, але пристрою немає.
+  broken,
 }
 
 /// Яких повідомлень більше немає.
@@ -1381,7 +1637,7 @@ class MovingInfo {
           total == other.total;
 }
 
-/// Одноразове фото. Пікселів тут немає: їх малює `Texture` (`app/linux/runner/once_texture.h`).
+/// Одноразове фото. Пікселів тут немає: їх малює `Texture` (`app/linux/runner/bridge_texture.h`).
 class OnceInfo {
   /// Чат.
   final PlatformInt64 chat;

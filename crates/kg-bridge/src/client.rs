@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use kg_ipc::{
-    BUILD, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, Receiver, Refusal, Status,
-    Step, ToCore, ToUi,
+    BUILD, CallNews, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, Receiver, Refusal,
+    Status, Step, ToCore, ToUi,
 };
-use kg_platform_linux::claim_core_socket;
+use kg_platform_linux::{GivenReader, claim_core_socket};
 
-use crate::chats;
 use crate::pictures::Pictures;
+use crate::{calls, chats, screens};
 
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
@@ -61,7 +61,8 @@ pub(crate) fn send(message: &ToCore<'_>) -> bool {
     true
 }
 
-fn forward(mut core: UnixStream, sink: &StreamSink<FromCore>) {
+fn forward(core: UnixStream, sink: &StreamSink<FromCore>) {
+    let mut core = GivenReader::new(core);
     let mut receiver = Receiver::new(Heap(ToUi::limit));
     let pictures = Pictures::start(sink);
     while let Ok(Step::Frame(kind, body)) = receiver.read(&mut core) {
@@ -71,6 +72,17 @@ fn forward(mut core: UnixStream, sink: &StreamSink<FromCore>) {
         if let ToUi::File(news) = message {
             pictures.hear(news);
             continue;
+        }
+        match &message {
+            ToUi::Call(CallNews::Pictures) => {
+                let Some(rings) = core.given() else {
+                    return;
+                };
+                screens::watch(rings, sink);
+                continue;
+            }
+            ToUi::Call(CallNews::Shown(info)) => screens::heed(info),
+            _ => {}
         }
         if sink.add(show(message)).is_err() {
             return;
@@ -104,6 +116,10 @@ pub(crate) const EMPTY: FromCore = FromCore {
     moved: None,
     picked: None,
     not_picked: None,
+    call: None,
+    call_frame: None,
+    covered_call: None,
+    call_direct: None,
     note: None,
 };
 
@@ -190,6 +206,13 @@ fn show(message: ToUi) -> FromCore {
         }
         // Їх забирає `Pictures`.
         ToUi::File(_) => {}
+        ToUi::Call(news) => match news {
+            CallNews::Shown(info) => event.call = Some(calls::info(info)),
+            CallNews::Covered(covered) => event.covered_call = Some(calls::covered(covered)),
+            CallNews::Settings { direct } => event.call_direct = Some(direct),
+            // Їх забирає `screens`.
+            CallNews::Pictures => {}
+        },
         #[cfg(feature = "dev")]
         ToUi::Note(text) => event.note = Some(text),
     }

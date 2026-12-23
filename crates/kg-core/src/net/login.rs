@@ -761,9 +761,9 @@ impl Gate for Lobby {
             let Some((link, _)) = &mut self.link else {
                 continue;
             };
-            match link.listen().await {
-                Ok(updates) if updates.iter().any(is_login_token) => return,
-                Ok(_) => {}
+            match link.step().await {
+                Ok(()) if link.take_updates().iter().any(is_login_token) => return,
+                Ok(()) => {}
                 Err(_) => self.link = None,
             }
         }

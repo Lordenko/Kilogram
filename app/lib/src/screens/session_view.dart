@@ -2,11 +2,13 @@ import 'dart:ui' show FrameTiming;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../core/user_activity.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/screen_body.dart';
+import 'call_view.dart';
 import 'chats_view.dart';
 import 'security_view.dart';
 
@@ -23,6 +25,9 @@ class SessionView extends StatefulWidget {
     required this.telegram,
     required this.link,
     required this.chats,
+    required this.calls,
+    required this.callsDirect,
+    required this.onCallsDirect,
     this.dev,
     super.key,
   });
@@ -48,6 +53,11 @@ class SessionView extends StatefulWidget {
 
   /// Чати акаунта; `null` — вхід ще не зроблено, і головним лишається цей екран.
   final Chats? chats;
+  final CallShow calls;
+
+  /// Як у [SecurityView].
+  final bool? callsDirect;
+  final ValueChanged<bool>? onCallsDirect;
 
   /// Лише збірка розробника.
   final Widget? dev;
@@ -123,12 +133,14 @@ class _SessionViewState extends State<SessionView> {
             warnings: widget.warnings,
             eraseAfterLost: widget.screen.eraseAfterLost,
             onChanged: widget.onLockPrefs,
+            callsDirect: widget.callsDirect,
+            onCallsDirect: widget.onCallsDirect,
             onBack: () => setState(() => _security = false),
           )
         : chats == null || _account
         ? _accountScreen(l10n, warnings, secretsLost: secretsLost)
         : null;
-    return Stack(
+    final Widget screens = Stack(
       children: <Widget>[
         // Чати лишаються й під іншим екраном: набране не губиться, а прочитаним, поки їх не
         // видно, нічого не стає.
@@ -148,9 +160,17 @@ class _SessionViewState extends State<SessionView> {
               onLock: widget.onLock,
               onSecurity: () => setState(() => _security = true),
               onAccount: () => setState(() => _account = true),
+              calls: widget.calls,
             ),
           ),
         ?over,
+        Positioned.fill(child: CallView(calls: widget.calls)),
+      ],
+    );
+    return Column(
+      children: <Widget>[
+        CallBar(calls: widget.calls),
+        Expanded(child: screens),
       ],
     );
   }

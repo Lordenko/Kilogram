@@ -5,7 +5,9 @@
 //! - `client` — канал: читає потік, пише команди;
 //! - `chats` — чати з типів `kg_ipc` у типи Dart;
 //! - `pictures` — картинки: зі шматків у пікселі, окремим потоком;
-//! - `once` — кадр одноразового фото для runner, повз Dart.
+//! - `once` — кадр одноразового фото;
+//! - `calls` — дзвінок із типів `kg_ipc` у типи Dart, `screens` — його кадри;
+//! - `textures` — кадри фото й дзвінка для runner, повз Dart.
 //! - `frb_generated` — згенероване, руками не правиться.
 // `cfg(frb_expand)` приходить із макроса `#[frb]`.
 #![allow(unexpected_cfgs)]
@@ -16,6 +18,8 @@
 static ALLOC: kg_secmem::ZeroizingAlloc = kg_secmem::ZeroizingAlloc::system();
 
 pub mod api;
+#[cfg(target_os = "linux")]
+mod calls;
 #[cfg(target_os = "linux")]
 mod chats;
 #[cfg(target_os = "linux")]
@@ -29,7 +33,11 @@ mod client;
 )]
 mod frb_generated;
 #[cfg(target_os = "linux")]
-#[allow(unsafe_code)]
 mod once;
 #[cfg(target_os = "linux")]
 mod pictures;
+#[cfg(target_os = "linux")]
+mod screens;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod textures;

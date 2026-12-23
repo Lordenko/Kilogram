@@ -16,6 +16,8 @@ workspace = true
 # Лише для розробки й живих перевірок (PIPELINE.md): нотатка, UI за чужим шляхом, дамп пам'яті,
 # швидкий Argon2id. Що в релізній збірці цього немає, перевіряє `tests/release.rs`.
 dev = ["kg-ipc/dev", "dep:flate2"]
+# Лише для `tests/calls.rs`: рушій дзвінків зібрано в `target/calls`.
+engine = []
 
 [[bin]]
 name = "kilogram"
@@ -45,6 +47,12 @@ name = "dialog"
 harness = false
 required-features = ["dev"]
 
+# Два справжні рушії дзвонять один одному: потрібна збірка `third_party/calls`, а її має не кожен.
+[[test]]
+name = "calls"
+harness = false
+required-features = ["dev", "engine"]
+
 [dependencies]
 # Лише підставному серверу: клієнт стискає довгі запити.
 flate2 = { workspace = true, optional = true }
@@ -53,6 +61,7 @@ grammers-mtproto = { path = "../../third_party/grammers/grammers-mtproto" }
 grammers-mtsender = { path = "../../third_party/grammers/grammers-mtsender" }
 grammers-session = { path = "../../third_party/grammers/grammers-session" }
 grammers-tl-types = { path = "../../third_party/grammers/grammers-tl-types" }
+kg-calls = { path = "../kg-calls" }
 kg-crypto = { path = "../kg-crypto" }
 kg-e2e = { path = "../kg-e2e" }
 kg-ipc = { path = "../kg-ipc" }

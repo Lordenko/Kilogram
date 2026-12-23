@@ -12,6 +12,8 @@ class SecurityView extends StatefulWidget {
     required this.warnings,
     required this.eraseAfterLost,
     required this.onChanged,
+    required this.callsDirect,
+    required this.onCallsDirect,
     required this.onBack,
     super.key,
   });
@@ -22,6 +24,12 @@ class SecurityView extends StatefulWidget {
 
   /// `null` — попередня зміна ще записується.
   final ValueChanged<LockPrefs>? onChanged;
+
+  /// Чи з'єднуватись із контактами напряму; `null` — ядро ще не сказало.
+  final bool? callsDirect;
+
+  /// `null` — попередня зміна ще записується.
+  final ValueChanged<bool>? onCallsDirect;
   final VoidCallback onBack;
 
   @override
@@ -131,6 +139,13 @@ class _SecurityViewState extends State<SecurityView> {
             ],
           ),
         ],
+        if (widget.callsDirect case final bool direct)
+          SwitchListTile(
+            title: Text(l10n.callsDirect),
+            subtitle: Text(l10n.callsDirectHint),
+            value: direct,
+            onChanged: widget.onCallsDirect,
+          ),
         OutlinedButton(onPressed: widget.onBack, child: Text(l10n.actionBack)),
       ],
     );

@@ -43,20 +43,53 @@ impl std::error::Error for EnterError {}
 /// # Errors
 /// [`EnterError`]: далі працювати не можна.
 pub fn enter_child() -> Result<OwnedFd, EnterError> {
+    enter_child_with([]).map(|(core, [])| core)
+}
+
+/// Те саме, але з дескрипторами, які ядро віддало поіменно ([`crate::ChildCommand::give`]); `None` —
+/// такого не дало.
+///
+/// # Errors
+/// Як у [`enter_child`].
+pub fn enter_child_with<const N: usize>(
+    names: [&str; N],
+) -> Result<(OwnedFd, [Option<OwnedFd>; N]), EnterError> {
     harden_process().map_err(EnterError::Harden)?;
     if is_traced() {
         return Err(EnterError::Traced);
     }
     let number = std::env::var(IPC_FD_ENV).map_err(|_| EnterError::NoCore)?;
     let number: i32 = number.parse().map_err(|_| EnterError::NoCore)?;
+    let mut taken = vec![number];
+    let given = names.map(|name| {
+        let number = std::env::var(name).ok()?.parse().ok()?;
+        // Один номер двічі — два власники одного дескриптора.
+        let fresh = number > 2 && !taken.contains(&number);
+        taken.push(number);
+        fresh.then_some(number)
+    });
     if status_field("Threads:").as_deref() != Some("1") {
         return Err(EnterError::NoCore);
     }
     // SAFETY: рядком вище перевірено, що потік у процесі один: середовища ніхто не читає.
     unsafe { std::env::remove_var(IPC_FD_ENV) };
+    for name in names {
+        // SAFETY: те саме.
+        unsafe { std::env::remove_var(name) };
+    }
     // SAFETY: дескриптор успадкований для нас: номер назвав той, хто запустив процес, а змінну вже
     // прибрано, тож удруге власника не буде.
-    unsafe { claim_core_socket(number) }
+    let core = unsafe { claim_core_socket(number) }?;
+    // Лише тепер відомо, що номери назвало ядро.
+    let given = given.map(|number| {
+        let number = number?;
+        // SAFETY: `F_SETFD` на будь-якому номері лише міняє прапорець або повертає `EBADF`.
+        let open = unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) } != -1;
+        // SAFETY: дескриптор відкритий і успадкований для нас, змінну прибрано, а повтори номерів
+        // відкинуто вище: власник один.
+        open.then(|| unsafe { OwnedFd::from_raw_fd(number) })
+    });
+    Ok((core, given))
 }
 
 /// Забирає канал до ядра за номером дескриптора: для процесу, у якого змінну й загартування вже

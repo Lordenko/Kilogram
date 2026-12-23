@@ -114,6 +114,7 @@
 | 13 | Runner Linux: захист — до GTK, послаблення — лише `KG_DEV_BUILD` | `app/flutter` |
 | 14 | Екран — від ядра, пароль — лише `PasswordField` | `app/flutter` |
 | 15 | Дані сервера — помилка, а не паніка; ключ не копіюється | `protocol/grammers` |
+| 16 | Джерела — патчами, syscalls — з фільтра | `calls/engine` |
 
 ## Пастки
 
@@ -152,7 +153,7 @@
 ## Стиль
 
 - Rust: `cargo fmt` з `rustfmt.toml` обов'язковий. `unwrap` і `expect` поза тестами заборонені лінтом. Помилки — власні enum без тексту ОС і бібліотек, `Display` вручну.
-- `#![forbid(unsafe_code)]` у кожному крейті, крім списку: `kg-secmem`, `kg-vfs`, `kg-platform-linux`, `kg-platform-android`, `kg-platform-windows`, `kg-plugin` (лише `Module::deserialize` власного кешу), `kg-bridge` (код FRB і `once.rs`) і заглушка `prototypes/chat/rust` (так само); форки в `third_party/` — за upstream, аудит наш. Змінити список — ризиковий клас. Кожен `unsafe` — з коментарем `// SAFETY:`, що каже, чому інваріант тримається.
+- `#![forbid(unsafe_code)]` у кожному крейті, крім списку: `kg-secmem`, `kg-vfs`, `kg-platform-linux`, `kg-platform-android`, `kg-platform-windows`, `kg-plugin` (лише `Module::deserialize` власного кешу), `kg-bridge` (FRB і `textures.rs`) і заглушка `prototypes/chat/rust` (так само); форки в `third_party/` — за upstream, аудит наш. Змінити список — ризиковий клас. Кожен `unsafe` — з коментарем `// SAFETY:`, що каже, чому інваріант тримається.
 - Dart: `dart format`, `flutter analyze` без попереджень, суворий `analysis_options.yaml`. У Dart — лише UI; логіка й дані — у Rust.
 - Коментарі українською, про *чому*, а не *що*. Дата, яку бачить людина, — `DD/MM/YYYY`; машинні формати — ISO 8601.
 - Нове зауваження лінта виправ, а не придушуй.

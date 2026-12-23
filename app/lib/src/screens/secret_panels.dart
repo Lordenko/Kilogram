@@ -128,7 +128,7 @@ class _SecretPanelState extends State<SecretPanel> {
         for (final int seconds in <int>{..._timers, now})
           ChoiceChip(
             label: Text(
-              seconds == 0 ? l10n.secretTimerOff : durationText(l10n, seconds),
+              seconds == 0 ? l10n.secretTimerOff : timerText(l10n, seconds),
             ),
             selected: seconds == now,
             onSelected: (_) =>

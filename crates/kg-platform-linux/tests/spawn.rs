@@ -130,6 +130,7 @@ mod linux {
         let shared = Path::new("/dev/shm").join(format!("kg-sandbox-{id}"));
         os(std::fs::create_dir_all(&dir), "temp dir")?;
         os(std::fs::write(&shared, "чуже"), "shared memory file")?;
+        os(std::fs::write(dir.join("note"), "чуже"), "file")?;
         let tcp = os(TcpListener::bind("127.0.0.1:0"), "listen")?;
         let udp = os(UdpSocket::bind("127.0.0.1:0"), "bind")?;
         let compositor = os(UnixListener::bind(dir.join("wayland")), "compositor")?;
@@ -199,6 +200,12 @@ mod linux {
             ("bus", UnixStream::connect(format!("{dir}/bus")).is_ok()),
             ("abstract", UnixStream::connect_addr(&hidden).is_ok()),
             ("signal", rustix::process::test_kill_process(core).is_ok()),
+            ("read", std::fs::read(format!("{dir}/note")).is_ok()),
+            ("self", std::fs::read("/proc/self/status").is_ok()),
+            (
+                "others",
+                std::fs::read(format!("/proc/{}/cmdline", core.as_raw_nonzero())).is_ok(),
+            ),
         ];
         let words = done.map(|(what, yes)| format!("{what}={}", if yes { "yes" } else { "no" }));
         Some(words.join(" "))
@@ -212,7 +219,7 @@ mod linux {
         let strict = attempts(ui(false))?;
         let expected = format!(
             "write={file} null=yes shm={file} tcp={tcp} udp={udp} wayland=yes bus={bus} \
-             abstract={other} signal={other}"
+             abstract={other} signal={other} read=yes self=yes others=yes"
         );
         ensure(strict == expected, || {
             format!("strict: {strict}, abi {abi}")
@@ -220,7 +227,7 @@ mod linux {
         let relaxed = attempts(ui(true))?;
         let expected = format!(
             "write=yes null=yes shm={file} tcp=yes udp=yes wayland=yes bus={bus} abstract=yes \
-             signal={other}"
+             signal={other} read=yes self=yes others=yes"
         );
         ensure(relaxed == expected, || format!("relaxed: {relaxed}"))?;
         // Процесові діалогу — шина замість композитора.
@@ -232,6 +239,27 @@ mod linux {
             .replace("wayland=yes", &format!("wayland={bus}"))
             .replace(&format!("bus={bus}"), "bus=yes");
         ensure(dialog == expected, || format!("dialog: {dialog}"))
+    }
+
+    /// Процеси дзвінка не бачать ні файлів людини, ні чужих процесів; кожному — лише його ресурс.
+    fn call_processes_are_blind() -> Check {
+        let abi = landlock_abi().unwrap_or(0);
+        let can = |since: u32| if abi >= since { "no" } else { "yes" };
+        let (file, tcp, other, bus, udp) = (can(1), can(4), can(6), can(9), can(10));
+        let expect = |socket: &str, udp: &str| {
+            format!(
+                "write={file} null=yes shm={file} tcp={tcp} udp={udp} wayland={socket} bus={bus} \
+                 abstract={other} signal={other} read={file} self=yes others={file}"
+            )
+        };
+        // Кожен запускається з файла, який йому дозволено читати, — тут це сам тест.
+        let me = os(std::env::current_exe(), "current_exe")?;
+        let sound = attempts(|server| os(Sandbox::sound(server, &me), "sandbox"))?;
+        ensure(sound == expect("yes", udp), || format!("sound: {sound}"))?;
+        let camera = attempts(|_| os(Sandbox::camera(), "sandbox"))?;
+        ensure(camera == expect(bus, udp), || format!("camera: {camera}"))?;
+        let engine = attempts(|_| os(Sandbox::engine(&me), "sandbox"))?;
+        ensure(engine == expect(bus, "yes"), || format!("engine: {engine}"))
     }
 
     /// Той самий бінар із `--enter-helper` — дочірній процес на Rust.
@@ -363,7 +391,7 @@ mod linux {
         if std::env::args().nth(1).as_deref() == Some("--sandbox-helper") {
             sandbox_helper();
         }
-        let checks: [Named; 7] = [
+        let checks: [Named; 8] = [
             (
                 "child_gets_only_its_fd_and_env",
                 child_gets_only_its_fd_and_env,
@@ -380,6 +408,7 @@ mod linux {
                 "sandbox_leaves_only_one_socket",
                 sandbox_leaves_only_one_socket,
             ),
+            ("call_processes_are_blind", call_processes_are_blind),
         ];
         let mut failed = 0;
         for (name, check) in checks {

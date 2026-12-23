@@ -1,0 +1,46 @@
+libsrtp — лише з submodule, з OpenSSL.
+
+Чому: tg_owt узяв би системний, а в Arch його зібрано з NSS. Тоді в процесі, що розбирає байти
+співрозмовника, жили б NSS, NSPR і SQLite, ще й підвантажені через dlopen посеред дзвінка — після
+фільтра seccomp. cmake/libsrtp.cmake збирає ті самі джерела з OpenSSL, який у рушії й так є.
+
+--- a/cmake/external.cmake
++++ b/cmake/external.cmake
+@@ -166,19 +166,7 @@
+ 
+ # libSRTP
+ function(link_libsrtp target_name)
+-    if (TG_OWT_PACKAGED_BUILD)
+-        find_package(PkgConfig)
+-        if (PkgConfig_FOUND)
+-            pkg_check_modules(SRTP libsrtp2>=2.8.0)
+-            if (SRTP_FOUND)
+-                target_include_directories(${target_name} SYSTEM PRIVATE ${SRTP_INCLUDE_DIRS})
+-                target_link_libraries(${target_name} PRIVATE ${SRTP_LINK_LIBRARIES})
+-            endif()
+-        endif()
+-    endif()
+-    if (NOT SRTP_FOUND)
+-        target_link_libraries(${target_name} PRIVATE tg_owt::libsrtp)
+-    endif()
++    target_link_libraries(${target_name} PRIVATE tg_owt::libsrtp)
+ endfunction()
+ 
+ # libvpx
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2662,12 +2662,8 @@
+     include(cmake/libabsl.cmake)
+     list(APPEND export_targets libabsl)
+ endif()
+-if (NOT SRTP_FOUND)
+-    include(cmake/libsrtp.cmake)
+-    list(APPEND export_targets libsrtp)
+-else()
+-    target_compile_definitions(tg_owt PRIVATE WEBRTC_EXTERNAL_SRTP)
+-endif()
++include(cmake/libsrtp.cmake)
++list(APPEND export_targets libsrtp)
+ 
+ export(
+     TARGETS ${export_targets}

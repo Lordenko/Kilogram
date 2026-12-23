@@ -1,6 +1,8 @@
 #[path = "../../../kg-platform-linux/tests/support/bus.rs"]
 mod bus;
+pub mod calls;
 mod chats;
+pub mod exchange;
 #[path = "../../../kg-platform-linux/tests/support/fake_logind.rs"]
 mod fake_logind;
 #[path = "../../../kg-platform-linux/tests/support/fake_portal.rs"]
@@ -261,7 +263,7 @@ impl Stub {
             let line = self.line(LIMIT);
             let (first, rest) = line.split_once(' ').unwrap_or((&line, ""));
             // Приходять, коли схочуть.
-            if ["progress", "status", "link", "login"].contains(&first) && word != first {
+            if ["progress", "status", "link", "login", "direct"].contains(&first) && word != first {
                 continue;
             }
             assert_eq!(first, word, "{line}");
@@ -356,11 +358,12 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 11] = [
+    let scenarios: [(&str, Scenario); 12] = [
         ("session", session),
         ("chats", chats::run),
         ("secret", secret::run),
         ("files", files::run),
+        ("calls", calls::run),
         ("duress", duress),
         ("triggers", triggers),
         ("leftover", leftover),

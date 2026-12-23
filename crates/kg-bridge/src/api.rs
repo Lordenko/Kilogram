@@ -59,6 +59,14 @@ pub struct FromCore {
     pub picked: Option<PickedInfo>,
     /// Файл не вибрано.
     pub not_picked: Option<FileTroubleWhy>,
+    /// Дзвінок змінився.
+    pub call: Option<CallInfo>,
+    /// Розмір кадрів дзвінка.
+    pub call_frame: Option<CallFrameInfo>,
+    /// Дзвінок під час блокування.
+    pub covered_call: Option<CoveredCall>,
+    /// Чи можна з'єднуватись із контактами напряму.
+    pub call_direct: Option<bool>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -518,7 +526,7 @@ pub struct PictureInfo {
     pub trouble: Option<FileTroubleWhy>,
 }
 
-/// Одноразове фото. Пікселів тут немає: їх малює `Texture` (`app/linux/runner/once_texture.h`).
+/// Одноразове фото. Пікселів тут немає: їх малює `Texture` (`app/linux/runner/bridge_texture.h`).
 #[derive(Clone, Copy)]
 pub struct OnceInfo {
     /// Чат.
@@ -686,6 +694,115 @@ pub enum ChatRefusedWhy {
     TooMany,
     /// Інше.
     Failed,
+}
+
+/// Те саме, що `kg_ipc::CallInfo`.
+#[derive(Clone)]
+pub struct CallInfo {
+    /// Чат із співрозмовником.
+    pub chat: i64,
+    /// Його ім'я; порожнє — ще невідоме.
+    pub name: String,
+    /// Дзвонимо ми.
+    pub outgoing: bool,
+    /// Дзвінок почато з камерою.
+    pub video: bool,
+    /// Де він зараз.
+    pub stage: CallStageKind,
+    /// Чим закінчився; лише для [`CallStageKind::Ended`].
+    pub end: Option<CallEndWhy>,
+    /// Скільки секунд триває розмова.
+    pub seconds: u32,
+    /// Емодзі, які співрозмовники звіряють голосом: чотири або жодного.
+    pub emoji: Vec<String>,
+    /// З'єднання напряму: співрозмовник бачить нашу IP-адресу.
+    pub direct: bool,
+    /// Свій мікрофон.
+    pub microphone: GearState,
+    /// Своя камера.
+    pub camera: GearState,
+    /// Чи є чим слухати.
+    pub speaker: bool,
+    /// Чи ввімкнено мікрофон співрозмовника.
+    pub their_microphone: bool,
+    /// Чи ввімкнено його камеру.
+    pub their_camera: bool,
+}
+
+/// Те саме, що `kg_ipc::CallStage`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallStageKind {
+    /// Шукаємо співрозмовника.
+    Dialing,
+    /// У нього дзвонить.
+    Ringing,
+    /// Дзвонять нам.
+    Incoming,
+    /// З'єднуємось.
+    Connecting,
+    /// Розмова.
+    Talking,
+    /// Зв'язок зник, відновлюємо.
+    Reconnecting,
+    /// Кінець; далі про цей дзвінок нічого не буде.
+    Ended,
+}
+
+/// Те саме, що `kg_ipc::CallEnd`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallEndWhy {
+    /// Хтось поклав слухавку.
+    HungUp,
+    /// Співрозмовник відхилив чи говорить з іншим.
+    Busy,
+    /// Ніхто не відповів.
+    Missed,
+    /// Відповіли з іншого пристрою.
+    Elsewhere,
+    /// Співрозмовник не дозволяє собі дзвонити.
+    Forbidden,
+    /// Спільної версії протоколу немає.
+    Version,
+    /// Ключі не збіглись.
+    Unsafe,
+    /// Зв'язок утрачено.
+    Lost,
+    /// Інше.
+    Failed,
+}
+
+/// Те саме, що `kg_ipc::Gear`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GearState {
+    /// Вимкнено.
+    Off,
+    /// Увімкнено.
+    On,
+    /// Увімкнули б, але пристрою немає.
+    Broken,
+}
+
+/// Те саме, що `kg_ipc::Covered`: дзвінок очима екрана блокування.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoveredCall {
+    /// Дзвінка немає.
+    Nothing,
+    /// Дзвонять.
+    Incoming,
+    /// Розмова чи дзвінок від нас.
+    Going,
+}
+
+/// Розмір кадрів дзвінка. Самих пікселів тут немає: їх малює `Texture`
+/// (`app/linux/runner/bridge_texture.h`).
+#[derive(Clone, Copy)]
+pub struct CallFrameInfo {
+    /// Своя камера чи співрозмовник.
+    pub ours: bool,
+    /// Ширина, вже повернутого.
+    pub width: u32,
+    /// Висота.
+    pub height: u32,
 }
 
 /// Скільки сховища створено.
@@ -1017,6 +1134,47 @@ pub fn blurred() {
 #[frb(sync)]
 pub fn focused() {
     send(&kg_ipc::ToCore::Focused);
+}
+
+/// Подзвонити людині з чату `chat`; `video` — одразу з камерою. Відповідь — `call`, і далі щоразу,
+/// як дзвінок зміниться.
+#[frb(sync)]
+pub fn dial(chat: i64, video: bool) {
+    call(kg_ipc::CallAsk::Dial { chat, video });
+}
+
+/// Відповісти на дзвінок.
+#[frb(sync)]
+pub fn answer_call(video: bool) {
+    call(kg_ipc::CallAsk::Answer { video });
+}
+
+/// Покласти слухавку чи відхилити.
+#[frb(sync)]
+pub fn hang_up() {
+    call(kg_ipc::CallAsk::HangUp);
+}
+
+/// Увімкнути чи вимкнути свій мікрофон.
+#[frb(sync)]
+pub fn set_microphone(on: bool) {
+    call(kg_ipc::CallAsk::Microphone(on));
+}
+
+/// Увімкнути чи вимкнути свою камеру.
+#[frb(sync)]
+pub fn set_camera(on: bool) {
+    call(kg_ipc::CallAsk::Camera(on));
+}
+
+/// Чи можна з'єднуватись із контактами напряму. Відповідь — `call_direct`.
+#[frb(sync)]
+pub fn set_call_direct(on: bool) {
+    call(kg_ipc::CallAsk::Direct(on));
+}
+
+fn call(ask: kg_ipc::CallAsk) {
+    send(&kg_ipc::ToCore::Call(ask));
 }
 
 /// Заблокувати зараз.

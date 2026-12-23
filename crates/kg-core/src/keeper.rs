@@ -49,6 +49,8 @@ pub(crate) enum Task {
     /// Чи сховище досі мертве (`AUDIT.md` D43).
     IsDead,
     SetLock(LockSettings),
+    /// Чи можна дзвонити контактам напряму.
+    SetDirect(bool),
     /// Власник побачив кількість невдалих спроб.
     FailuresSeen,
     SaveAccount(Account),
@@ -85,6 +87,8 @@ pub(crate) struct Welcome {
     /// Чим тримаються секретні чати і чи не втрачено їх (інваріант 16).
     pub(crate) secret_keys: SecretKeys,
     pub(crate) secrets_lost: bool,
+    /// Чи можна дзвонити контактам напряму.
+    pub(crate) direct: bool,
     /// Що примус просить зробити на серверах. Ні в журнал, ні в UI (`AUDIT.md` S20).
     pub(crate) server: ServerActions,
     #[cfg(feature = "dev")]
@@ -112,6 +116,8 @@ pub(crate) enum Report {
     Stale,
     /// `None` — не записано, діють попередні.
     Settings(Option<LockSettings>),
+    /// Так само: `None` — діє попереднє.
+    Direct(Option<bool>),
     /// Чим секретні чати тримаються тепер: чип міг зникнути чи відмовляти посеред сесії.
     SecretKeys(SecretKeys),
     /// Є щілина для листів — то `qts` і час, до яких усе вже в базі.
@@ -465,6 +471,10 @@ impl Worker {
                 });
                 Report::Settings(saved.then_some(settings))
             }
+            Task::SetDirect(on) => {
+                let saved = self.profile.as_mut().and_then(|p| direct::put(p, on));
+                Report::Direct(saved.map(|()| on))
+            }
             Task::FailuresSeen => {
                 self.vault.failures_seen();
                 return None;
@@ -536,6 +546,7 @@ impl Worker {
             keeps_old: overwrite != Some(Overwrite::InPlace),
             secret_keys: profile.secret_keys(),
             secrets_lost: profile.secrets_lost(),
+            direct: direct::get(profile),
             server,
             #[cfg(feature = "dev")]
             note: note::get(profile),
@@ -828,6 +839,34 @@ pub(crate) const fn refusal(e: VaultError) -> Refusal {
             ..
         })) => Refusal::NoSpace,
         _ => Refusal::Failed,
+    }
+}
+
+/// Чи можна дзвонити контактам напряму: співрозмовник тоді бачить нашу IP-адресу.
+mod direct {
+    use kg_crypto::{KeyKind, Namespace, OsEntropy};
+    use kg_store::FileDevice;
+    use kg_vault::Unlocked;
+
+    const NAME: &[u8] = b"calls/direct";
+
+    pub(super) fn put(profile: &mut Unlocked<FileDevice>, on: bool) -> Option<()> {
+        let (db, keys) = profile.parts().ok()?;
+        let store = db.namespace(Namespace::new(KeyKind::PREFS, 0)?, &keys);
+        let value = [u8::from(on)];
+        store.ok()?.put(NAME, &value, &mut OsEntropy).ok()
+    }
+
+    /// Не записано — можна; не прочиталось — ні.
+    pub(super) fn get(profile: &mut Unlocked<FileDevice>) -> bool {
+        let mut read = || {
+            let (db, keys) = profile.parts().ok()?;
+            let prefs = Namespace::new(KeyKind::PREFS, 0)?;
+            let store = db.namespace(prefs, &keys).ok()?;
+            let saved = store.get(NAME).ok()?;
+            Some(saved.is_none_or(|saved| saved.value() == [1]))
+        };
+        read().unwrap_or(false)
     }
 }
 

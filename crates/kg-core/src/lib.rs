@@ -10,6 +10,7 @@
 //! - `keeper` — потік сховища: Argon2id, контейнер, база.
 //! - `net` — потік мережі: вхід у Telegram і з'єднання, зокрема заблокованого ядра.
 //! - `outside` — потік файлів людини: читає вибране, пише збережене.
+//! - `phone` — процеси дзвінка: рушій, звук, камера.
 //! - `ui` — UI-процес і канал до нього.
 #![forbid(unsafe_code)]
 #![deny(
@@ -22,6 +23,8 @@
 
 #[cfg(target_os = "linux")]
 mod account;
+#[cfg(target_os = "linux")]
+mod call;
 #[cfg(target_os = "linux")]
 mod chats;
 #[cfg(target_os = "linux")]
@@ -39,6 +42,10 @@ mod net;
 #[cfg(target_os = "linux")]
 mod outside;
 #[cfg(target_os = "linux")]
+mod pace;
+#[cfg(target_os = "linux")]
+mod phone;
+#[cfg(target_os = "linux")]
 mod process;
 #[cfg(target_os = "linux")]
 mod secret;
@@ -51,8 +58,26 @@ mod watch;
 
 #[cfg(all(target_os = "linux", feature = "dev"))]
 pub use dialog::Trial;
+#[cfg(all(target_os = "linux", feature = "dev"))]
+pub use phone::{CallTrial, TrialHeard};
 #[cfg(target_os = "linux")]
 pub use process::run;
+
+/// Арена для тесту. Тести йдуть паралельно, а заблокованої пам'яті на процес — 8 МіБ: немає — інший
+/// її ось-ось віддасть (`AUDIT.md` W22, W24).
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+pub(crate) fn test_arena(capacity: usize) -> kg_secmem::Arena {
+    let mut tries = 0_u32;
+    loop {
+        match kg_secmem::Arena::new(capacity) {
+            Ok(arena) => return arena,
+            Err(error) if tries == 600 => panic!("{error}"),
+            Err(_) => tries = tries.saturating_add(1),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
 
 /// На цій платформі процесу ядра ще немає: Android — фаза 4, Windows — фаза 5.
 #[cfg(not(target_os = "linux"))]

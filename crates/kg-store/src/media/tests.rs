@@ -15,7 +15,7 @@ const LANE: u8 = 4;
 const CRASH_WORKERS: usize = 4;
 
 pub(crate) fn arena() -> Arena {
-    Arena::new(256 * 1024).unwrap()
+    crate::db::tests::arena_of(256 * 1024)
 }
 
 fn mk(byte: u8) -> [u8; 32] {
@@ -748,7 +748,7 @@ fn power_loss_under_sqlite() {
             let (start, log) = (start.clone(), log.clone());
             let (fates, promised, kept) = (&fates, &promised, &kept);
             scope.spawn(move || {
-                let arena = Arena::new(256 * 1024).unwrap();
+                let arena = self::arena();
                 let mut crashes = Crashes::new(start, log);
                 for (at, &fate) in fates.iter().enumerate() {
                     if at % CRASH_WORKERS != worker {

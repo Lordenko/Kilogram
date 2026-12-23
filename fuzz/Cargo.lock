@@ -443,6 +443,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
+name = "kg-calls"
+version = "0.1.0"
+dependencies = [
+ "grammers-tl-types",
+ "kg-crypto",
+ "kg-e2e",
+ "kg-secmem",
+]
+
+[[package]]
 name = "kg-crypto"
 version = "0.1.0"
 dependencies = [
@@ -478,6 +488,7 @@ dependencies = [
  "grammers-mtproto",
  "grammers-session",
  "grammers-tl-types",
+ "kg-calls",
  "kg-crypto",
  "kg-e2e",
  "kg-ipc",
@@ -512,6 +523,7 @@ dependencies = [
  "kg-platform",
  "libc",
  "rustix",
+ "seccompiler",
 ]
 
 [[package]]
@@ -662,6 +674,15 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys",
+]
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

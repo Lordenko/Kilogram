@@ -11,9 +11,11 @@
 //! - `login` — вхід: телефон, QR-код, хмарний пароль;
 //! - `online` — з'єднання акаунта, зокрема заблокованого, 48 годин;
 //! - `letters` — листи секретних чатів для скриньки, поки профіль заблоковано;
+//! - `calls` — дзвінок: автомат і його запити;
 //! - `sync` — чати: що спитати далі й що записати; `parse` — об'єкти Telegram для бази;
 //! - `remote` — файл на сервері.
 
+mod calls;
 mod files;
 mod keys;
 mod letters;
@@ -32,6 +34,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use grammers_crypto::AuthKey;
+use kg_calls::machine::Do as CallDo;
 use kg_crypto::wipe_call_stack;
 use kg_ipc::{Link, LoginRefusal, LoginStep};
 use kg_secmem::Arena;
@@ -40,6 +43,8 @@ use kg_store::chats::Snapshot;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+pub(crate) use self::calls::Line;
+use self::calls::{Board, Wire};
 use self::files::Files;
 pub(crate) use self::files::{Passed, Piece, Spot, Uploaded};
 pub(crate) use self::keys::account_key;
@@ -74,6 +79,8 @@ const STACK: usize = 8 * 1024 * 1024;
 
 /// Робіт, які потік ще не взяв. Бере він їх щомиті, крім кількох секунд з'єднання.
 const WORKS: usize = 256;
+/// Так само — слів про дзвінок.
+const LINES: usize = 256;
 
 /// Скільки чекати на сервер під час виходу.
 pub(crate) const FAREWELL: Duration = Duration::from_secs(5);
@@ -137,6 +144,8 @@ pub(crate) enum Order {
     },
     /// Закрити все й забути ключі.
     Stop,
+    /// Рушій убито: дзвінка більше немає. Далі новини дзвінків — із цією міткою.
+    Hush(u32),
 }
 
 /// Що сталося.
@@ -175,6 +184,14 @@ pub(crate) enum News {
     },
     /// Заблокованому ядру більше нічим з'єднатись.
     Expired,
+    /// Що зробити з дзвінком. Першою — мітка останнього [`Order::Hush`].
+    Call(u32, Box<CallDo>),
+    /// Хто співрозмовник.
+    Caller {
+        tag: u32,
+        user: i64,
+        name: String,
+    },
 }
 
 /// Ручка головного потоку.
@@ -183,6 +200,8 @@ pub(crate) struct Net {
     /// Окремо від наказів: наказ обриває запит, а робота чекає на нього.
     /// У купі: блок каналу живе довше за роботу, і номер чату лишався б у ньому після блокування.
     works: mpsc::Sender<(u32, Box<Work>)>,
+    /// Теж окремо: слово про дзвінок не обриває запитів.
+    lines: mpsc::Sender<Line>,
     /// Канал файлів відкритого профілю: з кожним — новий, а старий зникає разом із тим, що в ньому.
     pieces: Option<mpsc::UnboundedSender<Piece>>,
     news: Inbox<News>,
@@ -192,6 +211,7 @@ impl Net {
     pub(crate) fn start(arena: Arena) -> io::Result<Self> {
         let (orders, inbox) = mpsc::unbounded_channel();
         let (works, waiting) = mpsc::channel(WORKS);
+        let (lines, said) = mpsc::channel(LINES);
         let (outbox, news) = mailbox()?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_io()
@@ -201,8 +221,12 @@ impl Net {
             .name("kg-net".into())
             .stack_size(STACK)
             .spawn(move || {
+                let context = Context::new(arena, outbox);
+                let (board, wire) = calls::board(&context, said);
                 let worker = Worker {
-                    context: Context::new(arena, outbox),
+                    context,
+                    board,
+                    wire,
                     orders: inbox,
                     works: waiting,
                     files: None,
@@ -214,6 +238,7 @@ impl Net {
         Ok(Self {
             orders,
             works,
+            lines,
             pieces: None,
             news,
         })
@@ -229,6 +254,12 @@ impl Net {
     #[must_use]
     pub(crate) fn work(&self, epoch: u32, work: Work) -> bool {
         self.works.try_send((epoch, Box::new(work))).is_ok()
+    }
+
+    /// Слово про дзвінок. `false` — потік не встигає.
+    #[must_use]
+    pub(crate) fn line(&self, line: Line) -> bool {
+        self.lines.try_send(line).is_ok()
     }
 
     /// Починає возити файли; попереднє кидає.
@@ -338,6 +369,8 @@ struct Worker {
     context: Context,
     orders: mpsc::UnboundedReceiver<Order>,
     works: Works,
+    board: Board,
+    wire: Wire,
     /// Файли: лише поки профіль відкрито.
     files: Option<Files>,
     mode: Mode,
@@ -352,18 +385,38 @@ impl Worker {
         loop {
             // Наказ — перший: робота, яку він перервав, або вже непотрібна, або почнеться
             // спочатку. Сам він не чекає ні на що: блокування стоїть у тій самій черзі.
-            let order = tokio::select! {
-                biased;
-                order = self.orders.recv() => order,
-                () = part(&mut self.parting) => continue,
-                () = self.mode.turn(&self.context, &mut self.works) => {
-                    if !matches!(self.mode, Mode::Online(_)) {
-                        self.files = None;
+            let mut turned = false;
+            let order = {
+                let turn = self
+                    .mode
+                    .turn(&self.context, &mut self.works, &mut self.wire);
+                let files = Files::turn(&mut self.files);
+                tokio::pin!(turn, files);
+                loop {
+                    tokio::select! {
+                        biased;
+                        order = self.orders.recv() => break Some(order),
+                        () = part(&mut self.parting) => break None,
+                        // Дзвінок запитів не обриває: кілька його слів за секунду інакше не дали б
+                        // дочекатись жодної відповіді.
+                        () = self.board.turn() => wipe_call_stack(),
+                        () = &mut turn => {
+                            turned = true;
+                            break None;
+                        }
+                        () = &mut files => break None,
                     }
-                    self.tell_files();
-                    continue;
                 }
-                () = Files::turn(&mut self.files) => continue,
+            };
+            if turned {
+                if !matches!(self.mode, Mode::Online(_)) {
+                    self.files = None;
+                    self.cut_off();
+                }
+                self.tell_files();
+            }
+            let Some(order) = order else {
+                continue;
             };
             let Some(order) = order else {
                 self.mode = Mode::Off;
@@ -386,13 +439,28 @@ impl Worker {
         }
     }
 
+    /// Входу, з якого дзвонили, більше немає.
+    fn cut_off(&mut self) {
+        self.board.cut_off();
+        self.wire.forget();
+    }
+
     fn obey(&mut self, order: Order) {
         match order {
             Order::Open(None) => self.mode = Mode::log_in(&self.context, None),
-            Order::Open(Some(account)) => match &mut self.mode {
-                Mode::Online(online) if online.is(&account) => online.unlock(account),
-                mode => *mode = Mode::Online(Box::new(Online::new(&self.context, account, None))),
-            },
+            Order::Open(Some(account)) => {
+                match &mut self.mode {
+                    Mode::Online(online) if online.is(&account) => online.unlock(account),
+                    mode => {
+                        *mode = Mode::Online(Box::new(Online::new(&self.context, account, None)));
+                    }
+                }
+                self.board.open();
+            }
+            Order::Hush(tag) => {
+                self.board.hush(tag);
+                self.wire.forget();
+            }
             Order::Login(input) => {
                 if let Mode::Login { inputs, .. } = &self.mode {
                     let _ = inputs.send(input);
@@ -402,6 +470,7 @@ impl Worker {
             Order::Saved(done) => {
                 if let Mode::Online(online) = &mut self.mode {
                     online.saved(done);
+                    self.board.open();
                 }
             }
             Order::Follow(from) => {
@@ -426,8 +495,10 @@ impl Worker {
                     Mode::Online(online) => online.hold(),
                     _ => false,
                 };
+                self.board.hold();
                 if !online {
                     self.mode = Mode::Off;
+                    self.cut_off();
                 }
                 self.context.tell(News::Quiet { online, parting });
             }
@@ -450,6 +521,8 @@ impl Worker {
                 self.drop_works();
                 let parting = self.finish_leaving();
                 self.mode = Mode::Off;
+                self.board.hold();
+                self.cut_off();
                 let online = false;
                 self.context.tell(News::Quiet { online, parting });
             }
@@ -477,6 +550,7 @@ impl Worker {
         self.files = None;
         if let Mode::Online(mut online) = std::mem::replace(&mut self.mode, Mode::Off) {
             online.forget();
+            self.cut_off();
             self.parting = Some(Box::pin(async move {
                 let _ = timeout(FAREWELL, online.leave(log_out, end_others)).await;
             }));
@@ -504,7 +578,7 @@ impl Mode {
     }
 
     /// Робить своє, доки не зміниться режим чи не станеться подія. Обірвати можна будь-де.
-    async fn turn(&mut self, context: &Context, works: &mut Works) {
+    async fn turn(&mut self, context: &Context, works: &mut Works, wire: &mut Wire) {
         match self {
             Self::Off => std::future::pending().await,
             Self::Login { flow, .. } => {
@@ -514,7 +588,7 @@ impl Mode {
                 }
                 *self = Self::Online(Box::new(online));
             }
-            Self::Online(online) => match online.turn(works).await {
+            Self::Online(online) => match online.turn(works, wire).await {
                 online::Turn::On => {}
                 online::Turn::Expired => {
                     *self = Self::Off;

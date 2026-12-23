@@ -10,10 +10,10 @@ use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
 use kg_ipc::{
-    BUILD, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message, Receiver, Status, Step, ToCore,
-    ToUi,
+    BUILD, CallAsk, CallNews, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message, Receiver,
+    Status, Step, ToCore, ToUi,
 };
-use kg_platform_linux::enter_child;
+use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
 fn main() -> ExitCode {
     let Ok(core) = enter_child() else {
@@ -111,7 +111,10 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
                 continue;
             }
             "crash" => return Err(io::ErrorKind::Other.into()),
-            _ => continue,
+            _ => match call_command(command, rest) {
+                Some(message) => message,
+                None => continue,
+            },
         };
         core.write_all(&message.frame().map_err(io::Error::other)?)?;
     }
@@ -183,6 +186,65 @@ fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io
     }
 }
 
+fn tell_call(told: &mut UnixStream, news: CallNews) -> io::Result<()> {
+    match news {
+        CallNews::Shown(call) => {
+            let (chat, stage, direct) = (call.chat, call.stage, call.direct);
+            let gear = (call.microphone, call.camera, call.speaker);
+            let theirs = (call.their_microphone, call.their_camera);
+            let emoji = call.emoji.concat();
+            let name = call.name;
+            writeln!(
+                told,
+                "call {chat} {stage:?} {gear:?} {theirs:?} {direct} [{emoji}] {name}"
+            )
+        }
+        CallNews::Covered(covered) => writeln!(told, "covered {covered:?}"),
+        CallNews::Settings { direct } => writeln!(told, "direct {direct}"),
+        // Їх забирає `watch`.
+        CallNews::Pictures => Ok(()),
+    }
+}
+
+/// Каже про перший кадр із кільця: розмір і яскравість посередині.
+fn watch(mut told: UnixStream, name: &'static str, ring: Result<RingReader, RingError>) {
+    let Ok(mut ring) = ring else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let mut cell = vec![0; RingKind::Video.slot()];
+        loop {
+            ring.wait(std::time::Duration::from_millis(100));
+            if !ring.pop(&mut cell) {
+                continue;
+            }
+            if let Some((picture, [luma, ..])) = Picture::read(&cell) {
+                let middle = luma.get(luma.len() / 2).copied().unwrap_or(0);
+                let (width, height) = (picture.width, picture.height);
+                let _ = writeln!(told, "frame {name} {width}x{height} {middle}");
+            }
+            return;
+        }
+    });
+}
+
+/// Команда дзвінка: слово і, може, число чи `on`.
+fn call_command(command: &str, rest: &str) -> Option<ToCore<'static>> {
+    let on = rest == "on";
+    Some(ToCore::Call(match command {
+        "dial" => CallAsk::Dial {
+            chat: rest.parse().unwrap_or(0),
+            video: false,
+        },
+        "answer" => CallAsk::Answer { video: false },
+        "hang-up" => CallAsk::HangUp,
+        "microphone" => CallAsk::Microphone(on),
+        "camera" => CallAsk::Camera(on),
+        "direct" => CallAsk::Direct(on),
+        _ => return None,
+    }))
+}
+
 /// Команда чату: до двох чисел, далі текст.
 fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
     let (first, rest) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -230,7 +292,8 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
 fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
     let mut receiver = Receiver::new(Heap(ToUi::limit));
     let mut picture = Vec::new();
-    while let Step::Frame(kind, body) = receiver.read(core).map_err(io::Error::other)? {
+    let mut core = GivenReader::new(core);
+    while let Step::Frame(kind, body) = receiver.read(&mut core).map_err(io::Error::other)? {
         match ToUi::decode(kind, &body).map_err(io::Error::other)? {
             ToUi::Setup {
                 suggested,
@@ -317,6 +380,17 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
             ToUi::Status(status) => warnings(told, status)?,
             ToUi::File(news) => tell_file(told, news, &mut picture)?,
             ToUi::SecretReady { with, chat } => writeln!(told, "secret-ready {with} {chat}")?,
+            ToUi::Call(CallNews::Pictures) => {
+                let rings: [_; 2] = core.given().ok_or(io::ErrorKind::InvalidData)?;
+                for (name, ring) in ["theirs", "ours"].into_iter().zip(rings) {
+                    watch(
+                        told.try_clone()?,
+                        name,
+                        RingReader::attach(ring, RingKind::Video),
+                    );
+                }
+            }
+            ToUi::Call(news) => tell_call(told, news)?,
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }

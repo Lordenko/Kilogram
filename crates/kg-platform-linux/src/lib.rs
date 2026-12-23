@@ -21,15 +21,22 @@
 //!   клієнт D-Bus ([`dbus`]).
 //! - [`FileDialog`] — вибір файла через портал робочого столу: шлях називає людина, а не UI.
 //! - [`TpmCells`] — комірки TPM, які чип забуває: ключі секретних чатів (інваріант 16б).
+//! - [`call_engine_filter`] — фільтр syscalls для рушія дзвінків (лише x86-64).
+//! - [`new_ring`], [`RingWriter`], [`RingReader`] — звук і кадри дзвінка в спільній пам'яті.
+//! - [`Camera`] — кадри камери через V4L2.
 //! - [`hardware_key`] — апаратного ключа на Linux поки немає (`AUDIT.md` D17).
 //!
-//! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулях `spawn`, `sandbox`, `child` і
-//! `signals`: `pre_exec`, успадкований дескриптор і виклики `libc`, яких немає в `rustix`. Кожен блок — з
+//! `unsafe` тут дозволено (CLAUDE.md, «Стиль»), але лише в модулях `spawn`, `sandbox`, `child`,
+//! `signals`, `ring` і `camera`: `pre_exec`, успадкований дескриптор, спільна пам'ять, буфери
+//! драйвера й виклики `libc`, яких немає в `rustix`. Кожен блок — з
 //! `// SAFETY:`, по одній операції.
 //! Решта модулів — на безпечному API `rustix`.
 //!
 //! Поза Linux крейт порожній: workspace збирається й на Windows.
 
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod camera;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod child;
@@ -59,9 +66,14 @@ mod panic;
 mod portal;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
+mod ring;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 mod sandbox;
 #[cfg(target_os = "linux")]
 mod screenlock;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod seccomp;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod signals;
@@ -72,7 +84,9 @@ mod spawn;
 mod tpm;
 
 #[cfg(target_os = "linux")]
-pub use child::{EnterError, claim_core_socket, enter_child};
+pub use camera::{Camera, CameraError};
+#[cfg(target_os = "linux")]
+pub use child::{EnterError, claim_core_socket, enter_child, enter_child_with};
 #[cfg(target_os = "linux")]
 pub use clock::{SleepWatch, boot_time};
 #[cfg(target_os = "linux")]
@@ -86,7 +100,7 @@ pub use harden::{HardenError, harden_process, is_traced};
 #[cfg(target_os = "linux")]
 pub use install::{InstallStatus, bundle_install_status, install_status, path_install_status};
 #[cfg(target_os = "linux")]
-pub use ipc::ipc_pair;
+pub use ipc::{GivenReader, ipc_pair, send_with};
 #[cfg(target_os = "linux")]
 pub use logind::{LogindError, LogindMonitor, SYSTEM_BUS};
 #[cfg(target_os = "linux")]
@@ -97,9 +111,15 @@ pub use portal::{
     session_bus,
 };
 #[cfg(target_os = "linux")]
-pub use sandbox::{FULL_SANDBOX_ABI, Sandbox, landlock_abi, wayland_socket};
+pub use ring::{
+    Picture, RingError, RingKind, RingReader, RingWriter, SOUND_RATE, SOUND_SLOT, new_ring,
+};
+#[cfg(target_os = "linux")]
+pub use sandbox::{FULL_SANDBOX_ABI, Sandbox, landlock_abi, pipewire_socket, wayland_socket};
 #[cfg(target_os = "linux")]
 pub use screenlock::{ScreenLockError, ScreenLockMonitor, parse_events};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use seccomp::{FilterError, call_engine_filter};
 #[cfg(target_os = "linux")]
 pub use signals::{Notice, Signals};
 #[cfg(target_os = "linux")]

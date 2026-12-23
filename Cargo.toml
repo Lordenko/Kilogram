@@ -22,8 +22,13 @@ libc = { version = "=0.2.190", default-features = false }
 
 # Syscalls для kg-platform-linux (ARCHITECTURE.md §1.5; вердикт dep-auditor 10/12/2026): фічі
 # потрібні всі, за замовчуванням вимкнено. `time` додано 22/12/2026 для timerfd і годинників: ті самі
-# syscalls того самого крейта, нових залежностей не тягне. Довіра в cargo vet — публікатору (AUDIT.md D26).
-rustix = { version = "=1.1.6", default-features = false, features = ["std", "process", "net", "fs", "event", "thread", "time"] }
+# syscalls того самого крейта, нових залежностей не тягне; `pipe` — так само, для звуку дзвінка.
+# Довіра в cargo vet — публікатору (AUDIT.md D26).
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "process", "net", "fs", "event", "thread", "time", "pipe"] }
+
+# Фільтр seccomp рушія дзвінків (kg-platform-linux; вердикт dep-auditor
+# 22/12/2026). Без фічі `json`: таблиці — в нашому коді, serde не потрібен.
+seccompiler = { version = "=0.5.0", default-features = false }
 
 # SQLCipher для kg-store (ARCHITECTURE.md §1.1, §5; вердикт dep-auditor 14/12/2026). Без фіч за
 # замовчуванням: `cache` (hashlink, hashbrown) і wasm не потрібні. SQLCipher 4.20.0 і OpenSSL 3.6.3

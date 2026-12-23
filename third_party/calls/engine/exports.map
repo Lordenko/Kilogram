@@ -1,0 +1,5 @@
+/* Назовні — лише C-інтерфейс: шаблони libstdc++ видимі попри -fvisibility=hidden. */
+{
+    global: kg_call_*;
+    local: *;
+};

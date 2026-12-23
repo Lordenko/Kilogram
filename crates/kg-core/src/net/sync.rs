@@ -295,6 +295,7 @@ pub(super) struct Sync {
     channels: HashMap<i64, (i32, bool)>,
     changes: Vec<Change>,
     told: Vec<Told>,
+    rings: Vec<enums::Update>,
     present: bool,
 }
 
@@ -337,6 +338,7 @@ impl Sync {
             channels,
             changes: Vec::new(),
             told: Vec::new(),
+            rings: Vec::new(),
             present: false,
         };
         for out in snapshot.outbox {
@@ -372,6 +374,25 @@ impl Sync {
 
     pub(super) fn into_pauses(self) -> Pauses {
         self.paused
+    }
+
+    /// Право звертатись до людини; `None` — ми її не знаємо.
+    pub(super) fn user(&self, user: i64) -> Option<enums::InputUser> {
+        match self.input(user)? {
+            enums::InputPeer::User(u) => Some(
+                types::InputUser {
+                    user_id: u.user_id,
+                    access_hash: u.access_hash,
+                }
+                .into(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Дзвінки, про які розповіла різниця, а не саме з'єднання.
+    pub(super) fn take_rings(&mut self) -> Vec<enums::Update> {
+        std::mem::take(&mut self.rings)
     }
 
     /// Чи вважає сервер, що людина в мережі.
@@ -911,6 +932,9 @@ impl Sync {
             Ok(difference) => {
                 let lost = matches!(difference, Difference::TooLong(_));
                 let (updates, users, chats) = self.boxes.apply_difference(difference);
+                let rings = updates.iter().map(|(update, _)| update);
+                let rings = rings.filter(|update| matches!(update, enums::Update::PhoneCall(_)));
+                self.rings.extend(rings.cloned());
                 if lost {
                     // Що сталося між двома станами, вже не дізнатись; далі — різниця від названого.
                     self.changes.push(Change::Forget(None));

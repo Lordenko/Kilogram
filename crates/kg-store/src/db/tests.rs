@@ -82,7 +82,19 @@ impl Drop for Dir {
 }
 
 pub(crate) fn arena() -> Arena {
-    Arena::new(kg_secmem::DEFAULT_CAPACITY).unwrap()
+    arena_of(kg_secmem::DEFAULT_CAPACITY)
+}
+
+/// Тести йдуть паралельно, а заблокованої пам'яті на процес — 8 МіБ: немає — інший її ось-ось
+/// віддасть (`AUDIT.md` W22, W24).
+pub(crate) fn arena_of(capacity: usize) -> Arena {
+    for _ in 0..600 {
+        if let Ok(arena) = Arena::new(capacity) {
+            return arena;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Arena::new(capacity).unwrap()
 }
 
 pub(crate) fn key(arena: &Arena, byte: u8) -> SecretArray<32> {

@@ -14,6 +14,8 @@ class LockView extends StatefulWidget {
     required this.failure,
     required this.onUnlock,
     required this.onStartOver,
+    required this.call,
+    required this.onHangUp,
     super.key,
   });
 
@@ -25,6 +27,10 @@ class LockView extends StatefulWidget {
 
   /// Стерти сховище, якого вже не відкрити.
   final VoidCallback onStartOver;
+
+  /// Чи є дзвінок. З ким він, тут не знає ніхто.
+  final CoveredCall call;
+  final VoidCallback onHangUp;
 
   @override
   State<LockView> createState() => _LockViewState();
@@ -95,6 +101,7 @@ class _LockViewState extends State<LockView> {
     return ScreenBody(
       children: <Widget>[
         ScreenTitle(l10n.lockTitle),
+        if (widget.call != CoveredCall.nothing) ..._call(l10n),
         if (widget.screen.notErased) ErrorNote(l10n.lockNotErased),
         PasswordField(
           controller: _password,
@@ -113,6 +120,25 @@ class _LockViewState extends State<LockView> {
         if (widget.screen.dead) ..._startOver(l10n),
       ],
     );
+  }
+
+  /// Мікрофон під час розмови працює й тут, тож покласти слухавку можна без пароля.
+  List<Widget> _call(AppLocalizations l10n) {
+    final bool incoming = widget.call == CoveredCall.incoming;
+    return <Widget>[
+      Semantics(
+        liveRegion: true,
+        child: Text(
+          incoming ? l10n.lockCallIncoming : l10n.lockCallGoing,
+          textAlign: TextAlign.center,
+        ),
+      ),
+      OutlinedButton.icon(
+        onPressed: widget.onHangUp,
+        icon: const Icon(Icons.call_end),
+        label: Text(incoming ? l10n.callDecline : l10n.callHangUp),
+      ),
+    ];
   }
 
   List<Widget> _startOver(AppLocalizations l10n) => <Widget>[

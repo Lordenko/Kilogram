@@ -14,6 +14,8 @@
 mod cipher;
 mod state;
 #[cfg(test)]
+// Заблокованої пам'яті на Windows іще немає (`kg-secmem`).
+#[cfg(unix)]
 mod tests;
 mod wire;
 

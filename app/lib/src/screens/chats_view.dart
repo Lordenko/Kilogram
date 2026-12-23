@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
@@ -23,6 +24,7 @@ class ChatsView extends StatefulWidget {
     required this.onLock,
     required this.onSecurity,
     required this.onAccount,
+    required this.calls,
     super.key,
   });
 
@@ -47,6 +49,7 @@ class ChatsView extends StatefulWidget {
   final VoidCallback onLock;
   final VoidCallback onSecurity;
   final VoidCallback onAccount;
+  final CallShow calls;
 
   @override
   State<ChatsView> createState() => _ChatsViewState();
@@ -109,6 +112,7 @@ class _ChatsViewState extends State<ChatsView> {
               : ChatView(
                   key: ObjectKey(open),
                   chat: open,
+                  calls: widget.calls,
                   onActive: widget.onActive,
                   onSoftEraseClosed: widget.softErase && !_softClosed
                       ? () => setState(() => _softClosed = true)

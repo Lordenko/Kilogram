@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn locked_key_is_the_same_key() {
-        let arena = Arena::new(4096).unwrap();
+        let arena = crate::test_arena(4096);
         let plain = AuthKey::from_bytes([7; 256]);
         let key = account_key(&arena, plain.expose()).unwrap();
         assert_eq!(key.key_id(), plain.key_id());

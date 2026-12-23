@@ -9,6 +9,7 @@ class WindowLayer extends StatefulWidget {
     required this.onClose,
     required this.closeLabel,
     required this.child,
+    this.closeIcon = Icons.close,
     this.buttons = const <Widget>[],
     this.note,
     super.key,
@@ -18,6 +19,7 @@ class WindowLayer extends StatefulWidget {
   final String label;
   final VoidCallback onClose;
   final String closeLabel;
+  final IconData closeIcon;
   final Widget child;
 
   /// Поруч із «Закрити».
@@ -108,7 +110,7 @@ class _WindowLayerState extends State<WindowLayer> {
                         focusNode: _close,
                         onPressed: widget.onClose,
                         tooltip: widget.closeLabel,
-                        icon: const Icon(Icons.close),
+                        icon: Icon(widget.closeIcon),
                       ),
                     ],
                   ),

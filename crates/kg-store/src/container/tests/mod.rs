@@ -30,7 +30,7 @@ pub(crate) fn lane(k: u8) -> Lane {
 }
 
 fn arena() -> Arena {
-    Arena::new(256 * 1024).unwrap()
+    crate::db::tests::arena_of(256 * 1024)
 }
 
 fn mk(byte: u8) -> [u8; 32] {

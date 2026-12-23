@@ -583,7 +583,7 @@ void main() {
             604800,
             1209600,
           ])
-            durationText(_l10n, seconds),
+            timerText(_l10n, seconds),
         ],
         <String>[
           '1 second',

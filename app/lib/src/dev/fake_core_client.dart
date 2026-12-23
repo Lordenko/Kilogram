@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../core/core_client.dart';
+import 'fake_calls.dart';
 import 'fake_chats.dart';
 
 /// Ядро для розробки екранів і тестів: сховище — у пам'яті цього процесу, криптографії немає.
@@ -78,6 +79,7 @@ class FakeCoreClient implements CoreClient {
   void _session(SessionScreen screen) {
     emit(screen);
     emit(const LinkChanged(LinkState.online));
+    emit(const CallDirectChanged(direct: true));
     emit(_account ? const AccountChanged(_name) : const LoginPhone());
   }
 
@@ -238,6 +240,26 @@ class FakeCoreClient implements CoreClient {
         reply,
         once ? Content.oneTime : Content.photo,
       );
+
+  late final FakeCalls _calls = FakeCalls(_tell, stepDelay);
+
+  @override
+  void dial(int chat, {required bool video}) => _calls.dial(chat, video: video);
+
+  @override
+  void answerCall({required bool video}) => _calls.answer(video: video);
+
+  @override
+  void hangUp() => _calls.hangUp();
+
+  @override
+  void setMicrophone({required bool on}) => _calls.microphone(on: on);
+
+  @override
+  void setCamera({required bool on}) => _calls.camera(on: on);
+
+  @override
+  void setCallDirect({required bool on}) => emit(CallDirectChanged(direct: on));
 
   Duration _wait() {
     if (_failures < freeAttempts) {

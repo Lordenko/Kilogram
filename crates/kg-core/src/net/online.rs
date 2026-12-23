@@ -5,16 +5,18 @@ use std::time::{Duration, SystemTime};
 
 use grammers_crypto::AuthKey;
 use grammers_mtsender::RpcError;
-use grammers_tl_types::functions;
+use grammers_tl_types::{enums, functions};
 use kg_crypto::wipe_call_stack;
 use kg_ipc::{Link as State, LoginRefusal};
 use tokio::sync::mpsc;
+use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
+use super::calls::Wire;
 use super::files::Home;
 use super::keys::{Reserve, Temporary, server_now};
 use super::letters::Letters;
-use super::link::{CallError, Link, spare_key};
+use super::link::{ANSWER, CallError, Link, spare_key};
 use super::sync::{Pauses, Sync, Work};
 use super::{Account, Context, Dc, FAREWELL, Follow, News};
 
@@ -35,6 +37,9 @@ const SLEPT: Duration = Duration::from_secs(15);
 
 /// Роботи від людини і номер синхронізації, якій вони призначені.
 pub(super) type Works = mpsc::Receiver<(u32, Box<Work>)>;
+
+/// Скільки секунд дзвонить той, хто дзвонить.
+const RINGS: i32 = 90;
 
 /// Скільки з'єднань витратити на прощання: перше могло обірватись непомітно, друге — на ньому ж.
 const FAREWELLS: u32 = 3;
@@ -305,7 +310,7 @@ impl Online {
     }
 
     /// Один крок. Обірвати можна будь-де: незакінчене почнеться спочатку.
-    pub(super) async fn turn(&mut self, works: &mut Works) -> Turn {
+    pub(super) async fn turn(&mut self, works: &mut Works, wire: &mut Wire) -> Turn {
         if let Some(by) = self.leave_by {
             let left = timeout_at(by, self.leave(true, false)).await == Ok(true);
             self.leave_by = None;
@@ -359,7 +364,7 @@ impl Online {
         let result = if self.goodbye {
             self.say_goodbye().await
         } else {
-            self.follow_chats(works, tick).await
+            self.follow_chats(works, wire, tick).await
         };
         self.tell_chats();
         match result {
@@ -382,17 +387,24 @@ impl Online {
         }
     }
 
-    /// Один запит чатів чи чекання, доки щось прийде. Обірвати можна будь-де: запит лишається в
-    /// черзі, доки на нього не відповіли.
-    async fn follow_chats(&mut self, works: &mut Works, tick: Duration) -> Result<(), CallError> {
+    /// Один запит чатів чи чекання, доки щось прийде; запити дзвінка йдуть поруч. Обірвати можна
+    /// будь-де: запит лишається в черзі, доки на нього не відповіли.
+    async fn follow_chats(
+        &mut self,
+        works: &mut Works,
+        wire: &mut Wire,
+        tick: Duration,
+    ) -> Result<(), CallError> {
         while let Ok(work) = works.try_recv() {
             self.take(work);
         }
+        // Попередній оберт могли обірвати, коли оновлення вже прийшли.
+        self.hear(wire);
         let Some(link) = &mut self.link else {
             return Ok(());
         };
         let Some(sync) = &mut self.sync else {
-            return self.wait_letters(tick).await;
+            return self.follow_locked(wire, tick).await;
         };
         let Some((ask, body)) = sync.next() else {
             // Зміни, які щойно знайшла сама `next`, не мусять чекати на сервер.
@@ -401,22 +413,42 @@ impl Online {
             }
             let tick = later(tick);
             let until = Instant::from_std(sync.deadline()).min(tick);
+            wire.post(link, Some(sync));
             tokio::select! {
-                heard = link.listen() => sync.heard(heard?),
+                stepped = link.step() => stepped?,
+                () = wire.asked() => {}
                 Some((epoch, work)) = works.recv() => sync.take(epoch, *work),
                 () = sleep_until(until) => {}
             }
+            self.hear(wire);
             return Ok(());
         };
-        let answer = {
-            let answer = link.send(body);
-            tokio::pin!(answer);
-            loop {
-                tokio::select! {
-                    answer = &mut answer => break answer,
-                    Some((epoch, work)) = works.recv() => sync.take(epoch, *work),
+        let answer = match link.post(body) {
+            Ok(mut answer) => {
+                let limit = later(ANSWER);
+                loop {
+                    wire.post(link, Some(sync));
+                    let stepped = tokio::select! {
+                        stepped = link.step() => stepped,
+                        () = wire.asked() => Ok(()),
+                        Some((epoch, work)) = works.recv() => {
+                            sync.take(epoch, *work);
+                            Ok(())
+                        }
+                        () = sleep_until(limit) => Err(CallError::Lost),
+                    };
+                    wire.look(link);
+                    if let Err(error) = stepped {
+                        break Err(error);
+                    }
+                    match answer.try_recv() {
+                        Ok(answer) => break answer.map_err(CallError::from),
+                        Err(TryRecvError::Empty) => {}
+                        Err(TryRecvError::Closed) => break Err(CallError::Lost),
+                    }
                 }
             }
+            Err(error) => Err(error),
         };
         // Оновлення — першими: у них уже номер щойно надісланого.
         sync.heard(link.take_updates());
@@ -429,37 +461,70 @@ impl Online {
                 return Err(error);
             }
         }
+        // Поки нас не було, могли подзвонити; хто дзвонив давно, той уже поклав слухавку.
+        let now = server_now(self.offset);
+        let mut rings = sync.take_rings();
+        rings.retain(|ring| match ring {
+            enums::Update::PhoneCall(u) => match &u.phone_call {
+                enums::PhoneCall::Requested(call) => now.saturating_sub(call.date) < RINGS,
+                _ => true,
+            },
+            _ => true,
+        });
+        wire.hear(&rings);
         Ok(())
     }
 
-    /// Заблоковано: з'єднання живе, а з прочитаного лишаються тільки листи секретних чатів, та й
-    /// ті — не для нас. Обірвати можна будь-де, як і [`Self::follow_chats`].
-    async fn wait_letters(&mut self, tick: Duration) -> Result<(), CallError> {
+    /// Заблоковано: з'єднання живе, а з прочитаного йдуть далі лише дзвінки й листи секретних чатів,
+    /// та й листи — не для нас. Обірвати можна будь-де, як і [`Self::follow_chats`].
+    async fn follow_locked(&mut self, wire: &mut Wire, tick: Duration) -> Result<(), CallError> {
         let Some(link) = &mut self.link else {
             return Ok(());
         };
-        let Some(letters) = &mut self.letters else {
+        let asked = self.letters.as_mut().and_then(|letters| {
+            if let Some(batch) = letters.batch() {
+                self.context.tell(News::Letters(batch));
+            }
+            letters.next(Instant::now())
+        });
+        let Some((ask, body)) = asked else {
+            wire.post(link, None);
             tokio::select! {
-                heard = link.listen() => heard.map(drop)?,
+                stepped = link.step() => stepped?,
+                () = wire.asked() => {}
                 () = sleep(tick) => {}
             }
+            self.hear(wire);
             return Ok(());
         };
-        if let Some(batch) = letters.batch() {
-            self.context.tell(News::Letters(batch));
-        }
-        let Some((ask, body)) = letters.next(Instant::now()) else {
-            tokio::select! {
-                heard = link.listen() => letters.heard(heard?),
-                () = sleep(tick) => {}
+        let mut answer = link.post(body)?;
+        let limit = later(ANSWER);
+        // Подзвонити можуть і тоді, коли сервер мовчить про листи.
+        let answer = loop {
+            wire.post(link, None);
+            let stepped = tokio::select! {
+                stepped = link.step() => stepped,
+                () = wire.asked() => Ok(()),
+                () = sleep_until(limit) => Err(CallError::Lost),
+            };
+            wire.look(link);
+            if let Err(error) = stepped {
+                break Err(error);
             }
-            return Ok(());
+            match answer.try_recv() {
+                Ok(answer) => break answer.map_err(CallError::from),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Closed) => break Err(CallError::Lost),
+            }
         };
-        let answer = link.send(body).await;
-        letters.heard(link.take_updates());
+        self.hear(wire);
         match answer {
             Ok(body) => {
-                if !letters.answered(ask, &body) {
+                if self
+                    .letters
+                    .as_mut()
+                    .is_some_and(|l| !l.answered(ask, &body))
+                {
                     self.letters = None;
                 }
             }
@@ -472,6 +537,21 @@ impl Online {
             Err(error) => return Err(error),
         }
         Ok(())
+    }
+
+    /// Усе, що прийшло: дзвінкові — завжди, чатам — лише за відкритого профілю, а за закритого —
+    /// тільки листи для скриньки.
+    fn hear(&mut self, wire: &mut Wire) {
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        wire.look(link);
+        let updates = link.take_updates();
+        if let Some(sync) = &mut self.sync {
+            sync.heard(updates);
+        } else if let Some(letters) = &mut self.letters {
+            letters.heard(updates);
+        }
     }
 
     fn take(&mut self, (epoch, work): (u32, Box<Work>)) {

@@ -10,6 +10,7 @@
     python3 scripts/live-app.py target/live-app --release  # релізна: сувора пісочниця, Argon2id
     python3 scripts/live-app.py target/live-app --chats    # чати з підставним сервером Telegram
     python3 scripts/live-app.py target/live-app --chats --chip  # те саме зі справжнім TPM
+    python3 scripts/live-app.py target/live-app --calls    # дзвінок зі справжнім рушієм з обох боків
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
 для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
@@ -33,6 +34,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -140,8 +142,13 @@ class Desktop:
         os.kill(self.pid, signal.SIGTERM)
 
 
+def pause(seconds):
+    """Чекає довше, коли комп'ютер зайнятий сусідніми збірками: кадр і фокус тоді теж спізнюються."""
+    time.sleep(seconds * min(max(os.getloadavg()[0] / os.cpu_count(), 1), 3))
+
+
 def wait(what, probe, seconds=15.0):
-    end = time.monotonic() + seconds
+    end = time.monotonic() + seconds * 2
     while time.monotonic() < end:
         if found := probe():
             return found
@@ -183,7 +190,7 @@ class App:
         if old is not None:
             wait("смерть старого UI", lambda: not pathlib.Path(f"/proc/{old}").exists(), 5)
         # Перший кадр і фокус поля: раніша клавіша губиться. Найперше вікно ще й читає все з диска.
-        time.sleep(2 if old else 7)
+        pause(2 if old else 7)
 
     def keys(self, *keys, mods=""):
         for key in keys:
@@ -193,9 +200,11 @@ class App:
 
     def focus(self, *tabs, mods=""):
         """Веде фокус і чекає на нього: він наздоганяє клавіші лише з кадром, і раніший пробіл
-        влучив би в попередній елемент."""
+        влучив би в попередній елемент. Так само й набране: останній знак дійде до поля пізніше за
+        клавішу, що забирає з нього фокус."""
+        pause(0.2)
         self.keys(*tabs, mods=mods)
-        time.sleep(0.3)
+        pause(0.3)
 
     def unlock(self):
         self.keys(*PASSWORD, "enter")
@@ -227,8 +236,15 @@ class App:
 class Server:
     """Підставний Telegram: `crates/kg-core/src/bin/fake_telegram`."""
 
-    def __init__(self, log):
-        self.process = subprocess.Popen([ROOT / "target/debug/kilogram-fake-telegram"], text=True,
+    def __init__(self, log, calls=False):
+        program, env = [ROOT / "target/debug/kilogram-fake-telegram"], None
+        if calls:
+            # Той самий сервер, а перед ним — співрозмовник із власним рушієм.
+            built = subprocess.run(["cargo", "test", "-p", "kg-core", "--features", "dev,engine", "--test", "calls",
+                                    "--no-run"], cwd=ROOT, capture_output=True, text=True, check=True).stderr
+            program = [ROOT / re.search(r"Executable .*\((.+)\)", built)[1]]
+            env = os.environ | {"KG_LIVE_ONLY": "table"}
+        self.process = subprocess.Popen(program, text=True, env=env, cwd=ROOT / "crates/kg-core",
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=1)
         self.lines = queue.Queue()
         threading.Thread(target=self.listen, args=(log,), daemon=True).start()
@@ -254,6 +270,10 @@ class Server:
                 return line.removeprefix(start)
         sys.exit(f"НЕ ДОЧЕКАВСЯ від сервера: {start}")
 
+    def said(self, start):
+        """Що вже сказано й не прочитано."""
+        lines = [self.lines.get() for _ in range(self.lines.qsize())]
+        return [line for line in lines if line.startswith(start)]
 
 class Room:
     """Місце сховища в чипі: де саме — каже сіль заголовка (`kg-platform-linux/src/tpm.rs`)."""
@@ -271,22 +291,27 @@ class Room:
             subprocess.run(["tpm2_nvundefine", "-C", "o", self.index], check=True, capture_output=True)
 
 
-def chats(app, desktop, server, report):
-    """Вхід, список, чат, надсилання, копіювання й блокування — очима людини."""
+def enter(app, server):
+    """Вхід, список і чат з Олею."""
     app.keys(*"380000000000", "enter")
-    time.sleep(1.5)
+    pause(1.5)
     app.shot("c1-code")
     app.keys(*"12345", "enter")
     server.expect("log-in")
     server.expect("asked dialogs Some(1)")
     # Список ще має дійти до вікна: клавіша, що випередила його, не вибере нічого.
-    time.sleep(1.5)
+    pause(1.5)
     app.shot("c2-list")
     # Перший рядок — закріплений канал, другий — Оля.
     app.focus("down")
     app.keys("enter")
     server.expect("asked history 5 ")
     app.shot("c3-chat")
+
+
+def chats(app, desktop, server, report):
+    """Надсилання, копіювання й блокування — очима людини."""
+    enter(app, server)
     app.keys(*NOTE, "enter")
     assert server.expect("sent 5 ").endswith(f" {NOTE}"), "надіслано не те"
     # Довга мітка: коротку в пам'яті стер би й сам `free` (`AUDIT.md` W8).
@@ -388,6 +413,64 @@ def secret(app, server, report):
     app.shot("s5-unlocked")
 
 
+def calls(app, desktop, server):
+    """Дзвінок в обидва боки. Мікрофона, динаміка й камери людини застосунок тут не бачить."""
+    enter(app, server)
+    server.say("ring")
+    server.expect("peer Ringing")
+    pause(1)
+    app.shot("k1-incoming")
+    # Фокус лишився в полі; воно останнє на екрані, тож далі — рядок дзвінка: він сам і «Відповісти».
+    app.focus("tab", "tab")
+    app.keys("enter")
+    server.expect("peer Talking")
+    pause(1.5)
+    app.shot("k2-talk")
+    server.say("film")
+    pause(4)
+    app.shot("k3-video")
+    app.focus("esc")
+    app.shot("k4-row")
+    system_lock(app, desktop)
+    app.shot("k5-locked")
+    pause(2)
+    app.unlock()
+    pause(1)
+    app.shot("k6-again")
+    system_lock(app, desktop)
+    said = server.said("peer ")
+    assert not said, f"розмова не пережила блокування: {said}"
+    print("блокування: розмова триває")
+    # Перед полем пароля — «Покласти слухавку».
+    app.focus("tab", mods="SHIFT")
+    app.keys("enter")
+    assert server.expect("peer ", 5) == "Ended(HungUp)", "слухавку не покладено"
+    app.shot("k7-hung-up")
+    print("екран блокування: слухавку покладено")
+    app.unlock()
+    app.focus("down")
+    app.keys("enter")
+    pause(1)
+    server.say("pick up")
+    # З поля назад: вкладення, історія, дзвінок із камерою і без неї. Схибить на одну кнопку —
+    # справжня камера однаково закрита: дозволу `KG_DEV_CAMERA` тут не дають ніколи.
+    app.focus(*["tab"] * 5, mods="SHIFT")
+    app.keys("enter")
+    server.expect("peer Talking")
+    pause(1.5)
+    app.shot("k8-dialed")
+    # Фокус — на «Згорнути»; далі по колу мікрофон, камера, «покласти».
+    app.focus(*["tab"] * 2)
+    app.keys("enter")
+    pause(1)
+    app.shot("k9-no-camera")
+    app.focus("tab")
+    app.keys("enter")
+    assert server.expect("peer ", 5) == "Ended(HungUp)", "слухавку не покладено"
+    app.shot("k10-ended")
+    print("дзвінок звідси: розмова й кінець")
+
+
 def picture(path, color, mark):
     """Справжній JPEG, повний міток: довга мітка доводить більше за коротку (`AUDIT.md` W8)."""
     subprocess.run(["magick", "-size", "640x400", f"gradient:{color}-black", "-set", "comment",
@@ -477,17 +560,29 @@ def changed_files(since):
     return [hit for hits, _ in found for hit in hits], sum(looked for _, looked in found)
 
 
-def triggers(app, desktop):
-    """Кожен тригер мусить дати нове вікно — екран блокування."""
+def system_lock(app, desktop):
+    """Блокування екрана системою, яке не обриває ні зв'язку, ні розмови."""
     locker, ui = desktop.lock_screen(), pathlib.Path(f"/proc/{app.window['pid']}")
     try:
         wait("блокування від hyprlock", lambda: not ui.exists())
         print("hyprlock: заблоковано")
     finally:
-        # Так `hyprlock` знімає блокування сам; убитий лишив би екран замкненим.
+        # Так `hyprlock` знімає блокування сам; убитий лишив би екран замкненим. Мить — щоб він
+        # домалював: сигнал посеред малювання він обробляє з уже взятим замком і зависає назавжди
+        # (`AUDIT.md` W31).
+        pause(1)
         locker.send_signal(signal.SIGUSR1)
-        locker.wait(10)
+        try:
+            locker.wait(10)
+        except subprocess.TimeoutExpired:
+            locker.kill()
+            raise
     app.next_window()
+
+
+def triggers(app, desktop):
+    """Кожен тригер мусить дати нове вікно — екран блокування."""
+    system_lock(app, desktop)
     app.unlock()
     app.focus(*["tab"] * SECURITY)
     app.keys("enter")
@@ -528,7 +623,8 @@ def session(app, desktop, shots, release, report):
         report("ядро після блокування", app.leaks())
     # Хибний пароль: попередження мусить бути на першому вході після нього і зникнути з другого.
     app.keys(*PASSWORD[1:], "enter")
-    time.sleep(4)
+    # Argon2id бере гігабайт: коли пам'яті бракує, він довший, а набране до відповіді поле не бере.
+    pause(8)
     app.shot("5-wrong")
     app.unlock()
     app.shot("5-warned")
@@ -546,6 +642,7 @@ def main():
     parser.add_argument("--release", action="store_true", help="релізна збірка замість збірки розробника")
     parser.add_argument("--chats", action="store_true", help="чати з підставним сервером; збірка розробника")
     parser.add_argument("--chip", action="store_true", help="зі справжнім TPM; збірка розробника")
+    parser.add_argument("--calls", action="store_true", help="дзвінок із рушієм target/calls; збірка розробника")
     options = parser.parse_args()
     release, shots = options.release, options.shots.resolve()
     shots.mkdir(parents=True, exist_ok=True)
@@ -563,12 +660,20 @@ def main():
         if found:
             leaked.append(place)
 
-    begin, room = time.time(), None
-    server = Server(shots / "server.txt") if options.chats else None
-    desktop, app = Desktop(shots), None
+    begin = time.time()
+    server = Server(shots / "server.txt", options.calls) if options.chats or options.calls else None
+    desktop, app, room, more = Desktop(shots), None, None, {}
+    if server:
+        more["KG_DEV_SERVER"] = server.port
+    if options.chip:
+        more["KG_DEV_CHIP"] = "1"
+    if options.calls:
+        # Власний каталог сеансу: у ньому є вікно, але немає PipeWire людини.
+        run = pathlib.Path(tempfile.mkdtemp(prefix="kg-live-", dir=os.environ["XDG_RUNTIME_DIR"]))
+        (run / desktop.display).symlink_to(run.parent / desktop.display)
+        more |= {"XDG_RUNTIME_DIR": str(run), "KG_DEV_CALL": str(ROOT / "target/calls/kilogram-call")}
     try:
-        app = App(shots, desktop, release, **({"KG_DEV_SERVER": server.port} if server else {}),
-                  **({"KG_DEV_CHIP": "1"} if options.chip else {}))
+        app = App(shots, desktop, release, **more)
         assert app.leaks(os.getpid()), "пошук не бачить міток навіть у власній пам'яті"
         app.next_window()
         app.shot("1-setup")
@@ -587,7 +692,9 @@ def main():
             room = Room(shots / "data/kilogram/header")
             assert room.taken(), "сховище не зайняло місця в чипі"
             print("чип: місце зайнято")
-        if server:
+        if options.calls:
+            calls(app, desktop, server)
+        elif server:
             chats(app, desktop, server, report)
         else:
             session(app, desktop, shots, release, report)
@@ -635,6 +742,8 @@ def main():
             desktop.stop()
             if room:
                 room.free()
+            if options.calls:
+                shutil.rmtree(run, ignore_errors=True)
             shutil.rmtree(shots / "data", ignore_errors=True)
             shutil.rmtree(shots / "app", ignore_errors=True)
     if leaked:

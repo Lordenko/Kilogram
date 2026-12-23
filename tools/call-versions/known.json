@@ -1,0 +1,126 @@
+{
+  "advisories": {
+    "GHSA-6m4c-fvfp-623v": "libsrtp, medium: уражені = 2.8.0, виправлено >= 2.8.3"
+  },
+  "affected": [],
+  "clients": {
+    "Android": {
+      "engines": [
+        "InstanceV2Impl",
+        "InstanceV2ReferenceImpl"
+      ],
+      "max_layer": 92,
+      "versions": [
+        "7.0.0",
+        "8.0.0",
+        "9.0.0",
+        "10.0.0",
+        "11.0.0",
+        "12.0.0",
+        "13.0.0"
+      ]
+    },
+    "Desktop": {
+      "engines": [
+        "InstanceV2Impl",
+        "InstanceV2ReferenceImpl"
+      ],
+      "max_layer": 92,
+      "versions": [
+        "7.0.0",
+        "8.0.0",
+        "9.0.0",
+        "10.0.0",
+        "11.0.0",
+        "12.0.0",
+        "13.0.0"
+      ]
+    },
+    "iOS": {
+      "engines": [
+        "InstanceV2CompatImpl",
+        "InstanceV2Impl",
+        "InstanceV2PumpImpl",
+        "InstanceV2ReferenceImpl"
+      ],
+      "max_layer": 92,
+      "versions": [
+        "7.0.0",
+        "8.0.0",
+        "9.0.0",
+        "10.0.0",
+        "11.0.0",
+        "12.0.0",
+        "13.0.0",
+        "14.0.0",
+        "18.0.0",
+        "19.0.0"
+      ]
+    }
+  },
+  "desktop_tgcalls": "4f025c69cf3001c7bfac995264b9bba29c26612c",
+  "engines": {
+    "InstanceV2CompatImpl": {
+      "max_layer": 92,
+      "versions": [
+        "14.0.0"
+      ]
+    },
+    "InstanceV2Impl": {
+      "max_layer": 92,
+      "versions": [
+        "7.0.0",
+        "8.0.0",
+        "9.0.0",
+        "12.0.0",
+        "13.0.0"
+      ]
+    },
+    "InstanceV2PumpImpl": {
+      "max_layer": 92,
+      "versions": [
+        "18.0.0",
+        "19.0.0"
+      ]
+    },
+    "InstanceV2ReferenceImpl": {
+      "max_layer": 92,
+      "versions": [
+        "10.0.0",
+        "11.0.0"
+      ]
+    }
+  },
+  "heads": {
+    "tg_owt": "b0f60203a4348eb4062346a18276170a499f9234",
+    "tgcalls": "ae05179aa96988d19241faa865105ed56ffae488"
+  },
+  "parameters": [
+    "audio_dred",
+    "network_disable_stun_when_unconfigured",
+    "network_enable_shared_socket",
+    "network_kcp_experiment",
+    "network_reference_allow_hostname_ice_servers",
+    "network_reference_immediate_capture_renegotiation",
+    "network_reference_use_addtrack",
+    "network_reflector_resolve_remote_candidate_ip",
+    "network_sctp_fast_path",
+    "network_sctp_max_backoff_ms",
+    "network_sctp_send_before_connected",
+    "network_sctp_t1_cookie_ms",
+    "network_sctp_t1_init_ms",
+    "network_signaling_nosctp",
+    "network_skip_initial_ping",
+    "network_standalone_reflectors",
+    "network_use_default_route",
+    "network_use_mtproto",
+    "video_av1",
+    "video_av1_send",
+    "video_av1_send_any_device",
+    "video_av1_test_device_incapable",
+    "video_av1_test_encoder_fails",
+    "video_av1_test_offer_av1_first",
+    "video_capture",
+    "video_test_h264_level"
+  ]
+}

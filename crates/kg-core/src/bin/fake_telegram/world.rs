@@ -21,6 +21,8 @@ const DAY: i32 = 86_400;
 pub enum Push {
     /// Оновлення, яких ніхто не просив.
     Updates(Vec<u8>),
+    /// Відповідь на запит із цим номером.
+    Reply(i64, Vec<u8>),
     /// Обірвати з'єднання.
     Drop,
 }
@@ -96,6 +98,8 @@ pub struct World {
     refusals: VecDeque<(String, Refusal)>,
     /// Секретний чат; `None` — на машині немає заблокованої пам'яті.
     friend: Option<Friend>,
+    /// Те, про що ядро дізнається лише з різниці.
+    later: Vec<enums::Update>,
     muted: bool,
     too_long: bool,
 }
@@ -168,6 +172,13 @@ fn channel_number(channel: &enums::InputChannel) -> Option<i64> {
     }
 }
 
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let pairs = text.as_bytes().chunks(2);
+    pairs
+        .map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok())
+        .collect()
+}
+
 impl Flow {
     fn pts(&self) -> i32 {
         // Нуля в справжнього сервера не буває.
@@ -198,6 +209,7 @@ impl World {
             randoms: HashMap::new(),
             refusals: VecDeque::new(),
             friend: Friend::new(),
+            later: Vec::new(),
             muted: false,
             too_long: false,
         };
@@ -384,6 +396,21 @@ impl World {
                 let refusal = Refusal { code, name };
                 self.refusals.push_back((first.to_owned(), refusal));
             }
+            "rename" => rest.clone_into(&mut self.chat(chat)?.title),
+            // Дзвінки: відповідь на `phone <номер> <запит>` і оновлення, обидва — байтами.
+            "reply" => {
+                let (id, answer) = (first.parse().ok()?, unhex(rest)?);
+                self.push(&|| Push::Reply(id, answer.clone()));
+            }
+            "update" => {
+                let update = enums::Update::from_bytes(&unhex(first)?).ok()?;
+                let body = self.updates(vec![update]).to_bytes();
+                self.push(&|| Push::Updates(body.clone()));
+            }
+            "later" => {
+                let update = enums::Update::from_bytes(&unhex(first)?).ok()?;
+                self.later.push(update);
+            }
             "too-long" => self.too_long = true,
             // Сеанс завершили з іншого пристрою.
             "revoke" => self.trusted.clear(),
@@ -550,6 +577,7 @@ impl World {
             let mut user: types::User = blank(&[&[0; 8], &chat.id.to_le_bytes()])?;
             user.access_hash = Some(hash(chat.id));
             user.first_name = Some(chat.title.clone());
+            user.contact = true;
             Some(user.into())
         });
         people.chain(Self::me()).collect()
@@ -681,6 +709,22 @@ impl World {
             .any(|kind| body.starts_with(&kind.to_le_bytes()))
     }
 
+    /// Ці запити веде той, хто керує сервером.
+    pub fn is_about_calls(body: &[u8]) -> bool {
+        let kinds = [
+            functions::messages::GetDhConfig::CONSTRUCTOR_ID,
+            functions::phone::RequestCall::CONSTRUCTOR_ID,
+            functions::phone::ReceivedCall::CONSTRUCTOR_ID,
+            functions::phone::AcceptCall::CONSTRUCTOR_ID,
+            functions::phone::ConfirmCall::CONSTRUCTOR_ID,
+            functions::phone::SendSignalingData::CONSTRUCTOR_ID,
+            functions::phone::DiscardCall::CONSTRUCTOR_ID,
+        ];
+        kinds
+            .iter()
+            .any(|kind| body.starts_with(&kind.to_le_bytes()))
+    }
+
     /// Запит про файли: на них відповідає й чужий датацентр.
     fn file(&mut self, key: KeyId, body: &[u8]) -> Option<Answer> {
         let permanent = self.bound.get(&key).copied().unwrap_or_default();
@@ -726,7 +770,7 @@ impl World {
     }
 
     /// Чи сказано відмовити на цей запит.
-    fn refused(&mut self, name: &str) -> Option<Answer> {
+    pub fn refused(&mut self, name: &str) -> Option<Answer> {
         let place = self.refusals.iter().position(|(what, _)| what == name)?;
         self.refusals.remove(place).map(|(_, refusal)| Err(refusal))
     }
@@ -763,9 +807,17 @@ impl World {
             functions::auth::ResetAuthorizations,
             |_, _| Some(true.to_bytes())
         );
-        on!("who", functions::users::GetUsers, |_, _| Some(
-            vec![Self::me()?].to_bytes()
-        ));
+        on!("who", functions::users::GetUsers, |world, request| {
+            let found = match request.id.first()? {
+                enums::InputUser::User(asked) => {
+                    let known = asked.access_hash == hash(asked.user_id);
+                    let mut users = world.users().into_iter();
+                    users.find(|user| known && user.id() == asked.user_id)?
+                }
+                _ => Self::me()?,
+            };
+            Some(vec![found].to_bytes())
+        });
         on!("state", functions::updates::GetState, |world, _| {
             say("asked state");
             Some(world.state().to_bytes())
@@ -1036,10 +1088,12 @@ impl World {
             })
         };
         let late: Vec<enums::Update> = self.chats.iter().filter_map(late).collect();
+        let later = std::mem::take(&mut self.later);
         let friend = self.friend.as_ref();
         let (mail, news) =
             friend.map_or_else(Default::default, |f| f.since(request.qts, request.date));
-        if events.is_empty() && late.is_empty() && mail.is_empty() && news.is_empty() {
+        let quiet = mail.is_empty() && news.is_empty() && later.is_empty();
+        if events.is_empty() && late.is_empty() && quiet {
             let nothing = types::updates::DifferenceEmpty {
                 date: now(),
                 seq: 1,
@@ -1049,6 +1103,7 @@ impl World {
         let (new_messages, mut other_updates) = self.split(&events, request.pts);
         other_updates.extend(late);
         other_updates.extend(news);
+        other_updates.extend(later);
         let difference = types::updates::Difference {
             topics: None,
             new_messages,

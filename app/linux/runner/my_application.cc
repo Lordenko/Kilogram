@@ -2,9 +2,9 @@
 
 #include <flutter_linux/flutter_linux.h>
 
+#include "bridge_texture.h"
 #include "clipboard.h"
 #include "flutter/generated_plugin_registrant.h"
-#include "once_texture.h"
 #include "process_guard.h"
 
 struct _MyApplication {
@@ -54,7 +54,8 @@ static void my_application_activate(GApplication* application) {
   FlEngine* engine = fl_view_get_engine(view);
   FlBinaryMessenger* messenger = fl_engine_get_binary_messenger(engine);
   RegisterClipboard(messenger);
-  RegisterOnceTexture(messenger, fl_engine_get_texture_registrar(engine));
+  RegisterBridgeTextures(messenger, fl_engine_get_texture_registrar(engine),
+                         GTK_WIDGET(view));
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

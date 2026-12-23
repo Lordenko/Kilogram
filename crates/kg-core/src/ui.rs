@@ -1,20 +1,23 @@
 //! UI-процес і канал до нього. Екранів у процесу один: наступний — у свіжому.
 
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Instant;
 
 use kg_ipc::{Buffers, Receiver, SECRET_BODY_MAX, Step, ToCore, ToUi};
-use kg_platform_linux::{Child, ChildCommand, Sandbox, ipc_pair, ui_environment, wayland_socket};
+use kg_platform_linux::{
+    Child, ChildCommand, Sandbox, ipc_pair, send_with, ui_environment, wayland_socket,
+};
 use kg_secmem::{Arena, SecretArray};
 
 /// Скільки чекають на відправку. UI, що не читає, завис: показане в ньому вже не наше.
 const QUEUE_MAX: usize = 4 * 1024 * 1024;
 
 /// UI зник, завис чи порушив протокол. Причина не важлива: відповідь завжди одна.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Lost;
 
 /// Тіло кадру: пароль — у заблокованій пам'яті, решта — в купі.
@@ -59,12 +62,60 @@ impl Buffers for Bodies {
     }
 }
 
+/// Сказане, але ще не взяте.
+#[derive(Default)]
+struct Queue {
+    bytes: Vec<u8>,
+    sent: usize,
+    /// Дескриптори, які йдуть разом із байтом на цьому місці.
+    given: VecDeque<(usize, [OwnedFd; 2])>,
+}
+
+impl Queue {
+    fn put(&mut self, frame: &[u8], given: Option<[OwnedFd; 2]>) -> Result<(), Lost> {
+        if self.bytes.len().saturating_add(frame.len()) > QUEUE_MAX {
+            return Err(Lost);
+        }
+        self.given
+            .extend(given.map(|given| (self.bytes.len(), given)));
+        self.bytes.extend_from_slice(frame);
+        Ok(())
+    }
+
+    fn flush(&mut self, socket: &mut UnixStream) -> Result<(), Lost> {
+        while self.sent < self.bytes.len() {
+            // До наступних дескрипторів — лише те, що перед ними: пройдені, вони не пішли б ніколи.
+            let next = self.given.iter().map(|(at, _)| *at);
+            let end = next.filter(|at| *at > self.sent).min();
+            let end = end.unwrap_or(self.bytes.len());
+            let rest = self.bytes.get(self.sent..end).unwrap_or_default();
+            let written = match self.given.front().filter(|(at, _)| *at == self.sent) {
+                Some((_, given)) => send_with(&*socket, rest, &given.each_ref().map(AsFd::as_fd)),
+                None => socket.write(rest),
+            };
+            match written {
+                Ok(0) => return Err(Lost),
+                Ok(n) => {
+                    self.given.pop_front_if(|(at, _)| *at == self.sent);
+                    self.sent = self.sent.saturating_add(n);
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Err(_) => return Err(Lost),
+            }
+        }
+        // Нова пам'ять, а не `clear`: відправлений текст лишився б у буфері.
+        self.bytes = Vec::new();
+        self.sent = 0;
+        Ok(())
+    }
+}
+
 pub(crate) struct Ui {
     child: Child,
     socket: UnixStream,
     receiver: Receiver<Bodies>,
-    queue: Vec<u8>,
-    sent: usize,
+    queue: Queue,
     /// Чи привітався: до того ядро нічого не каже.
     pub(crate) greeted: bool,
     pub(crate) since: Instant,
@@ -88,8 +139,7 @@ impl Ui {
             child,
             socket,
             receiver: Receiver::new(Bodies(arena.clone())),
-            queue: Vec::new(),
-            sent: 0,
+            queue: Queue::default(),
             greeted: false,
             since: Instant::now(),
         })
@@ -106,32 +156,24 @@ impl Ui {
 
     pub(crate) fn send(&mut self, message: &ToUi) -> Result<(), Lost> {
         let frame = message.frame().map_err(|_| Lost)?;
-        if self.queue.len().saturating_add(frame.len()) > QUEUE_MAX {
-            return Err(Lost);
-        }
-        self.queue.extend_from_slice(&frame);
+        self.queue.put(&frame, None)?;
+        self.flush()
+    }
+
+    /// Повідомлення, з яким ідуть дескриптори.
+    pub(crate) fn give(&mut self, message: &ToUi, given: [OwnedFd; 2]) -> Result<(), Lost> {
+        let frame = message.frame().map_err(|_| Lost)?;
+        self.queue.put(&frame, Some(given))?;
         self.flush()
     }
 
     /// Дописує, скільки влазить у сокет.
     pub(crate) fn flush(&mut self) -> Result<(), Lost> {
-        while let Some(rest) = self.queue.get(self.sent..).filter(|r| !r.is_empty()) {
-            match self.socket.write(rest) {
-                Ok(0) => return Err(Lost),
-                Ok(n) => self.sent = self.sent.saturating_add(n),
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
-                Err(_) => return Err(Lost),
-            }
-        }
-        // Нова пам'ять, а не `clear`: відправлений текст лишився б у буфері.
-        self.queue = Vec::new();
-        self.sent = 0;
-        Ok(())
+        self.queue.flush(&mut self.socket)
     }
 
     pub(crate) const fn has_queued(&self) -> bool {
-        !self.queue.is_empty()
+        !self.queue.bytes.is_empty()
     }
 
     pub(crate) fn socket(&self) -> BorrowedFd<'_> {
@@ -168,4 +210,52 @@ fn dev(
         command.output(kg_platform_linux::Output::Inherit),
         environment,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use kg_platform_linux::GivenReader;
+
+    use super::*;
+
+    /// Два дзвінки поспіль, а вікно не читає: дескриптори другого колись пропускало, і з ними —
+    /// весь зв'язок із вікном (`AUDIT.md` U26).
+    #[test]
+    fn every_pair_of_descriptors_goes_with_its_own_message() {
+        let (ours, theirs) = ipc_pair().unwrap();
+        let mut ours = UnixStream::from(ours);
+        ours.set_nonblocking(true).unwrap();
+        let pair = || [(); 2].map(|()| std::fs::File::open("/dev/null").unwrap().into());
+        let filler = vec![0; 1024 * 1024];
+        let mut queue = Queue::default();
+        for (frame, given) in [
+            (filler.as_slice(), None),
+            (b"first!", Some(pair())),
+            (b"second", Some(pair())),
+            (b"the rest", None),
+        ] {
+            queue.put(frame, given).unwrap();
+        }
+        queue.flush(&mut ours).unwrap();
+        assert!(queue.sent < filler.len(), "the socket took everything");
+
+        let mut reader = GivenReader::new(theirs);
+        let mut part = [0; 4096];
+        for _ in 0..filler.len() / part.len() {
+            reader.read_exact(&mut part).unwrap();
+            queue.flush(&mut ours).unwrap();
+        }
+        for (frame, pairs) in [(b"first!", 1), (b"second", 1)] {
+            let mut text = [0; 6];
+            reader.read_exact(&mut text).unwrap();
+            assert_eq!(&text, frame);
+            assert_eq!(reader.given::<2>().iter().len(), pairs);
+        }
+        let mut text = [0; 8];
+        reader.read_exact(&mut text).unwrap();
+        assert_eq!(&text, b"the rest");
+        assert!(queue.bytes.is_empty() && queue.given.is_empty());
+    }
 }

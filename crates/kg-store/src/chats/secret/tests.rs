@@ -5,7 +5,7 @@ use kg_crypto::OsEntropy;
 use super::*;
 use crate::chats::{Peer, Stretch, SyncState};
 use crate::db::Database;
-use crate::db::tests::{Dir, canary, contains, key};
+use crate::db::tests::{Dir, arena_of, canary, contains, key};
 use crate::ring::{RingKey, RingOpened};
 
 const SPACE: u32 = 5;
@@ -49,7 +49,7 @@ impl Base {
     fn new(name: &str) -> Self {
         let dir = Dir::new(&format!("secret-{name}"));
         // Два кільця одразу: стільки треба, доки одне заступає інше.
-        let arena = Arena::new(128 * 1024).unwrap();
+        let arena = arena_of(128 * 1024);
         let mut db = Database::create(&dir.db(), &key(&arena, 1), &arena).unwrap();
         let ring = db.create_ring(OLD, &mut OsEntropy, &arena).unwrap();
         let person = Change::Peer(Peer {
