@@ -66,6 +66,9 @@ impl KeyKind {
     pub const MAIN_ANCHORS: Self = Self(10);
     /// Корінь кільця ключів секретних чатів ([`crate::ring_kek`]).
     pub const RING: Self = Self(11);
+    /// Не ключ, а позначка: чип відмовився забути апаратний ключ, на який заголовок уже не
+    /// спирається, і це треба повторити (`AUDIT.md` S170).
+    pub const SPARE_KEY: Self = Self(12);
 
     /// Вид за кодом; 0 — порожній запис, а не вид.
     #[must_use]
@@ -563,9 +566,10 @@ mod tests {
             KeyKind::DESIGNS,
             KeyKind::MAIN_ANCHORS,
             KeyKind::RING,
+            KeyKind::SPARE_KEY,
         ]
         .map(KeyKind::code);
-        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         assert_eq!(KeyKind::new(0), None);
         assert_eq!(
             (KEYRING_LEN, KEYRING_BODY_LEN, KEYRING_CAPACITY, ENTRY_LEN),

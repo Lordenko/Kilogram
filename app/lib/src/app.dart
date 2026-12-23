@@ -19,6 +19,7 @@ import 'screens/login_panel.dart';
 import 'screens/session_view.dart';
 import 'screens/setup_view.dart';
 import 'security/safety.dart';
+import 'system/system_settings.dart';
 
 /// Корінь: показує той екран, який назвало ядро.
 class KilogramApp extends StatefulWidget {
@@ -37,6 +38,7 @@ class _KilogramAppState extends State<KilogramApp> {
   CoreScreen? _screen;
   SetupProgress? _progress;
   SetupFailed? _setupFailure;
+  ChipChanged? _chip;
   UnlockFailed? _unlockFailure;
   LockPrefs? _lock;
   Set<SecurityWarning> _warnings = const <SecurityWarning>{};
@@ -49,9 +51,13 @@ class _KilogramAppState extends State<KilogramApp> {
   /// Є, поки є акаунт.
   Chats? _chats;
 
+  /// Скільки разів натиснули на сповіщення про чат: такий чат показується поверх будь-чого.
+  int _noted = 0;
+
   /// Є, поки профіль відкрито.
   CallShow? _calls;
   Safety? _safety;
+  SystemSettings? _system;
   Accounts? _accounts;
 
   /// Акаунт на екрані щойно став іншим, а чати попереднього ще в дереві.
@@ -124,6 +130,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _chats?.dispose();
     _calls?.dispose();
     _safety?.dispose();
+    _system?.dispose();
     _accounts?.dispose();
     _designs?.dispose();
     super.dispose();
@@ -173,6 +180,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _screen = null;
     _progress = null;
     _setupFailure = null;
+    _chip = null;
     _unlockFailure = null;
     _lock = null;
     _warnings = const <SecurityWarning>{};
@@ -186,6 +194,8 @@ class _KilogramAppState extends State<KilogramApp> {
     _calls = null;
     _disposeLater(_safety);
     _safety = null;
+    _disposeLater(_system);
+    _system = null;
     _covered = CoveredCall.nothing;
     _callsDirect = null;
     _savingDirect = false;
@@ -283,6 +293,7 @@ class _KilogramAppState extends State<KilogramApp> {
           _warnings = event.warnings;
           _calls = CallShow(widget.core);
           _safety = Safety(widget.core);
+          _system = SystemSettings(widget.core);
           _accounts = Accounts(widget.core);
           _expectFocus();
         }
@@ -316,6 +327,9 @@ class _KilogramAppState extends State<KilogramApp> {
         _loginBusy = false;
       case ChatEvent():
         _chats?.apply(event);
+        if (event is NoteOpened) {
+          _noted++;
+        }
       case CallCoveredChanged():
         _covered = event.call;
       case CallDirectChanged():
@@ -325,6 +339,10 @@ class _KilogramAppState extends State<KilogramApp> {
         _calls?.apply(event);
       case GuardEvent():
         _safety?.apply(event);
+      case ChipChanged():
+        _chip = event;
+      case SystemEvent():
+        _system?.apply(event);
       case AccountsEvent():
         _accounts?.apply(event);
         if (event is AccountSwitched && _accounts != null) {
@@ -442,8 +460,10 @@ class _KilogramAppState extends State<KilogramApp> {
         screen: screen,
         progress: _progress?.fraction,
         failure: _setupFailure,
-        onCreate: (String password, int gib) =>
-            widget.core.createVault(password: password, gib: gib),
+        chip: _chip,
+        onCreate: (String password, int gib, {required bool bind}) =>
+            widget.core.createVault(password: password, gib: gib, bind: bind),
+        onFreeChip: widget.core.freeChip,
       ),
       LockScreen() => LockView(
         key: ObjectKey(screen),
@@ -461,6 +481,7 @@ class _KilogramAppState extends State<KilogramApp> {
         onShown: widget.core.failedAttemptsShown,
         onActive: widget.core.userActive,
         safety: _safety!,
+        system: _system!,
         accounts: _accounts!,
         onSwitch: _switchTo,
         lock: _lock ?? screen.lock,
@@ -474,6 +495,7 @@ class _KilogramAppState extends State<KilogramApp> {
         designs: _designs!,
         link: _link,
         chats: _chats,
+        noted: _noted,
         calls: _calls!,
         callsDirect: _callsDirect,
         onCallsDirect: _savingDirect ? null : _setCallsDirect,

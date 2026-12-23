@@ -17,10 +17,19 @@ const OTHER: &str = "зовсім інший пароль";
 /// Більше потоків уперлись би в ліміт заблокованої пам'яті.
 const MAX_CRASH_WORKERS: usize = 8;
 
+/// Прив'язане до чипа, якщо він у цього світу є.
 fn create(host: &TestHost) -> Unlocked<Disk> {
+    let bind = host.world().pepper != PepperKind::None;
     vault(host)
-        .create(&new_password(MAIN), params(), 1, &mut |_| ())
+        .create(&new_password(MAIN), params(), 1, bind, &mut |_| ())
         .unwrap()
+}
+
+/// Світ без чипа й такий самий із ним.
+fn both_kinds(seed: u64) -> [TestHost; 2] {
+    let bound = TestHost::new(seed);
+    bound.world().pepper = PepperKind::Tpm2;
+    [TestHost::new(seed), bound]
 }
 
 fn unlock(vault: &mut Vault<TestHost>, input: &str) -> Result<Unlocked<Disk>, VaultError> {
@@ -56,7 +65,7 @@ fn create_lock_unlock_keeps_data() {
 
     let mut v = vault(&host);
     assert_eq!(v.exists(), Ok(true));
-    let again = v.create(&new_password(MAIN), params(), 1, &mut |_| ());
+    let again = v.create(&new_password(MAIN), params(), 1, false, &mut |_| ());
     assert_eq!(again.unwrap_err(), VaultError::Exists);
     assert_eq!(unlock(&mut v, OTHER).unwrap_err(), WRONG);
     let mut open = unlock(&mut v, MAIN).unwrap();
@@ -69,7 +78,7 @@ fn create_lock_unlock_keeps_data() {
 fn container_sizes() {
     let mut v = vault(&TestHost::new(2));
     for gib in [0, 3, 64, u32::MAX] {
-        let result = v.create(&new_password(MAIN), params(), gib, &mut |_| ());
+        let result = v.create(&new_password(MAIN), params(), gib, false, &mut |_| ());
         assert_eq!(result.unwrap_err(), VaultError::Size);
     }
     let gib = 1u64 << 30;
@@ -323,13 +332,88 @@ fn hardware_pepper_is_required_and_its_failure_is_not_an_attempt() {
     assert_eq!(v.wait(), Duration::ZERO);
 }
 
+#[test]
+fn binding_is_a_choice_and_never_a_silent_fallback() {
+    let new = |host: &TestHost, bind| {
+        let made = vault(host).create(&new_password(MAIN), params(), 1, bind, &mut |_| ());
+        made.map(|open| open.lock().unwrap())
+    };
+    // Чипа немає.
+    let host = TestHost::new(16);
+    assert!(!vault(&host).can_bind());
+    let unavailable = VaultError::HardwareKey(HardwareKeyError::Unavailable);
+    assert_eq!(new(&host, true).unwrap_err(), unavailable);
+    assert_eq!(vault(&host).exists(), Ok(false));
+    // Чип є, та людина його не схотіла: далі він сховищу байдужий.
+    let [_, host] = both_kinds(16);
+    assert!(vault(&host).can_bind());
+    new(&host, false).unwrap();
+    assert!(host.world().seeds.is_none());
+    assert_eq!(vault(&host).pepper(), Ok(PepperKind::None));
+    host.world().hardware_fails = true;
+    unlock(&mut vault(&host), MAIN).unwrap().lock().unwrap();
+    // Місця в чипі немає чи він мовчить — сховища теж немає.
+    for (full, error) in [
+        (true, HardwareKeyError::Full),
+        (false, HardwareKeyError::Failed),
+    ] {
+        let [_, host] = both_kinds(16);
+        host.world().chip.full = full;
+        host.world().hardware_fails = !full;
+        assert_eq!(
+            new(&host, true).unwrap_err(),
+            VaultError::HardwareKey(error)
+        );
+        assert_eq!(vault(&host).exists(), Ok(false));
+        assert!(host.world().seeds.is_none());
+    }
+}
+
+#[test]
+fn places_in_the_chip_are_freed_only_without_a_vault() {
+    let [_, host] = both_kinds(18);
+    create(&host).lock().unwrap();
+    assert_eq!(vault(&host).chip_places(), 1);
+    assert_eq!(vault(&host).free_chip(1).unwrap_err(), VaultError::Exists);
+    // Теку видалили руками.
+    host.world().header = None;
+    // Поки людина думала, місць стало інакше: згода була не на це.
+    let failed = VaultError::HardwareKey(HardwareKeyError::Failed);
+    assert_eq!(vault(&host).free_chip(2).unwrap_err(), failed);
+    assert_eq!(vault(&host).chip_places(), 1);
+    vault(&host).free_chip(1).unwrap();
+    assert_eq!(vault(&host).chip_places(), 0);
+}
+
+#[test]
+fn a_bound_vault_dies_with_its_chip() {
+    let [_, host] = both_kinds(17);
+    create(&host).lock().unwrap();
+    assert_eq!(vault(&host).pepper(), Ok(PepperKind::Tpm2));
+    // Копія диска на іншій машині: чип там є, але зерен у ньому немає.
+    let copy = TestHost::of(host.world().clone());
+    copy.world().seeds = None;
+    let gone = VaultError::HardwareKey(HardwareKeyError::Gone);
+    assert_eq!(unlock(&mut vault(&copy), MAIN).unwrap_err(), gone);
+    assert!(vault(&copy).is_key_gone() && !vault(&host).is_key_gone());
+    // Чип мовчить — ще не «забув»: стирати через таке не можна.
+    copy.world().hardware_fails = true;
+    assert!(!vault(&copy).is_key_gone());
+    copy.world().hardware_fails = false;
+    // Чужі зерна — це просто хибний пароль.
+    let place = host.world().seeds.unwrap().0;
+    copy.world().seeds = Some((place, [3; SEEDS_LEN]));
+    assert_eq!(unlock(&mut vault(&copy), MAIN).unwrap_err(), WRONG);
+    unlock(&mut vault(&host), MAIN).unwrap().lock().unwrap();
+}
+
 /// Друга сесія на тому самому контейнері затерла б блоки першої.
 #[test]
 fn only_one_profile_is_open_at_a_time() {
     let host = TestHost::new(13);
     let mut v = vault(&host);
     let open = v
-        .create(&new_password(MAIN), params(), 1, &mut |_| ())
+        .create(&new_password(MAIN), params(), 1, false, &mut |_| ())
         .unwrap();
     assert_eq!(unlock(&mut v, MAIN).unwrap_err(), VaultError::AlreadyOpen);
     open.lock().unwrap();
@@ -346,7 +430,7 @@ fn short_password_needs_this_vaults_pepper() {
     let short = NewPassword::new(&crate::testhost::arena(), "пароль 8", PepperKind::Tpm2).unwrap();
     let too_short = VaultError::Password(crate::PasswordError::TooShort { min: 12 });
     let mut v = vault(&host);
-    let result = v.create(&short, params(), 1, &mut |_| ());
+    let result = v.create(&short, params(), 1, false, &mut |_| ());
     assert_eq!(result.unwrap_err(), too_short);
     let open = create(&host);
     let result = v.change_password(&open, &password(MAIN), &short);
@@ -559,24 +643,26 @@ fn every_crash(
 
 #[test]
 fn power_loss_during_creation_leaves_all_or_nothing() {
-    let world = TestHost::new(20).world().clone();
-    every_crash(
-        &world,
-        &|host| {
-            let _ = vault(host).create(&new_password(MAIN), params(), 1, &mut |_| ());
-        },
-        &|host, step| {
-            let mut v = vault(host);
-            let open = if v.exists().unwrap() {
-                unlock(&mut v, MAIN)
-            } else {
-                v.create(&new_password(MAIN), params(), 1, &mut |_| ())
-            };
-            open.unwrap_or_else(|e| panic!("step {step}: {e:?}"))
-                .lock()
-                .unwrap();
-        },
-    );
+    for (host, bind) in both_kinds(20).into_iter().zip([false, true]) {
+        let world = host.world().clone();
+        every_crash(
+            &world,
+            &|host| {
+                let _ = vault(host).create(&new_password(MAIN), params(), 1, bind, &mut |_| ());
+            },
+            &|host, step| {
+                let mut v = vault(host);
+                let open = if v.exists().unwrap() {
+                    unlock(&mut v, MAIN)
+                } else {
+                    v.create(&new_password(MAIN), params(), 1, bind, &mut |_| ())
+                };
+                open.unwrap_or_else(|e| panic!("step {step}: {e:?}"))
+                    .lock()
+                    .unwrap();
+            },
+        );
+    }
 }
 
 #[test]
@@ -654,7 +740,7 @@ fn memory_canary_after_lock() {
             new.get().expose().iter().map(|b| b ^ MASK).collect(),
             masked(&value),
         ];
-        let mut open = v.create(&new, params(), 1, &mut |_| ()).unwrap();
+        let mut open = v.create(&new, params(), 1, false, &mut |_| ()).unwrap();
         put(&mut open, b"canary", value.as_bytes());
         open.lock().unwrap();
         let checked = v.check(&Password::new(&keep, &typed).unwrap()).unwrap();

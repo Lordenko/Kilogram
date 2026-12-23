@@ -768,7 +768,11 @@ impl Gate for Lobby {
                 error => error,
             };
             if let Err(error) = ready {
-                sleep(error.flood().unwrap_or_default().max(PAUSE)).await;
+                let pause = sleep(error.flood().unwrap_or_default().max(PAUSE));
+                tokio::select! {
+                    () = pause => {}
+                    () = self.context.road.changed(), if error.flood().is_none() => {}
+                }
                 continue;
             }
             let Some((link, _)) = &mut self.link else {

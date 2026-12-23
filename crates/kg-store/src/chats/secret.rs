@@ -782,6 +782,8 @@ impl Secrets<'_, '_> {
         if !m.out {
             let unread = self.w.known(m.chat)?.map_or(0, |known| known.unread);
             self.w.set_unread(m.chat, unread.saturating_add(1))?;
+            let ring = self.w.touched.rings.entry(m.chat).or_default();
+            ring.loud = true;
         }
         Ok(id)
     }

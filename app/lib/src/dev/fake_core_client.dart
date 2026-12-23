@@ -18,7 +18,7 @@ class FakeCoreClient implements CoreClient {
     ),
     this.stepDelay = const Duration(milliseconds: 150),
   }) {
-    _events.add(first);
+    _open(first);
   }
 
   /// Вільних спроб до затримки й сама затримка — як у `kg-vault` (`throttle.rs`), лише без
@@ -38,11 +38,26 @@ class FakeCoreClient implements CoreClient {
   @override
   Stream<CoreEvent> get events => _events.stream;
 
+  /// Чипа у фейка немає, але екран створення на відповідь про нього чекає.
+  void _open(CoreScreen screen) {
+    emit(screen);
+    if (screen is SetupScreen) {
+      emit(const ChipChanged());
+    }
+  }
+
+  @override
+  void freeChip(int places) => emit(const ChipChanged());
+
   /// Подія, якої сам фейк не дасть: пошкоджене сховище, збій створення.
   void emit(CoreEvent event) => _events.add(event);
 
   @override
-  void createVault({required String password, required int gib}) {
+  void createVault({
+    required String password,
+    required int gib,
+    required bool bind,
+  }) {
     unawaited(_create(password, gib));
   }
 
@@ -81,6 +96,8 @@ class FakeCoreClient implements CoreClient {
   void _session(SessionScreen screen) {
     emit(screen);
     emit(const CallDirectChanged(direct: true));
+    emit(const ProxyChanged(null));
+    emit(const NotifyChanged(NotifyMode.plain));
     _greet();
     _guard.greet(account: _account);
   }
@@ -173,7 +190,7 @@ class FakeCoreClient implements CoreClient {
   }
 
   @override
-  void startOver() => emit(
+  void startOver() => _open(
     const SetupScreen(
       gibLevels: <int>[2, 4, 8],
       suggestedGib: 2,
@@ -394,6 +411,52 @@ class FakeCoreClient implements CoreClient {
 
   @override
   void remindLater() => _guard.remindLater();
+
+  ProxyServer? _proxy;
+
+  @override
+  void setProxy(String link) {
+    final Uri? uri = Uri.tryParse(link);
+    final String? host = uri?.queryParameters['server'];
+    final int? port = int.tryParse(uri?.queryParameters['port'] ?? '');
+    if (host == null || port == null) {
+      _tell(ProxyChanged(_proxy, failure: ProxyFailure.link));
+      return;
+    }
+    _tellProxy(ProxyServer(host: host, port: port, on: true));
+  }
+
+  @override
+  void useProxy({required bool on}) {
+    if (_proxy case ProxyServer(:final String host, :final int port)) {
+      _tellProxy(ProxyServer(host: host, port: port, on: on));
+    }
+  }
+
+  @override
+  void forgetProxy() => _tellProxy(null);
+
+  void _tellProxy(ProxyServer? proxy) => _tell(ProxyChanged(_proxy = proxy));
+
+  @override
+  void setNotify(NotifyMode mode) => _tell(NotifyChanged(mode));
+
+  AccountPrivacy _privacy = const AccountPrivacy(lastSeen: LastSeen.everybody);
+
+  @override
+  void showPrivacy() => _tell(PrivacyChanged(_privacy));
+
+  @override
+  void setLastSeen(LastSeen seen) {
+    _privacy = AccountPrivacy(lastSeen: seen, hidesRead: _privacy.hidesRead);
+    showPrivacy();
+  }
+
+  @override
+  void hideRead({required bool hide}) {
+    _privacy = AccountPrivacy(lastSeen: _privacy.lastSeen, hidesRead: hide);
+    showPrivacy();
+  }
 
   @override
   void setTheme(ThemeChoice theme) => emit(ThemeChanged(theme));

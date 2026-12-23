@@ -183,7 +183,7 @@ impl Guest {
             }
             // Без запису сесія однаково зникла б із наступним блокуванням, а на сервері лишилась.
             (Act::Saved(done), Mode::Online(online)) => online.saved(done),
-            (Act::Follow(from), Mode::Online(online)) => online.follow(from),
+            (Act::Follow(from), Mode::Online(online)) => online.follow(*from),
             (Act::Files(pieces, keys), Mode::Online(_)) => {
                 self.files = Some(Files::new(&self.context, pieces, keys));
             }
@@ -192,6 +192,7 @@ impl Guest {
                 online.log_out();
             }
             (Act::Devices(ask), Mode::Online(online)) => online.ask_devices(ask),
+            (Act::Privacy(ask), Mode::Online(online)) => online.ask_privacy(ask),
             (Act::Letters(place), Mode::Online(online)) => online.mind_letters(place),
             (Act::Kept, Mode::Online(online)) => online.kept(),
             _ => {}

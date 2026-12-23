@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use kg_crypto::{Argon2Params, BLOCK_LEN, CryptoError, Entropy, HEADER_LEN};
 use kg_platform::{
-    BootTime, CELL_LEN, CELLS_LEN, CellsError, CellsKey, HardwareCells, HardwareKey,
-    HardwareKeyError, PASSWORD_HASH_LEN, PEPPER_LEN, PepperKind,
+    BootTime, CELL_LEN, CELLS_LEN, CellsError, CellsKey, Half, HardwareCells, HardwareKey,
+    HardwareKeyError, PASSWORD_HASH_LEN, PEPPER_LEN, PepperKind, SEED_LEN, SEEDS_LEN,
 };
 use kg_secmem::Arena;
 use kg_store::{Device, DeviceError, DeviceOp, StoreError};
@@ -72,7 +72,10 @@ pub(crate) struct World {
     /// Видалення контейнера не вдається.
     pub(crate) fail_removal: bool,
     pub(crate) unreadable: Option<SmallFile>,
-    pub(crate) hardware_destroyed: bool,
+    /// Чип не дає затерти зерна.
+    pub(crate) forget_fails: bool,
+    /// Місце й зерна ключів перцю.
+    pub(crate) seeds: Option<([u8; 32], [u8; SEEDS_LEN])>,
     pub(crate) chip: Chip,
     seed: u64,
 }
@@ -133,7 +136,8 @@ impl TestHost {
             hardware_fails: false,
             fail_removal: false,
             unreadable: None,
-            hardware_destroyed: false,
+            forget_fails: false,
+            seeds: None,
             chip: Chip::default(),
             // Лічильник хоста росте, тож сусідні числа дали б двом тестам ті самі ключі, і пошук у
             // пам'яті знайшов би чужий відкритий (`AUDIT.md` W32).
@@ -168,24 +172,77 @@ impl HardwareKey for TestHost {
         self.world().pepper
     }
 
-    fn pepper(
-        &self,
-        p: &[u8; PASSWORD_HASH_LEN],
-        out: &mut [u8; PEPPER_LEN],
-    ) -> Result<(), HardwareKeyError> {
-        if self.world().hardware_fails {
-            return Err(HardwareKeyError::Failed);
-        }
-        *out = p.map(|b| b ^ 0x5c);
-        Ok(())
+    fn is_ready(&self) -> bool {
+        !self.world().hardware_fails
     }
 
-    fn destroy(&self) -> Result<(), HardwareKeyError> {
+    fn create(&self, place: &[u8; 32], seeds: &[u8; SEEDS_LEN]) -> Result<(), HardwareKeyError> {
         let mut world = self.world();
         if !world.tick() || world.hardware_fails {
             return Err(HardwareKeyError::Failed);
         }
-        world.hardware_destroyed = true;
+        if world.chip.full {
+            return Err(HardwareKeyError::Full);
+        }
+        world.seeds = Some((*place, *seeds));
+        Ok(())
+    }
+
+    fn pepper(
+        &self,
+        place: &[u8; 32],
+        half: Half,
+        p: &[u8; PASSWORD_HASH_LEN],
+        out: &mut [u8; PEPPER_LEN],
+    ) -> Result<(), HardwareKeyError> {
+        let world = self.world();
+        if world.hardware_fails {
+            return Err(HardwareKeyError::Failed);
+        }
+        let seeds = world.seeds.filter(|(own, _)| own == place);
+        let (_, seeds) = seeds.ok_or(HardwareKeyError::Gone)?;
+        let seed = &seeds[half.offset()..][..SEED_LEN];
+        *out = std::array::from_fn(|i| p[i] ^ seed[i % SEED_LEN]);
+        Ok(())
+    }
+
+    fn forget(
+        &self,
+        place: &[u8; 32],
+        half: Half,
+        noise: &[u8; SEED_LEN],
+    ) -> Result<(), HardwareKeyError> {
+        let mut world = self.world();
+        if !world.tick() || world.hardware_fails || world.forget_fails {
+            return Err(HardwareKeyError::Failed);
+        }
+        let seeds = world.seeds.as_mut().filter(|(own, _)| own == place);
+        let (_, seeds) = seeds.ok_or(HardwareKeyError::Gone)?;
+        seeds[half.offset()..][..SEED_LEN].copy_from_slice(noise);
+        Ok(())
+    }
+
+    fn places(&self) -> Result<usize, HardwareKeyError> {
+        let world = self.world();
+        Ok(usize::from(world.seeds.is_some()) + usize::from(world.chip.cells.is_some()))
+    }
+
+    fn free_places(&self, agreed: usize) -> Result<(), HardwareKeyError> {
+        if self.places()? != agreed {
+            return Err(HardwareKeyError::Failed);
+        }
+        let mut world = self.world();
+        world.seeds = None;
+        world.chip.cells = None;
+        Ok(())
+    }
+
+    fn destroy(&self, place: &[u8; 32]) -> Result<(), HardwareKeyError> {
+        let mut world = self.world();
+        if !world.tick() || world.hardware_fails {
+            return Err(HardwareKeyError::Failed);
+        }
+        world.seeds.take_if(|(own, _)| own == place);
         Ok(())
     }
 }

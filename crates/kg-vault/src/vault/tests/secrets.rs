@@ -4,6 +4,7 @@ use kg_store::chats::{SecretChat, SecretMessage, secret_number};
 
 use super::*;
 use crate::testhost::Chip;
+use kg_platform::CELLS;
 
 const SPACE: u32 = 7;
 const DURESS: &str = "пароль під примусом";
@@ -237,7 +238,7 @@ fn every_profile_has_its_cell_and_the_chip_tells_no_number() {
     // Довжина та сама, змінилась лише комірка глибини 1.
     assert_eq!(before.len(), after.len());
     let changed = |n: usize| before[n * 32..][..32] != after[n * 32..][..32];
-    let changed: Vec<usize> = (0..16).filter(|n| changed(*n)).collect();
+    let changed: Vec<usize> = (0..CELLS).filter(|n| changed(*n)).collect();
     assert_eq!(changed, [1]);
     let mut open = unlock(&mut v, MAIN).unwrap();
     assert_eq!(texts(&mut open), ["timer", "plain"]);
@@ -261,7 +262,7 @@ fn duress_and_erasure_forget_the_cells() {
     assert!(!open.secrets_lost());
     open.lock().unwrap();
     let after = cells(&host);
-    assert!((0..16).all(|n| before[n * 32..][..32] != after[n * 32..][..32]));
+    assert!((0..CELLS).all(|n| before[n * 32..][..32] != after[n * 32..][..32]));
     assert!(v.erase_all().unwrap().hardware_key);
     assert!(host.world().chip.cells.is_none());
 }
