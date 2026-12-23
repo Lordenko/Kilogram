@@ -7,6 +7,7 @@
 
 mod accounts;
 mod guard;
+mod notes;
 mod system;
 
 use std::collections::VecDeque;
@@ -14,6 +15,7 @@ use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use kg_calls::machine::{Do as CallDo, Stage as CallStage};
 use kg_ipc::{
     BUILD, CallAsk, CallNews, ChatRefusal, GuardAsk, LockPrefs, LoginRefusal, LoginStep, Refusal,
     Status, ToCore, ToUi,
@@ -32,6 +34,7 @@ use rustix::io::Errno;
 
 use self::accounts::Tenant;
 use self::guard::Safety;
+use self::notes::Notes;
 use self::system::System;
 use crate::call::Talk;
 use crate::chats::{Answer, Ask};
@@ -41,6 +44,7 @@ use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{Act, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::Outside;
 use crate::pace::Pace;
+use crate::place::Place;
 use crate::process::Fatal;
 use crate::seat::{Seat, Seats};
 use crate::system::Settings;
@@ -87,6 +91,8 @@ const CHOOSING: Duration = Duration::from_secs(120);
 const RETURN: Duration = Duration::from_secs(5);
 /// Скільки разів за [`SPAN`] людина може змінити акаунт на екрані.
 const TURNS: u32 = 30;
+/// Скільки разів за [`SPAN`] питати композитор, де вікно: доки він відповідає, екран стоїть.
+const LOOKS: u32 = 20;
 const SPAN: Duration = Duration::from_secs(10);
 /// Кадрів UI за один оберт: далі — сигнали й сховище.
 const FRAMES: usize = 64;
@@ -195,6 +201,10 @@ pub(crate) struct Daemon {
     /// Так само — чи можна дзвонити напряму; поряд — що записано.
     wanted_direct: Option<bool>,
     system: System,
+    /// Системні сповіщення.
+    notes: Notes,
+    /// Стіл, на якому стоїть вікно, і як часто про нього питати.
+    place: (Place, Pace),
     direct: bool,
     /// Екран безпеки: паролі й пристрої.
     safety: Safety,
@@ -315,6 +325,8 @@ impl Daemon {
             wanted: None,
             wanted_direct: None,
             system: System::new(),
+            notes: Notes::new(),
+            place: (Place::start()?, Pace::new(LOOKS, SPAN)),
             direct: false,
             safety,
             unseen: false,
@@ -428,6 +440,7 @@ impl Daemon {
             let (seat, news) = news;
             self.news(seat, news)?;
         }
+        self.serve_notes()?;
         if past(self.quiet_by) {
             self.quiet_by = None;
             self.hung = true;
@@ -452,6 +465,10 @@ impl Daemon {
 
     fn finish(mut self, end: End) -> (End, Vec<Child>) {
         self.kill_ui();
+        // Свіжий образ номерів сповіщень не знатиме: не прибрані зараз, лишились би на екрані.
+        if let Some(bell) = self.notes.take_bell() {
+            bell.stop(PART);
+        }
         self.talk.hush();
         self.killed.extend(self.talk.take_killed());
         let hopeless = self.stuck || self.busy == Some(Busy::Creating);
@@ -486,6 +503,9 @@ impl Daemon {
         ];
         if let Some(dialog) = &self.dialog {
             fds.push(PollFd::from_borrowed_fd(dialog.socket(), PollFlags::IN));
+        }
+        if let Some(bell) = self.notes.bell() {
+            fds.push(PollFd::from_borrowed_fd(bell.ready(), PollFlags::IN));
         }
         let watched = self.watch.fds();
         fds.extend(watched.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
@@ -544,6 +564,7 @@ impl Daemon {
                 Action::KillUi => self.kill_ui(),
                 Action::Open => self.keeper.send(Task::Open)?,
                 Action::CloseStore => {
+                    self.hush_notes();
                     self.enforce(None);
                     let active = self.take_active();
                     self.forget_accounts();
@@ -623,6 +644,9 @@ impl Daemon {
                 self.crashes = 0;
                 self.unseen = true;
                 self.dead = false;
+                self.notes.clear();
+                // Пароль щойно ввели: людина перед вікном, доки воно не скаже інакше.
+                self.blurred = false;
                 let settings = welcome.settings;
                 self.server = std::mem::replace(&mut welcome.server, ServerActions::NONE);
                 let residents = std::mem::take(&mut welcome.accounts);
@@ -827,6 +851,7 @@ impl Daemon {
     fn active(&mut self) {
         self.enforce(self.in_force);
         self.blurred = false;
+        self.noticed();
         self.present();
     }
 
@@ -850,6 +875,7 @@ impl Daemon {
         if self.in_force.is_none() || self.me.desk.epoch.is_none() {
             return Ok(());
         }
+        self.ring(answer.rings, &answer.calm);
         self.me.desk.stale |= answer.list;
         let mut once = answer.once;
         let mut lost = false;
@@ -1108,11 +1134,20 @@ impl Daemon {
             }
             // Розмова триває й тоді, коли профіль закривають, а новини вбитої мають стару мітку.
             News::Call(tag, what) => {
+                let stage = match &*what {
+                    CallDo::Show(shown) => Some(shown.stage),
+                    _ => None,
+                };
                 let rings = self.talk.news(tag, *what);
+                // «Дзвонять» — лише від дзвінка, який ще діє; «уже ні» не зашкодить і запізніле.
+                if let Some(stage) = stage.filter(|stage| rings || *stage != CallStage::Incoming) {
+                    self.call_is(stage);
+                }
                 // Вікно закрито, а дзвонять: показати хоча б екран блокування.
                 return if rings { self.come_back() } else { Ok(()) };
             }
             News::Caller { tag, user, name } => {
+                self.calls(&name);
                 self.talk.caller(tag, user, name);
                 return Ok(());
             }
@@ -1124,6 +1159,10 @@ impl Daemon {
         }
         match news {
             News::Letters(letters) => self.keeper.send(Task::Letters(seat, letters)),
+            News::Stirred { loud } => {
+                self.stirred(loud);
+                Ok(())
+            }
             News::Expired => {
                 self.held.retain(|own| *own != seat);
                 self.match_slits()?;
@@ -1197,6 +1236,7 @@ impl Daemon {
             }
             News::Line(..)
             | News::Letters(_)
+            | News::Stirred { .. }
             | News::Expired
             | News::Quiet { .. }
             | News::Call(..)
@@ -1247,6 +1287,7 @@ impl Daemon {
             return self.exit();
         }
         self.away = true;
+        self.place.0.forget();
         // Говорити без вікна — це мікрофон, про який нічого не нагадує.
         self.talk.hang_up();
         self.kill_ui();
@@ -1376,10 +1417,21 @@ impl Daemon {
         }
         match Ui::start(&self.program, &self.arena) {
             Ok(ui) => {
+                self.place.0.put(ui.pid());
                 self.ui = Some(ui);
                 Ok(())
             }
             Err(Lost) => self.ui_lost(),
+        }
+    }
+
+    /// Де вікно зараз: коли його вб'ють, питати буде пізно.
+    fn look_around(&mut self) {
+        let (place, pace) = &mut self.place;
+        if let Some(ui) = &self.ui
+            && pace.allows(Instant::now())
+        {
+            place.look(ui.pid());
         }
     }
 
@@ -1557,6 +1609,8 @@ impl Daemon {
             }
             // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
             Ok(ToCore::Active) => {
+                // Перенести вікно на інший стіл можна й без зміни фокуса.
+                self.look_around();
                 self.active();
                 Ok(())
             }
@@ -1573,6 +1627,7 @@ impl Daemon {
             // Лише це, а не рух миші над чужим вікном, скасовує відкладене блокування: нового
             // `Blurred` після нього вже не буде (`AUDIT.md` S71).
             Ok(ToCore::Focused) => {
+                self.look_around();
                 self.blur_by = None;
                 self.active();
                 Ok(())
@@ -1589,6 +1644,7 @@ impl Daemon {
             }
             // Вікно не перед очима: у мережі людини вже немає.
             Ok(ToCore::Blurred) => {
+                self.look_around();
                 self.blurred = true;
                 self.absent();
                 Ok(())

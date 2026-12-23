@@ -11,7 +11,7 @@ use std::time::Duration;
 use kg_platform_linux::dbus::conn::Connection;
 use kg_platform_linux::dbus::wire::{Kind, Message, Value};
 
-pub use super::bus::{Bus, STEP, wait_readable};
+use super::bus::{STEP, wait_readable};
 
 pub const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";

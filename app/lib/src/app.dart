@@ -49,6 +49,9 @@ class _KilogramAppState extends State<KilogramApp> {
   /// Є, поки є акаунт.
   Chats? _chats;
 
+  /// Скільки разів натиснули на сповіщення про чат: такий чат показується поверх будь-чого.
+  int _noted = 0;
+
   /// Є, поки профіль відкрито.
   CallShow? _calls;
   Safety? _safety;
@@ -298,6 +301,9 @@ class _KilogramAppState extends State<KilogramApp> {
         _loginBusy = false;
       case ChatEvent():
         _chats?.apply(event);
+        if (event is NoteOpened) {
+          _noted++;
+        }
       case CallCoveredChanged():
         _covered = event.call;
       case CallDirectChanged():
@@ -431,6 +437,7 @@ class _KilogramAppState extends State<KilogramApp> {
         telegram: _telegram(),
         link: _link,
         chats: _chats,
+        noted: _noted,
         calls: _calls!,
         callsDirect: _callsDirect,
         onCallsDirect: _savingDirect ? null : _setCallsDirect,

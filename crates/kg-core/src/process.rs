@@ -24,7 +24,12 @@ const ARENA: usize = ARENA_CAPACITY + 32 * 1024;
 
 /// Змінні, які ядро лишає собі, крім тих, що йдуть UI. Решти не бачить ніхто в процесі: OpenSSL
 /// бере з оточення конфіг, а з ним і чужу бібліотеку (`AUDIT.md` D36).
-const OWN_ENV: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME"];
+const OWN_ENV: &[&str] = &[
+    "DBUS_SESSION_BUS_ADDRESS",
+    // Де сокет композитора: вікно повертається на свій стіл (`AUDIT.md` D87).
+    kg_platform_linux::hyprland::SIGNATURE,
+    "XDG_DATA_HOME",
+];
 
 /// Що стирання лишило: новому образу від старого (`AUDIT.md` D62). На диск не записати — саме він
 /// і відмовив.

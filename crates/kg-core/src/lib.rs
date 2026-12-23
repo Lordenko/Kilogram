@@ -25,6 +25,8 @@
 #[cfg(target_os = "linux")]
 mod account;
 #[cfg(target_os = "linux")]
+mod bell;
+#[cfg(target_os = "linux")]
 mod call;
 #[cfg(target_os = "linux")]
 mod chats;
@@ -49,6 +51,8 @@ mod pace;
 #[cfg(target_os = "linux")]
 mod phone;
 #[cfg(target_os = "linux")]
+mod place;
+#[cfg(target_os = "linux")]
 mod process;
 #[cfg(target_os = "linux")]
 mod seat;
@@ -58,6 +62,8 @@ mod secret;
 mod shelf;
 #[cfg(target_os = "linux")]
 mod system;
+#[cfg(target_os = "linux")]
+mod tongue;
 #[cfg(target_os = "linux")]
 mod ui;
 #[cfg(target_os = "linux")]

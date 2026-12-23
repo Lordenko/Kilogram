@@ -16,7 +16,7 @@ use super::calls::Wire;
 use super::devices::{DeviceAsk, Devices};
 use super::files::Home;
 use super::keys::{Reserve, Temporary, server_now};
-use super::letters::Letters;
+use super::letters::{self, Letters};
 use super::link::{ANSWER, CallError, Link, spare_key};
 use super::sync::{Pauses, Sync, Work};
 use super::{Account, Context, Dc, FAREWELL, Follow, News};
@@ -525,6 +525,9 @@ impl Online {
             if let Some(batch) = letters.batch() {
                 self.context.tell(News::Letters(batch));
             }
+            if letters.take_stir() {
+                self.context.tell(News::Stirred { loud: true });
+            }
             letters.next(Instant::now())
         });
         let Some((ask, body)) = asked else {
@@ -580,7 +583,7 @@ impl Online {
     }
 
     /// Усе, що прийшло: дзвінкові — завжди, чатам — лише за відкритого профілю, а за закритого —
-    /// тільки листи для скриньки.
+    /// тільки листи для скриньки й «щось прийшло» для сповіщення.
     fn hear(&mut self, wire: &mut Wire) {
         let Some(link) = &mut self.link else {
             return;
@@ -592,7 +595,12 @@ impl Online {
         }
         if let Some(sync) = &mut self.sync {
             sync.heard(updates);
-        } else if let Some(letters) = &mut self.letters {
+            return;
+        }
+        if let Some(loud) = letters::stirs(&updates) {
+            self.context.tell(News::Stirred { loud });
+        }
+        if let Some(letters) = &mut self.letters {
             letters.heard(updates);
         }
     }

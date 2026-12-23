@@ -235,10 +235,11 @@ impl Chats<'_> {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?,
             opened: self.all("SELECT id FROM tg_opened WHERE space = ?1", |r| r.get(0))?,
+            unhushed: self.unhushed()?,
         })
     }
 
-    fn all<T>(
+    pub(super) fn all<T>(
         &self,
         sql: &str,
         one: impl FnMut(&super::SqlRow<'_>) -> rusqlite::Result<T>,
@@ -297,7 +298,7 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
 pub(super) struct Known {
     top: i32,
     counted: i32,
-    read_in: i32,
+    pub(super) read_in: i32,
     pub(super) unread: u32,
 }
 
@@ -335,6 +336,8 @@ impl Writer<'_> {
             Change::Dialog(dialog) => self.told_dialog(dialog),
             Change::Top(message) => self.top(message),
             Change::New(message) => self.new_message(message),
+            Change::Ring { chat, id, how } => self.ring(*chat, *id, *how),
+            Change::Hush { whom, until } => self.hush(*whom, *until),
             Change::Edited(message) => {
                 if self.joined(message.chat, message.id)?.is_some() {
                     self.rewrite(message)?;
@@ -595,6 +598,7 @@ impl Writer<'_> {
         for sql in [
             "DELETE FROM tg_channel WHERE space = ?1 AND id = ?2",
             "DELETE FROM tg_outbox WHERE space = ?1 AND chat = ?2",
+            "DELETE FROM tg_mute WHERE space = ?1 AND chat = ?2",
         ] {
             self.tx.prepare(sql)?.execute([self.space, chat])?;
         }

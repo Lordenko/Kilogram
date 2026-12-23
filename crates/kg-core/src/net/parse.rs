@@ -5,7 +5,9 @@
 use grammers_session::types::{PeerId, PeerKind};
 use grammers_tl_types::{Serializable, enums, types};
 use kg_ipc::{ChatKind, Content, LINE_MAX, SHOWN_MESSAGE_MAX};
-use kg_store::chats::{Change, Dialog, File, Message, Peer, message_flags, peer_flags};
+use kg_store::chats::{
+    Change, Dialog, File, Hush, Message, Peer, Rings, message_flags, peer_flags,
+};
 
 use super::remote::Remote;
 
@@ -187,6 +189,51 @@ pub(super) fn dialog(dialog: &enums::Dialog) -> Option<(Dialog, Option<i32>)> {
         archived: d.folder_id == Some(1),
     };
     Some((parsed, d.pts))
+}
+
+/// До якого часу чат зі списку мовчить.
+pub(super) fn dialog_hush(dialog: &enums::Dialog) -> Option<Change> {
+    let enums::Dialog::Dialog(d) = dialog else {
+        return None;
+    };
+    Some(Change::Hush {
+        whom: Hush::Chat(number(&d.peer)?),
+        until: until(&d.notify_settings),
+    })
+}
+
+/// До якого часу мовчать; `None` — свого налаштування немає.
+pub(super) fn until(settings: &enums::PeerNotifySettings) -> Option<i32> {
+    let enums::PeerNotifySettings::Settings(settings) = settings;
+    settings.mute_until
+}
+
+/// Спільне діє завжди: не сказано, до якого часу, — не мовчать.
+pub(super) fn common_hush(whom: Hush, settings: &enums::PeerNotifySettings) -> Change {
+    Change::Hush {
+        whom,
+        until: Some(until(settings).unwrap_or(0)),
+    }
+}
+
+/// Чи варто сказати людині про нове повідомлення; `None` — своє або взагалі не воно.
+pub(super) fn ring(update: &enums::Update) -> Option<Change> {
+    let message = match update {
+        enums::Update::NewMessage(u) => &u.message,
+        enums::Update::NewChannelMessage(u) => &u.message,
+        _ => return None,
+    };
+    let (out, silent, mentioned, peer, id) = match message {
+        enums::Message::Empty(_) => return None,
+        enums::Message::Message(m) => (m.out, m.silent, m.mentioned, &m.peer_id, m.id),
+        enums::Message::Service(m) => (m.out, m.silent, m.mentioned, &m.peer_id, m.id),
+    };
+    let how = Rings {
+        loud: !silent,
+        mentioned,
+    };
+    let chat = number(peer).filter(|_| !out)?;
+    Some(Change::Ring { chat, id, how })
 }
 
 fn document(media: &types::MessageMediaDocument) -> (Content, String) {
@@ -496,6 +543,19 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
         U::DialogPinned(u) => Change::Pinned {
             chat: dialog_number(&u.peer)?,
             on: u.pinned,
+        },
+        U::NotifySettings(u) => match &u.peer {
+            enums::NotifyPeer::Peer(p) => Change::Hush {
+                whom: Hush::Chat(number(&p.peer)?),
+                until: until(&u.notify_settings),
+            },
+            enums::NotifyPeer::NotifyUsers => common_hush(Hush::People, &u.notify_settings),
+            enums::NotifyPeer::NotifyChats => common_hush(Hush::Groups, &u.notify_settings),
+            enums::NotifyPeer::NotifyBroadcasts => common_hush(Hush::Channels, &u.notify_settings),
+            // Тема форуму — не весь чат, а спільнот тут немає.
+            enums::NotifyPeer::NotifyForumTopic(_) | enums::NotifyPeer::NotifyCommunity(_) => {
+                return None;
+            }
         },
         U::PinnedDialogs(u) => Change::Pins {
             archived: u.folder_id == Some(1),

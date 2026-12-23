@@ -764,3 +764,67 @@ fn a_quote_of_one_time_media_is_not_kept() {
         assert_eq!(kept(chats), "підпис");
     });
 }
+
+#[test]
+fn only_what_is_unread_here_rings() {
+    let ring = |id, loud, mentioned| Change::Ring {
+        chat: GROUP,
+        id,
+        how: Rings { loud, mentioned },
+    };
+    with("rings", |chats| {
+        apply(chats, &[peer(GROUP), dialog(GROUP, 5, 5, 0)]);
+        let touched = apply(chats, &[new(GROUP, 6), ring(6, false, true)]);
+        let quiet = Rings {
+            loud: false,
+            mentioned: true,
+        };
+        assert_eq!(touched.rings, BTreeMap::from([(GROUP, quiet)]));
+        // Прочитане на іншому пристрої приходить у тій самій різниці.
+        let read = Change::ReadIn {
+            chat: GROUP,
+            upto: 7,
+            unread: 0,
+        };
+        let touched = apply(chats, &[read, new(GROUP, 7), ring(7, true, false)]);
+        assert_eq!(touched.rings, BTreeMap::new());
+        let two = [new(GROUP, 8), ring(8, true, false), ring(9, false, true)];
+        let both = Rings {
+            loud: true,
+            mentioned: true,
+        };
+        assert_eq!(apply(chats, &two).rings, BTreeMap::from([(GROUP, both)]));
+        // Чату в списку немає — і казати ні про що.
+        let stranger = Change::Ring {
+            chat: PERSON,
+            id: 1,
+            how: both,
+        };
+        assert_eq!(apply(chats, &[stranger]).rings, BTreeMap::new());
+    });
+}
+
+#[test]
+fn a_chat_is_hushed_by_its_own_setting_or_by_the_common_one() {
+    let hush = |whom, until| Change::Hush { whom, until };
+    let of = |chats: &Chats<'_>| chats.hushed(GROUP, Hush::Groups).unwrap();
+    with("hush", |chats| {
+        assert_eq!(chats.snapshot().unwrap().unhushed, Hush::COMMON);
+        assert_eq!(of(chats), 0);
+        apply(chats, &[hush(Hush::Groups, Some(9))]);
+        assert_eq!(of(chats), 9);
+        assert_eq!(chats.hushed(GROUP, Hush::Channels).unwrap(), 0);
+        let rest = [Hush::People, Hush::Channels];
+        assert_eq!(chats.snapshot().unwrap().unhushed, rest);
+        // Увімкнений окремо дзвонить, хоч групи й мовчать.
+        let own = Hush::Chat(GROUP);
+        apply(chats, &[hush(own, Some(0))]);
+        assert_eq!(of(chats), 0);
+        apply(chats, &[hush(own, Some(7)), hush(own, Some(8))]);
+        assert_eq!(of(chats), 8);
+        apply(chats, &[hush(own, None)]);
+        assert_eq!(of(chats), 9);
+        apply(chats, &[hush(own, Some(7)), Change::Left(GROUP)]);
+        assert_eq!(of(chats), 9);
+    });
+}

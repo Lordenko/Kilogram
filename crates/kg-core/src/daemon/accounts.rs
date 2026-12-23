@@ -223,7 +223,7 @@ impl Daemon {
     /// Показує інший акаунт. Викликати лише поза [`Self::at`] або останнім у ньому. У сховище про
     /// це не пише: перемикань може бути скільки завгодно, а закриття бази чекало б за всіма
     /// (`AUDIT.md` S166).
-    fn turn_to(&mut self, seat: Seat) -> Result<(), Fatal> {
+    pub(super) fn turn_to(&mut self, seat: Seat) -> Result<(), Fatal> {
         if seat != self.shown {
             if self.serve(self.shown) {
                 if self.me.saved {
@@ -233,6 +233,9 @@ impl Daemon {
             }
             self.shown = seat;
             self.serve(seat);
+            if self.is_watched() {
+                self.noticed();
+            }
         }
         self.note_active();
         // Пароль від хмари лишився в цьому вікні: далі — свіже (`AUDIT.md` S164). Екран входу
@@ -282,6 +285,7 @@ impl Daemon {
         self.outside.send((seat, 0), Errand::Close);
         self.outside.send((seat, 0), Errand::Abandon);
         self.net.leave(seat);
+        self.unring(seat);
         self.stale = true;
     }
 

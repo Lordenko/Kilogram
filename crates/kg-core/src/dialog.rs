@@ -30,6 +30,7 @@ use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 
 #[cfg(feature = "dev")]
 use crate::process::dev;
+use crate::tongue::Tongue;
 use crate::ui::Lost;
 
 /// Аргумент, за яким бінарник стає процесом діалогу.
@@ -77,7 +78,7 @@ impl Dialog {
         socket.set_nonblocking(true).map_err(|_| Lost)?;
         // Кілобайт у порожній буфер свіжого сокета влазить завжди.
         socket
-            .write_all(&request(want, &Titles::ours()))
+            .write_all(&request(want, &Titles::of(Tongue::ours())))
             .map_err(|_| Lost)?;
         let sandbox = Sandbox::dialog(&bus()).map_err(|_| Lost)?;
         // Той самий файл, що вже працює, а не те, що тепер лежить за його шляхом. Середовище
@@ -167,19 +168,11 @@ struct Titles {
 }
 
 impl Titles {
-    fn ours() -> Self {
-        let names = ["LC_ALL", "LC_MESSAGES", "LANG"];
-        Self::of(names.map(|name| std::env::var(name).unwrap_or_default()))
-    }
-
-    /// Діє перша непорожня змінна, як у `setlocale`.
-    fn of(locales: [String; 3]) -> Self {
-        let locale = locales.into_iter().find(|locale| !locale.is_empty());
-        let locale = locale.unwrap_or_default();
-        let (open, save) = match locale.split(['_', '.', '@']).next() {
-            Some("uk") => ("Виберіть файл", "Зберегти файл"),
-            Some("ru") => ("Выберите файл", "Сохранить файл"),
-            _ => ("Choose a file", "Save the file"),
+    const fn of(tongue: Tongue) -> Self {
+        let (open, save) = match tongue {
+            Tongue::Uk => ("Виберіть файл", "Зберегти файл"),
+            Tongue::Ru => ("Выберите файл", "Сохранить файл"),
+            Tongue::En => ("Choose a file", "Save the file"),
         };
         Self { open, save }
     }
@@ -295,7 +288,8 @@ fn text(core: &mut UnixStream) -> Result<String, Lost> {
 }
 
 /// Шина, на якій портал: її знають обидва процеси — ядро дозволяє дитині саме цей сокет.
-fn bus() -> PathBuf {
+/// Сесійна шина користувача.
+pub(crate) fn bus() -> PathBuf {
     #[cfg(feature = "dev")]
     if let Some(path) = std::env::var_os(dev::SESSION_BUS) {
         return path.into();
@@ -395,7 +389,7 @@ mod tests {
 
     #[test]
     fn requests_carry_a_clean_name() {
-        let titles = Titles::of(["C".into(), String::new(), String::new()]);
+        let titles = Titles::of(Tongue::En);
         let saved = request(
             &Want::Save {
                 name: "../\u{202E}a",
@@ -412,7 +406,7 @@ mod tests {
     #[test]
     fn titles_follow_the_first_locale_that_is_set() {
         let open = |all: &str, messages: &str, lang: &str| {
-            Titles::of([all, messages, lang].map(Into::into)).open
+            Titles::of(Tongue::of([all, messages, lang].map(Into::into))).open
         };
         assert_eq!(open("", "", "uk_UA.UTF-8"), "Виберіть файл");
         assert_eq!(open("", "ru", "uk_UA.UTF-8"), "Выберите файл");

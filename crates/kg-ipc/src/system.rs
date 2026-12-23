@@ -14,6 +14,7 @@ const PLAIN: u16 = 0x79;
 
 const PROXY: u16 = 0x17a;
 const NOTIFY: u16 = 0x17b;
+const OPEN: u16 = 0x17c;
 
 /// Що показувати про нове повідомлення поза вікном.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,6 +88,8 @@ pub enum SystemNews {
     },
     /// Які сповіщення показуються.
     Notify(Notify),
+    /// Людина натиснула на сповіщення про цей чат: відкрити його.
+    Open(i64),
 }
 
 impl<'a> SystemAsk<'a> {
@@ -129,6 +132,7 @@ impl SystemNews {
         match self {
             Self::Proxy { .. } => PROXY,
             Self::Notify(_) => NOTIFY,
+            Self::Open(_) => OPEN,
         }
     }
 
@@ -136,6 +140,7 @@ impl SystemNews {
         match kind {
             PROXY => Some(2 + 2 + 1 + 2 + HOST_MAX),
             NOTIFY => Some(1),
+            OPEN => Some(8),
             _ => None,
         }
     }
@@ -156,6 +161,7 @@ impl SystemNews {
                 Ok(Self::Proxy { saved, refused })
             }
             NOTIFY => Ok(Self::Notify(by_code(&NOTIFIES, r.u8()?)?)),
+            OPEN => Ok(Self::Open(r.i64()?)),
             _ => Err(WireError::Kind),
         }
     }
@@ -172,6 +178,7 @@ impl SystemNews {
                 }
             }
             Self::Notify(mode) => body.push(code(&NOTIFIES, mode)?),
+            Self::Open(chat) => body.extend(chat.to_le_bytes()),
         }
         Ok(())
     }
@@ -189,6 +196,7 @@ pub(crate) mod samples {
 
     pub(crate) fn news() -> Vec<SystemNews> {
         let mut all: Vec<_> = NOTIFIES.map(SystemNews::Notify).into();
+        all.push(SystemNews::Open(-1_000_000_000_009));
         for refused in PROXY_REFUSALS {
             for on in [false, true] {
                 let host = "h".repeat(HOST_MAX);

@@ -181,6 +181,10 @@ impl Ui {
     }
 
     /// Стає читабельним, коли процес завершився.
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub(crate) fn exit(&self) -> BorrowedFd<'_> {
         self.child.pidfd()
     }

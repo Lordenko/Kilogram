@@ -518,6 +518,7 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 }
             }
             ToUi::System(SystemNews::Notify(mode)) => writeln!(told, "notify {mode:?}")?,
+            ToUi::System(SystemNews::Open(chat)) => writeln!(told, "open-note {chat}")?,
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }

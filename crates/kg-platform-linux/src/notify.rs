@@ -4,14 +4,15 @@
 //! swaync), і вона ж тримає історію, яку читає будь-який процес користувача. Тому:
 //!
 //! - тексту повідомлення тут немає ніколи (інваріант 7), а заголовок чистить [`safe_title`];
-//! - закрити — означає ще й прибрати з історії, де програма це вміє: dunst кладе в неї і
-//!   закрите, і позначене `transient`.
+//! - усе, що зникло з екрана, — закрите нами, людиною чи за часом — зникає і з історії, де
+//!   програма це вміє: dunst кладе в неї й позначене `transient`.
 //!
-//! Сигнали приймаються лише від власника служби; номери в них — чиї завгодно, тож свої впізнає
-//! той, хто показував.
+//! Сигнали приймаються лише від власника служби й лише про показане цим з'єднанням: такі самі
+//! йдуть усім, хто їх слухає.
 
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
@@ -41,6 +42,8 @@ pub struct Note<'a> {
     pub body: &'a str,
     /// Дзвінок: не зникає сам і показується наполегливіше.
     pub call: bool,
+    /// Чи просити звук.
+    pub loud: bool,
 }
 
 /// Що сталось зі сповіщенням.
@@ -48,8 +51,8 @@ pub struct Note<'a> {
 pub enum NoteEvent {
     /// На нього натиснули.
     Opened(u32),
-    /// Людина його відкинула. Про решту, зокрема коли вийшов час, не кажемо: в історії воно ще є.
-    Dismissed(u32),
+    /// Воно зникло не з нашої волі: людина відкинула чи вийшов час.
+    Gone(u32),
 }
 
 /// Чому сповіщень немає.
@@ -101,6 +104,8 @@ pub struct Notifier {
     conn: Connection,
     owner: String,
     dunst: bool,
+    /// Показані й ще не закриті.
+    ours: BTreeSet<u32>,
 }
 
 /// Без буферів з'єднання: у них — заголовки.
@@ -137,6 +142,7 @@ impl Notifier {
             conn,
             owner,
             dunst: false,
+            ours: BTreeSet::new(),
         };
         let about = notifier.call("GetServerInformation", Vec::new())?;
         notifier.dunst = matches!(about.first(), Some(Value::Str(name)) if name == "dunst");
@@ -168,10 +174,11 @@ impl Notifier {
             ("desktop-entry", Value::Str(DESKTOP_ENTRY.into())),
             ("transient", Value::Bool(true)),
         ];
-        if !note.call {
-            // Дзвінок дзвонить сам.
-            hints.push(("sound-name", Value::Str("message-new-instant".into())));
-        }
+        hints.push(if note.loud {
+            ("sound-name", Value::Str("message-new-instant".into()))
+        } else {
+            ("suppress-sound", Value::Bool(true))
+        });
         let body = vec![
             Value::Str(APP.into()),
             Value::U32(replaces),
@@ -183,7 +190,10 @@ impl Notifier {
             Value::I32(expires),
         ];
         match self.call("Notify", body)?.as_slice() {
-            [Value::U32(id)] if *id != 0 => Ok(*id),
+            [Value::U32(id)] if *id != 0 => {
+                self.ours.insert(*id);
+                Ok(*id)
+            }
             _ => Err(BusError::Unexpected.into()),
         }
     }
@@ -193,7 +203,12 @@ impl Notifier {
     /// # Errors
     /// Див. [`NotifyError`].
     pub fn close(&mut self, id: u32) -> Result<(), NotifyError> {
+        self.ours.remove(&id);
         self.tell(SERVICE, "CloseNotification", id)?;
+        self.erase(id)
+    }
+
+    fn erase(&mut self, id: u32) -> Result<(), NotifyError> {
         if self.dunst {
             self.tell(DUNST, "NotificationRemoveFromHistory", id)?;
         }
@@ -220,8 +235,15 @@ impl Notifier {
             if owner_changed(&r.message, SERVICE, &self.owner) {
                 return Err(NotifyError::OwnerChanged);
             }
-            if let Some(event) = judge(&r.message, &self.owner) {
-                return Ok(Some(event));
+            match judge(&r.message, &self.owner) {
+                Some(NoteEvent::Gone(id)) if self.ours.remove(&id) => {
+                    self.erase(id)?;
+                    return Ok(Some(NoteEvent::Gone(id)));
+                }
+                Some(NoteEvent::Opened(id)) if self.ours.contains(&id) => {
+                    return Ok(Some(NoteEvent::Opened(id)));
+                }
+                _ => {}
             }
         }
         Ok(None)
@@ -250,8 +272,7 @@ fn judge(m: &Message, owner: &str) -> Option<NoteEvent> {
         ("ActionInvoked", [Value::U32(id), Value::Str(action)]) if action == "default" => {
             Some(NoteEvent::Opened(*id))
         }
-        // 2 — відкинула людина.
-        ("NotificationClosed", [Value::U32(id), Value::U32(2)]) => Some(NoteEvent::Dismissed(*id)),
+        ("NotificationClosed", [Value::U32(id), Value::U32(_)]) => Some(NoteEvent::Gone(*id)),
         _ => None,
     }
 }
@@ -298,18 +319,9 @@ mod tests {
         assert_eq!(opened(":1.5", "default"), Some(NoteEvent::Opened(7)));
         assert_eq!(opened(":1.6", "default"), None);
         assert_eq!(opened(":1.5", "other"), None);
-        for (reason, event) in [
-            (1, None),
-            (2, Some(NoteEvent::Dismissed(7))),
-            (3, None),
-            (9, None),
-        ] {
-            let body = vec![Value::U32(7), Value::U32(reason)];
-            assert_eq!(
-                judge(&signal(":1.5", "NotificationClosed", body), ":1.5"),
-                event
-            );
-        }
+        let body = vec![Value::U32(7), Value::U32(1)];
+        let gone = signal(":1.5", "NotificationClosed", body);
+        assert_eq!(judge(&gone, ":1.5"), Some(NoteEvent::Gone(7)));
         let short = signal(":1.5", "NotificationClosed", vec![Value::U32(7)]);
         assert_eq!(judge(&short, ":1.5"), None);
     }

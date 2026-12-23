@@ -1304,6 +1304,9 @@ class FromCore {
   /// Які сповіщення показуються.
   final NotifyMode? notify;
 
+  /// Людина натиснула на сповіщення про цей чат: відкрити його.
+  final PlatformInt64? open;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -1348,6 +1351,7 @@ class FromCore {
     this.twoFactor,
     this.proxy,
     this.notify,
+    this.open,
     this.note,
   });
 
@@ -1393,6 +1397,7 @@ class FromCore {
       twoFactor.hashCode ^
       proxy.hashCode ^
       notify.hashCode ^
+      open.hashCode ^
       note.hashCode;
 
   @override
@@ -1440,6 +1445,7 @@ class FromCore {
           twoFactor == other.twoFactor &&
           proxy == other.proxy &&
           notify == other.notify &&
+          open == other.open &&
           note == other.note;
 }
 

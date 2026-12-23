@@ -54,6 +54,8 @@ class Chats extends ChangeNotifier {
             ChatRow(chat: event.chat, kind: ChatKind.secret, title: from.title),
           );
         }
+      case NoteOpened():
+        openChat(_rowOf(event.chat));
       case OnceEvent():
         once.apply(event);
       case PickEvent():
@@ -64,6 +66,17 @@ class Chats extends ChangeNotifier {
         }
     }
   }
+
+  /// Рядок чату, якого може не бути в показаному вікні списку: справжні назву й вид одразу скаже
+  /// шапка.
+  ChatRow _rowOf(int chat) => list.rows.firstWhere(
+    (ChatRow row) => row.chat == chat,
+    orElse: () => ChatRow(
+      chat: chat,
+      kind: chat < 0 ? ChatKind.group : ChatKind.person,
+      title: '',
+    ),
+  );
 
   /// Видно [count] рядків від [first].
   void showRows(int first, int count) {

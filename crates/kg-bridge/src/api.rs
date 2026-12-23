@@ -91,6 +91,8 @@ pub struct FromCore {
     pub proxy: Option<ProxyNews>,
     /// Які сповіщення показуються.
     pub notify: Option<NotifyMode>,
+    /// Людина натиснула на сповіщення про цей чат: відкрити його.
+    pub open: Option<i64>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }

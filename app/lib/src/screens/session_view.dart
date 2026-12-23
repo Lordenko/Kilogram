@@ -34,6 +34,7 @@ class SessionView extends StatefulWidget {
     required this.telegram,
     required this.link,
     required this.chats,
+    required this.noted,
     required this.calls,
     required this.callsDirect,
     required this.onCallsDirect,
@@ -68,6 +69,9 @@ class SessionView extends StatefulWidget {
 
   /// Чати акаунта; `null` — вхід ще не зроблено, і головним лишається цей екран.
   final Chats? chats;
+
+  /// Скільки разів натиснули на сповіщення про чат.
+  final int noted;
   final CallShow calls;
 
   /// Як у [SecurityView].
@@ -155,6 +159,10 @@ class _SessionViewState extends State<SessionView> {
     if (widget.chats == null) {
       // Після виходу й нового входу головний — знову список чатів.
       _account = false;
+    }
+    if (widget.noted != old.noted) {
+      // Чат, на сповіщення про який натиснули, мусить бути видно.
+      _account = _security = _proxy = false;
     }
   }
 

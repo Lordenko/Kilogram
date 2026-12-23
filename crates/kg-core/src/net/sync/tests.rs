@@ -183,6 +183,7 @@ fn known() -> Snapshot {
         }],
         hashes: vec![(PERSON, 500), (CHANNEL, 300), (ME, 700)],
         outbox: Vec::new(),
+        unhushed: Vec::new(),
         reads: Vec::new(),
         opened: Vec::new(),
     }
@@ -1072,4 +1073,36 @@ fn an_opened_photo_is_told_after_a_lock() {
     let done = enums::messages::AffectedMessages::Messages(done);
     sync.answered(ask, Ok(done.to_bytes()));
     assert!(changes(&mut sync).contains(&Change::OpenedTold(5)));
+}
+
+#[test]
+fn common_mutes_are_asked_until_the_server_answers() {
+    let settings = |until| {
+        let mut settings: types::PeerNotifySettings = blank(&[&[0; 4]]);
+        settings.mute_until = until;
+        enums::PeerNotifySettings::Settings(settings).to_bytes()
+    };
+    let unhushed = vec![Hush::People, Hush::Channels];
+    let mut sync = settled(Snapshot {
+        unhushed,
+        ..known()
+    });
+    // Пауза сервера — не відповідь.
+    let (ask, _) = sync.next().unwrap();
+    assert_eq!(ask, Ask::Hush(Hush::People));
+    sync.answered(ask, Err(refused(420, "FLOOD_WAIT", Some(9))));
+    assert!(sync.next().is_none());
+    sync.paused = Pauses::new();
+    answer(&mut sync, Ask::Hush(Hush::People), settings(Some(77)));
+    answer(&mut sync, Ask::Hush(Hush::Channels), settings(None));
+    assert!(sync.next().is_none());
+    let hushes: Vec<_> = changes(&mut sync)
+        .into_iter()
+        .filter_map(|change| match change {
+            Change::Hush { whom, until } => Some((whom, until)),
+            _ => None,
+        })
+        .collect();
+    let expected = [(Hush::People, Some(77)), (Hush::Channels, Some(0))];
+    assert_eq!(hushes, expected);
 }

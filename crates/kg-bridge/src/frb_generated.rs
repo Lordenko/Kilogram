@@ -2726,6 +2726,7 @@ impl SseDecode for crate::api::FromCore {
         let mut var_twoFactor = <Option<crate::api::TwoFactorInfo>>::sse_decode(deserializer);
         let mut var_proxy = <Option<crate::api::ProxyNews>>::sse_decode(deserializer);
         let mut var_notify = <Option<crate::api::NotifyMode>>::sse_decode(deserializer);
+        let mut var_open = <Option<i64>>::sse_decode(deserializer);
         let mut var_note = <Option<String>>::sse_decode(deserializer);
         return crate::api::FromCore {
             setup: var_setup,
@@ -2768,6 +2769,7 @@ impl SseDecode for crate::api::FromCore {
             two_factor: var_twoFactor,
             proxy: var_proxy,
             notify: var_notify,
+            open: var_open,
             note: var_note,
         };
     }
@@ -3468,6 +3470,17 @@ impl SseDecode for Option<crate::api::HistoryInfo> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::HistoryInfo>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<i64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<i64>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -4717,6 +4730,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::FromCore {
             self.two_factor.into_into_dart().into_dart(),
             self.proxy.into_into_dart().into_dart(),
             self.notify.into_into_dart().into_dart(),
+            self.open.into_into_dart().into_dart(),
             self.note.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -5967,6 +5981,7 @@ impl SseEncode for crate::api::FromCore {
         <Option<crate::api::TwoFactorInfo>>::sse_encode(self.two_factor, serializer);
         <Option<crate::api::ProxyNews>>::sse_encode(self.proxy, serializer);
         <Option<crate::api::NotifyMode>>::sse_encode(self.notify, serializer);
+        <Option<i64>>::sse_encode(self.open, serializer);
         <Option<String>>::sse_encode(self.note, serializer);
     }
 }
@@ -6572,6 +6587,16 @@ impl SseEncode for Option<crate::api::HistoryInfo> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::HistoryInfo>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<i64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <i64>::sse_encode(value, serializer);
         }
     }
 }

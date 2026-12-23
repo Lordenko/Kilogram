@@ -16,6 +16,9 @@ class _Core extends FakeCoreClient {
   void showChats({required int first, required int count}) {}
 
   @override
+  void openChat(int chat, {int at = 0}) => commands.add('open $chat');
+
+  @override
   void setProxy(String link) => commands.add('set $link');
 
   @override
@@ -62,6 +65,34 @@ Future<_Core> _start(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a notification opens its chat over any screen', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _start(tester);
+    await _emit(tester, core, const AccountChanged('Оля'));
+    await _emit(
+      tester,
+      core,
+      const ChatsChanged(
+        ChatList(
+          total: 1,
+          rows: <ChatRow>[
+            ChatRow(chat: 5, kind: ChatKind.person, title: 'Тарас'),
+          ],
+        ),
+      ),
+    );
+    await _emit(tester, core, const NotifyChanged(NotifyMode.plain));
+    await _tap(tester, find.byTooltip(_l10n.securityTitle));
+    expect(find.text(_l10n.notifyTitle), findsOneWidget);
+    await _emit(tester, core, const NoteOpened(5));
+    expect(find.text(_l10n.notifyTitle), findsNothing);
+    expect(core.commands, <String>['open 5']);
+    // Рядка про нього у вікні списку може й не бути.
+    await _emit(tester, core, const NoteOpened(-7));
+    expect(core.commands, <String>['open 5', 'open -7']);
+  });
+
   testWidgets('a proxy is set before the login', (WidgetTester tester) async {
     final _Core core = await _start(tester);
     await _tap(tester, find.text(_l10n.proxyTitle));

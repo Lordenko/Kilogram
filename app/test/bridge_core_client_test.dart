@@ -575,6 +575,7 @@ void main() {
           event(FromCore(notify: mode)) as NotifyChanged;
       expect(changed.mode.name, mode.name);
     }
+    expect((event(const FromCore(open: -7)) as NoteOpened).chat, -7);
   });
 
   test('deeds with passwords keep their outcome', () {

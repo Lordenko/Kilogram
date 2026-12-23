@@ -503,7 +503,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   if (_accountsEvent(message) case final AccountsEvent event) {
     return event;
   }
-  if (_systemEvent(message) case final SystemEvent event) {
+  if (_systemEvent(message) case final CoreEvent event) {
     return event;
   }
   if (message.progress case final rust.ProgressInfo info) {
@@ -890,7 +890,7 @@ GuardEvent? _guardEvent(rust.FromCore message) {
 }
 
 /// Повідомлення про проксі чи сповіщення; `null` — це не воно.
-SystemEvent? _systemEvent(rust.FromCore message) {
+CoreEvent? _systemEvent(rust.FromCore message) {
   if (message.proxy case final rust.ProxyNews news) {
     final rust.ProxyInfo? saved = news.saved;
     return ProxyChanged(
@@ -910,6 +910,9 @@ SystemEvent? _systemEvent(rust.FromCore message) {
       rust.NotifyMode.plain => NotifyMode.plain,
       rust.NotifyMode.names => NotifyMode.names,
     });
+  }
+  if (message.open case final int chat) {
+    return NoteOpened(chat);
   }
   return null;
 }

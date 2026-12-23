@@ -2122,6 +2122,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_i_64(raw);
+  }
+
+  @protected
   LinkState dco_decode_box_autoadd_link_state(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_link_state(raw);
@@ -2499,8 +2505,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FromCore dco_decode_from_core(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 41)
-      throw Exception('unexpected arr length: expect 41 but see ${arr.length}');
+    if (arr.length != 42)
+      throw Exception('unexpected arr length: expect 42 but see ${arr.length}');
     return FromCore(
       setup: dco_decode_opt_box_autoadd_setup_info(arr[0]),
       lock: dco_decode_opt_box_autoadd_lock_info(arr[1]),
@@ -2542,7 +2548,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       twoFactor: dco_decode_opt_box_autoadd_two_factor_info(arr[37]),
       proxy: dco_decode_opt_box_autoadd_proxy_news(arr[38]),
       notify: dco_decode_opt_box_autoadd_notify_mode(arr[39]),
-      note: dco_decode_opt_String(arr[40]),
+      open: dco_decode_opt_box_autoadd_i_64(arr[40]),
+      note: dco_decode_opt_String(arr[41]),
     );
   }
 
@@ -2980,6 +2987,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   HistoryInfo? dco_decode_opt_box_autoadd_history_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_history_info(raw);
+  }
+
+  @protected
+  PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_i_64(raw);
   }
 
   @protected
@@ -3596,6 +3609,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_i_64(deserializer));
+  }
+
+  @protected
   LinkState sse_decode_box_autoadd_link_state(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_link_state(deserializer));
@@ -4100,6 +4119,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     );
     var var_proxy = sse_decode_opt_box_autoadd_proxy_news(deserializer);
     var var_notify = sse_decode_opt_box_autoadd_notify_mode(deserializer);
+    var var_open = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_note = sse_decode_opt_String(deserializer);
     return FromCore(
       setup: var_setup,
@@ -4142,6 +4162,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       twoFactor: var_twoFactor,
       proxy: var_proxy,
       notify: var_notify,
+      open: var_open,
       note: var_note,
     );
   }
@@ -4742,6 +4763,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_history_info(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_i_64(deserializer));
     } else {
       return null;
     }
@@ -5568,6 +5600,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_i_64(
+    PlatformInt64 self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_link_state(
     LinkState self,
     SseSerializer serializer,
@@ -6058,6 +6099,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_two_factor_info(self.twoFactor, serializer);
     sse_encode_opt_box_autoadd_proxy_news(self.proxy, serializer);
     sse_encode_opt_box_autoadd_notify_mode(self.notify, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.open, serializer);
     sse_encode_opt_String(self.note, serializer);
   }
 
@@ -6603,6 +6645,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_history_info(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_64(
+    PlatformInt64? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_i_64(self, serializer);
     }
   }
 

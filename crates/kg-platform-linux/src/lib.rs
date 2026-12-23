@@ -20,6 +20,7 @@
 //! - [`LogindMonitor`] — блокування сесії й сон від logind (інваріант 4) через власний
 //!   клієнт D-Bus ([`dbus`]).
 //! - [`FileDialog`] — вибір файла через портал робочого столу: шлях називає людина, а не UI.
+//! - [`hyprland`] — на якому столі наше вікно і як повернути його туди.
 //! - [`Notifier`] — системні сповіщення: показати, закрити й прибрати з історії.
 //! - [`dns`] — запит і відповідь DNS: `getaddrinfo` у процес із ключами не пускаємо.
 //! - [`TpmCells`] — комірки TPM, які чип забуває: ключі секретних чатів (інваріант 16б).
@@ -59,6 +60,8 @@ pub mod dns;
 mod exec;
 #[cfg(target_os = "linux")]
 mod harden;
+#[cfg(target_os = "linux")]
+pub mod hyprland;
 #[cfg(target_os = "linux")]
 mod install;
 #[cfg(target_os = "linux")]

@@ -19,6 +19,7 @@ pub(crate) fn show(news: SystemNews, event: &mut FromCore) {
                 }),
             });
         }
+        SystemNews::Open(chat) => event.open = Some(chat),
         SystemNews::Notify(mode) => {
             event.notify = Some(match mode {
                 Notify::Off => NotifyMode::Off,

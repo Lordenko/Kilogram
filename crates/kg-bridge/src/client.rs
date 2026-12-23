@@ -132,6 +132,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     two_factor: None,
     proxy: None,
     notify: None,
+    open: None,
     note: None,
 };
 

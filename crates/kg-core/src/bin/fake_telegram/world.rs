@@ -51,6 +51,8 @@ struct Letter {
     edited: bool,
     reply: Option<i32>,
     media: Option<Media>,
+    /// Чи звертаються до власника акаунта.
+    mentioned: bool,
 }
 
 /// Що сталося в потоці подій, по одному `pts` на кожну.
@@ -68,11 +70,30 @@ struct Event {
 
 #[derive(Clone)]
 enum What {
-    New { chat: i64, id: i32 },
-    Edited { chat: i64, id: i32 },
-    Deleted { chat: i64, id: i32 },
-    Read { chat: i64, upto: i32 },
-    Opened { id: i32 },
+    New {
+        chat: i64,
+        id: i32,
+    },
+    Edited {
+        chat: i64,
+        id: i32,
+    },
+    Deleted {
+        chat: i64,
+        id: i32,
+    },
+    Read {
+        chat: i64,
+        upto: i32,
+    },
+    /// Власник прочитав на іншому пристрої.
+    ReadThere {
+        chat: i64,
+        upto: i32,
+    },
+    Opened {
+        id: i32,
+    },
 }
 
 pub struct World {
@@ -105,6 +126,8 @@ pub struct World {
     devices: Vec<(i64, bool)>,
     /// Чи є хмарний пароль.
     guarded: bool,
+    /// До якого часу мовчать сповіщення: чат чи `people`, `groups`, `channels`.
+    hushed: HashMap<String, i32>,
 }
 
 pub fn now() -> i32 {
@@ -216,6 +239,7 @@ impl World {
             too_long: false,
             devices: vec![(11, false)],
             guarded: false,
+            hushed: HashMap::new(),
         }
     }
 
@@ -329,6 +353,7 @@ impl World {
             edited: false,
             reply,
             media: None,
+            mentioned: false,
         });
         self.happen(chat, What::New { chat, id });
         id
@@ -347,11 +372,12 @@ impl World {
         let chat = first.parse().unwrap_or(0);
         match command {
             // Нове повідомлення; `miss` — те, про яке ядру не сказали.
-            "say" | "miss" => {
+            "say" | "miss" | "mention" => {
                 self.chat(chat)?;
                 let id = self.add(chat, rest.to_owned(), false, None, now());
+                self.letter(chat, id)?.mentioned = command == "mention";
                 say(&format!("said {chat} {id}"));
-                self.push_last(chat, command == "say");
+                self.push_last(chat, command != "miss");
             }
             "photo" | "file" | "once" => {
                 self.chat(chat)?;
@@ -395,6 +421,34 @@ impl World {
             }
             "remove" => {
                 self.remove(chat, rest.parse().ok()?)?;
+                self.push_last(chat, true);
+            }
+            // Вимкнути сповіщення до вказаного часу; «-» — забути власне налаштування чату.
+            "hush" => {
+                let until = rest.parse().ok();
+                let mut raw: types::PeerNotifySettings = blank(&[&[0; 4]])?;
+                raw.mute_until = until;
+                match until {
+                    Some(until) => self.hushed.insert(first.to_owned(), until),
+                    None => self.hushed.remove(first),
+                };
+                let peer = match first {
+                    "people" => enums::NotifyPeer::NotifyUsers,
+                    "groups" => enums::NotifyPeer::NotifyChats,
+                    "channels" => enums::NotifyPeer::NotifyBroadcasts,
+                    _ => types::NotifyPeer { peer: peer(chat) }.into(),
+                };
+                let notify_settings = raw.into();
+                let update = types::UpdateNotifySettings {
+                    peer,
+                    notify_settings,
+                };
+                self.push_updates(vec![update.into()]);
+            }
+            "read-there" => {
+                let upto = self.top(chat)?.id;
+                self.chat(chat)?.read_in = upto;
+                self.happen(chat, What::ReadThere { chat, upto });
                 self.push_last(chat, true);
             }
             // Співрозмовник прочитав.
@@ -556,6 +610,18 @@ impl World {
                 pts_count,
             }
             .into(),
+            What::ReadThere { chat, upto: max_id } => {
+                let mut update: types::UpdateReadHistoryInbox = blank(&[
+                    &[0; 4],
+                    &peer(chat).to_bytes(),
+                    &max_id.to_le_bytes(),
+                    &[0; 4],
+                    &pts.to_le_bytes(),
+                    &pts_count.to_le_bytes(),
+                ])?;
+                update.still_unread_count = 0;
+                update.into()
+            }
             What::Opened { id } => types::UpdateReadMessagesContents {
                 messages: vec![id],
                 pts,
@@ -587,6 +653,7 @@ impl World {
             &letter.text.to_bytes(),
         ])?;
         raw.out = letter.out;
+        raw.mentioned = letter.mentioned;
         raw.post = is_channel(chat) && !self.chats.iter().any(|c| c.id == chat && c.writes);
         if letter.out {
             raw.from_id = Some(peer(self.me));
@@ -915,6 +982,22 @@ impl World {
                 world.peer_dialogs(&chats)
             }
         );
+        on!(
+            "hush",
+            functions::account::GetNotifySettings,
+            |world, request| {
+                let name = match request.peer {
+                    enums::InputNotifyPeer::InputNotifyUsers => "people",
+                    enums::InputNotifyPeer::InputNotifyChats => "groups",
+                    enums::InputNotifyPeer::InputNotifyBroadcasts => "channels",
+                    _ => return None,
+                };
+                say(&format!("asked hush {name}"));
+                let mut raw: types::PeerNotifySettings = blank(&[&[0; 4]])?;
+                raw.mute_until = world.hushed.get(name).copied();
+                Some(enums::PeerNotifySettings::Settings(raw).to_bytes())
+            }
+        );
         on!("history", functions::messages::GetHistory, Self::history);
         on!(
             "send",
@@ -1235,6 +1318,7 @@ impl World {
     fn dialog(&self, chat: &Chat) -> Option<enums::Dialog> {
         let mut raw: types::PeerNotifySettings = blank(&[&[0; 4]])?;
         raw.silent = None;
+        raw.mute_until = self.hushed.get(&chat.id.to_string()).copied();
         let unread = |l: &&Letter| l.chat == chat.id && !l.out && l.id > chat.read_in;
         let unread = self.letters.iter().filter(unread).count();
         Some(

@@ -12,7 +12,7 @@ use kg_ipc::{
 };
 use kg_secmem::Arena;
 use kg_store::chats::{
-    self, Attached, Change, Chats, Header, Load, Outgoing, Shown, Stretch, Touched, Unread,
+    self, Attached, Change, Chats, Header, Hush, Load, Outgoing, Shown, Stretch, Touched, Unread,
     message_flags, peer_flags,
 };
 use kg_store::{MediaId, StoreError};
@@ -149,6 +149,18 @@ pub(crate) struct Answer {
     pub(crate) litter: bool,
     /// Одноразове, яке щойно стало в чергу: число повідомлення і саме фото.
     pub(crate) once: Option<(i64, Vec<u8>)>,
+    /// Про що сповістити людину.
+    pub(crate) rings: Vec<Ring>,
+    /// Чати, у яких непрочитаного вже немає: і сповіщати ні про що.
+    pub(crate) calm: Vec<i64>,
+}
+
+/// Нове в чаті, про яке варто сказати.
+pub(crate) struct Ring {
+    pub(crate) chat: i64,
+    /// `None` — секретний чат: його імені сповіщення не каже ніколи, як і офіційні застосунки.
+    pub(crate) title: Option<String>,
+    pub(crate) loud: bool,
 }
 
 impl Answer {
@@ -816,6 +828,12 @@ impl Book {
             let chats = touched.unsure.iter().copied().collect();
             answer.works.push(Work::Peek(chats));
         }
+        for chat in touched.headers.iter().chain(touched.rings.keys()) {
+            if db.header(*chat)?.is_none_or(|header| header.unread == 0) {
+                answer.calm.push(*chat);
+            }
+        }
+        answer.rings = rings(db, &touched, now)?;
         let Some(open) = &self.open else {
             return Ok(answer);
         };
@@ -1029,6 +1047,39 @@ fn join(answer: &mut Answer, more: Answer) {
     answer.works.extend(more.works);
     answer.list |= more.list;
     answer.litter |= more.litter;
+    answer.rings.extend(more.rings);
+    answer.calm.extend(more.calm);
+}
+
+/// Про які з нових повідомлень сказати: не про прочитані й не про вимкнені чати, хіба що там
+/// звертаються до самої людини.
+fn rings(db: &Chats<'_>, touched: &Touched, now: i32) -> Result<Vec<Ring>, StoreError> {
+    let mut found = Vec::new();
+    for (&chat, how) in &touched.rings {
+        let Some(header) = db.header(chat)?.filter(|header| header.unread > 0) else {
+            continue;
+        };
+        let kind = kind(&header);
+        let common = match kind {
+            ChatKind::Group => Hush::Groups,
+            ChatKind::Channel => Hush::Channels,
+            _ => Hush::People,
+        };
+        // Сервер про секретний чат не знає: він мовчить разом із людиною.
+        let whom = match kind {
+            ChatKind::Secret => db.secret(chat)?.map_or(chat, |secret| secret.user),
+            _ => chat,
+        };
+        if db.hushed(whom, common)? > now && !how.mentioned {
+            continue;
+        }
+        found.push(Ring {
+            chat,
+            title: (kind != ChatKind::Secret).then_some(header.title),
+            loud: how.loud,
+        });
+    }
+    Ok(found)
 }
 
 /// Частина історії, а за нею — ненадіслане `queued`: у кадрі — скільки влізе, решта — услід.

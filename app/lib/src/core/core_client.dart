@@ -531,6 +531,13 @@ final class SecretReady extends ChatEvent {
   final int chat;
 }
 
+/// Людина натиснула на сповіщення про цей чат.
+final class NoteOpened extends ChatEvent {
+  const NoteOpened(this.chat);
+
+  final int chat;
+}
+
 /// Подія одного чату: може бути й про той, що вже закрито.
 sealed class OneChatEvent extends ChatEvent {
   const OneChatEvent();

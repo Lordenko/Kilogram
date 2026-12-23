@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use grammers_mtproto::transport::ProxyLink;
-use kg_ipc::{ProxyRefusal, SystemAsk, SystemNews, ToUi};
+use kg_ipc::{Notify, ProxyRefusal, SystemAsk, SystemNews, ToUi};
 
 use super::{Daemon, Screen};
 use crate::keeper::Task;
@@ -33,6 +33,14 @@ impl System {
     pub(super) fn next(&mut self) -> Option<Task> {
         let next = self.proxy.take().or_else(|| self.notify.take());
         next.map(Task::System)
+    }
+
+    /// Які сповіщення людина хоче, навіть якщо цього ще не записано.
+    pub(super) const fn notify_wanted(&self) -> Notify {
+        match self.notify {
+            Some(Setting::Notify(mode)) => mode,
+            _ => self.now.notify,
+        }
     }
 
     /// Профіль закривають: обране дописати, решту забути.
@@ -90,8 +98,10 @@ impl Daemon {
                 self.tell_proxy((!done).then_some(ProxyRefusal::Failed))
             }
             Setting::Notify(mode) => {
-                if done {
+                if done && self.system.now.notify != mode {
                     self.system.now.notify = mode;
+                    // Показане мало інший вигляд; може, саме його й не хочуть бачити.
+                    self.notes.clear();
                 }
                 self.tell_notify()
             }

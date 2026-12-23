@@ -6,10 +6,13 @@ mod chats;
 pub mod exchange;
 #[path = "../../../kg-platform-linux/tests/support/fake_logind.rs"]
 mod fake_logind;
+#[path = "../../../kg-platform-linux/tests/support/fake_notify.rs"]
+mod fake_notify;
 #[path = "../../../kg-platform-linux/tests/support/fake_portal.rs"]
 mod fake_portal;
 mod files;
 mod guard;
+mod notes;
 mod proxy;
 mod secret;
 
@@ -88,6 +91,8 @@ fn command(base: &Path) -> Command {
         .env("KG_DEV_UI", STUB)
         // Не справжній logind: власник, що заблокує екран посеред тесту, зламав би сценарій.
         .env("KG_DEV_BUS", base.join("no-bus"))
+        // І не справжня сесійна шина: сповіщення з тесту побачив би власник.
+        .env("KG_DEV_SESSION_BUS", base.join("no-session-bus"))
         // Їх у процесі ядра бути не мусить: `AUDIT.md` D36.
         .env("OPENSSL_CONF", "/nonexistent")
         .env("LD_PRELOAD", "")
@@ -378,7 +383,7 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 15] = [
+    let scenarios: [(&str, Scenario); 16] = [
         ("session", session),
         ("chats", chats::run),
         ("secret", secret::run),
@@ -387,6 +392,7 @@ pub fn main() {
         ("guard", guard::run),
         ("accounts", accounts::run),
         ("proxy", proxy::run),
+        ("notes", notes::run),
         ("duress", duress),
         ("triggers", triggers),
         ("leftover", leftover),
