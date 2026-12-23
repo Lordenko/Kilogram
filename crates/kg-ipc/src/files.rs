@@ -255,6 +255,14 @@ const TROUBLES: [FileTrouble; 12] = [
     FileTrouble::TooMany,
 ];
 
+pub(crate) fn trouble_code(why: FileTrouble) -> Result<u8, WireError> {
+    code(&TROUBLES, &why)
+}
+
+pub(crate) fn trouble_from(byte: u8) -> Result<FileTrouble, WireError> {
+    by_code(&TROUBLES, byte)
+}
+
 /// Що ядро каже про файли.
 #[derive(Clone, PartialEq, Eq)]
 pub enum FileNews {

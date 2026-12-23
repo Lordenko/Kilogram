@@ -385,6 +385,8 @@ fn outgoing(random: i64, media: MediaId, size: u64) -> Outgoing {
             size,
             sides: (4, 3),
             seconds: 3,
+            length: 7,
+            wave: vec![1, 2, 3],
         }),
         album: Some(-2),
     }

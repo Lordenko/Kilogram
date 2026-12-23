@@ -186,6 +186,7 @@ fn known() -> Snapshot {
         outbox: Vec::new(),
         reads: Vec::new(),
         opened: Vec::new(),
+        heard: Vec::new(),
     }
 }
 
@@ -965,6 +966,8 @@ fn parcel(random: i64, content: Content) -> Outgoing {
             size: 10,
             sides: (4, 3),
             seconds: if content == Content::OneTime { 10 } else { 0 },
+            length: if content == Content::Voice { 7 } else { 0 },
+            wave: vec![5; 63],
         }),
         ..letter(random, PERSON)
     }
@@ -1161,6 +1164,61 @@ fn an_opened_photo_is_told_after_a_break() {
     let (_, body) = is_work(sync.next());
     let request = functions::messages::ReadMessageContents { id: vec![5] };
     assert_eq!(body, request.to_bytes());
+}
+
+/// «Прослухано» переживає і обрив, і блокування, а відмову сервера вдруге не випробовує.
+#[test]
+fn a_heard_voice_is_told_wherever_it_came_from() {
+    let heard = vec![(PERSON, 5), (CHANNEL, 6)];
+    let mut sync = settled(Snapshot { heard, ..known() });
+    let (first, body) = is_work(sync.next());
+    let request = functions::messages::ReadMessageContents { id: vec![5] };
+    assert_eq!(body, request.to_bytes());
+    sync.answered(first, Err(refused(400, "MESSAGE_ID_INVALID", None)));
+    let (second, body) = is_work(sync.next());
+    let channel = types::InputChannel {
+        channel_id: 3,
+        access_hash: 300,
+    };
+    let request = functions::channels::ReadMessageContents {
+        channel: channel.into(),
+        id: vec![6],
+    };
+    assert_eq!(body, request.to_bytes());
+    sync.answered(second, Ok(true.to_bytes()));
+    let changes = changes(&mut sync);
+    for (chat, id) in [(PERSON, 5), (CHANNEL, 6)] {
+        assert!(changes.contains(&Change::HeardTold { chat, id }));
+    }
+    // Людина цього не просила, тож і про відмову їй знати нема чого.
+    assert!(sync.told.is_empty());
+}
+
+/// Записане голосове лишається голосовим: із довжиною, хвилею й без імені файла.
+#[test]
+fn a_voice_is_sent_as_a_voice() {
+    let mut sync = settled(known());
+    sync.add(Work::Send(parcel(1, Content::Voice)));
+    let (random, file) = (1, FILE);
+    sync.add(Work::Uploaded { random, file });
+    let (_, body) = is_work(sync.next());
+    let enums::InputMedia::UploadedDocument(sent) = sent_media(&body) else {
+        panic!("not a document");
+    };
+    assert_eq!(sent.mime_type, "audio/ogg");
+    assert!(!sent.force_file);
+    let voice = types::DocumentAttributeAudio {
+        voice: true,
+        duration: 7,
+        title: None,
+        performer: None,
+        waveform: Some(vec![5; 63]),
+    };
+    assert_eq!(sent.attributes, [voice.into()]);
+    let enums::InputFile::File(file) = sent.file else {
+        panic!("not a small file");
+    };
+    assert_eq!(file.name, "voice.ogg");
 }
 
 /// І хоч би профіль саме заблокували: база пам'ятає, доки сервер не скаже «прийняв».

@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 
 use kg_crypto::OsEntropy;
-use kg_ipc::{Content, FileTrouble};
+use kg_ipc::{FileTrouble, MediaKind};
 use kg_secmem::Arena;
 use kg_store::chats::{Attached, Stored, message_flags, peer_flags};
 use kg_store::{ContainerError, FileDevice, MediaId, MediaUpload, StoreError};
 use kg_vault::{Unlocked, VaultError};
 
+use crate::chats::queued_kind;
 use crate::files::{Found, Shelf, Shelved};
 use crate::net::{Remote, Spot, bare};
 
@@ -188,7 +189,8 @@ fn find(
     let mut found = Found {
         name: String::new(),
         size: 0,
-        picture: false,
+        kind: MediaKind::File,
+        sides: (0, 0),
         openable,
         protected,
         stored: None,
@@ -207,7 +209,7 @@ fn find(
         _ if openable => found.spot = spot(None, None),
         None => return Err(gone),
         Some(Attached::Queued(load)) => {
-            found.picture = load.content == Content::Photo.code();
+            (found.kind, found.sides) = (queued_kind(load.content), load.sides);
             (found.name, found.size, found.stored) = (load.name, load.size, load.media);
         }
         Some(Attached::There { file, .. }) => {
@@ -218,7 +220,7 @@ fn find(
             let remote = Remote::decode(file.id, &file.place).ok_or(gone)?;
             let (db, _) = profile.parts()?;
             let stored = db.stored_file(space, file.id, now)?;
-            found.picture = remote.picture;
+            (found.kind, found.sides) = (remote.kind, remote.sides);
             // Надіслане нами сервер стискає по-своєму: довжина тут — того, що в нас.
             found.size = stored.map_or(remote.size, |stored| stored.size);
             found.stored = stored.map(|stored| stored.media);
@@ -226,9 +228,17 @@ fn find(
             found.spot = spot(Some(remote), channel);
         }
     }
-    if found.name.is_empty() && found.picture {
+    if found.name.is_empty() {
         // Без номера повідомлення: ім'я йде з файлом туди, куди людина його збереже.
-        found.name = "photo.jpg".into();
+        let name = match found.kind {
+            MediaKind::File => "",
+            MediaKind::Picture => "photo.jpg",
+            MediaKind::Sticker => "sticker.webp",
+            MediaKind::Vector => "sticker.tgs",
+            MediaKind::Clip => "sticker.webm",
+            MediaKind::Voice => "voice.ogg",
+        };
+        found.name = name.into();
     }
     Ok(Shelved::Found(Box::new(found)))
 }

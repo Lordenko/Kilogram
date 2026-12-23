@@ -11,10 +11,10 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    FileAsk, FileNews, FileTrouble, OnceFor, PART_MAX, PHOTO_MAX, PictureOf, SHOWN_PIXELS_MAX,
-    SHOWN_SIDE_MAX, ToCore,
+    FileAsk, FileNews, FileTrouble, OnceFor, PART_MAX, PHOTO_MAX, PictureOf, PlayTrouble,
+    SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, ToCore,
 };
-use kg_media::{Limits, MediaError, Picture};
+use kg_media::{Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
 
 use crate::api::{
     CacheInfo, CacheLimit, FileTroubleWhy, FromCore, MovedInfo, MovingInfo, OnceInfo, PickedInfo,
@@ -22,11 +22,13 @@ use crate::api::{
 };
 use crate::client::{EMPTY, send};
 use crate::frb_generated::StreamSink;
-use crate::once;
+use crate::{moving, once, play};
 
 /// Найдовша сторона картинки в чаті й на весь екран.
 const SMALL: u32 = 960;
 const FULL: u32 = 2560;
+/// Сторона нерухомого векторного стікера.
+const STICKER: u16 = 512;
 /// Якість фото, яке надсилаємо: далі файл росте, а різниці не видно.
 const QUALITY: u8 = 87;
 /// Довша за стільки ширин картинка — не фото: сервер її не прийме.
@@ -227,8 +229,15 @@ impl Pictures {
                     }
                     event.once = Some(once_over(chat, id, Some(trouble(why))));
                 } else {
-                    let wanted = wanted(chat, id);
-                    event.picture = Some(no_picture(of, (chat, id), wanted.full, why));
+                    let still = lock(&WANTED).remove(&(chat, id));
+                    let moves = of == PictureOf::Message && moving::leave((chat, id)).is_some();
+                    if moves {
+                        play::sticker(((chat, id), Err(PlayTrouble::File(why))), &mut event);
+                    }
+                    if still.is_some() || !moves {
+                        let full = still.unwrap_or_default().full;
+                        event.picture = Some(no_picture(of, (chat, id), full, why));
+                    }
                 }
             }
             FileNews::Once { chat, id, seconds } => {
@@ -362,7 +371,7 @@ impl Worker {
 
     fn perform(&mut self, job: Job) {
         match job {
-            Job::Picture(raw) => self.picture(&raw),
+            Job::Picture(raw) => self.picture(raw),
             Job::Once { chat, id, seconds } => {
                 self.shown = Some(Shown {
                     chat,
@@ -401,8 +410,16 @@ impl Worker {
         let _ = self.sink.add(event);
     }
 
-    fn picture(&mut self, raw: &Raw) {
+    fn picture(&mut self, mut raw: Raw) {
         let (of, chat, id) = (raw.of, raw.chat, raw.id);
+        if of == PictureOf::Message && moving::side((chat, id)).is_some() {
+            // Нерухомого не просили — вистачить і рухомого.
+            let still = lock(&WANTED).contains_key(&(chat, id));
+            if !still {
+                return moving::vector((chat, id), std::mem::take(&mut raw.bytes));
+            }
+            moving::vector((chat, id), raw.bytes.clone());
+        }
         let wanted = match of {
             PictureOf::Message => wanted(chat, id),
             PictureOf::Once | PictureOf::Picked => Wanted::default(),
@@ -527,8 +544,19 @@ fn give_photos(sending: &Sending, photos: &[(u8, Ready)]) {
     send(&ToCore::File(sending.ask()));
 }
 
+/// Вид — за вмістом: стікери приходять тією самою дорогою. Векторний стоїть на середньому кадрі, бо
+/// перший у них часто порожній.
 fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture, MediaError> {
-    let decoded = catch_unwind(AssertUnwindSafe(|| kg_media::decode(bytes, limits)));
+    let decoded = catch_unwind(AssertUnwindSafe(|| {
+        if is_webp(bytes) {
+            return sticker(bytes);
+        }
+        if is_vector(bytes) {
+            let vector = Vector::read(bytes)?;
+            return vector.draw(vector.frames() / 2, STICKER);
+        }
+        kg_media::decode(bytes, limits)
+    }));
     decoded.unwrap_or(Err(MediaError::Damaged))
 }
 

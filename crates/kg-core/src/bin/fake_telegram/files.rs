@@ -36,6 +36,8 @@ struct Stored {
     bytes: Vec<u8>,
     /// Порожнє — фото.
     name: String,
+    /// Те, що показують чи грають, а не лише зберігають: вид і подробиці документа.
+    special: Option<(String, Vec<enums::DocumentAttribute>)>,
     sides: (i32, i32),
     /// Де він, як каже повідомлення, і де насправді.
     said: i32,
@@ -70,12 +72,62 @@ impl Files {
             Stored {
                 bytes: std::fs::read(path).ok()?,
                 name: name.unwrap_or_default().to_owned(),
+                special: None,
                 sides: sides.unwrap_or_default(),
                 said: said.parse().ok()?,
                 dc: dc.parse().ok()?,
             },
             ttl,
         ))
+    }
+
+    /// Стікер чи голосове: `<датацентр> <вид> <сторони чи секунди> <шлях>`.
+    pub fn special(&mut self, line: &str) -> Option<Media> {
+        let mut words = line.splitn(4, ' ');
+        let (dc, mime, what, path) = (words.next()?, words.next()?, words.next()?, words.next()?);
+        let dc = dc.parse().ok()?;
+        let attributes: Vec<enums::DocumentAttribute> = match what.split_once('x') {
+            Some((w, h)) => {
+                let (w, h) = (w.parse().ok()?, h.parse().ok()?);
+                let sticker = types::DocumentAttributeSticker {
+                    mask: false,
+                    alt: "🙂".to_owned(),
+                    stickerset: enums::InputStickerSet::Empty,
+                    mask_coords: None,
+                };
+                let sides = types::DocumentAttributeImageSize { w, h };
+                vec![sticker.into(), sides.into()]
+            }
+            None => vec![
+                types::DocumentAttributeAudio {
+                    voice: true,
+                    duration: what.parse().ok()?,
+                    title: None,
+                    performer: None,
+                    waveform: Some(vec![0x55; 63]),
+                }
+                .into(),
+            ],
+        };
+        let stored = Stored {
+            bytes: std::fs::read(path).ok()?,
+            name: "special".to_owned(),
+            special: Some((mime.to_owned(), attributes)),
+            sides: (0, 0),
+            said: dc,
+            dc,
+        };
+        Some(self.store(stored, None))
+    }
+
+    /// Чи це голосове: про нього кажуть, коли його прослухали.
+    pub fn is_voice(&self, media: Media) -> bool {
+        let special = self.stored.get(&media.file).map(|stored| &stored.special);
+        special.is_some_and(|special| {
+            special
+                .as_ref()
+                .is_some_and(|(mime, _)| mime.starts_with("audio/"))
+        })
     }
 
     fn store(&mut self, stored: Stored, ttl: Option<i32>) -> Media {
@@ -108,6 +160,7 @@ impl Files {
         let Stored {
             bytes,
             name,
+            special,
             sides: (w, h),
             said: dc_id,
             ..
@@ -134,17 +187,22 @@ impl Files {
             return Some(photo(Some(shown.into())).into());
         }
         let file_name = name.clone();
+        let plain = || {
+            let name = types::DocumentAttributeFilename { file_name };
+            ("application/octet-stream".to_owned(), vec![name.into()])
+        };
+        let (mime_type, attributes) = special.clone().unwrap_or_else(plain);
         let document = types::Document {
             id,
             access_hash,
             file_reference,
             date: 1,
-            mime_type: "application/octet-stream".to_owned(),
+            mime_type,
             size: i64::try_from(bytes.len()).ok()?,
             thumbs: None,
             video_thumbs: None,
             dc_id,
-            attributes: vec![types::DocumentAttributeFilename { file_name }.into()],
+            attributes,
         };
         Some(
             types::MessageMediaDocument {
@@ -249,8 +307,19 @@ impl Files {
     /// Вивантажене стає файлом повідомлення.
     pub fn send(&mut self, media: &enums::InputMedia) -> Result<Media, Answer> {
         let bad = || refuse(400, "MEDIA_INVALID");
+        let mut special = None;
         let (file, named, ttl) = match media {
             enums::InputMedia::UploadedPhoto(m) => (&m.file, None, m.ttl_seconds),
+            enums::InputMedia::UploadedDocument(m) if m.mime_type == "audio/ogg" => {
+                let voice = m.attributes.iter().find_map(|attribute| match attribute {
+                    enums::DocumentAttribute::Audio(a) if a.voice => Some(a),
+                    _ => None,
+                });
+                let (voice, attributes) = (voice.ok_or_else(bad)?, m.attributes.clone());
+                special = Some((m.mime_type.clone(), attributes));
+                let wave = voice.waveform.as_ref().map_or(0, Vec::len);
+                (&m.file, Some(format!("{} {wave}", voice.duration)), None)
+            }
             enums::InputMedia::UploadedDocument(m) => {
                 let name = m.attributes.iter().find_map(|attribute| match attribute {
                     enums::DocumentAttribute::Filename(name) => Some(name.file_name.clone()),
@@ -281,13 +350,18 @@ impl Files {
         if big != (bytes.len() > 10 << 20) {
             return Err(refuse(400, "FILE_PARTS_INVALID"));
         }
-        let what = named.as_ref().map_or("photo", |_| "file");
+        let what = match (&named, &special) {
+            (None, _) => "photo",
+            (_, None) => "file",
+            (_, Some(_)) => "voice",
+        };
         let (len, sum, ttl_said) = (bytes.len(), sum(&bytes), ttl.unwrap_or(0));
         let name = named.unwrap_or_default();
         say(&format!("media {what} {len} {sum:016x} {ttl_said} {name}"));
         let stored = Stored {
             bytes,
             name,
+            special,
             sides: (40, 30),
             said: HOME,
             dc: HOME,

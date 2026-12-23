@@ -69,6 +69,12 @@ pub struct FromCore {
     pub covered_call: Option<CoveredCall>,
     /// Чи можна з'єднуватись із контактами напряму.
     pub call_direct: Option<bool>,
+    /// Рухомий стікер пішов чи не піде.
+    pub sticker: Option<StickerInfo>,
+    /// Голосове грає чи замовкло.
+    pub voice: Option<VoicePlay>,
+    /// Мікрофон слухає чи вже ні.
+    pub record: Option<RecordInfo>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -507,6 +513,10 @@ pub struct MediaInfo {
     pub size: i64,
     /// Картинку можна показати ([`show_picture`]).
     pub picture: bool,
+    /// Чим це є для екрана.
+    pub kind: MediaKind,
+    /// Подробиці голосового.
+    pub voice: Option<VoiceInfo>,
     /// Файл можна зберегти ([`save_file`]).
     pub save: bool,
     /// Мініатюра: ширина; 0 — її немає.
@@ -515,6 +525,109 @@ pub struct MediaInfo {
     pub tiny_height: u32,
     /// Мініатюра: пікселі RGBA.
     pub tiny: Vec<u8>,
+}
+
+/// Те саме, що `kg_ipc::MediaKind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    /// Лише файл.
+    File,
+    /// Фото чи картинка.
+    Picture,
+    /// Нерухомий стікер: [`show_picture`], пікселі — з прозорістю.
+    Sticker,
+    /// Векторний стікер: у русі — [`play_sticker`], один кадр — [`show_picture`].
+    Vector,
+    /// Відеостікер: лише [`play_sticker`], з `clip`.
+    Clip,
+    /// Голосове.
+    Voice,
+}
+
+/// Голосове: те, що відомо й без файла.
+#[derive(Clone)]
+pub struct VoiceInfo {
+    /// Тривалість, секунд.
+    pub seconds: u32,
+    /// Сто стовпчиків від 0 до 31; порожнє — відправник хвилі не дав.
+    pub wave: Vec<u8>,
+    /// Ще не прослухано: чуже — нами, своє — співрозмовником.
+    pub unheard: bool,
+}
+
+/// Рухомий стікер. Пікселів тут немає: їх малює `Texture` каналу `kilogram/sticker/<місце>`.
+#[derive(Clone, Copy)]
+pub struct StickerInfo {
+    /// Чат.
+    pub chat: i64,
+    /// Повідомлення.
+    pub id: i64,
+    /// Ширина кадру; 0 — стікер не рухатиметься, і місце вже вільне.
+    pub width: u32,
+    /// Висота кадру.
+    pub height: u32,
+    /// Чому не рухатиметься.
+    pub trouble: Option<PlayTroubleWhy>,
+}
+
+/// Голосове грає чи замовкло.
+#[derive(Clone, Copy)]
+pub struct VoicePlay {
+    /// Чат.
+    pub chat: i64,
+    /// Повідомлення.
+    pub id: i64,
+    /// Місце, мілісекунд від початку. У того, що замовкло, 0 — дограло до кінця.
+    pub at: u32,
+    /// Як швидко грає; порожнє — замовкло. Далі час рахує екран.
+    pub speed: Option<VoiceSpeed>,
+    /// Чому замовкло; порожнє — так і мало бути.
+    pub trouble: Option<PlayTroubleWhy>,
+}
+
+/// Швидкість голосового.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceSpeed {
+    /// Як записано.
+    Usual,
+    /// У півтора раза швидше.
+    Fast,
+    /// Удвічі швидше.
+    Double,
+}
+
+/// Запис голосового.
+#[derive(Clone, Copy)]
+pub struct RecordInfo {
+    /// Мікрофон слухає; ні — записане пішло, забуте чи не вдалося.
+    pub on: bool,
+    /// Скільки записано, мілісекунд.
+    pub at: u32,
+    /// Гучність щойно, 0–31.
+    pub level: u8,
+    /// Чому запису немає; порожнє — так і мало бути.
+    pub trouble: Option<PlayTroubleWhy>,
+}
+
+/// Те, що каже `kg_ipc::PlayTrouble`, без причин, яких тут не буває.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayTroubleWhy {
+    /// Бракує пакета FFmpeg.
+    NoDecoder,
+    /// Немає пристрою звуку.
+    NoDevice,
+    /// Записано замало.
+    TooShort,
+    /// Повідомлення чи файла вже немає.
+    Gone,
+    /// Файл зіпсовано.
+    Unreadable,
+    /// Немає місця.
+    NoSpace,
+    /// Завеликий.
+    TooLarge,
+    /// Інше.
+    Failed,
 }
 
 /// Чия це картинка.
@@ -1201,6 +1314,71 @@ pub fn clear_cache() {
 #[frb(sync)]
 pub fn ask_cache() {
     file(kg_ipc::FileAsk::AskCache);
+}
+
+/// Показувати стікер у русі, у квадраті `side` пікселів. `clip` — це відеостікер. Повертає місце:
+/// номер каналу `Texture`; порожнє — рухається вже найбільша кількість. Відповідь — `sticker`.
+#[frb(sync)]
+pub fn play_sticker(chat: i64, id: i64, clip: bool, side: u16) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    return crate::moving::play(chat, id, clip, side).and_then(|place| place.try_into().ok());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (chat, id, clip, side);
+        None
+    }
+}
+
+/// Стікера не видно: місце вільне одразу.
+#[frb(sync)]
+pub fn stop_sticker(chat: i64, id: i64) {
+    #[cfg(target_os = "linux")]
+    crate::moving::stop(chat, id);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (chat, id);
+}
+
+/// Грати голосове від місця `from`, мілісекунд. Те, що грало, замовкає. Відповідь — `voice`.
+#[frb(sync)]
+pub fn play_voice(chat: i64, id: i64, from: u32, speed: VoiceSpeed) {
+    play(kg_ipc::PlayAsk::Voice {
+        chat,
+        id,
+        from,
+        speed: match speed {
+            VoiceSpeed::Usual => kg_ipc::Speed::Usual,
+            VoiceSpeed::Fast => kg_ipc::Speed::Fast,
+            VoiceSpeed::Double => kg_ipc::Speed::Double,
+        },
+    });
+}
+
+/// Замовкнути; далі — [`play_voice`] від місця, яке назве `voice`.
+#[frb(sync)]
+pub fn stop_voice() {
+    play(kg_ipc::PlayAsk::Stop);
+}
+
+/// Записувати голосове. Відповідь — `record`, раз на частку секунди.
+#[frb(sync)]
+pub fn record_voice() {
+    play(kg_ipc::PlayAsk::Record);
+}
+
+/// Досить: надіслати записане. `reply` — на яке повідомлення відповідь; 0 — ні на яке.
+#[frb(sync)]
+pub fn send_voice(chat: i64, reply: i64) {
+    play(kg_ipc::PlayAsk::SendRecord { chat, reply });
+}
+
+/// Досить: забути записане.
+#[frb(sync)]
+pub fn drop_voice() {
+    play(kg_ipc::PlayAsk::DropRecord);
+}
+
+fn play(ask: kg_ipc::PlayAsk) {
+    send(&kg_ipc::ToCore::Play(ask));
 }
 
 /// Користувач щось зробив у вікні.

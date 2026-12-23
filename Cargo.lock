@@ -763,6 +763,7 @@ dependencies = [
 name = "kg-bridge"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "flutter_rust_bridge",
  "kg-ipc",
  "kg-media",

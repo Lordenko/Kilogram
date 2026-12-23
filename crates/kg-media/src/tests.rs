@@ -366,3 +366,20 @@ fn only_a_still_webp_of_a_sane_size_is_a_sticker() {
         }
     }
 }
+
+#[test]
+fn a_frame_is_multiplied_and_packed() {
+    let raw = [[200, 100, 0, 128], [255; 4]].concat();
+    assert!(Picture::from_frame(2, 2, raw.clone()).is_none());
+    assert!(Picture::from_frame(0, 2, Vec::new()).is_none());
+    let frame = Picture::from_frame(2, 1, raw).unwrap();
+    assert_eq!(frame.rgba(), [[100, 50, 0, 128], [255; 4]].concat());
+    let long = frame.rgba().repeat(1000);
+    let packed = pack(&long);
+    assert!(packed.len() < long.len() / 10);
+    let mut back = vec![0; long.len()];
+    assert!(unpack(&packed, &mut back));
+    assert_eq!(back, long);
+    back.push(0);
+    assert!(!unpack(&packed, &mut back) && !unpack(&[], &mut back));
+}

@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `call`, `file`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `call`, `file`, `play`, `send`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -200,6 +200,50 @@ void clearCache() => RustLib.instance.api.crateApiClearCache();
 
 /// Спитати, скільки вони займають. Відповідь — `cache`.
 void askCache() => RustLib.instance.api.crateApiAskCache();
+
+/// Показувати стікер у русі, у квадраті `side` пікселів. `clip` — це відеостікер. Повертає місце:
+/// номер каналу `Texture`; порожнє — рухається вже найбільша кількість. Відповідь — `sticker`.
+int? playSticker({
+  required PlatformInt64 chat,
+  required PlatformInt64 id,
+  required bool clip,
+  required int side,
+}) => RustLib.instance.api.crateApiPlaySticker(
+  chat: chat,
+  id: id,
+  clip: clip,
+  side: side,
+);
+
+/// Стікера не видно: місце вільне одразу.
+void stopSticker({required PlatformInt64 chat, required PlatformInt64 id}) =>
+    RustLib.instance.api.crateApiStopSticker(chat: chat, id: id);
+
+/// Грати голосове від місця `from`, мілісекунд. Те, що грало, замовкає. Відповідь — `voice`.
+void playVoice({
+  required PlatformInt64 chat,
+  required PlatformInt64 id,
+  required int from,
+  required VoiceSpeed speed,
+}) => RustLib.instance.api.crateApiPlayVoice(
+  chat: chat,
+  id: id,
+  from: from,
+  speed: speed,
+);
+
+/// Замовкнути; далі — [`play_voice`] від місця, яке назве `voice`.
+void stopVoice() => RustLib.instance.api.crateApiStopVoice();
+
+/// Записувати голосове. Відповідь — `record`, раз на частку секунди.
+void recordVoice() => RustLib.instance.api.crateApiRecordVoice();
+
+/// Досить: надіслати записане. `reply` — на яке повідомлення відповідь; 0 — ні на яке.
+void sendVoice({required PlatformInt64 chat, required PlatformInt64 reply}) =>
+    RustLib.instance.api.crateApiSendVoice(chat: chat, reply: reply);
+
+/// Досить: забути записане.
+void dropVoice() => RustLib.instance.api.crateApiDropVoice();
 
 /// Користувач щось зробив у вікні.
 void active() => RustLib.instance.api.crateApiActive();
@@ -1007,6 +1051,15 @@ class FromCore {
   /// Чи можна з'єднуватись із контактами напряму.
   final bool? callDirect;
 
+  /// Рухомий стікер пішов чи не піде.
+  final StickerInfo? sticker;
+
+  /// Голосове грає чи замовкло.
+  final VoicePlay? voice;
+
+  /// Мікрофон слухає чи вже ні.
+  final RecordInfo? record;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -1040,6 +1093,9 @@ class FromCore {
     this.callFrame,
     this.coveredCall,
     this.callDirect,
+    this.sticker,
+    this.voice,
+    this.record,
     this.note,
   });
 
@@ -1074,6 +1130,9 @@ class FromCore {
       callFrame.hashCode ^
       coveredCall.hashCode ^
       callDirect.hashCode ^
+      sticker.hashCode ^
+      voice.hashCode ^
+      record.hashCode ^
       note.hashCode;
 
   @override
@@ -1110,6 +1169,9 @@ class FromCore {
           callFrame == other.callFrame &&
           coveredCall == other.coveredCall &&
           callDirect == other.callDirect &&
+          sticker == other.sticker &&
+          voice == other.voice &&
+          record == other.record &&
           note == other.note;
 }
 
@@ -1438,6 +1500,12 @@ class MediaInfo {
   /// Картинку можна показати ([`show_picture`]).
   final bool picture;
 
+  /// Чим це є для екрана.
+  final MediaKind kind;
+
+  /// Подробиці голосового.
+  final VoiceInfo? voice;
+
   /// Файл можна зберегти ([`save_file`]).
   final bool save;
 
@@ -1455,6 +1523,8 @@ class MediaInfo {
     required this.height,
     required this.size,
     required this.picture,
+    required this.kind,
+    this.voice,
     required this.save,
     required this.tinyWidth,
     required this.tinyHeight,
@@ -1467,6 +1537,8 @@ class MediaInfo {
       height.hashCode ^
       size.hashCode ^
       picture.hashCode ^
+      kind.hashCode ^
+      voice.hashCode ^
       save.hashCode ^
       tinyWidth.hashCode ^
       tinyHeight.hashCode ^
@@ -1481,10 +1553,33 @@ class MediaInfo {
           height == other.height &&
           size == other.size &&
           picture == other.picture &&
+          kind == other.kind &&
+          voice == other.voice &&
           save == other.save &&
           tinyWidth == other.tinyWidth &&
           tinyHeight == other.tinyHeight &&
           tiny == other.tiny;
+}
+
+/// Те саме, що `kg_ipc::MediaKind`.
+enum MediaKind {
+  /// Лише файл.
+  file,
+
+  /// Фото чи картинка.
+  picture,
+
+  /// Нерухомий стікер: [`show_picture`], пікселі — з прозорістю.
+  sticker,
+
+  /// Векторний стікер: у русі — [`play_sticker`], один кадр — [`show_picture`].
+  vector,
+
+  /// Відеостікер: лише [`play_sticker`], з `clip`.
+  clip,
+
+  /// Голосове.
+  voice,
 }
 
 /// Те саме, що `kg_ipc::Message`.
@@ -1910,6 +2005,33 @@ enum PictureKind {
   picked,
 }
 
+/// Те, що каже `kg_ipc::PlayTrouble`, без причин, яких тут не буває.
+enum PlayTroubleWhy {
+  /// Бракує пакета FFmpeg.
+  noDecoder,
+
+  /// Немає пристрою звуку.
+  noDevice,
+
+  /// Записано замало.
+  tooShort,
+
+  /// Повідомлення чи файла вже немає.
+  gone,
+
+  /// Файл зіпсовано.
+  unreadable,
+
+  /// Немає місця.
+  noSpace,
+
+  /// Завеликий.
+  tooLarge,
+
+  /// Інше.
+  failed,
+}
+
 /// Скільки сховища створено.
 class ProgressInfo {
   /// Готово.
@@ -1930,6 +2052,42 @@ class ProgressInfo {
           runtimeType == other.runtimeType &&
           done == other.done &&
           total == other.total;
+}
+
+/// Запис голосового.
+class RecordInfo {
+  /// Мікрофон слухає; ні — записане пішло, забуте чи не вдалося.
+  final bool on_;
+
+  /// Скільки записано, мілісекунд.
+  final int at;
+
+  /// Гучність щойно, 0–31.
+  final int level;
+
+  /// Чому запису немає; порожнє — так і мало бути.
+  final PlayTroubleWhy? trouble;
+
+  const RecordInfo({
+    required this.on_,
+    required this.at,
+    required this.level,
+    this.trouble,
+  });
+
+  @override
+  int get hashCode =>
+      on_.hashCode ^ at.hashCode ^ level.hashCode ^ trouble.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RecordInfo &&
+          runtimeType == other.runtimeType &&
+          on_ == other.on_ &&
+          at == other.at &&
+          level == other.level &&
+          trouble == other.trouble;
 }
 
 /// Відмова.
@@ -2170,6 +2328,138 @@ class SetupInfo {
           suggested == other.suggested &&
           sizes == other.sizes &&
           headerLeft == other.headerLeft;
+}
+
+/// Рухомий стікер. Пікселів тут немає: їх малює `Texture` каналу `kilogram/sticker/<місце>`.
+class StickerInfo {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Повідомлення.
+  final PlatformInt64 id;
+
+  /// Ширина кадру; 0 — стікер не рухатиметься, і місце вже вільне.
+  final int width;
+
+  /// Висота кадру.
+  final int height;
+
+  /// Чому не рухатиметься.
+  final PlayTroubleWhy? trouble;
+
+  const StickerInfo({
+    required this.chat,
+    required this.id,
+    required this.width,
+    required this.height,
+    this.trouble,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      id.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      trouble.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StickerInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          id == other.id &&
+          width == other.width &&
+          height == other.height &&
+          trouble == other.trouble;
+}
+
+/// Голосове: те, що відомо й без файла.
+class VoiceInfo {
+  /// Тривалість, секунд.
+  final int seconds;
+
+  /// Сто стовпчиків від 0 до 31; порожнє — відправник хвилі не дав.
+  final Uint8List wave;
+
+  /// Ще не прослухано: чуже — нами, своє — співрозмовником.
+  final bool unheard;
+
+  const VoiceInfo({
+    required this.seconds,
+    required this.wave,
+    required this.unheard,
+  });
+
+  @override
+  int get hashCode => seconds.hashCode ^ wave.hashCode ^ unheard.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VoiceInfo &&
+          runtimeType == other.runtimeType &&
+          seconds == other.seconds &&
+          wave == other.wave &&
+          unheard == other.unheard;
+}
+
+/// Голосове грає чи замовкло.
+class VoicePlay {
+  /// Чат.
+  final PlatformInt64 chat;
+
+  /// Повідомлення.
+  final PlatformInt64 id;
+
+  /// Місце, мілісекунд від початку. У того, що замовкло, 0 — дограло до кінця.
+  final int at;
+
+  /// Як швидко грає; порожнє — замовкло. Далі час рахує екран.
+  final VoiceSpeed? speed;
+
+  /// Чому замовкло; порожнє — так і мало бути.
+  final PlayTroubleWhy? trouble;
+
+  const VoicePlay({
+    required this.chat,
+    required this.id,
+    required this.at,
+    this.speed,
+    this.trouble,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      id.hashCode ^
+      at.hashCode ^
+      speed.hashCode ^
+      trouble.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VoicePlay &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          id == other.id &&
+          at == other.at &&
+          speed == other.speed &&
+          trouble == other.trouble;
+}
+
+/// Швидкість голосового.
+enum VoiceSpeed {
+  /// Як записано.
+  usual,
+
+  /// У півтора раза швидше.
+  fast,
+
+  /// Удвічі швидше.
+  double,
 }
 
 /// Те саме, що `kg_ipc::Status`: що на цьому пристрої слабше, ніж мало б бути.

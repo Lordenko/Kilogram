@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use kg_ipc::{
-    BUILD, CallNews, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, Receiver, Refusal,
-    Status, Step, ToCore, ToUi,
+    BUILD, CallNews, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, PlayNews, Receiver,
+    Refusal, Status, Step, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
 use crate::pictures::Pictures;
-use crate::{calls, chats, screens};
+use crate::{calls, chats, moving, play, screens};
 
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
@@ -65,6 +65,12 @@ fn forward(core: UnixStream, sink: &StreamSink<FromCore>) {
     let mut core = GivenReader::new(core);
     let mut receiver = Receiver::new(Heap(ToUi::limit));
     let pictures = Pictures::start(sink);
+    let stickers = sink.clone();
+    moving::start(move |news| {
+        let mut event = EMPTY;
+        play::sticker(news, &mut event);
+        let _ = stickers.add(event);
+    });
     while let Ok(Step::Frame(kind, body)) = receiver.read(&mut core) {
         let Ok(message) = ToUi::decode(kind, &body) else {
             return;
@@ -82,6 +88,18 @@ fn forward(core: UnixStream, sink: &StreamSink<FromCore>) {
                 continue;
             }
             ToUi::Call(CallNews::Shown(info)) => screens::heed(info),
+            ToUi::Play(PlayNews::Clip {
+                chat,
+                id,
+                width,
+                height,
+            }) => {
+                let Some([frames]) = core.given() else {
+                    return;
+                };
+                moving::clip((*chat, *id), (*width, *height), frames);
+                continue;
+            }
             _ => {}
         }
         if sink.add(show(message)).is_err() {
@@ -121,6 +139,9 @@ pub(crate) const EMPTY: FromCore = FromCore {
     call_frame: None,
     covered_call: None,
     call_direct: None,
+    sticker: None,
+    voice: None,
+    record: None,
     note: None,
 };
 
@@ -214,6 +235,7 @@ fn show(message: ToUi) -> FromCore {
             // Їх забирає `screens`.
             CallNews::Pictures => {}
         },
+        ToUi::Play(news) => play::show(news, &mut event),
         #[cfg(feature = "dev")]
         ToUi::Note(text) => event.note = Some(text),
     }

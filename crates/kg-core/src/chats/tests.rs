@@ -1086,6 +1086,8 @@ fn parcel(content: Content, random: i64) -> Parcel {
             size: 3,
             sides: (4, 3),
             seconds: if once { 10 } else { 0 },
+            length: 0,
+            wave: Vec::new(),
         },
         cargo: if once {
             Cargo::Once(vec![1, 2, 3])
@@ -1152,7 +1154,7 @@ fn a_file_goes_with_or_without_a_caption() {
     assert!(answer.trouble().is_none() && answer.once.is_none());
     let shown = messages(&answer)[0];
     let media = shown.media.as_ref().unwrap();
-    assert!(media.picture && !media.save && (media.width, media.height) == (4, 3));
+    assert!(media.kind.is_picture() && !media.save && (media.width, media.height) == (4, 3));
     let [Work::Send(out)] = answer.works.as_slice() else {
         panic!("not sent");
     };
@@ -1226,6 +1228,30 @@ fn a_one_time_photo_opens_once() {
     }
 }
 
+/// Прослухане чуже — вже не нове, і відправник про це дізнається; своє — лише за словом сервера.
+#[test]
+fn a_voice_is_heard_and_told_once() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    let mut voice = row(PERSON, 11);
+    voice.content = Content::Voice.code();
+    voice.flags = message_flags::UNHEARD;
+    let mut ours = voice.clone();
+    (ours.id, ours.out) = (12, true);
+    base.apply(vec![Change::New(voice), Change::New(ours)]);
+    base.ask(open(PERSON, 0));
+    let heard = |id| Ask::Heard { chat: PERSON, id };
+    let answer = base.ask(heard(11));
+    let work = Work::Heard {
+        chat: PERSON,
+        id: 11,
+    };
+    assert!(answer.works == [work] && messages(&answer).len() == 1);
+    for id in [11, 12, -3, i64::MAX] {
+        assert!(base.ask(heard(id)).works.is_empty(), "{id}");
+    }
+}
+
 /// `AUDIT.md` U28: своє «відкрито» людина бачить, лише коли його сказав сервер.
 #[test]
 fn our_one_time_photo_tells_when_it_was_opened() {
@@ -1280,8 +1306,8 @@ fn a_protected_file_is_shown_but_not_saved() {
     let answer = base.ask(open(PERSON, 0));
     let shown = &history(&answer).messages;
     let media = |place: usize| shown[place].media.as_ref().unwrap();
-    assert!(media(10).picture && media(10).save && media(10).size == 1000);
-    assert!(media(11).picture && !media(11).save);
+    assert!(media(10).kind.is_picture() && media(10).save && media(10).size == 1000);
+    assert!(media(11).kind.is_picture() && !media(11).save);
 }
 
 #[test]

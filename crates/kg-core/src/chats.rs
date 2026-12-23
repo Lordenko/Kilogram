@@ -8,7 +8,7 @@
 use kg_crypto::OsEntropy;
 use kg_ipc::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery,
-    FileTrouble, History, Media, Message, Once, Part, Reply, ToUi,
+    FileTrouble, History, Media, MediaKind, Message, Once, Part, Reply, ToUi,
 };
 use kg_secmem::Arena;
 use kg_store::chats::{
@@ -86,6 +86,11 @@ pub(crate) enum Ask {
         chat: i64,
         id: i64,
     },
+    /// Голосове грає.
+    Heard {
+        chat: i64,
+        id: i64,
+    },
     /// Почати секретний чат із людиною.
     StartSecret(i64),
     AcceptSecret(i64),
@@ -122,7 +127,7 @@ impl Ask {
     /// Про який чат, якщо UI чекає на відповідь саме про нього.
     pub(crate) const fn chat(&self) -> Option<i64> {
         match self {
-            Self::List { .. } | Self::Close | Self::Opened { .. } => None,
+            Self::List { .. } | Self::Close | Self::Opened { .. } | Self::Heard { .. } => None,
             Self::Post { envelope, .. } => Some(envelope.chat),
             Self::Open { chat, .. }
             | Self::Page { chat, .. }
@@ -338,6 +343,19 @@ impl Book {
                 let touched = db.apply(LAYER, &[Change::OpenedHere(id)])?;
                 let mut answer = self.show(db, touched, mark.now)?;
                 answer.works.push(Work::Opened(id));
+                Ok(answer)
+            }
+            Ask::Heard { chat, id } => {
+                // Своє, ще не надіслане: слухати його можна, а сказати нікому.
+                let Some(id) = i32::try_from(id).ok().filter(|id| *id > 0) else {
+                    return Ok(Answer::default());
+                };
+                let touched = db.apply(LAYER, &[Change::HeardHere { chat, id }])?;
+                let fresh = touched.messages.contains_key(&(chat, id.into()));
+                let mut answer = self.show(db, touched, mark.now)?;
+                answer
+                    .works
+                    .extend(fresh.then_some(Work::Heard { chat, id }));
                 Ok(answer)
             }
             Ask::Edit { chat, id, text } => edit(db, chat, id, &text, mark.now),
@@ -1042,6 +1060,8 @@ impl Book {
                         size: letter.size,
                         sides: letter.sides,
                         seconds: letter.seconds,
+                        length: letter.length,
+                        wave: letter.wave,
                     }),
                     album,
                 });
@@ -1377,7 +1397,10 @@ impl View {
             // можна, сервер видалив би в усіх.
             can_delete: !(sent && self.shared || secret && can_revoke),
             protected,
-            media: shown.file.as_ref().and_then(|file| media(file, protected)),
+            media: shown
+                .file
+                .as_ref()
+                .and_then(|file| media(file, protected, shown.flags)),
             album: shown.album.unwrap_or(0),
             once: once(content, secret, shown.out, shown.flags),
         }
@@ -1407,8 +1430,17 @@ const fn once(content: Content, secret: bool, out: bool, flags: u32) -> Once {
     }
 }
 
+/// Чим для екрана є власний файл, який ще не дійшов.
+pub(crate) fn queued_kind(content: u8) -> MediaKind {
+    match Content::from_code(content) {
+        Some(Content::Photo) => MediaKind::Picture,
+        Some(Content::Voice) => MediaKind::Voice,
+        _ => MediaKind::File,
+    }
+}
+
 /// Файл повідомлення очима UI: лише те, що треба, щоб намалювати місце під нього.
-fn media(file: &Attached, protected: bool) -> Option<Media> {
+fn media(file: &Attached, protected: bool, flags: u32) -> Option<Media> {
     match file {
         Attached::There { file, .. } => {
             let remote = Remote::decode(file.id, &file.place)?;
@@ -1416,7 +1448,10 @@ fn media(file: &Attached, protected: bool) -> Option<Media> {
                 width: remote.sides.0,
                 height: remote.sides.1,
                 size: remote.size,
-                picture: remote.picture,
+                kind: remote.kind,
+                seconds: remote.seconds,
+                wave: remote.wave,
+                unheard: flags & message_flags::UNHEARD != 0,
                 save: !protected,
                 tiny: remote.tiny,
             })
@@ -1426,7 +1461,10 @@ fn media(file: &Attached, protected: bool) -> Option<Media> {
             width: load.sides.0,
             height: load.sides.1,
             size: load.size,
-            picture: load.content == Content::Photo.code(),
+            kind: queued_kind(load.content),
+            seconds: load.length,
+            wave: load.wave.clone(),
+            unheard: false,
             save: false,
             tiny: Vec::new(),
         }),

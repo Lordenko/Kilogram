@@ -33,6 +33,7 @@ use crate::files::{Do, Files, Wish};
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{Account, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::{Errand, Outside};
+use crate::player::{Act, Player};
 use crate::process::Fatal;
 use crate::ui::{Body, Lost, Ui};
 use crate::watch::Watch;
@@ -216,6 +217,8 @@ pub(crate) struct Daemon {
     dialog: Option<Dialog>,
     /// Дзвінок. Блокування онлайн його не обриває.
     talk: Talk,
+    /// Голосові, запис і відеостікери.
+    player: Player,
     /// Коли заблокувати, якщо вікно, від якого фокус забрав діалог, його не поверне.
     blur_by: Option<Instant>,
     /// Серверні дії останнього відкриття.
@@ -305,6 +308,7 @@ impl Daemon {
             files: Files::default(),
             dialog: None,
             talk: Talk::new(engine),
+            player: Player::new(),
             blur_by: None,
             server: ServerActions::NONE,
             silences: 0,
@@ -402,6 +406,8 @@ impl Daemon {
         }
         self.serve_ui()?;
         self.serve_call()?;
+        // Перед файлами: програвачу потрібні саме вони.
+        self.serve_player()?;
         self.serve_files()?;
         // Після файлів: їхнє прохання до чатів інакше чекало б на наступну подію (P13).
         self.serve_chats()?;
@@ -473,6 +479,8 @@ impl Daemon {
             flags.set(PollFlags::OUT, writes);
             fds.push(PollFd::from_borrowed_fd(socket, flags));
         }
+        let played = self.player.fds();
+        fds.extend(played.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
         for child in &self.killed {
             fds.push(PollFd::from_borrowed_fd(child.pidfd(), PollFlags::IN));
         }
@@ -485,6 +493,7 @@ impl Daemon {
             self.idle_at,
             self.blur_by,
             self.files.deadline().filter(|_| self.desk.epoch.is_some()),
+            self.player.deadline(),
             self.watch.deadline(),
         ];
         let nearest = deadlines.into_iter().flatten().min();
@@ -763,8 +772,10 @@ impl Daemon {
         self.drop_files();
     }
 
-    /// Усе, що було в дорозі, кинуто: і шматки, і діалог на екрані.
+    /// Усе, що було в дорозі, кинуто: і шматки, і діалог на екрані, і те, що звучить чи пишеться.
     fn drop_files(&mut self) {
+        self.player.hush();
+        self.killed.extend(self.player.take_killed());
         self.files.forget();
         self.net.drop_files();
         self.outside.send(0, Errand::Close);
@@ -892,6 +903,44 @@ impl Daemon {
         Ok(())
     }
 
+    fn serve_player(&mut self) -> Result<(), Fatal> {
+        self.player.turn();
+        self.killed.extend(self.player.take_killed());
+        self.act()
+    }
+
+    /// Робить усе, що просить програвач.
+    fn act(&mut self) -> Result<(), Fatal> {
+        while let Some(act) = self.player.next() {
+            match act {
+                Act::Fetch { chat, id } => self.files.play(chat, id),
+                Act::Leave { chat, id } => self.files.unplay(chat, id),
+                Act::Tell(news) => self.tell(&ToUi::Play(news))?,
+                Act::Show(news, frames) => {
+                    let news = ToUi::Play(news);
+                    let failed = |ui: &mut Ui| ui.give(&news, vec![frames]).is_err();
+                    if self.ui.as_mut().is_some_and(failed) {
+                        self.ui_lost()?;
+                    }
+                }
+                Act::Heard { chat, id } => self.ask(Ask::Heard { chat, id })?,
+            }
+        }
+        self.killed.extend(self.player.take_killed());
+        Ok(())
+    }
+
+    /// Записане голосове — у чергу. Дорогу туди може тримати попередній файл: тоді — згодом.
+    fn post_voice(&mut self) -> Result<(), Fatal> {
+        let Some((envelope, voice)) = self.player.ready() else {
+            return Ok(());
+        };
+        if let Err(voice) = self.files.send_voice(envelope.clone(), voice) {
+            self.player.keep(envelope, voice);
+        }
+        Ok(())
+    }
+
     /// Робить усе, що просять файли в дорозі: по шматку на роботу, далі — чекати на відповіді.
     fn serve_files(&mut self) -> Result<(), Fatal> {
         while let Some((job, outcome)) = self.outside.next()? {
@@ -905,6 +954,7 @@ impl Daemon {
             return Ok(());
         }
         loop {
+            self.post_voice()?;
             // Шматок картинки — лише коли UI прочитав попередній: інакше черга росла б, скільки
             // важить картинка.
             let free = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
@@ -932,6 +982,18 @@ impl Daemon {
                 Ok(())
             }
             Do::Tell(news) => self.tell(&ToUi::File(news)),
+            Do::Play(reel) => {
+                self.player.take(*reel);
+                self.act()
+            }
+            Do::NotPlayed { chat, id, why } => {
+                self.player.no_file(chat, id, why);
+                self.act()
+            }
+            Do::VoiceSent(trouble) => {
+                self.player.sent(trouble);
+                self.act()
+            }
             Do::Work(work) => {
                 let sent = self.desk.epoch.is_some_and(|e| self.net.work(e, work));
                 // Без цього повідомлення чекало б на свій файл вічно.
@@ -1038,6 +1100,10 @@ impl Daemon {
             ToCore::File(ask) => {
                 self.files.ask(ask);
                 return Ok(());
+            }
+            ToCore::Play(ask) => {
+                self.player.ask(ask);
+                return self.act();
             }
             _ => return Ok(()),
         })
@@ -1286,7 +1352,7 @@ impl Daemon {
         }
         if let Some(rings) = self.talk.pictures() {
             let news = ToUi::Call(CallNews::Pictures);
-            let failed = |ui: &mut Ui| ui.give(&news, rings).is_err();
+            let failed = |ui: &mut Ui| ui.give(&news, rings.into()).is_err();
             if self.ui.as_mut().is_some_and(failed) {
                 return self.ui_lost();
             }

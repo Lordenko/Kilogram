@@ -343,7 +343,7 @@ impl Chats<'_> {
     pub fn outbox(&self, chat: i64) -> Result<Vec<Shown>, StoreError> {
         let mut s = self.conn.prepare(
             "SELECT num, date, text, reply, failed, content, detail, media, size, width, height,
-                 seconds, album
+                 seconds, album, length, wave
              FROM tg_outbox WHERE space = ?1 AND chat = ?2 ORDER BY num",
         )?;
         let rows = s.query_map([self.space, chat], |r| {
@@ -356,6 +356,8 @@ impl Chats<'_> {
                 size: r.get::<_, i64>(8)?.try_into().unwrap_or(0),
                 sides: (r.get(9)?, r.get(10)?),
                 seconds: r.get(11)?,
+                length: r.get(13)?,
+                wave: r.get(14)?,
             };
             Ok(Shown {
                 id: r.get::<_, i64>(0)?.saturating_neg(),

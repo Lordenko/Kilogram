@@ -66,6 +66,11 @@ pub(crate) enum Work {
     NotUploaded(i64),
     /// Одноразове відкрито.
     Opened(i32),
+    /// Чуже голосове прослухано.
+    Heard {
+        chat: i64,
+        id: i32,
+    },
     Edit {
         chat: i64,
         id: i32,
@@ -224,7 +229,7 @@ impl Work {
     /// Чи чекає, скільки б не було зв'язку: про решту людина дізнається одразу.
     const fn lasts(&self) -> bool {
         match self {
-            Self::Send(_) | Self::Read { .. } | Self::Opened(_) => true,
+            Self::Send(_) | Self::Read { .. } | Self::Opened(_) | Self::Heard { .. } => true,
             // Решта вже в базі, і людина свого дочекалась.
             Self::Secret(work) => !matches!(work, SecretWork::Group(_)),
             _ => false,
@@ -363,6 +368,9 @@ impl Sync {
         for id in snapshot.opened {
             sync.push(Work::Opened(id));
         }
+        for (chat, id) in snapshot.heard {
+            sync.push(Work::Heard { chat, id });
+        }
         sync
     }
 
@@ -500,7 +508,7 @@ impl Sync {
                 // Скільки їх, обмежує база.
                 return self.push(work);
             }
-            Work::Edit { .. } | Work::Delete { .. } | Work::Opened(_) => {}
+            Work::Edit { .. } | Work::Delete { .. } | Work::Opened(_) | Work::Heard { .. } => {}
         }
         let others = |q: &&Queued| !matches!(q.work, Work::Send(_) | Work::Secret(_));
         if self.works.iter().filter(others).count() >= WORKS_MAX {
@@ -959,6 +967,15 @@ impl Sync {
             Work::Presence(here) => functions::account::UpdateStatus { offline: !here }.to_bytes(),
             Work::Opened(id) => {
                 functions::messages::ReadMessageContents { id: vec![*id] }.to_bytes()
+            }
+            Work::Heard { chat, id } => {
+                let id = vec![*id];
+                match self.input_channel(*chat) {
+                    Some(channel) => {
+                        functions::channels::ReadMessageContents { channel, id }.to_bytes()
+                    }
+                    None => functions::messages::ReadMessageContents { id }.to_bytes(),
+                }
             }
             // Ці в черзі не бувають: `add` виконує їх одразу.
             Work::Peek(_) | Work::Cancel(_) | Work::Uploaded { .. } | Work::NotUploaded(_) => {
@@ -1474,6 +1491,7 @@ impl Sync {
         match *work {
             Work::Read { chat, upto } => self.changes.push(Change::ReadTold { chat, upto }),
             Work::Opened(id) => self.changes.push(Change::OpenedTold(id)),
+            Work::Heard { chat, id } => self.changes.push(Change::HeardTold { chat, id }),
             Work::Unmark(chat) => self.changes.push(Change::Marked { chat, on: false }),
             Work::Delete { chat, id, .. } => self.changes.push(Change::Deleted {
                 channel: bare(chat).map(|_| chat),
@@ -1489,9 +1507,13 @@ impl Sync {
     }
 
     fn unsent(&mut self, work: &Work) {
-        if let Work::Send(out) = work {
-            let random = out.random;
-            self.changes.push(Change::SendFailed { random });
+        match *work {
+            Work::Send(Outgoing { random, .. }) => {
+                self.changes.push(Change::SendFailed { random });
+            }
+            // Повідомлення вже немає чи чат закрито: повторювати після кожного входу нема чого.
+            Work::Heard { chat, id } => self.changes.push(Change::HeardTold { chat, id }),
+            _ => {}
         }
     }
 
@@ -1694,9 +1716,16 @@ fn media(load: &Load, file: Held) -> enums::InputMedia {
         Held::Parts(uploaded) => uploaded,
         Held::Media(media) => return *media,
     };
-    let photo = load.content != Content::File.code();
-    // Справжнє ім'я вибраної картинки чужим не потрібне.
-    let name = if photo { "photo.jpg" } else { &load.name };
+    let voice = load.content == Content::Voice.code();
+    let photo = !voice && load.content != Content::File.code();
+    // Справжнє ім'я вибраної картинки чужим не потрібне, а в голосового його й немає.
+    let name = if photo {
+        "photo.jpg"
+    } else if voice {
+        "voice.ogg"
+    } else {
+        &load.name
+    };
     let file = if big {
         types::InputFileBig {
             id: file,
@@ -1727,16 +1756,29 @@ fn media(load: &Load, file: Held) -> enums::InputMedia {
         }
         .into();
     }
-    let file_name = name.into();
+    let attribute = if voice {
+        types::DocumentAttributeAudio {
+            voice: true,
+            duration: i32::try_from(load.length).unwrap_or(i32::MAX),
+            title: None,
+            performer: None,
+            waveform: Some(load.wave.clone()),
+        }
+        .into()
+    } else {
+        let file_name = name.into();
+        types::DocumentAttributeFilename { file_name }.into()
+    };
     types::InputMediaUploadedDocument {
         nosound_video: false,
-        // Без цього сервер зробив би з відео чи картинки щось інше, ніж вибрала людина.
-        force_file: true,
+        // Без цього сервер зробив би з відео чи картинки щось інше, ніж вибрала людина. А голосове
+        // мусить лишитись голосовим.
+        force_file: !voice,
         spoiler: false,
         file,
         thumb: None,
-        mime_type: mime(name).into(),
-        attributes: vec![types::DocumentAttributeFilename { file_name }.into()],
+        mime_type: if voice { "audio/ogg" } else { mime(name) }.into(),
+        attributes: vec![attribute],
         stickers: None,
         video_cover: None,
         video_timestamp: None,

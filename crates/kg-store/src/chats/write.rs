@@ -17,7 +17,8 @@ impl Chats<'_> {
     pub fn apply(&mut self, layer: i32, changes: &[Change]) -> Result<Touched, StoreError> {
         // «Відкрито» — останніми: у різниці сервер кладе їх перед повідомленнями, про які йдеться,
         // і без рядка в базі новина пропала б (`AUDIT.md` U28).
-        let late = |change: &&Change| matches!(change, Change::Opened { .. });
+        let late =
+            |change: &&Change| matches!(change, Change::Opened { .. } | Change::Heard { .. });
         self.write(layer, |w| {
             let mut first = changes.iter().filter(|change| !late(change));
             first.try_for_each(|change| w.one(change))?;
@@ -216,6 +217,9 @@ impl Chats<'_> {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?,
             opened: self.all("SELECT id FROM tg_opened WHERE space = ?1", |r| r.get(0))?,
+            heard: self.all("SELECT chat, id FROM tg_heard WHERE space = ?1", |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?,
         })
     }
 
@@ -252,7 +256,7 @@ impl Chats<'_> {
 
 const QUEUED: &str =
     "SELECT random, chat, text, reply, content, detail, media, size, width, height,
-        num, seconds, album
+        num, seconds, album, length, wave
     FROM tg_outbox";
 
 fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
@@ -264,6 +268,8 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         size: r.get::<_, i64>(7)?.try_into().unwrap_or(0),
         sides: (r.get(8)?, r.get(9)?),
         seconds: r.get(11)?,
+        length: r.get(13)?,
+        wave: r.get(14)?,
     };
     Ok(Outgoing {
         num: r.get(10)?,
@@ -348,6 +354,26 @@ impl Writer<'_> {
                 self.tx
                     .prepare("DELETE FROM tg_opened WHERE space = ?1 AND id = ?2")?
                     .execute(params![self.space, id])?;
+                Ok(())
+            }
+            Change::Heard { chat, ids } => {
+                for id in ids {
+                    self.heard(*chat, *id, true)?;
+                }
+                Ok(())
+            }
+            Change::HeardHere { chat, id } => {
+                if self.heard(*chat, *id, false)? {
+                    self.tx
+                        .prepare("INSERT OR IGNORE INTO tg_heard VALUES (?1, ?2, ?3)")?
+                        .execute(params![self.space, chat, id])?;
+                }
+                Ok(())
+            }
+            Change::HeardTold { chat, id } => {
+                self.tx
+                    .prepare("DELETE FROM tg_heard WHERE space = ?1 AND chat = ?2 AND id = ?3")?
+                    .execute(params![self.space, chat, id])?;
                 Ok(())
             }
             Change::Marked { chat, on } => self.flag("marked = ?3", *chat, i32::from(*on)),
@@ -650,6 +676,9 @@ impl Writer<'_> {
     fn once(&self, m: &Message) -> Result<(u32, String), StoreError> {
         const NEW: u32 = message_flags::OPENABLE | message_flags::WHOLE;
         let spent = m.flags & !NEW | message_flags::SPENT;
+        if m.flags & message_flags::UNHEARD != 0 {
+            return Ok((self.unheard(m)?, m.detail.clone()));
+        }
         if m.flags & message_flags::ONE_TIME == 0 {
             return Ok((m.flags, m.detail.clone()));
         }
@@ -681,6 +710,28 @@ impl Writer<'_> {
             return Ok((spent, m.detail.clone()));
         }
         Ok((m.flags, m.detail.clone()))
+    }
+
+    /// Те саме про голосове: сервер, що ще не знає про прослухане, називає його новим. Своє, якого
+    /// він щойно не бачив, у нас без позначки лише тому, що про неї ще ніхто не сказав.
+    fn unheard(&self, m: &Message) -> Result<u32, StoreError> {
+        let heard: bool = self
+            .tx
+            .prepare(
+                "SELECT EXISTS (SELECT 1 FROM tg_heard WHERE space = ?1 AND chat = ?2 AND id = ?3)
+                     OR EXISTS (SELECT 1 FROM tg_message
+                                WHERE space = ?1 AND chat = ?2 AND id = ?3 AND file > 0
+                                    AND flags & ?4 = 0)",
+            )?
+            .query_row(
+                params![self.space, m.chat, m.id, message_flags::UNHEARD],
+                |r| r.get(0),
+            )?;
+        Ok(if heard {
+            m.flags & !message_flags::UNHEARD
+        } else {
+            m.flags
+        })
     }
 
     fn insert(&mut self, m: &Message, joined: bool) -> Result<(), StoreError> {
@@ -738,8 +789,10 @@ impl Writer<'_> {
         self.tx
             .prepare(
                 "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed,
-                     content, detail, media, size, width, height, seconds, album)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                     content, detail, media, size, width, height, seconds, album,
+                     length, wave)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                     ?15, ?16)",
             )?
             .execute(params![
                 self.space,
@@ -756,6 +809,8 @@ impl Writer<'_> {
                 height,
                 load.map_or(0, |load| load.seconds),
                 new.album,
+                load.map_or(0, |load| load.length),
+                load.map_or(&[][..], |load| load.wave.as_slice()),
             ])?;
         let num = self.tx.last_insert_rowid();
         self.show_queued(new.chat, num);
@@ -863,8 +918,37 @@ impl Writer<'_> {
             if let Some(chat) = chat {
                 self.touch(chat, *id);
             }
+            let sql = format!(
+                "UPDATE tg_message INDEXED BY tg_message_common SET flags = flags & ~?3
+                 WHERE space = ?1 AND id = ?2 AND chat > {CHANNELS_BELOW} AND flags & ?3 != 0
+                 RETURNING chat"
+            );
+            let heard = params![self.space, id, message_flags::UNHEARD];
+            let mut s = self.tx.prepare(&sql)?;
+            let chat = s.query_row(heard, |r| r.get(0)).optional()?;
+            drop(s);
+            if let Some(chat) = chat {
+                self.touch(chat, *id);
+            }
         }
         Ok(())
+    }
+
+    /// Голосове прослухано; `ours` — чи й своє, тобто співрозмовником. `false` — нічого не
+    /// змінилось.
+    fn heard(&mut self, chat: i64, id: i32, ours: bool) -> Result<bool, StoreError> {
+        let changed = self
+            .tx
+            .prepare(
+                "UPDATE tg_message SET flags = flags & ~?4
+                 WHERE space = ?1 AND chat = ?2 AND id = ?3 AND flags & ?4 != 0
+                     AND (?5 OR NOT out)",
+            )?
+            .execute(params![self.space, chat, id, message_flags::UNHEARD, ours])?;
+        if changed > 0 {
+            self.touch(chat, id);
+        }
+        Ok(changed > 0)
     }
 
     pub(super) fn remove(&mut self, chat: i64, id: i32) -> Result<(), StoreError> {

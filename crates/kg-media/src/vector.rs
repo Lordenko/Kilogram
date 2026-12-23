@@ -11,6 +11,7 @@ mod shape;
 
 use std::fmt;
 use std::io::Read;
+use std::time::Duration;
 
 use flate2::read::GzDecoder;
 
@@ -92,10 +93,10 @@ impl Vector {
         self.frames
     }
 
-    /// Кадрів за секунду: від 1 до 120.
+    /// Скільки триває кадр: від 1/120 до цілої секунди.
     #[must_use]
-    pub const fn rate(&self) -> f32 {
-        self.model.rate
+    pub fn pace(&self) -> Duration {
+        Duration::from_secs_f32(1.0 / self.model.rate)
     }
 
     /// Малює кадр у квадраті `side`×`side`: прозорий, кольори помножено на прозорість. Як і решта

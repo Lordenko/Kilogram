@@ -706,6 +706,64 @@ fn media_opened_elsewhere_stays_opened() {
     });
 }
 
+/// Чуже голосове прослухано тут: сервер, що цього ще не знає, новим його вже не зробить, а своє
+/// «прослухано» каже лише він.
+#[test]
+fn a_voice_is_heard_once() {
+    let voice = |chat, id, out| {
+        let mut voice = message(chat, id);
+        (voice.flags, voice.out) = (message_flags::UNHEARD, out);
+        voice
+    };
+    let unheard = |chats: &Chats<'_>, chat, id| {
+        let shown = chats.message(chat, id).unwrap().unwrap();
+        shown.flags & message_flags::UNHEARD != 0
+    };
+    let here = |chat, id| Change::HeardHere { chat, id };
+    with("heard", |chats| {
+        fresh(chats, PERSON, 100, 100, 0);
+        fresh(chats, CHANNEL, 100, 100, 0);
+        for chat in [PERSON, CHANNEL] {
+            apply(chats, &[Change::New(voice(chat, 101, false))]);
+            assert!(unheard(chats, chat, 101));
+            let touched = apply(chats, &[here(chat, 101)]);
+            assert!(touched.messages.contains_key(&(chat, 101)));
+            // Удруге — вже нічого нового.
+            assert!(apply(chats, &[here(chat, 101)]).messages.is_empty());
+            apply(chats, &[Change::Edited(voice(chat, 101, false))]);
+            assert!(!unheard(chats, chat, 101));
+        }
+        let mut waiting = chats.snapshot().unwrap().heard;
+        waiting.sort_unstable();
+        assert_eq!(waiting, [(CHANNEL, 101), (PERSON, 101)]);
+        // Історію забули й забрали знову, а сервер відповіді ще не дав.
+        chats.conn.execute("DELETE FROM tg_message", []).unwrap();
+        apply(chats, &[Change::New(voice(PERSON, 101, false))]);
+        assert!(!unheard(chats, PERSON, 101));
+        for chat in [PERSON, CHANNEL] {
+            apply(chats, &[Change::HeardTold { chat, id: 101 }]);
+        }
+        assert!(chats.snapshot().unwrap().heard.is_empty());
+
+        // Своє від того, що його слухали тут, прослуханим не стає.
+        apply(chats, &[Change::New(voice(PERSON, 102, true))]);
+        assert!(apply(chats, &[here(PERSON, 102)]).messages.is_empty());
+        assert!(unheard(chats, PERSON, 102) && chats.snapshot().unwrap().heard.is_empty());
+        let told = |ids: Vec<i32>| Change::Opened { ids, date: Some(9) };
+        apply(chats, &[told(vec![102])]);
+        assert!(!unheard(chats, PERSON, 102));
+        // У каналу своя нумерація, і про нього сервер каже окремо.
+        apply(chats, &[Change::New(voice(CHANNEL, 102, false))]);
+        apply(chats, &[told(vec![102])]);
+        assert!(unheard(chats, CHANNEL, 102));
+        let (chat, ids) = (CHANNEL, vec![102]);
+        // У різниці новина стоїть перед самим повідомленням.
+        let next = Change::New(voice(CHANNEL, 103, false));
+        apply(chats, &[Change::Heard { chat, ids }, next]);
+        assert!(!unheard(chats, CHANNEL, 102) && unheard(chats, CHANNEL, 103));
+    });
+}
+
 /// `AUDIT.md` U28: своє відкрили — лише коли це сказав сервер, і часу вже ніщо не стирає.
 #[test]
 fn our_one_time_photo_is_seen_once_told() {

@@ -22,6 +22,8 @@ struct Bench {
     files: Files,
     /// Повідомлення, які знає сховище: ім'я, чи картинка, чи одноразове, чи захищене, і де файл.
     shelf: BTreeMap<i64, (bool, bool, bool, Option<i64>)>,
+    /// Те з них, що грають, а не показують.
+    kinds: BTreeMap<i64, MediaKind>,
     /// Готове й недописане.
     media: BTreeMap<i64, Vec<u8>>,
     drafts: BTreeMap<u32, Vec<u8>>,
@@ -47,6 +49,7 @@ struct Bench {
     envelopes: Vec<Envelope>,
     letters: Vec<Letter>,
     once: Vec<Vec<u8>>,
+    reels: Vec<Reel>,
 }
 
 fn slice(bytes: &[u8], from: u64, len: usize) -> Vec<u8> {
@@ -152,6 +155,12 @@ impl Bench {
             }
             Do::Work(Work::NotUploaded(random)) => self.say(format!("not uploaded {random}")),
             Do::Work(_) => panic!("unexpected work"),
+            Do::Play(reel) => {
+                self.say(format!("play {} {:?} {:?}", reel.id, reel.kind, reel.sides));
+                self.reels.push(*reel);
+            }
+            Do::NotPlayed { id, why, .. } => self.say(format!("not played {id} {why:?}")),
+            Do::VoiceSent(why) => self.say(format!("voice {why:?}")),
             Do::Dialog(wish) => self.say(format!("dialog {wish:?}")),
             Do::CloseDialog => self.say("no dialog"),
         }
@@ -166,7 +175,12 @@ impl Bench {
                     Shelved::Found(Box::new(Found {
                         name: format!("файл {id}"),
                         size,
-                        picture,
+                        kind: self.kinds.get(&id).copied().unwrap_or(if picture {
+                            MediaKind::Picture
+                        } else {
+                            MediaKind::File
+                        }),
+                        sides: (4, 3),
                         openable,
                         protected,
                         stored: stored.map(MediaId::from_raw),
@@ -282,6 +296,8 @@ fn out(random: i64, num: i64, media: Option<i64>, size: usize) -> Outgoing {
             size: size as u64,
             sides: (0, 0),
             seconds: 0,
+            length: 0,
+            wave: Vec::new(),
         }),
         album: None,
     }
@@ -336,6 +352,104 @@ fn a_picture_is_fetched_once_and_shown_from_the_store() {
     bench.shelf.insert(7, (true, false, false, None));
     assert_eq!(bench.ask(show(7)).last().unwrap(), "picture Message");
     assert!(!bench.media.contains_key(&7));
+}
+
+/// Декодер дістає файл цілим і лише той, який уміє; удруге — вже зі сховища.
+#[test]
+fn a_voice_is_brought_whole() {
+    let mut bench = Bench {
+        server: bytes(PART + 10),
+        // UI не читає: голосовому це байдуже.
+        busy: true,
+        ..Bench::default()
+    };
+    for (id, kind) in [
+        (5, MediaKind::Voice),
+        (6, MediaKind::Clip),
+        (7, MediaKind::Vector),
+    ] {
+        bench.shelf.insert(id, (false, false, false, None));
+        bench.kinds.insert(id, kind);
+    }
+    bench.files.play(CHAT, 5);
+    let second = format!("get {PART}");
+    let log = bench.run();
+    assert_eq!(log, ["get 0", &second, "play 5 Voice (4, 3)"]);
+    bench.files.play(CHAT, 5);
+    assert_eq!(bench.run(), ["play 5 Voice (4, 3)"]);
+    assert!(bench.reels.iter().all(|reel| reel.bytes == bench.server));
+    bench.files.play(CHAT, 6);
+    assert_eq!(bench.run().last().unwrap(), "play 6 Clip (4, 3)");
+    // Картинкою голосове не показати, а анімований стікер малює сам UI.
+    for id in [7, 9] {
+        bench.files.play(CHAT, id);
+        assert_eq!(bench.run(), [format!("not played {id} Gone")]);
+    }
+    bench.busy = false;
+    assert_eq!(bench.ask(show(5)), ["no picture Message Gone"]);
+    assert_eq!(bench.ask(show(7)).last().unwrap(), "picture Message");
+}
+
+/// Вимкнули, доки файл ішов: недописаного не лишається, а нове прохання починає спочатку.
+#[test]
+fn an_unwanted_voice_is_dropped() {
+    let mut bench = Bench {
+        server: bytes(PART + 10),
+        offline: true,
+        ..Bench::default()
+    };
+    bench.shelf.insert(5, (false, false, false, None));
+    bench.kinds.insert(5, MediaKind::Voice);
+    bench.files.play(CHAT, 5);
+    assert_eq!(bench.run(), ["ask"]);
+    assert_eq!(bench.drafts.len(), 1);
+    bench.files.unplay(CHAT, 5);
+    assert_eq!(bench.run(), ["drop"]);
+    assert!(bench.drafts.is_empty() && bench.files.jobs.is_empty());
+    bench.offline = false;
+    bench.files.play(CHAT, 5);
+    assert_eq!(bench.run().last().unwrap(), "play 5 Voice (4, 3)");
+}
+
+/// Записане голосове й вибрані файли одне одному не заважають.
+#[test]
+fn a_recorded_voice_is_queued() {
+    let recorded = |ms| Recorded {
+        bytes: bytes(PART + 5),
+        ms,
+        wave: vec![9; 63],
+    };
+    let envelope = Envelope {
+        chat: CHAT,
+        reply: 4,
+        text: String::new(),
+    };
+    let mut bench = Bench {
+        source: bytes(20),
+        ..Bench::default()
+    };
+    let post = |bench: &mut Bench, ms| bench.files.send_voice(envelope.clone(), recorded(ms));
+    assert!(post(&mut bench, 2600).is_ok());
+    // Доки перше лягає в сховище, друге повертається тому, хто його записав.
+    assert!(post(&mut bench, 10).is_err_and(|voice| voice == recorded(10)));
+    // «Скасувати вибране» — не про голосове.
+    assert_eq!(bench.ask(FileAsk::Unpick), ["voice None"]);
+    assert_eq!(bench.envelopes.len(), 1);
+    let letter = bench.letters.pop().unwrap();
+    assert!(letter.content == Content::Voice && letter.name.is_empty());
+    assert_eq!((letter.length, letter.wave.len()), (3, 63));
+    assert!(bench.media[&900] == bytes(PART + 5));
+    // Коротше за секунду — однаково секунда. А вибраного файла голосове не чіпає.
+    bench.ask(PICK);
+    bench.choose(picked(1));
+    assert!(post(&mut bench, 700).is_ok());
+    assert_eq!(bench.run(), ["voice None"]);
+    assert_eq!(bench.letters.pop().unwrap().length, 1);
+    assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
+    assert!(bench.letters.pop().unwrap().content == Content::File);
+    bench.full = true;
+    assert!(post(&mut bench, 700).is_ok());
+    assert_eq!(bench.run(), ["drop", "voice Some(NoSpace)"]);
 }
 
 #[test]

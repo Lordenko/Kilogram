@@ -20,6 +20,7 @@
 )]
 
 mod decode;
+mod pack;
 mod resize;
 mod sticker;
 mod vector;
@@ -29,6 +30,7 @@ use std::fmt;
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 
 pub use decode::{decode, kind};
+pub use pack::{pack, unpack};
 pub use sticker::{is_webp, sticker};
 pub use vector::{Vector, is_vector};
 
@@ -151,6 +153,23 @@ impl Picture {
     #[must_use]
     pub fn into_rgba(mut self) -> Vec<u8> {
         std::mem::take(&mut self.rgba)
+    }
+
+    /// Кадр відео з прозорістю: кольори ще не помножено. `None` — байтів не стільки, скільки треба.
+    #[must_use]
+    pub fn from_frame(width: u16, height: u16, mut rgba: Vec<u8>) -> Option<Self> {
+        let area = usize::from(width).checked_mul(height.into())?;
+        if area == 0 || area.checked_mul(PIXEL)? != rgba.len() {
+            return None;
+        }
+        for pixel in rgba.as_chunks_mut::<PIXEL>().0 {
+            *pixel = sticker::multiplied(*pixel);
+        }
+        Some(Self {
+            width: width.into(),
+            height: height.into(),
+            rgba,
+        })
     }
 
     /// Зменшує так, щоб довша сторона була не більша за `side`; менше не чіпає.

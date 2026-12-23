@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -91,7 +91,7 @@ fn layers_lie_and_live() {
         block("[256,256]", "[512,512]", GREEN)
     );
     let sticker = read(&file(&format!("{},{below}", quarter("")), "")).unwrap();
-    assert_eq!((sticker.frames(), sticker.rate()), (60, 60.0));
+    assert_eq!((sticker.frames(), sticker.pace().as_millis()), (60, 16));
     let top = (100, 100, FULL_RED);
     sees(&sticker, 9, &[top, (400, 400, NOTHING)]);
     sees(&sticker, 10, &[top, (400, 400, FULL_GREEN)]);

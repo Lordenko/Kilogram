@@ -104,7 +104,7 @@ pub fn sticker(bytes: &[u8]) -> Result<Picture, MediaError> {
 }
 
 /// Колір, помножений на прозорість.
-fn multiplied([r, g, b, alpha]: [u8; PIXEL]) -> [u8; PIXEL] {
+pub(crate) fn multiplied([r, g, b, alpha]: [u8; PIXEL]) -> [u8; PIXEL] {
     let by = |c: u8| {
         let c = u32::from(c)
             .saturating_mul(alpha.into())

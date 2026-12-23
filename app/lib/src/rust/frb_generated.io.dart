@@ -112,7 +112,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PictureInfo dco_decode_box_autoadd_picture_info(dynamic raw);
 
   @protected
+  PlayTroubleWhy dco_decode_box_autoadd_play_trouble_why(dynamic raw);
+
+  @protected
   ProgressInfo dco_decode_box_autoadd_progress_info(dynamic raw);
+
+  @protected
+  RecordInfo dco_decode_box_autoadd_record_info(dynamic raw);
 
   @protected
   RefusedInfo dco_decode_box_autoadd_refused_info(dynamic raw);
@@ -133,7 +139,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo dco_decode_box_autoadd_setup_info(dynamic raw);
 
   @protected
+  StickerInfo dco_decode_box_autoadd_sticker_info(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  VoiceInfo dco_decode_box_autoadd_voice_info(dynamic raw);
+
+  @protected
+  VoicePlay dco_decode_box_autoadd_voice_play(dynamic raw);
+
+  @protected
+  VoiceSpeed dco_decode_box_autoadd_voice_speed(dynamic raw);
 
   @protected
   WarningsInfo dco_decode_box_autoadd_warnings_info(dynamic raw);
@@ -256,6 +274,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MediaInfo dco_decode_media_info(dynamic raw);
 
   @protected
+  MediaKind dco_decode_media_kind(dynamic raw);
+
+  @protected
   MessageInfo dco_decode_message_info(dynamic raw);
 
   @protected
@@ -358,7 +379,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PictureInfo? dco_decode_opt_box_autoadd_picture_info(dynamic raw);
 
   @protected
+  PlayTroubleWhy? dco_decode_opt_box_autoadd_play_trouble_why(dynamic raw);
+
+  @protected
   ProgressInfo? dco_decode_opt_box_autoadd_progress_info(dynamic raw);
+
+  @protected
+  RecordInfo? dco_decode_opt_box_autoadd_record_info(dynamic raw);
 
   @protected
   RefusedInfo? dco_decode_opt_box_autoadd_refused_info(dynamic raw);
@@ -379,7 +406,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo? dco_decode_opt_box_autoadd_setup_info(dynamic raw);
 
   @protected
+  StickerInfo? dco_decode_opt_box_autoadd_sticker_info(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  VoiceInfo? dco_decode_opt_box_autoadd_voice_info(dynamic raw);
+
+  @protected
+  VoicePlay? dco_decode_opt_box_autoadd_voice_play(dynamic raw);
+
+  @protected
+  VoiceSpeed? dco_decode_opt_box_autoadd_voice_speed(dynamic raw);
 
   @protected
   WarningsInfo? dco_decode_opt_box_autoadd_warnings_info(dynamic raw);
@@ -394,7 +433,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PictureKind dco_decode_picture_kind(dynamic raw);
 
   @protected
+  PlayTroubleWhy dco_decode_play_trouble_why(dynamic raw);
+
+  @protected
   ProgressInfo dco_decode_progress_info(dynamic raw);
+
+  @protected
+  RecordInfo dco_decode_record_info(dynamic raw);
 
   @protected
   RefusedInfo dco_decode_refused_info(dynamic raw);
@@ -421,6 +466,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo dco_decode_setup_info(dynamic raw);
 
   @protected
+  StickerInfo dco_decode_sticker_info(dynamic raw);
+
+  @protected
   int dco_decode_u_16(dynamic raw);
 
   @protected
@@ -431,6 +479,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  VoiceInfo dco_decode_voice_info(dynamic raw);
+
+  @protected
+  VoicePlay dco_decode_voice_play(dynamic raw);
+
+  @protected
+  VoiceSpeed dco_decode_voice_speed(dynamic raw);
 
   @protected
   WarningsInfo dco_decode_warnings_info(dynamic raw);
@@ -542,9 +599,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PictureInfo sse_decode_box_autoadd_picture_info(SseDeserializer deserializer);
 
   @protected
+  PlayTroubleWhy sse_decode_box_autoadd_play_trouble_why(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ProgressInfo sse_decode_box_autoadd_progress_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  RecordInfo sse_decode_box_autoadd_record_info(SseDeserializer deserializer);
 
   @protected
   RefusedInfo sse_decode_box_autoadd_refused_info(SseDeserializer deserializer);
@@ -567,7 +632,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo sse_decode_box_autoadd_setup_info(SseDeserializer deserializer);
 
   @protected
+  StickerInfo sse_decode_box_autoadd_sticker_info(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  VoiceInfo sse_decode_box_autoadd_voice_info(SseDeserializer deserializer);
+
+  @protected
+  VoicePlay sse_decode_box_autoadd_voice_play(SseDeserializer deserializer);
+
+  @protected
+  VoiceSpeed sse_decode_box_autoadd_voice_speed(SseDeserializer deserializer);
 
   @protected
   WarningsInfo sse_decode_box_autoadd_warnings_info(
@@ -690,6 +767,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MediaInfo sse_decode_media_info(SseDeserializer deserializer);
+
+  @protected
+  MediaKind sse_decode_media_kind(SseDeserializer deserializer);
 
   @protected
   MessageInfo sse_decode_message_info(SseDeserializer deserializer);
@@ -834,7 +914,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PlayTroubleWhy? sse_decode_opt_box_autoadd_play_trouble_why(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ProgressInfo? sse_decode_opt_box_autoadd_progress_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RecordInfo? sse_decode_opt_box_autoadd_record_info(
     SseDeserializer deserializer,
   );
 
@@ -869,7 +959,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  StickerInfo? sse_decode_opt_box_autoadd_sticker_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  VoiceInfo? sse_decode_opt_box_autoadd_voice_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  VoicePlay? sse_decode_opt_box_autoadd_voice_play(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  VoiceSpeed? sse_decode_opt_box_autoadd_voice_speed(
+    SseDeserializer deserializer,
+  );
 
   @protected
   WarningsInfo? sse_decode_opt_box_autoadd_warnings_info(
@@ -886,7 +996,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PictureKind sse_decode_picture_kind(SseDeserializer deserializer);
 
   @protected
+  PlayTroubleWhy sse_decode_play_trouble_why(SseDeserializer deserializer);
+
+  @protected
   ProgressInfo sse_decode_progress_info(SseDeserializer deserializer);
+
+  @protected
+  RecordInfo sse_decode_record_info(SseDeserializer deserializer);
 
   @protected
   RefusedInfo sse_decode_refused_info(SseDeserializer deserializer);
@@ -913,6 +1029,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SetupInfo sse_decode_setup_info(SseDeserializer deserializer);
 
   @protected
+  StickerInfo sse_decode_sticker_info(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
@@ -923,6 +1042,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  VoiceInfo sse_decode_voice_info(SseDeserializer deserializer);
+
+  @protected
+  VoicePlay sse_decode_voice_play(SseDeserializer deserializer);
+
+  @protected
+  VoiceSpeed sse_decode_voice_speed(SseDeserializer deserializer);
 
   @protected
   WarningsInfo sse_decode_warnings_info(SseDeserializer deserializer);
@@ -1099,8 +1227,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_play_trouble_why(
+    PlayTroubleWhy self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_progress_info(
     ProgressInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_record_info(
+    RecordInfo self,
     SseSerializer serializer,
   );
 
@@ -1141,7 +1281,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_sticker_info(
+    StickerInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_voice_info(
+    VoiceInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_voice_play(
+    VoicePlay self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_voice_speed(
+    VoiceSpeed self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_warnings_info(
@@ -1298,6 +1462,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_media_info(MediaInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_media_kind(MediaKind self, SseSerializer serializer);
 
   @protected
   void sse_encode_message_info(MessageInfo self, SseSerializer serializer);
@@ -1477,8 +1644,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_play_trouble_why(
+    PlayTroubleWhy? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_progress_info(
     ProgressInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_record_info(
+    RecordInfo? self,
     SseSerializer serializer,
   );
 
@@ -1519,7 +1698,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_sticker_info(
+    StickerInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_voice_info(
+    VoiceInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_voice_play(
+    VoicePlay? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_voice_speed(
+    VoiceSpeed? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_warnings_info(
@@ -1537,7 +1740,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_picture_kind(PictureKind self, SseSerializer serializer);
 
   @protected
+  void sse_encode_play_trouble_why(
+    PlayTroubleWhy self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_progress_info(ProgressInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_record_info(RecordInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_refused_info(RefusedInfo self, SseSerializer serializer);
@@ -1567,6 +1779,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_setup_info(SetupInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_sticker_info(StickerInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_u_16(int self, SseSerializer serializer);
 
   @protected
@@ -1577,6 +1792,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_voice_info(VoiceInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_voice_play(VoicePlay self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_voice_speed(VoiceSpeed self, SseSerializer serializer);
 
   @protected
   void sse_encode_warnings_info(WarningsInfo self, SseSerializer serializer);
