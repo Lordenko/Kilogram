@@ -822,19 +822,23 @@ void main() {
           secret: SecretInfo(stage: stage, timer: 59, keyPrint: _print),
         ),
       );
+      // Рядок вищий за те, що лишилось від списку: торкнутись можна лише його верху.
+      Future<void> openChat(int chat) async {
+        await tester.ensureVisible(_row(chat));
+        await tester.pump();
+        await tester.tapAt(
+          tester.getTopLeft(_row(chat)) + const Offset(20, 10),
+        );
+        await tester.pump();
+        await tester.pump();
+      }
+
       Future<void> choose(String action) async {
         await _tap(tester, _menuButton(l10n));
         await _tap(tester, find.widgetWithText(MenuItemButton, action));
       }
 
-      // Рядок вищий за те, що лишилось від списку: торкнутись можна лише його верху.
-      await tester.ensureVisible(_row(_secret));
-      await tester.pump();
-      await tester.tapAt(
-        tester.getTopLeft(_row(_secret)) + const Offset(20, 10),
-      );
-      await tester.pump();
-      await tester.pump();
+      await openChat(_secret);
       await _emit(tester, core, _history(_secret));
       for (final SecretStage stage in SecretStage.values) {
         await _emit(tester, core, header(stage));
@@ -874,7 +878,7 @@ void main() {
           ),
         ),
       );
-      await _tap(tester, _row(_person));
+      await openChat(_person);
       await _emit(
         tester,
         core,

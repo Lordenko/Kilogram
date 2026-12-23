@@ -64,7 +64,11 @@ impl FakePortal {
                 }
                 wait_readable(c.as_fd(), Duration::from_millis(20));
                 while let Some(r) = c.receive().unwrap() {
-                    if r.message.kind == Kind::MethodCall {
+                    // Про тему ядро питає саме й не раз: тестові про файли воно не цікаве.
+                    let theme = r.message.member() == Some("ReadOne");
+                    if theme && !matches!(script, Script::Scheme(_)) {
+                        c.send(refusal(&r.message), &[]).unwrap();
+                    } else if r.message.kind == Kind::MethodCall {
                         serve(&mut c, &r.message, script);
                         let _ = calls_tx.send(r.message);
                     }
@@ -139,13 +143,17 @@ pub fn serve(c: &mut Connection, call: &Message, script: Script) {
     }
     let mut reply = Message::method_return(call, vec![Value::Path(handle)]);
     if matches!(script, Script::Refuse) {
-        reply = Message::method_return(call, vec![]);
-        reply.kind = Kind::Error;
-        reply
-            .fields
-            .push((field::ERROR_NAME, Value::Str("org.example.Refused".into())));
+        reply = refusal(call);
     }
     c.send(reply, &[]).unwrap();
+}
+
+fn refusal(call: &Message) -> Message {
+    let mut reply = Message::method_return(call, vec![]);
+    reply.kind = Kind::Error;
+    let name = Value::Str("org.example.Refused".into());
+    reply.fields.push((field::ERROR_NAME, name));
+    reply
 }
 
 pub fn option(call: &Message, key: &str) -> Option<Value> {

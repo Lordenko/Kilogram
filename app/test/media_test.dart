@@ -367,8 +367,9 @@ void main() {
     testWidgets('of your own fills the bubble in a group too', (
       WidgetTester tester,
     ) async {
-      Message photo(int id, String author) => Message(
+      Message photo(int id, String author, {int was = 0}) => Message(
         id: id,
+        was: was,
         date: 1000000,
         out: true,
         author: author,
@@ -393,7 +394,7 @@ void main() {
       await _emit(
         tester,
         core,
-        MessagesChanged(_chat, <Message>[photo(40, 'Я')]),
+        MessagesChanged(_chat, <Message>[photo(40, 'Я', was: -1)]),
       );
       expect(tester.getSize(_at(40)).height, lessThanOrEqualTo(queued));
     });
