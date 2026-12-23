@@ -53,19 +53,3 @@ pub(crate) fn show(news: SystemNews, event: &mut FromCore) {
         }
     }
 }
-
-pub(crate) const fn last_seen(by: LastSeenBy) -> LastSeen {
-    match by {
-        LastSeenBy::Everybody => LastSeen::Everybody,
-        LastSeenBy::Contacts => LastSeen::Contacts,
-        LastSeenBy::Nobody => LastSeen::Nobody,
-    }
-}
-
-pub(crate) const fn mode(mode: NotifyMode) -> Notify {
-    match mode {
-        NotifyMode::Off => Notify::Off,
-        NotifyMode::Plain => Notify::Plain,
-        NotifyMode::Names => Notify::Names,
-    }
-}

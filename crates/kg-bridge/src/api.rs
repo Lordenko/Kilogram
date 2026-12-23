@@ -2030,7 +2030,12 @@ pub fn free_chip(places: u32) {
 /// Які сповіщення показувати. Відповідь — `notify`.
 #[frb(sync)]
 pub fn set_notify(mode: NotifyMode) {
-    system(kg_ipc::SystemAsk::Notify(crate::system::mode(mode)));
+    let mode = match mode {
+        NotifyMode::Off => kg_ipc::Notify::Off,
+        NotifyMode::Plain => kg_ipc::Notify::Plain,
+        NotifyMode::Names => kg_ipc::Notify::Names,
+    };
+    system(kg_ipc::SystemAsk::Notify(mode));
 }
 
 /// Показати приватність акаунта. Відповідь на це й далі — `privacy`.
@@ -2042,7 +2047,12 @@ pub fn show_privacy() {
 /// Хто бачить, коли людина востаннє була в мережі.
 #[frb(sync)]
 pub fn set_last_seen(by: LastSeenBy) {
-    system(kg_ipc::SystemAsk::LastSeen(crate::system::last_seen(by)));
+    let by = match by {
+        LastSeenBy::Everybody => kg_ipc::LastSeen::Everybody,
+        LastSeenBy::Contacts => kg_ipc::LastSeen::Contacts,
+        LastSeenBy::Nobody => kg_ipc::LastSeen::Nobody,
+    };
+    system(kg_ipc::SystemAsk::LastSeen(by));
 }
 
 /// Чи ховати час прочитання.
