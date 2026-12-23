@@ -425,7 +425,7 @@ impl Worker {
             Task::IsDead => Report::Dead(self.vault.is_dead()),
             Task::SaveAccount(new) => {
                 let profile = self.profile.as_mut();
-                let space = profile.and_then(|profile| account::save(profile, &new));
+                let space = profile.and_then(|profile| account::save(profile.accounts(), &new));
                 Report::AccountSaved(space.map(|space| Saved {
                     space,
                     name: new.name,
@@ -435,7 +435,7 @@ impl Worker {
             Task::RemoveAccount(space) => {
                 self.forget_chats();
                 let profile = self.profile.as_mut()?;
-                account::remove(profile, space);
+                account::remove(profile.accounts(), space);
                 // І те, що саме забирали чи копіювали (`AUDIT.md` S72).
                 if let Ok((db, _)) = profile.parts() {
                     let _ = db.delete_unfinished();
@@ -444,7 +444,7 @@ impl Worker {
                 return None;
             }
             Task::SaveLine(space, dc, key) => {
-                account::save_line(self.profile.as_mut()?, space, dc, &key);
+                account::save_line(self.profile.as_mut()?.accounts(), space, dc, &key);
                 return None;
             }
             Task::File(job, shelf) => Report::File(job, self.file(job, *shelf)?),
@@ -536,7 +536,7 @@ impl Worker {
         let file = self.vault.host().dir().open_container().ok().flatten();
         let overwrite = file.and_then(|file| DataDir::container_overwrite(&file).ok());
         let profile = self.profile.insert(profile);
-        let account = account::load(profile, &self.keys);
+        let account = account::load(profile.accounts(), &self.keys);
         let mut welcome = Welcome {
             settings: profile.lock_settings().unwrap_or(LockSettings::DOUBT),
             failed_before,

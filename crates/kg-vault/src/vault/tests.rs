@@ -443,8 +443,8 @@ fn account_spaces_come_and_go() {
     let mut open = create(&host);
     let mut rng = Rng(2);
     open.add_plugin_space(&mut rng).unwrap();
-    assert_eq!(open.account_spaces().unwrap(), []);
-    let account = open.add_account_space(&mut rng).unwrap();
+    assert_eq!(open.accounts().spaces().unwrap(), []);
+    let account = open.accounts().add(&mut rng).unwrap();
     assert_eq!(account.kind(), KeyKind::AUTH);
     {
         let (db, keys) = open.parts().unwrap();
@@ -464,11 +464,11 @@ fn account_spaces_come_and_go() {
     }
     open.lock().unwrap();
     let mut open = unlock(&mut vault(&host), MAIN).unwrap();
-    assert_eq!(open.account_spaces().unwrap(), [account]);
-    open.drop_stray_chats().unwrap();
+    assert_eq!(open.accounts().spaces().unwrap(), [account]);
+    open.accounts().drop_stray_chats().unwrap();
     assert_eq!(open.database().chat_spaces().unwrap(), [account.id()]);
-    open.remove_account_space(account.id()).unwrap();
-    assert_eq!(open.account_spaces().unwrap(), []);
+    open.accounts().remove(account.id()).unwrap();
+    assert_eq!(open.accounts().spaces().unwrap(), []);
     assert!(open.database().chat_spaces().unwrap().is_empty());
     assert!(
         open.database()

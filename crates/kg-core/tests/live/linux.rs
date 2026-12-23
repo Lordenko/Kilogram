@@ -1071,7 +1071,7 @@ fn permanent_key(base: &Path) -> Vec<u8> {
     let mut vault = Vault::new(host, arena.clone());
     let checked = vault.check(&Password::new(&arena, PASSWORD).unwrap());
     let mut profile = vault.open(checked.unwrap()).unwrap().profile.unwrap();
-    let ns = profile.account_spaces().unwrap()[0];
+    let ns = profile.accounts().spaces().unwrap()[0];
     let (db, keys) = profile.parts().unwrap();
     let key = db.namespace(ns, &keys).unwrap().get(b"kg/auth-key");
     let key = key.unwrap().unwrap().value().to_vec();

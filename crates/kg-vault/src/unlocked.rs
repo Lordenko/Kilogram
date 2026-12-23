@@ -57,6 +57,99 @@ impl Profile {
     }
 }
 
+/// Акаунти Telegram одного профілю — відкритого чи його резервного. Кожен — окремий простір зі
+/// своїм ключем: вихід з акаунта стає криптографічним стиранням (інваріант 5).
+pub struct Accounts<'a, D> {
+    profile: &'a mut Profile,
+    session: &'a Session<D>,
+    arena: &'a Arena,
+}
+
+impl<D: Device + Send + 'static> Accounts<'_, D> {
+    /// Як [`Unlocked::parts`].
+    ///
+    /// # Errors
+    /// Як там.
+    pub fn parts(&mut self) -> Result<(&Database, KeyringBody<'_>), VaultError> {
+        self.profile.parts()
+    }
+
+    /// Простори, які є в профілі.
+    ///
+    /// # Errors
+    /// Як [`parts`](Self::parts).
+    pub fn spaces(&mut self) -> Result<Vec<Namespace>, VaultError> {
+        let (_, keys) = self.parts()?;
+        let ids = keys.ids(KeyKind::AUTH);
+        Ok(ids
+            .filter_map(|id| Namespace::new(KeyKind::AUTH, id))
+            .collect())
+    }
+
+    /// Новий простір: у ньому — ключ авторизації й дані входу.
+    ///
+    /// # Errors
+    /// Як [`Unlocked::update_keys`].
+    pub fn add(&mut self, rng: &mut dyn Entropy) -> Result<Namespace, VaultError> {
+        self.add_space(KeyKind::AUTH, rng)
+    }
+
+    /// Стирає простір акаунта так само, як [`Unlocked::remove_plugin_space`], і його чати.
+    ///
+    /// # Errors
+    /// Як там; чати, що лишились, прибирає [`drop_stray_chats`](Self::drop_stray_chats).
+    pub fn remove(&mut self, id: u32) -> Result<(), VaultError> {
+        self.remove_space(space(KeyKind::AUTH, id)?)?;
+        self.profile.db.erase_chats(id)?;
+        Ok(())
+    }
+
+    /// Стирає чати акаунтів, яких у профілі вже немає: вихід обірвався посередині.
+    ///
+    /// # Errors
+    /// Як [`parts`](Self::parts); помилка бази.
+    pub fn drop_stray_chats(&mut self) -> Result<(), VaultError> {
+        let known = self.spaces()?;
+        for id in self.profile.db.chat_spaces()? {
+            if !known.iter().any(|ns| ns.id() == id) {
+                self.profile.db.erase_chats(id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Id — випадковий: лічильник чи похідне від плагіна видали б історію встановлень і самі
+    /// плагіни, а від акаунта — ID Telegram (`AUDIT.md` S28).
+    fn add_space(&mut self, kind: KeyKind, rng: &mut dyn Entropy) -> Result<Namespace, VaultError> {
+        // Рядки без ключа — слід обірваного видалення: їхній id теж зайнятий.
+        let mut orphans = self.profile.db.namespace_ids(kind)?;
+        orphans.extend(self.profile.db.chat_spaces()?);
+        let mut key = self.arena.array::<32>()?;
+        rng.fill(key.expose_mut())?;
+        self.profile.update_keys(self.session, self.arena, |keys| {
+            let id = loop {
+                let mut id = [0; 4];
+                rng.fill(&mut id)?;
+                let id = u32::from_le_bytes(id);
+                if !orphans.contains(&id) && keys.get(kind, id).is_none() {
+                    break id;
+                }
+            };
+            keys.insert(kind, id, key.expose())?;
+            space(kind, id)
+        })
+    }
+
+    fn remove_space(&mut self, ns: Namespace) -> Result<(), VaultError> {
+        self.profile.update_keys(self.session, self.arena, |keys| {
+            keys.remove(ns.kind(), ns.id());
+            Ok(())
+        })?;
+        self.profile.db.erase_namespace(ns)?;
+        Ok(())
+    }
+}
+
 /// Відкритий профіль: база, ключі й смуга контейнера. Закривають його лише через
 /// [`lock`](Self::lock): `Drop` стирає ключі, але журнал бази лишає незлитим.
 pub struct Unlocked<D> {
@@ -205,21 +298,31 @@ impl<D: Device + Send + 'static> Unlocked<D> {
         reserve.update_keys(&self.session, &self.arena, change)
     }
 
+    /// Акаунти профілю.
+    pub const fn accounts(&mut self) -> Accounts<'_, D> {
+        Accounts {
+            profile: &mut self.own,
+            session: &self.session,
+            arena: &self.arena,
+        }
+    }
+
+    /// Акаунти резервного профілю: у нього входять заздалегідь, бо під примусом коду вже не
+    /// отримати. `None` — його немає.
+    pub fn reserve_accounts(&mut self) -> Option<Accounts<'_, D>> {
+        Some(Accounts {
+            profile: self.reserve.as_mut()?,
+            session: &self.session,
+            arena: &self.arena,
+        })
+    }
+
     /// Новий простір імен плагіна зі своїм ключем.
     ///
     /// # Errors
     /// Як [`update_keys`](Self::update_keys).
     pub fn add_plugin_space(&mut self, rng: &mut dyn Entropy) -> Result<Namespace, VaultError> {
-        self.add_space(KeyKind::PLUGIN, rng)
-    }
-
-    /// Новий простір акаунта Telegram: у ньому — ключ авторизації й дані входу. Свій ключ
-    /// простору дає вихід з акаунта криптографічним стиранням (інваріант 5).
-    ///
-    /// # Errors
-    /// Як [`update_keys`](Self::update_keys).
-    pub fn add_account_space(&mut self, rng: &mut dyn Entropy) -> Result<Namespace, VaultError> {
-        self.add_space(KeyKind::AUTH, rng)
+        self.accounts().add_space(KeyKind::PLUGIN, rng)
     }
 
     /// Чати акаунта з простором `space`.
@@ -239,81 +342,13 @@ impl<D: Device + Send + 'static> Unlocked<D> {
         self.secrets.lost
     }
 
-    /// Простори акаунтів, які є в профілі.
-    ///
-    /// # Errors
-    /// Як [`parts`](Self::parts).
-    pub fn account_spaces(&mut self) -> Result<Vec<Namespace>, VaultError> {
-        let (_, keys) = self.parts()?;
-        let ids = keys.ids(KeyKind::AUTH);
-        Ok(ids
-            .filter_map(|id| Namespace::new(KeyKind::AUTH, id))
-            .collect())
-    }
-
-    /// Id — випадковий: лічильник чи похідне від плагіна видали б історію встановлень і самі
-    /// плагіни, а від акаунта — ID Telegram (`AUDIT.md` S28).
-    fn add_space(&mut self, kind: KeyKind, rng: &mut dyn Entropy) -> Result<Namespace, VaultError> {
-        // Рядки без ключа — слід обірваного видалення: їхній id теж зайнятий.
-        let mut orphans = self.own.db.namespace_ids(kind)?;
-        orphans.extend(self.own.db.chat_spaces()?);
-        let mut key = self.arena.array::<32>()?;
-        rng.fill(key.expose_mut())?;
-        self.update_keys(|keys| {
-            let id = loop {
-                let mut id = [0; 4];
-                rng.fill(&mut id)?;
-                let id = u32::from_le_bytes(id);
-                if !orphans.contains(&id) && keys.get(kind, id).is_none() {
-                    break id;
-                }
-            };
-            keys.insert(kind, id, key.expose())?;
-            space(kind, id)
-        })
-    }
-
     /// Стирає простір плагіна: спершу ключ, потім рядки. Ключ лишається в старій копії
     /// `keyring.bin`, якщо її зберегла флеш (`AUDIT.md` S19).
     ///
     /// # Errors
     /// Як [`update_keys`](Self::update_keys); рядки без ключа прибирає повтор.
     pub fn remove_plugin_space(&mut self, id: u32) -> Result<(), VaultError> {
-        self.remove_space(space(KeyKind::PLUGIN, id)?)
-    }
-
-    /// Стирає простір акаунта так само, як [`remove_plugin_space`](Self::remove_plugin_space), і
-    /// його чати.
-    ///
-    /// # Errors
-    /// Як там; чати, що лишились, прибирає [`drop_stray_chats`](Self::drop_stray_chats).
-    pub fn remove_account_space(&mut self, id: u32) -> Result<(), VaultError> {
-        self.remove_space(space(KeyKind::AUTH, id)?)?;
-        self.own.db.erase_chats(id)?;
-        Ok(())
-    }
-
-    /// Стирає чати акаунтів, яких у профілі вже немає: вихід обірвався посередині.
-    ///
-    /// # Errors
-    /// Як [`parts`](Self::parts); помилка бази.
-    pub fn drop_stray_chats(&mut self) -> Result<(), VaultError> {
-        let known = self.account_spaces()?;
-        for id in self.own.db.chat_spaces()? {
-            if !known.iter().any(|ns| ns.id() == id) {
-                self.own.db.erase_chats(id)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn remove_space(&mut self, ns: Namespace) -> Result<(), VaultError> {
-        self.update_keys(|keys| {
-            keys.remove(ns.kind(), ns.id());
-            Ok(())
-        })?;
-        self.own.db.erase_namespace(ns)?;
-        Ok(())
+        self.accounts().remove_space(space(KeyKind::PLUGIN, id)?)
     }
 
     /// Збільшує контейнер до `groups` груп. Місця більшає в усіх профілів.

@@ -6,7 +6,7 @@ use grammers_crypto::AuthKey;
 use kg_crypto::{Namespace, OsEntropy};
 use kg_secmem::Arena;
 use kg_store::FileDevice;
-use kg_vault::Unlocked;
+use kg_vault::Accounts;
 
 use crate::net::{Account, Dc, account_key};
 
@@ -22,19 +22,19 @@ const VERSION: u8 = 1;
 ///
 /// UI — на один акаунт, тож попереднього тут бути не мусить. Лишився — його не вдалося стерти, і
 /// після наступного розблокування він міг би заступити новий.
-pub(crate) fn save(profile: &mut Unlocked<FileDevice>, account: &Account) -> Option<u32> {
-    for old in profile.account_spaces().ok()? {
-        profile.remove_account_space(old.id()).ok()?;
+pub(crate) fn save(mut profile: Accounts<'_, FileDevice>, account: &Account) -> Option<u32> {
+    for old in profile.spaces().ok()? {
+        profile.remove(old.id()).ok()?;
     }
-    let ns = profile.add_account_space(&mut OsEntropy).ok()?;
-    if write(profile, ns, account).is_none() {
-        remove(profile, ns.id());
+    let ns = profile.add(&mut OsEntropy).ok()?;
+    if write(&mut profile, ns, account).is_none() {
+        let _ = profile.remove(ns.id());
         return None;
     }
     Some(ns.id())
 }
 
-fn write(profile: &mut Unlocked<FileDevice>, ns: Namespace, account: &Account) -> Option<()> {
+fn write(profile: &mut Accounts<'_, FileDevice>, ns: Namespace, account: &Account) -> Option<()> {
     let (db, keys) = profile.parts().ok()?;
     let store = db.namespace(ns, &keys).ok()?;
     store.put(KEY, account.key.expose(), &mut OsEntropy).ok()?;
@@ -43,9 +43,9 @@ fn write(profile: &mut Unlocked<FileDevice>, ns: Namespace, account: &Account) -
 }
 
 /// Записує постійний ключ чужого датацентру. Не вдалося — сервер дасть новий.
-pub(crate) fn save_line(profile: &mut Unlocked<FileDevice>, space: u32, dc: i32, key: &AuthKey) {
+pub(crate) fn save_line(mut profile: Accounts<'_, FileDevice>, space: u32, dc: i32, key: &AuthKey) {
     let mut save = || {
-        let ns = profile.account_spaces().ok()?;
+        let ns = profile.spaces().ok()?;
         let ns = ns.into_iter().find(|ns| ns.id() == space)?;
         let (db, keys) = profile.parts().ok()?;
         let store = db.namespace(ns, &keys).ok()?;
@@ -60,20 +60,22 @@ fn line(dc: i32) -> Option<Vec<u8>> {
 }
 
 /// Стирає акаунт. Не вдалося — наступне з'єднання знову скаже, що входу немає, і спробуємо ще.
-pub(crate) fn remove(profile: &mut Unlocked<FileDevice>, space: u32) {
-    let _ = profile.remove_account_space(space);
+pub(crate) fn remove(mut profile: Accounts<'_, FileDevice>, space: u32) {
+    let _ = profile.remove(space);
 }
 
 /// Акаунт профілю і його простір; ключ — одразу в `arena`. Простір без запису — слід обірваного
 /// входу: ключ у ньому вже нікому не потрібен.
-pub(crate) fn load(profile: &mut Unlocked<FileDevice>, arena: &Arena) -> Option<(u32, Account)> {
+pub(crate) fn load(mut profile: Accounts<'_, FileDevice>, arena: &Arena) -> Option<(u32, Account)> {
     let mut found = None;
     // Вихід, обірваний між ключем і чатами: ключа вже немає, а текст лишився.
     let _ = profile.drop_stray_chats();
-    for ns in profile.account_spaces().ok()? {
-        match read(profile, ns, arena) {
+    for ns in profile.spaces().ok()? {
+        match read(&mut profile, ns, arena) {
             Some(Read::Whole(account)) => found = found.or(Some((ns.id(), account))),
-            Some(Read::Torn) => remove(profile, ns.id()),
+            Some(Read::Torn) => {
+                let _ = profile.remove(ns.id());
+            }
             None => {}
         }
     }
@@ -86,7 +88,7 @@ enum Read {
 }
 
 /// `None` — не прочитати: збій диска чи запис новішої версії, тож і стирати не можна.
-fn read(profile: &mut Unlocked<FileDevice>, ns: Namespace, arena: &Arena) -> Option<Read> {
+fn read(profile: &mut Accounts<'_, FileDevice>, ns: Namespace, arena: &Arena) -> Option<Read> {
     let (db, keys) = profile.parts().ok()?;
     let store = db.namespace(ns, &keys).ok()?;
     let (Some(record), Some(key)) = (store.get(RECORD).ok()?, store.get(KEY).ok()?) else {

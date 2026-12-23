@@ -249,7 +249,7 @@ fn duress_and_erasure_forget_the_cells() {
     let mut open = create(&host);
     fill(&mut open);
     let mut v = vault(&host);
-    v.create_reserve(&mut open).unwrap();
+    v.create_reserve(&mut open, &password(MAIN)).unwrap();
     let (main, new) = (password(MAIN), new_password(DURESS));
     v.add_duress(&mut open, &main, &new, ServerActions::NONE)
         .unwrap();

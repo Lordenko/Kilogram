@@ -1,6 +1,7 @@
 //! Створення сховища, перевірка пароля, відкриття профілю, зміна пароля.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use kg_crypto::{
@@ -59,6 +60,32 @@ fn fits(gib: &u32, free: u64) -> bool {
     groups.is_some_and(|g| container_len(g).is_ok_and(|len| len <= free))
 }
 
+/// Спиняє дію з паролем посеред роботи: з відкритим профілем вона триває дві перевірки Argon2id, а
+/// блокування не мусить чекати на обидві (інваріант 3). Ставить і знімає її ядро; що вже почало
+/// писатись, доробляється.
+#[derive(Clone, Default)]
+pub struct Halt(Arc<AtomicBool>);
+
+impl fmt::Debug for Halt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Halt(..)")
+    }
+}
+
+impl Halt {
+    /// `true` — далі не йти.
+    pub fn set(&self, on: bool) {
+        self.0.store(on, Ordering::SeqCst);
+    }
+
+    fn check(&self) -> Result<(), VaultError> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(VaultError::Interrupted);
+        }
+        Ok(())
+    }
+}
+
 /// Сховище на диску й усе, що про нього відомо без пароля.
 pub struct Vault<H: Host> {
     host: H,
@@ -74,6 +101,7 @@ pub struct Vault<H: Host> {
     /// Скринька заблокованого профілю. Будь-що, що відкриває чи стирає сховище, спершу забирає
     /// її: далі на тих самих блоках може лежати вже чуже.
     slit: Option<Slit<H::Device>>,
+    halt: Halt,
 }
 
 impl<H: Host> fmt::Debug for Vault<H> {
@@ -161,6 +189,7 @@ impl<H: Host> Vault<H> {
             unseen_failures: 0,
             open: Weak::new(),
             slit: None,
+            halt: Halt::default(),
         };
         // Після перезавантаження затримка починається від цієї миті, а не від наступного запуску.
         if vault.throttle.has_failures() && !vault.throttle.lost() {
@@ -173,6 +202,12 @@ impl<H: Host> Vault<H> {
     #[must_use]
     pub const fn host(&self) -> &H {
         &self.host
+    }
+
+    /// Чим спинити дію з паролем, поки вона триває в іншому потоці.
+    #[must_use]
+    pub fn halt(&self) -> Halt {
+        self.halt.clone()
     }
 
     /// Чи є сховище.
@@ -422,7 +457,8 @@ impl<H: Host> Vault<H> {
     ///
     /// # Errors
     /// Як [`check`](Self::check) — для `current`, зокрема коли він відкриває інший профіль;
-    /// [`VaultError::PasswordInUse`] — новий уже відкриває цей профіль чи той, про який він знає.
+    /// [`VaultError::PasswordInUse`] — новий уже відкриває цей профіль чи той, про який він знає;
+    /// [`VaultError::Interrupted`] — спинено через [`Halt`], нічого не змінилось.
     /// Помилка [`VaultError::Host`] — діє старий або новий.
     pub fn change_password(
         &mut self,
@@ -474,7 +510,9 @@ impl<H: Host> Vault<H> {
         unlocked: &Unlocked<H::Device>,
         new: &NewPassword,
     ) -> Result<SecretArray<32>, VaultError> {
+        self.halt.check()?;
         let kek = self.kek(header, new.get())?;
+        self.halt.check()?;
         let mut scratch = self.arena.array::<RECORD_LEN>()?;
         match open_slots(header, kek.expose(), scratch.expose_mut()) {
             Err(CryptoError::NoMatchingSlot) => Ok(kek),

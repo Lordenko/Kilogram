@@ -56,7 +56,7 @@ fn letters_put_while_locked_are_read_after_unlocking_and_then_gone() {
     assert!(read.unwrap().0.is_empty());
     then.lock().unwrap();
 
-    open.remove_account_space(SPACE).unwrap();
+    open.accounts().remove(SPACE).unwrap();
     assert!(open.inbox_secret(SPACE).unwrap().is_none());
     v.lock(open, Some((SPACE, &own))).unwrap();
     assert!(!v.has_slit());
@@ -84,7 +84,7 @@ fn duress_and_erasure_take_the_slit_away() {
     let own = crate::testhost::arena();
     let mut v = vault(&host);
     let mut open = create(&host);
-    v.create_reserve(&mut open).unwrap();
+    v.create_reserve(&mut open, &password(MAIN)).unwrap();
     let (main, new) = (password(MAIN), new_password(DURESS));
     v.add_duress(&mut open, &main, &new, ServerActions::NONE)
         .unwrap();

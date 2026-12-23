@@ -70,6 +70,8 @@ pub enum VaultError {
     NotMain,
     /// Більше слотів для паролів-примусів чи прихованих профілів немає.
     NoFreeSlot,
+    /// Дію спинило блокування ([`crate::Halt`]): нічого не змінилось.
+    Interrupted,
     /// Профіль цього сховища ще відкритий: друге відкриття зіпсувало б контейнер.
     AlreadyOpen,
     /// Пароль не підходить за формою.
@@ -131,6 +133,7 @@ impl fmt::Display for VaultError {
             Self::DuressExists => f.write_str("remove the duress passwords first"),
             Self::NotMain => f.write_str("not available in this profile"),
             Self::NoFreeSlot => f.write_str("no free slot is left"),
+            Self::Interrupted => f.write_str("interrupted by a lock"),
             Self::AlreadyOpen => f.write_str("a profile is still open"),
             Self::PasswordInUse => f.write_str("the password is already in use"),
             Self::Password(e) => e.fmt(f),
