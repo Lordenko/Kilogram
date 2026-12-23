@@ -29,6 +29,7 @@ mod login;
 mod online;
 mod parse;
 mod remote;
+mod route;
 mod secret;
 mod sync;
 
@@ -46,7 +47,7 @@ use kg_ipc::{Device, DeviceRefusal, Link, LoginRefusal, LoginStep};
 use kg_secmem::Arena;
 use kg_store::Letter;
 use kg_store::chats::Snapshot;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinSet, LocalSet};
 
 use self::calls::Board;
@@ -59,6 +60,8 @@ pub(crate) use self::login::Input;
 use self::online::Works;
 pub(crate) use self::parse::{bare, channel_number, cut, line};
 pub(crate) use self::remote::Remote;
+use self::route::Road;
+pub(crate) use self::route::Route;
 pub(crate) use self::secret::{Parcel, SecretWork};
 pub(crate) use self::sync::{Batch, Page, Side, Told, Work};
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
@@ -139,7 +142,9 @@ pub(crate) struct Opening {
 pub(crate) enum Order {
     /// Профіль відкрито: ось усі його акаунти. Того, хто лишався на зв'язку, але до цього профілю
     /// не належить, потік забуває.
-    Open(Vec<Opening>),
+    Open(Vec<Opening>, Route),
+    /// Людина вибрала іншу дорогу: з'єднання, що є, рвуться одразу.
+    Route(Route),
     /// Профіль відкривають: у тих, хто лишився на зв'язку, місця тепер такі. Окремо від
     /// [`Self::Open`]: профіль, який заблокували ще під час відкриття, акаунтів не отримає, а листи
     /// до них лягатимуть уже в щілини нових місць (`AUDIT.md` S168).
@@ -286,6 +291,7 @@ impl Net {
                     board: Board::new(&context, said),
                     context,
                     orders: inbox,
+                    route: Route::Unknown,
                     guests: BTreeMap::new(),
                     leaving: Vec::new(),
                     tasks: JoinSet::new(),
@@ -311,7 +317,7 @@ impl Net {
     }
 
     /// Профіль відкрито: його акаунти, для кожного — чи він резервний.
-    pub(crate) fn open(&mut self, accounts: Vec<(Seat, bool, Account)>) {
+    pub(crate) fn open(&mut self, accounts: Vec<(Seat, bool, Account)>, route: Route) {
         self.accounts.clear();
         let accounts = accounts.into_iter();
         let accounts = accounts.map(|(seat, reserve, account)| Opening {
@@ -321,7 +327,7 @@ impl Net {
             works: self.channel(seat),
         });
         let accounts = accounts.collect();
-        self.order(Order::Open(accounts));
+        self.order(Order::Open(accounts, route));
     }
 
     /// Нові місця тих, хто лишився на зв'язку: чий акаунт — датацентр і номер користувача.
@@ -431,6 +437,11 @@ struct Context {
     /// Чиї новини. Спільне для всього, що робить один акаунт: після розблокування місце в нього
     /// нове, а з'єднання — те саме.
     seat: Rc<Cell<Seat>>,
+    /// Прямо чи через проксі: теж своє в кожного акаунта, і спільне для всіх його з'єднань.
+    road: Road,
+    /// На скільки годинник сервера попереду: проксі, схожий на сайт, не приймає привітань із
+    /// майбутнього.
+    clock: Rc<Cell<i32>>,
     api: Option<Api>,
     times: &'static keys::Times,
     /// Вхід — на тестові сервери.
@@ -459,18 +470,24 @@ impl Context {
             arena,
             news,
             seat: Rc::new(Cell::new(Seat::NOBODY)),
+            road: Road::new(Route::Unknown).0,
+            clock: Rc::default(),
             api,
             times: if hasty { &keys::HASTY } else { &keys::TIMES },
             test,
         }
     }
 
-    /// Те саме, але для акаунта на місці `seat`.
-    fn at(&self, seat: Seat) -> Self {
-        Self {
+    /// Те саме, але для акаунта на місці `seat`; другим — чим міняти його дорогу.
+    fn at(&self, seat: Seat, route: Route) -> (Self, watch::Sender<Route>) {
+        let (road, sender) = Road::new(route);
+        let context = Self {
             seat: Rc::new(Cell::new(seat)),
+            road,
+            clock: Rc::default(),
             ..self.clone()
-        }
+        };
+        (context, sender)
     }
 
     fn tell(&self, news: News) {
@@ -481,9 +498,21 @@ impl Context {
 /// Акаунт очима потоку: його задача живе сама.
 struct Place {
     cues: mpsc::UnboundedSender<Cue>,
+    route: watch::Sender<Route>,
     reserve: bool,
     /// Чий він, якщо лишився на зв'язку після блокування.
     who: Option<(Dc, i64)>,
+}
+
+impl Place {
+    /// Та сама дорога з'єднань не рве: профіль відкрили знову.
+    fn turn_to(&self, route: &Route) {
+        self.route.send_if_modified(|old| {
+            let same = old == route;
+            *old = route.clone();
+            !same
+        });
+    }
 }
 
 /// Роздає накази акаунтам і веде єдиний дзвінок.
@@ -491,6 +520,8 @@ struct Worker {
     context: Context,
     orders: mpsc::UnboundedReceiver<Order>,
     board: Board,
+    /// Дорога відкритого профілю; профіль закрито — невідома.
+    route: Route,
     guests: BTreeMap<Seat, Place>,
     /// Кого тут уже немає, але хто ще міг не забути ключів, і коли його відпустили: блокування
     /// мусить дочекатись і їх (`AUDIT.md` S167).
@@ -523,7 +554,13 @@ impl Worker {
 
     async fn obey(&mut self, order: Order) {
         match order {
-            Order::Open(accounts) => self.open(accounts),
+            Order::Open(accounts, route) => self.open(accounts, route),
+            Order::Route(route) => {
+                for place in self.guests.values() {
+                    place.turn_to(&route);
+                }
+                self.route = route;
+            }
             Order::LogIn {
                 seat,
                 reserve,
@@ -575,7 +612,8 @@ impl Worker {
         }
     }
 
-    fn open(&mut self, accounts: Vec<Opening>) {
+    fn open(&mut self, accounts: Vec<Opening>, route: Route) {
+        self.route = route;
         let mut held = std::mem::take(&mut self.guests);
         // Задача вже скінчилась: ключі прострочено.
         held.retain(|_, place| !place.cues.is_closed());
@@ -590,6 +628,7 @@ impl Worker {
             let old = held.iter().find(|(_, place)| place.who == who);
             let old = old.map(|(old, _)| *old).and_then(|old| held.remove(&old));
             if let Some(mut place) = old {
+                place.turn_to(&self.route);
                 let _ = place.cues.send(Cue::Unlock(seat, Box::new(account), works));
                 (place.who, place.reserve) = (None, reserve);
                 self.guests.insert(seat, place);
@@ -608,11 +647,12 @@ impl Worker {
         guest: impl FnOnce(Context, calls::Wire, mpsc::UnboundedReceiver<Cue>) -> Guest,
     ) {
         let (cues, inbox) = mpsc::unbounded_channel();
-        let context = self.context.at(seat);
+        let (context, route) = self.context.at(seat, self.route.clone());
         let wire = self.board.wire(&context);
         self.tasks.spawn_local(guest(context, wire, inbox).run());
         let place = Place {
             cues,
+            route,
             reserve,
             who: None,
         };
@@ -622,6 +662,8 @@ impl Worker {
     /// Профіль закривають. Каже [`News::Quiet`], коли кожен акаунт забув усе, що мусив: кроки їхніх
     /// задач наказ обриває, тож чекати тут — це мить.
     async fn quiet(&mut self, stays: bool) {
+        // Хто лишається чи прощається, має свою копію.
+        self.route = Route::Unknown;
         let guests = std::mem::take(&mut self.guests).into_iter();
         let asked = guests.map(|(seat, place)| {
             let (ack, left) = oneshot::channel();

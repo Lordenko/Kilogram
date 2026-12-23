@@ -4,11 +4,13 @@ import 'accounts.dart';
 import 'calls.dart';
 import 'chats.dart';
 import 'guard.dart';
+import 'system.dart';
 
 export 'accounts.dart';
 export 'calls.dart';
 export 'chats.dart';
 export 'guard.dart';
+export 'system.dart';
 
 /// Ядро очима UI-процесу: події від нього й команди до нього (`ARCHITECTURE.md` §2).
 ///
@@ -227,12 +229,27 @@ abstract interface class CoreClient {
   /// Про хмарний пароль нагадати пізніше. Відповідь — [TwoFactorChanged].
   void remindLater();
 
+  /// З'єднуватись через проксі з цього посилання. Відповідь на це й далі до [forgetProxy] —
+  /// [ProxyChanged].
+  void setProxy(String link);
+
+  /// Увімкнути чи вимкнути записаний проксі.
+  void useProxy({required bool on});
+
+  void forgetProxy();
+
+  /// Які сповіщення показувати. Відповідь — [NotifyChanged].
+  void setNotify(NotifyMode mode);
+
   /// Заблокувати зараз. Відповіді UI не дочекається: ядро його вб'є.
   void lock();
 
   /// Користувач закрив вікно. Чи завершитись, чи лишитись на зв'язку — вирішує ядро.
   void close();
 }
+
+/// Найдовше посилання на проксі, байтів (`PROXY_LINK_MAX` у `kg-ipc`).
+const int proxyLinkMax = 1024;
 
 /// Рядків списку чатів в одному вікні (`CHAT_ROWS_MAX` у `kg-ipc`).
 const int chatRowsMax = 200;
@@ -853,6 +870,29 @@ final class TwoFactorChanged extends GuardEvent {
 
   /// Нагадати про це зараз.
   final bool remind;
+}
+
+/// Проксі й сповіщення профілю.
+sealed class SystemEvent extends CoreEvent {
+  const SystemEvent();
+}
+
+/// Записаний проксі: те, що діє.
+final class ProxyChanged extends SystemEvent {
+  const ProxyChanged(this.saved, {this.failure});
+
+  /// `null` — його немає.
+  final ProxyServer? saved;
+
+  /// Чому останню зміну не записано; `null` — записано.
+  final ProxyFailure? failure;
+}
+
+/// Які сповіщення показуються: те, що діє.
+final class NotifyChanged extends SystemEvent {
+  const NotifyChanged(this.mode);
+
+  final NotifyMode mode;
 }
 
 /// Нотатка живої перевірки, як її віддало ядро (`dev/note_panel.dart`).

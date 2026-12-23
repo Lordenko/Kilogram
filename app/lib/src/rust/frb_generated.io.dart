@@ -124,6 +124,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MovingInfo dco_decode_box_autoadd_moving_info(dynamic raw);
 
   @protected
+  NotifyMode dco_decode_box_autoadd_notify_mode(dynamic raw);
+
+  @protected
   OnceInfo dco_decode_box_autoadd_once_info(dynamic raw);
 
   @protected
@@ -134,6 +137,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ProgressInfo dco_decode_box_autoadd_progress_info(dynamic raw);
+
+  @protected
+  ProxyInfo dco_decode_box_autoadd_proxy_info(dynamic raw);
+
+  @protected
+  ProxyNews dco_decode_box_autoadd_proxy_news(dynamic raw);
+
+  @protected
+  ProxyRefusedWhy dco_decode_box_autoadd_proxy_refused_why(dynamic raw);
 
   @protected
   RefusedInfo dco_decode_box_autoadd_refused_info(dynamic raw);
@@ -319,6 +331,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MovingInfo dco_decode_moving_info(dynamic raw);
 
   @protected
+  NotifyMode dco_decode_notify_mode(dynamic raw);
+
+  @protected
   OnceInfo dco_decode_once_info(dynamic raw);
 
   @protected
@@ -410,6 +425,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MovingInfo? dco_decode_opt_box_autoadd_moving_info(dynamic raw);
 
   @protected
+  NotifyMode? dco_decode_opt_box_autoadd_notify_mode(dynamic raw);
+
+  @protected
   OnceInfo? dco_decode_opt_box_autoadd_once_info(dynamic raw);
 
   @protected
@@ -420,6 +438,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ProgressInfo? dco_decode_opt_box_autoadd_progress_info(dynamic raw);
+
+  @protected
+  ProxyInfo? dco_decode_opt_box_autoadd_proxy_info(dynamic raw);
+
+  @protected
+  ProxyNews? dco_decode_opt_box_autoadd_proxy_news(dynamic raw);
+
+  @protected
+  ProxyRefusedWhy? dco_decode_opt_box_autoadd_proxy_refused_why(dynamic raw);
 
   @protected
   RefusedInfo? dco_decode_opt_box_autoadd_refused_info(dynamic raw);
@@ -468,6 +495,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ProgressInfo dco_decode_progress_info(dynamic raw);
+
+  @protected
+  ProxyInfo dco_decode_proxy_info(dynamic raw);
+
+  @protected
+  ProxyNews dco_decode_proxy_news(dynamic raw);
+
+  @protected
+  ProxyRefusedWhy dco_decode_proxy_refused_why(dynamic raw);
 
   @protected
   RefusedInfo dco_decode_refused_info(dynamic raw);
@@ -647,6 +683,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MovingInfo sse_decode_box_autoadd_moving_info(SseDeserializer deserializer);
 
   @protected
+  NotifyMode sse_decode_box_autoadd_notify_mode(SseDeserializer deserializer);
+
+  @protected
   OnceInfo sse_decode_box_autoadd_once_info(SseDeserializer deserializer);
 
   @protected
@@ -657,6 +696,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ProgressInfo sse_decode_box_autoadd_progress_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ProxyInfo sse_decode_box_autoadd_proxy_info(SseDeserializer deserializer);
+
+  @protected
+  ProxyNews sse_decode_box_autoadd_proxy_news(SseDeserializer deserializer);
+
+  @protected
+  ProxyRefusedWhy sse_decode_box_autoadd_proxy_refused_why(
     SseDeserializer deserializer,
   );
 
@@ -852,6 +902,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MovingInfo sse_decode_moving_info(SseDeserializer deserializer);
 
   @protected
+  NotifyMode sse_decode_notify_mode(SseDeserializer deserializer);
+
+  @protected
   OnceInfo sse_decode_once_info(SseDeserializer deserializer);
 
   @protected
@@ -981,6 +1034,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  NotifyMode? sse_decode_opt_box_autoadd_notify_mode(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OnceInfo? sse_decode_opt_box_autoadd_once_info(SseDeserializer deserializer);
 
   @protected
@@ -995,6 +1053,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ProgressInfo? sse_decode_opt_box_autoadd_progress_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ProxyInfo? sse_decode_opt_box_autoadd_proxy_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ProxyNews? sse_decode_opt_box_autoadd_proxy_news(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ProxyRefusedWhy? sse_decode_opt_box_autoadd_proxy_refused_why(
     SseDeserializer deserializer,
   );
 
@@ -1065,6 +1138,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ProgressInfo sse_decode_progress_info(SseDeserializer deserializer);
+
+  @protected
+  ProxyInfo sse_decode_proxy_info(SseDeserializer deserializer);
+
+  @protected
+  ProxyNews sse_decode_proxy_news(SseDeserializer deserializer);
+
+  @protected
+  ProxyRefusedWhy sse_decode_proxy_refused_why(SseDeserializer deserializer);
 
   @protected
   RefusedInfo sse_decode_refused_info(SseDeserializer deserializer);
@@ -1301,6 +1383,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_notify_mode(
+    NotifyMode self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_once_info(
     OnceInfo self,
     SseSerializer serializer,
@@ -1321,6 +1409,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_progress_info(
     ProgressInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_proxy_info(
+    ProxyInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_proxy_news(
+    ProxyNews self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_proxy_refused_why(
+    ProxyRefusedWhy self,
     SseSerializer serializer,
   );
 
@@ -1586,6 +1692,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_moving_info(MovingInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_notify_mode(NotifyMode self, SseSerializer serializer);
+
+  @protected
   void sse_encode_once_info(OnceInfo self, SseSerializer serializer);
 
   @protected
@@ -1748,6 +1857,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_notify_mode(
+    NotifyMode? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_once_info(
     OnceInfo? self,
     SseSerializer serializer,
@@ -1768,6 +1883,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_progress_info(
     ProgressInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_proxy_info(
+    ProxyInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_proxy_news(
+    ProxyNews? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_proxy_refused_why(
+    ProxyRefusedWhy? self,
     SseSerializer serializer,
   );
 
@@ -1848,6 +1981,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_progress_info(ProgressInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_proxy_info(ProxyInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_proxy_news(ProxyNews self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_proxy_refused_why(
+    ProxyRefusedWhy self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_refused_info(RefusedInfo self, SseSerializer serializer);

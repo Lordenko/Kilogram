@@ -358,6 +358,11 @@ impl Online {
             tokio::select! {
                 () = sleep_until(next) => {}
                 Some(work) = works.recv() => self.take(work),
+                // Іншою дорогою — одразу: пауза була про стару.
+                () = self.context.road.changed() => {
+                    self.failures = 0;
+                    self.retry_at = self.soon();
+                }
             }
             if Instant::now() < self.retry_at {
                 // Перший обрив — ще не «без зв'язку»: з'єднання зазвичай за секунду є знову.
@@ -671,12 +676,19 @@ impl Online {
         let link = if doubted {
             // Відповіді на прив'язку не було, а на повтор сервер мовчить. Чи встиг він її
             // отримати, видно з самого ключа.
-            Link::with_key(dc, &reserve.key.key, reserve.key.salt, offset).await
+            Link::with_key(
+                dc,
+                &reserve.key.key,
+                reserve.key.salt,
+                offset,
+                &self.context,
+            )
+            .await
         } else {
             let binding = reserve.ready(now)?;
             // Наперед: наказ може обірвати нас, коли прив'язка вже дійшла.
             reserve.uncertain = true;
-            Link::with_binding(dc, &reserve.key, &binding, offset).await
+            Link::with_binding(dc, &reserve.key, &binding, offset, &self.context).await
         };
         let error = match link {
             Ok(mut link) => match self.prove(&mut link).await {
@@ -718,7 +730,8 @@ impl Online {
         self.show(State::Connecting);
         let result = match (self.working.clone(), self.permanent.clone()) {
             (Some(key), _) if key.ends > server_now(self.offset) => {
-                match Link::with_key(self.dc, &key.key, key.salt, self.offset).await {
+                match Link::with_key(self.dc, &key.key, key.salt, self.offset, &self.context).await
+                {
                     Ok(link) => self.greet(link).await,
                     Err(error) => Err(error),
                 }
@@ -741,7 +754,7 @@ impl Online {
             }
             // Сервер не зміг прочитати прив'язку: або збій, або постійного ключа вже немає.
             Err(CallError::Rpc(e)) if e.is("ENCRYPTED_MESSAGE_INVALID") => {
-                let link = Link::with_key(self.dc, permanent, 0, self.offset).await;
+                let link = Link::with_key(self.dc, permanent, 0, self.offset, &self.context).await;
                 let error = match link {
                     Ok(mut link) => self.first_call(&mut link).await.err(),
                     Err(error) => Some(error),
@@ -774,6 +787,7 @@ impl Online {
     async fn prove(&mut self, link: &mut Link) -> Result<(), CallError> {
         let answer = self.first_call(link).await;
         self.offset = link.offset();
+        self.context.clock.set(self.offset);
         answer
     }
 

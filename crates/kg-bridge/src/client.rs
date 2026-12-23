@@ -12,7 +12,7 @@ use kg_ipc::{
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
 use crate::pictures::Pictures;
-use crate::{calls, chats, guard, screens};
+use crate::{calls, chats, guard, screens, system};
 
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
@@ -130,6 +130,8 @@ pub(crate) const EMPTY: FromCore = FromCore {
     devices: None,
     device_refused: None,
     two_factor: None,
+    proxy: None,
+    notify: None,
     note: None,
 };
 
@@ -226,6 +228,7 @@ fn show(message: ToUi) -> FromCore {
             CallNews::Pictures => {}
         },
         ToUi::Guard(news) => guard::show(news, &mut event),
+        ToUi::System(news) => system::show(news, &mut event),
         #[cfg(feature = "dev")]
         ToUi::Note(text) => event.note = Some(text),
     }

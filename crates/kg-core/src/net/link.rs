@@ -7,7 +7,7 @@ use grammers_crypto::AuthKey;
 use grammers_mtproto::authentication::KeyRequest;
 use grammers_mtproto::mtp::{DeserializeError, Encrypted, Plain};
 use grammers_mtproto::pfs::Binding;
-use grammers_mtproto::transport::{self, Intermediate};
+use grammers_mtproto::transport::{self, Wire};
 use grammers_mtsender::{InvocationError, ReadError, RpcError, Sender, ServerAddr};
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types::{Deserializable, LAYER, RemoteCall, functions};
@@ -17,6 +17,7 @@ use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::timeout;
 
 use super::keys::{Temporary, account_key, server_now};
+use super::route::{self, Road, Route};
 use super::{Api, Context, Dc};
 
 /// Скільки чекати на з'єднання TCP.
@@ -121,7 +122,7 @@ impl Dc {
     }
 
     /// Номер, яким датацентр зветься всередині обміну ключами.
-    const fn wire(self) -> i32 {
+    pub(super) const fn wire(self) -> i32 {
         if self.test {
             self.id.saturating_add(10_000)
         } else {
@@ -130,22 +131,44 @@ impl Dc {
     }
 }
 
-/// Не відповіла одна адреса — пробуємо другу: де немає IPv4, там є IPv6, і навпаки.
+/// Не відповіла одна адреса — пробуємо другу: де немає IPv4, там є IPv6, і навпаки. Дорога, якою
+/// пішли, — разом із з'єднанням: змінить її людина — воно більше не потрібне.
 async fn dial<M: grammers_mtproto::mtp::Mtp>(
     dc: Dc,
+    context: &Context,
     mtp: impl Fn() -> M,
-) -> Result<Sender<Intermediate, M>, CallError> {
+) -> Result<(Sender<Wire, M>, Road), CallError> {
+    let mut road = context.road.clone();
+    let route = road.now();
+    let connect = async {
+        let (addresses, proxy) = match &route {
+            Route::Unknown => return Err(CallError::Unreachable),
+            Route::Direct => (direct(dc)?, None),
+            Route::Through(proxy) => {
+                let addresses = route::through(proxy, context.clock.get()).await;
+                (addresses, Some(proxy))
+            }
+        };
+        for address in addresses {
+            let wire = proxy.map_or_else(Wire::direct, |proxy| route::wire(proxy, dc));
+            let connect = Sender::connect(wire, mtp(), address);
+            if let Ok(Ok(sender)) = timeout(DIAL, connect).await {
+                return Ok(sender);
+            }
+        }
+        Err(CallError::Unreachable)
+    };
+    let sender = road.hold(connect, CallError::Unreachable).await?;
+    Ok((sender, road))
+}
+
+fn direct(dc: Dc) -> Result<Vec<ServerAddr>, CallError> {
     let addresses = dc.addresses().ok_or(CallError::Lost)?;
     #[cfg(feature = "dev")]
     let addresses = fake::address().map_or(addresses, |address| [address; 2]);
-    for address in addresses {
-        let address = ServerAddr::Tcp { address };
-        let connect = Sender::connect(Intermediate::new(), mtp(), address);
-        if let Ok(Ok(sender)) = timeout(DIAL, connect).await {
-            return Ok(sender);
-        }
-    }
-    Err(CallError::Unreachable)
+    Ok(addresses
+        .map(|address| ServerAddr::Tcp { address })
+        .to_vec())
 }
 
 /// Ключ, про який щойно домовились.
@@ -156,7 +179,7 @@ struct Made {
 }
 
 async fn make_key(
-    sender: &mut Sender<Intermediate, Plain>,
+    sender: &mut Sender<Wire, Plain>,
     request: KeyRequest,
     context: &Context,
 ) -> Result<Made, CallError> {
@@ -167,6 +190,7 @@ async fn make_key(
     let made = timeout(ANSWER, sender.create_key(request)).await;
     let made = made.map_err(|_| CallError::Lost)??;
     let key = account_key(&context.arena, made.auth_key.expose());
+    context.clock.set(made.time_offset);
     let made = Made {
         key: key.map_err(|_| CallError::Lost)?,
         offset: made.time_offset,
@@ -190,7 +214,7 @@ pub(super) mod fake {
 
     /// Замість обміну ключами: сервер бере той ключ, який йому назвали.
     pub(super) async fn meet(
-        sender: &mut Sender<Intermediate, Plain>,
+        sender: &mut Sender<Wire, Plain>,
         context: &Context,
     ) -> Result<Made, CallError> {
         let mut key = context.arena.array::<256>().map_err(|_| CallError::Lost)?;
@@ -217,19 +241,21 @@ pub(super) mod fake {
 
 /// Новий постійний ключ датацентру.
 pub(super) async fn permanent_key(dc: Dc, context: &Context) -> Result<AuthKey, CallError> {
-    let mut sender = dial(dc, Plain::new).await?;
+    let (mut sender, mut road) = dial(dc, context, Plain::new).await?;
     let request = KeyRequest::Permanent { dc: dc.wire() };
-    Ok(make_key(&mut sender, request, context).await?.key)
+    let made = make_key(&mut sender, request, context);
+    Ok(road.hold(made, CallError::Lost).await?.key)
 }
 
 /// Новий тимчасовий ключ, ще ні до чого не прив'язаний, і різниця годинників.
 pub(super) async fn spare_key(dc: Dc, context: &Context) -> Result<(Temporary, i32), CallError> {
-    let mut sender = dial(dc, Plain::new).await?;
+    let (mut sender, mut road) = dial(dc, context, Plain::new).await?;
     let request = KeyRequest::Temporary {
         dc: dc.wire(),
         expires_in: context.times.spare,
     };
-    let made = make_key(&mut sender, request, context).await?;
+    let made = make_key(&mut sender, request, context);
+    let made = road.hold(made, CallError::Lost).await?;
     let key = Temporary {
         key: made.key,
         salt: made.salt,
@@ -240,7 +266,8 @@ pub(super) async fn spare_key(dc: Dc, context: &Context) -> Result<(Temporary, i
 
 /// З'єднання, готове до запитів.
 pub(super) struct Link {
-    sender: Sender<Intermediate, Encrypted>,
+    sender: Sender<Wire, Encrypted>,
+    road: Road,
     /// Оновлення, що прийшли разом із відповідями.
     updates: Vec<UpdatesLike>,
     /// Скільки з них уже переглянув дзвінок; чати заберуть усі разом.
@@ -248,26 +275,39 @@ pub(super) struct Link {
 }
 
 impl Link {
+    const fn new(sender: Sender<Wire, Encrypted>, road: Road) -> Self {
+        Self {
+            sender,
+            road,
+            updates: Vec::new(),
+            seen: 0,
+        }
+    }
+
     /// Новий робочий ключ, прив'язаний до `permanent`.
     pub(super) async fn with_new_key(
         dc: Dc,
         permanent: &AuthKey,
         context: &Context,
     ) -> Result<(Self, Temporary), CallError> {
-        let mut plain = dial(dc, Plain::new).await?;
+        let (mut plain, mut road) = dial(dc, context, Plain::new).await?;
         let request = KeyRequest::Temporary {
             dc: dc.wire(),
             expires_in: context.times.life,
         };
-        let made = make_key(&mut plain, request, context).await?;
+        let made = make_key(&mut plain, request, context);
+        let made = road.hold(made, CallError::Lost).await?;
         let ends = server_now(made.offset).saturating_add(context.times.life);
         let mtp = Encrypted::build()
             .time_offset(made.offset)
             .first_salt(made.salt)
             .finish(made.key.clone());
-        let mut link = Self::from(plain.into_encrypted(mtp));
-        let bound = timeout(ANSWER, link.sender.bind(permanent, ends)).await;
-        if !bound.map_err(|_| CallError::Lost)?? {
+        let mut link = Self::new(plain.into_encrypted(mtp), road);
+        let bind = async {
+            let bound = timeout(ANSWER, link.sender.bind(permanent, ends)).await;
+            Ok(bound.map_err(|_| CallError::Lost)??)
+        };
+        if !link.road.hold(bind, CallError::Lost).await? {
             return Err(CallError::Lost);
         }
         let key = Temporary {
@@ -284,6 +324,7 @@ impl Link {
         key: &AuthKey,
         salt: i64,
         offset: i32,
+        context: &Context,
     ) -> Result<Self, CallError> {
         let build = || {
             Encrypted::build()
@@ -291,7 +332,8 @@ impl Link {
                 .first_salt(salt)
                 .finish(key.clone())
         };
-        Ok(dial(dc, build).await?.into())
+        let (sender, road) = dial(dc, context, build).await?;
+        Ok(Self::new(sender, road))
     }
 
     /// З'єднання із запасним ключем, який прив'язує заготовка. Удруге ту саму не надсилай: на
@@ -301,6 +343,7 @@ impl Link {
         key: &Temporary,
         binding: &Binding,
         offset: i32,
+        context: &Context,
     ) -> Result<Self, CallError> {
         let build = || {
             Encrypted::build()
@@ -309,9 +352,13 @@ impl Link {
                 .session_id(binding.session_id())
                 .finish(key.key.clone())
         };
-        let mut link = Self::from(dial(dc, build).await?);
-        let bound = timeout(ANSWER, link.sender.send_binding(binding)).await;
-        if bound.map_err(|_| CallError::Lost)?? {
+        let (sender, road) = dial(dc, context, build).await?;
+        let mut link = Self::new(sender, road);
+        let bind = async {
+            let bound = timeout(ANSWER, link.sender.send_binding(binding)).await;
+            Ok(bound.map_err(|_| CallError::Lost)??)
+        };
+        if link.road.hold(bind, CallError::Lost).await? {
             Ok(link)
         } else {
             Err(CallError::Lost)
@@ -373,9 +420,11 @@ impl Link {
                 }
             }
         };
-        timeout(ANSWER, receive)
-            .await
-            .unwrap_or(Err(CallError::Lost))
+        let receive = async {
+            let answer = timeout(ANSWER, receive).await;
+            answer.unwrap_or(Err(CallError::Lost))
+        };
+        self.road.hold(receive, CallError::Lost).await
     }
 
     /// Оновлення, що прийшли разом із відповідями.
@@ -406,20 +455,11 @@ impl Link {
     /// [`Self::take_updates`]. Обірвати можна будь-де.
     pub(super) async fn step(&mut self) -> Result<(), CallError> {
         if self.updates.len() == self.seen {
-            let updates = self.sender.step().await?;
-            self.updates.extend(updates);
+            let step = async { Ok(self.sender.step().await?) };
+            self.updates
+                .extend(self.road.hold(step, CallError::Lost).await?);
         }
         Ok(())
-    }
-}
-
-impl From<Sender<Intermediate, Encrypted>> for Link {
-    fn from(sender: Sender<Intermediate, Encrypted>) -> Self {
-        Self {
-            sender,
-            updates: Vec::new(),
-            seen: 0,
-        }
     }
 }
 
@@ -475,6 +515,8 @@ mod live {
             arena: crate::test_arena(16 * 1024),
             news,
             seat: std::rc::Rc::default(),
+            road: Road::new(Route::Direct).0,
+            clock: std::rc::Rc::default(),
             api: None,
             times: &TIMES,
             test: true,
@@ -493,7 +535,8 @@ mod live {
             };
             assert!(answers(&mut link).await);
             // Обрив: той самий ключ, інше з'єднання.
-            let again = Link::with_key(dc, &working.key, link.salt(), link.offset()).await;
+            let again =
+                Link::with_key(dc, &working.key, link.salt(), link.offset(), &context).await;
             assert!(answers(&mut again.ok().unwrap()).await);
 
             let Ok((spare, offset)) = spare_key(dc, &context).await else {
@@ -504,13 +547,14 @@ mod live {
             drop(permanent);
             assert!(reserve.ends < reserve.key.ends);
             let binding = reserve.ready(now).unwrap();
-            let link = Link::with_binding(dc, &reserve.key, &binding, offset).await;
+            let link = Link::with_binding(dc, &reserve.key, &binding, offset, &context).await;
             assert!(answers(&mut link.ok().unwrap()).await);
             // Обрив після прив'язки: ключ і без неї вже свій, а неприв'язаний сервер розрізняє.
-            let again = Link::with_key(dc, &reserve.key.key, reserve.key.salt, offset).await;
+            let again =
+                Link::with_key(dc, &reserve.key.key, reserve.key.salt, offset, &context).await;
             assert!(answers(&mut again.ok().unwrap()).await);
             let (unbound, _) = spare_key(dc, &context).await.ok().unwrap();
-            let link = Link::with_key(dc, &unbound.key, unbound.salt, offset).await;
+            let link = Link::with_key(dc, &unbound.key, unbound.salt, offset, &context).await;
             let mut link = link.ok().unwrap();
             let answer = link.call(&functions::updates::GetState {});
             assert!(matches!(answer.await, Err(CallError::Rpc(e)) if e.is("AUTH_KEY_PERM_EMPTY")));

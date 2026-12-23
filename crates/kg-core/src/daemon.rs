@@ -7,6 +7,7 @@
 
 mod accounts;
 mod guard;
+mod system;
 
 use std::collections::VecDeque;
 use std::os::fd::AsFd;
@@ -31,6 +32,7 @@ use rustix::io::Errno;
 
 use self::accounts::Tenant;
 use self::guard::Safety;
+use self::system::System;
 use crate::call::Talk;
 use crate::chats::{Answer, Ask};
 use crate::dialog::{Choice, Dialog, Want};
@@ -41,6 +43,7 @@ use crate::outside::Outside;
 use crate::pace::Pace;
 use crate::process::Fatal;
 use crate::seat::{Seat, Seats};
+use crate::system::Settings;
 use crate::ui::{Body, Lost, Ui};
 use crate::watch::Watch;
 
@@ -191,6 +194,7 @@ pub(crate) struct Daemon {
     wanted: Option<LockSettings>,
     /// Так само — чи можна дзвонити напряму; поряд — що записано.
     wanted_direct: Option<bool>,
+    system: System,
     direct: bool,
     /// Екран безпеки: паролі й пристрої.
     safety: Safety,
@@ -310,6 +314,7 @@ impl Daemon {
             asked: false,
             wanted: None,
             wanted_direct: None,
+            system: System::new(),
             direct: false,
             safety,
             unseen: false,
@@ -553,6 +558,9 @@ impl Daemon {
                     if let Some(wanted) = self.safety.close() {
                         self.keeper.send(wanted)?;
                     }
+                    for wanted in self.system.close() {
+                        self.keeper.send(wanted)?;
+                    }
                     if let Some(active) = active {
                         self.keeper.send(active)?;
                     }
@@ -620,6 +628,7 @@ impl Daemon {
                 let residents = std::mem::take(&mut welcome.accounts);
                 let active = welcome.active.take();
                 self.direct = welcome.direct;
+                self.system.now = std::mem::replace(&mut welcome.system, Settings::NONE);
                 self.safety.erase_after = welcome.erase_after;
                 self.safety.reminds = welcome.reminds;
                 self.session = Some(welcome);
@@ -668,6 +677,7 @@ impl Daemon {
                 self.step(Event::Settings(settings))?;
                 self.tell(&ToUi::LockSettings(prefs(settings)))
             }
+            Report::System(setting, done) => self.system_saved(setting, done),
             Report::Guarded(done) => self.guarded(done),
             Report::ErasesAfter(after) => self.erases_after(after),
             Report::SecretKeys(keys) => {
@@ -1289,6 +1299,7 @@ impl Daemon {
         let lock = self.wanted.take().map(Task::SetLock);
         let task = lock.or_else(|| self.wanted_direct.take().map(Task::SetDirect));
         let task = task.or_else(|| self.safety.next());
+        let task = task.or_else(|| self.system.next());
         let Some(task) = task else {
             return Ok(());
         };
@@ -1589,6 +1600,7 @@ impl Daemon {
             }
             Ok(ToCore::Call(ask)) => self.call(ask),
             Ok(ToCore::Guard(ask)) => self.guard(ask),
+            Ok(ToCore::System(ask)) => self.system(ask),
             Ok(message) => self.chat(&message),
         }
     }
@@ -1636,6 +1648,7 @@ impl Daemon {
                 direct: self.direct,
             }))?;
             self.greet_safety()?;
+            self.greet_system()?;
             self.greet_account()?;
             self.greet_outcome()?;
         }
@@ -1736,6 +1749,7 @@ const fn is_about_account(message: &ToCore<'_>) -> bool {
                     | CallAsk::Camera(_)
                     | CallAsk::Direct(_)
             )
+            | ToCore::System(_)
             | ToCore::Guard(
                 GuardAsk::ChangePassword { .. }
                     | GuardAsk::AddDuress { .. }

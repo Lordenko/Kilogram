@@ -201,3 +201,17 @@ path = "fuzz_targets/secret_chat.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "proxy_link"
+path = "fuzz_targets/proxy_link.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_answer"
+path = "fuzz_targets/dns_answer.rs"
+test = false
+doc = false
+bench = false

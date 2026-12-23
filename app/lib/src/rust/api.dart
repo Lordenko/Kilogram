@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `send`, `system`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -277,6 +277,22 @@ bool eraseAfter({required int times, required String current}) =>
 
 /// Форму, у якій набирали пароль, закрито. Ядро замінить цей процес свіжим.
 void leavePassword() => RustLib.instance.api.crateApiLeavePassword();
+
+/// З'єднуватись через проксі з цього посилання. Відповідь на це й далі — `proxy`; `false` —
+/// задовге: ядро його не отримало.
+bool setProxy({required String link}) =>
+    RustLib.instance.api.crateApiSetProxy(link: link);
+
+/// Увімкнути чи вимкнути записаний проксі.
+void useProxy({required bool on_}) =>
+    RustLib.instance.api.crateApiUseProxy(on_: on_);
+
+/// Забути проксі.
+void forgetProxy() => RustLib.instance.api.crateApiForgetProxy();
+
+/// Які сповіщення показувати. Відповідь — `notify`.
+void setNotify({required NotifyMode mode}) =>
+    RustLib.instance.api.crateApiSetNotify(mode: mode);
 
 /// Показати пристрої. Відповідь на це й далі — `devices` чи `device_refused`.
 void showDevices() => RustLib.instance.api.crateApiShowDevices();
@@ -1282,6 +1298,12 @@ class FromCore {
   /// Чи є хмарний пароль.
   final TwoFactorInfo? twoFactor;
 
+  /// Проксі.
+  final ProxyNews? proxy;
+
+  /// Які сповіщення показуються.
+  final NotifyMode? notify;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -1324,6 +1346,8 @@ class FromCore {
     this.devices,
     this.deviceRefused,
     this.twoFactor,
+    this.proxy,
+    this.notify,
     this.note,
   });
 
@@ -1367,6 +1391,8 @@ class FromCore {
       devices.hashCode ^
       deviceRefused.hashCode ^
       twoFactor.hashCode ^
+      proxy.hashCode ^
+      notify.hashCode ^
       note.hashCode;
 
   @override
@@ -1412,6 +1438,8 @@ class FromCore {
           devices == other.devices &&
           deviceRefused == other.deviceRefused &&
           twoFactor == other.twoFactor &&
+          proxy == other.proxy &&
+          notify == other.notify &&
           note == other.note;
 }
 
@@ -2097,6 +2125,18 @@ class MovingInfo {
           total == other.total;
 }
 
+/// Те саме, що `kg_ipc::Notify`.
+enum NotifyMode {
+  /// Нічого не показувати.
+  off,
+
+  /// «Нове повідомлення», без імені.
+  plain,
+
+  /// Ім'я чату.
+  names,
+}
+
 /// Одноразове фото. Пікселів тут немає: їх малює `Texture` (`app/linux/runner/bridge_texture.h`).
 class OnceInfo {
   /// Чат.
@@ -2297,6 +2337,63 @@ class ProgressInfo {
           runtimeType == other.runtimeType &&
           done == other.done &&
           total == other.total;
+}
+
+/// Те саме, що `kg_ipc::ProxyInfo`.
+class ProxyInfo {
+  /// Ім'я чи адреса.
+  final String host;
+
+  /// Порт.
+  final int port;
+
+  /// Чи з'єднуємось через нього зараз.
+  final bool on_;
+
+  const ProxyInfo({required this.host, required this.port, required this.on_});
+
+  @override
+  int get hashCode => host.hashCode ^ port.hashCode ^ on_.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProxyInfo &&
+          runtimeType == other.runtimeType &&
+          host == other.host &&
+          port == other.port &&
+          on_ == other.on_;
+}
+
+/// Записаний проксі й чому останню зміну не записано.
+class ProxyNews {
+  /// `None` — його немає.
+  final ProxyInfo? saved;
+
+  /// `None` — записано.
+  final ProxyRefusedWhy? refused;
+
+  const ProxyNews({this.saved, this.refused});
+
+  @override
+  int get hashCode => saved.hashCode ^ refused.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProxyNews &&
+          runtimeType == other.runtimeType &&
+          saved == other.saved &&
+          refused == other.refused;
+}
+
+/// Чому проксі не записано.
+enum ProxyRefusedWhy {
+  /// Це не посилання на MTProxy.
+  link,
+
+  /// Інше.
+  failed,
 }
 
 /// Відмова.

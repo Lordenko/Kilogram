@@ -11,6 +11,7 @@
 //! - `net` — потік мережі: вхід у Telegram і з'єднання, зокрема заблокованого ядра.
 //! - `outside` — потік файлів людини: читає вибране, пише збережене.
 //! - `phone` — процеси дзвінка: рушій, звук, камера.
+//! - `system` — налаштування профілю: проксі й сповіщення.
 //! - `ui` — UI-процес і канал до нього.
 #![forbid(unsafe_code)]
 #![deny(
@@ -55,6 +56,8 @@ mod seat;
 mod secret;
 #[cfg(target_os = "linux")]
 mod shelf;
+#[cfg(target_os = "linux")]
+mod system;
 #[cfg(target_os = "linux")]
 mod ui;
 #[cfg(target_os = "linux")]

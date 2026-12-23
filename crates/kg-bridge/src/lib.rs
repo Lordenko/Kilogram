@@ -42,5 +42,7 @@ mod pictures;
 #[cfg(target_os = "linux")]
 mod screens;
 #[cfg(target_os = "linux")]
+mod system;
+#[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod textures;

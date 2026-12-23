@@ -372,7 +372,8 @@ impl Runner {
         let api = self.context.api.ok_or(CallError::Lost)?;
         if dc == home.dc.id {
             let key = home.key.clone();
-            let mut link = Link::with_key(home.dc, &key.key, key.salt, home.offset).await?;
+            let mut link =
+                Link::with_key(home.dc, &key.key, key.salt, home.offset, &self.context).await?;
             let hello = quietly(functions::help::GetNearestDc {});
             link.greet(api, hello).await?;
             return Ok(Line::new(link, key));

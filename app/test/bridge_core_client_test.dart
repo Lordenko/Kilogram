@@ -547,6 +547,36 @@ void main() {
     }
   });
 
+  test('the proxy and the notifications keep their meaning', () {
+    CoreEvent event(FromCore message) => coreEvent(message, setup: false);
+    final ProxyChanged saved = event(
+      const FromCore(
+        proxy: ProxyNews(
+          saved: ProxyInfo(host: 'proxy.example', port: 443, on_: true),
+        ),
+      ),
+    ) as ProxyChanged;
+    expect(saved.failure, isNull);
+    expect(
+      (saved.saved?.host, saved.saved?.port, saved.saved?.on),
+      ('proxy.example', 443, true),
+    );
+    for (final ProxyRefusedWhy why in ProxyRefusedWhy.values) {
+      final ProxyChanged refused =
+          event(FromCore(proxy: ProxyNews(refused: why))) as ProxyChanged;
+      expect(refused.saved, isNull);
+      expect(
+        refused.failure?.name,
+        why == ProxyRefusedWhy.failed ? 'other' : why.name,
+      );
+    }
+    for (final rust.NotifyMode mode in rust.NotifyMode.values) {
+      final NotifyChanged changed =
+          event(FromCore(notify: mode)) as NotifyChanged;
+      expect(changed.mode.name, mode.name);
+    }
+  });
+
   test('deeds with passwords keep their outcome', () {
     CoreEvent event(FromCore message) => coreEvent(message, setup: false);
     for (final GuardDoneWhat what in GuardDoneWhat.values) {

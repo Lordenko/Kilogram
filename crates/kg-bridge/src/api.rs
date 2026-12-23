@@ -87,6 +87,10 @@ pub struct FromCore {
     pub device_refused: Option<DeviceRefusedInfo>,
     /// Чи є хмарний пароль.
     pub two_factor: Option<TwoFactorInfo>,
+    /// Проксі.
+    pub proxy: Option<ProxyNews>,
+    /// Які сповіщення показуються.
+    pub notify: Option<NotifyMode>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -887,6 +891,46 @@ pub enum RefusedWhy {
     Failed,
 }
 
+/// Записаний проксі й чому останню зміну не записано.
+#[derive(Clone)]
+pub struct ProxyNews {
+    /// `None` — його немає.
+    pub saved: Option<ProxyInfo>,
+    /// `None` — записано.
+    pub refused: Option<ProxyRefusedWhy>,
+}
+
+/// Те саме, що `kg_ipc::ProxyInfo`.
+#[derive(Clone)]
+pub struct ProxyInfo {
+    /// Ім'я чи адреса.
+    pub host: String,
+    /// Порт.
+    pub port: u16,
+    /// Чи з'єднуємось через нього зараз.
+    pub on: bool,
+}
+
+/// Чому проксі не записано.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyRefusedWhy {
+    /// Це не посилання на MTProxy.
+    Link,
+    /// Інше.
+    Failed,
+}
+
+/// Те саме, що `kg_ipc::Notify`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotifyMode {
+    /// Нічого не показувати.
+    Off,
+    /// «Нове повідомлення», без імені.
+    Plain,
+    /// Ім'я чату.
+    Names,
+}
+
 /// Дію з паролем зроблено.
 #[derive(Clone, Copy)]
 pub struct GuardDoneInfo {
@@ -1481,6 +1525,31 @@ pub fn leave_password() {
     guard(kg_ipc::GuardAsk::Left);
 }
 
+/// З'єднуватись через проксі з цього посилання. Відповідь на це й далі — `proxy`; `false` —
+/// задовге: ядро його не отримало.
+#[frb(sync)]
+pub fn set_proxy(link: String) -> bool {
+    system(kg_ipc::SystemAsk::SetProxy(&link))
+}
+
+/// Увімкнути чи вимкнути записаний проксі.
+#[frb(sync)]
+pub fn use_proxy(on: bool) {
+    system(kg_ipc::SystemAsk::UseProxy(on));
+}
+
+/// Забути проксі.
+#[frb(sync)]
+pub fn forget_proxy() {
+    system(kg_ipc::SystemAsk::ForgetProxy);
+}
+
+/// Які сповіщення показувати. Відповідь — `notify`.
+#[frb(sync)]
+pub fn set_notify(mode: NotifyMode) {
+    system(kg_ipc::SystemAsk::Notify(crate::system::mode(mode)));
+}
+
 /// Показати пристрої. Відповідь на це й далі — `devices` чи `device_refused`.
 #[frb(sync)]
 pub fn show_devices() {
@@ -1513,6 +1582,10 @@ pub fn remind_later() {
 
 fn guard(ask: kg_ipc::GuardAsk<'_>) -> bool {
     send(&kg_ipc::ToCore::Guard(ask))
+}
+
+fn system(ask: kg_ipc::SystemAsk<'_>) -> bool {
+    send(&kg_ipc::ToCore::System(ask))
 }
 
 /// Заблокувати зараз.

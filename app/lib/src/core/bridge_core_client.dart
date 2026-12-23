@@ -259,6 +259,29 @@ class BridgeCoreClient implements CoreClient {
   void remindLater() => rust.remindLater();
 
   @override
+  void setProxy(String link) {
+    // Задовге: про відмову і про те, що записано, скаже ядро.
+    if (!rust.setProxy(link: link)) {
+      rust.setProxy(link: '');
+    }
+  }
+
+  @override
+  void useProxy({required bool on}) => rust.useProxy(on_: on);
+
+  @override
+  void forgetProxy() => rust.forgetProxy();
+
+  @override
+  void setNotify(NotifyMode mode) => rust.setNotify(
+    mode: switch (mode) {
+      NotifyMode.off => rust.NotifyMode.off,
+      NotifyMode.plain => rust.NotifyMode.plain,
+      NotifyMode.names => rust.NotifyMode.names,
+    },
+  );
+
+  @override
   void lock() => rust.lock();
 
   @override
@@ -478,6 +501,9 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
     return event;
   }
   if (_accountsEvent(message) case final AccountsEvent event) {
+    return event;
+  }
+  if (_systemEvent(message) case final SystemEvent event) {
     return event;
   }
   if (message.progress case final rust.ProgressInfo info) {
@@ -859,6 +885,31 @@ GuardEvent? _guardEvent(rust.FromCore message) {
   }
   if (message.twoFactor case final rust.TwoFactorInfo info) {
     return TwoFactorChanged(missing: info.missing, remind: info.remind);
+  }
+  return null;
+}
+
+/// Повідомлення про проксі чи сповіщення; `null` — це не воно.
+SystemEvent? _systemEvent(rust.FromCore message) {
+  if (message.proxy case final rust.ProxyNews news) {
+    final rust.ProxyInfo? saved = news.saved;
+    return ProxyChanged(
+      saved == null
+          ? null
+          : ProxyServer(host: saved.host, port: saved.port, on: saved.on_),
+      failure: switch (news.refused) {
+        null => null,
+        rust.ProxyRefusedWhy.link => ProxyFailure.link,
+        rust.ProxyRefusedWhy.failed => ProxyFailure.other,
+      },
+    );
+  }
+  if (message.notify case final rust.NotifyMode mode) {
+    return NotifyChanged(switch (mode) {
+      rust.NotifyMode.off => NotifyMode.off,
+      rust.NotifyMode.plain => NotifyMode.plain,
+      rust.NotifyMode.names => NotifyMode.names,
+    });
   }
   return null;
 }

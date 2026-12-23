@@ -3,16 +3,21 @@ import 'package:material_ui/material_ui.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
+import '../system/system_settings.dart';
 import '../widgets/screen_body.dart';
 import 'devices_view.dart';
 import 'guard_form.dart';
 import 'guard_pages.dart';
+import 'system_pages.dart';
 
 /// Налаштування блокування й попередження про слабкі місця цього пристрою. Показує лише те, що
 /// відповіло ядро: перемикач, який зрушив сам, збрехав би, якби запис не вдався.
 class SecurityView extends StatefulWidget {
   const SecurityView({
     required this.safety,
+    required this.system,
+    required this.link,
+    required this.onActive,
     required this.minPasswordChars,
     required this.hasAccount,
     required this.lock,
@@ -26,6 +31,13 @@ class SecurityView extends StatefulWidget {
   });
 
   final Safety safety;
+  final SystemSettings system;
+
+  /// Чи є зв'язок: його показує екран проксі.
+  final LinkState link;
+
+  /// Користувач щось набирає.
+  final VoidCallback onActive;
 
   /// Найменша довжина нового пароля.
   final int minPasswordChars;
@@ -50,7 +62,7 @@ class SecurityView extends StatefulWidget {
   State<SecurityView> createState() => _SecurityViewState();
 }
 
-enum _Page { password, reserve, duress, hidden, devices, limit }
+enum _Page { password, reserve, duress, hidden, devices, limit, proxy, notify }
 
 class _SecurityViewState extends State<SecurityView> {
   static const List<int> _idleMinutes = <int>[1, 5, 15, 30, 60];
@@ -149,6 +161,13 @@ class _SecurityViewState extends State<SecurityView> {
       times: _weaker,
       onBack: _back,
     ),
+    _Page.proxy => ProxyPage(
+      settings: widget.system,
+      link: widget.link,
+      onActive: widget.onActive,
+      onBack: _back,
+    ),
+    _Page.notify => NotifyPage(settings: widget.system, onBack: _back),
   };
 
   /// Рядки однакові в кожному профілі: що з цього вже є, екран не каже (інваріант 6).
@@ -181,6 +200,13 @@ class _SecurityViewState extends State<SecurityView> {
           ),
           if (widget.hasAccount)
             (_Page.devices, Icons.devices, l10n.devicesTitle, l10n.devicesHint),
+          (
+            _Page.notify,
+            Icons.notifications_none,
+            l10n.notifyTitle,
+            l10n.notifyHint,
+          ),
+          (_Page.proxy, Icons.alt_route, l10n.proxyTitle, l10n.proxyHint),
         ])
       ListTile(
         leading: Icon(icon),

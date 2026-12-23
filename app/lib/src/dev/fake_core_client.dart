@@ -80,6 +80,8 @@ class FakeCoreClient implements CoreClient {
   void _session(SessionScreen screen) {
     emit(screen);
     emit(const CallDirectChanged(direct: true));
+    emit(const ProxyChanged(null));
+    emit(const NotifyChanged(NotifyMode.plain));
     _greet();
     _guard.greet(account: _account);
   }
@@ -393,6 +395,35 @@ class FakeCoreClient implements CoreClient {
 
   @override
   void remindLater() => _guard.remindLater();
+
+  ProxyServer? _proxy;
+
+  @override
+  void setProxy(String link) {
+    final Uri? uri = Uri.tryParse(link);
+    final String? host = uri?.queryParameters['server'];
+    final int? port = int.tryParse(uri?.queryParameters['port'] ?? '');
+    if (host == null || port == null) {
+      _tell(ProxyChanged(_proxy, failure: ProxyFailure.link));
+      return;
+    }
+    _tellProxy(ProxyServer(host: host, port: port, on: true));
+  }
+
+  @override
+  void useProxy({required bool on}) {
+    if (_proxy case ProxyServer(:final String host, :final int port)) {
+      _tellProxy(ProxyServer(host: host, port: port, on: on));
+    }
+  }
+
+  @override
+  void forgetProxy() => _tellProxy(null);
+
+  void _tellProxy(ProxyServer? proxy) => _tell(ProxyChanged(_proxy = proxy));
+
+  @override
+  void setNotify(NotifyMode mode) => _tell(NotifyChanged(mode));
 
   Duration _wait() {
     if (_failures < freeAttempts) {

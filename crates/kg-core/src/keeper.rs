@@ -29,6 +29,7 @@ use crate::process::Fatal;
 use crate::seat::{Seat, Seats};
 use crate::secret::is_secret;
 use crate::shelf::{Fault, Job, Shelves};
+use crate::system::{Setting, Settings};
 
 /// Що зробити. Нове завдання потік бере, лише закінчивши попереднє.
 pub(crate) enum Task {
@@ -53,6 +54,8 @@ pub(crate) enum Task {
     SetLock(LockSettings),
     /// Чи можна дзвонити контактам напряму.
     SetDirect(bool),
+    /// Записати проксі чи вид сповіщень.
+    System(Setting),
     /// Змінити слоти. У купі: паролі — в арені, а блок каналу живе довше за завдання.
     Guard(Box<Deed>),
     /// Після скількох невдалих спроб стирати все.
@@ -114,6 +117,8 @@ pub(crate) struct Welcome {
     pub(crate) secrets_lost: bool,
     /// Чи можна дзвонити контактам напряму.
     pub(crate) direct: bool,
+    /// Проксі й сповіщення.
+    pub(crate) system: Settings,
     /// Що примус просить зробити на серверах. Ні в журнал, ні в UI (`AUDIT.md` S20).
     pub(crate) server: ServerActions,
     #[cfg(feature = "dev")]
@@ -154,6 +159,8 @@ pub(crate) enum Report {
     Settings(Option<LockSettings>),
     /// Так само: `None` — діє попереднє.
     Direct(Option<bool>),
+    /// Чи записано це налаштування.
+    System(Setting, bool),
     /// Що зроблено і чи міг старий заголовок лишитись на диску.
     Guarded(Result<(GuardDone, bool), Failed>),
     /// Що діє тепер.
@@ -602,6 +609,10 @@ impl Worker {
                 let saved = self.profile.as_mut().and_then(|p| direct::put(p, on));
                 Report::Direct(saved.map(|()| on))
             }
+            Task::System(setting) => {
+                let saved = self.profile.as_mut().and_then(|p| setting.save(p));
+                Report::System(setting, saved.is_some())
+            }
             // Відповідь — завжди, як і на `SetLock`.
             Task::Guard(deed) => Report::Guarded(match self.profile.as_mut() {
                 Some(profile) => deed.perform(&mut self.vault, profile),
@@ -699,6 +710,7 @@ impl Worker {
             secret_keys: profile.secret_keys(),
             secrets_lost: profile.secrets_lost(),
             direct: direct::get(profile),
+            system: Settings::load(profile),
             server,
             #[cfg(feature = "dev")]
             note: note::get(profile),

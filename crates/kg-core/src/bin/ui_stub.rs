@@ -15,6 +15,7 @@ use kg_ipc::{
     BUILD, CallAsk, CallNews, FileAsk, FileNews, GuardAsk, GuardNews, Heap, LockPrefs, LoginStep,
     Message, Once, Receiver, Status, Step, ToCore, ToUi,
 };
+use kg_ipc::{Notify, SystemAsk, SystemNews};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
 /// Про інший акаунт на екрані каже `arrived`, а не заглушка сама: так перевіряють прохання, що
@@ -117,6 +118,17 @@ fn serve(core: UnixStream) -> io::Result<()> {
             | "end-others" | "it-was-me" | "remind-later" | "left" => {
                 ToCore::Guard(guard(command, rest))
             }
+            "proxy" => ToCore::System(match rest {
+                "on" => SystemAsk::UseProxy(true),
+                "off" => SystemAsk::UseProxy(false),
+                "forget" => SystemAsk::ForgetProxy,
+                link => SystemAsk::SetProxy(link),
+            }),
+            "notify" => ToCore::System(SystemAsk::Notify(match rest {
+                "off" => Notify::Off,
+                "names" => Notify::Names,
+                _ => Notify::Plain,
+            })),
             "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick" | "send-file" => {
                 file_command(command, rest)
             }
@@ -494,6 +506,18 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 }
                 tell_guard(told, news)?;
             }
+            ToUi::System(SystemNews::Proxy { saved, refused }) => {
+                let saved = saved.map(|own| {
+                    let on = if own.on { "on" } else { "off" };
+                    format!("{}:{} {on}", own.host, own.port)
+                });
+                let saved = saved.unwrap_or_else(|| "none".into());
+                match refused {
+                    Some(why) => writeln!(told, "proxy-refused {why:?} {saved}")?,
+                    None => writeln!(told, "proxy {saved}")?,
+                }
+            }
+            ToUi::System(SystemNews::Notify(mode)) => writeln!(told, "notify {mode:?}")?,
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }

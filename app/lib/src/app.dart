@@ -16,6 +16,7 @@ import 'screens/login_panel.dart';
 import 'screens/session_view.dart';
 import 'screens/setup_view.dart';
 import 'security/safety.dart';
+import 'system/system_settings.dart';
 
 /// Корінь: показує той екран, який назвало ядро.
 class KilogramApp extends StatefulWidget {
@@ -51,6 +52,7 @@ class _KilogramAppState extends State<KilogramApp> {
   /// Є, поки профіль відкрито.
   CallShow? _calls;
   Safety? _safety;
+  SystemSettings? _system;
   Accounts? _accounts;
 
   /// Акаунт на екрані щойно став іншим, а чати попереднього ще в дереві.
@@ -114,6 +116,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _chats?.dispose();
     _calls?.dispose();
     _safety?.dispose();
+    _system?.dispose();
     _accounts?.dispose();
     super.dispose();
   }
@@ -173,6 +176,8 @@ class _KilogramAppState extends State<KilogramApp> {
     _calls = null;
     _disposeLater(_safety);
     _safety = null;
+    _disposeLater(_system);
+    _system = null;
     _covered = CoveredCall.nothing;
     _callsDirect = null;
     _savingDirect = false;
@@ -259,6 +264,7 @@ class _KilogramAppState extends State<KilogramApp> {
           _warnings = event.warnings;
           _calls = CallShow(widget.core);
           _safety = Safety(widget.core);
+          _system = SystemSettings(widget.core);
           _accounts = Accounts(widget.core);
           _expectFocus();
         }
@@ -301,6 +307,8 @@ class _KilogramAppState extends State<KilogramApp> {
         _calls?.apply(event);
       case GuardEvent():
         _safety?.apply(event);
+      case SystemEvent():
+        _system?.apply(event);
       case AccountsEvent():
         _accounts?.apply(event);
         if (event is AccountSwitched && _accounts != null) {
@@ -413,6 +421,7 @@ class _KilogramAppState extends State<KilogramApp> {
         onShown: widget.core.failedAttemptsShown,
         onActive: widget.core.userActive,
         safety: _safety!,
+        system: _system!,
         accounts: _accounts!,
         onSwitch: _switchTo,
         lock: _lock ?? screen.lock,

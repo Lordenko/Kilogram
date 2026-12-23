@@ -32,6 +32,14 @@ pub struct Obfuscated<T: Transport + Tagged> {
     cipher: ObfuscatedCipher,
 }
 
+/// Кому й куди: MTProxy розшифровує заголовок сам і за номером датацентру знає, куди везти далі.
+#[derive(Clone, Copy)]
+pub struct Proxy<'a> {
+    pub secret: &'a [u8; 16],
+    /// Як в обміні ключами: 10 000 + номер — тестовий.
+    pub dc: i16,
+}
+
 const FORBIDDEN_FIRST_INTS: [[u8; 4]; 7] = [
     *b"HEAD",                 // HTTP HEAD
     *b"POST",                 // HTTP POST
@@ -43,7 +51,7 @@ const FORBIDDEN_FIRST_INTS: [[u8; 4]; 7] = [
 ];
 
 impl<T: Transport + Tagged> Obfuscated<T> {
-    fn generate_keys(inner: &mut T) -> ([u8; 64], ObfuscatedCipher) {
+    fn generate_keys(inner: &mut T, proxy: Option<Proxy<'_>>) -> ([u8; 64], ObfuscatedCipher) {
         let mut init = [0; 64];
 
         while init[4..8] == [0; 4] // Full
@@ -55,7 +63,14 @@ impl<T: Transport + Tagged> Obfuscated<T> {
 
         init[56..60].copy_from_slice(&inner.init_tag());
 
-        let mut cipher = ObfuscatedCipher::new(&init);
+        if let Some(proxy) = proxy {
+            init[60..62].copy_from_slice(&proxy.dc.to_le_bytes());
+        }
+
+        let mut cipher = match proxy {
+            Some(proxy) => ObfuscatedCipher::with_secret(&init, proxy.secret),
+            None => ObfuscatedCipher::new(&init),
+        };
 
         let mut encrypted_init = init.to_vec();
         cipher.encrypt(&mut encrypted_init);
@@ -64,8 +79,16 @@ impl<T: Transport + Tagged> Obfuscated<T> {
         (init, cipher)
     }
 
-    pub fn new(mut inner: T) -> Self {
-        let (init, cipher) = Self::generate_keys(&mut inner);
+    pub fn new(inner: T) -> Self {
+        Self::build(inner, None)
+    }
+
+    pub fn through(inner: T, proxy: Proxy<'_>) -> Self {
+        Self::build(inner, Some(proxy))
+    }
+
+    fn build(mut inner: T, proxy: Option<Proxy<'_>>) -> Self {
+        let (init, cipher) = Self::generate_keys(&mut inner, proxy);
 
         Self {
             inner,
@@ -86,12 +109,13 @@ impl<T: Transport + Tagged> Transport for Obfuscated<T> {
     }
 
     fn unpack(&mut self, buffer: &mut [u8]) -> Result<UnpackedOffset, Error> {
-        if buffer.len() < self.decrypt_tail {
-            panic!("buffer is smaller than what was decrypted");
-        }
-
-        self.cipher.decrypt(&mut buffer[self.decrypt_tail..]);
-        self.decrypt_tail = buffer.len();
+        let len = buffer.len();
+        // Коротшим буфер стає, лише коли з нього забрали не те, що сказано: далі потік не прочитати.
+        let Some(fresh) = buffer.get_mut(self.decrypt_tail..) else {
+            return Err(Error::BadLen { got: 0 });
+        };
+        self.cipher.decrypt(fresh);
+        self.decrypt_tail = len;
 
         match self.inner.unpack(buffer) {
             Ok(offset) => {

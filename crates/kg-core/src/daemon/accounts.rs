@@ -165,7 +165,7 @@ impl Daemon {
             rest.push((seat, std::mem::take(&mut account.lines), follow));
             accounts.push((seat, reserve, account));
         }
-        self.net.open(accounts);
+        self.net.open(accounts, self.system.now.route());
         for (seat, lines, follow) in rest {
             self.net.carry(seat, lines);
             self.at(seat, |daemon| {

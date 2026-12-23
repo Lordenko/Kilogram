@@ -9,11 +9,13 @@ import '../core/core_client.dart';
 import '../core/user_activity.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
+import '../system/system_settings.dart';
 import '../widgets/screen_body.dart';
 import 'accounts_view.dart';
 import 'call_view.dart';
 import 'chats_view.dart';
 import 'security_view.dart';
+import 'system_pages.dart';
 
 /// Відкритий профіль.
 class SessionView extends StatefulWidget {
@@ -23,6 +25,7 @@ class SessionView extends StatefulWidget {
     required this.onShown,
     required this.onActive,
     required this.safety,
+    required this.system,
     required this.accounts,
     required this.onSwitch,
     required this.lock,
@@ -48,6 +51,7 @@ class SessionView extends StatefulWidget {
   final VoidCallback onActive;
 
   final Safety safety;
+  final SystemSettings system;
   final Accounts accounts;
 
   /// Показати інший акаунт.
@@ -81,6 +85,9 @@ class _SessionViewState extends State<SessionView> {
   late final UserActivity _activity;
   late bool _security = _answered;
   bool _account = false;
+
+  /// Проксі, відкритий з екрана входу.
+  bool _proxy = false;
 
   /// Дію з паролем зроблено: вікно після неї вже інше, а відповіді чекають на екрані безпеки. Про
   /// резервний акаунт каже сам вхід у нього.
@@ -169,9 +176,19 @@ class _SessionViewState extends State<SessionView> {
     final bool secretsLost = widget.warnings.contains(
       SecurityWarning.secretsLost,
     );
-    final Widget? over = _security
+    final Widget? over = _proxy
+        ? ProxyPage(
+            settings: widget.system,
+            link: widget.link,
+            onActive: widget.onActive,
+            onBack: () => setState(() => _proxy = false),
+          )
+        : _security
         ? SecurityView(
             safety: widget.safety,
+            system: widget.system,
+            link: widget.link,
+            onActive: widget.onActive,
             minPasswordChars: widget.screen.minPasswordChars,
             hasAccount: chats != null,
             lock: widget.lock,
@@ -246,6 +263,13 @@ class _SessionViewState extends State<SessionView> {
           l10n.accountNewSession,
           style: Theme.of(context).textTheme.bodySmall,
           textAlign: TextAlign.center,
+        ),
+      // Без нього звідси, буває, й не ввійти.
+      if (widget.chats == null)
+        TextButton.icon(
+          onPressed: () => setState(() => _proxy = true),
+          icon: const Icon(Icons.alt_route),
+          label: Text(l10n.proxyTitle),
         ),
       AccountsList(accounts: widget.accounts, onSwitch: widget.onSwitch),
       const Divider(),

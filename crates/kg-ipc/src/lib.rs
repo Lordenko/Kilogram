@@ -23,6 +23,7 @@ mod files;
 mod frame;
 mod guard;
 mod schema;
+mod system;
 mod wire;
 
 pub use calls::{CallAsk, CallEnd, CallInfo, CallNews, CallStage, Covered, EMOJI, Gear};
@@ -44,6 +45,7 @@ pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
 };
+pub use system::{Notify, PROXY_LINK_MAX, ProxyInfo, ProxyRefusal, SystemAsk, SystemNews};
 pub use wire::WireError;
 
 /// Збірка протоколу: FNV-1a вихідного коду схеми й кадрів і версії пакета. Ядро й UI з різних
@@ -56,6 +58,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("files.rs"));
     hash = fnv(hash, include_bytes!("calls.rs"));
     hash = fnv(hash, include_bytes!("guard.rs"));
+    hash = fnv(hash, include_bytes!("system.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());
