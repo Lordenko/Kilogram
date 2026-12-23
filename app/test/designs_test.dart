@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
@@ -398,11 +400,17 @@ void main() {
       ),
     );
     expect(_back(tester, _list.first), _mark);
-    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    await tester.pumpAndSettle();
-    final Look look = _lookOf(tester, find.byType(ChatBack).first);
-    expect(look.picture(1)?.width, 1);
-    expect(look.picture(2), isNull);
+    // Кожне декодує рушій, одне за одним: скільки це кадрів, наперед не сказати.
+    Look look() => _lookOf(tester, find.byType(ChatBack).first);
+    for (int turn = 0; look().picture(1) == null && turn < 100; turn++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    final ui.Image picture = look().picture(1)!;
+    expect(picture.width, 1);
+    expect(look().picture(2), isNull);
     await openPage(tester, _l10n, _l10n.lookTitle);
     await _emit(tester, core, DesignChecked(_own(pictures: <Pixels>[red])));
     expect(find.text(_l10n.designPictures), findsOneWidget);
@@ -413,7 +421,7 @@ void main() {
       const DesignChanged(DesignState.kept, DesignFile.standard),
     );
     expect(tester.takeException(), isNull);
-    expect(look.picture(1)!.debugDisposed, isTrue);
+    expect(picture.debugDisposed, isTrue);
   });
 
   for (final String locale in <String>['uk', 'en', 'ru']) {
