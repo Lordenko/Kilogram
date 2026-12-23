@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    BUILD, ChatRefusal, Link, LockPrefs, LoginRefusal, LoginStep, Refusal, Status, ToCore, ToUi,
+    BUILD, CallAsk, CallNews, ChatRefusal, Link, LockPrefs, LoginRefusal, LoginStep, Refusal,
+    Status, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
@@ -24,11 +25,12 @@ use kg_vault::{
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
+use crate::call::Talk;
 use crate::chats::{Answer, Ask};
 use crate::dialog::{Choice, Dialog, Want};
 use crate::files::{Do, Files};
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
-use crate::net::{Account, Batch, FAREWELL, Follow, Input, Net, News, Order, Told, Work};
+use crate::net::{Account, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::{Errand, Outside};
 use crate::process::Fatal;
 use crate::ui::{Body, Lost, Ui};
@@ -98,6 +100,8 @@ pub(crate) struct Start {
     pub(crate) keys: Arena,
     pub(crate) vault: Vault<LinuxHost>,
     pub(crate) program: PathBuf,
+    /// Рушій дзвінків.
+    pub(crate) engine: PathBuf,
     pub(crate) status: Status,
     /// Що лишило стирання перед цим образом.
     pub(crate) left: Option<Leftover>,
@@ -171,6 +175,9 @@ pub(crate) struct Daemon {
     asked: bool,
     /// Останні налаштування блокування, яких сховище ще не взяло.
     wanted: Option<LockSettings>,
+    /// Так само — чи можна дзвонити напряму; поряд — що записано.
+    wanted_direct: Option<bool>,
+    direct: bool,
     /// Чи ще не показано власникові невдалі спроби.
     unseen: bool,
     /// Налаштування, що діють, поки профіль відкрито: не слабші за записані й за ті, що саме
@@ -198,6 +205,8 @@ pub(crate) struct Daemon {
     outside: Outside,
     /// Діалог вибору файла на екрані.
     dialog: Option<Dialog>,
+    /// Дзвінок. Блокування онлайн його не обриває.
+    talk: Talk,
     /// Коли заблокувати, якщо вікно, від якого фокус забрав діалог, його не поверне.
     blur_by: Option<Instant>,
     /// Серверні дії останнього відкриття.
@@ -233,6 +242,7 @@ impl Daemon {
             keys,
             mut vault,
             program,
+            engine,
             status,
             left,
         } = start;
@@ -265,6 +275,8 @@ impl Daemon {
             busy: None,
             asked: false,
             wanted: None,
+            wanted_direct: None,
+            direct: false,
             unseen: false,
             in_force: None,
             idle_at: None,
@@ -280,6 +292,7 @@ impl Daemon {
             desk: Desk::default(),
             files: Files::default(),
             dialog: None,
+            talk: Talk::new(engine),
             blur_by: None,
             server: ServerActions::NONE,
             silences: 0,
@@ -375,6 +388,7 @@ impl Daemon {
             self.end = Some(End::Restart(None));
         }
         self.serve_ui()?;
+        self.serve_call()?;
         self.serve_files()?;
         // Після файлів: їхнє прохання до чатів інакше чекало б на наступну подію (P13).
         self.serve_chats()?;
@@ -390,6 +404,8 @@ impl Daemon {
 
     fn finish(mut self, end: End) -> (End, Vec<Child>) {
         self.kill_ui();
+        self.talk.hush();
+        self.killed.extend(self.talk.take_killed());
         let hopeless = self.stuck || self.busy == Some(Busy::Creating);
         self.drop_files();
         self.keeper
@@ -439,6 +455,11 @@ impl Daemon {
                 greeting = ui.since.checked_add(GREETING);
             }
         }
+        for (socket, writes) in self.talk.sockets() {
+            let mut flags = PollFlags::IN;
+            flags.set(PollFlags::OUT, writes);
+            fds.push(PollFd::from_borrowed_fd(socket, flags));
+        }
         for child in &self.killed {
             fds.push(PollFd::from_borrowed_fd(child.pidfd(), PollFlags::IN));
         }
@@ -478,9 +499,13 @@ impl Daemon {
                     self.enforce(None);
                     self.desk = Desk::default();
                     self.drop_files();
+                    self.talk.cover();
                     // Перемкнули й одразу заблокували: вибір мусить пережити блокування.
                     if let Some(wanted) = self.wanted.take() {
                         self.keeper.send(Task::SetLock(wanted))?;
+                    }
+                    if let Some(wanted) = self.wanted_direct.take() {
+                        self.keeper.send(Task::SetDirect(wanted))?;
                     }
                     self.close_by = after(CLOSE);
                     self.keeper.send(Task::Close)?;
@@ -505,8 +530,10 @@ impl Daemon {
                         });
                     }
                 }
-                // Плагінів і дзвінків ще немає.
-                Action::StopPlugins | Action::StopCalls => {}
+                // Рушій тримає ключ дзвінка: спершу вбити, а прощання — справа сервера.
+                Action::StopCalls => self.net.order(Order::Hush(self.talk.hush())),
+                // Плагінів ще немає.
+                Action::StopPlugins => {}
             }
         }
         Ok(())
@@ -537,6 +564,7 @@ impl Daemon {
                 self.server = std::mem::replace(&mut welcome.server, ServerActions::NONE);
                 let account = welcome.account.take();
                 let follow = welcome.follow.take();
+                self.direct = welcome.direct;
                 self.session = Some(welcome);
                 self.enforce(Some(settings));
                 // Після прощання з попереднім профілем: його дії машина ставить у чергу першими.
@@ -569,14 +597,30 @@ impl Daemon {
                 };
                 session.settings = saved.unwrap_or(session.settings);
                 let settings = session.settings;
+                // Уже хочуть іншого — скаже його відповідь. Чекати на запис чогось інакшого не можна:
+                // ця відповідь остання (`AUDIT.md` U26).
+                let stale = self.wanted.is_some();
                 self.save_wanted()?;
-                if self.asked {
+                if stale {
                     return Ok(());
                 }
                 // Профіль міг уже й закриватись.
                 self.enforce(self.in_force.map(|_| settings));
                 self.step(Event::Settings(settings))?;
                 self.tell(&ToUi::LockSettings(prefs(settings)))
+            }
+            Report::Direct(saved) => {
+                self.asked = false;
+                self.direct = saved.unwrap_or(self.direct);
+                let stale = self.wanted_direct.is_some();
+                self.save_wanted()?;
+                if stale || self.in_force.is_none() {
+                    return Ok(());
+                }
+                self.line(Line::Direct(self.direct));
+                self.tell(&ToUi::Call(CallNews::Settings {
+                    direct: self.direct,
+                }))
             }
             Report::Closed => {
                 self.session = None;
@@ -946,6 +990,8 @@ impl Daemon {
             return;
         }
         self.held = false;
+        self.talk.uncover();
+        self.line(Line::Direct(self.direct));
         let (space, mut account) = account.unzip();
         self.space = space;
         let mut lines = None;
@@ -973,6 +1019,19 @@ impl Daemon {
             }
             return self.stay_or_exit();
         }
+        // Розмова триває й тоді, коли профіль закривають, а новини вбитої мають стару мітку.
+        let news = match news {
+            News::Call(tag, what) => {
+                let rings = self.talk.news(tag, *what);
+                // Вікно закрито, а дзвонять: показати хоча б екран блокування.
+                return if rings { self.come_back() } else { Ok(()) };
+            }
+            News::Caller { tag, user, name } => {
+                self.talk.caller(tag, user, name);
+                return Ok(());
+            }
+            news => news,
+        };
         // Доки потік не затих, це новини профілю, якого вже закрито.
         if self.silences > 0 {
             return Ok(());
@@ -1043,7 +1102,7 @@ impl Daemon {
                 self.held = false;
                 self.stay_or_exit()
             }
-            News::Quiet { .. } => Ok(()),
+            News::Quiet { .. } | News::Call(..) | News::Caller { .. } => Ok(()),
         }
     }
 
@@ -1071,6 +1130,8 @@ impl Daemon {
             return self.exit();
         }
         self.away = true;
+        // Говорити без вікна — це мікрофон, про який нічого не нагадує.
+        self.talk.hang_up();
         self.kill_ui();
         self.respawn_at = None;
         self.step(Event::Lock(LockTrigger::User))
@@ -1088,6 +1149,7 @@ impl Daemon {
     /// Вийти, щойно профіль буде закрито.
     fn exit(&mut self) -> Result<(), Fatal> {
         self.exit_by = self.exit_by.or_else(|| after(ABANDON));
+        self.talk.hang_up();
         self.step(Event::Lock(LockTrigger::User))
     }
 
@@ -1117,11 +1179,63 @@ impl Daemon {
         if self.asked {
             return Ok(());
         }
-        let Some(wanted) = self.wanted.take() else {
+        let lock = self.wanted.take().map(Task::SetLock);
+        let task = lock.or_else(|| self.wanted_direct.take().map(Task::SetDirect));
+        let Some(task) = task else {
             return Ok(());
         };
         self.asked = true;
-        self.keeper.send(Task::SetLock(wanted))
+        self.keeper.send(task)
+    }
+
+    /// Передає дзвінку й показує те, що сталося з його процесами.
+    fn serve_call(&mut self) -> Result<(), Fatal> {
+        self.talk.turn();
+        for line in self.talk.take_lines() {
+            self.line(line);
+        }
+        self.killed.extend(self.talk.take_killed());
+        if !self.ui.as_ref().is_some_and(|ui| ui.greeted) {
+            self.talk.forget_ended();
+            return Ok(());
+        }
+        if let Some(rings) = self.talk.pictures() {
+            let news = ToUi::Call(CallNews::Pictures);
+            let failed = |ui: &mut Ui| ui.give(&news, rings).is_err();
+            if self.ui.as_mut().is_some_and(failed) {
+                return self.ui_lost();
+            }
+        }
+        self.talk
+            .tell()
+            .map_or(Ok(()), |news| self.tell(&ToUi::Call(news)))
+    }
+
+    fn line(&mut self, line: Line) {
+        // Стільки не прочитаного — потік мережі завис: дзвінка однаково не буде.
+        if !self.net.line(line) {
+            self.net.order(Order::Hush(self.talk.lose()));
+        }
+    }
+
+    fn call(&mut self, ask: CallAsk) -> Result<(), Fatal> {
+        match ask {
+            CallAsk::Direct(on) if self.screen == Screen::Session && self.in_force.is_some() => {
+                // Заборона діє одразу, а дозвіл — коли його записано.
+                if !on {
+                    self.line(Line::Direct(false));
+                }
+                self.wanted_direct = Some(on);
+                self.save_wanted()
+            }
+            CallAsk::Direct(_) => Ok(()),
+            // Дзвонити нема звідки, доки акаунта немає.
+            CallAsk::Dial { chat, .. } if self.desk.epoch.is_none() || chat <= 0 => Ok(()),
+            ask => {
+                self.talk.ask(ask);
+                Ok(())
+            }
+        }
     }
 
     fn show(&mut self, screen: Screen) -> Result<(), Fatal> {
@@ -1345,6 +1459,7 @@ impl Daemon {
                 self.asked = true;
                 self.keeper.send(Task::PutNote(text.to_owned()))
             }
+            Ok(ToCore::Call(ask)) => self.call(ask),
             Ok(message) => self.chat(&message),
         }
     }
@@ -1384,7 +1499,11 @@ impl Daemon {
             },
         };
         self.tell(&first)?;
+        self.talk.greet();
         if self.screen == Screen::Session {
+            self.tell(&ToUi::Call(CallNews::Settings {
+                direct: self.direct,
+            }))?;
             self.tell(&ToUi::Link(self.link))?;
             match &self.stage {
                 Stage::Unknown => {}

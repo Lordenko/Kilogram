@@ -10,6 +10,7 @@
 //! - `keeper` — потік сховища: Argon2id, контейнер, база.
 //! - `net` — потік мережі: вхід у Telegram і з'єднання, зокрема заблокованого ядра.
 //! - `outside` — потік файлів людини: читає вибране, пише збережене.
+//! - `phone` — процеси дзвінка: рушій, звук, камера.
 //! - `ui` — UI-процес і канал до нього.
 #![forbid(unsafe_code)]
 #![deny(
@@ -22,6 +23,8 @@
 
 #[cfg(target_os = "linux")]
 mod account;
+#[cfg(target_os = "linux")]
+mod call;
 #[cfg(target_os = "linux")]
 mod chats;
 #[cfg(target_os = "linux")]
@@ -39,6 +42,10 @@ mod net;
 #[cfg(target_os = "linux")]
 mod outside;
 #[cfg(target_os = "linux")]
+mod pace;
+#[cfg(target_os = "linux")]
+mod phone;
+#[cfg(target_os = "linux")]
 mod process;
 #[cfg(target_os = "linux")]
 mod shelf;
@@ -49,6 +56,8 @@ mod watch;
 
 #[cfg(all(target_os = "linux", feature = "dev"))]
 pub use dialog::Trial;
+#[cfg(all(target_os = "linux", feature = "dev"))]
+pub use phone::{CallTrial, TrialHeard};
 #[cfg(target_os = "linux")]
 pub use process::run;
 

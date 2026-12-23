@@ -46,6 +46,10 @@ impl Server {
         server
     }
 
+    pub fn port(&self) -> &str {
+        &self.port
+    }
+
     pub fn say(&mut self, line: &str) {
         writeln!(self.process.stdin.as_mut().unwrap(), "{line}").unwrap();
     }

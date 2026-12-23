@@ -170,6 +170,8 @@ def main():
             pool.submit(run, 'audit-chat', ['cargo', 'audit', '--file', 'prototypes/chat/rust/Cargo.lock']),
             pool.submit(run, 'vet', ['cargo', 'vet', '--locked']),
             pool.submit(run, 'docs', [sys.executable, 'scripts/check-agent-docs.py']),
+            pool.submit(run, 'call-versions', [sys.executable, '-m', 'unittest', 'discover', '-s',
+                                               'tools/call-versions']),
         ]
         if changed('*Cargo.lock', '*pubspec.lock'):
             jobs.append(pool.submit(run, 'dep-age', [sys.executable, 'scripts/check-dep-age.py', '--base',

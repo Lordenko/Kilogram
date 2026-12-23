@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use crate::calls::{CallAsk, CallNews};
 use crate::chats::{self, ChatInfo, ChatList, ChatRefusal, History, MESSAGE_MAX, Message};
 use crate::files::{FileAsk, FileNews};
 use crate::frame::{HEADER_LEN, MAX_BODY};
@@ -207,6 +208,8 @@ pub enum ToCore<'a> {
     },
     /// Про фото й файли.
     File(FileAsk<'a>),
+    /// Про дзвінок.
+    Call(CallAsk),
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
@@ -613,6 +616,8 @@ pub enum ToUi {
     },
     /// Про фото й файли.
     File(FileNews),
+    /// Про дзвінок.
+    Call(CallNews),
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
     Note(String),
@@ -663,6 +668,7 @@ impl<'a> ToCore<'a> {
             Self::Read { .. } => READ,
             Self::Typing { .. } => TYPING,
             Self::File(ask) => ask.kind(),
+            Self::Call(ask) => ask.kind(),
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
         }
@@ -686,6 +692,7 @@ impl<'a> ToCore<'a> {
             SET_LOCK => Some(LockPrefs::LEN),
             #[cfg(feature = "dev")]
             PUT_NOTE => Some(NOTE_MAX),
+            0x40..=0x4f => CallAsk::limit(kind),
             _ => FileAsk::limit(kind),
         }
     }
@@ -769,6 +776,7 @@ impl<'a> ToCore<'a> {
             TYPING => Self::Typing { chat: r.i64()? },
             #[cfg(feature = "dev")]
             PUT_NOTE => Self::PutNote(r.text()?),
+            0x40..=0x4f => Self::Call(CallAsk::read(kind, &mut r)?),
             _ => Self::File(FileAsk::read(kind, &mut r)?),
         };
         r.end()?;
@@ -858,6 +866,10 @@ impl<'a> ToCore<'a> {
                 let (head, tail) = ask.write();
                 return build(ask.kind(), Self::limit(ask.kind()), &[&head, tail]);
             }
+            Self::Call(ask) => {
+                ask.write(&mut head);
+                ""
+            }
             #[cfg(feature = "dev")]
             Self::PutNote(text) => text,
         };
@@ -890,6 +902,7 @@ impl ToUi {
             Self::Gone { .. } => GONE,
             Self::ChatRefused { .. } => CHAT_REFUSED,
             Self::File(news) => news.kind(),
+            Self::Call(news) => news.kind(),
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
         }
@@ -915,6 +928,7 @@ impl ToUi {
             CHAT_REFUSED => Some(21),
             #[cfg(feature = "dev")]
             NOTE => Some(NOTE_MAX),
+            0x140..=0x14f => CallNews::limit(kind),
             _ => FileNews::limit(kind),
         }
     }
@@ -982,6 +996,7 @@ impl ToUi {
             },
             #[cfg(feature = "dev")]
             NOTE => Self::Note(r.text()?.to_owned()),
+            0x140..=0x14f => Self::Call(CallNews::read(kind, &mut r)?),
             _ => Self::File(FileNews::read(kind, &mut r)?),
         };
         r.end()?;
@@ -1066,6 +1081,7 @@ impl ToUi {
                 body.extend(edit.to_le_bytes());
             }
             Self::File(news) => news.write(&mut body)?,
+            Self::Call(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
         }
@@ -1093,7 +1109,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::files;
+    use crate::{calls, files};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1173,6 +1189,7 @@ mod tests {
             ToCore::PutNote("нотатка"),
         ];
         all.extend(files::samples::asks().into_iter().map(ToCore::File));
+        all.extend(calls::samples::asks().into_iter().map(ToCore::Call));
         all
     }
 
@@ -1229,6 +1246,7 @@ mod tests {
         }));
         all.extend(REFUSALS.map(|why| ToUi::Refused { why, wait_ms: 5 }));
         all.extend(files::samples::news().into_iter().map(ToUi::File));
+        all.extend(calls::samples::news().into_iter().map(ToUi::Call));
         all.extend(LINKS.map(ToUi::Link));
         all.extend(LOGIN_REFUSALS.map(|why| ToUi::LoginRefused { why, wait: 7 }));
         all.extend(CODE_VIAS.map(|via| {

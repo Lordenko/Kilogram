@@ -17,12 +17,14 @@
     clippy::cast_sign_loss
 )]
 
+mod calls;
 mod chats;
 mod files;
 mod frame;
 mod schema;
 mod wire;
 
+pub use calls::{CallAsk, CallEnd, CallInfo, CallNews, CallStage, Covered, EMOJI, Gear};
 pub use chats::{
     CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery, History,
     LINE_MAX, MESSAGE_MAX, Media, Message, Part, Reply, SHOWN_MESSAGE_MAX, TINY_MAX,
@@ -46,6 +48,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("schema.rs"));
     hash = fnv(hash, include_bytes!("chats.rs"));
     hash = fnv(hash, include_bytes!("files.rs"));
+    hash = fnv(hash, include_bytes!("calls.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());

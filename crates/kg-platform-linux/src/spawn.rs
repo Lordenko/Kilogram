@@ -3,8 +3,9 @@
 //!
 //! Що отримує дочірній процес:
 //! - лише змінні середовища, які передав викликач (для UI — [`ui_environment`]), і `KG_IPC_FD`;
-//! - лише stdin/stdout/stderr і свій кінець [`crate::ipc_pair`]: решта дескрипторів ядра —
-//!   `CLOEXEC` ще до `execve`, навіть ті, які бібліотеки відкрили без нього;
+//! - лише stdin/stdout/stderr, свій кінець [`crate::ipc_pair`] і те, що віддано поіменно
+//!   ([`ChildCommand::give`]): решта дескрипторів ядра — `CLOEXEC` ще до `execve`, навіть ті, які
+//!   бібліотеки відкрили без нього;
 //! - `PR_SET_PDEATHSIG(SIGKILL)`: UI не переживає ядро. Прапорець переживає `execve`
 //!   (крім setuid-бінарників), тож ставить його ядро між `fork` і `execve`, а не runner;
 //! - пісочницю Landlock, якщо її задано ([`Sandbox`]).
@@ -17,7 +18,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{self, Command, ExitStatus, Stdio};
@@ -32,6 +33,9 @@ use crate::sandbox::Sandbox;
 
 /// Змінна, з якої дочірній процес дізнається номер свого дескриптора IPC.
 pub const IPC_FD_ENV: &str = "KG_IPC_FD";
+
+/// Скільки дескрипторів дістає дочірній: канал і чотири кільця рушія дзвінків.
+const KEPT_MAX: usize = 5;
 
 /// Змінні, які UI-процес отримує з середовища ядра як є. Решти UI не бачить: ні `LD_*`, ні
 /// `PATH` (бінарники запускаються за абсолютним шляхом, інваріант 12), ні `XDG_DATA_DIRS` з
@@ -110,8 +114,10 @@ pub enum SpawnError {
     NotMainThread,
     /// Шлях до програми відносний: пошук за `PATH` дав би підмінити бінарник (інваріант 12).
     RelativeProgram,
-    /// Дескриптор IPC — 0, 1 чи 2: його перекрили б stdin, stdout чи stderr.
+    /// Дескриптор для дочірнього — 0, 1 чи 2: його перекрили б stdin, stdout чи stderr.
     IpcFdIsStdio,
+    /// Віддано забагато дескрипторів: помилка викликача.
+    TooManyFds,
     /// Програма з setuid, setgid чи file capabilities: `execve` такої скидає
     /// `PR_SET_PDEATHSIG`, а сигнал від ядра їй може не дійти — UI пережив би ядро
     /// (`AUDIT.md` P7).
@@ -125,7 +131,8 @@ impl fmt::Display for SpawnError {
         match self {
             Self::NotMainThread => f.write_str("child processes start only from the main thread"),
             Self::RelativeProgram => f.write_str("child program path is not absolute"),
-            Self::IpcFdIsStdio => f.write_str("ipc descriptor collides with stdio"),
+            Self::IpcFdIsStdio => f.write_str("child descriptor collides with stdio"),
+            Self::TooManyFds => f.write_str("too many descriptors for the child"),
             Self::PrivilegedProgram => {
                 f.write_str("child program is setuid, setgid or has file capabilities")
             }
@@ -154,6 +161,7 @@ pub struct ChildCommand {
     program: PathBuf,
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
+    given: Vec<(&'static str, OwnedFd)>,
     output: Output,
     sandbox: Option<Sandbox>,
 }
@@ -175,6 +183,7 @@ impl ChildCommand {
             program: program.into(),
             args: Vec::new(),
             env: Vec::new(),
+            given: Vec::new(),
             output: Output::Null,
             sandbox: None,
         }
@@ -191,6 +200,14 @@ impl ChildCommand {
     #[must_use]
     pub fn env(mut self, env: Vec<(OsString, OsString)>) -> Self {
         self.env = env;
+        self
+    }
+
+    /// Віддає дочірньому ще один дескриптор; номер він прочитає зі змінної `name`. Копія ядра
+    /// закривається після запуску.
+    #[must_use]
+    pub fn give(mut self, name: &'static str, fd: OwnedFd) -> Self {
+        self.given.push((name, fd));
         self
     }
 
@@ -224,10 +241,18 @@ impl ChildCommand {
         if privileged(&self.program)? {
             return Err(SpawnError::PrivilegedProgram);
         }
-        let ipc_fd = ipc.as_raw_fd();
-        let ipc_num = u32::try_from(ipc_fd).map_err(|_| SpawnError::IpcFdIsStdio)?;
-        if ipc_num <= 2 {
-            return Err(SpawnError::IpcFdIsStdio);
+        // Масив, а не `Vec`: замикання нижче сміє захопити лише `Copy`.
+        let mut kept = [None; KEPT_MAX];
+        let all =
+            std::iter::once((IPC_FD_ENV, &ipc)).chain(self.given.iter().map(|(n, f)| (*n, f)));
+        let mut numbers = Vec::new();
+        for (at, (name, fd)) in all.enumerate() {
+            let number = fd.as_raw_fd();
+            if number <= 2 {
+                return Err(SpawnError::IpcFdIsStdio);
+            }
+            *kept.get_mut(at).ok_or(SpawnError::TooManyFds)? = Some(number);
+            numbers.push((name, number.to_string()));
         }
         let parent = getpid();
         let ruleset = self.sandbox.as_ref().and_then(Sandbox::as_raw);
@@ -236,7 +261,7 @@ impl ChildCommand {
         cmd.args(&self.args)
             .env_clear()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .env(IPC_FD_ENV, ipc_num.to_string())
+            .envs(numbers)
             .stdin(Stdio::null());
         match self.output {
             Output::Null => cmd.stdout(Stdio::null()).stderr(Stdio::null()),
@@ -246,11 +271,11 @@ impl ChildCommand {
         // багатопотоковому батьку дозволені лише async-signal-safe виклики. Тут лише прямі
         // syscalls (`rustix` на linux_raw, `fcntl`, `close_range`, `prctl`, Landlock) і `io::Error`
         // з коду `errno` — без алокацій, блокувань і доступу до стану інших потоків. Захоплене —
-        // лише `Copy`: pid батька, номер дескриптора IPC двома типами й номер набору Landlock,
-        // який `self` тримає відкритим до кінця функції.
+        // лише `Copy`: pid батька, номери дескрипторів і номер набору Landlock; усі вони відкриті
+        // до кінця функції (`ipc`, `self`).
         unsafe {
             cmd.pre_exec(move || {
-                child_setup(parent, ipc_fd, ipc_num)?;
+                child_setup(parent, kept)?;
                 ruleset.map_or(Ok(()), crate::sandbox::enter)
             });
         }
@@ -293,7 +318,7 @@ fn privileged(program: &std::path::Path) -> Result<bool, SpawnError> {
 }
 
 /// Дочірній бік: між `fork` і `execve`. Лише async-signal-safe виклики (див. `spawn`).
-fn child_setup(parent: Pid, ipc_fd: i32, ipc_num: u32) -> io::Result<()> {
+fn child_setup(parent: Pid, kept: [Option<RawFd>; KEPT_MAX]) -> io::Result<()> {
     set_parent_process_death_signal(Some(Signal::KILL))?;
     // Ядро чекає на сигнали через signalfd, тобто тримає їх заблокованими, а маска переживає
     // `execve`: UI не реагував би на SIGTERM.
@@ -303,15 +328,15 @@ fn child_setup(parent: Pid, ipc_fd: i32, ipc_num: u32) -> io::Result<()> {
     if getppid() != Some(parent) {
         return Err(io::Error::from_raw_os_error(libc::ESRCH));
     }
-    // SAFETY: `fcntl(F_SETFD)` на номері, який батько тримав відкритим під час `fork`, тож у
-    // дочірньому він відкритий; виклик лише міняє прапорці дескриптора й пам'яті не чіпає.
-    if unsafe { libc::fcntl(ipc_fd, libc::F_SETFD, 0) } == -1 {
-        return Err(io::Error::last_os_error());
+    cloexec_range(3, u32::MAX)?;
+    for fd in kept.into_iter().flatten() {
+        // SAFETY: `fcntl(F_SETFD)` на номері, який батько тримав відкритим під час `fork`, тож у
+        // дочірньому він відкритий; виклик лише міняє прапорці дескриптора й пам'яті не чіпає.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
     }
-    if ipc_num > 3 {
-        cloexec_range(3, ipc_num - 1)?;
-    }
-    cloexec_range(ipc_num.saturating_add(1), u32::MAX)
+    Ok(())
 }
 
 fn clear_signal_mask() -> io::Result<()> {
@@ -360,6 +385,27 @@ impl Child {
     /// pid процесу — лише для журналу розробника й тестів; сигнали — через [`Self::pidfd`].
     pub fn id(&self) -> u32 {
         self.inner.id()
+    }
+
+    /// Чи поставив собі процес фільтр syscalls — на кожному потоці. Каже це ядро ОС, а не сам
+    /// процес.
+    #[must_use]
+    pub fn is_filtered(&self) -> bool {
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{}/task", self.id())) else {
+            return false;
+        };
+        let mut threads = 0_u32;
+        for task in tasks {
+            let status = task.and_then(|task| std::fs::read_to_string(task.path().join("status")));
+            match status {
+                Ok(status) if status.lines().any(|line| line == "Seccomp:\t2") => threads += 1,
+                // Потік міг завершитись, поки ми читали.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if e.raw_os_error() == Some(libc::ESRCH) => {}
+                _ => return false,
+            }
+        }
+        threads > 0
     }
 
     /// `SIGKILL` і збір. Процес, що вже завершився, — не помилка.

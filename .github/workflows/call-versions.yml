@@ -1,0 +1,81 @@
+# Щоденна перевірка версій протоколу дзвінків (AUDIT.md D8): офіційні клієнти, tgcalls і advisories
+# вкладених бібліотек проти tools/call-versions/known.json; зміни й збої — ботом у технічний чат.
+# На pull_request не запускається: тут секрети бота.
+name: call-versions
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Хеш останнього надісланого звіту. Запис кешу не переписати, тож ключ щоразу новий, а
+      # відновлюється найсвіжіший за префіксом.
+      - name: restore last report
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .call-versions
+          key: call-versions-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: call-versions-
+      # send: зміни, яких ще не надсилали, або збій — про нього нагадуємо щодня, доки не виправлять.
+      - name: check
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          code=0
+          python3 tools/call-versions/check.py > "$RUNNER_TEMP/report.txt" || code=$?
+          cat "$RUNNER_TEMP/report.txt"
+          send=false
+          new=false
+          failed=false
+          case "$code" in
+            0) ;;
+            3)
+              hash=$(sha256sum < "$RUNNER_TEMP/report.txt")
+              if [ "$hash" != "$(cat .call-versions/sent 2>/dev/null || true)" ]; then
+                send=true
+                new=true
+                mkdir -p .call-versions
+                printf '%s\n' "$hash" > .call-versions/sent
+              fi
+              ;;
+            *)
+              send=true
+              failed=true
+              printf '\nКод %s: %s/%s/actions/runs/%s\n' \
+                "$code" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$RUNNER_TEMP/report.txt"
+              ;;
+          esac
+          echo "send=$send" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+      - name: send
+        if: steps.check.outputs.send == 'true'
+        env:
+          KILOGRAM_BOT_TOKEN: ${{ secrets.KILOGRAM_BOT_TOKEN }}
+          KILOGRAM_TECH_CHAT_ID: ${{ secrets.KILOGRAM_TECH_CHAT_ID }}
+        run: python3 tools/call-versions/notify.py < "$RUNNER_TEMP/report.txt"
+      # Лише після вдалого надсилання: інакше звіт загубився б. Кеш пише лише main.
+      - name: save last report
+        if: steps.check.outputs.new == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .call-versions
+          key: call-versions-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: fail if the check did not work
+        if: steps.check.outputs.failed == 'true'
+        run: exit 1

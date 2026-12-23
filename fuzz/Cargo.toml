@@ -15,6 +15,7 @@ grammers-crypto = { path = "../third_party/grammers/grammers-crypto" }
 grammers-mtproto = { path = "../third_party/grammers/grammers-mtproto" }
 grammers-session = { path = "../third_party/grammers/grammers-session" }
 grammers-tl-types = { path = "../third_party/grammers/grammers-tl-types" }
+kg-calls = { path = "../crates/kg-calls" }
 kg-crypto = { path = "../crates/kg-crypto" }
 kg-ipc = { path = "../crates/kg-ipc" }
 kg-media = { path = "../crates/kg-media" }
@@ -125,6 +126,13 @@ bench = false
 [[bin]]
 name = "ipc_frames"
 path = "fuzz_targets/ipc_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "engine_words"
+path = "fuzz_targets/engine_words.rs"
 test = false
 doc = false
 bench = false

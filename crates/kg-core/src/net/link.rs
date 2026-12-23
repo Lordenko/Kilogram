@@ -12,6 +12,7 @@ use grammers_mtsender::{InvocationError, ReadError, RpcError, Sender, ServerAddr
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types::{Deserializable, LAYER, RemoteCall, functions};
 use kg_crypto::wipe_call_stack;
+use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::timeout;
 
@@ -21,7 +22,10 @@ use super::{Api, Context, Dc};
 /// Скільки чекати на з'єднання TCP.
 const DIAL: Duration = Duration::from_secs(8);
 /// Скільки чекати на відповідь.
-const ANSWER: Duration = Duration::from_secs(20);
+pub(super) const ANSWER: Duration = Duration::from_secs(20);
+
+/// Відповідь на [`Link::post`]. Прийде, доки хтось викликає [`Link::step`].
+pub(super) type Answer = oneshot::Receiver<Result<Vec<u8>, InvocationError>>;
 
 /// Чому запит не вдався.
 pub(super) enum CallError {
@@ -239,6 +243,8 @@ pub(super) struct Link {
     sender: Sender<Intermediate, Encrypted>,
     /// Оновлення, що прийшли разом із відповідями.
     updates: Vec<UpdatesLike>,
+    /// Скільки з них уже переглянув дзвінок; чати заберуть усі разом.
+    seen: usize,
 }
 
 impl Link {
@@ -374,23 +380,36 @@ impl Link {
 
     /// Оновлення, що прийшли разом із відповідями.
     pub(super) fn take_updates(&mut self) -> Vec<UpdatesLike> {
+        self.seen = 0;
         std::mem::take(&mut self.updates)
+    }
+
+    /// Оновлення, яких тут іще не бачили. Самі вони лишаються для [`Self::take_updates`].
+    pub(super) fn unseen(&mut self) -> &[UpdatesLike] {
+        let from = std::mem::replace(&mut self.seen, self.updates.len());
+        self.updates.get(from..).unwrap_or_default()
     }
 
     /// Забуває все, що могло б видати вміст: з'єднання переживає блокування.
     pub(super) fn forget(&mut self) {
         self.updates = Vec::new();
+        self.seen = 0;
         self.sender.forget_requests();
     }
 
-    /// Тримає з'єднання живим і повертає оновлення, щойно вони прийдуть. Обірвати можна будь-де.
-    pub(super) async fn listen(&mut self) -> Result<Vec<UpdatesLike>, CallError> {
-        loop {
-            if !self.updates.is_empty() {
-                return Ok(self.take_updates());
-            }
-            self.updates = self.sender.step().await?;
+    /// Кладе запит у чергу, не чекаючи на відповідь.
+    pub(super) fn post(&mut self, body: Vec<u8>) -> Result<Answer, CallError> {
+        Ok(self.sender.enqueue(body)?)
+    }
+
+    /// Тримає з'єднання живим, доки щось станеться; оновлення — у [`Self::unseen`] і
+    /// [`Self::take_updates`]. Обірвати можна будь-де.
+    pub(super) async fn step(&mut self) -> Result<(), CallError> {
+        if self.updates.len() == self.seen {
+            let updates = self.sender.step().await?;
+            self.updates.extend(updates);
         }
+        Ok(())
     }
 }
 
@@ -399,6 +418,7 @@ impl From<Sender<Intermediate, Encrypted>> for Link {
         Self {
             sender,
             updates: Vec::new(),
+            seen: 0,
         }
     }
 }

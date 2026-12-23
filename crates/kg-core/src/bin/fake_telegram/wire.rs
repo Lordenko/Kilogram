@@ -83,6 +83,10 @@ impl Connection {
                         self.send(&body, 3)?;
                     }
                     Push::Updates(_) => {}
+                    Push::Reply(id, answer) if self.is_trusted() && !self.quiet => {
+                        self.reply(id, &answer)?;
+                    }
+                    Push::Reply(..) => {}
                 }
             }
         }
@@ -206,21 +210,30 @@ impl Connection {
         } else if self.quiet && asked.is_none() && !World::is_about_files(body) {
             say("asked aloud");
         }
+        // Дзвінки веде той, хто керує сервером: відповідь прийде рядком `reply`.
+        if self.is_trusted() && World::is_about_calls(asked.unwrap_or(body)) {
+            let refused = lock(&self.world).refused("phone");
+            let Some(Err(Refusal { code, name })) = refused else {
+                let hex: String = body.iter().map(|b| format!("{b:02x}")).collect();
+                say(&format!("phone {id} {hex}"));
+                return Ok(());
+            };
+            return self.reply(id, &rpc_error(code, &name));
+        }
         // Сам собі новин не слати: їх несе відповідь.
         let answer = lock(&self.world).answer(key, asked.unwrap_or(body));
         let answer = match answer {
             Some(Ok(answer)) => answer,
             // Не відповідь, а обрив саме на цьому запиті.
             Some(Err(Refusal { code: 0, .. })) => return Err(ErrorKind::ConnectionReset.into()),
-            Some(Err(Refusal { code, name })) => {
-                let mut body = RPC_ERROR.to_le_bytes().to_vec();
-                body.extend(code.to_le_bytes());
-                body.extend(name.to_bytes());
-                body
-            }
+            Some(Err(Refusal { code, name })) => rpc_error(code, &name),
             // Мовчить: так перевіряють обрив посеред запиту.
             None => return Ok(()),
         };
+        self.reply(id, &answer)
+    }
+
+    fn reply(&mut self, id: i64, answer: &[u8]) -> io::Result<()> {
         let mut result = RPC_RESULT.to_le_bytes().to_vec();
         result.extend(id.to_le_bytes());
         result.extend(answer);
@@ -256,6 +269,13 @@ impl Connection {
         let packet = seal(key, plain).ok_or(ErrorKind::InvalidData)?;
         self.write(&packet)
     }
+}
+
+fn rpc_error(code: i32, name: &str) -> Vec<u8> {
+    let mut body = RPC_ERROR.to_le_bytes().to_vec();
+    body.extend(code.to_le_bytes());
+    body.extend(name.to_owned().to_bytes());
+    body
 }
 
 fn length(body: &[u8]) -> u32 {

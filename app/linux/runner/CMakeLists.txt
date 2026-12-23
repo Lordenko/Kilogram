@@ -7,10 +7,10 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME}
+  "bridge_texture.cc"
   "clipboard.cc"
   "main.cc"
   "my_application.cc"
-  "once_texture.cc"
   "process_guard.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )
@@ -30,7 +30,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE
 # Add dependency libraries. Add any application-specific dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
-# once_texture.cc знаходить функції мосту в уже завантаженій бібліотеці.
+# bridge_texture.cc знаходить функції мосту в уже завантаженій бібліотеці.
 target_link_libraries(${BINARY_NAME} PRIVATE ${CMAKE_DL_LIBS})
 
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
