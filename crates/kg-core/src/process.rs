@@ -281,12 +281,15 @@ pub(crate) mod dev {
     /// Дозвіл на справжню камеру. Без нього збірка розробника її не відкриває: перевірка, що
     /// схибила на одну кнопку, знімала б людину за комп'ютером (`AUDIT.md` W30).
     pub(crate) const CAMERA: &str = "KG_DEV_CAMERA";
+    /// Намальована камера замість справжньої, яку тоді не відкривають зовсім, хоч би й був дозвіл.
+    pub(crate) const DRAWN_CAMERA: &str = "KG_DEV_DRAWN_CAMERA";
 
-    pub(crate) const VARIABLES: [&str; 12] = [
+    pub(crate) const VARIABLES: [&str; 13] = [
         DUMPABLE,
         UI,
         CALL,
         CAMERA,
+        DRAWN_CAMERA,
         STUB,
         FAST,
         BUS,

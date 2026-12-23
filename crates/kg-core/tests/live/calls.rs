@@ -206,6 +206,47 @@ impl Table {
         self.peer.filming = true;
     }
 
+    /// Вмикає камеру відкритого профілю й лишає стільки «хвилин» до автоблокування.
+    fn go_live(&mut self, session: &mut Stub, minutes: u8) {
+        session.say("set 60");
+        self.until(session, "settings false false false 60");
+        session.say("camera on");
+        self.until(session, "frame ours");
+        session.say(&format!("set {minutes}"));
+        self.until(session, &format!("settings false false false {minutes}"));
+    }
+
+    /// Вікно раз у раз каже «знімаю». За скільки ядро його вбило; `None` — за `limit` ні.
+    fn filming(&mut self, session: &mut Stub, limit: Duration) -> Option<Duration> {
+        let mut to = session.to.try_clone().unwrap();
+        self.watch(session, limit, || {
+            // Вбити могли саме зараз.
+            let _ = writeln!(to, "filming");
+        })
+    }
+
+    fn watch(
+        &mut self,
+        session: &Stub,
+        limit: Duration,
+        mut say: impl FnMut(),
+    ) -> Option<Duration> {
+        let begin = Instant::now();
+        let mut said = 0;
+        while begin.elapsed() < limit {
+            if !alive(session.pid) {
+                return Some(begin.elapsed());
+            }
+            if begin.elapsed().as_millis() / 300 >= said {
+                said += 1;
+                say();
+            }
+            self.turn();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        None
+    }
+
     /// Рядок заглушки, що починається зі `start`; решту минає.
     fn until(&mut self, stub: &mut Stub, start: &str) -> String {
         self.until_like(stub, start, |_| true)
@@ -277,6 +318,8 @@ fn enter(core: &Core, table: &mut Table) -> Stub {
     let mut screen = core.ui();
     screen.expect("locked");
     let mut session = unlock(core, screen, 0);
+    // Де хвилини — секунди, вхід мусить устигнути до автоблокування.
+    session.say("set 60");
     session.wait_for(&["login phone"], LIMIT);
     session.say("phone +380 00 000 00 00");
     session.wait_for(&["login code"], LIMIT);
@@ -576,6 +619,75 @@ pub fn talk(base: &Path, engine: &Path) {
     core.ui().expect("locked");
     gone(running[0]);
     let _ = table.peer.engine.take().map(CallTrial::hang_up);
+}
+
+/// Камера знімає — профіль не блокується, хоч людина нічого не чіпає. Лише своя, лише поки вікно
+/// живе й лише коли видно блокування екрана. Камера тут намальована, а хвилини — секунди.
+#[allow(dead_code)]
+pub fn film(base: &Path, engine: &Path) {
+    // Дві секунди без проміжку між словами: останнє «знімаю» могло бути раніше за початок заміру.
+    const IDLE: Duration = Duration::from_millis(1500);
+    const LONG: Duration = Duration::from_secs(8);
+    vault_with_duress(base);
+    let bus = Bus::start("film");
+    let server = Server::start();
+    let core = server.core_with(base, |command| {
+        command
+            .env("KG_DEV_CALL", engine)
+            .env("KG_DEV_BUS", &bus.socket)
+            .env("KG_DEV_DRAWN_CAMERA", "1")
+            .env("KG_DEV_HASTE", "1");
+    });
+    let mut table = Table::new(server, Some(engine.to_owned()));
+    let mut session = enter(&core, &mut table);
+    let again = |session: Stub| {
+        let mut screen = core.ui();
+        screen.expect("locked");
+        session.assert_dead();
+        unlock(&core, screen, 0)
+    };
+    table.ring();
+    table.until(&mut session, "call 5 Incoming");
+    session.say("answer");
+    table.until(&mut session, "call 5 Talking");
+
+    table.go_live(&mut session, 2);
+    let took = table.filming(&mut session, LONG);
+    assert!(took.is_some_and(|t| t > IDLE), "no one watches: {took:?}");
+
+    let logind = FakeLogind::start(&bus.socket);
+    let mut session = again(session);
+    session.say("set 60");
+    table.until(&mut session, "status false false");
+    table.go_live(&mut session, 2);
+    let took = table.filming(&mut session, Duration::from_secs(6));
+    assert_eq!(took, None, "locked in front of the camera");
+    assert_eq!(table.peer.stage(), Some(Stage::Talking));
+
+    // Камера знімає далі, а вікно зависло.
+    let took = table.watch(&session, LONG, || {});
+    assert!(took.is_some_and(|t| t > IDLE), "a hung window: {took:?}");
+
+    // Знімає лише співрозмовник, а вікно бреше.
+    let mut session = again(session);
+    table.go_live(&mut session, 2);
+    table.film();
+    table.until(&mut session, "frame theirs");
+    session.say("camera off");
+    let took = table.filming(&mut session, LONG);
+    assert!(took.is_some_and(|t| t > IDLE), "their camera: {took:?}");
+    table.peer.filming = false;
+
+    let mut session = again(session);
+    table.go_live(&mut session, 60);
+    logind.emit(lock_signal());
+    let took = table.filming(&mut session, LONG);
+    assert!(took.is_some(), "a locked system session");
+
+    let mut screen = core.ui();
+    assert_eq!(table.until(&mut screen, "covered"), "covered Going");
+    screen.say("hang-up");
+    table.peer_until(Stage::Ended(End::HungUp));
 }
 
 /// Стіл для справжнього вікна (`scripts/live-app.py --calls`): решту команд і відповідей переказує

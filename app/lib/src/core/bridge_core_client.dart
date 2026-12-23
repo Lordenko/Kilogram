@@ -209,6 +209,9 @@ class BridgeCoreClient implements CoreClient {
   void userActive() => rust.active();
 
   @override
+  void filming() => rust.filming();
+
+  @override
   void windowBlurred() => rust.blurred();
 
   @override

@@ -7,24 +7,28 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use kg_platform_linux::{Camera, RingKind, RingWriter, enter_child_with};
 
 use super::{CAMERA_FD, MIRROR_FD};
 #[cfg(feature = "dev")]
-use crate::process::dev::CAMERA;
+use crate::process::dev::{CAMERA, DRAWN_CAMERA};
 
 /// Аргумент, за яким бінарник стає цим процесом.
 pub(crate) const ARGUMENT: &str = "--call-camera";
 /// Кадри пішли.
 pub(crate) const WORKS: u8 = 1;
+/// Камера, що стільки дає лише зіпсовані кадри, — те саме, що й камера, яка мовчить.
+const SPOILT: Duration = Duration::from_secs(5);
 
-/// Середовище цього процесу: у збірці розробника — дозвіл на камеру, якщо його дала людина.
+/// Середовище цього процесу: у збірці розробника — дозвіл на камеру, якщо його дала людина, або
+/// намальована камера.
 #[cfg(feature = "dev")]
 pub(crate) fn permission() -> Vec<(OsString, OsString)> {
-    std::env::var_os(CAMERA)
-        .map(|value| (CAMERA.into(), value))
+    [CAMERA, DRAWN_CAMERA]
         .into_iter()
+        .filter_map(|name| Some((name.into(), std::env::var_os(name)?)))
         .collect()
 }
 
@@ -39,23 +43,34 @@ pub(crate) fn serve() -> ExitCode {
         return ExitCode::from(2);
     };
     let _ = rustix::thread::set_name(c"kilogram-camera");
+    let mut core = UnixStream::from(core);
+    let rings = [call, mirror].map(|fd| RingWriter::attach(fd, RingKind::Video));
+    let [Ok(call), Ok(mirror)] = rings else {
+        return ExitCode::FAILURE;
+    };
+    let mut rings = [call, mirror];
+    #[cfg(feature = "dev")]
+    if std::env::var_os(DRAWN_CAMERA).is_some() {
+        return draw(&mut core, &mut rings);
+    }
     // Для ядра це те саме, що й комп'ютер без камери.
     #[cfg(feature = "dev")]
     if std::env::var_os(CAMERA).is_none() {
         return ExitCode::FAILURE;
     }
-    let mut core = UnixStream::from(core);
-    let rings = [call, mirror].map(|fd| RingWriter::attach(fd, RingKind::Video));
-    let ([Ok(call), Ok(mirror)], Ok(mut camera)) = (rings, Camera::open()) else {
+    let Ok(mut camera) = Camera::open() else {
         return ExitCode::FAILURE;
     };
-    let mut rings = [call, mirror];
-    let (mut cell, mut said) = (Vec::new(), false);
+    let (mut cell, mut said, mut seen) = (Vec::new(), false, Instant::now());
     // Помилка — камеру від'єднали: ядро побачить кінець каналу.
     while let Ok(whole) = camera.frame(&mut cell) {
         if !whole {
+            if seen.elapsed() > SPOILT {
+                break;
+            }
             continue;
         }
+        seen = Instant::now();
         if !said {
             said = true;
             if core.write_all(&[WORKS]).is_err() {
@@ -68,4 +83,27 @@ pub(crate) fn serve() -> ExitCode {
         }
     }
     ExitCode::FAILURE
+}
+
+/// Рівний сірий кадр 25 разів на секунду, доки ядро не вб'є.
+#[cfg(feature = "dev")]
+fn draw(core: &mut UnixStream, rings: &mut [RingWriter; 2]) -> ExitCode {
+    // I420: на кожні чотири точки — шість байтів.
+    const BODY: usize = 320 * 240 * 3 / 2;
+    let picture = kg_platform_linux::Picture {
+        width: 320,
+        height: 240,
+        turn: 0,
+    };
+    let mut cell = picture.head().to_vec();
+    cell.extend(std::iter::repeat_n(128, BODY));
+    if core.write_all(&[WORKS]).is_err() {
+        return ExitCode::FAILURE;
+    }
+    loop {
+        for ring in rings.iter_mut() {
+            ring.push(&cell);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
 }
