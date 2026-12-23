@@ -403,21 +403,17 @@ fn once(raw: &enums::Message, out: bool) -> u32 {
         enums::Message::Message(m) => m.media.as_ref(),
         _ => None,
     };
-    let (photo, there) = match media {
-        Some(enums::MessageMedia::Photo(p)) => {
-            (true, matches!(p.photo, Some(enums::Photo::Photo(_))))
-        }
-        Some(enums::MessageMedia::Document(d)) => {
-            let there = matches!(d.document, Some(enums::Document::Document(_)));
-            (false, there)
-        }
-        _ => return 0,
-    };
-    match (out, there) {
-        (true, true) | (false, false) => 0,
-        (true, false) => message_flags::SEEN,
-        (false, true) if photo => message_flags::OPENABLE,
-        (false, true) => message_flags::FOREIGN,
+    match media {
+        Some(enums::MessageMedia::Photo(p)) => match p.photo {
+            Some(enums::Photo::Photo(_)) if !out => message_flags::OPENABLE,
+            Some(enums::Photo::Photo(_)) => message_flags::WHOLE,
+            _ => message_flags::SPENT,
+        },
+        Some(enums::MessageMedia::Document(d)) => match d.document {
+            Some(enums::Document::Document(_)) => message_flags::WHOLE,
+            _ => message_flags::SPENT,
+        },
+        _ => 0,
     }
 }
 

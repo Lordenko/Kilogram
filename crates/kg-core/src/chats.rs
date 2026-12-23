@@ -1314,22 +1314,26 @@ impl View {
             can_delete: !(sent && self.shared || secret && can_revoke),
             protected,
             media: shown.file.as_ref().and_then(|file| media(file, protected)),
-            once: once(content, shown.out, shown.flags),
+            once: once(content, secret, shown.out, shown.flags),
         }
     }
 }
 
-/// Чи відкривали одноразове. Мовчання сервера про своє — «ще ні», а не здогад (`AUDIT.md` U28).
-const fn once(content: Content, out: bool, flags: u32) -> Once {
+/// Чи відкривали одноразове. Своє «відкрито» — лише за словом сервера (`AUDIT.md` U28).
+const fn once(content: Content, secret: bool, out: bool, flags: u32) -> Once {
     if !matches!(content, Content::OneTime) {
-        return Once::No;
-    }
-    match out {
-        true if flags & message_flags::SEEN != 0 => Once::Seen,
-        true => Once::Waiting,
-        false if flags & message_flags::OPENABLE != 0 => Once::Fresh,
-        false if flags & message_flags::FOREIGN != 0 => Once::Foreign,
-        false => Once::Viewed,
+        Once::No
+    } else if flags & message_flags::SPENT != 0 {
+        if out { Once::Seen } else { Once::Viewed }
+    } else if flags & message_flags::OPENABLE != 0 {
+        Once::Fresh
+    } else if out && flags & message_flags::WHOLE != 0 {
+        Once::Waiting
+    } else if !out && (secret || flags & message_flags::WHOLE != 0) {
+        // Файлів секретного чату ця версія не бере (D70), а прапорця там немає навмисно.
+        Once::Foreign
+    } else {
+        Once::No
     }
 }
 

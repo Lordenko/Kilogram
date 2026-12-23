@@ -15,8 +15,16 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite: не записано нічого.
     pub fn apply(&mut self, layer: i32, changes: &[Change]) -> Result<Touched, StoreError> {
+        // «Відкрито» — останніми: у різниці сервер кладе їх перед повідомленнями, про які йдеться,
+        // і без рядка в базі новина пропала б (`AUDIT.md` U28).
+        let late = |change: &&Change| matches!(change, Change::Opened { .. });
         self.write(layer, |w| {
-            changes.iter().try_for_each(|change| w.one(change))
+            let mut first = changes.iter().filter(|change| !late(change));
+            first.try_for_each(|change| w.one(change))?;
+            changes
+                .iter()
+                .filter(late)
+                .try_for_each(|change| w.one(change))
         })
     }
 
@@ -657,9 +665,10 @@ impl Writer<'_> {
     /// відповідь раніше, називає новим: чуже вдруге не відкриється (`AUDIT.md` S74), а своє не
     /// стане «ще не відкритим» (U28).
     fn once(&self, m: &Message) -> Result<(u32, String), StoreError> {
-        let same = || (m.flags, m.detail.clone());
+        const NEW: u32 = message_flags::OPENABLE | message_flags::WHOLE;
+        let spent = m.flags & !NEW | message_flags::SPENT;
         if m.flags & message_flags::ONE_TIME == 0 {
-            return Ok(same());
+            return Ok((m.flags, m.detail.clone()));
         }
         let sql = "SELECT flags, detail FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3
                        AND flags & ?4 != 0";
@@ -671,26 +680,24 @@ impl Writer<'_> {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if m.out {
-            return Ok(match known {
-                Some((flags, detail)) if flags & message_flags::SEEN != 0 => {
-                    (m.flags | message_flags::SEEN, detail)
-                }
-                _ => same(),
-            });
+        let openable = m.flags & message_flags::OPENABLE != 0;
+        if let Some((flags, detail)) = known {
+            // Рядки, записані до появи `SPENT`: фото, якого вже не можна було відкрити.
+            let closed = openable && flags & message_flags::OPENABLE == 0;
+            if closed || flags & message_flags::SPENT != 0 {
+                return Ok((spent, detail));
+            }
         }
-        let closed = message_flags::OPENABLE | message_flags::FOREIGN;
         let sql = "SELECT EXISTS (SELECT 1 FROM tg_opened WHERE space = ?1 AND id = ?2)";
-        let seen = known.is_some_and(|(flags, _)| flags & closed == 0)
-            || self
+        if openable
+            && self
                 .tx
                 .prepare(sql)?
-                .query_row(params![self.space, m.id], |r| r.get(0))?;
-        Ok(if seen {
-            (m.flags & !closed, m.detail.clone())
-        } else {
-            same()
-        })
+                .query_row(params![self.space, m.id], |r| r.get(0))?
+        {
+            return Ok((spent, m.detail.clone()));
+        }
+        Ok((m.flags, m.detail.clone()))
     }
 
     fn insert(&mut self, m: &Message, joined: bool) -> Result<(), StoreError> {
@@ -810,19 +817,19 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Перше слово сервера — остаточне: повторене часу не міняє.
+    /// Перший названий час — остаточний: повторене його не міняє. А сказане без часу (порожнє фото)
+    /// час іще доповнить.
     fn opened(&mut self, ids: &[i32], date: Option<i32>) -> Result<(), StoreError> {
         let date = date.map_or_else(String::new, |date| date.to_string());
-        let closed = message_flags::OPENABLE | message_flags::FOREIGN;
         for id in ids {
             let chat = self
                 .tx
                 .prepare(&format!(
                     "UPDATE tg_message INDEXED BY tg_message_common SET
-                         flags = CASE WHEN out THEN flags | ?4 ELSE flags & ~?5 END,
+                         flags = flags & ~?4 | ?5,
                          detail = CASE WHEN out THEN ?6 ELSE detail END
                      WHERE space = ?1 AND id = ?2 AND chat > {CHANNELS_BELOW} AND flags & ?3 != 0
-                         AND CASE WHEN out THEN flags & ?4 = 0 ELSE flags & ?5 != 0 END
+                         AND (flags & ?5 = 0 OR out AND detail = '' AND ?6 != '')
                      RETURNING chat"
                 ))?
                 .query_row(
@@ -830,8 +837,8 @@ impl Writer<'_> {
                         self.space,
                         id,
                         message_flags::ONE_TIME,
-                        message_flags::SEEN,
-                        closed,
+                        message_flags::OPENABLE | message_flags::WHOLE,
+                        message_flags::SPENT,
                         date
                     ],
                     |r| r.get(0),
@@ -1028,7 +1035,11 @@ impl Writer<'_> {
                 quote: String::new(),
                 edited: false,
                 expires: None,
-                flags: if once { message_flags::ONE_TIME } else { 0 },
+                flags: if once {
+                    message_flags::ONE_TIME | message_flags::WHOLE
+                } else {
+                    0
+                },
                 // Доки сервер не дав йому номера — від'ємний свій: таких у сервера не буває.
                 file: media.map(|media| File {
                     id: media.saturating_neg(),

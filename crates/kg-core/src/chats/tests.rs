@@ -1154,7 +1154,7 @@ fn a_one_time_photo_opens_once() {
     };
     for (id, flag, before) in [
         (12, message_flags::OPENABLE, Once::Fresh),
-        (13, message_flags::FOREIGN, Once::Foreign),
+        (13, message_flags::WHOLE, Once::Foreign),
     ] {
         let mut secret = row(PERSON, id);
         secret.content = Content::OneTime.code();
@@ -1173,10 +1173,12 @@ fn our_one_time_photo_tells_when_it_was_opened() {
     base.filled(PERSON, 1..11, 10);
     base.ask(open(PERSON, 0));
     let queued = base.ask(post(PERSON, Content::OneTime, ""));
-    assert_eq!(messages(&queued)[0].once, Once::Waiting);
+    // Ще не дійшло: казати нічого.
+    assert_eq!(messages(&queued)[0].once, Once::No);
     let mut ours = row(PERSON, 11);
     (ours.out, ours.content) = (true, Content::OneTime.code());
-    (ours.flags, ours.detail) = (message_flags::ONE_TIME, String::new());
+    ours.flags = message_flags::ONE_TIME | message_flags::WHOLE;
+    ours.detail = String::new();
     let answer = base.apply(vec![Change::New(ours)]);
     assert_eq!(messages(&answer)[0].once, Once::Waiting);
     let answer = base.apply(vec![Change::Opened {
@@ -1185,6 +1187,18 @@ fn our_one_time_photo_tells_when_it_was_opened() {
     }]);
     let seen = &messages(&answer)[0];
     assert_eq!((seen.once, seen.detail.as_str()), (Once::Seen, "77"));
+}
+
+/// Невідоме — мовчки: рядок, записаний до появи позначок, не каже ні «відкрито», ні «ще ні».
+#[test]
+fn an_unknown_one_time_state_is_not_guessed() {
+    let state = |secret, out, flags| once(Content::OneTime, secret, out, flags);
+    for out in [false, true] {
+        assert_eq!(state(false, out, message_flags::ONE_TIME), Once::No);
+        assert_eq!(once(Content::Photo, false, out, u32::MAX), Once::No);
+    }
+    // У секретному чаті прапорців немає: вид вмісту знає лише запечатане.
+    assert_eq!(state(true, false, 0), Once::Foreign);
 }
 
 #[test]

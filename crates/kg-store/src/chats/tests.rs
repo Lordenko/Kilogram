@@ -624,7 +624,7 @@ fn a_seen_one_time_photo_stays_closed() {
 #[test]
 fn media_opened_elsewhere_stays_opened() {
     let mut once = message(PERSON, 101);
-    once.flags = message_flags::ONE_TIME | message_flags::FOREIGN;
+    once.flags = message_flags::ONE_TIME | message_flags::WHOLE;
     let flags = |chats: &Chats<'_>| chats.message(PERSON, 101).unwrap().unwrap().flags;
     let told = |ids: Vec<i32>| Change::Opened { ids, date: Some(9) };
     with("elsewhere", |chats| {
@@ -634,11 +634,16 @@ fn media_opened_elsewhere_stays_opened() {
         // Номери звичайних повідомлень там теж бувають: голосове «прослухано» так само.
         let touched = apply(chats, &[told(vec![100, 101])]);
         assert!(!touched.messages.contains_key(&(PERSON, 100)));
-        assert_eq!(flags(chats), message_flags::ONE_TIME);
+        let spent = message_flags::ONE_TIME | message_flags::SPENT;
+        assert_eq!(flags(chats), spent);
         apply(chats, &[Change::Edited(once.clone())]);
         let shown = chats.message(PERSON, 101).unwrap().unwrap();
-        assert_eq!(shown.flags, message_flags::ONE_TIME);
-        assert_eq!(shown.detail, once.detail);
+        assert_eq!((shown.flags, shown.detail), (spent, once.detail.clone()));
+        // Записане до появи позначок: сервер каже ще раз — і стан стає відомим.
+        let sql = "UPDATE tg_message SET flags = ?1 WHERE id = 101";
+        chats.conn.execute(sql, [message_flags::ONE_TIME]).unwrap();
+        apply(chats, &[Change::Edited(once.clone())]);
+        assert_eq!(flags(chats), once.flags);
     });
 }
 
@@ -646,16 +651,18 @@ fn media_opened_elsewhere_stays_opened() {
 #[test]
 fn our_one_time_photo_is_seen_once_told() {
     let mut once = message(PERSON, 101);
-    (once.out, once.flags, once.detail) = (true, message_flags::ONE_TIME, String::new());
+    once.flags = message_flags::ONE_TIME | message_flags::WHOLE;
+    (once.out, once.detail) = (true, String::new());
     let shown = |chats: &Chats<'_>, id| {
         let shown = chats.message(PERSON, id).unwrap().unwrap();
-        let seen = shown.flags & message_flags::SEEN != 0;
+        let seen = shown.flags & message_flags::SPENT != 0;
         (seen, shown.detail)
     };
-    let told = |date| Change::Opened {
-        ids: vec![101],
+    let told_of = |id, date| Change::Opened {
+        ids: vec![id],
         date,
     };
+    let told = |date| told_of(101, date);
     with("ours", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
         apply(chats, &[Change::New(once.clone())]);
@@ -666,7 +673,7 @@ fn our_one_time_photo_is_seen_once_told() {
         assert_eq!(shown(chats, 101), seen);
         // Повторене, запізніле й порожнє від сервера нічого не міняють.
         let mut spent = once.clone();
-        spent.flags |= message_flags::SEEN;
+        spent.flags |= message_flags::SPENT;
         for change in [
             told(Some(1_766_500_000)),
             told(None),
@@ -680,6 +687,13 @@ fn our_one_time_photo_is_seen_once_told() {
         spent.id = 102;
         apply(chats, &[Change::New(spent)]);
         assert_eq!(shown(chats, 102), (true, String::new()));
+        // Час, названий згодом, доповнює.
+        apply(chats, &[told_of(102, Some(7))]);
+        assert_eq!(shown(chats, 102), (true, "7".to_owned()));
+        // У різниці новина стоїть перед самим повідомленням.
+        once.id = 103;
+        apply(chats, &[told_of(103, Some(8)), Change::New(once)]);
+        assert_eq!(shown(chats, 103), (true, "8".to_owned()));
     });
 }
 

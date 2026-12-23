@@ -772,7 +772,7 @@ impl Secrets<'_, '_> {
             m.date,
             m.random,
             m.out,
-            m.flags,
+            m.flags & !message_flags::KIND,
             (m.timer > 0).then_some(m.timer),
             cell,
             sealed,

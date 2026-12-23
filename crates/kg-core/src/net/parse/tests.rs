@@ -266,14 +266,16 @@ fn one_time_media_tells_whether_it_was_opened() {
     };
     let whole = || Some(photo(sizes()).into());
     let empty = || Some(types::PhotoEmpty { id: 1 }.into());
-    assert_eq!(picture(whole(), true), 0);
-    assert_eq!(picture(None, true), message_flags::SEEN);
-    assert_eq!(picture(empty(), true), message_flags::SEEN);
+    assert_eq!(picture(whole(), true), message_flags::WHOLE);
+    assert_eq!(picture(None, true), message_flags::SPENT);
+    assert_eq!(picture(empty(), true), message_flags::SPENT);
     assert_eq!(picture(whole(), false), message_flags::OPENABLE);
-    assert_eq!((picture(None, false), picture(empty(), false)), (0, 0));
-    assert_eq!(video(true, false), message_flags::FOREIGN);
-    assert_eq!((video(false, false), video(true, true)), (0, 0));
-    assert_eq!(video(false, true), message_flags::SEEN);
+    assert_eq!(picture(None, false), message_flags::SPENT);
+    assert_eq!(picture(empty(), false), message_flags::SPENT);
+    for out in [false, true] {
+        assert_eq!(video(true, out), message_flags::WHOLE);
+        assert_eq!(video(false, out), message_flags::SPENT);
+    }
 }
 
 const fn whole_document(attributes: Vec<enums::DocumentAttribute>) -> types::Document {

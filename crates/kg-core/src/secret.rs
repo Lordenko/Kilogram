@@ -1127,12 +1127,7 @@ impl Turn<'_, '_, '_> {
             text,
             detail,
             reply: message.reply_to,
-            // Файлів секретного чату ця версія не бере, а відкрити його більше нема де.
-            flags: if content == Content::OneTime {
-                message_flags::ONE_TIME | message_flags::FOREIGN
-            } else {
-                0
-            },
+            flags: 0,
         })?;
         Ok(())
     }

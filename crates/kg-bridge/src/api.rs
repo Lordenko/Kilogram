@@ -264,7 +264,7 @@ pub enum ChatKind {
 /// Те саме, що `kg_ipc::Once`: чи відкривали одноразове.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnceStage {
-    /// Повідомлення не одноразове.
+    /// Не одноразове або невідомо: казати нічого.
     No,
     /// Чуже фото, яке можна відкрити тут.
     Fresh,
