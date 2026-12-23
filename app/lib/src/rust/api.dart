@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `call`, `file`, `send`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `send`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -228,6 +228,62 @@ void setCamera({required bool on_}) =>
 /// Чи можна з'єднуватись із контактами напряму. Відповідь — `call_direct`.
 void setCallDirect({required bool on_}) =>
     RustLib.instance.api.crateApiSetCallDirect(on_: on_);
+
+/// Змінити пароль профілю. Відповідь на це й далі до [`create_hidden`] — `guard_done` чи
+/// `guard_refused`; `false` — як у [`create`].
+bool changePassword({required String current, required String fresh}) =>
+    RustLib.instance.api.crateApiChangePassword(current: current, fresh: fresh);
+
+/// Додати пароль-примус. `log_out` — ще й вийти з акаунта на сервері, `end_others` — завершити там
+/// решту сесій.
+bool addDuress({
+  required bool logOut,
+  required bool endOthers,
+  required String current,
+  required String fresh,
+}) => RustLib.instance.api.crateApiAddDuress(
+  logOut: logOut,
+  endOthers: endOthers,
+  current: current,
+  fresh: fresh,
+);
+
+/// Прибрати всі паролі-примуси.
+bool removeDuress({required String current}) =>
+    RustLib.instance.api.crateApiRemoveDuress(current: current);
+
+/// Створити прихований профіль.
+bool createHidden({required String current, required String fresh}) =>
+    RustLib.instance.api.crateApiCreateHidden(current: current, fresh: fresh);
+
+/// Відкрити резервний акаунт чи почати вхід у нього; `again` — в інший, хоч один уже є.
+/// Відповідь — `reserve` чи `guard_refused`.
+bool openReserve({required bool again, required String current}) =>
+    RustLib.instance.api.crateApiOpenReserve(again: again, current: current);
+
+/// Кинути вхід у резервний акаунт.
+void leaveReserve() => RustLib.instance.api.crateApiLeaveReserve();
+
+/// Після скількох невдалих спроб стирати все; 0 — ніколи. Відповідь — `erases_after`.
+void eraseAfter({required int times}) =>
+    RustLib.instance.api.crateApiEraseAfter(times: times);
+
+/// Показати пристрої. Відповідь на це й далі — `devices` чи `device_refused`.
+void showDevices() => RustLib.instance.api.crateApiShowDevices();
+
+/// Завершити сесію пристрою.
+void endDevice({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateApiEndDevice(id: id);
+
+/// Завершити всі сесії, крім цієї.
+void endOtherDevices() => RustLib.instance.api.crateApiEndOtherDevices();
+
+/// Новий вхід — це я.
+void confirmDevice({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateApiConfirmDevice(id: id);
+
+/// Про хмарний пароль нагадати пізніше. Відповідь — `two_factor`.
+void remindLater() => RustLib.instance.api.crateApiRemindLater();
 
 /// Заблокувати зараз.
 void lock() => RustLib.instance.api.crateApiLock();
@@ -834,6 +890,118 @@ enum DeliveryState {
   failed,
 }
 
+/// Те саме, що `kg_ipc::Device`.
+class DeviceInfo {
+  /// Номер сесії.
+  final PlatformInt64 id;
+
+  /// Це він і є.
+  final bool current;
+
+  /// Нещодавній вхід, якого ніхто не підтвердив.
+  final bool unconfirmed;
+
+  /// Пароля ще не ввели.
+  final bool half;
+
+  /// Назва пристрою.
+  final String name;
+
+  /// Застосунок і його версія.
+  final String app;
+
+  /// Система.
+  final String system;
+
+  /// Місто й країна за IP-адресою.
+  final String place;
+
+  /// IP-адреса.
+  final String address;
+
+  /// Коли востаннє був у мережі, Unix-час.
+  final PlatformInt64 seen;
+
+  const DeviceInfo({
+    required this.id,
+    required this.current,
+    required this.unconfirmed,
+    required this.half,
+    required this.name,
+    required this.app,
+    required this.system,
+    required this.place,
+    required this.address,
+    required this.seen,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      current.hashCode ^
+      unconfirmed.hashCode ^
+      half.hashCode ^
+      name.hashCode ^
+      app.hashCode ^
+      system.hashCode ^
+      place.hashCode ^
+      address.hashCode ^
+      seen.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceInfo &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          current == other.current &&
+          unconfirmed == other.unconfirmed &&
+          half == other.half &&
+          name == other.name &&
+          app == other.app &&
+          system == other.system &&
+          place == other.place &&
+          address == other.address &&
+          seen == other.seen;
+}
+
+/// Дія з пристроями не вдалась.
+class DeviceRefusedInfo {
+  /// Чому.
+  final DeviceRefusedWhy why;
+
+  /// Скільки секунд чекати; 0 — не треба.
+  final int wait;
+
+  const DeviceRefusedInfo({required this.why, required this.wait});
+
+  @override
+  int get hashCode => why.hashCode ^ wait.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceRefusedInfo &&
+          runtimeType == other.runtimeType &&
+          why == other.why &&
+          wait == other.wait;
+}
+
+/// Те саме, що `kg_ipc::DeviceRefusal`.
+enum DeviceRefusedWhy {
+  /// Немає зв'язку.
+  offline,
+
+  /// Сервер просить зачекати.
+  tooMany,
+
+  /// Цей вхід надто свіжий.
+  tooFresh,
+
+  /// Інше.
+  failed,
+}
+
 /// Те саме, що `kg_ipc::FileTrouble`.
 enum FileTroubleWhy {
   /// Людина передумала.
@@ -956,6 +1124,27 @@ class FromCore {
   /// Чи можна з'єднуватись із контактами напряму.
   final bool? callDirect;
 
+  /// Дію з паролем зроблено.
+  final GuardDoneInfo? guardDone;
+
+  /// Дії з паролем не зроблено.
+  final GuardRefusedInfo? guardRefused;
+
+  /// Де зараз резервний акаунт.
+  final ReserveInfo? reserve;
+
+  /// Після скількох невдалих спроб усе стирається; 0 — ніколи.
+  final int? erasesAfter;
+
+  /// Пристрої акаунта.
+  final List<DeviceInfo>? devices;
+
+  /// Дія з пристроями не вдалась.
+  final DeviceRefusedInfo? deviceRefused;
+
+  /// Чи є хмарний пароль.
+  final TwoFactorInfo? twoFactor;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -988,6 +1177,13 @@ class FromCore {
     this.callFrame,
     this.coveredCall,
     this.callDirect,
+    this.guardDone,
+    this.guardRefused,
+    this.reserve,
+    this.erasesAfter,
+    this.devices,
+    this.deviceRefused,
+    this.twoFactor,
     this.note,
   });
 
@@ -1021,6 +1217,13 @@ class FromCore {
       callFrame.hashCode ^
       coveredCall.hashCode ^
       callDirect.hashCode ^
+      guardDone.hashCode ^
+      guardRefused.hashCode ^
+      reserve.hashCode ^
+      erasesAfter.hashCode ^
+      devices.hashCode ^
+      deviceRefused.hashCode ^
+      twoFactor.hashCode ^
       note.hashCode;
 
   @override
@@ -1056,6 +1259,13 @@ class FromCore {
           callFrame == other.callFrame &&
           coveredCall == other.coveredCall &&
           callDirect == other.callDirect &&
+          guardDone == other.guardDone &&
+          guardRefused == other.guardRefused &&
+          reserve == other.reserve &&
+          erasesAfter == other.erasesAfter &&
+          devices == other.devices &&
+          deviceRefused == other.deviceRefused &&
+          twoFactor == other.twoFactor &&
           note == other.note;
 }
 
@@ -1091,6 +1301,101 @@ class GoneInfo {
           runtimeType == other.runtimeType &&
           chat == other.chat &&
           ids == other.ids;
+}
+
+/// Дію з паролем зроблено.
+class GuardDoneInfo {
+  /// Яку саме.
+  final GuardDoneWhat what;
+
+  /// Старий заголовок міг лишитись на диску: він відкривається тим, чим відкривався.
+  final bool oldLeft;
+
+  const GuardDoneInfo({required this.what, required this.oldLeft});
+
+  @override
+  int get hashCode => what.hashCode ^ oldLeft.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GuardDoneInfo &&
+          runtimeType == other.runtimeType &&
+          what == other.what &&
+          oldLeft == other.oldLeft;
+}
+
+/// Те саме, що `kg_ipc::GuardDone`.
+enum GuardDoneWhat {
+  /// Пароль змінено.
+  passwordChanged,
+
+  /// Пароль-примус додано.
+  duressAdded,
+
+  /// Паролі-примуси прибрано.
+  duressRemoved,
+
+  /// Прихований профіль створено.
+  hiddenCreated,
+}
+
+/// Дії з паролем не зроблено, і нічого не змінилось.
+class GuardRefusedInfo {
+  /// Чому.
+  final GuardRefusedWhy why;
+
+  /// Скільки чекати до наступної спроби, мс.
+  final int waitMs;
+
+  const GuardRefusedInfo({required this.why, required this.waitMs});
+
+  @override
+  int get hashCode => why.hashCode ^ waitMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GuardRefusedInfo &&
+          runtimeType == other.runtimeType &&
+          why == other.why &&
+          waitMs == other.waitMs;
+}
+
+/// Те саме, що `kg_ipc::GuardRefusal`.
+enum GuardRefusedWhy {
+  /// Поточний пароль не той.
+  wrongPassword,
+
+  /// Зарано.
+  tooEarly,
+
+  /// Новий закороткий.
+  tooShort,
+
+  /// Задовгий.
+  tooLong,
+
+  /// Недозволений символ.
+  forbidden,
+
+  /// Новий уже зайнятий.
+  inUse,
+
+  /// Місць більше немає або цей профіль так не вміє.
+  unavailable,
+
+  /// Спершу прибрати паролі-примуси.
+  duressFirst,
+
+  /// Триває дзвінок.
+  onCall,
+
+  /// На диску немає місця.
+  noSpace,
+
+  /// Інше.
+  failed,
 }
 
 /// Те саме, що `kg_ipc::History`.
@@ -1933,6 +2238,43 @@ class ReplyInfo {
           text == other.text;
 }
 
+/// Резервний акаунт.
+class ReserveInfo {
+  /// Де він зараз.
+  final ReserveStep step;
+
+  /// Ім'я власника, коли акаунт є.
+  final String name;
+
+  const ReserveInfo({required this.step, required this.name});
+
+  @override
+  int get hashCode => step.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReserveInfo &&
+          runtimeType == other.runtimeType &&
+          step == other.step &&
+          name == other.name;
+}
+
+/// Те саме, що `kg_ipc::ReserveStage`.
+enum ReserveStep {
+  /// Вхід у нього: далі кроки входу — про нього.
+  login,
+
+  /// Він є.
+  ready,
+
+  /// Той самий акаунт, що й основний.
+  same,
+
+  /// Повернулись до свого акаунта.
+  left,
+}
+
 /// Те саме, що `kg_ipc::SecretInfo`.
 class SecretInfo {
   /// Крок.
@@ -2012,6 +2354,9 @@ class SessionInfo {
   /// Налаштування «стерти після N» могло зникнути.
   final bool eraseAfterLost;
 
+  /// Найменша довжина нового пароля.
+  final int minChars;
+
   /// Налаштування блокування.
   final LockSettingsInfo lock;
 
@@ -2021,6 +2366,7 @@ class SessionInfo {
   const SessionInfo({
     required this.failedBefore,
     required this.eraseAfterLost,
+    required this.minChars,
     required this.lock,
     required this.warnings,
   });
@@ -2029,6 +2375,7 @@ class SessionInfo {
   int get hashCode =>
       failedBefore.hashCode ^
       eraseAfterLost.hashCode ^
+      minChars.hashCode ^
       lock.hashCode ^
       warnings.hashCode;
 
@@ -2039,6 +2386,7 @@ class SessionInfo {
           runtimeType == other.runtimeType &&
           failedBefore == other.failedBefore &&
           eraseAfterLost == other.eraseAfterLost &&
+          minChars == other.minChars &&
           lock == other.lock &&
           warnings == other.warnings;
 }
@@ -2080,6 +2428,28 @@ class SetupInfo {
           suggested == other.suggested &&
           sizes == other.sizes &&
           headerLeft == other.headerLeft;
+}
+
+/// Хмарний пароль акаунта.
+class TwoFactorInfo {
+  /// Його немає.
+  final bool missing;
+
+  /// Нагадати про це зараз.
+  final bool remind;
+
+  const TwoFactorInfo({required this.missing, required this.remind});
+
+  @override
+  int get hashCode => missing.hashCode ^ remind.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TwoFactorInfo &&
+          runtimeType == other.runtimeType &&
+          missing == other.missing &&
+          remind == other.remind;
 }
 
 /// Те саме, що `kg_ipc::Status`: що на цьому пристрої слабше, ніж мало б бути.

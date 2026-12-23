@@ -13,6 +13,7 @@ use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
 use super::calls::Wire;
+use super::devices::{DeviceAsk, Devices};
 use super::files::Home;
 use super::keys::{Reserve, Temporary, server_now};
 use super::letters::Letters;
@@ -87,6 +88,8 @@ pub(super) struct Online {
     seen: (Instant, SystemTime),
     /// Чати: лише поки профіль відкрито.
     sync: Option<Sync>,
+    /// Пристрої акаунта й хмарний пароль: теж.
+    devices: Option<Devices>,
     /// Секретні листи: лише поки заблоковано і є куди їх класти. Решти оновлень заблоковане ядро
     /// не розбирає.
     letters: Option<Letters>,
@@ -148,6 +151,7 @@ impl Online {
             flood_until: now,
             seen: (now, SystemTime::now()),
             sync: None,
+            devices: None,
             letters: None,
             pauses: Pauses::new(),
             goodbye: false,
@@ -199,7 +203,17 @@ impl Online {
         sync.inherit(std::mem::take(&mut self.pauses));
         sync.rest(from.pause);
         self.sync = Some(sync);
+        self.devices
+            .get_or_insert_with(|| Devices::new(&self.context));
         self.goodbye = false;
+    }
+
+    /// Чого людина хоче від пристроїв. Профіль уже закривають — нічого.
+    pub(super) fn ask_devices(&mut self, ask: DeviceAsk) {
+        let online = self.link.is_some();
+        if let Some(devices) = &mut self.devices {
+            devices.ask(ask, online);
+        }
     }
 
     /// Слухати листи секретних чатів, поки профіль заблоковано; `None` — перестати.
@@ -276,6 +290,7 @@ impl Online {
     fn forget_chats(&mut self) {
         self.goodbye = false;
         self.letters = None;
+        self.devices = None;
         if let Some(sync) = self.sync.take() {
             self.goodbye = sync.is_present();
             self.pauses = sync.into_pauses();
@@ -414,6 +429,11 @@ impl Online {
             let tick = later(tick);
             let until = Instant::from_std(sync.deadline()).min(tick);
             wire.post(link, Some(sync));
+            let mut until = until;
+            if let Some(devices) = &mut self.devices {
+                devices.post(link);
+                until = devices.deadline().map_or(until, |own| own.min(until));
+            }
             tokio::select! {
                 stepped = link.step() => stepped?,
                 () = wire.asked() => {}
@@ -428,6 +448,9 @@ impl Online {
                 let limit = later(ANSWER);
                 loop {
                     wire.post(link, Some(sync));
+                    if let Some(devices) = &mut self.devices {
+                        devices.post(link);
+                    }
                     let stepped = tokio::select! {
                         stepped = link.step() => stepped,
                         () = wire.asked() => Ok(()),
@@ -451,7 +474,11 @@ impl Online {
             Err(error) => Err(error),
         };
         // Оновлення — першими: у них уже номер щойно надісланого.
-        sync.heard(link.take_updates());
+        let updates = link.take_updates();
+        if let Some(devices) = &mut self.devices {
+            devices.heard(&updates);
+        }
+        sync.heard(updates);
         match answer {
             Ok(body) => sync.answered(ask, Ok(body)),
             Err(error) if error.is_logged_out() => return Err(error),
@@ -547,6 +574,9 @@ impl Online {
         };
         wire.look(link);
         let updates = link.take_updates();
+        if let Some(devices) = &mut self.devices {
+            devices.heard(&updates);
+        }
         if let Some(sync) = &mut self.sync {
             sync.heard(updates);
         } else if let Some(letters) = &mut self.letters {

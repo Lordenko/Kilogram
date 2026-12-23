@@ -14,6 +14,7 @@ import 'screens/lock_view.dart';
 import 'screens/login_panel.dart';
 import 'screens/session_view.dart';
 import 'screens/setup_view.dart';
+import 'security/safety.dart';
 
 /// Корінь: показує той екран, який назвало ядро.
 class KilogramApp extends StatefulWidget {
@@ -48,6 +49,7 @@ class _KilogramAppState extends State<KilogramApp> {
 
   /// Є, поки профіль відкрито.
   CallShow? _calls;
+  Safety? _safety;
   CoveredCall _covered = CoveredCall.nothing;
   bool? _callsDirect;
 
@@ -106,6 +108,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _lifecycle.dispose();
     _chats?.dispose();
     _calls?.dispose();
+    _safety?.dispose();
     super.dispose();
   }
 
@@ -163,6 +166,8 @@ class _KilogramAppState extends State<KilogramApp> {
     _loginBusy = false;
     _disposeLater(_calls);
     _calls = null;
+    _disposeLater(_safety);
+    _safety = null;
     _covered = CoveredCall.nothing;
     _callsDirect = null;
     _savingDirect = false;
@@ -170,6 +175,7 @@ class _KilogramAppState extends State<KilogramApp> {
 
   void _forgetAccount() {
     _account = null;
+    _safety?.forgetAccount();
     _disposeLater(_chats);
     _chats = null;
   }
@@ -190,6 +196,7 @@ class _KilogramAppState extends State<KilogramApp> {
           _lock = event.lock;
           _warnings = event.warnings;
           _calls = CallShow(widget.core);
+          _safety = Safety(widget.core);
           _expectFocus();
         }
       case SetupProgress():
@@ -229,6 +236,8 @@ class _KilogramAppState extends State<KilogramApp> {
         _savingDirect = false;
       case CallEvent():
         _calls?.apply(event);
+      case GuardEvent():
+        _safety?.apply(event);
       case NoteChanged():
         _note = event.text;
     }
@@ -332,6 +341,7 @@ class _KilogramAppState extends State<KilogramApp> {
         onLock: widget.core.lock,
         onShown: widget.core.failedAttemptsShown,
         onActive: widget.core.userActive,
+        safety: _safety!,
         lock: _lock ?? screen.lock,
         warnings: _warnings,
         // Поки ядро не відповіло, наступна зміна пішла б від старих значень.

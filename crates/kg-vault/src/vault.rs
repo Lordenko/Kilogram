@@ -487,6 +487,8 @@ impl<H: Host> Vault<H> {
         unlocked: &Unlocked<H::Device>,
         current: &Password,
     ) -> Result<Checked, VaultError> {
+        // Блокування випередило дію: ні спроби, ні пари секунд на неї.
+        self.halt.check()?;
         let checked = self.attempt(header, current)?;
         let ours = match parse_record(checked.record.expose())? {
             SlotRecord::Profile(p) => checked.slot == unlocked.slot && p.mk == unlocked.mk.expose(),

@@ -2,12 +2,19 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../security/safety.dart';
 import '../widgets/screen_body.dart';
+import 'devices_view.dart';
+import 'guard_form.dart';
+import 'guard_pages.dart';
 
 /// Налаштування блокування й попередження про слабкі місця цього пристрою. Показує лише те, що
 /// відповіло ядро: перемикач, який зрушив сам, збрехав би, якби запис не вдався.
 class SecurityView extends StatefulWidget {
   const SecurityView({
+    required this.safety,
+    required this.minPasswordChars,
+    required this.hasAccount,
     required this.lock,
     required this.warnings,
     required this.eraseAfterLost,
@@ -18,6 +25,13 @@ class SecurityView extends StatefulWidget {
     super.key,
   });
 
+  final Safety safety;
+
+  /// Найменша довжина нового пароля.
+  final int minPasswordChars;
+
+  /// Чи є акаунт, а з ним і його пристрої.
+  final bool hasAccount;
   final LockPrefs lock;
   final Set<SecurityWarning> warnings;
   final bool eraseAfterLost;
@@ -36,8 +50,19 @@ class SecurityView extends StatefulWidget {
   State<SecurityView> createState() => _SecurityViewState();
 }
 
+enum _Page { password, duress, hidden, devices }
+
 class _SecurityViewState extends State<SecurityView> {
   static const List<int> _idleMinutes = <int>[1, 5, 15, 30, 60];
+
+  /// Від `ERASE_AFTER_MIN` до `ERASE_AFTER_MAX` у `kg-vault`.
+  static const List<int> _eraseAfter = <int>[5, 10, 20, 50];
+
+  /// Екран однієї дії; `null` — перелік.
+  _Page? _page;
+
+  /// Межа спроб, на яку ще треба згода.
+  int? _confirmsAfter;
 
   /// Стирання без питань — лише після окремої згоди. Не діалогом: він лежав би поверх екрана,
   /// який змінило ядро.
@@ -50,28 +75,146 @@ class _SecurityViewState extends State<SecurityView> {
     }
   }
 
+  void _back() => setState(() => _page = null);
+
+  void _setEraseAfter(int times) {
+    setState(() => _confirmsAfter = times == 0 ? null : times);
+    if (times == 0) {
+      widget.safety.setEraseAfter(0);
+    }
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.safety,
+    builder: (BuildContext context, Widget? child) => switch (_page) {
+      null => _menu(context),
+      _Page.password => ChangePasswordPage(
+        safety: widget.safety,
+        minChars: widget.minPasswordChars,
+        onBack: _back,
+      ),
+      _Page.duress => DuressPage(
+        safety: widget.safety,
+        minChars: widget.minPasswordChars,
+        onBack: _back,
+      ),
+      _Page.hidden => HiddenPage(
+        safety: widget.safety,
+        minChars: widget.minPasswordChars,
+        onBack: _back,
+      ),
+      _Page.devices => DevicesView(safety: widget.safety, onBack: _back),
+    },
+  );
+
+  /// Рядки однакові в кожному профілі: що з цього вже є, екран не каже (інваріант 6).
+  List<Widget> _pages(AppLocalizations l10n) => <Widget>[
+    for (final (_Page page, IconData icon, String title, String hint)
+        in <(_Page, IconData, String, String)>[
+          (
+            _Page.password,
+            Icons.password,
+            l10n.changePasswordTitle,
+            l10n.changePasswordHint,
+          ),
+          (
+            _Page.duress,
+            Icons.front_hand_outlined,
+            l10n.duressTitle,
+            l10n.duressHint,
+          ),
+          (
+            _Page.hidden,
+            Icons.layers_outlined,
+            l10n.hiddenTitle,
+            l10n.hiddenHint,
+          ),
+          if (widget.hasAccount)
+            (_Page.devices, Icons.devices, l10n.devicesTitle, l10n.devicesHint),
+        ])
+      ListTile(
+        leading: Icon(icon),
+        title: Text(title),
+        subtitle: Text(hint),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => setState(() => _page = page),
+      ),
+  ];
+
+  List<Widget> _eraseAfterChoice(BuildContext context, AppLocalizations l10n) {
+    final Safety safety = widget.safety;
+    final int shown = safety.shownEraseAfter;
+    final int? wanted = _confirmsAfter;
+    final bool ready = safety.eraseAfter != null;
+    return <Widget>[
+      Text(
+        l10n.eraseAfterLabel,
+        style: Theme.of(context).textTheme.titleMedium,
+        textAlign: TextAlign.center,
+      ),
+      Wrap(
+        alignment: WrapAlignment.center,
+        spacing: screenGap / 2,
+        runSpacing: screenGap / 2,
+        children: <Widget>[
+          for (final int times in <int>{0, ..._eraseAfter, shown})
+            ChoiceChip(
+              label: Text(l10n.eraseAfterTimes(times)),
+              selected: times == (wanted ?? shown),
+              onSelected: ready ? (_) => _setEraseAfter(times) : null,
+            ),
+        ],
+      ),
+      Text(
+        l10n.eraseAfterHint,
+        style: Theme.of(context).textTheme.bodySmall,
+        textAlign: TextAlign.center,
+      ),
+      if (wanted != null) ...<Widget>[
+        ErrorNote(l10n.eraseAfterConfirm(wanted)),
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: screenGap / 2,
+          runSpacing: screenGap / 2,
+          children: <Widget>[
+            TextButton(
+              onPressed: () => setState(() => _confirmsAfter = null),
+              child: Text(l10n.actionCancel),
+            ),
+            FilledButton(
+              onPressed: ready
+                  ? () {
+                      setState(() => _confirmsAfter = null);
+                      safety.setEraseAfter(wanted);
+                    }
+                  : null,
+              child: Text(l10n.panicErasesEnable),
+            ),
+          ],
+        ),
+      ],
+    ];
+  }
+
+  Widget _menu(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final LockPrefs lock = widget.lock;
     final ValueChanged<LockPrefs>? onChanged = widget.onChanged;
     return ScreenBody(
       children: <Widget>[
         ScreenTitle(l10n.securityTitle),
-        for (final String text in _warningTexts(l10n))
-          ListTile(
-            leading: Icon(
-              Icons.warning_amber,
-              color: Theme.of(context).colorScheme.error,
-            ),
-            title: Text(text),
-          ),
+        for (final String text in _warningTexts(l10n)) WarningTile(text),
+        if (widget.safety.hasNoCloudPassword)
+          WarningTile(l10n.twoFactorMissing),
         // Не попередження: метод вводу звідси не видно, тож це правда для кожного й завжди
         // (AUDIT.md D61).
         ListTile(
           leading: const Icon(Icons.info_outline),
           title: Text(l10n.securityInputMethod),
         ),
+        ..._pages(l10n),
+        const Divider(),
         Text(
           l10n.lockIdleLabel,
           style: Theme.of(context).textTheme.titleMedium,
@@ -144,6 +287,7 @@ class _SecurityViewState extends State<SecurityView> {
             ],
           ),
         ],
+        ..._eraseAfterChoice(context, l10n),
         if (widget.callsDirect case final bool direct)
           SwitchListTile(
             title: Text(l10n.callsDirect),

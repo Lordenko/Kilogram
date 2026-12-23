@@ -568,8 +568,13 @@ fn locking(end: End, panic_erases: bool, retried: bool, event: Event) -> Step {
             actions.extend([Action::WipeOnline, Action::Restart]);
             (State::Restarting, actions)
         }
-        PANIC => {
-            let next = end.max(panic_end(panic_erases));
+        // Перевірка поточного пароля могла скінчитись уже після тригера: межа діє й тоді.
+        PANIC | Event::CheckFailed { erase: true } => {
+            let next = if matches!(event, PANIC) {
+                end.max(panic_end(panic_erases))
+            } else {
+                End::Erase
+            };
             let actions = if end == End::Online {
                 vec![Action::StopCalls, Action::StopNetwork]
             } else {
@@ -704,6 +709,14 @@ mod tests {
                 actions.contains(&Action::StopNetwork) && actions.contains(&Action::CloseStore)
             );
             let closed = [&limit[..], &[Event::Closed]].concat();
+            assert_eq!(last(true, &closed), [Action::WipeOnline, Action::EraseAll]);
+            // Тригер випередив відповідь.
+            let late = [&open[..], &[LOCK, Event::CheckFailed { erase: true }]].concat();
+            assert_eq!(
+                last(true, &late).contains(&Action::StopNetwork),
+                found == PASS
+            );
+            let closed = [&late[..], &[Event::Closed]].concat();
             assert_eq!(last(true, &closed), [Action::WipeOnline, Action::EraseAll]);
         }
     }

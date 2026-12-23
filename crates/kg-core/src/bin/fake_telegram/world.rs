@@ -102,6 +102,10 @@ pub struct World {
     later: Vec<enums::Update>,
     muted: bool,
     too_long: bool,
+    /// Інші сесії акаунта: номер і чи не підтверджено.
+    devices: Vec<(i64, bool)>,
+    /// Чи є хмарний пароль.
+    guarded: bool,
 }
 
 pub fn now() -> i32 {
@@ -212,6 +216,8 @@ impl World {
             later: Vec::new(),
             muted: false,
             too_long: false,
+            devices: vec![(11, false)],
+            guarded: false,
         };
         let from = now().saturating_sub(30 * DAY);
         for id in 0..130 {
@@ -421,6 +427,20 @@ impl World {
                 self.later.push(update);
             }
             "too-long" => self.too_long = true,
+            // Хтось увійшов в акаунт з іншого пристрою.
+            "intrude" => {
+                self.devices.push((chat, true));
+                let update = types::UpdateNewAuthorization {
+                    unconfirmed: true,
+                    hash: chat,
+                    date: Some(now()),
+                    device: Some("Чужий".to_owned()),
+                    // Дата, пристрій і місце — під одним прапорцем: або всі, або жодного.
+                    location: Some("Київ".to_owned()),
+                };
+                self.push_updates(vec![update.into()]);
+            }
+            "guard" => self.guarded = first != "off",
             // Сеанс завершили з іншого пристрою.
             "revoke" => self.trusted.clear(),
             _ => return None,
@@ -707,6 +727,45 @@ impl World {
         Ok(done.to_bytes())
     }
 
+    /// Цей пристрій і решта.
+    fn sessions_of_the_account(&self) -> enums::account::Authorizations {
+        let session = |hash, current, unconfirmed| {
+            types::Authorization {
+                current,
+                official_app: false,
+                password_pending: false,
+                encrypted_requests_disabled: false,
+                call_requests_disabled: false,
+                unconfirmed,
+                sim_bind_primary: false,
+                hash,
+                device_model: format!("Пристрій {hash}"),
+                platform: "Linux".to_owned(),
+                system_version: String::new(),
+                api_id: 1,
+                app_name: "Kilogram".to_owned(),
+                app_version: "0.1".to_owned(),
+                date_created: now(),
+                date_active: now(),
+                ip: "192.0.2.7".to_owned(),
+                country: "Україна".to_owned(),
+                region: "Київ".to_owned(),
+            }
+            .into()
+        };
+        let others = self
+            .devices
+            .iter()
+            .map(|(id, new)| session(*id, false, *new));
+        types::account::Authorizations {
+            authorization_ttl_days: 180,
+            authorizations: std::iter::once(session(0, true, false))
+                .chain(others)
+                .collect(),
+        }
+        .into()
+    }
+
     pub fn is_about_files(body: &[u8]) -> bool {
         let kinds = [
             functions::upload::GetFile::CONSTRUCTOR_ID,
@@ -814,8 +873,50 @@ impl World {
         on!(
             "end-others",
             functions::auth::ResetAuthorizations,
-            |_, _| Some(true.to_bytes())
+            |world, _| {
+                say("ended others");
+                world.devices.clear();
+                Some(true.to_bytes())
+            }
         );
+        on!(
+            "devices",
+            functions::account::GetAuthorizations,
+            |world, _| Some(world.sessions_of_the_account().to_bytes())
+        );
+        on!(
+            "end-device",
+            functions::account::ResetAuthorization,
+            |world, request| {
+                let before = world.devices.len();
+                world.devices.retain(|(id, _)| *id != request.hash);
+                say(&format!("ended {}", request.hash));
+                (world.devices.len() < before).then(|| true.to_bytes())
+            }
+        );
+        on!(
+            "confirm-device",
+            functions::account::ChangeAuthorizationSettings,
+            |world, request| {
+                let mut devices = world.devices.iter_mut();
+                let (_, unconfirmed) = devices.find(|(id, _)| *id == request.hash)?;
+                *unconfirmed = !request.confirmed;
+                say(&format!("confirmed {}", request.hash));
+                Some(true.to_bytes())
+            }
+        );
+        on!("two-factor", functions::account::GetPassword, |world, _| {
+            let algo = enums::PasswordKdfAlgo::Unknown.to_bytes();
+            let secure = enums::SecurePasswordKdfAlgo::Unknown.to_bytes();
+            let salt = Vec::<u8>::new().to_bytes();
+            let mut state: types::account::Password = blank(&[&[0; 4], &algo, &secure, &salt])?;
+            state.has_password = world.guarded;
+            if world.guarded {
+                state.current_algo = Some(enums::PasswordKdfAlgo::Unknown);
+                (state.srp_b, state.srp_id) = (Some(vec![1]), Some(1));
+            }
+            Some(enums::account::Password::Password(state).to_bytes())
+        });
         on!("who", functions::users::GetUsers, |world, request| {
             let found = match request.id.first()? {
                 enums::InputUser::User(asked) => {

@@ -5,6 +5,8 @@
 //! стирає закриття бази. Не закрилась за [`CLOSE`] — ядро береться за свіжий образ. Так само з
 //! потоком мережі: не забув постійного ключа за [`QUIET`] — свіжий образ.
 
+mod guard;
+
 use std::collections::VecDeque;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
@@ -26,6 +28,7 @@ use kg_vault::{
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
+use self::guard::Safety;
 use crate::call::Talk;
 use crate::chats::{Answer, Ask};
 use crate::dialog::{Choice, Dialog, Want};
@@ -58,6 +61,11 @@ const PART: Duration = Duration::from_secs(1);
 /// Відповідей на введене під час входу, яких UI може чекати разом: поки сервер думає, лишається
 /// «назад».
 const TYPED_MAX: u8 = 2;
+
+/// Найменша довжина нового пароля, поки сховище — без апаратного перцю.
+fn min_chars() -> u32 {
+    u32::try_from(MIN_CHARS_WITHOUT_PEPPER).unwrap_or(u32::MAX)
+}
 /// Дій у чатах, що чекають на сховище. Людина стільки не встигне.
 const ASKS_MAX: usize = 16;
 /// Змін від сервера в одному записі.
@@ -179,6 +187,8 @@ pub(crate) struct Daemon {
     /// Так само — чи можна дзвонити напряму; поряд — що записано.
     wanted_direct: Option<bool>,
     direct: bool,
+    /// Екран безпеки: паролі й пристрої.
+    safety: Safety,
     /// Чи ще не показано власникові невдалі спроби.
     unseen: bool,
     /// Налаштування, що діють, поки профіль відкрито: не слабші за записані й за ті, що саме
@@ -254,6 +264,7 @@ impl Daemon {
         let exists = vault.exists().unwrap_or(true);
         let dead = vault.is_dead();
         let wait = vault.wait();
+        let safety = Safety::new(vault.halt());
         let mut free = vault.host().dir().free_space().map_err(Fatal::Data)?;
         if !exists {
             free = free.saturating_add(unfinished(vault.host().dir()));
@@ -280,6 +291,7 @@ impl Daemon {
             wanted: None,
             wanted_direct: None,
             direct: false,
+            safety,
             unseen: false,
             in_force: None,
             idle_at: None,
@@ -511,6 +523,9 @@ impl Daemon {
                     if let Some(wanted) = self.wanted_direct.take() {
                         self.keeper.send(Task::SetDirect(wanted))?;
                     }
+                    if let Some(wanted) = self.safety.close() {
+                        self.keeper.send(wanted)?;
+                    }
                     self.close_by = after(CLOSE);
                     self.keeper.send(Task::Close(self.listens))?;
                 }
@@ -575,6 +590,8 @@ impl Daemon {
                 let account = welcome.account.take();
                 let follow = welcome.follow.take();
                 self.direct = welcome.direct;
+                self.safety.erase_after = welcome.erase_after;
+                self.safety.reminds = welcome.reminds;
                 self.session = Some(welcome);
                 self.enforce(Some(settings));
                 // Після прощання з попереднім профілем: його дії машина ставить у чергу першими.
@@ -619,6 +636,8 @@ impl Daemon {
                 self.step(Event::Settings(settings))?;
                 self.tell(&ToUi::LockSettings(prefs(settings)))
             }
+            Report::Guarded(done) => self.guarded(done),
+            Report::ErasesAfter(after) => self.erases_after(after),
             Report::SecretKeys(keys) => {
                 if let Some(session) = &mut self.session {
                     session.secret_keys = keys;
@@ -737,6 +756,7 @@ impl Daemon {
         self.stage = Stage::Unknown;
         self.typed = 0;
         self.space = None;
+        self.safety.forget_account();
         self.desk = Desk::default();
         self.drop_files();
     }
@@ -1120,8 +1140,12 @@ impl Daemon {
                 self.keeper.send(Task::Told(told))
             }
             News::Told { .. } => Ok(()),
+            News::Devices(devices) => self.devices(devices),
+            News::DeviceRefused { why, wait } => self.devices_refused(why, wait),
+            News::TwoFactor { missing } => self.two_factor(missing),
             News::LoggedOut => {
                 self.typed = 0;
+                self.safety.forget_account();
                 self.stage = Stage::Unknown;
                 self.desk = Desk::default();
                 self.drop_files();
@@ -1227,6 +1251,7 @@ impl Daemon {
         }
         let lock = self.wanted.take().map(Task::SetLock);
         let task = lock.or_else(|| self.wanted_direct.take().map(Task::SetDirect));
+        let task = task.or_else(|| self.safety.next());
         let Some(task) = task else {
             return Ok(());
         };
@@ -1516,6 +1541,7 @@ impl Daemon {
                 self.keeper.send(Task::PutNote(text.to_owned()))
             }
             Ok(ToCore::Call(ask)) => self.call(ask),
+            Ok(ToCore::Guard(ask)) => self.guard(ask),
             Ok(message) => self.chat(&message),
         }
     }
@@ -1537,7 +1563,7 @@ impl Daemon {
         self.told = self.status();
         let first = match (self.screen, &self.session) {
             (Screen::Setup, _) => ToUi::Setup {
-                min_chars: u32::try_from(MIN_CHARS_WITHOUT_PEPPER).unwrap_or(u32::MAX),
+                min_chars: min_chars(),
                 suggested: suggested_gib(self.free, min_gib()).unwrap_or(0),
                 header_left: self.left.is_some(),
                 sizes: self.sizes(),
@@ -1545,6 +1571,7 @@ impl Daemon {
             (Screen::Session, Some(session)) => ToUi::Session {
                 failed_before: session.failed_before,
                 erase_after_lost: session.erase_after_lost,
+                min_chars: min_chars(),
                 lock: prefs(session.settings),
                 status: self.told,
             },
@@ -1566,6 +1593,7 @@ impl Daemon {
                 Stage::Login(step) => self.tell(&ToUi::Login(step.clone()))?,
                 Stage::Account(name) => self.tell(&ToUi::Account(name.clone()))?,
             }
+            self.greet_safety()?;
         }
         #[cfg(feature = "dev")]
         if self.screen == Screen::Session

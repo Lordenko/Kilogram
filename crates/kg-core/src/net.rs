@@ -12,10 +12,12 @@
 //! - `online` — з'єднання акаунта, зокрема заблокованого, 48 годин;
 //! - `letters` — листи секретних чатів для скриньки, поки профіль заблоковано;
 //! - `calls` — дзвінок: автомат і його запити;
+//! - `devices` — пристрої акаунта, новий вхід, хмарний пароль;
 //! - `sync` — чати: що спитати далі й що записати; `parse` — об'єкти Telegram для бази;
 //! - `remote` — файл на сервері.
 
 mod calls;
+mod devices;
 mod files;
 mod keys;
 mod letters;
@@ -36,7 +38,7 @@ use std::time::Duration;
 use grammers_crypto::AuthKey;
 use kg_calls::machine::Do as CallDo;
 use kg_crypto::wipe_call_stack;
-use kg_ipc::{Link, LoginRefusal, LoginStep};
+use kg_ipc::{Device, DeviceRefusal, Link, LoginRefusal, LoginStep};
 use kg_secmem::Arena;
 use kg_store::Letter;
 use kg_store::chats::Snapshot;
@@ -45,6 +47,7 @@ use tokio::time::timeout;
 
 pub(crate) use self::calls::Line;
 use self::calls::{Board, Wire};
+pub(crate) use self::devices::DeviceAsk;
 use self::files::Files;
 pub(crate) use self::files::{Passed, Piece, Spot, Uploaded};
 pub(crate) use self::keys::account_key;
@@ -129,6 +132,8 @@ pub(crate) enum Order {
     /// Возити файли цього акаунта: шматки — цим каналом.
     Files(mpsc::UnboundedReceiver<Piece>, Vec<(i32, AuthKey)>),
     LogOut,
+    /// Про пристрої акаунта. Відповідь — [`News::Devices`] чи [`News::DeviceRefused`].
+    Devices(DeviceAsk),
     /// Блокування онлайн: забути постійний ключ, лишитись на зв'язку.
     Hold,
     /// Слухати листи секретних чатів, поки заблоковано: `qts` і час, до яких усе вже в базі.
@@ -173,6 +178,16 @@ pub(crate) enum News {
     Passed(u32, Passed),
     /// Новий постійний ключ чужого датацентру: записати в профіль.
     Line(i32, AuthKey),
+    /// Пристрої акаунта: на прохання й щоразу, як з'явиться новий вхід.
+    Devices(Vec<Device>),
+    DeviceRefused {
+        why: DeviceRefusal,
+        wait: u32,
+    },
+    /// Чи немає в акаунта хмарного пароля.
+    TwoFactor {
+        missing: bool,
+    },
     /// Сесії на сервері більше немає: стерти акаунт із профілю, якщо він там є.
     LoggedOut,
     /// Постійного ключа в цьому потоці вже немає.
@@ -485,6 +500,11 @@ impl Worker {
                 self.files = None;
                 if let Mode::Online(online) = &mut self.mode {
                     online.log_out();
+                }
+            }
+            Order::Devices(ask) => {
+                if let Mode::Online(online) = &mut self.mode {
+                    online.ask_devices(ask);
                 }
             }
             Order::Hold => {

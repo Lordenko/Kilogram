@@ -21,6 +21,7 @@ mod calls;
 mod chats;
 mod files;
 mod frame;
+mod guard;
 mod schema;
 mod wire;
 
@@ -35,6 +36,10 @@ pub use files::{
     SHOWN_SIDE_MAX,
 };
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
+pub use guard::{
+    DEVICE_TEXT_MAX, DEVICES_MAX, Device, DeviceRefusal, GuardAsk, GuardDone, GuardNews,
+    GuardRefusal, ReserveStage,
+};
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
@@ -50,6 +55,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("chats.rs"));
     hash = fnv(hash, include_bytes!("files.rs"));
     hash = fnv(hash, include_bytes!("calls.rs"));
+    hash = fnv(hash, include_bytes!("guard.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());

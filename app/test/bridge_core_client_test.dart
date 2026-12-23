@@ -89,6 +89,7 @@ void main() {
         session: SessionInfo(
           failedBefore: 3,
           eraseAfterLost: true,
+          minChars: 12,
           lock: LockSettingsInfo(
             strict: true,
             panicErases: false,

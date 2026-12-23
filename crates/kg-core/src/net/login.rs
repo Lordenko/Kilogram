@@ -612,10 +612,15 @@ fn known(user: enums::User) -> Result<User, Stop> {
 /// Чужий текст для екрана: без керівних символів і не довший за межу протоколу. Знаки, що
 /// повертають рядок задом наперед, — теж геть: ними підробляють адреси й імена.
 fn shown(text: &str) -> String {
+    clean(text, SHOWN_TEXT_MAX)
+}
+
+/// Так само, але не довший за `max` байтів.
+pub(super) fn clean(text: &str, max: usize) -> String {
     let turns = |c| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let mut out = String::new();
     for c in text.chars().filter(|c| !c.is_control() && !turns(*c)) {
-        if out.len().saturating_add(c.len_utf8()) > SHOWN_TEXT_MAX {
+        if out.len().saturating_add(c.len_utf8()) > max {
             break;
         }
         out.push(c);

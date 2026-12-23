@@ -9,7 +9,7 @@ use grammers_crypto::AuthKey;
 use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
-use kg_ipc::{FileTrouble, Refusal};
+use kg_ipc::{FileTrouble, GuardDone, Refusal};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
 use kg_store::chats::{Change, SyncState};
@@ -22,6 +22,7 @@ use kg_vault::{
 use crate::account;
 use crate::chats::{Answer, Ask, Book, Cargo, Mark};
 use crate::files::{Letter, Shelf, Shelved};
+use crate::guard::{self, Deed, Failed};
 use crate::mailbox::{Inbox, Outbox, mailbox};
 use crate::net::{Account, Batch, Follow, Told};
 use crate::process::Fatal;
@@ -51,6 +52,12 @@ pub(crate) enum Task {
     SetLock(LockSettings),
     /// Чи можна дзвонити контактам напряму.
     SetDirect(bool),
+    /// Змінити слоти. У купі: паролі — в арені, а блок каналу живе довше за завдання.
+    Guard(Box<Deed>),
+    /// Після скількох невдалих спроб стирати все.
+    SetEraseAfter(Option<u32>),
+    /// Про хмарний пароль нагадати пізніше.
+    RemindLater,
     /// Власник побачив кількість невдалих спроб.
     FailuresSeen,
     SaveAccount(Account),
@@ -78,6 +85,10 @@ pub(crate) struct Welcome {
     pub(crate) settings: LockSettings,
     pub(crate) failed_before: u32,
     pub(crate) erase_after_lost: bool,
+    /// Після скількох невдалих спроб стирається все.
+    pub(crate) erase_after: Option<u32>,
+    /// Чи час нагадати про хмарний пароль, якщо його немає.
+    pub(crate) reminds: bool,
     /// Акаунт і його простір.
     pub(crate) account: Option<(u32, Account)>,
     /// З чого починати його чати.
@@ -118,6 +129,10 @@ pub(crate) enum Report {
     Settings(Option<LockSettings>),
     /// Так само: `None` — діє попереднє.
     Direct(Option<bool>),
+    /// Що зроблено і чи міг старий заголовок лишитись на диску.
+    Guarded(Result<(GuardDone, bool), Failed>),
+    /// Що діє тепер.
+    ErasesAfter(Option<u32>),
     /// Чим секретні чати тримаються тепер: чип міг зникнути чи відмовляти посеред сесії.
     SecretKeys(SecretKeys),
     /// Є щілина для листів — то `qts` і час, до яких усе вже в базі.
@@ -475,6 +490,21 @@ impl Worker {
                 let saved = self.profile.as_mut().and_then(|p| direct::put(p, on));
                 Report::Direct(saved.map(|()| on))
             }
+            // Відповідь — завжди, як і на `SetLock`.
+            Task::Guard(deed) => Report::Guarded(match self.profile.as_mut() {
+                Some(profile) => deed.perform(&mut self.vault, profile),
+                None => Err(Failed::closed()),
+            }),
+            Task::SetEraseAfter(after) => {
+                if let Some(profile) = &self.profile {
+                    let _ = self.vault.set_erase_after(profile, after);
+                }
+                Report::ErasesAfter(self.vault.erase_after())
+            }
+            Task::RemindLater => {
+                guard::remind_later(self.profile.as_mut()?);
+                return None;
+            }
             Task::FailuresSeen => {
                 self.vault.failures_seen();
                 return None;
@@ -541,6 +571,8 @@ impl Worker {
             settings: profile.lock_settings().unwrap_or(LockSettings::DOUBT),
             failed_before,
             erase_after_lost: self.vault.erase_after_lost(),
+            erase_after: self.vault.erase_after(),
+            reminds: guard::reminds(profile),
             account,
             follow: None,
             keeps_old: overwrite != Some(Overwrite::InPlace),
@@ -768,6 +800,8 @@ impl Worker {
     }
 
     fn close(&mut self, online: bool) -> Report {
+        // Дію, яку він спиняв, уже кинуто, а наступний профіль працює без нього.
+        self.vault.halt().set(false);
         let space = self.chats.as_ref().map(|(space, _)| *space);
         self.forget_chats();
         let Some(mut profile) = self.profile.take() else {

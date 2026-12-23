@@ -4,9 +4,11 @@ import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../security/safety.dart';
 import '../widgets/screen_body.dart';
 import 'chat_list_view.dart';
 import 'chat_view.dart';
+import 'devices_view.dart';
 import 'once_view.dart';
 import 'photo_view.dart';
 import 'secret_key_view.dart';
@@ -15,6 +17,7 @@ import 'secret_key_view.dart';
 class ChatsView extends StatefulWidget {
   const ChatsView({
     required this.chats,
+    required this.safety,
     required this.link,
     required this.failedAttempts,
     required this.warnings,
@@ -32,6 +35,9 @@ class ChatsView extends StatefulWidget {
   static const double wide = 720;
 
   final Chats chats;
+
+  /// Нові входи й хмарний пароль.
+  final Safety safety;
   final LinkState link;
 
   /// Невдалі спроби входу до цього; 0 — не було чи вже закрито.
@@ -70,7 +76,7 @@ class _ChatsViewState extends State<ChatsView> {
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(
       child: ListenableBuilder(
-        listenable: widget.chats,
+        listenable: Listenable.merge(<Listenable>[widget.chats, widget.safety]),
         builder: (BuildContext context, Widget? child) => LayoutBuilder(
           builder: (BuildContext context, BoxConstraints box) =>
               _panes(context, box.biggest),
@@ -166,21 +172,59 @@ class _ChatsViewState extends State<ChatsView> {
     AppLocalizations l10n,
     String text, {
     required VoidCallback onClose,
+    String? tooltip,
   }) => Row(
     children: <Widget>[
       Expanded(child: ErrorNote(text)),
       IconButton(
         onPressed: onClose,
-        tooltip: l10n.actionClose,
+        tooltip: tooltip ?? l10n.actionClose,
         icon: const Icon(Icons.close),
       ),
     ],
   );
 
+  /// Новий вхід чужим лишитись не мусить: рядок не закрити, доки людина не скаже, чий він
+  /// (<https://core.telegram.org/api/auth#confirming-login>).
+  Widget _newLogin(AppLocalizations l10n, Device device) {
+    final Safety safety = widget.safety;
+    final bool busy = safety.isAskingDevices;
+    final String? trouble = devicesTroubleText(l10n, safety.devicesTrouble);
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: <Widget>[
+          ErrorNote(newLoginText(l10n, device)),
+          if (trouble != null) ErrorNote(trouble),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              TextButton(
+                onPressed: busy ? null : () => safety.confirmDevice(device),
+                child: Text(l10n.deviceItWasMe),
+              ),
+              FilledButton(
+                onPressed: busy ? null : () => safety.endDevice(device),
+                child: Text(l10n.deviceNotMe),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _list(BuildContext context, double height) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final TextTheme text = Theme.of(context).textTheme;
+    final Safety safety = widget.safety;
     final List<Widget> notes = <Widget>[
+      if (safety.newLogins.firstOrNull case final Device device)
+        _newLogin(l10n, device),
       if (widget.failedAttempts > 0 && !_attemptsClosed)
         _note(
           l10n,
@@ -192,6 +236,13 @@ class _ChatsViewState extends State<ChatsView> {
           l10n,
           l10n.warningSecretsLost,
           onClose: () => setState(() => _lostClosed = true),
+        ),
+      if (safety.remindsCloudPassword)
+        _note(
+          l10n,
+          l10n.twoFactorMissing,
+          onClose: safety.remindLater,
+          tooltip: l10n.twoFactorLater,
         ),
     ];
     return Column(

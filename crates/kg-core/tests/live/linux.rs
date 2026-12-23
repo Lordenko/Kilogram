@@ -8,6 +8,7 @@ mod fake_logind;
 #[path = "../../../kg-platform-linux/tests/support/fake_portal.rs"]
 mod fake_portal;
 mod files;
+mod guard;
 mod secret;
 
 use std::collections::BTreeMap;
@@ -263,7 +264,18 @@ impl Stub {
             let line = self.line(LIMIT);
             let (first, rest) = line.split_once(' ').unwrap_or((&line, ""));
             // Приходять, коли схочуть.
-            if ["progress", "status", "link", "login", "direct"].contains(&first) && word != first {
+            let unasked = [
+                "progress",
+                "status",
+                "link",
+                "login",
+                "direct",
+                "erases-after",
+                "device",
+                "devices",
+                "two-factor",
+            ];
+            if unasked.contains(&first) && word != first {
                 continue;
             }
             assert_eq!(first, word, "{line}");
@@ -358,12 +370,13 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 12] = [
+    let scenarios: [(&str, Scenario); 13] = [
         ("session", session),
         ("chats", chats::run),
         ("secret", secret::run),
         ("files", files::run),
         ("calls", calls::run),
+        ("guard", guard::run),
         ("duress", duress),
         ("triggers", triggers),
         ("leftover", leftover),

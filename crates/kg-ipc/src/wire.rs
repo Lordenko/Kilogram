@@ -89,8 +89,12 @@ impl<'a> Reader<'a> {
 
     /// Рядок із довжиною попереду, як пише [`put_text`].
     pub(crate) fn string(&mut self, limit: usize) -> Result<String, WireError> {
-        let text = std::str::from_utf8(self.part(limit)?).map_err(|_| WireError::Text)?;
-        Ok(text.to_owned())
+        self.borrowed(limit).map(str::to_owned)
+    }
+
+    /// Те саме без копії: пароль у купу не потрапляє.
+    pub(crate) fn borrowed(&mut self, limit: usize) -> Result<&'a str, WireError> {
+        std::str::from_utf8(self.part(limit)?).map_err(|_| WireError::Text)
     }
 
     /// Байти з довжиною попереду, як пише [`put_bytes`].

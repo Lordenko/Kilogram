@@ -10,8 +10,8 @@ use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::ExitCode;
 
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, FileAsk, FileNews, Heap, LockPrefs, LoginStep, Message, Once,
-    Receiver, Status, Step, ToCore, ToUi,
+    BUILD, CallAsk, CallNews, FileAsk, FileNews, GuardAsk, GuardNews, Heap, LockPrefs, LoginStep,
+    Message, Once, Receiver, ReserveStage, Status, Step, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
@@ -88,6 +88,9 @@ fn serve(mut core: UnixStream) -> io::Result<()> {
             },
             "chats" | "open" | "older" | "newer" | "send" | "edit" | "delete" | "revoke"
             | "retry" | "read" | "typing" => chat_command(command, rest),
+            "change-password" | "add-duress" | "remove-duress" | "create-hidden" | "reserve"
+            | "reserve-again" | "leave-reserve" | "erase-after" | "devices" | "end-device"
+            | "end-others" | "it-was-me" | "remind-later" => ToCore::Guard(guard(command, rest)),
             "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick" | "send-file" => {
                 file_command(command, rest)
             }
@@ -293,6 +296,59 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
     Ok(())
 }
 
+/// Паролі — через «/»: пробіли в них бувають.
+fn guard<'a>(command: &str, rest: &'a str) -> GuardAsk<'a> {
+    let (current, new) = rest.split_once('/').unwrap_or((rest, ""));
+    let id = rest.parse().unwrap_or(0);
+    match command {
+        "change-password" => GuardAsk::ChangePassword { current, new },
+        "add-duress" => GuardAsk::AddDuress {
+            log_out: false,
+            end_others: false,
+            current,
+            new,
+        },
+        "remove-duress" => GuardAsk::RemoveDuress { current },
+        "create-hidden" => GuardAsk::CreateHidden { current, new },
+        "reserve" | "reserve-again" => GuardAsk::Reserve {
+            again: command == "reserve-again",
+            current,
+        },
+        "leave-reserve" => GuardAsk::LeaveReserve,
+        "erase-after" => GuardAsk::EraseAfter(rest.parse().unwrap_or(0)),
+        "devices" => GuardAsk::Devices,
+        "end-device" => GuardAsk::EndDevice(id),
+        "end-others" => GuardAsk::EndOthers,
+        "it-was-me" => GuardAsk::ConfirmDevice(id),
+        _ => GuardAsk::RemindLater,
+    }
+}
+
+fn tell_guard(told: &mut UnixStream, news: GuardNews) -> io::Result<()> {
+    match news {
+        GuardNews::Done { what, old_left } => writeln!(told, "done {what:?} {old_left}"),
+        GuardNews::Refused { why, wait_ms } => writeln!(told, "guard-refused {why:?} {wait_ms}"),
+        GuardNews::Reserve(stage) => match stage {
+            ReserveStage::Login => writeln!(told, "reserve login"),
+            ReserveStage::Ready { name } => writeln!(told, "reserve ready {name}"),
+            ReserveStage::Same => writeln!(told, "reserve same"),
+            ReserveStage::Left => writeln!(told, "reserve left"),
+        },
+        GuardNews::ErasesAfter(times) => writeln!(told, "erases-after {times}"),
+        GuardNews::Devices(devices) => {
+            for d in &devices {
+                let (id, current, new, name) = (d.id, d.current, d.unconfirmed, &d.name);
+                writeln!(told, "device {id} {current} {new} {name}")?;
+            }
+            writeln!(told, "devices {}", devices.len())
+        }
+        GuardNews::DeviceRefused { why, wait } => writeln!(told, "device-refused {why:?} {wait}"),
+        GuardNews::TwoFactor { missing, remind } => {
+            writeln!(told, "two-factor {missing} {remind}")
+        }
+    }
+}
+
 fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
     let mut receiver = Receiver::new(Heap(ToUi::limit));
     let mut picture = Vec::new();
@@ -395,6 +451,7 @@ fn tell(core: &mut UnixStream, told: &mut UnixStream) -> io::Result<()> {
                 }
             }
             ToUi::Call(news) => tell_call(told, news)?,
+            ToUi::Guard(news) => tell_guard(told, news)?,
             ToUi::Note(text) => writeln!(told, "note {text}")?,
         }
     }

@@ -7,6 +7,7 @@ import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../core/user_activity.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../security/safety.dart';
 import '../widgets/screen_body.dart';
 import 'call_view.dart';
 import 'chats_view.dart';
@@ -19,6 +20,7 @@ class SessionView extends StatefulWidget {
     required this.onLock,
     required this.onShown,
     required this.onActive,
+    required this.safety,
     required this.lock,
     required this.warnings,
     required this.onLockPrefs,
@@ -41,6 +43,7 @@ class SessionView extends StatefulWidget {
   /// Користувач щось робить у вікні.
   final VoidCallback onActive;
 
+  final Safety safety;
   final LockPrefs lock;
   final Set<SecurityWarning> warnings;
 
@@ -129,6 +132,9 @@ class _SessionViewState extends State<SessionView> {
     );
     final Widget? over = _security
         ? SecurityView(
+            safety: widget.safety,
+            minPasswordChars: widget.screen.minPasswordChars,
+            hasAccount: chats != null,
             lock: widget.lock,
             warnings: widget.warnings,
             eraseAfterLost: widget.screen.eraseAfterLost,
@@ -151,6 +157,7 @@ class _SessionViewState extends State<SessionView> {
             child: ChatsView(
               key: ObjectKey(chats),
               chats: chats,
+              safety: widget.safety,
               link: widget.link,
               failedAttempts: widget.screen.failedAttempts,
               warnings: warnings,

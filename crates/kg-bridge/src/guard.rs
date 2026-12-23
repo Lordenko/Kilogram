@@ -1,0 +1,98 @@
+//! Екран безпеки з типів `kg_ipc` у типи Dart.
+
+use kg_ipc::{Device, DeviceRefusal, GuardDone, GuardNews, GuardRefusal, ReserveStage};
+
+use crate::api::{
+    DeviceInfo, DeviceRefusedInfo, DeviceRefusedWhy, FromCore, GuardDoneInfo, GuardDoneWhat,
+    GuardRefusedInfo, GuardRefusedWhy, ReserveInfo, ReserveStep, TwoFactorInfo,
+};
+
+pub(crate) fn show(news: GuardNews, event: &mut FromCore) {
+    match news {
+        GuardNews::Done { what, old_left } => {
+            event.guard_done = Some(GuardDoneInfo {
+                what: done(what),
+                old_left,
+            });
+        }
+        GuardNews::Refused { why, wait_ms } => {
+            event.guard_refused = Some(GuardRefusedInfo {
+                why: refused(why),
+                wait_ms,
+            });
+        }
+        GuardNews::Reserve(stage) => event.reserve = Some(reserve(stage)),
+        GuardNews::ErasesAfter(times) => event.erases_after = Some(times),
+        GuardNews::Devices(devices) => {
+            event.devices = Some(devices.into_iter().map(device).collect());
+        }
+        GuardNews::DeviceRefused { why, wait } => {
+            event.device_refused = Some(DeviceRefusedInfo {
+                why: device_refused(why),
+                wait,
+            });
+        }
+        GuardNews::TwoFactor { missing, remind } => {
+            event.two_factor = Some(TwoFactorInfo { missing, remind });
+        }
+    }
+}
+
+const fn done(what: GuardDone) -> GuardDoneWhat {
+    match what {
+        GuardDone::PasswordChanged => GuardDoneWhat::PasswordChanged,
+        GuardDone::DuressAdded => GuardDoneWhat::DuressAdded,
+        GuardDone::DuressRemoved => GuardDoneWhat::DuressRemoved,
+        GuardDone::HiddenCreated => GuardDoneWhat::HiddenCreated,
+    }
+}
+
+const fn refused(why: GuardRefusal) -> GuardRefusedWhy {
+    match why {
+        GuardRefusal::WrongPassword => GuardRefusedWhy::WrongPassword,
+        GuardRefusal::TooEarly => GuardRefusedWhy::TooEarly,
+        GuardRefusal::TooShort => GuardRefusedWhy::TooShort,
+        GuardRefusal::TooLong => GuardRefusedWhy::TooLong,
+        GuardRefusal::Forbidden => GuardRefusedWhy::Forbidden,
+        GuardRefusal::InUse => GuardRefusedWhy::InUse,
+        GuardRefusal::Unavailable => GuardRefusedWhy::Unavailable,
+        GuardRefusal::DuressFirst => GuardRefusedWhy::DuressFirst,
+        GuardRefusal::OnCall => GuardRefusedWhy::OnCall,
+        GuardRefusal::NoSpace => GuardRefusedWhy::NoSpace,
+        GuardRefusal::Failed => GuardRefusedWhy::Failed,
+    }
+}
+
+fn reserve(stage: ReserveStage) -> ReserveInfo {
+    let (step, name) = match stage {
+        ReserveStage::Login => (ReserveStep::Login, String::new()),
+        ReserveStage::Ready { name } => (ReserveStep::Ready, name),
+        ReserveStage::Same => (ReserveStep::Same, String::new()),
+        ReserveStage::Left => (ReserveStep::Left, String::new()),
+    };
+    ReserveInfo { step, name }
+}
+
+fn device(device: Device) -> DeviceInfo {
+    DeviceInfo {
+        id: device.id,
+        current: device.current,
+        unconfirmed: device.unconfirmed,
+        half: device.half,
+        name: device.name,
+        app: device.app,
+        system: device.system,
+        place: device.place,
+        address: device.address,
+        seen: device.seen,
+    }
+}
+
+const fn device_refused(why: DeviceRefusal) -> DeviceRefusedWhy {
+    match why {
+        DeviceRefusal::Offline => DeviceRefusedWhy::Offline,
+        DeviceRefusal::TooMany => DeviceRefusedWhy::TooMany,
+        DeviceRefusal::TooFresh => DeviceRefusedWhy::TooFresh,
+        DeviceRefusal::Failed => DeviceRefusedWhy::Failed,
+    }
+}

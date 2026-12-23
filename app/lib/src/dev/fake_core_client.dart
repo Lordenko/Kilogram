@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../core/core_client.dart';
 import 'fake_calls.dart';
 import 'fake_chats.dart';
+import 'fake_guard.dart';
 
 /// Ядро для розробки екранів і тестів: сховище — у пам'яті цього процесу, криптографії немає.
 /// У release не потрапляє (`core/connect.dart`).
@@ -81,6 +82,7 @@ class FakeCoreClient implements CoreClient {
     emit(const LinkChanged(LinkState.online));
     emit(const CallDirectChanged(direct: true));
     emit(_account ? const AccountChanged(_name) : const LoginPhone());
+    _guard.greet(account: _account);
   }
 
   /// Код входу й хмарний пароль, які приймає фейк.
@@ -91,6 +93,7 @@ class FakeCoreClient implements CoreClient {
   void _enter() {
     _account = true;
     emit(const AccountChanged(_name));
+    _guard.greet(account: true);
   }
 
   @override
@@ -260,6 +263,51 @@ class FakeCoreClient implements CoreClient {
 
   @override
   void setCallDirect({required bool on}) => emit(CallDirectChanged(direct: on));
+
+  late final FakeGuard _guard = FakeGuard(_tell, stepDelay);
+
+  /// Пароль міняє й той, хто його перевіряє.
+  @override
+  void changePassword({required String current, required String fresh}) =>
+      _guard.check(
+        current == _password,
+        GuardDeed.passwordChanged,
+        then: () => _password = fresh,
+      );
+
+  @override
+  void addDuress({
+    required String current,
+    required String fresh,
+    required bool logOut,
+    required bool endOthers,
+  }) => _guard.check(current == _password, GuardDeed.duressAdded);
+
+  @override
+  void removeDuress({required String current}) =>
+      _guard.check(current == _password, GuardDeed.duressRemoved);
+
+  @override
+  void createHidden({required String current, required String fresh}) =>
+      _guard.check(current == _password, GuardDeed.hiddenCreated);
+
+  @override
+  void setEraseAfter(int times) => _guard.eraseAfter(times);
+
+  @override
+  void showDevices() => _guard.show();
+
+  @override
+  void endDevice(int id) => _guard.end(id);
+
+  @override
+  void endOtherDevices() => _guard.endOthers();
+
+  @override
+  void confirmDevice(int id) => _guard.confirm(id);
+
+  @override
+  void remindLater() => _guard.remindLater();
 
   Duration _wait() {
     if (_failures < freeAttempts) {
