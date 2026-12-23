@@ -854,6 +854,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kg-movie"
+version = "0.1.0"
+
+[[package]]
 name = "kg-platform"
 version = "0.1.0"
 

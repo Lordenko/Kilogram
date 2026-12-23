@@ -1,0 +1,228 @@
+//! Розкладка MP4 із недовірених байтів (інваріант 10): де в файлі індекс (`moov`) і які байти
+//! потрібні, щоб грати від будь-якого місця.
+//!
+//! Навіщо. Декодує FFmpeg в окремому процесі, а файл отримує каналом: прочитати його самому нізвідки
+//! (`AUDIT.md` S141). У каналі назад не повернешся, тож відео з індексом у кінці не грало б зовсім,
+//! а перемотка читала б усе від початку. Тому індекс іде першим, а за ним — лише потрібне: зміщення в
+//! індексі переписуються так, ніби решти ніколи й не було ([`Movie::from`]).
+//!
+//! Самих кадрів і звуку тут не розбираємо, лише таблиці зміщень. Файл обманює — у гіршому разі
+//! декодер прочитає не те й скаже, що не вміє: за межі файла звідси не вийде жоден діапазон.
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
+mod boxes;
+mod find;
+
+#[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "тестове відео — з наших же чисел"
+)]
+mod tests;
+
+use std::fmt;
+use std::ops::Range;
+
+use boxes::{Tables, big, narrow, tables};
+
+pub use find::{Finder, Next};
+
+/// Найбільший індекс: дві години відео — кілька мегабайтів.
+pub const INDEX_MAX: usize = 32 << 20;
+/// Стільки перших даних іде завжди: з них декодер дізнається, що це за потоки.
+const PROBE: u64 = 512 << 10;
+/// На скільки раніше за відео брати звук: AAC починає грати не з першого ж кадру.
+const EARLIER: u64 = 500;
+/// Довжина заголовка `mdat` із 64-бітною довжиною.
+const DATA_HEADER: usize = 16;
+
+/// Чому файл не розібрати.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MovieError {
+    /// Не MP4, або індекс у ньому зіпсовано.
+    Damaged,
+    /// Індекс більший за [`INDEX_MAX`].
+    TooLarge,
+}
+
+impl fmt::Display for MovieError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Damaged => "movie is damaged",
+            Self::TooLarge => "movie index is too large",
+        })
+    }
+}
+
+impl std::error::Error for MovieError {}
+
+/// Що дати декодеру: спершу `head`, а за ним — ці байти файла, по порядку.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Feed {
+    /// Індекс із переписаними зміщеннями.
+    pub head: Vec<u8>,
+    /// Діапазони файла.
+    pub ranges: Vec<Range<u64>>,
+}
+
+/// Індекс відео.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Movie {
+    /// Довжина файла.
+    size: u64,
+    /// Коробка `moov` цілком.
+    index: Vec<u8>,
+    tracks: Vec<Tables>,
+}
+
+impl fmt::Debug for Movie {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let tracks = self.tracks.len();
+        f.debug_struct("Movie")
+            .field("tracks", &tracks)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Movie {
+    /// Розбирає індекс, який знайшов [`Finder`]; `size` — довжина всього файла.
+    ///
+    /// # Errors
+    /// [`MovieError`].
+    pub fn read(index: Vec<u8>, size: u64) -> Result<Self, MovieError> {
+        if index.len() > INDEX_MAX {
+            return Err(MovieError::TooLarge);
+        }
+        let tracks = tables(&index).ok_or(MovieError::Damaged)?;
+        if tracks.is_empty() {
+            return Err(MovieError::Damaged);
+        }
+        Ok(Self {
+            size,
+            index,
+            tracks,
+        })
+    }
+
+    /// Чи є відео.
+    #[must_use]
+    pub fn has_video(&self) -> bool {
+        self.tracks.iter().any(|track| track.video)
+    }
+
+    /// Чи є звук.
+    #[must_use]
+    pub fn has_sound(&self) -> bool {
+        self.tracks.iter().any(|track| !track.video)
+    }
+
+    /// Скільки триває, мілісекунд: найдовша доріжка.
+    #[must_use]
+    pub fn length(&self) -> u32 {
+        let longest = self.tracks.iter().map(|track| track.length(&self.index));
+        u32::try_from(longest.max().unwrap_or(0)).unwrap_or(u32::MAX)
+    }
+
+    /// Що дати декодеру, щоб він грав від місця `at` мілісекунд.
+    ///
+    /// # Errors
+    /// [`MovieError::Damaged`] — зміщення ведуть не в цей файл.
+    pub fn from(&self, at: u32) -> Result<Feed, MovieError> {
+        self.feed(u64::from(at)).ok_or(MovieError::Damaged)
+    }
+
+    fn feed(&self, at: u64) -> Option<Feed> {
+        let index = self.index.as_slice();
+        // Декодер почне з ключового кадру не пізніше за `at`, а звук — з того самого часу.
+        let video = self.tracks.iter().find(|track| track.video);
+        let key = video.and_then(|track| track.key_before(index, at));
+        let (sample, time) = key.unwrap_or((0, at));
+        let mut first = u64::MAX;
+        let mut start = u64::MAX;
+        for track in &self.tracks {
+            let sample = if track.video {
+                sample
+            } else {
+                track.sample_at(index, time.saturating_sub(EARLIER))
+            };
+            first = first.min(track.chunk(index, 0)?);
+            start = start.min(track.chunk(index, track.chunk_of(index, sample))?);
+        }
+        // Доріжки бувають і впереміш, і одна за одною: перший шматок найдальшої може лежати далі.
+        let whole = first.min(start)..self.size;
+        let ranges = if start <= first.saturating_add(PROBE) {
+            vec![whole]
+        } else {
+            vec![first..first.checked_add(PROBE)?, start..self.size]
+        };
+        if ranges.iter().any(|range| range.start >= range.end) {
+            return None;
+        }
+        let head = self.head(&ranges)?;
+        Some(Feed { head, ranges })
+    }
+
+    /// Індекс, у якому зміщення показують на місце тих самих байтів у каналі.
+    fn head(&self, ranges: &[Range<u64>]) -> Option<Vec<u8>> {
+        let mut head = Vec::new();
+        // Що це за файл, декодеру каже перша коробка; наша — найпростіша.
+        head.extend(16_u32.to_be_bytes());
+        head.extend(b"ftypisom");
+        head.extend(512_u32.to_be_bytes());
+        let moov = head.len();
+        head.extend(&self.index);
+        let data = u64::try_from(head.len().checked_add(DATA_HEADER)?).ok()?;
+        for track in &self.tracks {
+            for number in 0..track.chunks {
+                let at = track.chunk(&self.index, number)?;
+                let mut before = data;
+                let mut place = 0;
+                for range in ranges {
+                    if range.contains(&at) {
+                        place = before.checked_add(at.checked_sub(range.start)?)?;
+                        break;
+                    }
+                    before = before.checked_add(range.end.checked_sub(range.start)?)?;
+                }
+                let (from, wide) = track.chunk_place(number)?;
+                let from = from.checked_add(moov)?;
+                if wide {
+                    head.get_mut(from..from.checked_add(8)?)?
+                        .copy_from_slice(&place.to_be_bytes());
+                } else {
+                    // Переставлене не далі, ніж було, крім індексу, що був у кінці: файл на 4 ГіБ із
+                    // 32-бітними зміщеннями міг би й не влізти.
+                    let place = u32::try_from(place).ok()?;
+                    head.get_mut(from..from.checked_add(4)?)?
+                        .copy_from_slice(&place.to_be_bytes());
+                }
+            }
+        }
+        let mut len = u64::try_from(DATA_HEADER).ok()?;
+        for range in ranges {
+            len = len.checked_add(range.end.checked_sub(range.start)?)?;
+        }
+        head.extend(1_u32.to_be_bytes());
+        head.extend(b"mdat");
+        head.extend(len.to_be_bytes());
+        Some(head)
+    }
+}
+
+/// Число з індексу: чотири чи вісім байтів.
+fn number(bytes: &[u8], at: usize, wide: bool) -> Option<u64> {
+    if wide {
+        big(bytes, at)
+    } else {
+        narrow(bytes, at).map(u64::from)
+    }
+}

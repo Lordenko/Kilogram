@@ -21,6 +21,7 @@ kg-crypto = { path = "../crates/kg-crypto" }
 kg-e2e = { path = "../crates/kg-e2e" }
 kg-ipc = { path = "../crates/kg-ipc" }
 kg-media = { path = "../crates/kg-media" }
+kg-movie = { path = "../crates/kg-movie" }
 kg-theme = { path = "../crates/kg-theme" }
 kg-platform-linux = { path = "../crates/kg-platform-linux" }
 kg-secmem = { path = "../crates/kg-secmem" }
@@ -207,6 +208,13 @@ bench = false
 [[bin]]
 name = "secret_chat"
 path = "fuzz_targets/secret_chat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "movies"
+path = "fuzz_targets/movies.rs"
 test = false
 doc = false
 bench = false
