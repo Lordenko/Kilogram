@@ -114,9 +114,9 @@ pub fn run(base: &Path) {
     if let Some(pipewire) = &mut pipewire {
         pipewire.stop();
     }
-    // Без звуку в системі про це кажуть, а не мовчать.
+    // Без звуку в системі про це кажуть, а не мовчать. «Заграло» тут буває, а буває й ні: де немає
+    // самого `pw-cat`, як у CI, до нього не доходить.
     session.say(&format!("voice {PERSON} {id} 0 100"));
-    session.wait_for(&["playing "], LIMIT);
     let silent = session.wait_for(&["silent "], LIMIT);
     assert!(silent.ends_with("Some(NoDevice)"), "{silent}");
     session.say("record");
