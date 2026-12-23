@@ -167,10 +167,17 @@ class _HaloPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final Offset center = size.center(Offset.zero);
+    // Одиниця — сторона гирі, а не піксель: шейдери Impeller на GLES лічать відстань 16-бітними
+    // числами, і далі за 256 від центра її квадрат переповнюється — видно край світла й квадрат
+    // довкола кільця (`AUDIT.md` U105).
     final double side = size.shortestSide;
+    canvas
+      ..save()
+      ..translate(size.width / 2, size.height / 2)
+      ..scale(side);
+    const Offset center = Offset.zero;
     final Color glow = look.color(ColorRole.windowBgOver);
-    final Rect wide = Rect.fromCircle(center: center, radius: side * 2.4);
+    final Rect wide = Rect.fromCircle(center: center, radius: 2.4);
     canvas.drawRect(
       wide,
       Paint()
@@ -181,13 +188,14 @@ class _HaloPainter extends CustomPainter {
     for (int ring = 0; ring < _rings; ring++) {
       canvas.drawCircle(
         center,
-        side * (0.5 + ring * 0.34),
+        0.5 + ring * 0.34,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = ring == 0 ? 2 : 1
+          ..strokeWidth = (ring == 0 ? 2 : 1) / side
           ..color = line.withValues(alpha: line.a * (1 - ring / _rings)),
       );
     }
+    canvas.restore();
   }
 
   static const int _rings = 5;
