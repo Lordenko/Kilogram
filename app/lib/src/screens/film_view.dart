@@ -128,6 +128,9 @@ class _FilmControlsState extends State<FilmControls> {
                 : films.positionOf(film).clamp(0, length).toDouble());
         String said(double at) =>
             durationText(at ~/ Duration.millisecondsPerSecond);
+        final String whole = durationText(
+          (length / Duration.millisecondsPerSecond).round(),
+        );
         return Row(
           spacing: 8,
           children: <Widget>[
@@ -157,11 +160,7 @@ class _FilmControlsState extends State<FilmControls> {
                 ),
               ),
             ),
-            ExcludeSemantics(
-              child: Text(
-                '${said(at)} / ${durationText((length / Duration.millisecondsPerSecond).round())}',
-              ),
-            ),
+            ExcludeSemantics(child: Text([said(at), whole].join(' / '))),
           ],
         );
       },

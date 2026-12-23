@@ -306,7 +306,11 @@ void main() {
       await _tap(tester, find.byTooltip(_l10n.filmPlay).last);
       expect(core.said(), <String>['film 1 0 1280 loud']);
       await _emit(tester, core, const FilmOver(2, PlayTrouble.noDecoder));
-      await _tap(tester, find.byTooltip(_l10n.actionClose).first);
+      // Причина видна й там, і в чаті.
+      final Finder layer = find.byType(FilmLayer);
+      final Finder close = find.byTooltip(_l10n.actionClose);
+      await _tap(tester, find.descendant(of: layer, matching: close).first);
+      expect(layer, findsNothing);
       expect(find.byType(ErrorNote), findsOneWidget);
     });
   });

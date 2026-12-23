@@ -803,8 +803,8 @@ def films(app, server, sound, report):
     pause(0.5)
     assert moving(app, "f3-film"), "відео стоїть"
     assert "ffmpeg" in helpers(app), "пошук не бачить декодера"
-    # Далі за «Закрити» й «Зберегти» — «грати».
-    app.focus("tab", "tab")
+    # Далі за «Закрити» — «грати», а за ним — місце.
+    app.focus("tab")
     app.keys("space")
     wait("пауза", lambda: not sound.plays())
     pause(0.5)
