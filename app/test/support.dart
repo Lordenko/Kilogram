@@ -9,6 +9,10 @@ import 'package:material_ui/material_ui.dart';
 /// Застосунок довкола одного віджета: з виглядом, як у справжньому.
 Widget lookApp({required Widget home, Look? look}) => MaterialApp(
   theme: Look.safe.light.theme,
+  // Меню поля називає свої пункти мовою застосунку.
+  locale: const Locale('en'),
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  supportedLocales: AppLocalizations.supportedLocales,
   builder: (BuildContext context, Widget? child) =>
       LookScope(look: look ?? Look.safe.light, child: child!),
   home: home,
