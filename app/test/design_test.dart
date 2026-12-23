@@ -197,6 +197,18 @@ void main() {
       expect(shown(tester), Brightness.dark);
     });
 
+    testWidgets('is known before the first screen of the session', (
+      WidgetTester tester,
+    ) async {
+      // Порядок ядра: тема — раніше за екран, інакше темне вікно блимнуло б світлим.
+      final FakeCoreClient core = FakeCoreClient(first: const LockScreen());
+      await tester.pumpWidget(KilogramApp(core: core));
+      await _emit(tester, core, const SystemThemeChanged(dark: false));
+      await _emit(tester, core, const ThemeChanged(ThemeChoice.dark));
+      await _emit(tester, core, const SessionScreen());
+      expect(shown(tester), Brightness.dark);
+    });
+
     testWidgets('is changed only by the core', (WidgetTester tester) async {
       final _Core core = _Core();
       await tester.pumpWidget(KilogramApp(core: core));

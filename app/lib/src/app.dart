@@ -192,9 +192,12 @@ class _KilogramAppState extends State<KilogramApp> {
   void _apply(CoreEvent event) {
     switch (event) {
       case CoreScreen():
+        // Тему профілю ядро каже раніше за його екран.
+        final ThemeChoice? theme = _theme;
         _forget();
         _screen = event;
         if (event is SessionScreen) {
+          _theme = theme;
           _lock = event.lock;
           _warnings = event.warnings;
           _calls = CallShow(widget.core);
