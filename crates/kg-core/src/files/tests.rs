@@ -1136,6 +1136,7 @@ fn shot() -> Shot {
             feed: kg_movie::Feed {
                 head: vec![7; 100],
                 ranges: vec![10..20, 700..end],
+                jump: false,
             },
             sides: (640, 360),
             length: 61_400,

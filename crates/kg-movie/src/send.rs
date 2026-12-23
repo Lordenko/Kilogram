@@ -101,6 +101,7 @@ impl Movie {
             feed: Feed {
                 head: movie.head(&ranges)?,
                 ranges,
+                jump: false,
             },
         })
     }

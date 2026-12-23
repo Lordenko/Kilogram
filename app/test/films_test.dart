@@ -360,11 +360,18 @@ void main() {
       await _emit(tester, core, const FilmOver(1, PlayTrouble.noDecoder));
       expect(core.said(), <String>['stop']);
       expect(frames, isEmpty);
+      // Причина видна й там, і в чаті: шар закриває його цілком.
+      final Finder layer = find.byType(FilmLayer);
+      final Finder why = find.descendant(
+        of: layer,
+        matching: find.text(_l10n.playFailedNoDecoder),
+      );
+      expect(why, findsOneWidget);
       await _tap(tester, find.byTooltip(_l10n.filmPlay).last);
       expect(core.said(), <String>['film 1 0 1280 loud']);
+      expect(why, findsNothing);
       await _emit(tester, core, const FilmOver(2, PlayTrouble.noDecoder));
-      // Причина видна й там, і в чаті.
-      final Finder layer = find.byType(FilmLayer);
+      expect(why, findsOneWidget);
       final Finder close = find.byTooltip(_l10n.actionClose);
       await _tap(tester, find.descendant(of: layer, matching: close).first);
       expect(layer, findsNothing);

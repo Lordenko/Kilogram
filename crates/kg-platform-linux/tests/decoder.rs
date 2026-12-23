@@ -67,6 +67,7 @@ mod linux {
     fn film(from: u64, again: Option<u32>) -> Decode {
         Decode::Film {
             from: Duration::from_millis(from),
+            jump: false,
             length: Duration::from_secs(2),
             width: 64,
             height: 36,
@@ -76,9 +77,19 @@ mod linux {
         }
     }
 
+    /// Те саме, але з перемоткою.
+    fn far(from: u64) -> Decode {
+        let mut film = film(from, None);
+        if let Decode::Film { jump, .. } = &mut film {
+            *jump = true;
+        }
+        film
+    }
+
     fn track(from: u64) -> Decode {
         Decode::Track {
             from: Duration::from_millis(from),
+            jump: false,
             length: Duration::from_secs(2),
         }
     }
@@ -190,10 +201,22 @@ mod linux {
                 .iter()
                 .all(|pixel| pixel[3] == 255)
         );
-        // Перемотка: той самий кадр, що й без неї, хоч він і не ключовий.
-        let (late, fine) = done(film(1500, None), &h264);
-        assert!(fine && late.len() == 15 * FRAME);
-        assert!(late[..FRAME] == frames[45 * FRAME..46 * FRAME]);
+        // Від іншого місця — той самий кадр, хоч він і не ключовий: і відкинувши зайве, і з перемоткою.
+        for what in [film(1500, None), far(1500)] {
+            let (late, fine) = done(what, &h264);
+            assert!(fine && late.len() == 15 * FRAME);
+            assert!(late[..FRAME] == frames[45 * FRAME..46 * FRAME]);
+        }
+        // Кадр справжнього відео не влазить у буфер FFmpeg: розпізнавши потоки, назад у каналі він уже
+        // не вернеться. З перемоткою до близького місця кадрів тут немає зовсім, а код — успіх.
+        let real = mp4("real", "-s 1280x720 -c:v libx264 -preset ultrafast -qp 8");
+        assert!(real.len() > 2 << 20, "{}", real.len());
+        let (frames, fine) = done(film(0, None), &real);
+        assert!(fine && frames.len() == 60 * FRAME);
+        let (late, fine) = done(film(700, None), &real);
+        assert!(fine && late.len() == 39 * FRAME);
+        assert!(late[..FRAME] == frames[21 * FRAME..22 * FRAME]);
+        near(length(&done(track(700), &real).0), 1300);
         let (sound, fine) = done(track(0), &h264);
         assert!(fine && loudest(&sound) > 1000);
         near(length(&sound), 2000);

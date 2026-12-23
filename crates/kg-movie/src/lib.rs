@@ -41,7 +41,8 @@ pub use send::{Cut, Outgoing};
 /// Найбільший індекс: дві години відео — кілька мегабайтів. Проходить його головний потік ядра, тож
 /// зайвий запас тут — це затримка блокування.
 pub const INDEX_MAX: usize = 16 << 20;
-/// Стільки перших даних іде завжди: з них декодер дізнається, що це за потоки.
+/// Стільки перших даних іде завжди: з них декодер дізнається, що це за потоки. Удвічі більше, ніж він
+/// на це бере (`-probesize`): між семплами буває й чуже.
 const PROBE: u64 = 512 << 10;
 /// На скільки раніше за відео брати звук: AAC починає грати не з першого ж кадру.
 const EARLIER: u64 = 500;
@@ -77,6 +78,10 @@ pub struct Feed {
     pub head: Vec<u8>,
     /// Діапазони файла.
     pub ranges: Vec<Range<u64>>,
+    /// Потрібне місце лежить у каналі далі, ніж перші дані: до нього декодер перемотує. `false` —
+    /// мусить читати підряд і відкидати зайве: перемотка починає з місця, яке він уже прочитав,
+    /// розпізнаючи потоки, а в каналі назад не вернутись.
+    pub jump: bool,
 }
 
 /// Індекс відео.
@@ -184,16 +189,22 @@ impl Movie {
         let end = end.unwrap_or(self.size);
         // Доріжки бувають і впереміш, і одна за одною: перший шматок найдальшої може лежати далі.
         let whole = first.min(start)..end;
-        let ranges = if start <= first.saturating_add(PROBE) {
-            vec![whole]
+        // Семпл декодер дочитує до кінця, хоч би який він був: кадр 4K буває більшим за весь початок.
+        // Обірваний на межі, він забрав би й перші байти того, до чого ми перемотуємо.
+        let edge = first.checked_add(PROBE)?;
+        let ends = self.tracks.iter().map(|t| t.end_of(index, first..edge));
+        let edge = ends.fold(edge, u64::max);
+        let jump = start > edge;
+        let ranges = if jump {
+            vec![first..edge, start..end]
         } else {
-            vec![first..first.checked_add(PROBE)?, start..end]
+            vec![whole]
         };
         if ranges.iter().any(|range| range.start >= range.end) {
             return None;
         }
         let head = self.head(&ranges)?;
-        Some(Feed { head, ranges })
+        Some(Feed { head, ranges, jump })
     }
 
     /// Де закінчується останній семпл того, що граємо. `None` — індекс цього не каже.
