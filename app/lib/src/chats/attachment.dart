@@ -109,9 +109,13 @@ class Attachment extends ChangeNotifier {
 
   /// `false` — підпис задовгий: ядро нічого не отримало, і файл досі вибрано.
   bool send(int chat, String text, {required int reply}) {
-    final bool taken = asPhoto
-        ? _core.sendPhoto(chat, text, reply: reply, once: once)
-        : _core.sendFile(chat, text, reply: reply);
+    final bool taken = _core.sendPicked(
+      chat,
+      text,
+      reply: reply,
+      asPhoto: asPhoto,
+      once: once,
+    );
     _sending = taken;
     notifyListeners();
     return taken;

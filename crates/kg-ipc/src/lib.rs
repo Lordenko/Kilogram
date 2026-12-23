@@ -22,6 +22,7 @@ mod chats;
 mod files;
 mod frame;
 mod look;
+mod play;
 mod schema;
 mod wire;
 
@@ -32,11 +33,15 @@ pub use chats::{
     SecretInfo, SecretStage, TINY_MAX,
 };
 pub use files::{
-    FileAsk, FileNews, FileTrouble, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX,
-    SHOWN_SIDE_MAX,
+    CacheLimit, FileAsk, FileNews, FileTrouble, OnceFor, PART_MAX, PHOTO_MAX, PICKS_MAX,
+    PICTURE_MAX, PictureOf, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX,
 };
 pub use frame::{Buffers, FrameError, HEADER_LEN, Heap, MAX_BODY, Receiver, Step};
 pub use look::{DESIGN_MAX, DesignState, LookAsk, LookNews, ThemeChoice};
+pub use play::{
+    CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, LEVEL_MAX, MediaKind, PlayAsk, PlayNews,
+    PlayTrouble, Speed, WAVE_COLUMNS, WAVE_MAX, pack_wave, unpack_wave,
+};
 pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
@@ -52,6 +57,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("chats.rs"));
     hash = fnv(hash, include_bytes!("files.rs"));
     hash = fnv(hash, include_bytes!("calls.rs"));
+    hash = fnv(hash, include_bytes!("play.rs"));
     hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));

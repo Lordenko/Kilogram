@@ -47,8 +47,8 @@ const MAX_EXTENSION: usize = 16;
 /// Чого хочемо від людини.
 #[derive(Clone, Copy)]
 pub enum FileRequest<'a> {
-    /// Один файл, щоб прочитати.
-    Open { title: &'a str },
+    /// Файл, щоб прочитати; `many` — чи можна вибрати кілька.
+    Open { title: &'a str, many: bool },
     /// Місце, куди записати; `name` — запропоноване ім'я файла, його чистить
     /// [`safe_file_name`].
     Save { title: &'a str, name: &'a str },
@@ -57,8 +57,8 @@ pub enum FileRequest<'a> {
 /// Чим скінчився діалог.
 #[derive(Clone, PartialEq, Eq)]
 pub enum FileChoice {
-    /// Абсолютний шлях, який вибрала людина.
-    Chosen(PathBuf),
+    /// Абсолютні шляхи, які вибрала людина; хоча б один, а кілька — лише якщо їх просили.
+    Chosen(Vec<PathBuf>),
     /// Діалог закрито без вибору.
     Cancelled,
 }
@@ -85,7 +85,7 @@ pub enum PortalError {
     NotOurs,
     /// Помилка з'єднання чи протоколу; [`BusError::Call`] — портал відмовив у діалозі.
     Bus(BusError),
-    /// Відповідь порталу — не один локальний файл.
+    /// Відповідь порталу — не локальні файли, яких просили.
     BadAnswer,
 }
 
@@ -137,6 +137,8 @@ pub struct FileDialog {
     handle: String,
     /// Діалогу вже немає: відповідь прийшла чи портал зник.
     over: bool,
+    /// Чи просили кілька файлів.
+    many: bool,
 }
 
 /// Без буферів з'єднання: у них — шлях із відповіді порталу.
@@ -169,6 +171,7 @@ impl FileDialog {
             owner,
             handle,
             over: false,
+            many: matches!(request, FileRequest::Open { many: true, .. }),
         };
         let (member, body) = chooser_call(request, &token);
         // Кличемо того самого власника, від якого чекаємо відповідь, а не ім'я.
@@ -198,7 +201,7 @@ impl FileDialog {
             if self.over {
                 continue;
             }
-            if let Some(answer) = judge(&r.message, &self.owner, &self.handle) {
+            if let Some(answer) = judge(&r.message, &self.owner, &self.handle, self.many) {
                 self.over = true;
                 return answer.map(Some);
             }
@@ -233,7 +236,12 @@ impl Drop for FileDialog {
 }
 
 /// Що означає повідомлення для діалогу `handle` порталу `owner`; `None` — не про нас.
-fn judge(m: &Message, owner: &str, handle: &str) -> Option<Result<FileChoice, PortalError>> {
+fn judge(
+    m: &Message,
+    owner: &str,
+    handle: &str,
+    many: bool,
+) -> Option<Result<FileChoice, PortalError>> {
     if m.kind != Kind::Signal {
         return None;
     }
@@ -248,14 +256,15 @@ fn judge(m: &Message, owner: &str, handle: &str) -> Option<Result<FileChoice, Po
     {
         return None;
     }
-    Some(answer(&m.body))
+    Some(answer(&m.body, many))
 }
 
-/// Тіло `Response`: код і словник результатів. Відкрите заради фазингу (ціль `portal_answer`).
+/// Тіло `Response`: код і словник результатів; `many` — чи просили кілька файлів. Відкрите заради
+/// фазингу (ціль `portal_answer`).
 ///
 /// # Errors
-/// [`PortalError::BadAnswer`] — не один локальний файл.
-pub fn answer(body: &[Value]) -> Result<FileChoice, PortalError> {
+/// [`PortalError::BadAnswer`] — не локальні файли, або їх кілька, коли просили один.
+pub fn answer(body: &[Value], many: bool) -> Result<FileChoice, PortalError> {
     let [Value::U32(code), Value::Array(_, results)] = body else {
         return Err(PortalError::BadAnswer);
     };
@@ -274,12 +283,15 @@ pub fn answer(body: &[Value]) -> Result<FileChoice, PortalError> {
         return Err(PortalError::BadAnswer);
     };
     match &**uris {
-        Value::Array(_, uris) => match uris.as_slice() {
-            [Value::Str(uri)] => file_uri_path(uri)
-                .map(FileChoice::Chosen)
-                .ok_or(PortalError::BadAnswer),
-            _ => Err(PortalError::BadAnswer),
-        },
+        Value::Array(_, uris) if uris.len() == 1 || (many && !uris.is_empty()) => {
+            let paths = uris.iter().map(|uri| match uri {
+                Value::Str(uri) => file_uri_path(uri),
+                _ => None,
+            });
+            // Один незрозумілий — відмова від усіх: мовчки надіслати не все гірше.
+            let paths = paths.collect::<Option<_>>();
+            paths.map(FileChoice::Chosen).ok_or(PortalError::BadAnswer)
+        }
         _ => Err(PortalError::BadAnswer),
     }
 }
@@ -370,8 +382,8 @@ fn chooser_call(request: &FileRequest<'_>, token: &str) -> (&'static str, Vec<Va
         option("modal", Value::Bool(true)),
     ];
     let (member, title) = match *request {
-        FileRequest::Open { title } => {
-            options.push(option("multiple", Value::Bool(false)));
+        FileRequest::Open { title, many } => {
+            options.push(option("multiple", Value::Bool(many)));
             ("OpenFile", title)
         }
         FileRequest::Save { title, name } => {
@@ -641,8 +653,8 @@ mod tests {
     fn only_the_portal_answers_and_only_for_our_request() {
         let body = || chosen(&["file:///a"]);
         assert_eq!(
-            judge(&response(OWNER, HANDLE, body()), OWNER, HANDLE),
-            Some(Ok(FileChoice::Chosen("/a".into())))
+            judge(&response(OWNER, HANDLE, body()), OWNER, HANDLE, false),
+            Some(Ok(FileChoice::Chosen(vec!["/a".into()])))
         );
         for m in [
             response(":1.8", HANDLE, body()),
@@ -654,11 +666,11 @@ mod tests {
             ),
             Message::signal(HANDLE, REQUEST, "Response", body()),
         ] {
-            assert_eq!(judge(&m, OWNER, HANDLE), None);
+            assert_eq!(judge(&m, OWNER, HANDLE, false), None);
         }
         let mut call = response(OWNER, HANDLE, body());
         call.kind = Kind::MethodCall;
-        assert_eq!(judge(&call, OWNER, HANDLE), None);
+        assert_eq!(judge(&call, OWNER, HANDLE, false), None);
     }
 
     #[test]
@@ -671,7 +683,7 @@ mod tests {
             ];
             let mut m = Message::signal(BUS_PATH, BUS_NAME, "NameOwnerChanged", body);
             m.fields.push((field::SENDER, Value::Str(sender.into())));
-            judge(&m, OWNER, HANDLE)
+            judge(&m, OWNER, HANDLE, false)
         };
         let gone = Some(Err(PortalError::OwnerChanged));
         assert_eq!(changed(BUS_NAME, PORTAL, ""), gone);
@@ -691,7 +703,7 @@ mod tests {
         };
         for code in [1, 2] {
             assert_eq!(
-                answer(&[Value::U32(code), empty()]),
+                answer(&[Value::U32(code), empty()], false),
                 Ok(FileChoice::Cancelled)
             );
         }
@@ -713,8 +725,33 @@ mod tests {
             chosen(&["file:///a", "file:///b"]),
             chosen(&["https://example.org/a"]),
         ] {
-            assert_eq!(answer(&body), Err(PortalError::BadAnswer), "{body:?}");
+            let many = body == chosen(&["file:///a", "file:///b"]);
+            for asked in [false, true] {
+                let bad = answer(&body, asked) == Err(PortalError::BadAnswer);
+                assert_eq!(bad, !(many && asked), "{body:?}");
+            }
         }
+    }
+
+    #[test]
+    fn several_files_keep_their_order_and_one_bad_spoils_all() {
+        let paths = vec!["/b".into(), "/a b".into(), "/b".into()];
+        assert_eq!(
+            answer(&chosen(&["file:///b", "file:///a%20b", "file:///b"]), true),
+            Ok(FileChoice::Chosen(paths))
+        );
+        for bad in ["https://example.org/a", "file:///a%2Fb", ""] {
+            assert_eq!(
+                answer(&chosen(&["file:///a", bad, "file:///b"]), true),
+                Err(PortalError::BadAnswer)
+            );
+        }
+        let mixed = Value::Array(
+            Type::Variant,
+            vec![Value::Str("file:///a".into()), Value::U32(1)],
+        );
+        let body = [Value::U32(0), results(mixed)];
+        assert_eq!(answer(&body, true), Err(PortalError::BadAnswer));
     }
 
     #[test]
@@ -730,7 +767,7 @@ mod tests {
 
     #[test]
     fn debug_shows_no_path() {
-        let shown = format!("{:?}", FileChoice::Chosen("/home/secret".into()));
+        let shown = format!("{:?}", FileChoice::Chosen(vec!["/home/secret".into()]));
         assert!(!shown.contains("secret"), "{shown}");
     }
 }

@@ -5,7 +5,7 @@
 //! файли старих повідомлень стали б недосяжні.
 
 use grammers_tl_types::{enums, types};
-use kg_ipc::{SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX};
+use kg_ipc::{MediaKind, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, WAVE_MAX};
 
 use super::parse::line;
 
@@ -19,7 +19,23 @@ const REFERENCE_MAX: usize = 1024;
 const SIZE_MAX: u64 = 8000 * 512 * 1024;
 /// Картинку, більшу за стільки, не показуємо: вона йде в UI цілою.
 pub(crate) const PICTURE_MAX: u64 = 20 * 1024 * 1024;
-const VERSION: u8 = 1;
+/// Межі для того, що програємо: далі це просто файл. Стікер у Telegram — до 512 КіБ, TGS — до 64,
+/// відеостікер — до 256; запас — на чужі застосунки. Голосове — години дві.
+const STICKER_MAX: u64 = 1024 * 1024;
+const STICKER_SIDE: u32 = 512;
+const VOICE_MAX: u64 = 32 * 1024 * 1024;
+
+/// Скільки байтів такого виду можна віддати програвачу.
+pub(crate) const fn played_max(kind: MediaKind) -> u64 {
+    match kind {
+        MediaKind::Voice => VOICE_MAX,
+        _ => STICKER_MAX,
+    }
+}
+
+const VERSION: u8 = 2;
+/// До голосових і стікерів: замість виду — чи це картинка, а тривалості й хвилі немає.
+const OLD: u8 = 1;
 
 /// Фото чи документ на сервері.
 #[derive(Clone, PartialEq, Eq)]
@@ -29,8 +45,12 @@ pub(crate) struct Remote {
     pub(crate) size: u64,
     /// Ширина й висота; 0 — невідомі.
     pub(crate) sides: (u32, u32),
-    /// Чи вміємо показати.
-    pub(crate) picture: bool,
+    /// Чим воно є для екрана.
+    pub(crate) kind: MediaKind,
+    /// Скільки триває, секунд; 0 — невідомо або не триває.
+    pub(crate) seconds: u32,
+    /// Хвиля голосового: по 5 біт на стовпчик, як її шле Telegram.
+    pub(crate) wave: Vec<u8>,
     /// Ім'я документа; порожнє — фото чи без імені.
     pub(crate) name: String,
     /// Мініатюра: JPEG без заголовків, як її шле Telegram.
@@ -93,7 +113,9 @@ impl Remote {
             dc: photo.dc_id,
             size,
             sides: (side(w), side(h)),
-            picture: true,
+            kind: MediaKind::Picture,
+            seconds: 0,
+            wave: Vec::new(),
             name: String::new(),
             tiny: tiny(&photo.sizes),
             hash: photo.access_hash,
@@ -108,8 +130,18 @@ impl Remote {
         };
         let size = u64::try_from(document.size).ok()?;
         let (mut sides, mut name) = ((0, 0), String::new());
+        let (mut sticker, mut voice) = (false, false);
+        let (mut seconds, mut wave) = (0, Vec::new());
         for attribute in &document.attributes {
             match attribute {
+                enums::DocumentAttribute::Sticker(_) | enums::DocumentAttribute::CustomEmoji(_) => {
+                    sticker = true;
+                }
+                enums::DocumentAttribute::Audio(a) if a.voice => {
+                    (voice, seconds) = (true, side(a.duration));
+                    wave = a.waveform.clone().unwrap_or_default();
+                    wave.truncate(WAVE_MAX);
+                }
                 enums::DocumentAttribute::ImageSize(a) => sides = (side(a.w), side(a.h)),
                 enums::DocumentAttribute::Video(a) => sides = (side(a.w), side(a.h)),
                 enums::DocumentAttribute::Filename(a) if name.is_empty() => {
@@ -121,15 +153,31 @@ impl Remote {
         // Знімок камери, надісланий файлом, декодеру завеликий: краще рядок файла, ніж картинка,
         // яка ніколи не відкриється (`AUDIT.md` P15).
         let area = u64::from(sides.0).saturating_mul(sides.1.into());
-        let shown = matches!(document.mime_type.as_str(), "image/jpeg" | "image/png")
-            && sides.0.max(sides.1) <= SHOWN_SIDE_MAX
-            && (1..=SHOWN_PIXELS_MAX).contains(&area);
+        let long = sides.0.max(sides.1);
+        let kind = match document.mime_type.as_str() {
+            "audio/ogg" if voice && size <= VOICE_MAX => MediaKind::Voice,
+            _ if sticker && (size > STICKER_MAX || long > STICKER_SIDE) => MediaKind::File,
+            "image/webp" if sticker => MediaKind::Sticker,
+            "application/x-tgsticker" if sticker => MediaKind::Vector,
+            // Без сторін не сказати, якого розміру кадри просити.
+            "video/webm" if sticker && area > 0 => MediaKind::Clip,
+            "image/jpeg" | "image/png"
+                if long <= SHOWN_SIDE_MAX
+                    && (1..=SHOWN_PIXELS_MAX).contains(&area)
+                    && size <= PICTURE_MAX =>
+            {
+                MediaKind::Picture
+            }
+            _ => MediaKind::File,
+        };
         Some(Self {
             file: document.id,
             dc: document.dc_id,
             size,
             sides,
-            picture: shown && size <= PICTURE_MAX,
+            kind,
+            seconds,
+            wave,
             name,
             tiny: tiny(document.thumbs.as_deref().unwrap_or_default()),
             hash: document.access_hash,
@@ -160,16 +208,18 @@ impl Remote {
 
     /// Запис для бази. `None` — не вміщається: такого [`of`](Self::of) не повертає.
     pub(crate) fn encode(&self) -> Option<Vec<u8>> {
-        let mut out = vec![VERSION, u8::try_from(self.dc).ok()?, self.picture.into()];
+        let mut out = vec![VERSION, u8::try_from(self.dc).ok()?, self.kind.code()];
         out.extend(self.hash.to_le_bytes());
         out.extend(self.size.to_le_bytes());
         out.extend(self.sides.0.to_le_bytes());
         out.extend(self.sides.1.to_le_bytes());
+        out.extend(self.seconds.to_le_bytes());
         let parts = [
             self.reference.as_slice(),
             self.thumb.as_bytes(),
             self.name.as_bytes(),
             &self.tiny,
+            &self.wave,
         ];
         for part in parts {
             out.extend(u16::try_from(part.len()).ok()?.to_le_bytes());
@@ -180,13 +230,23 @@ impl Remote {
 
     /// `None` — запису немає або він новішої версії.
     pub(crate) fn decode(file: i64, place: &[u8]) -> Option<Self> {
-        let (&[VERSION, dc, picture @ 0..=1], rest) = place.split_first_chunk()? else {
+        let (&[version @ (OLD | VERSION), dc, kind], rest) = place.split_first_chunk()? else {
             return None;
+        };
+        let kind = match (version, kind) {
+            (OLD, 0) => MediaKind::File,
+            (OLD, 1) => MediaKind::Picture,
+            (OLD, _) => return None,
+            _ => MediaKind::from_code(kind)?,
         };
         let (hash, rest) = rest.split_first_chunk()?;
         let (size, rest) = rest.split_first_chunk()?;
         let (width, rest) = rest.split_first_chunk()?;
         let (height, mut rest) = rest.split_first_chunk()?;
+        let mut seconds = &[0; 4];
+        if version != OLD {
+            (seconds, rest) = rest.split_first_chunk()?;
+        }
         let mut part = || {
             let (len, tail) = rest.split_first_chunk()?;
             let (part, tail) = tail.split_at_checked(u16::from_le_bytes(*len).into())?;
@@ -194,13 +254,16 @@ impl Remote {
             Some(part.to_vec())
         };
         let (reference, thumb, name, tiny) = (part()?, part()?, part()?, part()?);
+        let wave = if version == OLD { Vec::new() } else { part()? };
         rest.is_empty().then_some(())?;
         Some(Self {
             file,
             dc: dc.into(),
             size: u64::from_le_bytes(*size),
             sides: (u32::from_le_bytes(*width), u32::from_le_bytes(*height)),
-            picture: picture == 1,
+            kind,
+            seconds: u32::from_le_bytes(*seconds),
+            wave,
             name: String::from_utf8(name).ok()?,
             tiny,
             hash: i64::from_le_bytes(*hash),
@@ -219,7 +282,9 @@ impl Remote {
             dc: 2,
             size,
             sides: (4, 3),
-            picture: true,
+            kind: MediaKind::Picture,
+            seconds: 0,
+            wave: Vec::new(),
             name: String::new(),
             tiny: Vec::new(),
             hash: 1,
@@ -235,6 +300,7 @@ fn short(name: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub(super) mod tests {
     use super::*;
 
@@ -331,7 +397,7 @@ pub(super) mod tests {
         assert_eq!(remote.sides, (1280, 960));
         assert_eq!((remote.size, remote.thumb.as_str()), (120_000, "y"));
         assert_eq!(remote.tiny, [1, 30, 40, 7]);
-        assert!(remote.picture && remote.dc == 4);
+        assert_eq!((remote.kind, remote.dc), (MediaKind::Picture, 4));
         let enums::InputFileLocation::InputPhotoFileLocation(place) = remote.location() else {
             panic!("not a photo");
         };
@@ -341,9 +407,9 @@ pub(super) mod tests {
     #[test]
     fn only_small_pictures_are_shown() {
         let of = |mime, size| Remote::of(&document(mime, size)).unwrap();
-        assert!(of("image/png", 1000).picture);
-        assert!(!of("image/svg+xml", 1000).picture);
-        assert!(!of("image/png", 30 << 20).picture);
+        assert!(of("image/png", 1000).kind.is_picture());
+        assert_eq!(of("image/svg+xml", 1000).kind, MediaKind::File);
+        assert_eq!(of("image/png", 30 << 20).kind, MediaKind::File);
         let remote = of("application/pdf", 1000);
         assert_eq!(
             (remote.name.as_str(), remote.sides),
@@ -368,11 +434,98 @@ pub(super) mod tests {
             }
             Remote::of(&document).unwrap()
         };
-        assert!(of(4000, 2500).picture && of(4096, 100).picture);
+        assert!(of(4000, 2500).kind.is_picture() && of(4096, 100).kind.is_picture());
         for (w, h) in [(4032, 3024), (4097, 100), (0, 100), (-5, -5)] {
-            assert!(!of(w, h).picture, "{w} {h}");
+            assert_eq!(of(w, h).kind, MediaKind::File, "{w} {h}");
         }
         assert_eq!(of(4032, 3024).sides, (4032, 3024));
+    }
+
+    fn with(mime: &str, size: i64, attributes: Vec<enums::DocumentAttribute>) -> Option<Remote> {
+        let mut document = document(mime, size);
+        if let enums::MessageMedia::Document(m) = &mut document
+            && let Some(enums::Document::Document(d)) = &mut m.document
+        {
+            d.attributes = attributes;
+        }
+        Remote::of(&document)
+    }
+
+    fn sticker() -> enums::DocumentAttribute {
+        types::DocumentAttributeSticker {
+            mask: false,
+            alt: "🙂".into(),
+            stickerset: enums::InputStickerSet::Empty,
+            mask_coords: None,
+        }
+        .into()
+    }
+
+    #[test]
+    fn a_sticker_is_known_by_its_format() {
+        let of = |mime, size, side| {
+            let sides = types::DocumentAttributeImageSize { w: side, h: side };
+            with(mime, size, vec![sticker(), sides.into()])
+                .unwrap()
+                .kind
+        };
+        assert_eq!(of("image/webp", 9000, 512), MediaKind::Sticker);
+        assert_eq!(of("application/x-tgsticker", 9000, 512), MediaKind::Vector);
+        assert_eq!(of("video/webm", 9000, 512), MediaKind::Clip);
+        // Більше за стікер, без сторін чи чужим форматом — просто файл.
+        assert_eq!(of("image/webp", 9000, 513), MediaKind::File);
+        assert_eq!(of("image/webp", 2 << 20, 512), MediaKind::File);
+        assert_eq!(of("video/webm", 9000, 0), MediaKind::File);
+        assert_eq!(of("video/mp4", 9000, 512), MediaKind::File);
+        let plain = with("image/webp", 9000, Vec::new()).unwrap();
+        assert_eq!(plain.kind, MediaKind::File);
+    }
+
+    #[test]
+    fn a_voice_brings_its_length_and_wave() {
+        let voice = |wave: Vec<u8>| {
+            let audio = types::DocumentAttributeAudio {
+                voice: true,
+                duration: 7,
+                title: None,
+                performer: None,
+                waveform: Some(wave),
+            };
+            vec![audio.into()]
+        };
+        let remote = with("audio/ogg", 9000, voice(vec![9; WAVE_MAX])).unwrap();
+        assert_eq!((remote.kind, remote.seconds), (MediaKind::Voice, 7));
+        assert_eq!(remote.wave, [9; WAVE_MAX]);
+        let bytes = remote.encode().unwrap();
+        assert!(Remote::decode(601, &bytes).unwrap() == remote);
+        assert!((0..bytes.len()).all(|end| Remote::decode(1, &bytes[..end]).is_none()));
+        // Хвиля, довша за дозволену, обрізається, а не псує рядок.
+        let long = with("audio/ogg", 9000, voice(vec![1; 5000])).unwrap();
+        assert_eq!(long.wave.len(), WAVE_MAX);
+        // Голосове, якого не програти, — просто файл.
+        for (mime, size) in [("audio/mpeg", 9000), ("audio/ogg", 64 << 20)] {
+            assert_eq!(
+                with(mime, size, voice(Vec::new())).unwrap().kind,
+                MediaKind::File
+            );
+        }
+    }
+
+    /// Рядки, записані до стікерів і голосових: замість виду — чи це картинка.
+    #[test]
+    fn an_older_record_is_still_read() {
+        let remote = Remote::of(&media(photo(sizes())).into()).unwrap();
+        let mut bytes = remote.encode().unwrap();
+        // Заголовок 3, хеш і розмір 16, сторони 8; далі тривалість, а в кінці — порожня хвиля.
+        bytes.drain(27..31);
+        bytes.truncate(bytes.len() - 2);
+        bytes[0] = OLD;
+        assert!(Remote::decode(remote.file, &bytes).unwrap() == remote);
+        bytes[2] = 0;
+        let file = Remote::decode(remote.file, &bytes).unwrap();
+        assert_eq!(file.kind, MediaKind::File);
+        bytes[2] = 2;
+        assert!(Remote::decode(remote.file, &bytes).is_none());
     }
 
     #[test]
@@ -405,7 +558,7 @@ pub(super) mod tests {
             more.push(0);
             assert!(Remote::decode(1, &more).is_none());
             more = bytes;
-            *more.first_mut().unwrap() = 2;
+            *more.first_mut().unwrap() = 3;
             assert!(Remote::decode(1, &more).is_none());
         }
     }

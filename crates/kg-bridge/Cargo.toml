@@ -28,3 +28,6 @@ kg-theme = { path = "../kg-theme" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 kg-platform-linux = { path = "../kg-platform-linux" }
+
+[dev-dependencies]
+flate2.workspace = true

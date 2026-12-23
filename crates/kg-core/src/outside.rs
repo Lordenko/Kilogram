@@ -4,6 +4,7 @@
 //! його лише цей потік, а головний тільки чекає на поштову скриньку. Шлях сюди приходить від
 //! порталу (`dialog`), тобто від людини, а не від UI.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
@@ -24,13 +25,14 @@ use crate::process::Fatal;
 const SIZE_MAX: u64 = 4000 * 512 * 1024;
 
 /// Доручення. На кожне, крім [`Errand::Close`] й [`Errand::Abandon`], — рівно одна [`Outcome`].
-/// Відкритих файлів — не більше одного на читання й одного на запис: новий кидає попередній.
+/// Відкритих на читання — по одному на кожне місце у вибраному, на запис — один: новий кидає
+/// попередній.
 pub(crate) enum Errand {
-    /// Відкрити, щоб читати.
-    Open(PathBuf),
+    /// Відкрити, щоб читати: це файл номер `place` серед вибраних.
+    Open { place: u8, path: PathBuf },
     /// Прочитати `len` байтів відкритого, починаючи з `from`; за кінцем файла — менше.
-    Read { from: u64, len: usize },
-    /// Прочитати весь файл, не довший за `most`. Відкритого для читання не чіпає.
+    Read { place: u8, from: u64, len: usize },
+    /// Прочитати весь файл, не довший за `most`. Відкритих для читання не чіпає.
     Take { path: PathBuf, most: usize },
     /// Почати писати; під вибраним іменем файл з'явиться лише з [`Errand::Finish`].
     Create(PathBuf),
@@ -38,7 +40,7 @@ pub(crate) enum Errand {
     Write(Vec<u8>),
     /// Записане — під вибране ім'я, замість того, що там було: про заміну спитав портал.
     Finish,
-    /// Кинути те, що читали.
+    /// Кинути все, що читали.
     Close,
     /// Кинути те, що писали, і видалити недописане.
     Abandon,
@@ -130,7 +132,8 @@ impl Outside {
 
 #[derive(Default)]
 struct Worker {
-    source: Option<Source>,
+    /// Відкриті всі, доки їх не надіслано: під тим самим шляхом потім міг би лежати інший файл.
+    sources: BTreeMap<u8, Source>,
     draft: Option<Draft>,
 }
 
@@ -149,11 +152,11 @@ impl Worker {
     #[inline(never)]
     fn perform(&mut self, errand: Errand) -> Option<Outcome> {
         let done = match errand {
-            Errand::Open(path) => {
-                self.source = None;
-                self.open(&path)
+            Errand::Open { place, path } => {
+                self.sources.remove(&place);
+                self.open(place, &path)
             }
-            Errand::Read { from, len } => self.read(from, len),
+            Errand::Read { place, from, len } => self.read(place, from, len),
             Errand::Take { path, most } => {
                 Source::open(&path).and_then(|source| match usize::try_from(source.stamp.size) {
                     Ok(size) if size <= most => source.read(0, size).map(Outcome::Read),
@@ -173,7 +176,7 @@ impl Worker {
                 draft.and_then(Draft::finish).map(|()| Outcome::Finished)
             }
             Errand::Close => {
-                self.source = None;
+                self.sources.clear();
                 return None;
             }
             Errand::Abandon => {
@@ -184,22 +187,22 @@ impl Worker {
         Some(done.unwrap_or_else(Outcome::Failed))
     }
 
-    fn open(&mut self, path: &Path) -> Result<Outcome, Trouble> {
+    fn open(&mut self, place: u8, path: &Path) -> Result<Outcome, Trouble> {
         let source = Source::open(path)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let outcome = Outcome::Opened {
             name: crate::net::line(&name),
             size: source.stamp.size,
         };
-        self.source = Some(source);
+        self.sources.insert(place, source);
         Ok(outcome)
     }
 
     /// Невдалий файл не повертається на місце: читати чи дописувати його далі нема сенсу.
-    fn read(&mut self, from: u64, len: usize) -> Result<Outcome, Trouble> {
-        let source = self.source.take().ok_or(Trouble::Failed)?;
+    fn read(&mut self, place: u8, from: u64, len: usize) -> Result<Outcome, Trouble> {
+        let source = self.sources.remove(&place).ok_or(Trouble::Failed)?;
         let bytes = source.read(from, len)?;
-        self.source = Some(source);
+        self.sources.insert(place, source);
         Ok(Outcome::Read(bytes))
     }
 
@@ -402,20 +405,61 @@ mod tests {
         told
     }
 
+    fn open_at(place: u8, path: PathBuf) -> Errand {
+        Errand::Open { place, path }
+    }
+
+    #[test]
+    fn several_files_are_open_at_once() {
+        let dir = Dir::new("several");
+        let (a, b) = (dir.file("a", b"first"), dir.file("b", b"second"));
+        let outside = Outside::start().unwrap();
+        assert_eq!(ask(&outside, open_at(0, a.clone())), "opened a 5");
+        assert_eq!(ask(&outside, open_at(1, b)), "opened b 6");
+        let read = |place| {
+            ask(
+                &outside,
+                Errand::Read {
+                    place,
+                    from: 0,
+                    len: 9,
+                },
+            )
+        };
+        // Під тим самим іменем уже інший файл, а надіслати треба вибраний.
+        fs::remove_file(&a).unwrap();
+        dir.file("a", b"other");
+        assert_eq!(read(0), "read first");
+        assert_eq!(read(1), "read second");
+        assert_eq!(read(2), "Failed");
+        outside.send(1, Errand::Close);
+        assert_eq!(read(0), "Failed");
+        assert_eq!(read(1), "Failed");
+    }
+
     #[test]
     fn a_file_is_read_in_parts() {
         let dir = Dir::new("read");
         let path = dir.file("за\u{202E}віт.txt", b"0123456789");
         let outside = Outside::start().unwrap();
-        assert_eq!(ask(&outside, Errand::Open(path)), "opened завіт.txt 10");
-        let read = |from, len| ask(&outside, Errand::Read { from, len });
+        assert_eq!(ask(&outside, open_at(0, path)), "opened завіт.txt 10");
+        let read = |from, len| {
+            ask(
+                &outside,
+                Errand::Read {
+                    place: 0,
+                    from,
+                    len,
+                },
+            )
+        };
         assert_eq!(read(4, 4), "read 4567");
         assert_eq!(read(0, 4), "read 0123");
         assert_eq!(read(8, 4), "read 89");
         assert_eq!(read(10, 4), "read ");
         assert_eq!(read(u64::MAX, 4), "read ");
         // Невдале відкриття теж кидає попередній файл.
-        assert_eq!(ask(&outside, Errand::Open(dir.0.join("немає"))), "Failed");
+        assert_eq!(ask(&outside, open_at(0, dir.0.join("немає"))), "Failed");
         assert_eq!(read(0, 4), "Failed");
     }
 
@@ -444,7 +488,7 @@ mod tests {
             (sized("largest", SIZE_MAX), "opened largest 2097152000"),
             (sized("larger", SIZE_MAX + 1), "TooLarge"),
         ] {
-            assert_eq!(ask(&outside, Errand::Open(path)), expected);
+            assert_eq!(ask(&outside, open_at(0, path)), expected);
         }
     }
 
@@ -452,7 +496,16 @@ mod tests {
     fn a_file_that_changed_is_not_read_further() {
         let dir = Dir::new("changed");
         let outside = Outside::start().unwrap();
-        let read = |from| ask(&outside, Errand::Read { from, len: 4 });
+        let read = |from| {
+            ask(
+                &outside,
+                Errand::Read {
+                    place: 0,
+                    from,
+                    len: 4,
+                },
+            )
+        };
         let edits: [fn(&File); 3] = [
             |file| file.set_len(5).unwrap(),
             |file| file.set_len(20).unwrap(),
@@ -460,7 +513,7 @@ mod tests {
         ];
         for edit in edits {
             let path = dir.file("file", b"0123456789");
-            ask(&outside, Errand::Open(path.clone()));
+            ask(&outside, open_at(0, path.clone()));
             assert_eq!(read(0), "read 0123");
             edit(&File::options().write(true).open(path).unwrap());
             assert_eq!(read(4), "Changed");
@@ -502,12 +555,19 @@ mod tests {
             assert_eq!(ask(&outside, Errand::Write(b"text".to_vec())), "written");
             assert_eq!(dir.names().len(), 2);
         };
-        ask(&outside, Errand::Open(source));
+        ask(&outside, open_at(0, source));
         begin();
         // На ці двоє відповіді немає: наступна — вже на читання, і файла для нього теж.
         outside.send(1, Errand::Close);
         outside.send(1, Errand::Abandon);
-        outside.send(2, Errand::Read { from: 0, len: 1 });
+        outside.send(
+            2,
+            Errand::Read {
+                place: 0,
+                from: 0,
+                len: 1,
+            },
+        );
         assert_eq!(answer(&outside), (2, "Failed".into()));
         assert_eq!(dir.names(), ["source"]);
         // Нове збереження кидає попереднє.
@@ -533,7 +593,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500)).unwrap();
         let outside = Outside::start().unwrap();
-        assert_eq!(ask(&outside, Errand::Open(path)), "Failed");
+        assert_eq!(ask(&outside, open_at(0, path)), "Failed");
         assert_eq!(ask(&outside, Errand::Create(dir.0.join("new"))), "Failed");
         assert_eq!(ask(&outside, Errand::Create("/".into())), "Failed");
         fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();

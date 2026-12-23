@@ -1,5 +1,6 @@
 //! Відповідь порталу файлів: на шині сесії йому може відповідати й підставний. Жодної паніки, а
-//! вибране — лише абсолютний шлях без нульових байтів, не довший за сам URI.
+//! вибране — лише абсолютні шляхи без нульових байтів, не довші за самі URI, і один, якщо просили
+//! один.
 #![no_main]
 
 use std::os::unix::ffi::OsStrExt;
@@ -9,9 +10,15 @@ use kg_platform_linux::{FileChoice, portal_answer};
 use libfuzzer_sys::fuzz_target;
 
 fn check(body: &[Value], len: usize) {
-    if let Ok(FileChoice::Chosen(path)) = portal_answer(body) {
-        let path = path.as_os_str().as_bytes();
-        assert!(path.starts_with(b"/") && !path.contains(&0) && path.len() <= len);
+    for many in [false, true] {
+        let Ok(FileChoice::Chosen(paths)) = portal_answer(body, many) else {
+            continue;
+        };
+        assert!(paths.len() == 1 || (many && !paths.is_empty()));
+        for path in &paths {
+            let path = path.as_os_str().as_bytes();
+            assert!(path.starts_with(b"/") && !path.contains(&0) && path.len() <= len);
+        }
     }
 }
 
@@ -26,7 +33,9 @@ fuzz_target!(|bytes: &[u8]| {
     let Ok(uri) = std::str::from_utf8(uri) else {
         return;
     };
-    let uris = Value::Array(Type::Basic(b's'), vec![Value::Str(uri.into())]);
+    // Кілька — через пробіл: у самому URI його бути не може, хоч розбір його й терпить.
+    let uris = uri.split(' ').map(|uri| Value::Str(uri.into())).collect();
+    let uris = Value::Array(Type::Basic(b's'), uris);
     let entry = Value::DictEntry(
         Box::new(Value::Str("uris".into())),
         Box::new(Value::Variant(Box::new(uris))),

@@ -71,6 +71,8 @@ pub struct Shown {
     pub failed: bool,
     /// Фото чи документ.
     pub file: Option<Attached>,
+    /// Альбом: повідомлення з тим самим номером показують разом.
+    pub album: Option<i64>,
 }
 
 /// Файл повідомлення.
@@ -127,7 +129,7 @@ const EXCERPT: u32 = 256;
 
 const SHOWN: &str = "SELECT m.id, m.date, m.sender, coalesce(p.title, ''), m.out, m.content,
         substr(m.text, 1, ?4), m.detail, m.reply, m.quote, m.edited, m.flags, m.joined, m.file,
-        m.place, f.media IS NOT NULL, m.cell, m.sealed
+        m.place, f.media IS NOT NULL, m.cell, m.sealed, m.album
     FROM tg_message m LEFT JOIN tg_peer p ON p.space = m.space AND p.id = m.sender
         LEFT JOIN tg_file f ON f.space = m.space AND f.file = m.file
     WHERE m.space = ?1 AND m.chat = ?2 AND";
@@ -174,6 +176,7 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
             }),
             None => None,
         },
+        album: r.get(18)?,
     };
     let cell: Option<u16> = r.get(16)?;
     Ok(Row {
@@ -339,7 +342,8 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn outbox(&self, chat: i64) -> Result<Vec<Shown>, StoreError> {
         let mut s = self.conn.prepare(
-            "SELECT num, date, text, reply, failed, content, detail, media, size, width, height
+            "SELECT num, date, text, reply, failed, content, detail, media, size, width, height,
+                 seconds, album, length, wave
              FROM tg_outbox WHERE space = ?1 AND chat = ?2 ORDER BY num",
         )?;
         let rows = s.query_map([self.space, chat], |r| {
@@ -351,6 +355,9 @@ impl Chats<'_> {
                 media: r.get::<_, Option<i64>>(7)?.map(MediaId::from_raw),
                 size: r.get::<_, i64>(8)?.try_into().unwrap_or(0),
                 sides: (r.get(9)?, r.get(10)?),
+                seconds: r.get(11)?,
+                length: r.get(13)?,
+                wave: r.get(14)?,
             };
             Ok(Shown {
                 id: r.get::<_, i64>(0)?.saturating_neg(),
@@ -371,6 +378,7 @@ impl Chats<'_> {
                 flags: 0,
                 failed: r.get(4)?,
                 file: (content != 0).then_some(Attached::Queued(load)),
+                album: r.get(12)?,
             })
         })?;
         rows.map(|m| self.quoted(chat, m?)).collect()

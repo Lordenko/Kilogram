@@ -26,7 +26,10 @@ mod portal {
         own_portal_name, response, serve, wait_readable,
     };
 
-    const OPEN: FileRequest<'_> = FileRequest::Open { title: "Файл" };
+    const OPEN: FileRequest<'_> = FileRequest::Open {
+        title: "Файл",
+        many: false,
+    };
     /// Чим шина запускає цей самий тест як портал.
     const ACTIVATED: &str = "KG_TEST_PORTAL_BUS";
 
@@ -64,7 +67,7 @@ mod portal {
         portal.emit(chosen(&handle_of(&call), &["file:///tmp/a%20b"]));
         assert_eq!(
             finish(&mut d).unwrap(),
-            FileChoice::Chosen(PathBuf::from("/tmp/a b"))
+            FileChoice::Chosen(vec![PathBuf::from("/tmp/a b")])
         );
         // Діалогу вже немає — і закривати нічого.
         drop(d);
@@ -105,7 +108,7 @@ mod portal {
         assert!(d.has_buffered());
         assert_eq!(
             d.poll().unwrap(),
-            Some(FileChoice::Chosen(PathBuf::from("/early")))
+            Some(FileChoice::Chosen(vec![PathBuf::from("/early")]))
         );
     }
 
@@ -118,7 +121,7 @@ mod portal {
         portal.emit(addressed(&portal.call(), chosen(OTHER, &["file:///old"])));
         assert_eq!(
             finish(&mut d).unwrap(),
-            FileChoice::Chosen(PathBuf::from("/old"))
+            FileChoice::Chosen(vec![PathBuf::from("/old")])
         );
     }
 
@@ -149,7 +152,7 @@ mod portal {
         portal.emit(chosen(&handle, &["file:///real"]));
         assert_eq!(
             finish(&mut d).unwrap(),
-            FileChoice::Chosen(PathBuf::from("/real"))
+            FileChoice::Chosen(vec![PathBuf::from("/real")])
         );
     }
 
@@ -225,7 +228,7 @@ mod portal {
         let mut d = FileDialog::open_at(&bus.socket, &OPEN).unwrap();
         assert_eq!(
             finish(&mut d).unwrap(),
-            FileChoice::Chosen(PathBuf::from("/early"))
+            FileChoice::Chosen(vec![PathBuf::from("/early")])
         );
     }
 

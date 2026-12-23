@@ -14,12 +14,17 @@ using CopyFn = bool (*)(uint32_t which, uint8_t* out, size_t len);
 constexpr uint32_t kOnce = 0;
 constexpr const char* kChannels[] = {"kilogram/once", "kilogram/call/theirs",
                                      "kilogram/call/ours"};
+// Рухомі стікери: `kilogram/sticker/<місце>`. Місць — `moving::PLACES`.
+constexpr uint32_t kStickers = G_N_ELEMENTS(kChannels);
+constexpr uint32_t kPlaces = 8;
 
 constexpr size_t kPixelBytes = 4;
 // Стільки разів розмір кадру дзвінка може змінитись між двома викликами, і це ще не порожній екран.
 constexpr int kTries = 3;
 // Замість кадру, якого вже немає: порожню `Texture` рушій лишив би з попереднім кадром.
 constexpr uint8_t kBlack[kPixelBytes] = {0, 0, 0, 255};
+// Стікер лежить на бульбашці: чорний квадрат блимав би, доки кадр не прийшов.
+constexpr uint8_t kClear[kPixelBytes] = {0, 0, 0, 0};
 
 }  // namespace
 
@@ -138,7 +143,7 @@ gboolean CopyPixels(FlPixelBufferTexture* texture, const uint8_t** out,
     *out = self->pixels;
   } else {
     Drop(self);
-    *out = kBlack;
+    *out = self->which < kStickers ? kBlack : kClear;
     *width = 1;
     *height = 1;
   }
@@ -153,7 +158,7 @@ gboolean CopyPixels(FlPixelBufferTexture* texture, const uint8_t** out,
   return TRUE;
 }
 
-// Кадри дзвінка приходять самі: малювати треба, коли є новий. Іде лише, поки вікно видно.
+// Кадри дзвінка й стікерів приходять самі: малювати треба, коли є новий. Іде лише, поки вікно видно.
 gboolean OnTick(GtkWidget* view, GdkFrameClock* clock, gpointer data) {
   BridgeTexture* self = KG_BRIDGE_TEXTURE(data);
   const uint32_t fresh = self->fresh(self->which);
@@ -205,7 +210,7 @@ void Hide(BridgeTexture* self, FlMethodCall* call) {
   Wipe(self);
   g_mutex_unlock(&self->mutex);
   if (self->which != kOnce) {
-    // Розмова — не одноразове фото: замальовувати останній кадр не чекаємо.
+    // Розмова чи стікер — не одноразове фото: замальовувати останній кадр не чекаємо.
     gtk_widget_remove_tick_callback(self->view, self->tick);
     self->tick = 0;
     fl_texture_registrar_unregister_texture(self->registrar, FL_TEXTURE(self));
@@ -272,7 +277,11 @@ void RegisterBridgeTextures(FlBinaryMessenger* messenger,
                             FlTextureRegistrar* registrar, GtkWidget* view) {
   // Живуть разом із процесом, як і канали: зі смертю об'єкта рушій прибирав би текстуру з головного
   // потоку, де контексту GL немає.
-  for (uint32_t which = 0; which < G_N_ELEMENTS(kChannels); which++) {
+  for (uint32_t which = 0; which < kStickers + kPlaces; which++) {
+    g_autofree gchar* name =
+        which < kStickers
+            ? g_strdup(kChannels[which])
+            : g_strdup_printf("kilogram/sticker/%u", which - kStickers);
     BridgeTexture* self =
         KG_BRIDGE_TEXTURE(g_object_new(bridge_texture_get_type(), nullptr));
     self->registrar = FL_TEXTURE_REGISTRAR(g_object_ref(registrar));
@@ -280,7 +289,7 @@ void RegisterBridgeTextures(FlBinaryMessenger* messenger,
     self->view = view;
     g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
     FlMethodChannel* channel = fl_method_channel_new(
-        messenger, kChannels[which], FL_METHOD_CODEC(codec));
+        messenger, name, FL_METHOD_CODEC(codec));
     fl_method_channel_set_method_call_handler(channel, OnCall, self, nullptr);
   }
 }

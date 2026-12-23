@@ -51,7 +51,7 @@ pub(crate) use self::keys::account_key;
 pub(crate) use self::login::Input;
 use self::online::{Online, Works};
 pub(crate) use self::parse::{bare, channel_number, cut, line};
-pub(crate) use self::remote::Remote;
+pub(crate) use self::remote::{Remote, played_max};
 pub(crate) use self::secret::{Parcel, SecretWork};
 pub(crate) use self::sync::{Batch, Page, Side, Told, Work};
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};

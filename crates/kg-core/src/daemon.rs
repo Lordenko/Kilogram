@@ -11,8 +11,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    BUILD, CallAsk, CallNews, ChatRefusal, DESIGN_MAX, FileTrouble, Link, LockPrefs, LoginRefusal,
-    LoginStep, LookAsk, LookNews, Refusal, Status, ThemeChoice, ToCore, ToUi,
+    BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, DESIGN_MAX, FileAsk, FileNews, FileTrouble,
+    Link, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, Refusal, Status, ThemeChoice,
+    ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, DataDir, Notice, Signals};
@@ -30,10 +31,11 @@ use crate::call::Talk;
 use crate::chats::{Answer, Ask};
 use crate::designs::Designs;
 use crate::dialog::{Choice, Dialog, Want};
-use crate::files::{DIALOG_REST, Do, Files, trouble};
+use crate::files::{DIALOG_REST, Do, Files, Wish, trouble};
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{Account, Batch, FAREWELL, Follow, Input, Line, Net, News, Order, Told, Work};
 use crate::outside::{Errand, Outcome, Outside};
+use crate::player::{Act, Player};
 use crate::process::Fatal;
 use crate::scheme::Scheme;
 use crate::ui::{Body, Lost, Ui};
@@ -138,6 +140,13 @@ enum Screen {
     Session,
 }
 
+/// Прохання про забрані файли, яке ще не віддано сховищу.
+#[derive(Default)]
+struct Caching {
+    limit: Option<CacheLimit>,
+    clear: bool,
+}
+
 /// Чати очима головного потоку: лише те, що ще не віддано сховищу. Після блокування — порожньо.
 #[derive(Default)]
 struct Desk {
@@ -191,6 +200,7 @@ pub(crate) struct Daemon {
     wanted: Option<LockSettings>,
     /// Так само — чи можна дзвонити напряму; поряд — що записано.
     wanted_direct: Option<bool>,
+    wanted_cache: Option<Caching>,
     direct: bool,
     /// І яка тема.
     wanted_theme: Option<ThemeChoice>,
@@ -233,6 +243,8 @@ pub(crate) struct Daemon {
     dialog: Option<Dialog>,
     /// Дзвінок. Блокування онлайн його не обриває.
     talk: Talk,
+    /// Голосові, запис і відеостікери.
+    player: Player,
     /// Коли заблокувати, якщо вікно, від якого фокус забрав діалог, його не поверне.
     blur_by: Option<Instant>,
     /// Серверні дії останнього відкриття.
@@ -304,6 +316,7 @@ impl Daemon {
             asked: false,
             wanted: None,
             wanted_direct: None,
+            wanted_cache: None,
             direct: false,
             wanted_theme: None,
             theme: ThemeChoice::default(),
@@ -330,6 +343,7 @@ impl Daemon {
             files: Files::default(),
             dialog: None,
             talk: Talk::new(engine),
+            player: Player::new(),
             blur_by: None,
             server: ServerActions::NONE,
             silences: 0,
@@ -431,6 +445,8 @@ impl Daemon {
         }
         self.serve_ui()?;
         self.serve_call()?;
+        // Перед файлами: програвачу потрібні саме вони.
+        self.serve_player()?;
         self.serve_files()?;
         // Після файлів: їхнє прохання до чатів інакше чекало б на наступну подію (P13).
         self.serve_chats()?;
@@ -506,6 +522,8 @@ impl Daemon {
             flags.set(PollFlags::OUT, writes);
             fds.push(PollFd::from_borrowed_fd(socket, flags));
         }
+        let played = self.player.fds();
+        fds.extend(played.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
         for child in &self.killed {
             fds.push(PollFd::from_borrowed_fd(child.pidfd(), PollFlags::IN));
         }
@@ -519,6 +537,7 @@ impl Daemon {
             self.blur_by,
             self.files.deadline().filter(|_| self.desk.epoch.is_some()),
             self.designs.until(),
+            self.player.deadline(),
             self.watch.deadline(),
         ];
         let nearest = deadlines.into_iter().flatten().min();
@@ -556,6 +575,10 @@ impl Daemon {
                     }
                     if let Some(wanted) = self.wanted_theme.take() {
                         self.keeper.send(Task::SetTheme(wanted))?;
+                    }
+                    // «Очистити» й одразу заблокувати — теж очистити.
+                    if let Some(Caching { limit, clear }) = self.wanted_cache.take() {
+                        self.keeper.send(Task::Cache { limit, clear })?;
                     }
                     let mut designs = std::mem::take(&mut self.designs);
                     if let Some(wanted) = designs.take_wanted() {
@@ -680,6 +703,15 @@ impl Daemon {
                     session.secret_keys = keys;
                 }
                 self.tell_status()
+            }
+            Report::Cache { used, limit } => {
+                self.asked = false;
+                let stale = self.wanted_cache.is_some();
+                self.save_wanted()?;
+                if stale || self.in_force.is_none() {
+                    return Ok(());
+                }
+                self.tell(&ToUi::File(FileNews::Cache { used, limit }))
             }
             Report::Direct(saved) => {
                 self.asked = false;
@@ -818,8 +850,10 @@ impl Daemon {
         self.drop_files();
     }
 
-    /// Усе, що було в дорозі, кинуто: і шматки, і діалог на екрані.
+    /// Усе, що було в дорозі, кинуто: і шматки, і діалог на екрані, і те, що звучить чи пишеться.
     fn drop_files(&mut self) {
+        self.player.hush();
+        self.killed.extend(self.player.take_killed());
         self.files.forget();
         self.net.drop_files();
         self.outside.send(0, Errand::Close);
@@ -957,6 +991,45 @@ impl Daemon {
         Ok(())
     }
 
+    fn serve_player(&mut self) -> Result<(), Fatal> {
+        self.player
+            .turn(self.ui.as_ref().is_some_and(|ui| !ui.has_queued()));
+        self.killed.extend(self.player.take_killed());
+        self.act()
+    }
+
+    /// Робить усе, що просить програвач.
+    fn act(&mut self) -> Result<(), Fatal> {
+        while let Some(act) = self.player.next() {
+            match act {
+                Act::Fetch { chat, id } => self.files.play(chat, id),
+                Act::Leave { chat, id } => self.files.unplay(chat, id),
+                Act::Tell(news) => self.tell(&ToUi::Play(news))?,
+                Act::Show(news, frames) => {
+                    let news = ToUi::Play(news);
+                    let failed = |ui: &mut Ui| ui.give(&news, vec![frames]).is_err();
+                    if self.ui.as_mut().is_some_and(failed) {
+                        self.ui_lost()?;
+                    }
+                }
+                Act::Heard { chat, id } => self.ask(Ask::Heard { chat, id })?,
+            }
+        }
+        self.killed.extend(self.player.take_killed());
+        Ok(())
+    }
+
+    /// Записане голосове — у чергу. Дорогу туди може тримати попередній файл: тоді — згодом.
+    fn post_voice(&mut self) -> Result<(), Fatal> {
+        let Some((envelope, voice)) = self.player.ready() else {
+            return Ok(());
+        };
+        if let Err(voice) = self.files.send_voice(envelope.clone(), voice) {
+            self.player.keep(envelope, voice);
+        }
+        Ok(())
+    }
+
     /// Робить усе, що просять файли в дорозі: по шматку на роботу, далі — чекати на відповіді.
     fn serve_files(&mut self) -> Result<(), Fatal> {
         while let Some((job, outcome)) = self.outside.next()? {
@@ -978,6 +1051,7 @@ impl Daemon {
             return Ok(());
         }
         loop {
+            self.post_voice()?;
             // Шматок картинки — лише коли UI прочитав попередній: інакше черга росла б, скільки
             // важить картинка.
             let free = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
@@ -1005,6 +1079,18 @@ impl Daemon {
                 Ok(())
             }
             Do::Tell(news) => self.tell(&ToUi::File(news)),
+            Do::Play(reel) => {
+                self.player.take(*reel);
+                self.act()
+            }
+            Do::NotPlayed { chat, id, why } => {
+                self.player.no_file(chat, id, why);
+                self.act()
+            }
+            Do::VoiceSent(trouble) => {
+                self.player.sent(trouble);
+                self.act()
+            }
             Do::Work(work) => {
                 let sent = self.desk.epoch.is_some_and(|e| self.net.work(e, work));
                 // Без цього повідомлення чекало б на свій файл вічно.
@@ -1020,7 +1106,7 @@ impl Daemon {
                 }
                 Ok(())
             }
-            Do::Dialog(name) => {
+            Do::Dialog(wish) => {
                 self.close_dialog();
                 if self
                     .design_pick
@@ -1029,9 +1115,9 @@ impl Daemon {
                 {
                     self.no_design(FileTrouble::Cancelled)?;
                 }
-                let want = match &name {
-                    Some(name) => Want::Save { name },
-                    None => Want::Open,
+                let want = match &wish {
+                    Wish::Save(name) => Want::Save { name },
+                    Wish::Open { many } => Want::Open { many: *many },
                 };
                 match Dialog::open(&want) {
                     Ok(dialog) => self.dialog = Some(dialog),
@@ -1114,9 +1200,16 @@ impl Daemon {
                 for_all,
             },
             ToCore::SecretTimer { chat, seconds } => Ask::SecretTimer { chat, seconds },
+            ToCore::File(FileAsk::SetCache(limit)) => return self.cache(Some(limit), false),
+            ToCore::File(FileAsk::ClearCache) => return self.cache(None, true),
+            ToCore::File(FileAsk::AskCache) => return self.cache(None, false),
             ToCore::File(ask) => {
                 self.files.ask(ask);
                 return Ok(());
+            }
+            ToCore::Play(ask) => {
+                self.player.ask(ask);
+                return self.act();
             }
             _ => return Ok(()),
         })
@@ -1333,7 +1426,11 @@ impl Daemon {
         let task = lock
             .or_else(|| self.wanted_direct.take().map(Task::SetDirect))
             .or_else(|| self.wanted_theme.take().map(Task::SetTheme))
-            .or_else(|| self.designs.take_wanted().map(Task::SetDesign));
+            .or_else(|| self.designs.take_wanted().map(Task::SetDesign))
+            .or_else(|| {
+                let Caching { limit, clear } = self.wanted_cache.take()?;
+                Some(Task::Cache { limit, clear })
+            });
         let Some(task) = task else {
             return Ok(());
         };
@@ -1392,7 +1489,11 @@ impl Daemon {
     fn design_chosen(&mut self, choice: Choice) -> Result<(), Fatal> {
         self.design_pick = None;
         match choice {
-            Choice::Chosen(path) => {
+            // Кількох портал тут не пропонує.
+            Choice::Chosen(paths) => {
+                let Some(path) = paths.into_iter().next() else {
+                    return self.no_design(FileTrouble::Failed);
+                };
                 self.design_job = self.design_job.wrapping_add(1) | DESIGN_JOBS;
                 self.design_pick = Some(Pick::Reading(self.design_job));
                 let most = DESIGN_MAX;
@@ -1401,6 +1502,7 @@ impl Daemon {
                 Ok(())
             }
             Choice::Cancelled => self.no_design(FileTrouble::Cancelled),
+            Choice::TooMany => self.no_design(FileTrouble::TooMany),
             Choice::Failed => self.no_design(FileTrouble::NoDialog),
         }
     }
@@ -1416,6 +1518,16 @@ impl Daemon {
             Outcome::Failed(why) => self.no_design(trouble(why)),
             _ => Ok(()),
         }
+    }
+
+    /// Прохання про забрані файли: поки сховище зайняте, наступні додаються до того, що чекає.
+    fn cache(&mut self, limit: Option<CacheLimit>, clear: bool) -> Result<(), Fatal> {
+        let old = self.wanted_cache.take().unwrap_or_default();
+        self.wanted_cache = Some(Caching {
+            limit: limit.or(old.limit),
+            clear: clear || old.clear,
+        });
+        self.save_wanted()
     }
 
     /// Каже екрану, щойно система перемкнулась на темне чи назад.
@@ -1448,7 +1560,7 @@ impl Daemon {
         }
         if let Some(rings) = self.talk.pictures() {
             let news = ToUi::Call(CallNews::Pictures);
-            let failed = |ui: &mut Ui| ui.give(&news, rings).is_err();
+            let failed = |ui: &mut Ui| ui.give(&news, rings.into()).is_err();
             if self.ui.as_mut().is_some_and(failed) {
                 return self.ui_lost();
             }

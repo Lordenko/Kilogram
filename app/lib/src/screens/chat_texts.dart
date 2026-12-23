@@ -144,6 +144,7 @@ String troubleText(AppLocalizations l10n, FileTrouble trouble) =>
       FileTrouble.unreadable => l10n.fileFailedUnreadable,
       FileTrouble.changed => l10n.fileFailedChanged,
       FileTrouble.busy => l10n.fileFailedBusy,
+      FileTrouble.tooMany => l10n.fileFailedTooMany,
       FileTrouble.noDialog => l10n.fileFailedNoDialog,
       FileTrouble.cancelled || FileTrouble.other => l10n.fileFailedOther,
     };

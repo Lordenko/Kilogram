@@ -90,7 +90,7 @@ impl Database {
             Err(StoreError::Container(
                 e @ (ContainerError::NoSpace | ContainerError::ExtentLimit),
             )) => {
-                if self.erase_step()? > 0 || self.forget_oldest()? {
+                if self.erase_step()? > 0 || self.forget_oldest(u64::MAX)? {
                     Ok(None)
                 } else {
                     Err(e.into())
@@ -100,12 +100,44 @@ impl Database {
         }
     }
 
-    /// `false` — забувати нічого.
-    fn forget_oldest(&self) -> Result<bool, StoreError> {
+    /// Скільки важать забрані файли всіх акаунтів профілю.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn files_size(&self) -> Result<u64, StoreError> {
+        let sql = "SELECT coalesce(sum(size), 0) FROM tg_file";
+        let size: i64 = self.conn.query_row(sql, [], |r| r.get(0))?;
+        Ok(size.try_into().unwrap_or(0))
+    }
+
+    /// Один крок до межі: забрані файли разом важать більше за `limit` байтів — забути той, якого
+    /// найдавніше відкривали. `false` — забувати вже нема чого. По одному, щоб між кроками потік
+    /// узяв блокування (`AUDIT.md` S70). Файл, який і сам не вміщається, іде першим: інакше одне
+    /// надіслане відео забрало б із собою всі картинки.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn trim_files(&self, limit: u64) -> Result<bool, StoreError> {
+        Ok(self.files_size()? > limit && self.forget_oldest(limit)?)
+    }
+
+    /// Забуває всі забрані файли: сервер віддасть їх знову. Те, що чекає на надсилання,
+    /// лишається. Блоки стирає [`erase_step`](Self::erase_step).
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn forget_files(&self) -> Result<(), StoreError> {
+        self.conn.prepare("DELETE FROM tg_file")?.execute([])?;
+        self.delete_lost_files()
+    }
+
+    /// Файли, більші за `large`, — раніше за давні. `false` — забувати нічого.
+    fn forget_oldest(&self, large: u64) -> Result<bool, StoreError> {
         let sql = "DELETE FROM tg_file WHERE (space, file) IN
-                       (SELECT space, file FROM tg_file ORDER BY used LIMIT 1)
+                       (SELECT space, file FROM tg_file ORDER BY size > ?1 DESC, used LIMIT 1)
                    RETURNING media";
-        let oldest = self.conn.prepare(sql)?.query_row([], |r| r.get(0));
+        let large = i64::try_from(large).unwrap_or(i64::MAX);
+        let oldest = self.conn.prepare(sql)?.query_row([large], |r| r.get(0));
         let Some(media) = oldest.optional()? else {
             return Ok(false);
         };

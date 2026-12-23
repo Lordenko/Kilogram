@@ -33,6 +33,11 @@ kg-store = { path = "../kg-store" }
 name = "spawn"
 harness = false
 
+# Декодер — теж дочірній процес.
+[[test]]
+name = "decoder"
+harness = false
+
 # Фільтр не знімається: кожна спроба — окремий процес.
 [[test]]
 name = "seccomp"
