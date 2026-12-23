@@ -3,6 +3,8 @@
 
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
+import 'api/duty.dart';
+import 'api/talk.dart';
 import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -61,10 +63,6 @@ void loginBack() => RustLib.instance.api.crateApiLoginBack();
 /// Вийти з акаунта Telegram.
 void logOut() => RustLib.instance.api.crateApiLogOut();
 
-/// Яке вікно списку чатів видно. Відповідь — `chats`, і далі щоразу, як воно зміниться.
-void showChats({required int first, required int count}) =>
-    RustLib.instance.api.crateApiShowChats(first: first, count: count);
-
 /// Відкрити чат біля повідомлення `at`; 0 — з кінця. Відповідь — `chat` і `history`.
 void openChat({required PlatformInt64 chat, required PlatformInt64 at}) =>
     RustLib.instance.api.crateApiOpenChat(chat: chat, at: at);
@@ -83,21 +81,34 @@ void loadHistory({
   newer: newer,
 );
 
-/// Надіслати текст; `reply` — 0 чи номер повідомлення. `false` — задовгий: ядру нічого не
-/// надіслано.
+/// Надіслати текст; `topic` — 0 чи тема, `reply` — 0 чи номер повідомлення. `false` — задовгий:
+/// ядру нічого не надіслано.
 bool sendText({
   required PlatformInt64 chat,
+  required int topic,
   required PlatformInt64 reply,
   required String text,
-}) =>
-    RustLib.instance.api.crateApiSendText(chat: chat, reply: reply, text: text);
+  required List<MarkInfo> marks,
+}) => RustLib.instance.api.crateApiSendText(
+  chat: chat,
+  topic: topic,
+  reply: reply,
+  text: text,
+  marks: marks,
+);
 
 /// Замінити текст свого повідомлення. `false` — як у [`send_text`].
 bool editText({
   required PlatformInt64 chat,
   required PlatformInt64 id,
   required String text,
-}) => RustLib.instance.api.crateApiEditText(chat: chat, id: id, text: text);
+  required List<MarkInfo> marks,
+}) => RustLib.instance.api.crateApiEditText(
+  chat: chat,
+  id: id,
+  text: text,
+  marks: marks,
+);
 
 /// Видалити повідомлення чи прибрати ненадіслане.
 void deleteMessage({
@@ -184,12 +195,14 @@ bool sendPicked({
   required PlatformInt64 chat,
   required PlatformInt64 reply,
   required String text,
+  required List<MarkInfo> marks,
   required List<int> photos,
   OnceLimit? once,
 }) => RustLib.instance.api.crateApiSendPicked(
   chat: chat,
   reply: reply,
   text: text,
+  marks: marks,
   photos: photos,
   once: once,
 );
@@ -820,6 +833,9 @@ class ChatInfo {
   /// Лише в секретного чату.
   final SecretInfo? secret;
 
+  /// Решта: тема, права, мовчання.
+  final ChatMore more;
+
   const ChatInfo({
     required this.chat,
     required this.kind,
@@ -830,6 +846,7 @@ class ChatInfo {
     required this.readIn,
     required this.unread,
     this.secret,
+    required this.more,
   });
 
   @override
@@ -842,7 +859,8 @@ class ChatInfo {
       readOut.hashCode ^
       readIn.hashCode ^
       unread.hashCode ^
-      secret.hashCode;
+      secret.hashCode ^
+      more.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -857,7 +875,8 @@ class ChatInfo {
           readOut == other.readOut &&
           readIn == other.readIn &&
           unread == other.unread &&
-          secret == other.secret;
+          secret == other.secret &&
+          more == other.more;
 }
 
 /// Те саме, що `kg_ipc::ChatKind`.
@@ -883,6 +902,9 @@ enum ChatKind {
 
 /// Те саме, що `kg_ipc::ChatList`.
 class ChatListInfo {
+  /// Який це список.
+  final ChatPlace place;
+
   /// Номер першого рядка.
   final int first;
 
@@ -896,6 +918,7 @@ class ChatListInfo {
   final List<ChatRowInfo> rows;
 
   const ChatListInfo({
+    required this.place,
     required this.first,
     required this.total,
     required this.loading,
@@ -904,13 +927,18 @@ class ChatListInfo {
 
   @override
   int get hashCode =>
-      first.hashCode ^ total.hashCode ^ loading.hashCode ^ rows.hashCode;
+      place.hashCode ^
+      first.hashCode ^
+      total.hashCode ^
+      loading.hashCode ^
+      rows.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is ChatListInfo &&
           runtimeType == other.runtimeType &&
+          place == other.place &&
           first == other.first &&
           total == other.total &&
           loading == other.loading &&
@@ -973,6 +1001,9 @@ enum ChatRefusedWhy {
   /// Файл треба вкласти знову.
   attach,
 
+  /// Заявку на вступ надіслано.
+  requested,
+
   /// Інше.
   failed,
 }
@@ -1021,6 +1052,9 @@ class ChatRowInfo {
   /// В архіві.
   final bool archived;
 
+  /// Решта: теми, мовчання, чернетка.
+  final ChatRowMore more;
+
   const ChatRowInfo({
     required this.chat,
     required this.kind,
@@ -1036,6 +1070,7 @@ class ChatRowInfo {
     required this.marked,
     required this.pinned,
     required this.archived,
+    required this.more,
   });
 
   @override
@@ -1053,7 +1088,8 @@ class ChatRowInfo {
       unread.hashCode ^
       marked.hashCode ^
       pinned.hashCode ^
-      archived.hashCode;
+      archived.hashCode ^
+      more.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1073,7 +1109,8 @@ class ChatRowInfo {
           unread == other.unread &&
           marked == other.marked &&
           pinned == other.pinned &&
-          archived == other.archived;
+          archived == other.archived &&
+          more == other.more;
 }
 
 /// Чип, до якого можна прив'язати нове сховище.
@@ -1201,6 +1238,12 @@ enum ContentKind {
 
   /// Служебне: у секретному чаті зробили знімок екрана.
   screenshot,
+
+  /// Служебне: копіювати заборонено чи знову можна; подробиця — `1` чи `0`.
+  guarded,
+
+  /// Служебне: просять знову дозволити копіювати; подробиця `1` — відповіді вже не треба.
+  guardAsked,
 }
 
 /// Те саме, що `kg_ipc::Covered`: дзвінок очима екрана блокування.
@@ -1781,6 +1824,12 @@ class FromCore {
   /// Чи можна з'єднуватись із контактами напряму.
   final bool? callDirect;
 
+  /// Теми, папки, чернетки, знайдене.
+  final TalkInfo? talk;
+
+  /// Реакції, відкладене, реклама, картки, боти, посилання.
+  final DutyInfo? duty;
+
   /// Дію з паролем зроблено.
   final GuardDoneInfo? guardDone;
 
@@ -1886,6 +1935,8 @@ class FromCore {
     this.callFrame,
     this.coveredCall,
     this.callDirect,
+    this.talk,
+    this.duty,
     this.guardDone,
     this.guardRefused,
     this.reserve,
@@ -1944,6 +1995,8 @@ class FromCore {
       callFrame.hashCode ^
       coveredCall.hashCode ^
       callDirect.hashCode ^
+      talk.hashCode ^
+      duty.hashCode ^
       guardDone.hashCode ^
       guardRefused.hashCode ^
       reserve.hashCode ^
@@ -2004,6 +2057,8 @@ class FromCore {
           callFrame == other.callFrame &&
           coveredCall == other.coveredCall &&
           callDirect == other.callDirect &&
+          talk == other.talk &&
+          duty == other.duty &&
           guardDone == other.guardDone &&
           guardRefused == other.guardRefused &&
           reserve == other.reserve &&
@@ -2171,6 +2226,9 @@ class HistoryInfo {
   /// Чат.
   final PlatformInt64 chat;
 
+  /// Тема; 0 — без теми.
+  final int topic;
+
   /// Куди це.
   final HistoryPart part_;
 
@@ -2188,6 +2246,7 @@ class HistoryInfo {
 
   const HistoryInfo({
     required this.chat,
+    required this.topic,
     required this.part_,
     required this.start,
     required this.end,
@@ -2198,6 +2257,7 @@ class HistoryInfo {
   @override
   int get hashCode =>
       chat.hashCode ^
+      topic.hashCode ^
       part_.hashCode ^
       start.hashCode ^
       end.hashCode ^
@@ -2210,6 +2270,7 @@ class HistoryInfo {
       other is HistoryInfo &&
           runtimeType == other.runtimeType &&
           chat == other.chat &&
+          topic == other.topic &&
           part_ == other.part_ &&
           start == other.start &&
           end == other.end &&
@@ -2625,6 +2686,9 @@ class MessageInfo {
   /// Чи відкривали одноразове.
   final OnceStage once;
 
+  /// Решта: тема, оформлення, автор пересланого.
+  final MessageMore more;
+
   const MessageInfo({
     required this.id,
     required this.was,
@@ -2645,6 +2709,7 @@ class MessageInfo {
     this.media,
     required this.album,
     required this.once,
+    required this.more,
   });
 
   @override
@@ -2667,7 +2732,8 @@ class MessageInfo {
       protected.hashCode ^
       media.hashCode ^
       album.hashCode ^
-      once.hashCode;
+      once.hashCode ^
+      more.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2692,7 +2758,8 @@ class MessageInfo {
           protected == other.protected &&
           media == other.media &&
           album == other.album &&
-          once == other.once;
+          once == other.once &&
+          more == other.more;
 }
 
 /// Повідомлення відкритого чату.
@@ -2700,13 +2767,20 @@ class MessagesInfo {
   /// Чат.
   final PlatformInt64 chat;
 
+  /// Тема; 0 — без теми.
+  final int topic;
+
   /// Нові чи змінені.
   final List<MessageInfo> messages;
 
-  const MessagesInfo({required this.chat, required this.messages});
+  const MessagesInfo({
+    required this.chat,
+    required this.topic,
+    required this.messages,
+  });
 
   @override
-  int get hashCode => chat.hashCode ^ messages.hashCode;
+  int get hashCode => chat.hashCode ^ topic.hashCode ^ messages.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2714,6 +2788,7 @@ class MessagesInfo {
       other is MessagesInfo &&
           runtimeType == other.runtimeType &&
           chat == other.chat &&
+          topic == other.topic &&
           messages == other.messages;
 }
 

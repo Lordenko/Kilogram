@@ -283,6 +283,7 @@ impl Database {
              DELETE FROM tg_message WHERE cell IS NOT NULL;
              DELETE FROM tg_dialog WHERE (space, chat) IN (SELECT space, chat FROM tg_secret);
              DELETE FROM tg_peer WHERE (space, id) IN (SELECT space, chat FROM tg_secret);
+             DELETE FROM tg_folder_chat WHERE (space, chat) IN (SELECT space, chat FROM tg_secret);
              DELETE FROM tg_secret;
              UPDATE tg_inbox SET cell = NULL, sealed = NULL;
              DELETE FROM secret_dead;",

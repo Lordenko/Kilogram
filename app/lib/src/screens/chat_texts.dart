@@ -1,5 +1,7 @@
 import 'package:flutter/widgets.dart' show StringCharacters;
 
+import '../chats/chats.dart';
+import '../chats/marks.dart';
 import '../content/scene.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
@@ -37,6 +39,15 @@ String contentText(
   }
   final String who = name.isEmpty ? l10n.chatSomeone : name;
   final String other = peer.isEmpty ? l10n.chatSomeone : peer;
+  // Подробиця тут — лише прапорець, а не слова для людини.
+  if (content == Content.guarded || content == Content.guardAsked) {
+    final String name = out ? l10n.chatYou : who;
+    return switch (content) {
+      Content.guardAsked => l10n.dutyGuardAsked(name),
+      _ when detail == '1' => l10n.dutyGuardOn(name),
+      _ => l10n.dutyGuardOff(name),
+    };
+  }
   final String what = switch (content) {
     Content.text => '',
     Content.photo => l10n.contentPhoto,
@@ -65,6 +76,7 @@ String contentText(
     Content.secretInvite =>
       out ? l10n.contentSecretInviteOut : l10n.contentSecretInvite(other),
     Content.screenshot => l10n.contentScreenshot(out ? l10n.chatYou : other),
+    Content.guarded || Content.guardAsked => '',
   };
   // Одноразове — без будь-якої подробиці, навіть якби ядро її дало (інваріант 15).
   if (detail.isEmpty || content == Content.oneTime) {
@@ -118,19 +130,85 @@ String playTroubleText(AppLocalizations l10n, PlayTrouble trouble) =>
       PlayTrouble.other => l10n.playFailedOther,
     };
 
-/// Підписи альбому: зазвичай один, а решта порожні.
-String albumCaption(List<AlbumPart> album) => <String>[
-  for (final AlbumPart part in album)
-    if (captionOf(part.message) case final String caption
-        when caption.isNotEmpty)
-      caption,
-].join('\n');
+/// Підписи альбому: зазвичай один, а решта порожні. Позначки їдуть за своїм текстом, інакше сховане
+/// стало б видним.
+Marked albumCaption(List<AlbumPart> album) {
+  final StringBuffer text = StringBuffer();
+  final List<Mark> marks = <Mark>[];
+  for (final AlbumPart part in album) {
+    final Marked caption = markedCaption(part.message);
+    if (caption.isEmpty) {
+      continue;
+    }
+    if (text.isNotEmpty) {
+      text.write('\n');
+    }
+    marks.addAll(shifted(caption.marks, text.length));
+    text.write(caption.text);
+  }
+  return Marked('$text', marks);
+}
+
+/// Мітка [at] спільного підпису: у якому вона повідомленні й котра там.
+(int, int) albumMark(List<AlbumPart> album, int at) {
+  int left = at;
+  for (final AlbumPart part in album) {
+    final int own = markedCaption(part.message).marks.length;
+    if (left < own) {
+      return (part.message.id, left);
+    }
+    left -= own;
+  }
+  return (album.first.message.id, at);
+}
+
+/// Назва теми: головну в кожній групі звуть однаково, і назви її сервер може не дати.
+String topicTitle(AppLocalizations l10n, int topic, String title) =>
+    title.isNotEmpty
+    ? title
+    : topic == 1
+    ? l10n.talkGeneral
+    : l10n.talkTopic;
+
+/// Де ми: тема, а без тем — чат.
+String placeTitle(AppLocalizations l10n, OpenChat chat) => chat.topic == 0
+    ? chatTitle(l10n, chat.kind, chat.title)
+    : topicTitle(l10n, chat.topic, chat.topicTitle);
+
+/// Хто зараз набирає; порожнє — ніхто.
+String typingText(AppLocalizations l10n, List<TypingChanged> typists) {
+  if (typists.isEmpty) {
+    return '';
+  }
+  if (typists.length > 1) {
+    return l10n.talkTypingMany(typists.length);
+  }
+  final TypingChanged one = typists.single;
+  final String act = switch (one.act) {
+    TypingAct.nothing => '',
+    TypingAct.text => l10n.talkTyping,
+    TypingAct.voice => l10n.talkTypingVoice,
+    TypingAct.video => l10n.talkTypingVideo,
+    TypingAct.round => l10n.talkTypingRound,
+    TypingAct.photo => l10n.talkTypingPhoto,
+    TypingAct.file => l10n.talkTypingFile,
+    TypingAct.sticker => l10n.talkTypingSticker,
+    TypingAct.game => l10n.talkTypingGame,
+  };
+  return one.name.isEmpty ? act : l10n.talkTypingWho(one.name, act);
+}
 
 /// Підпис до медіа: одноразове не показує й його (інваріант 15).
 String captionOf(Message message) =>
     message.content == Content.text || message.content == Content.oneTime
     ? ''
     : message.text;
+
+/// Те саме з оформленням.
+Marked markedCaption(Message message) {
+  final String caption = captionOf(message);
+  return caption.isEmpty ? Marked.empty : Marked(caption, message.more.marks);
+}
 
 /// `5 хвилин`: найбільшою одиницею, яка вкладається без остачі. Округлене число збрехало б про те,
 /// коли повідомлення зникне.
@@ -167,6 +245,7 @@ String refusalText(AppLocalizations l10n, ChatRefusal reason) =>
       ChatRefusal.gone => l10n.chatFailedGone,
       ChatRefusal.tooMany => l10n.chatFailedTooMany,
       ChatRefusal.attach => l10n.chatFailedAttach,
+      ChatRefusal.requested => l10n.talkJoinRequested,
       ChatRefusal.other => l10n.chatFailedOther,
     };
 

@@ -788,5 +788,6 @@ extension on Message {
     media: media,
     once: once ?? this.once,
     album: album,
+    more: more,
   );
 }

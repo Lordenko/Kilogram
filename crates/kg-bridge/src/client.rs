@@ -12,7 +12,7 @@ use kg_ipc::{
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
 use crate::pictures::Pictures;
-use crate::{calls, chats, designs, films, guard, moving, play, screens, system};
+use crate::{calls, chats, designs, duty, films, guard, moving, play, screens, system, talk};
 
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
@@ -163,6 +163,8 @@ pub(crate) const EMPTY: FromCore = FromCore {
     call_frame: None,
     covered_call: None,
     call_direct: None,
+    talk: None,
+    duty: None,
     guard_done: None,
     guard_refused: None,
     reserve: None,
@@ -253,9 +255,15 @@ fn show(message: ToUi) -> FromCore {
         ToUi::Chats(list) => event.chats = Some(chats::list(list)),
         ToUi::Chat(info) => event.chat = Some(chats::info(info)),
         ToUi::History(history) => event.history = Some(chats::history(history)),
-        ToUi::Messages { chat, messages } => {
-            event.messages = Some(chats::messages(chat, messages));
+        ToUi::Messages {
+            chat,
+            topic,
+            messages,
+        } => {
+            event.messages = Some(chats::messages(chat, topic, messages));
         }
+        ToUi::Talk(news) => event.talk = Some(talk::info(news)),
+        ToUi::Duty(news) => event.duty = Some(duty::info(news)),
         ToUi::Gone { chat, ids } => event.gone = Some(GoneInfo { chat, ids }),
         ToUi::ChatRefused {
             chat,

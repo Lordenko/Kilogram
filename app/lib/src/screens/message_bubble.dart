@@ -1,10 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/chats.dart';
 import '../chats/films.dart';
+import '../chats/marks.dart';
 import '../chats/pictures.dart';
 import '../chats/stickers.dart';
 import '../chats/voices.dart';
 import '../content/contents.dart';
+import '../content/forwarded.dart';
+import '../content/marked.dart';
+import '../content/poll.dart' show pollText;
+import '../content/reactions.dart' show reactedOf, reactionText;
 import '../content/scene.dart';
 import '../core/core_client.dart';
 import '../design/design_view.dart';
@@ -38,6 +44,7 @@ class MessageBubble extends StatelessWidget {
     required this.voices,
     required this.films,
     this.album = const <AlbumPart>[],
+    this.onUnguard,
     this.inGroup = false,
     this.joinedUp = false,
     this.joinedDown = false,
@@ -75,6 +82,9 @@ class MessageBubble extends StatelessWidget {
 
   /// Як у [MessageScene.album]; [message] — перше з них.
   final List<AlbumPart> album;
+
+  /// Відповісти на прохання зняти захист чату; `null` — ні про що не просять.
+  final ValueChanged<bool>? onUnguard;
 
   /// У групі ліворуч від чужих — аватар.
   final bool inGroup;
@@ -121,12 +131,40 @@ class MessageBubble extends StatelessWidget {
             ),
           ),
           child: message.content.isService
-              ? ExcludeSemantics(
-                  child: ServicePill(messageText(l10n, message, peer: peer)),
-                )
+              ? _service(l10n, look)
               : _placed(context, l10n, look),
         ),
       ),
+    );
+  }
+
+  Widget _service(AppLocalizations l10n, Look look) {
+    final Widget pill = ExcludeSemantics(
+      child: ServicePill(messageText(l10n, message, peer: peer)),
+    );
+    final ValueChanged<bool>? onUnguard = this.onUnguard;
+    if (onUnguard == null) {
+      return pill;
+    }
+    return Column(
+      children: <Widget>[
+        pill,
+        Material(
+          color: look.color(ColorRole.windowBg),
+          borderRadius: BorderRadius.circular(
+            look.metric(Metric.chatServiceRadius),
+          ),
+          child: Wrap(
+            children: <Widget>[
+              for (final bool yes in const <bool>[true, false])
+                TextButton(
+                  onPressed: () => onUnguard(yes),
+                  child: Text(yes ? l10n.dutyGuardAllow : l10n.dutyGuardRefuse),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -138,19 +176,27 @@ class MessageBubble extends StatelessWidget {
   String _label(AppLocalizations l10n) {
     final String author = message.author.isEmpty ? peer : message.author;
     final Reply? reply = message.reply;
-    final String caption = album.isEmpty
-        ? captionOf(message)
+    final Marked caption = album.isEmpty
+        ? markedCaption(message)
         : albumCaption(album);
     return <String>[
       if (!message.content.isService) message.out ? l10n.chatYou : author,
+      if (message.more.rank.isNotEmpty) message.more.rank,
+      if (message.more.origin case final Origin origin)
+        originText(l10n, origin),
       if (reply != null) '${_replyTo(l10n, reply)}: ${_quoted(l10n, reply)}',
       if (album.isNotEmpty)
         l10n.contentAlbum(album.length)
       else ...<String>[
-        messageText(l10n, message, peer: peer),
+        if (message.content == Content.text)
+          covered(message.text, message.more.marks)
+        else if (message.more.poll case final Poll poll)
+          pollText(l10n, poll)
+        else
+          messageText(l10n, message, peer: peer),
         if (message.file case final Media media) ...mediaTexts(l10n, media),
       ],
-      if (caption.isNotEmpty) caption,
+      if (!caption.isEmpty) covered(caption.text, caption.marks),
       if (onceText(l10n, message) case final String once when once.isNotEmpty)
         once,
       if (moving case final FileMoving moving)
@@ -159,6 +205,12 @@ class MessageBubble extends StatelessWidget {
             : l10n.fileSending(progressText(l10n, moving)),
       clockText(message.date),
       if (message.edited) l10n.messageEdited,
+      if (message.more.pinned) l10n.chatPinned,
+      for (final Reaction reaction in reactedOf(message, album).more.reactions)
+        l10n.dutyReactionCount(
+          reactionText(l10n, reaction.mark),
+          reaction.count,
+        ),
       if (message.out && !message.content.isService)
         deliveryText(l10n, _delivery, read: read),
     ].join(', ');
@@ -268,7 +320,11 @@ class MessageBubble extends StatelessWidget {
         message: message,
         inGroup: inGroup,
         author: named
-            ? _Author(id: message.authorId, name: message.author)
+            ? _Author(
+                id: message.authorId,
+                name: message.author,
+                rank: message.more.rank,
+              )
             : null,
         forwarded: forwarded,
         reactions: reactions,
@@ -281,6 +337,8 @@ class MessageBubble extends StatelessWidget {
                 onTap: onQuote,
               ),
         content: _Content(
+          markOf: (int at) =>
+              album.isEmpty ? (message.id, at) : albumMark(album, at),
           content: content,
           meta: scene.meta,
           overMeta: _Meta(
@@ -437,20 +495,46 @@ class _Frame extends StatelessWidget {
 }
 
 class _Author extends StatelessWidget {
-  const _Author({required this.id, required this.name});
+  const _Author({required this.id, required this.name, required this.rank});
 
   final int id;
   final String name;
 
+  /// Звання в групі; порожнє — немає (F73).
+  final String rank;
+
   @override
-  Widget build(BuildContext context) => ExcludeSemantics(
-    child: Text(
+  Widget build(BuildContext context) {
+    final Look look = Look.of(context);
+    final Widget author = Text(
       name,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: Look.of(context).text(TextRole.author, peerRole(id)),
-    ),
-  );
+      style: look.text(TextRole.author, peerRole(id)),
+    );
+    return ExcludeSemantics(
+      child: rank.isEmpty
+          ? author
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 8,
+              children: <Widget>[
+                Flexible(child: author),
+                Flexible(
+                  child: Text(
+                    rank,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: look.text(
+                      TextRole.messageDate,
+                      ColorRole.bubbleDate,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
 }
 
 /// На що відповідають: смужка, автор і рядок тексту.
@@ -519,6 +603,7 @@ class _Quote extends StatelessWidget {
 /// Блок медіа, текст і час.
 class _Content extends StatelessWidget {
   const _Content({
+    required this.markOf,
     required this.content,
     required this.meta,
     required this.overMeta,
@@ -526,6 +611,8 @@ class _Content extends StatelessWidget {
     required this.bleed,
   });
 
+  /// Чия це мітка й котра вона там: за цим ядро знає, куди вона веде.
+  final (int, int) Function(int at) markOf;
   final BubbleContent content;
   final Widget meta;
   final Widget overMeta;
@@ -537,6 +624,7 @@ class _Content extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Look look = Look.of(context);
+    final OpenChat? chat = ChatLinks.of(context)?.chat;
     Widget? block = content.block;
     if (block != null && content.edge) {
       if (content.text.isEmpty && !content.hasMeta) {
@@ -566,9 +654,15 @@ class _Content extends StatelessWidget {
     );
     final Widget text = ExcludeSemantics(
       child: MetaText(
-        body: Text(
-          content.text,
-          textWidthBasis: TextWidthBasis.longestLine,
+        body: MarkedText(
+          text: content.text,
+          tone: tone,
+          onMark: chat == null
+              ? null
+              : (int at) {
+                  final (int id, int own) = markOf(at);
+                  chat.following.openMark(chat.chat, id, own);
+                },
           style: content.italic
               ? style.copyWith(fontStyle: FontStyle.italic)
               : style,
@@ -649,6 +743,14 @@ class _Meta extends StatelessWidget {
               style: over
                   ? style
                   : style.copyWith(color: look.color(ColorRole.dangerFg)),
+            ),
+          ),
+        if (message.more.pinned)
+          AppIconView(
+            AppIcon.bubblePin,
+            color: look.color(
+              over ? ColorRole.mediaFg : ColorRole.bubbleDate,
+              tone,
             ),
           ),
         if (message.edited)

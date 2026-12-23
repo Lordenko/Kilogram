@@ -2,7 +2,7 @@
 
 use kg_ipc::{ChatKind, ChatRefusal, Content, Delivery, Part, SecretStage};
 
-use crate::{api, pictures, play};
+use crate::{api, duty, marks, pictures, play, talk};
 
 pub(crate) const fn refused(from: ChatRefusal) -> api::ChatRefusedWhy {
     match from {
@@ -12,11 +12,12 @@ pub(crate) const fn refused(from: ChatRefusal) -> api::ChatRefusedWhy {
         ChatRefusal::Gone => api::ChatRefusedWhy::Gone,
         ChatRefusal::TooMany => api::ChatRefusedWhy::TooMany,
         ChatRefusal::Attach => api::ChatRefusedWhy::Attach,
+        ChatRefusal::Requested => api::ChatRefusedWhy::Requested,
         ChatRefusal::Failed => api::ChatRefusedWhy::Failed,
     }
 }
 
-const fn kind(from: ChatKind) -> api::ChatKind {
+pub(crate) const fn kind(from: ChatKind) -> api::ChatKind {
     match from {
         ChatKind::Person => api::ChatKind::Person,
         ChatKind::Bot => api::ChatKind::Bot,
@@ -27,7 +28,7 @@ const fn kind(from: ChatKind) -> api::ChatKind {
     }
 }
 
-const fn delivery(from: Delivery) -> api::DeliveryState {
+pub(crate) const fn delivery(from: Delivery) -> api::DeliveryState {
     match from {
         Delivery::Sent => api::DeliveryState::Sent,
         Delivery::Pending => api::DeliveryState::Pending,
@@ -43,7 +44,7 @@ const fn part(from: Part) -> api::HistoryPart {
     }
 }
 
-const fn content(from: Content) -> api::ContentKind {
+pub(crate) const fn content(from: Content) -> api::ContentKind {
     match from {
         Content::Text => api::ContentKind::Text,
         Content::Photo => api::ContentKind::Photo,
@@ -71,6 +72,8 @@ const fn content(from: Content) -> api::ContentKind {
         Content::Service => api::ContentKind::Service,
         Content::SecretInvite => api::ContentKind::SecretInvite,
         Content::Screenshot => api::ContentKind::Screenshot,
+        Content::Guarded => api::ContentKind::Guarded,
+        Content::GuardAsked => api::ContentKind::GuardAsked,
     }
 }
 
@@ -90,11 +93,18 @@ fn row(row: kg_ipc::ChatRow) -> api::ChatRowInfo {
         marked: row.marked,
         pinned: row.pinned,
         archived: row.archived,
+        more: api::talk::ChatRowMore {
+            forum: row.forum,
+            muted: row.muted,
+            draft: row.draft,
+            trust: duty::trust(row.trust),
+        },
     }
 }
 
 pub(crate) fn list(list: kg_ipc::ChatList) -> api::ChatListInfo {
     api::ChatListInfo {
+        place: talk::place(list.view),
         first: list.first,
         total: list.total,
         loading: list.loading,
@@ -117,6 +127,15 @@ pub(crate) fn info(info: kg_ipc::ChatInfo) -> api::ChatInfo {
             timer: secret.timer,
             key_print: secret.print,
         }),
+        more: api::talk::ChatMore {
+            forum: info.forum,
+            topic: info.topic.map(talk::topic),
+            can_pin: info.can_pin,
+            muted: info.muted,
+            can_join: info.can_join,
+            can_leave: info.can_leave,
+            trust: duty::trust(info.trust),
+        },
     }
 }
 
@@ -162,7 +181,7 @@ const fn once(stage: kg_ipc::Once) -> api::OnceStage {
     }
 }
 
-fn message(message: kg_ipc::Message) -> api::MessageInfo {
+pub(crate) fn message(message: kg_ipc::Message) -> api::MessageInfo {
     api::MessageInfo {
         id: message.id,
         was: message.was,
@@ -188,12 +207,27 @@ fn message(message: kg_ipc::Message) -> api::MessageInfo {
         album: message.album,
         media: message.media.map(media),
         once: once(message.once),
+        more: api::talk::MessageMore {
+            topic: message.topic,
+            marks: marks::shown(message.marks),
+            origin: message.origin.map(|origin| api::talk::OriginInfo {
+                name: origin.name,
+                chat: origin.chat,
+            }),
+            pinned: message.pinned,
+            can_forward: message.can_forward,
+            can_pin: message.can_pin,
+            rank: message.extra.rank,
+            reactions: duty::reactions(message.extra.reactions),
+            poll: message.extra.poll.map(duty::poll),
+        },
     }
 }
 
-pub(crate) fn messages(chat: i64, messages: Vec<kg_ipc::Message>) -> api::MessagesInfo {
+pub(crate) fn messages(chat: i64, topic: i32, messages: Vec<kg_ipc::Message>) -> api::MessagesInfo {
     api::MessagesInfo {
         chat,
+        topic,
         messages: messages.into_iter().map(message).collect(),
     }
 }
@@ -201,6 +235,7 @@ pub(crate) fn messages(chat: i64, messages: Vec<kg_ipc::Message>) -> api::Messag
 pub(crate) fn history(history: kg_ipc::History) -> api::HistoryInfo {
     api::HistoryInfo {
         chat: history.chat,
+        topic: history.topic,
         part: part(history.part),
         start: history.start,
         end: history.end,

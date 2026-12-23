@@ -4,8 +4,10 @@
 //! номерів файлів: діалог показує ядро, а куди писати й що читати, UI не знає (інваріант 17).
 
 use crate::chats::{MESSAGE_MAX, MESSAGE_PLACE};
+use crate::marks::{MARKS_BYTES_MAX, unpack};
 use crate::play::MediaKind;
-use crate::wire::{Reader, WireError, by_code, code, put_text};
+use crate::schema::marked;
+use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
 
 /// Найбільший шматок картинки чи фото в одному кадрі.
 pub const PART_MAX: usize = 512 * 1024;
@@ -113,6 +115,8 @@ pub enum FileAsk<'a> {
         reply: i64,
         /// Одноразове й скільки його показувати: лише для одного фото чи відео.
         once: Option<OnceFor>,
+        /// Оформлення підпису: [`crate::pack`].
+        marks: &'a [u8],
         /// Підпис.
         text: &'a str,
     },
@@ -419,7 +423,7 @@ impl<'a> FileAsk<'a> {
             PICK | SET_CACHE => Some(1),
             PHOTO_PART => Some(PART_MAX),
             PHOTO => Some(9),
-            SEND_PICKED => Some(MESSAGE_PLACE + 1 + MESSAGE_MAX),
+            SEND_PICKED => Some(MESSAGE_PLACE + 1 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
             _ => None,
         }
     }
@@ -446,11 +450,14 @@ impl<'a> FileAsk<'a> {
             },
             SEND_PICKED => {
                 let (chat, reply) = place(r)?;
+                let once = by_code(&ONCES_FOR, r.u8()?)?;
+                let (marks, text) = marked(r)?;
                 Self::SendPicked {
                     chat,
                     reply,
-                    once: by_code(&ONCES_FOR, r.u8()?)?,
-                    text: r.text()?,
+                    once,
+                    marks,
+                    text,
                 }
             }
             SET_CACHE => Self::SetCache(by_code(&CACHE_LIMITS, r.u8()?)?),
@@ -461,7 +468,7 @@ impl<'a> FileAsk<'a> {
     }
 
     /// Початок тіла й байти, що йдуть за ним.
-    pub(crate) fn write(&self) -> (Vec<u8>, &'a [u8]) {
+    pub(crate) fn write(&self) -> Result<(Vec<u8>, &'a [u8]), WireError> {
         let mut head = Vec::new();
         let tail: &[u8] = match *self {
             Self::Show { chat, id }
@@ -491,10 +498,13 @@ impl<'a> FileAsk<'a> {
                 chat,
                 reply,
                 once,
+                marks,
                 text,
             } => {
+                unpack(text, marks)?;
                 put_place(&mut head, chat, reply);
                 head.push(once_code(once));
+                put_bytes(&mut head, marks, MARKS_BYTES_MAX)?;
                 text.as_bytes()
             }
             Self::SetCache(limit) => {
@@ -502,7 +512,7 @@ impl<'a> FileAsk<'a> {
                 &[]
             }
         };
-        (head, tail)
+        Ok((head, tail))
     }
 }
 
@@ -718,6 +728,7 @@ pub(crate) mod samples {
             chat: 5,
             reply: 6,
             once,
+            marks: &[],
             text: "підпис",
         }));
         all.extend(CACHE_LIMITS.map(FileAsk::SetCache));

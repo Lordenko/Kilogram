@@ -47,7 +47,12 @@ class Recorder extends ChangeNotifier {
   /// Поки пишеться, у полі щось набирали: далі Enter — про текст, а не про голосове.
   bool typed = false;
 
+  bool _asked = false;
+
   RecordStage get stage => _stage;
+
+  /// Перепитуємо, чи надсилати. Мікрофон тим часом слухає далі, і панель це показує.
+  bool get isAsked => _asked;
 
   /// Панель запису на екрані.
   bool get isOpen => _stage != RecordStage.no;
@@ -68,6 +73,11 @@ class Recorder extends ChangeNotifier {
       _core.recordVoice();
       _go(RecordStage.asking);
     }
+  }
+
+  void ask({required bool on}) {
+    _asked = on && canSend;
+    notifyListeners();
   }
 
   void send(int chat, {required int reply}) {
@@ -120,6 +130,7 @@ class Recorder extends ChangeNotifier {
   void _go(RecordStage stage) {
     final bool was = isOpen;
     _stage = stage;
+    _asked &= canSend;
     if (stage == RecordStage.no) {
       _at = 0;
       _once = false;

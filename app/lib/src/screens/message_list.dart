@@ -18,8 +18,10 @@ import '../design/parts/menu_entry.dart';
 import '../design/parts/service_pill.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/anchored_scroll.dart';
+import 'ad_view.dart';
 import 'chat_slots.dart';
 import 'chat_texts.dart';
+import 'duty_actions.dart' show asksUnguard;
 import 'message_bubble.dart';
 
 /// Повідомлення відкритого чату: два списки, що ростуть у різні боки від опори вікна. Чому саме
@@ -92,6 +94,14 @@ class MessageListState extends State<MessageList> {
   int? _awaited;
   Timer? _flash;
 
+  /// Реклама, для якої місця вже знайдено, і після якого повідомлення стоїть котра.
+  AdsChanged? _posts;
+  final Map<int, Ad> _adAfter = <int, Ad>{};
+
+  /// Котра далі й від якого повідомлення вгору їй лічити місце.
+  int _adNext = 1;
+  int _adFrom = 0;
+
   OpenChat get _chat => widget.chat;
   ChatWindow get _window => _chat.window;
   AnchoredScrollPosition get _position => _scroll.anchored;
@@ -101,6 +111,7 @@ class MessageListState extends State<MessageList> {
     super.initState();
     _chat
       ..addListener(_onChange)
+      ..onGoTo = goTo
       ..beforeChange = _anchor;
     _scroll.addListener(_onScroll);
     // Те, що вже на екрані, прочитано з миті, коли вікно знову у фокусі.
@@ -122,6 +133,7 @@ class MessageListState extends State<MessageList> {
   void dispose() {
     _chat
       ..removeListener(_onChange)
+      ..onGoTo = null
       ..beforeChange = null;
     _flash?.cancel();
     _lifecycle.dispose();
@@ -499,6 +511,52 @@ class MessageListState extends State<MessageList> {
     ];
   }
 
+  /// Перша реклама стоїть під останнім дописом, решта — між старішими, не ближче, ніж велить
+  /// сервер. Знайдене місце лишається: нові дописи не мусять її посувати.
+  void _placeAds() {
+    final AdsChanged? posts = _chat.duties.posts;
+    final List<Message> messages = _window.messages;
+    if (!identical(posts, _posts)) {
+      _posts = posts;
+      _adAfter.clear();
+      _adNext = 1;
+      _adFrom = 0;
+    }
+    if (posts == null || posts.between == 0) {
+      return;
+    }
+    if (_adFrom == 0) {
+      if (!_window.end) {
+        return;
+      }
+      _adFrom = messages.last.id;
+    }
+    while (_adNext < posts.ads.length) {
+      final int from = messages.indexWhere((Message m) => m.id == _adFrom);
+      int at = from - posts.between;
+      if (at >= 0 && albumEnd(messages, at) != at + 1) {
+        // Альбом на екрані один, усередину нього не стати: місце — над ним.
+        at = albumStart(messages, at) - 1;
+      }
+      if (at < 0) {
+        return;
+      }
+      _adFrom = messages[at].id;
+      _adAfter[_adFrom] = posts.ads[_adNext++];
+    }
+  }
+
+  Widget? _adUnder(int index) => switch (_adAfter[_window.messages[index].id]) {
+    null => null,
+    final Ad ad => _ad(ad),
+  };
+
+  Widget _ad(Ad ad) => AdPost(
+    key: ValueKey<(String, int)>(('ad', ad.ad)),
+    ad: ad,
+    following: _chat.following,
+  );
+
   bool _startsDay(int index) {
     final List<Message> messages = _window.messages;
     // Без початку історії не знаємо, чи не того самого дня попереднє.
@@ -520,6 +578,8 @@ class MessageListState extends State<MessageList> {
         ),
       );
     }
+    _placeAds();
+    final Ad? lastAd = _posts?.ads.firstOrNull;
     // Альбом — один рядок: стоїть на місці першого зі своїх повідомлень.
     final int pivot = albumStart(messages, _window.pivotIndex);
     // День — окремий рядок, а не частина повідомлення: інакше довантажене зсувало б його.
@@ -527,6 +587,7 @@ class MessageListState extends State<MessageList> {
       if (_startsDay(pivot)) _Day(messages[pivot].date),
       for (int i = pivot - 1; i >= 0; i--)
         if (albumStart(messages, i) == i) ...<Widget>[
+          ?_adUnder(albumEnd(messages, i) - 1),
           _row(i),
           if (_startsDay(i)) _Day(messages[i].date),
         ],
@@ -534,11 +595,17 @@ class MessageListState extends State<MessageList> {
     ];
     final List<Widget> newer = <Widget>[
       _row(pivot),
+      ?_adUnder(albumEnd(messages, pivot) - 1),
       for (
         int i = albumEnd(messages, pivot);
         i < messages.length;
         i = albumEnd(messages, i)
-      ) ...<Widget>[if (_startsDay(i)) _Day(messages[i].date), _row(i)],
+      ) ...<Widget>[
+        if (_startsDay(i)) _Day(messages[i].date),
+        _row(i),
+        ?_adUnder(albumEnd(messages, i) - 1),
+      ],
+      if (_window.end && lastAd != null) _ad(lastAd),
       if (_window.end)
         const SizedBox(height: _underLast)
       else
@@ -741,6 +808,9 @@ class _RowState extends State<_Row> {
       chat: chat.chat,
       moving: chat.movingOf(message.id),
       commands: chat.commandsFor(message),
+      onUnguard: asksUnguard(chat, message)
+          ? (bool yes) => chat.duties.answerUnprotect(message.id, yes: yes)
+          : null,
     );
   }
 }

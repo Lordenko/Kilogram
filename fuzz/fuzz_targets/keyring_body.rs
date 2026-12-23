@@ -21,7 +21,9 @@ fuzz_target!(|input: (Vec<u8>, Vec<(bool, u8, u8, u8)>)| {
     let mut keys = KeyringBody::init_empty(&mut body);
     let mut model = BTreeMap::new();
     for (insert, kind, id, fill) in ops {
-        let Some(kind) = KeyKind::new(u16::from(kind % 12)) else { continue };
+        let Some(kind) = KeyKind::new(u16::from(kind % 12)) else {
+            continue;
+        };
         let id = u32::from(id % 120);
         if insert {
             match keys.insert(kind, id, &[fill; 32]) {

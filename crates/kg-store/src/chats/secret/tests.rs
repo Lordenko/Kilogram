@@ -3,7 +3,7 @@
 use kg_crypto::OsEntropy;
 
 use super::*;
-use crate::chats::{Peer, Stretch, SyncState};
+use crate::chats::{Folder, Peer, Shelf, Stretch, SyncState};
 use crate::db::Database;
 use crate::db::tests::{Dir, arena_of, canary, contains, key};
 use crate::ring::{RingKey, RingOpened};
@@ -85,7 +85,7 @@ impl Base {
 
     fn history(&mut self) -> Stretch {
         let chats = self.db.chats(SPACE, Some(&self.ring));
-        chats.older(number(), None, 2_000, false).unwrap()
+        chats.older(number().into(), None, 2_000, false).unwrap()
     }
 
     fn texts(&mut self) -> Vec<String> {
@@ -209,7 +209,7 @@ fn the_text_needs_the_ring_and_not_only_the_database() {
 
     // Ключ бази є, а кільця немає: рядок у списку лишається, тексту — ні.
     let chats = base.db.chats(SPACE, None);
-    let (total, rows) = chats.list(0, 10).unwrap();
+    let (total, rows) = chats.list(Shelf::All, 0, 10, 0).unwrap();
     assert_eq!((total, rows[0].header.title.as_str()), (1, "Person"));
     let last = rows[0].last.as_ref().unwrap();
     assert!(last.text.is_empty() && last.flags & message_flags::SEALED != 0);
@@ -471,13 +471,24 @@ fn without_the_chip_the_ring_waits_and_a_new_one_starts_clean() {
     let base = Base::new("chip");
     let (mut db, arena, _dir) = base.crash();
     let soft = RingKey { chip: None, ..OLD };
+    let folder = Folder {
+        id: 0,
+        title: "Own".to_owned(),
+        emoticon: String::new(),
+        flags: 0,
+        tl: Vec::new(),
+        chats: vec![(number(), 0), (USER, 0)],
+    };
+    let (_, own) = db.chats(SPACE, None).save_folder(&folder).unwrap();
     assert!(db.ring_state().unwrap().unwrap().hard);
     assert!(matches!(db.open_ring(soft, &arena), Ok(RingOpened::NoChip)));
     let ring = db.create_ring(soft, &mut OsEntropy, &arena).unwrap();
     assert!(!db.ring_state().unwrap().unwrap().hard);
     let chats = db.chats(SPACE, Some(&ring));
     assert!(chats.secrets().unwrap().is_empty());
-    assert_eq!(chats.list(0, 9).unwrap().0, 0);
+    assert_eq!(chats.list(Shelf::All, 0, 9, 0).unwrap().0, 0);
+    // Номер секретного чату сам каже, що такий був.
+    assert_eq!(chats.folder(own).unwrap().unwrap().0.chats, [(USER, 0)]);
     // М'яке кільце чип не заважає відкрити.
     assert!(matches!(db.open_ring(NEW, &arena), Ok(RingOpened::Open(_))));
 }
@@ -618,7 +629,7 @@ fn a_damaged_message_does_not_hide_the_rest() {
     let sql = "UPDATE tg_message SET sealed = zeroblob(length(sealed)) WHERE id = 2";
     base.db.conn().execute_batch(sql).unwrap();
     let chats = base.db.chats(SPACE, Some(&base.ring));
-    let (count, rows) = chats.list(0, 5).unwrap();
+    let (count, rows) = chats.list(Shelf::All, 0, 5, 0).unwrap();
     let last = rows[0].last.as_ref().unwrap();
     assert_eq!((count, last.text.as_str()), (1, ""));
     assert!(last.flags & message_flags::SEALED != 0);

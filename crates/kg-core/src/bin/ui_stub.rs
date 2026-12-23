@@ -13,10 +13,15 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+#[path = "ui_stub/duty.rs"]
+mod duty;
+#[path = "ui_stub/talk.rs"]
+mod talk;
+
 use kg_ipc::{
-    BUILD, CacheLimit, CallAsk, CallNews, FileAsk, FileNews, GuardAsk, GuardNews, Heap, LockPrefs,
-    LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor, PlayAsk, PlayNews, Receiver,
-    Speed, Status, Step, ThemeChoice, ToCore, ToUi,
+    BUILD, CacheLimit, CallAsk, CallNews, ChatView, FileAsk, FileNews, GuardAsk, GuardNews, Heap,
+    LockPrefs, LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor, PlayAsk, PlayNews,
+    Receiver, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
 use kg_ipc::{LastSeen, Notify, SystemAsk, SystemNews};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
@@ -179,7 +184,17 @@ fn serve(core: UnixStream) -> io::Result<()> {
             "crash" => return Err(io::ErrorKind::Other.into()),
             _ => match call_command(command, rest).or_else(|| look_command(command, rest)) {
                 Some(message) => message,
-                None => continue,
+                None => {
+                    let frame = match talk::command(command, rest)? {
+                        None => duty::command(command, rest)?,
+                        frame => frame,
+                    };
+                    if let Some(frame) = frame {
+                        let mut core = core.lock().unwrap_or_else(PoisonError::into_inner);
+                        core.write_all(&frame)?;
+                    }
+                    continue;
+                }
             },
         };
         send(&core, &message)?;
@@ -218,12 +233,14 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
                 "30" => OnceFor::Thirty,
                 _ => OnceFor::View,
             }),
+            marks: &[],
             text,
         },
         _ => FileAsk::SendPicked {
             chat,
             reply: id,
             once: None,
+            marks: &[],
             text,
         },
     })
@@ -488,6 +505,7 @@ fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
     let id = second.parse().unwrap_or(0);
     match command {
         "chats" => ToCore::Chats {
+            view: ChatView::All,
             first: first.parse().unwrap_or(0),
             count: second.parse().unwrap_or(50),
         },
@@ -499,10 +517,17 @@ fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
         },
         "send" => ToCore::Send {
             chat,
+            topic: 0,
             reply: id,
+            marks: &[],
             text,
         },
-        "edit" => ToCore::Edit { chat, id, text },
+        "edit" => ToCore::Edit {
+            chat,
+            id,
+            marks: &[],
+            text,
+        },
         "delete" | "revoke" => ToCore::Delete {
             chat,
             id,
@@ -538,6 +563,8 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
         if m.once != Once::No {
             say!(told, "stage {id} {:?} {}", m.once, m.detail)?;
         }
+        talk::tell_more(told, m)?;
+        duty::tell_more(told, m)?;
     }
     Ok(())
 }
@@ -655,14 +682,22 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 if let Some(secret) = info.secret {
                     say!(told, "secret {chat} {:?}", secret.stage)?;
                 }
+                if let Some(topic) = info.topic {
+                    writeln!(told, "opened-topic {chat} {} {}", topic.topic, topic.title)?;
+                }
+                if info.can_join {
+                    writeln!(told, "can-join {chat}")?;
+                }
             }
+            ToUi::Talk(news) => talk::tell(told, &news)?,
+            ToUi::Duty(news) => duty::tell(told, &news)?,
             ToUi::History(history) => {
                 tell_messages(&mut *told, &history.messages)?;
                 let (part, start, end) = (history.part, history.start, history.end);
                 let count = history.messages.len();
                 say!(told, "history {part:?} {start} {end} {count}")?;
             }
-            ToUi::Messages { chat, messages } => {
+            ToUi::Messages { chat, messages, .. } => {
                 tell_messages(&mut *told, &messages)?;
                 say!(told, "messages {chat} {}", messages.len())?;
             }

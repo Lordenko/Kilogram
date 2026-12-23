@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../chats/films.dart';
+import '../chats/marks.dart';
 import '../chats/pictures.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
@@ -16,7 +17,7 @@ import 'scene.dart';
 
 /// Відео — обкладинка з кнопкою, анімація — одразу в русі; на все вікно обоє розгортає натиск.
 BubbleContent filmContent(BuildContext context, MessageScene scene) {
-  final String caption = captionOf(scene.message);
+  final Marked caption = markedCaption(scene.message);
   return BubbleContent(
     block: ExcludeFocus(
       child: FilmBox(

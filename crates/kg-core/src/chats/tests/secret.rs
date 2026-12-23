@@ -116,7 +116,7 @@ impl Side {
     fn ask(&mut self, ask: Ask, now: i32) {
         let random = self.random();
         let mut chats = self.base.db.chats(1, self.base.ring.as_ref());
-        let answer = self.base.book.ask(&mut chats, ask, Mark { now, random });
+        let answer = self.base.book.ask(&mut chats, ask, Stamp { now, random });
         self.take(answer.unwrap());
     }
 
@@ -167,7 +167,10 @@ impl Side {
         let Some(header) = chats.header(chat).unwrap() else {
             return Vec::new();
         };
-        let rows = chats.older(chat, None, 5_000, true).unwrap().messages;
+        let rows = chats
+            .older(chat.into(), None, 5_000, true)
+            .unwrap()
+            .messages;
         let view = View::new(&header, NOW);
         rows.iter().map(|row| view.message(row)).collect()
     }
@@ -252,8 +255,10 @@ impl World {
         let (reply, text) = (0, text.to_owned());
         let envelope = Envelope {
             chat,
+            topic: 0,
             reply,
             text,
+            marks: Vec::new(),
             once: None,
         };
         self.ask(who, Ask::Post { envelope, parcels });
@@ -311,8 +316,7 @@ impl World {
     }
 
     fn send(&mut self, who: usize, chat: i64, text: &str) {
-        let (reply, text) = (0, text.to_owned());
-        self.ask(who, Ask::Send { chat, reply, text });
+        self.ask(who, super::send(chat, 0, text));
     }
 
     fn hear(&mut self, who: usize, change: Change) {
@@ -460,15 +464,7 @@ fn two_cores_agree_and_talk() {
     world.settle();
     assert!(world.sides[A].last(chat).delivery == Delivery::Sent);
     let id = world.sides[B].last(chat).id;
-    let text = "і тобі".to_owned();
-    world.ask(
-        B,
-        Ask::Send {
-            chat,
-            reply: id,
-            text,
-        },
-    );
+    world.ask(B, super::send(chat, id, "і тобі"));
     world.settle();
     assert_eq!(
         world.sides[A].texts(chat),
@@ -484,14 +480,14 @@ fn two_cores_agree_and_talk() {
 #[test]
 fn history_never_asks_the_server() {
     let (mut world, chat) = World::open();
-    world.ask(A, Ask::Open { chat, at: 0 });
+    world.ask(A, open(chat, 0));
     for n in 0..120 {
         world.send(B, chat, &format!("{n}"));
     }
     world.settle();
     world.ask(A, Ask::Close);
     for at in [0, 5, 9_999] {
-        world.ask(A, Ask::Open { chat, at });
+        world.ask(A, open(chat, at));
     }
     let (from, newer) = (60, false);
     world.ask(A, Ask::Page { chat, from, newer });
@@ -900,7 +896,7 @@ fn a_cleared_history_empties_the_open_chat() {
     let (mut world, chat) = World::open();
     world.send(A, chat, "було");
     world.settle();
-    world.ask(B, Ask::Open { chat, at: 0 });
+    world.ask(B, open(chat, 0));
     let side = &mut world.sides[B];
     side.tell.clear();
     let mut chats = side.base.db.chats(1, side.base.ring.as_ref());
@@ -963,7 +959,7 @@ fn a_group_that_never_comes_is_told_about() {
     world.ask(A, Ask::StartSecret(PEOPLE[B]));
     let why = ChatRefusal::Offline;
     let told = vec![Told::NoGroup { why, wait: 0 }];
-    let answer = world.sides[A].base.book.told(told);
+    let answer = world.sides[A].base.told(told);
     let refused = ToUi::ChatRefused {
         chat: PEOPLE[B],
         why,
@@ -1221,8 +1217,10 @@ fn a_file_the_other_app_cannot_describe_fails() {
     let (reply, text, parcels) = (0, String::new(), vec![parcel]);
     let envelope = Envelope {
         chat,
+        topic: 0,
         reply,
         text,
+        marks: Vec::new(),
         once: None,
     };
     world.ask(A, Ask::Post { envelope, parcels });
@@ -1249,8 +1247,10 @@ fn files_go_all_or_none() {
     let (reply, text, parcels) = (0, String::new(), parcels.into());
     let envelope = Envelope {
         chat,
+        topic: 0,
         reply,
         text,
+        marks: Vec::new(),
         once: None,
     };
     world.ask(A, Ask::Post { envelope, parcels });
@@ -1341,4 +1341,140 @@ fn a_timer_guards_the_file() {
     // Одноразове в секретному чаті — це таймер самого чату.
     world.post(A, chat, &[Content::OneTime], "");
     assert_eq!(world.sides[A].refusals(), [ChatRefusal::Forbidden]);
+}
+
+/// Чернетка секретного чату не лягає ні в базу, ні на сервер (інваріант 16).
+#[test]
+fn a_draft_of_a_secret_chat_lives_in_memory() {
+    let long = "я".repeat(4097);
+    let (mut world, chat) = World::open();
+    let text = "не для сервера";
+    let draft = |text| {
+        Ask::from(kg_ipc::TalkAsk::Draft {
+            chat,
+            topic: 0,
+            reply: 0,
+            marks: &[],
+            text,
+        })
+    };
+    let drafts = |side: &Side| {
+        let drafts = side.tell.iter().filter_map(|told| match told {
+            ToUi::Talk(kg_ipc::TalkNews::Draft(draft)) => Some(draft.text.clone()),
+            _ => None,
+        });
+        drafts.collect::<Vec<_>>()
+    };
+    world.ask(A, draft(text));
+    let side = &mut world.sides[A];
+    assert!(side.works.is_empty());
+    let chats = side.base.db.chats(1, side.base.ring.as_ref());
+    assert!(chats.draft(chat.into()).unwrap().is_none());
+    side.tell.clear();
+    world.ask(A, open(chat, 0));
+    assert_eq!(drafts(&world.sides[A]), [text]);
+    let (view, first, count) = (ChatView::All, 0, 9);
+    world.ask(A, Ask::List { view, first, count });
+    let listed = world.sides[A].tell.iter().any(|told| match told {
+        ToUi::Chats(list) => list.rows.iter().any(|row| row.draft == text),
+        _ => false,
+    });
+    assert!(listed);
+    // Надіслане робить її зайвою.
+    world.send(A, chat, text);
+    world.sides[A].tell.clear();
+    world.ask(A, open(chat, 0));
+    assert!(drafts(&world.sides[A]).is_empty());
+
+    // Підпис до файла — теж надіслане, а файл без підпису набраного не чіпає.
+    world.ask(A, draft(text));
+    world.post(A, chat, &[Content::File], "");
+    assert_eq!(world.sides[A].base.book.secret_draft(chat), text);
+    world.post(A, chat, &[Content::File], text);
+    assert!(world.sides[A].base.book.secret_draft(chat).is_empty());
+
+    // Зайвого в пам'яті не тримаємо: ні задовгого, ні для чату, якого немає чи вже не стало.
+    world.ask(A, draft(&long));
+    assert_eq!(world.sides[A].refusals(), [ChatRefusal::TooLong]);
+    world.ask(A, draft("ще не надіслане"));
+    let (forget, for_all) = (true, false);
+    let close = Ask::CloseSecret {
+        chat,
+        forget,
+        for_all,
+    };
+    world.ask(A, close);
+    assert!(world.sides[A].base.book.secret_draft(chat).is_empty());
+    world.sides[A].tell.clear();
+    world.ask(A, draft("запізніле"));
+    assert_eq!(world.sides[A].refusals(), [ChatRefusal::Gone]);
+    assert!(world.sides[A].base.book.secret_draft(chat).is_empty());
+}
+
+/// Ні закріпити, ні в архів, ні переслати: сервер секретного чату не знає й знати не мусить.
+#[test]
+fn a_secret_chat_is_not_named_to_the_server() {
+    use kg_ipc::{Bare, ChatAct, FolderAsk, Numbers, PinAct, Places, TalkAsk};
+    let (mut world, chat) = World::open();
+    world.send(A, chat, "слово");
+    world.settle();
+    let id = world.sides[A].last(chat).id;
+    let ids = Numbers::pack(&[id]);
+    let chats = Places::pack(&[(chat, 0)]);
+    let view = ChatView::All;
+    let act = PinAct::Unpin;
+    for ask in [
+        TalkAsk::Arrange(ChatAct::Archive { chat, on: true }),
+        TalkAsk::Arrange(ChatAct::Pin {
+            view,
+            chat,
+            on: true,
+        }),
+        TalkAsk::Arrange(ChatAct::Join { chat, on: false }),
+        TalkAsk::Pin { chat, id, act },
+        TalkAsk::Forward {
+            from: chat,
+            to: PEOPLE[B],
+            topic: 0,
+            bare: Bare::Whole,
+            ids: Numbers::new(&ids).unwrap(),
+        },
+        TalkAsk::Folders(FolderAsk::Save {
+            id: 0,
+            local: false,
+            flags: 0,
+            title: "Робота",
+            emoticon: "",
+            chats: Places::new(&chats).unwrap(),
+        }),
+    ] {
+        world.sides[A].tell.clear();
+        world.ask(A, ask.into());
+        let side = &world.sides[A];
+        assert!(side.works.is_empty());
+        let refused = |told: &ToUi| matches!(told, ToUi::ChatRefused { .. });
+        assert!(side.tell.iter().any(refused));
+    }
+}
+
+/// Слова з секретного чату в запит до сервера не потрапляють: там не шукаємо взагалі.
+#[test]
+fn a_secret_chat_is_not_searched() {
+    let (mut world, chat) = World::open();
+    let ask = kg_ipc::SearchAsk::Start {
+        search: 5,
+        chat,
+        topic: 0,
+        filter: kg_ipc::SearchFilter::All,
+        query: "слово",
+    };
+    world.sides[A].tell.clear();
+    world.ask(A, kg_ipc::TalkAsk::Search(ask).into());
+    let side = &world.sides[A];
+    assert!(side.works.is_empty());
+    let forbidden = |told: &ToUi| {
+        matches!(told, ToUi::Talk(kg_ipc::TalkNews::Found(found))
+            if found.trouble == Some(ChatRefusal::Forbidden))
+    };
+    assert!(side.tell.iter().any(forbidden));
 }

@@ -183,6 +183,7 @@ class _DesignPreviewState extends State<DesignPreview> {
                     onActive: _nothing,
                     onLock: _nothing,
                     onSecurity: _nothing,
+                    onFolders: _nothing,
                     account: '',
                     menu: const <MainMenuEntry>[],
                     calls: _calls,
@@ -204,6 +205,28 @@ class _DesignPreviewState extends State<DesignPreview> {
 @immutable
 class _DemoCore implements CoreClient {
   const _DemoCore();
+
+  @override
+  TalkClient get talk => const _DemoTalk();
+
+  @override
+  DutyClient get duty => const _DemoDuty();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => false;
+}
+
+@immutable
+class _DemoDuty implements DutyClient {
+  const _DemoDuty();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => false;
+}
+
+@immutable
+class _DemoTalk implements TalkClient {
+  const _DemoTalk();
 
   @override
   Object? noSuchMethod(Invocation invocation) => false;

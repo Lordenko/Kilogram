@@ -10,6 +10,7 @@ import '../design/parts/icon_action.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/countdown.dart' show durationText;
 import '../widgets/screen_body.dart';
+import 'ask_panel.dart';
 import 'chat_slots.dart';
 import 'chat_texts.dart';
 
@@ -169,33 +170,47 @@ class RecordPanel extends StatelessWidget {
               icon: AppIcon.send,
               tip: l10n.recordSend,
               color: ColorRole.composerSend,
-              onPressed: recorder.canSend ? chat.sendRecording : null,
+              onPressed: recorder.canSend && !recorder.isAsked
+                  ? chat.sendRecording
+                  : null,
             ),
           ],
         );
         // Одноразове — лише людині, як і фото.
-        return chat.kind != ChatKind.person
-            ? row
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 4,
-                children: <Widget>[
-                  row,
-                  FilterChip(
-                    label: Text(l10n.attachOneTime),
-                    selected: recorder.once,
-                    onSelected: recorder.stage == RecordStage.sending
-                        ? null
-                        : (bool once) => recorder.once = once,
-                  ),
-                  // Інваріант 15: сказати до надсилання, а не після.
-                  if (recorder.once)
-                    Text(
-                      l10n.attachOneTimeNote,
-                      style: look.text(TextRole.small, ColorRole.windowSubFg),
-                    ),
-                ],
-              );
+        final bool canOnce = chat.kind == ChatKind.person;
+        if (!canOnce && !recorder.isAsked) {
+          return row;
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 4,
+          children: <Widget>[
+            row,
+            if (canOnce)
+              FilterChip(
+                label: Text(l10n.attachOneTime),
+                selected: recorder.once,
+                onSelected: recorder.stage == RecordStage.sending
+                    ? null
+                    : (bool once) => recorder.once = once,
+              ),
+            // Інваріант 15: сказати до надсилання, а не після.
+            if (canOnce && recorder.once)
+              Text(
+                l10n.attachOneTimeNote,
+                style: look.text(TextRole.small, ColorRole.windowSubFg),
+              ),
+            if (recorder.isAsked)
+              AskPanel(
+                text: l10n.talkSendAsk(placeTitle(l10n, chat)),
+                action: l10n.composerSend,
+                danger: false,
+                onNo: () => recorder.ask(on: false),
+                onYes: (_) => chat.sendRecording(sure: true),
+              ),
+          ],
+        );
       },
     );
   }

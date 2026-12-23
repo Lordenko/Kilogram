@@ -278,10 +278,13 @@ pub(crate) struct Found {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Envelope {
     pub(crate) chat: i64,
+    pub(crate) topic: i32,
     pub(crate) reply: i64,
     pub(crate) text: String,
     /// Одноразово.
     pub(crate) once: Option<OnceFor>,
+    /// Оформлення тексту: [`kg_ipc::pack`].
+    pub(crate) marks: Vec<u8>,
 }
 
 /// Файл, який ще треба поставити в чергу: кожен — окреме повідомлення.
@@ -717,7 +720,9 @@ impl Files {
     }
 
     /// Прохання UI. Зайве чи запізніле — не помилка.
-    pub(crate) fn ask(&mut self, ask: FileAsk<'_>) {
+    ///
+    /// `topic` — тема, яку показано: у ній і стоятиме те, що надсилають.
+    pub(crate) fn ask(&mut self, ask: FileAsk<'_>, topic: i32) {
         match ask {
             FileAsk::Show { chat, id } => {
                 let goal = Goal::Show;
@@ -781,13 +786,16 @@ impl Files {
                 chat,
                 reply,
                 once,
+                marks,
                 text,
             } => {
-                let text = text.to_owned();
+                let (text, marks) = (text.to_owned(), marks.to_vec());
                 let envelope = Envelope {
                     chat,
+                    topic,
                     reply,
                     text,
+                    marks,
                     once,
                 };
                 if self.voice_goes() {
@@ -1296,7 +1304,7 @@ impl Files {
         let trouble = match &choice {
             Choice::Failed => FileTrouble::NoDialog,
             Choice::TooMany => FileTrouble::TooMany,
-            Choice::Chosen(_) | Choice::Cancelled => FileTrouble::Cancelled,
+            Choice::Chosen(_) | Choice::Opened | Choice::Cancelled => FileTrouble::Cancelled,
         };
         match (self.choosing.take(), choice) {
             (Some(Choosing::Pick { .. }), Choice::Chosen(paths)) => {

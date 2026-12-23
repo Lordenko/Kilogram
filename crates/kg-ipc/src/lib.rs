@@ -19,20 +19,35 @@
 
 mod calls;
 mod chats;
+mod duty;
+mod extra;
 mod files;
 mod frame;
 mod guard;
 mod look;
+mod marks;
 mod play;
 mod schema;
+mod search;
 mod system;
+mod talk;
 mod wire;
 
 pub use calls::{CallAsk, CallEnd, CallInfo, CallNews, CallStage, Covered, EMOJI, Gear};
 pub use chats::{
-    CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, Content, Delivery, History,
-    LINE_MAX, MESSAGE_MAX, Media, Message, Once, PRINT_LEN, Part, Reply, SHOWN_MESSAGE_MAX,
-    SecretInfo, SecretStage, TINY_MAX,
+    CHAT_ROWS_MAX, ChatInfo, ChatKind, ChatList, ChatRefusal, ChatRow, ChatView, Content, Delivery,
+    History, LINE_MAX, MESSAGE_MAX, Media, Message, Once, Origin, PRINT_LEN, Part, Reply,
+    SHOWN_MESSAGE_MAX, SecretInfo, SecretStage, TINY_MAX,
+};
+pub use duty::{
+    AboutAsk, AdAct, AdInfo, AdList, AdPlace, AdReport, AdStep, BOT_CHATS_MAX, BotBar, BotInfo,
+    BotList, CHOICE_MAX, CardInfo, DutyAsk, DutyNews, FactsInfo, FoundBot, Guard, LaterAsk,
+    LaterList, LinkAsk, LinkInfo, LinkStep, Named, NewPoll, PollAsk, Posted, ReactAct, Reacting,
+    ReactionChoice, SPONSOR_MAX, Trust, WHEN_ONLINE, bot_chats, bot_rights,
+};
+pub use extra::{
+    ANSWERS_MAX, AnswerInfo, MessageExtra, POLL_TEXT_MAX, PollInfo, REACTIONS_MAX, ReactionInfo,
+    ReactionMark, SOLUTION_MAX, poll_bits,
 };
 pub use files::{
     COVER_MAX, COVER_SIDE, CacheLimit, FileAsk, FileNews, FileTrouble, OnceFor, PART_MAX,
@@ -44,6 +59,7 @@ pub use guard::{
     DeviceRefusal, Entering, GuardAsk, GuardDone, GuardNews, GuardRefusal,
 };
 pub use look::{DESIGN_MAX, DesignState, LookAsk, LookNews, ThemeChoice};
+pub use marks::{MARKS_BYTES_MAX, MARKS_MAX, Mark, MarkKind, URL_MAX, cover, pack, unpack};
 pub use play::{
     CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILM_RATE, FILM_SIDE_MAX, FILMS, LEVEL_MAX,
     MediaKind, PlayAsk, PlayNews, PlayTrouble, Speed, WAVE_COLUMNS, WAVE_MAX, pack_wave,
@@ -53,11 +69,41 @@ pub use schema::{
     CodeVia, Link, LockPrefs, LoginRefusal, LoginStep, PASSWORD_MAX, QR_SIDE_MAX, Refusal,
     SECRET_BODY_MAX, SHOWN_TEXT_MAX, Status, ToCore, ToUi,
 };
+pub use search::{ChatPrefs, Found, FoundChat, FoundMessage, QUERY_MAX, SearchAsk, SearchFilter};
 pub use system::{
     LastSeen, Notify, PROXY_LINK_MAX, Privacy, PrivacyRefusal, ProxyInfo, ProxyRefusal, SystemAsk,
     SystemNews,
 };
+pub use talk::{
+    Bare, ChatAct, DraftInfo, FORWARD_MAX, FolderAsk, FolderBody, FolderChat, FolderInfo,
+    FolderList, Many, Notice, Numbers, PLACES_MAX, PinAct, PinList, Places, TITLE_MAX,
+    TOPIC_ROWS_MAX, TalkAsk, TalkNews, TopicAct, TopicInfo, TopicList, TopicRow, TypingAct,
+    TypingInfo,
+};
 pub use wire::WireError;
+
+/// Прапорці папки: [`FolderBody::flags`]. Ті самі числа, що й у базі (`kg-store::folder_flags`);
+/// що вони збігаються, перевіряє тест ядра.
+pub mod folder_bits {
+    /// Крім тих, що мовчать.
+    pub const NO_MUTED: u32 = 1;
+    /// Крім прочитаних.
+    pub const NO_READ: u32 = 1 << 1;
+    /// Крім архівних.
+    pub const NO_ARCHIVED: u32 = 1 << 2;
+    /// Нею поділились: видів і вилучених у такої немає.
+    pub const SHARED: u32 = 1 << 3;
+    /// Контакти.
+    pub const CONTACTS: u32 = 1 << 16;
+    /// Люди не з контактів.
+    pub const STRANGERS: u32 = 1 << 17;
+    /// Групи.
+    pub const GROUPS: u32 = 1 << 18;
+    /// Канали.
+    pub const BROADCASTS: u32 = 1 << 19;
+    /// Боти.
+    pub const BOTS: u32 = 1 << 20;
+}
 
 /// Збірка протоколу: FNV-1a вихідного коду схеми й кадрів і версії пакета. Ядро й UI з різних
 /// збірок не зрозуміли б одне одного мовчки, а номер версії протоколу забувають збільшити.
@@ -66,8 +112,13 @@ pub const BUILD: u64 = {
     let mut hash = 0xcbf2_9ce4_8422_2325;
     hash = fnv(hash, include_bytes!("schema.rs"));
     hash = fnv(hash, include_bytes!("chats.rs"));
+    hash = fnv(hash, include_bytes!("duty.rs"));
+    hash = fnv(hash, include_bytes!("extra.rs"));
     hash = fnv(hash, include_bytes!("files.rs"));
     hash = fnv(hash, include_bytes!("calls.rs"));
+    hash = fnv(hash, include_bytes!("marks.rs"));
+    hash = fnv(hash, include_bytes!("talk.rs"));
+    hash = fnv(hash, include_bytes!("search.rs"));
     hash = fnv(hash, include_bytes!("guard.rs"));
     hash = fnv(hash, include_bytes!("system.rs"));
     hash = fnv(hash, include_bytes!("play.rs"));

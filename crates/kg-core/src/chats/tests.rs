@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 
 use kg_crypto::{GROUPS_PER_GIB, KEYRING_BODY_LEN, KeyringBody, Lane, OsEntropy, container_len};
 use kg_secmem::Arena;
-use kg_store::chats::{Dialog, Message as Row, Peer, SyncState};
+use kg_store::chats::{Dialog, Draft, Extra, Message as Row, Peer, SyncState};
 use kg_store::{Container, Database, Device, DeviceError, MediaId, Ring, Session};
 
 use super::*;
 
+mod duty;
 mod secret;
+mod talk;
 
 const PERSON: i64 = 5;
 const GROUP: i64 = -6;
@@ -134,14 +136,28 @@ impl Base {
             .ask(
                 &mut self.db.chats(1, self.ring.as_ref()),
                 ask,
-                Mark { now: NOW, random },
+                Stamp { now: NOW, random },
             )
             .unwrap()
     }
 
+    fn told(&mut self, told: Vec<Told>) -> Answer {
+        let chats = self.db.chats(1, self.ring.as_ref());
+        self.book.told(&chats, told, NOW).unwrap()
+    }
+
+    /// Без того, про що питає кожна відкрита розмова.
     fn unanswered(&mut self) -> Vec<Work> {
-        let mut chats = self.db.chats(1, self.ring.as_ref());
-        self.book.unanswered(&mut chats, &[], NOW).0
+        let works = self.all_unanswered().into_iter();
+        works
+            .filter(|work| !matches!(work, Work::Talk(_) | Work::Duty(_)))
+            .collect()
+    }
+
+    fn all_unanswered(&mut self) -> Vec<Work> {
+        self.book
+            .unanswered(&mut self.db.chats(1, self.ring.as_ref()), &[], NOW)
+            .0
     }
 
     /// Чат із повідомленнями `ids`, між якими немає пропусків.
@@ -156,6 +172,10 @@ impl Base {
                 u32::try_from((top - read_in).max(0)).unwrap(),
             ),
             page(chat, 0, ids.end, ids),
+            Change::AllPinned {
+                chat,
+                messages: Vec::new(),
+            },
         ]);
     }
 }
@@ -180,6 +200,9 @@ fn row(chat: i64, id: i32) -> Row {
         out: false,
         content: 0,
         text: format!("текст {id}"),
+        topic: 0,
+        marks: Vec::new(),
+        origin: None,
         detail: String::new(),
         reply: None,
         quote: String::new(),
@@ -187,6 +210,7 @@ fn row(chat: i64, id: i32) -> Row {
         expires: None,
         flags: 0,
         file: None,
+        extra: Extra::default(),
         tl: vec![1],
         album: None,
     }
@@ -208,7 +232,7 @@ fn dialog(chat: i64, top: i32, read_in: i32, unread: u32) -> Change {
 fn page(chat: i64, lo: i32, next: i32, ids: std::ops::Range<i32>) -> Change {
     let messages = ids.map(|id| row(chat, id)).collect();
     Change::Page {
-        chat,
+        room: chat.into(),
         lo,
         next,
         messages,
@@ -237,6 +261,12 @@ fn ids(messages: &[Message]) -> Vec<i64> {
     messages.iter().map(|m| m.id).collect()
 }
 
+/// Роботи без того, про що питає кожен відкритий чат: картки, реклами, реакцій.
+fn plain(answer: &Answer) -> Vec<&Work> {
+    let works = answer.works.iter();
+    works.filter(|w| !matches!(w, Work::Duty(_))).collect()
+}
+
 fn asked_page(answer: &Answer) -> Page {
     let found = answer.works.iter().find_map(|work| match work {
         Work::Page(page) => Some(*page),
@@ -252,8 +282,20 @@ fn refusal(answer: &Answer) -> Option<ChatRefusal> {
     })
 }
 
-const fn open(chat: i64, at: i64) -> Ask {
-    Ask::Open { chat, at }
+fn open(chat: i64, at: i64) -> Ask {
+    Ask::Open {
+        room: chat.into(),
+        at,
+    }
+}
+
+fn send(chat: i64, reply: i64, text: &str) -> Ask {
+    Ask::Send {
+        room: chat.into(),
+        reply,
+        text: text.into(),
+        marks: Vec::new(),
+    }
 }
 
 #[test]
@@ -265,7 +307,7 @@ fn a_known_chat_opens_without_the_server() {
     let shown = history(&answer);
     assert_eq!(ids(&shown.messages), (1..11).collect::<Vec<i64>>());
     assert!(shown.start && shown.end && shown.at == 0 && shown.part == Part::Opened);
-    assert!(answer.works.is_empty());
+    assert!(plain(&answer).is_empty());
 }
 
 #[test]
@@ -318,7 +360,7 @@ fn an_unknown_history_comes_from_the_server() {
     let answer = base.ask(ask);
     assert!(answer.tell.is_empty());
     let wanted = Page {
-        chat: PERSON,
+        room: PERSON.into(),
         from: 90,
         side: Side::Older,
     };
@@ -379,7 +421,7 @@ fn a_missing_message_opens_its_neighbour() {
     around.retain(|m| m.id != 500);
     let messages = around;
     let answer = base.apply(vec![Change::Page {
-        chat: CHANNEL,
+        room: CHANNEL.into(),
         lo: 490,
         next: 510,
         messages,
@@ -407,7 +449,7 @@ fn new_messages_follow_the_shown_ones_without_gaps() {
     ]);
     assert!(messages(&answer).is_empty());
     let wanted = Page {
-        chat: PERSON,
+        room: PERSON.into(),
         from: 12,
         side: Side::Newer,
     };
@@ -455,12 +497,7 @@ fn a_letter_goes_from_the_queue_to_its_number() {
     let mut base = base();
     base.filled(PERSON, 1..11, 10);
     base.ask(open(PERSON, 0));
-    let text = "  привіт \n".to_owned();
-    let answer = base.ask(Ask::Send {
-        chat: PERSON,
-        reply: 4,
-        text,
-    });
+    let answer = base.ask(send(PERSON, 4, "  привіт \n"));
     let queued = messages(&answer)[0].clone();
     assert!(queued.id < 0 && queued.out && queued.delivery == Delivery::Pending);
     assert_eq!(queued.text, "привіт");
@@ -495,12 +532,7 @@ fn a_refused_letter_can_be_sent_again_or_removed() {
     let mut base = base();
     base.filled(PERSON, 1..3, 2);
     base.ask(open(PERSON, 0));
-    let text = "лист".to_owned();
-    let answer = base.ask(Ask::Send {
-        chat: PERSON,
-        reply: 0,
-        text,
-    });
+    let answer = base.ask(send(PERSON, 0, "лист"));
     let id = messages(&answer)[0].id;
     assert_eq!(
         refusal(&base.ask(Ask::Retry { chat: PERSON, id })),
@@ -528,11 +560,7 @@ fn what_is_not_allowed_never_reaches_the_server() {
     let mut base = base();
     base.filled(PERSON, 1..5, 4);
     base.filled(CHANNEL, 1..5, 4);
-    let send = |chat, text: &str| Ask::Send {
-        chat,
-        reply: 0,
-        text: text.into(),
-    };
+    let send = |chat, text: &str| send(chat, 0, text);
     let forbidden = Some(ChatRefusal::Forbidden);
     for (ask, why) in [
         (send(CHANNEL, "лист"), forbidden),
@@ -551,6 +579,7 @@ fn what_is_not_allowed_never_reaches_the_server() {
                 chat: PERSON,
                 id: 2,
                 text: "чуже".into(),
+                marks: Vec::new(),
             },
             forbidden,
         ),
@@ -609,6 +638,7 @@ fn what_can_be_done_with_a_message() {
         marked: false,
         pinned: false,
         archived: false,
+        muted: 0,
     };
     let shown = |out, age, flags| Shown {
         id: 3,
@@ -618,12 +648,16 @@ fn what_can_be_done_with_a_message() {
         out,
         content: 0,
         text: "слова".into(),
+        topic: 0,
+        marks: Vec::new(),
+        origin: None,
         detail: String::new(),
         reply: None,
         edited: false,
         flags,
         failed: false,
         file: None,
+        extra: Extra::default(),
         album: None,
     };
     let can = |header: Header, shown: &Shown| {
@@ -671,12 +705,12 @@ fn opening_a_chat_clears_the_mark_set_by_hand() {
         chat: PERSON,
         on: true,
     }]);
-    assert!(base.ask(open(PERSON, 0)).works == [Work::Unmark(PERSON)]);
+    assert!(plain(&base.ask(open(PERSON, 0))) == [&Work::Unmark(PERSON)]);
     base.apply(vec![Change::Marked {
         chat: PERSON,
         on: false,
     }]);
-    assert!(base.ask(open(PERSON, 0)).works.is_empty());
+    assert!(plain(&base.ask(open(PERSON, 0))).is_empty());
 }
 
 #[test]
@@ -721,7 +755,7 @@ fn reading_is_told_once() {
     assert!(
         answer.works
             == [Work::Read {
-                chat: PERSON,
+                room: PERSON.into(),
                 upto: 8
             }]
     );
@@ -732,7 +766,7 @@ fn reading_is_told_once() {
     assert!(
         answer.works
             == [Work::Read {
-                chat: PERSON,
+                room: PERSON.into(),
                 upto: 10
             }]
     );
@@ -746,10 +780,14 @@ fn a_chat_that_is_gone_closes() {
     let answer = base.apply(vec![dialog(CHANNEL, 0, 0, 0)]);
     assert_eq!(refusal(&answer), Some(ChatRefusal::Gone));
     assert!(base.book.open.is_none());
-    assert_eq!(
-        refusal(&base.ask(open(CHANNEL, 0))),
-        Some(ChatRefusal::Gone)
-    );
+    // Звертатись до нього ми ще вміємо, тож чи його справді немає, скаже сервер.
+    let answer = base.ask(open(CHANNEL, 0));
+    assert_eq!(refusal(&answer), None);
+    assert!(answer.works.contains(&Work::Peek(vec![CHANNEL])));
+    // Про невідомий питати нічого.
+    let answer = base.ask(open(-1_000_000_000_099, 0));
+    assert_eq!(refusal(&answer), Some(ChatRefusal::Gone));
+    assert!(answer.works.is_empty());
 }
 
 #[test]
@@ -763,7 +801,7 @@ fn a_forgotten_history_is_asked_again() {
     assert_eq!(
         asked_page(&answer),
         Page {
-            chat: PERSON,
+            room: PERSON.into(),
             from: 0,
             side: Side::Older
         }
@@ -777,7 +815,7 @@ fn a_forgotten_history_is_asked_again() {
         why: ChatRefusal::TooMany,
         wait,
     };
-    let answer = base.book.told(vec![told, told]);
+    let answer = base.told(vec![told.clone(), told]);
     assert_eq!(answer.tell.len(), 1);
     assert!(base.unanswered().is_empty());
 }
@@ -814,7 +852,7 @@ fn a_part_fits_into_a_frame() {
         Change::Top(big(40)),
         dialog(PERSON, 40, 40, 0),
         Change::Page {
-            chat: PERSON,
+            room: PERSON.into(),
             lo: 0,
             next: 41,
             messages,
@@ -864,7 +902,8 @@ fn the_list_is_a_window() {
     let mut base = base();
     base.filled(PERSON, 1..11, 5);
     base.filled(GROUP, 20..31, 30);
-    let ask = |first, count| Ask::List { first, count };
+    let view = ChatView::All;
+    let ask = |first, count| Ask::List { view, first, count };
     let answer = base.ask(ask(0, 1));
     let ToUi::Chats(list) = &answer.tell[0] else {
         panic!();
@@ -941,11 +980,11 @@ fn a_page_nobody_asked_for_is_not_given_up() {
     let page = a_gap(&mut base, last);
     let refuse = |why, wait| vec![Told::NoPage { page, why, wait }];
     // UI про неї не знає: казати йому нічого, а сторінка чекає далі.
-    let answer = base.book.told(refuse(ChatRefusal::TooMany, 30));
+    let answer = base.told(refuse(ChatRefusal::TooMany, 30));
     assert!(answer.tell.is_empty() && answer.works == [Work::Page(page)]);
     assert!(base.unanswered() == [Work::Page(page)]);
     // Без терміну — не по колу: ні від сервера, ні від повної черги.
-    let answer = base.book.told(refuse(ChatRefusal::TooMany, 0));
+    let answer = base.told(refuse(ChatRefusal::TooMany, 0));
     assert!(answer.tell.is_empty() && answer.works.is_empty());
     // Наступне повідомлення питає про пропуск знову.
     let answer = base.apply(vec![Change::New(row(PERSON, 21))]);
@@ -979,11 +1018,8 @@ fn unsent_messages_never_overflow_a_frame() {
     let mut base = base();
     base.filled(PERSON, 1..41, 40);
     let text = "€".repeat(TEXT_MAX);
-    let chat = PERSON;
     for _ in 0..100 {
-        let text = text.clone();
-        let reply = 0;
-        assert_eq!(base.ask(Ask::Send { chat, reply, text }).works.len(), 1);
+        assert_eq!(base.ask(send(PERSON, 0, &text)).works.len(), 1);
     }
     let answer = base.ask(open(PERSON, 0));
     let shown = history(&answer);
@@ -1023,6 +1059,7 @@ fn a_refused_edit_names_its_message() {
         chat: PERSON,
         id,
         text: "нове".into(),
+        marks: Vec::new(),
     };
     // Чуже й неіснуюче.
     for id in [3, 99] {
@@ -1070,9 +1107,11 @@ fn a_page_does_not_push_out_the_opening_of_a_chat() {
 fn post(chat: i64, content: Content, text: &str) -> Ask {
     let envelope = Envelope {
         chat,
+        topic: 0,
         reply: 0,
         text: text.into(),
         once: None,
+        marks: Vec::new(),
     };
     let parcels = vec![parcel(content, 1)];
     Ask::Post { envelope, parcels }
@@ -1107,6 +1146,11 @@ fn picked_files_become_albums() {
     base.filled(PERSON, 1..11, 10);
     base.ask(open(PERSON, 0));
     let mut last = 0;
+    let bold = kg_ipc::pack(
+        "підпис",
+        vec![kg_ipc::Mark::plain(kg_ipc::MarkKind::Bold, 0, 6)],
+    )
+    .0;
     let mut sent = |contents: &[Content]| {
         let parcels = contents.iter().map(|one| {
             last += 1;
@@ -1116,9 +1160,11 @@ fn picked_files_become_albums() {
         let answer = base.ask(Ask::Post {
             envelope: Envelope {
                 chat: PERSON,
+                topic: 0,
                 reply,
                 text,
                 once: None,
+                marks: bold.clone(),
             },
             parcels: parcels.collect(),
         });
@@ -1137,6 +1183,9 @@ fn picked_files_become_albums() {
     assert!(albums.iter().all(|album| *album < 0) && shown == albums);
     let texts: Vec<_> = works.iter().map(|out| out.text.as_str()).collect();
     assert_eq!(texts, ["підпис", "", "", ""]);
+    // Оформлення — там само, де й підпис.
+    let marks: Vec<_> = works.iter().map(|out| out.marks.is_empty()).collect();
+    assert_eq!(marks, [false, true, true, true]);
     let replies: Vec<_> = works.iter().map(|out| out.reply).collect();
     assert_eq!(replies, [7, 7, 0, 0]);
     // Самі файли: підпис — під останнім.
@@ -1187,30 +1236,51 @@ fn a_one_time_photo_goes_only_to_a_person_and_is_never_shown() {
     let mut base = base();
     base.filled(PERSON, 1..11, 10);
     base.ask(open(PERSON, 0));
+    // Набране раніше вже могло стати чернеткою: підписом до одноразового воно її стирає (S124).
+    let chats = &mut base.db.chats(1, base.ring.as_ref());
+    let typed = Draft {
+        room: PERSON.into(),
+        reply: 0,
+        text: "підпис".into(),
+        marks: Vec::new(),
+        date: 5,
+    };
+    chats.set_draft(&typed).unwrap();
+    assert_eq!(chats.snapshot().unwrap().drafts.len(), 1);
     let mut ask = post(PERSON, Content::OneTime, "підпис");
     if let Ask::Post { parcels, .. } = &mut ask {
         parcels[0].letter.wave = vec![9; 63];
     }
     let answer = base.ask(ask);
-    let [Work::Send(out)] = answer.works.as_slice() else {
+    let chats = base.db.chats(1, base.ring.as_ref());
+    assert!(chats.draft(PERSON.into()).unwrap().is_none());
+    let snapshot = chats.snapshot().unwrap();
+    let (untold, kept) = (snapshot.drafts, &snapshot.outbox[0]);
+    let [Work::Send(out), Work::Talk(TalkWork::Draft(empty))] = answer.works.as_slice() else {
         panic!("not sent");
     };
     let load = out.load.as_ref().unwrap();
+    assert!(empty.text.is_empty() && untold == [empty.clone()]);
     // Серверу хвиля піде, а в базі, як і підпису, її немає.
     assert_eq!(load.wave, [9; 63]);
-    let kept = base
-        .db
-        .chats(1, None)
-        .snapshot()
-        .unwrap()
-        .outbox
-        .pop()
-        .unwrap();
     assert!(kept.random == out.random && kept.text.is_empty());
-    assert!(kept.load.unwrap().wave.is_empty());
+    assert!(kept.load.as_ref().unwrap().wave.is_empty());
     assert!(load.media.is_none() && load.seconds == 10);
     assert!(answer.once == Some((out.random, vec![1, 2, 3])));
     assert!(messages(&answer)[0].media.is_none());
+    // Голосове йде повз поле: набраного поруч воно не чіпає, хай і одноразове.
+    let chats = &mut base.db.chats(1, base.ring.as_ref());
+    chats.set_draft(&typed).unwrap();
+    let mut voice = post(PERSON, Content::OneTime, "");
+    if let Ask::Post { parcels, .. } = &mut voice {
+        parcels[0].random = 2;
+        let letter = &mut parcels[0].letter;
+        (letter.sides, letter.length) = ((0, 0), 7);
+    }
+    let spoken = base.ask(voice);
+    assert!(matches!(spoken.works.as_slice(), [Work::Send(_)]));
+    let chats = base.db.chats(1, base.ring.as_ref());
+    assert!(chats.draft(PERSON.into()).unwrap().is_some());
     // Підпис — теж вміст: серверу — так, а в базу й на екран — ні.
     assert!(out.text == "підпис" && messages(&answer)[0].text.is_empty());
     base.filled(GROUP, 1..11, 10);
@@ -1351,6 +1421,7 @@ fn a_caption_can_be_removed_but_a_text_cannot() {
         chat: PERSON,
         id,
         text: text.into(),
+        marks: Vec::new(),
     };
     assert!(matches!(
         base.ask(edit(11, " ")).works.as_slice(),

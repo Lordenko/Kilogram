@@ -31,6 +31,11 @@ class _Core extends FakeCoreClient {
 
   final List<String> commands = <String>[];
 
+  @override
+  final HeardTalk talk = HeardTalk();
+  @override
+  final HeardDuty duty = HeardDuty();
+
   /// Скільки стікерів рухаються разом, як у мості.
   int places = 8;
   final List<int> _taken = <int>[];
@@ -42,7 +47,11 @@ class _Core extends FakeCoreClient {
   }
 
   @override
-  void showChats({required int first, required int count}) {}
+  void showChats({
+    required int first,
+    required int count,
+    ChatPlace place = ChatPlace.all,
+  }) {}
 
   @override
   void openChat(int chat, {int at = 0}) {}
@@ -135,6 +144,7 @@ Message _part(
   String text = '',
   bool picture = true,
   Delivery delivery = Delivery.sent,
+  MessageMore more = const MessageMore(),
 }) => Message(
   id: id,
   date: 1000000,
@@ -143,6 +153,7 @@ Message _part(
   text: text,
   album: album,
   delivery: delivery,
+  more: more,
   media: Media(
     width: 800,
     height: 600,
@@ -338,6 +349,88 @@ void main() {
         tester.widget<QuoteBar>(find.byType(QuoteBar)).text,
         contains('part 2'),
       );
+    });
+
+    testWidgets('keep the marks of every caption', (WidgetTester tester) async {
+      final SemanticsHandle semantics = tester.ensureSemantics();
+      final _Core core = await _open(tester, <Message>[
+        _part(
+          1,
+          text: 'who did it',
+          more: const MessageMore(marks: <Mark>[Mark(MarkKind.spoiler, 0, 3)]),
+        ),
+        _part(2),
+        _part(
+          3,
+          text: 'at home',
+          more: const MessageMore(
+            marks: <Mark>[
+              Mark(MarkKind.bold, 0, 2),
+              Mark(MarkKind.mention, 3, 4),
+            ],
+          ),
+        ),
+      ]);
+      // Сховане зчитувач екрана не вимовляє, і в альбомі теж.
+      final String said = tester.getSemantics(_at(1)).label;
+      expect(said, contains('▒▒▒ did it\nat home'));
+      expect(said, isNot(contains('who')));
+      semantics.dispose();
+      // Мітка — друга у своєму повідомленні, хоч у спільному підписі вона третя.
+      await tester.tapOnText(find.textRange.ofSubstring('home'));
+      expect(core.duty.asked, <String>['openLink($_chat, 3, 1)']);
+    });
+
+    testWidgets('have one row of reactions', (WidgetTester tester) async {
+      const Reaction heart = Reaction(ReactionMark.emoji('❤'), count: 2);
+      final _Core core = await _open(tester, <Message>[
+        _part(1, picture: false),
+        _part(
+          2,
+          picture: false,
+          more: const MessageMore(reactions: <Reaction>[heart]),
+        ),
+      ]);
+      await _tap(tester, find.text('❤'));
+      expect(core.duty.asked, <String>['setReaction($_chat, 2, ❤, on: true)']);
+      core.duty.asked.clear();
+      // Нова стає на перше з них, хоч меню відкрили на другому.
+      await tester.tapAt(
+        tester.getCenter(find.text('part 2')),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pump();
+      await tester.pump();
+      await _tap(tester, find.widgetWithText(MenuItemButton, _l10n.dutyReact));
+      expect(core.duty.asked, <String>['askReactions($_chat, 1)']);
+    });
+
+    testWidgets('are not parted by a sponsored post', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[
+        _part(1, album: 0, picture: false),
+        for (int id = 2; id <= 4; id++) _part(id, picture: false),
+        _part(5, album: 0, picture: false),
+      ], kind: ChatKind.channel);
+      Ad ad(int number) => Ad(ad: number, title: 'ad $number', text: 'x');
+      await _emit(
+        tester,
+        core,
+        DutyChanged(
+          AdsChanged(
+            chat: _chat,
+            place: AdPlace.post,
+            between: 2,
+            ads: <Ad>[ad(1), ad(2)],
+          ),
+        ),
+      );
+      // За дві від кінця — середина альбому, тож місце над ним, а не ближче.
+      double top(Finder what) => tester.getTopLeft(what).dy;
+      expect(top(find.text('ad 2')), greaterThan(top(find.text('part 1'))));
+      expect(top(find.text('ad 2')), lessThan(top(find.text('part 2'))));
+      expect(top(find.text('ad 1')), greaterThan(top(find.text('part 5'))));
     });
   });
 
@@ -672,6 +765,58 @@ void main() {
       expect(find.byType(RecordPanel), findsOneWidget);
       await _tap(tester, find.byTooltip(_l10n.recordSend));
       expect(core.take(), <String>['voice 0']);
+    });
+
+    testWidgets('waits for a second consent when sending does', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_voice(1)]);
+      await _emit(
+        tester,
+        core,
+        const TalkChanged(ChatPrefsChanged(ChatPrefs(confirm: true))),
+      );
+      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      const RecordChanged heard = RecordChanged(on: true, listening: true);
+      await _emit(tester, core, heard);
+      core.take();
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pump();
+      expect(find.text(_l10n.talkSendAsk('Оля')), findsOneWidget);
+      expect(core.take(), isEmpty);
+      await _tap(tester, find.text(_l10n.actionCancel));
+      expect(find.text(_l10n.talkSendAsk('Оля')), findsNothing);
+      expect(find.byType(RecordPanel), findsOneWidget);
+      await _tap(tester, find.byTooltip(_l10n.recordSend));
+      expect(core.take(), isEmpty);
+      await _tap(tester, find.widgetWithText(FilledButton, _l10n.composerSend));
+      expect(core.take(), <String>['voice 0']);
+    });
+
+    testWidgets('takes the reply of a draft and leaves its words', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_voice(1)]);
+      // Того, на що відповідає чернетка, у вікні немає.
+      await _emit(
+        tester,
+        core,
+        const TalkChanged(
+          DraftChanged(Draft(chat: _chat, reply: 77, text: 'later')),
+        ),
+      );
+      await tester.enterText(find.byType(EditableText), '');
+      await tester.pump();
+      await _tap(tester, find.byTooltip(_l10n.recordStart));
+      await tester.enterText(find.byType(EditableText), 'later');
+      await _emit(tester, core, const RecordChanged(on: true, listening: true));
+      core.take();
+      await _tap(tester, find.byTooltip(_l10n.recordSend));
+      expect(core.take(), <String>['voice 77']);
+      expect(find.byType(QuoteBar), findsNothing);
+      await tester.pump(const Duration(seconds: 1));
+      expect(core.talk.asked.last, 'saveDraft(draft 0 0 "later")');
+      expect(find.text('later'), findsOneWidget);
     });
 
     testWidgets('never starts by the second click on send', (
