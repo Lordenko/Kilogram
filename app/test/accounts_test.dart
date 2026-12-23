@@ -251,6 +251,31 @@ void main() {
         expect(find.text(l10n.reserveEnter), findsOneWidget);
       });
 
+      testWidgets('a fresh window knows which account is entered', (
+        WidgetTester tester,
+      ) async {
+        tester.platformDispatcher.localesTestValue = <Locale>[
+          Locale(l10n.localeName),
+        ];
+        addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+        final _Core core = _Core();
+        await tester.pumpWidget(KilogramApp(core: core));
+        // Усе це приходить разом, до першого кадру з екраном.
+        const <CoreEvent>[
+          SessionScreen(),
+          GuardSucceeded(GuardDeed.reserveReady),
+          AccountsChanged(
+            <AccountRow>[_olia],
+            shown: 3,
+            entering: Entering.reserve,
+          ),
+          LoginPhone(),
+        ].forEach(core.emit);
+        await tester.pump();
+        await tester.pump();
+        expect(find.text(l10n.reserveEnter), findsOneWidget);
+      });
+
       testWidgets('the reserve account is entered from the security screen', (
         WidgetTester tester,
       ) async {

@@ -10,6 +10,7 @@
     python3 scripts/live-app.py target/live-app --release  # релізна: сувора пісочниця, Argon2id
     python3 scripts/live-app.py target/live-app --chats    # чати з підставним сервером Telegram
     python3 scripts/live-app.py target/live-app --chats --chip  # те саме зі справжнім TPM
+    python3 scripts/live-app.py target/live-app --accounts # кілька акаунтів, резервний і примус
     python3 scripts/live-app.py target/live-app --calls    # дзвінок зі справжнім рушієм з обох боків
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
@@ -43,6 +44,7 @@ BUNDLES = ROOT / "app/build/linux/x64"
 CLASS = "io.github.lordenko.kilogram"
 # Лише цифри: від розкладки вони не залежать.
 PASSWORD = "739104826517"
+DURESS = "840251739604"
 NOTE = "58203917465029"
 # Лише всередині одноразового фото.
 ONCE = "71940385526174"
@@ -307,6 +309,101 @@ def enter(app, server):
     app.keys("enter")
     server.expect("asked history 5 ")
     app.shot("c3-chat")
+
+
+def log_in(app, server, account):
+    """Вхід в один із трьох акаунтів підставного сервера: котрий, каже остання цифра."""
+    app.keys(*f"38000000000{account}")
+    app.focus()
+    app.keys("enter")
+    pause(1.5)
+    app.keys(*"12345")
+    app.focus()
+    app.keys("enter")
+    server.expect("log-in")
+    server.expect("asked dialogs Some(1)")
+    pause(1.5)
+
+
+def accounts(app, server, report):
+    """Два акаунти, резервний, пароль-примус — і від решти не лишилось нічого."""
+    def security(place):
+        """Екран безпеки від списку чатів і рядок на ньому. Екран довгий, і збірка розробника малює
+        його довше за решту: клавіша, що випередила перший кадр, губиться."""
+        app.focus("tab", "tab", "tab", mods="SHIFT")
+        app.keys("enter")
+        pause(3)
+        for _ in range(place):
+            app.focus("tab")
+        app.keys("enter")
+        pause(1)
+
+    def account():
+        # Від списку назад: нагадування про хмарний пароль, замок, щит, акаунт.
+        app.focus(*["tab"] * 4, mods="SHIFT")
+        app.keys("enter")
+        pause(1)
+
+    log_in(app, server, 0)
+    account()
+    # Вийти, додати.
+    app.focus("tab", "tab")
+    app.keys("enter")
+    pause(1)
+    log_in(app, server, 1)
+    long = " ".join([NOTE] * 250)
+    for _ in range(8):
+        server.say(f"say 5 {long}")
+    server.say("say 5 Поки ви в іншому акаунті")
+    pause(1)
+    app.shot("a1-badge")
+    # Резервний — з екрана безпеки основного профілю; кожна дія з паролем міняє вікно.
+    security(2)
+    app.keys(*PASSWORD)
+    app.focus()
+    app.keys("enter")
+    app.next_window()
+    app.shot("a2-reserve")
+    log_in(app, server, 2)
+    security(3)
+    app.keys(*PASSWORD)
+    for _ in range(2):
+        app.focus("tab")
+        app.keys(*DURESS)
+    app.focus()
+    app.shot("a3-duress")
+    app.keys("enter")
+    app.next_window()
+    app.shot("a4-done")
+    # Відповідь, а тоді й сам екран безпеки.
+    app.focus("tab")
+    app.keys("enter")
+    pause(1)
+    app.focus("tab", mods="SHIFT")
+    app.keys("enter")
+    pause(1)
+    account()
+    app.shot("a5-accounts")
+    # Вийти, перший у списку.
+    app.focus("tab", "tab")
+    app.keys("enter")
+    pause(1.5)
+    app.focus("down")
+    app.keys("enter")
+    pause(1.5)
+    app.shot("a6-back")
+    assert app.leaks(), "пошук не бачить повідомлення в пам'яті ядра, поки воно на екрані"
+    marks = [*MARKS, DURESS.encode(), DURESS.encode("utf-16-le")]
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_window()
+    report("ядро після блокування", app.leaks(marks=marks))
+    app.keys(*DURESS, "enter")
+    app.next_window()
+    pause(1.5)
+    app.shot("a7-after")
+    account()
+    app.shot("a8-alone")
+    report("ядро після примусу", app.leaks(marks=marks))
 
 
 def chats(app, desktop, server, report):
@@ -629,9 +726,13 @@ def triggers(app, desktop):
     app.unlock()
     app.focus(*["tab"] * SECURITY)
     app.keys("enter")
+    # Екран довгий, і збірка розробника малює його довше за решту.
+    pause(3)
     app.shot("7-security")
-    # Шостий елемент: після п'яти варіантів часу — «блокувати, коли ви виходите з вікна».
-    app.focus(*["tab"] * 6)
+    # Після чотирьох дій із паролями й п'яти варіантів часу — «блокувати, коли ви виходите з вікна».
+    # По одному: кожен крок ще й гортає екран, і клавіша посеред гортання губиться.
+    for _ in range(10):
+        app.focus("tab")
     app.keys("space")
     app.shot("7-on-blur")
     desktop.dispatch("focus({ workspace = 'name:other' })")
@@ -684,6 +785,7 @@ def main():
     parser.add_argument("shots", type=pathlib.Path, metavar="каталог", help="для знімків і логів, на диску")
     parser.add_argument("--release", action="store_true", help="релізна збірка замість збірки розробника")
     parser.add_argument("--chats", action="store_true", help="чати з підставним сервером; збірка розробника")
+    parser.add_argument("--accounts", action="store_true", help="кілька акаунтів і примус; збірка розробника")
     parser.add_argument("--chip", action="store_true", help="зі справжнім TPM; збірка розробника")
     parser.add_argument("--calls", action="store_true", help="дзвінок із рушієм target/calls; збірка розробника")
     options = parser.parse_args()
@@ -704,7 +806,7 @@ def main():
             leaked.append(place)
 
     begin = time.time()
-    server = Server(shots / "server.txt", options.calls) if options.chats or options.calls else None
+    server = Server(shots / "server.txt", options.calls) if options.chats or options.accounts or options.calls else None
     desktop, app, room, more = Desktop(shots), None, None, {}
     if server:
         more["KG_DEV_SERVER"] = server.port
@@ -737,6 +839,8 @@ def main():
             print("чип: місце зайнято")
         if options.calls:
             calls(app, desktop, server)
+        elif options.accounts:
+            accounts(app, server, report)
         elif server:
             chats(app, desktop, server, report)
         else:

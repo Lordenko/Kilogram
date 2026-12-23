@@ -116,7 +116,9 @@ class _SessionViewState extends State<SessionView> {
     }
   }
 
-  Entering _entering = Entering.nobody;
+  /// Екран свіжого вікна буває зібраний уже після того, як ядро сказало про вхід
+  /// (AUDIT.md U160).
+  late Entering _entering = widget.accounts.entering;
 
   /// Вхід у резервний акаунт починають з екрана безпеки, а йде він під ним.
   void _onAccounts() {
