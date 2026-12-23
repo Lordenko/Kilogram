@@ -274,6 +274,19 @@ void main() {
         await tester.pump();
         await tester.pump();
         expect(find.text(l10n.reserveEnter), findsOneWidget);
+        // Увійшли — просити ввійти більше нема чого, і на екрані безпеки теж.
+        await _emit(tester, core, const <CoreEvent>[
+          AccountsChanged(<AccountRow>[
+            _olia,
+            AccountRow(slot: 3, name: 'Запасна'),
+          ], shown: 3),
+          AccountChanged('Запасна'),
+          ReserveChanged('Запасна'),
+          _chats,
+        ]);
+        await _tap(tester, find.byTooltip(l10n.securityOpen(0)));
+        expect(find.text(l10n.reserveEnter), findsNothing);
+        expect(find.text(l10n.changePasswordTitle), findsOneWidget);
       });
 
       testWidgets('the reserve account is entered from the security screen', (

@@ -78,8 +78,10 @@ class _SecurityViewState extends State<SecurityView> {
   @override
   void initState() {
     super.initState();
-    // Повернулись із форми, нічого не зробивши: сказати про це нічого.
-    if (widget.safety.answer is GuardRefused) {
+    // Повернулись із форми, нічого не зробивши, або в резервний акаунт уже входили (AUDIT.md
+    // U160): сказати про це нічого.
+    if (widget.safety.answer
+        case GuardRefused() || GuardSucceeded(deed: GuardDeed.reserveReady)) {
       widget.safety.forgetAnswer();
     }
   }
