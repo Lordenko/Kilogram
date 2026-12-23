@@ -388,6 +388,8 @@ def accounts(app, server, report):
     app.focus("tab", mods="SHIFT")
     app.keys("enter")
     pause(1)
+    # Вікно свіже, і списку в ньому ще не торкались: фокус спершу треба туди поставити.
+    app.focus("tab", mods="SHIFT")
     account()
     app.shot("a5-accounts")
     # Вийти, перший у списку.
