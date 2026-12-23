@@ -9,7 +9,7 @@ use kg_ipc::{
     Bare, ChatAct, ChatKind, ChatPrefs, ChatRefusal, ChatView, Content, DraftInfo, FORWARD_MAX,
     FolderAsk, FolderBody, FolderChat, FolderInfo, FolderList, Notice, PLACES_MAX, PinAct, PinList,
     TOPIC_ROWS_MAX, TalkAsk, TalkNews, ToUi, TopicAct, TopicInfo, TopicList, TopicRow, TypingInfo,
-    unpack,
+    cover, unpack,
 };
 use kg_store::StoreError;
 use kg_store::chats::{
@@ -107,6 +107,8 @@ impl Talking {
             | Self::PinChat { chat, .. }
             | Self::Join { chat, .. }
             | Self::Pin { chat, .. } => *chat,
+            // «Збережене» UI за номером не знає, тож про невдачу каже чат, звідки пересилали.
+            Self::Forward { to, from, .. } if to.chat == 0 => *from,
             Self::Topic { room, .. } | Self::Forward { to: room, .. } => room.chat,
             Self::Draft(draft) => draft.room.chat,
             Self::Folders
@@ -299,6 +301,11 @@ fn may_write(header: &Header, topic: &Topic) -> bool {
     topic.flags & topic_flags::CLOSED == 0 || may_edit(header, topic)
 }
 
+/// Уривок чернетки для списку: сховане спойлером сховане й тут.
+pub(super) fn draft_line(draft: &Draft) -> String {
+    line(&cover(&draft.text, &draft.marks))
+}
+
 pub(super) fn topic_info(header: &Header, topic: &Topic, now: i32) -> TopicInfo {
     TopicInfo {
         topic: topic.room.topic,
@@ -329,7 +336,7 @@ fn topic_row(header: &Header, row: &chats::TopicRow, now: i32) -> TopicRow {
         text,
         date: last.map_or(0, |last| last.date),
         unread: topic.unread,
-        draft: line(&row.draft),
+        draft: row.draft.as_ref().map_or_else(String::new, draft_line),
     }
 }
 
@@ -519,7 +526,7 @@ impl Book {
     /// Уривок чернетки секретного чату для списку.
     pub(super) fn secret_draft(&self, chat: i64) -> String {
         let draft = self.watching.secret.get(&chat);
-        draft.map_or_else(String::new, |draft| line(&draft.text))
+        draft.map_or_else(String::new, draft_line)
     }
 
     fn topic_list(&self, db: &Chats<'_>, now: i32) -> Result<Option<ToUi>, StoreError> {
@@ -933,11 +940,11 @@ impl Book {
                 }),
             });
         }
-        let Some((touched, queue)) = db.enqueue(queue, now)? else {
+        let Some(queued) = db.enqueue(queue, now)? else {
             return refuse(ChatRefusal::TooMany);
         };
-        let mut answer = self.show(db, touched, now)?;
-        answer.works.extend(queue.into_iter().map(Work::Send));
+        let mut answer = self.show(db, queued.touched, now)?;
+        answer.works.extend(queued.all.into_iter().map(Work::Send));
         Ok(answer)
     }
 

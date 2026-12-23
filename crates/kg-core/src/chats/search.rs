@@ -70,6 +70,7 @@ struct Now {
     words: Vec<String>,
     names: bool,
     loading: bool,
+    more: bool,
     told: HashSet<i64>,
 }
 
@@ -167,6 +168,7 @@ impl Book {
                     words: words(&what.query),
                     names: whole && what.room.is_none(),
                     loading: true,
+                    more: false,
                     told: HashSet::new(),
                 });
                 found.chats = self.names(db)?;
@@ -208,6 +210,7 @@ impl Book {
         Ok(now.map(|now| {
             told(Found {
                 loading: now.loading,
+                more: now.more,
                 chats,
                 ..silent(now.number)
             })
@@ -225,7 +228,7 @@ impl Book {
         if now.number != found.number {
             return Ok(None);
         }
-        now.loading = found.loading;
+        (now.loading, now.more) = (found.loading, found.more);
         // Повніший об'єкт сильніший за уривок, хоч би котрий прийшов другим.
         for peer in found.peers {
             let known = self.seeking.met.get(&peer.id);

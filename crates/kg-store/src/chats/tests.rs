@@ -325,7 +325,7 @@ fn a_sent_message_replaces_the_queued_one() {
     };
     with("outbox", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
-        let touched = chats.enqueue(vec![out(1)], 5000).unwrap().unwrap().0;
+        let touched = chats.enqueue(vec![out(1)], 5000).unwrap().unwrap().touched;
         let (&(_, first), _) = touched.messages.first_key_value().unwrap();
         assert!(first < 0);
         chats.enqueue(vec![out(2)], 5001).unwrap().unwrap();
@@ -356,7 +356,7 @@ fn a_sent_message_replaces_the_queued_one() {
     });
     with("outbox-failed", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
-        let touched = chats.enqueue(vec![out(1)], 5000).unwrap().unwrap().0;
+        let touched = chats.enqueue(vec![out(1)], 5000).unwrap().unwrap().touched;
         let id = touched.messages.first_key_value().unwrap().0.1;
         assert!(chats.retry(PERSON, id).unwrap().is_none(), "ще чекає");
         apply(chats, &[Change::SendFailed { random: 1 }]);
@@ -380,7 +380,7 @@ fn a_sent_message_replaces_the_queued_one() {
         assert_eq!(random, 1);
         assert!(touched.gone.contains(&(PERSON, id)));
         // Номер не повторюється: запізніла дія не зачепить іншого повідомлення.
-        let touched = chats.enqueue(vec![out(3)], 5000).unwrap().unwrap().0;
+        let touched = chats.enqueue(vec![out(3)], 5000).unwrap().unwrap().touched;
         assert!(touched.messages.first_key_value().unwrap().0.1 < id);
         for random in 10..=i64::from(OUTBOX_MAX) + 8 {
             assert!(chats.enqueue(vec![out(random)], 0).unwrap().is_some());
@@ -407,7 +407,11 @@ fn an_album_is_queued_whole() {
     with("album", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
         let all: Vec<_> = (1..=3).map(out).collect();
-        let (touched, queued) = chats.enqueue(all, 5000).unwrap().unwrap();
+        let Waiting {
+            touched,
+            all: queued,
+            ..
+        } = chats.enqueue(all, 5000).unwrap().unwrap();
         assert_eq!((queued.len(), touched.messages.len()), (3, 3));
         assert!(queued.is_sorted_by_key(|out| out.num));
         let second = queued[1].num;
@@ -649,7 +653,11 @@ fn a_chat_that_is_gone_leaves_no_history() {
     let gone = [dialog(CHANNEL, 0, 0, 0)];
     with("gone-listed", |chats| {
         fresh(chats, CHANNEL, 100, 100, 0);
-        let touched = chats.enqueue(vec![out.clone()], 5000).unwrap().unwrap().0;
+        let touched = chats
+            .enqueue(vec![out.clone()], 5000)
+            .unwrap()
+            .unwrap()
+            .touched;
         let id = touched.messages.first_key_value().unwrap().0.1;
         apply(chats, &gone);
         // Ненадіслане видно лише в чаті, тож рядок чекає на нього, а історія — ні.

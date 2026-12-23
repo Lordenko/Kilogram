@@ -50,8 +50,8 @@ pub struct TopicRow {
     pub topic: Topic,
     /// Останнє повідомлення, зокрема ще не надіслане.
     pub last: Option<Shown>,
-    /// Уривок чернетки; порожній — її немає.
-    pub draft: String,
+    /// Чернетка.
+    pub draft: Option<Draft>,
 }
 
 const TOPIC: &str = "SELECT id, title, color, icon, flags, top, read_in, read_out, unread,
@@ -157,7 +157,7 @@ impl Chats<'_> {
             let topic = row?;
             Ok(TopicRow {
                 last: self.last(topic.room, topic.top)?,
-                draft: self.draft_line(topic.room)?,
+                draft: self.draft(topic.room)?,
                 topic,
             })
         });
@@ -175,15 +175,6 @@ impl Chats<'_> {
             s.query_row(params![self.space, room.chat, room.topic], draft)
                 .optional()?,
         )
-    }
-
-    /// Початок чернетки для рядка списку.
-    pub(super) fn draft_line(&self, room: Room) -> Result<String, StoreError> {
-        let sql = "SELECT substr(text, 1, 256) FROM tg_draft
-                   WHERE space = ?1 AND chat = ?2 AND topic = ?3";
-        let mut s = self.conn.prepare(sql)?;
-        let row = s.query_row(params![self.space, room.chat, room.topic], |r| r.get(0));
-        Ok(row.optional()?.unwrap_or_default())
     }
 
     /// Чернетки, про які сервер ще не знає.
@@ -462,6 +453,30 @@ impl Writer<'_> {
         self.show_room(room);
         self.settling.insert(room);
         Ok(())
+    }
+
+    /// Стирає чернетку, про що серверу ще треба сказати. `None` — її й не було.
+    pub(super) fn empty_draft(
+        &mut self,
+        room: Room,
+        date: i32,
+    ) -> Result<Option<Draft>, StoreError> {
+        let sql = "SELECT date FROM tg_draft WHERE space = ?1 AND chat = ?2 AND topic = ?3";
+        let place = params![self.space, room.chat, room.topic];
+        let old = self.tx.prepare(sql)?.query_row(place, |r| r.get(0));
+        let Some(old) = old.optional()? else {
+            return Ok(None);
+        };
+        let old: i32 = old;
+        let draft = Draft {
+            room,
+            text: String::new(),
+            marks: Vec::new(),
+            reply: 0,
+            date: date.max(old.saturating_add(1)),
+        };
+        self.put_draft(room, &draft, false)?;
+        Ok(Some(draft))
     }
 
     /// Чернетки більше немає, і сервер про це знає чи ось-ось дізнається.

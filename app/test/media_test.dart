@@ -1046,17 +1046,27 @@ void main() {
       WidgetTester tester,
     ) async {
       final _Core core = await picked(tester);
+      Future<List<String>> drafts() async {
+        await tester.pump(const Duration(milliseconds: 800));
+        return core.talk.take();
+      }
+
       await preview(tester, core);
+      core.talk.take();
+      // Підпис одноразовим можуть зробити й потім: чернеткою він не стає зовсім (AUDIT.md S124).
       await _type(tester, 'secret');
-      await tester.pump(const Duration(milliseconds: 800));
-      expect(core.talk.take(), <String>['saveDraft(draft 0 0 "secret")']);
-      // Набране вже стало підписом до одноразового: на сервері йому не місце (AUDIT.md S124).
+      expect(await drafts(), isEmpty);
+      // Набране ще до вибору вже могло нею стати, і вона зникає.
+      await _emit(
+        tester,
+        core,
+        const TalkChanged(DraftChanged(Draft(chat: _chat, text: 'early'))),
+      );
+      expect(_fieldText(tester), 'secret');
       await _tap(tester, chip(_l10n.attachOneTime));
-      await tester.pump(const Duration(milliseconds: 800));
-      expect(core.talk.take(), <String>['saveDraft(draft 0 0 "")']);
+      expect(await drafts(), <String>['saveDraft(draft 0 0 "")']);
       await _type(tester, 'secret too');
-      await tester.pump(const Duration(milliseconds: 800));
-      expect(core.talk.take(), isEmpty);
+      expect(await drafts(), isEmpty);
 
       tester.widget<TextField>(_field).controller!.selection =
           const TextSelection(baseOffset: 0, extentOffset: 6);
@@ -1071,9 +1081,12 @@ void main() {
         core.marks.map((Mark mark) => (mark.kind, mark.start, mark.len)),
         <(MarkKind, int, int)>[(MarkKind.bold, 0, 6)],
       );
-      await _emit(tester, core, const FileMoved(_chat, 0));
-      await tester.pump(const Duration(milliseconds: 800));
-      expect(core.talk.take(), isEmpty);
+      // Не пішло: підпис лишається в полі, але чернеткою стане, лише коли його змінять.
+      await _emit(tester, core, const FileMoved(_chat, 0, FileTrouble.gone));
+      expect(_fieldText(tester), 'secret too');
+      expect(await drafts(), isEmpty);
+      await _type(tester, 'not secret');
+      expect(await drafts(), <String>['saveDraft(draft 0 0 "not secret")']);
     });
 
     testWidgets('one-time is only for a person', (WidgetTester tester) async {

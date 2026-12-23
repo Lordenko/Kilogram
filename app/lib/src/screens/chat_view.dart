@@ -114,6 +114,11 @@ class _ChatViewState extends State<ChatView> {
     _attachment.addListener(_onAttachment);
     _text.addListener(_rebuild);
     _flood.addListener(_rebuild);
+    _hadFile = _attachment.file != null;
+    _veiled = _attachment.once;
+    if (_chat.typedDraft case final Draft draft) {
+      _onDraft(draft);
+    }
     _field.requestFocus();
   }
 
@@ -193,32 +198,41 @@ class _ChatViewState extends State<ChatView> {
     if (has && !_hadFile) {
       _focusField();
     }
+    final bool changed = has != _hadFile || (_attachment.once && !_veiled);
     _hadFile = has;
-    if (_attachment.once != _hadOnce) {
-      _hadOnce = _attachment.once;
+    _veiled |= _attachment.once;
+    if (changed) {
       _keepDraft();
     }
     setState(() {});
   }
 
-  /// Підпис одноразового на сервері лишатись не мусить (AUDIT.md S124): поки його вибрано,
-  /// чернетки немає.
-  bool _hadOnce = false;
+  /// У полі — підпис одноразового. Файл могли прибрати чи не надіслати, а підпис однаково не
+  /// чернетка (AUDIT.md S124), доки людина не змінить його сама.
+  bool _veiled = false;
 
   int get _replyId => _reply?.id ?? _draftReply;
 
   void _keepDraft() {
-    if (_editing == null) {
+    if (_editing != null) {
+      return;
+    }
+    if (_veiled) {
+      _chat.keepDraft(Marked.empty);
+    } else {
+      // Одноразовим вибране можуть зробити й потім, а відіслане серверу вже не повернути.
       _chat.keepDraft(
-        _attachment.once ? Marked.empty : _text.value,
+        _text.value,
         reply: _replyId,
+        waits: _attachment.file != null,
       );
     }
   }
 
   void _onDraft(Draft draft) {
     final Marked text = Marked(draft.text, draft.marks);
-    if (_attachment.once) {
+    // Набраного підпису чернетка з іншого пристрою не заступає.
+    if (_veiled || _attachment.file != null) {
       return;
     }
     if (_editing != null) {
@@ -334,6 +348,7 @@ class _ChatViewState extends State<ChatView> {
       }
     } else if (_text.text == _sentText) {
       _text.text = '';
+      _veiled = false;
     }
     setState(() {
       if (identical(_reply, _sentReply)) {
@@ -406,6 +421,9 @@ class _ChatViewState extends State<ChatView> {
     if (_editing == null) {
       if (_text.text.isNotEmpty) {
         _chat.typed();
+      }
+      if (_attachment.file == null) {
+        _veiled = false;
       }
       _keepDraft();
     }
@@ -786,7 +804,12 @@ class _ChatViewState extends State<ChatView> {
           child: ErrorNote(l10n.warningSoftErase),
         ),
       if (deleting != null) ..._confirm(l10n, deleting),
-      if (_asking case final _Ask ask) _askPanel(l10n, ask, title),
+      if (_asking case final _Ask ask)
+        KeyedSubtree(
+          // Нове питання — нова й відповідь: позначка попереднього лишилась би.
+          key: ObjectKey(ask),
+          child: _askPanel(l10n, ask, title),
+        ),
       if (_chat.starting) ...<Widget>[
         Text(l10n.secretStarting, textAlign: TextAlign.center, style: note),
         const LinearProgressIndicator(),
@@ -899,6 +922,8 @@ class _ChatViewState extends State<ChatView> {
           DesignNode.messageField: (_) => MessageField(
             controller: _text,
             focusNode: _field,
+            // Секретний чат шле лише слова (AUDIT.md D122).
+            canMark: _chat.kind != ChatKind.secret,
             label: switch (_chat.kind) {
               _ when _chat.topic != 0 => l10n.talkToTopic(title, _chat.title),
               ChatKind.group => l10n.composerToGroup(title),

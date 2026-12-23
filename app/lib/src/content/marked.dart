@@ -161,8 +161,9 @@ class _MarkedTextState extends State<MarkedText> {
   @override
   void didUpdateWidget(MarkedText old) {
     super.didUpdateWidget(old);
-    if (old.text.text != widget.text.text) {
-      // Виправлене могло сховати вже інше.
+    if (old.text.text != widget.text.text ||
+        !sameMarks(old.text.marks, widget.text.marks)) {
+      // Виправлене могло сховати вже інше, і слова для цього міняти не треба.
       _open = false;
     }
   }

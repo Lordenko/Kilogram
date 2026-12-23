@@ -1,9 +1,9 @@
 //! Запис: зміни від сервера, черга надсилання, строки.
 
 use super::{
-    BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, File, Forward, Load, MediaId,
-    Message, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Room, Snapshot, StoreError, SyncState,
-    Touched, Transaction, message_flags, params, secret_id,
+    BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, Draft, File, Forward, Load,
+    MediaId, Message, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Room, Snapshot, StoreError,
+    SyncState, Touched, Transaction, Waiting, message_flags, params, secret_id,
 };
 
 /// Стільки повідомлень зі строком стирає одна транзакція.
@@ -55,8 +55,7 @@ impl Chats<'_> {
     }
 
     /// Ставить повідомлення в чергу, усі або жодного: половина альбому — уже інший альбом. `None` —
-    /// черга повна. Другим — вони ж із номерами в ній. Набране в цій розмові вже надіслано: чернетки
-    /// там більше немає.
+    /// черга повна. Набране в цій розмові вже надіслано: чернетки там більше немає.
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -64,7 +63,7 @@ impl Chats<'_> {
         &mut self,
         new: Vec<Outgoing>,
         date: i32,
-    ) -> Result<Option<(Touched, Vec<Outgoing>)>, StoreError> {
+    ) -> Result<Option<Waiting>, StoreError> {
         let mut taken = None;
         let touched = self.write(0, |w| {
             let waiting: usize = w.tx.query_row(
@@ -76,13 +75,18 @@ impl Chats<'_> {
                 return Ok(());
             }
             let mut queued = new;
+            let mut empty = None;
             for out in &mut queued {
-                w.queue(out, date)?;
+                empty = w.queue(out, date)?.or(empty);
             }
-            taken = Some(queued);
+            taken = Some((queued, empty));
             Ok(())
         })?;
-        Ok(taken.map(|queued| (touched, queued)))
+        Ok(taken.map(|(all, draft)| Waiting {
+            touched,
+            all,
+            draft,
+        }))
     }
 
     /// Знову ставить у чергу те, у чому сервер відмовив. `id` — від'ємний. Решта альбому, якщо він
@@ -991,7 +995,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn queue(&mut self, out: &mut Outgoing, date: i32) -> Result<(), StoreError> {
+    fn queue(&mut self, out: &mut Outgoing, date: i32) -> Result<Option<Draft>, StoreError> {
         self.dialog(out.chat)?;
         // Написали — чат уже свій.
         self.update("guest = ?3", out.chat, 0)?;
@@ -1035,13 +1039,17 @@ impl Writer<'_> {
                 load.map_or(&[][..], |load| load.wave.as_slice()),
             ])?;
         out.num = self.tx.last_insert_rowid();
-        // Чернетку сервер стирає сам, коли приймає повідомлення чи підпис (`clear_draft`).
-        if out.is_typed() {
+        // З текстом чернетку сервер стирає сам (`clear_draft`). Файл же йде й годину, і за цей час
+        // набирають нове: стерли б його. Тож про підпис кажемо одразу й окремо.
+        let mut empty = None;
+        if out.load.is_none() && out.is_typed() {
             self.drop_draft(room)?;
+        } else if out.is_typed() {
+            empty = self.empty_draft(room, date)?;
         }
         self.show_queued(out.chat, out.num);
         self.settle_topic(room.chat, room.topic);
-        Ok(())
+        Ok(empty)
     }
 
     fn show_queued(&mut self, chat: i64, num: i64) {

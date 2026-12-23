@@ -69,6 +69,8 @@ pub(super) struct Seeking {
     /// Рейтинг чи дата, повідомлення й чат, після яких іде наступна сторінка.
     from: (i32, i32, i64),
     seen: usize,
+    /// Є наступна сторінка: імена приходять після неї й мусять сказати те саме.
+    more: bool,
 }
 
 #[derive(Default)]
@@ -119,6 +121,7 @@ impl Sync {
                     page: true,
                     from: (0, 0, 0),
                     seen: 0,
+                    more: false,
                 });
             }
             SearchWork::More(number) => {
@@ -286,6 +289,7 @@ impl Sync {
         let next = last.map(|m| (rate.unwrap_or(m.date), m.id, m.chat));
         let more = named > 0 && now.seen < count && next.is_some_and(|next| next != now.from);
         now.from = next.unwrap_or(now.from);
+        now.more = more;
         let loading = now.names;
         self.told.push(Told::Found(Box::new(Found {
             number,
@@ -303,7 +307,7 @@ impl Sync {
             return;
         };
         now.names = false;
-        let loading = now.page;
+        let (loading, more) = (now.page, now.more);
         let found = match answer {
             Ok(enums::contacts::Found::Found(found)) => found,
             // Закоротке ім'я — не біда: повідомлення за ним шукаються.
@@ -349,6 +353,7 @@ impl Sync {
         self.told.push(Told::Found(Box::new(Found {
             number,
             loading,
+            more,
             peers,
             chats,
             ..Found::default()

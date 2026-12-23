@@ -347,6 +347,37 @@ void main() {
       ]);
     });
 
+    testWidgets('keep a pinned chat where it was', (WidgetTester tester) async {
+      final _Core core = await _show(tester, folders: _folders);
+      Future<List<String>> addTo(int how) async {
+        await _menuOf(tester, _row(_ann));
+        await tester.tap(
+          find.widgetWithText(SubmenuButton, _l10n.talkToFolder),
+        );
+        await _settle(tester);
+        await _choose(tester, 'Work');
+        core.talk.take();
+        await _tell(
+          tester,
+          core,
+          FolderShown(
+            FolderBody(
+              id: 2,
+              title: 'Work',
+              chats: <FolderChat>[FolderChat(_ann, how: how)],
+            ),
+          ),
+        );
+        return core.talk.take();
+      }
+
+      expect(await addTo(2), isEmpty);
+      // Вилучений — інша річ: його саме повертають.
+      expect(await addTo(-1), <String>[
+        'saveFolder(body 2 "Work" $_ann/0, local: false)',
+      ]);
+    });
+
     testWidgets('are made, changed and ordered on their page', (
       WidgetTester tester,
     ) async {
@@ -370,12 +401,26 @@ void main() {
       // Порожньої папки сервер не бере.
       expect(tester.widget<FilledButton>(save).onPressed, isNull);
       await _press(tester, find.text(_l10n.talkRuleGroups));
-      core.talk.takes = false;
+      final Finder name = find.descendant(
+        of: find.byType(EntryField),
+        matching: find.byType(EditableText),
+      );
+      await tester.enterText(name, 'Home and work');
+      await _settle(tester);
       await _press(tester, save);
+      // Довшої сервер не бере, а сторінка тоді вже закрилась би.
       expect(find.text(_l10n.talkNameTooLong), findsOneWidget);
-      core.talk
-        ..takes = true
-        ..take();
+      expect(core.talk.take(), isEmpty);
+      await tester.enterText(name, 'Home');
+      await _settle(tester);
+      await _press(tester, save);
+      expect(find.text(_l10n.talkFolderLocalHint), findsNothing);
+      // Відмова вертає складене на екран, і далі воно так само місцеве.
+      await _emit(tester, core, const ChatRefused(0, ChatRefusal.tooMany));
+      expect(find.text(_l10n.chatFailedTooMany), findsOneWidget);
+      expect(find.text(_l10n.talkFolderLocalHint), findsOneWidget);
+      expect(find.text('Home'), findsOneWidget);
+      core.talk.take();
       await _press(tester, save);
       final Invocation call = core.talk.calls.single;
       final FolderBody saved = call.positionalArguments.single! as FolderBody;
@@ -396,6 +441,8 @@ void main() {
           ),
         ),
       );
+      // Поле назви взяло фокус і прокручує до себе: доти сторінка дотиків не бере.
+      await tester.pump(const Duration(milliseconds: 300));
       await _press(tester, find.text(_l10n.talkFolderDelete));
       expect(core.talk.take(), isEmpty);
       await _press(
@@ -545,6 +592,19 @@ void main() {
       expect(core.talk.take(), <String>[
         'createTopic($_forum, New, color: 0, icon: 0)',
       ]);
+      // Відмову видно тут, а набрана назва нікуди не зникла.
+      expect(find.byType(EntryField), findsNothing);
+      await _emit(tester, core, const ChatRefused(_forum, ChatRefusal.tooMany));
+      expect(find.text(_l10n.chatFailedTooMany), findsOneWidget);
+      expect(find.text('New'), findsOneWidget);
+      await _press(
+        tester,
+        find.widgetWithText(FilledButton, _l10n.talkTopicCreate),
+      );
+      expect(core.talk.take(), <String>[
+        'createTopic($_forum, New, color: 0, icon: 0)',
+      ]);
+      expect(find.text(_l10n.chatFailedTooMany), findsNothing);
 
       final Finder plans = find.byKey(const ValueKey<int>(7));
       await _menuOf(tester, plans);
@@ -565,6 +625,20 @@ void main() {
       expect(find.text(_l10n.talkTopicDelete), findsNothing);
       await _choose(tester, _l10n.talkTopicHide);
       expect(core.talk.take(), <String>['hideTopic($_forum, 1, on: true)']);
+    });
+
+    testWidgets('do not load for ever when they are refused', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _show(tester);
+      await tester.tap(_row(_forum));
+      await _settle(tester);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      await _emit(tester, core, const ChatRefused(_forum, ChatRefusal.gone));
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text(_l10n.chatFailedGone), findsOneWidget);
+      await _tell(tester, core, topics);
+      expect(find.text(_l10n.talkGeneral), findsOneWidget);
     });
   });
 
@@ -730,6 +804,24 @@ void main() {
       expect(core.talk.take(), isEmpty);
     });
 
+    testWidgets('is there even when it comes before the field', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _show(tester);
+      await tester.tap(_row(_ann));
+      // Ядро відповідає швидше, ніж застосунок малює кадр.
+      core.emit(
+        const TalkChanged(DraftChanged(Draft(chat: _ann, text: 'half'))),
+      );
+      await _settle(tester);
+      await _emit(tester, core, ChatChanged(_info(_ann)));
+      expect(find.text('half'), findsOneWidget);
+      core.talk.take();
+      await tester.enterText(_field, 'half more');
+      await tester.pump(const Duration(seconds: 1));
+      expect(core.talk.take(), <String>['saveDraft(draft 0 0 "half more")']);
+    });
+
     testWidgets('does not replace what is being typed', (
       WidgetTester tester,
     ) async {
@@ -802,7 +894,7 @@ void main() {
     WidgetTester tester,
   ) async {
     final SemanticsHandle semantics = tester.ensureSemantics();
-    await _open(
+    final _Core core = await _open(
       tester,
       messages: <Message>[
         _message(
@@ -815,6 +907,44 @@ void main() {
     expect(find.bySemanticsLabel(RegExp('John')), findsNothing);
     expect(find.bySemanticsLabel(RegExp('killer is ▒▒▒▒')), findsOneWidget);
     semantics.dispose();
+
+    /// Чи видно літери слова [word].
+    bool seen(String word) {
+      double? alpha;
+      tester
+          .widget<RichText>(find.textContaining(word, findRichText: true).last)
+          .text
+          .visitChildren((InlineSpan span) {
+            if (span is TextSpan && (span.text ?? '').contains(word)) {
+              alpha = span.style?.color?.a;
+            }
+            return true;
+          });
+      return alpha! > 0;
+    }
+
+    expect((seen('killer'), seen('John')), (true, false));
+    await tester.tapOnText(find.textRange.ofSubstring('John'));
+    await _settle(tester);
+    expect(seen('John'), isTrue);
+    // Автор сховав ще одне слово того самого тексту: відкритим воно не показується.
+    await _emit(
+      tester,
+      core,
+      MessagesChanged(_ann, <Message>[
+        _message(
+          1,
+          'the killer is John',
+          more: const MessageMore(
+            marks: <Mark>[
+              Mark(MarkKind.spoiler, 4, 6),
+              Mark(MarkKind.spoiler, 14, 4),
+            ],
+          ),
+        ),
+      ]),
+    );
+    expect((seen('killer'), seen('John')), (false, false));
   });
 
   group('a message is forwarded', () {
@@ -882,6 +1012,21 @@ void main() {
     await _press(tester, find.byTooltip(_l10n.talkPinnedHide));
     expect(find.text(_l10n.talkPinnedNumber(1)), findsNothing);
     await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('a new question does not remember the last answer', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester);
+    await _menuOf(tester, _at(1));
+    await _choose(tester, _l10n.talkPin);
+    await _press(tester, find.byType(Checkbox));
+    await _menuOf(tester, _at(2));
+    await _choose(tester, _l10n.talkPin);
+    await _press(tester, find.widgetWithText(FilledButton, _l10n.talkPin));
+    expect(core.talk.take(), <String>[
+      'pinMessage($_ann, 2, both: true, loud: false)',
+    ]);
   });
 
   testWidgets('sending waits for a second consent only when asked to', (
@@ -984,5 +1129,10 @@ void main() {
     expect(core.talk.take(), isEmpty);
     await _press(tester, find.widgetWithText(FilledButton, _l10n.talkLeave));
     expect(core.talk.take(), <String>['joinChat($_news, on: false)']);
+    // Його більше немає, як людина й хотіла: це не помилка.
+    await _emit(tester, core, const ChatRefused(_news, ChatRefusal.gone));
+    expect(find.byType(MessageField), findsNothing);
+    expect(find.text(_l10n.chatFailedGone), findsNothing);
+    expect(find.text(_l10n.chatNothingOpen), findsOneWidget);
   });
 }

@@ -293,8 +293,8 @@ class Room:
             subprocess.run(["tpm2_nvundefine", "-C", "o", self.index], check=True, capture_output=True)
 
 
-def enter(app, server):
-    """Вхід, список і чат з Олею."""
+def enter(app, server, row=1):
+    """Вхід, список і чат з Олею: вона в рядку [row], перший — закріплений канал."""
     app.keys(*"380000000000", "enter")
     pause(1.5)
     app.shot("c1-code")
@@ -304,8 +304,7 @@ def enter(app, server):
     # Список ще має дійти до вікна: клавіша, що випередила його, не вибере нічого.
     pause(1.5)
     app.shot("c2-list")
-    # Перший рядок — закріплений канал, другий — Оля.
-    app.focus("down")
+    app.focus(*["down"] * row)
     app.keys("enter")
     server.expect("asked history 5 ")
     app.shot("c3-chat")
@@ -313,11 +312,11 @@ def enter(app, server):
 
 def chats(app, desktop, server, report):
     """Надсилання, копіювання й блокування — очима людини."""
-    # Останнє повідомлення групи — учорашнє: доки їй не напишуть, рядків угорі вона не посуне.
     server.say(f"forum {CLUB} Гурток")
     server.say(f"topic {CLUB} Книжки")
     books = server.expect(f"topic {CLUB} ")
-    enter(app, server)
+    # Щойно створена тема — остання подія, тож група стоїть над Олею, доки та не напише.
+    enter(app, server, row=2)
     app.keys(*NOTE, "enter")
     assert server.expect("sent 5 ").endswith(f" {NOTE}"), "надіслано не те"
     # Довга мітка: коротку в пам'яті стер би й сам `free` (`AUDIT.md` W8).

@@ -24,9 +24,6 @@ class TalkView extends StatefulWidget {
 }
 
 class _TalkViewState extends State<TalkView> {
-  /// Нова папка — лише на цьому пристрої; `null` — папку не створюють.
-  bool? _creates;
-
   Chats get _chats => widget.chats;
 
   @override
@@ -34,11 +31,6 @@ class _TalkViewState extends State<TalkView> {
     // Склад папки, який лишився б, відкрився б наступного разу сам.
     WidgetsBinding.instance.addPostFrameCallback((_) => _chats.closeFolder());
     super.dispose();
-  }
-
-  void _edit(int id, {bool? creates}) {
-    setState(() => _creates = creates);
-    _chats.editFolder(id);
   }
 
   @override
@@ -58,7 +50,7 @@ class _TalkViewState extends State<TalkView> {
                   key: ValueKey<int>(folder.id),
                   chats: _chats,
                   folder: folder,
-                  local: _creates ?? folder.id < 0,
+                  local: _chats.folderLocal,
                   onDone: _chats.closeFolder,
                 ),
               ],
@@ -98,7 +90,7 @@ class _TalkViewState extends State<TalkView> {
                   : folderIcon(folder.emoticon),
               label: folderTitle(l10n, folder),
               value: folder.id < 0 ? l10n.talkFolderLocal : null,
-              onTap: folder.id == 0 ? null : () => _edit(folder.id),
+              onTap: folder.id == 0 ? null : () => _chats.editFolder(folder.id),
               trailing: index == 0
                   ? null
                   // Стрілка вгору — та сама, що вниз, але перевернута.
@@ -114,12 +106,12 @@ class _TalkViewState extends State<TalkView> {
           SettingsRow(
             icon: AppIcon.folderAdd,
             label: l10n.talkFolderNew,
-            onTap: () => _edit(0, creates: false),
+            onTap: () => _chats.editFolder(0),
           ),
           SettingsRow(
             icon: AppIcon.folderAdd,
             label: l10n.talkFolderNewLocal,
-            onTap: () => _edit(0, creates: true),
+            onTap: () => _chats.editFolder(0, local: true),
           ),
         ],
       ),
@@ -186,6 +178,10 @@ class _FolderEditorState extends State<FolderEditor> {
     if (title.isEmpty || !_isFull) {
       return;
     }
+    if (title.runes.length > folderTitleMax) {
+      setState(() => _tooLong = true);
+      return;
+    }
     final bool taken = widget.chats.saveFolder(
       FolderBody(
         id: _folder.id,
@@ -220,7 +216,10 @@ class _FolderEditorState extends State<FolderEditor> {
           onChanged: () => setState(() => _tooLong = false),
           onSubmitted: _save,
         ),
-        if (_tooLong) ErrorNote(l10n.talkNameTooLong),
+        if (_tooLong)
+          ErrorNote(l10n.talkNameTooLong)
+        else if (widget.chats.folderTrouble case final ChatRefusal trouble)
+          ErrorNote(refusalText(l10n, trouble)),
         // Склад спільної папки міняє лише її господар.
         if (_folder.shared)
           Text(l10n.talkFolderShared, textAlign: TextAlign.center)

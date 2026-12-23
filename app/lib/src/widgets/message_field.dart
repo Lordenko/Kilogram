@@ -110,6 +110,7 @@ class MessageField extends StatefulWidget {
     required this.onChanged,
     required this.onSubmitted,
     required this.focusNode,
+    this.canMark = true,
     super.key,
   });
 
@@ -118,6 +119,9 @@ class MessageField extends StatefulWidget {
   static const int _nearLimit = 200;
 
   final MessageController controller;
+
+  /// Чи дійде оформлення. Де не дійде, його немає й тут: сховане спойлером прийшло б відкритим.
+  final bool canMark;
 
   /// Кому пишеш. Зразок каже лише «Написати повідомлення», а тут адресат обов'язковий і дизайн його
   /// не ховає (ARCHITECTURE.md §9.2): у порожньому полі — підказкою, а щойно є текст — рядком над
@@ -197,7 +201,7 @@ class _MessageFieldState extends State<MessageField> {
   /// Ті самі клавіші, що в Telegram Desktop.
   bool _markKey(LogicalKeyboardKey key) {
     final HardwareKeyboard keys = HardwareKeyboard.instance;
-    if (!keys.isControlPressed || keys.isAltPressed) {
+    if (!widget.canMark || !keys.isControlPressed || keys.isAltPressed) {
       return false;
     }
     final MarkKind? kind = keys.isShiftPressed
@@ -231,7 +235,7 @@ class _MessageFieldState extends State<MessageField> {
       anchors: field.contextMenuAnchors,
       buttonItems: <ContextMenuButtonItem>[
         ...field.contextMenuButtonItems,
-        if (chosen)
+        if (chosen && widget.canMark)
           for (final (MarkKind kind, String label) in <(MarkKind, String)>[
             (MarkKind.bold, l10n.talkBold),
             (MarkKind.italic, l10n.talkItalic),
