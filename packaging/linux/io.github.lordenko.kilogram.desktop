@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Kilogram
+GenericName=Messenger
+GenericName[uk]=Месенджер
+GenericName[ru]=Мессенджер
+Comment=Unofficial messenger client that uses the Telegram API and keeps its data encrypted
+Comment[uk]=Неофіційний клієнт, який використовує Telegram API і зберігає дані зашифрованими
+Comment[ru]=Неофициальный клиент, который использует Telegram API и хранит данные зашифрованными
+Exec=/usr/bin/kilogram
+Icon=io.github.lordenko.kilogram
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=io.github.lordenko.kilogram
+Actions=panic;
+
+[Desktop Action panic]
+Name=Lock and forget (panic)
+Name[uk]=Паніка: заблокувати й забути
+Name[ru]=Паника: заблокировать и забыть
+Exec=/usr/bin/kilogram --panic

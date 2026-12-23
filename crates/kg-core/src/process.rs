@@ -7,15 +7,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kg_ipc::Status;
+use kg_platform_linux::hyprland::Workspace;
 use kg_platform_linux::{
-    Ancestors, Child, DataDir, DataDirError, FULL_SANDBOX_ABI, HardenError, InstallStatus, Signals,
+    Ancestors, DataDir, DataDirError, FULL_SANDBOX_ABI, HardenError, InstallStatus, Signals,
     UI_ENV_ALLOWED, bundle_install_status, harden_process, install_status, is_traced, landlock_abi,
     reexec, send_panic, send_show,
 };
 use kg_secmem::{Arena, Backing, SecMemError};
 use kg_vault::{ARENA_CAPACITY, Leftover, LinuxHost, Vault};
 
-use crate::daemon::{Daemon, End, Start};
+use crate::daemon::{Daemon, End, Ended, Start};
 use crate::phone::{camera, sound};
 use crate::{dialog, net, scheme};
 
@@ -24,11 +25,18 @@ const ARENA: usize = ARENA_CAPACITY + 32 * 1024;
 
 /// Змінні, які ядро лишає собі, крім тих, що йдуть UI. Решти не бачить ніхто в процесі: OpenSSL
 /// бере з оточення конфіг, а з ним і чужу бібліотеку (`AUDIT.md` D36).
-const OWN_ENV: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME"];
+const OWN_ENV: &[&str] = &[
+    "DBUS_SESSION_BUS_ADDRESS",
+    // Де сокет композитора: вікно повертається на свій стіл (`AUDIT.md` D87).
+    kg_platform_linux::hyprland::SIGNATURE,
+    "XDG_DATA_HOME",
+];
 
 /// Що стирання лишило: новому образу від старого (`AUDIT.md` D62). На диск не записати — саме він
 /// і відмовив.
 const LEFTOVER: &str = "KG_LEFTOVER";
+/// Стіл, на якому стояло вікно: новий образ ядра його не пам'ятає (`AUDIT.md` D87).
+const PLACE: &str = "KG_PLACE";
 const LEFT_STORE: &str = "store";
 const LEFT_HEADER: &str = "header";
 
@@ -108,11 +116,16 @@ pub fn run() -> ExitCode {
         return ExitCode::from(2);
     }
     let error = match start() {
-        Ok((End::Exit, _)) => return ExitCode::SUCCESS,
+        Ok(Ended { end: End::Exit, .. }) => return ExitCode::SUCCESS,
         // Усе, що ядро тримало, вже стерто; решту — стеки, буфери бібліотек — лишає старий образ.
-        Ok((End::Restart(left), _killed)) => {
+        Ok(Ended {
+            end: End::Restart(left),
+            place,
+            killed: _killed,
+        }) => {
             let mut environment = clean_environment();
             environment.extend(left.map(|left| (LEFTOVER.into(), leftover_name(left).into())));
+            environment.extend(place.map(|place| (PLACE.into(), place.name().into())));
             reexec(environment).into()
         }
         // Уже працює, можливо у фоні: другий запуск — прохання показати вікно.
@@ -138,7 +151,7 @@ fn panic_now() -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn start() -> Result<(End, Vec<Child>), Fatal> {
+fn start() -> Result<Ended, Fatal> {
     harden_process().map_err(Fatal::Harden)?;
     #[cfg(feature = "dev")]
     let watched = std::env::var_os(dev::DUMPABLE).is_some();
@@ -156,7 +169,9 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
         let known = [Leftover::Store, Leftover::Header];
         known.into_iter().find(|left| name == leftover_name(*left))
     });
-    let foreign = |name: &OsString| !allowed(name) && *name != LEFTOVER;
+    let place = std::env::var(PLACE).ok();
+    let place = place.and_then(|name| Workspace::known(&name));
+    let foreign = |name: &OsString| !allowed(name) && *name != LEFTOVER && *name != PLACE;
     if std::env::vars_os().any(|(name, _)| foreign(&name)) {
         return Err(reexec(clean_environment()).into());
     }
@@ -187,10 +202,10 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
         ..Status::default()
     };
     #[cfg(feature = "dev")]
-    let host = if std::env::var_os(dev::CHIP).is_some() {
-        LinuxHost::new(data)
-    } else {
-        LinuxHost::without_chip(data)
+    let host = match std::env::var_os(dev::CHIP) {
+        Some(real) if real == "1" => LinuxHost::new(data),
+        Some(device) => LinuxHost::with_chip_at(data, device.into()),
+        None => LinuxHost::without_chip(data),
     };
     #[cfg(not(feature = "dev"))]
     let host = LinuxHost::new(data);
@@ -204,6 +219,7 @@ fn start() -> Result<(End, Vec<Child>), Fatal> {
         engine,
         status,
         left,
+        place,
     };
     Daemon::new(start)?.run()
 }
@@ -223,7 +239,7 @@ fn allowed(name: &std::ffi::OsStr) -> bool {
     UI_ENV_ALLOWED.iter().chain(OWN_ENV).any(|v| *v == name)
 }
 
-/// Без [`LEFTOVER`]: про залишок каже лише образ, що одразу після стирання.
+/// Без [`LEFTOVER`] і [`PLACE`]: про них каже лише образ, що щойно замінив себе.
 fn clean_environment() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
         .filter(|(name, _)| allowed(name))
@@ -275,8 +291,8 @@ pub(crate) mod dev {
 
     /// Сокет шини з підставним порталом замість сесійної.
     pub(crate) const SESSION_BUS: &str = "KG_DEV_SESSION_BUS";
-    /// Займати місце в справжньому TPM. Без неї збірка розробника його не чіпає: сховища перевірок
-    /// видаляють руками, а місця в чипі буває на одне.
+    /// `1` — займати місце в справжньому TPM; шлях — пристрій емулятора. Без неї збірка розробника
+    /// чипа не чіпає: сховища перевірок видаляють руками, а місця в ньому буває на одне.
     pub(crate) const CHIP: &str = "KG_DEV_CHIP";
 
     /// Шлях до рушія дзвінків.

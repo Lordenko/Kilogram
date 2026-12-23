@@ -196,7 +196,7 @@ class _ChatsViewState extends State<ChatsView> {
     final bool busy = safety.isAskingDevices;
     final String? trouble = devicesTroubleText(l10n, safety.devicesTrouble);
     return Padding(
-      padding: const EdgeInsets.all(8),
+      padding: const EdgeInsets.fromLTRB(0, 8, 8, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 8,
@@ -265,7 +265,10 @@ class _ChatsViewState extends State<ChatsView> {
                 // Не більше за третину: у малому вікні з великим шрифтом витіснило б сам список.
                 DesignNode.notices: (_) => ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: height / 3),
-                  child: SingleChildScrollView(child: Column(children: notes)),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Column(children: notes),
+                  ),
                 ),
               DesignNode.chatList: (_) => ChatListView(chats: widget.chats),
             }),

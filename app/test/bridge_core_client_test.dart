@@ -75,6 +75,14 @@ void main() {
     expect(setup.minPasswordChars, 8);
     expect(setup.headerLeft, isTrue);
 
+    for (final (int min, int? chars) in <(int, int?)>[(0, null), (8, 8)]) {
+      final ChipChanged chip = coreEvent(
+        FromCore(chip: ChipInfo(minChars: min, places: 2)),
+        setup: true,
+      ) as ChipChanged;
+      expect((chip.minPasswordChars, chip.places), (chars, 2));
+    }
+
     final LockScreen lock = coreEvent(
       const FromCore(
         lock: LockInfo(waitMs: 30000, dead: true, notErased: false),
@@ -572,6 +580,59 @@ void main() {
     }
   });
 
+  test('the proxy and the notifications keep their meaning', () {
+    CoreEvent event(FromCore message) => coreEvent(message, setup: false);
+    final ProxyChanged saved = event(
+      const FromCore(
+        proxy: ProxyNews(
+          saved: ProxyInfo(host: 'proxy.example', port: 443, on_: true),
+        ),
+      ),
+    ) as ProxyChanged;
+    expect(saved.failure, isNull);
+    expect(
+      (saved.saved?.host, saved.saved?.port, saved.saved?.on),
+      ('proxy.example', 443, true),
+    );
+    for (final ProxyRefusedWhy why in ProxyRefusedWhy.values) {
+      final ProxyChanged refused =
+          event(FromCore(proxy: ProxyNews(refused: why))) as ProxyChanged;
+      expect(refused.saved, isNull);
+      expect(
+        refused.failure?.name,
+        why == ProxyRefusedWhy.failed ? 'other' : why.name,
+      );
+    }
+    for (final rust.NotifyMode mode in rust.NotifyMode.values) {
+      final NotifyChanged changed =
+          event(FromCore(notify: mode)) as NotifyChanged;
+      expect(changed.mode.name, mode.name);
+    }
+    expect((event(const FromCore(open: -7)) as NoteOpened).chat, -7);
+    for (final rust.LastSeenBy by in rust.LastSeenBy.values) {
+      final PrivacyChanged changed = event(
+        FromCore(
+          privacy: PrivacyNews(
+            now: PrivacyInfo(lastSeen: by, exceptions: true, hidesRead: false),
+          ),
+        ),
+      ) as PrivacyChanged;
+      expect(changed.failure, isNull);
+      expect(changed.now?.lastSeen.name, by.name);
+      expect(changed.now?.hasExceptions, isTrue);
+      expect(changed.now?.hidesRead, isFalse);
+    }
+    for (final PrivacyRefusedWhy why in PrivacyRefusedWhy.values) {
+      final PrivacyChanged refused =
+          event(FromCore(privacy: PrivacyNews(refused: why))) as PrivacyChanged;
+      expect(refused.now, isNull);
+      expect(
+        refused.failure?.name,
+        why == PrivacyRefusedWhy.failed ? 'other' : why.name,
+      );
+    }
+  });
+
   test('deeds with passwords keep their outcome', () {
     CoreEvent event(FromCore message) => coreEvent(message, setup: false);
     for (final GuardDoneWhat what in GuardDoneWhat.values) {
@@ -696,6 +757,14 @@ void main() {
     expect(
       (_refused(RefusedWhy.damaged, setup: false) as UnlockFailed).reason,
       UnlockFailure.damaged,
+    );
+    expect(
+      (_refused(RefusedWhy.chipGone, setup: false) as UnlockFailed).reason,
+      UnlockFailure.chipGone,
+    );
+    expect(
+      (_refused(RefusedWhy.chipFull, setup: true) as SetupFailed).reason,
+      SetupFailure.chipFull,
     );
     // Підміна старішою копією (інваріант 6): окремого тексту ще немає, але й «хибний пароль» —
     // неправда.

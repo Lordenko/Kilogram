@@ -2,8 +2,9 @@
 //! у скриньку, запечатану на ключ, якого в нього немає, і каже серверу, що забрало (`SECURITY.md`, «Вхідні,
 //! поки заблоковано»).
 //!
-//! Решту оновлень заблоковане ядро, як і раніше, викидає не розбираючи. Підтверджене сервер
-//! видаляє назавжди, тож спершу запис на диск, а тоді [`Ask::Received`].
+//! Про решту заблоковане ядро дізнається одне: чи є там щось для людини ([`stirs`]); далі
+//! викидає, не розбираючи. Підтверджене сервер видаляє назавжди, тож спершу запис на диск, а тоді
+//! [`Ask::Received`].
 
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
@@ -42,6 +43,8 @@ pub(super) struct Letters {
     owed: Option<i32>,
     /// Раніше не питати.
     pub(super) after: Instant,
+    /// Серед листів є справжній, а не службовий, і про нього ще не казали.
+    stirred: bool,
 }
 
 impl Letters {
@@ -58,6 +61,7 @@ impl Letters {
             writing: None,
             owed: None,
             after,
+            stirred: false,
         }
     }
 
@@ -75,6 +79,11 @@ impl Letters {
         }
         self.writing = Some(self.ready.iter().map(|l| l.qts).max().unwrap_or(0));
         Some(std::mem::take(&mut self.ready))
+    }
+
+    /// Чи прийшов відтоді, як питали, лист, про який варто сказати.
+    pub(super) const fn take_stir(&mut self) -> bool {
+        std::mem::replace(&mut self.stirred, false)
     }
 
     /// Партія на диску.
@@ -213,6 +222,10 @@ impl Letters {
 
     fn put(&mut self, mut updates: Vec<enums::Update>) {
         updates.sort_by_key(secret::turn);
+        self.stirred |= updates.iter().any(|update| {
+            matches!(update, enums::Update::NewEncryptedMessage(u)
+                if matches!(u.message, enums::EncryptedMessage::Message(_)))
+        });
         self.ready.extend(updates.iter().filter_map(|update| {
             let news = secret::news(update)?;
             let qts = match update {
@@ -222,6 +235,41 @@ impl Letters {
             Some(Letter { qts, news })
         }));
     }
+}
+
+/// Чи є серед оновлень хмарне повідомлення, про яке варто сказати й заблокованому; `true` — зі
+/// звуком. Лише особисті й ті, де звертаються до власника: які групи й канали вимкнено, знає
+/// база, а тримати цей перелік у заблокованому ядрі — це список чатів людини в його пам'яті
+/// (інваріант 3). З повідомлення читаються лише прапорці й рід чату.
+pub(super) fn stirs(updates: &[UpdatesLike]) -> Option<bool> {
+    let many = updates.iter().filter_map(|updates| match updates {
+        UpdatesLike::Updates(updates) => Some(updates),
+        _ => None,
+    });
+    let loud = many.filter_map(|updates| match updates {
+        enums::Updates::UpdateShortMessage(m) => (!m.out).then_some(!m.silent),
+        enums::Updates::UpdateShortChatMessage(m) => (!m.out && m.mentioned).then_some(!m.silent),
+        enums::Updates::UpdateShort(u) => stir(&u.update),
+        enums::Updates::Updates(u) => u.updates.iter().filter_map(stir).max(),
+        enums::Updates::Combined(u) => u.updates.iter().filter_map(stir).max(),
+        enums::Updates::UpdateShortSentMessage(_) | enums::Updates::TooLong => None,
+    });
+    loud.max()
+}
+
+fn stir(update: &enums::Update) -> Option<bool> {
+    let message = match update {
+        enums::Update::NewMessage(u) => &u.message,
+        enums::Update::NewChannelMessage(u) => &u.message,
+        _ => return None,
+    };
+    let (out, silent, mentioned, peer) = match message {
+        enums::Message::Empty(_) => return None,
+        enums::Message::Message(m) => (m.out, m.silent, m.mentioned, &m.peer_id),
+        enums::Message::Service(m) => (m.out, m.silent, m.mentioned, &m.peer_id),
+    };
+    let ours = mentioned || matches!(peer, enums::Peer::User(_));
+    (!out && ours).then_some(!silent)
 }
 
 #[cfg(test)]
@@ -383,5 +431,34 @@ mod tests {
         letters.reconnected();
         let all = (0..=SLICES).all(|_| letters.answered(Ask::Difference(45), &slice(4, false)));
         assert!(!all);
+    }
+
+    /// Повідомлення в чаті цього роду; `edit` дописує прапорці.
+    fn cloud(peer: enums::Peer, edit: impl Fn(&mut types::Message)) -> Vec<UpdatesLike> {
+        let head = [&[0; 8][..], &9_i32.to_le_bytes(), &peer.to_bytes()];
+        let tail = [&100_i32.to_le_bytes()[..], &String::new().to_bytes()];
+        let bytes = [head.concat(), tail.concat()].concat();
+        let mut message = types::Message::from_bytes(&bytes).unwrap();
+        edit(&mut message);
+        let (message, pts, pts_count) = (message.into(), 1, 1);
+        let new = types::UpdateNewMessage {
+            message,
+            pts,
+            pts_count,
+        };
+        pushed(vec![new.into()])
+    }
+
+    #[test]
+    fn a_locked_core_tells_only_what_is_for_the_owner() {
+        let person = || types::PeerUser { user_id: 5 }.into();
+        let group = || types::PeerChat { chat_id: 6 }.into();
+        assert_eq!(stirs(&cloud(person(), |_| {})), Some(true));
+        assert_eq!(stirs(&cloud(person(), |m| m.silent = true)), Some(false));
+        assert_eq!(stirs(&cloud(person(), |m| m.out = true)), None);
+        // Чи вимкнена група, заблоковане ядро не знає.
+        assert_eq!(stirs(&cloud(group(), |_| {})), None);
+        assert_eq!(stirs(&cloud(group(), |m| m.mentioned = true)), Some(true));
+        assert_eq!(stirs(&pushed(vec![invite(), message(4)])), None);
     }
 }

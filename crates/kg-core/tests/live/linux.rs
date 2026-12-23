@@ -3,15 +3,20 @@ mod accounts;
 mod bus;
 pub mod calls;
 mod chats;
+mod chip;
 pub mod exchange;
 #[path = "../../../kg-platform-linux/tests/support/fake_logind.rs"]
 mod fake_logind;
+#[path = "../../../kg-platform-linux/tests/support/fake_notify.rs"]
+mod fake_notify;
 #[path = "../../../kg-platform-linux/tests/support/fake_portal.rs"]
 mod fake_portal;
 mod files;
 mod guard;
+mod notes;
 mod pipewire;
 mod play;
+mod proxy;
 mod secret;
 
 use std::collections::BTreeMap;
@@ -89,6 +94,8 @@ fn command(base: &Path) -> Command {
         .env("KG_DEV_UI", STUB)
         // Не справжній logind: власник, що заблокує екран посеред тесту, зламав би сценарій.
         .env("KG_DEV_BUS", base.join("no-bus"))
+        // І не справжня сесійна шина: сповіщення з тесту побачив би власник.
+        .env("KG_DEV_SESSION_BUS", base.join("no-session-bus"))
         // Їх у процесі ядра бути не мусить: `AUDIT.md` D36.
         .env("OPENSSL_CONF", "/nonexistent")
         .env("LD_PRELOAD", "")
@@ -234,7 +241,7 @@ fn count(mut from: impl Read, needle: &[u8], buffer: &mut [u8]) -> usize {
 }
 
 /// Рядки, які приходять, коли схочуть: `expect` їх минає.
-const FREE: [&str; 15] = [
+const FREE: [&str; 18] = [
     "progress",
     "status",
     "link",
@@ -250,6 +257,9 @@ const FREE: [&str; 15] = [
     "switched",
     "reserve",
     "notice",
+    "proxy",
+    "notify",
+    "chip",
 ];
 
 impl Stub {
@@ -380,7 +390,7 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 15] = [
+    let scenarios: [(&str, Scenario); 18] = [
         ("session", session),
         ("chats", chats::run),
         ("secret", secret::run),
@@ -389,6 +399,9 @@ pub fn main() {
         ("calls", calls::run),
         ("guard", guard::run),
         ("accounts", accounts::run),
+        ("proxy", proxy::run),
+        ("notes", notes::run),
+        ("chip", chip::run),
         ("duress", duress),
         ("triggers", triggers),
         ("leftover", leftover),
@@ -437,7 +450,7 @@ fn vault_with_duress(base: &Path) {
         let new = |text| NewPassword::new(&arena, text, PepperKind::None).unwrap();
         let params = Argon2Params::new(MIN_M_KIB, 2, 1).unwrap();
         let first = new(PASSWORD);
-        let mut open = vault.create(&first, params, 1, &mut |_| ()).unwrap();
+        let mut open = vault.create(&first, params, 1, false, &mut |_| ()).unwrap();
         let current = Password::new(&arena, PASSWORD).unwrap();
         let actions = ServerActions::NONE;
         vault

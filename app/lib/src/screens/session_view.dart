@@ -12,6 +12,7 @@ import '../design/design_show.dart';
 import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
+import '../system/system_settings.dart';
 import 'accounts_view.dart';
 import 'call_view.dart';
 import 'chats_view.dart';
@@ -32,6 +33,7 @@ class SessionView extends StatefulWidget {
     required this.warnings,
     required this.onLockPrefs,
     required this.safety,
+    required this.system,
     required this.accounts,
     required this.onSwitch,
     required this.telegram,
@@ -41,6 +43,7 @@ class SessionView extends StatefulWidget {
     required this.designs,
     required this.link,
     required this.chats,
+    required this.noted,
     required this.calls,
     required this.callsDirect,
     required this.onCallsDirect,
@@ -66,6 +69,9 @@ class SessionView extends StatefulWidget {
   /// Паролі, резервний акаунт і пристрої.
   final Safety safety;
 
+  /// Проксі й сповіщення.
+  final SystemSettings system;
+
   /// Акаунти профілю.
   final Accounts accounts;
 
@@ -86,6 +92,9 @@ class SessionView extends StatefulWidget {
 
   /// Чати акаунта; `null` — вхід ще не зроблено, і головним лишається цей екран.
   final Chats? chats;
+
+  /// Скільки разів натиснули на сповіщення про чат.
+  final int noted;
   final CallShow calls;
 
   /// Як у [SecurityView].
@@ -190,8 +199,12 @@ class _SessionViewState extends State<SessionView> {
   @override
   void didUpdateWidget(SessionView old) {
     super.didUpdateWidget(old);
-    if (widget.chats == null && _page != securityPage) {
+    if (widget.chats == null && _page != securityPage && _page != proxyPage) {
       // Після виходу й нового входу головний — знову список чатів.
+      _page = null;
+    }
+    if (widget.noted != old.noted) {
+      // Чат, на сповіщення про який натиснули, мусить бути видно.
       _page = null;
     }
   }
@@ -216,6 +229,7 @@ class _SessionViewState extends State<SessionView> {
       warnings: warnings,
       onBack: () => _open(null),
       onSecurity: () => _open(securityPage),
+      onProxy: () => _open(proxyPage),
     );
     final Widget? over =
         _page?.build(context, scene) ??

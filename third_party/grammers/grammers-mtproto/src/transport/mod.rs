@@ -16,14 +16,20 @@
 mod abridged;
 mod full;
 mod intermediate;
+mod link;
 mod obfuscated;
+mod padded;
+mod wire;
 
 use std::{fmt, ops::Range};
 
 pub use abridged::Abridged;
 pub use full::Full;
 pub use intermediate::Intermediate;
-pub use obfuscated::Obfuscated;
+pub use link::{DOMAIN_MAX, Disguise, ProxyLink};
+pub use obfuscated::{Obfuscated, Proxy};
+pub use padded::Padded;
+pub use wire::Wire;
 
 use crate::DequeBuffer;
 
