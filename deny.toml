@@ -98,6 +98,12 @@ deny = ["default", "alloc", "precomputed-tables", "digest", "rand_core", "group"
 crate = "jpeg-encoder"
 deny = ["simd"]
 
+# Растеризація — без платформного `unsafe` і без другого шляху до декодера PNG (вердикт dep-auditor
+# 23/12/2026).
+[[bans.features]]
+crate = "tiny-skia"
+deny = ["default", "simd", "png-format"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

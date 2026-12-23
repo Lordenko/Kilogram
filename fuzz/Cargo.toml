@@ -11,6 +11,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+flate2 = { version = "=1.1.5", default-features = false, features = ["rust_backend"] }
 grammers-crypto = { path = "../third_party/grammers/grammers-crypto" }
 grammers-mtproto = { path = "../third_party/grammers/grammers-mtproto" }
 grammers-session = { path = "../third_party/grammers/grammers-session" }
@@ -196,8 +197,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "stickers"
+path = "fuzz_targets/stickers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "secret_chat"
 path = "fuzz_targets/secret_chat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vectors"
+path = "fuzz_targets/vectors.rs"
 test = false
 doc = false
 bench = false
