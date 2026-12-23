@@ -240,12 +240,16 @@ impl Chat {
     /// Пише повідомлення. Номер (`random_id`) вигадує викликач: за ним він його й шукатиме.
     ///
     /// # Errors
-    /// [`ChatError::Memory`], [`ChatError::TooLong`].
+    /// [`ChatError::Memory`], [`ChatError::TooLong`] — і тоді, коли файл завеликий для шару
+    /// співрозмовника.
     pub fn send<E: Entropy>(
         &mut self,
         context: &mut Context<'_, E>,
         message: Message,
     ) -> Result<Vec<Effect>, ChatError> {
+        if !message.media.fits(self.layer()) {
+            return Err(ChatError::TooLong);
+        }
         let id = message.random_id;
         let mut effects = Vec::new();
         self.write(context, id, Body::Message(message), &mut effects)?;

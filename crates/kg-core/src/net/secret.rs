@@ -193,6 +193,22 @@ impl SecretWork {
         }))
     }
 
+    /// Що записати, коли сервер уже не має файла, на який посилається пакет.
+    pub(super) fn lost(&self) -> Option<Change> {
+        match self {
+            Self::Send(Parcel {
+                chat,
+                number,
+                file: Some(_),
+                ..
+            }) => {
+                let (chat, number) = (*chat, *number);
+                Some(Change::Secret(SecretNews::Lost { chat, number }))
+            }
+            _ => None,
+        }
+    }
+
     /// Що записати, коли сервер відмовив остаточно.
     pub(super) fn refused(&self, error: &RpcError) -> Option<Change> {
         const CLOSED: [&str; 4] = [

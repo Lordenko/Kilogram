@@ -256,10 +256,10 @@ impl Bench {
                 assert_eq!(draft.len() as u64, size);
                 self.media.insert(file, draft);
                 self.shelf.get_mut(&file).unwrap().3 = Some(file);
-                Shelved::Kept(Stash {
+                Shelved::Kept(Box::new(Stash {
                     media: MediaId::from_raw(file),
                     lock: self.locks.last().copied().flatten(),
-                })
+                }))
             }
             Shelf::Send(envelope, letters) => {
                 self.envelopes.push(*envelope);

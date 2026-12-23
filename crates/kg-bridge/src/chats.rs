@@ -11,6 +11,7 @@ pub(crate) const fn refused(from: ChatRefusal) -> api::ChatRefusedWhy {
         ChatRefusal::TooLong => api::ChatRefusedWhy::TooLong,
         ChatRefusal::Gone => api::ChatRefusedWhy::Gone,
         ChatRefusal::TooMany => api::ChatRefusedWhy::TooMany,
+        ChatRefusal::Attach => api::ChatRefusedWhy::Attach,
         ChatRefusal::Failed => api::ChatRefusedWhy::Failed,
     }
 }

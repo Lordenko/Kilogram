@@ -206,6 +206,14 @@ impl Answer {
         })
     }
 
+    /// Те саме, але відмову скажуть файли; решту — закритий чат, прощання — треба сказати однаково.
+    pub(crate) fn take_trouble(&mut self) -> Option<FileTrouble> {
+        let why = self.trouble();
+        let refused = |told: &ToUi| matches!(told, ToUi::ChatRefused { .. });
+        self.tell.retain(|told| !refused(told));
+        why
+    }
+
     fn add(&mut self, out: Outcome) {
         self.works.extend(out.works);
         self.tell.extend(out.tell);

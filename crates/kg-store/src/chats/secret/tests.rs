@@ -497,7 +497,7 @@ fn a_refused_packet_leaves_its_number_and_a_failed_message() {
     let waiting = base.work(|s| s.waiting(number(), id)).unwrap();
     assert_eq!((waiting.number, waiting.bytes), (0, None));
 
-    let blank = base.work(|s| s.refused(number(), 0)).unwrap();
+    let blank = base.work(|s| s.refused(number(), 0, None)).unwrap();
     assert_eq!((blank.number, blank.bytes), (0, None));
     assert_eq!(base.history().messages[0].flags, message_flags::FAILED);
     assert_eq!(base.work(|s| s.count_waiting()), 0);
@@ -506,7 +506,7 @@ fn a_refused_packet_leaves_its_number_and_a_failed_message() {
     let left: Vec<_> = left.iter().map(|p| (p.number, p.bytes.is_some())).collect();
     assert_eq!(left, [(0, false), (1, true)]);
     // У службовому повідомлення немає: таку відмову чат не переживає.
-    assert!(base.work(|s| s.refused(number(), 1)).is_none());
+    assert!(base.work(|s| s.refused(number(), 1, None)).is_none());
 }
 
 /// Повтор, обірваний блокуванням, мусить згадатись після відкриття.
@@ -759,8 +759,15 @@ fn an_unloaded_file_is_remembered_until_its_packet() {
     assert!(base.work(|s| s.unsent(number())) == [packet.clone()]);
 
     // Прийнято: повтор посилається вже на те, що записав сервер.
+    let raw = |base: &Base| -> Vec<u8> {
+        let sql = "SELECT sealed FROM tg_packet";
+        base.db.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    // Номери сервера — лише запечатаними, як і саме повідомлення.
+    assert!(!contains(&raw(&base), b"uploaded"));
     let sent = base.work(|s| s.sent(number(), 1, None, Some(b"on the server")));
     assert_eq!(sent, Some(id));
+    assert!(!contains(&raw(&base), b"on the server"));
     packet.file = Some(b"on the server".to_vec());
     assert!(base.work(|s| s.packets(number(), 1, 1)) == [packet]);
     // Повідомлення стерто: і файла в пакеті вже немає.
@@ -779,11 +786,69 @@ fn the_only_copy_of_a_file_is_never_forgotten_for_room() {
     assert_eq!(base.db.files_size().unwrap(), 0);
     base.db.forget_files().unwrap();
     assert!(!base.db.trim_files(0).unwrap());
-    assert!(base.work(|s| s.has_file(-5)));
-    base.work(|s| s.release_file(-5));
-    assert_eq!(base.db.files_size().unwrap(), HELD.size);
+    // Уже не єдина: сервер узяв (хай навіть не сказавши куди) або співрозмовник бачив.
+    for confirm in [
+        (|s| s.sent(number(), 0, None, None).map(drop)) as fn(&mut Secrets<'_, '_>) -> _,
+        |s| s.seen(number(), 1),
+    ] {
+        base.work(|s| {
+            assert!(s.hold_again(-5)?);
+            s.seen(number(), 1)?;
+            assert!(s.hold_again(-5)?);
+            s.keep_packet(&packet(0, b"packet"), Some(1))
+        });
+        assert_eq!(base.db.files_size().unwrap(), 0);
+        base.work(confirm);
+        assert_eq!(base.db.files_size().unwrap(), HELD.size);
+    }
     base.db.forget_files().unwrap();
-    assert!(!base.work(|s| s.has_file(-5)));
+    assert!(!base.work(|s| s.hold_again(-5)));
+}
+
+/// Вивантажене на сервері зникло раніше за пакет: номер іде порожнім, а повідомлення знову чекає на
+/// свій файл — під новим числом, бо старого сервер удруге не візьме.
+#[test]
+fn a_file_lost_on_the_server_waits_again() {
+    let mut base = Base::new("lost-file");
+    let id = base.work(|s| {
+        s.hold_file(-5, HELD, DATE)?;
+        let id = s.add(&with_file(1, 0, -5))?;
+        s.keep_packet(&packet(0, b"packet"), Some(id))?;
+        Ok(id)
+    });
+    assert_eq!(base.work(|s| s.carried(number(), 0)), Some(id));
+    let blank = base.work(|s| s.refused(number(), 0, Some(7))).unwrap();
+    assert!(blank.bytes.is_none() && blank.file.is_none());
+    assert_eq!(base.work(|s| s.carried(number(), 0)), None);
+    let [again] = &base.work(|s| s.unloaded(number()))[..] else {
+        panic!("not one");
+    };
+    assert_eq!((again.id, again.random), (id, 7));
+    assert_eq!(base.history().messages[0].flags, message_flags::PENDING);
+}
+
+/// Файл дістає час від сервера пізніше за текст, написаний після нього: прочитаний текст не робить
+/// прочитаним файл.
+#[test]
+fn a_late_file_is_not_read_with_the_text_after_it() {
+    let mut base = Base::new("late-file");
+    let file = base.work(|s| {
+        s.hold_file(-5, HELD, DATE)?;
+        s.add(&with_file(1, 0, -5))
+    });
+    unanswered(&mut base, 0);
+    let read = |base: &mut Base| {
+        let header = base.db.chats(SPACE, None).header(number()).unwrap();
+        header.unwrap().read_out
+    };
+    base.work(|s| s.sent(number(), 0, Some(DATE + 1), None));
+    base.work(|s| s.read_there(number(), DATE + 5, 100));
+    assert_eq!(read(&mut base), 0);
+    base.work(|s| s.keep_packet(&packet(1, b"packet"), Some(file)));
+    base.work(|s| s.sent(number(), 1, Some(DATE + 9), None));
+    assert_eq!(read(&mut base), 0);
+    base.work(|s| s.read_there(number(), DATE + 9, 200));
+    assert_eq!(read(&mut base), file + 1);
 }
 
 #[test]

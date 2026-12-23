@@ -1120,10 +1120,127 @@ fn a_file_that_failed_can_go_again() {
     world.ask(A, Ask::Retry { chat, id });
     let again = world.load(A, true);
     assert!(again.random != first.random && again.stash == first.stash);
+    // Двічі тим самим ключем нічого не шифрують.
+    assert!(again.key != first.key);
     world.settle();
     let came = world.sides[B].last(chat);
     assert!(came.text == "ось" && came.content == Content::File && came.media.is_some());
     assert!(world.sides[A].last(chat).delivery == Delivery::Sent);
+}
+
+/// Замок файла лежав під коміркою чату, а та живе, доки живе чат: під новим таймером такий файл
+/// відновився б після стирання (інваріант 16).
+#[test]
+fn a_file_from_before_the_timer_does_not_go_under_it() {
+    let (mut world, chat) = World::open();
+    world.post(A, chat, &[Content::File], "");
+    world.load(A, false);
+    let id = world.sides[A].last(chat).id;
+    world.ask(A, Ask::SecretTimer { chat, seconds: 30 });
+    world.settle();
+    world.sides[A].tell.clear();
+    world.ask(A, Ask::Retry { chat, id });
+    assert_eq!(world.sides[A].refusals(), [ChatRefusal::Attach]);
+    assert!(world.sides[A].loads.is_empty());
+    // Вкладений уже під таймером повторити можна.
+    world.post(A, chat, &[Content::File], "");
+    world.load(A, false);
+    let id = world.sides[A].last(chat).id;
+    world.ask(A, Ask::Retry { chat, id });
+    assert_eq!(world.sides[A].loads.len(), 1);
+}
+
+/// Зв'язку не було довго, і сервер забув вивантажене: файл іде знову сам, але лише раз.
+#[test]
+fn a_file_the_server_forgot_goes_again_once() {
+    let (mut world, chat) = World::open();
+    world.post(A, chat, &[Content::File], "ось");
+    let lose = |world: &mut World| {
+        let Some(SecretWork::Send(parcel)) = world.sides[A].works.pop_front() else {
+            panic!("не пакет");
+        };
+        assert!(parcel.file.is_some());
+        let number = parcel.number;
+        world.hear(A, Change::Secret(SecretNews::Lost { chat, number }));
+        // Номер іде порожнім: співрозмовник чекав би на нього вічно.
+        let blank = world.sides[A].works.front();
+        let blank = blank.is_some_and(
+            |work| matches!(work, SecretWork::Send(p) if p.number == number && p.file.is_none()),
+        );
+        assert!(blank);
+        world.settle();
+    };
+    let first = world.load(A, true);
+    lose(&mut world);
+    world.send(A, chat, "далі");
+    world.settle();
+    assert!(world.sides[A].last(chat).text == "далі" && world.sides[A].loads.len() == 1);
+    let again = world.load(A, true);
+    assert!(again.random != first.random && again.key != first.key && again.stash == first.stash);
+    world.settle();
+    let came = world.sides[B].shown(chat);
+    let came: Vec<_> = came
+        .iter()
+        .map(|m| (m.text.as_str(), m.media.is_some()))
+        .collect();
+    assert!(came.ends_with(&[("далі", false), ("ось", true)]));
+    let shown = world.sides[A].shown(chat);
+    assert!(shown.iter().all(|m| m.delivery != Delivery::Pending));
+
+    // Загубилось і вдруге: далі вирішує людина.
+    world.post(A, chat, &[Content::File], "");
+    for _ in 0..2 {
+        world.load(A, true);
+        lose(&mut world);
+    }
+    assert!(world.sides[A].last(chat).delivery == Delivery::Failed);
+    assert!(world.sides[A].loads.is_empty());
+}
+
+/// Файл, для якого в застосунку співрозмовника немає запису, — невдача, а не вічне «надсилається».
+#[test]
+fn a_file_the_other_app_cannot_describe_fails() {
+    let mut world = World::new();
+    world.ask(A, Ask::StartSecret(PEOPLE[B]));
+    world.settle();
+    let chat = world.invited();
+    // Що вміє співрозмовник, ще невідомо.
+    world.held = Some(Vec::new());
+    world.ask(B, Ask::AcceptSecret(chat));
+    world.settle();
+    let side = &mut world.sides[A];
+    let mut parcel = super::parcel(Content::File, side.random());
+    parcel.letter.size = 3 << 30;
+    parcel.cargo = Cargo::Stored(side.stash(&[4; LEN]));
+    let (reply, text, parcels) = (0, String::new(), vec![parcel]);
+    let envelope = Envelope { chat, reply, text };
+    world.ask(A, Ask::Post { envelope, parcels });
+    world.load(A, true);
+    assert!(world.sides[A].last(chat).delivery == Delivery::Failed);
+    assert_eq!(world.sides[A].stage(chat), Some(SecretStage::Open));
+    assert!(world.sides[A].works.is_empty());
+}
+
+/// Один файл із кількох зіпсовано: не йде жоден, інакше людина бачила б відмову, а половина пішла б.
+#[test]
+fn files_go_all_or_none() {
+    let (mut world, chat) = World::open();
+    let before = world.sides[A].shown(chat).len();
+    let side = &mut world.sides[A];
+    let parcels = [true, false].map(|locked| {
+        let mut parcel = super::parcel(Content::File, side.random());
+        parcel.letter.size = LEN as u64;
+        let mut stash = side.stash(&[4; LEN]);
+        stash.lock = stash.lock.filter(|_| locked);
+        parcel.cargo = Cargo::Stored(stash);
+        parcel
+    });
+    let (reply, text, parcels) = (0, String::new(), parcels.into());
+    let envelope = Envelope { chat, reply, text };
+    world.ask(A, Ask::Post { envelope, parcels });
+    assert_eq!(world.sides[A].refusals(), [ChatRefusal::Failed]);
+    assert_eq!(world.sides[A].shown(chat).len(), before);
+    assert!(world.sides[A].loads.is_empty());
 }
 
 /// Прибране раніше, ніж дійшло: про нього не чує ніхто, і файл на сервер більше не йде.

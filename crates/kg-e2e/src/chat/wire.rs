@@ -16,6 +16,9 @@ pub const LAYER: i32 = 144;
 const RANDOM_MIN: usize = 15;
 const RANDOM_LEN: usize = 31;
 
+/// Шар, з якого розмір файла — 64 біти; старіший застосунок такого запису не розбере.
+const LAYER_LONG: i32 = 143;
+
 /// Фото й відео з таймером до стількох секунд — одноразові.
 pub const ONCE_MAX: i32 = 60;
 
@@ -38,6 +41,19 @@ pub enum Kind {
     Sticker,
     /// Решта.
     File,
+}
+
+impl Kind {
+    /// Чи офіційні застосунки показують таке одноразовим: усе, що видно на екрані, з таймером до
+    /// хвилини. Голосове, музика й документ під таймером лишаються звичайними.
+    #[must_use]
+    pub const fn is_once(self, ttl: i32) -> bool {
+        let seen = matches!(
+            self,
+            Self::Photo | Self::Video | Self::Round | Self::Animation
+        );
+        seen && ttl >= 1 && ttl <= ONCE_MAX
+    }
 }
 
 /// Опис файла з повідомлення.
@@ -180,7 +196,7 @@ impl Layer {
             layer: self.layer,
             in_seq_no: self.seen,
             out_seq_no: self.number,
-            message: self.body.into_tl(),
+            message: self.body.into_tl(self.layer),
         };
         let mut bytes = types::DecryptedMessageLayer::CONSTRUCTOR_ID.to_bytes();
         layer.serialize(&mut |part: &[u8]| bytes.extend_from_slice(part));
@@ -200,8 +216,7 @@ impl Layer {
         else {
             return None;
         };
-        let once = matches!(note.kind, Kind::Photo | Kind::Video);
-        (once && (1..=ONCE_MAX).contains(&ttl)).then_some(())?;
+        note.kind.is_once(ttl).then_some(())?;
         let nothing = FileNote {
             kind: Kind::Photo,
             size: 0,
@@ -268,14 +283,14 @@ impl Body {
         })
     }
 
-    fn into_tl(self) -> Tl {
+    fn into_tl(self, layer: i32) -> Tl {
         match self {
             Self::Message(m) => types::DecryptedMessage {
                 silent: false,
                 random_id: m.random_id,
                 ttl: m.ttl,
                 message: m.text,
-                media: m.media.into_tl(),
+                media: m.media.into_tl(layer),
                 entities: None,
                 via_bot_name: None,
                 reply_to_random_id: m.reply_to,
@@ -468,7 +483,15 @@ impl Media {
         (raw.note().map_or(Self::Unknown, Self::File), caption)
     }
 
-    fn into_tl(self) -> Option<TlMedia> {
+    /// Чи є в шарі `layer` запис, у який це вміститься.
+    pub(super) fn fits(&self, layer: i32) -> bool {
+        match self {
+            Self::File(note) => layer >= LAYER_LONG || i32::try_from(note.size).is_ok(),
+            _ => true,
+        }
+    }
+
+    fn into_tl(self, layer: i32) -> Option<TlMedia> {
         let Self::File(note) = self else {
             return None;
         };
@@ -485,6 +508,18 @@ impl Media {
                 size,
                 key: note.key.key.to_vec(),
                 iv: note.key.iv.to_vec(),
+                caption: String::new(),
+            }
+            .into(),
+            (_, Some(size)) if layer < LAYER_LONG => types::DecryptedMessageMediaDocument46 {
+                thumb: note.thumb,
+                thumb_w: 0,
+                thumb_h: 0,
+                mime_type: note.mime,
+                size,
+                key: note.key.key.to_vec(),
+                iv: note.key.iv.to_vec(),
+                attributes,
                 caption: String::new(),
             }
             .into(),

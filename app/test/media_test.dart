@@ -1195,7 +1195,7 @@ void main() {
     });
 
     testWidgets('one-time is only for a person', (WidgetTester tester) async {
-      // У секретному чаті скріпки немає зовсім (secret_chats_test.dart).
+      // У секретному чаті одноразове — це таймер самого чату (secret_chats_test.dart).
       for (final ChatKind kind in ChatKind.values.where(
         (ChatKind kind) => kind != ChatKind.secret,
       )) {

@@ -366,6 +366,8 @@
     "description": "Telegram asks to wait; time looks like 4:59.",
     "placeholders": {"time": {"type": "String"}}
   },
+  "chatFailedAttach": "Attach this file again.",
+  "@chatFailedAttach": {"description": "A failed file in a secret chat cannot be sent again as it is."},
   "chatFailedOther": "It did not work. Try again.",
   "@chatFailedOther": {"description": "An action in a chat failed for a reason that is not shown."},
   "contentPhoto": "Photo",
