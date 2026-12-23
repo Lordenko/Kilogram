@@ -25,13 +25,23 @@ void paintCover(
 }
 
 class PicturePainter extends CustomPainter {
-  const PicturePainter(this.image);
+  const PicturePainter(this.image, {this.radius = 0});
 
   final ui.Image image;
+  final double radius;
 
   @override
-  void paint(Canvas canvas, Size size) => paintCover(canvas, size, image);
+  void paint(Canvas canvas, Size size) {
+    canvas
+      ..save()
+      ..clipRRect(
+        RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius)),
+      );
+    paintCover(canvas, size, image);
+    canvas.restore();
+  }
 
   @override
-  bool shouldRepaint(PicturePainter old) => !identical(image, old.image);
+  bool shouldRepaint(PicturePainter old) =>
+      !identical(image, old.image) || radius != old.radius;
 }

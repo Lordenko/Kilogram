@@ -30,12 +30,12 @@ pub const PROBLEMS_ENOUGH: usize = 400;
 const DEPTH_MAX: usize = 16;
 const NODES_SCREEN_MAX: usize = 200;
 const NODES_MAX: usize = 1000;
-const IMAGES_MAX: usize = 8;
+pub(crate) const IMAGES_MAX: usize = 8;
 const TEXT_SIZE_MAX: f64 = 28.0;
 
 /// Зображення дизайну не більші за фото Telegram, і всі разом — не більші за одне таке: пікселі
 /// кожного лежать у пам'яті вікна, доки дизайн діє.
-const IMAGE: Limits = Limits {
+pub(crate) const IMAGE: Limits = Limits {
     bytes: 730 << 10,
     side: 2560,
     pixels: 2560 * 2560,
@@ -291,7 +291,7 @@ impl Reader {
 
     fn file(&mut self, text: &str) -> Option<Draft> {
         if text.len() > FILE_MAX {
-            let expected = format!("a file up to {} MiB", FILE_MAX >> 20);
+            let expected = format!("a file up to {} KiB", FILE_MAX >> 10);
             let problem = Problem::error("", 0, &expected, &format!("{} bytes", text.len()));
             self.add(problem);
             return None;
@@ -625,8 +625,16 @@ impl Reader {
                 self.choice(at, node, "a text role", known)
             }
             Kind::Icon => {
-                let known = words::ICONS.iter().map(|icon| icon.key);
-                self.choice(at, node, "an icon", known)
+                if let Value::Text(name) = &node.value
+                    && words::SIGNS.contains(&name.as_str())
+                {
+                    let expected = "another icon: only the application itself draws this one";
+                    self.wrong(at, node, expected);
+                    return None;
+                }
+                let known = words::free_icons();
+                let free = self.choice(at, node, "an icon", known.clone())?;
+                known.clone().nth(free).and_then(words::icon_at)
             }
             Kind::Image => {
                 let known = images.iter().map(|image| image.name.as_str());

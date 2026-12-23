@@ -38,7 +38,7 @@ second is made for people who see poorly.
 - **Room.** Everything fits: the chat list is as wide as `window.list_width`, a chat may be only 360 px wide and the window 400 px high. Gaps, paddings and the share by `flex` count. The standard `chat_row` fills its 62 px, so a lower `list.row_height` needs your own `chat_row` with a smaller avatar and paddings: see the example "Compact".
 - **Unknown size.** A part marked "own size" takes what it needs: no `size` and no `flex` around it. A part marked "grows" needs `flex` along that direction.
 - **Long text** in a row needs `flex`: 1.
-- **Size of the file:** 256 KiB, 16 levels, 200 widgets on a screen, 1000 in the file.
+- **Size of the file:** 256 KiB without pictures, 16 levels, 200 widgets on a screen, 1000 in the file.
 
 ## Colours: `tokens.light` and `tokens.dark`
 
@@ -314,7 +314,7 @@ A screen is a tree. Every node is an object with `type`; a node with one child h
 | `avatar` | nothing | avatar of the chat | `size`* (16–96) |
 | `button` | nothing | icon button | `action`* (button of the screen), `color`* (colour role), `width` (28–72), `height` (28–72) |
 
-A property with * is required. Icons: menu, back, close, search, more, call, video_call, down, arrow_right, lock, unlock, calendar, group, channel, bot, forum, pinned, muted, mention, reaction, sent, received, sending, verified_star, verified_check, saved_avatar, topic_arrow, views, replies, bubble_pin, bubble_tail, bubble_sent, bubble_received, file, file_download, file_cancel, play, pause, attach, emoji, send, save, record_voice, record_round, composer_reply, composer_edit, composer_forward, schedule, scheduled, silent, silent_on, bot_keyboard, bot_command, timer, reply, edit, copy, link, forward, delete, pin, unpin, select, download, image, info, read, unread, mute, unmute, archive, unarchive, folder_add, leave, block, unblock, report, poll, translate, stickers, gif, sound, sound_off, topics, discussion, restart, add, remove, ttl, clear, show_in_chat, settings, saved, contacts, groups, night, palette, add_account, devices, permissions, notifications, network, storage, two_step, two_step_off, qr, phone, fake, spoiler, fonts, viewer_next, viewer_save, viewer_more, viewer_rotate, fullscreen, fullscreen_exit, video_play, player_play, player_pause, player_close, player_speed, volume, volume_off, folder_all, folder_unread, folder_unmuted, folder_private, folder_group, folder_channel, folder_bot, folder_custom, folder_setup, folder_edit, folder_favorite, folder_home, folder_work, folder_study, folder_money, folder_game, folder_sport, folder_travel, folder_airplane, folder_book, folder_cat, folder_crown, folder_flower, folder_light, folder_like, folder_love, folder_mask, folder_note, folder_palette, folder_party, folder_trade.
+A property with * is required. Icons: menu, back, close, search, more, call, video_call, down, arrow_right, calendar, group, channel, bot, forum, pinned, muted, mention, reaction, sent, received, sending, saved_avatar, topic_arrow, views, replies, bubble_pin, bubble_tail, bubble_sent, bubble_received, file, file_download, file_cancel, play, pause, attach, emoji, send, save, record_voice, record_round, composer_reply, composer_edit, composer_forward, schedule, scheduled, silent, silent_on, bot_keyboard, bot_command, timer, reply, edit, copy, link, forward, delete, pin, unpin, select, download, image, info, read, unread, mute, unmute, archive, unarchive, folder_add, leave, block, unblock, report, poll, translate, stickers, gif, sound, sound_off, topics, discussion, restart, add, remove, ttl, clear, show_in_chat, settings, saved, contacts, groups, night, palette, add_account, devices, permissions, notifications, network, storage, two_step, two_step_off, qr, phone, fake, spoiler, fonts, viewer_next, viewer_save, viewer_more, viewer_rotate, fullscreen, fullscreen_exit, video_play, player_play, player_pause, player_close, player_speed, volume, volume_off, folder_all, folder_unread, folder_unmuted, folder_private, folder_group, folder_channel, folder_bot, folder_custom, folder_setup, folder_edit, folder_favorite, folder_home, folder_work, folder_study, folder_money, folder_game, folder_sport, folder_travel, folder_airplane, folder_book, folder_cat, folder_crown, folder_flower, folder_light, folder_like, folder_love, folder_mask, folder_note, folder_palette, folder_party, folder_trade.
 
 ### Screens and their parts
 
@@ -408,6 +408,10 @@ Lies on `composer_bg`.
 - button `attach` — send a file
 - button `emoji` — emoji, stickers and GIF
 - conditions: `is_secret` (secret chat), `is_channel` (channel)
+
+## Pictures: `images`
+
+Optional, and most designs need none: a picture is written into the file itself. `images` is an object: the key is a name of a-z, 0-9 and _, the value is a PNG or JPEG as base64, never an address. Put that name where a "name from `images`" is expected. At most 8 pictures, 730 KiB and 6553600 pixels together, a side up to 2560. Use one only if you can write its real bytes: `"images": {"paper": "iVBORw0KGgo…"}`.
 
 ### The standard layout
 

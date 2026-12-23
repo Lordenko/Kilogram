@@ -5,10 +5,10 @@
 
 use std::fmt::Write as _;
 
-use crate::design::{Design, Palette};
+use crate::design::{Design, IMAGE, IMAGES_MAX, Palette};
 use crate::words::{
-    self, COMMON, COMPONENTS, Children, FONTS, Grows, ICONS, Kind, PAINTS, Prop, SCREENS, Screen,
-    TEXTS, Vary, WEIGHTS, WIDGETS,
+    self, COMMON, COMPONENTS, Children, FONTS, Grows, Kind, PAINTS, Prop, SCREENS, Screen, TEXTS,
+    Vary, WEIGHTS, WIDGETS,
 };
 use crate::{BUILT_IN, NONE, TEXT_MAX, json, standard};
 
@@ -40,6 +40,7 @@ pub fn kit() -> String {
     components(&mut text, &standard);
     widgets(&mut text);
     screens(&mut text);
+    images(&mut text);
     base(&mut text);
     examples(&mut text);
     text.push_str(OUTRO);
@@ -50,6 +51,7 @@ pub fn kit() -> String {
 pub fn prompt(wish: &str) -> String {
     let wish: String = wish
         .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
         .filter(|c| *c == '\n' || !json::is_hidden(*c))
         .take(WISH_MAX)
         .collect();
@@ -171,7 +173,7 @@ fn limits(text: &mut String, standard: &Design) {
          - **Unknown size.** A part marked \"own size\" takes what it needs: no `size` and no `flex` around \
          it. A part marked \"grows\" needs `flex` along that direction.\n\
          - **Long text** in a row needs `flex`: 1.\n\
-         - **Size of the file:** {kib} KiB, 16 levels, 200 widgets on a screen, 1000 in the file.\n",
+         - **Size of the file:** {kib} KiB without pictures, 16 levels, 200 widgets on a screen, 1000 in the file.\n",
         solid = words::SOLID.join(", "),
         window = words::WINDOW_HEIGHT,
         row = metric(standard, "list", "row_height"),
@@ -295,7 +297,7 @@ fn widgets(text: &mut String) {
             props.join(", "),
         );
     }
-    let icons: Vec<_> = ICONS.iter().map(|icon| icon.key).collect();
+    let icons: Vec<_> = words::free_icons().collect();
     let _ = write!(
         text,
         "\nA property with * is required. Icons: {}.\n",
@@ -343,6 +345,20 @@ fn screens(text: &mut String) {
         }
         conditions(text, screen);
     }
+}
+
+fn images(text: &mut String) {
+    let _ = write!(
+        text,
+        "\n## Pictures: `images`\n\nOptional, and most designs need none: a picture is written into the \
+         file itself. `images` is an object: the key is a name of a-z, 0-9 and _, the value is a PNG or \
+         JPEG as base64, never an address. Put that name where a \"name from `images`\" is expected. \
+         At most {IMAGES_MAX} pictures, {} KiB and {} pixels together, a side up to {}. Use one only if \
+         you can write its real bytes: `\"images\": {{\"paper\": \"iVBORw0KGgo…\"}}`.\n",
+        IMAGE.bytes >> 10,
+        IMAGE.pixels,
+        IMAGE.side,
+    );
 }
 
 fn conditions(text: &mut String, screen: &Screen) {

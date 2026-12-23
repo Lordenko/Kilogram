@@ -641,7 +641,10 @@ impl Checker<'_> {
         if words::lies_on(paint).contains(&"chat_bg_1") {
             let at = words::metrics().position(|(c, prop)| c.key == "chat" && prop.key == "image");
             let image = at.and_then(|at| self.design.metrics.get(at));
-            under.extend(image.and_then(|at| self.image(*at, &[])));
+            if let Some(image) = image.and_then(|at| self.image(*at, &under)) {
+                let shown = self.metric("chat", "image_opacity");
+                under = vec![image.mixed(&under, shown)];
+            }
         }
         under
             .into_iter()
@@ -691,15 +694,21 @@ impl Checker<'_> {
 
     /// Тло дітей вузла.
     fn ground(&self, tree: &Branch, light: &Light<'_>, under: &[Ground]) -> Vec<Ground> {
-        let picture = tree
-            .cell("surface", "image")
-            .and_then(|at| self.image(at, under));
-        let mut ground = picture.map_or_else(|| under.to_vec(), |picture| vec![picture]);
+        let mut ground = under.to_vec();
         if let Some(paint) = tree.cell("surface", "color").and_then(paint_key) {
             let (slot, color) = light.slot_named(paint);
             for ground in &mut ground {
                 *ground = ground.under(color, Some(slot));
             }
+        }
+        // Картинка — над кольором, як у CSS.
+        let picture = tree.cell("surface", "image");
+        if let Some(picture) = picture.and_then(|at| self.image(at, &ground)) {
+            ground = vec![picture];
+        }
+        // У заокругленому куті вміст лежить уже на тлі батька.
+        if !clears_corners(tree) {
+            merge(&mut ground, under);
         }
         ground
     }
@@ -848,6 +857,19 @@ impl Ground {
         }
     }
 
+    /// Картинка, крізь яку видно `under`: від найтемнішої суміші до найсвітлішої.
+    fn mixed(self, under: &[Self], shown: f64) -> Self {
+        let behind = under.iter().flat_map(|ground| ground.ends);
+        let mixed = behind.flat_map(|below| self.ends.map(|end| below.towards(end, shown)));
+        let bright = |color: &Color| color.over(*color).luminance();
+        let by = |one: &Color, two: &Color| bright(one).total_cmp(&bright(two));
+        let ends = mixed.clone().min_by(by).zip(mixed.max_by(by));
+        Self {
+            ends: ends.map_or(self.ends, |(dark, light)| [dark, light]),
+            slot: None,
+        }
+    }
+
     /// Те саме місце, якби тло було непрозорим кольором `color`.
     pub fn painted(self, color: Color) -> Self {
         Self {
@@ -909,6 +931,25 @@ fn together<'a>(children: impl Iterator<Item = (&'a Branch, Known)> + Clone) -> 
     } else {
         children.map(|(_, known)| known).max().unwrap_or_default()
     }
+}
+
+/// Чи не дістає вміст поверхні до її заокруглених кутів.
+fn clears_corners(tree: &Branch) -> bool {
+    let radius = tree.cell("surface", "radius").map_or(0.0, pixels);
+    if radius <= 0.0 {
+        return true;
+    }
+    let inside = tree.children.first().filter(|child| child.is("pad"));
+    let Some(inside) = inside else {
+        return false;
+    };
+    let least = |one, two| {
+        let side = |key| inside.cell("pad", key).map_or(0.0, pixels);
+        f64::min(side(one), side(two))
+    };
+    let (x, y) = (least("left", "right"), least("top", "bottom"));
+    let (x, y) = (f64::max(radius - x, 0.0), f64::max(radius - y, 0.0));
+    x * x + y * y <= radius * radius
 }
 
 /// Росте вшир і вгору.

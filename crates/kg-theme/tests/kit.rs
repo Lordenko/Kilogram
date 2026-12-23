@@ -45,6 +45,7 @@ fn the_kit_names_everything() {
         keys.extend(screen.actions.iter().map(|(key, _)| (*key).to_owned()));
         keys.extend(screen.flags.iter().map(|(key, _)| (*key).to_owned()));
     }
+    keys.push("images".to_owned());
     for key in keys {
         assert!(kit.contains(&format!("`{key}`")), "{key}");
     }
@@ -83,7 +84,7 @@ fn an_answer_is_found_among_the_words() {
 fn a_wish_is_only_text() {
     let long = prompt(&"щ".repeat(WISH_MAX * 2));
     assert_eq!(long.matches('щ').count(), WISH_MAX);
-    let clean = prompt("dark\u{202e}\u{0}\nand green");
+    let clean = prompt("dark\u{202e}\u{0}\nand\tgreen");
     assert!(clean.ends_with("# The wish\n\ndark\nand green\n"));
     // Без побажання — теж готовий промпт.
     assert!(prompt("  \n").contains("# The wish\n\nSomething"));
