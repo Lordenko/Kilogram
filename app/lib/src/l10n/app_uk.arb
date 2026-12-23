@@ -37,6 +37,7 @@
   "actionBack": "Назад",
   "actionCancel": "Скасувати",
   "lockIdleLabel": "Блокувати, якщо не користуватися Kilogram",
+  "lockIdleHint": "Під час дзвінка відлік не йде, поки ввімкнено вашу камеру.",
   "lockIdleMinutes": "{minutes} хв",
   "lockOnBlur": "Блокувати, коли ви виходите з вікна",
   "lockOnBlurHint": "Щойно активним стане інше вікно або це буде згорнуто.",

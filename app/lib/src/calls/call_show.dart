@@ -123,10 +123,14 @@ class CallShow extends ChangeNotifier {
     _clock?.cancel();
     if (call.stage.isTalk) {
       _since.start();
-      _clock = Timer.periodic(
-        const Duration(seconds: 1),
-        (_) => notifyListeners(),
-      );
+      _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+        // Саме звідси, а не з ядра: вікно, що зависло, замовкне, і профіль заблокується
+        // (SECURITY.md, інваріант 4).
+        if (call.camera == Gear.on) {
+          _core.filming();
+        }
+        notifyListeners();
+      });
     }
     final bool ended = call.stage == CallStage.ended;
     if (ended || !call.theirCamera) {

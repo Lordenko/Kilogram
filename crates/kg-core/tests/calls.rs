@@ -78,10 +78,12 @@ mod linux {
         }
     }
 
-    /// Дзвінок між двома рушіями; ціле ядро з рушієм; рушії-самозванці; звук через PipeWire.
-    const PARTS: [(&str, fn()); 4] = [
+    /// Дзвінок між двома рушіями; ціле ядро з рушієм; камера й бездіяльність; рушії-самозванці; звук
+    /// через PipeWire.
+    const PARTS: [(&str, fn()); 5] = [
         ("engines", call),
         ("core", core),
+        ("camera", camera),
         ("pretenders", broken_engines),
         ("sound", sound_card),
     ];
@@ -205,10 +207,18 @@ mod linux {
 
     /// Ціле ядро: сховище, мережа, заглушка UI — і справжній рушій, запущений ним самим.
     fn core() {
+        with_core(crate::live::calls::talk);
+    }
+
+    fn camera() {
+        with_core(crate::live::calls::film);
+    }
+
+    fn with_core(scene: fn(&Path, &Path)) {
         let base = format!("calls-core-{}", std::process::id());
         let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(base);
         std::fs::create_dir_all(&base).unwrap();
-        let talked = std::panic::catch_unwind(|| crate::live::calls::talk(&base, &engine()));
+        let talked = std::panic::catch_unwind(|| scene(&base, &engine()));
         std::fs::remove_dir_all(&base).unwrap();
         assert!(talked.is_ok());
     }

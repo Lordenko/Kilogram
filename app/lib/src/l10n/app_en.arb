@@ -91,6 +91,8 @@
   "@actionCancel": {"description": "Button that cancels a dangerous change."},
   "lockIdleLabel": "Lock when Kilogram is not used for",
   "@lockIdleLabel": {"description": "Label above the choice of the idle time."},
+  "lockIdleHint": "During a call the countdown stops while your camera is on.",
+  "@lockIdleHint": {"description": "Explanation under the choice of the idle time."},
   "lockIdleMinutes": "{minutes} min",
   "@lockIdleMinutes": {
     "description": "An idle time option in minutes.",

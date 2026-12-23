@@ -41,6 +41,7 @@ const ACTIVE: u16 = 8;
 const BLURRED: u16 = 9;
 const START_OVER: u16 = 10;
 const FOCUSED: u16 = 11;
+const FILMING: u16 = 12;
 const PHONE: u16 = 0x10;
 const QR: u16 = 0x11;
 const CODE: u16 = 0x12;
@@ -118,6 +119,8 @@ pub enum ToCore<'a> {
     /// Користувач щось робить у вікні. Тиша — і таймер ядра блокує профіль: завислий UI його не
     /// спинить.
     Active,
+    /// Вікно живе й показує розмову зі своєю камерою. Чи камера справді знімає, ядро знає саме.
+    Filming,
     /// До вікна повернувся фокус. Рух миші над чужим вікном — теж [`Active`](Self::Active), а це —
     /// ні.
     Focused,
@@ -694,6 +697,7 @@ impl<'a> ToCore<'a> {
             Self::SetLock(_) => SET_LOCK,
             Self::Seen => SEEN,
             Self::Active => ACTIVE,
+            Self::Filming => FILMING,
             Self::Blurred => BLURRED,
             Self::Focused => FOCUSED,
             Self::StartOver => START_OVER,
@@ -733,8 +737,8 @@ impl<'a> ToCore<'a> {
             CREATE => Some(SECRET_BODY_MAX),
             UNLOCK | CLOUD_PASSWORD => Some(PASSWORD_MAX),
             PHONE | CODE => Some(LOGIN_TEXT_MAX),
-            LOCK | BYE | SEEN | ACTIVE | BLURRED | FOCUSED | START_OVER | QR | RESEND | BACK
-            | LOG_OUT | CLOSE_CHAT => Some(0),
+            LOCK | BYE | SEEN | ACTIVE | FILMING | BLURRED | FOCUSED | START_OVER | QR | RESEND
+            | BACK | LOG_OUT | CLOSE_CHAT => Some(0),
             CHATS => Some(6),
             TYPING | START_SECRET | ACCEPT_SECRET => Some(8),
             CLOSE_SECRET => Some(10),
@@ -779,6 +783,7 @@ impl<'a> ToCore<'a> {
             SET_LOCK => Self::SetLock(LockPrefs::read(&mut r)?),
             SEEN => Self::Seen,
             ACTIVE => Self::Active,
+            FILMING => Self::Filming,
             BLURRED => Self::Blurred,
             FOCUSED => Self::Focused,
             START_OVER => Self::StartOver,
@@ -877,6 +882,7 @@ impl<'a> ToCore<'a> {
             | Self::Bye
             | Self::Seen
             | Self::Active
+            | Self::Filming
             | Self::Blurred
             | Self::Focused
             | Self::StartOver
@@ -1233,6 +1239,7 @@ mod tests {
             ToCore::SetLock(PREFS),
             ToCore::Seen,
             ToCore::Active,
+            ToCore::Filming,
             ToCore::Blurred,
             ToCore::Focused,
             ToCore::StartOver,

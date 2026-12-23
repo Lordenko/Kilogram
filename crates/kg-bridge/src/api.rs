@@ -1141,6 +1141,12 @@ pub fn active() {
     send(&kg_ipc::ToCore::Active);
 }
 
+/// Вікно живе й показує розмову зі своєю камерою.
+#[frb(sync)]
+pub fn filming() {
+    send(&kg_ipc::ToCore::Filming);
+}
+
 /// Вікно втратило фокус чи згорнуте.
 #[frb(sync)]
 pub fn blurred() {

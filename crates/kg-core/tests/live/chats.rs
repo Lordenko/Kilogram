@@ -57,14 +57,17 @@ impl Server {
     /// Чекає на рядок, що починається зі `start`, і повертає його решту.
     pub fn expect(&mut self, start: &str) -> String {
         let begin = Instant::now();
+        let mut passed = Vec::new();
         loop {
             let left = LIMIT.saturating_sub(begin.elapsed());
             let line = self.lines.recv_timeout(left);
-            let line = line.unwrap_or_else(|_| panic!("the server has not said {start:?}"));
+            let line = line
+                .unwrap_or_else(|_| panic!("the server has not said {start:?}, but {passed:?}"));
             assert_ne!(line, "what?");
             if let Some(rest) = line.strip_prefix(start) {
                 return rest.to_owned();
             }
+            passed.push(line);
         }
     }
 

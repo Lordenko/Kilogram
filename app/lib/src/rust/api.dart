@@ -196,6 +196,9 @@ bool sendPhoto({
 /// Користувач щось зробив у вікні.
 void active() => RustLib.instance.api.crateApiActive();
 
+/// Вікно живе й показує розмову зі своєю камерою.
+void filming() => RustLib.instance.api.crateApiFilming();
+
 /// Вікно втратило фокус чи згорнуте.
 void blurred() => RustLib.instance.api.crateApiBlurred();
 

@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -762167699;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -466544934;
 
 // Section: executor
 
@@ -461,6 +461,37 @@ fn wire__crate__api__edit_text_impl(
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>(crate::api::edit_text(api_chat, api_id, api_text))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__filming_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "filming",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::filming();
+                })?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -3042,41 +3073,42 @@ fn pde_ffi_dispatcher_sync_impl(
         11 => wire__crate__api__delete_message_impl(ptr, rust_vec_len, data_len),
         12 => wire__crate__api__dial_impl(ptr, rust_vec_len, data_len),
         13 => wire__crate__api__edit_text_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__focused_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__hang_up_impl(ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__load_history_impl(ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__lock_impl(ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__log_out_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__login_back_impl(ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__login_code_impl(ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__login_password_impl(ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__login_phone_impl(ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__login_qr_impl(ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__login_resend_impl(ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__open_chat_impl(ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__open_once_impl(ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__pick_file_impl(ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__put_note_impl(ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__read_chat_impl(ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__retry_message_impl(ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__save_file_impl(ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__seen_impl(ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__send_file_impl(ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__send_photo_impl(ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__send_text_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__set_call_direct_impl(ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__set_camera_impl(ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__set_lock_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__set_microphone_impl(ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__set_secret_timer_impl(ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__show_chats_impl(ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__unpick_file_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__filming_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__focused_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__hang_up_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__load_history_impl(ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__lock_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__log_out_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__login_back_impl(ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__login_code_impl(ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__login_password_impl(ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__login_phone_impl(ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__login_qr_impl(ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__login_resend_impl(ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__open_chat_impl(ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__open_once_impl(ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__pick_file_impl(ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__put_note_impl(ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__read_chat_impl(ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__retry_message_impl(ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__save_file_impl(ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__seen_impl(ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__send_file_impl(ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__send_photo_impl(ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__send_text_impl(ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__set_call_direct_impl(ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__set_camera_impl(ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__set_lock_impl(ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__set_microphone_impl(ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__set_secret_timer_impl(ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__show_chats_impl(ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__unpick_file_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

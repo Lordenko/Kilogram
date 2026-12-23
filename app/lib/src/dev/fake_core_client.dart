@@ -280,6 +280,9 @@ class FakeCoreClient implements CoreClient {
   void userActive() {}
 
   @override
+  void filming() {}
+
+  @override
   void windowBlurred() {}
 
   @override
