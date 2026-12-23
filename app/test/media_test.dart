@@ -941,6 +941,8 @@ void main() {
       expect(await _menu(tester, 9), <String>[
         _l10n.onceOpen,
         _l10n.messageReply,
+        _l10n.dutyReact,
+        _l10n.dutyFacts,
       ]);
       await _tap(tester, find.widgetWithText(MenuItemButton, _l10n.onceOpen));
       expect(core.take(), <String>['once 9']);
