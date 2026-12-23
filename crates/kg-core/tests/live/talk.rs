@@ -35,7 +35,7 @@ pub fn run(base: &Path) {
 
 /// Рядок, що починається так; проміжні стани пропускаються.
 #[track_caller]
-fn until(session: &mut Stub, start: &str) -> String {
+pub fn until(session: &mut Stub, start: &str) -> String {
     session.wait_for(&[start], LIMIT)
 }
 
@@ -206,9 +206,9 @@ fn search(server: &mut Server, session: &mut Stub) {
     until(session, "chats 135 1 false");
 
     session.say("prefs");
-    until(session, "prefs false true");
+    until(session, "prefs false true false");
     session.say("prefs confirm");
-    until(session, "prefs true false");
+    until(session, "prefs true false false");
 }
 
 /// Чернетка й запит пошуку — теж текст: після блокування їх у пам'яті немає.
@@ -235,7 +235,7 @@ fn locking(server: &mut Server, core: &Core, mut session: Stub) {
     session.wait_online();
     server.expect(&format!("draft {PERSON} 0 {CANARY}"));
     session.say("prefs");
-    until(&mut session, "prefs true false");
+    until(&mut session, "prefs true false false");
     session.say(&format!("open {PERSON} 0"));
     until(&mut session, &format!("draft {PERSON} 0 0 1 {CANARY}"));
 }

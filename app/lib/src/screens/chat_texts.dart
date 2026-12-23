@@ -36,6 +36,15 @@ String contentText(
   }
   final String who = name.isEmpty ? l10n.chatSomeone : name;
   final String other = peer.isEmpty ? l10n.chatSomeone : peer;
+  // Подробиця тут — лише прапорець, а не слова для людини.
+  if (content == Content.guarded || content == Content.guardAsked) {
+    final String name = out ? l10n.chatYou : who;
+    return switch (content) {
+      Content.guardAsked => l10n.dutyGuardAsked(name),
+      _ when detail == '1' => l10n.dutyGuardOn(name),
+      _ => l10n.dutyGuardOff(name),
+    };
+  }
   final String what = switch (content) {
     Content.text => '',
     Content.photo => l10n.contentPhoto,
@@ -64,6 +73,7 @@ String contentText(
     Content.secretInvite =>
       out ? l10n.contentSecretInviteOut : l10n.contentSecretInvite(other),
     Content.screenshot => l10n.contentScreenshot(out ? l10n.chatYou : other),
+    Content.guarded || Content.guardAsked => '',
   };
   // Одноразове — без будь-якої подробиці, навіть якби ядро її дало (інваріант 15).
   if (detail.isEmpty || content == Content.oneTime) {

@@ -5,6 +5,7 @@
 use crate::chats::{
     ChatKind, ChatRefusal, Content, LINE_MAX, many, put_count, read_content, write_content,
 };
+use crate::duty::{Trust, read_trust, write_trust};
 use crate::wire::{Reader, WireError, by_code, code, put_text};
 
 /// Найдовший запит, байтів.
@@ -72,6 +73,8 @@ pub struct FoundChat {
     pub name: String,
     /// Зі списку чатів чи контактів, а не зі всього Telegram.
     pub known: bool,
+    /// Що про нього каже Telegram.
+    pub trust: Trust,
 }
 
 /// Знайдене повідомлення.
@@ -125,24 +128,28 @@ pub struct ChatPrefs {
     pub confirm: bool,
     /// «Видалити» — одразу в усіх, якщо можна (F67).
     pub for_all: bool,
+    /// Просити сервер показати, що за посиланням (F28). Вимкнено — власник сайту не дізнається, що
+    /// його посилання комусь шлють, а Telegram не ходить туди від нашого імені.
+    pub previews: bool,
 }
 
 impl ChatPrefs {
     /// Одним числом.
     #[must_use]
     pub const fn bits(self) -> u8 {
-        self.confirm as u8 | (self.for_all as u8) << 1
+        self.confirm as u8 | (self.for_all as u8) << 1 | (self.previews as u8) << 2
     }
 
     /// Навпаки; `None` — такого числа немає.
     #[must_use]
     pub const fn from_bits(bits: u8) -> Option<Self> {
-        if bits > 3 {
+        if bits > 7 {
             return None;
         }
         Some(Self {
             confirm: bits & 1 != 0,
             for_all: bits & 2 != 0,
+            previews: bits & 4 != 0,
         })
     }
 
@@ -206,6 +213,7 @@ impl FoundChat {
             title: r.string(LINE_MAX)?,
             name: r.string(LINE_MAX)?,
             known: r.bool()?,
+            trust: read_trust(r)?,
         })
     }
 
@@ -215,7 +223,7 @@ impl FoundChat {
         put_text(body, &self.title, LINE_MAX)?;
         put_text(body, &self.name, LINE_MAX)?;
         body.push(self.known.into());
-        Ok(())
+        write_trust(body, self.trust)
     }
 }
 
@@ -315,6 +323,7 @@ pub(crate) mod samples {
             title: "Хтось".into(),
             name: "someone".into(),
             known: false,
+            trust: Trust::Scam,
         };
         let message = FoundMessage {
             chat: -6,
@@ -345,7 +354,7 @@ pub(crate) mod samples {
         ]
     }
 
-    pub(crate) fn prefs() -> [ChatPrefs; 4] {
-        [0, 1, 2, 3].map(|bits| ChatPrefs::from_bits(bits).unwrap())
+    pub(crate) fn prefs() -> [ChatPrefs; 5] {
+        [0, 1, 2, 3, 4].map(|bits| ChatPrefs::from_bits(bits).unwrap())
     }
 }

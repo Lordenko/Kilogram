@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/chats/chats.dart';
+import 'package:kilogram/src/chats/following.dart';
 import 'package:kilogram/src/chats/marks.dart';
 import 'package:kilogram/src/chats/once_show.dart';
 import 'package:kilogram/src/core/core_client.dart';
@@ -96,6 +97,10 @@ void main() {
       core,
       const ChatRow(chat: 1, kind: ChatKind.group, title: 'title'),
       once: OnceShow(core, (int chat, FileTrouble trouble) {}),
+      following: Following(
+        core.duty,
+        (LinkFollowed link, {required bool starts}) {},
+      ),
     );
     addTearDown(chat.dispose);
     addTearDown(chat.once.dispose);

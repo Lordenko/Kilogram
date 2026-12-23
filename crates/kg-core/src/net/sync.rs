@@ -21,6 +21,12 @@ use kg_store::chats::{
     Change, ChannelState, Hush, Load, Outgoing, Room, Snapshot, SyncState, peer_flags, secret_id,
 };
 
+use self::duty::Duty;
+#[cfg(test)]
+pub(crate) use self::duty::Manager;
+pub(crate) use self::duty::{
+    Ad, Allowed, Ballot, Connected, Connection, DutyTold, DutyWork, Full, Postponed,
+};
 use self::search::Searching;
 pub(crate) use self::search::{Found, Search, SearchWork};
 pub(super) use self::talk::TalkAsk;
@@ -31,6 +37,7 @@ use super::marks;
 use super::parse::{self, bare};
 use super::secret::{self, SecretWork};
 
+mod duty;
 mod search;
 mod talk;
 
@@ -106,6 +113,8 @@ pub(crate) enum Work {
     Secret(SecretWork),
     /// Теми, папки, закріплене й чернетки.
     Talk(TalkWork),
+    /// Реакції, голоси, відкладене, реклама, картка чату й боти.
+    Duty(DutyWork),
 }
 
 /// Яку частину історії забрати.
@@ -174,6 +183,8 @@ pub(crate) enum Told {
     Found(Box<Found>),
     /// Прийшов список контактів.
     Contacts,
+    /// Реакції, відкладене, реклама, картка чату, боти й посилання.
+    Duty(Box<DutyTold>),
 }
 
 /// Що саме спитано. За цим розбирається відповідь.
@@ -216,10 +227,18 @@ pub(super) enum Kind {
     /// Теми, закріплене й папки, які вантажимо самі.
     Topics,
     Search,
+    /// Реакції показаного: про них нагадує таймер.
+    Refresh,
+    /// Реклама й облік її показів.
+    Ads,
+    /// Відомості про чат, які ядро питає саме.
+    Card,
+    /// Хто ховається за @ім'ям.
+    Names,
     Other,
 }
 
-const KINDS: [Kind; 13] = [
+const KINDS: [Kind; 17] = [
     Kind::State,
     Kind::Difference,
     Kind::Channel,
@@ -232,6 +251,10 @@ const KINDS: [Kind; 13] = [
     Kind::SecretRest,
     Kind::Topics,
     Kind::Search,
+    Kind::Refresh,
+    Kind::Ads,
+    Kind::Card,
+    Kind::Names,
     Kind::Other,
 ];
 
@@ -255,12 +278,21 @@ impl Work {
                 _ => Kind::SecretRest,
             },
             Self::Talk(work) => work.kind(),
+            Self::Duty(work) => work.kind(),
             _ => Kind::Other,
         }
     }
 }
 
 impl Work {
+    /// Під яким номером UI чекає, чи взяв це сервер: набране ще ніде не записано.
+    pub(crate) fn posting(&self) -> Option<u32> {
+        match self {
+            Self::Duty(work) => work.posting(),
+            _ => None,
+        }
+    }
+
     /// Чи чекає, скільки б не було зв'язку: про решту людина дізнається одразу.
     const fn lasts(&self) -> bool {
         match self {
@@ -268,6 +300,7 @@ impl Work {
             // Решта вже в базі, і людина свого дочекалась.
             Self::Secret(work) => !matches!(work, SecretWork::Group(_)),
             Self::Talk(work) => work.lasts(),
+            Self::Duty(work) => work.lasts(),
             _ => false,
         }
     }
@@ -343,6 +376,7 @@ pub(super) struct Sync {
     pins: BTreeSet<bool>,
     talk: Talk,
     searching: Searching,
+    duty: Duty,
     /// Чиї спільні налаштування сповіщень ще треба спитати.
     unhushed: Vec<Hush>,
     paused: Pauses,
@@ -394,6 +428,7 @@ impl Sync {
             pins: BTreeSet::new(),
             talk: Talk::new(),
             searching: Searching::default(),
+            duty: Duty::default(),
             unhushed: snapshot.unhushed,
             paused: Pauses::new(),
             stumbles: 0,
@@ -449,6 +484,14 @@ impl Sync {
         self.paused
     }
 
+    /// Те, чого нова синхронізація зі знімка бази не дізнається, а UI чекає на відповідь: набране
+    /// відкладене й опитування (`AUDIT.md` C138). Сервер упізнає повтор за їхнім числом.
+    pub(super) fn posted(&self) -> Vec<Work> {
+        let works = self.works.iter().map(|q| &q.work);
+        let posted = works.filter(|work| work.posting().is_some());
+        posted.cloned().collect()
+    }
+
     /// Право звертатись до людини; `None` — ми її не знаємо.
     pub(super) fn user(&self, user: i64) -> Option<enums::InputUser> {
         match self.input(user)? {
@@ -486,7 +529,8 @@ impl Sync {
     /// Робота, призначена синхронізації `epoch`. Чужа — від попередньої: усе, що мусить пережити
     /// перезапуск, нова вже має зі знімка бази.
     pub(super) fn take(&mut self, epoch: u32, work: Work) {
-        if epoch == self.epoch {
+        // Набраного в базі немає: робота, що розминулась із перезапуском, іде й у нову.
+        if epoch == self.epoch || work.posting().is_some() {
             self.add(work);
         }
     }
@@ -571,6 +615,11 @@ impl Sync {
                     return;
                 }
             }
+            Work::Duty(new) => {
+                if self.add_duty(new) {
+                    return;
+                }
+            }
             Work::Edit { .. } | Work::Delete { .. } | Work::Opened(_) | Work::Heard { .. } => {}
         }
         let others = |q: &&Queued| !matches!(q.work, Work::Send(_) | Work::Secret(_));
@@ -589,9 +638,9 @@ impl Sync {
     /// Зв'язку немає: чого не можна відкласти, те не вдалось. Черга й «прочитано» чекають, а
     /// сторінку людина побачить, щойно зв'язок з'явиться.
     pub(super) fn offline(&mut self) {
-        let (kept, dropped) = std::mem::take(&mut self.works)
-            .into_iter()
-            .partition(|q| q.work.lasts() || matches!(q.work, Work::Page(_)));
+        let (kept, dropped) = std::mem::take(&mut self.works).into_iter().partition(|q| {
+            q.work.lasts() || matches!(q.work, Work::Page(_)) || self.duty.awaits(&q.work)
+        });
         self.works = kept;
         for q in dropped {
             self.refuse(&q.work, ChatRefusal::Offline, 0);
@@ -634,7 +683,8 @@ impl Sync {
         // Скриньці вже час, але її запит на паузі: без цього ми крутились би вхолосту.
         let waits = boxes <= Instant::now() && !self.paused.is_empty();
         let boxes = (!waits && !self.fresh).then_some(boxes);
-        let nearest = after.chain(paused).chain(boxes).min();
+        let nearest = after.chain(paused).chain(boxes);
+        let nearest = nearest.chain(self.duty_deadline()).min();
         nearest.unwrap_or_else(|| later(TROUBLE))
     }
 
@@ -653,6 +703,7 @@ impl Sync {
     pub(super) fn next(&mut self) -> Option<(Ask, Vec<u8>)> {
         let now = Instant::now();
         self.paused.retain(|_, until| *until > now);
+        self.duty_due(now);
         for queued in &mut self.works {
             queued.after = queued.after.filter(|at| *at > now);
         }
@@ -980,7 +1031,7 @@ impl Sync {
             }
             .to_bytes(),
             Work::Send(out) => functions::messages::SendMessage {
-                no_webpage: false,
+                no_webpage: !self.duty.previews,
                 silent: false,
                 background: false,
                 clear_draft: true,
@@ -1010,7 +1061,7 @@ impl Sync {
                 text,
                 marks,
             } => functions::messages::EditMessage {
-                no_webpage: false,
+                no_webpage: !self.duty.previews,
                 invert_media: false,
                 peer: self.input(*chat)?,
                 id: *id,
@@ -1071,6 +1122,7 @@ impl Sync {
             }
             Work::Secret(work) => return work.request(|chat| self.hashes.get(&chat).copied()),
             Work::Talk(work) => return self.talk_request(work),
+            Work::Duty(work) => return self.duty_request(work),
             Work::Typing(room) => functions::messages::SetTyping {
                 peer: self.input(room.chat)?,
                 top_msg_id: (room.topic != 0).then_some(room.topic),
@@ -1477,7 +1529,7 @@ impl Sync {
                     self.peeks
                         .extend(chat.filter(|chat| !self.hidden.contains(chat)));
                 }
-                other if self.overhear(other) => {}
+                other if self.overhear(other) || self.overhear_duty(other) => {}
                 other => {
                     self.changes
                         .extend(parse::edited_topic(other).map(Change::TopicStale));
@@ -1577,6 +1629,7 @@ impl Sync {
                 }
                 return;
             }
+            (Work::Duty(work), Ok(body)) => return self.duty_done(work, &body),
             (_, Ok(_)) => return self.done(&queued.work),
             (_, Err(e)) => Some(e),
         };
@@ -1647,6 +1700,7 @@ impl Sync {
             _ => {
                 match &work {
                     Work::Secret(work) => self.changes.extend(work.refused(error)),
+                    Work::Duty(work) if self.duty_refused(work, error) => return,
                     _ => all.iter().for_each(|queued| self.unsent(&queued.work)),
                 }
                 self.refuse(&work, refusal(error), 0);
@@ -1734,6 +1788,13 @@ impl Sync {
             Work::Talk(work) => {
                 self.talk_refused(work);
                 match work.blames() {
+                    Some(chat) => (chat, 0),
+                    None => return,
+                }
+            }
+            Work::Duty(work) => {
+                self.duty_failed(work, why);
+                match work.blamed() {
                     Some(chat) => (chat, 0),
                     None => return,
                 }

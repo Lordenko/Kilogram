@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../calls/call_show.dart';
 import '../chats/attachment.dart';
 import '../chats/chats.dart';
+import '../chats/duties.dart';
 import '../chats/forwarding.dart';
 import '../chats/marks.dart';
 import '../content/file.dart';
@@ -19,6 +20,7 @@ import '../design/parts/app_icon.dart';
 import '../design/parts/chat_back.dart';
 import '../design/parts/icon_action.dart';
 import '../design/parts/menu_entry.dart';
+import '../design/parts/trust_badge.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/cancel_button.dart';
 import '../widgets/countdown.dart';
@@ -108,7 +110,8 @@ class _ChatViewState extends State<ChatView> {
     _chat
       ..addListener(_onChange)
       ..onSent = _onSent
-      ..onDraft = _onDraft;
+      ..onDraft = _onDraft
+      ..onDelay = _delay;
     widget.chats.typists.addListener(_rebuild);
     _chat.once.addListener(_onCover);
     _attachment.addListener(_onAttachment);
@@ -127,7 +130,8 @@ class _ChatViewState extends State<ChatView> {
     _chat
       ..removeListener(_onChange)
       ..onSent = null
-      ..onDraft = null;
+      ..onDraft = null
+      ..onDelay = null;
     widget.chats.typists.removeListener(_rebuild);
     _chat.once.removeListener(_onCover);
     _attachment.removeListener(_onAttachment);
@@ -146,6 +150,7 @@ class _ChatViewState extends State<ChatView> {
       _flood.start(refusal?.wait ?? Duration.zero);
       _restoreEdit(refusal?.edit ?? 0);
     }
+    _settleDelayed();
     _onCover();
     if (!_fits(_question)) {
       // Співрозмовник прийняв чи закрив чат, поки людина думала: питання вже не про те.
@@ -186,7 +191,10 @@ class _ChatViewState extends State<ChatView> {
   /// Шар над чатом забирав фокус: набирати далі можна одразу, як він зник.
   void _onCover() {
     final bool covered =
-        _chat.viewed != null || _chat.once.isOpen || _chat.showsKey;
+        _chat.viewed != null ||
+        _chat.once.isOpen ||
+        _chat.showsKey ||
+        _chat.duties.sheet != null;
     if (_covered && !covered) {
       _focusField();
     }
@@ -409,6 +417,82 @@ class _ChatViewState extends State<ChatView> {
     }
   }
 
+  /// Про секретний чат серверу нема чого розповісти.
+  bool get _hasCard => _chat.kind != ChatKind.secret;
+
+  void _showCard() => _chat.openSheet(const CardSheet());
+
+  /// Удвох із людиною й самому собі опитувань сервер не бере.
+  bool get _canPoll =>
+      _chat.canWrite &&
+      switch (_chat.kind) {
+        ChatKind.group || ChatKind.channel || ChatKind.bot => true,
+        _ => false,
+      };
+
+  /// Відкладається лише набраний текст (AUDIT.md D127).
+  bool get _canDelay =>
+      _hasCard &&
+      _chat.canWrite &&
+      _editing == null &&
+      _attachment.file == null &&
+      _forwarding == null &&
+      _text.text.trim().isNotEmpty;
+
+  void _askDelay() => _chat.openSheet(const DelaySheet());
+
+  /// Відкладене, про яке сервер ще не сказав свого, — за номером прохання.
+  final Map<int, (Marked, int)> _delayed = <int, (Marked, int)>{};
+
+  /// Відкладене, якого сервер не взяв: у поле — щойно воно вільне.
+  final List<(Marked, int)> _returned = <(Marked, int)>[];
+
+  void _delay(int? date) {
+    final (Marked, int) what = (_text.value, _replyId);
+    final int? number = _chat.duties.sendLater(
+      Draft(
+        chat: _chat.chat,
+        topic: _chat.topic,
+        reply: what.$2,
+        text: what.$1.text,
+        marks: what.$1.marks,
+      ),
+      date: date,
+    );
+    if (number == null) {
+      _chat.duties.close();
+      _tooLong();
+      return;
+    }
+    _delayed[number] = what;
+    _text.text = '';
+    _setReply(null);
+    // Там видно, що воно справді чекає, — або чому ні.
+    _chat.openSheet(const LaterSheet());
+  }
+
+  /// Відкладене, якого сервер не взяв, вертається в поле. Чия відмова, каже номер: інша відмова в
+  /// цьому ж чаті його не стосується (AUDIT.md U120).
+  void _settleDelayed() {
+    if (_chat.duties.posted case PostAnswered(
+      :final int number,
+      :final ChatRefusal? reason,
+    )) {
+      final (Marked, int)? what = _delayed.remove(number);
+      if (what != null && reason != null) {
+        _returned.add(what);
+      }
+    }
+    if (_returned.isEmpty || _text.text.isNotEmpty || _editing != null) {
+      return;
+    }
+    final (Marked text, int reply) = _returned.removeAt(0);
+    _text.value = text;
+    _reply = _chat.window[reply];
+    _draftReply = _reply == null ? reply : 0;
+    _keepDraft();
+  }
+
   void _stopEditing() {
     _text.value = _draft;
     _draft = Marked.empty;
@@ -556,7 +640,13 @@ class _ChatViewState extends State<ChatView> {
             color: look.color(ColorRole.headerBg),
             child: SizedBox(
               height: look.grown(context, Metric.windowHeaderHeight),
-              child: _header(l10n, look, title),
+              // Натиск на саму шапку розгортає картку; те саме — перший пункт меню чату.
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onTap: _hasCard ? _showCard : null,
+                child: _header(l10n, look, title),
+              ),
             ),
           ),
           DesignNode.strips: (BuildContext context) => Column(
@@ -571,7 +661,9 @@ class _ChatViewState extends State<ChatView> {
             children: <Widget>[
               const ChatBack(),
               ChatLinks(
-                onChat: _goToChat,
+                chat: _chat,
+                onChat: (int chat, String title) =>
+                    widget.chats.goToChat(chat, title: title),
                 child: MessageList(key: _list, chat: _chat, actions: _actions),
               ),
             ],
@@ -593,15 +685,6 @@ class _ChatViewState extends State<ChatView> {
       ),
     );
   }
-
-  void _goToChat(int chat, String title) => widget.chats.openChat(
-    // Який це чат насправді, ядро скаже за мить.
-    ChatRow(
-      chat: chat,
-      kind: chat > 0 ? ChatKind.person : ChatKind.group,
-      title: title,
-    ),
-  );
 
   /// Хто набирає, а в темі — ще й чия вона.
   (String, ColorRole)? _status(AppLocalizations l10n) {
@@ -666,6 +749,9 @@ class _ChatViewState extends State<ChatView> {
                 builder: (BuildContext context, Widget? _) =>
                     _callButtons(l10n),
               ),
+            DesignNode.peerBadges: (_) =>
+                TrustBadge.of(_chat.info?.more.trust ?? Trust.none) ??
+                const SizedBox.shrink(),
             if (_menu(l10n) case final Widget menu)
               DesignNode.chatMenu: (_) => menu,
           },
@@ -715,6 +801,30 @@ class _ChatViewState extends State<ChatView> {
   /// Рідкісні дії — в одному меню: ряд кнопок у шапці витіснив би назву. `null` — дій немає.
   Widget? _menu(AppLocalizations l10n) {
     final List<Widget> items = <Widget>[
+      if (_hasCard)
+        MenuEntry(
+          icon: AppIcon.info,
+          label: l10n.dutyCard,
+          onPressed: _showCard,
+        ),
+      if (_canDelay)
+        MenuEntry(
+          icon: AppIcon.schedule,
+          label: l10n.dutyDelay,
+          onPressed: _askDelay,
+        ),
+      if (_chat.duties.card?.later ?? false)
+        MenuEntry(
+          icon: AppIcon.scheduled,
+          label: l10n.dutyLater,
+          onPressed: () => _chat.openSheet(const LaterSheet()),
+        ),
+      if (_canPoll)
+        MenuEntry(
+          icon: AppIcon.poll,
+          label: l10n.dutyPollNew,
+          onPressed: () => _chat.openSheet(const PollSheet()),
+        ),
       if (_chat.secret?.hasPrint ?? false)
         MenuEntry(
           icon: AppIcon.lock,
@@ -939,12 +1049,18 @@ class _ChatViewState extends State<ChatView> {
               (_editing == null && !_sendsFile && _text.text.isEmpty
                   ? composerIdle?.call(context, _chat)
                   : null) ??
-              IconAction(
-                icon: _editing == null ? AppIcon.send : AppIcon.save,
-                tip: _editing == null ? l10n.composerSend : l10n.composerSave,
-                color: ColorRole.composerSend,
-                size: const Size(44, 46),
-                onPressed: _canSend ? _send : null,
+              GestureDetector(
+                excludeFromSemantics: true,
+                // Як у зразка: права кнопка й довгий натиск — «відкласти».
+                onSecondaryTap: _canDelay ? _askDelay : null,
+                onLongPress: _canDelay ? _askDelay : null,
+                child: IconAction(
+                  icon: _editing == null ? AppIcon.send : AppIcon.save,
+                  tip: _editing == null ? l10n.composerSend : l10n.composerSave,
+                  color: ColorRole.composerSend,
+                  size: const Size(44, 46),
+                  onPressed: _canSend ? _send : null,
+                ),
               ),
         },
         flags: <DesignFlag>{

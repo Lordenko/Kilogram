@@ -354,6 +354,7 @@ fn photo(id: i32, file: i64) -> Change {
             id: file,
             place: vec![id.to_le_bytes()[0]],
         }),
+        extra: crate::chats::Extra::default(),
         album: None,
         tl: Vec::new(),
     })

@@ -9,8 +9,10 @@ use crate::files::{Files, HOME, Media};
 use crate::friend::Friend;
 use crate::say;
 
+mod duty;
 mod talk;
 
+use self::duty::{ChatDuty, Duty};
 use self::talk::{ChatTalk, LetterTalk};
 
 /// Каналам передує `-100`, як у Bot API: так їх зве й ядро.
@@ -47,6 +49,7 @@ struct Chat {
     read_out: i32,
     flow: Flow,
     talk: ChatTalk,
+    duty: ChatDuty,
 }
 
 struct Letter {
@@ -143,6 +146,7 @@ pub struct World {
     muted: bool,
     too_long: bool,
     folders: Vec<(i32, enums::DialogFilter)>,
+    duty: Duty,
     /// Інші сесії акаунта: номер і чи не підтверджено.
     devices: Vec<(i64, bool)>,
     /// Чи є хмарний пароль.
@@ -283,6 +287,7 @@ impl World {
             muted: false,
             too_long: false,
             folders: Vec::new(),
+            duty: Duty::default(),
             devices: vec![(11, false)],
             guarded: false,
             seen_by: vec![enums::PrivacyRule::PrivacyValueAllowAll],
@@ -347,6 +352,7 @@ impl World {
             read_out: 0,
             flow: Flow::default(),
             talk: ChatTalk::default(),
+            duty: ChatDuty::default(),
         });
         let mut date = from;
         for n in 1..=count {
@@ -596,7 +602,10 @@ impl World {
             // Сеанс завершили з іншого пристрою.
             "revoke" => self.trusted.clear(),
             "notice" => self.notice(line.split_once(' ')?.1),
-            _ => return self.talk_command(command, chat, rest),
+            _ => {
+                let done = self.talk_command(command, chat, rest);
+                return done.or_else(|| self.duty_command(command, chat, rest));
+            }
         }
         Some(())
     }
@@ -759,12 +768,14 @@ impl World {
             raw.reply_to = Some(header.into());
         }
         self.dress(&mut raw, letter)?;
+        self.adorn(&mut raw, letter)?;
         Some(raw.into())
     }
 
     fn me(&self) -> Option<enums::User> {
         let mut user: types::User = blank(&[&[0; 8], &self.me.to_le_bytes()])?;
         user.is_self = true;
+        user.premium = self.duty.premium;
         user.access_hash = Some(hash(self.me));
         user.first_name = Some(self.name.to_owned());
         Some(user.into())
@@ -776,7 +787,13 @@ impl World {
             let mut user: types::User = blank(&[&[0; 8], &chat.id.to_le_bytes()])?;
             user.access_hash = Some(hash(chat.id));
             user.first_name = Some(chat.title.clone());
-            user.contact = true;
+            user.contact = !chat.duty.bot;
+            if chat.duty.bot {
+                (user.bot, user.bot_business) = (true, true);
+                user.bot_info_version = Some(1);
+            }
+            user.scam = chat.duty.scam;
+            user.username.clone_from(&chat.talk.name);
             Some(user.into())
         });
         people.chain(self.me()).collect()
@@ -813,6 +830,9 @@ impl World {
     /// Відповідь тому, хто ввійшов цим постійним ключем. `None` — сервер мовчить.
     pub fn answer(&mut self, permanent: KeyId, body: &[u8]) -> Option<Answer> {
         self.caller = permanent;
+        if let Some((_, answer)) = self.aside(body) {
+            return (!self.muted).then_some(answer);
+        }
         if let Some(answer) = self.file(permanent, body) {
             return (!self.muted).then_some(answer);
         }
@@ -954,7 +974,10 @@ impl World {
             let refused = self.refused("send-album");
             return Some(refused.unwrap_or_else(|| self.album(&request)));
         }
-        if let Some(request) = parse::<functions::messages::SendMedia>(body) {
+        // Опитування — теж «медіа», але без файла: його бере `duty`.
+        if let Some(request) = parse::<functions::messages::SendMedia>(body)
+            && !matches!(request.media, enums::InputMedia::Poll(_))
+        {
             if let Some(refusal) = self.refused("send") {
                 return Some(refusal);
             }
@@ -1170,6 +1193,9 @@ impl World {
             "send",
             functions::messages::SendMessage,
             |world, request| {
+                if request.message.contains("://") {
+                    say(&format!("visits {}", !request.no_webpage));
+                }
                 let sent = Sent {
                     peer: &request.peer,
                     reply: request.reply_to.as_ref(),
@@ -1319,7 +1345,9 @@ impl World {
             say(if request.offline { "offline" } else { "online" });
             Some(true.to_bytes())
         });
-        self.talk(body).or_else(|| self.secret(body))
+        self.talk(body)
+            .or_else(|| self.duty(body))
+            .or_else(|| self.secret(body))
     }
 
     /// Секретний чат: сервер лише переносить.
