@@ -2,7 +2,9 @@
 
 #![allow(clippy::panic)]
 
-use kg_theme::{BUILT_IN, EXAMPLES, Problem, WISH_MAX, extract, kit, prompt, read, retry, words};
+use kg_theme::{
+    BUILT_IN, EXAMPLES, LOCK, Problem, WISH_MAX, extract, kit, prompt, read, retry, words,
+};
 
 fn errors(problems: &[Problem]) -> Vec<String> {
     let errors = problems.iter().filter(|problem| !problem.warning);
@@ -28,6 +30,16 @@ fn the_contrast_design_has_no_warnings() {
     let (design, problems) = read(file);
     assert!(design.is_some());
     assert_eq!(problems, []);
+}
+
+/// Екран блокування дивиться й той, хто не може змінити вигляд: до пароля вибору немає. І чужий
+/// дизайн не бере його за основу.
+#[test]
+fn the_lock_screen_has_no_warnings_and_is_nobodys_base() {
+    let (design, problems) = read(LOCK);
+    assert!(design.is_some());
+    assert_eq!(problems, []);
+    assert!(BUILT_IN.iter().all(|(name, _)| *name != "lock"));
 }
 
 /// Чого немає в документі, того нейронка не знає, а чого немає в таблицях, того не вигадає.
