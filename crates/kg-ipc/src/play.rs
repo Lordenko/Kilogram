@@ -305,6 +305,8 @@ pub enum PlayNews {
         length: u32,
         /// Разом із кадрами вже пішов і звук. Перший кадр тут, тож час іде від цієї миті.
         loud: bool,
+        /// Кадри йдуть по колу, доки показ не спинять.
+        again: bool,
     },
     /// Звуку більше немає: пристрою не знайшлось чи він зник. Кадри йдуть далі.
     FilmMute {
@@ -487,7 +489,7 @@ impl PlayNews {
             RECORDING => Some(5),
             RECORDED => Some(4),
             NOT_RECORDING => Some(2),
-            FILM => Some(13),
+            FILM => Some(14),
             FILM_MUTE => Some(4),
             FILM_OVER => Some(6),
             _ => None,
@@ -533,6 +535,7 @@ impl PlayNews {
                 height: side(r, FILM_SIDE_MAX)?,
                 length: r.u32()?,
                 loud: r.bool()?,
+                again: r.bool()?,
             },
             FILM_MUTE => Self::FilmMute { take: r.u32()? },
             FILM_OVER => Self::FilmOver {
@@ -594,12 +597,14 @@ impl PlayNews {
                 height,
                 length,
                 loud,
+                again,
             } => {
                 body.extend(take.to_le_bytes());
                 put_side(body, width, FILM_SIDE_MAX)?;
                 put_side(body, height, FILM_SIDE_MAX)?;
                 body.extend(length.to_le_bytes());
                 body.push(loud.into());
+                body.push(again.into());
             }
             Self::FilmMute { take } => body.extend(take.to_le_bytes()),
             Self::FilmOver { take, trouble } => {
@@ -673,6 +678,7 @@ pub(crate) mod samples {
                 height: 1,
                 length: 7_200_000,
                 loud: false,
+                again: true,
             },
             PlayNews::FilmMute { take: 3 },
             PlayNews::FilmOver {
@@ -763,6 +769,7 @@ mod tests {
             height: 1,
             length: 0,
             loud: false,
+            again: false,
         };
         assert_eq!(film.write(&mut Vec::new()), Err(WireError::Value));
         let loud = PlayNews::Recording { at: 0, level: 32 };

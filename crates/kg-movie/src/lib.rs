@@ -36,8 +36,9 @@ use boxes::{Tables, big, narrow, tables};
 
 pub use find::{Finder, Next};
 
-/// Найбільший індекс: дві години відео — кілька мегабайтів.
-pub const INDEX_MAX: usize = 32 << 20;
+/// Найбільший індекс: дві години відео — кілька мегабайтів. Проходить його головний потік ядра, тож
+/// зайвий запас тут — це затримка блокування.
+pub const INDEX_MAX: usize = 16 << 20;
 /// Стільки перших даних іде завжди: з них декодер дізнається, що це за потоки.
 const PROBE: u64 = 512 << 10;
 /// На скільки раніше за відео брати звук: AAC починає грати не з першого ж кадру.
@@ -82,6 +83,8 @@ pub struct Movie {
     /// Коробка `moov` цілком.
     index: Vec<u8>,
     tracks: Vec<Tables>,
+    /// Де в індексі написано вид решти доріжок.
+    others: Vec<usize>,
 }
 
 impl fmt::Debug for Movie {
@@ -102,7 +105,7 @@ impl Movie {
         if index.len() > INDEX_MAX {
             return Err(MovieError::TooLarge);
         }
-        let tracks = tables(&index).ok_or(MovieError::Damaged)?;
+        let (tracks, others) = tables(&index).ok_or(MovieError::Damaged)?;
         if tracks.is_empty() {
             return Err(MovieError::Damaged);
         }
@@ -110,6 +113,7 @@ impl Movie {
             size,
             index,
             tracks,
+            others,
         })
     }
 
@@ -128,8 +132,19 @@ impl Movie {
     /// Скільки триває, мілісекунд: найдовша доріжка.
     #[must_use]
     pub fn length(&self) -> u32 {
-        let longest = self.tracks.iter().map(|track| track.length(&self.index));
-        u32::try_from(longest.max().unwrap_or(0)).unwrap_or(u32::MAX)
+        self.longest(|_| true)
+    }
+
+    /// Скільки тривають самі кадри: звук у файлі буває й довшим.
+    #[must_use]
+    pub fn picture_length(&self) -> u32 {
+        self.longest(|track| track.video)
+    }
+
+    fn longest(&self, which: impl Fn(&Tables) -> bool) -> u32 {
+        let tracks = self.tracks.iter().filter(|track| which(track));
+        let longest = tracks.map(|track| track.length(&self.index)).max();
+        u32::try_from(longest.unwrap_or(0)).unwrap_or(u32::MAX)
     }
 
     /// Що дати декодеру, щоб він грав від місця `at` мілісекунд.
@@ -180,6 +195,13 @@ impl Movie {
         head.extend(512_u32.to_be_bytes());
         let moov = head.len();
         head.extend(&self.index);
+        // Доріжки часу чи координат з телефона: їхні зміщення лишились би старими, а декодер, щойно
+        // побачить таку, шукатиме її байти там, куди в каналі вже не повернутись.
+        for at in &self.others {
+            let kind = moov.checked_add(*at)?;
+            head.get_mut(kind..kind.checked_add(4)?)?
+                .copy_from_slice(b"free");
+        }
         let data = u64::try_from(head.len().checked_add(DATA_HEADER)?).ok()?;
         for track in &self.tracks {
             for number in 0..track.chunks {

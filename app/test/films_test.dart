@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
@@ -118,6 +120,7 @@ Message _film(
   int id, {
   MediaKind kind = MediaKind.video,
   bool unseen = false,
+  int size = 1024,
 }) => Message(
   id: id,
   date: 1000000,
@@ -129,7 +132,7 @@ Message _film(
   media: Media(
     width: 640,
     height: 360,
-    size: 1024,
+    size: size,
     save: true,
     kind: kind,
     film: FilmPreview(seconds: 65, unseen: unseen),
@@ -294,6 +297,60 @@ void main() {
       expect(core.said(), <String>['film 1 0 1280 loud instead']);
     });
 
+    testWidgets('does not go on when a late word comes after a pause', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_film(1)]);
+      await _tap(tester, find.byType(FilmFace));
+      await _emit(tester, core, _shown(1));
+      core.at = 5000;
+      await _tap(tester, find.byTooltip(_l10n.filmPause));
+      core.said();
+      await _emit(tester, core, const FilmStalled(1, 4200));
+      await _emit(tester, core, _shown(1));
+      expect(core.said(), isEmpty);
+      expect(find.byTooltip(_l10n.filmPause), findsNothing);
+      expect(find.text('0:05 / 1:05'), findsOneWidget);
+    });
+
+    testWidgets('is asked to move only so often', (WidgetTester tester) async {
+      final _Core core = await _open(tester, <Message>[_film(1)]);
+      await _tap(tester, find.byType(FilmFace));
+      await _emit(tester, core, _shown(1));
+      core.said();
+      final Films films = tester
+          .widget<FilmControls>(find.byType(FilmControls))
+          .films;
+      final Film film = films.of(_chat, 1)!;
+      // Клавішу тримають: повтор — двадцять п'ять разів на секунду.
+      for (int press = 1; press <= 25; press++) {
+        films.seek(film, press * 1000);
+        expect(films.positionOf(film), press * 1000);
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await tester.pump(const Duration(milliseconds: 200));
+      final List<String> said = core.said();
+      expect(said.length, lessThan(9));
+      expect(said.first, 'film 1 1000 1280 loud instead');
+      expect(said.last, 'film 1 25000 1280 loud instead');
+    });
+
+    testWidgets('gives way to the file that took its place', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_film(1)]);
+      await _tap(tester, find.byType(FilmFace));
+      await _emit(tester, core, _shown(1));
+      core.said();
+      await _emit(
+        tester,
+        core,
+        MessagesChanged(_chat, <Message>[_film(1, size: 2048)]),
+      );
+      expect(core.said(), <String>['stop']);
+      expect(find.byType(Texture), findsNothing);
+    });
+
     testWidgets('that does not play says why and can be tried again', (
       WidgetTester tester,
     ) async {
@@ -342,6 +399,51 @@ void main() {
       await _emit(tester, core, const FilmOver(1, PlayTrouble.noDecoder));
       expect(core.said(), <String>['stop']);
       expect(find.byType(PlayBadge), findsOneWidget);
+      // Її ніхто не вмикав, тож і пояснювати нема чого.
+      expect(find.byType(ErrorNote), findsNothing);
+    });
+
+    testWidgets('is tried again when it comes back, unless it cannot play', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = _Core();
+      final Films films = Films(core, (_, _) => fail('nobody asked'));
+      addTearDown(films.dispose);
+      final List<Message> gif = <Message>[_film(1, kind: MediaKind.gif)];
+      void show(List<Message> messages) =>
+          films.show(_chat, messages, scale: 1, calm: false);
+      for (final (PlayTrouble trouble, int again) in <(PlayTrouble, int)>[
+        (PlayTrouble.other, 1),
+        (PlayTrouble.unreadable, 0),
+      ]) {
+        show(gif);
+        core.said();
+        films.apply(FilmOver(core.take, trouble));
+        show(gif);
+        expect(core.said(), <String>['stop']);
+        show(<Message>[]);
+        show(gif);
+        expect(core.said(), hasLength(again));
+        show(<Message>[]);
+        core.said();
+      }
+      // Інший файл у тому самому повідомленні — нова спроба.
+      films.gone(_chat, <int>[1]);
+      show(gif);
+      expect(core.said(), hasLength(1));
+    });
+
+    testWidgets('goes round over the whole window too', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[
+        _film(1, kind: MediaKind.gif),
+      ], calm: true);
+      await _tap(tester, find.byType(FilmFace));
+      await _emit(tester, core, _shown(1));
+      core.said();
+      await _emit(tester, core, const FilmOver(1));
+      expect(core.said(), <String>['film 1 0 1280 loud instead']);
     });
 
     testWidgets('stands still when the person wants no motion', (
@@ -377,6 +479,21 @@ void main() {
     await _emit(tester, core, const FilmOver(2));
     expect(core.said(), <String>['stop']);
     expect(find.byType(Texture), findsNothing);
+  });
+
+  test('a round video falls silent out of sight', () {
+    final _Core core = _Core();
+    final Films films = Films(core, (_, _) {});
+    addTearDown(films.dispose);
+    final Message round = _film(1, kind: MediaKind.round);
+    void show(List<Message> messages) =>
+        films.show(_chat, messages, scale: 1, calm: true);
+    films.play(_chat, 1, FilmUse.round, side: 240);
+    show(<Message>[round, _film(2)]);
+    expect(core.said(), <String>['film 1 0 240 loud']);
+    show(<Message>[_film(2)]);
+    expect(core.said(), <String>['stop']);
+    expect(films.loud, isNull);
   });
 
   group('one-time media', () {
@@ -454,6 +571,33 @@ void main() {
       await _emit(tester, core, const FilmOver(1, PlayTrouble.unreadable));
       expect(core.said(), <String>['stop', 'close once']);
       expect(find.byType(ErrorNote), findsOneWidget);
+    });
+
+    testWidgets('that breaks off is painted over before it goes', (
+      WidgetTester tester,
+    ) async {
+      final Completer<void> black = Completer<void>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(Films.channelOf(0), (
+            MethodCall call,
+          ) async {
+            frames.add(call.method);
+            if (call.method == 'show') {
+              return 70;
+            }
+            await black.future;
+            return null;
+          });
+      final _Core core = await opened(tester, MediaKind.video);
+      await _emit(tester, core, _shown(1));
+      await _emit(tester, core, const FilmOver(1, PlayTrouble.unreadable));
+      expect(frames, <String>['show', 'blacken']);
+      // Доки runner не намалював чорного, `Texture` мусить лишатись у дереві.
+      expect(find.byType(Texture), findsOneWidget);
+      black.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(Texture), findsNothing);
     });
   });
 }

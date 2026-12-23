@@ -95,19 +95,24 @@ fn find<'a>(boxes: &'a [([u8; 4], Range<usize>)], kind: &[u8; 4]) -> Option<&'a 
         .map(|(_, range)| range)
 }
 
-/// Доріжки індексу; `None` — він зіпсований.
-pub(crate) fn tables(bytes: &[u8]) -> Option<Vec<Tables>> {
+/// Доріжки індексу й місця, де написано вид решти: їх декодеру не показуємо. `None` — індекс
+/// зіпсований.
+pub(crate) fn tables(bytes: &[u8]) -> Option<(Vec<Tables>, Vec<usize>)> {
     let all = one(bytes, &(0..bytes.len())).filter(|(kind, _)| kind == b"moov")?;
-    let mut tracks = Vec::new();
+    let (mut tracks, mut others) = (Vec::new(), Vec::new());
+    let mut begin = all.1.start;
     for (kind, range) in inside(bytes, all.1) {
-        if kind == *b"trak"
-            && tracks.len() < TRACKS
-            && let Some(track) = track(bytes, range)?
-        {
-            tracks.push(track);
+        let place = begin.checked_add(4)?;
+        begin = range.end;
+        if kind != *b"trak" {
+            continue;
+        }
+        match track(bytes, range)?.filter(|_| tracks.len() < TRACKS) {
+            Some(track) => tracks.push(track),
+            None => others.push(place),
         }
     }
-    Some(tracks)
+    Some((tracks, others))
 }
 
 /// `Some(None)` — доріжка, якої не граємо.

@@ -235,6 +235,7 @@ fn tell_play(told: &mut UnixStream, news: PlayNews, frames: Option<OwnedFd>) -> 
             height,
             length,
             loud,
+            again: _,
         } => {
             let frames = frames.ok_or(io::ErrorKind::InvalidData)?;
             writeln!(told, "film {take} {width}x{height} {length} {loud}")?;

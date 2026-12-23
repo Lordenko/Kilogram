@@ -72,6 +72,7 @@ mod linux {
             height: 36,
             rate: 30,
             again,
+            alone: again.is_some(),
         }
     }
 

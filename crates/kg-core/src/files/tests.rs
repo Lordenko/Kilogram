@@ -525,6 +525,7 @@ fn a_one_time_film_stays_in_memory() {
         assert_eq!(bench.run(), ["film 5 Round memory"]);
     }
     let tape = bench.prints.pop().unwrap().tape;
+    bench.prints.clear();
     bench.files.read(1, tape, PART as u64, 10);
     assert_eq!(bench.run(), [format!("part 1 {PART}")]);
     assert_eq!(bench.parts.pop().unwrap().unwrap().len(), 10);
@@ -534,6 +535,19 @@ fn a_one_time_film_stays_in_memory() {
     bench.files.film(CHAT, 5);
     assert_eq!(bench.run(), ["not filmed 5 Gone"]);
     assert!(bench.media.is_empty() && bench.drafts.is_empty());
+
+    // Попросили й закрили за один раз: до програвача воно вже не дійде.
+    bench.ask(open);
+    assert_eq!(bench.files.once(), Some((CHAT, 5)));
+    bench.files.film(CHAT, 5);
+    bench.files.ask(FileAsk::CloseOnce);
+    assert_eq!(bench.files.once(), None);
+    assert!(bench.run().is_empty() && bench.prints.is_empty());
+    bench.kinds.insert(1, MediaKind::Voice);
+    bench.ask(open);
+    bench.files.play(CHAT, 5);
+    bench.files.ask(FileAsk::CloseOnce);
+    assert!(bench.run().is_empty() && bench.reels.is_empty());
 
     // Те, чого показати не вміємо, відкритим не вважається: людина ще побачить його в телефоні.
     bench.kinds.insert(1, MediaKind::File);

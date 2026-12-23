@@ -3,21 +3,26 @@ use std::fmt;
 use crate::sys::{lock_pages, unlock_pages};
 use crate::wipe::wipe_raw;
 
-/// Вміст, який довго лежить у пам'яті, але не ключ: одноразове фото (інваріант 15).
+/// По стільки блокуємо: ліміту, якого не вистачить на все, вистачить на частину.
+const STEP: usize = 64 * 1024;
+
+/// Вміст, який довго лежить у пам'яті, але не ключ: одноразове фото, відео й голосове (інваріант 15).
 ///
-/// Для арени він завеликий, тож сторінки блокуються на місці, і лише як вийде: бюджет
-/// `RLIMIT_MEMLOCK` — кілька МіБ. Не вийшло — вміст однаково тут, а [`Held::is_locked`] про це
+/// Для арени він завеликий, тож сторінки блокуються на місці, від початку й скільки вийде: бюджет
+/// `RLIMIT_MEMLOCK` — кілька МіБ. Вийшло не все — вміст однаково тут, а [`Held::is_locked`] про це
 /// каже. Ключам такого запасного шляху немає — їм місце в [`crate::Arena`].
 pub struct Held {
     bytes: Vec<u8>,
-    locked: bool,
+    /// Скільки байтів від початку заблоковано.
+    locked: usize,
 }
 
 impl Held {
     /// Забирає буфер і блокує його сторінки. Попередні копії вмісту — справа того, хто дає.
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Self {
-        let locked = !bytes.is_empty() && lock_pages(&bytes);
+        let parts = bytes.chunks(STEP).take_while(|part| lock_pages(part));
+        let locked = parts.map(<[u8]>::len).sum();
         Self { bytes, locked }
     }
 
@@ -27,10 +32,10 @@ impl Held {
         &self.bytes
     }
 
-    /// Чи не піде цей буфер у swap.
+    /// Чи не піде цей буфер у swap: увесь, а не частина.
     #[must_use]
     pub const fn is_locked(&self) -> bool {
-        self.locked
+        self.locked == self.bytes.len()
     }
 }
 
@@ -41,8 +46,8 @@ impl Drop for Held {
         unsafe { wipe_raw(self.bytes.as_mut_ptr(), len) };
         // Після стирання: доти сторінка могла б піти в swap. Крайні сторінки можуть бути спільні
         // з сусідом у купі — тоді він теж розблокується.
-        if self.locked {
-            unlock_pages(&self.bytes);
+        if let Some(locked) = self.bytes.get(..self.locked).filter(|all| !all.is_empty()) {
+            unlock_pages(locked);
         }
     }
 }
@@ -76,7 +81,7 @@ mod tests {
         match child_mode().as_deref() {
             None => {
                 assert!(run_child(NAME, "fits", Some(1024 * 1024)).success());
-                assert!(run_child(NAME, "tight", Some(64 * 1024)).success());
+                assert!(run_child(NAME, "tight", Some(160 * 1024)).success());
             }
             Some("fits") => {
                 let held = Held::new(vec![7; LEN]);
@@ -87,9 +92,13 @@ mod tests {
                 assert_eq!(locked_kib(), 0);
             }
             Some(_) => {
+                // Усе не влізло, але частина — так.
                 let held = Held::new(vec![7; LEN]);
                 assert!(!held.is_locked());
-                assert_eq!((held.bytes().len(), locked_kib()), (LEN, 0));
+                assert_eq!(held.bytes().len(), LEN);
+                assert!((64..=160).contains(&locked_kib()), "{}", locked_kib());
+                drop(held);
+                assert_eq!(locked_kib(), 0);
             }
         }
     }

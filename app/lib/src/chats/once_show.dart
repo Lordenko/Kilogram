@@ -46,6 +46,9 @@ class OnceShow extends ChangeNotifier {
   /// Те, що грає: `null` — фото чи ще не прийшло.
   OnceOpened? _playing;
 
+  /// Його відео. Тримаємо саме його, а не шукаємо: воно зникає й само, а кадр ще треба замалювати.
+  Film? _film;
+
   /// Runner просили показувати, а відповіді ще немає.
   bool _showing = false;
   int? _leaving;
@@ -66,11 +69,6 @@ class OnceShow extends ChangeNotifier {
         ),
         null => null,
       };
-
-  Film? get _film => switch (_playing) {
-    final OnceOpened now when now.kind.isFilm => _films.of(now.chat, now.id),
-    _ => null,
-  };
 
   /// Скільки показуватиметься від миті, коли відкрилось.
   Duration? get left => _frame?.left ?? _playing?.left;
@@ -132,6 +130,7 @@ class OnceShow extends ChangeNotifier {
         _tell(event.chat, FileTrouble.other);
         return;
       }
+      _film = film;
     } else {
       _voices.play(event.chat, event.id);
     }
@@ -151,7 +150,7 @@ class OnceShow extends ChangeNotifier {
       }
       switch (_film) {
         // Не вийшло: чому, уже сказано.
-        case null:
+        case null || Film(isGone: true):
           close();
         // Поки є час, його можна додивитись ще раз.
         case Film(state: FilmState.over) && final Film film:
@@ -213,6 +212,7 @@ class OnceShow extends ChangeNotifier {
     _place = null;
     _frame = null;
     _playing = null;
+    _film = null;
     _showing = false;
     if (played != null && !played.kind.isFilm) {
       _voices.gone(played.chat, <int>[played.id]);

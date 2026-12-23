@@ -26,6 +26,8 @@ const STICKER_SIDE: u32 = 512;
 const VOICE_MAX: u64 = 32 * 1024 * 1024;
 /// Анімація, більша за стільки, — уже відео: сама вона не грає.
 const GIF_MAX: u64 = PICTURE_MAX;
+/// Те саме про кадр: більшого декодер не візьме (`PIXELS_ALONE` у `kg-platform-linux`).
+const GIF_AREA: u64 = 2048 * 2048;
 /// Сторона відео: більшого декодеру не дамо (8K).
 const FILM_SIDE: u32 = 8192;
 /// Обкладинка відео в Telegram — до 320 пікселів; запас — на чужі застосунки.
@@ -226,7 +228,7 @@ impl Remote {
                 MediaKind::Picture
             }
             "video/mp4" | "video/quicktime" => match film {
-                Some(_) if animated && size <= GIF_MAX => MediaKind::Gif,
+                Some(_) if animated && size <= GIF_MAX && area <= GIF_AREA => MediaKind::Gif,
                 Some(film) => film,
                 None => MediaKind::File,
             },

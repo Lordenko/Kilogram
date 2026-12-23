@@ -367,6 +367,7 @@ class OpenChat extends ChangeNotifier {
       _moving.remove(message.was);
     } else if (old != null && !_samePicture(old.file, message.file)) {
       pictures.forget(message.id);
+      films.gone(chat, <int>[message.id]);
     }
     if (message.id < 0 && message.delivery != Delivery.pending) {
       _moving.remove(message.id);
@@ -461,7 +462,13 @@ class OpenChat extends ChangeNotifier {
   void openPhoto(Message message) {
     viewed = message;
     if (message.file?.kind.isFilm ?? false) {
-      films.play(chat, message.id, FilmUse.viewer, side: _filmSide);
+      films.play(
+        chat,
+        message.id,
+        FilmUse.viewer,
+        side: _filmSide,
+        loops: message.file?.kind == MediaKind.gif,
+      );
     } else {
       pictures.open(message.id);
     }

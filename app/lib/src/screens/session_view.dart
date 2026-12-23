@@ -93,6 +93,7 @@ class _SessionViewState extends State<SessionView> {
   void initState() {
     super.initState();
     _activity = UserActivity(widget.onActive);
+    widget.calls.addListener(_onCall);
     // Кадр, лише зібраний, ще не видно: процес міг би впасти в драйвері, нічого не показавши.
     // Тому чекаємо звіту про кадр, а він приходить уже після малювання (AUDIT.md S49).
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -120,9 +121,20 @@ class _SessionViewState extends State<SessionView> {
     }
   }
 
+  /// Дзвінок ліг поверх усього: відео під ним звучало б далі, а спинити його не було б чим.
+  void _onCall() {
+    if (widget.calls.isExpanded) {
+      widget.chats?.films.hush();
+    }
+  }
+
   @override
   void didUpdateWidget(SessionView old) {
     super.didUpdateWidget(old);
+    if (old.calls != widget.calls) {
+      old.calls.removeListener(_onCall);
+      widget.calls.addListener(_onCall);
+    }
     if (widget.chats == null && _page != securityPage) {
       // Після виходу й нового входу головний — знову список чатів.
       _page = null;
@@ -132,6 +144,7 @@ class _SessionViewState extends State<SessionView> {
   @override
   void dispose() {
     _stopWaiting();
+    widget.calls.removeListener(_onCall);
     _activity.dispose();
     super.dispose();
   }

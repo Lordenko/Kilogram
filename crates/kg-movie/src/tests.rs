@@ -26,6 +26,8 @@ fn table(kind: &[u8; 4], count: u32, rows: &[u32]) -> Vec<u8> {
 impl Reel {
     fn track(&self, video: bool, data: u64) -> Vec<u8> {
         let count = self.chunks * 5;
+        // Звук завжди трохи довший: AAC доповнює останній семпл.
+        let long = if video { 100 } else { 101 };
         let first = if video { 0 } else { CHUNK as u64 };
         let offsets: Vec<u64> = (0..u64::from(self.chunks))
             .map(|number| data + first + number * 2 * CHUNK as u64)
@@ -41,7 +43,7 @@ impl Reel {
             table(b"stco", self.chunks, &rows)
         };
         let mut samples = vec![
-            table(b"stts", 1, &[count, 100]),
+            table(b"stts", 1, &[count, long]),
             table(b"stsc", 1, &[1, 5, 1]),
             offsets,
         ];
@@ -142,7 +144,8 @@ fn every_place_plays_from_its_own_key_frame() {
         let file = reel.file();
         let movie = find(&file).unwrap();
         assert!(movie.has_video() && movie.has_sound());
-        assert_eq!(movie.length(), 3_000_000);
+        assert_eq!(movie.length(), 3_030_000);
+        assert_eq!(movie.picture_length(), 3_000_000);
 
         let whole = movie.from(0).unwrap();
         assert_eq!(whole.ranges.len(), 1);
@@ -183,6 +186,32 @@ fn a_short_one_goes_whole() {
     let feed = find(&file).unwrap().from(9000).unwrap();
     assert_eq!(feed.ranges.len(), 1);
     assert_eq!(mark(&fed(&file, &feed), true, 18).unwrap(), "v0018");
+}
+
+/// Доріжка, якої не граємо, лишилась би зі старими зміщеннями й повела б декодер туди, куди в каналі
+/// не повернутись.
+#[test]
+fn other_tracks_are_hidden() {
+    let reel = Reel {
+        chunks: 20,
+        late: true,
+        wide: false,
+    };
+    let mut file = reel.file();
+    let sound = file.windows(4).position(|word| word == b"soun").unwrap();
+    file[sound..sound + 4].copy_from_slice(b"meta");
+    let feed = find(&file).unwrap().from(0).unwrap();
+    let fed = fed(&file, &feed);
+    let index = one_index(&fed);
+    let count = |word: &[u8]| index.windows(4).filter(|four| *four == word).count();
+    assert_eq!((count(b"trak"), count(b"free")), (1, 1));
+    // Довжина та сама, і відео — на місці.
+    assert_eq!(mark(&fed, true, 7).as_deref(), Some("v0007"));
+    assert!(
+        !Movie::read(index.to_vec(), fed.len() as u64)
+            .unwrap()
+            .has_sound()
+    );
 }
 
 #[test]

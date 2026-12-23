@@ -11,7 +11,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kg_ipc::{FILM_RATE, FILM_SIDE_MAX, FileTrouble, MediaKind, PlayNews, PlayTrouble};
 use kg_movie::{Feed, Finder, Movie, Next};
@@ -31,6 +31,11 @@ const AHEAD: usize = 2;
 const LOOP: Duration = Duration::from_secs(10);
 /// Її кадр: далі в бульбашці різниці не видно, а в пам'яті їх сотні.
 const LOOP_SIDE: u32 = 640;
+/// Найбільший індекс анімації: грає вона сама, а на сотні кадрів вистачає кілобайтів.
+const LOOP_INDEX: usize = 1 << 20;
+/// Довга анімація, що скінчилась раніше, бреше про свою тривалість: інакше декодер запускався б без
+/// упину, доки відкрито чат.
+const LAP_MIN: Duration = Duration::from_secs(1);
 
 const FAILED: PlayTrouble = PlayTrouble::File(FileTrouble::Failed);
 const UNREADABLE: PlayTrouble = PlayTrouble::File(FileTrouble::Unreadable);
@@ -211,12 +216,16 @@ enum Hearing {
 /// Декодери запущено.
 struct Show {
     length: u32,
+    /// Кадри йдуть по колу.
+    again: bool,
     sides: (u16, u16),
     decoder: Child,
     pipe: Pipe,
     /// Кадри, доки їх не віддано UI, і чи є вже перший.
     frames: Option<OwnedFd>,
     ready: bool,
+    /// Коли віддано.
+    since: Option<Instant>,
     /// Чим скінчив декодер кадрів.
     ended: Option<bool>,
     sound: Option<Sound>,
@@ -343,7 +352,11 @@ impl Film {
                 // Із сервера кожен шматок іде частку секунди: починати варто з тим, що прошено
                 // наперед, інакше відео спинилось би, щойно пішло.
                 let ahead = !matches!(reel.print.tape, Tape::Net(_)) || reel.parts.asked.is_empty();
-                show.turn(&self.asked, kind, free && ahead, todo)
+                let lap = kind == MediaKind::Gif && self.asked.from == 0;
+                match show.turn(&self.asked, kind, free && ahead, todo) {
+                    Ok(Turn::Over) if lap && show.is_hasty() => Err(UNREADABLE),
+                    turn => turn,
+                }
             }
             Stage::Over => Ok(Turn::Over),
         };
@@ -399,7 +412,14 @@ impl Reel {
             }
             match finder.take(std::mem::take(got)) {
                 Ok(Next::Read(next)) => *need = next,
-                Ok(Next::Found(index)) => return Ok(Some(index)),
+                Ok(Next::Found(index)) => {
+                    let long = self.print.kind == MediaKind::Gif && index.len() > LOOP_INDEX;
+                    return if long {
+                        Err(UNREADABLE)
+                    } else {
+                        Ok(Some(index))
+                    };
+                }
                 Err(_) => return Err(UNREADABLE),
             }
         }
@@ -410,19 +430,26 @@ impl Reel {
         if !movie.has_video() {
             return Err(UNREADABLE);
         }
-        let whole = movie.length();
+        let alone = self.print.kind == MediaKind::Gif;
+        let whole = if alone {
+            movie.picture_length()
+        } else {
+            movie.length()
+        };
         if asked.from > 0 && asked.from >= whole {
             self.stage = Stage::Over;
             return Ok(());
         }
         let from = Duration::from_millis(asked.from.into());
         let length = Duration::from_millis(whole.into());
-        let repeats = self.print.kind == MediaKind::Gif && asked.from == 0 && length <= LOOP;
+        let repeats = alone && asked.from == 0 && length <= LOOP;
         let side = u32::from(asked.side);
         let side = if repeats { side.min(LOOP_SIDE) } else { side };
         let sides = fit(self.print.sides, side);
-        let feed = || movie.from(asked.from).map_err(|_| UNREADABLE);
-        let (pipe, input) = Pipe::new(feed()?)?;
+        // Складати його — пройти весь індекс, тож один на обидва декодери.
+        let feed = movie.from(asked.from).map_err(|_| UNREADABLE)?;
+        let other = (asked.loud && movie.has_sound()).then(|| feed.clone());
+        let (pipe, input) = Pipe::new(feed)?;
         let (frames, to) = channel().map_err(|_| FAILED)?;
         let frames_max = LOOP.as_secs().saturating_mul(FILM_RATE.into());
         let what = Decode::Film {
@@ -432,19 +459,21 @@ impl Reel {
             height: sides.1,
             rate: FILM_RATE,
             again: repeats.then(|| u32::try_from(frames_max).unwrap_or(FILM_RATE)),
+            alone,
         };
         let decoder = decode(what, input, to).map_err(no_decoder)?;
         // Звук не пішов — відео йде без нього: далі помилкою виходити не можна, бо декодер кадрів
         // уже живий.
-        let sound = (asked.loud && movie.has_sound())
-            .then(|| Sound::start(feed()?, Decode::Track { from, length }));
+        let sound = other.map(|feed| Sound::start(feed, Decode::Track { from, length }));
         self.stage = Stage::Showing(Box::new(Show {
             length: whole,
+            again: repeats,
             sides,
             decoder,
             pipe,
             frames: Some(frames),
             ready: false,
+            since: None,
             ended: None,
             sound: sound.and_then(Result::ok),
         }));
@@ -555,6 +584,7 @@ impl Show {
         let Some(frames) = self.frames.take() else {
             return Ok(Turn::Goes);
         };
+        self.since = Some(Instant::now());
         let mut mute = false;
         self.sound = match self.sound.take() {
             Some(Sound {
@@ -587,6 +617,7 @@ impl Show {
             height,
             length: self.length,
             loud: self.sound.is_some(),
+            again: self.again,
         };
         todo.push_back(Act::Show(news, frames));
         if mute {
@@ -596,6 +627,11 @@ impl Show {
             todo.push_back(Act::Heard { chat, id });
         }
         Ok(Turn::Goes)
+    }
+
+    /// Скінчилось підозріло швидко.
+    fn is_hasty(&self) -> bool {
+        self.since.is_none_or(|since| since.elapsed() < LAP_MIN)
     }
 
     fn silence(&mut self, todo: &mut VecDeque<Act>) {

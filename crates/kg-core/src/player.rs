@@ -247,7 +247,12 @@ impl Player {
         }
         self.drop_recording();
         (self.ready, self.posting) = (None, false);
-        self.todo.clear();
+        // `Drop` для процесу чекав би на його смерть.
+        for act in std::mem::take(&mut self.todo) {
+            if let Act::Bury(child) = act {
+                self.kill(child);
+            }
+        }
     }
 
     pub(crate) fn take_killed(&mut self) -> Vec<Child> {
@@ -407,12 +412,16 @@ impl Player {
         self.film_over(take, trouble);
     }
 
-    /// Одноразове закрито.
-    pub(crate) fn close_once(&mut self) {
-        if self.voice.as_ref().is_some_and(|voice| voice.once) {
+    /// Одноразове `once` закрито: те, що грає, і те, що лише чекало на файл.
+    pub(crate) fn close_once(&mut self, once: Option<(i64, i64)>) {
+        let waited = |wish: &Wish| Some((wish.chat, wish.id)) == once;
+        let plays = self.voice.as_ref().is_some_and(|voice| voice.once);
+        if plays || self.wish.as_ref().is_some_and(waited) {
             self.stop();
         }
-        self.stop_films(Film::is_once);
+        self.stop_films(|film| {
+            film.is_once() || film.is_waiting() && Some((film.asked.chat, film.asked.id)) == once
+        });
     }
 
     /// Відео є звідки читати. Його можуть показувати й двічі: у чаті й на все вікно.

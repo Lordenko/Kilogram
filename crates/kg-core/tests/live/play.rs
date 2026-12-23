@@ -230,6 +230,20 @@ fn over(session: &mut Stub, take: u32) -> String {
     trouble.expect(&line).to_owned()
 }
 
+/// Показ почався: такого розміру, з такою тривалістю й зі звуком чи без. Звукова доріжка завжди трохи
+/// довша за самі кадри.
+fn begins(session: &mut Stub, take: u32, sides: &str, seconds: u32, loud: bool) {
+    let over = format!("film-over {take} ");
+    let line = session.wait_for(&[&format!("film {take} "), &over], LIMIT);
+    let words: Vec<_> = line.split(' ').collect();
+    let length: u32 = words
+        .get(3)
+        .and_then(|word| word.parse().ok())
+        .expect(&line);
+    let right = words[2] == sides && words[4] == loud.to_string();
+    assert!(right && length.abs_diff(seconds * 1000) < 60, "{line}");
+}
+
 /// Відео дограло саме: скільки кадрів прийшло. Кінець каналу й слово ядра йдуть різними дорогами.
 fn played(session: &mut Stub, take: u32) -> u32 {
     let (mut over, mut frames) = (false, None);
@@ -267,20 +281,21 @@ fn films(world: &mut World, core: &Core, session: &mut Stub) {
     assert_eq!(gave(world), 0);
     for round in 0..2 {
         session.say(&format!("film {PERSON} {id} 0 1 0 64"));
-        session.wait_for(&["film 1 64x36 2000 false"], LIMIT);
+        begins(session, 1, "64x36", 2, false);
         assert_eq!(played(session, 1), 60);
         // Удруге — вже зі сховища.
         assert_eq!(gave(world) > 0, round == 0);
     }
     session.say(&format!("film {PERSON} {id} 1500 2 0 1280"));
-    session.wait_for(&["film 2 128x72 2000 false"], LIMIT);
+    begins(session, 2, "128x72", 2, false);
     assert_eq!(played(session, 2), 15);
     session.say(&format!("film {PERSON} {id} 5000 3 0 640"));
     assert_eq!(over(session, 3), "None");
 
     // Індекс у кінці, а перед ним — 30 МіБ, які не потрібні: їх сервер і не віддає.
     let big = world.base.join("big.mp4");
-    let late = std::fs::read(world.film("late.mp4", 2, "")).unwrap();
+    // А в ньому ще й доріжка часу, як у відео з камер.
+    let late = std::fs::read(world.film("late.mp4", 2, "-timecode 01:00:00:00")).unwrap();
     let index = late.windows(4).rposition(|word| word == b"moov").unwrap() - 4;
     let hole = 30_u32 << 20;
     let mut bytes = late[..index].to_vec();
@@ -294,7 +309,7 @@ fn films(world: &mut World, core: &Core, session: &mut Stub) {
     world.server.said();
     let begin = Instant::now();
     session.say(&format!("film {PERSON} {big} 0 4 0 640"));
-    session.wait_for(&["film 4 128x72 2000 false"], LIMIT);
+    begins(session, 4, "128x72", 2, false);
     println!(
         "    play: a film from the server began in {} ms",
         begin.elapsed().as_millis()
@@ -348,7 +363,7 @@ fn once(world: &mut World, core: &Core, session: &mut Stub) {
     session.wait_for(&[&format!("once {PERSON} {id} 30 Round 2")], LIMIT);
     for take in [21, 22] {
         session.say(&format!("film {PERSON} {id} 0 {take} 0 640"));
-        session.wait_for(&[&format!("film {take} 128x128 2000 false")], LIMIT);
+        begins(session, take, "128x128", 2, false);
         assert_eq!(over(session, take), "None");
     }
     session.say(&format!("film {PERSON} {id} 0 23 0 640"));
@@ -371,7 +386,7 @@ fn loud_films(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut
     assert_eq!(media, "Round 3 0 true");
     world.server.said();
     session.say(&format!("film {PERSON} {id} 0 30 1 640"));
-    session.wait_for(&["film 30 128x128 3000 true"], LIMIT);
+    begins(session, 30, "128x128", 3, true);
     let begin = Instant::now();
     within("nothing plays", || pipewire.players() == 1);
     assert_eq!(world.server.expect("heard "), format!("{PERSON} {id}"));

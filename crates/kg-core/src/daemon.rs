@@ -1168,7 +1168,7 @@ impl Daemon {
             ToCore::File(FileAsk::AskCache) => return self.cache(None, false),
             ToCore::File(ask) => {
                 if matches!(ask, FileAsk::OpenOnce { .. } | FileAsk::CloseOnce) {
-                    self.player.close_once();
+                    self.player.close_once(self.files.once());
                     self.act()?;
                 }
                 self.files.ask(ask);

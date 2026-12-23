@@ -6,7 +6,7 @@ use crate::api::{
     FilmInfo, FilmStage, FromCore, MediaKind, PlayTroubleWhy, RecordInfo, StickerInfo, VoiceInfo,
     VoicePlay, VoiceSpeed,
 };
-use crate::films;
+use crate::films::{self, Side, Word};
 use crate::moving::{News, leave};
 
 pub(crate) const fn kind(from: kg_ipc::MediaKind) -> MediaKind {
@@ -92,11 +92,16 @@ const fn film(take: u32, stage: FilmStage) -> FilmInfo {
     }
 }
 
-/// Байти не встигають: починати треба з місця `at`.
-pub(crate) const fn stalled(take: u32, at: u32, event: &mut FromCore) {
-    let mut film = film(take, FilmStage::Stalled);
-    film.at = at;
-    event.film = Some(film);
+/// Те, що каже сам показ, а не ядро.
+pub(crate) const fn said(take: u32, word: Word, event: &mut FromCore) {
+    event.film = Some(match word {
+        // Починати треба з цього місця.
+        Word::Stalled(at) => FilmInfo {
+            at,
+            ..film(take, FilmStage::Stalled)
+        },
+        Word::Over => film(take, FilmStage::Over),
+    });
 }
 
 pub(crate) fn show(news: PlayNews, event: &mut FromCore) {
@@ -107,6 +112,7 @@ pub(crate) fn show(news: PlayNews, event: &mut FromCore) {
             height,
             length,
             loud,
+            again: _,
         } => {
             event.film = Some(FilmInfo {
                 width: width.into(),
@@ -118,15 +124,24 @@ pub(crate) fn show(news: PlayNews, event: &mut FromCore) {
         }
         PlayNews::FilmMute { take } => event.film = Some(film(take, FilmStage::Muted)),
         // Спинене тут — не новина: про це вже знають.
-        PlayNews::FilmOver { take, trouble } if films::ended(take) => {
-            event.film = Some(match trouble {
-                None => film(take, FilmStage::Over),
-                Some(PlayTrouble::File(FileTrouble::Cancelled)) => film(take, FilmStage::Stopped),
-                Some(why) => FilmInfo {
-                    trouble: Some(self::trouble(why)),
+        PlayNews::FilmOver {
+            take,
+            trouble: Some(why),
+        } if films::ended(take) => {
+            event.film = Some(match why {
+                PlayTrouble::File(FileTrouble::Cancelled) => film(take, FilmStage::Stopped),
+                why => FilmInfo {
+                    trouble: Some(trouble(why)),
                     ..film(take, FilmStage::Over)
                 },
             });
+        }
+        // Дограло: на екрані ще кілька кадрів, і тоді про це скаже сам показ.
+        PlayNews::FilmOver {
+            take,
+            trouble: None,
+        } if films::finished(take, Side::Core) => {
+            event.film = Some(film(take, FilmStage::Over));
         }
         PlayNews::FilmOver { .. } => {}
         // Канал із кадрами забирає `client`.

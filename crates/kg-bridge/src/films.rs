@@ -35,6 +35,28 @@ struct Wanted {
     at: u32,
     /// Людина спинила: останній кадр лишається.
     paused: bool,
+    /// Кадри йдуть по колу такої довжини.
+    lap: Option<u32>,
+    /// Ще є що показувати.
+    shows: bool,
+    /// Ядро вже скінчило.
+    done: bool,
+}
+
+/// Що каже сам показ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Word {
+    /// Байтів забракло на цьому місці: далі — [`play`] звідти.
+    Stalled(u32),
+    /// Останній кадр уже на екрані.
+    Over,
+}
+
+/// Хто дійшов кінця: ядро чи екран.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Core,
+    Screen,
 }
 
 struct Stage {
@@ -97,6 +119,9 @@ pub(crate) fn play(asked: Asked, instead: Option<u32>) -> Option<(u32, usize)> {
         from,
         at: from,
         paused: false,
+        lap: None,
+        shows: false,
+        done: false,
     });
     // Під замком: інше прохання не вклиниться, і ядро побачить їх у тому самому порядку.
     if let Some(old) = old.filter(|old| !old.paused) {
@@ -160,7 +185,23 @@ pub(crate) fn plays(take: u32) -> bool {
     stage.wanted.iter().any(|w| w.take == take && !w.paused)
 }
 
-/// Ядро скінчило показ: кадр лишається, а спиняти вже нема чого. `false` — як у [`plays`].
+/// Дограло саме: `true` — і в ядрі, і тут. Декодер скінчує раніше, ніж на екрані з'явиться останній
+/// кадр: кілька ще чекають свого часу.
+pub(crate) fn finished(take: u32, side: Side) -> bool {
+    let mut stage = stage();
+    let wanted = stage.wanted.iter_mut();
+    let Some(wanted) = wanted.into_iter().find(|w| w.take == take && !w.paused) else {
+        return false;
+    };
+    match side {
+        Side::Core => wanted.done = true,
+        Side::Screen => wanted.shows = false,
+    }
+    wanted.paused = wanted.done && !wanted.shows;
+    wanted.paused
+}
+
+/// Ядро обірвало показ: кадр лишається, а спиняти вже нема чого. `false` — як у [`plays`].
 pub(crate) fn ended(take: u32) -> bool {
     let mut stage = stage();
     let wanted = stage.wanted.iter_mut().find(|w| w.take == take);
@@ -175,6 +216,8 @@ fn put(take: u32, number: u32, size: (u32, u32), frame: Vec<u8>) -> bool {
         return false;
     };
     let passed = u32::try_from(time_of(number).as_millis()).unwrap_or(u32::MAX);
+    let lap = wanted.lap.and_then(|lap| passed.checked_rem(lap));
+    let passed = lap.unwrap_or(passed);
     wanted.at = wanted.from.saturating_add(passed);
     if let Some(screen) = screen(wanted.place) {
         screen.put(size, frame);
@@ -188,14 +231,18 @@ fn time_of(number: u32) -> Duration {
     Duration::from_micros(micros.div_euclid(FILM_RATE.into()))
 }
 
-/// Кадри пішли. `stalled` скаже, на якому місці байтів забракло: далі — [`play`] звідти.
+/// Кадри пішли; `lap` — якої довжини коло, якщо вони йдуть по колу. Що далі, каже `say`.
 pub(crate) fn start(
     take: u32,
     (width, height): (u16, u16),
     loud: bool,
+    lap: Option<u32>,
     frames: OwnedFd,
-    stalled: impl Fn(u32) + Send + 'static,
+    say: impl Fn(Word) + Send + 'static,
 ) {
+    if let Some(wanted) = stage().wanted.iter_mut().find(|w| w.take == take) {
+        (wanted.lap, wanted.shows) = (lap, true);
+    }
     let (give, take_frame) = sync_channel(AHEAD);
     let size = usize::from(width)
         .saturating_mul(height.into())
@@ -203,13 +250,16 @@ pub(crate) fn start(
     let thread = |name: &str| std::thread::Builder::new().name(name.into());
     // Не запустився потік — канал закриється, і декодер скінчить сам.
     let read = thread("kg-frames").spawn(move || read(File::from(frames), size, &give));
-    if read.is_ok() {
+    let show = read.and_then(|_| {
         let size = (width.into(), height.into());
-        let _ = thread("kg-film").spawn(move || {
-            if let Some(at) = show(take, size, loud, &take_frame) {
-                stalled(at);
-            }
-        });
+        thread("kg-film").spawn(move || match show(take, size, loud, &take_frame) {
+            Some(at) => say(Word::Stalled(at)),
+            None if finished(take, Side::Screen) => say(Word::Over),
+            None => {}
+        })
+    });
+    if show.is_err() {
+        finished(take, Side::Screen);
     }
 }
 
@@ -326,8 +376,8 @@ mod tests {
         let _alone = alone();
         let (take, place) = play(FILM, None).unwrap();
         let (from, to) = channel().unwrap();
-        start(take, (2, 1), false, from, |_| {
-            panic!("a silent film cannot stall")
+        start(take, (2, 1), false, None, from, |word| {
+            panic!("a silent film cannot stall: {word:?}")
         });
         let mut to = File::from(to);
         let begin = Instant::now();
@@ -361,17 +411,64 @@ mod tests {
         let (take, _) = play(FILM, None).unwrap();
         let (from, to) = channel().unwrap();
         let (say, heard) = std::sync::mpsc::channel();
-        start(take, (1, 1), true, from, move |at| say.send(at).unwrap());
+        start(take, (1, 1), true, None, from, move |word| {
+            say.send(word).unwrap();
+        });
         File::from(to.try_clone().unwrap())
             .write_all(&[9; 8])
             .unwrap();
-        assert_eq!(heard.recv_timeout(Duration::from_secs(5)), Ok(1033));
+        let word = heard.recv_timeout(Duration::from_secs(5));
+        assert_eq!(word, Ok(Word::Stalled(1033)));
         // Канал закрили — це кінець, а не затримка.
         let (take, _) = play(FILM, Some(take)).unwrap();
         let (from, to) = channel().unwrap();
         let (say, heard) = std::sync::mpsc::channel();
-        start(take, (1, 1), true, from, move |at| say.send(at).unwrap());
+        start(take, (1, 1), true, None, from, move |word| {
+            say.send(word).unwrap();
+        });
         File::from(to).write_all(&[9; 8]).unwrap();
         assert!(heard.recv_timeout(Duration::from_secs(5)).is_err());
+    }
+
+    /// Декодер скінчив раніше, ніж показано останній кадр: решту однаково видно, а «дограло» — після
+    /// неї.
+    #[test]
+    fn the_last_frames_are_not_lost() {
+        let _alone = alone();
+        let (take, place) = play(FILM, None).unwrap();
+        let (from, to) = channel().unwrap();
+        let (say, heard) = std::sync::mpsc::channel();
+        start(take, (1, 1), false, None, from, move |word| {
+            say.send(word).unwrap();
+        });
+        let mut to = File::from(to);
+        for shade in 1..=5_u8 {
+            to.write_all(&[shade; 4]).unwrap();
+        }
+        drop(to);
+        within("nothing is shown", || shade(place).is_some());
+        assert!(!finished(take, Side::Core));
+        let word = heard.recv_timeout(Duration::from_secs(5));
+        assert_eq!((word, shade(place)), (Ok(Word::Over), Some(5)));
+        assert!(!plays(take) && !finished(take, Side::Core));
+
+        // А де показувати вже нема чого, слова ядра досить.
+        let (take, _) = play(FILM, Some(take)).unwrap();
+        assert!(finished(take, Side::Core));
+    }
+
+    /// Анімацію повторює декодер, а місце — завжди в межах кола.
+    #[test]
+    fn a_lap_starts_the_time_again() {
+        let _alone = alone();
+        let (take, place) = play(Asked { from: 0, ..FILM }, None).unwrap();
+        let (from, to) = channel().unwrap();
+        start(take, (1, 1), false, Some(100), from, |_| {});
+        let mut to = File::from(to);
+        for shade in 1..=5_u8 {
+            to.write_all(&[shade; 4]).unwrap();
+        }
+        within("nothing is shown", || shade(place) == Some(5));
+        assert_eq!(at(take), Some(33));
     }
 }

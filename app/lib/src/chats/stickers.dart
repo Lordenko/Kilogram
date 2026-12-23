@@ -36,14 +36,9 @@ class Stickers extends ChangeNotifier {
   final int _chat;
   final Map<int, _Moving> _moving = <int, _Moving>{};
 
-  /// Не пішли. Назавжди — лише те, чого повтор не змінить ([_forGood]); решту просимо знову, коли
-  /// стікер повернеться на екран: мережа чи черга могли підвести на мить.
+  /// Не пішли. Назавжди — лише те, чого повтор не змінить ([PlayTrouble.isFinal]); решту просимо
+  /// знову, коли стікер повернеться на екран.
   final Map<int, PlayTrouble> _troubles = <int, PlayTrouble>{};
-  static const Set<PlayTrouble> _forGood = <PlayTrouble>{
-    PlayTrouble.noDecoder,
-    PlayTrouble.gone,
-    PlayTrouble.unreadable,
-  };
   bool _disposed = false;
 
   /// `null` — не рухається чи ще не пішов.
@@ -68,8 +63,7 @@ class Stickers extends ChangeNotifier {
             message.id: media.kind == MediaKind.clip,
     };
     _troubles.removeWhere(
-      (int id, PlayTrouble why) =>
-          !wanted.containsKey(id) && !_forGood.contains(why),
+      (int id, PlayTrouble why) => !wanted.containsKey(id) && !why.isFinal,
     );
     // Спершу звільнити місця, потім займати.
     _moving.keys

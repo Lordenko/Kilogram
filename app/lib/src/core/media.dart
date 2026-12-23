@@ -89,7 +89,10 @@ enum PlayTrouble {
   unreadable,
   noSpace,
   tooLarge,
-  other,
+  other;
+
+  /// Повтор цього не змінить. Решту — мережу чи чергу, що підвели на мить, — варто просити знову.
+  bool get isFinal => this == noDecoder || this == gone || this == unreadable;
 }
 
 /// Скільки показувати одноразове фото.

@@ -104,8 +104,9 @@ fn forward(core: UnixStream, sink: &StreamSink<FromCore>) {
                 take,
                 width,
                 height,
+                length,
                 loud,
-                ..
+                again,
             }) => {
                 let Some([frames]) = core.given() else {
                     return;
@@ -115,9 +116,10 @@ fn forward(core: UnixStream, sink: &StreamSink<FromCore>) {
                 if !films::plays(take) {
                     continue;
                 }
-                films::start(take, (*width, *height), *loud, frames, move |at| {
+                let lap = again.then_some(*length);
+                films::start(take, (*width, *height), *loud, lap, frames, move |word| {
                     let mut event = EMPTY;
-                    play::stalled(take, at, &mut event);
+                    play::said(take, word, &mut event);
                     let _ = sink.add(event);
                 });
             }

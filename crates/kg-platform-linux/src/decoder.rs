@@ -36,8 +36,13 @@ const PLAYER: &str = "/usr/bin/pw-cat";
 /// Адресного простору: 512 МіБ вистачає на VP9 512×512 (dep-auditor, 23/12/2026), запас — на нові
 /// версії бібліотек.
 const MEMORY: u64 = 1 << 30;
-/// Те саме для відео: 4K у чотири потоки тримає десятки кадрів одразу.
+/// Те саме для відео: 4K у чотири потоки тримає десятки кадрів одразу. Це адреси, а не пам'ять: на
+/// найбільшу анімацію їх іде 1,8 ГіБ, а пам'яті — 0,4 (23/12/2026).
 const MEMORY_FILM: u64 = 2 << 30;
+/// Пікселів у кадрі: відео — до 8K, а те, що грає саме, — до 2048×2048.
+const PIXELS: u32 = 35_389_440;
+/// Те саме для [`alone`](Decode::Film::alone); `net/remote.rs` у ядрі більшого анімацією не вважає.
+const PIXELS_ALONE: u32 = 2048 * 2048;
 /// Часу процесора: три секунди відеостікера — частки секунди, година голосового — кілька секунд.
 const CPU: u64 = 60;
 /// Кодувальнику — більше: година запису коштує 16 с і на швидкому процесорі, а вбитий посеред неї
@@ -89,6 +94,8 @@ pub enum Decode {
         /// `Some` — анімація: стільки кадрів декодер тримає в пам'яті й повторює без кінця. Відео,
         /// довше за них, обірветься.
         again: Option<u32>,
+        /// Грає без дії людини: межі менші, бо таких відправник може надіслати скільки завгодно.
+        alone: bool,
     },
     /// Звук того самого відео → такий самий, як у [`Voice`](Self::Voice).
     Track {
@@ -102,7 +109,7 @@ pub enum Decode {
 /// Формати відео з Telegram. Кодеки — ті, якими знімають і стискають телефони: решта сотень
 /// декодерів чужим байтам недосяжна.
 const FILM: &str = "-filter_threads 1 -protocol_whitelist pipe -format_whitelist mov \
-                    -codec_whitelist h264,hevc,aac,mp3float,mp3 -max_pixels 35389440 -max_streams 8 \
+                    -codec_whitelist h264,hevc,aac,mp3float,mp3 -max_streams 8 \
                     -probesize 524288 -analyzeduration 0";
 
 impl Decode {
@@ -162,10 +169,18 @@ impl Decode {
                 height,
                 rate,
                 again,
+                alone,
                 ..
             } => {
                 all.extend(words(FILM));
-                all.extend(words("-threads 4 -f mov"));
+                let (pixels, threads) = if alone {
+                    (PIXELS_ALONE, 2)
+                } else {
+                    (PIXELS, 4)
+                };
+                all.extend(["-max_pixels".to_owned(), pixels.to_string()]);
+                all.extend(["-threads".to_owned(), threads.to_string()]);
+                all.extend(words("-f mov"));
                 all.extend(["-ss".to_owned(), seconds(from)]);
                 all.extend(words("-i pipe:0 -map 0:v:0 -an -sn -dn"));
                 let mut shape = format!("fps={rate},scale={width}:{height}");
@@ -194,14 +209,21 @@ impl Decode {
         let (memory, cpu) = match self {
             Self::Voice { .. } | Self::Clip { .. } => (MEMORY, CPU),
             Self::Record => (MEMORY, CPU_RECORD),
-            // Повторює, доки на неї дивляться.
-            Self::Film { again: Some(_), .. } => (MEMORY_FILM, CPU_RECORD),
-            Self::Film { length, .. } | Self::Track { length, .. } => {
-                let work = length.as_secs().saturating_mul(CPU_FILM);
-                (MEMORY_FILM, work.saturating_add(CPU))
-            }
+            Self::Film { .. } | Self::Track { .. } => (MEMORY_FILM, self.film_time()),
         };
         Limits { memory, cpu }
+    }
+
+    fn film_time(self) -> u64 {
+        match self {
+            // Повторює, доки на неї дивляться.
+            Self::Film { again: Some(_), .. } => CPU_RECORD,
+            Self::Film { length, .. } | Self::Track { length, .. } => {
+                let work = length.as_secs().saturating_mul(CPU_FILM);
+                work.saturating_add(CPU)
+            }
+            _ => CPU,
+        }
     }
 }
 
@@ -381,6 +403,7 @@ mod tests {
         height: 360,
         rate: 30,
         again: None,
+        alone: false,
     };
 
     #[test]
@@ -388,10 +411,11 @@ mod tests {
         assert_eq!(FILM_AT_41.limits().cpu, 60 + 8 * 600);
         assert!(FILM_AT_41.arguments().join(" ").contains(" -ss 41.050 -i "));
         let mut gif = FILM_AT_41;
-        if let Decode::Film { again, .. } = &mut gif {
-            *again = Some(90);
+        if let Decode::Film { again, alone, .. } = &mut gif {
+            (*again, *alone) = (Some(90), true);
         }
         let gif = gif.arguments().join(" ");
+        assert!(gif.contains(" -max_pixels 4194304 "));
         assert!(gif.contains("scale=640:360,format=yuv420p,loop=loop=-1:size=90,format=rgba "));
     }
 

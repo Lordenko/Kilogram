@@ -976,8 +976,26 @@ impl Files {
         }
     }
 
+    /// Одноразове, яке відкрито чи саме відкривається.
+    pub(crate) fn once(&self) -> Option<(i64, i64)> {
+        let ours = |look: &&Look| look.goal == Goal::Once;
+        let queued = self.looks.iter().chain(&self.fetches).find(ours);
+        let job = self.jobs.values().find(|job| job.goal == Goal::Once);
+        let open = self.once.as_ref().map(|once| (once.chat, once.id));
+        open.or(job.map(|job| (job.chat, job.id)))
+            .or(queued.map(|look| (look.chat, look.id)))
+    }
+
     fn close_once(&mut self) {
         self.once = None;
+        // Попросили й закрили за один раз: віддавати вже нікому.
+        self.todo.retain(|what| match what {
+            Do::Play(reel) => !reel.once,
+            Do::Film(print) => !matches!(print.tape, Tape::Memory(_)),
+            _ => true,
+        });
+        self.reads
+            .retain(|_, read| !matches!(read.tape, Tape::Memory(_)));
         self.looks.retain(|look| look.goal != Goal::Once);
         self.fetches.retain(|look| look.goal != Goal::Once);
         let once = |(_, job): &(&u32, &Job)| job.goal == Goal::Once;
@@ -1369,7 +1387,8 @@ impl Files {
         }
         if fits && job.lane == Lane::Look && matches!(source, Source::Net(_)) {
             let goal = job.goal;
-            if goal == Goal::Film && found.kind == MediaKind::Video && found.size > FILM_WHOLE {
+            let whole = found.kind == MediaKind::Gif || found.size <= FILM_WHOLE;
+            if goal == Goal::Film && !whole {
                 job.source = source;
                 return self.show_film(number);
             }

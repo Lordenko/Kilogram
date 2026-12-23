@@ -35,14 +35,23 @@ enum FilmState {
 
 /// Одне відео на екрані: від прохання до зникнення, хоч би скільки разів його спиняли й мотали.
 class Film {
-  Film._(this.chat, this._id, this.use, this._side, FilmTake take)
-    : _place = take.place,
-      _take = take.take;
+  Film._(
+    this.chat,
+    this._id,
+    this.use,
+    this._side,
+    FilmTake take, {
+    required this._loops,
+  }) : _place = take.place,
+       _take = take.take;
 
   final int chat;
   final FilmUse use;
   final int _side;
   final int _place;
+
+  /// Анімація: дограла — знову спочатку.
+  final bool _loops;
   int _id;
   int _take;
   int _at = 0;
@@ -52,7 +61,17 @@ class Film {
   Size? _size;
   bool _showing = false;
 
+  /// Куди просили перемотати, доки між проханнями минає пауза.
+  int? _goal;
+  Timer? _rest;
+
+  /// Уже прибрали: кадр зникне разом із цим.
+  Future<void>? _hidden;
+
   int get id => _id;
+
+  /// Його вже немає, з якої б причини не було.
+  bool get isGone => _hidden != null;
   FilmState get state => _state;
 
   /// `null` — жодного кадру ще не було.
@@ -78,6 +97,10 @@ class Films extends ChangeNotifier {
   /// Більшого кадру ядро не дає (`FILM_SIDE_MAX` у `kg-ipc`).
   static const int _sideMax = 1280;
 
+  /// Перемотка з клавіатури — по проханню на кожен повтор клавіші, а відео ядро починає не частіше
+  /// за п'ятнадцять разів на секунду (`FILM_STARTS`).
+  static const Duration _seekGap = Duration(milliseconds: 200);
+
   /// Як часто посувати позначку.
   static const Duration _step = Duration(milliseconds: 100);
 
@@ -92,7 +115,9 @@ class Films extends ChangeNotifier {
   final void Function(int chat, PlayTrouble trouble) _tell;
 
   final List<Film> _films = <Film>[];
-  final Set<(int, int)> _broken = <(int, int)>{};
+
+  /// Анімації, які не пішли; коли просити знову — як у `Stickers`.
+  final Map<(int, int), PlayTrouble> _troubles = <(int, int), PlayTrouble>{};
   final ChangeNotifier _clock = ChangeNotifier();
   Timer? _tick;
   double _scale = 1;
@@ -109,18 +134,33 @@ class Films extends ChangeNotifier {
   Film? get loud => _films.where((Film film) => film._loud).firstOrNull;
 
   /// Місце, мілісекунд від початку.
-  int positionOf(Film film) => film._state == FilmState.playing
-      ? _core.filmAt(film._take) ?? film._at
-      : film._at;
+  int positionOf(Film film) =>
+      film._goal ??
+      (film._state == FilmState.playing
+          ? _core.filmAt(film._take) ?? film._at
+          : film._at);
 
-  /// Показати зі звуком, у місці з довшою стороною [side]. `null` — місця не знайшлось.
-  Film? play(int chat, int id, FilmUse use, {required double side}) {
+  /// Показати зі звуком, у місці з довшою стороною [side]; [loops] — це анімація. `null` — місця не
+  /// знайшлось.
+  Film? play(
+    int chat,
+    int id,
+    FilmUse use, {
+    required double side,
+    bool loops = false,
+  }) {
     // Те саме чи інше: одне зі звуком уже було.
     _stopAll((Film film) => film._loud || film.chat == chat && film._id == id);
-    return _start(chat, id, use, side);
+    return _start(chat, id, use, side, loops: loops);
   }
 
-  Film? _start(int chat, int id, FilmUse use, double side) {
+  Film? _start(
+    int chat,
+    int id,
+    FilmUse use,
+    double side, {
+    required bool loops,
+  }) {
     final int pixels = (side * _scale).round().clamp(1, _sideMax);
     final FilmTake? take = _core.playFilm(
       chat,
@@ -132,7 +172,7 @@ class Films extends ChangeNotifier {
     if (take == null) {
       return null;
     }
-    final Film film = Film._(chat, id, use, pixels, take);
+    final Film film = Film._(chat, id, use, pixels, take, loops: loops);
     _films.add(film);
     _changed();
     return film;
@@ -140,16 +180,36 @@ class Films extends ChangeNotifier {
 
   void toggle(Film film) {
     if (film.isOn) {
-      film._at = _core.pauseFilm(film._take) ?? film._at;
-      film._state = FilmState.paused;
+      final int? at = _core.pauseFilm(film._take);
+      film
+        .._at = film._goal ?? at ?? film._at
+        .._goal = null
+        .._state = FilmState.paused;
       _changed();
     } else {
       _again(film, film._state == FilmState.over ? 0 : film._at);
     }
   }
 
-  void seek(Film film, int at) =>
-      _again(film, at.clamp(0, film._length).toInt());
+  /// Перше прохання — одразу, а з тих, що за ним, — лише останнє.
+  void seek(Film film, int at) {
+    film._goal = at.clamp(0, film._length).toInt();
+    if (film._rest == null) {
+      _jump(film);
+    } else {
+      _clock.notifyListeners();
+    }
+  }
+
+  void _jump(Film film) {
+    film._rest = null;
+    if (film._goal case final int at) {
+      film
+        .._goal = null
+        .._rest = Timer(_seekGap, () => _jump(film));
+      _again(film, at);
+    }
+  }
 
   void _again(Film film, int from) {
     final FilmTake? take = _core.playFilm(
@@ -176,16 +236,19 @@ class Films extends ChangeNotifier {
   }
 
   /// Прибрати з екрана. Одноразове: `Texture` мусить лишатись у дереві, доки це не скінчиться.
-  Future<void> stop(Film film) async {
-    if (!_films.remove(film)) {
-      return;
+  Future<void> stop(Film film) {
+    if (film._hidden case final Future<void> hidden) {
+      return hidden;
     }
+    _films.remove(film);
+    film._rest?.cancel();
     final bool shown = film._showing || film._frame != null;
     // Спершу канал: місце одразу дістанеться іншому.
     final Future<void> hidden = shown ? _hide(film) : Future<void>.value();
+    film._hidden = hidden;
     _core.stopFilm(film._take);
     _changed();
-    await hidden;
+    return hidden;
   }
 
   static Future<void> _hide(Film film) async {
@@ -214,17 +277,27 @@ class Films extends ChangeNotifier {
               when media.kind == MediaKind.gif)
             message.id: media,
     };
+    final Set<int> seen = <int>{
+      for (final Message message in messages) message.id,
+    };
     _stopAll(
-      (Film film) =>
-          film.use == FilmUse.gif &&
-          (film.chat != chat || !wanted.containsKey(film._id)),
+      (Film film) => switch (film.use) {
+        FilmUse.gif => film.chat != chat || !wanted.containsKey(film._id),
+        // Спинити його можна лише там, де він є.
+        FilmUse.round => film.chat != chat || !seen.contains(film._id),
+        FilmUse.viewer || FilmUse.once => false,
+      },
+    );
+    _troubles.removeWhere(
+      ((int, int) film, PlayTrouble why) =>
+          !why.isFinal && (film.$1 != chat || !wanted.containsKey(film.$2)),
     );
     for (final int id in wanted.keys) {
       if (_films.where((Film film) => !film._loud).length >= _gifs) {
         return;
       }
-      if (of(chat, id) == null && !_broken.contains((chat, id))) {
-        _start(chat, id, FilmUse.gif, gifSide);
+      if (of(chat, id) == null && !_troubles.containsKey((chat, id))) {
+        _start(chat, id, FilmUse.gif, gifSide, loops: true);
       }
     }
   }
@@ -252,7 +325,7 @@ class Films extends ChangeNotifier {
       if (of(chat, id) case final Film film) {
         unawaited(stop(film));
       }
-      _broken.remove((chat, id));
+      _troubles.remove((chat, id));
     }
   }
 
@@ -261,6 +334,11 @@ class Films extends ChangeNotifier {
         .where((Film film) => film._take == event.take)
         .firstOrNull;
     if (film == null) {
+      return;
+    }
+    // Людина спинила, поки звістка була в дорозі.
+    if (film._state == FilmState.paused &&
+        (event is FilmShown || event is FilmStalled)) {
       return;
     }
     switch (event) {
@@ -297,18 +375,21 @@ class Films extends ChangeNotifier {
     if (trouble != null) {
       unawaited(stop(film));
       if (film.use == FilmUse.gif) {
-        // Інакше просили б знову щоразу, як посунеться стрічка.
-        _broken.add((film.chat, film._id));
+        // Її ніхто не просив: обкладинка з «грати» каже досить, а чому — скаже шар на все вікно.
+        _troubles[(film.chat, film._id)] = trouble;
+      } else {
+        _tell(film.chat, trouble);
       }
-      _tell(film.chat, trouble);
+      return;
+    }
+    if (film._loops) {
+      _again(film, 0);
       return;
     }
     switch (film.use) {
-      case FilmUse.gif:
-        _again(film, 0);
       case FilmUse.round:
         unawaited(stop(film));
-      case FilmUse.viewer || FilmUse.once:
+      case FilmUse.gif || FilmUse.viewer || FilmUse.once:
         film
           .._at = film._length
           .._state = FilmState.over;
