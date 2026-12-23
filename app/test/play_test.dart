@@ -16,6 +16,7 @@ import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/screens/quote_bar.dart';
 import 'package:kilogram/src/screens/record_panel.dart';
 import 'package:kilogram/src/screens/storage_view.dart';
+import 'package:kilogram/src/widgets/message_field.dart';
 import 'package:kilogram/src/widgets/screen_body.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -233,6 +234,11 @@ Future<_Core> _open(
   return core;
 }
 
+final Finder _field = find.descendant(
+  of: find.byType(MessageField),
+  matching: find.byType(TextField),
+);
+
 Finder _at(int id) => find.descendant(
   of: find.byType(MessageList),
   matching: find.byKey(ValueKey<int>(id)),
@@ -377,7 +383,7 @@ void main() {
       semantics.dispose();
       // Мітка — друга у своєму повідомленні, хоч у спільному підписі вона третя.
       await tester.tapOnText(find.textRange.ofSubstring('home'));
-      expect(core.duty.asked, <String>['openLink($_chat, 3, 1)']);
+      expect(core.duty.asked, <String>['openLink($_chat, 3, 1, sure: false)']);
     });
 
     testWidgets('have one row of reactions', (WidgetTester tester) async {
@@ -697,7 +703,6 @@ void main() {
           canEdit: true,
         ),
       ]);
-      final Finder field = find.byType(EditableText);
       Future<void> enter() async {
         await tester.testTextInput.receiveAction(TextInputAction.send);
         await tester.pump(const Duration(seconds: 1));
@@ -721,13 +726,13 @@ void main() {
         tester,
         find.widgetWithText(MenuItemButton, _l10n.messageEdit),
       );
-      await tester.enterText(field, '');
+      await tester.enterText(_field, '');
       await tester.pump();
       await enter();
       expect(core.take(), isEmpty);
       await _tap(tester, find.byTooltip(_l10n.actionClose));
       // Надіслали текст, і другий Enter — теж про нього.
-      await tester.enterText(field, 'text');
+      await tester.enterText(_field, 'text');
       await tester.pump();
       await enter();
       await enter();
@@ -775,10 +780,10 @@ void main() {
           DraftChanged(Draft(chat: _chat, reply: 77, text: 'later')),
         ),
       );
-      await tester.enterText(find.byType(EditableText), '');
+      await tester.enterText(_field, '');
       await tester.pump();
       await _tap(tester, find.byTooltip(_l10n.recordStart));
-      await tester.enterText(find.byType(EditableText), 'later');
+      await tester.enterText(_field, 'later');
       await _emit(tester, core, const RecordChanged(on: true, listening: true));
       core.take();
       await _tap(tester, find.byTooltip(_l10n.recordSend));
@@ -793,7 +798,7 @@ void main() {
       WidgetTester tester,
     ) async {
       final _Core core = await _open(tester, <Message>[_voice(1)]);
-      await tester.enterText(find.byType(EditableText), 'text');
+      await tester.enterText(_field, 'text');
       await tester.pump();
       core.take();
       final Offset button = tester.getCenter(
