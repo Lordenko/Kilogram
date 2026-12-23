@@ -7,9 +7,9 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
 use kg_ipc::{FileTrouble, LEVEL_MAX, PlayTrouble, WAVE_COLUMNS, pack_wave};
-use kg_platform_linux::{Child, Decode, SpawnError, decode, microphone};
+use kg_platform_linux::{Child, Decode, channel, decode, microphone};
 
-use super::{channel, no_decoder};
+use super::no_decoder;
 use crate::files::Envelope;
 use crate::mailbox::{Inbox, Outbox, mailbox};
 
@@ -55,7 +55,15 @@ enum Word {
 }
 
 /// Чим скінчився запис.
-type End = Result<(Envelope, Recorded), PlayTrouble>;
+pub(super) enum End {
+    /// Мікрофон чи кодувальник зник сам, або минула година. Записане ще тут, і людина може його
+    /// надіслати чи забути, але мусить знати, що її вже не чути.
+    Stopped {
+        at: u32,
+    },
+    Ready(Envelope, Recorded),
+    Failed(PlayTrouble),
+}
 
 pub(super) struct Recording {
     microphone: Child,
@@ -65,26 +73,35 @@ pub(super) struct Recording {
     bytes: Option<Option<Vec<u8>>>,
     /// Куди надіслати, коли все дочитано.
     envelope: Option<Envelope>,
+    /// Про те, що запис спинився сам, уже сказано.
+    told: bool,
 }
 
 impl Recording {
-    pub(super) fn start() -> Result<Self, PlayTrouble> {
-        let failed = PlayTrouble::File(FileTrouble::Failed);
-        let pipe = || channel().map_err(|_: SpawnError| failed);
-        let ((sound, from_microphone), (raw, to_encoder), (coded, from_encoder)) =
-            (pipe()?, pipe()?, pipe()?);
-        let encoder = decode(Decode::Record, raw, from_encoder).map_err(no_decoder)?;
-        let microphone = microphone(from_microphone).map_err(|_| PlayTrouble::NoDevice)?;
-        let (out, words) = mailbox().map_err(|_| failed)?;
+    /// Не вийшло — разом із причиною віддає вже запущеного: чекати на його смерть головному потоку не
+    /// можна (правило 12).
+    pub(super) fn start() -> Result<Self, (PlayTrouble, Option<Child>)> {
+        let failed = |_: std::io::Error| (PlayTrouble::File(FileTrouble::Failed), None);
+        let (sound, from_microphone) = channel().map_err(failed)?;
+        let (raw, to_encoder) = channel().map_err(failed)?;
+        let (coded, from_encoder) = channel().map_err(failed)?;
+        let (out, words) = mailbox().map_err(failed)?;
         let theirs = out.clone();
         let thread = |name: &str| std::thread::Builder::new().name(name.into());
-        // Двома потоками: кодувальник, чий вихід ніхто не читає, перестав би читати й вхід.
+        // Двома потоками: кодувальник, чий вихід ніхто не читає, перестав би читати й вхід. Не вийде
+        // щось далі — закриються їхні канали, а з ними й потоки.
         thread("kg-recorder")
             .spawn(move || listen(File::from(sound), File::from(to_encoder), &out))
-            .map_err(|_| failed)?;
+            .map_err(failed)?;
         thread("kg-recorded")
             .spawn(move || theirs.send(Word::Bytes(collect(File::from(coded)))))
-            .map_err(|_| failed)?;
+            .map_err(failed)?;
+        let encoder = decode(Decode::Record, raw, from_encoder);
+        let encoder = encoder.map_err(|error| (no_decoder(error), None))?;
+        let microphone = match microphone(from_microphone) {
+            Ok(microphone) => microphone,
+            Err(_) => return Err((PlayTrouble::NoDevice, Some(encoder))),
+        };
         Ok(Self {
             microphone,
             encoder,
@@ -92,6 +109,7 @@ impl Recording {
             wave: None,
             bytes: None,
             envelope: None,
+            told: false,
         })
     }
 
@@ -102,10 +120,14 @@ impl Recording {
     /// Досить слухати. Файл готовий, коли кодувальник договорить.
     pub(super) fn send(&mut self, envelope: Envelope) {
         if self.envelope.is_none() {
-            // Помилка тут — лише «такого pidfd немає», а він наш.
-            let _ = self.microphone.signal_kill();
+            self.deafen();
             self.envelope = Some(envelope);
         }
+    }
+
+    fn deafen(&self) {
+        // Помилка тут — лише «такого pidfd немає», а він наш.
+        let _ = self.microphone.signal_kill();
     }
 
     pub(super) fn into_children(self) -> [Child; 2] {
@@ -127,27 +149,30 @@ impl Recording {
     }
 
     fn end(&mut self) -> Option<End> {
-        let ms = self.wave.as_ref().map(|(ms, _)| *ms);
-        // Мікрофон нічого не дав, і ніхто його не спиняв.
-        if ms == Some(0) && self.envelope.is_none() {
-            return Some(Err(PlayTrouble::NoDevice));
-        }
-        // Кодувальник зник раніше за звук.
-        if self.bytes.is_some() && ms.is_none() {
-            return Some(Err(PlayTrouble::File(FileTrouble::Failed)));
-        }
-        if self.wave.is_none() || self.bytes.is_none() || self.envelope.is_none() {
-            // Мікрофон зник посеред запису — те, що є, людина ще може надіслати.
+        if self.wave.is_none() && self.bytes.is_none() {
             return None;
         }
-        let ((ms, wave), bytes) = (self.wave.take()?, self.bytes.take()?);
-        let envelope = self.envelope.take()?;
-        let coded = bytes.filter(|bytes| !bytes.is_empty());
-        Some(match coded {
-            _ if ms < LEAST => Err(PlayTrouble::TooShort),
-            Some(bytes) => Ok((envelope, Recorded { bytes, ms, wave })),
-            None => Err(PlayTrouble::File(FileTrouble::Failed)),
-        })
+        // Скінчилось одне — не потрібне й друге: без кодувальника слухати нема куди.
+        self.deafen();
+        let ms = self.wave.as_ref().map(|(ms, _)| *ms)?;
+        // Мікрофон нічого не дав, і ніхто його не спиняв.
+        if ms == 0 && self.envelope.is_none() {
+            return Some(End::Failed(PlayTrouble::NoDevice));
+        }
+        let coded = self.bytes.as_ref()?;
+        if ms >= LEAST && coded.as_ref().is_none_or(Vec::is_empty) {
+            return Some(End::Failed(PlayTrouble::File(FileTrouble::Failed)));
+        }
+        if self.envelope.is_none() {
+            let told = std::mem::replace(&mut self.told, true);
+            return (!told).then_some(End::Stopped { at: ms });
+        }
+        if ms < LEAST {
+            return Some(End::Failed(PlayTrouble::TooShort));
+        }
+        let (envelope, (ms, wave)) = (self.envelope.take()?, self.wave.take()?);
+        let bytes = self.bytes.take()??;
+        Some(End::Ready(envelope, Recorded { bytes, ms, wave }))
     }
 }
 

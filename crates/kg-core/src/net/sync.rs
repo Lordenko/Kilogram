@@ -647,9 +647,14 @@ impl Sync {
                 let waits = queued.after.is_some() || self.is_paused(Kind::Send);
                 if let Some(Held::Parts(_)) = file
                     && !waits
-                    && let Some(body) = self.part(queued)
                 {
-                    return Some((Ask::Part(number), body));
+                    if let Some(body) = self.part(queued) {
+                        return Some((Ask::Part(number), body));
+                    }
+                    // Права писати туди ми не маємо, і чекати нема на що: як і в поодинокого нижче.
+                    self.works.remove(index);
+                    self.fail(&work, ChatRefusal::Gone);
+                    continue;
                 }
                 // Разом вони йдуть на місці першого й лише всі.
                 let first = album.first().is_some_and(|q| q.number == number);
@@ -974,6 +979,9 @@ impl Sync {
                     Some(channel) => {
                         functions::channels::ReadMessageContents { channel, id }.to_bytes()
                     }
+                    // Каналу не знаємо. Без цього номер пішов би туди, де нумерація спільна для всіх
+                    // особистих чатів, і «прослуханим» стало б чуже повідомлення.
+                    None if bare(*chat).is_some() => return None,
                     None => functions::messages::ReadMessageContents { id }.to_bytes(),
                 }
             }

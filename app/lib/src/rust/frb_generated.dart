@@ -2807,13 +2807,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   RecordInfo dco_decode_record_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return RecordInfo(
       on_: dco_decode_bool(arr[0]),
-      at: dco_decode_u_32(arr[1]),
-      level: dco_decode_u_8(arr[2]),
-      trouble: dco_decode_opt_box_autoadd_play_trouble_why(arr[3]),
+      listening: dco_decode_bool(arr[1]),
+      at: dco_decode_u_32(arr[2]),
+      level: dco_decode_u_8(arr[3]),
+      trouble: dco_decode_opt_box_autoadd_play_trouble_why(arr[4]),
     );
   }
 
@@ -4546,11 +4547,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   RecordInfo sse_decode_record_info(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_on_ = sse_decode_bool(deserializer);
+    var var_listening = sse_decode_bool(deserializer);
     var var_at = sse_decode_u_32(deserializer);
     var var_level = sse_decode_u_8(deserializer);
     var var_trouble = sse_decode_opt_box_autoadd_play_trouble_why(deserializer);
     return RecordInfo(
       on_: var_on_,
+      listening: var_listening,
       at: var_at,
       level: var_level,
       trouble: var_trouble,
@@ -6214,6 +6217,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_record_info(RecordInfo self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bool(self.on_, serializer);
+    sse_encode_bool(self.listening, serializer);
     sse_encode_u_32(self.at, serializer);
     sse_encode_u_8(self.level, serializer);
     sse_encode_opt_box_autoadd_play_trouble_why(self.trouble, serializer);

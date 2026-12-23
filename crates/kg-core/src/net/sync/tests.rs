@@ -1155,6 +1155,26 @@ fn a_lost_part_does_not_hold_the_rest_of_an_album() {
     assert!(matches!(sent_media(&body), enums::InputMedia::Photo(_)));
 }
 
+/// Куди писати, ми не знаємо: альбом каже «ні», як і поодиноке, а не «надсилається» довіку.
+#[test]
+fn an_album_to_an_unknown_chat_is_refused() {
+    let mut sync = settled(known());
+    for random in 1..=3 {
+        sync.add(Work::Send(Outgoing {
+            chat: 12_345,
+            ..album_part(random)
+        }));
+    }
+    for random in 1..=3 {
+        assert!(sync.next().is_none());
+        sync.add(Work::Uploaded { random, file: FILE });
+    }
+    assert!(sync.next().is_none());
+    assert!(sync.works.is_empty());
+    assert_eq!(changes(&mut sync).len(), 3);
+    assert!(!sync.told().is_empty());
+}
+
 /// Відправник одноразового мусить дізнатись, що його відкрили, хоч би зв'язок саме зник.
 #[test]
 fn an_opened_photo_is_told_after_a_break() {
@@ -1169,7 +1189,9 @@ fn an_opened_photo_is_told_after_a_break() {
 /// «Прослухано» переживає і обрив, і блокування, а відмову сервера вдруге не випробовує.
 #[test]
 fn a_heard_voice_is_told_wherever_it_came_from() {
-    let heard = vec![(PERSON, 5), (CHANNEL, 6)];
+    // Каналу 7 ми не знаємо: його номер серед особистих повідомлень означав би чуже.
+    let stranger = parse::channel_number(7).unwrap();
+    let heard = vec![(stranger, 5), (PERSON, 5), (CHANNEL, 6)];
     let mut sync = settled(Snapshot { heard, ..known() });
     let (first, body) = is_work(sync.next());
     let request = functions::messages::ReadMessageContents { id: vec![5] };
@@ -1187,7 +1209,7 @@ fn a_heard_voice_is_told_wherever_it_came_from() {
     assert_eq!(body, request.to_bytes());
     sync.answered(second, Ok(true.to_bytes()));
     let changes = changes(&mut sync);
-    for (chat, id) in [(PERSON, 5), (CHANNEL, 6)] {
+    for (chat, id) in [(stranger, 5), (PERSON, 5), (CHANNEL, 6)] {
         assert!(changes.contains(&Change::HeardTold { chat, id }));
     }
     // Людина цього не просила, тож і про відмову їй знати нема чого.

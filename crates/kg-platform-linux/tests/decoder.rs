@@ -9,8 +9,7 @@ mod linux {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use kg_platform_linux::{Child, Decode, decode, memory_file};
-    use rustix::pipe::{PipeFlags, pipe_with};
+    use kg_platform_linux::{Child, Decode, channel, decode, feed};
 
     /// Готує взірець тим самим FFmpeg, але без пісочниці.
     fn made(arguments: &str) -> Vec<u8> {
@@ -26,12 +25,12 @@ mod linux {
     }
 
     fn started(what: Decode, input: OwnedFd) -> (Child, std::fs::File) {
-        let (from, to) = pipe_with(PipeFlags::CLOEXEC).unwrap();
+        let (from, to) = channel().unwrap();
         (decode(what, input, to).unwrap(), from.into())
     }
 
     fn done(what: Decode, input: &[u8]) -> (Vec<u8>, bool) {
-        let (mut child, mut from) = started(what, memory_file(input).unwrap());
+        let (mut child, mut from) = started(what, feed(input.to_vec()).unwrap());
         let mut out = Vec::new();
         from.read_to_end(&mut out).unwrap();
         (out, child.wait().unwrap().success())
@@ -39,7 +38,7 @@ mod linux {
 
     /// Межа дампа, яку бачить дочірній.
     fn core_limit() -> String {
-        let (input, _keep) = pipe_with(PipeFlags::CLOEXEC).unwrap();
+        let (input, _keep) = channel().unwrap();
         let (mut child, _from) = started(Decode::Record, input);
         let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
         child.kill().unwrap();
@@ -102,12 +101,15 @@ mod linux {
         assert!(fine && loudest(&sound) > 1000);
         near(length(&sound), 2000);
         near(length(&done(voice(1500, 100), &ogg).0), 500);
+        near(length(&done(voice(1000, 200), &ogg).0), 500);
+        let (nothing, fine) = done(voice(5000, 100), &ogg);
+        assert!(fine && nothing.is_empty());
         near(length(&done(voice(0, 200), &ogg).0), 1000);
         near(length(&done(voice(0, 150), &ogg).0), 1333);
         println!("ok  voice");
 
         // Записане читається назад, і версії декодера, тобто системи, у ньому немає.
-        let (again, to) = pipe_with(PipeFlags::CLOEXEC).unwrap();
+        let (again, to) = channel().unwrap();
         let (mut child, mut from) = started(Decode::Record, again);
         let writer = std::thread::spawn(move || std::fs::File::from(to).write_all(&sound));
         let mut own = Vec::new();
@@ -153,9 +155,15 @@ mod linux {
         println!("ok  strangers");
 
         // Ніхто не читає — декодер чекає, а не копить; убитий — зникає одразу.
-        let (mut child, from) = started(CLIP, memory_file(&webm).unwrap());
+        let (mut child, from) = started(CLIP, feed(webm).unwrap());
         std::thread::sleep(Duration::from_millis(200));
         assert!(child.try_wait().unwrap().is_none());
+        // Чуже око: `/proc/<pid>/fd` відкрив би `pipe` чи файл, хоч пам'ять і закрито (S140).
+        for fd in ["0", "1"] {
+            let path = format!("/proc/{}/fd/{fd}", child.id());
+            let error = std::fs::File::open(path).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::ENXIO), "fd {fd}");
+        }
         let at = Instant::now();
         child.kill().unwrap();
         drop(from);

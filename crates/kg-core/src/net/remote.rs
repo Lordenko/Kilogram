@@ -24,6 +24,15 @@ pub(crate) const PICTURE_MAX: u64 = 20 * 1024 * 1024;
 const STICKER_MAX: u64 = 1024 * 1024;
 const STICKER_SIDE: u32 = 512;
 const VOICE_MAX: u64 = 32 * 1024 * 1024;
+
+/// Скільки байтів такого виду можна віддати програвачу.
+pub(crate) const fn played_max(kind: MediaKind) -> u64 {
+    match kind {
+        MediaKind::Voice => VOICE_MAX,
+        _ => STICKER_MAX,
+    }
+}
+
 const VERSION: u8 = 2;
 /// До голосових і стікерів: замість виду — чи це картинка, а тривалості й хвилі немає.
 const OLD: u8 = 1;

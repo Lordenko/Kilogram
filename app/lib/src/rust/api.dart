@@ -2056,8 +2056,11 @@ class ProgressInfo {
 
 /// Запис голосового.
 class RecordInfo {
-  /// Мікрофон слухає; ні — записане пішло, забуте чи не вдалося.
+  /// Записане є; ні — воно пішло, забуте чи не вдалося.
   final bool on_;
+
+  /// Мікрофон слухає; ні, хоч записане є, — він спинився сам, і людину вже не чути.
+  final bool listening;
 
   /// Скільки записано, мілісекунд.
   final int at;
@@ -2070,6 +2073,7 @@ class RecordInfo {
 
   const RecordInfo({
     required this.on_,
+    required this.listening,
     required this.at,
     required this.level,
     this.trouble,
@@ -2077,7 +2081,11 @@ class RecordInfo {
 
   @override
   int get hashCode =>
-      on_.hashCode ^ at.hashCode ^ level.hashCode ^ trouble.hashCode;
+      on_.hashCode ^
+      listening.hashCode ^
+      at.hashCode ^
+      level.hashCode ^
+      trouble.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2085,6 +2093,7 @@ class RecordInfo {
       other is RecordInfo &&
           runtimeType == other.runtimeType &&
           on_ == other.on_ &&
+          listening == other.listening &&
           at == other.at &&
           level == other.level &&
           trouble == other.trouble;

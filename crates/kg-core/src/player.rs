@@ -12,19 +12,18 @@
 mod record;
 
 use std::collections::VecDeque;
-use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
     CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FileTrouble, MediaKind, PlayAsk, PlayNews,
     PlayTrouble, Speed,
 };
-use kg_platform_linux::{Child, Decode, SpawnError, decode, memory_file, speaker};
-use rustix::pipe::{PipeFlags, pipe_with};
+use kg_platform_linux::{Child, Decode, SpawnError, channel, decode, feed, has_bytes, speaker};
 
 use crate::files::{Envelope, Reel};
 use crate::pace::Pace;
-use record::Recording;
+use record::{End, Recording};
 
 pub(crate) use record::Recorded;
 
@@ -34,6 +33,8 @@ const CLIPS: usize = 2;
 const CLIPS_WAIT: usize = 24;
 /// Скільки декодер відеостікера може жити: UI, що не читає кадрів, тримав би його вічно.
 const CLIP_LIFE: Duration = Duration::from_secs(10);
+/// Не частіше: зламаний UI інакше запускав би декодери без упину (`AUDIT.md` S91).
+const CLIP_GAP: Duration = Duration::from_millis(30);
 /// Стільки голосове мусить прозвучати, щоб відправник побачив «прослухано»: пристрою звуку може й не
 /// бути.
 const HEARD: Duration = Duration::from_millis(700);
@@ -71,13 +72,23 @@ struct Wish {
     speed: Speed,
 }
 
-/// Голосове, яке звучить.
+/// Голосове, яке звучить чи от-от зазвучить.
 struct Voice {
     wish: Wish,
     decoder: Child,
-    speaker: Child,
-    since: Instant,
-    heard: bool,
+    stage: Stage,
+}
+
+enum Stage {
+    /// Декодер ще шукає місце: звідси піде звук. Доти не йде й час.
+    Quiet(OwnedFd),
+    Loud {
+        speaker: Child,
+        since: Instant,
+        heard: bool,
+    },
+    /// Звуку не було зовсім; чому, скаже вихід декодера.
+    Empty,
 }
 
 struct Clip {
@@ -91,6 +102,11 @@ pub(crate) struct Player {
     voice: Option<Voice>,
     clips: Vec<Clip>,
     waiting: VecDeque<Reel>,
+    /// Коли можна запустити наступний відеостікер.
+    next_clip: Option<Instant>,
+    /// UI прочитав усе, що йому надіслано. Ні — нових відеостікерів не починаємо: канали їхніх кадрів
+    /// чекали б у черзі, доки не скінчаться дескриптори.
+    free: bool,
     recording: Option<Recording>,
     /// Записане, яке чекає, доки звільниться дорога в чергу.
     ready: Option<(Envelope, Recorded)>,
@@ -100,11 +116,6 @@ pub(crate) struct Player {
     /// Убиті, але ще не зібрані: їх забирає викликач.
     killed: Vec<Child>,
     todo: VecDeque<Act>,
-}
-
-/// Канал, якого не успадкує жоден чужий процес.
-fn channel() -> Result<(OwnedFd, OwnedFd), SpawnError> {
-    Ok(pipe_with(PipeFlags::CLOEXEC)?)
 }
 
 /// Чому не запустився декодер.
@@ -125,29 +136,37 @@ const fn tempo(speed: Speed) -> u16 {
 }
 
 impl Voice {
-    fn start(wish: Wish, bytes: &[u8]) -> Result<Self, PlayTrouble> {
+    fn start(wish: Wish, bytes: Vec<u8>) -> Result<Self, PlayTrouble> {
         let failed = PlayTrouble::File(FileTrouble::Failed);
-        let input = memory_file(bytes).map_err(|_| failed)?;
+        let input = feed(bytes).map_err(|_| failed)?;
         let (sound, to) = channel().map_err(|_| failed)?;
         let what = Decode::Voice {
             from: Duration::from_millis(wish.from.into()),
             tempo: tempo(wish.speed),
         };
-        let decoder = decode(what, input, to).map_err(no_decoder)?;
-        // Не вийшло — декодер добиває `Drop`: він щойно запущений, і чекати нема на що.
-        let speaker = speaker(sound).map_err(|_| PlayTrouble::NoDevice)?;
         Ok(Self {
             wish,
-            decoder,
-            speaker,
-            since: Instant::now(),
-            heard: false,
+            decoder: decode(what, input, to).map_err(no_decoder)?,
+            stage: Stage::Quiet(sound),
         })
+    }
+
+    /// Що скаже, коли на нього подивитись.
+    fn ready(&self) -> BorrowedFd<'_> {
+        match &self.stage {
+            Stage::Quiet(sound) => sound.as_fd(),
+            // Не декодер: він завершується раніше за звук, і цикл крутився б.
+            Stage::Loud { speaker, .. } => speaker.pidfd(),
+            Stage::Empty => self.decoder.pidfd(),
+        }
     }
 
     /// На якому ми місці: декодер прискорює звук сам, тож рахуємо за годинником.
     fn at(&self) -> u32 {
-        let passed = self.since.elapsed().as_millis();
+        let Stage::Loud { since, .. } = &self.stage else {
+            return self.wish.from;
+        };
+        let passed = since.elapsed().as_millis();
         let passed = passed.saturating_mul(tempo(self.wish.speed).into()) / 100;
         let passed = u32::try_from(passed).unwrap_or(u32::MAX);
         self.wish.from.saturating_add(passed)
@@ -161,6 +180,8 @@ impl Player {
             voice: None,
             clips: Vec::new(),
             waiting: VecDeque::new(),
+            next_clip: None,
+            free: false,
             recording: None,
             ready: None,
             posting: false,
@@ -174,8 +195,7 @@ impl Player {
     pub(crate) fn hush(&mut self) {
         self.wish = None;
         if let Some(voice) = self.voice.take() {
-            self.kill(voice.decoder);
-            self.kill(voice.speaker);
+            self.kill_voice(voice);
         }
         for clip in std::mem::take(&mut self.clips) {
             self.kill(clip.decoder);
@@ -196,14 +216,20 @@ impl Player {
         self.killed.push(child);
     }
 
+    fn kill_voice(&mut self, voice: Voice) {
+        self.kill(voice.decoder);
+        if let Stage::Loud { speaker, .. } = voice.stage {
+            self.kill(speaker);
+        }
+    }
+
     pub(crate) fn next(&mut self) -> Option<Act> {
         self.todo.pop_front()
     }
 
     /// На що чекати.
     pub(crate) fn fds(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
-        // Декодера голосового тут немає: він завершується раніше за звук, і цикл крутився б.
-        let voice = self.voice.iter().map(|voice| voice.speaker.pidfd());
+        let voice = self.voice.iter().map(Voice::ready);
         let clips = self.clips.iter().map(|clip| clip.decoder.pidfd());
         let recording = self.recording.iter().map(Recording::ready);
         voice.chain(clips).chain(recording)
@@ -211,10 +237,14 @@ impl Player {
 
     /// Коли прокинутись, навіть якщо ніщо не станеться.
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        let heard = self.voice.as_ref().filter(|voice| !voice.heard);
-        let heard = heard.and_then(|voice| voice.since.checked_add(HEARD));
+        let heard = match self.voice.as_ref().map(|voice| &voice.stage) {
+            Some(Stage::Loud { since, heard, .. }) if !heard => since.checked_add(HEARD),
+            _ => None,
+        };
+        let starts = !self.waiting.is_empty() && self.clips.len() < CLIPS && self.free;
+        let next = self.next_clip.filter(|_| starts);
         let clips = self.clips.iter().filter_map(|clip| clip.until);
-        clips.chain(heard).min()
+        clips.chain(heard).chain(next).min()
     }
 
     pub(crate) fn ask(&mut self, ask: PlayAsk) {
@@ -278,10 +308,9 @@ impl Player {
             self.silent(wish, from, None);
         }
         if let Some(voice) = self.voice.take() {
-            let at = voice.at();
-            self.kill(voice.decoder);
-            self.kill(voice.speaker);
-            self.silent(voice.wish, at, None);
+            let (wish, at) = (voice.wish, voice.at());
+            self.kill_voice(voice);
+            self.silent(wish, at, None);
         }
     }
 
@@ -300,16 +329,8 @@ impl Player {
         let Some(wish) = self.wish.take_if(mine) else {
             return;
         };
-        match Voice::start(wish, &reel.bytes) {
-            Ok(voice) => {
-                self.voice = Some(voice);
-                self.todo.push_back(Act::Tell(PlayNews::Playing {
-                    chat: wish.chat,
-                    id: wish.id,
-                    at: wish.from,
-                    speed: wish.speed,
-                }));
-            }
+        match Voice::start(wish, reel.bytes) {
+            Ok(voice) => self.voice = Some(voice),
             Err(why) => self.silent(wish, wish.from, Some(why)),
         }
     }
@@ -330,11 +351,15 @@ impl Player {
     }
 
     fn start_clips(&mut self) {
-        while self.clips.len() < CLIPS
+        let now = Instant::now();
+        while self.free
+            && self.clips.len() < CLIPS
+            && self.next_clip.is_none_or(|next| next <= now)
             && let Some(reel) = self.waiting.pop_front()
         {
             let (chat, id) = (reel.chat, reel.id);
-            match clip(&reel) {
+            self.next_clip = now.checked_add(CLIP_GAP);
+            match clip(reel) {
                 Ok((decoder, frames, (width, height))) => {
                     self.clips.push(Clip {
                         decoder,
@@ -353,8 +378,9 @@ impl Player {
         }
     }
 
-    /// Дивиться, що сталося з процесами.
-    pub(crate) fn turn(&mut self) {
+    /// Дивиться, що сталося з процесами. `free` — UI прочитав усе надіслане.
+    pub(crate) fn turn(&mut self, free: bool) {
+        self.free = free;
         self.turn_voice();
         let now = Instant::now();
         for mut clip in std::mem::take(&mut self.clips) {
@@ -373,41 +399,82 @@ impl Player {
     }
 
     fn turn_voice(&mut self) {
-        let Some(voice) = &mut self.voice else {
+        let Some(mut voice) = self.voice.take() else {
             return;
         };
-        let (chat, id) = (voice.wish.chat, voice.wish.id);
-        let ended = match voice.speaker.try_wait() {
-            Ok(None) => None,
-            Ok(Some(status)) => Some(status.success()),
+        let wish = voice.wish;
+        let (chat, id) = (wish.chat, wish.id);
+        if let Stage::Quiet(sound) = voice.stage {
+            voice.stage = match has_bytes(&sound) {
+                None => Stage::Quiet(sound),
+                Some(false) => Stage::Empty,
+                Some(true) => match speaker(sound) {
+                    Ok(speaker) => {
+                        self.todo.push_back(Act::Tell(PlayNews::Playing {
+                            chat,
+                            id,
+                            at: wish.from,
+                            speed: wish.speed,
+                        }));
+                        Stage::Loud {
+                            speaker,
+                            since: Instant::now(),
+                            heard: false,
+                        }
+                    }
+                    Err(_) => {
+                        self.kill(voice.decoder);
+                        return self.silent(wish, wish.from, Some(PlayTrouble::NoDevice));
+                    }
+                },
+            };
+        }
+        // `None` — ще живий, `Some(false)` — скінчив погано.
+        let ended = |child: &mut Child| match child.try_wait() {
+            Ok(status) => status.map(|status| status.success()),
             Err(_) => Some(false),
         };
-        let played = ended.unwrap_or_else(|| voice.since.elapsed() >= HEARD);
-        // Звук відіграв порожній файл — це ще не «прослухано».
-        let broken = |decoder: &mut Child| match decoder.try_wait() {
-            Ok(None) => false,
-            Ok(Some(status)) => !status.success(),
-            Err(_) => true,
+        let unreadable = Some(PlayTrouble::File(FileTrouble::Unreadable));
+        let (at, trouble) = match &mut voice.stage {
+            Stage::Quiet(_) => {
+                self.voice = Some(voice);
+                return;
+            }
+            Stage::Empty => match ended(&mut voice.decoder) {
+                None => {
+                    self.voice = Some(voice);
+                    return;
+                }
+                // Просили місце за самим кінцем: слухати там нічого.
+                Some(true) if wish.from > 0 => (0, None),
+                Some(_) => (wish.from, unreadable),
+            },
+            Stage::Loud {
+                speaker,
+                since,
+                heard,
+            } => {
+                let over = ended(speaker);
+                // Звук урвався на зіпсованому місці.
+                let spoiled = over == Some(true) && ended(&mut voice.decoder) == Some(false);
+                let played = over.unwrap_or_else(|| since.elapsed() >= HEARD);
+                if played && !spoiled && !*heard {
+                    *heard = true;
+                    self.todo.push_back(Act::Heard { chat, id });
+                }
+                match over {
+                    None => {
+                        self.voice = Some(voice);
+                        return;
+                    }
+                    Some(_) if spoiled => (wish.from, unreadable),
+                    Some(true) => (0, None),
+                    Some(false) => (voice.at(), Some(PlayTrouble::NoDevice)),
+                }
+            }
         };
-        let spoiled = ended == Some(true) && broken(&mut voice.decoder);
-        if played && !spoiled && !voice.heard {
-            voice.heard = true;
-            self.todo.push_back(Act::Heard { chat, id });
-        }
-        let (Some(fine), Some(voice)) = (ended, self.voice.take_if(|_| ended.is_some())) else {
-            return;
-        };
-        let at = voice.at();
         self.kill(voice.decoder);
-        let (at, trouble) = if spoiled {
-            let why = PlayTrouble::File(FileTrouble::Unreadable);
-            (voice.wish.from, Some(why))
-        } else if fine {
-            (0, None)
-        } else {
-            (at, Some(PlayTrouble::NoDevice))
-        };
-        self.silent(voice.wish, at, trouble);
+        self.silent(wish, at, trouble);
     }
 
     fn not_recording(&mut self, why: Option<PlayTrouble>) {
@@ -437,7 +504,12 @@ impl Player {
         self.stop();
         match Recording::start() {
             Ok(recording) => self.recording = Some(recording),
-            Err(why) => self.not_recording(Some(why)),
+            Err((why, encoder)) => {
+                if let Some(encoder) = encoder {
+                    self.kill(encoder);
+                }
+                self.not_recording(Some(why));
+            }
         }
     }
 
@@ -446,20 +518,20 @@ impl Player {
             return;
         };
         let (heard, end) = recording.turn();
-        if let Some((at, level)) = heard
-            && end.is_none()
-        {
-            let news = PlayNews::Recording { at, level };
-            self.todo.push_back(Act::Tell(news));
-        }
-        let Some(end) = end else {
-            return;
+        let news = match end {
+            None => heard.map(|(at, level)| PlayNews::Recording { at, level }),
+            Some(End::Stopped { at }) => Some(PlayNews::Recorded { at }),
+            Some(End::Ready(envelope, voice)) => {
+                self.drop_recording();
+                self.ready = Some((envelope, voice));
+                None
+            }
+            Some(End::Failed(why)) => {
+                self.drop_recording();
+                Some(PlayNews::NotRecording(Some(why)))
+            }
         };
-        self.drop_recording();
-        match end {
-            Ok(ready) => self.ready = Some(ready),
-            Err(why) => self.not_recording(Some(why)),
-        }
+        self.todo.extend(news.map(Act::Tell));
     }
 
     /// Записане, яке час надсилати. Не вийшло зараз — [`Self::keep`].
@@ -483,7 +555,7 @@ impl Player {
 /// Декодер, канал його кадрів і їхні сторони.
 type Frames = (Child, OwnedFd, (u16, u16));
 
-fn clip(reel: &Reel) -> Result<Frames, PlayTrouble> {
+fn clip(reel: Reel) -> Result<Frames, PlayTrouble> {
     let side = |side: u32| {
         let side = u16::try_from(side).ok();
         side.filter(|side| (1..=CLIP_SIDE_MAX).contains(side))
@@ -491,7 +563,7 @@ fn clip(reel: &Reel) -> Result<Frames, PlayTrouble> {
     };
     let (width, height) = (side(reel.sides.0)?, side(reel.sides.1)?);
     let failed = PlayTrouble::File(FileTrouble::Failed);
-    let input = memory_file(&reel.bytes).map_err(|_| failed)?;
+    let input = feed(reel.bytes).map_err(|_| failed)?;
     let (frames, to) = channel().map_err(|_| failed)?;
     let what = Decode::Clip {
         width,

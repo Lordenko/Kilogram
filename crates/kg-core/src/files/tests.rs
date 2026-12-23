@@ -390,6 +390,23 @@ fn a_voice_is_brought_whole() {
     assert_eq!(bench.ask(show(7)).last().unwrap(), "picture Message");
 }
 
+/// Сервер назвав голосове маленьким, а під тим самим номером у сховищі — великий файл людини.
+#[test]
+fn a_stored_file_cannot_pose_as_a_sticker() {
+    let mut bench = Bench::default();
+    let most = usize::try_from(played_max(MediaKind::Clip)).unwrap();
+    for (id, len, answer) in [
+        (5, most, "play 5 Clip (4, 3)"),
+        (6, most + 1, "not played 6 TooLarge"),
+    ] {
+        bench.shelf.insert(id, (false, false, false, Some(id)));
+        bench.kinds.insert(id, MediaKind::Clip);
+        bench.media.insert(id, bytes(len));
+        bench.files.play(CHAT, id);
+        assert_eq!(bench.run(), [answer]);
+    }
+}
+
 /// Вимкнули, доки файл ішов: недописаного не лишається, а нове прохання починає спочатку.
 #[test]
 fn an_unwanted_voice_is_dropped() {
@@ -450,6 +467,53 @@ fn a_recorded_voice_is_queued() {
     bench.full = true;
     assert!(post(&mut bench, 700).is_ok());
     assert_eq!(bench.run(), ["drop", "voice Some(NoSpace)"]);
+}
+
+/// Дорога у сховище одна, але вибране через це не губиться.
+#[test]
+fn picked_files_wait_for_a_voice() {
+    for unpicked in [false, true] {
+        let mut bench = Bench {
+            source: bytes(20),
+            ..Bench::default()
+        };
+        bench.ask(PICK);
+        bench.choose(picked(1));
+        bench.stuck = Some(Vec::new());
+        let voice = Recorded {
+            bytes: bytes(9),
+            ms: 900,
+            wave: Vec::new(),
+        };
+        let envelope = Envelope {
+            chat: CHAT,
+            reply: 0,
+            text: String::new(),
+        };
+        let post = |bench: &mut Bench| bench.files.send_voice(envelope.clone(), voice.clone());
+        assert!(post(&mut bench).is_ok());
+        for _ in 0..2 {
+            assert!(bench.ask(send(None)).is_empty());
+        }
+        let mut expected = vec!["voice None", "moved 0 None", "close"];
+        if unpicked {
+            let log = bench.ask(FileAsk::Unpick);
+            assert_eq!(log, ["moved 0 Some(Cancelled)", "close"]);
+            expected.truncate(1);
+        }
+        while let Some((job, shelf)) = bench.stuck.as_mut().unwrap().pop() {
+            // Наступне голосове не обганяє вибраного.
+            assert!(post(&mut bench).is_err());
+            if let Some(answer) = bench.shelve(job, shelf) {
+                bench.files.shelved(job, answer);
+            }
+            let log = bench.run();
+            let rest = expected.split_off(log.len());
+            assert_eq!(log, std::mem::replace(&mut expected, rest));
+        }
+        assert!(expected.is_empty(), "{expected:?}");
+        assert_eq!(bench.letters.len(), if unpicked { 1 } else { 2 });
+    }
 }
 
 #[test]

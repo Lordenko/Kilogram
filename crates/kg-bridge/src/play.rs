@@ -115,14 +115,25 @@ pub(crate) fn show(news: PlayNews, event: &mut FromCore) {
         PlayNews::Recording { at, level } => {
             event.record = Some(RecordInfo {
                 on: true,
+                listening: true,
                 at,
                 level,
+                trouble: None,
+            });
+        }
+        PlayNews::Recorded { at } => {
+            event.record = Some(RecordInfo {
+                on: true,
+                listening: false,
+                at,
+                level: 0,
                 trouble: None,
             });
         }
         PlayNews::NotRecording(why) => {
             event.record = Some(RecordInfo {
                 on: false,
+                listening: false,
                 at: 0,
                 level: 0,
                 trouble: why.map(trouble),

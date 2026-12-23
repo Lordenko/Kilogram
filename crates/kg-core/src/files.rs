@@ -24,7 +24,7 @@ use kg_store::MediaId;
 use kg_store::chats::{Load, Outgoing};
 
 use crate::dialog::Choice;
-use crate::net::{Passed, Piece, Spot, Uploaded, Work};
+use crate::net::{Passed, Piece, Spot, Uploaded, Work, played_max};
 use crate::outside::{Errand, Outcome, Trouble};
 use crate::player::Recorded;
 
@@ -428,6 +428,8 @@ pub(crate) struct Files {
     /// Те, що зараз надсилається, — записане голосове, а не вибране: вибране людиною тим часом
     /// лишається, і «скасувати» — не про нього.
     voice: bool,
+    /// Вибране, яке людина вже надіслала, а дорогу ще займає голосове.
+    held: Option<(Envelope, Option<OnceFor>)>,
     /// Коли UI закрив діалог, і коли відкрити наступний, якщо ще зарано.
     dismissed: Option<Instant>,
     dialog_at: Option<Instant>,
@@ -510,6 +512,9 @@ impl Files {
                 {
                     self.fail(number, FileTrouble::Cancelled);
                 }
+                if let Some((envelope, _)) = self.held.take() {
+                    self.moved(envelope.chat, 0, Some(FileTrouble::Cancelled));
+                }
                 if matches!(self.choosing, Some(Choosing::Pick { .. })) {
                     self.choosing = None;
                     if self.dialog_at.take().is_none() {
@@ -540,13 +545,28 @@ impl Files {
             } => {
                 let text = text.to_owned();
                 let envelope = Envelope { chat, reply, text };
-                if let Err(why) = self.send_picked(envelope, once) {
-                    self.unpick();
-                    self.moved(chat, 0, Some(why));
+                if self.voice_goes() {
+                    // Друге натискання нічого не міняє.
+                    self.held.get_or_insert((envelope, once));
+                } else {
+                    self.send_or_unpick(envelope, once);
                 }
             }
             // Це — до сховища напряму: файлів у дорозі воно не торкається.
             FileAsk::SetCache(_) | FileAsk::ClearCache | FileAsk::AskCache => {}
+        }
+    }
+
+    /// Голосове ще лягає в сховище: дорога в них із вибраними файлами одна.
+    fn voice_goes(&self) -> bool {
+        self.voice && (self.batch.is_some() || self.find(Lane::Send).is_some())
+    }
+
+    fn send_or_unpick(&mut self, envelope: Envelope, once: Option<OnceFor>) {
+        let chat = envelope.chat;
+        if let Err(why) = self.send_picked(envelope, once) {
+            self.unpick();
+            self.moved(chat, 0, Some(why));
         }
     }
 
@@ -635,7 +655,8 @@ impl Files {
         envelope: Envelope,
         voice: Recorded,
     ) -> Result<(), Recorded> {
-        if self.find(Lane::Send).is_some() || self.batch.is_some() || self.is_swamped() {
+        let taken = self.find(Lane::Send).is_some() || self.batch.is_some();
+        if taken || self.held.is_some() || self.is_swamped() {
             return Err(voice);
         }
         self.voice = true;
@@ -943,6 +964,11 @@ impl Files {
                 self.start_look(Lane::Fetch, look);
             }
             self.start_save();
+            if !self.voice_goes()
+                && let Some((envelope, once)) = self.held.take()
+            {
+                self.send_or_unpick(envelope, once);
+            }
         }
         self.start_upload();
     }
@@ -1286,8 +1312,12 @@ impl Files {
                 kept.extend_from_slice(&bytes);
                 return self.pushed(number);
             }
-            // Скільки це найбільше, вирішено раніше: більшого голосовим не названо.
+            // Розмір із повідомлення вже перевірено, але у сховищі під тим самим номером може лежати
+            // інший файл: той, який людина надіслала сама.
             Sink::Player(kept) => {
+                if job.total > played_max(job.kind) {
+                    return self.fail(number, FileTrouble::TooLarge);
+                }
                 kept.extend_from_slice(&bytes);
                 return self.pushed(number);
             }

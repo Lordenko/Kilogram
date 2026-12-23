@@ -227,6 +227,7 @@ fn tell_play(told: &mut UnixStream, news: PlayNews, frames: Option<OwnedFd>) -> 
             trouble,
         } => writeln!(told, "silent {chat} {id} {at} {trouble:?}"),
         PlayNews::Recording { at, level } => writeln!(told, "recording {at} {level}"),
+        PlayNews::Recorded { at } => writeln!(told, "recorded {at}"),
         PlayNews::NotRecording(why) => writeln!(told, "not-recording {why:?}"),
     }
 }

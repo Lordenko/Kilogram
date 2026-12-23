@@ -34,8 +34,13 @@ impl fmt::Display for HardenError {
 
 impl std::error::Error for HardenError {}
 
-/// Межа, за якої дампа не буде ні у файл, ні в програму з `core_pattern`.
-pub(crate) const NO_CORE: u64 = 1;
+/// Межа, за якої дампа не буде ні у файл, ні в програму з `core_pattern`. Де дампи вже заборонено
+/// жорсткою межею 0 (`limits.conf`, `LimitCORE=0`), підняти її не можна, тож лишається 0: це слабше
+/// лише проти `core_pattern` із `|`, а відмовлятись від запуску через чужу обережність не варто.
+/// Лише syscall: кличе це й дочірній між `fork` і `execve`.
+pub(crate) fn no_core() -> u64 {
+    getrlimit(Resource::Core).maximum.unwrap_or(1).min(1)
+}
 
 /// Забороняє core dump і `ptrace` від інших процесів користувача. Кликати першим рядком
 /// `main` ядра, до будь-якого ключа й до інших потоків.
@@ -52,9 +57,10 @@ pub(crate) const NO_CORE: u64 = 1;
 /// Обидва значення перечитуються: повернути `Ok` можна, лише якщо вони справді діють.
 /// Повторний виклик безпечний.
 pub fn harden_process() -> Result<(), HardenError> {
+    let most = no_core();
     let none = Rlimit {
-        current: Some(NO_CORE),
-        maximum: Some(NO_CORE),
+        current: Some(most),
+        maximum: Some(most),
     };
     setrlimit(Resource::Core, none).map_err(|e| HardenError::CoreLimit(crate::os_code(e)))?;
     set_dumpable_behavior(DumpableBehavior::NotDumpable)
@@ -62,8 +68,8 @@ pub fn harden_process() -> Result<(), HardenError> {
 
     let limit = getrlimit(Resource::Core);
     let dumpable = dumpable_behavior().map_err(|e| HardenError::Dumpable(crate::os_code(e)))?;
-    if limit.current != Some(NO_CORE)
-        || limit.maximum != Some(NO_CORE)
+    if limit.current != Some(most)
+        || limit.maximum != Some(most)
         || dumpable != DumpableBehavior::NotDumpable
     {
         return Err(HardenError::NotApplied);
@@ -98,5 +104,13 @@ mod tests {
         let limit = getrlimit(Resource::Core);
         assert_eq!((limit.current, limit.maximum), (Some(1), Some(1)));
         assert_eq!(dumpable_behavior().unwrap(), DumpableBehavior::NotDumpable);
+        // Дампи вимкнено ззовні жорсткою межею 0: підняти її не можна, і це не привід не стартувати.
+        let zero = Rlimit {
+            current: Some(0),
+            maximum: Some(0),
+        };
+        setrlimit(Resource::Core, zero).unwrap();
+        harden_process().unwrap();
+        assert_eq!(getrlimit(Resource::Core).maximum, Some(0));
     }
 }

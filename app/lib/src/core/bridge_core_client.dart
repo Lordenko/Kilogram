@@ -491,6 +491,14 @@ Message _message(rust.MessageInfo info) => Message(
   canDelete: info.canDelete,
   protected: info.protected,
   media: switch (info.media) {
+    // Стікер поки що — лише назва й емодзі: без цього він став би рядком «файл» із кнопкою
+    // «зберегти». Показуватиме його вміст бульбашки з рендерера (`ARCHITECTURE.md` §9.3).
+    rust.MediaInfo(
+      kind: rust.MediaKind.sticker ||
+          rust.MediaKind.vector ||
+          rust.MediaKind.clip,
+    ) =>
+      null,
     final rust.MediaInfo media => _media(media),
     null => null,
   },

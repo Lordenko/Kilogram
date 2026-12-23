@@ -48,8 +48,8 @@ impl World {
     }
 }
 
-/// Процеси, які запустило ядро, крім UI.
-fn helpers(core: &Core) -> Vec<String> {
+/// Процеси, які запустило ядро, крім UI: номер і назва.
+fn helpers(core: &Core) -> Vec<(u32, String)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
         let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
@@ -61,9 +61,9 @@ fn helpers(core: &Core) -> Vec<String> {
         let mut rest = rest.split(' ');
         let (state, parent) = (rest.next(), rest.next());
         let ours = parent == Some(&core.pid().to_string()) && state != Some("Z");
-        let name = name.split_once('(').map_or("", |(_, name)| name);
+        let (pid, name) = name.split_once(" (").unwrap();
         if ours && ["ffmpeg", "pw-cat"].contains(&name) {
-            found.push(name.to_owned());
+            found.push((pid.parse().unwrap(), name.to_owned()));
         }
     }
     found
@@ -307,6 +307,24 @@ fn recording(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut 
         !said.iter().any(|line| line.starts_with("took")),
         "{said:?}"
     );
+    // Мікрофон висмикнули: людина дізнається одразу, а сказане досі ще можна надіслати.
+    session.say("record");
+    let mut at = 0;
+    while at < 1000 {
+        let line = session.wait_for(&["recording "], LIMIT);
+        at = line.split(' ').nth(1).unwrap().parse().unwrap();
+    }
+    let ours = helpers(core);
+    let (microphone, _) = ours.iter().find(|(_, name)| name == "pw-cat").unwrap();
+    kill(*microphone, rustix::process::Signal::KILL);
+    let kept = session.wait_for(&["recorded ", "not-recording "], LIMIT);
+    let kept = kept.strip_prefix("recorded ").expect(&kept);
+    assert!(kept.parse::<u32>().unwrap() >= at, "{kept}");
+    session.say(&format!("send-record {PERSON} 0"));
+    let done = session.wait_for(&["not-recording "], LIMIT);
+    assert_eq!(done, "not-recording None");
+    world.server.expect("media voice ");
+    quiet(core);
     source.kill().unwrap();
     source.wait().unwrap();
 }

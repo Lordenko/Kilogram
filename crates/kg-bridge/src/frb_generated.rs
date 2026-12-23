@@ -3344,11 +3344,13 @@ impl SseDecode for crate::api::RecordInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_on_ = <bool>::sse_decode(deserializer);
+        let mut var_listening = <bool>::sse_decode(deserializer);
         let mut var_at = <u32>::sse_decode(deserializer);
         let mut var_level = <u8>::sse_decode(deserializer);
         let mut var_trouble = <Option<crate::api::PlayTroubleWhy>>::sse_decode(deserializer);
         return crate::api::RecordInfo {
             on: var_on_,
+            listening: var_listening,
             at: var_at,
             level: var_level,
             trouble: var_trouble,
@@ -4593,6 +4595,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::RecordInfo {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.on.into_into_dart().into_dart(),
+            self.listening.into_into_dart().into_dart(),
             self.at.into_into_dart().into_dart(),
             self.level.into_into_dart().into_dart(),
             self.trouble.into_into_dart().into_dart(),
@@ -6095,6 +6098,7 @@ impl SseEncode for crate::api::RecordInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <bool>::sse_encode(self.on, serializer);
+        <bool>::sse_encode(self.listening, serializer);
         <u32>::sse_encode(self.at, serializer);
         <u8>::sse_encode(self.level, serializer);
         <Option<crate::api::PlayTroubleWhy>>::sse_encode(self.trouble, serializer);

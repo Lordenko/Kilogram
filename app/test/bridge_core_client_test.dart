@@ -336,6 +336,18 @@ void main() {
               tinyHeight: 0,
               tiny: Uint8List(0),
             )
+          : content == ContentKind.sticker
+          ? MediaInfo(
+              width: 512,
+              height: 512,
+              size: 5,
+              picture: false,
+              kind: rust.MediaKind.vector,
+              save: true,
+              tinyWidth: 0,
+              tinyHeight: 0,
+              tiny: Uint8List(0),
+            )
           : null,
       once: content == ContentKind.oneTime
           ? rust.OnceStage.fresh
@@ -390,6 +402,8 @@ void main() {
       final Media file = of(Content.file).media!;
       expect((file.size, file.picture, file.save), (1 << 33, false, true));
       expect(file.tiny, isNull);
+      // Стікер — не файл: доки його нікому показати, лишається сама назва.
+      expect(of(Content.sticker).media, isNull);
       final Reply reply = first.reply!;
       expect((reply.id, reply.author, reply.text), (7, 'other', 'quote'));
       expect(

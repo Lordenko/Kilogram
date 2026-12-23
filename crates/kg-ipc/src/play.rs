@@ -29,6 +29,7 @@ const PLAYING: u16 = 0x168;
 const SILENT: u16 = 0x169;
 const RECORDING: u16 = 0x16a;
 const NOT_RECORDING: u16 = 0x16b;
+const RECORDED: u16 = 0x16c;
 
 /// Чим файл повідомлення є для екрана.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +229,13 @@ pub enum PlayNews {
         /// Гучність щойно, 0–31: стовпчик хвилі.
         level: u8,
     },
-    /// Мікрофон більше не слухає: записане надсилається, забуте чи не вдалося.
+    /// Мікрофон спинився сам: зник пристрій чи минула година. Записане ще тут, і його можна
+    /// надіслати чи забути, але людину вже не чути.
+    Recorded {
+        /// Скільки записано, мілісекунд.
+        at: u32,
+    },
+    /// Записаного більше немає: воно надсилається, забуте чи не вдалося.
     NotRecording(Option<PlayTrouble>),
 }
 
@@ -353,6 +360,7 @@ impl PlayNews {
             Self::Playing { .. } => PLAYING,
             Self::Silent { .. } => SILENT,
             Self::Recording { .. } => RECORDING,
+            Self::Recorded { .. } => RECORDED,
             Self::NotRecording(_) => NOT_RECORDING,
         }
     }
@@ -364,6 +372,7 @@ impl PlayNews {
             PLAYING => Some(21),
             SILENT => Some(22),
             RECORDING => Some(5),
+            RECORDED => Some(4),
             NOT_RECORDING => Some(2),
             _ => None,
         }
@@ -400,6 +409,7 @@ impl PlayNews {
                     .filter(|level| *level <= LEVEL_MAX)
                     .ok_or(WireError::Value)?,
             },
+            RECORDED => Self::Recorded { at: r.u32()? },
             NOT_RECORDING => Self::NotRecording(maybe(r)?),
             _ => return Err(WireError::Kind),
         })
@@ -448,6 +458,7 @@ impl PlayNews {
                 body.extend(at.to_le_bytes());
                 body.push(level);
             }
+            Self::Recorded { at } => body.extend(at.to_le_bytes()),
             Self::NotRecording(trouble) => put_maybe(body, trouble)?,
         }
         Ok(())
@@ -499,6 +510,7 @@ pub(crate) mod samples {
                 at: 900,
                 level: LEVEL_MAX,
             },
+            PlayNews::Recorded { at: 3_600_000 },
             PlayNews::NotRecording(None),
         ];
         all.extend(SPEEDS.map(|speed| PlayNews::Playing {

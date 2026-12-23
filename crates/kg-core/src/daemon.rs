@@ -904,7 +904,8 @@ impl Daemon {
     }
 
     fn serve_player(&mut self) -> Result<(), Fatal> {
-        self.player.turn();
+        self.player
+            .turn(self.ui.as_ref().is_some_and(|ui| !ui.has_queued()));
         self.killed.extend(self.player.take_killed());
         self.act()
     }

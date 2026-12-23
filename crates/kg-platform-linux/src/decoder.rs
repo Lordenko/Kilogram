@@ -9,16 +9,23 @@
 //! Що FFmpeg розбирає, кажемо ми, а не файл: контейнер, кодек, потік і розмір кадру задано явно, тож
 //! сотні інших його декодерів чужим байтам недосяжні.
 //!
+//! Усе між процесами йде сокетами ([`channel`]): `pipe` чи файл у пам'яті програма того самого
+//! користувача відкрила б через `/proc/<pid>/fd` і прочитала б голосове, а сокет так не відкрити.
+//! Чужа програма, на відміну від нас, сховатись від `/proc` не може (`AUDIT.md` S140).
+//!
 //! З PipeWire говорить `pw-cat`, як і в дзвінках: він чужих байтів не розбирає, лише грає готовий
 //! звук ([`speaker`]) або пише з мікрофона ([`microphone`]).
 
 use std::fs::File;
-use std::io::{self, Seek, Write};
+use std::io::{self, Write};
+use std::net::Shutdown;
 use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+use rustix::io::Errno;
+use rustix::net::{RecvFlags, recv};
 
 use crate::sandbox::{Sandbox, pipewire_socket};
 use crate::spawn::{Child, ChildCommand, Limits, SpawnError};
@@ -31,6 +38,9 @@ const PLAYER: &str = "/usr/bin/pw-cat";
 const MEMORY: u64 = 1 << 30;
 /// Часу процесора: три секунди відеостікера — частки секунди, година голосового — кілька секунд.
 const CPU: u64 = 60;
+/// Кодувальнику — більше: година запису коштує 16 с і на швидкому процесорі, а вбитий посеред неї
+/// забрав би її всю. Чужих байтів він не розбирає, а живе не довше за мікрофон.
+const CPU_RECORD: u64 = 60 * 60;
 /// Семплів за секунду: моно, 16 біт.
 const RATE: &str = "48000";
 
@@ -63,27 +73,30 @@ pub enum Decode {
 impl Decode {
     fn arguments(self) -> Vec<String> {
         let mut all = words("-nostdin -hide_banner -nostats -v quiet -max_alloc 67108864");
-        // `fd:` — це stdin, але з перемотуванням: вхід — файл у пам'яті.
         match self {
             Self::Voice { from, tempo } => {
                 all.extend(words(
-                    "-filter_threads 1 -protocol_whitelist fd,pipe -format_whitelist ogg \
+                    "-filter_threads 1 -protocol_whitelist pipe -format_whitelist ogg \
                      -codec_whitelist libopus,opus -probesize 262144 -analyzeduration 0 \
-                     -max_streams 1 -threads 1 -f ogg -c:a libopus",
+                     -max_streams 1 -threads 1 -f ogg -c:a libopus -i pipe:0 -map 0:a:0 -vn -sn \
+                     -dn",
                 ));
-                all.extend(["-ss".to_owned(), format!("{}ms", from.as_millis())]);
-                all.extend(words("-fd 0 -i fd: -map 0:a:0 -vn -sn -dn"));
+                // Сокет не перемотати, тож декодер іде від початку й зайве відкидає: година — це
+                // чотири секунди, звичайне голосове — частки секунди.
+                let from = from.as_millis();
+                let mut filter = format!("atrim=start={from}ms,asetpts=PTS-STARTPTS");
                 if tempo != 100 {
                     let (whole, rest) = (tempo / 100, tempo % 100);
-                    all.extend(["-af".to_owned(), format!("atempo={whole}.{rest:02}")]);
+                    filter = format!("{filter},atempo={whole}.{rest:02}");
                 }
+                all.extend(["-af".to_owned(), filter]);
                 all.extend(words("-ac 1 -c:a pcm_s16le -f s16le pipe:1"));
                 let last = all.len().saturating_sub(5);
                 all.splice(last..last, ["-ar".to_owned(), RATE.to_owned()]);
             }
             Self::Record => {
                 all.extend(words(
-                    "-filter_threads 1 -protocol_whitelist fd,pipe -f s16le -ch_layout mono",
+                    "-filter_threads 1 -protocol_whitelist pipe -f s16le -ch_layout mono",
                 ));
                 all.extend(["-ar".to_owned(), RATE.to_owned()]);
                 all.extend(words(
@@ -98,9 +111,9 @@ impl Decode {
                 frames,
             } => {
                 all.extend(words(
-                    "-protocol_whitelist fd,pipe -format_whitelist matroska,webm \
+                    "-protocol_whitelist pipe -format_whitelist matroska,webm \
                      -codec_whitelist libvpx-vp9 -max_pixels 262144 -max_streams 2 -threads 1 \
-                     -f matroska -c:v libvpx-vp9 -fd 0 -i fd: -filter_threads 1 -map 0:v:0 \
+                     -f matroska -c:v libvpx-vp9 -i pipe:0 -filter_threads 1 -map 0:v:0 \
                      -an -sn -dn",
                 ));
                 all.extend(["-frames:v".to_owned(), frames.to_string()]);
@@ -117,23 +130,42 @@ fn words(text: &str) -> Vec<String> {
     text.split_ascii_whitespace().map(str::to_owned).collect()
 }
 
-/// Файл у пам'яті з цими байтами: декодер перемотує вхід, а канал цього не вміє. Міняти його вже не
-/// можна нікому.
+/// Канал в один бік: звідки читати й куди писати. Чужий процес його не успадкує й не відкриє.
 ///
 /// # Errors
 /// Помилка ОС.
-pub fn memory_file(bytes: &[u8]) -> io::Result<OwnedFd> {
-    let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
-    let mut file = File::from(memfd_create("kg-media", flags)?);
-    file.write_all(bytes)?;
-    file.rewind()?;
-    let seals = SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL;
-    fcntl_add_seals(&file, seals)?;
-    Ok(file.into())
+pub fn channel() -> io::Result<(OwnedFd, OwnedFd)> {
+    let (from, to) = UnixStream::pair()?;
+    from.shutdown(Shutdown::Write)?;
+    Ok((from.into(), to.into()))
 }
 
-/// Запускає декодер: читає `input`, пише в `output`. Лише з головного потоку. `input` — файл у
-/// пам'яті, для [`Decode::Record`] — канал.
+/// Канал, у який окремий потік пише ці байти: увесь файл у буфер не влізе, а чекати на декодер
+/// головному потоку не можна. Декодера вбили — потік забуває байти й виходить.
+///
+/// # Errors
+/// Помилка ОС.
+pub fn feed(bytes: Vec<u8>) -> io::Result<OwnedFd> {
+    let (from, to) = channel()?;
+    let thread = std::thread::Builder::new().name("kg-feed".into());
+    // Не дописав — декодер уже скінчив або вбитий, і чим, скаже його вихід.
+    thread.spawn(move || File::from(to).write_all(&bytes))?;
+    Ok(from)
+}
+
+/// Чи є що читати з каналу: `None` — ще невідомо, `Some(false)` — нічого й не буде. Не чекає.
+#[must_use]
+pub fn has_bytes(channel: &OwnedFd) -> Option<bool> {
+    let flags = RecvFlags::PEEK | RecvFlags::DONTWAIT;
+    match recv(channel, &mut [0_u8; 1], flags) {
+        Ok((read, _)) => Some(read > 0),
+        Err(Errno::AGAIN | Errno::INTR) => None,
+        Err(_) => Some(false),
+    }
+}
+
+/// Запускає декодер: читає `input` ([`feed`], а для [`Decode::Record`] — [`channel`]), пише в
+/// `output`. Лише з головного потоку.
 ///
 /// # Errors
 /// [`SpawnError::Os`] з `ENOENT` — FFmpeg не встановлено.
@@ -141,7 +173,11 @@ pub fn decode(what: Decode, input: OwnedFd, output: OwnedFd) -> Result<Child, Sp
     let filter = crate::seccomp::decoder_filter().map_err(|_| SpawnError::NoFilter)?;
     let limits = Limits {
         memory: MEMORY,
-        cpu: CPU,
+        cpu: if what == Decode::Record {
+            CPU_RECORD
+        } else {
+            CPU
+        },
     };
     let command = ChildCommand::new(FFMPEG).sandbox(Sandbox::decoder(FFMPEG.as_ref())?);
     let arguments = what.arguments().into_iter();
@@ -209,6 +245,8 @@ fn sound(mode: &str, role: &str, input: OwnedFd, output: OwnedFd) -> Result<Chil
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+
     use super::*;
 
     /// Кожен параметр входу стоїть до `-i`: після нього він стосувався б виходу, і контейнер із
@@ -245,14 +283,43 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_goes_one_way() {
+        let (from, to) = channel().unwrap();
+        assert_eq!(has_bytes(&from), None);
+        File::from(to.try_clone().unwrap()).write_all(b"x").unwrap();
+        assert_eq!(
+            (has_bytes(&from), has_bytes(&from)),
+            (Some(true), Some(true))
+        );
+        assert!(
+            File::from(from.try_clone().unwrap())
+                .write_all(b"x")
+                .is_err()
+        );
+        let mut read = [0; 1];
+        File::from(from.try_clone().unwrap())
+            .read_exact(&mut read)
+            .unwrap();
+        drop(to);
+        assert_eq!(has_bytes(&from), Some(false));
+        // Файл більший за буфер чекає в потоці, а не в нас; ніхто не читає — потік виходить.
+        drop(feed(vec![1; 1 << 20]).unwrap());
+        let mut all = Vec::new();
+        File::from(feed(vec![1; 1 << 20]).unwrap())
+            .read_to_end(&mut all)
+            .unwrap();
+        assert_eq!(all.len(), 1 << 20);
+    }
+
+    #[test]
     fn numbers_reach_the_decoder() {
         let voice = |from, tempo| {
             let from = Duration::from_millis(from);
             Decode::Voice { from, tempo }.arguments().join(" ")
         };
-        assert!(voice(61_500, 150).contains(" -ss 61500ms -fd 0 -i fd: "));
-        assert!(voice(0, 150).contains(" -af atempo=1.50 -ac 1 -ar 48000 -c:a pcm_s16le "));
-        assert!(!voice(0, 100).contains("atempo"));
+        let cut = " -af atrim=start=61500ms,asetpts=PTS-STARTPTS";
+        assert!(voice(61_500, 100).contains(&format!("{cut} -ac 1 -ar 48000 -c:a pcm_s16le ")));
+        assert!(voice(61_500, 150).contains(&format!("{cut},atempo=1.50 -ac 1 ")));
         let clip = Decode::Clip {
             width: 512,
             height: 300,

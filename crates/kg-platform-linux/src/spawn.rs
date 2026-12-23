@@ -399,7 +399,7 @@ fn limit(limits: Limits) -> io::Result<()> {
         // Файлів не пише ніяких; на канали це не поширюється.
         (libc::RLIMIT_FSIZE, 0),
         // Дамп пам'яті — той самий вміст, але на диску.
-        (libc::RLIMIT_CORE, crate::harden::NO_CORE),
+        (libc::RLIMIT_CORE, crate::harden::no_core()),
     ] {
         let limit = libc::rlimit {
             rlim_cur: most,
