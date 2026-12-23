@@ -16,8 +16,10 @@ class PickedFile {
   bool _checking;
   ui.Image? _preview;
 
-  /// Саме фото: доки його немає, надіслати файл можна лише файлом.
+  /// Саме фото чи перший кадр відео: доки його немає, надіслати файл можна лише файлом.
   ui.Image? get preview => _preview;
+
+  bool get isVideo => file.length > 0;
 
   /// Фото й відео, у яких камера пише місце зйомки. Назва — лише здогад, але іншого немає: вміст
   /// інших видів ядро не розбирає.
@@ -68,13 +70,23 @@ class Attachment extends ChangeNotifier {
   /// Поки не ясно, чи це фото, не надсилаємо: файлом пішли б і координати, яких людина не бачить.
   bool get isReady => _complete && !isChecking && !_sending;
 
-  /// Серед вибраного є фото.
+  /// Серед вибраного є фото чи відео.
   bool get hasPhotos => _files.any((PickedFile file) => file._preview != null);
+
+  /// Самі відео; фото серед них — ні.
+  bool get onlyVideos => _shown.every((PickedFile file) => file.isVideo);
+
+  /// Є й те, й те.
+  bool get isMixed =>
+      !onlyVideos && _shown.any((PickedFile file) => file.isVideo);
+
+  Iterable<PickedFile> get _shown =>
+      _files.where((PickedFile file) => file._preview != null);
 
   bool get asPhoto => _asPhoto && hasPhotos;
 
   /// Скільки фото й відео підуть байт у байт, разом із тим, що записала камера. Решту фото міст
-  /// перекодував, і зайвого в них немає.
+  /// перекодував, відео ядро склало заново, і зайвого в них немає.
   int get asIs => _files
       .where(
         (PickedFile file) =>
@@ -84,7 +96,7 @@ class Attachment extends ChangeNotifier {
       )
       .length;
 
-  /// Одноразовим буває лише одне фото.
+  /// Одноразовим буває лише одне фото чи відео.
   bool get canOnce => asPhoto && _files.length == 1;
 
   /// `null` — звичайне.
@@ -152,7 +164,7 @@ class Attachment extends ChangeNotifier {
     try {
       image = pixels == null ? null : await _decode(pixels);
     } on Object {
-      // Нижче: це не фото.
+      // Нижче: показати нема чого, тож і піде воно файлом.
     }
     if (_disposed || !_files.contains(file)) {
       image?.dispose();
@@ -172,8 +184,7 @@ class Attachment extends ChangeNotifier {
       reply: reply,
       photos: <int>[
         if (asPhoto)
-          for (final PickedFile file in _files)
-            if (file._preview != null) file.file.place,
+          for (final PickedFile file in _shown) file.file.place,
       ],
       once: once,
     );

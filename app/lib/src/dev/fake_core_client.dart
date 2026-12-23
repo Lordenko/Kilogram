@@ -378,9 +378,9 @@ class FakeCoreClient implements CoreClient {
   void recordVoice() => _play.record();
 
   @override
-  void sendVoice(int chat, {int reply = 0}) {
+  void sendVoice(int chat, {int reply = 0, bool once = false}) {
     if (_play.endRecord() case final int seconds) {
-      _chats.sendVoice(chat, seconds, reply);
+      _chats.sendVoice(chat, seconds, reply, once: once);
     }
   }
 

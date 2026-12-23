@@ -35,6 +35,15 @@ class Recorder extends ChangeNotifier {
   int _at = 0;
   final List<int> _levels = <int>[];
 
+  /// Послухати його можна буде лише раз.
+  bool get once => _once;
+  bool _once = false;
+
+  set once(bool value) {
+    _once = value;
+    notifyListeners();
+  }
+
   /// Поки пишеться, у полі щось набирали: далі Enter — про текст, а не про голосове.
   bool typed = false;
 
@@ -63,7 +72,7 @@ class Recorder extends ChangeNotifier {
 
   void send(int chat, {required int reply}) {
     if (canSend) {
-      _core.sendVoice(chat, reply: reply);
+      _core.sendVoice(chat, reply: reply, once: once);
       _go(RecordStage.sending);
     }
   }
@@ -113,6 +122,7 @@ class Recorder extends ChangeNotifier {
     _stage = stage;
     if (stage == RecordStage.no) {
       _at = 0;
+      _once = false;
       _levels.clear();
     }
     notifyListeners();

@@ -120,7 +120,7 @@ class RecordPanel extends StatelessWidget {
         final String time = durationText(
           recorder.at ~/ Duration.millisecondsPerSecond,
         );
-        return Row(
+        final Widget row = Row(
           spacing: 8,
           children: <Widget>[
             // Червона крапка — лише поки мікрофон справді слухає.
@@ -173,6 +173,29 @@ class RecordPanel extends StatelessWidget {
             ),
           ],
         );
+        // Одноразове — лише людині, як і фото.
+        return chat.kind != ChatKind.person
+            ? row
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 4,
+                children: <Widget>[
+                  row,
+                  FilterChip(
+                    label: Text(l10n.attachOneTime),
+                    selected: recorder.once,
+                    onSelected: recorder.stage == RecordStage.sending
+                        ? null
+                        : (bool once) => recorder.once = once,
+                  ),
+                  // Інваріант 15: сказати до надсилання, а не після.
+                  if (recorder.once)
+                    Text(
+                      l10n.attachOneTimeNote,
+                      style: look.text(TextRole.small, ColorRole.windowSubFg),
+                    ),
+                ],
+              );
       },
     );
   }

@@ -103,7 +103,8 @@ class _Core extends FakeCoreClient {
   void recordVoice() => commands.add('record');
 
   @override
-  void sendVoice(int chat, {int reply = 0}) => commands.add('voice $reply');
+  void sendVoice(int chat, {int reply = 0, bool once = false}) =>
+      commands.add('voice $reply${once ? ' once' : ''}');
 
   @override
   void dropVoice() => commands.add('drop');
@@ -571,6 +572,35 @@ void main() {
       );
       expect(find.byType(RecordPanel), findsNothing);
       expect(find.text(_l10n.playFailedNoDevice), findsOneWidget);
+    });
+
+    testWidgets('can be heard only once, if the person says so', (
+      WidgetTester tester,
+    ) async {
+      final Finder chip = find.widgetWithText(RawChip, _l10n.attachOneTime);
+      final _Core core = await _open(tester, <Message>[_voice(1)]);
+      Future<void> record() async {
+        await _tap(tester, find.byTooltip(_l10n.recordStart));
+        await _emit(
+          tester,
+          core,
+          const RecordChanged(on: true, listening: true, at: 900),
+        );
+        core.take();
+      }
+
+      await record();
+      expect(find.text(_l10n.attachOneTimeNote), findsNothing);
+      await _tap(tester, chip);
+      expect(find.text(_l10n.attachOneTimeNote), findsOneWidget);
+      await _tap(tester, find.byTooltip(_l10n.recordSend));
+      expect(core.take(), <String>['voice 0 once']);
+      await _emit(tester, core, const RecordChanged(on: false));
+      // Наступне — знову звичайне.
+      await record();
+      expect(tester.widget<RawChip>(chip).selected, isFalse);
+      await _tap(tester, find.byTooltip(_l10n.recordSend));
+      expect(core.take(), <String>['voice 0']);
     });
 
     testWidgets('is sent by Enter while nothing is typed', (

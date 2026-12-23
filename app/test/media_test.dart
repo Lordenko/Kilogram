@@ -987,6 +987,74 @@ void main() {
       expect(_fieldText(tester), '');
     });
 
+    testWidgets('a video is sent as a video, a file or one-time', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_photo(1)]);
+      for (final (String? choice, String sent) in <(String?, String)>[
+        (null, 'photo 0 '),
+        (_l10n.contentFile, 'file 0 '),
+        (_l10n.attachOneTime, 'photo 0  once 0'),
+      ]) {
+        await _tap(tester, find.byTooltip(_l10n.attachPick));
+        await _emit(
+          tester,
+          core,
+          const FilePicked(
+            name: 'trip.mp4',
+            size: 2048,
+            picture: true,
+            length: 65,
+          ),
+        );
+        await preview(tester, core);
+        core.take();
+        expect(find.text('1:05 · 2 KB'), findsOneWidget);
+        expect(chip(_l10n.contentVideo), findsOneWidget);
+        expect(chip(_l10n.contentPhoto), findsNothing);
+        // Що файл несе місце зйомки, сказано, лише коли піде саме він.
+        expect(find.text(_l10n.attachPhotoAsFileNote), findsNothing);
+        if (choice != null) {
+          await _tap(tester, chip(choice));
+        }
+        expect(
+          find.text(_l10n.attachPhotoAsFileNote),
+          choice == _l10n.contentFile ? findsOneWidget : findsNothing,
+        );
+        await _enter(tester);
+        expect(core.take(), <String>[sent]);
+        await _emit(tester, core, const FileMoved(_chat, 0));
+      }
+    });
+
+    testWidgets('photos and videos together are called both', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_photo(1)]);
+      await _tap(tester, find.byTooltip(_l10n.attachPick));
+      for (int place = 0; place < 2; place++) {
+        await _emit(
+          tester,
+          core,
+          FilePicked(
+            name: '$place',
+            size: 1024,
+            picture: true,
+            length: place * 7,
+            place: place,
+            count: 2,
+          ),
+        );
+      }
+      await _emit(tester, core, PickedPicture(_pixels(30, 20)));
+      await _emit(tester, core, PickedPicture(_pixels(31, 20), place: 1));
+      await _decoded(tester, _image(31));
+      expect(chip(_l10n.attachPhotosAndVideos), findsOneWidget);
+      core.take();
+      await _enter(tester);
+      expect(core.take(), <String>['photos [0, 1] 0 ']);
+    });
+
     testWidgets('a photo can go as a file or be one-time', (
       WidgetTester tester,
     ) async {

@@ -2081,10 +2081,11 @@ fn wire__crate__api__send_voice_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_chat = <i64>::sse_decode(&mut deserializer);
             let api_reply = <i64>::sse_decode(&mut deserializer);
+            let api_once = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>({
-                    crate::api::send_voice(api_chat, api_reply);
+                    crate::api::send_voice(api_chat, api_reply, api_once);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -4760,12 +4761,14 @@ impl SseDecode for crate::api::PickedInfo {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_size = <i64>::sse_decode(deserializer);
         let mut var_picture = <bool>::sse_decode(deserializer);
+        let mut var_length = <u32>::sse_decode(deserializer);
         return crate::api::PickedInfo {
             place: var_place,
             count: var_count,
             name: var_name,
             size: var_size,
             picture: var_picture,
+            length: var_length,
         };
     }
 }
@@ -6499,6 +6502,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::PickedInfo {
             self.name.into_into_dart().into_dart(),
             self.size.into_into_dart().into_dart(),
             self.picture.into_into_dart().into_dart(),
+            self.length.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -8584,6 +8588,7 @@ impl SseEncode for crate::api::PickedInfo {
         <String>::sse_encode(self.name, serializer);
         <i64>::sse_encode(self.size, serializer);
         <bool>::sse_encode(self.picture, serializer);
+        <u32>::sse_encode(self.length, serializer);
     }
 }
 

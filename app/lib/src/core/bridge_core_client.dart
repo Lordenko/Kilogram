@@ -259,8 +259,8 @@ class BridgeCoreClient implements CoreClient {
   void recordVoice() => rust.recordVoice();
 
   @override
-  void sendVoice(int chat, {int reply = 0}) =>
-      rust.sendVoice(chat: chat, reply: reply);
+  void sendVoice(int chat, {int reply = 0, bool once = false}) =>
+      rust.sendVoice(chat: chat, reply: reply, once: once);
 
   @override
   void dropVoice() => rust.dropVoice();
@@ -632,6 +632,7 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       name: info.name,
       size: info.size,
       picture: info.picture,
+      length: info.length,
       place: info.place,
       count: info.count,
     );
