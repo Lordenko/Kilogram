@@ -150,7 +150,11 @@ class _ChatsViewState extends State<ChatsView> {
     child: Visibility(
       visible: visible,
       maintainState: true,
-      child: SizedBox(width: width, child: child),
+      // Tab обходить частини по черзі: за самим розташуванням меню чату стояло б між кнопками
+      // списку й самим списком (AUDIT.md U17).
+      child: FocusTraversalGroup(
+        child: SizedBox(width: width, child: child),
+      ),
     ),
   );
 

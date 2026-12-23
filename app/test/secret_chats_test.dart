@@ -231,7 +231,10 @@ void main() {
       await _tap(tester, find.text(_l10n.secretStart));
       expect(find.text(_l10n.secretStartNote('Оля')), findsOneWidget);
       expect(core.take(), isEmpty);
-      await _tap(tester, find.text(_l10n.actionCancel));
+      // Меню повернуло б фокус своїй кнопці: випадковий Enter відкрив би його знову.
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      await tester.pump();
       expect(find.text(_l10n.secretStartNote('Оля')), findsNothing);
       expect(core.take(), isEmpty);
 
@@ -341,6 +344,29 @@ void main() {
       await _emit(tester, core, _header(SecretStage.open));
       expect(find.byType(TextField), findsOneWidget);
       expect(find.text(_l10n.composerToSecret('Оля')), findsOneWidget);
+    });
+
+    testWidgets('keeps the way of the focus to itself', (
+      WidgetTester tester,
+    ) async {
+      await _openSecret(
+        tester,
+        SecretStage.open,
+        print: _print,
+        messages: <Message>[const Message(id: 1, date: 1700000000, text: 'а')],
+      );
+      await _tap(tester, find.byType(TextField));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      // Повз вкладення, якого тут немає, й історію — до меню в шапці.
+      for (int step = 0; step < 2; step++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      await tester.pump();
+      expect(_items(tester), contains(_l10n.secretKey));
     });
 
     testWidgets('has its own actions', (WidgetTester tester) async {

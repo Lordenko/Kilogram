@@ -887,7 +887,9 @@ void main() {
       await _choose(tester, _l10n.messageDelete);
       expect(core.take(), isEmpty);
       expect(find.text(_l10n.messageDeleteForAll), findsNothing);
-      await tester.tap(find.text(_l10n.actionCancel));
+      // Фокус — на «Скасувати»: випадковий Enter нічого не видаляє.
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
       expect(find.text(_l10n.messageDeleteConfirm), findsNothing);
 

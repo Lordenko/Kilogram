@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/cancel_button.dart';
 import 'chat_texts.dart';
 
 /// Про що питаємо, перш ніж просити ядро.
@@ -106,11 +107,7 @@ class _SecretPanelState extends State<SecretPanel> {
       Text(note, textAlign: TextAlign.center),
       ...body,
       _buttons(<Widget>[
-        TextButton(
-          autofocus: true,
-          onPressed: widget.onDone,
-          child: Text(l10n.actionCancel),
-        ),
+        CancelButton(label: l10n.actionCancel, onPressed: widget.onDone),
         if (action != null)
           FilledButton(
             onPressed: () => widget.onDone(onAction),

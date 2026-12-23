@@ -7,6 +7,7 @@ import '../chats/attachment.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/cancel_button.dart';
 import '../widgets/countdown.dart';
 import '../widgets/message_field.dart';
 import '../widgets/screen_body.dart';
@@ -616,13 +617,12 @@ class _ChatViewState extends State<ChatView> {
         spacing: 8,
         runSpacing: 8,
         children: <Widget>[
-          TextButton(
-            autofocus: true,
+          CancelButton(
+            label: l10n.actionCancel,
             onPressed: () {
               setState(() => _deleting = null);
               _focusField();
             },
-            child: Text(l10n.actionCancel),
           ),
           if (!sent)
             FilledButton(
