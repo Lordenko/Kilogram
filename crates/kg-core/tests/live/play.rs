@@ -344,7 +344,8 @@ fn leaving(world: &mut World, pipewire: &PipeWire, core: &Core, session: &mut St
         session.say("switch 1");
         session.wait_for(&["switched"], LIMIT);
         session.wait_for(&["account "], LIMIT);
-        open_chat(session, PERSON, 60)
+        // Одна частина, без гортання: посеред нього голосове могло б стати надісланим.
+        open_chat(session, PERSON, 1)
     };
     let long = world.voice("left.ogg", 30);
     let (id, _) = world.letter(session, &format!("2 audio/ogg 30 {long}"));
