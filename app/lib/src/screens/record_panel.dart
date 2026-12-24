@@ -177,22 +177,41 @@ class RecordPanel extends StatelessWidget {
             ),
           ],
         );
-        return recorder.isAsked
-            ? Column(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 8,
-                children: <Widget>[
-                  row,
-                  AskPanel(
-                    text: l10n.talkSendAsk(placeTitle(l10n, chat)),
-                    action: l10n.composerSend,
-                    danger: false,
-                    onNo: () => recorder.ask(on: false),
-                    onYes: (_) => chat.sendRecording(sure: true),
-                  ),
-                ],
-              )
-            : row;
+        // Одноразове — лише людині, як і фото.
+        final bool canOnce = chat.kind == ChatKind.person;
+        if (!canOnce && !recorder.isAsked) {
+          return row;
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 4,
+          children: <Widget>[
+            row,
+            if (canOnce)
+              FilterChip(
+                label: Text(l10n.attachOneTime),
+                selected: recorder.once,
+                onSelected: recorder.stage == RecordStage.sending
+                    ? null
+                    : (bool once) => recorder.once = once,
+              ),
+            // Інваріант 15: сказати до надсилання, а не після.
+            if (canOnce && recorder.once)
+              Text(
+                l10n.attachOneTimeNote,
+                style: look.text(TextRole.small, ColorRole.windowSubFg),
+              ),
+            if (recorder.isAsked)
+              AskPanel(
+                text: l10n.talkSendAsk(placeTitle(l10n, chat)),
+                action: l10n.composerSend,
+                danger: false,
+                onNo: () => recorder.ask(on: false),
+                onYes: (_) => chat.sendRecording(sure: true),
+              ),
+          ],
+        );
       },
     );
   }

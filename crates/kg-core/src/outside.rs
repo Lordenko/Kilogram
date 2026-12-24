@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
+use std::ops::Range;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,13 @@ pub(crate) enum Errand {
     Open { place: u8, path: PathBuf },
     /// Прочитати `len` байтів відкритого, починаючи з `from`; за кінцем файла — менше.
     Read { place: u8, from: u64, len: usize },
+    /// Прочитати ці місця відкритого й дописати їх до `bytes`: відео збирається з частин
+    /// (`AUDIT.md` S148).
+    Gather {
+        place: u8,
+        bytes: Vec<u8>,
+        ranges: Vec<Range<u64>>,
+    },
     /// Прочитати весь файл, не довший за `most`. Відкритих для читання не чіпає.
     Take { path: PathBuf, most: usize },
     /// Почати писати; під вибраним іменем файл з'явиться лише з [`Errand::Finish`].
@@ -167,7 +175,12 @@ impl Worker {
                 self.sources.remove(&place);
                 self.open(place, &path)
             }
-            Errand::Read { place, from, len } => self.read(place, from, len),
+            Errand::Read { place, from, len } => self.read(place, |source| source.read(from, len)),
+            Errand::Gather {
+                place,
+                bytes,
+                ranges,
+            } => self.read(place, |source| source.gather(bytes, &ranges)),
             Errand::Take { path, most } => {
                 Source::open(&path).and_then(|source| match usize::try_from(source.stamp.size) {
                     Ok(size) if size <= most => source.read(0, size).map(Outcome::Read),
@@ -210,9 +223,13 @@ impl Worker {
     }
 
     /// Невдалий файл не повертається на місце: читати чи дописувати його далі нема сенсу.
-    fn read(&mut self, place: u8, from: u64, len: usize) -> Result<Outcome, Trouble> {
+    fn read(
+        &mut self,
+        place: u8,
+        read: impl FnOnce(&Source) -> Result<Vec<u8>, Trouble>,
+    ) -> Result<Outcome, Trouble> {
         let source = self.sources.remove(&place).ok_or(Trouble::Failed)?;
-        let bytes = source.read(from, len)?;
+        let bytes = read(&source)?;
         self.sources.insert(place, source);
         Ok(Outcome::Read(bytes))
     }
@@ -268,15 +285,39 @@ impl Source {
     fn read(&self, from: u64, len: usize) -> Result<Vec<u8>, Trouble> {
         let left = usize::try_from(self.stamp.size.saturating_sub(from)).unwrap_or(usize::MAX);
         let mut bytes = vec![0; len.min(left)];
-        match self.file.read_exact_at(&mut bytes, from) {
-            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Err(Trouble::Changed),
-            done => done?,
-        }
-        // Після читання, а не до: зміна посеред нього теж рахується.
-        if Stamp::of(&self.file)? != self.stamp {
-            return Err(Trouble::Changed);
-        }
+        self.fill(&mut bytes, from)?;
+        self.check()?;
         Ok(bytes)
+    }
+
+    fn gather(&self, mut bytes: Vec<u8>, ranges: &[Range<u64>]) -> Result<Vec<u8>, Trouble> {
+        for range in ranges {
+            let len = range.end.saturating_sub(range.start);
+            let start = bytes.len();
+            let end = usize::try_from(len)
+                .ok()
+                .and_then(|len| start.checked_add(len));
+            bytes.resize(end.ok_or(Trouble::Failed)?, 0);
+            self.fill(bytes.get_mut(start..).unwrap_or_default(), range.start)?;
+        }
+        self.check()?;
+        Ok(bytes)
+    }
+
+    fn fill(&self, bytes: &mut [u8], from: u64) -> Result<(), Trouble> {
+        match self.file.read_exact_at(bytes, from) {
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => Err(Trouble::Changed),
+            done => Ok(done?),
+        }
+    }
+
+    /// Після читання, а не до: зміна посеред нього теж рахується.
+    fn check(&self) -> Result<(), Trouble> {
+        if Stamp::of(&self.file)? == self.stamp {
+            Ok(())
+        } else {
+            Err(Trouble::Changed)
+        }
     }
 }
 

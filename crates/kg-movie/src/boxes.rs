@@ -19,7 +19,7 @@ pub(crate) fn big(bytes: &[u8], at: usize) -> Option<u64> {
 }
 
 /// Коробки в діапазоні: назва й місце вмісту.
-fn inside(bytes: &[u8], mut range: Range<usize>) -> Vec<([u8; 4], Range<usize>)> {
+pub(crate) fn inside(bytes: &[u8], mut range: Range<usize>) -> Vec<([u8; 4], Range<usize>)> {
     let mut found = Vec::new();
     while found.len() < INSIDE {
         let Some((kind, content)) = one(bytes, &range) else {
@@ -124,7 +124,10 @@ impl Sizes {
     }
 }
 
-fn find<'a>(boxes: &'a [([u8; 4], Range<usize>)], kind: &[u8; 4]) -> Option<&'a Range<usize>> {
+pub(crate) fn find<'a>(
+    boxes: &'a [([u8; 4], Range<usize>)],
+    kind: &[u8; 4],
+) -> Option<&'a Range<usize>> {
     boxes
         .iter()
         .find(|(name, _)| name == kind)

@@ -20,6 +20,10 @@ pub const SHOWN_SIDE_MAX: u32 = 4096;
 pub const SHOWN_PIXELS_MAX: u64 = 10_000_000;
 /// Найбільше фото, яке приймає Telegram, байтів.
 pub const PHOTO_MAX: u32 = 10 * 1024 * 1024;
+/// Найдовша сторона обкладинки відео, яку приймає Telegram.
+pub const COVER_SIDE: u32 = 320;
+/// І найбільше байтів у ній.
+pub const COVER_MAX: usize = 200_000;
 /// Скільки файлів вибирають і надсилають за раз: стільки вміщає альбом.
 pub const PICKS_MAX: usize = 10;
 /// Найдовше ім'я файла. Довші обрізає ядро.
@@ -92,7 +96,8 @@ pub enum FileAsk<'a> {
     Unpick,
     /// Наступний шматок фото: вибрану картинку UI сам стиснув і прибрав із неї координати.
     PhotoPart(&'a [u8]),
-    /// Отримані шматки — фото замість вибраного файла.
+    /// Отримані шматки — фото замість вибраного файла, а для відео — його обкладинка, не більша за
+    /// [`COVER_SIDE`] і [`COVER_MAX`].
     Photo {
         /// Якого саме, від нуля.
         place: u8,
@@ -101,14 +106,14 @@ pub enum FileAsk<'a> {
         /// Висота.
         height: u32,
     },
-    /// Надіслати вибране: де прийшло [`FileAsk::Photo`] — фото, решта — файлами, якими вони є.
-    /// Сусідні одного виду стають альбомом.
+    /// Надіслати вибране: де прийшло [`FileAsk::Photo`] — фото чи відео, решта — файлами, якими вони
+    /// є. Фото й відео разом стають альбомом, файли — іншим.
     SendPicked {
         /// Чат.
         chat: i64,
         /// На яке повідомлення відповідь; 0 — ні на яке.
         reply: i64,
-        /// Одноразове й скільки його показувати: лише для одного фото.
+        /// Одноразове й скільки його показувати: лише для одного фото чи відео.
         once: Option<OnceFor>,
         /// Оформлення підпису: [`crate::pack`].
         marks: &'a [u8],
@@ -332,7 +337,8 @@ pub enum FileNews {
         /// `None` — вдалося.
         trouble: Option<FileTrouble>,
     },
-    /// Файл вибрано. Про кожен — окремо, підряд, від першого до останнього.
+    /// Файл вибрано. Про кожен — окремо, підряд, від першого до останнього. Про схоже на відео —
+    /// двічі: спершу що воно є, а коли готовий перший кадр чи відомо, що його не буде, — чим піде.
     Picked {
         /// Котрий, від нуля.
         place: u8,
@@ -342,8 +348,13 @@ pub enum FileNews {
         name: String,
         /// Довжина, байтів.
         size: u64,
-        /// Картинка: услід прийде вона сама, і її можна надіслати як фото.
+        /// Картинка чи відео: услід прийде вона сама або перший кадр, і їх можна надіслати як фото
+        /// чи відео.
         picture: bool,
+        /// Скільки триває відео, секунд; 0 — не відео.
+        length: u32,
+        /// Відео чи фото, якого ядро не вміє зібрати заново: піде файлом, з усім, що дописала камера.
+        raw: bool,
     },
     /// Файла не вибрано, або вибраного вже немає: жодного.
     NotPicked(FileTrouble),
@@ -525,7 +536,7 @@ impl FileNews {
             NO_PICTURE | MOVED => Some(2 + MESSAGE_PLACE),
             ONCE => Some(MESSAGE_PLACE + 9),
             MOVING => Some(MESSAGE_PLACE + 16),
-            PICKED => Some(4 + NAME_MAX + 9),
+            PICKED => Some(4 + NAME_MAX + 14),
             CACHE => Some(9),
             NOT_PICKED => Some(1),
             _ => None,
@@ -601,6 +612,8 @@ impl FileNews {
                     name: r.string(NAME_MAX)?,
                     size: r.u64()?,
                     picture: r.bool()?,
+                    length: r.u32()?,
+                    raw: r.bool()?,
                 }
             }
             CACHE => Self::Cache {
@@ -668,11 +681,15 @@ impl FileNews {
                 name,
                 size,
                 picture,
+                length,
+                raw,
             } => {
                 body.extend([*place, *count]);
                 put_text(body, name, NAME_MAX)?;
                 body.extend(size.to_le_bytes());
                 body.push((*picture).into());
+                body.extend(length.to_le_bytes());
+                body.push((*raw).into());
             }
             Self::NotPicked(why) => body.push(code(&TROUBLES, why)?),
             Self::Cache { used, limit } => {
@@ -745,6 +762,8 @@ pub(crate) mod samples {
                 name: "звіт.pdf".into(),
                 size: 9,
                 picture: true,
+                length: 61,
+                raw: true,
             },
         ];
         all.extend(CACHE_LIMITS.map(|limit| FileNews::Cache { used: 7, limit }));
@@ -832,6 +851,8 @@ mod tests {
                 name: String::new(),
                 size: 1,
                 picture: false,
+                length: 0,
+                raw: false,
             };
             news.write(&mut body).unwrap();
             ToUi::decode(PICKED, &body).is_ok()

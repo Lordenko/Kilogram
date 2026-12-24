@@ -296,7 +296,7 @@ pub(super) fn in_turn(changes: &[Change]) -> impl Iterator<Item = &Change> {
 
 const QUEUED: &str =
     "SELECT random, chat, text, reply, content, detail, media, size, width, height,
-        num, seconds, album, length, wave, topic, marks, source, source_id, bare
+        num, seconds, album, length, wave, topic, marks, source, source_id, bare, cover
     FROM tg_outbox";
 
 fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
@@ -310,6 +310,7 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         seconds: r.get(11)?,
         length: r.get(13)?,
         wave: r.get(14)?,
+        cover: r.get(20)?,
     };
     let forward = Forward {
         chat: r.get(17)?,
@@ -1058,9 +1059,9 @@ impl Writer<'_> {
             .prepare(
                 "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed,
                      content, detail, media, size, width, height, topic, marks, source, source_id,
-                     bare, seconds, album, length, wave)
+                     bare, seconds, album, length, wave, cover)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21)",
+                     ?17, ?18, ?19, ?20, ?21, ?22)",
             )?
             .execute(params![
                 self.space,
@@ -1084,6 +1085,7 @@ impl Writer<'_> {
                 out.album,
                 load.map_or(0, |load| load.length),
                 load.map_or(&[][..], |load| load.wave.as_slice()),
+                load.map_or(&[][..], |load| load.cover.as_slice()),
             ])?;
         out.num = self.tx.last_insert_rowid();
         // З текстом чернетку сервер стирає сам (`clear_draft`). Файл же йде й годину, і за цей час

@@ -109,6 +109,13 @@ pub enum Decode {
         /// Скільки триває все відео.
         length: Duration,
     },
+    /// Перший кадр того самого відео → PNG саме такого розміру.
+    Cover {
+        /// Ширина.
+        width: u16,
+        /// Висота.
+        height: u16,
+    },
 }
 
 /// Формати відео з Telegram. Кодеки — ті, якими знімають і стискають телефони: решта сотень
@@ -216,6 +223,19 @@ impl Decode {
                 all.extend(["-ar".to_owned(), RATE.to_owned()]);
                 all.extend(words("-c:a pcm_s16le -f s16le pipe:1"));
             }
+            Self::Cover { width, height } => {
+                all.extend(words(FILM));
+                all.extend(["-max_pixels".to_owned(), PIXELS.to_string()]);
+                // Кожен потік тримає ще по кадру наперед, а потрібен один.
+                all.extend(words(
+                    "-threads 1 -f mov -i pipe:0 -map 0:v:0 -an -sn -dn -frames:v 1",
+                ));
+                let shape = format!("scale={width}:{height},format=rgb24");
+                all.extend(["-vf".to_owned(), shape]);
+                all.extend(words(
+                    "-map_metadata -1 -fflags +bitexact -c:v png -f image2pipe pipe:1",
+                ));
+            }
         }
         all
     }
@@ -226,7 +246,9 @@ impl Decode {
         let (memory, cpu) = match self {
             Self::Voice { .. } | Self::Clip { .. } => (MEMORY, CPU),
             Self::Record => (MEMORY, CPU_RECORD),
-            Self::Film { .. } | Self::Track { .. } => (MEMORY_FILM, self.film_time()),
+            Self::Film { .. } | Self::Track { .. } | Self::Cover { .. } => {
+                (MEMORY_FILM, self.film_time())
+            }
         };
         Limits { memory, cpu }
     }
@@ -288,6 +310,21 @@ pub fn offer(channel: &OwnedFd, bytes: &[u8]) -> Option<usize> {
         Ok(sent) => Some(sent),
         Err(Errno::AGAIN | Errno::INTR | Errno::NOBUFS) => Some(0),
         Err(_) => None,
+    }
+}
+
+/// Читає з каналу, що там уже є, до `most` байтів, і не чекає. `None` — поки нічого, порожньо — нічого
+/// й не буде.
+#[must_use]
+pub fn take(channel: &OwnedFd, most: usize) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; most];
+    match recv(channel, &mut bytes, RecvFlags::DONTWAIT) {
+        Ok((read, _)) => {
+            bytes.truncate(read);
+            Some(bytes)
+        }
+        Err(Errno::AGAIN | Errno::INTR) => None,
+        Err(_) => Some(Vec::new()),
     }
 }
 
@@ -401,6 +438,10 @@ mod tests {
                 from: Duration::from_millis(41_500),
                 jump: false,
                 length: Duration::from_secs(600),
+            },
+            Decode::Cover {
+                width: 320,
+                height: 180,
             },
         ] {
             let all = what.arguments();

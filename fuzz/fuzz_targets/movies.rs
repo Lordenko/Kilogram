@@ -40,6 +40,19 @@ fn check(file: &[u8]) {
         // Діапазони не перекриваються: інакше декодеру пішло б більше, ніж є у файлі.
         assert!(feed.ranges.is_sorted_by(|one, next| one.end <= next.start));
     }
+    let Some(out) = movie.outgoing() else {
+        return;
+    };
+    assert!(out.feed.ranges.is_sorted_by(|one, next| one.end < next.start));
+    let mut sent = out.feed.head.clone();
+    for range in &out.feed.ranges {
+        assert!(range.start < range.end && range.end <= file.len() as u64);
+        sent.extend(&file[range.start as usize..range.end as usize]);
+    }
+    assert_eq!(out.size(), Some(sent.len() as u64));
+    // Надіслане розбирається так само, і тривалість у ньому та сама.
+    let again = read(&sent).expect("the sent movie is broken");
+    assert_eq!(again.length(), out.length);
 }
 
 fuzz_target!(|bytes: &[u8]| {

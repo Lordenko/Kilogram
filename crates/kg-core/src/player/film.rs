@@ -37,8 +37,8 @@ const LOOP_INDEX: usize = 1 << 20;
 /// упину, доки відкрито чат.
 const LAP_MIN: Duration = Duration::from_secs(1);
 
-const FAILED: PlayTrouble = PlayTrouble::File(FileTrouble::Failed);
-const UNREADABLE: PlayTrouble = PlayTrouble::File(FileTrouble::Unreadable);
+pub(super) const FAILED: PlayTrouble = PlayTrouble::File(FileTrouble::Failed);
+pub(super) const UNREADABLE: PlayTrouble = PlayTrouble::File(FileTrouble::Unreadable);
 
 /// Що просив UI.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,21 +53,21 @@ pub(super) struct Asked {
 }
 
 /// Шматки файла, які вже тут.
-struct Parts {
+pub(super) struct Parts {
     size: u64,
     have: VecDeque<(u64, Vec<u8>)>,
     asked: BTreeSet<u64>,
 }
 
 /// Шматок, про який треба попросити: від якого байта й скільки.
-type Want = (u64, usize);
+pub(super) type Want = (u64, usize);
 
 const fn part_of(at: u64) -> u64 {
     at.div_euclid(PART as u64).saturating_mul(PART as u64)
 }
 
 impl Parts {
-    const fn new(size: u64) -> Self {
+    pub(super) const fn new(size: u64) -> Self {
         Self {
             size,
             have: VecDeque::new(),
@@ -91,7 +91,7 @@ impl Parts {
         (new && self.asked.insert(from)).then_some((from, len))
     }
 
-    fn put(&mut self, from: u64, bytes: Vec<u8>) {
+    pub(super) fn put(&mut self, from: u64, bytes: Vec<u8>) {
         if self.asked.remove(&from) {
             self.have.push_back((from, bytes));
             if self.have.len() > PARTS {
@@ -102,7 +102,7 @@ impl Parts {
 }
 
 /// Канал у декодер і те, що в нього ще піде.
-struct Pipe {
+pub(super) struct Pipe {
     to: Option<OwnedFd>,
     head: Vec<u8>,
     sent: usize,
@@ -112,7 +112,7 @@ struct Pipe {
 }
 
 impl Pipe {
-    fn new(feed: Feed) -> Result<(Self, OwnedFd), PlayTrouble> {
+    pub(super) fn new(feed: Feed) -> Result<(Self, OwnedFd), PlayTrouble> {
         let (from, to) = channel().map_err(|_| FAILED)?;
         let pipe = Self {
             to: Some(to),
@@ -125,7 +125,7 @@ impl Pipe {
     }
 
     /// Пише, скільки візьмуть. Повертає шматки, яких бракує.
-    fn pump(&mut self, parts: &mut Parts) -> Vec<Want> {
+    pub(super) fn pump(&mut self, parts: &mut Parts) -> Vec<Want> {
         self.full = false;
         while let Some(to) = &self.to {
             let head = self.head.get(self.sent..).filter(|rest| !rest.is_empty());
@@ -195,7 +195,7 @@ impl Pipe {
         next
     }
 
-    fn waits(&self) -> Option<BorrowedFd<'_>> {
+    pub(super) fn waits(&self) -> Option<BorrowedFd<'_>> {
         let to = self.to.as_ref().filter(|_| self.full)?;
         Some(to.as_fd())
     }
@@ -231,13 +231,54 @@ struct Show {
     sound: Option<Sound>,
 }
 
+/// Пошук індексу в файлі, який приходить шматками.
+pub(super) struct Search {
+    finder: Finder,
+    need: Range<u64>,
+    got: Vec<u8>,
+}
+
+impl Search {
+    pub(super) fn new(size: u64) -> Result<Self, PlayTrouble> {
+        let finder = Finder::new(size);
+        Ok(Self {
+            need: finder.first().map_err(|_| UNREADABLE)?,
+            finder,
+            got: Vec::new(),
+        })
+    }
+
+    /// `Some` — ось він. Чого бракує, дописує в `wants`.
+    pub(super) fn go(
+        &mut self,
+        parts: &mut Parts,
+        wants: &mut Vec<Want>,
+    ) -> Result<Option<Vec<u8>>, PlayTrouble> {
+        let Self { finder, need, got } = self;
+        loop {
+            while need.start < need.end {
+                let Some(bytes) = parts.at(need.start) else {
+                    wants.extend(parts.want(need.start));
+                    return Ok(None);
+                };
+                let left = need.end.saturating_sub(need.start);
+                let left = usize::try_from(left).unwrap_or(usize::MAX);
+                let bytes = bytes.get(..left).unwrap_or(bytes);
+                got.extend_from_slice(bytes);
+                need.start = need.start.saturating_add(bytes.len() as u64);
+            }
+            match finder.take(std::mem::take(got)) {
+                Ok(Next::Read(next)) => *need = next,
+                Ok(Next::Found(index)) => return Ok(Some(index)),
+                Err(_) => return Err(UNREADABLE),
+            }
+        }
+    }
+}
+
 enum Stage {
     /// Де в файлі індекс.
-    Finding {
-        finder: Finder,
-        need: Range<u64>,
-        got: Vec<u8>,
-    },
+    Finding(Search),
     Showing(Box<Show>),
     /// Просили місце за самим кінцем.
     Over,
@@ -265,7 +306,7 @@ pub(super) enum Turn {
 }
 
 /// Уміщає кадр у `most`: збільшувати його нема чого.
-fn fit((width, height): (u32, u32), most: u32) -> (u16, u16) {
+pub(super) fn fit((width, height): (u32, u32), most: u32) -> (u16, u16) {
     let long = width.max(height).max(1);
     let scale = |side: u32| {
         let side = if long > most {
@@ -299,16 +340,10 @@ impl Film {
 
     /// Файл є.
     pub(super) fn open(&mut self, print: Print) -> Result<(), PlayTrouble> {
-        let finder = Finder::new(print.size);
-        let need = finder.first().map_err(|_| UNREADABLE)?;
         self.reel = Some(Reel {
             parts: Parts::new(print.size),
+            stage: Stage::Finding(Search::new(print.size)?),
             print,
-            stage: Stage::Finding {
-                finder,
-                need,
-                got: Vec::new(),
-            },
         });
         Ok(())
     }
@@ -345,7 +380,7 @@ impl Film {
             reel.start(&self.asked, index)?;
         }
         let turn = match &mut reel.stage {
-            Stage::Finding { .. } => Ok(Turn::Goes),
+            Stage::Finding(_) => Ok(Turn::Goes),
             Stage::Showing(show) => {
                 let kind = reel.print.kind;
                 wants.extend(show.pump(&mut reel.parts));
@@ -375,7 +410,7 @@ impl Film {
     pub(super) fn fds(&self) -> impl Iterator<Item = (BorrowedFd<'_>, bool)> {
         let show = self.reel.iter().filter_map(|reel| match &reel.stage {
             Stage::Showing(show) => Some(show),
-            Stage::Finding { .. } | Stage::Over => None,
+            Stage::Finding(_) | Stage::Over => None,
         });
         show.flat_map(|show| show.fds())
     }
@@ -395,34 +430,15 @@ impl Film {
 impl Reel {
     /// Шукає індекс; `Some` — ось він.
     fn find(&mut self, wants: &mut Vec<Want>) -> Result<Option<Vec<u8>>, PlayTrouble> {
-        let Stage::Finding { finder, need, got } = &mut self.stage else {
+        let Stage::Finding(search) = &mut self.stage else {
             return Ok(None);
         };
-        loop {
-            while need.start < need.end {
-                let Some(bytes) = self.parts.at(need.start) else {
-                    wants.extend(self.parts.want(need.start));
-                    return Ok(None);
-                };
-                let left = need.end.saturating_sub(need.start);
-                let left = usize::try_from(left).unwrap_or(usize::MAX);
-                let bytes = bytes.get(..left).unwrap_or(bytes);
-                got.extend_from_slice(bytes);
-                need.start = need.start.saturating_add(bytes.len() as u64);
-            }
-            match finder.take(std::mem::take(got)) {
-                Ok(Next::Read(next)) => *need = next,
-                Ok(Next::Found(index)) => {
-                    let long = self.print.kind == MediaKind::Gif && index.len() > LOOP_INDEX;
-                    return if long {
-                        Err(UNREADABLE)
-                    } else {
-                        Ok(Some(index))
-                    };
-                }
-                Err(_) => return Err(UNREADABLE),
-            }
+        let index = search.go(&mut self.parts, wants)?;
+        let long = |index: &Vec<u8>| index.len() > LOOP_INDEX;
+        if self.print.kind == MediaKind::Gif && index.as_ref().is_some_and(long) {
+            return Err(UNREADABLE);
         }
+        Ok(index)
     }
 
     fn start(&mut self, asked: &Asked, index: Vec<u8>) -> Result<(), PlayTrouble> {

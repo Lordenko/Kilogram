@@ -259,6 +259,7 @@ impl World {
             reply,
             text,
             marks: Vec::new(),
+            once: None,
         };
         self.ask(who, Ask::Post { envelope, parcels });
     }
@@ -270,6 +271,7 @@ impl World {
             file: load.random,
             parts: 1,
             big: load.id % 2 == 0,
+            thumb: None,
         });
         let (chat, id) = (load.chat, load.id);
         self.ask(who, Ask::Loaded { chat, id, upload });
@@ -1219,6 +1221,7 @@ fn a_file_the_other_app_cannot_describe_fails() {
         reply,
         text,
         marks: Vec::new(),
+        once: None,
     };
     world.ask(A, Ask::Post { envelope, parcels });
     world.load(A, true);
@@ -1248,6 +1251,7 @@ fn files_go_all_or_none() {
         reply,
         text,
         marks: Vec::new(),
+        once: None,
     };
     world.ask(A, Ask::Post { envelope, parcels });
     assert_eq!(world.sides[A].refusals(), [ChatRefusal::Failed]);

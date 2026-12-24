@@ -9,6 +9,7 @@
 //! [`Player::next`]. Усе, що звучить чи пишеться, живе не довше за відкритий профіль: блокування
 //! вбиває процеси й забуває записане ([`Player::hush`]).
 
+mod cover;
 mod film;
 mod record;
 
@@ -17,15 +18,16 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILMS, FileTrouble, MediaKind, PlayAsk, PlayNews,
-    PlayTrouble, Speed,
+    CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILMS, FileTrouble, MediaKind, OnceFor, PlayAsk,
+    PlayNews, PlayTrouble, Speed,
 };
 use kg_platform_linux::{Child, Decode, SpawnError, channel, decode, feed, has_bytes, speaker};
 
-use crate::files::{Envelope, Print, Reel, Tape};
+use crate::files::{Envelope, Print, Reel, Shot, Tape};
 use crate::net::Remote;
 use crate::pace::Pace;
 use crate::seat::Seat;
+use cover::Cover;
 use film::{Asked, Film, Turn};
 use record::{End, Recording};
 
@@ -90,6 +92,11 @@ pub(crate) enum Act {
     Unread {
         film: u32,
     },
+    /// Обкладинка вибраного відео готова; `None` — її не буде, і надіслати файл можна лише файлом.
+    Covered {
+        job: u32,
+        shot: Option<Box<Shot>>,
+    },
     /// Убити й зібрати процес, який більше не потрібен.
     Bury(Child),
 }
@@ -135,7 +142,9 @@ pub(crate) struct Player {
     clips: Vec<Clip>,
     waiting: VecDeque<Reel>,
     films: Vec<Film>,
-    /// Номер останнього відео.
+    /// Обкладинка вибраного відео, яку саме робимо.
+    cover: Option<Cover>,
+    /// Номер останнього відео чи обкладинки.
     last_film: u32,
     /// Коли можна запустити наступний відеостікер.
     next_clip: Option<Instant>,
@@ -221,6 +230,7 @@ impl Player {
             clips: Vec::new(),
             waiting: VecDeque::new(),
             films: Vec::new(),
+            cover: None,
             last_film: 0,
             next_clip: None,
             free: false,
@@ -276,6 +286,9 @@ impl Player {
                 self.kill(child);
             }
         }
+        if let Some(child) = self.cover.take().and_then(Cover::into_child) {
+            self.kill(child);
+        }
         // `Drop` для процесу чекав би на його смерть.
         for act in std::mem::take(&mut self.todo) {
             if let Act::Bury(child) = act {
@@ -320,6 +333,7 @@ impl Player {
             .map(|(_, recording)| recording.ready());
         let read = voice.chain(clips).chain(recording).map(|fd| (fd, false));
         read.chain(self.films.iter().flat_map(Film::fds))
+            .chain(self.cover.iter().flat_map(Cover::fds))
     }
 
     /// Коли прокинутись, навіть якщо ніщо не станеться.
@@ -331,7 +345,8 @@ impl Player {
         let starts = !self.waiting.is_empty() && self.clips.len() < CLIPS && self.free;
         let next = self.next_clip.filter(|_| starts);
         let clips = self.clips.iter().filter_map(|clip| clip.until);
-        clips.chain(heard).chain(next).min()
+        let cover = self.cover.as_ref().and_then(|cover| cover.until);
+        clips.chain(heard).chain(next).chain(cover).min()
     }
 
     /// `topic` — тема, яку показано: у ній і стоятиме голосове.
@@ -361,12 +376,13 @@ impl Player {
             }
             PlayAsk::Stop => self.stop(),
             PlayAsk::Record => self.record(seat),
-            PlayAsk::SendRecord { chat, reply } => {
+            PlayAsk::SendRecord { chat, reply, once } => {
                 let envelope = Envelope {
                     chat,
                     topic,
                     reply,
                     text: String::new(),
+                    once: once.then_some(OnceFor::View),
                     marks: Vec::new(),
                 };
                 // Немає — мікрофон зник раніше, ніж людина натиснула: про це вже сказано.
@@ -492,6 +508,13 @@ impl Player {
         part: Result<Vec<u8>, FileTrouble>,
         fresh: Option<Box<Remote>>,
     ) {
+        if let Some(cover) = self.cover.as_mut().filter(|cover| cover.number == number) {
+            // Невдачу скаже сам автомат файлів: без файла й обкладинка ні до чого.
+            if let Ok(bytes) = part {
+                cover.part(from, bytes);
+            }
+            return self.turn_cover();
+        }
         let Some(place) = self.films.iter().position(|film| film.number == number) else {
             return;
         };
@@ -511,6 +534,48 @@ impl Player {
                 Err(why) => self.end_film(film, Some(why)),
             }
         }
+    }
+
+    /// Робить обкладинку вибраного відео для роботи `job`. Відповідь — [`Act::Covered`].
+    pub(crate) fn cover(&mut self, job: u32, place: u8, size: u64) {
+        self.uncover();
+        self.last_film = self.last_film.wrapping_add(1);
+        match Cover::new(self.last_film, job, place, size) {
+            Some(cover) => self.cover = Some(cover),
+            None => self.todo.push_back(Act::Covered { job, shot: None }),
+        }
+        self.turn_cover();
+    }
+
+    /// Вибраного відео вже не надсилають.
+    pub(crate) fn uncover(&mut self) {
+        if let Some(cover) = self.cover.take() {
+            self.end_cover(cover);
+        }
+    }
+
+    fn end_cover(&mut self, cover: Cover) {
+        self.todo.push_back(Act::Unread { film: cover.number });
+        if let Some(child) = cover.into_child() {
+            self.kill(child);
+        }
+    }
+
+    fn turn_cover(&mut self) {
+        let Some(mut cover) = self.cover.take() else {
+            return;
+        };
+        let late = cover.until.is_none_or(|until| until <= Instant::now());
+        let shot = match cover.turn(&mut self.todo) {
+            Ok(None) if !late => {
+                self.cover = Some(cover);
+                return;
+            }
+            done => done.ok().flatten().map(Box::new),
+        };
+        let job = cover.job;
+        self.end_cover(cover);
+        self.todo.push_back(Act::Covered { job, shot });
     }
 
     fn silent(&mut self, wish: Wish, at: u32, trouble: Option<PlayTrouble>) {
@@ -618,6 +683,7 @@ impl Player {
         }
         self.start_clips();
         self.turn_films();
+        self.turn_cover();
         self.turn_recording();
     }
 
@@ -815,6 +881,7 @@ mod tests {
             topic: 0,
             reply: 0,
             text: String::new(),
+            once: None,
             marks: Vec::new(),
         };
         let voice = Recorded {
