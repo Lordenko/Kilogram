@@ -228,6 +228,8 @@ fn find(
         size: 0,
         kind: MediaKind::File,
         sides: (0, 0),
+        length: 0,
+        seconds: 0,
         openable,
         protected,
         stored: None,
@@ -244,8 +246,9 @@ fn find(
         })
     };
     match shown.file {
-        // Де лежить одноразове, у базі не пишеться: скаже саме повідомлення.
-        _ if openable => found.spot = spot(None, None),
+        // Де лежить одноразове, у базі не пишеться: скаже саме повідомлення. А повідомлень секретного
+        // чату сервер не має.
+        _ if openable && !is_secret(chat) => found.spot = spot(None, None),
         None => return Err(gone),
         Some(Attached::Queued(load)) if show && !load.cover.is_empty() => {
             (found.kind, found.sides) = (MediaKind::Picture, load.sides);
@@ -253,7 +256,7 @@ fn find(
         }
         Some(Attached::Queued(load)) => {
             (found.kind, found.sides) = (queued_kind(load.content), load.sides);
-            (found.name, found.size) = (load.name, load.size);
+            (found.name, found.size, found.length) = (load.name, load.size, load.length);
             found.stored = load.media.map(Stash::from);
         }
         Some(Attached::There { file, .. }) => {
@@ -266,10 +269,13 @@ fn find(
                 remote = remote.cover().ok_or(gone)?;
             }
             let there = remote.is_there();
+            if openable {
+                found.seconds = chats.timer(chat, id)?;
+            }
             let (db, _) = profile.parts()?;
             let stored = db.stored_file(space, remote.file, now)?;
             found.keys = remote.keys.take();
-            (found.kind, found.sides) = (remote.kind, remote.sides);
+            (found.kind, found.sides, found.length) = (remote.kind, remote.sides, remote.seconds);
             // Надіслане нами сервер стискає по-своєму: довжина тут — того, що в нас. У файла
             // секретного чату вона тут округлена, а справжню каже повідомлення.
             let ours = stored.filter(|_| found.keys.is_none());

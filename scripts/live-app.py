@@ -654,7 +654,7 @@ def secret(app, server, report):
     app.keys(*NOTE, "enter")
     server.expect("sent 5 ")
     time.sleep(2)
-    # Дорогою ще кнопка вкладення: у секретному чаті її немає.
+    # Дорогою ще кнопка вкладення.
     menu("tab")
     # Перша — картка чату.
     app.focus("down")
@@ -675,8 +675,32 @@ def secret(app, server, report):
     time.sleep(1)
     app.shot("s3-chat")
     assert app.leaks(), "пошук не бачить секретного повідомлення, поки воно на екрані"
-    # Без чипа над полем стоїть застереження, а в ньому — ще одна кнопка.
-    menu(*([] if "KG_DEV_CHIP" in app.env else ["tab"]))
+    # Одноразове: у сховищі — лише ключ до нього, і відкрити його можна раз.
+    once = app.shots / "secret-once.jpg"
+    picture(once, "cyan", ONCE)
+    server.say(f"whisper-file 30 photo:640x400 {once}")
+    time.sleep(1)
+    app.shot("s6-once")
+    # З поля назад: вкладення, без чипа — ще й кнопка застереження, а за ними історія.
+    back = ["tab"] * (2 if "KG_DEV_CHIP" in app.env else 3)
+    app.focus(*back, mods="SHIFT")
+    app.focus(*["down"] * 4)
+    app.keys("menu")
+    time.sleep(0.4)
+    app.keys("enter")
+    # Співрозмовник дізнається, щойно ядро записало, що відкрито.
+    assert server.expect("heard-opened ") == "1"
+    time.sleep(1)
+    app.shot("s7-once-open")
+    app.focus("esc")
+    time.sleep(1)
+    app.shot("s8-once-gone")
+    report("ядро після одноразового із секретного чату", app.leaks(marks=[ONCE.encode()]))
+    app.focus(*back)
+    app.keys(*NOTE, "enter")
+    server.expect("heard ")
+    time.sleep(1)
+    menu(*back[1:])
     app.keys("enter")
     time.sleep(0.5)
     app.shot("s4-key")

@@ -406,7 +406,7 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 20] = [
+    let scenarios: [(&str, Scenario); 21] = [
         ("session", session),
         ("chats", chats::run),
         ("talk", talk::run),
@@ -414,6 +414,7 @@ pub fn main() {
         ("secret", secret::run),
         ("files", files::run),
         ("play", play::run),
+        ("awake", play::awake),
         ("calls", calls::run),
         ("guard", guard::run),
         ("accounts", accounts::run),

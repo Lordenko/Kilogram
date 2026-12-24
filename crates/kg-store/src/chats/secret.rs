@@ -201,9 +201,10 @@ pub struct SecretMessage {
     pub detail: String,
     /// Число повідомлення, на яке це відповідь.
     pub reply: Option<i64>,
-    /// [`message_flags`].
+    /// [`message_flags`]. Ті, з яких видно вид, лежать разом із вмістом.
     pub flags: u32,
-    /// Файл: свій номер, від'ємний, і все, що треба, щоб його прочитати.
+    /// Файл: свій номер, від'ємний, і все, що треба, щоб його прочитати. В одноразового — доки його
+    /// не відкрили, а самого файла в сховищі не буває (інваріант 15).
     pub file: Option<File>,
 }
 
@@ -344,9 +345,19 @@ pub(super) struct Body {
     pub(super) detail: String,
     pub(super) reply: Option<i32>,
     pub(super) file: Option<File>,
+    /// Що з одноразовим: прапорці з [`message_flags::KIND`]. У відкритій колонці вони видали б вид.
+    pub(super) kind: u32,
 }
 
 const BODY_VERSION: u8 = 1;
+
+/// Чим [`Body::kind`] позначено в запечатаному: біт поруч із тим, що каже про файл.
+const KINDS: [(u8, u32); 3] = [
+    (1 << 1, message_flags::ONE_TIME),
+    (1 << 2, message_flags::OPENABLE),
+    (1 << 3, message_flags::SPENT),
+];
+const HAS_FILE: u8 = 1;
 
 impl Body {
     /// Довжина видавала б, що саме стерто, тож вона округлена: Padmé, але не менше за коротку
@@ -357,18 +368,30 @@ impl Body {
         for text in [&self.text, &self.detail] {
             put(&mut out, text.as_bytes());
         }
-        match &self.file {
-            Some(file) => {
-                out.push(1);
-                out.extend(file.id.to_le_bytes());
-                put(&mut out, &file.place);
-            }
-            None => out.push(0),
+        let kinds = KINDS.iter().filter(|(_, flag)| self.kind & flag != 0);
+        let kinds = kinds.fold(0, |all, (bit, _)| all | bit);
+        out.push(kinds | if self.file.is_some() { HAS_FILE } else { 0 });
+        if let Some(file) = &self.file {
+            out.extend(file.id.to_le_bytes());
+            put(&mut out, &file.place);
         }
         let len = u64::try_from(out.len()).unwrap_or(u64::MAX).max(BODY_MIN);
         let len = padme(len).and_then(|len| usize::try_from(len).ok());
         out.resize(len.unwrap_or(out.len()), 0);
         out
+    }
+
+    const fn is_openable(&self) -> bool {
+        self.kind & message_flags::OPENABLE != 0
+    }
+
+    /// Прапорці, про які відкрита колонка мовчить. Одноразове захищене завжди.
+    pub(super) const fn flags(&self) -> u32 {
+        if self.kind & message_flags::ONE_TIME == 0 {
+            self.kind
+        } else {
+            self.kind | message_flags::PROTECTED
+        }
     }
 
     fn decode(bytes: &[u8]) -> Option<Self> {
@@ -380,20 +403,30 @@ impl Body {
         let reply = i32::from_le_bytes(r.array()?);
         let text = String::from_utf8(r.sized()?.to_vec()).ok()?;
         let detail = String::from_utf8(r.sized()?.to_vec()).ok()?;
-        let file = match r.byte()? {
-            0 => None,
-            1 => Some(File {
+        let mut marks = r.byte()?;
+        let file = if marks & HAS_FILE == 0 {
+            None
+        } else {
+            Some(File {
                 id: i64::from_le_bytes(r.array()?),
                 place: r.sized()?.to_vec(),
-            }),
-            _ => return None,
+            })
         };
+        marks &= !HAS_FILE;
+        let mut kind = 0;
+        for (bit, flag) in KINDS {
+            if marks & bit != 0 {
+                (marks, kind) = (marks & !bit, kind | flag);
+            }
+        }
+        (marks == 0).then_some(())?;
         r.0.iter().all(|b| *b == 0).then_some(Self {
             content,
             text,
             detail,
             reply: (reply != 0).then_some(reply),
             file,
+            kind,
         })
     }
 }
@@ -838,9 +871,12 @@ impl Secrets<'_, '_> {
             detail: m.detail.clone(),
             reply,
             file: m.file.clone(),
+            kind: m.flags & message_flags::KIND,
         };
         let place = self.place(Table::Message, m.chat, id.into());
         let sealed = self.ring.seal_row(cell, place, &plain.encode(), self.rng)?;
+        // Захищеним без файла буває лише одноразове: разом вони видали б його (`AUDIT.md` S83).
+        let open = m.flags & !(message_flags::KIND | plain.flags());
         let sender = "(SELECT iif(?6, 0, user) FROM tg_secret WHERE space = ?1 AND chat = ?2)";
         let sql = format!(
             "INSERT INTO tg_message (space, chat, id, date, sender, out, content, text, detail,
@@ -855,11 +891,15 @@ impl Secrets<'_, '_> {
             m.date,
             m.random,
             m.out,
-            m.flags & !message_flags::KIND,
+            open,
             (m.timer > 0).then_some(m.timer),
             cell,
             sealed,
-            m.file.as_ref().map(|file| file.id),
+            // Файла одноразового в сховищі не буває, а порожня колонка не каже й про нього.
+            m.file
+                .as_ref()
+                .filter(|_| m.flags & message_flags::ONE_TIME == 0)
+                .map(|file| file.id),
         ])?;
         self.w.touch(m.chat, id);
         self.w.update("top = ?3", m.chat, id)?;
@@ -902,6 +942,7 @@ impl Secrets<'_, '_> {
             Some(id) => self.random(chat, id)?,
             None => None,
         };
+        let flags = body.flags();
         let sql = "SELECT random, date, out, timer, flags FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND id = ?3";
         let mut s = self.w.tx.prepare(sql)?;
@@ -916,7 +957,7 @@ impl Secrets<'_, '_> {
                 text: body.text,
                 detail: body.detail,
                 reply,
-                flags: r.get(4)?,
+                flags: r.get::<_, u32>(4)? | flags,
                 file: body.file,
             })
         })?;
@@ -937,6 +978,63 @@ impl Secrets<'_, '_> {
         s.execute(params![self.space(), chat, id, sealed])?;
         self.w.touch(chat, id);
         Ok(())
+    }
+
+    /// Одноразове зараз покажуть. Ключ до нього зникає разом зі своєю коміркою, а таймер іде від
+    /// `seen` — миті, коли його побачать усе: відео ще мусить дограти. Повертає число, спільне для
+    /// обох; `None` — відкривати нічого.
+    ///
+    /// # Errors
+    /// Помилка SQLite; не відкрилось — [`StoreError::Crypto`].
+    pub fn open_once(&mut self, chat: i64, id: i32, seen: i32) -> Result<Option<i64>, StoreError> {
+        let opened = self.body(chat, id)?;
+        let Some((old, body)) = opened.filter(|(_, body)| body.is_openable()) else {
+            return Ok(None);
+        };
+        // Стара комірка — у смертники, ще до того, як брати нову: тригери бачать лише зниклі рядки.
+        let sql = "INSERT OR IGNORE INTO secret_dead SELECT ?1, 0
+                   WHERE NOT EXISTS (SELECT 1 FROM tg_secret WHERE body = ?1)";
+        self.w.tx.execute(sql, [old])?;
+        let cell = self.take_cell()?;
+        let spent = Body {
+            kind: message_flags::ONE_TIME | message_flags::SPENT,
+            file: None,
+            ..body
+        };
+        let at = self.place(Table::Message, chat, id.into());
+        let sealed = self.ring.seal_row(cell, at, &spent.encode(), self.rng)?;
+        let sql = "UPDATE tg_message SET cell = ?4, sealed = ?5,
+                 expires = min(2147483647, ?6 + timer)
+             WHERE space = ?1 AND chat = ?2 AND id = ?3 RETURNING random";
+        let mut s = self.w.tx.prepare(sql)?;
+        let row = params![self.space(), chat, id, cell, sealed, seen];
+        let random = s.query_row(row, |r| r.get(0))?;
+        self.w.touch(chat, id);
+        Ok(Some(random))
+    }
+
+    /// Чужі повідомлення до `upto`, прочитати які досить, щоб почався відлік. Одноразове, якого ще
+    /// не відкрили, чекає: інакше воно зникло б непобаченим.
+    fn read_by(&self, chat: i64, upto: i32) -> Result<Vec<i64>, StoreError> {
+        let sql = "SELECT id FROM tg_message
+                   WHERE space = ?1 AND chat = ?2 AND out = 0 AND id <= ?3
+                       AND timer IS NOT NULL AND expires IS NULL";
+        let mut s = self.w.tx.prepare(sql)?;
+        let rows = s.query_map(params![self.space(), chat, upto], |r| r.get(0))?;
+        let mut read = Vec::new();
+        for id in rows {
+            let id: i32 = id?;
+            let waits = match self.body(chat, id) {
+                Ok(body) => body.is_some_and(|(_, body)| body.is_openable()),
+                // Зіпсованого не відкриє ніхто: хай іде за таймером.
+                Err(StoreError::Crypto(_) | StoreError::Corrupt) => false,
+                Err(error) => return Err(error),
+            };
+            if !waits {
+                read.push(id.into());
+            }
+        }
+        Ok(read)
     }
 
     /// Файл `file` — це `stored`, і на сервері його ще немає.
@@ -1075,7 +1173,8 @@ impl Secrets<'_, '_> {
     }
 
     /// Кладе пакет: він чекає, доки співрозмовник його підтвердить. `message` — номер повідомлення,
-    /// яке в ньому; комірка в них спільна.
+    /// яке в ньому; комірка в них спільна. Службовий має свою: він називає повідомлення, які
+    /// відкрили чи стерли, а комірка чату живе, доки живе чат.
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -1084,14 +1183,14 @@ impl Secrets<'_, '_> {
         packet: &SecretPacket,
         message: Option<i32>,
     ) -> Result<(), StoreError> {
-        let sql = "SELECT coalesce((SELECT cell FROM tg_message
-                       WHERE space = ?1 AND chat = ?2 AND id = ?3),
-                   (SELECT body FROM tg_secret WHERE space = ?1 AND chat = ?2))";
-        let cell: u16 = self
-            .w
-            .tx
-            .prepare(sql)?
-            .query_row(params![self.space(), packet.chat, message], |r| r.get(0))?;
+        let sql = "SELECT cell FROM tg_message
+                   WHERE space = ?1 AND chat = ?2 AND id = ?3 AND cell IS NOT NULL";
+        let row = params![self.space(), packet.chat, message];
+        let own = self.w.tx.prepare(sql)?.query_row(row, |r| r.get(0));
+        let cell: u16 = match own.optional()? {
+            Some(cell) => cell,
+            None => self.take_cell()?,
+        };
         let place = self.place(Table::Packet, packet.chat, packet.number.into());
         let file = packet.file.as_deref();
         let plain = packet.bytes.as_deref().map(|bytes| joined(file, bytes));
@@ -1488,7 +1587,7 @@ impl Secrets<'_, '_> {
     ) -> Result<Vec<i64>, StoreError> {
         let mut started = Vec::new();
         let (filter, values): (&str, Vec<i64>) = match which {
-            Timers::ReadHere(upto) => ("out = 0 AND id <= ?4", vec![upto.into()]),
+            Timers::ReadHere(upto) => ("out = 0 AND id = ?4", self.read_by(chat, upto)?),
             Timers::ReadThere(upto) => ("out = 1 AND date <= ?4", vec![upto.into()]),
             Timers::Named(randoms) => ("out = 1 AND random = ?4", randoms.to_vec()),
         };

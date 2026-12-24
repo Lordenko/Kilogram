@@ -379,7 +379,7 @@ impl Chat {
                 return Err(ChatError::Broken);
             }
             let early = early.unwrap_or_else(|| {
-                let once = layer.named_once();
+                let once = layer.bare_once();
                 once.map_or_else(|| bytes.to_vec(), |once| once.write(&Layer::random()))
             });
             effects.push(Effect::Early(number, early));

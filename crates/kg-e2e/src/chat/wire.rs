@@ -79,6 +79,23 @@ pub struct FileNote {
     pub thumb: Vec<u8>,
 }
 
+impl FileNote {
+    /// Те саме без усього, що вже й є вмістом чи чого наговорив відправник: імені, мініатюри, хвилі,
+    /// незнайомого типу. Одноразове інакшим на диск не потрапляє (інваріант 15).
+    #[must_use]
+    pub fn bare(self) -> Self {
+        let known = ["image/jpeg", "video/mp4", "video/quicktime"];
+        let mime = known.into_iter().find(|known| *known == self.mime);
+        Self {
+            name: String::new(),
+            mime: mime.unwrap_or_default().to_owned(),
+            wave: Vec::new(),
+            thumb: Vec::new(),
+            ..self
+        }
+    }
+}
+
 /// Чим повідомлення є, крім тексту.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Media {
@@ -203,9 +220,9 @@ impl Layer {
         bytes
     }
 
-    /// Одноразове, яке мусить чекати своєї черги на диску: лише те, що воно було, без тексту,
-    /// мініатюри й ключа (інваріант 15). `None` — не одноразове.
-    pub fn named_once(self) -> Option<Self> {
+    /// Одноразове, яке мусить чекати своєї черги на диску: без підпису, а файл — [`FileNote::bare`].
+    /// `None` — не одноразове.
+    pub fn bare_once(self) -> Option<Self> {
         let Body::Message(Message {
             random_id,
             ttl,
@@ -217,25 +234,11 @@ impl Layer {
             return None;
         };
         note.kind.is_once(ttl).then_some(())?;
-        let nothing = FileNote {
-            kind: Kind::Photo,
-            size: 0,
-            key: FileKey {
-                key: [0; 32],
-                iv: [0; 32],
-            },
-            name: String::new(),
-            mime: String::new(),
-            sides: (0, 0),
-            seconds: 0,
-            wave: Vec::new(),
-            thumb: Vec::new(),
-        };
         let body = Body::Message(Message {
             random_id,
             ttl,
             text: String::new(),
-            media: Media::File(Box::new(nothing)),
+            media: Media::File(Box::new(note.bare())),
             reply_to,
         });
         Some(Self { body, ..self })

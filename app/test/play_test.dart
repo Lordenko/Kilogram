@@ -48,6 +48,9 @@ class _Core extends FakeCoreClient {
   }
 
   @override
+  void filming() => commands.add('filming');
+
+  @override
   void showChats({
     required int first,
     required int count,
@@ -476,6 +479,29 @@ void main() {
       expect(voices.isOn(_chat, 1), isFalse);
       expect(told, <PlayTrouble>[PlayTrouble.noDevice]);
       voices.dispose();
+    });
+
+    testWidgets('that sounds keeps the profile open', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = _Core();
+      final VoiceShow voices = VoiceShow(core, (_, _) {})..toggle(_chat, 1);
+      const Duration time = Duration(milliseconds: 2100);
+      await tester.pump(time);
+      expect(core.take(), <String>['play 1 0 usual']);
+      voices.apply(const VoicePlaying(_chat, 1, 0, VoiceSpeed.usual));
+      await tester.pump(time);
+      expect(core.take(), <String>['filming', 'filming']);
+      voices.apply(const VoiceSilent(_chat, 1, 0));
+      await tester.pump(time);
+      expect(core.take(), isEmpty);
+      voices
+        ..toggle(_chat, 1)
+        ..apply(const VoicePlaying(_chat, 1, 0, VoiceSpeed.usual))
+        ..dispose();
+      core.take();
+      await tester.pump(time);
+      expect(core.take(), isEmpty);
     });
 
     test('plays faster, and an answer about the old speed is late', () {

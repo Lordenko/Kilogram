@@ -48,6 +48,11 @@ const HEARD: Duration = Duration::from_millis(700);
 const STARTS: u32 = 8;
 /// Те саме про відео: перемотує людина частіше.
 const FILM_STARTS: u32 = 15;
+/// На скільки те, що грає, може спізнитись проти власної довжини: її округлено, а звук має запас.
+const LATE: Duration = Duration::from_secs(10);
+/// Скільки те, що грає, не дає заблокувати профіль, що б не казав про свою довжину файл: її пише
+/// відправник (`AUDIT.md` S151).
+const LONGEST: Duration = Duration::from_secs(6 * 60 * 60);
 /// Відео спинили, а не воно скінчилось.
 const CANCELLED: PlayTrouble = PlayTrouble::File(FileTrouble::Cancelled);
 
@@ -113,6 +118,8 @@ struct Wish {
 /// Голосове, яке звучить чи от-от зазвучить.
 struct Voice {
     wish: Wish,
+    /// Скільки триває, секунд, зі слів відправника.
+    length: u32,
     once: bool,
     decoder: Child,
     stage: Stage,
@@ -183,6 +190,11 @@ const fn tempo(speed: Speed) -> u16 {
     }
 }
 
+/// Чи може ще грати те, що почалось `passed` тому й мало лишок `left`.
+fn goes(passed: Duration, left: Duration) -> bool {
+    passed < left.saturating_add(LATE).min(LONGEST)
+}
+
 impl Voice {
     fn start(wish: Wish, reel: Reel) -> Result<Self, PlayTrouble> {
         let failed = PlayTrouble::File(FileTrouble::Failed);
@@ -194,6 +206,7 @@ impl Voice {
         };
         Ok(Self {
             wish,
+            length: reel.length,
             once: reel.once,
             decoder: decode(what, input, to).map_err(no_decoder)?,
             stage: Stage::Quiet(sound),
@@ -208,6 +221,18 @@ impl Voice {
             Stage::Loud { speaker, .. } => speaker.pidfd(),
             Stage::Empty => self.decoder.pidfd(),
         }
+    }
+
+    /// Чи звучить і мало б звучати досі.
+    fn plays(&self) -> bool {
+        let Stage::Loud { since, .. } = &self.stage else {
+            return false;
+        };
+        let left = u64::from(self.length).saturating_mul(1000);
+        let left = left.saturating_sub(self.wish.from.into());
+        let left = left.saturating_mul(100);
+        let left = left.checked_div(tempo(self.wish.speed).into()).unwrap_or(0);
+        self.length > 0 && goes(since.elapsed(), Duration::from_millis(left))
     }
 
     /// На якому ми місці: декодер прискорює звук сам, тож рахуємо за годинником.
@@ -295,6 +320,13 @@ impl Player {
                 self.kill(child);
             }
         }
+    }
+
+    /// Чи грає те, що людина ввімкнула сама. Анімації й стікери грають і без неї. Довше, ніж файл
+    /// триває, не вірить і собі: звук, що застряг у чужій програмі, скінчитись не може, а профіль
+    /// через нього лишався б відкритим.
+    pub(crate) fn plays(&self) -> bool {
+        self.voice.as_ref().is_some_and(Voice::plays) || self.films.iter().any(Film::plays)
     }
 
     pub(crate) fn take_killed(&mut self) -> Vec<Child> {
@@ -890,6 +922,16 @@ mod tests {
             wave: Vec::new(),
         };
         player.keep(seat, envelope, voice);
+    }
+
+    /// Довжину каже відправник: ні застряглий звук, ні вигадана довжина профілю вічно не тримають.
+    #[test]
+    fn what_is_stuck_stops_counting() {
+        let minute = Duration::from_secs(60);
+        assert!(goes(minute, minute));
+        assert!(!goes(minute + LATE, minute));
+        assert!(goes(LONGEST - minute, Duration::MAX));
+        assert!(!goes(LONGEST, Duration::MAX));
     }
 
     /// Надіслане голосове — того, хто його записав, навіть коли на екрані вже інший акаунт.

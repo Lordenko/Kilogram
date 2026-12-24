@@ -1883,7 +1883,7 @@ pub fn active() {
     send(&kg_ipc::ToCore::Active);
 }
 
-/// Вікно живе й показує розмову зі своєю камерою.
+/// Вікно живе й показує розмову зі своєю камерою чи грає відео або голосове.
 #[frb(sync)]
 pub fn filming() {
     send(&kg_ipc::ToCore::Filming);

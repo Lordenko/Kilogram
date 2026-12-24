@@ -158,7 +158,7 @@ impl Ask {
     /// Про який чат, якщо UI чекає на відповідь саме про нього.
     pub(crate) fn chat(&self) -> Option<i64> {
         match self {
-            Self::List { .. } | Self::Close | Self::Opened { .. } | Self::Heard { .. } => None,
+            Self::List { .. } | Self::Close | Self::Heard { .. } => None,
             Self::Post { envelope, .. } => Some(envelope.chat),
             Self::Open { room, .. } | Self::Send { room, .. } => Some(room.chat),
             Self::Talk(talking) => Some(talking.chat()),
@@ -168,6 +168,7 @@ impl Ask {
             | Self::Delete { chat, .. }
             | Self::Retry { chat, .. }
             | Self::Read { chat, .. }
+            | Self::Opened { chat, .. }
             | Self::Loaded { chat, .. }
             | Self::StartSecret(chat)
             | Self::AcceptSecret(chat)
@@ -204,6 +205,8 @@ pub(crate) struct Answer {
     pub(crate) litter: bool,
     /// Одноразове, яке щойно стало в чергу: число повідомлення і саме фото.
     pub(crate) once: Option<(i64, Vec<u8>)>,
+    /// Записано, що одноразове бачили: лише тепер його можна показати.
+    pub(crate) opened: bool,
     /// Файли секретних чатів, які спершу мусять опинитись на сервері.
     pub(crate) loads: Vec<Unloaded>,
     /// Сайт, який треба відкрити в браузері: сказати UI, що відкрито, можна лише після цього.
@@ -277,6 +280,7 @@ impl Answer {
         self.works.extend(out.works);
         self.tell.extend(out.tell);
         self.loads.extend(out.loads);
+        self.opened |= out.opened;
     }
 
     /// Номери повідомлень, про які вже сказано.
@@ -448,6 +452,7 @@ impl Book {
                 let touched = db.apply(LAYER, &[Change::OpenedHere(id)])?;
                 let mut answer = self.show(db, touched, stamp.now)?;
                 answer.works.push(Work::Opened(id));
+                answer.opened = true;
                 Ok(answer)
             }
             Ask::Heard { chat, id } => {
@@ -584,6 +589,10 @@ impl Book {
                     upto: i32::try_from(id).unwrap_or(top).min(top),
                 }
             }
+            Ask::Opened { chat, id } => match i32::try_from(id) {
+                Ok(id) => Wish::Opened { chat, id },
+                Err(_) => return Ok(Err(Asked::Refused(chat, ChatRefusal::Gone))),
+            },
             Ask::Loaded { chat, id, upload } => Wish::Loaded { chat, id, upload },
             Ask::Post { envelope, parcels } => {
                 let Envelope {
@@ -1795,9 +1804,11 @@ impl View {
             // можна, сервер видалив би в усіх.
             can_delete: !(sent && self.shared || secret && can_revoke),
             protected,
+            // Про одноразове, доки його не відкрили, екран знає лише те, що воно є.
             media: shown
                 .file
                 .as_ref()
+                .filter(|_| shown.flags & message_flags::ONE_TIME == 0)
                 .and_then(|file| media(file, protected, shown.flags)),
             album: shown.album.unwrap_or(0),
             once: once(content, secret, shown.out, shown.flags),
@@ -1844,7 +1855,7 @@ const fn once(content: Content, secret: bool, out: bool, flags: u32) -> Once {
     } else if out && flags & message_flags::WHOLE != 0 {
         Once::Waiting
     } else if !out && (secret || flags & message_flags::WHOLE != 0) {
-        // Одноразового секретного чату ця версія не відкриває (D144), а прапорця там немає навмисно.
+        // У секретному чаті прапорця немає, коли немає й ключа: файл не наш чи показати не вміємо.
         Once::Foreign
     } else {
         Once::No
