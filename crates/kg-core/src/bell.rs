@@ -393,6 +393,7 @@ mod tests {
         bell.show(tag(2), text("Тарас"));
         bell.show(tag(2), text("Тарас"));
         // Щоб обидва вже пішли до програми: інакше їх просто не показали б.
+        service.wait_asked();
         std::thread::sleep(Duration::from_millis(100));
         bell.clear();
         // Прибрали — і прохання, яке спізнилось, уже не показують.
@@ -439,6 +440,7 @@ mod tests {
         bell.show(tag(1), text("Оля"));
         bell.show(tag(1), text("Оля"));
         // Щоб обидва пішли до програми, доки вона ще не сказала, що старе зникло.
+        service.wait_asked();
         std::thread::sleep(Duration::from_millis(100));
         service.closed(id, 1);
         std::thread::sleep(Duration::from_millis(100));
