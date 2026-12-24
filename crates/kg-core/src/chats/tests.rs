@@ -1110,6 +1110,7 @@ fn post(chat: i64, content: Content, text: &str) -> Ask {
         topic: 0,
         reply: 0,
         text: text.into(),
+        once: None,
         marks: Vec::new(),
     };
     let parcels = vec![parcel(content, 1)];
@@ -1127,6 +1128,7 @@ fn parcel(content: Content, random: i64) -> Parcel {
             seconds: if once { 10 } else { 0 },
             length: 0,
             wave: Vec::new(),
+            cover: Vec::new(),
         },
         cargo: if once {
             Cargo::Once(vec![1, 2, 3])
@@ -1161,6 +1163,7 @@ fn picked_files_become_albums() {
                 topic: 0,
                 reply,
                 text,
+                once: None,
                 marks: bold.clone(),
             },
             parcels: parcels.collect(),
@@ -1189,6 +1192,10 @@ fn picked_files_become_albums() {
     let (works, _) = sent(&[Content::File, Content::File]);
     let texts: Vec<_> = works.iter().map(|out| out.text.as_str()).collect();
     assert_eq!(texts, ["", "підпис"]);
+    // Відео — разом із фото.
+    let (works, _) = sent(&[Content::Video, Content::File, Content::Photo]);
+    let albums: Vec<_> = works.iter().map(|out| out.album.is_some()).collect();
+    assert_eq!(albums, [true, true, false]);
     // Одне — не альбом.
     let (works, shown) = sent(&[Content::Photo]);
     assert!(works[0].album.is_none() && works[0].text == "підпис" && shown == [0]);
@@ -1240,18 +1247,40 @@ fn a_one_time_photo_goes_only_to_a_person_and_is_never_shown() {
     };
     chats.set_draft(&typed).unwrap();
     assert_eq!(chats.snapshot().unwrap().drafts.len(), 1);
-    let answer = base.ask(post(PERSON, Content::OneTime, "підпис"));
+    let mut ask = post(PERSON, Content::OneTime, "підпис");
+    if let Ask::Post { parcels, .. } = &mut ask {
+        parcels[0].letter.wave = vec![9; 63];
+    }
+    let answer = base.ask(ask);
     let chats = base.db.chats(1, base.ring.as_ref());
     assert!(chats.draft(PERSON.into()).unwrap().is_none());
-    let untold = chats.snapshot().unwrap().drafts;
+    let snapshot = chats.snapshot().unwrap();
+    let (untold, kept) = (snapshot.drafts, &snapshot.outbox[0]);
     let [Work::Send(out), Work::Talk(TalkWork::Draft(empty))] = answer.works.as_slice() else {
         panic!("not sent");
     };
     let load = out.load.as_ref().unwrap();
     assert!(empty.text.is_empty() && untold == [empty.clone()]);
+    // Серверу хвиля піде, а в базі, як і підпису, її немає.
+    assert_eq!(load.wave, [9; 63]);
+    assert!(kept.random == out.random && kept.text.is_empty());
+    assert!(kept.load.as_ref().unwrap().wave.is_empty());
     assert!(load.media.is_none() && load.seconds == 10);
     assert!(answer.once == Some((out.random, vec![1, 2, 3])));
     assert!(messages(&answer)[0].media.is_none());
+    // Голосове йде повз поле: набраного поруч воно не чіпає, хай і одноразове.
+    let chats = &mut base.db.chats(1, base.ring.as_ref());
+    chats.set_draft(&typed).unwrap();
+    let mut voice = post(PERSON, Content::OneTime, "");
+    if let Ask::Post { parcels, .. } = &mut voice {
+        parcels[0].random = 2;
+        let letter = &mut parcels[0].letter;
+        (letter.sides, letter.length) = ((0, 0), 7);
+    }
+    let spoken = base.ask(voice);
+    assert!(matches!(spoken.works.as_slice(), [Work::Send(_)]));
+    let chats = base.db.chats(1, base.ring.as_ref());
+    assert!(chats.draft(PERSON.into()).unwrap().is_some());
     // Підпис — теж вміст: серверу — так, а в базу й на екран — ні.
     assert!(out.text == "підпис" && messages(&answer)[0].text.is_empty());
     base.filled(GROUP, 1..11, 10);

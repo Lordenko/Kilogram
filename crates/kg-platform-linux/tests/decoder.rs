@@ -94,6 +94,11 @@ mod linux {
         }
     }
 
+    const COVER: Decode = Decode::Cover {
+        width: 64,
+        height: 36,
+    };
+
     /// Байтів у кадрі [`film`].
     const FRAME: usize = 64 * 36 * 4;
 
@@ -225,6 +230,14 @@ mod linux {
         child.kill().unwrap();
         println!("ok  film");
 
+        // Обкладинка — перший кадр картинкою саме такого розміру, і системи в ній не видно.
+        let (cover, fine) = done(COVER, &h264);
+        assert!(fine && cover.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(cover[16..24], [0, 0, 0, 64, 0, 0, 0, 36]);
+        assert!(cover.ends_with(b"IEND\xae\x42\x60\x82") && !cover.windows(5).any(version));
+        assert!(!cover.windows(4).any(|word| word == b"tEXt"));
+        println!("ok  cover");
+
         // Не те, чим назвалось: контейнер і кодек вибираємо ми, а не файл.
         let mpeg4 = mp4("mpeg4", "-c:v mpeg4");
         let wav = made(&format!("{tone} -f wav"));
@@ -242,6 +255,9 @@ mod linux {
             (film(0, None), &webm),
             (film(0, None), &mpeg4),
             (film(0, None), &h264[..h264.len() / 20]),
+            (COVER, &webm),
+            (COVER, &mpeg4),
+            (COVER, &h264[..h264.len() / 20]),
             (track(0), &ogg),
             (track(0), &[7; 5000]),
         ] {

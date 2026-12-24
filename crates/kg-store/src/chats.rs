@@ -257,6 +257,11 @@ CREATE TABLE tg_folder_chat (
 UPDATE tg_message SET joined = 0 WHERE cell IS NULL;
 UPDATE tg_sync SET listed = 0;";
 
+/// Міграція 11: обкладинка відео, яке чекає на надсилання. Робиться вона, коли файл вибирають, а
+/// піти відео може й після перезапуску.
+pub(crate) const MIGRATION_11: &str =
+    "ALTER TABLE tg_outbox ADD COLUMN cover BLOB NOT NULL DEFAULT x'';";
+
 /// Канали й супергрупи мають номери, менші за цей; повідомлення решти чатів ділять одну
 /// нумерацію, і видалення називає лише номер.
 const CHANNELS_BELOW: i64 = -1_000_000_000_000;
@@ -569,11 +574,14 @@ pub struct Forward {
 
 impl Outgoing {
     /// Чи чернетка розмови вже зайва: це набрано в полі вводу. Файл без підпису й переслане йдуть
-    /// повз поле. Одноразове стирає її завжди: його підпису тут уже не видно, а в чернетці він
+    /// повз поле. Одноразове стирає її, хоч його підпису тут уже й не видно: у чернетці він
     /// лишитись не мусить (інваріант 15, `AUDIT.md` S124).
     #[must_use]
     pub fn is_typed(&self) -> bool {
-        let once = self.load.as_ref().is_some_and(|load| load.media.is_none());
+        // Одноразове голосове теж іде повз поле: тривалість є, а сторін немає.
+        let spoken = |load: &Load| load.length > 0 && load.sides == (0, 0);
+        let once = |load: &Load| load.media.is_none() && !spoken(load);
+        let once = self.load.as_ref().is_some_and(once);
         self.forward.is_none() && (self.load.is_none() || once || !self.text.is_empty())
     }
 }
@@ -599,14 +607,16 @@ pub struct Load {
     pub media: Option<MediaId>,
     /// Довжина.
     pub size: u64,
-    /// Ширина й висота фото; 0 — не фото.
+    /// Ширина й висота фото чи відео; 0 — ні те, ні те.
     pub sides: (u32, u32),
     /// Скільки секунд показувати одноразове; 0 — не одноразове.
     pub seconds: u32,
-    /// Скільки секунд триває голосове; 0 — не голосове.
+    /// Скільки секунд триває голосове чи відео; 0 — ні те, ні те.
     pub length: u32,
     /// Хвиля голосового, як її бере сервер.
     pub wave: Vec<u8>,
+    /// Обкладинка відео: JPEG, який побачать раніше за саме відео.
+    pub cover: Vec<u8>,
 }
 
 /// Одна зміна від сервера.

@@ -474,6 +474,7 @@ abstract class RustLibApi extends BaseApi {
   void crateApiSendVoice({
     required PlatformInt64 chat,
     required PlatformInt64 reply,
+    required bool once,
   });
 
   void crateApiSetCache({required CacheLimit limit});
@@ -3435,6 +3436,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void crateApiSendVoice({
     required PlatformInt64 chat,
     required PlatformInt64 reply,
+    required bool once,
   }) {
     return handler.executeSync(
       SyncTask(
@@ -3442,6 +3444,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_i_64(chat, serializer);
           sse_encode_i_64(reply, serializer);
+          sse_encode_bool(once, serializer);
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3453,14 +3456,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiSendVoiceConstMeta,
-        argValues: [chat, reply],
+        argValues: [chat, reply, once],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiSendVoiceConstMeta =>
-      const TaskConstMeta(debugName: "send_voice", argNames: ["chat", "reply"]);
+  TaskConstMeta get kCrateApiSendVoiceConstMeta => const TaskConstMeta(
+    debugName: "send_voice",
+    argNames: ["chat", "reply", "once"],
+  );
 
   @override
   void crateApiSetCache({required CacheLimit limit}) {
@@ -7252,14 +7257,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PickedInfo dco_decode_picked_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return PickedInfo(
       place: dco_decode_u_8(arr[0]),
       count: dco_decode_u_8(arr[1]),
       name: dco_decode_String(arr[2]),
       size: dco_decode_i_64(arr[3]),
       picture: dco_decode_bool(arr[4]),
+      length: dco_decode_u_32(arr[5]),
+      raw: dco_decode_bool(arr[6]),
     );
   }
 
@@ -11540,12 +11547,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_name = sse_decode_String(deserializer);
     var var_size = sse_decode_i_64(deserializer);
     var var_picture = sse_decode_bool(deserializer);
+    var var_length = sse_decode_u_32(deserializer);
+    var var_raw = sse_decode_bool(deserializer);
     return PickedInfo(
       place: var_place,
       count: var_count,
       name: var_name,
       size: var_size,
       picture: var_picture,
+      length: var_length,
+      raw: var_raw,
     );
   }
 
@@ -15591,6 +15602,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.name, serializer);
     sse_encode_i_64(self.size, serializer);
     sse_encode_bool(self.picture, serializer);
+    sse_encode_u_32(self.length, serializer);
+    sse_encode_bool(self.raw, serializer);
   }
 
   @protected

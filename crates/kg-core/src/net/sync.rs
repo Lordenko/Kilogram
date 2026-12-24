@@ -1983,79 +1983,126 @@ fn held(media: enums::MessageMedia) -> Option<enums::InputMedia> {
     }
 }
 
+/// Чим для сервера є файл із черги.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Going {
+    File,
+    Photo,
+    Voice,
+    Video,
+}
+
+impl Going {
+    /// Одноразове називає себе лише одноразовим, а що воно таке, видно з решти: у голосового немає
+    /// сторін, а у фото — тривалості.
+    fn of(load: &Load) -> Self {
+        match Content::from_code(load.content) {
+            Some(Content::Photo) => Self::Photo,
+            Some(Content::Voice) => Self::Voice,
+            Some(Content::Video) => Self::Video,
+            Some(Content::OneTime) if load.length == 0 => Self::Photo,
+            Some(Content::OneTime) if load.sides == (0, 0) => Self::Voice,
+            Some(Content::OneTime) => Self::Video,
+            _ => Self::File,
+        }
+    }
+}
+
+fn small(id: i64, parts: i32, name: &str) -> enums::InputFile {
+    types::InputFile {
+        id,
+        parts,
+        name: name.into(),
+        md5_checksum: String::new(),
+    }
+    .into()
+}
+
 /// Файл на сервері як вміст повідомлення.
 fn media(load: &Load, file: Held) -> enums::InputMedia {
-    let Uploaded { file, parts, big } = match file {
+    let uploaded = match file {
         Held::Parts(uploaded) => uploaded,
         Held::Media(media) => return *media,
     };
-    let voice = load.content == Content::Voice.code();
-    let photo = !voice && load.content != Content::File.code();
-    // Справжнє ім'я вибраної картинки чужим не потрібне, а в голосового його й немає.
-    let name = if photo {
-        "photo.jpg"
-    } else if voice {
-        "voice.ogg"
-    } else {
-        &load.name
+    let going = Going::of(load);
+    // Справжнє ім'я вибраної картинки чи відео чужим не потрібне, а в голосового його й немає.
+    let name = match going {
+        Going::Photo => "photo.jpg",
+        Going::Voice => "voice.ogg",
+        Going::Video => "video.mp4",
+        Going::File => &load.name,
     };
-    let file = if big {
-        types::InputFileBig {
-            id: file,
-            parts,
-            name: name.into(),
-        }
-        .into()
+    let Uploaded {
+        file: id, parts, ..
+    } = uploaded;
+    let file = if uploaded.big {
+        let name = name.into();
+        types::InputFileBig { id, parts, name }.into()
     } else {
-        types::InputFile {
-            id: file,
-            parts,
-            name: name.into(),
-            md5_checksum: String::new(),
-        }
-        .into()
+        small(id, parts, name)
     };
-    if photo {
-        // Без строку одноразове стало б звичайним; найбільший означає «доки не закриють».
-        let once = load.content == Content::OneTime.code();
-        let seconds = i32::try_from(load.seconds).ok().filter(|left| *left > 0);
-        return types::InputMediaUploadedPhoto {
-            spoiler: false,
-            live_photo: false,
-            file,
-            stickers: None,
-            ttl_seconds: once.then(|| seconds.unwrap_or(i32::MAX)),
-            video: None,
+    // Без строку одноразове стало б звичайним; найбільший означає «доки не закриють».
+    let once = load.content == Content::OneTime.code();
+    let seconds = i32::try_from(load.seconds).ok().filter(|left| *left > 0);
+    let ttl_seconds = once.then(|| seconds.unwrap_or(i32::MAX));
+    let duration = i32::try_from(load.length).unwrap_or(i32::MAX);
+    let attribute = match going {
+        Going::Photo => {
+            return types::InputMediaUploadedPhoto {
+                spoiler: false,
+                live_photo: false,
+                file,
+                stickers: None,
+                ttl_seconds,
+                video: None,
+            }
+            .into();
         }
-        .into();
-    }
-    let attribute = if voice {
-        types::DocumentAttributeAudio {
+        Going::Voice => types::DocumentAttributeAudio {
             voice: true,
-            duration: i32::try_from(load.length).unwrap_or(i32::MAX),
+            duration,
             title: None,
             performer: None,
             waveform: Some(load.wave.clone()),
         }
-        .into()
-    } else {
-        let file_name = name.into();
-        types::DocumentAttributeFilename { file_name }.into()
+        .into(),
+        Going::Video => types::DocumentAttributeVideo {
+            round_message: false,
+            // Індекс стоїть першим: дивитись можна, не чекаючи на весь файл.
+            supports_streaming: true,
+            nosound: false,
+            duration: duration.into(),
+            w: i32::try_from(load.sides.0).unwrap_or(0),
+            h: i32::try_from(load.sides.1).unwrap_or(0),
+            preload_prefix_size: None,
+            video_start_ts: None,
+            video_codec: None,
+        }
+        .into(),
+        Going::File => {
+            let file_name = name.into();
+            types::DocumentAttributeFilename { file_name }.into()
+        }
     };
     types::InputMediaUploadedDocument {
-        nosound_video: false,
-        // Без цього сервер зробив би з відео чи картинки щось інше, ніж вибрала людина. А голосове
-        // мусить лишитись голосовим.
-        force_file: !voice,
+        // Відео без звуку сервер інакше зробив би анімацією.
+        nosound_video: going == Going::Video,
+        // Без цього сервер зробив би з відео чи картинки щось інше, ніж вибрала людина. А голосове й
+        // відео мусять лишитись собою.
+        force_file: going == Going::File,
         spoiler: false,
         file,
-        thumb: None,
-        mime_type: if voice { "audio/ogg" } else { mime(name) }.into(),
+        thumb: uploaded.thumb.map(|thumb| small(thumb, 1, "cover.jpg")),
+        mime_type: match going {
+            Going::Voice => "audio/ogg",
+            _ => mime(name),
+        }
+        .into(),
         attributes: vec![attribute],
         stickers: None,
         video_cover: None,
         video_timestamp: None,
-        ttl_seconds: None,
+        ttl_seconds,
     }
     .into()
 }

@@ -408,7 +408,7 @@ impl Files {
     /// Вивантажене стає файлом повідомлення.
     pub fn send(&mut self, media: &enums::InputMedia) -> Result<Media, Answer> {
         let bad = || refuse(400, "MEDIA_INVALID");
-        let mut special = None;
+        let (mut special, mut cover) = (None, None);
         let (file, named, ttl) = match media {
             enums::InputMedia::UploadedPhoto(m) => (&m.file, None, m.ttl_seconds),
             enums::InputMedia::UploadedDocument(m) if m.mime_type == "audio/ogg" => {
@@ -419,7 +419,22 @@ impl Files {
                 let (voice, attributes) = (voice.ok_or_else(bad)?, m.attributes.clone());
                 special = Some((m.mime_type.clone(), attributes));
                 let wave = voice.waveform.as_ref().map_or(0, Vec::len);
-                (&m.file, Some(format!("{} {wave}", voice.duration)), None)
+                let what = format!("{} {wave}", voice.duration);
+                (&m.file, Some(what), m.ttl_seconds)
+            }
+            enums::InputMedia::UploadedDocument(m) if !m.force_file => {
+                let film = m.attributes.iter().find_map(|attribute| match attribute {
+                    enums::DocumentAttribute::Video(a) if a.supports_streaming => Some(a),
+                    _ => None,
+                });
+                let film = film.filter(|_| m.nosound_video).ok_or_else(bad)?;
+                special = Some((m.mime_type.clone(), m.attributes.clone()));
+                if let Some(enums::InputFile::File(thumb)) = &m.thumb {
+                    cover = Some(self.collect(thumb.id, thumb.parts, false)?);
+                }
+                let cover = cover.as_ref().map_or(0, Vec::len);
+                let what = format!("{}x{} {} {cover}", film.w, film.h, film.duration);
+                (&m.file, Some(what), m.ttl_seconds)
             }
             enums::InputMedia::UploadedDocument(m) => {
                 let name = m.attributes.iter().find_map(|attribute| match attribute {
@@ -439,6 +454,12 @@ impl Files {
         let what = match (&named, &special) {
             (None, _) => "photo",
             (_, None) => "file",
+            (_, Some((mime, _))) if mime == "video/mp4" => {
+                // Індекс — спереду, і в ньому немає нічого, що дописала камера.
+                let has = |word: &[u8]| bytes.windows(4).any(|part| part == word);
+                let plain = bytes.get(36..40) == Some(b"moov") && !has(b"udta") && !has(b"tmcd");
+                if plain { "video" } else { "raw-video" }
+            }
             (_, Some(_)) => "voice",
         };
         let (len, sum, ttl_said) = (bytes.len(), sum(&bytes), ttl.unwrap_or(0));
@@ -448,7 +469,7 @@ impl Files {
             bytes,
             name,
             special,
-            cover: None,
+            cover,
             sides: (40, 30),
             said: HOME,
             dc: HOME,

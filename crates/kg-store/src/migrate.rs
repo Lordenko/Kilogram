@@ -55,6 +55,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_10,
     },
+    // 11 — обкладинка відео в черзі (медіа, фаза 3).
+    Migration {
+        sql: crate::chats::MIGRATION_11,
+    },
 ];
 
 /// Доводить схему до `list.len()`.
@@ -105,6 +109,8 @@ mod tests {
         "db46287db99b38a2126401cfa397f8324112bf5f8ee2e3739c4ce05c4e8a116b",
         // 10 — файли секретних чатів, «Медіа-3» фази 3.
         "4a90985767b465cdde7b9914988895d135d1809de76efa96b28f6a1f71cd5da5",
+        // 11 — обкладинка відео в черзі, «Медіа-4» фази 3.
+        "f4232c0832ed677c99fb3ddd22077d852f6d6916b7e0fa02829e443de1b5ea54",
     ];
 
     #[test]

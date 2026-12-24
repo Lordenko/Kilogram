@@ -443,6 +443,7 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
                 seconds: 0,
                 length: 0,
                 wave: Vec::new(),
+                cover: Vec::new(),
             }),
             ..out(FORUM, random)
         };

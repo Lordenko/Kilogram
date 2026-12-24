@@ -252,8 +252,8 @@ abstract interface class CoreClient {
   /// Записувати голосове. Відповідь — [RecordChanged], раз на частку секунди.
   void recordVoice();
 
-  /// Досить: надіслати записане.
-  void sendVoice(int chat, {int reply = 0});
+  /// Досить: надіслати записане; [once] — послухати його можна буде лише раз.
+  void sendVoice(int chat, {int reply = 0, bool once = false});
 
   /// Досить: забути записане.
   void dropVoice();
@@ -1007,6 +1007,8 @@ final class FilePicked extends PickEvent {
     required this.name,
     required this.size,
     this.picture = false,
+    this.length = 0,
+    this.raw = false,
     this.place = 0,
     this.count = 1,
   });
@@ -1022,8 +1024,15 @@ final class FilePicked extends PickEvent {
   /// Байтів.
   final int size;
 
-  /// Схожий на фото: далі прийде [PickedPicture].
+  /// Схожий на фото: далі прийде [PickedPicture]. У відео це його перший кадр, але спершу — ще одне
+  /// [FilePicked]: із тривалістю або з тим, що показати його не вийде.
   final bool picture;
+
+  /// Скільки триває відео, секунд; 0 — не відео.
+  final int length;
+
+  /// Відео чи фото, яке піде лише файлом, з усім, що дописала камера.
+  final bool raw;
 }
 
 /// Вибрана картинка.

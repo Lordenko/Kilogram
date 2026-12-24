@@ -7,6 +7,7 @@ import '../design/look.dart';
 import '../design/parts/app_icon.dart';
 import '../design/parts/icon_action.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/countdown.dart' show durationText;
 import '../widgets/screen_body.dart';
 import 'chat_texts.dart';
 
@@ -24,7 +25,7 @@ class AttachPanel extends StatelessWidget {
 
   static const double _preview = 72;
 
-  /// Фото з таймером, не довшим за цей, — одноразове.
+  /// Фото й відео з таймером, не довшим за цей, — одноразові.
   static const int _shortTimer = 60;
 
   final Attachment attachment;
@@ -86,7 +87,7 @@ class AttachPanel extends StatelessWidget {
                     attachment.isChecking
                         ? l10n.chatLoading
                         : moving == null
-                        ? sizeText(l10n, attachment.size)
+                        ? _what(l10n)
                         : progressText(l10n, moving),
                     style: small,
                   ),
@@ -133,6 +134,14 @@ class AttachPanel extends StatelessWidget {
     );
   }
 
+  /// Скільки важить, а відео — ще й скільки триває.
+  String _what(AppLocalizations l10n) {
+    final String size = sizeText(l10n, attachment.size);
+    return !_many && attachment.files.first.isVideo
+        ? '${durationText(file.length)} · $size'
+        : size;
+  }
+
   /// Мініатюра фото чи іконка файла.
   Widget _face(AppLocalizations l10n, Look look, PickedFile picked) =>
       SizedBox.square(
@@ -149,7 +158,7 @@ class AttachPanel extends StatelessWidget {
               )
             : Semantics(
                 image: true,
-                label: l10n.contentPhoto,
+                label: picked.isVideo ? l10n.contentVideo : l10n.contentPhoto,
                 child: RawImage(
                   image: picked.preview,
                   fit: BoxFit.contain,
@@ -164,7 +173,14 @@ class AttachPanel extends StatelessWidget {
     runSpacing: 8,
     children: <Widget>[
       for (final (bool photo, String label) in <(bool, String)>[
-        (true, l10n.contentPhoto),
+        (
+          true,
+          attachment.isMixed
+              ? l10n.attachPhotosAndVideos
+              : attachment.onlyVideos
+              ? l10n.contentVideo
+              : l10n.contentPhoto,
+        ),
         (false, l10n.contentFile),
       ])
         ChoiceChip(

@@ -1269,16 +1269,16 @@ impl Book {
         if all.iter().any(once) && kind(&header) != ChatKind::Person {
             return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
         }
-        // Підпис до одноразового — теж його вміст: у базі порожньо, а справжній їде далі пам'яттю
-        // (інваріант 15, `AUDIT.md` S73).
-        let captions: Vec<_> = all
+        // Підпис до одноразового і хвиля голосового — теж його вміст: у базі порожньо, а справжні їдуть
+        // далі пам'яттю (інваріант 15, `AUDIT.md` S73, S149).
+        let hidden: Vec<_> = all
             .iter_mut()
             .map(|out| {
+                let wave = |load: &mut Load| std::mem::take(&mut load.wave);
                 once(out).then(|| {
-                    (
-                        std::mem::take(&mut out.text),
-                        std::mem::take(&mut out.marks),
-                    )
+                    let wave = out.load.as_mut().map(wave).unwrap_or_default();
+                    let text = std::mem::take(&mut out.text);
+                    (text, std::mem::take(&mut out.marks), wave)
                 })
             })
             .collect();
@@ -1286,9 +1286,12 @@ impl Book {
             return Ok(Answer::refuse(chat, ChatRefusal::TooMany));
         };
         let mut answer = self.show(db, queued.touched, now)?;
-        for (mut out, caption) in queued.all.into_iter().zip(captions) {
-            if let Some(caption) = caption {
-                (out.text, out.marks) = caption;
+        for (mut out, hidden) in queued.all.into_iter().zip(hidden) {
+            if let Some((text, marks, wave)) = hidden {
+                (out.text, out.marks) = (text, marks);
+                if let Some(load) = &mut out.load {
+                    load.wave = wave;
+                }
             }
             answer.works.push(Work::Send(out));
         }
@@ -1312,6 +1315,7 @@ impl Book {
             reply,
             text,
             marks,
+            ..
         } = envelope;
         let mut caption = match clean(&text, &marks, CAPTION_MAX) {
             Ok(caption) => caption,
@@ -1356,6 +1360,7 @@ impl Book {
                         seconds: letter.seconds,
                         length: letter.length,
                         wave: letter.wave,
+                        cover: letter.cover,
                     }),
                     album,
                     forward: None,
@@ -1851,6 +1856,7 @@ pub(crate) fn queued_kind(content: u8) -> MediaKind {
     match Content::from_code(content) {
         Some(Content::Photo) => MediaKind::Picture,
         Some(Content::Voice) => MediaKind::Voice,
+        Some(Content::Video) => MediaKind::Video,
         _ => MediaKind::File,
     }
 }

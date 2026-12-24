@@ -231,6 +231,7 @@ fn find(
         openable,
         protected,
         stored: None,
+        cover: Vec::new(),
         spot: None,
         keys: None,
     };
@@ -246,6 +247,10 @@ fn find(
         // Де лежить одноразове, у базі не пишеться: скаже саме повідомлення.
         _ if openable => found.spot = spot(None, None),
         None => return Err(gone),
+        Some(Attached::Queued(load)) if show && !load.cover.is_empty() => {
+            (found.kind, found.sides) = (MediaKind::Picture, load.sides);
+            (found.size, found.cover) = (load.cover.len() as u64, load.cover);
+        }
         Some(Attached::Queued(load)) => {
             (found.kind, found.sides) = (queued_kind(load.content), load.sides);
             (found.name, found.size) = (load.name, load.size);

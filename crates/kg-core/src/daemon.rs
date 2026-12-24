@@ -1234,6 +1234,9 @@ impl Daemon {
                     len,
                 } => self.me.files.read(film, tape, from, len),
                 player::Act::Unread { film } => self.me.files.unread(film),
+                player::Act::Covered { job, shot } => {
+                    self.me.files.covered(job, shot.map(|shot| *shot));
+                }
                 // Цього програвач назовні не віддає: убиває сам.
                 player::Act::Bury(child) => self.killed.push(child),
             }
@@ -1321,7 +1324,9 @@ impl Daemon {
                 self.act()
             }
             // Номери чатів у різних акаунтів однакові: чуже програвач узяв би за своє.
-            Do::Play(_)
+            Do::Cover { .. }
+            | Do::NoCover
+            | Do::Play(_)
             | Do::NotPlayed { .. }
             | Do::Film(_)
             | Do::NotFilmed { .. }
@@ -1353,6 +1358,14 @@ impl Daemon {
                 fresh,
             } => {
                 self.player.part(film, from, part, fresh);
+                self.act()
+            }
+            Do::Cover { job, place, size } => {
+                self.player.cover(job, place, size);
+                self.act()
+            }
+            Do::NoCover => {
+                self.player.uncover();
                 self.act()
             }
             Do::Work(work) => {

@@ -281,7 +281,11 @@ fn play_command(command: &str, rest: &str) -> ToCore<'static> {
         },
         "hush" => PlayAsk::Stop,
         "record" => PlayAsk::Record,
-        "send-record" => PlayAsk::SendRecord { chat, reply: id },
+        "send-record" => PlayAsk::SendRecord {
+            chat,
+            reply: id,
+            once: number() == Some(1),
+        },
         _ => PlayAsk::DropRecord,
     })
 }
@@ -403,7 +407,12 @@ fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io
             name,
             size,
             picture,
-        } => say!(told, "picked {place}/{count} {size} {picture} {name}"),
+            length,
+            raw,
+        } => say!(
+            told,
+            "picked {place}/{count} {size} {picture} {length} {raw} {name}"
+        ),
         FileNews::Cache { used, limit } => say!(told, "cache {used} {limit:?}"),
         FileNews::NotPicked(why) => say!(told, "not-picked {why:?}"),
     }

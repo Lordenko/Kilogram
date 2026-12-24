@@ -188,9 +188,9 @@ void pickFiles({required bool many}) =>
 /// Вибраного не треба, або його надсилання — спинити, доки воно не стало повідомленням.
 void unpickFiles() => RustLib.instance.api.crateApiUnpickFiles();
 
-/// Надіслати все вибране. `photos` — котрі йдуть як фото: зменшені, без координат і решти
-/// метаданих; для них уже мусила прийти `picture`. Решта — файлами, якими вони є. `once` —
-/// одноразове: лише для одного фото. `false` — підпис задовгий: ядру нічого не надіслано.
+/// Надіслати все вибране. `photos` — котрі йдуть як фото чи відео: без координат і решти того, що
+/// камера дописала поруч із кадрами (`AUDIT.md` S148, D146); для них уже мусила прийти `picture`. Решта — файлами, якими вони є. `once` —
+/// одноразове: лише для одного фото чи відео. `false` — підпис задовгий: ядру нічого не надіслано.
 bool sendPicked({
   required PlatformInt64 chat,
   required PlatformInt64 reply,
@@ -287,9 +287,17 @@ void stopVoice() => RustLib.instance.api.crateApiStopVoice();
 /// Записувати голосове. Відповідь — `record`, раз на частку секунди.
 void recordVoice() => RustLib.instance.api.crateApiRecordVoice();
 
-/// Досить: надіслати записане. `reply` — на яке повідомлення відповідь; 0 — ні на яке.
-void sendVoice({required PlatformInt64 chat, required PlatformInt64 reply}) =>
-    RustLib.instance.api.crateApiSendVoice(chat: chat, reply: reply);
+/// Досить: надіслати записане. `reply` — на яке повідомлення відповідь; 0 — ні на яке. `once` —
+/// послухати його можна буде лише раз.
+void sendVoice({
+  required PlatformInt64 chat,
+  required PlatformInt64 reply,
+  required bool once,
+}) => RustLib.instance.api.crateApiSendVoice(
+  chat: chat,
+  reply: reply,
+  once: once,
+);
 
 /// Досить: забути записане.
 void dropVoice() => RustLib.instance.api.crateApiDropVoice();
@@ -2964,7 +2972,8 @@ enum OnceStage {
   seen,
 }
 
-/// Файл, який вибрала людина. Ні шляху, ні вмісту Dart не бачить.
+/// Файл, який вибрала людина. Ні шляху, ні вмісту Dart не бачить. Про схожий на відео кажуть двічі:
+/// спершу що він є, тоді — чим піде.
 class PickedInfo {
   /// Котрий із вибраних, від 0.
   final int place;
@@ -2978,8 +2987,15 @@ class PickedInfo {
   /// Довжина, байтів.
   final PlatformInt64 size;
 
-  /// Чи схожий на фото: тоді прийде `picture` — сама картинка чи звістка, що це не фото.
+  /// Чи схожий на фото: тоді прийде `picture` — сама картинка чи звістка, що це не фото. У відео
+  /// це його перший кадр.
   final bool picture;
+
+  /// Скільки триває відео, секунд; 0 — не відео.
+  final int length;
+
+  /// Відео чи фото, яке піде лише файлом, з усім, що дописала камера: про це треба сказати.
+  final bool raw;
 
   const PickedInfo({
     required this.place,
@@ -2987,6 +3003,8 @@ class PickedInfo {
     required this.name,
     required this.size,
     required this.picture,
+    required this.length,
+    required this.raw,
   });
 
   @override
@@ -2995,7 +3013,9 @@ class PickedInfo {
       count.hashCode ^
       name.hashCode ^
       size.hashCode ^
-      picture.hashCode;
+      picture.hashCode ^
+      length.hashCode ^
+      raw.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3006,7 +3026,9 @@ class PickedInfo {
           count == other.count &&
           name == other.name &&
           size == other.size &&
-          picture == other.picture;
+          picture == other.picture &&
+          length == other.length &&
+          raw == other.raw;
 }
 
 /// Картинка.

@@ -386,7 +386,7 @@ class FakeChats {
   List<FilePicked> _picked = const <FilePicked>[];
   int _picks = 0;
 
-  /// Діалогу фейк не має: вибирає по черзі фото, файл і все разом.
+  /// Діалогу фейк не має: вибирає по черзі фото, файл, усе разом і відео.
   void pick() {
     const FilePicked photo = FilePicked(
       name: 'фото.jpg',
@@ -394,10 +394,17 @@ class FakeChats {
       picture: true,
     );
     const FilePicked file = FilePicked(name: 'архів.zip', size: 234567890);
-    final List<FilePicked> files = switch (_picks++ % 3) {
+    const FilePicked video = FilePicked(
+      name: 'відео.mp4',
+      size: 34567890,
+      picture: true,
+      length: 65,
+    );
+    final List<FilePicked> files = switch (_picks++ % 4) {
       0 => const <FilePicked>[photo],
       1 => const <FilePicked>[file],
-      _ => const <FilePicked>[photo, photo, photo, file],
+      2 => const <FilePicked>[photo, photo, photo, file],
+      _ => const <FilePicked>[video],
     };
     _later(() {
       _picked = <FilePicked>[
@@ -406,6 +413,7 @@ class FakeChats {
             name: file.name,
             size: file.size,
             picture: file.picture,
+            length: file.length,
             place: place,
             count: files.length,
           ),
@@ -462,9 +470,11 @@ class FakeChats {
               reply,
               content: once
                   ? Content.oneTime
-                  : asPhotos
-                  ? Content.photo
-                  : Content.file,
+                  : !asPhotos
+                  ? Content.file
+                  : file.length > 0
+                  ? Content.video
+                  : Content.photo,
               file: file,
               album: album,
             );
@@ -478,8 +488,9 @@ class FakeChats {
   int secondsOf(int id, int message) =>
       _chats[id]?.find(message)?.file?.voice?.seconds ?? 0;
 
-  void sendVoice(int id, int seconds, int reply) =>
-      send(id, '', reply, content: Content.voice, media: _voice(seconds));
+  void sendVoice(int id, int seconds, int reply, {bool once = false}) => once
+      ? send(id, '', reply, content: Content.oneTime)
+      : send(id, '', reply, content: Content.voice, media: _voice(seconds));
 
   void _deliver(_Chat chat, Message waiting) => _later(() {
     if (chat.find(waiting.id) == null) {
