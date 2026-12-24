@@ -475,6 +475,35 @@ void main() {
       );
       expect(core.opened, <int>[-60]);
     });
+
+    testWidgets('of a search do not come late to another kind of results', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _show(tester);
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(SearchField),
+          matching: find.byType(EditableText),
+        ),
+        'el',
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      const AdsChanged paid = AdsChanged(
+        chat: 0,
+        place: AdPlace.search,
+        ads: <Ad>[Ad(ad: 9, title: 'Paid', chat: -60)],
+      );
+      await _tell(tester, core, paid);
+      expect(find.text('Paid'), findsOneWidget);
+      // Список уже в дорозі, коли людина бере інший вид.
+      final int before = core.talk.calls.length;
+      await tester.tap(find.text(_l10n.talkFindMedia));
+      await tester.pump(const Duration(milliseconds: 50));
+      // Без початого пошуку реклами не взяли б і так.
+      expect(core.talk.calls.length, greaterThan(before + 1));
+      await _tell(tester, core, paid);
+      expect(find.text('Paid'), findsNothing);
+    });
   });
 
   group('links', () {
