@@ -112,8 +112,10 @@ class Search extends ChangeNotifier {
     }
   }
 
+  /// Реклама буває лише у виді «усе», а номера пошуку не несе: та, що розминулась зі зміною виду, —
+  /// уже ні до чого (`AUDIT.md` U122).
   void advertise(List<Ad> found) {
-    if (_number != 0 && place == null) {
+    if (_number != 0 && place == null && filter == SearchFilter.all) {
       ads = found;
       notifyListeners();
     }
