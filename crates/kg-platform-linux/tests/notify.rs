@@ -87,6 +87,7 @@ mod notify {
         // Програма зависла: просити й закривати можна й далі, а відповідь прийде потім.
         service.hold(true);
         let ask = notifier.show(&MESSAGE, id).unwrap();
+        service.wait_asked();
         assert_eq!(notifier.poll(), Ok(None));
         service.hold(false);
         assert_eq!(next(&mut notifier), Ok(NoteEvent::Shown { ask, id }));

@@ -217,6 +217,10 @@ fn locking(server: &mut Server, core: &Core, mut session: Stub) {
     let query = [CANARY].repeat(500 / (CANARY.len() + 1)).join(" ");
     session.say(&format!("open {PERSON} 0"));
     until(&mut session, "history ");
+    // Історія — з диска, а запит про неї ще в дорозі: без відповіді він не пустив би чернетки. Перша
+    // чернетка стає за ним, тож дійшла вона — відповіли й на нього.
+    session.say(&format!("draft {PERSON} 0 0 проба"));
+    server.expect(&format!("draft {PERSON} 0 проба"));
     server.say("mute on");
     server.said();
     session.say(&format!("draft {PERSON} 0 0 {long}"));
