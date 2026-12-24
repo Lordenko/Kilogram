@@ -684,9 +684,9 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
             ToUi::Duty(news) => duty::tell(told, &news)?,
             ToUi::History(history) => {
                 tell_messages(&mut *told, &history.messages)?;
+                let (chat, count) = (history.chat, history.messages.len());
                 let (part, start, end) = (history.part, history.start, history.end);
-                let count = history.messages.len();
-                say!(told, "history {part:?} {start} {end} {count}")?;
+                say!(told, "history {chat} {part:?} {start} {end} {count}")?;
             }
             ToUi::Messages { chat, messages, .. } => {
                 tell_messages(&mut *told, &messages)?;

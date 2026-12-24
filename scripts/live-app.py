@@ -374,9 +374,10 @@ def enter(app, server, row=1):
     app.keys(*"12345", "enter")
     server.expect("log-in")
     server.expect("asked dialogs Some(1)")
-    # Список ще має дійти до вікна: клавіша, що випередила його, не вибере нічого.
+    # Список ще має дійти до вікна: клавіша, що випередила його, не вибере нічого. Поки його немає,
+    # на екрані біжить смужка; скільки це триває, залежить від сусідніх збірок.
     pause(1.5)
-    app.shot("c2-list")
+    wait("список чатів", lambda: not moving(app, "c2-list"))
     app.focus(*["down"] * row)
     app.keys("enter")
     server.expect("asked history 5 ")
