@@ -350,11 +350,14 @@ fn a_packet_waits_until_seen_and_dies_with_its_message() {
     assert_eq!(bytes, [None, Some(&b"one"[..]), Some(&b"service"[..])]);
     assert_eq!((packets[0].print, base.dead()), (55, 1));
 
-    // Комірка чату жива, доки є чат.
+    // Комірка чату жива, доки є чат, а службовий пакет називає чужі повідомлення: під нею його слід
+    // лишився б.
+    let sql = "SELECT count(*) FROM tg_packet p JOIN tg_secret s ON p.cell = s.body";
+    let shared: u32 = base.db.conn().query_row(sql, [], |r| r.get(0)).unwrap();
     base.work(|s| s.delete(number(), &[2]));
     base.work(|s| s.seen(number(), 3));
     assert!(base.work(|s| s.packets(number(), 0, 9)).is_empty());
-    assert_eq!(base.dead(), 1);
+    assert_eq!((shared, base.dead()), (1, 2));
 }
 
 #[test]
@@ -885,27 +888,34 @@ fn the_key_of_one_time_media_goes_with_its_cell() {
     const KIND: u32 = message_flags::KIND;
     let mut base = Base::new("once");
     let id = base.work(|s| s.add(&once(1, 30)));
-    base.add(2, 30, "ours");
-    let open = |base: &Base| {
+    let text = base.add(2, 30, "ours");
+    let open = |base: &Base, id: i32| {
         let sql = "SELECT flags, file FROM tg_message WHERE id = ?1";
         let row = |r: &SqlRow<'_>| Ok((r.get::<_, u32>(0)?, r.get::<_, Option<i64>>(1)?));
         base.db.conn().query_row(sql, [id], row).unwrap()
     };
-    assert_eq!(open(&base), (message_flags::PROTECTED, None));
+    // Так само, як у тексту з тим самим таймером.
+    assert_eq!((open(&base, id), open(&base, text)), ((0, None), (0, None)));
     let shown = |base: &mut Base| {
         let mine = |m: &Shown| m.id == i64::from(id);
         let found = base.history().messages.into_iter().find(mine);
-        found.map(|m| (m.flags & KIND, m.file.is_some()))
+        found.map(|m| {
+            (
+                m.flags & (KIND | message_flags::PROTECTED),
+                m.file.is_some(),
+            )
+        })
     };
-    let waiting = message_flags::ONE_TIME | message_flags::OPENABLE;
+    let guarded = message_flags::ONE_TIME | message_flags::PROTECTED;
+    let waiting = guarded | message_flags::OPENABLE;
     assert_eq!(shown(&mut base), Some((waiting, true)));
 
     let (cell, mut old) = base.sealed(id);
     let done = base.work(|s| s.open_once(number(), id, DATE));
     assert_eq!((done, base.dead()), (Some(1), 1));
-    let spent = message_flags::ONE_TIME | message_flags::SPENT;
+    let spent = guarded | message_flags::SPENT;
     assert_eq!(shown(&mut base), Some((spent, false)));
-    assert_eq!(open(&base), (message_flags::PROTECTED, None));
+    assert_eq!(open(&base, id), (0, None));
     // Удруге — ні, і того, що одноразовим не є, — теж.
     assert_eq!(base.work(|s| s.open_once(number(), id, DATE)), None);
     assert_eq!(base.work(|s| s.open_once(number(), id + 1, DATE)), None);

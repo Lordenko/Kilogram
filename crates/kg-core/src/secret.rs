@@ -16,7 +16,9 @@ use kg_e2e::chat::{
     Packet, key_print,
 };
 use kg_e2e::{E2eError, Group, Secret};
-use kg_ipc::{ChatKind, ChatRefusal, Content, SHOWN_MESSAGE_MAX, SecretInfo, SecretStage, ToUi};
+use kg_ipc::{
+    ChatKind, ChatRefusal, Content, MediaKind, SHOWN_MESSAGE_MAX, SecretInfo, SecretStage, ToUi,
+};
 use kg_secmem::{Arena, SecretBuf};
 use kg_store::chats::{
     Chats, Early, File, SecretChat, SecretMessage, SecretNews, SecretPacket, Secrets, Stored,
@@ -647,18 +649,38 @@ impl Whisper {
             }
             Wish::Opened { chat, id } => {
                 let found = turn.find(chat)?;
-                let random = own_row(turn.s.open_once(chat, id, turn.now))?;
+                let once = own_row(turn.s.message(chat, id))?;
+                let seen = once
+                    .and_then(|once| once.file)
+                    .map_or(0, |file| lasts(&file));
+                let seen = turn.now.saturating_add(seen);
+                let random = own_row(turn.s.open_once(chat, id, seen))?;
                 let random = random.ok_or(Fail::No(ChatRefusal::Gone))?;
                 turn.out.opened = true;
-                if found.stage != stage::OPEN {
-                    // Чат закрито: сказати вже нікому, а подивитись іще можна.
-                    return Ok(());
+                // Ключа вже немає: що б не сталось далі, показати його мусимо.
+                match self.tell_opened(turn, found, random) {
+                    Err(Fail::Broken) => Ok(turn.break_up(chat)?),
+                    Err(Fail::No(_)) | Ok(()) => Ok(()),
+                    Err(error @ Fail::Store(_)) => Err(error),
                 }
-                let mut talk = self.open(turn, found)?;
-                self.act(turn, &mut talk, Action::Read(vec![random]))?;
-                self.keep(turn, &talk)
             }
         }
+    }
+
+    /// Співрозмовник мусить знати, що його одноразове відкрили: у нього теж іде відлік.
+    fn tell_opened(
+        &mut self,
+        turn: &mut Turn<'_, '_, '_>,
+        chat: SecretChat,
+        random: i64,
+    ) -> Step<()> {
+        if chat.stage != stage::OPEN {
+            // Чат закрито: сказати вже нікому, а подивитись іще можна.
+            return Ok(());
+        }
+        let mut talk = self.open(turn, chat)?;
+        self.act(turn, &mut talk, Action::Read(vec![random]))?;
+        self.keep(turn, &talk)
     }
 
     fn want(&mut self, turn: &mut Turn<'_, '_, '_>, want: Want) -> Step<()> {
@@ -1491,6 +1513,7 @@ impl Turn<'_, '_, '_> {
         };
         let once = content == Content::OneTime;
         let file = match (message.media, file.and_then(server_file)) {
+            (Media::File(note), Some(at)) if once => attached(note.bare(), &at, once)?,
             (Media::File(note), Some(at)) => attached(*note, &at, once)?,
             _ => None,
         };
@@ -1636,6 +1659,16 @@ fn attached(
         let id = remote.file;
         Some(File { id, place })
     }))
+}
+
+/// Скільки секунд одноразове показують, перш ніж піде таймер: рядок, що зник раніше, закрив би й
+/// екран. Відео мусить дограти, і починається воно не вмить; фото вистачить округлення.
+fn lasts(file: &File) -> i32 {
+    const LATE: u32 = 10;
+    let remote = Remote::decode(file.id, &file.place);
+    let long = remote.filter(|remote| remote.kind != MediaKind::Picture);
+    let long = long.map_or(1, |remote| remote.seconds.saturating_add(LATE));
+    i32::try_from(long).unwrap_or(i32::MAX)
 }
 
 /// Чим файл є на сервері, доки він іще не в повідомленні.

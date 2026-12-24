@@ -654,7 +654,7 @@ def secret(app, server, report):
     app.keys(*NOTE, "enter")
     server.expect("sent 5 ")
     time.sleep(2)
-    # Дорогою ще кнопка вкладення: у секретному чаті її немає.
+    # Дорогою ще кнопка вкладення.
     menu("tab")
     # Перша — картка чату.
     app.focus("down")
@@ -681,6 +681,9 @@ def secret(app, server, report):
     server.say(f"whisper-file 30 photo:640x400 {once}")
     time.sleep(1)
     app.shot("s6-once")
+    # З поля назад: вкладення, без чипа — ще й кнопка застереження, а за ними історія.
+    back = ["tab"] * (2 if "KG_DEV_CHIP" in app.env else 3)
+    app.focus(*back, mods="SHIFT")
     app.focus(*["down"] * 4)
     app.keys("menu")
     time.sleep(0.4)
@@ -693,11 +696,11 @@ def secret(app, server, report):
     time.sleep(1)
     app.shot("s8-once-gone")
     report("ядро після одноразового із секретного чату", app.leaks(marks=[ONCE.encode()]))
+    app.focus(*back)
     app.keys(*NOTE, "enter")
     server.expect("heard ")
     time.sleep(1)
-    # Без чипа над полем стоїть застереження, а в ньому — ще одна кнопка.
-    menu(*([] if "KG_DEV_CHIP" in app.env else ["tab"]))
+    menu(*back[1:])
     app.keys("enter")
     time.sleep(0.5)
     app.shot("s4-key")

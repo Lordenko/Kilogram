@@ -1356,11 +1356,11 @@ fn send_once(world: &mut World, chat: i64, kind: Kind, size: i64) {
         kind,
         size,
         key,
-        name: String::new(),
+        name: "паспорт.mp4".to_owned(),
         mime: "video/mp4".to_owned(),
         sides: (40, 30),
-        seconds: 5,
-        wave: Vec::new(),
+        seconds: 50,
+        wave: vec![0xd5; 63],
         thumb: vec![0xc9; 64],
     };
     let input = types::InputEncryptedFileUploaded {
@@ -1401,7 +1401,7 @@ fn one_time_media_of_a_friend_opens_once() {
             world.held = Some(Vec::new());
             world.send(A, chat, "перше");
         }
-        send_once(&mut world, chat, Kind::Photo, LEN as i64);
+        send_once(&mut world, chat, Kind::Photo, i64::try_from(LEN).unwrap());
         world.settle();
         if let Some(held) = world.held.take() {
             for (who, news) in held.into_iter().rev() {
@@ -1417,8 +1417,10 @@ fn one_time_media_of_a_friend_opens_once() {
         assert!(came.once == Once::Fresh && came.media.is_none());
         assert!(came.text.is_empty() && came.protected && !came.can_forward);
         let id = came.id;
-        let key = world.sides[B].file(chat, id).unwrap().keys.unwrap();
-        assert_eq!(key.file.key, [0xa7; 32]);
+        // Ключ — і нічого з того, що сказав відправник: прийшло воно вчасно чи ні.
+        let kept = world.sides[B].file(chat, id).unwrap();
+        assert!(kept.name.is_empty() && kept.wave.is_empty() && kept.tiny.is_empty());
+        assert_eq!(kept.keys.unwrap().file.key, [0xa7; 32]);
 
         // Прочитати чат — ще не відкрити: доки не показали, таймер стоїть.
         world.ask(B, Ask::Read { chat, id });
@@ -1448,6 +1450,49 @@ fn one_time_media_of_a_friend_opens_once() {
             assert!(left.iter().all(|m| m.content != Content::File));
         }
     }
+}
+
+/// Відео довше за таймер мусить дограти: разом із рядком зник би й екран, а вдруге не відкрити.
+#[test]
+fn a_one_time_film_outlives_its_timer() {
+    let (mut world, chat) = World::open();
+    send_once(&mut world, chat, Kind::Video, i64::try_from(LEN).unwrap());
+    world.settle();
+    let id = world.sides[B].last(chat).id;
+    world.ask(B, Ask::Opened { chat, id });
+    for (passed, there) in [(31, true), (80, true), (95, false)] {
+        let later = world.now + passed;
+        let side = &mut world.sides[B];
+        let mut chats = side.base.db.chats(1, side.base.ring.as_ref());
+        chats.expire(later).unwrap();
+        let left = side.shown(chat).iter().any(|m| m.id == id);
+        assert_eq!(left, there, "{passed}");
+    }
+}
+
+/// Чат зламано, а ключа вже немає: чат закривається, але показати одноразове однаково можна.
+#[test]
+fn one_time_media_of_a_broken_chat_still_opens() {
+    let (mut world, chat) = World::open();
+    send_once(&mut world, chat, Kind::Photo, i64::try_from(LEN).unwrap());
+    world.settle();
+    let now = world.now;
+    let side = &mut world.sides[B];
+    let id = side.last(chat).id;
+    let mut chats = side.base.db.chats(1, side.base.ring.as_ref());
+    let broken = chats.with_secrets(&mut OsEntropy, |s| s.save(chat, b"broken", false));
+    broken.unwrap();
+    let ask = Ask::Opened { chat, id };
+    let answer = side
+        .base
+        .book
+        .ask(&mut chats, ask, Stamp { now, random: 1 });
+    let answer = answer.unwrap();
+    assert!(answer.opened);
+    side.take(answer);
+    assert!(side.refusals().is_empty());
+    assert!(side.shown(chat).iter().any(|m| m.once == Once::Viewed));
+    assert_eq!(side.stage(chat), Some(SecretStage::Closed));
 }
 
 /// Одноразового, якого не вміємо показати, не обіцяємо: і ключа до нього не бережемо.

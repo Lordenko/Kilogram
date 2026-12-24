@@ -385,6 +385,15 @@ impl Body {
         self.kind & message_flags::OPENABLE != 0
     }
 
+    /// Прапорці, про які відкрита колонка мовчить. Одноразове захищене завжди.
+    pub(super) const fn flags(&self) -> u32 {
+        if self.kind & message_flags::ONE_TIME == 0 {
+            self.kind
+        } else {
+            self.kind | message_flags::PROTECTED
+        }
+    }
+
     fn decode(bytes: &[u8]) -> Option<Self> {
         let mut r = Reader(bytes);
         if r.byte()? != BODY_VERSION {
@@ -866,6 +875,8 @@ impl Secrets<'_, '_> {
         };
         let place = self.place(Table::Message, m.chat, id.into());
         let sealed = self.ring.seal_row(cell, place, &plain.encode(), self.rng)?;
+        // Захищеним без файла буває лише одноразове: разом вони видали б його (`AUDIT.md` S83).
+        let open = m.flags & !(message_flags::KIND | plain.flags());
         let sender = "(SELECT iif(?6, 0, user) FROM tg_secret WHERE space = ?1 AND chat = ?2)";
         let sql = format!(
             "INSERT INTO tg_message (space, chat, id, date, sender, out, content, text, detail,
@@ -880,7 +891,7 @@ impl Secrets<'_, '_> {
             m.date,
             m.random,
             m.out,
-            m.flags & !message_flags::KIND,
+            open,
             (m.timer > 0).then_some(m.timer),
             cell,
             sealed,
@@ -931,6 +942,7 @@ impl Secrets<'_, '_> {
             Some(id) => self.random(chat, id)?,
             None => None,
         };
+        let flags = body.flags();
         let sql = "SELECT random, date, out, timer, flags FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND id = ?3";
         let mut s = self.w.tx.prepare(sql)?;
@@ -945,7 +957,7 @@ impl Secrets<'_, '_> {
                 text: body.text,
                 detail: body.detail,
                 reply,
-                flags: r.get::<_, u32>(4)? | body.kind,
+                flags: r.get::<_, u32>(4)? | flags,
                 file: body.file,
             })
         })?;
@@ -968,12 +980,13 @@ impl Secrets<'_, '_> {
         Ok(())
     }
 
-    /// Одноразове зараз покажуть. Ключ до нього зникає разом зі своєю коміркою, а таймер починає
-    /// відлік. Повертає число, спільне для обох; `None` — відкривати нічого.
+    /// Одноразове зараз покажуть. Ключ до нього зникає разом зі своєю коміркою, а таймер іде від
+    /// `seen` — миті, коли його побачать усе: відео ще мусить дограти. Повертає число, спільне для
+    /// обох; `None` — відкривати нічого.
     ///
     /// # Errors
     /// Помилка SQLite; не відкрилось — [`StoreError::Crypto`].
-    pub fn open_once(&mut self, chat: i64, id: i32, now: i32) -> Result<Option<i64>, StoreError> {
+    pub fn open_once(&mut self, chat: i64, id: i32, seen: i32) -> Result<Option<i64>, StoreError> {
         let opened = self.body(chat, id)?;
         let Some((old, body)) = opened.filter(|(_, body)| body.is_openable()) else {
             return Ok(None);
@@ -994,7 +1007,7 @@ impl Secrets<'_, '_> {
                  expires = min(2147483647, ?6 + timer)
              WHERE space = ?1 AND chat = ?2 AND id = ?3 RETURNING random";
         let mut s = self.w.tx.prepare(sql)?;
-        let row = params![self.space(), chat, id, cell, sealed, now];
+        let row = params![self.space(), chat, id, cell, sealed, seen];
         let random = s.query_row(row, |r| r.get(0))?;
         self.w.touch(chat, id);
         Ok(Some(random))
@@ -1160,7 +1173,8 @@ impl Secrets<'_, '_> {
     }
 
     /// Кладе пакет: він чекає, доки співрозмовник його підтвердить. `message` — номер повідомлення,
-    /// яке в ньому; комірка в них спільна.
+    /// яке в ньому; комірка в них спільна. Службовий має свою: він називає повідомлення, які
+    /// відкрили чи стерли, а комірка чату живе, доки живе чат.
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -1169,14 +1183,14 @@ impl Secrets<'_, '_> {
         packet: &SecretPacket,
         message: Option<i32>,
     ) -> Result<(), StoreError> {
-        let sql = "SELECT coalesce((SELECT cell FROM tg_message
-                       WHERE space = ?1 AND chat = ?2 AND id = ?3),
-                   (SELECT body FROM tg_secret WHERE space = ?1 AND chat = ?2))";
-        let cell: u16 = self
-            .w
-            .tx
-            .prepare(sql)?
-            .query_row(params![self.space(), packet.chat, message], |r| r.get(0))?;
+        let sql = "SELECT cell FROM tg_message
+                   WHERE space = ?1 AND chat = ?2 AND id = ?3 AND cell IS NOT NULL";
+        let row = params![self.space(), packet.chat, message];
+        let own = self.w.tx.prepare(sql)?.query_row(row, |r| r.get(0));
+        let cell: u16 = match own.optional()? {
+            Some(cell) => cell,
+            None => self.take_cell()?,
+        };
         let place = self.place(Table::Packet, packet.chat, packet.number.into());
         let file = packet.file.as_deref();
         let plain = packet.bytes.as_deref().map(|bytes| joined(file, bytes));

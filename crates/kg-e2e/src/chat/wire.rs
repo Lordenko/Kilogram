@@ -79,6 +79,23 @@ pub struct FileNote {
     pub thumb: Vec<u8>,
 }
 
+impl FileNote {
+    /// Те саме без усього, що вже й є вмістом чи чого наговорив відправник: імені, мініатюри, хвилі,
+    /// незнайомого типу. Одноразове інакшим на диск не потрапляє (інваріант 15).
+    #[must_use]
+    pub fn bare(self) -> Self {
+        let known = ["image/jpeg", "video/mp4", "video/quicktime"];
+        let mime = known.into_iter().find(|known| *known == self.mime);
+        Self {
+            name: String::new(),
+            mime: mime.unwrap_or_default().to_owned(),
+            wave: Vec::new(),
+            thumb: Vec::new(),
+            ..self
+        }
+    }
+}
+
 /// Чим повідомлення є, крім тексту.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Media {
@@ -203,9 +220,8 @@ impl Layer {
         bytes
     }
 
-    /// Одноразове, яке мусить чекати своєї черги на диску: без усього, що вже й є вмістом, —
-    /// підпису, імені й мініатюри (інваріант 15). Лишається те, без чого його не відкрити. `None` —
-    /// не одноразове.
+    /// Одноразове, яке мусить чекати своєї черги на диску: без підпису, а файл — [`FileNote::bare`].
+    /// `None` — не одноразове.
     pub fn bare_once(self) -> Option<Self> {
         let Body::Message(Message {
             random_id,
@@ -218,16 +234,11 @@ impl Layer {
             return None;
         };
         note.kind.is_once(ttl).then_some(())?;
-        let bare = FileNote {
-            name: String::new(),
-            thumb: Vec::new(),
-            ..*note
-        };
         let body = Body::Message(Message {
             random_id,
             ttl,
             text: String::new(),
-            media: Media::File(Box::new(bare)),
+            media: Media::File(Box::new(note.bare())),
             reply_to,
         });
         Some(Self { body, ..self })

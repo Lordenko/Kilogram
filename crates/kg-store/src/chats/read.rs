@@ -384,13 +384,14 @@ impl Chats<'_> {
                 }
                 body => body?,
             };
+            message.flags |= body.flags();
             let Body {
                 content,
                 mut text,
                 detail,
                 reply,
                 file,
-                kind,
+                ..
             } = body;
             if let Some((end, _)) = usize::try_from(length)
                 .ok()
@@ -401,7 +402,6 @@ impl Chats<'_> {
             message.content = content;
             message.text = text;
             message.detail = detail;
-            message.flags |= kind;
             message.reply = reply.map(|id| Quoted {
                 id,
                 author: String::new(),

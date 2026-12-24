@@ -619,7 +619,14 @@ fn one_time_media_waits_without_its_content() {
         assert_eq!(kind.is_once(ttl), !kept);
         let mut message = message("підпис");
         message.ttl = ttl;
-        message.media = Media::File(Box::new(note(kind, 5)));
+        // Те, що відправник приписав сам: ім'я, хвилю й тип, якого немає.
+        let named = FileNote {
+            name: "паспорт.mp4".to_owned(),
+            mime: "вигаданий тип".to_owned(),
+            wave: vec![0xd5; 63],
+            ..note(kind, 5)
+        };
+        message.media = Media::File(Box::new(named));
         let number = 5 + 2 * i32::try_from(n).unwrap();
         let packet = forged(&a, LAYER, 2, number, Body::Message(message));
         b.hear(&packet).unwrap();
@@ -627,6 +634,9 @@ fn one_time_media_waits_without_its_content() {
         let has = |secret: &[u8]| bytes.windows(secret.len()).any(|part| part == secret);
         for shown in [&[0xc9; 32][..], "підпис".as_bytes()] {
             assert_eq!(has(shown), kept, "{kind:?} {ttl}");
+        }
+        for said in ["паспорт".as_bytes(), "вигаданий".as_bytes(), &[0xd5; 32]] {
+            assert!(kept || !has(said), "{kind:?} {ttl}");
         }
         assert!(has(&[0xa7; 32]) && has(&[0xb8; 32]));
         let Some(Body::Message(read)) = Layer::read(&bytes).map(|layer| layer.body) else {
