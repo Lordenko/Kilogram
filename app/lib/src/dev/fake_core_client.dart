@@ -6,6 +6,7 @@ import '../design/generated.dart';
 import 'fake_calls.dart';
 import 'fake_chats.dart';
 import 'fake_guard.dart';
+import 'fake_play.dart';
 
 /// Ядро для розробки екранів і тестів: сховище — у пам'яті цього процесу, криптографії немає.
 /// У release не потрапляє (`core/connect.dart`).
@@ -340,24 +341,90 @@ class FakeCoreClient implements CoreClient {
   void stopFile(int chat, int id) => _chats.stop(chat, id);
 
   @override
-  void pickFile() => _chats.pick();
+  void pickFiles() => _chats.pick();
 
   @override
-  void unpickFile() => _chats.unpick();
+  void unpickFiles() => _chats.unpick();
 
   @override
   bool sendPicked(
     int chat,
     String text, {
     int reply = 0,
-    bool asPhoto = false,
-    bool once = false,
+    List<int> photos = const <int>[],
+    OnceLimit? once,
     List<Mark> marks = const <Mark>[],
-  }) => _chats.sendPicked(chat, text, reply, switch ((asPhoto, once)) {
-    (false, _) => Content.file,
-    (true, false) => Content.photo,
-    (true, true) => Content.oneTime,
-  });
+  }) =>
+      _chats.sendPicked(chat, text, reply, photos: photos, once: once != null);
+
+  late final FakePlay _play = FakePlay(_tell, stepDelay);
+
+  @override
+  void setCache(CacheLimit limit) => _play.tellCache(limit: limit);
+
+  @override
+  void clearCache() => _play.tellCache(clear: true);
+
+  @override
+  void askCache() => _play.tellCache();
+
+  // Кадрів фейк не має, тож стікер лишається нерухомим.
+  @override
+  int? playSticker(int chat, int id, {required bool clip, required int side}) =>
+      null;
+
+  @override
+  void stopSticker(int chat, int id) {}
+
+  /// Відео тут немає звідки взяти: лишається обкладинка.
+  @override
+  FilmTake? playFilm(
+    int chat,
+    int id, {
+    required int from,
+    required bool loud,
+    required int side,
+    int? instead,
+  }) => null;
+
+  @override
+  int? pauseFilm(int take) => null;
+
+  @override
+  void stopFilm(int take) {}
+
+  @override
+  int? filmAt(int take) => null;
+
+  @override
+  void playVoice(
+    int chat,
+    int id, {
+    required int from,
+    required VoiceSpeed speed,
+  }) => _play.play(
+    chat,
+    id,
+    _chats.secondsOf(chat, id),
+    from: from,
+    speed: speed,
+  );
+
+  @override
+  void stopVoice() => _play.stop();
+
+  @override
+  void recordVoice() => _play.record();
+
+  @override
+  void sendVoice(int chat, {int reply = 0}) {
+    if (_play.endRecord() case final int seconds) {
+      _chats.sendVoice(chat, seconds, reply);
+    }
+  }
+
+  @override
+  void dropVoice() => _play.endRecord();
 
   late final FakeCalls _calls = FakeCalls(_tell, stepDelay);
 
@@ -591,6 +658,7 @@ class FakeCoreClient implements CoreClient {
 
   @override
   void close() {
+    _play.close();
     _trial?.cancel();
     unawaited(_events.close());
   }

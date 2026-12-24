@@ -1,0 +1,59 @@
+//! Розкладка MP4: жодної паніки, а діапазони — лише в межах файла й не порожні. Перший байт: парний —
+//! усе, що після нього, як файл; непарний — справжнє відео з латками.
+#![no_main]
+
+use kg_movie::{Finder, Movie, Next};
+use libfuzzer_sys::fuzz_target;
+
+const SEEDS: [&[u8]; 2] = [
+    include_bytes!("../seeds/movies/late.mp4"),
+    include_bytes!("../seeds/movies/early.mp4"),
+];
+
+fn read(file: &[u8]) -> Option<Movie> {
+    let size = file.len() as u64;
+    let mut finder = Finder::new(size);
+    let mut range = finder.first().ok()?;
+    loop {
+        assert!(range.start < range.end && range.end <= size);
+        let bytes = file[range.start as usize..range.end as usize].to_vec();
+        match finder.take(bytes).ok()? {
+            Next::Read(next) => range = next,
+            Next::Found(index) => return Movie::read(index, size).ok(),
+        }
+    }
+}
+
+fn check(file: &[u8]) {
+    let Some(movie) = read(file) else {
+        return;
+    };
+    assert!(movie.has_video() || movie.has_sound());
+    let length = movie.length();
+    for at in [0, length / 2, length, u32::MAX] {
+        let Ok(feed) = movie.from(at) else {
+            continue;
+        };
+        for range in &feed.ranges {
+            assert!(range.start < range.end && range.end <= file.len() as u64);
+        }
+        // Діапазони не перекриваються: інакше декодеру пішло б більше, ніж є у файлі.
+        assert!(feed.ranges.is_sorted_by(|one, next| one.end <= next.start));
+    }
+}
+
+fuzz_target!(|bytes: &[u8]| {
+    let Some((what, bytes)) = bytes.split_first() else {
+        return;
+    };
+    if what % 2 == 0 {
+        return check(bytes);
+    }
+    // Латка — місце й чотири нові байти: числа в індексі — саме такі, а довжина файла та сама.
+    let mut file = SEEDS[usize::from(what / 2) % SEEDS.len()].to_vec();
+    for patch in bytes.chunks_exact(6) {
+        let at = usize::from(u16::from_be_bytes([patch[0], patch[1]])) % (file.len() - 4);
+        file[at..at + 4].copy_from_slice(&patch[2..]);
+    }
+    check(&file);
+});

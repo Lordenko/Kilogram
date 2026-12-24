@@ -110,6 +110,8 @@ pub struct FromCore {
     pub privacy: Option<PrivacyNews>,
     /// Рухомий стікер пішов чи не піде.
     pub sticker: Option<StickerInfo>,
+    /// Відео пішло, спинилось чи скінчилось.
+    pub film: Option<FilmInfo>,
     /// Голосове грає чи замовкло.
     pub voice: Option<VoicePlay>,
     /// Мікрофон слухає чи вже ні.
@@ -580,6 +582,8 @@ pub struct MediaInfo {
     pub kind: MediaKind,
     /// Подробиці голосового.
     pub voice: Option<VoiceInfo>,
+    /// Подробиці відео, кружечка чи анімації.
+    pub film: Option<FilmPreview>,
     /// Файл можна зберегти ([`save_file`]).
     pub save: bool,
     /// Мініатюра: ширина; 0 — її немає.
@@ -605,6 +609,66 @@ pub enum MediaKind {
     Clip,
     /// Голосове.
     Voice,
+    /// Відео: [`show_picture`] дає обкладинку, а грає [`play_film`].
+    Video,
+    /// Кружечок: так само.
+    Round,
+    /// Анімація: відео без звуку, яке повторюється.
+    Gif,
+}
+
+/// Відео: те, що відомо й без файла.
+#[derive(Clone, Copy)]
+pub struct FilmPreview {
+    /// Тривалість, секунд.
+    pub seconds: u32,
+    /// Кружечок ще не переглянуто: чужий — нами, свій — співрозмовником.
+    pub unseen: bool,
+}
+
+/// Відео, яке показують. Пікселів тут немає: їх малює `Texture` каналу `kilogram/film/<місце>`.
+#[derive(Clone, Copy)]
+pub struct FilmTake {
+    /// Номер показу: з ним приходять новини.
+    pub take: u32,
+    /// Місце.
+    pub place: u32,
+}
+
+/// Що з відео.
+#[derive(Clone, Copy)]
+pub struct FilmInfo {
+    /// Котрий це показ.
+    pub take: u32,
+    /// Що сталося.
+    pub stage: FilmStage,
+    /// Ширина кадру.
+    pub width: u32,
+    /// Висота кадру.
+    pub height: u32,
+    /// Скільки триває, мілісекунд.
+    pub length: u32,
+    /// На якому місці спинилось, мілісекунд; лише для [`FilmStage::Stalled`].
+    pub at: u32,
+    /// Разом із кадрами йде й звук.
+    pub loud: bool,
+    /// Чому скінчилось; порожнє — дограло до кінця.
+    pub trouble: Option<PlayTroubleWhy>,
+}
+
+/// Стан відео.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilmStage {
+    /// Перший кадр ось-ось буде: розмір, тривалість і звук — тут.
+    Shown,
+    /// Звуку немає: пристрою не знайшлось чи він зник. Кадри йдуть.
+    Muted,
+    /// Байти не встигають: грати знову з місця `at`, щоб звук не втік.
+    Stalled,
+    /// Зазвучало інше.
+    Stopped,
+    /// Скінчилось.
+    Over,
 }
 
 /// Голосове: те, що відомо й без файла.
@@ -725,7 +789,8 @@ pub struct PictureInfo {
     pub trouble: Option<FileTroubleWhy>,
 }
 
-/// Одноразове фото. Пікселів тут немає: їх малює `Texture` (`app/linux/runner/bridge_texture.h`).
+/// Одноразове. Пікселів тут немає: фото малює `Texture` (`app/linux/runner/bridge_texture.h`), а
+/// відео й голосове грають, як звичайні, доки це відкрито.
 #[derive(Clone, Copy)]
 pub struct OnceInfo {
     /// Чат.
@@ -734,6 +799,10 @@ pub struct OnceInfo {
     pub id: i64,
     /// `true` — кадр готовий; `false` — фото вже немає: час минув, його закрили чи не вийшло.
     pub open: bool,
+    /// Що це.
+    pub kind: MediaKind,
+    /// Скільки триває відео чи голосове, секунд.
+    pub length: u32,
     /// Скільки секунд лишилось; `None` — доки не закриють. Час рахує бібліотека, а не Dart.
     pub seconds: Option<u32>,
     /// Ширина кадру.
@@ -1571,7 +1640,7 @@ pub fn show_picture(chat: i64, id: i64, full: bool) {
     let _ = (chat, id, full);
 }
 
-/// Відкрити одноразове фото. Відповідь — `once`.
+/// Відкрити одноразове. Відповідь — `once`.
 #[frb(sync)]
 pub fn open_once(chat: i64, id: i64) {
     #[cfg(target_os = "linux")]
@@ -1688,6 +1757,72 @@ pub fn stop_sticker(chat: i64, id: i64) {
     crate::moving::stop(chat, id);
     #[cfg(not(target_os = "linux"))]
     let _ = (chat, id);
+}
+
+/// Показувати відео від місця `from`, мілісекунд; `loud` — зі звуком, і тоді інше замовкає; `side` —
+/// довша сторона кадру в пікселях. `instead` — замість показу, який уже на екрані: місце й останній
+/// кадр лишаються, доки не прийде новий. Порожнє — показується вже найбільша кількість. Відповідь —
+/// `film`.
+#[frb(sync)]
+pub fn play_film(
+    chat: i64,
+    id: i64,
+    from: u32,
+    loud: bool,
+    side: u16,
+    instead: Option<u32>,
+) -> Option<FilmTake> {
+    #[cfg(target_os = "linux")]
+    {
+        let asked = crate::films::Asked {
+            chat,
+            id,
+            from,
+            loud,
+            side,
+        };
+        let (take, place) = crate::films::play(asked, instead)?;
+        let place = place.try_into().ok()?;
+        Some(FilmTake { take, place })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (chat, id, from, loud, side, instead);
+        None
+    }
+}
+
+/// Спинити відео, лишивши кадр. Повертає місце, від якого грати далі ([`play_film`] з `instead`).
+#[frb(sync)]
+pub fn pause_film(take: u32) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    return crate::films::pause(take);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = take;
+        None
+    }
+}
+
+/// Відео більше не видно: місце вільне одразу.
+#[frb(sync)]
+pub fn stop_film(take: u32) {
+    #[cfg(target_os = "linux")]
+    crate::films::stop(take);
+    #[cfg(not(target_os = "linux"))]
+    let _ = take;
+}
+
+/// На якому місці відео зараз, мілісекунд.
+#[frb(sync)]
+pub fn film_at(take: u32) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    return crate::films::at(take);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = take;
+        None
+    }
 }
 
 /// Грати голосове від місця `from`, мілісекунд. Те, що грало, замовкає. Відповідь — `voice`.

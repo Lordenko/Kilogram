@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/albums.dart';
 import '../chats/chats.dart';
 import '../chats/duties.dart';
 import '../content/marked.dart' show leads;
@@ -40,7 +41,7 @@ Iterable<MessageAction> dutyActions(
   yield (
     icon: AppIcon.reaction,
     label: l10n.dutyReact,
-    run: () => chat.openSheet(ReactSheet(message.id)),
+    run: () => chat.openSheet(ReactSheet(_reacts(chat, message))),
     danger: false,
   );
   for (final (int at, Mark mark) in message.more.marks.indexed) {
@@ -84,6 +85,14 @@ Iterable<MessageAction> dutyActions(
     run: () => chat.openSheet(FactsSheet(message.id)),
     danger: false,
   );
+}
+
+/// На що ставити реакцію: на альбом вона одна, і стоїть на першому з його повідомлень, як в
+/// офіційних клієнтів.
+int _reacts(OpenChat chat, Message message) {
+  final List<Message> messages = chat.window.messages;
+  final int at = messages.indexOf(message);
+  return at < 0 ? message.id : messages[albumStart(messages, at)].id;
 }
 
 bool _isHidden(Message message, Mark mark) => message.more.marks.any(

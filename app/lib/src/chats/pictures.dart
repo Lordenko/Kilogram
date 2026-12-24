@@ -82,7 +82,7 @@ class Pictures extends ChangeNotifier {
   void show(Iterable<Message> messages) {
     _visible = <int, Message>{
       for (final Message message in messages)
-        if (message.file?.picture ?? false) message.id: message,
+        if (message.file?.still ?? false) message.id: message,
     };
     _askVisible();
   }

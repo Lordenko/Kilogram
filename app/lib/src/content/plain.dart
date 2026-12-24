@@ -1,7 +1,6 @@
 import 'package:flutter/widgets.dart';
 
 import '../chats/marks.dart';
-import '../core/talk.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../screens/chat_texts.dart';
 import 'scene.dart';
@@ -20,16 +19,10 @@ BubbleContent namedContent(BuildContext context, MessageScene scene) {
   }
   final int shift = name.length + 1;
   return BubbleContent(
-    text: Marked('$name\n$caption', <Mark>[
-      for (final Mark mark in scene.message.more.marks)
-        Mark(
-          mark.kind,
-          mark.start + shift,
-          mark.len,
-          detail: mark.detail,
-          number: mark.number,
-        ),
-    ]),
+    text: Marked(
+      '$name\n$caption',
+      shifted(scene.message.more.marks, shift).toList(),
+    ),
     italic: true,
   );
 }

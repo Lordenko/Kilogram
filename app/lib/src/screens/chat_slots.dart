@@ -7,6 +7,7 @@ import 'ad_view.dart';
 import 'duty_actions.dart';
 import 'duty_strips.dart';
 import 'pinned_strip.dart';
+import 'record_panel.dart';
 
 /// Місця чату, які наповнюють інші частини застосунку: свій віджет — у своєму файлі, тут — рядок.
 /// Порядок і саме місце тримає екран чату (`ARCHITECTURE.md` §9.3).
@@ -24,10 +25,14 @@ const List<ChatSlot> chatStrips = <ChatSlot>[
 ];
 
 /// Панелі над полем, згори вниз.
-const List<ChatSlot> composerPanels = <ChatSlot>[startPanel];
+const List<ChatSlot> composerPanels = <ChatSlot>[
+  playNotice,
+  startPanel,
+  recordPanel,
+];
 
 /// Що стоїть на місці «надіслати», поки надсилати нічого: запис голосового.
-const ChatSlot? composerIdle = null;
+const ChatSlot composerIdle = recordButton;
 
 /// Пункт меню повідомлення.
 typedef MessageAction = ({
@@ -44,4 +49,7 @@ typedef MessageActions = Iterable<MessageAction> Function(
   Message message,
 );
 
-const List<MessageActions> messageActions = <MessageActions>[dutyActions];
+const List<MessageActions> messageActions = <MessageActions>[
+  voiceActions,
+  dutyActions,
+];

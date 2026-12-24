@@ -191,28 +191,115 @@ class BridgeCoreClient implements CoreClient {
   void stopFile(int chat, int id) => rust.stopFile(chat: chat, id: id);
 
   @override
-  void pickFile() => rust.pickFiles(many: false);
+  void pickFiles() => rust.pickFiles(many: true);
 
   @override
-  void unpickFile() => rust.unpickFiles();
+  void unpickFiles() => rust.unpickFiles();
 
   @override
   bool sendPicked(
     int chat,
     String text, {
     int reply = 0,
-    bool asPhoto = false,
-    bool once = false,
+    List<int> photos = const <int>[],
+    OnceLimit? once,
     List<Mark> marks = const <Mark>[],
   }) => rust.sendPicked(
     chat: chat,
     reply: reply,
     text: text,
     marks: marksTo(marks),
-    // Вибирають поки по одному, тож і фото — перше.
-    photos: asPhoto ? const <int>[0] : const <int>[],
-    once: once ? rust.OnceLimit.view : null,
+    photos: photos,
+    once: switch (once) {
+      null => null,
+      OnceLimit.view => rust.OnceLimit.view,
+      OnceLimit.three => rust.OnceLimit.three,
+      OnceLimit.ten => rust.OnceLimit.ten,
+      OnceLimit.thirty => rust.OnceLimit.thirty,
+    },
   );
+
+  @override
+  void setCache(CacheLimit limit) => rust.setCache(
+    limit: switch (limit) {
+      CacheLimit.mib256 => rust.CacheLimit.mib256,
+      CacheLimit.gib1 => rust.CacheLimit.gib1,
+      CacheLimit.gib4 => rust.CacheLimit.gib4,
+      CacheLimit.whole => rust.CacheLimit.whole,
+    },
+  );
+
+  @override
+  void clearCache() => rust.clearCache();
+
+  @override
+  void askCache() => rust.askCache();
+
+  @override
+  int? playSticker(int chat, int id, {required bool clip, required int side}) =>
+      rust.playSticker(chat: chat, id: id, clip: clip, side: side);
+
+  @override
+  void stopSticker(int chat, int id) => rust.stopSticker(chat: chat, id: id);
+
+  @override
+  FilmTake? playFilm(
+    int chat,
+    int id, {
+    required int from,
+    required bool loud,
+    required int side,
+    int? instead,
+  }) => switch (rust.playFilm(
+    chat: chat,
+    id: id,
+    from: from,
+    loud: loud,
+    side: side,
+    instead: instead,
+  )) {
+    final rust.FilmTake film => (take: film.take, place: film.place),
+    null => null,
+  };
+
+  @override
+  int? pauseFilm(int take) => rust.pauseFilm(take: take);
+
+  @override
+  void stopFilm(int take) => rust.stopFilm(take: take);
+
+  @override
+  int? filmAt(int take) => rust.filmAt(take: take);
+
+  @override
+  void playVoice(
+    int chat,
+    int id, {
+    required int from,
+    required VoiceSpeed speed,
+  }) => rust.playVoice(
+    chat: chat,
+    id: id,
+    from: from,
+    speed: switch (speed) {
+      VoiceSpeed.usual => rust.VoiceSpeed.usual,
+      VoiceSpeed.fast => rust.VoiceSpeed.fast,
+      VoiceSpeed.twice => rust.VoiceSpeed.double,
+    },
+  );
+
+  @override
+  void stopVoice() => rust.stopVoice();
+
+  @override
+  void recordVoice() => rust.recordVoice();
+
+  @override
+  void sendVoice(int chat, {int reply = 0}) =>
+      rust.sendVoice(chat: chat, reply: reply);
+
+  @override
+  void dropVoice() => rust.dropVoice();
 
   @override
   void dial(int chat, {required bool video}) =>
@@ -605,6 +692,8 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
             info.id,
             width: info.width,
             height: info.height,
+            kind: _mediaKind(info.kind),
+            length: Duration(seconds: info.length),
             left: switch (info.seconds) {
               final int seconds => Duration(seconds: seconds),
               null => null,
@@ -619,7 +708,81 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
     return FileMoved(info.chat, info.id, _maybeTrouble(info.trouble));
   }
   if (message.picked case final rust.PickedInfo info) {
-    return FilePicked(name: info.name, size: info.size, picture: info.picture);
+    return FilePicked(
+      name: info.name,
+      size: info.size,
+      picture: info.picture,
+      place: info.place,
+      count: info.count,
+    );
+  }
+  if (message.sticker case final rust.StickerInfo info) {
+    return info.width == 0
+        ? StickerStill(info.chat, info.id, _playTrouble(info.trouble))
+        : StickerMoving(
+            info.chat,
+            info.id,
+            width: info.width,
+            height: info.height,
+          );
+  }
+  if (message.film case final rust.FilmInfo info) {
+    return switch (info.stage) {
+      rust.FilmStage.shown => FilmShown(
+        info.take,
+        width: info.width,
+        height: info.height,
+        length: info.length,
+        loud: info.loud,
+      ),
+      rust.FilmStage.muted => FilmMuted(info.take),
+      rust.FilmStage.stalled => FilmStalled(info.take, info.at),
+      rust.FilmStage.stopped => FilmStopped(info.take),
+      rust.FilmStage.over => FilmOver(
+        info.take,
+        info.trouble == null ? null : _playTrouble(info.trouble),
+      ),
+    };
+  }
+  if (message.voice case final rust.VoicePlay info) {
+    return switch (info.speed) {
+      final rust.VoiceSpeed speed => VoicePlaying(
+        info.chat,
+        info.id,
+        info.at,
+        switch (speed) {
+          rust.VoiceSpeed.usual => VoiceSpeed.usual,
+          rust.VoiceSpeed.fast => VoiceSpeed.fast,
+          rust.VoiceSpeed.double => VoiceSpeed.twice,
+        },
+      ),
+      null => VoiceSilent(
+        info.chat,
+        info.id,
+        info.at,
+        info.trouble == null ? null : _playTrouble(info.trouble),
+      ),
+    };
+  }
+  if (message.record case final rust.RecordInfo info) {
+    return RecordChanged(
+      on: info.on_,
+      listening: info.listening,
+      at: info.at,
+      level: info.level,
+      trouble: info.trouble == null ? null : _playTrouble(info.trouble),
+    );
+  }
+  if (message.cache case final rust.CacheInfo info) {
+    return CacheChanged(
+      used: info.used,
+      limit: switch (info.limit) {
+        rust.CacheLimit.mib256 => CacheLimit.mib256,
+        rust.CacheLimit.gib1 => CacheLimit.gib1,
+        rust.CacheLimit.gib4 => CacheLimit.gib4,
+        rust.CacheLimit.whole => CacheLimit.whole,
+      },
+    );
   }
   if (message.notPicked case final rust.FileTroubleWhy why) {
     return FileNotPicked(_trouble(why));
@@ -713,18 +876,11 @@ Message messageFrom(rust.MessageInfo info) => Message(
   canDelete: info.canDelete,
   protected: info.protected,
   media: switch (info.media) {
-    // Стікер поки що — лише назва й емодзі: без цього він став би рядком «файл» із кнопкою
-    // «зберегти». Показуватиме його вміст бульбашки з рендерера (`ARCHITECTURE.md` §9.3).
-    rust.MediaInfo(
-      kind: rust.MediaKind.sticker ||
-          rust.MediaKind.vector ||
-          rust.MediaKind.clip,
-    ) =>
-      null,
     final rust.MediaInfo media => _media(media),
     null => null,
   },
   once: _once(info.once),
+  album: info.album,
   more: messageMoreFrom(info.more),
 );
 
@@ -764,7 +920,47 @@ Media _media(rust.MediaInfo info) => Media(
   picture: info.picture,
   save: info.save,
   tiny: _pixels(info.tinyWidth, info.tinyHeight, info.tiny),
+  kind: _mediaKind(info.kind),
+  voice: switch (info.voice) {
+    final rust.VoiceInfo voice => Voice(
+      seconds: voice.seconds,
+      wave: voice.wave,
+      unheard: voice.unheard,
+    ),
+    null => null,
+  },
+  film: switch (info.film) {
+    final rust.FilmPreview film => FilmPreview(
+      seconds: film.seconds,
+      unseen: film.unseen,
+    ),
+    null => null,
+  },
 );
+
+MediaKind _mediaKind(rust.MediaKind kind) => switch (kind) {
+  rust.MediaKind.file => MediaKind.file,
+  rust.MediaKind.picture => MediaKind.picture,
+  rust.MediaKind.sticker => MediaKind.sticker,
+  rust.MediaKind.vector => MediaKind.vector,
+  rust.MediaKind.clip => MediaKind.clip,
+  rust.MediaKind.voice => MediaKind.voice,
+  rust.MediaKind.video => MediaKind.video,
+  rust.MediaKind.round => MediaKind.round,
+  rust.MediaKind.gif => MediaKind.gif,
+};
+
+/// Без причини ядро теж не каже «не вийшло», але назвати її людині треба.
+PlayTrouble _playTrouble(rust.PlayTroubleWhy? why) => switch (why) {
+  rust.PlayTroubleWhy.noDecoder => PlayTrouble.noDecoder,
+  rust.PlayTroubleWhy.noDevice => PlayTrouble.noDevice,
+  rust.PlayTroubleWhy.tooShort => PlayTrouble.tooShort,
+  rust.PlayTroubleWhy.gone => PlayTrouble.gone,
+  rust.PlayTroubleWhy.unreadable => PlayTrouble.unreadable,
+  rust.PlayTroubleWhy.noSpace => PlayTrouble.noSpace,
+  rust.PlayTroubleWhy.tooLarge => PlayTrouble.tooLarge,
+  rust.PlayTroubleWhy.failed || null => PlayTrouble.other,
+};
 
 /// `null` — картинки немає.
 Pixels? _pixels(int width, int height, Uint8List rgba) =>
@@ -775,7 +971,7 @@ Pixels? _pixels(int width, int height, Uint8List rgba) =>
 CoreEvent _picture(rust.PictureInfo info) {
   final Pixels? pixels = _pixels(info.width, info.height, info.rgba);
   return switch (info.of) {
-    rust.PictureKind.picked => PickedPicture(pixels),
+    rust.PictureKind.picked => PickedPicture(pixels, place: info.id),
     rust.PictureKind.message when pixels != null => PictureArrived(
       info.chat,
       info.id,

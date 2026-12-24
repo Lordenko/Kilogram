@@ -300,6 +300,7 @@ impl Stub {
     }
 
     /// Наступний рядок, крім прогресу й попереджень; мусить починатись із `word`. Повертає решту.
+    #[track_caller]
     fn expect(&mut self, word: &str) -> String {
         loop {
             let line = self.line(LIMIT);

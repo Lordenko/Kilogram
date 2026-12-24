@@ -20,7 +20,9 @@ import 'design_trial.dart';
 import 'look_view.dart';
 import 'main_menu.dart';
 import 'pages.dart';
+import 'record_panel.dart';
 import 'security_view.dart';
+import 'voice_bar.dart';
 
 /// Відкритий профіль.
 class SessionView extends StatefulWidget {
@@ -133,6 +135,7 @@ class _SessionViewState extends State<SessionView> {
     _entering = widget.accounts.entering;
     widget.accounts.addListener(_onAccounts);
     widget.safety.addListener(_onSafety);
+    widget.calls.addListener(_onCall);
     HardwareKeyboard.instance.addHandler(_onKey);
     // Кадр, лише зібраний, ще не видно: процес міг би впасти в драйвері, нічого не показавши.
     // Тому чекаємо звіту про кадр, а він приходить уже після малювання (AUDIT.md S49).
@@ -180,6 +183,13 @@ class _SessionViewState extends State<SessionView> {
     }
   }
 
+  /// Дзвінок ліг поверх усього: відео під ним звучало б далі, а спинити його не було б чим.
+  void _onCall() {
+    if (widget.calls.isExpanded) {
+      widget.chats?.films.hush();
+    }
+  }
+
   /// Ctrl+Alt+Shift+D — стандартний дизайн: у невдалому кнопки можна й не знайти. За місцем
   /// клавіші, а не за літерою: в українській розкладці там «В».
   bool _onKey(KeyEvent event) {
@@ -199,6 +209,10 @@ class _SessionViewState extends State<SessionView> {
   @override
   void didUpdateWidget(SessionView old) {
     super.didUpdateWidget(old);
+    if (old.calls != widget.calls) {
+      old.calls.removeListener(_onCall);
+      widget.calls.addListener(_onCall);
+    }
     if (widget.chats == null && _page != securityPage && _page != proxyPage) {
       // Після виходу й нового входу головний — знову список чатів.
       _page = null;
@@ -214,6 +228,7 @@ class _SessionViewState extends State<SessionView> {
     _stopWaiting();
     widget.accounts.removeListener(_onAccounts);
     widget.safety.removeListener(_onSafety);
+    widget.calls.removeListener(_onCall);
     HardwareKeyboard.instance.removeHandler(_onKey);
     _activity.dispose();
     super.dispose();
@@ -279,6 +294,10 @@ class _SessionViewState extends State<SessionView> {
       children: <Widget>[
         DesignTrial(designs: widget.designs),
         CallBar(calls: widget.calls),
+        if (chats != null)
+          RecordBar(chats: chats, calls: widget.calls, covered: over != null),
+        if (chats != null)
+          VoiceBar(chats: chats, calls: widget.calls, covered: over != null),
         AccountNoticeBar(accounts: widget.accounts),
         Expanded(child: screens),
       ],
@@ -295,5 +314,12 @@ class _SessionViewState extends State<SessionView> {
     child: chats,
   );
 
-  void _open(AppPage? page) => setState(() => _page = page);
+  void _open(AppPage? page) {
+    // Відео під іншим екраном не видно. Голосове й запис мають свої рядки над ним: `VoiceBar`,
+    // `RecordBar`.
+    if (page != null) {
+      widget.chats?.films.leave();
+    }
+    setState(() => _page = page);
+  }
 }

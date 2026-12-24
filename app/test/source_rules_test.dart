@@ -40,8 +40,11 @@ const List<_Rule> _rules = <_Rule>[
   ),
   _Rule(
     r'\b(Texture|TextureLayer|TextureBox)\(',
-    'пікселі поза купою Dart малюють лише одноразове фото (інваріант 15) й дзвінок',
+    'пікселі поза купою Dart малюють лише одноразове фото (інваріант 15), дзвінок, рухомий '
+        'стікер і відео: кадрів забагато для купи',
     except: <String>{
+      'lib/src/content/film.dart',
+      'lib/src/content/sticker.dart',
       'lib/src/screens/once_view.dart',
       'lib/src/screens/call_view.dart',
     },
@@ -50,7 +53,9 @@ const List<_Rule> _rules = <_Rule>[
     r'\b(BasicMessageChannel|(Optional)?MethodChannel|EventChannel)\b',
     'свого каналу до системи не заводимо: буфер — лише через GuardedMessenger (AUDIT.md S66)',
     except: <String>{
+      'lib/src/chats/films.dart',
       'lib/src/chats/once_show.dart',
+      'lib/src/chats/stickers.dart',
       'lib/src/calls/call_show.dart',
     },
   ),

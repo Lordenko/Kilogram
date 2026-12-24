@@ -23,7 +23,7 @@ BubbleContent photoContent(BuildContext context, MessageScene scene) {
       child: PhotoBox(
         id: scene.message.id,
         media: media,
-        minWidth: caption.isEmpty ? 0 : _captionMin,
+        minWidth: caption.isEmpty ? 0 : captionMin,
         pictures: scene.pictures,
         moving: scene.moving,
         commands: scene.commands,
@@ -31,31 +31,30 @@ BubbleContent photoContent(BuildContext context, MessageScene scene) {
     ),
     text: caption,
     edge: true,
-    width: math.max(photoPlace(media).width, _captionMin),
+    width: math.max(photoPlace(media).width, captionMin),
   );
 }
 
 /// Вужчим за це стовпчик підпису читати незручно.
-const double _captionMin = 200;
+const double captionMin = 200;
 
 /// Довша сторона фото в чаті.
-const double _photoSide = 360;
+const double photoSide = 360;
 const double _photoMin = 120;
 
 /// Ширина місця під фото і його співвідношення сторін. Лише зі слів повідомлення: місце, що
 /// мінялося б разом із картинкою, зсувало б усю стрічку.
-@visibleForTesting
 ({double width, double ratio}) photoPlace(Media media) {
   final int width = media.width;
   final int height = media.height;
   if (width <= 0 || height <= 0) {
-    return (width: _photoSide, ratio: 4 / 3);
+    return (width: photoSide, ratio: 4 / 3);
   }
   // Смужку чи нитку показуємо цілою, але в місці, у яке можна влучити.
   final double ratio = (width / height).clamp(0.5, 2.5);
   final double side = math
       .max(width, height)
-      .clamp(_photoMin, _photoSide)
+      .clamp(_photoMin, photoSide)
       .toDouble();
   return (width: ratio >= 1 ? side : side * ratio, ratio: ratio);
 }
@@ -66,12 +65,14 @@ class MessagePicture extends StatelessWidget {
     required this.pictures,
     required this.id,
     this.full = false,
+    this.fit = BoxFit.contain,
     super.key,
   });
 
   final Pictures pictures;
   final int id;
   final bool full;
+  final BoxFit fit;
 
   @override
   Widget build(BuildContext context) {
@@ -81,7 +82,7 @@ class MessagePicture extends StatelessWidget {
     if (sharp != null) {
       return RawImage(
         image: sharp,
-        fit: BoxFit.contain,
+        fit: fit,
         filterQuality: FilterQuality.medium,
       );
     }
@@ -135,13 +136,39 @@ class PhotoBox extends StatelessWidget {
       width: width,
       child: AspectRatio(
         aspectRatio: width * place.ratio / place.width,
-        child: ListenableBuilder(
-          listenable: pictures,
-          builder: (BuildContext context, _) => _photo(context),
+        child: PhotoFace(
+          id: id,
+          pictures: pictures,
+          moving: moving,
+          commands: commands,
         ),
       ),
     );
   }
+}
+
+/// Саме фото, яким би не було місце під нього: картинка, поступ, «ще раз».
+class PhotoFace extends StatelessWidget {
+  const PhotoFace({
+    required this.id,
+    required this.pictures,
+    required this.moving,
+    required this.commands,
+    this.fit = BoxFit.contain,
+    super.key,
+  });
+
+  final int id;
+  final Pictures pictures;
+  final FileMoving? moving;
+  final MediaCommands commands;
+  final BoxFit fit;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: pictures,
+    builder: (BuildContext context, _) => _photo(context),
+  );
 
   Widget _photo(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
@@ -164,7 +191,7 @@ class PhotoBox extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: <Widget>[
-                MessagePicture(pictures: pictures, id: id),
+                MessagePicture(pictures: pictures, id: id, fit: fit),
                 if (failed)
                   ColoredBox(
                     color: back.withAlpha(200),
@@ -184,7 +211,7 @@ class PhotoBox extends StatelessWidget {
                     ),
                   ),
                 if (moving case final FileMoving moving)
-                  Center(child: _Ring(moving.fraction)),
+                  Center(child: MovingRing(moving.fraction)),
               ],
             ),
           ),
@@ -195,10 +222,11 @@ class PhotoBox extends StatelessWidget {
 }
 
 /// Поступ поверх картинки: видно на будь-якій. Словами він — у підписі повідомлення.
-class _Ring extends StatelessWidget {
-  const _Ring(this.fraction);
+class MovingRing extends StatelessWidget {
+  const MovingRing(this.fraction, {super.key});
 
-  final double fraction;
+  /// `null` — скільки лишилось, невідомо.
+  final double? fraction;
 
   @override
   Widget build(BuildContext context) {

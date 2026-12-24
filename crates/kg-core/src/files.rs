@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kg_crypto::{Entropy, OsEntropy};
@@ -24,7 +25,7 @@ use kg_store::MediaId;
 use kg_store::chats::{Load, Outgoing};
 
 use crate::dialog::Choice;
-use crate::net::{Passed, Piece, Spot, Uploaded, Work, played_max};
+use crate::net::{Passed, Piece, Remote, Spot, Uploaded, Work, played_max};
 use crate::outside::{Errand, Outcome, Trouble};
 use crate::player::Recorded;
 
@@ -45,8 +46,13 @@ const SIDE_MAX: u32 = 5000;
 /// Скільки важать разом усі фото, які тримає пам'ять, доки людина їх надсилає: десять стиснутих —
 /// це кілька мегабайтів, а більше надішле хіба що зламаний UI.
 const PHOTOS_MAX: usize = 32 * 1024 * 1024;
+/// Коли спитати про шматок відео, для якого зараз немає місця в черзі.
+const BUSY: Duration = Duration::from_millis(20);
 /// Доручень сховищу чи мережі, на які ще немає відповіді; стільки разом саме собою не буває.
 const OWED_MAX: usize = 12;
+/// Відео, не більше за стільки, спершу лягає в сховище цілим: удруге й без зв'язку воно вже тут. Більше
+/// грає просто із сервера, шматок за шматком: чекати, доки прийде гігабайт, ніхто не стане.
+const FILM_WHOLE: u64 = 10 * 1024 * 1024;
 /// Діалог — це новий процес і вікно порталу. Після того, який закрив UI, наступний — не раніше.
 pub(crate) const DIALOG_REST: Duration = Duration::from_millis(500);
 
@@ -68,6 +74,22 @@ pub(crate) enum Do {
         id: i64,
         why: FileTrouble,
     },
+    /// Відео є звідки читати.
+    Film(Box<Print>),
+    /// Показати відео не вийде.
+    NotFilmed {
+        chat: i64,
+        id: i64,
+        why: FileTrouble,
+    },
+    /// Шматок, про який просив [`Files::read`].
+    Part {
+        film: u32,
+        from: u64,
+        part: Result<Vec<u8>, FileTrouble>,
+        /// Свіже місце на сервері, якщо старе не діяло.
+        fresh: Option<Box<Remote>>,
+    },
     /// Записане голосове стало в чергу; `Some` — ні, і чому.
     VoiceSent(Option<FileTrouble>),
 }
@@ -79,6 +101,46 @@ pub(crate) struct Reel {
     pub(crate) kind: MediaKind,
     pub(crate) sides: (u32, u32),
     pub(crate) bytes: Vec<u8>,
+    /// Одноразове: замовкає, щойно його закрили.
+    pub(crate) once: bool,
+}
+
+/// Звідки читати відео: цілим воно в пам'ять не йде, хіба що одноразове.
+#[derive(Clone)]
+pub(crate) enum Tape {
+    Store(MediaId),
+    Net(Box<Spot>),
+    Memory(Arc<Held>),
+}
+
+/// Відео, яке можна читати з будь-якого місця.
+#[derive(Clone)]
+pub(crate) struct Print {
+    pub(crate) chat: i64,
+    pub(crate) id: i64,
+    pub(crate) kind: MediaKind,
+    pub(crate) sides: (u32, u32),
+    pub(crate) size: u64,
+    pub(crate) tape: Tape,
+}
+
+/// Одноразове відео чи голосове, доки його не закрили: лише в пам'яті (інваріант 15).
+struct Kept {
+    chat: i64,
+    id: i64,
+    kind: MediaKind,
+    sides: (u32, u32),
+    bytes: Arc<Held>,
+}
+
+/// Шматок відео в дорозі.
+struct Reading {
+    film: u32,
+    tape: Tape,
+    from: u64,
+    len: usize,
+    again: Option<Instant>,
+    tries: u32,
 }
 
 /// Який діалог показати.
@@ -92,10 +154,11 @@ pub(crate) enum Wish {
 
 /// Що зробити потоку сховища.
 pub(crate) enum Shelf {
-    /// Що за файл у повідомленні.
+    /// Що за файл у повідомленні; `show` — картинкою, тож від відео потрібна обкладинка.
     Find {
         chat: i64,
         id: i64,
+        show: bool,
     },
     /// Місце під файл; `chat` — куди його надсилатимуть.
     Create {
@@ -188,6 +251,8 @@ enum Goal {
     Pick,
     /// Декодеру — голосове чи відеостікер.
     Play,
+    /// Декодеру ж, але шматками: відео.
+    Film,
 }
 
 impl Goal {
@@ -195,7 +260,7 @@ impl Goal {
         match self {
             Self::Once => PictureOf::Once,
             Self::Pick => PictureOf::Picked,
-            Self::Show | Self::Play => PictureOf::Message,
+            Self::Show | Self::Play | Self::Film => PictureOf::Message,
         }
     }
 
@@ -206,6 +271,7 @@ impl Goal {
             Self::Play => {
                 matches!(found.kind, MediaKind::Voice | MediaKind::Clip) && !found.openable
             }
+            Self::Film => found.kind.is_film() && !found.openable,
             Self::Once => found.openable,
             Self::Pick => false,
         }
@@ -219,6 +285,8 @@ enum Lane {
     Look,
     /// Картинка із сервера. Окремо: без зв'язку вона чекає довго, а ті, що вже тут, не мусять.
     Fetch,
+    /// Відео із сервера: воно важить, як сотня картинок, і вони його не чекають.
+    Film,
     /// Що зберегти: далі — діалог.
     Choose,
     Save,
@@ -288,6 +356,8 @@ struct Job {
     told: Option<Instant>,
     /// Одноразове: скільки секунд показувати.
     seconds: u32,
+    /// Воно ж: скільки триває саме.
+    length: u32,
     /// Що за файл: декодеру треба знати наперед.
     kind: MediaKind,
     sides: (u32, u32),
@@ -316,6 +386,7 @@ impl Job {
             tries: 0,
             told: None,
             seconds: 0,
+            length: 0,
             kind: MediaKind::File,
             sides: (0, 0),
             letter: None,
@@ -418,6 +489,12 @@ pub(crate) struct Files {
     looks: VecDeque<Look>,
     /// Картинки, яких у сховищі немає.
     fetches: VecDeque<Look>,
+    /// Відео, яких там немає.
+    films: VecDeque<Look>,
+    /// Шматки відео, які зараз грають.
+    reads: BTreeMap<u32, Reading>,
+    /// Відкрите одноразове, яке грає.
+    once: Option<Kept>,
     saves: VecDeque<Save>,
     waiting: BTreeMap<i64, Waiting>,
     choosing: Option<Choosing>,
@@ -447,15 +524,22 @@ impl Files {
     /// Акаунта більше немає на екрані: усе, чого хотів екран, кинуто, а надсилання й збереження
     /// тривають — і того вибраного, яке ще чекає за голосовим. Діалог закриває головний потік.
     pub(crate) fn leave(&mut self) {
+        self.close_once();
         self.looks.clear();
         self.fetches.clear();
+        self.films.clear();
+        self.reads.clear();
         self.choosing = None;
         self.dialog_at = None;
         if self.held.is_none() {
             self.unpick();
         }
-        let seen =
-            |_: &u32, job: &mut Job| matches!(job.lane, Lane::Look | Lane::Fetch | Lane::Choose);
+        let seen = |_: &u32, job: &mut Job| {
+            matches!(
+                job.lane,
+                Lane::Look | Lane::Fetch | Lane::Film | Lane::Choose
+            )
+        };
         for (number, job) in self.jobs.extract_if(.., seen) {
             if matches!(job.sink, Sink::Store(_)) {
                 self.todo.push_back(Do::Shelf(number, Shelf::Drop));
@@ -487,7 +571,8 @@ impl Files {
     /// Коли прокинутись, навіть якщо ніщо не станеться.
     pub(crate) fn deadline(&self) -> Option<Instant> {
         let again = self.jobs.values().filter_map(|job| job.again);
-        again.chain(self.dialog_at).min()
+        let reads = self.reads.values().filter_map(|read| read.again);
+        again.chain(reads).chain(self.dialog_at).min()
     }
 
     /// Прохання UI. Зайве чи запізніле — не помилка.
@@ -713,16 +798,153 @@ impl Files {
 
     /// Файл повідомлення — декодеру. Відповідь — [`Do::Play`] чи [`Do::NotPlayed`].
     pub(crate) fn play(&mut self, chat: i64, id: i64) {
+        let once = self.once.as_ref().filter(|o| (o.chat, o.id) == (chat, id));
+        if let Some(once) = once {
+            let what = if once.kind == MediaKind::Voice {
+                Do::Play(Box::new(Reel {
+                    chat,
+                    id,
+                    kind: once.kind,
+                    sides: once.sides,
+                    bytes: once.bytes.bytes().to_vec(),
+                    once: true,
+                }))
+            } else {
+                let why = FileTrouble::Gone;
+                Do::NotPlayed { chat, id, why }
+            };
+            return self.todo.push_back(what);
+        }
         let goal = Goal::Play;
         self.look(Look { goal, chat, id });
     }
 
     /// Програвати вже не треба: людина вимкнула, доки файл ішов.
     pub(crate) fn unplay(&mut self, chat: i64, id: i64) {
-        let goal = Goal::Play;
-        let look = Look { goal, chat, id };
+        self.unlook(Look {
+            goal: Goal::Play,
+            chat,
+            id,
+        });
+    }
+
+    /// Звідки читати відео повідомлення. Відповідь — [`Do::Film`] чи [`Do::NotFilmed`], одна на всі
+    /// однакові прохання.
+    pub(crate) fn film(&mut self, chat: i64, id: i64) {
+        let once = self.once.as_ref().filter(|o| (o.chat, o.id) == (chat, id));
+        if let Some(once) = once {
+            let what = if once.kind.is_film() {
+                Do::Film(Box::new(Print {
+                    chat,
+                    id,
+                    kind: once.kind,
+                    sides: once.sides,
+                    size: once.bytes.bytes().len() as u64,
+                    tape: Tape::Memory(Arc::clone(&once.bytes)),
+                }))
+            } else {
+                let why = FileTrouble::Gone;
+                Do::NotFilmed { chat, id, why }
+            };
+            return self.todo.push_back(what);
+        }
+        let goal = Goal::Film;
+        self.look(Look { goal, chat, id });
+    }
+
+    /// Відео вже не треба.
+    pub(crate) fn unfilm(&mut self, chat: i64, id: i64) {
+        self.unlook(Look {
+            goal: Goal::Film,
+            chat,
+            id,
+        });
+    }
+
+    /// Шматок відео. Відповідь — [`Do::Part`] із тим самим `film` і `from`.
+    pub(crate) fn read(&mut self, film: u32, tape: Tape, from: u64, len: usize) {
+        let swamped = match &tape {
+            Tape::Store(_) => self.is_swamped(),
+            Tape::Net(_) => self.afar.len() >= OWED_MAX,
+            Tape::Memory(_) => false,
+        };
+        let number = self.number();
+        let mut read = Reading {
+            film,
+            tape,
+            from,
+            len,
+            again: None,
+            tries: 0,
+        };
+        // Попередні ще без відповіді: спитаємо, коли дійде черга.
+        if swamped {
+            read.again = Instant::now().checked_add(BUSY);
+        } else {
+            self.issue(number, &read);
+        }
+        self.reads.insert(number, read);
+    }
+
+    fn issue(&mut self, number: u32, read: &Reading) {
+        let (film, from, len) = (read.film, read.from, read.len);
+        self.todo.push_back(match &read.tape {
+            Tape::Store(media) => {
+                let media = *media;
+                Do::Shelf(number, Shelf::Read { media, from, len })
+            }
+            Tape::Net(spot) => Do::Net(Piece::Get {
+                job: number,
+                spot: spot.clone(),
+                from,
+            }),
+            Tape::Memory(bytes) => {
+                let start = usize::try_from(from).unwrap_or(usize::MAX);
+                let part = bytes.bytes().get(start..start.saturating_add(len));
+                Do::Part {
+                    film,
+                    from,
+                    part: part.map(<[u8]>::to_vec).ok_or(FileTrouble::Changed),
+                    fresh: None,
+                }
+            }
+        });
+    }
+
+    /// Це відео вже не читають.
+    pub(crate) fn unread(&mut self, film: u32) {
+        self.reads.retain(|_, read| read.film != film);
+    }
+
+    /// Шматок відео прийшов. `false` — просили не його.
+    fn read_part(
+        &mut self,
+        number: u32,
+        part: Result<Vec<u8>, FileTrouble>,
+        fresh: Option<Box<Remote>>,
+    ) -> bool {
+        let Some(read) = self.reads.remove(&number) else {
+            return false;
+        };
+        let part = part.and_then(|part| {
+            // Файл виявився не тим, чим назвався.
+            let whole = part.len() == read.len;
+            whole.then_some(part).ok_or(FileTrouble::Changed)
+        });
+        self.todo.push_back(Do::Part {
+            film: read.film,
+            from: read.from,
+            part,
+            fresh,
+        });
+        true
+    }
+
+    fn unlook(&mut self, look: Look) {
+        let Look { goal, chat, id } = look;
         self.looks.retain(|old| *old != look);
         self.fetches.retain(|old| *old != look);
+        self.films.retain(|old| *old != look);
         let mine = |job: &Job| (job.goal, job.chat, job.id) == (goal, chat, id);
         let dropped = self.jobs.iter().find(|(_, job)| mine(job));
         if let Some((number, job)) = dropped.map(|(number, job)| (*number, job)) {
@@ -769,11 +991,11 @@ impl Files {
 
     fn look(&mut self, look: Look) {
         let mine = |job: &Job| {
-            matches!(job.lane, Lane::Look | Lane::Fetch)
-                && (job.chat, job.id) == (look.chat, look.id)
+            matches!(job.lane, Lane::Look | Lane::Fetch | Lane::Film)
+                && (job.goal, job.chat, job.id) == (look.goal, look.chat, look.id)
         };
-        let queued = self.looks.contains(&look) || self.fetches.contains(&look);
-        if queued || self.jobs.values().any(mine) {
+        let mut queued = self.looks.iter().chain(&self.fetches).chain(&self.films);
+        if queued.any(|old| *old == look) || self.jobs.values().any(mine) {
             return;
         }
         self.looks.push_back(look);
@@ -784,7 +1006,26 @@ impl Files {
         }
     }
 
+    /// Одноразове, яке відкрито чи саме відкривається.
+    pub(crate) fn once(&self) -> Option<(i64, i64)> {
+        let ours = |look: &&Look| look.goal == Goal::Once;
+        let queued = self.looks.iter().chain(&self.fetches).find(ours);
+        let job = self.jobs.values().find(|job| job.goal == Goal::Once);
+        let open = self.once.as_ref().map(|once| (once.chat, once.id));
+        open.or(job.map(|job| (job.chat, job.id)))
+            .or(queued.map(|look| (look.chat, look.id)))
+    }
+
     fn close_once(&mut self) {
+        self.once = None;
+        // Попросили й закрили за один раз: віддавати вже нікому.
+        self.todo.retain(|what| match what {
+            Do::Play(reel) => !reel.once,
+            Do::Film(print) => !matches!(print.tape, Tape::Memory(_)),
+            _ => true,
+        });
+        self.reads
+            .retain(|_, read| !matches!(read.tape, Tape::Memory(_)));
         self.looks.retain(|look| look.goal != Goal::Once);
         self.fetches.retain(|look| look.goal != Goal::Once);
         let once = |(_, job): &(&u32, &Job)| job.goal == Goal::Once;
@@ -801,7 +1042,7 @@ impl Files {
         }
         let number = self.start(Job::new(Lane::Choose, chat, id));
         self.todo
-            .push_back(Do::Shelf(number, Shelf::Find { chat, id }));
+            .push_back(Do::Shelf(number, find(chat, id, false)));
     }
 
     fn stop(&mut self, chat: i64, id: i64) {
@@ -968,6 +1209,7 @@ impl Files {
                 None => {}
             }
         }
+        self.reread(now);
         if self.dialog_at.take_if(|at| *at <= now).is_some()
             && let Some(Choosing::Pick { many }) = self.choosing
         {
@@ -986,6 +1228,12 @@ impl Files {
             {
                 self.start_look(Lane::Fetch, look);
             }
+            if self.find(Lane::Film).is_none()
+                && self.afar.len() < OWED_MAX
+                && let Some(look) = self.films.pop_back()
+            {
+                self.start_look(Lane::Film, look);
+            }
             self.start_save();
             if !self.voice_goes()
                 && let Some((envelope, once)) = self.held.take()
@@ -1000,8 +1248,30 @@ impl Files {
         let mut job = Job::new(lane, chat, id);
         job.goal = goal;
         let number = self.start(job);
-        self.todo
-            .push_back(Do::Shelf(number, Shelf::Find { chat, id }));
+        let find = find(chat, id, goal == Goal::Show);
+        self.todo.push_back(Do::Shelf(number, find));
+    }
+
+    /// Питає ще раз про шматки відео, на які сервер відповів «згодом».
+    fn reread(&mut self, now: Instant) {
+        let ready = |read: &Reading| read.again.is_some_and(|at| at <= now);
+        let ready = self.reads.iter().filter(|(_, read)| ready(read));
+        for number in ready.map(|(number, _)| *number).collect::<Vec<_>>() {
+            if let Some(Reading {
+                film,
+                tape,
+                from,
+                len,
+                tries,
+                ..
+            }) = self.reads.remove(&number)
+            {
+                self.read(film, tape, from, len);
+                if let Some(read) = self.reads.get_mut(&self.last) {
+                    read.tries = tries;
+                }
+            }
+        }
     }
 
     /// Де файл зараз, питаємо знову: поки людина вибирала, куди його зберегти, місце міг забрати
@@ -1017,7 +1287,7 @@ impl Files {
         job.path = Some(path);
         let number = self.start(job);
         self.todo
-            .push_back(Do::Shelf(number, Shelf::Find { chat, id }));
+            .push_back(Do::Shelf(number, find(chat, id, false)));
     }
 
     fn start_upload(&mut self) {
@@ -1060,6 +1330,14 @@ impl Files {
     /// Відповідь потоку сховища. Робота могла вже й скінчитись.
     pub(crate) fn shelved(&mut self, number: u32, answer: Shelved) {
         self.owed.remove(&number);
+        let answer = match answer {
+            Shelved::Read(part) if self.reads.contains_key(&number) => {
+                self.read_part(number, Ok(part), None);
+                return;
+            }
+            Shelved::Failed(why) if self.read_part(number, Err(why), None) => return,
+            answer => answer,
+        };
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
         };
@@ -1074,8 +1352,15 @@ impl Files {
             }
             // Записано: удруге фото вже не відкриється, і лише тепер його можна показати.
             (Shelved::Ready, Step::Ending) if job.goal == Goal::Once => {
-                let (chat, id, seconds) = (job.chat, job.id, job.seconds);
-                self.tell(FileNews::Once { chat, id, seconds });
+                let (chat, id, kind) = (job.chat, job.id, job.kind);
+                let (seconds, length) = (job.seconds, job.length);
+                self.tell(FileNews::Once {
+                    chat,
+                    id,
+                    seconds,
+                    kind,
+                    length,
+                });
                 self.show(number);
             }
             (Shelved::Sent, Step::Ending) => {
@@ -1091,6 +1376,10 @@ impl Files {
             (Shelved::Failed(FileTrouble::NoSpace), Step::Opening) if job.lane == Lane::Fetch => {
                 job.sink = Sink::Memory(Vec::new());
                 self.pull(number);
+            }
+            // А відео — просто із сервера.
+            (Shelved::Failed(FileTrouble::NoSpace), Step::Opening) if job.lane == Lane::Film => {
+                self.show_film(number);
             }
             (Shelved::Failed(why), _) => self.fail(number, why),
             _ => self.fail(number, FileTrouble::Failed),
@@ -1128,10 +1417,20 @@ impl Files {
         }
         if fits && job.lane == Lane::Look && matches!(source, Source::Net(_)) {
             let goal = job.goal;
+            let whole = found.kind == MediaKind::Gif || found.size <= FILM_WHOLE;
+            if goal == Goal::Film && !whole {
+                job.source = source;
+                return self.show_film(number);
+            }
             self.jobs.remove(&number);
-            self.fetches.push_back(Look { goal, chat, id });
-            if self.fetches.len() > LOOKS_MAX
-                && let Some(old) = self.fetches.pop_front()
+            let queue = if goal == Goal::Film {
+                &mut self.films
+            } else {
+                &mut self.fetches
+            };
+            queue.push_back(Look { goal, chat, id });
+            if queue.len() > LOOKS_MAX
+                && let Some(old) = queue.pop_front()
             {
                 self.no_picture(old, FileTrouble::Busy);
             }
@@ -1160,6 +1459,21 @@ impl Files {
     /// Відповідь потоку мережі.
     pub(crate) fn passed(&mut self, number: u32, passed: Passed) {
         self.afar.remove(&number);
+        let passed = match passed {
+            Passed::Got { bytes, fresh, .. } if self.reads.contains_key(&number) => {
+                self.read_part(number, Ok(bytes), fresh);
+                return;
+            }
+            Passed::Failed(why) if self.read_part(number, Err(why), None) => return,
+            // Відео чекає, скільки треба: людина бачить, що воно спинилось, і може закрити.
+            Passed::Later(pause) if let Some(read) = self.reads.get_mut(&number) => {
+                read.tries = read.tries.saturating_add(1);
+                let backoff = Duration::from_secs(1 << read.tries.min(3));
+                read.again = Instant::now().checked_add(pause.max(backoff));
+                return;
+            }
+            passed => passed,
+        };
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
         };
@@ -1177,6 +1491,8 @@ impl Files {
                     if job.total == 0 {
                         // Одноразове: що там, стало відомо лише зараз.
                         (job.total, job.seconds) = (fresh.size, seconds);
+                        (job.kind, job.sides) = (fresh.kind, fresh.sides);
+                        job.length = fresh.seconds;
                     }
                     spot.remote = Some(*fresh);
                 }
@@ -1188,7 +1504,7 @@ impl Files {
             }
             (Passed::Later(pause), Step::Pulling | Step::Pushing) => {
                 job.tries = job.tries.saturating_add(1);
-                if job.lane == Lane::Fetch && job.tries > TRIES_MAX {
+                if matches!(job.lane, Lane::Fetch | Lane::Film) && job.tries > TRIES_MAX {
                     return self.fail(number, FileTrouble::Failed);
                 }
                 // Шматка в нас уже немає: візьмемо його в джерела ще раз.
@@ -1329,7 +1645,13 @@ impl Files {
                 })
             }
             Sink::Memory(kept) => {
-                if job.total > u64::from(PICTURE_MAX) {
+                let most = match job.kind {
+                    MediaKind::Voice | MediaKind::Video | MediaKind::Round | MediaKind::Gif => {
+                        played_max(job.kind)
+                    }
+                    _ => u64::from(PICTURE_MAX),
+                };
+                if job.total > most {
                     return self.fail(number, FileTrouble::TooLarge);
                 }
                 kept.extend_from_slice(&bytes);
@@ -1392,6 +1714,9 @@ impl Files {
                     .push_back(Do::Work(Work::Uploaded { random, file }));
             }
             Sink::Memory(kept) => {
+                if job.goal == Goal::Once && !shown_once(job.kind) {
+                    return self.fail(number, FileTrouble::Unreadable);
+                }
                 job.source = Source::Memory(Held::new(std::mem::take(kept)));
                 if job.goal == Goal::Once {
                     // Відправник мусить знати, що фото відкрили, хай навіть показ зараз обірвуть.
@@ -1409,6 +1734,7 @@ impl Files {
                     kind: job.kind,
                     sides: job.sides,
                     bytes: std::mem::take(kept),
+                    once: false,
                 };
                 self.jobs.remove(&number);
                 self.todo.push_back(Do::Play(Box::new(reel)));
@@ -1423,10 +1749,50 @@ impl Files {
         }
     }
 
+    /// Відео є звідки читати: далі ним займається програвач.
+    fn show_film(&mut self, number: u32) {
+        let Some(job) = self.jobs.remove(&number) else {
+            return;
+        };
+        let (chat, id) = (job.chat, job.id);
+        let tape = match job.source {
+            Source::Store(media) => Tape::Store(media),
+            Source::Net(spot) => Tape::Net(spot),
+            _ => {
+                let why = FileTrouble::Gone;
+                return self.todo.push_back(Do::NotFilmed { chat, id, why });
+            }
+        };
+        self.todo.push_back(Do::Film(Box::new(Print {
+            chat,
+            id,
+            kind: job.kind,
+            sides: job.sides,
+            size: job.total,
+            tape,
+        })));
+    }
+
     /// Картинка вже тут: на екран.
     fn show(&mut self, number: u32) {
         if let Some(job) = self.jobs.get_mut(&number) {
+            // Одноразове, яке грає, чекає тут, доки його попросять: і вдруге, й з іншого місця.
+            if job.goal == Goal::Once && !job.kind.is_picture() {
+                if let Some(job) = self.jobs.remove(&number)
+                    && let Source::Memory(bytes) = job.source
+                {
+                    self.once = Some(Kept {
+                        chat: job.chat,
+                        id: job.id,
+                        kind: job.kind,
+                        sides: job.sides,
+                        bytes: Arc::new(bytes),
+                    });
+                }
+                return;
+            }
             job.sink = match job.goal {
+                Goal::Film => return self.show_film(number),
                 Goal::Play => Sink::Player(Vec::new()),
                 Goal::Show | Goal::Once | Goal::Pick => Sink::Ui,
             };
@@ -1447,7 +1813,7 @@ impl Files {
             _ => {}
         }
         match job.lane {
-            Lane::Look | Lane::Fetch => self.no_picture(Look { goal, chat, id }, why),
+            Lane::Look | Lane::Fetch | Lane::Film => self.no_picture(Look { goal, chat, id }, why),
             Lane::Choose | Lane::Save => self.moved(chat, id, Some(why)),
             // Один не прочитався — не беремо жодного: інакше людина надіслала б не все й не знала б.
             Lane::Pick => {
@@ -1500,9 +1866,14 @@ impl Files {
     }
 
     fn start(&mut self, job: Job) -> u32 {
+        let number = self.number();
+        self.jobs.insert(number, job);
+        number
+    }
+
+    fn number(&mut self) -> u32 {
         // 0 — доручення, на які відповіді немає.
         self.last = self.last.checked_add(1).unwrap_or(1);
-        self.jobs.insert(self.last, job);
         self.last
     }
 
@@ -1529,9 +1900,21 @@ impl Files {
         if goal == Goal::Play {
             return self.todo.push_back(Do::NotPlayed { chat, id, why });
         }
+        if goal == Goal::Film {
+            return self.todo.push_back(Do::NotFilmed { chat, id, why });
+        }
         let of = goal.of();
         self.tell(FileNews::NoPicture { of, chat, id, why });
     }
+}
+
+/// Чи вміємо показати таке одноразовим.
+pub(crate) const fn shown_once(kind: MediaKind) -> bool {
+    kind.is_picture() || kind.is_film() || matches!(kind, MediaKind::Voice)
+}
+
+const fn find(chat: i64, id: i64, show: bool) -> Shelf {
+    Shelf::Find { chat, id, show }
 }
 
 const JPEG: [u8; 3] = [0xff, 0xd8, 0xff];

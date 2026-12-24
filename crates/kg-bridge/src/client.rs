@@ -12,7 +12,7 @@ use kg_ipc::{
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
 use crate::pictures::Pictures;
-use crate::{calls, chats, designs, duty, guard, moving, play, screens, system, talk};
+use crate::{calls, chats, designs, duty, films, guard, moving, play, screens, system, talk};
 
 use crate::api::{
     self, ChatRefusedInfo, FromCore, GoneInfo, LinkState, LockInfo, LockSettingsInfo, LoginInfo,
@@ -101,6 +101,29 @@ fn forward(core: UnixStream, sink: &StreamSink<FromCore>) {
                 moving::clip((*chat, *id), (*width, *height), frames);
                 continue;
             }
+            ToUi::Play(PlayNews::Film {
+                take,
+                width,
+                height,
+                length,
+                loud,
+                again,
+            }) => {
+                let Some([frames]) = core.given() else {
+                    return;
+                };
+                let (take, sink) = (*take, sink.clone());
+                // Спинене, доки кадри були в дорозі: канал закриється сам.
+                if !films::plays(take) {
+                    continue;
+                }
+                let lap = again.then_some(*length);
+                films::start(take, (*width, *height), *loud, lap, frames, move |word| {
+                    let mut event = EMPTY;
+                    play::said(take, word, &mut event);
+                    let _ = sink.add(event);
+                });
+            }
             _ => {}
         }
         if sink.add(show(message)).is_err() {
@@ -158,6 +181,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     chip: None,
     privacy: None,
     sticker: None,
+    film: None,
     voice: None,
     record: None,
     theme: None,

@@ -1,13 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../chats/chats.dart';
+import '../chats/films.dart';
 import '../chats/marks.dart';
 import '../chats/pictures.dart';
+import '../chats/stickers.dart';
+import '../chats/voices.dart';
 import '../content/contents.dart';
 import '../content/forwarded.dart';
 import '../content/marked.dart';
 import '../content/poll.dart' show pollText;
-import '../content/reactions.dart' show reactionText;
+import '../content/reactions.dart' show reactedOf, reactionText;
 import '../content/scene.dart';
 import '../core/core_client.dart';
 import '../design/design_view.dart';
@@ -36,6 +39,11 @@ class MessageBubble extends StatelessWidget {
     required this.pictures,
     required this.moving,
     required this.commands,
+    required this.chat,
+    required this.stickers,
+    required this.voices,
+    required this.films,
+    this.album = const <AlbumPart>[],
     this.onUnguard,
     this.inGroup = false,
     this.joinedUp = false,
@@ -67,6 +75,13 @@ class MessageBubble extends StatelessWidget {
   /// Файл повідомлення в дорозі.
   final FileMoving? moving;
   final MediaCommands commands;
+  final int chat;
+  final Stickers stickers;
+  final VoiceShow voices;
+  final Films films;
+
+  /// Як у [MessageScene.album]; [message] — перше з них.
+  final List<AlbumPart> album;
 
   /// Відповісти на прохання зняти захист чату; `null` — ні про що не просять.
   final ValueChanged<bool>? onUnguard;
@@ -161,22 +176,27 @@ class MessageBubble extends StatelessWidget {
   String _label(AppLocalizations l10n) {
     final String author = message.author.isEmpty ? peer : message.author;
     final Reply? reply = message.reply;
-    final String caption = captionOf(message);
+    final Marked caption = album.isEmpty
+        ? markedCaption(message)
+        : albumCaption(album);
     return <String>[
       if (!message.content.isService) message.out ? l10n.chatYou : author,
       if (message.more.rank.isNotEmpty) message.more.rank,
       if (message.more.origin case final Origin origin)
         originText(l10n, origin),
       if (reply != null) '${_replyTo(l10n, reply)}: ${_quoted(l10n, reply)}',
-      if (message.content == Content.text)
-        covered(message.text, message.more.marks)
-      else if (message.more.poll case final Poll poll)
-        pollText(l10n, poll)
-      else
-        messageText(l10n, message, peer: peer),
-      if (message.file case final Media media when !media.picture)
-        sizeText(l10n, media.size),
-      if (caption.isNotEmpty) covered(caption, message.more.marks),
+      if (album.isNotEmpty)
+        l10n.contentAlbum(album.length)
+      else ...<String>[
+        if (message.content == Content.text)
+          covered(message.text, message.more.marks)
+        else if (message.more.poll case final Poll poll)
+          pollText(l10n, poll)
+        else
+          messageText(l10n, message, peer: peer),
+        if (message.file case final Media media) ...mediaTexts(l10n, media),
+      ],
+      if (!caption.isEmpty) covered(caption.text, caption.marks),
       if (onceText(l10n, message) case final String once when once.isNotEmpty)
         once,
       if (moving case final FileMoving moving)
@@ -186,15 +206,24 @@ class MessageBubble extends StatelessWidget {
       clockText(message.date),
       if (message.edited) l10n.messageEdited,
       if (message.more.pinned) l10n.chatPinned,
-      for (final Reaction reaction in message.more.reactions)
+      for (final Reaction reaction in reactedOf(message, album).more.reactions)
         l10n.dutyReactionCount(
           reactionText(l10n, reaction.mark),
           reaction.count,
         ),
       if (message.out && !message.content.isService)
-        deliveryText(l10n, message.delivery, read: read),
+        deliveryText(l10n, _delivery, read: read),
     ].join(', ');
   }
+
+  /// Альбом дійшов, коли дійшли всі.
+  Delivery get _delivery => album.fold(
+    message.delivery,
+    (Delivery worst, AlbumPart part) =>
+        part.message.delivery.index > worst.index
+        ? part.message.delivery
+        : worst,
+  );
 
   static String _replyTo(AppLocalizations l10n, Reply reply) => l10n
       .messageReplyTo(reply.author.isEmpty ? l10n.chatSomeone : reply.author);
@@ -266,7 +295,12 @@ class MessageBubble extends StatelessWidget {
       pictures: pictures,
       moving: moving,
       commands: commands,
-      meta: _Meta(message: message, read: read),
+      chat: chat,
+      stickers: stickers,
+      voices: voices,
+      films: films,
+      album: album,
+      meta: _Meta(message: message, delivery: _delivery, read: read),
     );
     final BubbleContent content = contentOf(context, scene);
     final Widget? forwarded = forwardedOf(context, scene);
@@ -303,10 +337,16 @@ class MessageBubble extends StatelessWidget {
                 onTap: onQuote,
               ),
         content: _Content(
-          id: message.id,
+          markOf: (int at) =>
+              album.isEmpty ? (message.id, at) : albumMark(album, at),
           content: content,
-          meta: _Meta(message: message, read: read),
-          overMeta: _Meta(message: message, read: read, over: true),
+          meta: scene.meta,
+          overMeta: _Meta(
+            message: message,
+            delivery: _delivery,
+            read: read,
+            over: true,
+          ),
           tone: tone,
           bleed: alone
               ? EdgeInsets.zero
@@ -563,7 +603,7 @@ class _Quote extends StatelessWidget {
 /// Блок медіа, текст і час.
 class _Content extends StatelessWidget {
   const _Content({
-    required this.id,
+    required this.markOf,
     required this.content,
     required this.meta,
     required this.overMeta,
@@ -571,8 +611,8 @@ class _Content extends StatelessWidget {
     required this.bleed,
   });
 
-  /// Повідомлення: за ним ядро знає, куди веде мітка.
-  final int id;
+  /// Чия це мітка й котра вона там: за цим ядро знає, куди вона веде.
+  final (int, int) Function(int at) markOf;
   final BubbleContent content;
   final Widget meta;
   final Widget overMeta;
@@ -619,7 +659,10 @@ class _Content extends StatelessWidget {
           tone: tone,
           onMark: chat == null
               ? null
-              : (int at) => chat.following.openMark(chat.chat, id, at),
+              : (int at) {
+                  final (int id, int own) = markOf(at);
+                  chat.following.openMark(chat.chat, id, own);
+                },
           style: content.italic
               ? style.copyWith(fontStyle: FontStyle.italic)
               : style,
@@ -665,9 +708,15 @@ class _Content extends StatelessWidget {
 
 /// «Змінено», час і стан.
 class _Meta extends StatelessWidget {
-  const _Meta({required this.message, required this.read, this.over = false});
+  const _Meta({
+    required this.message,
+    required this.delivery,
+    required this.read,
+    this.over = false,
+  });
 
   final Message message;
+  final Delivery delivery;
   final bool read;
 
   /// Поверх картинки.
@@ -687,7 +736,7 @@ class _Meta extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       spacing: 4,
       children: <Widget>[
-        if (message.delivery == Delivery.failed)
+        if (delivery == Delivery.failed)
           Flexible(
             child: Text(
               l10n.messageFailed,
@@ -708,12 +757,7 @@ class _Meta extends StatelessWidget {
           Flexible(child: Text(l10n.messageEdited, style: style)),
         Text(clockText(message.date), style: style),
         if (message.out)
-          DeliveryIcon(
-            delivery: message.delivery,
-            read: read,
-            tone: tone,
-            over: over,
-          ),
+          DeliveryIcon(delivery: delivery, read: read, tone: tone, over: over),
       ],
     );
   }

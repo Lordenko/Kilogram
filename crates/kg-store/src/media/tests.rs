@@ -417,8 +417,10 @@ fn a_file_goes_with_its_last_message() {
     let first = keep(&db, 50, 9000, 1, &arena);
     keep(&db, 50, 9000, 1, &arena);
     keep(&db, 60, 9000, 1, &arena);
+    // Обкладинка відео: свого повідомлення в неї немає, живе з чужим.
+    keep(&db, !50, 900, 1, &arena);
     sweep(&db);
-    assert_eq!(rows(&db), 2);
+    assert_eq!(rows(&db), 3);
     assert_eq!(
         download(&db, first, &arena).unwrap_err(),
         StoreError::NoMedia
@@ -436,10 +438,12 @@ fn a_file_goes_with_its_last_message() {
     db.chats(1, None).apply(1, &[gone(&[1])]).unwrap();
     sweep(&db);
     assert!(db.stored_file(1, 50, 2).unwrap().is_some());
+    assert!(db.stored_file(1, !50, 2).unwrap().is_some());
     assert!(db.stored_file(2, 50, 2).unwrap().is_none());
     db.chats(1, None).apply(1, &[gone(&[2])]).unwrap();
     sweep(&db);
     assert!(db.stored_file(1, 50, 2).unwrap().is_none());
+    assert!(db.stored_file(1, !50, 2).unwrap().is_none());
     assert_eq!(here(&mut db, 3), (60, 3, true));
     assert_eq!(rows(&db), 1);
     db.erase_chats(1).unwrap();

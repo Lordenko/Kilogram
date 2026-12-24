@@ -536,6 +536,7 @@ dependencies = [
  "kg-e2e",
  "kg-ipc",
  "kg-media",
+ "kg-movie",
  "kg-platform-linux",
  "kg-secmem",
  "kg-theme",
@@ -560,6 +561,10 @@ dependencies = [
  "tiny-skia",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "kg-movie"
+version = "0.1.0"
 
 [[package]]
 name = "kg-platform"

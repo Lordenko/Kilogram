@@ -9,14 +9,19 @@ import 'business.dart';
 import 'chat_rows.dart';
 import 'chat_window.dart';
 import 'duties.dart';
+import 'file_cache.dart';
+import 'films.dart';
 import 'following.dart';
 import 'forwarding.dart';
 import 'marks.dart';
 import 'once_show.dart';
 import 'pictures.dart';
+import 'recorder.dart';
 import 'search.dart';
+import 'stickers.dart';
 import 'topics.dart';
 import 'typists.dart';
+import 'voices.dart';
 
 /// Чати відкритого профілю: вікно списку й відкритий чат. Без віджетів: екрани фази 3 матимуть
 /// інший вигляд, а не іншу поведінку.
@@ -80,16 +85,32 @@ class Chats extends ChangeNotifier {
   final List<NoticeArrived> notices = <NoticeArrived>[];
 
   /// Не частина чату: кадр мусить дотліти й тоді, коли чат уже закрито.
-  late final OnceShow once = OnceShow(_core, (int chat, FileTrouble trouble) {
-    if (open?.chat == chat) {
-      open?.say(trouble);
-    }
-  });
+  late final OnceShow once = OnceShow(
+    _core,
+    (int chat, FileTrouble trouble) {
+      if (open?.chat == chat) {
+        open?.say(trouble);
+      }
+    },
+    films: films,
+    voices: voices,
+  );
+
+  /// Теж не частина чату: голосове дослуховують і поза ним.
+  late final VoiceShow voices = VoiceShow(_core, _sayPlay);
+  late final Films films = Films(_core, _sayPlay);
+  late final FileCache cache = FileCache(_core);
 
   late final RowsAsker _rows = RowsAsker(
     (int first, int count) =>
         _core.showChats(first: first, count: count, place: place),
   );
+
+  void _sayPlay(int chat, PlayTrouble trouble) {
+    if (open?.chat == chat) {
+      open?.sayPlay(trouble);
+    }
+  }
 
   void apply(ChatEvent event) {
     switch (event) {
@@ -103,6 +124,8 @@ class Chats extends ChangeNotifier {
         switch (event) {
           case MessagesGone():
             once.gone(event.chat, event.ids);
+            films.gone(event.chat, event.ids);
+            voices.gone(event.chat, event.ids);
           case MessagesChanged():
             _stopTyping(event);
           case ChatRefused() when business.refused(event):
@@ -149,11 +172,23 @@ class Chats extends ChangeNotifier {
         openChat(_rowOf(event.chat));
       case OnceEvent():
         once.apply(event);
+      case VoiceEvent():
+        voices.apply(event);
+      case FilmEvent():
+        films.apply(event);
+      case RecordChanged():
+        if (open case final OpenChat open) {
+          open.recorder.apply(event);
+        } else if (event.on) {
+          _core.dropVoice();
+        }
+      case CacheChanged():
+        cache.apply(event);
       case PickEvent():
         if (open case final OpenChat open) {
           open.pick(event);
         } else if (event is FilePicked) {
-          _core.unpickFile();
+          _core.unpickFiles();
         }
     }
   }
@@ -311,12 +346,14 @@ class Chats extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    once.close();
-    now?.dispose();
+    _leave();
     open = OpenChat(
       _core,
       row,
       once: once,
+      voices: voices,
+      films: films,
+      confirms: () => prefs.confirm,
       following: following,
       topic: topic,
       topicName: name,
@@ -505,9 +542,18 @@ class Chats extends ChangeNotifier {
     );
   }
 
-  void closeChat() {
+  /// Голосове грає далі: спинити його можна рядком над чатами (`VoiceBar`).
+  void _leave() {
     once.close();
+    films.leave();
+    if (open case final OpenChat open) {
+      voices.leave(open.chat, open.title);
+    }
     open?.dispose();
+  }
+
+  void closeChat() {
+    _leave();
     open = null;
     _core.closeChat();
     notifyListeners();
@@ -523,6 +569,9 @@ class Chats extends ChangeNotifier {
     business.dispose();
     following.dispose();
     once.dispose();
+    films.dispose();
+    voices.dispose();
+    cache.dispose();
     open?.dispose();
     super.dispose();
   }
@@ -534,6 +583,9 @@ class OpenChat extends ChangeNotifier {
     this._core,
     this._row, {
     required this.once,
+    required this.voices,
+    required this.films,
+    required this.confirms,
     required this.following,
     this.topic = 0,
     this._topicName = '',
@@ -541,6 +593,10 @@ class OpenChat extends ChangeNotifier {
   }) {
     duties.addListener(notifyListeners);
   }
+
+  /// Довша сторона кружечка в чаті й відео на все вікно.
+  static const double roundSide = 240;
+  static const double _filmSide = 1280;
 
   static const Duration _readPause = Duration(milliseconds: 300);
   static const Duration _typingPause = Duration(seconds: 5);
@@ -566,6 +622,17 @@ class OpenChat extends ChangeNotifier {
   final String _topicName;
   final ChatWindow window = ChatWindow();
   final OnceShow once;
+  final VoiceShow voices;
+  final Films films;
+
+  /// Чи перепитувати перед надсиланням.
+  final bool Function() confirms;
+  late final Recorder recorder = Recorder(
+    _core,
+    sayPlay,
+    onTurn: notifyListeners,
+  );
+  late final Stickers stickers = Stickers(_core, chat);
   final Following following;
   late final Duties duties = Duties(_core.duty, chat);
   late final Pictures pictures = Pictures(
@@ -579,6 +646,17 @@ class OpenChat extends ChangeNotifier {
 
   /// Чому з файлом не вийшло, доки цього не закрили.
   FileTrouble? trouble;
+
+  /// Чому не вийшло послухати чи записати, доки цього не закрили.
+  PlayTrouble? playTrouble;
+
+  /// На що відповідає те, що зараз пишуть.
+  Message? reply;
+
+  /// Відповідь із чернетки, поки самого повідомлення у вікні немає; 0 — такої немає.
+  int draftReply = 0;
+
+  int get replyId => reply?.id ?? draftReply;
 
   /// Файл щойно збережено.
   bool saved = false;
@@ -668,6 +746,10 @@ class OpenChat extends ChangeNotifier {
 
   /// Ключ шифрування розгорнуто на все вікно.
   bool get showsKey => _showsKey && (secret?.hasPrint ?? false);
+
+  /// Поверх чату — шар на все вікно.
+  bool get isCovered =>
+      viewed != null || once.isOpen || showsKey || duties.sheet != null;
 
   void start() => _openCore(_at);
 
@@ -871,6 +953,7 @@ class OpenChat extends ChangeNotifier {
         window.remove(event.ids);
         event.ids.forEach(_moving.remove);
         event.ids.forEach(pictures.forget);
+        stickers.forget(event.ids);
         if (event.ids.contains(viewed?.id)) {
           closePhoto();
         }
@@ -892,6 +975,12 @@ class OpenChat extends ChangeNotifier {
         // Про картинки каже свій слухач: перебудовувати заради них усе вікно нема чого.
         pictures.arrived(event);
         return;
+      case StickerMoving():
+        stickers.moving(event);
+        return;
+      case StickerStill():
+        // Далі — наново оглянути видиме: йому тепер треба нерухома картинка, а місце вільне.
+        stickers.still(event);
       case PictureFailed():
         pictures.failed(event);
         if (event.trouble != FileTrouble.gone || event.id != viewed?.id) {
@@ -919,16 +1008,19 @@ class OpenChat extends ChangeNotifier {
     final Message? old = window[message.id];
     if (message.was != 0) {
       pictures.rename(message.was, message.id);
+      voices.rename(chat, message.was, message.id);
+      films.rename(chat, message.was, message.id);
       _moving.remove(message.was);
     } else if (old != null && !_samePicture(old.file, message.file)) {
       pictures.forget(message.id);
+      films.gone(chat, <int>[message.id]);
     }
     if (message.id < 0 && message.delivery != Delivery.pending) {
       _moving.remove(message.id);
     }
     final int? id = viewed?.id;
     if (id != null && (id == message.id || id == message.was)) {
-      if (message.file?.picture ?? false) {
+      if (message.file?.opens ?? false) {
         viewed = message;
       } else {
         closePhoto();
@@ -970,6 +1062,54 @@ class OpenChat extends ChangeNotifier {
     }
   }
 
+  void sayPlay(PlayTrouble trouble) {
+    forgetRefusal();
+    playTrouble = trouble;
+    notifyListeners();
+  }
+
+  /// На екрані зараз [messages]; [scale] і [calm] — як у [Stickers.show].
+  void show(
+    List<Message> messages, {
+    required double scale,
+    required bool calm,
+  }) {
+    stickers.show(messages, scale: scale, calm: calm);
+    films.show(chat, messages, scale: scale, calm: calm);
+    // Рухомому нерухома картинка ні до чого: ядро читало б той самий файл двічі.
+    pictures.show(
+      messages.where((Message message) => !stickers.moves(message.id)),
+    );
+  }
+
+  void startRecording() {
+    forgetRefusal();
+    // Динаміки поруч із мікрофоном записались би теж.
+    voices.stop();
+    films.hush();
+    recorder.start();
+  }
+
+  /// [sure] — людину вже перепитали.
+  void sendRecording({bool sure = false}) {
+    if (confirms() && !sure) {
+      recorder.ask(on: true);
+      return;
+    }
+    _beforeSend();
+    recorder.send(chat, reply: replyId);
+    reply = null;
+    draftReply = 0;
+    // Набране лишається в полі, але відповідь забрало голосове.
+    if (typedDraft case final Draft typed) {
+      keepDraft(
+        Marked(typed.text, typed.marks),
+        waits: attachment.file != null,
+      );
+    }
+    notifyListeners();
+  }
+
   void pick(PickEvent event) {
     attachment.apply(event);
     if (event is FileNotPicked) {
@@ -977,16 +1117,40 @@ class OpenChat extends ChangeNotifier {
     }
   }
 
+  /// Розгорнути фото чи відео на все вікно.
   void openPhoto(Message message) {
     viewed = message;
-    pictures.open(message.id);
+    if (message.file?.kind.isFilm ?? false) {
+      // Чому не вийшло минулого разу, після нового натиску вже не новина.
+      forgetRefusal();
+      films.play(
+        chat,
+        message.id,
+        FilmUse.viewer,
+        side: _filmSide,
+        loops: message.file?.kind == MediaKind.gif,
+      );
+    } else {
+      pictures.open(message.id);
+    }
     notifyListeners();
   }
 
+  void playRound(int id) {
+    if (films.of(chat, id) case final Film film) {
+      films.toggle(film);
+    } else {
+      films.play(chat, id, FilmUse.round, side: roundSide);
+    }
+  }
+
   void closePhoto() {
-    if (viewed != null) {
+    if (viewed case final Message message) {
       viewed = null;
       pictures.close();
+      if (films.of(chat, message.id) case final Film film) {
+        unawaited(films.stop(film));
+      }
       notifyListeners();
     }
   }
@@ -1042,8 +1206,11 @@ class OpenChat extends ChangeNotifier {
     void Function() stop,
   })
   commandsFor(Message message) => (
-    open: () =>
-        message.canOpen ? once.open(chat, message.id) : openPhoto(message),
+    open: () => switch (message) {
+      _ when message.canOpen => once.open(chat, message.id),
+      Message(file: Media(kind: MediaKind.round)) => playRound(message.id),
+      _ => openPhoto(message),
+    },
     retry: () => pictures.retry(message.id),
     save: () => saveFile(message.id),
     stop: () => stopFile(message.id),
@@ -1148,9 +1315,14 @@ class OpenChat extends ChangeNotifier {
 
   void forgetRefusal() {
     _savedTimer?.cancel();
-    if (refusal != null || trouble != null || saved || kept) {
+    if (refusal != null ||
+        trouble != null ||
+        playTrouble != null ||
+        saved ||
+        kept) {
       refusal = null;
       trouble = null;
+      playTrouble = null;
       saved = false;
       kept = false;
       notifyListeners();
@@ -1199,6 +1371,8 @@ class OpenChat extends ChangeNotifier {
     _askTimer?.cancel();
     _savedTimer?.cancel();
     pictures.dispose();
+    stickers.dispose();
+    recorder.dispose();
     attachment.dispose();
     duties.dispose();
     super.dispose();

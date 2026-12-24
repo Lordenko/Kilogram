@@ -1,20 +1,22 @@
-//! Кадри для `Texture`: одноразове фото, відеодзвінок і рухомі стікери. Пікселі не йдуть у купу Dart, де їх ніхто не
+//! Кадри для `Texture`: одноразове фото, відеодзвінок, рухомі стікери й відео. Пікселі не йдуть у купу Dart, де їх ніхто не
 //! стирає: runner бере їх звідси просто перед тим, як намалювати (інваріант 15).
 //!
 //! Runner знаходить ці функції через `dlsym` у вже завантаженій бібліотеці мосту
 //! (`app/linux/runner/bridge_texture.cc`). Кличе їх потік малювання, тож між ними кадр міг зникнути
 //! чи змінитись: тому копіювання звіряє довжину.
 
-use crate::moving;
-use crate::once;
 use crate::screens::{Whose, screen};
+use crate::{films, moving, once};
 
-/// Номери кадрів; ті самі — у `bridge_texture.cc`, разом із [`moving::PLACES`].
+/// Номери кадрів; ті самі — у `bridge_texture.cc`, разом із [`moving::PLACES`] і [`kg_ipc::FILMS`].
 const ONCE: u32 = 0;
 const THEIRS: u32 = 1;
 const OURS: u32 = 2;
 /// Перший із [`moving::PLACES`] рухомих стікерів.
 const STICKERS: u32 = 3;
+/// Перше з [`kg_ipc::FILMS`] відео.
+const FILMS: u32 = 11;
+const _: () = assert!(moving::PLACES == 8 && kg_ipc::FILMS == 3);
 
 /// Екран дзвінка за номером кадру.
 const fn whose(which: u32) -> Option<Whose> {
@@ -25,8 +27,11 @@ const fn whose(which: u32) -> Option<Whose> {
     }
 }
 
-/// Рухомий стікер за номером кадру.
-fn sticker(which: u32) -> Option<&'static moving::Screen> {
+/// Рухомий стікер чи відео за номером кадру.
+fn moving(which: u32) -> Option<&'static moving::Screen> {
+    if let Some(place) = which.checked_sub(FILMS) {
+        return films::screen(usize::try_from(place).ok()?);
+    }
     let place = which.checked_sub(STICKERS)?;
     moving::screen(usize::try_from(place).ok()?)
 }
@@ -37,18 +42,18 @@ pub extern "C" fn kg_texture_size(which: u32) -> u64 {
     let (width, height) = match (which, whose(which)) {
         (ONCE, _) => once::size(),
         (_, Some(whose)) => screen(whose).size(),
-        _ => sticker(which).map_or((0, 0), moving::Screen::size),
+        _ => moving(which).map_or((0, 0), moving::Screen::size),
     };
     u64::from(width) << 32 | u64::from(height)
 }
 
-/// Число, яке міняється з кожним новим кадром дзвінка чи стікера. Не чекає ні на що: runner питає його щокадру
+/// Число, яке міняється з кожним новим кадром дзвінка, стікера чи відео. Не чекає ні на що: runner питає його щокадру
 /// з головного потоку.
 #[unsafe(no_mangle)]
 pub extern "C" fn kg_texture_fresh(which: u32) -> u32 {
     match whose(which) {
         Some(whose) => screen(whose).fresh(),
-        None => sticker(which).map_or(0, moving::Screen::fresh),
+        None => moving(which).map_or(0, moving::Screen::fresh),
     }
 }
 
@@ -70,7 +75,7 @@ pub unsafe extern "C" fn kg_texture_copy(which: u32, out: *mut u8, len: usize) -
     match (which, whose(which)) {
         (ONCE, _) => once::with(copy),
         (_, Some(whose)) => screen(whose).with(copy),
-        _ => sticker(which).is_some_and(|sticker| sticker.with(copy)),
+        _ => moving(which).is_some_and(|screen| screen.with(copy)),
     }
 }
 

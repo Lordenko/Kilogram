@@ -1,5 +1,5 @@
-//! Те, що триває: голосові й відеостікери. Декодує їх окремий процес, якого запускає ядро
-//! (інваріант 10; `ARCHITECTURE.md` §1.13): UI дістає кадри стікера через канал, а звуку й запису з
+//! Те, що триває: голосові, відео й відеостікери. Декодує їх окремий процес, якого запускає ядро
+//! (інваріант 10; `ARCHITECTURE.md` §1.13): UI дістає кадри через канал, а звуку й запису з
 //! мікрофона не бачить зовсім.
 
 use crate::files::{FileTrouble, trouble_code, trouble_from};
@@ -16,12 +16,22 @@ pub const CLIP_RATE: u32 = 30;
 /// Кадрів у стікері: у Telegram він триває до 3 секунд.
 pub const CLIP_FRAMES_MAX: u32 = CLIP_RATE * 6;
 
+/// Найбільша сторона кадру відео: далі на екрані різниці майже не видно, а сирих байтів удвічі
+/// більше.
+pub const FILM_SIDE_MAX: u16 = 1280;
+/// Кадрів відео за секунду: декодер зводить до цього.
+pub const FILM_RATE: u32 = 30;
+/// Відео водночас: одне на все вікно й дві анімації в чаті.
+pub const FILMS: usize = 3;
+
 const SHOW_CLIP: u16 = 0x65;
 const VOICE: u16 = 0x68;
 const STOP: u16 = 0x69;
 const RECORD: u16 = 0x6a;
 const SEND_RECORD: u16 = 0x6b;
 const DROP_RECORD: u16 = 0x6c;
+const SHOW_FILM: u16 = 0x6d;
+const STOP_FILM: u16 = 0x6e;
 
 const CLIP: u16 = 0x161;
 const NO_CLIP: u16 = 0x162;
@@ -30,6 +40,9 @@ const SILENT: u16 = 0x169;
 const RECORDING: u16 = 0x16a;
 const NOT_RECORDING: u16 = 0x16b;
 const RECORDED: u16 = 0x16c;
+const FILM: u16 = 0x16d;
+const FILM_MUTE: u16 = 0x16e;
+const FILM_OVER: u16 = 0x16f;
 
 /// Чим файл повідомлення є для екрана.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,15 +59,24 @@ pub enum MediaKind {
     Clip,
     /// Голосове.
     Voice,
+    /// Відео: кадри дає ядро ([`PlayAsk::ShowFilm`]).
+    Video,
+    /// Кружечок: теж відео.
+    Round,
+    /// Анімація: відео без звуку, що повторюється.
+    Gif,
 }
 
-const KINDS: [MediaKind; 6] = [
+const KINDS: [MediaKind; 9] = [
     MediaKind::File,
     MediaKind::Picture,
     MediaKind::Sticker,
     MediaKind::Vector,
     MediaKind::Clip,
     MediaKind::Voice,
+    MediaKind::Video,
+    MediaKind::Round,
+    MediaKind::Gif,
 ];
 
 impl MediaKind {
@@ -68,6 +90,9 @@ impl MediaKind {
             Self::Vector => 3,
             Self::Clip => 4,
             Self::Voice => 5,
+            Self::Video => 6,
+            Self::Round => 7,
+            Self::Gif => 8,
         }
     }
 
@@ -81,6 +106,12 @@ impl MediaKind {
     #[must_use]
     pub const fn is_picture(self) -> bool {
         matches!(self, Self::Picture | Self::Sticker | Self::Vector)
+    }
+
+    /// Чи це відео: грає через [`PlayAsk::ShowFilm`].
+    #[must_use]
+    pub const fn is_film(self) -> bool {
+        matches!(self, Self::Video | Self::Round | Self::Gif)
     }
 }
 
@@ -134,6 +165,30 @@ pub enum PlayAsk {
     },
     /// Досить: забути записане.
     DropRecord,
+    /// Показати відео. Відповідь — [`PlayNews::Film`], а потім рівно одне [`PlayNews::FilmOver`];
+    /// файла ще немає — спершу він іде сюди, і про це кажуть [`FileNews::Moving`].
+    ///
+    /// [`FileNews::Moving`]: crate::FileNews::Moving
+    ShowFilm {
+        /// Номер прохання: його повторює кожна відповідь. Чат і повідомлення в двох поспіль бувають
+        /// ті самі, а відповідь на попереднє приходить і після нового (`AUDIT.md` U142).
+        take: u32,
+        /// Чат.
+        chat: i64,
+        /// Повідомлення.
+        id: i64,
+        /// Звідки, мілісекунд від початку.
+        from: u32,
+        /// Зі звуком. Те, що звучало, замовкає.
+        loud: bool,
+        /// Довша сторона кадру.
+        side: u16,
+    },
+    /// Відео більше не видно. Пауза — теж це.
+    StopFilm {
+        /// Номер прохання.
+        take: u32,
+    },
 }
 
 /// Чому не чути, не видно чи не записується.
@@ -237,6 +292,35 @@ pub enum PlayNews {
     },
     /// Записаного більше немає: воно надсилається, забуте чи не вдалося.
     NotRecording(Option<PlayTrouble>),
+    /// Кадри відео: разом із першим байтом кадру йде дескриптор каналу, а в ньому — пікселі RGBA,
+    /// [`FILM_RATE`] за секунду, від місця, про яке просили. Непрозорі.
+    Film {
+        /// Номер прохання.
+        take: u32,
+        /// Ширина кадру.
+        width: u16,
+        /// Висота кадру.
+        height: u16,
+        /// Скільки триває все відео, мілісекунд.
+        length: u32,
+        /// Разом із кадрами вже пішов і звук. Перший кадр тут, тож час іде від цієї миті.
+        loud: bool,
+        /// Кадри йдуть по колу, доки показ не спинять.
+        again: bool,
+    },
+    /// Звуку більше немає: пристрою не знайшлось чи він зник. Кадри йдуть далі.
+    FilmMute {
+        /// Номер прохання.
+        take: u32,
+    },
+    /// Більше ні кадрів, ні звуку.
+    FilmOver {
+        /// Номер прохання.
+        take: u32,
+        /// `None` — дограло до кінця; спинив UI чи звук, який зазвучав після нього, — теж причина:
+        /// [`FileTrouble::Cancelled`].
+        trouble: Option<PlayTrouble>,
+    },
 }
 
 /// Найбільша гучність у [`PlayNews::Recording`] і найвищий стовпчик хвилі.
@@ -278,6 +362,8 @@ impl PlayAsk {
             Self::Record => RECORD,
             Self::SendRecord { .. } => SEND_RECORD,
             Self::DropRecord => DROP_RECORD,
+            Self::ShowFilm { .. } => SHOW_FILM,
+            Self::StopFilm { .. } => STOP_FILM,
         }
     }
 
@@ -287,6 +373,8 @@ impl PlayAsk {
             VOICE => Some(21),
             SEND_RECORD => Some(16),
             STOP | RECORD | DROP_RECORD => Some(0),
+            SHOW_FILM => Some(27),
+            STOP_FILM => Some(4),
             _ => None,
         }
     }
@@ -310,6 +398,15 @@ impl PlayAsk {
                 reply: r.i64()?,
             },
             DROP_RECORD => Self::DropRecord,
+            SHOW_FILM => Self::ShowFilm {
+                take: r.u32()?,
+                chat: r.i64()?,
+                id: r.i64()?,
+                from: r.u32()?,
+                loud: r.bool()?,
+                side: side(r, FILM_SIDE_MAX)?,
+            },
+            STOP_FILM => Self::StopFilm { take: r.u32()? },
             _ => return Err(WireError::Kind),
         })
     }
@@ -333,19 +430,34 @@ impl PlayAsk {
                 body.extend([chat, reply].map(i64::to_le_bytes).as_flattened());
             }
             Self::Stop | Self::Record | Self::DropRecord => {}
+            Self::ShowFilm {
+                take,
+                chat,
+                id,
+                from,
+                loud,
+                side,
+            } => {
+                body.extend(take.to_le_bytes());
+                body.extend([chat, id].map(i64::to_le_bytes).as_flattened());
+                body.extend(from.to_le_bytes());
+                body.push(loud.into());
+                put_side(body, side, FILM_SIDE_MAX)?;
+            }
+            Self::StopFilm { take } => body.extend(take.to_le_bytes()),
         }
         Ok(())
     }
 }
 
-fn side(r: &mut Reader<'_>) -> Result<u16, WireError> {
+fn side(r: &mut Reader<'_>, most: u16) -> Result<u16, WireError> {
     Some(r.u16()?)
-        .filter(|side| (1..=CLIP_SIDE_MAX).contains(side))
+        .filter(|side| (1..=most).contains(side))
         .ok_or(WireError::Value)
 }
 
-fn put_side(body: &mut Vec<u8>, side: u16) -> Result<(), WireError> {
-    if !(1..=CLIP_SIDE_MAX).contains(&side) {
+fn put_side(body: &mut Vec<u8>, side: u16, most: u16) -> Result<(), WireError> {
+    if !(1..=most).contains(&side) {
         return Err(WireError::Value);
     }
     body.extend(side.to_le_bytes());
@@ -362,6 +474,9 @@ impl PlayNews {
             Self::Recording { .. } => RECORDING,
             Self::Recorded { .. } => RECORDED,
             Self::NotRecording(_) => NOT_RECORDING,
+            Self::Film { .. } => FILM,
+            Self::FilmMute { .. } => FILM_MUTE,
+            Self::FilmOver { .. } => FILM_OVER,
         }
     }
 
@@ -374,6 +489,9 @@ impl PlayNews {
             RECORDING => Some(5),
             RECORDED => Some(4),
             NOT_RECORDING => Some(2),
+            FILM => Some(14),
+            FILM_MUTE => Some(4),
+            FILM_OVER => Some(6),
             _ => None,
         }
     }
@@ -383,8 +501,8 @@ impl PlayNews {
             CLIP => Self::Clip {
                 chat: r.i64()?,
                 id: r.i64()?,
-                width: side(r)?,
-                height: side(r)?,
+                width: side(r, CLIP_SIDE_MAX)?,
+                height: side(r, CLIP_SIDE_MAX)?,
             },
             NO_CLIP => Self::NoClip {
                 chat: r.i64()?,
@@ -411,6 +529,19 @@ impl PlayNews {
             },
             RECORDED => Self::Recorded { at: r.u32()? },
             NOT_RECORDING => Self::NotRecording(maybe(r)?),
+            FILM => Self::Film {
+                take: r.u32()?,
+                width: side(r, FILM_SIDE_MAX)?,
+                height: side(r, FILM_SIDE_MAX)?,
+                length: r.u32()?,
+                loud: r.bool()?,
+                again: r.bool()?,
+            },
+            FILM_MUTE => Self::FilmMute { take: r.u32()? },
+            FILM_OVER => Self::FilmOver {
+                take: r.u32()?,
+                trouble: maybe(r)?,
+            },
             _ => return Err(WireError::Kind),
         })
     }
@@ -424,8 +555,8 @@ impl PlayNews {
                 height,
             } => {
                 body.extend([chat, id].map(i64::to_le_bytes).as_flattened());
-                put_side(body, width)?;
-                put_side(body, height)?;
+                put_side(body, width, CLIP_SIDE_MAX)?;
+                put_side(body, height, CLIP_SIDE_MAX)?;
             }
             Self::NoClip { chat, id, why } => {
                 body.extend([chat, id].map(i64::to_le_bytes).as_flattened());
@@ -460,6 +591,26 @@ impl PlayNews {
             }
             Self::Recorded { at } => body.extend(at.to_le_bytes()),
             Self::NotRecording(trouble) => put_maybe(body, trouble)?,
+            Self::Film {
+                take,
+                width,
+                height,
+                length,
+                loud,
+                again,
+            } => {
+                body.extend(take.to_le_bytes());
+                put_side(body, width, FILM_SIDE_MAX)?;
+                put_side(body, height, FILM_SIDE_MAX)?;
+                body.extend(length.to_le_bytes());
+                body.push(loud.into());
+                body.push(again.into());
+            }
+            Self::FilmMute { take } => body.extend(take.to_le_bytes()),
+            Self::FilmOver { take, trouble } => {
+                body.extend(take.to_le_bytes());
+                put_maybe(body, trouble)?;
+            }
         }
         Ok(())
     }
@@ -488,6 +639,15 @@ pub(crate) mod samples {
             PlayAsk::Record,
             PlayAsk::SendRecord { chat: 5, reply: 0 },
             PlayAsk::DropRecord,
+            PlayAsk::ShowFilm {
+                take: u32::MAX,
+                chat: 5,
+                id: -7,
+                from: 61_000,
+                loud: true,
+                side: FILM_SIDE_MAX,
+            },
+            PlayAsk::StopFilm { take: 1 },
         ];
         all.extend(SPEEDS.map(|speed| PlayAsk::Voice {
             chat: 5,
@@ -512,6 +672,19 @@ pub(crate) mod samples {
             },
             PlayNews::Recorded { at: 3_600_000 },
             PlayNews::NotRecording(None),
+            PlayNews::Film {
+                take: 3,
+                width: FILM_SIDE_MAX,
+                height: 1,
+                length: 7_200_000,
+                loud: false,
+                again: true,
+            },
+            PlayNews::FilmMute { take: 3 },
+            PlayNews::FilmOver {
+                take: 3,
+                trouble: None,
+            },
         ];
         all.extend(SPEEDS.map(|speed| PlayNews::Playing {
             chat: 5,
@@ -527,6 +700,10 @@ pub(crate) mod samples {
                 why,
             });
             all.push(PlayNews::NotRecording(Some(why)));
+            all.push(PlayNews::FilmOver {
+                take: 3,
+                trouble: Some(why),
+            });
             all.push(PlayNews::Silent {
                 chat: 5,
                 id: 7,
@@ -568,7 +745,7 @@ mod tests {
             assert_eq!(usize::from(kind.code()), at);
             assert_eq!(MediaKind::from_code(kind.code()), Some(*kind));
         }
-        assert_eq!(MediaKind::from_code(6), None);
+        assert_eq!(MediaKind::from_code(9), None);
     }
 
     #[test]
@@ -586,6 +763,15 @@ mod tests {
             let read = PlayNews::read(CLIP, &mut Reader::new(&body));
             assert_eq!(read.err(), Some(WireError::Value));
         }
+        let film = PlayNews::Film {
+            take: 1,
+            width: FILM_SIDE_MAX + 1,
+            height: 1,
+            length: 0,
+            loud: false,
+            again: false,
+        };
+        assert_eq!(film.write(&mut Vec::new()), Err(WireError::Value));
         let loud = PlayNews::Recording { at: 0, level: 32 };
         assert_eq!(loud.write(&mut Vec::new()), Err(WireError::Value));
     }

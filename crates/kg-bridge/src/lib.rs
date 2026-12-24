@@ -10,6 +10,7 @@
 //! - `guard` — екран безпеки: паролі й пристрої, так само;
 //! - `pictures` — картинки: зі шматків у пікселі, окремим потоком;
 //! - `designs` — перевірка дизайну і його зображення пікселями;
+//! - `films` — відео: годинник і кадри;
 //! - `once` — кадр одноразового фото;
 //! - `moving` — рухомі стікери: кадри за годинником, `play` — голосові й запис у типи Dart;
 //! - `calls` — дзвінок із типів `kg_ipc` у типи Dart, `screens` — його кадри;
@@ -35,6 +36,8 @@ mod client;
 mod designs;
 #[cfg(target_os = "linux")]
 mod duty;
+#[cfg(target_os = "linux")]
+mod films;
 #[allow(
     unsafe_code,
     clippy::unwrap_used,

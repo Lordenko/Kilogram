@@ -11,8 +11,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    FileAsk, FileNews, FileTrouble, OnceFor, PART_MAX, PHOTO_MAX, PictureOf, PlayTrouble,
-    SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, ToCore,
+    FileAsk, FileNews, FileTrouble, MediaKind, OnceFor, PART_MAX, PHOTO_MAX, PictureOf,
+    PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, ToCore,
 };
 use kg_media::{Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
 
@@ -22,7 +22,7 @@ use crate::api::{
 };
 use crate::client::{EMPTY, send};
 use crate::frb_generated::StreamSink;
-use crate::{moving, once, play};
+use crate::{films, moving, once, play};
 
 /// Найдовша сторона картинки в чаті й на весь екран.
 const SMALL: u32 = 960;
@@ -62,7 +62,13 @@ struct Wanted {
 
 enum Job {
     Picture(Raw),
-    Once { chat: i64, id: i64, seconds: u32 },
+    Once {
+        chat: i64,
+        id: i64,
+        seconds: u32,
+        kind: MediaKind,
+        length: u32,
+    },
     CloseOnce,
     Unpick,
     Send(Sending),
@@ -143,9 +149,10 @@ pub(crate) fn open_once(chat: i64, id: i64) {
 /// «відкрито», і фото згоріло б непобаченим.
 pub(crate) fn close_once() {
     let mut open = lock(&ONCE);
-    if open.take().is_some() {
+    if let Some((chat, id)) = open.take() {
         // Одразу: наступний кадр — уже без нього, хоч би чим був зайнятий потік.
         once::clear();
+        films::stop_of(chat, id);
         lock(&PARTS).retain(|raw| raw.of != PictureOf::Once);
         send(&ToCore::File(FileAsk::CloseOnce));
         job(Job::CloseOnce);
@@ -242,8 +249,20 @@ impl Pictures {
                     }
                 }
             }
-            FileNews::Once { chat, id, seconds } => {
-                return job(Job::Once { chat, id, seconds });
+            FileNews::Once {
+                chat,
+                id,
+                seconds,
+                kind,
+                length,
+            } => {
+                return job(Job::Once {
+                    chat,
+                    id,
+                    seconds,
+                    kind,
+                    length,
+                });
             }
             FileNews::Moving {
                 chat,
@@ -374,13 +393,22 @@ impl Worker {
     fn perform(&mut self, job: Job) {
         match job {
             Job::Picture(raw) => self.picture(raw),
-            Job::Once { chat, id, seconds } => {
+            Job::Once {
+                chat,
+                id,
+                seconds,
+                kind,
+                length,
+            } => {
                 self.shown = Some(Shown {
                     chat,
                     id,
                     seconds,
                     until: None,
                 });
+                if !kind.is_picture() {
+                    self.once_plays(kind, length);
+                }
             }
             // Кадр уже стерто, ядру вже сказано: лишилось перестати рахувати час.
             Job::CloseOnce => {
@@ -404,6 +432,30 @@ impl Worker {
                 give_photos(&sending, &photos);
             }
         }
+    }
+
+    /// Одноразове, яке грає: байти тримає ядро, а показують його, як звичайне. Час — уся його
+    /// тривалість і ще строк: подивитись мусить вистачити й тому, хто ввімкнув не одразу.
+    fn once_plays(&mut self, kind: MediaKind, length: u32) {
+        let open = lock(&ONCE);
+        let wanted = |shown: &&mut Shown| *open == Some((shown.chat, shown.id));
+        let Some(shown) = self.shown.as_mut().filter(wanted) else {
+            return;
+        };
+        let (chat, id) = (shown.chat, shown.id);
+        let seconds = (shown.seconds != u32::MAX).then(|| shown.seconds.saturating_add(length));
+        shown.until = seconds
+            .and_then(|seconds| Instant::now().checked_add(Duration::from_secs(seconds.into())));
+        drop(open);
+        self.tell(|event| {
+            event.once = Some(OnceInfo {
+                open: true,
+                kind: play::kind(kind),
+                length,
+                seconds,
+                ..once_over(chat, id, None)
+            });
+        });
     }
 
     fn tell(&self, fill: impl FnOnce(&mut FromCore)) {
@@ -461,13 +513,11 @@ impl Worker {
                 drop(open);
                 self.tell(|event| {
                     event.once = Some(OnceInfo {
-                        chat,
-                        id,
                         open: true,
                         seconds: (seconds != u32::MAX).then_some(seconds),
                         width,
                         height,
-                        trouble: None,
+                        ..once_over(chat, id, None)
                     });
                 });
             }
@@ -509,6 +559,7 @@ impl Worker {
         // Людина встигла закрити й, може, відкрити наступне: воно вже не наше.
         if open.take_if(|open| *open == (chat, id)).is_some() {
             once::clear();
+            films::stop_of(chat, id);
             send(&ToCore::File(FileAsk::CloseOnce));
         }
         drop(open);
@@ -601,6 +652,8 @@ const fn once_over(chat: i64, id: i64, trouble: Option<FileTroubleWhy>) -> OnceI
         chat,
         id,
         open: false,
+        kind: crate::api::MediaKind::Picture,
+        length: 0,
         seconds: None,
         width: 0,
         height: 0,

@@ -72,10 +72,10 @@ class _ChatViewState extends State<ChatView> {
   final Countdown _flood = Countdown();
   ChatRefused? _refusal;
 
-  Message? _reply;
+  /// Довше за подвійне клацання.
+  static const Duration _settleTime = Duration(milliseconds: 500);
+  Timer? _settling;
 
-  /// Відповідь із чернетки, поки самого повідомлення у вікні немає; 0 — такої немає.
-  int _draftReply = 0;
   Message? _editing;
 
   /// Набране до того, як узялись редагувати.
@@ -102,6 +102,12 @@ class _ChatViewState extends State<ChatView> {
   bool _hadFile = false;
 
   OpenChat get _chat => widget.chat;
+
+  /// Живе в чаті: на те саме відповідає й голосове, а його пише не цей екран.
+  Message? get _reply => _chat.reply;
+  set _reply(Message? message) => _chat.reply = message;
+  int get _draftReply => _chat.draftReply;
+  set _draftReply(int id) => _chat.draftReply = id;
   Attachment get _attachment => _chat.attachment;
 
   @override
@@ -118,7 +124,7 @@ class _ChatViewState extends State<ChatView> {
     _text.addListener(_rebuild);
     _flood.addListener(_rebuild);
     _hadFile = _attachment.file != null;
-    _veiled = _attachment.once;
+    _veiled = _attachment.once != null;
     if (_chat.typedDraft case final Draft draft) {
       _onDraft(draft);
     }
@@ -127,6 +133,7 @@ class _ChatViewState extends State<ChatView> {
 
   @override
   void dispose() {
+    _settling?.cancel();
     _chat
       ..removeListener(_onChange)
       ..onSent = null
@@ -190,11 +197,7 @@ class _ChatViewState extends State<ChatView> {
 
   /// Шар над чатом забирав фокус: набирати далі можна одразу, як він зник.
   void _onCover() {
-    final bool covered =
-        _chat.viewed != null ||
-        _chat.once.isOpen ||
-        _chat.showsKey ||
-        _chat.duties.sheet != null;
+    final bool covered = _chat.isCovered;
     if (_covered && !covered) {
       _focusField();
     }
@@ -203,12 +206,13 @@ class _ChatViewState extends State<ChatView> {
 
   void _onAttachment() {
     final bool has = _attachment.file != null;
+    final bool once = _attachment.once != null;
     if (has && !_hadFile) {
       _focusField();
     }
-    final bool changed = has != _hadFile || (_attachment.once && !_veiled);
+    final bool changed = has != _hadFile || (once && !_veiled);
     _hadFile = has;
-    _veiled |= _attachment.once;
+    _veiled |= once;
     if (changed) {
       _keepDraft();
     }
@@ -218,8 +222,6 @@ class _ChatViewState extends State<ChatView> {
   /// У полі — підпис одноразового. Файл могли прибрати чи не надіслати, а підпис однаково не
   /// чернетка (AUDIT.md S124), доки людина не змінить його сама.
   bool _veiled = false;
-
-  int get _replyId => _reply?.id ?? _draftReply;
 
   void _keepDraft() {
     if (_editing != null) {
@@ -231,7 +233,7 @@ class _ChatViewState extends State<ChatView> {
       // Одноразовим вибране можуть зробити й потім, а відіслане серверу вже не повернути.
       _chat.keepDraft(
         _text.value,
-        reply: _replyId,
+        reply: _chat.replyId,
         waits: _attachment.file != null,
       );
     }
@@ -287,7 +289,27 @@ class _ChatViewState extends State<ChatView> {
       ? _attachment.isReady && !_captionTooLong
       : _text.text.trim().isNotEmpty || _forwarding != null;
 
+  /// Фокус під час запису — у полі: інакше голосове з клавіатури надсилали б за три Tab. Але лише
+  /// коли в полі нічого не робили: другий Enter після тексту — не згода надіслати голосове.
+  bool get _enterSendsRecording =>
+      _editing == null &&
+      !_sendsFile &&
+      _forwarding == null &&
+      _text.text.isEmpty &&
+      !_chat.recorder.typed &&
+      _chat.recorder.canSend;
+
+  /// На місці «надіслати» ось-ось з'явиться мікрофон, а друге клацання вже летить.
+  void _settle() {
+    _settling?.cancel();
+    _settling = Timer(_settleTime, () => setState(() => _settling = null));
+  }
+
   void _send({bool sure = false}) {
+    if (_enterSendsRecording) {
+      _chat.sendRecording();
+      return;
+    }
     if (!_canSend) {
       return;
     }
@@ -298,6 +320,7 @@ class _ChatViewState extends State<ChatView> {
     final Message? editing = _editing;
     if (editing != null) {
       if (_chat.edit(editing, _text.value)) {
+        _settle();
         _stopEditing();
       } else {
         _tooLong();
@@ -311,7 +334,7 @@ class _ChatViewState extends State<ChatView> {
       if (!_chat.sendAttachment(
         text.text,
         marks: text.marks,
-        reply: _replyId,
+        reply: _chat.replyId,
       )) {
         _tooLong();
       }
@@ -319,7 +342,7 @@ class _ChatViewState extends State<ChatView> {
     }
     if (_text.text.trim().isNotEmpty) {
       final Marked text = _text.value;
-      if (!_chat.send(text.text, marks: text.marks, reply: _replyId)) {
+      if (!_chat.send(text.text, marks: text.marks, reply: _chat.replyId)) {
         _tooLong();
         return;
       }
@@ -329,6 +352,7 @@ class _ChatViewState extends State<ChatView> {
         _draftReply = 0;
       });
     }
+    _settle();
     _forward();
     if (_chat.window.end) {
       _list.currentState?.toEnd();
@@ -448,7 +472,7 @@ class _ChatViewState extends State<ChatView> {
   final List<(Marked, int)> _returned = <(Marked, int)>[];
 
   void _delay(int? date) {
-    final (Marked, int) what = (_text.value, _replyId);
+    final (Marked, int) what = (_text.value, _chat.replyId);
     final int? number = _chat.duties.sendLater(
       Draft(
         chat: _chat.chat,
@@ -502,6 +526,9 @@ class _ChatViewState extends State<ChatView> {
 
   void _onText() {
     widget.onActive();
+    if (_text.text.isNotEmpty) {
+      _chat.recorder.typed = true;
+    }
     if (_editing == null) {
       if (_text.text.isNotEmpty) {
         _chat.typed();
@@ -540,6 +567,8 @@ class _ChatViewState extends State<ChatView> {
     return <MessageAction>[
       if (file?.picture ?? false)
         action(AppIcon.image, l10n.photoOpen, media.open),
+      if (file?.kind.isFilm ?? false)
+        action(AppIcon.play, l10n.filmPlay, media.open),
       if (message.canOpen) action(AppIcon.image, l10n.onceOpen, media.open),
       if (sent && moving) action(AppIcon.remove, l10n.fileStop, media.stop),
       if (!moving && (file?.save ?? false))
@@ -621,10 +650,7 @@ class _ChatViewState extends State<ChatView> {
     _focusField();
   }
 
-  /// Де ми: тема, а без тем — чат.
-  String _title(AppLocalizations l10n) => _chat.topic == 0
-      ? chatTitle(l10n, _chat.kind, _chat.title)
-      : topicTitle(l10n, _chat.topic, _chat.topicTitle);
+  String _title(AppLocalizations l10n) => placeTitle(l10n, _chat);
 
   @override
   Widget build(BuildContext context) {
@@ -674,6 +700,8 @@ class _ChatViewState extends State<ChatView> {
             child: ConstrainedBox(
               constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
               child: SingleChildScrollView(
+                // Не влізло все — видно поле й те, що найближче до нього: запис.
+                reverse: true,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: _bottom(context, l10n, look, title),
@@ -963,7 +991,6 @@ class _ChatViewState extends State<ChatView> {
           textAlign: TextAlign.center,
           style: note,
         ),
-      for (final ChatSlot panel in composerPanels) ?panel(context, _chat),
       if (_chat.canWrite) ...<Widget>[
         if (_attachment.file case final FilePicked file when _sendsFile)
           AttachPanel(
@@ -974,6 +1001,7 @@ class _ChatViewState extends State<ChatView> {
             onChanged: _focusField,
           ),
       ],
+      for (final ChatSlot panel in composerPanels) ?panel(context, _chat),
     ];
     return <Widget>[
       if (panels.isNotEmpty)
@@ -1046,8 +1074,12 @@ class _ChatViewState extends State<ChatView> {
             onSubmitted: _send,
           ),
           DesignNode.sendButton: (BuildContext context) =>
-              (_editing == null && !_sendsFile && _text.text.isEmpty
-                  ? composerIdle?.call(context, _chat)
+              (_editing == null &&
+                      !_sendsFile &&
+                      _forwarding == null &&
+                      _text.text.isEmpty &&
+                      _settling == null
+                  ? composerIdle(context, _chat)
                   : null) ??
               GestureDetector(
                 excludeFromSemantics: true,

@@ -38,6 +38,8 @@ struct Stored {
     name: String,
     /// Те, що показують чи грають, а не лише зберігають: вид і подробиці документа.
     special: Option<(String, Vec<enums::DocumentAttribute>)>,
+    /// Обкладинка відео.
+    cover: Option<Vec<u8>>,
     sides: (i32, i32),
     /// Де він, як каже повідомлення, і де насправді.
     said: i32,
@@ -73,6 +75,7 @@ impl Files {
                 bytes: std::fs::read(path).ok()?,
                 name: name.unwrap_or_default().to_owned(),
                 special: None,
+                cover: None,
                 sides: sides.unwrap_or_default(),
                 said: said.parse().ok()?,
                 dc: dc.parse().ok()?,
@@ -81,12 +84,38 @@ impl Files {
         ))
     }
 
-    /// Стікер чи голосове: `<датацентр> <вид> <сторони чи секунди> <шлях>`.
+    /// Стікер, голосове чи відео: `<датацентр> <вид> <сторони чи секунди> <шлях>`. Відео —
+    /// `<film|round|gif>:<сторони>:<секунди>`, а його обкладинка, якщо є, — поруч, у `<шлях>.jpg`.
+    /// `:<строк>` наприкінці робить голосове чи відео одноразовим.
     pub fn special(&mut self, line: &str) -> Option<Media> {
         let mut words = line.splitn(4, ' ');
         let (dc, mime, what, path) = (words.next()?, words.next()?, words.next()?, words.next()?);
         let dc = dc.parse().ok()?;
+        let mut parts = what.split(':');
+        let kind = parts.next()?;
+        let film = ["film", "round", "gif"].contains(&kind);
+        let (what, seconds) = if film {
+            (parts.next()?, parts.next()?.parse().ok()?)
+        } else {
+            (kind, 0.0)
+        };
+        let ttl = parts.next().and_then(|ttl| ttl.parse().ok());
         let attributes: Vec<enums::DocumentAttribute> = match what.split_once('x') {
+            Some((w, h)) if film => {
+                let video = types::DocumentAttributeVideo {
+                    round_message: kind == "round",
+                    supports_streaming: true,
+                    nosound: false,
+                    duration: seconds,
+                    w: w.parse().ok()?,
+                    h: h.parse().ok()?,
+                    preload_prefix_size: None,
+                    video_start_ts: None,
+                    video_codec: None,
+                };
+                let gif = (kind == "gif").then_some(enums::DocumentAttribute::Animated);
+                gif.into_iter().chain([video.into()]).collect()
+            }
             Some((w, h)) => {
                 let (w, h) = (w.parse().ok()?, h.parse().ok()?);
                 let sticker = types::DocumentAttributeSticker {
@@ -113,20 +142,24 @@ impl Files {
             bytes: std::fs::read(path).ok()?,
             name: "special".to_owned(),
             special: Some((mime.to_owned(), attributes)),
+            cover: std::fs::read(format!("{path}.jpg")).ok(),
             sides: (0, 0),
             said: dc,
             dc,
         };
-        Some(self.store(stored, None))
+        Some(self.store(stored, ttl))
     }
 
-    /// Чи це голосове: про нього кажуть, коли його прослухали.
+    /// Чи це голосове або кружечок: про них кажуть, коли їх прослухали.
     pub fn is_voice(&self, media: Media) -> bool {
         let special = self.stored.get(&media.file).map(|stored| &stored.special);
         special.is_some_and(|special| {
-            special
-                .as_ref()
-                .is_some_and(|(mime, _)| mime.starts_with("audio/"))
+            let round = |attribute: &enums::DocumentAttribute| {
+                matches!(attribute, enums::DocumentAttribute::Video(v) if v.round_message)
+            };
+            special.as_ref().is_some_and(|(mime, attributes)| {
+                mime.starts_with("audio/") || attributes.iter().any(round)
+            })
         })
     }
 
@@ -161,6 +194,7 @@ impl Files {
             bytes,
             name,
             special,
+            cover,
             sides: (w, h),
             said: dc_id,
             ..
@@ -192,6 +226,14 @@ impl Files {
             ("application/octet-stream".to_owned(), vec![name.into()])
         };
         let (mime_type, attributes) = special.clone().unwrap_or_else(plain);
+        let cover = cover.as_ref().and_then(|cover| {
+            Some(types::PhotoSize {
+                r#type: "m".to_owned(),
+                w: 320,
+                h: 180,
+                size: i32::try_from(cover.len()).ok()?,
+            })
+        });
         let document = types::Document {
             id,
             access_hash,
@@ -199,7 +241,7 @@ impl Files {
             date: 1,
             mime_type,
             size: i64::try_from(bytes.len()).ok()?,
-            thumbs: None,
+            thumbs: cover.map(|cover| vec![cover.into()]),
             video_thumbs: None,
             dc_id,
             attributes,
@@ -215,7 +257,7 @@ impl Files {
                 alt_documents: None,
                 video_cover: None,
                 video_timestamp: None,
-                ttl_seconds: None,
+                ttl_seconds: media.ttl,
             }
             .into(),
         )
@@ -223,9 +265,11 @@ impl Files {
 
     /// Шматок файла для того, хто ввійшов у датацентрі `dc`.
     pub fn get(&self, request: &functions::upload::GetFile, dc: i32) -> Answer {
-        let (id, reference) = match &request.location {
-            enums::InputFileLocation::InputPhotoFileLocation(l) => (l.id, &l.file_reference),
-            enums::InputFileLocation::InputDocumentFileLocation(l) => (l.id, &l.file_reference),
+        let (id, reference, thumb) = match &request.location {
+            enums::InputFileLocation::InputPhotoFileLocation(l) => (l.id, &l.file_reference, ""),
+            enums::InputFileLocation::InputDocumentFileLocation(l) => {
+                (l.id, &l.file_reference, l.thumb_size.as_str())
+            }
             _ => return refuse(400, "LOCATION_INVALID"),
         };
         let Some(stored) = self.stored.get(&id) else {
@@ -246,10 +290,15 @@ impl Files {
             return refuse(400, "LIMIT_INVALID");
         }
         let from = usize::try_from(from).unwrap_or(usize::MAX);
-        let rest = stored.bytes.get(from..).unwrap_or_default();
+        let whole = match (thumb, &stored.cover) {
+            ("", _) => &stored.bytes,
+            ("m", Some(cover)) => cover,
+            _ => return refuse(400, "LOCATION_INVALID"),
+        };
+        let rest = whole.get(from..).unwrap_or_default();
         let limit = usize::try_from(limit).unwrap_or(0);
         let bytes = rest.get(..limit).unwrap_or(rest).to_vec();
-        say(&format!("gave {id} {from} {}", bytes.len()));
+        say(&format!("gave{thumb} {id} {from} {}", bytes.len()));
         let file = types::upload::File {
             r#type: enums::storage::FileType::FileUnknown,
             mtime: 1,
@@ -362,6 +411,7 @@ impl Files {
             bytes,
             name,
             special,
+            cover: None,
             sides: (40, 30),
             said: HOME,
             dc: HOME,

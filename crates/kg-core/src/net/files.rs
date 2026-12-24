@@ -234,12 +234,19 @@ impl Runner {
     async fn get(&mut self, mut spot: Spot, from: u64) -> Result<Passed, Stop> {
         let home = self.home().await;
         let (mut fresh, mut seconds) = (None, 0);
+        let cover = spot.remote.as_ref().is_some_and(Remote::is_cover);
         for _ in 0..ROUNDS {
             let remote = match spot.remote.take() {
                 Some(remote) => remote,
                 None => {
                     let (remote, shown) = self.look_up(&home, &spot).await?;
                     seconds = shown;
+                    let gone = Stop::Trouble(FileTrouble::Gone);
+                    let remote = if cover {
+                        remote.cover().ok_or(gone)?
+                    } else {
+                        remote
+                    };
                     fresh = Some(remote.clone());
                     remote
                 }
@@ -314,6 +321,7 @@ impl Runner {
         let media = media.ok_or(gone)?;
         let seconds = match &media {
             enums::MessageMedia::Photo(p) => p.ttl_seconds.map(seconds),
+            enums::MessageMedia::Document(d) => d.ttl_seconds.map(seconds),
             _ => None,
         };
         let remote = Remote::of(&media).ok_or(Stop::Trouble(FileTrouble::Gone))?;

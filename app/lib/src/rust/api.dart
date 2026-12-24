@@ -10,7 +10,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `look`, `play`, `send`, `system`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -164,7 +164,7 @@ void showPicture({
   required bool full,
 }) => RustLib.instance.api.crateApiShowPicture(chat: chat, id: id, full: full);
 
-/// Відкрити одноразове фото. Відповідь — `once`.
+/// Відкрити одноразове. Відповідь — `once`.
 void openOnce({required PlatformInt64 chat, required PlatformInt64 id}) =>
     RustLib.instance.api.crateApiOpenOnce(chat: chat, id: id);
 
@@ -235,6 +235,38 @@ int? playSticker({
 /// Стікера не видно: місце вільне одразу.
 void stopSticker({required PlatformInt64 chat, required PlatformInt64 id}) =>
     RustLib.instance.api.crateApiStopSticker(chat: chat, id: id);
+
+/// Показувати відео від місця `from`, мілісекунд; `loud` — зі звуком, і тоді інше замовкає; `side` —
+/// довша сторона кадру в пікселях. `instead` — замість показу, який уже на екрані: місце й останній
+/// кадр лишаються, доки не прийде новий. Порожнє — показується вже найбільша кількість. Відповідь —
+/// `film`.
+FilmTake? playFilm({
+  required PlatformInt64 chat,
+  required PlatformInt64 id,
+  required int from,
+  required bool loud,
+  required int side,
+  int? instead,
+}) => RustLib.instance.api.crateApiPlayFilm(
+  chat: chat,
+  id: id,
+  from: from,
+  loud: loud,
+  side: side,
+  instead: instead,
+);
+
+/// Спинити відео, лишивши кадр. Повертає місце, від якого грати далі ([`play_film`] з `instead`).
+int? pauseFilm({required int take}) =>
+    RustLib.instance.api.crateApiPauseFilm(take: take);
+
+/// Відео більше не видно: місце вільне одразу.
+void stopFilm({required int take}) =>
+    RustLib.instance.api.crateApiStopFilm(take: take);
+
+/// На якому місці відео зараз, мілісекунд.
+int? filmAt({required int take}) =>
+    RustLib.instance.api.crateApiFilmAt(take: take);
 
 /// Грати голосове від місця `from`, мілісекунд. Те, що грало, замовкає. Відповідь — `voice`.
 void playVoice({
@@ -1567,6 +1599,131 @@ enum FileTroubleWhy {
   failed,
 }
 
+/// Що з відео.
+class FilmInfo {
+  /// Котрий це показ.
+  final int take;
+
+  /// Що сталося.
+  final FilmStage stage;
+
+  /// Ширина кадру.
+  final int width;
+
+  /// Висота кадру.
+  final int height;
+
+  /// Скільки триває, мілісекунд.
+  final int length;
+
+  /// На якому місці спинилось, мілісекунд; лише для [`FilmStage::Stalled`].
+  final int at;
+
+  /// Разом із кадрами йде й звук.
+  final bool loud;
+
+  /// Чому скінчилось; порожнє — дограло до кінця.
+  final PlayTroubleWhy? trouble;
+
+  const FilmInfo({
+    required this.take,
+    required this.stage,
+    required this.width,
+    required this.height,
+    required this.length,
+    required this.at,
+    required this.loud,
+    this.trouble,
+  });
+
+  @override
+  int get hashCode =>
+      take.hashCode ^
+      stage.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      length.hashCode ^
+      at.hashCode ^
+      loud.hashCode ^
+      trouble.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FilmInfo &&
+          runtimeType == other.runtimeType &&
+          take == other.take &&
+          stage == other.stage &&
+          width == other.width &&
+          height == other.height &&
+          length == other.length &&
+          at == other.at &&
+          loud == other.loud &&
+          trouble == other.trouble;
+}
+
+/// Відео: те, що відомо й без файла.
+class FilmPreview {
+  /// Тривалість, секунд.
+  final int seconds;
+
+  /// Кружечок ще не переглянуто: чужий — нами, свій — співрозмовником.
+  final bool unseen;
+
+  const FilmPreview({required this.seconds, required this.unseen});
+
+  @override
+  int get hashCode => seconds.hashCode ^ unseen.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FilmPreview &&
+          runtimeType == other.runtimeType &&
+          seconds == other.seconds &&
+          unseen == other.unseen;
+}
+
+/// Стан відео.
+enum FilmStage {
+  /// Перший кадр ось-ось буде: розмір, тривалість і звук — тут.
+  shown,
+
+  /// Звуку немає: пристрою не знайшлось чи він зник. Кадри йдуть.
+  muted,
+
+  /// Байти не встигають: грати знову з місця `at`, щоб звук не втік.
+  stalled,
+
+  /// Зазвучало інше.
+  stopped,
+
+  /// Скінчилось.
+  over,
+}
+
+/// Відео, яке показують. Пікселів тут немає: їх малює `Texture` каналу `kilogram/film/<місце>`.
+class FilmTake {
+  /// Номер показу: з ним приходять новини.
+  final int take;
+
+  /// Місце.
+  final int place;
+
+  const FilmTake({required this.take, required this.place});
+
+  @override
+  int get hashCode => take.hashCode ^ place.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FilmTake &&
+          runtimeType == other.runtimeType &&
+          take == other.take &&
+          place == other.place;
+}
+
 /// Одне повідомлення ядра: заповнене рівно одне поле.
 class FromCore {
   /// Сховища немає.
@@ -1710,6 +1867,9 @@ class FromCore {
   /// Рухомий стікер пішов чи не піде.
   final StickerInfo? sticker;
 
+  /// Відео пішло, спинилось чи скінчилось.
+  final FilmInfo? film;
+
   /// Голосове грає чи замовкло.
   final VoicePlay? voice;
 
@@ -1782,6 +1942,7 @@ class FromCore {
     this.chip,
     this.privacy,
     this.sticker,
+    this.film,
     this.voice,
     this.record,
     this.theme,
@@ -1841,6 +2002,7 @@ class FromCore {
       chip.hashCode ^
       privacy.hashCode ^
       sticker.hashCode ^
+      film.hashCode ^
       voice.hashCode ^
       record.hashCode ^
       theme.hashCode ^
@@ -1902,6 +2064,7 @@ class FromCore {
           chip == other.chip &&
           privacy == other.privacy &&
           sticker == other.sticker &&
+          film == other.film &&
           voice == other.voice &&
           record == other.record &&
           theme == other.theme &&
@@ -2362,6 +2525,9 @@ class MediaInfo {
   /// Подробиці голосового.
   final VoiceInfo? voice;
 
+  /// Подробиці відео, кружечка чи анімації.
+  final FilmPreview? film;
+
   /// Файл можна зберегти ([`save_file`]).
   final bool save;
 
@@ -2381,6 +2547,7 @@ class MediaInfo {
     required this.picture,
     required this.kind,
     this.voice,
+    this.film,
     required this.save,
     required this.tinyWidth,
     required this.tinyHeight,
@@ -2395,6 +2562,7 @@ class MediaInfo {
       picture.hashCode ^
       kind.hashCode ^
       voice.hashCode ^
+      film.hashCode ^
       save.hashCode ^
       tinyWidth.hashCode ^
       tinyHeight.hashCode ^
@@ -2411,6 +2579,7 @@ class MediaInfo {
           picture == other.picture &&
           kind == other.kind &&
           voice == other.voice &&
+          film == other.film &&
           save == other.save &&
           tinyWidth == other.tinyWidth &&
           tinyHeight == other.tinyHeight &&
@@ -2436,6 +2605,15 @@ enum MediaKind {
 
   /// Голосове.
   voice,
+
+  /// Відео: [`show_picture`] дає обкладинку, а грає [`play_film`].
+  video,
+
+  /// Кружечок: так само.
+  round,
+
+  /// Анімація: відео без звуку, яке повторюється.
+  gif,
 }
 
 /// Те саме, що `kg_ipc::Message`.
@@ -2677,7 +2855,8 @@ enum NotifyMode {
   names,
 }
 
-/// Одноразове фото. Пікселів тут немає: їх малює `Texture` (`app/linux/runner/bridge_texture.h`).
+/// Одноразове. Пікселів тут немає: фото малює `Texture` (`app/linux/runner/bridge_texture.h`), а
+/// відео й голосове грають, як звичайні, доки це відкрито.
 class OnceInfo {
   /// Чат.
   final PlatformInt64 chat;
@@ -2687,6 +2866,12 @@ class OnceInfo {
 
   /// `true` — кадр готовий; `false` — фото вже немає: час минув, його закрили чи не вийшло.
   final bool open;
+
+  /// Що це.
+  final MediaKind kind;
+
+  /// Скільки триває відео чи голосове, секунд.
+  final int length;
 
   /// Скільки секунд лишилось; `None` — доки не закриють. Час рахує бібліотека, а не Dart.
   final int? seconds;
@@ -2704,6 +2889,8 @@ class OnceInfo {
     required this.chat,
     required this.id,
     required this.open,
+    required this.kind,
+    required this.length,
     this.seconds,
     required this.width,
     required this.height,
@@ -2715,6 +2902,8 @@ class OnceInfo {
       chat.hashCode ^
       id.hashCode ^
       open.hashCode ^
+      kind.hashCode ^
+      length.hashCode ^
       seconds.hashCode ^
       width.hashCode ^
       height.hashCode ^
@@ -2728,6 +2917,8 @@ class OnceInfo {
           chat == other.chat &&
           id == other.id &&
           open == other.open &&
+          kind == other.kind &&
+          length == other.length &&
           seconds == other.seconds &&
           width == other.width &&
           height == other.height &&

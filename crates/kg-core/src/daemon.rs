@@ -631,7 +631,14 @@ impl Daemon {
             fds.push(PollFd::from_borrowed_fd(socket, flags));
         }
         let played = self.player.fds();
-        fds.extend(played.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
+        fds.extend(played.map(|(fd, writes)| {
+            let flags = if writes {
+                PollFlags::OUT
+            } else {
+                PollFlags::IN
+            };
+            PollFd::from_borrowed_fd(fd, flags)
+        }));
         for child in &self.killed {
             fds.push(PollFd::from_borrowed_fd(child.pidfd(), PollFlags::IN));
         }
@@ -1214,6 +1221,17 @@ impl Daemon {
                     }
                 }
                 player::Act::Heard { chat, id } => self.ask(Ask::Heard { chat, id })?,
+                player::Act::Film { chat, id } => self.me.files.film(chat, id),
+                player::Act::Unfilm { chat, id } => self.me.files.unfilm(chat, id),
+                player::Act::Read {
+                    film,
+                    tape,
+                    from,
+                    len,
+                } => self.me.files.read(film, tape, from, len),
+                player::Act::Unread { film } => self.me.files.unread(film),
+                // Цього програвач назовні не віддає: убиває сам.
+                player::Act::Bury(child) => self.killed.push(child),
             }
         }
         self.killed.extend(self.player.take_killed());
@@ -1299,13 +1317,38 @@ impl Daemon {
                 self.act()
             }
             // Номери чатів у різних акаунтів однакові: чуже програвач узяв би за своє.
-            Do::Play(_) | Do::NotPlayed { .. } if seat != self.shown => Ok(()),
+            Do::Play(_)
+            | Do::NotPlayed { .. }
+            | Do::Film(_)
+            | Do::NotFilmed { .. }
+            | Do::Part { .. }
+                if seat != self.shown =>
+            {
+                Ok(())
+            }
             Do::Play(reel) => {
                 self.player.take(*reel);
                 self.act()
             }
             Do::NotPlayed { chat, id, why } => {
                 self.player.no_file(chat, id, why);
+                self.act()
+            }
+            Do::Film(print) => {
+                self.player.film(&print);
+                self.act()
+            }
+            Do::NotFilmed { chat, id, why } => {
+                self.player.no_film(chat, id, why);
+                self.act()
+            }
+            Do::Part {
+                film,
+                from,
+                part,
+                fresh,
+            } => {
+                self.player.part(film, from, part, fresh);
                 self.act()
             }
             Do::Work(work) => {
@@ -1427,6 +1470,10 @@ impl Daemon {
             ToCore::File(FileAsk::ClearCache) => return self.cache(None, true),
             ToCore::File(FileAsk::AskCache) => return self.cache(None, false),
             ToCore::File(ask) => {
+                if matches!(ask, FileAsk::OpenOnce { .. } | FileAsk::CloseOnce) {
+                    self.player.close_once(self.me.files.once());
+                    self.act()?;
+                }
                 let chat = match ask {
                     FileAsk::SendPicked { chat, .. } => chat,
                     _ => 0,

@@ -1,4 +1,4 @@
-//! Декодер голосових і відеостікерів — справжній FFmpeg у справжній пісочниці. Без libtest: запуск
+//! Декодер голосових, відео й відеостікерів — справжній FFmpeg у справжній пісочниці. Без libtest: запуск
 //! дочірнього — лише з головного потоку. Звуку й мікрофона тут немає.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
@@ -63,6 +63,56 @@ mod linux {
         rate: 30,
         frames: 60,
     };
+
+    fn film(from: u64, again: Option<u32>) -> Decode {
+        Decode::Film {
+            from: Duration::from_millis(from),
+            jump: false,
+            length: Duration::from_secs(2),
+            width: 64,
+            height: 36,
+            rate: 30,
+            again,
+            alone: again.is_some(),
+        }
+    }
+
+    /// Те саме, але з перемоткою.
+    fn far(from: u64) -> Decode {
+        let mut film = film(from, None);
+        if let Decode::Film { jump, .. } = &mut film {
+            *jump = true;
+        }
+        film
+    }
+
+    fn track(from: u64) -> Decode {
+        Decode::Track {
+            from: Duration::from_millis(from),
+            jump: false,
+            length: Duration::from_secs(2),
+        }
+    }
+
+    /// Байтів у кадрі [`film`].
+    const FRAME: usize = 64 * 36 * 4;
+
+    /// Відео, як його віддає сервер: індекс спереду, але фрагментів немає.
+    fn mp4(name: &str, video: &str) -> Vec<u8> {
+        let path = std::env::temp_dir().join(format!("kg-{}-{name}.mp4", std::process::id()));
+        let made = Command::new("/usr/bin/ffmpeg")
+            .args("-nostdin -y -v error -f lavfi -i testsrc2=s=128x72:r=30:d=2".split(' '))
+            .args("-f lavfi -i sine=frequency=440:duration=2".split(' '))
+            .args(video.split(' '))
+            .args("-g 30 -c:a aac -movflags +faststart".split(' '))
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success(), "{video}");
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        bytes
+    }
 
     fn loudest(sound: &[u8]) -> u16 {
         let samples = sound.as_chunks::<2>().0.iter();
@@ -135,7 +185,48 @@ mod linux {
         assert!(pixel(80)[0] > 200 && pixel(80)[3] > 247, "{:?}", pixel(80));
         println!("ok  clip");
 
+        let h264 = mp4("h264", "-c:v libx264 -preset ultrafast -bf 2");
+        let (frames, fine) = done(film(0, None), &h264);
+        assert!(fine);
+        assert_eq!(frames.len(), 60 * FRAME);
+        assert!(
+            frames
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255)
+        );
+        // Від іншого місця — той самий кадр, хоч він і не ключовий: і відкинувши зайве, і з перемоткою.
+        for what in [film(1500, None), far(1500)] {
+            let (late, fine) = done(what, &h264);
+            assert!(fine && late.len() == 15 * FRAME);
+            assert!(late[..FRAME] == frames[45 * FRAME..46 * FRAME]);
+        }
+        // Кадр справжнього відео не влазить у буфер FFmpeg: розпізнавши потоки, назад у каналі він уже
+        // не вернеться. З перемоткою до близького місця кадрів тут немає зовсім, а код — успіх.
+        let real = mp4("real", "-s 1280x720 -c:v libx264 -preset ultrafast -qp 8");
+        assert!(real.len() > 2 << 20, "{}", real.len());
+        let (frames, fine) = done(film(0, None), &real);
+        assert!(fine && frames.len() == 60 * FRAME);
+        let (late, fine) = done(film(700, None), &real);
+        assert!(fine && late.len() == 39 * FRAME);
+        assert!(late[..FRAME] == frames[21 * FRAME..22 * FRAME]);
+        near(length(&done(track(700), &real).0), 1300);
+        let (sound, fine) = done(track(0), &h264);
+        assert!(fine && loudest(&sound) > 1000);
+        near(length(&sound), 2000);
+        near(length(&done(track(1500), &h264).0), 500);
+        // Анімація йде по колу без кінця, доки її не вб'ють.
+        let (mut child, mut from) = started(film(0, Some(90)), feed(h264.clone()).unwrap());
+        let mut rounds = vec![0; 150 * FRAME];
+        from.read_exact(&mut rounds).unwrap();
+        assert!(rounds[..60 * FRAME] == rounds[60 * FRAME..120 * FRAME]);
+        assert!(child.try_wait().unwrap().is_none());
+        child.kill().unwrap();
+        println!("ok  film");
+
         // Не те, чим назвалось: контейнер і кодек вибираємо ми, а не файл.
+        let mpeg4 = mp4("mpeg4", "-c:v mpeg4");
         let wav = made(&format!("{tone} -f wav"));
         let vorbis = made(&format!("{tone} -c:a flac -f ogg"));
         let vp8 = made("-f lavfi -i color=red:s=200x120:r=30:d=1 -c:v libvpx -f webm");
@@ -148,6 +239,11 @@ mod linux {
             (CLIP, &ogg),
             (CLIP, &vp8),
             (CLIP, &webm[..webm.len() / 20]),
+            (film(0, None), &webm),
+            (film(0, None), &mpeg4),
+            (film(0, None), &h264[..h264.len() / 20]),
+            (track(0), &ogg),
+            (track(0), &[7; 5000]),
         ] {
             let (out, _) = done(what, input);
             assert!(out.is_empty(), "{what:?}: {} bytes", out.len());

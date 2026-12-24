@@ -1,8 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/chats/chats.dart';
+import 'package:kilogram/src/chats/films.dart';
 import 'package:kilogram/src/chats/following.dart';
 import 'package:kilogram/src/chats/marks.dart';
 import 'package:kilogram/src/chats/once_show.dart';
+import 'package:kilogram/src/chats/voices.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 
@@ -93,10 +95,20 @@ void main() {
 
   test('an edit keeps the formatting, and a message goes to its topic', () {
     final _Core core = _Core();
+    final VoiceShow voices = VoiceShow(core, (int chat, PlayTrouble why) {});
+    final Films films = Films(core, (int chat, PlayTrouble why) {});
     final OpenChat chat = OpenChat(
       core,
       const ChatRow(chat: 1, kind: ChatKind.group, title: 'title'),
-      once: OnceShow(core, (int chat, FileTrouble trouble) {}),
+      once: OnceShow(
+        core,
+        (int chat, FileTrouble trouble) {},
+        voices: voices,
+        films: films,
+      ),
+      voices: voices,
+      films: films,
+      confirms: () => false,
       following: Following(
         core.duty,
         (LinkFollowed link, {required bool starts}) {},
@@ -104,6 +116,8 @@ void main() {
     );
     addTearDown(chat.dispose);
     addTearDown(chat.once.dispose);
+    addTearDown(voices.dispose);
+    addTearDown(films.dispose);
     const Message message = Message(
       id: 5,
       date: 1,

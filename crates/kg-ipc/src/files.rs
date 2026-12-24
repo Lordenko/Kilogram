@@ -5,6 +5,7 @@
 
 use crate::chats::{MESSAGE_MAX, MESSAGE_PLACE};
 use crate::marks::{MARKS_BYTES_MAX, unpack};
+use crate::play::MediaKind;
 use crate::schema::marked;
 use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
 
@@ -296,7 +297,8 @@ pub enum FileNews {
         /// Чому.
         why: FileTrouble,
     },
-    /// Одноразове фото зараз прийде.
+    /// Одноразове відкрито. Фото зараз прийде, а відео й голосове просити, як звичайні, доки
+    /// [`FileAsk::CloseOnce`].
     Once {
         /// Чат.
         chat: i64,
@@ -304,6 +306,10 @@ pub enum FileNews {
         id: i64,
         /// Скільки секунд показувати; `u32::MAX` — доки не закриють.
         seconds: u32,
+        /// Що це.
+        kind: MediaKind,
+        /// Скільки триває, секунд; 0 — не триває.
+        length: u32,
     },
     /// Файл повідомлення в дорозі: зберігається чи надсилається. Повідомлення 0 — вибраний файл
     /// готується до надсилання.
@@ -517,7 +523,7 @@ impl FileNews {
         match kind {
             PICTURE => Some(1 + MESSAGE_PLACE + 8 + PART_MAX),
             NO_PICTURE | MOVED => Some(2 + MESSAGE_PLACE),
-            ONCE => Some(MESSAGE_PLACE + 4),
+            ONCE => Some(MESSAGE_PLACE + 9),
             MOVING => Some(MESSAGE_PLACE + 16),
             PICKED => Some(4 + NAME_MAX + 9),
             CACHE => Some(9),
@@ -558,8 +564,13 @@ impl FileNews {
             }
             ONCE => {
                 let (chat, id) = place(r)?;
-                let seconds = r.u32()?;
-                Self::Once { chat, id, seconds }
+                Self::Once {
+                    chat,
+                    id,
+                    seconds: r.u32()?,
+                    kind: MediaKind::from_code(r.u8()?).ok_or(WireError::Value)?,
+                    length: r.u32()?,
+                }
             }
             MOVING => {
                 let (chat, id) = place(r)?;
@@ -622,9 +633,17 @@ impl FileNews {
                 put_place(body, *chat, *id);
                 body.push(code(&TROUBLES, why)?);
             }
-            Self::Once { chat, id, seconds } => {
+            Self::Once {
+                chat,
+                id,
+                seconds,
+                kind,
+                length,
+            } => {
                 put_place(body, *chat, *id);
                 body.extend(seconds.to_le_bytes());
+                body.push(kind.code());
+                body.extend(length.to_le_bytes());
             }
             Self::Moving {
                 chat,
@@ -706,6 +725,8 @@ pub(crate) mod samples {
                 chat,
                 id,
                 seconds: 30,
+                kind: MediaKind::Round,
+                length: 59,
             },
             FileNews::Moving {
                 chat,

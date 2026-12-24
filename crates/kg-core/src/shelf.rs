@@ -80,7 +80,7 @@ impl Shelves {
         now: i32,
     ) -> Option<Shelved> {
         let done = match shelf {
-            Shelf::Find { chat, id } => find(profile, space, chat, id, now),
+            Shelf::Find { chat, id, show } => find(profile, space, (chat, id), show, now),
             Shelf::Create { len, chat } => match self.create(profile, space, job, len, chat) {
                 Ok(done) => Ok(done?),
                 Err(e) => Err(e),
@@ -187,11 +187,12 @@ impl Shelves {
     }
 }
 
+/// `show` — картинкою: від відео тоді потрібна лише обкладинка.
 fn find(
     profile: &mut Accounts<'_, FileDevice>,
     space: u32,
-    chat: i64,
-    id: i64,
+    (chat, id): (i64, i64),
+    show: bool,
     now: i32,
 ) -> Result<Shelved, Fault> {
     let gone = Fault(FileTrouble::Gone);
@@ -233,9 +234,12 @@ fn find(
                 Some(id) => Some((id, chats.hash(chat)?.ok_or(gone)?)),
                 None => None,
             };
-            let remote = Remote::decode(file.id, &file.place).ok_or(gone)?;
+            let mut remote = Remote::decode(file.id, &file.place).ok_or(gone)?;
+            if show && remote.kind.is_film() {
+                remote = remote.cover().ok_or(gone)?;
+            }
             let (db, _) = profile.parts()?;
-            let stored = db.stored_file(space, file.id, now)?;
+            let stored = db.stored_file(space, remote.file, now)?;
             (found.kind, found.sides) = (remote.kind, remote.sides);
             // Надіслане нами сервер стискає по-своєму: довжина тут — того, що в нас.
             found.size = stored.map_or(remote.size, |stored| stored.size);
@@ -253,6 +257,7 @@ fn find(
             MediaKind::Vector => "sticker.tgs",
             MediaKind::Clip => "sticker.webm",
             MediaKind::Voice => "voice.ogg",
+            MediaKind::Video | MediaKind::Round | MediaKind::Gif => "video.mp4",
         };
         found.name = name.into();
     }

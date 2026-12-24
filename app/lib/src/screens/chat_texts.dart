@@ -1,8 +1,11 @@
 import 'package:flutter/widgets.dart' show StringCharacters;
 
+import '../chats/chats.dart';
 import '../chats/marks.dart';
+import '../content/scene.dart';
 import '../core/core_client.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/countdown.dart' show durationText;
 
 /// Назва чату: у збереженого й видаленого акаунта своєї немає.
 String chatTitle(AppLocalizations l10n, ChatKind kind, String title) =>
@@ -89,8 +92,6 @@ String messageText(
   required String peer,
 }) => switch (message.content) {
   Content.text => message.text,
-  // Відкрити тут можна лише фото, решта може бути й відео.
-  Content.oneTime when message.canOpen => l10n.onceFresh,
   Content.oneTime => l10n.contentOneTime,
   final Content content => contentText(
     l10n,
@@ -102,6 +103,65 @@ String messageText(
   ),
 };
 
+/// Що ще сказати про медіа вголос: розмір файла чи тривалість голосового.
+List<String> mediaTexts(AppLocalizations l10n, Media media) =>
+    switch (media.voice) {
+      _ when media.film != null => <String>[
+        durationText(media.film!.seconds),
+        if (media.film!.unseen) l10n.filmUnseen,
+      ],
+      final Voice voice => <String>[
+        durationText(voice.seconds),
+        if (voice.unheard) l10n.voiceUnheard,
+      ],
+      null when media.picture || media.isSticker => const <String>[],
+      null => <String>[sizeText(l10n, media.size)],
+    };
+
+String playTroubleText(AppLocalizations l10n, PlayTrouble trouble) =>
+    switch (trouble) {
+      PlayTrouble.noDecoder => l10n.playFailedNoDecoder,
+      PlayTrouble.noDevice => l10n.playFailedNoDevice,
+      PlayTrouble.tooShort => l10n.playFailedTooShort,
+      PlayTrouble.gone => l10n.fileFailedGone,
+      PlayTrouble.unreadable => l10n.fileFailedUnreadable,
+      PlayTrouble.noSpace => l10n.fileFailedNoSpace,
+      PlayTrouble.tooLarge => l10n.fileFailedTooLarge,
+      PlayTrouble.other => l10n.playFailedOther,
+    };
+
+/// Підписи альбому: зазвичай один, а решта порожні. Позначки їдуть за своїм текстом, інакше сховане
+/// стало б видним.
+Marked albumCaption(List<AlbumPart> album) {
+  final StringBuffer text = StringBuffer();
+  final List<Mark> marks = <Mark>[];
+  for (final AlbumPart part in album) {
+    final Marked caption = markedCaption(part.message);
+    if (caption.isEmpty) {
+      continue;
+    }
+    if (text.isNotEmpty) {
+      text.write('\n');
+    }
+    marks.addAll(shifted(caption.marks, text.length));
+    text.write(caption.text);
+  }
+  return Marked('$text', marks);
+}
+
+/// Мітка [at] спільного підпису: у якому вона повідомленні й котра там.
+(int, int) albumMark(List<AlbumPart> album, int at) {
+  int left = at;
+  for (final AlbumPart part in album) {
+    final int own = markedCaption(part.message).marks.length;
+    if (left < own) {
+      return (part.message.id, left);
+    }
+    left -= own;
+  }
+  return (album.first.message.id, at);
+}
+
 /// Назва теми: головну в кожній групі звуть однаково, і назви її сервер може не дати.
 String topicTitle(AppLocalizations l10n, int topic, String title) =>
     title.isNotEmpty
@@ -109,6 +169,11 @@ String topicTitle(AppLocalizations l10n, int topic, String title) =>
     : topic == 1
     ? l10n.talkGeneral
     : l10n.talkTopic;
+
+/// Де ми: тема, а без тем — чат.
+String placeTitle(AppLocalizations l10n, OpenChat chat) => chat.topic == 0
+    ? chatTitle(l10n, chat.kind, chat.title)
+    : topicTitle(l10n, chat.topic, chat.topicTitle);
 
 /// Хто зараз набирає; порожнє — ніхто.
 String typingText(AppLocalizations l10n, List<TypingChanged> typists) {

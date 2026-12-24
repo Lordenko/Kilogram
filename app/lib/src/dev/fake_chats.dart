@@ -82,6 +82,18 @@ class FakeChats {
     picture: true,
     save: true,
     tiny: _pixels(id, 64),
+    kind: MediaKind.picture,
+  );
+
+  static Media _voice(int seconds, {bool unheard = true}) => Media(
+    size: seconds * 4000,
+    save: true,
+    kind: MediaKind.voice,
+    voice: Voice(
+      seconds: seconds,
+      wave: List<int>.generate(100, (int i) => i * i * 7 % 32),
+      unheard: unheard,
+    ),
   );
 
   /// Кольоровий перехід завширшки [width]: у кожного повідомлення — свій.
@@ -121,11 +133,33 @@ class FakeChats {
           text: content == Content.photo ? 'Підпис до фото' : '',
           media: switch (content) {
             Content.photo => _photo(last.id + 1),
+            Content.voice => _voice(12),
+            Content.sticker => Media(
+              width: 512,
+              height: 512,
+              save: true,
+              kind: MediaKind.sticker,
+              tiny: _pixels(last.id + 1, 64),
+            ),
             Content.file ||
             Content.video => const Media(size: 34567890, save: true),
             _ => null,
           },
           once: content == Content.oneTime ? OnceStage.fresh : OnceStage.no,
+        ),
+      );
+    }
+    for (int i = 0; i < 5; i++) {
+      final Message last = chat.messages.last;
+      chat.messages.add(
+        Message(
+          id: last.id + 1,
+          date: last.date + 1,
+          content: Content.photo,
+          text: i == 0 ? 'Підпис до альбому' : '',
+          media: _photo(last.id + 1),
+          album: 1,
+          canDelete: true,
         ),
       );
     }
@@ -223,6 +257,8 @@ class FakeChats {
     int reply, {
     Content content = Content.text,
     FilePicked? file,
+    Media? media,
+    int album = 0,
   }) {
     final _Chat? chat = _chats[id];
     if (chat == null || !chat.canWrite) {
@@ -238,11 +274,14 @@ class FakeChats {
       content: content,
       text: text,
       detail: content == Content.file ? file?.name ?? '' : '',
-      media: switch (content) {
-        Content.photo => _photo(_unsent),
-        Content.file => Media(size: file?.size ?? 0),
-        _ => null,
-      },
+      media:
+          media ??
+          switch (content) {
+            Content.photo => _photo(_unsent),
+            Content.file => Media(size: file?.size ?? 0),
+            _ => null,
+          },
+      album: album,
       once: content == Content.oneTime ? OnceStage.waiting : OnceStage.no,
       reply: to == null
           ? null
@@ -261,7 +300,7 @@ class FakeChats {
   }
 
   void showPicture(int id, int message, {required bool full}) => _later(() {
-    final bool known = _chats[id]?.find(message)?.file?.picture ?? false;
+    final bool known = _chats[id]?.find(message)?.file?.still ?? false;
     _emit(
       known
           ? PictureArrived(
@@ -344,42 +383,103 @@ class FakeChats {
     return true;
   }
 
-  FilePicked? _picked;
+  List<FilePicked> _picked = const <FilePicked>[];
   int _picks = 0;
 
-  /// Діалогу фейк не має: вибирає по черзі фото й файл.
+  /// Діалогу фейк не має: вибирає по черзі фото, файл і все разом.
   void pick() {
-    final FilePicked file = _picks++ % 2 == 0
-        ? const FilePicked(name: 'фото.jpg', size: 2345678, picture: true)
-        : const FilePicked(name: 'архів.zip', size: 234567890);
+    const FilePicked photo = FilePicked(
+      name: 'фото.jpg',
+      size: 2345678,
+      picture: true,
+    );
+    const FilePicked file = FilePicked(name: 'архів.zip', size: 234567890);
+    final List<FilePicked> files = switch (_picks++ % 3) {
+      0 => const <FilePicked>[photo],
+      1 => const <FilePicked>[file],
+      _ => const <FilePicked>[photo, photo, photo, file],
+    };
     _later(() {
-      _picked = file;
-      _emit(file);
-      if (file.picture) {
-        _later(() => _emit(PickedPicture(_pixels(1, _photoWidth ~/ 2))));
+      _picked = <FilePicked>[
+        for (final (int place, FilePicked file) in files.indexed)
+          FilePicked(
+            name: file.name,
+            size: file.size,
+            picture: file.picture,
+            place: place,
+            count: files.length,
+          ),
+      ]..forEach(_emit);
+      for (final FilePicked file in _picked) {
+        if (file.picture) {
+          _later(
+            () => _emit(
+              PickedPicture(
+                _pixels(file.place + 1, _photoWidth ~/ 2),
+                place: file.place,
+              ),
+            ),
+          );
+        }
       }
     });
   }
 
-  void unpick() => _picked = null;
+  void unpick() => _picked = const <FilePicked>[];
 
-  bool sendPicked(int id, String text, int reply, Content content) {
-    final FilePicked? file = _picked;
-    if (file == null) {
+  int _albums = 1;
+
+  bool sendPicked(
+    int id,
+    String text,
+    int reply, {
+    required List<int> photos,
+    required bool once,
+  }) {
+    final List<FilePicked> files = _picked;
+    if (files.isEmpty) {
       _emit(FileMoved(id, 0, FileTrouble.gone));
       return true;
     }
+    final int size = files.fold(0, (int sum, FilePicked f) => sum + f.size);
     unawaited(
-      _carry(id, 0, file.size, () => _picked == file).then((bool whole) {
-        _picked = null;
+      _carry(id, 0, size, () => identical(_picked, files)).then((bool whole) {
+        unpick();
         _emit(FileMoved(id, 0, whole ? null : FileTrouble.cancelled));
-        if (whole) {
-          send(id, text, reply, content: content, file: file);
+        if (!whole) {
+          return;
+        }
+        // Фото й файли разом Telegram не показує: це два альбоми.
+        for (final bool asPhotos in <bool>[true, false]) {
+          final Iterable<FilePicked> part = files.where(
+            (FilePicked file) => photos.contains(file.place) == asPhotos,
+          );
+          final int album = part.length > 1 ? ++_albums : 0;
+          for (final FilePicked file in part) {
+            send(
+              id,
+              file.place == 0 ? text : '',
+              reply,
+              content: once
+                  ? Content.oneTime
+                  : asPhotos
+                  ? Content.photo
+                  : Content.file,
+              file: file,
+              album: album,
+            );
+          }
         }
       }),
     );
     return true;
   }
+
+  int secondsOf(int id, int message) =>
+      _chats[id]?.find(message)?.file?.voice?.seconds ?? 0;
+
+  void sendVoice(int id, int seconds, int reply) =>
+      send(id, '', reply, content: Content.voice, media: _voice(seconds));
 
   void _deliver(_Chat chat, Message waiting) => _later(() {
     if (chat.find(waiting.id) == null) {
@@ -676,6 +776,7 @@ extension on Message {
     protected: protected,
     media: media,
     once: once ?? this.once,
+    album: album,
     more: more,
   );
 }

@@ -109,7 +109,7 @@ pub use container::{NewContainer, Overwrite};
 #[cfg(target_os = "linux")]
 pub use datadir::{Ancestors, DataDir, DataDirError, Replaced, SmallFile};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use decoder::{Decode, channel, decode, feed, has_bytes, microphone, speaker};
+pub use decoder::{Decode, channel, decode, feed, has_bytes, microphone, offer, speaker};
 #[cfg(target_os = "linux")]
 pub use exec::reexec;
 #[cfg(target_os = "linux")]

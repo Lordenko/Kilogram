@@ -148,6 +148,9 @@ impl Database {
     /// Видаляє файли, чиїх повідомлень уже немає, і медіа, на які не посилається ніхто. Блоки
     /// стирає [`erase_step`](Self::erase_step).
     ///
+    /// Обкладинка відео лежить під `!file`: номери файлів у Telegram додатні. Живе вона стільки ж,
+    /// скільки повідомлення з відео.
+    ///
     /// Нова таблиця з посиланнями на медіа мусить бути й тут: інакше її файли зникнуть.
     ///
     /// # Errors
@@ -157,7 +160,7 @@ impl Database {
             .prepare(
                 "DELETE FROM tg_file WHERE NOT EXISTS (SELECT 1 FROM tg_message m
                  INDEXED BY tg_message_file WHERE m.file IS NOT NULL
-                     AND m.space = tg_file.space AND m.file = tg_file.file)",
+                     AND m.space = tg_file.space AND m.file IN (tg_file.file, ~tg_file.file))",
             )?
             .execute([])?;
         self.conn

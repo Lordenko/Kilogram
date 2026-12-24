@@ -4,6 +4,7 @@ library;
 
 import 'dart:typed_data';
 
+import 'media.dart';
 import 'talk.dart';
 
 /// З ким чат.
@@ -39,7 +40,7 @@ enum OnceStage {
   seen,
 }
 
-/// Що в повідомленні. Показуємо поки лише фото, решту медіа — зберігаємо у файл.
+/// Що в повідомленні. Чого показати ще не вміємо (`content/contents.dart`), те зберігаємо у файл.
 enum Content {
   text,
   photo,
@@ -272,6 +273,7 @@ final class Message {
     this.protected = false,
     this.media,
     this.once = OnceStage.no,
+    this.album = 0,
     this.more = const MessageMore(),
   });
 
@@ -320,7 +322,10 @@ final class Message {
   final OnceStage once;
   final MessageMore more;
 
-  /// Одноразове фото, яке можна відкрити тут.
+  /// Однаковий у сусідніх, надісланих разом; 0 — не в альбомі.
+  final int album;
+
+  /// Одноразове, яке можна відкрити тут.
   bool get canOpen => once == OnceStage.fresh;
 
   /// Коли співрозмовник відкрив одноразове, Unix; 0 — сервер не сказав.
@@ -340,6 +345,9 @@ final class Media {
     this.picture = false,
     this.save = false,
     this.tiny,
+    this.kind = MediaKind.file,
+    this.voice,
+    this.film,
   });
 
   /// Сторони зі слів відправника: сама картинка може бути й іншою; 0 — невідомо.
@@ -357,6 +365,26 @@ final class Media {
 
   /// Мініатюра: місце під картинку не порожнє, доки її немає.
   final Pixels? tiny;
+  final MediaKind kind;
+
+  /// Лише в голосового.
+  final Voice? voice;
+
+  /// Лише у відео, кружечка й анімації.
+  final FilmPreview? film;
+
+  /// Чи рухається.
+  bool get moves => kind == MediaKind.vector || kind == MediaKind.clip;
+
+  /// Чи відкривається на все вікно: кружечок грає там, де він є.
+  bool get opens => picture || kind == MediaKind.video || kind == MediaKind.gif;
+
+  /// Стікер будь-якого виду.
+  bool get isSticker => moves || kind == MediaKind.sticker;
+
+  /// Чи є нерухома картинка: фото, стікер, один кадр векторного чи обкладинка відео.
+  bool get still =>
+      picture || kind.isFilm || isSticker && kind != MediaKind.clip;
 }
 
 /// Уже декодована картинка: стиснутих байтів UI не бачить (інваріант 10).
@@ -366,7 +394,7 @@ final class Pixels {
   final int width;
   final int height;
 
-  /// Непрозорі, рядок за рядком.
+  /// Рядок за рядком, кольори помножено на прозорість; прозорим буває лише стікер.
   final Uint8List rgba;
 }
 

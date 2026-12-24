@@ -32,9 +32,19 @@ class ReactionFace extends StatelessWidget {
       : Text(mark.emoji, style: style);
 }
 
+/// На якому повідомленні стоять реакції: альбом на екрані один, а в сервера їх має лише котресь із
+/// його повідомлень.
+Message reactedOf(Message message, List<AlbumPart> album) => album
+    .map((AlbumPart part) => part.message)
+    .firstWhere(
+      (Message part) => part.more.reactions.isNotEmpty,
+      orElse: () => message,
+    );
+
 /// Реакції під вмістом: натиск ставить таку саму свою чи забирає її.
 Widget? reactionRow(BuildContext context, MessageScene scene) {
-  final List<Reaction> reactions = scene.message.more.reactions;
+  final Message message = reactedOf(scene.message, scene.album);
+  final List<Reaction> reactions = message.more.reactions;
   if (reactions.isEmpty) {
     return null;
   }
@@ -56,7 +66,7 @@ Widget? reactionRow(BuildContext context, MessageScene scene) {
               onTap: links == null || reaction.mark.paid
                   ? null
                   : () => links.chat.duties.react(
-                      scene.message.id,
+                      message.id,
                       reaction.mark,
                       on: !reaction.mine,
                     ),

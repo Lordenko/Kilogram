@@ -158,6 +158,10 @@ fn media(media: kg_ipc::Media) -> api::MediaInfo {
         picture: media.kind == kg_ipc::MediaKind::Picture,
         kind: play::kind(media.kind),
         voice,
+        film: media.kind.is_film().then_some(api::FilmPreview {
+            seconds: media.seconds,
+            unseen: media.unheard,
+        }),
         save: media.save,
         tiny_width,
         tiny_height,

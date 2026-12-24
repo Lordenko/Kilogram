@@ -12,6 +12,7 @@ import 'bots_view.dart';
 import 'look_view.dart';
 import 'security_view.dart';
 import 'session_view.dart';
+import 'storage_view.dart';
 import 'system_pages.dart';
 import 'talk_view.dart';
 
@@ -66,6 +67,7 @@ const List<AppPage> appPages = <AppPage>[
   talkPage,
   AppPage(icon: AppIcon.bot, label: _botsLabel, build: _bots),
   AppPage(icon: AppIcon.palette, label: _lookLabel, build: _look),
+  AppPage(icon: AppIcon.storage, label: _storageLabel, build: _storage),
   securityPage,
 ];
 
@@ -135,6 +137,18 @@ Widget _look(BuildContext context, PageScene scene) => LookView(
   designs: scene.session.designs,
   onBack: scene.onBack,
 );
+
+String _storageLabel(AppLocalizations l10n, PageScene _) => l10n.storageTitle;
+
+Widget _storage(BuildContext context, PageScene scene) =>
+    switch (scene.session.chats) {
+      final Chats chats => StorageView(
+        cache: chats.cache,
+        onBack: scene.onBack,
+      ),
+      // Меню з цим рядком без акаунта немає.
+      null => AccountView(scene: scene),
+    };
 
 String _securityLabel(AppLocalizations l10n, PageScene scene) =>
     l10n.securityOpen(scene.warnings);

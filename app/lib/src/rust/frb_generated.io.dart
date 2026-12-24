@@ -162,6 +162,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FileTroubleWhy dco_decode_box_autoadd_file_trouble_why(dynamic raw);
 
   @protected
+  FilmInfo dco_decode_box_autoadd_film_info(dynamic raw);
+
+  @protected
+  FilmPreview dco_decode_box_autoadd_film_preview(dynamic raw);
+
+  @protected
+  FilmTake dco_decode_box_autoadd_film_take(dynamic raw);
+
+  @protected
   FolderBodyInfo dco_decode_box_autoadd_folder_body_info(dynamic raw);
 
   @protected
@@ -460,6 +469,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FileTroubleWhy dco_decode_file_trouble_why(dynamic raw);
+
+  @protected
+  FilmInfo dco_decode_film_info(dynamic raw);
+
+  @protected
+  FilmPreview dco_decode_film_preview(dynamic raw);
+
+  @protected
+  FilmStage dco_decode_film_stage(dynamic raw);
+
+  @protected
+  FilmTake dco_decode_film_take(dynamic raw);
 
   @protected
   FolderBodyInfo dco_decode_folder_body_info(dynamic raw);
@@ -773,6 +794,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FileTroubleWhy? dco_decode_opt_box_autoadd_file_trouble_why(dynamic raw);
+
+  @protected
+  FilmInfo? dco_decode_opt_box_autoadd_film_info(dynamic raw);
+
+  @protected
+  FilmPreview? dco_decode_opt_box_autoadd_film_preview(dynamic raw);
+
+  @protected
+  FilmTake? dco_decode_opt_box_autoadd_film_take(dynamic raw);
 
   @protected
   FolderBodyInfo? dco_decode_opt_box_autoadd_folder_body_info(dynamic raw);
@@ -1274,6 +1304,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FilmInfo sse_decode_box_autoadd_film_info(SseDeserializer deserializer);
+
+  @protected
+  FilmPreview sse_decode_box_autoadd_film_preview(SseDeserializer deserializer);
+
+  @protected
+  FilmTake sse_decode_box_autoadd_film_take(SseDeserializer deserializer);
+
+  @protected
   FolderBodyInfo sse_decode_box_autoadd_folder_body_info(
     SseDeserializer deserializer,
   );
@@ -1618,6 +1657,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FileTroubleWhy sse_decode_file_trouble_why(SseDeserializer deserializer);
+
+  @protected
+  FilmInfo sse_decode_film_info(SseDeserializer deserializer);
+
+  @protected
+  FilmPreview sse_decode_film_preview(SseDeserializer deserializer);
+
+  @protected
+  FilmStage sse_decode_film_stage(SseDeserializer deserializer);
+
+  @protected
+  FilmTake sse_decode_film_take(SseDeserializer deserializer);
 
   @protected
   FolderBodyInfo sse_decode_folder_body_info(SseDeserializer deserializer);
@@ -1989,6 +2040,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FileTroubleWhy? sse_decode_opt_box_autoadd_file_trouble_why(
     SseDeserializer deserializer,
   );
+
+  @protected
+  FilmInfo? sse_decode_opt_box_autoadd_film_info(SseDeserializer deserializer);
+
+  @protected
+  FilmPreview? sse_decode_opt_box_autoadd_film_preview(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FilmTake? sse_decode_opt_box_autoadd_film_take(SseDeserializer deserializer);
 
   @protected
   FolderBodyInfo? sse_decode_opt_box_autoadd_folder_body_info(
@@ -2659,6 +2721,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_film_info(
+    FilmInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_film_preview(
+    FilmPreview self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_film_take(
+    FilmTake self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_folder_body_info(
     FolderBodyInfo self,
     SseSerializer serializer,
@@ -3160,6 +3240,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_film_info(FilmInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_film_preview(FilmPreview self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_film_stage(FilmStage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_film_take(FilmTake self, SseSerializer serializer);
+
+  @protected
   void sse_encode_folder_body_info(
     FolderBodyInfo self,
     SseSerializer serializer,
@@ -3633,6 +3725,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_file_trouble_why(
     FileTroubleWhy? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_film_info(
+    FilmInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_film_preview(
+    FilmPreview? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_film_take(
+    FilmTake? self,
     SseSerializer serializer,
   );
 

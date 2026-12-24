@@ -102,6 +102,17 @@ List<Mark> marksAfterEdit(String was, String now, List<Mark> marks) {
   ];
 }
 
+/// Ті самі позначки, коли перед текстом стало на [by] літер більше.
+Iterable<Mark> shifted(Iterable<Mark> marks, int by) => marks.map(
+  (Mark mark) => Mark(
+    mark.kind,
+    mark.start + by,
+    mark.len,
+    detail: mark.detail,
+    number: mark.number,
+  ),
+);
+
 /// Чи те саме оформлення тих самих місць.
 bool sameMarks(List<Mark> a, List<Mark> b) =>
     a.length == b.length &&
