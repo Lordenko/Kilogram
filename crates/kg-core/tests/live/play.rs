@@ -98,7 +98,7 @@ pub fn run(base: &Path) {
         return;
     }
     vault_with_duress(base);
-    let mut pipewire = PipeWire::start();
+    let mut pipewire = PipeWire::start("play");
     let bus = SessionBus::start("live-play");
     let mut world = World {
         server: Server::start(),
@@ -796,7 +796,10 @@ pub fn awake(base: &Path) {
     const LONG: Duration = Duration::from_secs(8);
     // Без проміжку між словами: останнє могло бути раніше за початок заміру.
     const IDLE: Duration = Duration::from_millis(1500);
-    let pipewire = PipeWire::start().filter(|_| Path::new(FFMPEG).exists());
+    let pipewire = Path::new(FFMPEG)
+        .exists()
+        .then(|| PipeWire::start("awake"))
+        .flatten();
     let Some(mut pipewire) = pipewire else {
         println!("    awake: немає {FFMPEG} чи PipeWire з pw-cat --raw, сценарій пропущено");
         return;
@@ -872,7 +875,8 @@ pub fn awake(base: &Path) {
     };
 
     let took = hold(&mut session, &voice, LONG, true);
-    let soon = |took: Option<Duration>| took.is_some_and(|t| t > IDLE && t < IDLE * 3);
+    // Тримало б — то не менш ніж сім секунд звуку й ще дві: зайнятій машині лишається запас.
+    let soon = |took: Option<Duration>| took.is_some_and(|t| t > IDLE && t < IDLE * 4);
     assert!(soon(took), "no one watches the screen: {took:?}");
     let _logind = FakeLogind::start(&bus.socket);
     session = again(session);

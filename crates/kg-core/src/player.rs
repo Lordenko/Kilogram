@@ -50,6 +50,9 @@ const STARTS: u32 = 8;
 const FILM_STARTS: u32 = 15;
 /// На скільки те, що грає, може спізнитись проти власної довжини: її округлено, а звук має запас.
 const LATE: Duration = Duration::from_secs(10);
+/// Скільки те, що грає, не дає заблокувати профіль, що б не казав про свою довжину файл: її пише
+/// відправник (`AUDIT.md` S151).
+const LONGEST: Duration = Duration::from_secs(6 * 60 * 60);
 /// Відео спинили, а не воно скінчилось.
 const CANCELLED: PlayTrouble = PlayTrouble::File(FileTrouble::Cancelled);
 
@@ -187,6 +190,11 @@ const fn tempo(speed: Speed) -> u16 {
     }
 }
 
+/// Чи може ще грати те, що почалось `passed` тому й мало лишок `left`.
+fn goes(passed: Duration, left: Duration) -> bool {
+    passed < left.saturating_add(LATE).min(LONGEST)
+}
+
 impl Voice {
     fn start(wish: Wish, reel: Reel) -> Result<Self, PlayTrouble> {
         let failed = PlayTrouble::File(FileTrouble::Failed);
@@ -217,11 +225,14 @@ impl Voice {
 
     /// Чи звучить і мало б звучати досі.
     fn plays(&self) -> bool {
-        let whole = Duration::from_secs(self.length.into());
-        let at = Duration::from_millis(self.at().into());
-        matches!(self.stage, Stage::Loud { .. })
-            && self.length > 0
-            && at < whole.saturating_add(LATE)
+        let Stage::Loud { since, .. } = &self.stage else {
+            return false;
+        };
+        let left = u64::from(self.length).saturating_mul(1000);
+        let left = left.saturating_sub(self.wish.from.into());
+        let left = left.saturating_mul(100);
+        let left = left.checked_div(tempo(self.wish.speed).into()).unwrap_or(0);
+        self.length > 0 && goes(since.elapsed(), Duration::from_millis(left))
     }
 
     /// На якому ми місці: декодер прискорює звук сам, тож рахуємо за годинником.
@@ -911,6 +922,16 @@ mod tests {
             wave: Vec::new(),
         };
         player.keep(seat, envelope, voice);
+    }
+
+    /// Довжину каже відправник: ні застряглий звук, ні вигадана довжина профілю вічно не тримають.
+    #[test]
+    fn what_is_stuck_stops_counting() {
+        let minute = Duration::from_secs(60);
+        assert!(goes(minute, minute));
+        assert!(!goes(minute + LATE, minute));
+        assert!(goes(LONGEST - minute, Duration::MAX));
+        assert!(!goes(LONGEST, Duration::MAX));
     }
 
     /// Надіслане голосове — того, хто його записав, навіть коли на екрані вже інший акаунт.

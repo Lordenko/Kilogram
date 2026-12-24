@@ -42,7 +42,8 @@ pub fn within(what: &str, mut ready: impl FnMut() -> bool) {
 
 impl PipeWire {
     /// `None` — тут його немає або він застарий для нас: `pw-cat` без `--raw` звуку з каналу не бере.
-    pub fn start() -> Option<Self> {
+    /// `name` — чий він: сценарії йдуть разом в одному процесі.
+    pub fn start(name: &str) -> Option<Self> {
         let tools = ["pipewire", "wireplumber", "pw-link", "pw-cat"];
         let there = |name: &str| Path::new("/usr/bin").join(name).exists();
         let help = Command::new("/usr/bin/pw-cat").arg("--help").output();
@@ -51,7 +52,7 @@ impl PipeWire {
             return None;
         }
         // Не в каталозі сценарію: ім'я сокета там завдовге.
-        let dir = PathBuf::from(format!("/tmp/kg-play-{}", std::process::id()));
+        let dir = PathBuf::from(format!("/tmp/kg-{name}-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let config = dir.join("server.conf");
         std::fs::write(&config, SERVER).unwrap();
