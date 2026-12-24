@@ -390,6 +390,7 @@ impl Chats<'_> {
                 detail,
                 reply,
                 file,
+                kind,
             } = body;
             if let Some((end, _)) = usize::try_from(length)
                 .ok()
@@ -400,6 +401,7 @@ impl Chats<'_> {
             message.content = content;
             message.text = text;
             message.detail = detail;
+            message.flags |= kind;
             message.reply = reply.map(|id| Quoted {
                 id,
                 author: String::new(),
@@ -528,6 +530,18 @@ impl Chats<'_> {
         }
         let found = self.row(chat, place, WHOLE)?;
         found.map(|m| self.quoted(chat, m)).transpose()
+    }
+
+    /// Скільки секунд живе повідомлення секретного чату після прочитання; 0 — без таймера.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn timer(&self, chat: i64, id: i64) -> Result<u32, StoreError> {
+        let sql = "SELECT timer FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
+        let row = self
+            .conn
+            .query_row(sql, [self.space, chat, id], |r| r.get::<_, Option<u32>>(0));
+        Ok(row.optional()?.flatten().unwrap_or(0))
     }
 
     /// Ненадіслані повідомлення розмови, від найстарішого.

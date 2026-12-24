@@ -549,6 +549,37 @@ fn secret(world: &mut World, core: &Core, mut session: Stub) -> Stub {
     let moved = session.wait_for(&["moved "], LIMIT);
     assert_eq!(moved, format!("moved {chat} {id} Some(Forbidden)"));
 
+    // Одноразове: на диску — лише ключ, а відкрити його можна й після блокування, але раз.
+    settle(core);
+    let photo = jpeg(13, 900_000);
+    let path = world.write("раз.jpg", &photo);
+    let id = letter(
+        world,
+        &mut session,
+        &format!("whisper-file 30 photo:40x30 {path}"),
+    );
+    session.say(&format!("read {chat} {id}"));
+    let screen = lock_online(core, session);
+    core.assert_files_clean();
+    let mut session = unlock(core, screen, 0);
+    session.say(&format!("open {chat} 0"));
+    session.wait_for(&[&format!("stage {id} Fresh")], LIMIT);
+    session.say(&format!("show {chat} {id}"));
+    session.wait_for(&["no-picture Message "], LIMIT);
+    world.server.said();
+    session.say(&format!("once {chat} {id}"));
+    let first = session.wait_for(&["once ", "no-picture "], LIMIT);
+    assert_eq!(first, format!("once {chat} {id} 30 Picture 0"));
+    let line = session.wait_for(&["picture ", "no-picture "], LIMIT);
+    let right = format!("picture Once {chat} {id} {} {}", photo.len(), sum(&photo));
+    assert_eq!(line, right);
+    assert_eq!(world.server.expect("heard-opened "), "1");
+    session.say("close-once");
+    settle(core);
+    core.assert_files_clean();
+    session.say(&format!("once {chat} {id}"));
+    session.wait_for(&["no-picture Once "], LIMIT);
+
     for (seed, name, len) in [(10, "лист.txt", MIB + 1), (11, "архів.zip", 11 * MIB)] {
         let bytes = content(seed, len);
         let path = world.write(name, &bytes);

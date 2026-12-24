@@ -1006,7 +1006,7 @@ impl Worker {
             return self.prefs(seat, new);
         }
         let (chat, edit, posting) = (ask.chat(), ask.edit(), ask.posting());
-        let reads = matches!(ask, Ask::Read { .. });
+        let reads = matches!(ask, Ask::Read { .. } | Ask::Opened { .. });
         let done = self.at(seat).map(|(mut rooms, tenant)| {
             let mut random = [0; 8];
             OsEntropy.fill(&mut random).map_err(StoreError::from)?;
@@ -1140,12 +1140,11 @@ impl Worker {
     /// Записує, що одноразове бачили. Не записалось — і показувати не можна: після розблокування
     /// воно відкрилось би вдруге (`AUDIT.md` S74).
     fn opened(&mut self, seat: Seat, chat: i64, id: i64) -> Shelved {
-        let answer = self.ask(seat, Ask::Opened { chat, id });
-        if answer.works.is_empty() {
-            return Shelved::Failed(FileTrouble::Failed);
-        }
+        let mut answer = self.ask(seat, Ask::Opened { chat, id });
+        let trouble = answer.take_trouble();
+        let trouble = trouble.or((!answer.opened).then_some(FileTrouble::Failed));
         self.tell(seat, answer);
-        Shelved::Ready
+        trouble.map_or(Shelved::Ready, Shelved::Failed)
     }
 
     fn tell(&mut self, seat: Seat, answer: Answer) {

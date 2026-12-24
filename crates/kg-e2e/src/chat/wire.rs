@@ -203,9 +203,10 @@ impl Layer {
         bytes
     }
 
-    /// Одноразове, яке мусить чекати своєї черги на диску: лише те, що воно було, без тексту,
-    /// мініатюри й ключа (інваріант 15). `None` — не одноразове.
-    pub fn named_once(self) -> Option<Self> {
+    /// Одноразове, яке мусить чекати своєї черги на диску: без усього, що вже й є вмістом, —
+    /// підпису, імені й мініатюри (інваріант 15). Лишається те, без чого його не відкрити. `None` —
+    /// не одноразове.
+    pub fn bare_once(self) -> Option<Self> {
         let Body::Message(Message {
             random_id,
             ttl,
@@ -217,25 +218,16 @@ impl Layer {
             return None;
         };
         note.kind.is_once(ttl).then_some(())?;
-        let nothing = FileNote {
-            kind: Kind::Photo,
-            size: 0,
-            key: FileKey {
-                key: [0; 32],
-                iv: [0; 32],
-            },
+        let bare = FileNote {
             name: String::new(),
-            mime: String::new(),
-            sides: (0, 0),
-            seconds: 0,
-            wave: Vec::new(),
             thumb: Vec::new(),
+            ..*note
         };
         let body = Body::Message(Message {
             random_id,
             ttl,
             text: String::new(),
-            media: Media::File(Box::new(nothing)),
+            media: Media::File(Box::new(bare)),
             reply_to,
         });
         Some(Self { body, ..self })

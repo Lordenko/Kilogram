@@ -3,7 +3,7 @@
 use kg_crypto::OsEntropy;
 
 use super::*;
-use crate::chats::{Folder, Peer, Shelf, Stretch, SyncState};
+use crate::chats::{Folder, Peer, Shelf, Shown, Stretch, SyncState};
 use crate::db::Database;
 use crate::db::tests::{Dir, arena_of, canary, contains, key};
 use crate::ring::{RingKey, RingOpened};
@@ -869,4 +869,82 @@ fn an_early_file_waits_with_its_letter() {
     waits.file = Some(b"file".to_vec());
     base.work(|s| s.keep_early(number(), 4, &waits));
     assert!(base.work(|s| s.take_early(number(), 4)) == Some(waits));
+}
+
+fn once(random: i64, timer: i32) -> SecretMessage {
+    let mut m = with_file(random, timer, -random);
+    m.out = false;
+    m.flags = message_flags::PROTECTED | message_flags::ONE_TIME | message_flags::OPENABLE;
+    m
+}
+
+/// Ключ до одноразового чекає у власній комірці, а зникає з нею ще до показу. З відкритих колонок
+/// про це не видно нічого.
+#[test]
+fn the_key_of_one_time_media_goes_with_its_cell() {
+    const KIND: u32 = message_flags::KIND;
+    let mut base = Base::new("once");
+    let id = base.work(|s| s.add(&once(1, 30)));
+    base.add(2, 30, "ours");
+    let open = |base: &Base| {
+        let sql = "SELECT flags, file FROM tg_message WHERE id = ?1";
+        let row = |r: &SqlRow<'_>| Ok((r.get::<_, u32>(0)?, r.get::<_, Option<i64>>(1)?));
+        base.db.conn().query_row(sql, [id], row).unwrap()
+    };
+    assert_eq!(open(&base), (message_flags::PROTECTED, None));
+    let shown = |base: &mut Base| {
+        let mine = |m: &Shown| m.id == i64::from(id);
+        let found = base.history().messages.into_iter().find(mine);
+        found.map(|m| (m.flags & KIND, m.file.is_some()))
+    };
+    let waiting = message_flags::ONE_TIME | message_flags::OPENABLE;
+    assert_eq!(shown(&mut base), Some((waiting, true)));
+
+    let (cell, mut old) = base.sealed(id);
+    let done = base.work(|s| s.open_once(number(), id, DATE));
+    assert_eq!((done, base.dead()), (Some(1), 1));
+    let spent = message_flags::ONE_TIME | message_flags::SPENT;
+    assert_eq!(shown(&mut base), Some((spent, false)));
+    assert_eq!(open(&base), (message_flags::PROTECTED, None));
+    // Удруге — ні, і того, що одноразовим не є, — теж.
+    assert_eq!(base.work(|s| s.open_once(number(), id, DATE)), None);
+    assert_eq!(base.work(|s| s.open_once(number(), id + 1, DATE)), None);
+    assert_ne!(base.sealed(id).0, cell);
+
+    let next = base
+        .db
+        .prepare_burn(&base.ring, NEW, &mut OsEntropy, &base.arena);
+    base.ring = next.unwrap();
+    base.db.finish_burn().unwrap();
+    let place = Place {
+        table: Table::Message,
+        space: SPACE.into(),
+        chat: number(),
+        id: id.into(),
+    };
+    assert!(base.ring.open_row(cell, place, &mut old).is_err());
+    assert_eq!(shown(&mut base), Some((spent, false)));
+}
+
+/// Прочитати чат — ще не відкрити одноразове: його відлік починається з показу, інакше воно зникло
+/// б непобаченим.
+#[test]
+fn one_time_media_waits_to_be_opened() {
+    let mut base = Base::new("once-timer");
+    let first = base.work(|s| s.add(&once(1, 30)));
+    let second = base.work(|s| {
+        let mut text = message(2, 30, "text");
+        text.out = false;
+        s.add(&text)
+    });
+    base.work(|s| s.read(number(), second, DATE));
+    let expires = |base: &Base, id: i32| {
+        let sql = "SELECT expires FROM tg_message WHERE id = ?1";
+        let row = |r: &SqlRow<'_>| r.get::<_, Option<i32>>(0);
+        base.db.conn().query_row(sql, [id], row).unwrap()
+    };
+    assert_eq!(expires(&base, first), None);
+    assert_eq!(expires(&base, second), Some(DATE + 30));
+    base.work(|s| s.open_once(number(), first, DATE + 500));
+    assert_eq!(expires(&base, first), Some(DATE + 530));
 }

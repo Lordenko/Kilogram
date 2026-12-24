@@ -5,7 +5,7 @@ use grammers_crypto::dh::TELEGRAM_PRIME;
 use grammers_tl_types::{Serializable, enums, functions, types};
 use kg_crypto::{Entropy, OsEntropy};
 use kg_e2e::chat::{
-    Chat, ChatError, Context, Effect, FILE_BLOCK, FileKey, FileNote, Kind, Media, Message,
+    Action, Chat, ChatError, Context, Effect, FILE_BLOCK, FileKey, FileNote, Kind, Media, Message,
 };
 use kg_e2e::{Group, Secret};
 use kg_secmem::Arena;
@@ -252,6 +252,9 @@ impl Friend {
                         opened(*note, sealed);
                     }
                 }
+                Effect::Action(_, Action::Read(randoms)) => {
+                    say(&format!("heard-opened {}", randoms.len()));
+                }
                 // Повторювати й чекати на чергу тут нема чого: ядро й сервер — на одній петлі.
                 _ => {}
             }
@@ -282,7 +285,7 @@ fn opened(note: FileNote, mut bytes: Vec<u8>) {
     }
 }
 
-/// Файл для ядра: `<voice:секунди|photo:сторони|film:сторони:секунди|file> <шлях>`. Що в ньому, шифротекст
+/// Файл для ядра: `<voice:секунди|photo:сторони|film|round:сторони:секунди|file> <шлях>`. Що в ньому, шифротекст
 /// і відбиток ключа.
 pub fn sealed(line: &str) -> Option<(FileNote, Vec<u8>, i32)> {
     let (what, path) = line.split_once(' ')?;
@@ -291,10 +294,11 @@ pub fn sealed(line: &str) -> Option<(FileNote, Vec<u8>, i32)> {
         "voice" => (Kind::Voice, "audio/ogg"),
         "photo" => (Kind::Photo, "image/jpeg"),
         "film" => (Kind::Video, "video/mp4"),
+        "round" => (Kind::Round, "video/mp4"),
         "file" => (Kind::File, "application/octet-stream"),
         _ => return None,
     };
-    let sides = if matches!(kind, Kind::Photo | Kind::Video) {
+    let sides = if matches!(kind, Kind::Photo | Kind::Video | Kind::Round) {
         let (w, h) = parts.next()?.split_once('x')?;
         (w.parse().ok()?, h.parse().ok()?)
     } else {

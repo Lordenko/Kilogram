@@ -597,7 +597,8 @@ fn note(kind: Kind, size: i64) -> FileNote {
     }
 }
 
-/// Одноразове, яке прийшло зарано, чекає на диску — без мініатюри й ключа (інваріант 15).
+/// Одноразове, яке прийшло зарано, чекає на диску — без підпису й мініатюри (інваріант 15), але з
+/// ключем: без нього його вже не відкрити.
 #[test]
 fn one_time_media_waits_without_its_content() {
     let group = group();
@@ -623,21 +624,16 @@ fn one_time_media_waits_without_its_content() {
         let packet = forged(&a, LAYER, 2, number, Body::Message(message));
         b.hear(&packet).unwrap();
         let (_, bytes) = b.early.pop_last().unwrap();
-        for secret in [
-            &[0xa7; 32][..],
-            &[0xb8; 32],
-            &[0xc9; 32],
-            "підпис".as_bytes(),
-        ] {
-            let found = bytes.windows(secret.len()).any(|part| part == secret);
-            assert_eq!(found, kept, "{kind:?} {ttl}");
+        let has = |secret: &[u8]| bytes.windows(secret.len()).any(|part| part == secret);
+        for shown in [&[0xc9; 32][..], "підпис".as_bytes()] {
+            assert_eq!(has(shown), kept, "{kind:?} {ttl}");
         }
+        assert!(has(&[0xa7; 32]) && has(&[0xb8; 32]));
         let Some(Body::Message(read)) = Layer::read(&bytes).map(|layer| layer.body) else {
             panic!("не повідомлення");
         };
         assert_eq!(read.ttl, ttl);
-        let left = if kept { kind } else { Kind::Photo };
-        assert!(matches!(read.media, Media::File(note) if note.kind == left));
+        assert!(matches!(read.media, Media::File(note) if note.kind == kind));
     }
 }
 

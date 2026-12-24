@@ -229,6 +229,7 @@ fn find(
         kind: MediaKind::File,
         sides: (0, 0),
         length: 0,
+        seconds: 0,
         openable,
         protected,
         stored: None,
@@ -245,8 +246,9 @@ fn find(
         })
     };
     match shown.file {
-        // Де лежить одноразове, у базі не пишеться: скаже саме повідомлення.
-        _ if openable => found.spot = spot(None, None),
+        // Де лежить одноразове, у базі не пишеться: скаже саме повідомлення. А повідомлень секретного
+        // чату сервер не має.
+        _ if openable && !is_secret(chat) => found.spot = spot(None, None),
         None => return Err(gone),
         Some(Attached::Queued(load)) if show && !load.cover.is_empty() => {
             (found.kind, found.sides) = (MediaKind::Picture, load.sides);
@@ -267,6 +269,9 @@ fn find(
                 remote = remote.cover().ok_or(gone)?;
             }
             let there = remote.is_there();
+            if openable {
+                found.seconds = chats.timer(chat, id)?;
+            }
             let (db, _) = profile.parts()?;
             let stored = db.stored_file(space, remote.file, now)?;
             found.keys = remote.keys.take();

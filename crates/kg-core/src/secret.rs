@@ -24,7 +24,7 @@ use kg_store::chats::{
 };
 use kg_store::{Lock, StoreError};
 
-use crate::files::{Letter, Stash, Unloaded};
+use crate::files::{Letter, Stash, Unloaded, fits_once};
 use crate::net::{Parcel, Remote, SecretWork, Uploaded, Work, cut, mime};
 
 /// Стільки чатів разом із закритими: у кожного свої дві комірки кільця, а частина з них завжди
@@ -107,6 +107,11 @@ pub(crate) enum Wish {
         chat: i64,
         upto: i32,
     },
+    /// Одноразове зараз покажуть.
+    Opened {
+        chat: i64,
+        id: i32,
+    },
 }
 
 impl Wish {
@@ -121,7 +126,8 @@ impl Wish {
             | Self::Loaded { chat, .. }
             | Self::Again { chat, .. }
             | Self::Delete { chat, .. }
-            | Self::Read { chat, .. } => *chat,
+            | Self::Read { chat, .. }
+            | Self::Opened { chat, .. } => *chat,
         }
     }
 }
@@ -143,6 +149,8 @@ pub(crate) struct Outcome {
     pub(crate) loads: Vec<Unloaded>,
     /// Прийшли повідомлення: сервер мусить дізнатись, що вони в базі.
     pub(crate) letters: bool,
+    /// Записано, що одноразове відкрито: ключа до нього вже немає.
+    pub(crate) opened: bool,
 }
 
 impl Outcome {
@@ -310,6 +318,47 @@ impl Whisper {
             }
         })?;
         Ok((touched, out, done))
+    }
+
+    /// Повідомлення, якого наші ядра самі не пишуть, а чужі застосунки — так: одноразове.
+    #[cfg(test)]
+    pub(crate) fn forge(
+        &mut self,
+        db: &mut Chats<'_>,
+        chat: i64,
+        message: Message,
+        file: Vec<u8>,
+        now: i32,
+    ) -> Outcome {
+        let mut out = Outcome::default();
+        let written = db.with_secrets(&mut OsEntropy, |s| {
+            let mut turn = Turn {
+                s,
+                out: &mut out,
+                now,
+            };
+            let id = turn.s.add(&SecretMessage {
+                chat,
+                random: message.random_id,
+                date: now,
+                out: true,
+                timer: message.ttl,
+                content: Content::File.code(),
+                text: String::new(),
+                detail: String::new(),
+                reply: None,
+                flags: message_flags::PENDING,
+                file: None,
+            })?;
+            let done = turn.at(chat, &[stage::OPEN]).and_then(|found| {
+                let mut talk = self.open(&turn, found)?;
+                self.write(&mut turn, &mut talk, message, (id, Some(file)))?;
+                self.keep(&mut turn, &talk)
+            });
+            Ok(done.is_ok())
+        });
+        assert!(written.is_ok_and(|(_, done)| done));
+        out
     }
 
     /// Новина від сервера чи про нього.
@@ -595,6 +644,19 @@ impl Whisper {
                     turn.out.work(SecretWork::Read { chat, upto, date });
                 }
                 Ok(())
+            }
+            Wish::Opened { chat, id } => {
+                let found = turn.find(chat)?;
+                let random = own_row(turn.s.open_once(chat, id, turn.now))?;
+                let random = random.ok_or(Fail::No(ChatRefusal::Gone))?;
+                turn.out.opened = true;
+                if found.stage != stage::OPEN {
+                    // Чат закрито: сказати вже нікому, а подивитись іще можна.
+                    return Ok(());
+                }
+                let mut talk = self.open(turn, found)?;
+                self.act(turn, &mut talk, Action::Read(vec![random]))?;
+                self.keep(turn, &talk)
             }
         }
     }
@@ -1427,11 +1489,16 @@ impl Turn<'_, '_, '_> {
         } else {
             cut(message.text, SHOWN_MESSAGE_MAX)
         };
+        let once = content == Content::OneTime;
         let file = match (message.media, file.and_then(server_file)) {
-            (Media::File(note), Some(at)) if content != Content::OneTime => attached(*note, &at)?,
+            (Media::File(note), Some(at)) => attached(*note, &at, once)?,
             _ => None,
         };
-        let flags = file.as_ref().map_or(0, |_| guard(timer));
+        let flags = match &file {
+            Some(_) if once => guard(timer) | message_flags::ONE_TIME | message_flags::OPENABLE,
+            Some(_) => guard(timer),
+            None => 0,
+        };
         self.s.add(&SecretMessage {
             chat,
             random: message.random_id,
@@ -1553,14 +1620,18 @@ fn server_file(tl: &[u8]) -> Option<types::EncryptedFile> {
     }
 }
 
-/// Файл, який прийшов. `None` — ключ не від нього чи розмір неможливий: повідомлення лишається, а
-/// відкрити в ньому нічого.
-fn attached(note: FileNote, at: &types::EncryptedFile) -> Result<Option<File>, StoreError> {
+/// Файл, який прийшов. `None` — ключ не від нього, розмір неможливий чи `once` показати не вийде:
+/// повідомлення лишається, а відкрити в ньому нічого.
+fn attached(
+    note: FileNote,
+    at: &types::EncryptedFile,
+    once: bool,
+) -> Result<Option<File>, StoreError> {
     let mut lock = Lock::default();
     OsEntropy.fill(&mut lock)?;
     let remote = Remote::secret(note, file_number()?, lock);
     Ok(remote.and_then(|mut remote| {
-        let ours = remote.settle(at);
+        let ours = remote.settle(at) && (!once || fits_once(&remote));
         let place = remote.encode().filter(|_| ours)?;
         let id = remote.file;
         Some(File { id, place })
@@ -1648,8 +1719,7 @@ fn note(remote: Remote, content: u8, timer: i32) -> Option<FileNote> {
     })
 }
 
-/// Що показати замість вмісту. Одноразового секретного чату не відкрити: ключ від нього мусив би
-/// чекати на диску (`AUDIT.md` D144).
+/// Що показати замість вмісту.
 fn content(media: &Media, timer: i32) -> (Content, String) {
     let name = |name: &str| crate::net::line(name);
     match media {

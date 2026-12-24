@@ -36,6 +36,9 @@ struct Bench {
     flood: bool,
     /// Чат секретний: чим зашифровано те, що на сервері.
     key: Option<FileKey>,
+    /// Скільки триває й скільки показувати, якщо про це знає сховище.
+    length: u32,
+    seconds: u32,
     /// Стільки перших шматків сервер не взяв.
     stumbles: usize,
     /// Замки, з якими файли лягали в сховище й читались.
@@ -228,6 +231,7 @@ impl Bench {
                     let size = stored.map_or(&self.server, |media| &self.media[&media]);
                     let size = if openable { 0 } else { size.len() as u64 };
                     let keys = self.key.clone();
+                    let secret = keys.is_some();
                     let keys = keys.map(|file| Box::new(Keys { file, lock: LOCK }));
                     let lock = keys.as_ref().map(|keys| keys.lock);
                     let size = if stored.is_none() && keys.is_some() {
@@ -244,7 +248,8 @@ impl Bench {
                             MediaKind::File
                         }),
                         sides: (4, 3),
-                        length: 0,
+                        length: self.length,
+                        seconds: self.seconds,
                         openable,
                         protected,
                         stored: stored.map(|media| Stash {
@@ -256,7 +261,8 @@ impl Bench {
                         spot: Some(Spot {
                             id: 1,
                             channel: None,
-                            remote: (!openable).then(|| Remote::sample(id, size)),
+                            // Де одноразове хмарного чату, скаже сервер.
+                            remote: (!openable || secret).then(|| Remote::sample(id, size)),
                         }),
                     }))
                 }
@@ -1427,6 +1433,43 @@ fn a_secret_file_is_opened_on_the_way() {
         let log = bench.ask(show(7));
         assert_eq!(log.last().unwrap(), "no picture Message Changed");
     }
+}
+
+/// Одноразове секретного чату: розшифроване лише в пам'яті, а показане лише після запису. Скільки
+/// його показувати, сервер не знає: це каже повідомлення.
+#[test]
+fn a_one_time_file_of_a_secret_chat_stays_in_memory() {
+    let plain = bytes(SECRET);
+    let mut server = plain.clone();
+    server.resize(SECRET.next_multiple_of(FILE_BLOCK), 9);
+    assert!(key().seal(&mut server));
+    let mut bench = Bench {
+        server,
+        key: Some(key()),
+        length: 4,
+        seconds: 7,
+        ..Bench::default()
+    };
+    bench.shelf.insert(5, (true, true, true, None));
+    assert_eq!(bench.ask(show(5)), ["no picture Message Gone"]);
+    bench.files.save(CHAT, 5);
+    assert_eq!(bench.run().last().unwrap(), "moved 5 Some(Forbidden)");
+    let open = FileAsk::OpenOnce { chat: CHAT, id: 5 };
+    let log = bench.ask(open);
+    assert_eq!(log[log.len() - 3..], ["opened 5", "once 7", "picture Once"]);
+    assert!(bench.picture == plain);
+    assert!(bench.media.is_empty() && bench.drafts.is_empty());
+
+    bench.kinds.insert(5, MediaKind::Video);
+    let log = bench.ask(open);
+    assert_eq!(log[log.len() - 2..], ["opened 5", "once 7"]);
+    bench.files.film(CHAT, 5);
+    assert_eq!(bench.run(), ["film 5 Video memory"]);
+    let Tape::Memory(held) = &bench.prints[0].tape else {
+        panic!("not from memory");
+    };
+    assert!(held.bytes() == plain);
+    assert!(bench.media.is_empty() && bench.drafts.is_empty());
 }
 
 /// Зашифрованого не перемотати, тож відео спершу приходить цілим, хоч би скільки важило.

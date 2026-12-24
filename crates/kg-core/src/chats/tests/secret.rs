@@ -6,7 +6,8 @@ use std::collections::VecDeque;
 use grammers_crypto::dh::TELEGRAM_PRIME;
 use grammers_tl_types::{Deserializable, Serializable, enums, types};
 use kg_crypto::{Entropy, KeyKind};
-use kg_ipc::{SecretInfo, SecretStage};
+use kg_e2e::chat::{self as e2e, FileKey, FileNote, Kind};
+use kg_ipc::{Once, SecretInfo, SecretStage};
 use kg_store::chats::{SecretNews, secret_id, secret_number};
 use kg_store::{Lock, RingKey};
 
@@ -1341,6 +1342,125 @@ fn a_timer_guards_the_file() {
     // Одноразове в секретному чаті — це таймер самого чату.
     world.post(A, chat, &[Content::OneTime], "");
     assert_eq!(world.sides[A].refusals(), [ChatRefusal::Forbidden]);
+}
+
+/// Чужий застосунок надсилає одноразове: таймер до хвилини на фото чи відео.
+fn send_once(world: &mut World, chat: i64, kind: Kind, size: i64) {
+    let random_id = world.sides[A].random();
+    let key = FileKey {
+        key: [0xa7; 32],
+        iv: [0xb8; 32],
+    };
+    let key_fingerprint = key.fingerprint();
+    let note = FileNote {
+        kind,
+        size,
+        key,
+        name: String::new(),
+        mime: "video/mp4".to_owned(),
+        sides: (40, 30),
+        seconds: 5,
+        wave: Vec::new(),
+        thumb: vec![0xc9; 64],
+    };
+    let input = types::InputEncryptedFileUploaded {
+        id: random_id,
+        parts: 1,
+        md5_checksum: String::new(),
+        key_fingerprint,
+    };
+    let message = e2e::Message {
+        random_id,
+        ttl: 30,
+        text: "підпис".to_owned(),
+        media: e2e::Media::File(Box::new(note)),
+        reply_to: None,
+    };
+    let side = &mut world.sides[A];
+    let mut chats = side.base.db.chats(1, side.base.ring.as_ref());
+    let input = enums::InputEncryptedFile::from(input).to_bytes();
+    let book = &mut side.base.book;
+    let out = book
+        .whisper
+        .forge(&mut chats, chat, message, input, world.now);
+    side.works
+        .extend(out.works.into_iter().map(|work| match work {
+            Work::Secret(work) => work,
+            _ => panic!("звичайна робота"),
+        }));
+}
+
+/// Одноразове від чужого застосунку: ключ чекає в запечатаному, екран знає лише, що воно є, а після
+/// відкриття немає ні ключа, ні другого разу — і співрозмовник про це знає.
+#[test]
+fn one_time_media_of_a_friend_opens_once() {
+    for early in [false, true] {
+        let (mut world, chat) = World::open();
+        if early {
+            // Перше губиться в дорозі: одноразове чекає на нього вже в базі.
+            world.held = Some(Vec::new());
+            world.send(A, chat, "перше");
+        }
+        send_once(&mut world, chat, Kind::Photo, LEN as i64);
+        world.settle();
+        if let Some(held) = world.held.take() {
+            for (who, news) in held.into_iter().rev() {
+                world.hear(who, news);
+            }
+            world.settle();
+        }
+        let find = |world: &mut World| {
+            let shown = world.sides[B].shown(chat).into_iter();
+            shown.rev().find(|m| m.content == Content::OneTime).unwrap()
+        };
+        let came = find(&mut world);
+        assert!(came.once == Once::Fresh && came.media.is_none());
+        assert!(came.text.is_empty() && came.protected && !came.can_forward);
+        let id = came.id;
+        let key = world.sides[B].file(chat, id).unwrap().keys.unwrap();
+        assert_eq!(key.file.key, [0xa7; 32]);
+
+        // Прочитати чат — ще не відкрити: доки не показали, таймер стоїть.
+        world.ask(B, Ask::Read { chat, id });
+        world.settle();
+        let later = world.now + 40;
+        for side in &mut world.sides {
+            let mut chats = side.base.db.chats(1, side.base.ring.as_ref());
+            chats.expire(later).unwrap();
+        }
+        assert!(find(&mut world).once == Once::Fresh);
+
+        world.sides[B].reopen(world.now);
+        world.ask(B, Ask::Opened { chat, id });
+        assert!(world.sides[B].refusals().is_empty());
+        assert!(find(&mut world).once == Once::Viewed);
+        assert!(world.sides[B].file(chat, id).is_none());
+        world.ask(B, Ask::Opened { chat, id });
+        assert_eq!(world.sides[B].refusals(), [ChatRefusal::Gone]);
+        world.settle();
+        // Відлік пішов в обох: співрозмовник дізнався, що його відкрили.
+        let later = world.now + 40;
+        for side in &mut world.sides {
+            let mut chats = side.base.db.chats(1, side.base.ring.as_ref());
+            chats.expire(later).unwrap();
+            let left = side.shown(chat);
+            assert!(left.iter().all(|m| m.content != Content::OneTime));
+            assert!(left.iter().all(|m| m.content != Content::File));
+        }
+    }
+}
+
+/// Одноразового, якого не вміємо показати, не обіцяємо: і ключа до нього не бережемо.
+#[test]
+fn one_time_media_that_cannot_be_shown_is_named_only() {
+    let (mut world, chat) = World::open();
+    send_once(&mut world, chat, Kind::Video, 1 << 40);
+    world.settle();
+    let last = world.sides[B].last(chat);
+    assert!(last.content == Content::OneTime && last.once == Once::Foreign);
+    assert!(world.sides[B].file(chat, last.id).is_none());
+    world.ask(B, Ask::Opened { chat, id: last.id });
+    assert_eq!(world.sides[B].refusals(), [ChatRefusal::Gone]);
 }
 
 /// Чернетка секретного чату не лягає ні в базу, ні на сервер (інваріант 16).

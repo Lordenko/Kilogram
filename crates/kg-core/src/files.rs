@@ -267,7 +267,9 @@ pub(crate) struct Found {
     pub(crate) sides: (u32, u32),
     /// Скільки триває, секунд; 0 — невідомо або не триває.
     pub(crate) length: u32,
-    /// Одноразове фото, якого ще не відкривали.
+    /// Скільки секунд показувати одноразове; 0 — невідомо або доки не закриють.
+    pub(crate) seconds: u32,
+    /// Одноразове, якого ще не відкривали.
     pub(crate) openable: bool,
     pub(crate) protected: bool,
     pub(crate) stored: Option<Stash>,
@@ -1677,7 +1679,7 @@ impl Files {
         let (chat, id, once) = (job.chat, job.id, job.goal == Goal::Once);
         let fits = job.goal.suits(&found);
         (job.total, job.kind, job.sides) = (found.size, found.kind, found.sides);
-        job.length = found.length;
+        (job.length, job.seconds) = (found.length, found.seconds);
         let lock = found.keys.as_ref().map(|keys| keys.lock);
         let secret = lock.is_some();
         if found.stored.is_none() {
@@ -1971,13 +1973,7 @@ impl Files {
                 })
             }
             Sink::Memory(kept) => {
-                let most = match job.kind {
-                    MediaKind::Voice | MediaKind::Video | MediaKind::Round | MediaKind::Gif => {
-                        played_max(job.kind)
-                    }
-                    _ => u64::from(PICTURE_MAX),
-                };
-                if job.total > most {
+                if job.total > held_max(job.kind) {
                     return self.fail(number, FileTrouble::TooLarge);
                 }
                 kept.extend_from_slice(&bytes);
@@ -2322,6 +2318,19 @@ impl Files {
 /// Чи вміємо показати таке одноразовим.
 pub(crate) const fn shown_once(kind: MediaKind) -> bool {
     kind.is_picture() || kind.is_film() || matches!(kind, MediaKind::Voice)
+}
+
+/// Скільки байтів такого файла вміщає пам'ять.
+const fn held_max(kind: MediaKind) -> u64 {
+    match kind {
+        MediaKind::Voice | MediaKind::Video | MediaKind::Round | MediaKind::Gif => played_max(kind),
+        _ => played_max(MediaKind::Picture),
+    }
+}
+
+/// Чи вийде показати цей файл одноразовим: інакше й ключа до нього берегти нема для чого.
+pub(crate) const fn fits_once(remote: &Remote) -> bool {
+    shown_once(remote.kind) && remote.size <= held_max(remote.kind)
 }
 
 const fn find(chat: i64, id: i64, show: bool) -> Shelf {
