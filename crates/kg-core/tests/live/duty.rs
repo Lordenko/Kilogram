@@ -175,7 +175,13 @@ fn guards(server: &mut Server, session: &mut Stub) {
 fn ads(server: &mut Server, portal: &FakePortal, session: &mut Stub) {
     session.say(&format!("open {NEWS} 0"));
     server.expect(&format!("asked ads {NEWS}"));
-    let shown = until(session, "ad ");
+    // Реклама з пошуку, який щойно спинили, ще може дійти: у неї є чат, а в цієї — ні.
+    let shown = loop {
+        let shown = until(session, "ad ");
+        if shown.split(' ').nth(2) == Some("0") {
+            break shown;
+        }
+    };
     let ad = shown.split(' ').nth(1).unwrap().to_owned();
     let whole = "true Спонсор | Купіть слона | Відкрити | ТОВ Приклад";
     assert_eq!(shown, format!("ad {ad} 0 {whole}"));
