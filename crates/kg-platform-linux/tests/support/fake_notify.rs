@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kg_platform_linux::dbus::conn::Connection;
 use kg_platform_linux::dbus::wire::{Kind, Message, Value, field};
@@ -16,6 +16,9 @@ use super::bus::{STEP, wait_readable};
 
 pub const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
+
+/// Скільки чекати, доки прохання дійде: ядро живих сцен спершу мусить почути про нове від сервера.
+const REACH: Duration = Duration::from_secs(20);
 
 /// Що просили.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +43,10 @@ pub enum Asked {
 struct Moods {
     /// Зависла: прохання чекають.
     held: AtomicBool,
+    /// Справді зависла: останнє, що почала обробляти до того, доробила.
+    stuck: AtomicBool,
+    /// До завислої вже дійшло прохання.
+    waiting: AtomicBool,
     /// Відмовити в наступному сповіщенні.
     refuses: AtomicBool,
 }
@@ -68,8 +75,10 @@ impl FakeNotify {
                 while let Ok(m) = to_emit.try_recv() {
                     c.send(m, &[]).unwrap();
                 }
-                wait_readable(c.as_fd(), Duration::from_millis(10));
+                let asked = wait_readable(c.as_fd(), Duration::from_millis(10));
                 if own.held.load(Ordering::SeqCst) {
+                    own.waiting.store(asked, Ordering::SeqCst);
+                    own.stuck.store(true, Ordering::SeqCst);
                     thread::sleep(Duration::from_millis(5));
                     continue;
                 }
@@ -110,7 +119,17 @@ impl FakeNotify {
 
     /// Зависнути чи ожити.
     pub fn hold(&self, held: bool) {
+        self.moods.waiting.store(false, Ordering::SeqCst);
+        self.moods.stuck.store(false, Ordering::SeqCst);
         self.moods.held.store(held, Ordering::SeqCst);
+        if held {
+            until(&self.moods.stuck, "the service goes on");
+        }
+    }
+
+    /// Чекає, доки до завислої дійде прохання.
+    pub fn wait_asked(&self) {
+        until(&self.moods.waiting, "nobody asked");
     }
 
     /// Людина натиснула на сповіщення.
@@ -137,6 +156,14 @@ impl Drop for FakeNotify {
             let _ = stop.send(());
             let _ = thread.join();
         }
+    }
+}
+
+fn until(flag: &AtomicBool, otherwise: &str) {
+    let begin = Instant::now();
+    while !flag.load(Ordering::SeqCst) {
+        assert!(begin.elapsed() < REACH, "{otherwise}");
+        thread::sleep(Duration::from_millis(5));
     }
 }
 

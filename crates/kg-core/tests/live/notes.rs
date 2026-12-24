@@ -235,7 +235,8 @@ fn locked(scene: &mut Scene, core: &Core, mut session: Stub) {
     std::thread::sleep(AGAIN);
     scene.service.hold(true);
     scene.server.say(&format!("mention {GROUP} зависла"));
-    std::thread::sleep(Duration::from_millis(500));
+    // Не пауза: повільна машина не встигала, і блокування випереджало прохання (`AUDIT.md` W162).
+    scene.service.wait_asked();
     let screen = lock_online(core, session);
     scene.service.hold(false);
     let late = scene.named("Клуб");
