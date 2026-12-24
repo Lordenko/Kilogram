@@ -114,16 +114,26 @@ pub fn next_message(session: &mut Stub) -> (i64, i64, String, String) {
     message(&session.wait_for(&["message "], LIMIT))
 }
 
-/// Повідомлення наступної частини історії та її підсумок.
-fn part(session: &mut Stub) -> (Vec<(i64, i64, String, String)>, String) {
-    let mut messages = Vec::new();
+/// Номери з наступної частини історії чату й чи це вже його початок. Чат, відкритий перед цим, ще
+/// може договорювати: його частину минаємо, а з рядків перед своєю беремо лише її.
+fn part(session: &mut Stub, chat: i64) -> (Vec<i64>, bool) {
+    let mut ids = Vec::new();
     loop {
         let line = session.wait_for(&["message ", "history ", "chat-refused"], LIMIT);
         assert!(!line.starts_with("chat-refused"), "{line}");
-        match line.strip_prefix("history ") {
-            Some(what) => return (messages, what.to_owned()),
-            None => messages.push(message(&line)),
+        let Some(what) = line.strip_prefix("history ") else {
+            ids.push(message(&line).0);
+            continue;
+        };
+        let words: Vec<&str> = what.split(' ').collect();
+        let [of, _part, start, _end, count] = words[..] else {
+            panic!("{line}");
+        };
+        let own = ids.split_off(ids.len() - count.parse::<usize>().unwrap());
+        if of.parse() == Ok(chat) {
+            return (own, start == "true");
         }
+        ids.clear();
     }
 }
 
@@ -162,10 +172,11 @@ pub fn open_chat(session: &mut Stub, chat: i64, count: usize) -> Vec<i64> {
     session.say(&format!("open {chat} 0"));
     let mut ids: Vec<i64> = Vec::new();
     while ids.len() < count {
-        let (messages, _) = part(session);
-        let older = messages.iter().map(|m| m.0);
+        let (older, start) = part(session, chat);
         ids.splice(0..0, older);
         if ids.len() < count {
+            // Питати старіше за початок можна без кінця, аж до автоблокування.
+            assert!(!start, "{chat} has only {ids:?}");
             session.say(&format!("older {chat} {}", ids[0]));
         }
     }
