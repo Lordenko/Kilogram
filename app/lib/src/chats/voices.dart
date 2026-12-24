@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../core/core_client.dart';
+import 'presence.dart';
 
 /// Голосове, яке слухають: одне на вікно. Де воно зараз, рахує екран: ядро каже лише, звідки
 /// почало і де замовкло.
@@ -29,6 +30,7 @@ class VoiceShow extends ChangeNotifier {
   int _owed = 0;
   int _from = 0;
   final Stopwatch _since = Stopwatch();
+  late final Presence _presence = Presence(_core);
   Timer? _tick;
 
   /// Де спинились: звідти й далі.
@@ -119,6 +121,7 @@ class VoiceShow extends ChangeNotifier {
     }
     _now = null;
     _playing = false;
+    _presence.go(on: false);
     _tick?.cancel();
     _since.stop();
   }
@@ -142,6 +145,7 @@ class VoiceShow extends ChangeNotifier {
           return;
         }
         _playing = true;
+        _presence.go(on: true);
         _from = event.at;
         _since
           ..reset()
@@ -168,6 +172,7 @@ class VoiceShow extends ChangeNotifier {
 
   @override
   void dispose() {
+    _presence.go(on: false);
     _tick?.cancel();
     if (_now != null) {
       _core.stopVoice();

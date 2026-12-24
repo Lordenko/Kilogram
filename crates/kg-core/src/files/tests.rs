@@ -244,6 +244,7 @@ impl Bench {
                             MediaKind::File
                         }),
                         sides: (4, 3),
+                        length: 0,
                         openable,
                         protected,
                         stored: stored.map(|media| Stash {

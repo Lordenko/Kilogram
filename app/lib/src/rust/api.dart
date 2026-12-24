@@ -305,7 +305,7 @@ void dropVoice() => RustLib.instance.api.crateApiDropVoice();
 /// Користувач щось зробив у вікні.
 void active() => RustLib.instance.api.crateApiActive();
 
-/// Вікно живе й показує розмову зі своєю камерою.
+/// Вікно живе й показує розмову зі своєю камерою чи грає відео або голосове.
 void filming() => RustLib.instance.api.crateApiFilming();
 
 /// Вікно втратило фокус чи згорнуте.

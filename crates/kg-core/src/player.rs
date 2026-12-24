@@ -48,6 +48,8 @@ const HEARD: Duration = Duration::from_millis(700);
 const STARTS: u32 = 8;
 /// Те саме про відео: перемотує людина частіше.
 const FILM_STARTS: u32 = 15;
+/// На скільки те, що грає, може спізнитись проти власної довжини: її округлено, а звук має запас.
+const LATE: Duration = Duration::from_secs(10);
 /// Відео спинили, а не воно скінчилось.
 const CANCELLED: PlayTrouble = PlayTrouble::File(FileTrouble::Cancelled);
 
@@ -113,6 +115,8 @@ struct Wish {
 /// Голосове, яке звучить чи от-от зазвучить.
 struct Voice {
     wish: Wish,
+    /// Скільки триває, секунд, зі слів відправника.
+    length: u32,
     once: bool,
     decoder: Child,
     stage: Stage,
@@ -194,6 +198,7 @@ impl Voice {
         };
         Ok(Self {
             wish,
+            length: reel.length,
             once: reel.once,
             decoder: decode(what, input, to).map_err(no_decoder)?,
             stage: Stage::Quiet(sound),
@@ -208,6 +213,15 @@ impl Voice {
             Stage::Loud { speaker, .. } => speaker.pidfd(),
             Stage::Empty => self.decoder.pidfd(),
         }
+    }
+
+    /// Чи звучить і мало б звучати досі.
+    fn plays(&self) -> bool {
+        let whole = Duration::from_secs(self.length.into());
+        let at = Duration::from_millis(self.at().into());
+        matches!(self.stage, Stage::Loud { .. })
+            && self.length > 0
+            && at < whole.saturating_add(LATE)
     }
 
     /// На якому ми місці: декодер прискорює звук сам, тож рахуємо за годинником.
@@ -295,6 +309,13 @@ impl Player {
                 self.kill(child);
             }
         }
+    }
+
+    /// Чи грає те, що людина ввімкнула сама. Анімації й стікери грають і без неї. Довше, ніж файл
+    /// триває, не вірить і собі: звук, що застряг у чужій програмі, скінчитись не може, а профіль
+    /// через нього лишався б відкритим.
+    pub(crate) fn plays(&self) -> bool {
+        self.voice.as_ref().is_some_and(Voice::plays) || self.films.iter().any(Film::plays)
     }
 
     pub(crate) fn take_killed(&mut self) -> Vec<Child> {

@@ -17,7 +17,7 @@ use kg_ipc::{FILM_RATE, FILM_SIDE_MAX, FileTrouble, MediaKind, PlayNews, PlayTro
 use kg_movie::{Feed, Finder, Movie, Next};
 use kg_platform_linux::{Child, Decode, channel, decode, has_bytes, offer, speaker};
 
-use super::{Act, no_decoder};
+use super::{Act, LATE, no_decoder};
 use crate::files::{PART, Print, Tape};
 use crate::net::Remote;
 
@@ -327,6 +327,24 @@ impl Film {
             number,
             reel: None,
         }
+    }
+
+    /// Чи йдуть кадри, які ввімкнула людина, і чи мали б іти досі.
+    pub(super) fn plays(&self) -> bool {
+        let Some(Reel {
+            print,
+            stage: Stage::Showing(show),
+            ..
+        }) = &self.reel
+        else {
+            return false;
+        };
+        let left = show.length.saturating_sub(self.asked.from);
+        let left = Duration::from_millis(left.into()).saturating_add(LATE);
+        // Анімація йде по колу без кінця, навіть на все вікно.
+        self.asked.loud
+            && print.kind != MediaKind::Gif
+            && show.since.is_some_and(|since| since.elapsed() < left)
     }
 
     pub(super) const fn is_waiting(&self) -> bool {

@@ -30,6 +30,12 @@ class _Core extends FakeCoreClient {
   int at = 0;
   int take = 0;
 
+  /// Скільки разів вікно сказало, що живе.
+  int alive = 0;
+
+  @override
+  void filming() => alive++;
+
   List<String> said() {
     final List<String> said = List<String>.of(commands);
     commands.clear();
@@ -282,6 +288,30 @@ void main() {
       expect(find.byType(FilmLayer), findsNothing);
     });
 
+    testWidgets('that plays keeps the profile open, and only while it plays', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_film(1)]);
+      Future<int> heard() async {
+        core.alive = 0;
+        await tester.pump(const Duration(milliseconds: 3100));
+        return core.alive;
+      }
+
+      await _tap(tester, find.byType(FilmFace));
+      // Кадрів ще немає.
+      expect(await heard(), 0);
+      await _emit(tester, core, _shown(1));
+      expect(await heard(), 3);
+      await _tap(tester, find.byTooltip(_l10n.filmPause));
+      expect(await heard(), 0);
+      await _tap(tester, find.byTooltip(_l10n.filmPlay).last);
+      await _emit(tester, core, _shown(2));
+      expect(await heard(), 3);
+      await _emit(tester, core, const FilmOver(2));
+      expect(await heard(), 0);
+    });
+
     testWidgets('starts again where the bytes were late, and from the end', (
       WidgetTester tester,
     ) async {
@@ -442,6 +472,16 @@ void main() {
       films.gone(_chat, <int>[1]);
       show(gif);
       expect(core.said(), hasLength(1));
+    });
+
+    testWidgets('does not keep the profile open', (WidgetTester tester) async {
+      final _Core core = await _open(tester, <Message>[
+        _film(1, kind: MediaKind.gif),
+      ]);
+      await _emit(tester, core, _shown(1));
+      expect(find.byType(Texture), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(core.alive, 0);
     });
 
     testWidgets('goes round over the whole window too', (

@@ -228,6 +228,7 @@ fn find(
         size: 0,
         kind: MediaKind::File,
         sides: (0, 0),
+        length: 0,
         openable,
         protected,
         stored: None,
@@ -253,7 +254,7 @@ fn find(
         }
         Some(Attached::Queued(load)) => {
             (found.kind, found.sides) = (queued_kind(load.content), load.sides);
-            (found.name, found.size) = (load.name, load.size);
+            (found.name, found.size, found.length) = (load.name, load.size, load.length);
             found.stored = load.media.map(Stash::from);
         }
         Some(Attached::There { file, .. }) => {
@@ -269,7 +270,7 @@ fn find(
             let (db, _) = profile.parts()?;
             let stored = db.stored_file(space, remote.file, now)?;
             found.keys = remote.keys.take();
-            (found.kind, found.sides) = (remote.kind, remote.sides);
+            (found.kind, found.sides, found.length) = (remote.kind, remote.sides, remote.seconds);
             // Надіслане нами сервер стискає по-своєму: довжина тут — того, що в нас. У файла
             // секретного чату вона тут округлена, а справжню каже повідомлення.
             let ours = stored.filter(|_| found.keys.is_none());

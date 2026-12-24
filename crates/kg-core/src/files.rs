@@ -145,6 +145,8 @@ pub(crate) struct Reel {
     pub(crate) kind: MediaKind,
     pub(crate) sides: (u32, u32),
     pub(crate) bytes: Vec<u8>,
+    /// Скільки триває, секунд, зі слів відправника; 0 — невідомо.
+    pub(crate) length: u32,
     /// Одноразове: замовкає, щойно його закрили.
     pub(crate) once: bool,
 }
@@ -176,6 +178,7 @@ struct Kept {
     id: i64,
     kind: MediaKind,
     sides: (u32, u32),
+    length: u32,
     bytes: Arc<Held>,
 }
 
@@ -262,6 +265,8 @@ pub(crate) struct Found {
     pub(crate) size: u64,
     pub(crate) kind: MediaKind,
     pub(crate) sides: (u32, u32),
+    /// Скільки триває, секунд; 0 — невідомо або не триває.
+    pub(crate) length: u32,
     /// Одноразове фото, якого ще не відкривали.
     pub(crate) openable: bool,
     pub(crate) protected: bool,
@@ -1011,6 +1016,7 @@ impl Files {
                     kind: once.kind,
                     sides: once.sides,
                     bytes: once.bytes.bytes().to_vec(),
+                    length: once.length,
                     once: true,
                 }))
             } else {
@@ -1671,6 +1677,7 @@ impl Files {
         let (chat, id, once) = (job.chat, job.id, job.goal == Goal::Once);
         let fits = job.goal.suits(&found);
         (job.total, job.kind, job.sides) = (found.size, found.kind, found.sides);
+        job.length = found.length;
         let lock = found.keys.as_ref().map(|keys| keys.lock);
         let secret = lock.is_some();
         if found.stored.is_none() {
@@ -2133,6 +2140,7 @@ impl Files {
                     kind: job.kind,
                     sides: job.sides,
                     bytes: std::mem::take(kept),
+                    length: job.length,
                     once: false,
                 };
                 self.jobs.remove(&number);
@@ -2185,6 +2193,7 @@ impl Files {
                         id: job.id,
                         kind: job.kind,
                         sides: job.sides,
+                        length: job.length,
                         bytes: Arc::new(bytes),
                     });
                 }

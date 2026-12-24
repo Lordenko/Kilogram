@@ -789,3 +789,121 @@ fn locking(world: &mut World, pipewire: &PipeWire, core: &Core, mut session: Stu
     open_chat(&mut session, PERSON, 60);
     session
 }
+
+/// Поки грає те, що людина ввімкнула, профіль не блокується, хоч вона нічого й не чіпає. Лише поки
+/// воно справді грає, вікно живе й видно блокування екрана. Хвилини тут — секунди.
+pub fn awake(base: &Path) {
+    const LONG: Duration = Duration::from_secs(8);
+    // Без проміжку між словами: останнє могло бути раніше за початок заміру.
+    const IDLE: Duration = Duration::from_millis(1500);
+    let pipewire = PipeWire::start().filter(|_| Path::new(FFMPEG).exists());
+    let Some(mut pipewire) = pipewire else {
+        println!("    awake: немає {FFMPEG} чи PipeWire з pw-cat --raw, сценарій пропущено");
+        return;
+    };
+    vault_with_duress(base);
+    let bus = Bus::start("awake");
+    let session_bus = SessionBus::start("live-awake");
+    let mut world = World {
+        server: Server::start(),
+        portal: FakePortal::start(&session_bus.socket, Script::Predicted),
+        base: base.to_owned(),
+    };
+    let core = world.server.core_with(base, |command| {
+        command
+            .env("XDG_RUNTIME_DIR", &pipewire.dir)
+            .env("KG_DEV_SESSION_BUS", &session_bus.socket)
+            .env("KG_DEV_BUS", &bus.socket)
+            .env("KG_DEV_HASTE", "1");
+    });
+    let enter = |screen: Stub| {
+        let mut session = unlock(&core, screen, 0);
+        session.say("set 60");
+        session
+    };
+    let mut screen = core.ui();
+    screen.expect("locked");
+    let mut session = enter(screen);
+    log_in(&mut session);
+    wait_chats(&mut session);
+    open_chat(&mut session, PERSON, 60);
+    let voice = world.voice("awake.ogg", 7);
+    let voice = world
+        .letter(&mut session, &format!("2 audio/ogg 7 {voice}"))
+        .0;
+    // Те саме, але зі слів відправника воно триває мить: далі відлік іде, як завжди.
+    let liar = world.voice("liar.ogg", 60);
+    let liar = world
+        .letter(&mut session, &format!("2 audio/ogg 0 {liar}"))
+        .0;
+    let film = world.film("awake.mp4", 7, "");
+    let line = format!("2 video/mp4 film:128x72:7 {film}");
+    let film = world.letter(&mut session, &line).0;
+    let voice = format!("voice {PERSON} {voice} 0 100");
+    let liar = format!("voice {PERSON} {liar} 0 100");
+    let film = format!("film {PERSON} {film} 0 70 1 640");
+
+    // Вмикає й каже «вікно живе», доки `limit`. Через скільки ядро вбило вікно; `None` — не вбило.
+    let hold = |session: &mut Stub, what: &str, limit: Duration, says: bool| {
+        session.say(what);
+        session.wait_for(&["playing ", "film 70 "], LIMIT);
+        session.say("set 2");
+        session.wait_for(&["settings false false false 2"], LIMIT);
+        let begin = Instant::now();
+        while begin.elapsed() < limit {
+            if !alive(session.pid) {
+                return Some(begin.elapsed());
+            }
+            if says {
+                // Вбити могли саме зараз.
+                let _ = writeln!(session.to, "filming");
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        None
+    };
+    let again = |session: Stub| {
+        let mut screen = core.ui();
+        screen.expect("locked");
+        session.assert_dead();
+        let mut session = enter(screen);
+        open_chat(&mut session, PERSON, 60);
+        session
+    };
+
+    let took = hold(&mut session, &voice, LONG, true);
+    let soon = |took: Option<Duration>| took.is_some_and(|t| t > IDLE && t < IDLE * 3);
+    assert!(soon(took), "no one watches the screen: {took:?}");
+    let _logind = FakeLogind::start(&bus.socket);
+    session = again(session);
+    session.say("set 60");
+    session.wait_for(&["status false false"], LIMIT);
+    for what in [&voice, &film] {
+        let took = hold(&mut session, what, Duration::from_secs(5), true);
+        assert_eq!(took, None, "locked while it plays: {what}");
+        // Дограло — і відлік знову йде.
+        let took = hold_words(&mut session, LONG);
+        assert!(took.is_some_and(|t| t > IDLE), "after the end: {took:?}");
+        session = again(session);
+        let took = hold(&mut session, what, LONG, false);
+        assert!(soon(took), "a hung window: {took:?}");
+        session = again(session);
+    }
+    let took = hold(&mut session, &liar, LONG, true);
+    assert!(soon(took), "of an unknown length: {took:?}");
+    drop(again(session));
+    pipewire.stop();
+}
+
+/// Вікно каже, що живе, і нічого більше.
+fn hold_words(session: &mut Stub, limit: Duration) -> Option<Duration> {
+    let begin = Instant::now();
+    while begin.elapsed() < limit {
+        if !alive(session.pid) {
+            return Some(begin.elapsed());
+        }
+        let _ = writeln!(session.to, "filming");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    None
+}

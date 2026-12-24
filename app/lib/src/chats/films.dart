@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../core/core_client.dart';
+import 'presence.dart';
 
 /// Кадр відео, яке зараз на екрані.
 typedef FilmFrame = ({int texture, int width, int height});
@@ -119,6 +120,7 @@ class Films extends ChangeNotifier {
   /// Анімації, які не пішли; коли просити знову — як у `Stickers`.
   final Map<(int, int), PlayTrouble> _troubles = <(int, int), PlayTrouble>{};
   final ChangeNotifier _clock = ChangeNotifier();
+  late final Presence _presence = Presence(_core);
   Timer? _tick;
   double _scale = 1;
   bool _disposed = false;
@@ -440,6 +442,7 @@ class Films extends ChangeNotifier {
       return;
     }
     final bool moves = loud?._state == FilmState.playing;
+    _presence.go(on: moves);
     if (!moves) {
       _tick?.cancel();
       _tick = null;
@@ -453,6 +456,7 @@ class Films extends ChangeNotifier {
   void dispose() {
     _stopAll((_) => true);
     _disposed = true;
+    _presence.go(on: false);
     _tick?.cancel();
     _clock.dispose();
     super.dispose();
