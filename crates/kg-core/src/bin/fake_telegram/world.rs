@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use grammers_tl_types::{Deserializable, Identifiable, Serializable, enums, functions, types};
 
 use crate::files::{Files, HOME, Media};
-use crate::friend::Friend;
+use crate::friend::{self, Friend};
 use crate::say;
 
 mod duty;
@@ -485,6 +485,15 @@ impl World {
                 if command != "whisper-miss" {
                     self.push_updates(updates);
                 }
+            }
+            "whisper-file" => {
+                let ttl = first.parse().ok()?;
+                let (note, bytes, key) = friend::sealed(rest)?;
+                let file = self.files.seal(bytes, key)?;
+                let friend = self.friend.as_mut()?;
+                let updates = friend.hand(note, ttl, file)?;
+                say(&format!("whispered {}", friend.qts));
+                self.push_updates(updates);
             }
             "invite" => {
                 let update = self.friend.as_mut()?.invite(first.parse().ok()?)?;
@@ -1376,11 +1385,24 @@ impl World {
             return Some(("accept", done.map_or_else(invalid, Ok)));
         }
         if let Some(request) = parse::<functions::messages::SendEncrypted>(body) {
-            let updates = friend.heard(&request.data);
+            let updates = friend.heard(&request.data, None);
             return Some(("whisper", sent(updates.map(|u| self.push_updates(u)))));
         }
+        if let Some(request) = parse::<functions::messages::SendEncryptedFile>(body) {
+            let (bytes, file) = match self.files.send_sealed(&request.file) {
+                Ok(done) => done,
+                Err(refusal) => return Some(("whisper-file", refusal)),
+            };
+            let Some(updates) = friend.heard(&request.data, Some(bytes)) else {
+                return Some(("whisper-file", refuse(400, "CHAT_ID_INVALID")));
+            };
+            self.push_updates(updates);
+            let sent = types::messages::SentEncryptedFile { date: now(), file };
+            let sent = enums::messages::SentEncryptedMessage::SentEncryptedFile(sent);
+            return Some(("whisper-file", Ok(sent.to_bytes())));
+        }
         if let Some(request) = parse::<functions::messages::SendEncryptedService>(body) {
-            let updates = friend.heard(&request.data);
+            let updates = friend.heard(&request.data, None);
             return Some(("whisper", sent(updates.map(|u| self.push_updates(u)))));
         }
         if let Some(request) = parse::<functions::messages::ReceivedQueue>(body) {

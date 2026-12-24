@@ -379,8 +379,8 @@ void main() {
       );
       await _tap(tester, _field);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-      // Повз вкладення, якого тут немає, й історію — до меню в шапці.
-      for (int step = 0; step < 2; step++) {
+      // Повз вкладення й історію — до меню в шапці.
+      for (int step = 0; step < 3; step++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pump();
       }
@@ -463,7 +463,9 @@ void main() {
     });
   });
 
-  testWidgets('no files and no editing here', (WidgetTester tester) async {
+  testWidgets('a file of another chat and editing are not for here', (
+    WidgetTester tester,
+  ) async {
     final _Core core = await _openSecret(
       tester,
       SecretStage.open,
@@ -471,7 +473,7 @@ void main() {
         Message(id: 1, date: 1000000, out: true, text: 'hi', canRevoke: true),
       ],
     );
-    expect(find.byTooltip(_l10n.attachPick), findsNothing);
+    expect(find.byTooltip(_l10n.attachPick), findsOneWidget);
     // Діалог із попереднього чату закрили вже тут.
     await _emit(tester, core, const FilePicked(name: 'cat.jpg', size: 1));
     expect(core.take(), <String>['unpick']);

@@ -43,7 +43,7 @@ pub use container::{Container, Device, DeviceError, DeviceOp, FileDevice, Object
 pub use db::{CloseError, Database, Opening};
 pub use error::{BuildCheck, ContainerError, StoreError};
 pub use inbox::{INBOX_BLOCKS, Letter, Slit};
-pub use media::{MediaFile, MediaId, MediaUpload};
+pub use media::{Lock, MediaFile, MediaId, MediaUpload};
 pub use ns::{NsStore, NsUsage, NsValue};
 pub use ring::{Ring, RingKey, RingOpened, RingState};
 pub use session::Session;

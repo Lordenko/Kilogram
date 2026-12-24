@@ -43,6 +43,7 @@ fn fill(open: &mut Unlocked<Disk>) {
         detail: String::new(),
         reply: None,
         flags: 0,
+        file: None,
     };
     let mut chats = open.chats(SPACE);
     chats

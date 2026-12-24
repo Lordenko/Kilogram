@@ -12,6 +12,10 @@
 //! **Ключ файла (FK)** випадковий на кожен файл і лежить загорнутим під `K_media` з AAD — id
 //! медіа: рядок не переставити на чужий ключ. Видалення `K_media` з keyring стирає всі медіа
 //! криптографічно (інваріант 5), видалення рядка — одне.
+//!
+//! **Замок** ([`Lock`]) має лише файл секретного чату: справжній ключ — FK ⊕ замок, а замок лежить
+//! тільки в запечатаному вмісті повідомлення, під коміркою кільця (інваріант 16). Стерто комірку —
+//! файла не прочитати й тому, хто має старі сторінки флешу й ключі профілю.
 
 use std::fmt;
 use std::ops::Range;
@@ -62,6 +66,16 @@ const SEALED_KEY: usize = 105;
 /// Сторінок, яких торкається один запечатаний чанк.
 const CHUNK_PAGES: usize = SEALED_CHUNK_LEN.div_ceil(PAGE) + 1;
 
+/// Друга половина ключа файла: 32 випадкові байти. Сама нічого не відкриває.
+pub type Lock = [u8; 32];
+
+/// Накладає замок на ключ чи знімає: дія та сама.
+fn turn_lock(fk: &mut [u8; 32], lock: Option<&Lock>) {
+    for (key, lock) in fk.iter_mut().zip(lock.into_iter().flatten()) {
+        *key ^= lock;
+    }
+}
+
 /// Готове медіа в базі.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MediaId(i64);
@@ -88,7 +102,8 @@ impl fmt::Debug for MediaId {
 }
 
 impl Database {
-    /// Починає запис файла з `len` байтів. `keys` — відкритий keyring профілю.
+    /// Починає запис файла з `len` байтів. `keys` — відкритий keyring профілю, `lock` — замок, без
+    /// якого файла вже не прочитати.
     ///
     /// # Errors
     /// [`StoreError::NoNamespaceKey`] — немає `K_media`; [`ContainerError::NoSpace`];
@@ -96,6 +111,7 @@ impl Database {
     pub fn create_media(
         &self,
         len: u64,
+        lock: Option<&Lock>,
         keys: &KeyringBody<'_>,
         rng: &mut dyn Entropy,
         arena: &Arena,
@@ -126,6 +142,7 @@ impl Database {
             &mut tag,
             key.expose_mut(),
         )?;
+        turn_lock(fk.expose_mut(), lock);
         let extents = space.alloc(pages, MAX_EXTENTS)?;
         let row = self
             .conn
@@ -180,12 +197,13 @@ impl Database {
     pub fn read_media(
         &self,
         id: MediaId,
+        lock: Option<&Lock>,
         keys: &KeyringBody<'_>,
         arena: &Arena,
         from: u64,
         len: usize,
     ) -> Result<Vec<u8>, StoreError> {
-        let mut file = self.media(id, keys, arena)?;
+        let mut file = self.media(id, lock, keys, arena)?;
         let (total, chunks) = (file.layout()?.len(), file.layout()?.chunk_count());
         let end = from.saturating_add(len as u64).min(total);
         let mut out = Vec::new();
@@ -218,10 +236,11 @@ impl Database {
     ///
     /// # Errors
     /// [`StoreError::NoMedia`]; [`StoreError::NoNamespaceKey`]; [`StoreError::Crypto`] — інший
-    /// ключ чи підмінений рядок; [`ContainerError::Damaged`].
+    /// ключ чи замок або підмінений рядок; [`ContainerError::Damaged`].
     pub fn media(
         &self,
         id: MediaId,
+        lock: Option<&Lock>,
         keys: &KeyringBody<'_>,
         arena: &Arena,
     ) -> Result<MediaFile<'_>, StoreError> {
@@ -258,6 +277,7 @@ impl Database {
                 .filter(|v| v.len() == 32)
                 .ok_or(ContainerError::Damaged)?,
         );
+        turn_lock(fk.expose_mut(), lock);
         let mut file = MediaFile {
             db: self,
             fk,

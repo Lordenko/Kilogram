@@ -370,6 +370,7 @@ impl Chats<'_> {
         if let Some(sealed) = row.sealed {
             let Some(ring) = self.ring else {
                 // Список чатів мусить показатись і тоді, коли чип мовчить.
+                message.file = None;
                 message.flags |= message_flags::SEALED;
                 return Ok(message);
             };
@@ -377,6 +378,7 @@ impl Chats<'_> {
             let body = match open_body(ring, place, sealed) {
                 // Зіпсований рядок — ще не привід сховати решту чату чи весь список.
                 Err(StoreError::Crypto(_) | StoreError::Corrupt) => {
+                    message.file = None;
                     message.flags |= message_flags::SEALED;
                     return Ok(message);
                 }
@@ -405,7 +407,9 @@ impl Chats<'_> {
                 text: String::new(),
                 marks: Vec::new(),
             });
-            message.file = file.map(|file| Attached::There { file, here: false });
+            // У відкритій колонці — лише номер: чи він тут, а не що це.
+            let here = matches!(message.file, Some(Attached::There { here: true, .. }));
+            message.file = file.map(|file| Attached::There { file, here });
         }
         Ok(message)
     }

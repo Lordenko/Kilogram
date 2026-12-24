@@ -990,6 +990,9 @@ enum ChatRefusedWhy {
   /// Забагато дій.
   tooMany,
 
+  /// Файл треба вкласти знову.
+  attach,
+
   /// Заявку на вступ надіслано.
   requested,
 

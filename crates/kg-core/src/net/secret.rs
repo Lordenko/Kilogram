@@ -50,6 +50,8 @@ pub(crate) struct Parcel {
     pub(crate) random: i64,
     pub(crate) service: bool,
     pub(crate) bytes: Vec<u8>,
+    /// Файл, який їде з ним: сирий `InputEncryptedFile`.
+    pub(crate) file: Option<Vec<u8>>,
 }
 
 impl SecretWork {
@@ -116,13 +118,28 @@ impl SecretWork {
                 data: parcel.bytes.clone(),
             }
             .to_bytes(),
-            Self::Send(parcel) => functions::messages::SendEncrypted {
-                silent: false,
-                peer: peer(parcel.chat)?,
-                random_id: parcel.random,
-                data: parcel.bytes.clone(),
+            Self::Send(parcel) => {
+                let (peer, random_id, data) =
+                    (peer(parcel.chat)?, parcel.random, parcel.bytes.clone());
+                let silent = false;
+                match &parcel.file {
+                    Some(file) => functions::messages::SendEncryptedFile {
+                        silent,
+                        peer,
+                        random_id,
+                        data,
+                        file: enums::InputEncryptedFile::from_bytes(file).ok()?,
+                    }
+                    .to_bytes(),
+                    None => functions::messages::SendEncrypted {
+                        silent,
+                        peer,
+                        random_id,
+                        data,
+                    }
+                    .to_bytes(),
+                }
             }
-            .to_bytes(),
             Self::Read { chat, date, .. } => functions::messages::ReadEncryptedHistory {
                 peer: peer(*chat)?,
                 max_date: *date,
@@ -160,12 +177,12 @@ impl SecretWork {
             }
             Self::Send(parcel) => {
                 // Прийнято однаково: удруге те саме число сервер не візьме.
-                let date = match Sent::from_bytes(body) {
-                    Ok(Sent::Message(sent)) => sent.date,
-                    Ok(Sent::SentEncryptedFile(sent)) => sent.date,
-                    Err(_) => 0,
+                let (date, file) = match Sent::from_bytes(body) {
+                    Ok(Sent::Message(sent)) => (sent.date, None),
+                    Ok(Sent::SentEncryptedFile(sent)) => (sent.date, Some(sent.file.to_bytes())),
+                    Err(_) => (0, None),
                 };
-                Change::Secret(parcel.sent(date))
+                Change::Secret(parcel.sent(date, file))
             }
             Self::Read { chat, upto, .. } => Change::ReadTold {
                 chat: *chat,
@@ -174,6 +191,22 @@ impl SecretWork {
             Self::Discard { chat, .. } => Change::Secret(SecretNews::Left(*chat)),
             Self::Received(_) => return Some(None),
         }))
+    }
+
+    /// Що записати, коли сервер уже не має файла, на який посилається пакет.
+    pub(super) fn lost(&self) -> Option<Change> {
+        match self {
+            Self::Send(Parcel {
+                chat,
+                number,
+                file: Some(_),
+                ..
+            }) => {
+                let (chat, number) = (*chat, *number);
+                Some(Change::Secret(SecretNews::Lost { chat, number }))
+            }
+            _ => None,
+        }
     }
 
     /// Що записати, коли сервер відмовив остаточно.
@@ -190,7 +223,7 @@ impl SecretWork {
                 SecretNews::Accepted(*chat)
             }
             Self::Request { chat, .. } | Self::Accept { chat, .. } => SecretNews::Gone(*chat),
-            Self::Send(parcel) if name == "RANDOM_ID_DUPLICATE" => parcel.sent(0),
+            Self::Send(parcel) if name == "RANDOM_ID_DUPLICATE" => parcel.sent(0, None),
             Self::Send(parcel) if error.code == 403 || CLOSED.contains(&name) => {
                 SecretNews::Gone(parcel.chat)
             }
@@ -206,11 +239,12 @@ impl SecretWork {
 }
 
 impl Parcel {
-    const fn sent(&self, date: i32) -> SecretNews {
+    const fn sent(&self, date: i32, file: Option<Vec<u8>>) -> SecretNews {
         SecretNews::Sent {
             chat: self.chat,
             number: self.number,
             date,
+            file,
         }
     }
 }

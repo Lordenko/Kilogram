@@ -16,12 +16,16 @@ class AttachPanel extends StatelessWidget {
     required this.attachment,
     required this.file,
     required this.kind,
+    required this.timer,
     required this.tooLong,
     required this.onChanged,
     super.key,
   });
 
   static const double _preview = 72;
+
+  /// Фото з таймером, не довшим за цей, — одноразове.
+  static const int _shortTimer = 60;
 
   final Attachment attachment;
 
@@ -30,6 +34,9 @@ class AttachPanel extends StatelessWidget {
 
   /// З ким чат: одноразове — лише людині.
   final ChatKind kind;
+
+  /// Таймер секретного чату, секунд; 0 — немає.
+  final int timer;
 
   /// Текст у полі не вліз би в підпис.
   final bool tooLong;
@@ -109,6 +116,12 @@ class AttachPanel extends StatelessWidget {
         // Інваріант 15: сказати до надсилання, а не після.
         if (attachment.once != null)
           Text(l10n.attachOneTimeNote, style: small)
+        // Решта застосунків показали б таке одноразовим, тож ядро шле його файлом.
+        else if (attachment.hasPhotos &&
+            attachment.asPhoto &&
+            timer > 0 &&
+            timer <= _shortTimer)
+          Text(l10n.attachShortTimerNote, style: small)
         // Фото ми перекодовуємо без метаданих, а файл іде байт у байт.
         else if (attachment.asIs case final int count when count > 0)
           Text(

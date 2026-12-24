@@ -5,7 +5,7 @@
 
 use kg_platform_linux::dbus::wire::{Message, Value};
 
-use super::chats::{PERSON, Server, message, next_message, open_chat, wait_chats};
+use super::chats::{PERSON, Server, message, next_message, open_chat, wait_chats, wait_more_chats};
 use super::fake_portal::{
     Bus as SessionBus, FakePortal, Script, addressed, chosen, handle_of, option,
 };
@@ -130,6 +130,7 @@ pub fn run(base: &Path) {
     let mut session = albums(&mut world, &core, session);
     cache(&mut world, &mut session);
     once(&mut world, &core, &mut session);
+    let session = secret(&mut world, &core, session);
     locking(&mut world, &core, session);
 }
 
@@ -488,6 +489,118 @@ fn once(world: &mut World, core: &Core, session: &mut Stub) {
     let when = stage.rsplit(' ').next().map(str::parse::<i64>);
     assert!(matches!(when, Some(Ok(when)) if when > 0), "{stage}");
     settle(core);
+}
+
+/// Файли секретного чату: сервер бачить лише шифротекст, а обидва боки — ті самі байти. Недоставлене
+/// переживає блокування.
+fn secret(world: &mut World, core: &Core, mut session: Stub) -> Stub {
+    session.say(&format!("secret {PERSON}"));
+    let ready = session.wait_for(&["secret-ready ", "chat-refused"], LIMIT);
+    let chat = ready.strip_prefix(&format!("secret-ready {PERSON} "));
+    let chat: i64 = chat.expect(&ready).parse().unwrap();
+    session.say(&format!("open {chat} 0"));
+    session.wait_for(&[&format!("secret {chat} Open")], LIMIT);
+    let see = |session: &mut Stub, id: i64, bytes: &[u8]| {
+        session.say(&format!("show {chat} {id}"));
+        let line = session.wait_for(&["picture ", "no-picture "], LIMIT);
+        let (len, sum) = (bytes.len(), sum(bytes));
+        assert_eq!(line, format!("picture Message {chat} {id} {len} {sum}"));
+    };
+
+    // Запрошення — теж рядок історії, і вона приходить, коли захоче: лист — лише новіший за нього.
+    let mut last = 1;
+    let mut letter = |world: &mut World, session: &mut Stub, line: &str| {
+        let mut id = world.letter(session, line);
+        while id <= last {
+            id = next_message(session).0;
+        }
+        last = id;
+        id
+    };
+
+    // Останній шматок — не цілий блок, і доповнення не мусить дійти до екрана.
+    let photo = jpeg(8, 2 * 512 * 1024 + 77);
+    let path = world.write("secret.jpg", &photo);
+    let id = letter(
+        world,
+        &mut session,
+        &format!("whisper-file 0 photo:40x30 {path}"),
+    );
+    world.server.said();
+    see(&mut session, id, &photo);
+    assert_eq!(world.count("gave-sealed "), 3);
+    see(&mut session, id, &photo);
+    assert_eq!(world.count("gave-sealed "), 0, "it was downloaded again");
+
+    let bytes = content(9, MIB + 5);
+    let path = world.write("таємний звіт.pdf", &bytes);
+    let id = letter(world, &mut session, &format!("whisper-file 0 file {path}"));
+    let place = world.base.join("збережене.pdf");
+    session.say(&format!("save {chat} {id}"));
+    world.choose("SaveFile", place.to_str().unwrap());
+    let moved = session.wait_for(&["moved "], LIMIT);
+    assert_eq!(moved, format!("moved {chat} {id} None"));
+    assert_eq!(std::fs::read(&place).unwrap(), bytes);
+
+    // Файл із таймером не зберегти: інакше таймер нічого б не стирав.
+    let path = world.write("на хвилинку.txt", &bytes);
+    let id = letter(world, &mut session, &format!("whisper-file 90 file {path}"));
+    session.say(&format!("save {chat} {id}"));
+    let moved = session.wait_for(&["moved "], LIMIT);
+    assert_eq!(moved, format!("moved {chat} {id} Some(Forbidden)"));
+
+    for (seed, name, len) in [(10, "лист.txt", MIB + 1), (11, "архів.zip", 11 * MIB)] {
+        let bytes = content(seed, len);
+        let path = world.write(name, &bytes);
+        session.say("pick");
+        world.choose("OpenFile", &path);
+        session.wait_for(&["picked "], LIMIT);
+        session.say(&format!("send-picked {chat} 0 підпис {seed}"));
+        world
+            .server
+            .expect(&format!("sealed {}", len.next_multiple_of(16)));
+        let came = world.server.expect("heard-file ");
+        assert_eq!(came, format!("file {len} {} 0 0 {name}", sum(&bytes)));
+        while next_message(&mut session).2 != "Sent" {}
+    }
+
+    settle(core);
+    let photo = jpeg(12, 3 * MIB);
+    let path = world.write("вибране.jpg", &photo);
+    world.pick_photo(&mut session, &path);
+    world.server.say("mute on");
+    world.server.said();
+    session.say(&format!("send-picked {chat} 0"));
+    let (own, _, delivery, _) = next_message(&mut session);
+    assert!(own > 0 && delivery == "Pending", "{own} {delivery}");
+    world.server.expect("took ");
+    let screen = lock_online(core, session);
+    core.assert_clean("a secret file in flight");
+    core.assert_files_clean();
+    world.server.say("mute off");
+    world.server.say("drop");
+    let mut session = unlock(core, screen, 0);
+    session.say(&format!("open {chat} 0"));
+    let came = world.server.expect("heard-file ");
+    // Справжнього імені картинки не бачить ніхто.
+    assert_eq!(came, format!("photo {} {} 0 0 ", photo.len(), sum(&photo)));
+    loop {
+        let (id, _, delivery, _) = next_message(&mut session);
+        if id == own && delivery == "Sent" {
+            break;
+        }
+    }
+    world.server.said();
+    see(&mut session, own, &photo);
+    assert_eq!(
+        world.count("gave-sealed "),
+        0,
+        "our own photo was downloaded"
+    );
+    session.wait_online();
+    wait_more_chats(&mut session, 1);
+    open_chat(&mut session, PERSON, 1);
+    session
 }
 
 /// Чекає, доки в пам'яті не лишиться міток: останній шматок стирається вже після відповіді.

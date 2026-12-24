@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use kg_crypto::{GROUPS_PER_GIB, KEYRING_BODY_LEN, KeyringBody, Lane, OsEntropy, container_len};
 use kg_secmem::Arena;
 use kg_store::chats::{Dialog, Draft, Extra, Message as Row, Peer, SyncState};
-use kg_store::{Container, Database, Device, DeviceError, Ring, Session};
+use kg_store::{Container, Database, Device, DeviceError, MediaId, Ring, Session};
 
 use super::*;
 
@@ -157,6 +157,7 @@ impl Base {
     fn all_unanswered(&mut self) -> Vec<Work> {
         self.book
             .unanswered(&mut self.db.chats(1, self.ring.as_ref()), &[], NOW)
+            .0
     }
 
     /// Чат із повідомленнями `ids`, між якими немає пропусків.
@@ -1130,7 +1131,7 @@ fn parcel(content: Content, random: i64) -> Parcel {
         cargo: if once {
             Cargo::Once(vec![1, 2, 3])
         } else {
-            Cargo::Stored(MediaId::from_raw(9))
+            Cargo::Stored(MediaId::from_raw(9).into())
         },
         random,
     }
@@ -1214,8 +1215,13 @@ fn a_file_goes_with_or_without_a_caption() {
     assert_eq!(answer.trouble(), Some(FileTrouble::Failed));
     assert!(answer.works.is_empty());
     base.filled(CHANNEL, 1..11, 10);
-    let answer = base.ask(post(CHANNEL, Content::File, ""));
+    let mut answer = base.ask(post(CHANNEL, Content::File, ""));
     assert_eq!(answer.trouble(), Some(FileTrouble::Forbidden));
+    // Відмову скажуть файли, а решта відповіді від цього не губиться.
+    let other = ToUi::SecretReady { with: 1, chat: 2 };
+    answer.tell.push(other.clone());
+    assert_eq!(answer.take_trouble(), Some(FileTrouble::Forbidden));
+    assert!(answer.tell == [other] && answer.take_trouble().is_none());
 }
 
 #[test]

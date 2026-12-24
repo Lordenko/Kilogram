@@ -9,22 +9,23 @@
 
 use std::sync::Arc;
 
-use grammers_tl_types::{Deserializable, enums};
-use kg_crypto::{Entropy, OsEntropy};
+use grammers_tl_types::{Deserializable, Serializable, enums, types};
+use kg_crypto::{Entropy, OsEntropy, padme};
 use kg_e2e::chat::{
-    Action, Chat as Protocol, ChatError, Context, Effect, Kind, Media, Message, ONCE_MAX, Packet,
-    key_print,
+    Action, Chat as Protocol, ChatError, Context, Effect, FileKey, FileNote, Kind, Media, Message,
+    Packet, key_print,
 };
 use kg_e2e::{E2eError, Group, Secret};
 use kg_ipc::{ChatKind, ChatRefusal, Content, SHOWN_MESSAGE_MAX, SecretInfo, SecretStage, ToUi};
 use kg_secmem::{Arena, SecretBuf};
-use kg_store::StoreError;
 use kg_store::chats::{
-    Chats, SecretChat, SecretMessage, SecretNews, SecretPacket, Secrets, Timers, Touched,
-    message_flags, secret_id, secret_number,
+    Chats, Early, File, SecretChat, SecretMessage, SecretNews, SecretPacket, Secrets, Stored,
+    Timers, Touched, message_flags, secret_id, secret_number,
 };
+use kg_store::{Lock, StoreError};
 
-use crate::net::{Parcel, SecretWork, Work, cut};
+use crate::files::{Letter, Stash, Unloaded};
+use crate::net::{Parcel, Remote, SecretWork, Uploaded, Work, cut, mime};
 
 /// Стільки чатів разом із закритими: у кожного свої дві комірки кільця, а частина з них завжди
 /// чекає на стирання.
@@ -80,6 +81,24 @@ pub(crate) enum Wish {
         /// Замість цього невдалого.
         instead: Option<i32>,
     },
+    /// Поставити в чергу повідомлення з файлами, які вже в сховищі.
+    Post {
+        chat: i64,
+        reply: i64,
+        posts: Vec<Post>,
+    },
+    /// Файл повідомлення вже на сервері; `None` — і не буде.
+    Loaded {
+        chat: i64,
+        id: i32,
+        upload: Option<Uploaded>,
+    },
+    /// Надіслати невдале повідомлення з файлом ще раз.
+    Again {
+        chat: i64,
+        id: i32,
+        random: i64,
+    },
     Delete {
         chat: i64,
         id: i32,
@@ -98,10 +117,21 @@ impl Wish {
             | Self::Close { chat, .. }
             | Self::Timer { chat, .. }
             | Self::Send { chat, .. }
+            | Self::Post { chat, .. }
+            | Self::Loaded { chat, .. }
+            | Self::Again { chat, .. }
             | Self::Delete { chat, .. }
             | Self::Read { chat, .. } => *chat,
         }
     }
+}
+
+/// Одне повідомлення з файлом.
+pub(crate) struct Post {
+    pub(crate) letter: Letter,
+    pub(crate) stash: Stash,
+    pub(crate) text: String,
+    pub(crate) random: i64,
 }
 
 /// Що з цього вийшло для мережі й UI.
@@ -109,6 +139,8 @@ impl Wish {
 pub(crate) struct Outcome {
     pub(crate) works: Vec<Work>,
     pub(crate) tell: Vec<ToUi>,
+    /// Файли, які спершу мусять опинитись на сервері.
+    pub(crate) loads: Vec<Unloaded>,
     /// Прийшли повідомлення: сервер мусить дізнатись, що вони в базі.
     pub(crate) letters: bool,
 }
@@ -173,6 +205,26 @@ struct Turn<'a, 'w, 't> {
     now: i32,
 }
 
+/// Звідки взялось те, що каже протокол.
+struct Cause {
+    date: i32,
+    /// Номер повідомлення, яке саме пишемо.
+    own: Option<i32>,
+    /// Файл, який їде разом: у свого — сирий `InputEncryptedFile`, у чужого — сирий
+    /// `EncryptedFile`.
+    file: Option<Vec<u8>>,
+}
+
+impl Cause {
+    const fn at(date: i32) -> Self {
+        Self {
+            date,
+            own: None,
+            file: None,
+        }
+    }
+}
+
 /// Чат із ключем, поки над ним працюють.
 struct Talk {
     chat: SecretChat,
@@ -217,6 +269,8 @@ pub(crate) struct Whisper {
     served: usize,
     /// Остання група, з якою працювали: перевірка нової — десяті частки секунди.
     group: Option<Arc<Group>>,
+    /// Повідомлення, чий файл сервер уже раз загубив: удруге спробує лише людина.
+    lost: Vec<(i64, i32)>,
 }
 
 impl Whisper {
@@ -226,6 +280,7 @@ impl Whisper {
             wants: Vec::new(),
             served: 0,
             group: None,
+            lost: Vec::new(),
         }
     }
 
@@ -289,22 +344,31 @@ impl Whisper {
             SecretNews::Letter(tl) => {
                 turn.out.letters = true;
                 use enums::EncryptedMessage as Letter;
-                let (id, date, bytes) = match Letter::from_bytes(tl) {
-                    Ok(Letter::Message(m)) => (m.chat_id, m.date, m.bytes),
-                    Ok(Letter::Service(m)) => (m.chat_id, m.date, m.bytes),
+                let (id, date, bytes, file) = match Letter::from_bytes(tl) {
+                    Ok(Letter::Message(m)) => (m.chat_id, m.date, m.bytes, Some(m.file)),
+                    Ok(Letter::Service(m)) => (m.chat_id, m.date, m.bytes, None),
                     Err(_) => return Ok(()),
                 };
+                let file = file.filter(|file| matches!(file, enums::EncryptedFile::File(_)));
+                let file = file.map(|file| file.to_bytes());
                 let chat = secret_number(id);
-                (chat, self.letter(&mut turn, chat, date, &bytes))
+                let letter = Early { date, bytes, file };
+                (chat, self.letter(&mut turn, chat, letter))
             }
             SecretNews::Read { chat, upto, date } => (*chat, turn.read_there(*chat, *upto, *date)),
-            SecretNews::Sent { chat, number, date } => {
+            SecretNews::Sent {
+                chat,
+                number,
+                date,
+                file,
+            } => {
                 let date = (*date > 0).then_some(*date);
-                (*chat, turn.s.sent(*chat, *number, date).map_err(Fail::from))
+                (*chat, turn.sent(*chat, *number, date, file.as_deref()))
             }
             SecretNews::Refused { chat, number } => {
                 (*chat, self.refused(&mut turn, *chat, *number))
             }
+            SecretNews::Lost { chat, number } => (*chat, self.lost(&mut turn, *chat, *number)),
             SecretNews::Accepted(chat) => (*chat, self.accepted(&mut turn, *chat)),
             SecretNews::Gone(chat) => (*chat, turn.gone(*chat, false)),
             SecretNews::Left(chat) => (*chat, turn.s.goodbye_said(*chat).map_err(Fail::from)),
@@ -338,9 +402,9 @@ impl Whisper {
         db: &mut Chats<'_>,
         reads: &[(i64, i32)],
         now: i32,
-    ) -> Result<Vec<Work>, StoreError> {
+    ) -> Result<(Vec<Work>, Vec<Unloaded>), StoreError> {
         if !db.has_ring() {
-            return Ok(Vec::new());
+            return Ok(<_>::default());
         }
         let mut out = Outcome::default();
         db.with_secrets(&mut OsEntropy, |s| {
@@ -368,7 +432,7 @@ impl Whisper {
             }
             Ok(())
         })?;
-        Ok(out.works)
+        Ok((out.works, out.loads))
     }
 
     /// Нагадує серверу про один чат.
@@ -400,6 +464,9 @@ impl Whisper {
                         self.post(turn, &talk, packet)?;
                     }
                 }
+                for unsent in turn.s.unloaded(number)? {
+                    turn.load(number, unsent.id)?;
+                }
             }
             _ => {}
         }
@@ -428,6 +495,7 @@ impl Whisper {
                 if found.stage != stage::CLOSED {
                     turn.leave(chat, for_all)?;
                 }
+                turn.stop_loads(chat)?;
                 if forget || unborn {
                     turn.s.forget(chat)?;
                 } else if found.stage != stage::CLOSED {
@@ -475,6 +543,49 @@ impl Whisper {
                 let mut talk = self.open(turn, chat)?;
                 self.say(turn, &mut talk, (reply, text, random))?;
                 self.keep(turn, &talk)
+            }
+            Wish::Post { chat, reply, posts } => {
+                let chat = turn.at(chat, &[stage::OPEN])?;
+                let more = u32::try_from(posts.len()).unwrap_or(u32::MAX);
+                if turn.s.count_waiting()?.saturating_add(more) > WAITING_MAX {
+                    return Err(Fail::No(ChatRefusal::TooMany));
+                }
+                let reply = turn.origin(chat.chat, reply)?;
+                // Відмова записує те, що вже зроблено, тож спершу перевірити всі: інакше людина
+                // бачила б невдачу, а половина файлів пішла б.
+                let ready = posts.into_iter().map(|post| Ready::new(post, chat.timer));
+                let ready = ready.collect::<Step<Vec<_>>>()?;
+                for (place, ready) in ready.into_iter().enumerate() {
+                    turn.queue(&chat, reply.filter(|_| place == 0), ready)?;
+                }
+                Ok(())
+            }
+            Wish::Loaded { chat, id, upload } => self.loaded(turn, chat, id, upload),
+            Wish::Again { chat, id, random } => {
+                let chat = turn.at(chat, &[stage::OPEN])?;
+                if turn.s.count_waiting()? >= WAITING_MAX {
+                    return Err(Fail::No(ChatRefusal::TooMany));
+                }
+                let mut again =
+                    own_row(turn.s.message(chat.chat, id))?.ok_or(Fail::No(ChatRefusal::Gone))?;
+                let attach = Fail::No(ChatRefusal::Attach);
+                // Замок файла лежав під коміркою чату, а вона живе, доки живе чат: стерте таймером
+                // з її слідів відновилось би (інваріант 16). Хай людина вкладе файл знову.
+                if again.timer == 0 && chat.timer > 0 {
+                    return Err(attach);
+                }
+                let Some(file) = again.file.as_mut() else {
+                    return Err(attach);
+                };
+                if !turn.s.hold_again(file.id)? {
+                    return Err(attach);
+                }
+                file.place = renewed(file)?.ok_or(attach)?;
+                turn.s.delete(chat.chat, &[again.random])?;
+                (again.random, again.date, again.timer) = (random, turn.now, chat.timer);
+                again.flags = message_flags::PENDING | guard(chat.timer);
+                let id = turn.s.add(&again)?;
+                turn.load(chat.chat, id)
             }
             Wish::Delete { chat, id } => self.delete(turn, chat, id),
             Wish::Read { chat, upto } => {
@@ -700,7 +811,8 @@ impl Whisper {
         let mut rng = OsEntropy;
         let mut context = context(&talk.group, &self.arena, &mut rng, turn.now);
         let effects = talk.protocol.hello(&mut context)?;
-        self.carry_out(turn, &mut talk, effects, turn.now, None)?;
+        let cause = Cause::at(turn.now);
+        self.carry_out(turn, &mut talk, effects, cause)?;
         self.keep(turn, &talk)
     }
 
@@ -713,13 +825,7 @@ impl Whisper {
         self.begin(turn, talk)
     }
 
-    fn letter(
-        &mut self,
-        turn: &mut Turn<'_, '_, '_>,
-        number: i64,
-        date: i32,
-        bytes: &[u8],
-    ) -> Step<()> {
+    fn letter(&mut self, turn: &mut Turn<'_, '_, '_>, number: i64, letter: Early) -> Step<()> {
         let mut chat = turn.s.find(number)?;
         // Лист нашим ключем — теж підтвердження, що згода дійшла.
         if chat.as_ref().is_some_and(|c| c.stage == stage::JOINING) {
@@ -738,33 +844,39 @@ impl Whisper {
         let mut talk = self.open(turn, chat)?;
         let mut rng = OsEntropy;
         let mut context = context(&talk.group, &self.arena, &mut rng, turn.now);
-        let mut effects = match talk.protocol.receive(&mut context, bytes) {
+        let mut effects = match talk.protocol.receive(&mut context, &letter.bytes) {
             Err(ChatError::Packet | ChatError::Old) => return Ok(()),
             done => done?,
         };
-        let mut date = date;
+        let Early { date, file, .. } = letter;
+        let own = None;
+        let mut cause = Cause { date, own, file };
         loop {
-            self.carry_out(turn, &mut talk, effects, date, None)?;
+            self.carry_out(turn, &mut talk, effects, cause)?;
             let next = turn.s.take_early(number, talk.protocol.expects());
-            let Some((came, early)) = own_row(next)? else {
+            let Some(Early { date, bytes, file }) = own_row(next)? else {
                 break;
             };
-            date = came;
+            cause = Cause { date, own, file };
             let mut context = self::context(&talk.group, &self.arena, &mut rng, turn.now);
-            effects = talk.protocol.resume(&mut context, &early)?;
+            effects = talk.protocol.resume(&mut context, &bytes)?;
         }
         self.keep(turn, &talk)
     }
 
-    /// Виконує те, що сказав протокол. `own` — номер повідомлення, яке саме пишемо.
+    /// Виконує те, що сказав протокол.
     fn carry_out(
         &self,
         turn: &mut Turn<'_, '_, '_>,
         talk: &mut Talk,
         effects: Vec<Effect>,
-        date: i32,
-        own: Option<i32>,
+        cause: Cause,
     ) -> Step<()> {
+        let Cause {
+            date,
+            own,
+            mut file,
+        } = cause;
         let chat = talk.chat.chat;
         for effect in effects {
             match effect {
@@ -777,6 +889,7 @@ impl Whisper {
                         service: packet.service,
                         print: packet.key(),
                         bytes: Some(packet.bytes),
+                        file: file.take_if(|_| own.is_some() && !packet.service),
                     };
                     let message = own.filter(|_| !packet.service);
                     turn.s.keep_packet(&packet, message)?;
@@ -793,8 +906,12 @@ impl Whisper {
                     }
                 }
                 Effect::Seen(count) => turn.s.seen(chat, count)?,
-                Effect::Early(number, bytes) => turn.s.keep_early(chat, number, date, &bytes)?,
-                Effect::Message(message) => turn.came(chat, message, date)?,
+                Effect::Early(number, bytes) => {
+                    let file = file.take();
+                    let early = Early { date, bytes, file };
+                    turn.s.keep_early(chat, number, &early)?;
+                }
+                Effect::Message(message) => turn.came(chat, message, date, file.as_deref())?,
                 Effect::Action(_, action) => turn.heard(&mut talk.chat, action, date)?,
             }
         }
@@ -809,9 +926,10 @@ impl Whisper {
             random: packet.random,
             service: packet.service,
             bytes: Vec::new(),
+            file: None,
         };
         if let Some(bytes) = packet.bytes {
-            parcel.bytes = bytes;
+            (parcel.bytes, parcel.file) = (bytes, packet.file);
         } else {
             let bare = Packet {
                 number: packet.number,
@@ -834,7 +952,7 @@ impl Whisper {
         let mut rng = OsEntropy;
         let mut context = context(&talk.group, &self.arena, &mut rng, turn.now);
         let effects = talk.protocol.act(&mut context, action)?;
-        self.carry_out(turn, talk, effects, turn.now, None)
+        self.carry_out(turn, talk, effects, Cause::at(turn.now))
     }
 
     fn say(
@@ -844,10 +962,7 @@ impl Whisper {
         (reply, text, random): (i64, String, i64),
     ) -> Step<()> {
         let chat = talk.chat.chat;
-        let reply = match i32::try_from(reply) {
-            Ok(id) if id > 0 => turn.s.random(chat, id)?,
-            _ => None,
-        };
+        let reply = turn.origin(chat, reply)?;
         let id = turn.s.add(&SecretMessage {
             chat,
             random,
@@ -859,9 +974,8 @@ impl Whisper {
             detail: String::new(),
             reply,
             flags: message_flags::PENDING,
+            file: None,
         })?;
-        let mut rng = OsEntropy;
-        let mut context = context(&talk.group, &self.arena, &mut rng, turn.now);
         let message = Message {
             random_id: random,
             ttl: talk.chat.timer,
@@ -869,8 +983,71 @@ impl Whisper {
             media: Media::None,
             reply_to: reply,
         };
+        self.write(turn, talk, message, (id, None))
+    }
+
+    /// Пакує повідомлення `id`; `file` — сирий `InputEncryptedFile`.
+    fn write(
+        &self,
+        turn: &mut Turn<'_, '_, '_>,
+        talk: &mut Talk,
+        message: Message,
+        (id, file): (i32, Option<Vec<u8>>),
+    ) -> Step<()> {
+        let mut rng = OsEntropy;
+        let mut context = context(&talk.group, &self.arena, &mut rng, turn.now);
         let effects = talk.protocol.send(&mut context, message)?;
-        self.carry_out(turn, talk, effects, turn.now, Some(id))
+        let cause = Cause {
+            date: turn.now,
+            own: Some(id),
+            file,
+        };
+        self.carry_out(turn, talk, effects, cause)
+    }
+
+    /// Файл повідомлення `id` вивантажено чи вже не вийде. Лише тепер воно дістає номер у чаті:
+    /// раніше зайнятий номер тримав би все написане після нього, доки йде гігабайт.
+    fn loaded(
+        &mut self,
+        turn: &mut Turn<'_, '_, '_>,
+        chat: i64,
+        id: i32,
+        upload: Option<Uploaded>,
+    ) -> Step<()> {
+        let found = turn.s.find(chat)?;
+        let waits = turn.s.unloaded(chat)?.iter().any(|unsent| unsent.id == id);
+        let Some(found) = found.filter(|found| waits && found.stage == stage::OPEN) else {
+            // Доки файл ішов, повідомлення прибрали чи закрили чат.
+            return Ok(());
+        };
+        let sent = own_row(turn.s.message(chat, id))?;
+        let ready = upload.zip(sent).and_then(|(upload, sent)| {
+            let file = sent.file.as_ref()?;
+            let note = note(
+                Remote::decode(file.id, &file.place)?,
+                sent.content,
+                sent.timer,
+            )?;
+            let input = input(upload, &note.key);
+            Some((sent, note, input))
+        });
+        let Some((sent, note, input)) = ready else {
+            return Ok(turn.s.not_loaded(chat, id)?);
+        };
+        let message = Message {
+            random_id: sent.random,
+            ttl: sent.timer,
+            text: sent.text,
+            media: Media::File(Box::new(note)),
+            reply_to: sent.reply,
+        };
+        let mut talk = self.open(turn, found)?;
+        match self.write(turn, &mut talk, message, (id, Some(input))) {
+            // Застосунок співрозмовника такого файла не розуміє: номера ще не зайнято.
+            Err(Fail::No(_)) => return Ok(turn.s.not_loaded(chat, id)?),
+            done => done?,
+        }
+        self.keep(turn, &talk)
     }
 
     /// Видаляє в обох, якщо співрозмовник міг це бачити.
@@ -880,7 +1057,13 @@ impl Whisper {
         let random = random.ok_or(Fail::No(ChatRefusal::Gone))?;
         let theirs = found.stage == stage::OPEN && !turn.s.is_own_note(chat, id)?;
         let waiting = turn.s.waiting(chat, id)?;
+        let unloaded = turn.s.unloaded(chat)?;
         turn.s.delete(chat, &[random])?;
+        if unloaded.iter().any(|unsent| unsent.id == id) {
+            // Файл ще йшов: співрозмовник про це повідомлення не чув.
+            turn.out.works.push(Work::Cancel(random));
+            return Ok(());
+        }
         if !theirs {
             return Ok(());
         }
@@ -901,9 +1084,37 @@ impl Whisper {
             return Ok(());
         };
         // Без службового чат однаково став би: співрозмовник чекав би на цей номер.
-        let packet = turn.s.refused(chat.chat, number)?.ok_or(Fail::Broken)?;
+        let packet = turn.s.refused(chat.chat, number, None)?;
+        let packet = packet.ok_or(Fail::Broken)?;
         let talk = self.open(turn, chat)?;
         self.post(turn, &talk, packet)
+    }
+
+    /// Сервер загубив файл пакета, бо зв'язку довго не було. Номер піде порожнім, а файл — знову, під
+    /// новим номером; загубиться й тоді — вирішить людина, інакше крутилось би без кінця.
+    fn lost(&mut self, turn: &mut Turn<'_, '_, '_>, chat: i64, number: u32) -> Step<()> {
+        let Some(id) = turn.s.carried(chat, number)? else {
+            // Співрозмовник уже має цей пакет.
+            return Ok(());
+        };
+        let file = own_row(turn.s.message(chat, id))?.and_then(|message| message.file);
+        let place = match file {
+            Some(file) if !self.lost.contains(&(chat, id)) && turn.s.hold_again(file.id)? => {
+                renewed(&file)?
+            }
+            _ => None,
+        };
+        let open = turn.s.find(chat)?.filter(|chat| chat.stage == stage::OPEN);
+        let Some((place, found)) = place.zip(open) else {
+            return self.refused(turn, chat, number);
+        };
+        self.lost.push((chat, id));
+        let packet = turn.s.refused(chat, number, Some(new_random()?))?;
+        let packet = packet.ok_or(Fail::Broken)?;
+        turn.s.set_place(chat, id, place)?;
+        let talk = self.open(turn, found)?;
+        self.post(turn, &talk, packet)?;
+        turn.load(chat, id)
     }
 
     /// Наш секрет чату, який ще чекає на згоду.
@@ -1032,11 +1243,9 @@ impl Turn<'_, '_, '_> {
 
     /// Службовий рядок в історії: його бачимо лише ми.
     fn note(&mut self, chat: i64, content: Content, detail: &str, out: bool) -> Step<()> {
-        let mut random = [0; 8];
-        OsEntropy.fill(&mut random).map_err(StoreError::from)?;
         self.s.add(&SecretMessage {
             chat,
-            random: i64::from_le_bytes(random),
+            random: new_random()?,
             date: self.now,
             out,
             timer: 0,
@@ -1045,6 +1254,7 @@ impl Turn<'_, '_, '_> {
             detail: detail.to_owned(),
             reply: None,
             flags: message_flags::SERVICE,
+            file: None,
         })?;
         Ok(())
     }
@@ -1071,6 +1281,7 @@ impl Turn<'_, '_, '_> {
             return Ok(());
         };
         self.leave(chat, false)?;
+        self.stop_loads(chat)?;
         found.stage = stage::CLOSED;
         self.s.close(&found)
     }
@@ -1080,6 +1291,7 @@ impl Turn<'_, '_, '_> {
         let Some(mut found) = self.s.find(chat)? else {
             return Ok(());
         };
+        self.stop_loads(chat)?;
         if clean || matches!(found.stage, stage::ASKED | stage::INVITED) {
             self.s.forget(chat)?;
         } else if found.stage != stage::CLOSED {
@@ -1106,7 +1318,105 @@ impl Turn<'_, '_, '_> {
         Ok(self.s.read_there(chat, upto, date.min(self.now))?)
     }
 
-    fn came(&mut self, chat: i64, message: Message, date: i32) -> Step<()> {
+    /// Файли, які ще йшли на сервер, більше не потрібні.
+    fn stop_loads(&mut self, chat: i64) -> Result<(), StoreError> {
+        let unloaded = self.s.unloaded(chat)?.into_iter();
+        let stops = unloaded.map(|unsent| Work::Cancel(unsent.random));
+        self.out.works.extend(stops);
+        Ok(())
+    }
+
+    /// Число повідомлення, на яке відповідають: співрозмовник знає лише його.
+    fn origin(&self, chat: i64, reply: i64) -> Result<Option<i64>, StoreError> {
+        match i32::try_from(reply) {
+            Ok(id) if id > 0 => self.s.random(chat, id),
+            _ => Ok(None),
+        }
+    }
+
+    /// Ставить повідомлення з файлом у чергу: пакета в нього ще немає.
+    fn queue(&mut self, chat: &SecretChat, reply: Option<i64>, ready: Ready) -> Step<()> {
+        let Ready {
+            text,
+            random,
+            content,
+            file,
+            stored,
+        } = ready;
+        self.s.hold_file(file.id, stored, self.now)?;
+        let id = self.s.add(&SecretMessage {
+            chat: chat.chat,
+            random,
+            date: self.now,
+            out: true,
+            timer: chat.timer,
+            content: content.0.code(),
+            text,
+            detail: content.1,
+            reply,
+            flags: message_flags::PENDING | guard(chat.timer),
+            file: Some(file),
+        })?;
+        self.load(chat.chat, id)
+    }
+
+    /// Просить вивантажити файл повідомлення.
+    fn load(&mut self, chat: i64, id: i32) -> Step<()> {
+        let unloaded = self.s.unloaded(chat)?;
+        let Some(unsent) = unloaded.iter().find(|unsent| unsent.id == id) else {
+            return Ok(());
+        };
+        let file = own_row(self.s.message(chat, id))?.and_then(|message| message.file);
+        let remote = file.and_then(|file| Remote::decode(file.id, &file.place));
+        let Some((size, keys)) = remote.and_then(|remote| Some((remote.size, remote.keys?))) else {
+            // Рядок зіпсовано: надіслати нічого.
+            return Ok(self.s.not_loaded(chat, id)?);
+        };
+        self.out.loads.push(Unloaded {
+            chat,
+            id,
+            random: unsent.random,
+            size,
+            stash: Stash {
+                media: unsent.media,
+                lock: Some(keys.lock),
+            },
+            key: Box::new(keys.file),
+        });
+        Ok(())
+    }
+
+    /// Сервер прийняв пакет. `file` — чим він записав файл, який їхав разом: звідти його й брати,
+    /// якщо тут для нього забракне місця.
+    fn sent(&mut self, chat: i64, number: u32, date: Option<i32>, file: Option<&[u8]>) -> Step<()> {
+        let file = file.and_then(server_file);
+        let input = file.as_ref().map(|file| {
+            let input: enums::InputEncryptedFile = types::InputEncryptedFile {
+                id: file.id,
+                access_hash: file.access_hash,
+            }
+            .into();
+            input.to_bytes()
+        });
+        let id = self.s.sent(chat, number, date, input.as_deref())?;
+        let Some((id, at)) = id.zip(file) else {
+            return Ok(());
+        };
+        // Рядок міг і зіпсуватись, а повідомлення однаково надіслано.
+        let ours = own_row(self.s.message(chat, id)).ok().flatten();
+        let Some(ours) = ours.and_then(|message| message.file) else {
+            return Ok(());
+        };
+        if let Some(mut remote) = Remote::decode(ours.id, &ours.place)
+            && remote.settle(&at)
+            && let Some(place) = remote.encode()
+        {
+            self.s.set_place(chat, id, place)?;
+        }
+        Ok(())
+    }
+
+    fn came(&mut self, chat: i64, message: Message, date: i32, file: Option<&[u8]>) -> Step<()> {
         if self.s.by_random(chat, message.random_id)?.is_some() {
             return Ok(());
         }
@@ -1117,6 +1427,11 @@ impl Turn<'_, '_, '_> {
         } else {
             cut(message.text, SHOWN_MESSAGE_MAX)
         };
+        let file = match (message.media, file.and_then(server_file)) {
+            (Media::File(note), Some(at)) if content != Content::OneTime => attached(*note, &at)?,
+            _ => None,
+        };
+        let flags = file.as_ref().map_or(0, |_| guard(timer));
         self.s.add(&SecretMessage {
             chat,
             random: message.random_id,
@@ -1127,7 +1442,8 @@ impl Turn<'_, '_, '_> {
             text,
             detail,
             reply: message.reply_to,
-            flags: 0,
+            flags,
+            file,
         })?;
         Ok(())
     }
@@ -1146,7 +1462,10 @@ impl Turn<'_, '_, '_> {
                 self.s.start_timers(number, Timers::Named(&randoms), from)?;
             }
             Action::Delete(randoms) => self.s.delete(number, &randoms)?,
-            Action::Flush => self.s.clear(number)?,
+            Action::Flush => {
+                self.stop_loads(number)?;
+                self.s.clear(number)?;
+            }
             Action::Screenshot => self.note(number, Content::Screenshot, "", false)?,
             // Решту протокол уже зробив сам, а «набирає» поки не показуємо.
             _ => {}
@@ -1155,15 +1474,182 @@ impl Turn<'_, '_, '_> {
     }
 }
 
-/// Що показати замість вмісту. Файлів секретного чату ця версія не бере (`AUDIT.md` D70).
+/// Файл із таймером не зберігають і не копіюють: інакше таймер нічого б не стирав.
+const fn guard(timer: i32) -> u32 {
+    if timer > 0 {
+        message_flags::PROTECTED
+    } else {
+        0
+    }
+}
+
+/// Повідомлення з файлом, готове до запису: далі відмовити може лише база.
+struct Ready {
+    text: String,
+    random: i64,
+    content: (Content, String),
+    file: File,
+    stored: Stored,
+}
+
+impl Ready {
+    fn new(post: Post, timer: i32) -> Step<Self> {
+        let Post {
+            letter,
+            stash,
+            text,
+            random,
+        } = post;
+        let failed = || Fail::No(ChatRefusal::Failed);
+        let Stash { media, lock } = stash;
+        let key = FileKey::new(&mut OsEntropy).map_err(StoreError::from)?;
+        let note = written(letter, timer, key);
+        let content = content(&Media::File(Box::new(note.clone())), timer);
+        let remote = Remote::secret(note, file_number()?, lock.ok_or_else(failed)?);
+        let remote = remote.ok_or_else(failed)?;
+        Ok(Self {
+            text,
+            random,
+            content,
+            stored: Stored {
+                media,
+                size: padme(remote.size).unwrap_or(remote.size),
+            },
+            file: File {
+                id: remote.file,
+                place: remote.encode().ok_or_else(failed)?,
+            },
+        })
+    }
+}
+
+/// Де файл, який піде на сервер ще раз. `None` — запис не прочитати.
+fn renewed(file: &File) -> Result<Option<Vec<u8>>, StoreError> {
+    let key = FileKey::new(&mut OsEntropy)?;
+    let remote = Remote::decode(file.id, &file.place);
+    Ok(remote.and_then(|mut remote| {
+        remote.renew(key);
+        remote.encode()
+    }))
+}
+
+/// Випадкове число повідомлення.
+fn new_random() -> Result<i64, StoreError> {
+    let mut bytes = [0; 8];
+    OsEntropy.fill(&mut bytes)?;
+    Ok(i64::from_le_bytes(bytes))
+}
+
+/// Номер файла в базі: випадковий і від'ємний, бо додатні — серверні. Найменшого не буває: з нього
+/// немає додатного.
+fn file_number() -> Result<i64, StoreError> {
+    Ok((new_random()? | i64::MIN).saturating_add(1))
+}
+
+fn server_file(tl: &[u8]) -> Option<types::EncryptedFile> {
+    match enums::EncryptedFile::from_bytes(tl).ok()? {
+        enums::EncryptedFile::File(file) => Some(file),
+        enums::EncryptedFile::Empty => None,
+    }
+}
+
+/// Файл, який прийшов. `None` — ключ не від нього чи розмір неможливий: повідомлення лишається, а
+/// відкрити в ньому нічого.
+fn attached(note: FileNote, at: &types::EncryptedFile) -> Result<Option<File>, StoreError> {
+    let mut lock = Lock::default();
+    OsEntropy.fill(&mut lock)?;
+    let remote = Remote::secret(note, file_number()?, lock);
+    Ok(remote.and_then(|mut remote| {
+        let ours = remote.settle(at);
+        let place = remote.encode().filter(|_| ours)?;
+        let id = remote.file;
+        Some(File { id, place })
+    }))
+}
+
+/// Чим файл є на сервері, доки він іще не в повідомленні.
+fn input(upload: Uploaded, key: &FileKey) -> Vec<u8> {
+    let Uploaded { file, parts, big } = upload;
+    let key_fingerprint = key.fingerprint();
+    let input: enums::InputEncryptedFile = if big {
+        types::InputEncryptedFileBigUploaded {
+            id: file,
+            parts,
+            key_fingerprint,
+        }
+        .into()
+    } else {
+        types::InputEncryptedFileUploaded {
+            id: file,
+            parts,
+            md5_checksum: String::new(),
+            key_fingerprint,
+        }
+        .into()
+    };
+    input.to_bytes()
+}
+
+/// Що про свій файл скаже повідомлення. Фото з таймером до хвилини йде файлом: інакше воно було б
+/// одноразовим, а такого на диску лежати не може (інваріант 15).
+fn described(content: Content, timer: i32, name: String, key: FileKey) -> FileNote {
+    let (kind, name, mime) = match content {
+        Content::Photo if Kind::Photo.is_once(timer) => {
+            (Kind::File, "photo.jpg".to_owned(), "image/jpeg")
+        }
+        Content::Photo => (Kind::Photo, String::new(), "image/jpeg"),
+        Content::Voice => (Kind::Voice, String::new(), "audio/ogg"),
+        _ => {
+            let mime = mime(&name);
+            (Kind::File, name, mime)
+        }
+    };
+    FileNote {
+        kind,
+        size: 0,
+        key,
+        name,
+        mime: mime.to_owned(),
+        sides: (0, 0),
+        seconds: 0,
+        wave: Vec::new(),
+        thumb: Vec::new(),
+    }
+}
+
+fn written(letter: Letter, timer: i32, key: FileKey) -> FileNote {
+    let whole = |n: u32| i32::try_from(n).unwrap_or(0);
+    FileNote {
+        size: i64::try_from(letter.size).unwrap_or(0),
+        sides: (whole(letter.sides.0), whole(letter.sides.1)),
+        seconds: whole(letter.length),
+        wave: letter.wave,
+        ..described(letter.content, timer, letter.name, key)
+    }
+}
+
+/// Те саме — із запису в базі.
+fn note(remote: Remote, content: u8, timer: i32) -> Option<FileNote> {
+    let whole = |n: u32| i32::try_from(n).unwrap_or(0);
+    let content = Content::from_code(content)?;
+    let key = remote.keys?.file;
+    Some(FileNote {
+        size: i64::try_from(remote.size).ok()?,
+        sides: (whole(remote.sides.0), whole(remote.sides.1)),
+        seconds: whole(remote.seconds),
+        wave: remote.wave,
+        ..described(content, timer, remote.name, key)
+    })
+}
+
+/// Що показати замість вмісту. Одноразового секретного чату не відкрити: ключ від нього мусив би
+/// чекати на диску (`AUDIT.md` D144).
 fn content(media: &Media, timer: i32) -> (Content, String) {
     let name = |name: &str| crate::net::line(name);
     match media {
         Media::None => (Content::Text, String::new()),
         Media::File(note) => match note.kind {
-            Kind::Photo | Kind::Video if (1..=ONCE_MAX).contains(&timer) => {
-                (Content::OneTime, String::new())
-            }
+            kind if kind.is_once(timer) => (Content::OneTime, String::new()),
             Kind::Photo => (Content::Photo, String::new()),
             Kind::Video => (Content::Video, String::new()),
             Kind::Round => (Content::VideoNote, String::new()),

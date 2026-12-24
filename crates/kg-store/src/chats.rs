@@ -40,11 +40,11 @@ pub use folders::{Folder, FolderRow, Shelf, folder_flags};
 pub(crate) use mute::MIGRATION_7;
 pub use mute::{Hush, Rings};
 pub use read::{Attached, ChatRow, Header, Named, Quoted, Shown, Stretch, Unread};
-pub(crate) use secret::MIGRATION_5;
 pub use secret::{
-    Hand, SecretChat, SecretMessage, SecretNews, SecretPacket, SecretState, Secrets, Timers,
-    secret_id, secret_number,
+    Early, Hand, SecretChat, SecretMessage, SecretNews, SecretPacket, SecretState, Secrets, Timers,
+    Unsent, secret_id, secret_number,
 };
+pub(crate) use secret::{MIGRATION_5, MIGRATION_10};
 pub use topics::{Topic, TopicRow, topic_flags};
 
 /// Міграція 3: чати. `tl` — сирий об'єкт і його шар: новий шар чи нова функція не змусять

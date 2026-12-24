@@ -1005,6 +1005,8 @@ pub enum ChatRefusedWhy {
     Gone,
     /// Забагато дій.
     TooMany,
+    /// Файл треба вкласти знову.
+    Attach,
     /// Заявку на вступ надіслано.
     Requested,
     /// Інше.

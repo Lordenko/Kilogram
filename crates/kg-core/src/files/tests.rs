@@ -34,6 +34,12 @@ struct Bench {
     uploaded: Vec<u8>,
     /// Сервер каже зачекати.
     flood: bool,
+    /// Чат секретний: чим зашифровано те, що на сервері.
+    key: Option<FileKey>,
+    /// Стільки перших шматків сервер не взяв.
+    stumbles: usize,
+    /// Замки, з якими файли лягали в сховище й читались.
+    locks: Vec<Option<Lock>>,
     /// Зв'язку немає: на прохання ніхто не відповідає.
     offline: bool,
     /// Сховище зайняте: його доручення чекають тут.
@@ -122,6 +128,13 @@ impl Bench {
                 job, part, bytes, ..
             }) => {
                 assert_eq!(part as usize * PART, self.uploaded.len());
+                if self.stumbles > 0 {
+                    self.stumbles -= 1;
+                    self.files.passed(job, Passed::Later(Duration::ZERO));
+                    // Чекати насправді нема чого.
+                    self.files.jobs.get_mut(&job).unwrap().again = Some(Instant::now());
+                    return;
+                }
                 self.uploaded.extend(bytes);
                 self.files.passed(job, Passed::Taken);
             }
@@ -195,6 +208,14 @@ impl Bench {
                 Some(&(picture, openable, protected, stored)) => {
                     let size = stored.map_or(&self.server, |media| &self.media[&media]);
                     let size = if openable { 0 } else { size.len() as u64 };
+                    let keys = self.key.clone();
+                    let keys = keys.map(|file| Box::new(Keys { file, lock: LOCK }));
+                    let lock = keys.as_ref().map(|keys| keys.lock);
+                    let size = if stored.is_none() && keys.is_some() {
+                        SECRET as u64
+                    } else {
+                        size
+                    };
                     Shelved::Found(Box::new(Found {
                         name: format!("файл {id}"),
                         size,
@@ -206,7 +227,11 @@ impl Bench {
                         sides: (4, 3),
                         openable,
                         protected,
-                        stored: stored.map(MediaId::from_raw),
+                        stored: stored.map(|media| Stash {
+                            media: MediaId::from_raw(media),
+                            lock,
+                        }),
+                        keys,
                         spot: Some(Spot {
                             id: 1,
                             channel: None,
@@ -217,7 +242,8 @@ impl Bench {
                 None => Shelved::Failed(FileTrouble::Gone),
             },
             Shelf::Create { .. } if self.full => Shelved::Failed(FileTrouble::NoSpace),
-            Shelf::Create { .. } => {
+            Shelf::Create { lock, .. } => {
+                self.locks.push(lock);
                 self.drafts.insert(job, Vec::new());
                 Shelved::Ready
             }
@@ -230,7 +256,10 @@ impl Bench {
                 assert_eq!(draft.len() as u64, size);
                 self.media.insert(file, draft);
                 self.shelf.get_mut(&file).unwrap().3 = Some(file);
-                Shelved::Kept(MediaId::from_raw(file))
+                Shelved::Kept(Box::new(Stash {
+                    media: MediaId::from_raw(file),
+                    lock: self.locks.last().copied().flatten(),
+                }))
             }
             Shelf::Send(envelope, letters) => {
                 self.envelopes.push(*envelope);
@@ -254,8 +283,17 @@ impl Bench {
                 self.say(format!("opened {id}"));
                 Shelved::Ready
             }
-            Shelf::Read { media, from, len } => {
-                Shelved::Read(slice(&self.media[&media.get()], from, len))
+            Shelf::Loaded { id, upload, .. } => {
+                let parts = upload.map(|upload| (upload.parts, upload.big));
+                self.say(format!("loaded {id} {parts:?}"));
+                Shelved::Sent
+            }
+            Shelf::Read { stash, from, len } => {
+                self.locks.push(stash.lock);
+                match self.media.get(&stash.media.get()) {
+                    Some(media) => Shelved::Read(slice(media, from, len)),
+                    None => Shelved::Failed(FileTrouble::Gone),
+                }
             }
             Shelf::Drop => {
                 self.drafts.remove(&job);
@@ -298,6 +336,31 @@ impl Bench {
             FileNews::NotPicked(why) => self.say(format!("not picked {why:?}")),
             FileNews::Cache { .. } => panic!("not from here"),
         }
+    }
+}
+
+const LOCK: Lock = [7; 32];
+/// Довжина файла секретного чату: останній шматок — не цілий блок.
+const SECRET: usize = 2 * PART + 10;
+
+fn key() -> FileKey {
+    FileKey {
+        key: [1; 32],
+        iv: [2; 32],
+    }
+}
+
+fn unloaded(random: i64, id: i32) -> Unloaded {
+    Unloaded {
+        chat: CHAT,
+        id,
+        random,
+        size: SECRET as u64,
+        stash: Stash {
+            media: MediaId::from_raw(40),
+            lock: Some(LOCK),
+        },
+        key: Box::new(key()),
     }
 }
 
@@ -995,11 +1058,13 @@ fn a_photo_comes_in_parts_and_a_one_time_one_skips_the_store() {
     assert_eq!(bench.run(), ["uploaded 2 2 false"]);
     assert!(bench.uploaded == photo);
     // Синхронізація почалась спочатку: файл уже там, а нового одноразового взяти нема де.
-    bench.files.follow(std::slice::from_mut(&mut out));
+    bench
+        .files
+        .follow(std::slice::from_mut(&mut out), Vec::new());
     assert_eq!(bench.run(), ["uploaded 2 2 false"]);
     assert_eq!(out.text, "підпис");
     out.random = 3;
-    bench.files.follow(&mut [out]);
+    bench.files.follow(&mut [out], Vec::new());
     assert_eq!(bench.run(), ["not uploaded 3"]);
     assert!(bench.files.waiting.is_empty());
     // Чат відмовив: людина мусить про це дізнатись, поки фото ще в неї.
@@ -1130,4 +1195,110 @@ fn an_account_off_the_screen_shows_no_films() {
     bench.log.clear();
     let log = bench.run();
     assert!(log.is_empty(), "{log:?}");
+}
+
+/// Файл секретного чату на сервері зашифрований одним ланцюгом. У сховище він лягає вже відкритим,
+/// але під замком, а доповнення в кінці, хоч би яке довге, не лягає ніколи.
+#[test]
+fn a_secret_file_is_opened_on_the_way() {
+    let plain = bytes(SECRET);
+    for spare in [0, 48] {
+        let mut server = plain.clone();
+        server.resize(SECRET.next_multiple_of(FILE_BLOCK) + spare, 9);
+        assert!(key().seal(&mut server));
+        let mut bench = Bench {
+            server,
+            key: Some(key()),
+            ..Bench::default()
+        };
+        bench.shelf.insert(5, (true, false, false, None));
+        assert_eq!(bench.ask(show(5)).last().unwrap(), "picture Message");
+        assert!(bench.picture == plain && bench.media[&5] == plain);
+        assert!(bench.locks.iter().all(|lock| *lock == Some(LOCK)));
+        // Без місця — теж, хоч сховища він тоді не бачить.
+        bench.full = true;
+        bench.shelf.insert(7, (true, false, false, None));
+        assert_eq!(bench.ask(show(7)).last().unwrap(), "picture Message");
+        assert!(bench.picture == plain);
+        // Обірваний файл — не той, що обіцяли.
+        bench.server.truncate(SECRET);
+        bench.full = false;
+        let log = bench.ask(show(7));
+        assert_eq!(log.last().unwrap(), "no picture Message Changed");
+    }
+}
+
+/// Зашифрованого не перемотати, тож відео спершу приходить цілим, хоч би скільки важило.
+#[test]
+fn a_secret_film_never_plays_from_the_server() {
+    let mut bench = Bench {
+        key: Some(key()),
+        full: true,
+        ..Bench::default()
+    };
+    bench.server = bytes(SECRET.next_multiple_of(FILE_BLOCK));
+    bench.shelf.insert(1, (false, false, false, None));
+    bench.kinds.insert(1, MediaKind::Video);
+    bench.files.film(CHAT, 1);
+    assert_eq!(bench.run(), ["drop", "not filmed 1 NoSpace"]);
+    bench.full = false;
+    bench.files.film(CHAT, 1);
+    assert_eq!(bench.run().last().unwrap(), "film 1 Video store");
+    let Tape::Store(stash) = bench.prints[0].tape else {
+        panic!("not from the store");
+    };
+    assert_eq!(stash.lock, Some(LOCK));
+}
+
+/// Шматок, якого сервер не взяв, шифрується ще раз від того самого місця.
+#[test]
+fn a_file_leaves_for_a_secret_chat_sealed() {
+    let plain = bytes(SECRET);
+    let mut bench = Bench {
+        stumbles: 2,
+        ..Bench::default()
+    };
+    bench.media.insert(40, plain.clone());
+    bench.files.load(unloaded(8, 3));
+    bench.files.load(unloaded(8, 3));
+    assert_eq!(bench.run(), ["loaded 3 Some((3, false))"]);
+    assert!(bench.files.waiting.is_empty() && bench.files.jobs.is_empty());
+    assert_eq!(bench.uploaded.len(), SECRET.next_multiple_of(FILE_BLOCK));
+    assert!(bench.uploaded[..64] != plain[..64]);
+    assert!(key().open(&mut bench.uploaded));
+    assert!(bench.uploaded[..SECRET] == plain);
+
+    // Файла вже немає: повідомлення стане невдалим, а мережа про нього й не чула.
+    bench.media.clear();
+    bench.files.load(unloaded(9, 4));
+    assert_eq!(bench.run(), ["loaded 4 None"]);
+    assert!(bench.files.waiting.is_empty());
+}
+
+#[test]
+fn unloaded_files_start_from_the_oldest_and_follow_the_base() {
+    let mut bench = Bench {
+        offline: true,
+        ..Bench::default()
+    };
+    bench.media.insert(40, bytes(SECRET));
+    for (random, id) in [(1, 9), (2, 3), (3, 5)] {
+        bench.files.load(unloaded(random, id));
+    }
+    bench.run();
+    let moving = |bench: &Bench| {
+        let job = bench.files.jobs.values().next().map(|job| job.id);
+        (job, bench.files.waiting.len())
+    };
+    assert_eq!(moving(&bench), (Some(3), 3));
+    // Повідомлення видалено, доки його файл ішов.
+    bench.files.settled(2);
+    bench.run();
+    assert_eq!(moving(&bench), (Some(5), 2));
+    // Після перезапуску синхронізації база каже, чого ще чекати.
+    bench.files.follow(&mut [], vec![unloaded(3, 5)]);
+    bench.run();
+    assert_eq!(moving(&bench), (Some(5), 1));
+    bench.files.follow(&mut [], Vec::new());
+    assert_eq!(moving(&bench), (None, 0));
 }

@@ -1050,6 +1050,74 @@ void main() {
       expect(core.take(), <String>['photo 0  once 0']);
     });
 
+    testWidgets('nothing is one-time in a secret chat', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await picked(tester, kind: ChatKind.secret);
+      await preview(tester, core);
+      expect(chip(_l10n.contentPhoto), findsOneWidget);
+      expect(chip(_l10n.attachOneTime), findsNothing);
+      expect(find.text(_l10n.attachShortTimerNote), findsNothing);
+      Future<void> timer(int seconds) => _emit(
+        tester,
+        core,
+        ChatChanged(
+          ChatInfo(
+            chat: _chat,
+            kind: ChatKind.secret,
+            title: 'Оля',
+            secret: SecretInfo(stage: SecretStage.open, timer: seconds),
+          ),
+        ),
+      );
+      // Що фото піде файлом, видно до надсилання; файлові про це казати нема чого.
+      await timer(60);
+      expect(find.text(_l10n.attachShortTimerNote), findsOneWidget);
+      await _tap(tester, chip(_l10n.contentFile));
+      expect(find.text(_l10n.attachShortTimerNote), findsNothing);
+      await _tap(tester, chip(_l10n.contentPhoto));
+      await timer(3600);
+      expect(find.text(_l10n.attachShortTimerNote), findsNothing);
+      await _enter(tester);
+      expect(core.take(), <String>['photo 0 ']);
+    });
+
+    testWidgets('what leaves a secret chat is not stopped but removed', (
+      WidgetTester tester,
+    ) async {
+      Message own(Delivery delivery) => Message(
+        id: 7,
+        date: 1000000,
+        out: true,
+        content: Content.file,
+        detail: 'report.pdf',
+        delivery: delivery,
+        media: _fileMedia,
+      );
+      final _Core core = await _open(tester, <Message>[
+        own(Delivery.pending),
+      ], kind: ChatKind.secret);
+      await _emit(
+        tester,
+        core,
+        const FileMoving(_chat, 7, done: 1024 * 1024, total: 3 * 1024 * 1024),
+      );
+      final Finder progress = find.text(_l10n.fileProgress('1 MB', '3 MB'));
+      expect(progress, findsOneWidget);
+      expect(find.byTooltip(_l10n.fileStop), findsNothing);
+      expect(await _menu(tester, 7), isNot(contains(_l10n.fileStop)));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      // Номер той самий, а поступ після доставки не лишається.
+      await _emit(
+        tester,
+        core,
+        MessagesChanged(_chat, <Message>[own(Delivery.sent)]),
+      );
+      expect(progress, findsNothing);
+      expect(find.byTooltip(_l10n.fileSave), findsOneWidget);
+    });
+
     testWidgets('how long a one-time photo is shown is chosen', (
       WidgetTester tester,
     ) async {
@@ -1208,7 +1276,7 @@ void main() {
     });
 
     testWidgets('one-time is only for a person', (WidgetTester tester) async {
-      // У секретному чаті скріпки немає зовсім (secret_chats_test.dart).
+      // У секретному чаті одноразове — це таймер самого чату (secret_chats_test.dart).
       for (final ChatKind kind in ChatKind.values.where(
         (ChatKind kind) => kind != ChatKind.secret,
       )) {

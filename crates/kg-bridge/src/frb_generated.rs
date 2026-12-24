@@ -5437,8 +5437,9 @@ impl SseDecode for crate::api::ChatRefusedWhy {
             2 => crate::api::ChatRefusedWhy::TooLong,
             3 => crate::api::ChatRefusedWhy::Gone,
             4 => crate::api::ChatRefusedWhy::TooMany,
-            5 => crate::api::ChatRefusedWhy::Requested,
-            6 => crate::api::ChatRefusedWhy::Failed,
+            5 => crate::api::ChatRefusedWhy::Attach,
+            6 => crate::api::ChatRefusedWhy::Requested,
+            7 => crate::api::ChatRefusedWhy::Failed,
             _ => unreachable!("Invalid variant for ChatRefusedWhy: {}", inner),
         };
     }
@@ -9771,8 +9772,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChatRefusedWhy {
             Self::TooLong => 2.into_dart(),
             Self::Gone => 3.into_dart(),
             Self::TooMany => 4.into_dart(),
-            Self::Requested => 5.into_dart(),
-            Self::Failed => 6.into_dart(),
+            Self::Attach => 5.into_dart(),
+            Self::Requested => 6.into_dart(),
+            Self::Failed => 7.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -12678,8 +12680,9 @@ impl SseEncode for crate::api::ChatRefusedWhy {
                 crate::api::ChatRefusedWhy::TooLong => 2,
                 crate::api::ChatRefusedWhy::Gone => 3,
                 crate::api::ChatRefusedWhy::TooMany => 4,
-                crate::api::ChatRefusedWhy::Requested => 5,
-                crate::api::ChatRefusedWhy::Failed => 6,
+                crate::api::ChatRefusedWhy::Attach => 5,
+                crate::api::ChatRefusedWhy::Requested => 6,
+                crate::api::ChatRefusedWhy::Failed => 7,
                 _ => {
                     unimplemented!("");
                 }

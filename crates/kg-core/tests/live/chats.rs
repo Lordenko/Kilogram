@@ -9,7 +9,7 @@ const SERVER: &str = env!("CARGO_BIN_EXE_kilogram-fake-telegram");
 pub const PERSON: i64 = 5;
 pub const GROUP: i64 = -1_000_000_000_003;
 /// Чатів у вигаданому акаунті.
-const CHATS: &str = "chats 134 ";
+const CHATS: usize = 134;
 
 pub struct Server {
     process: Child,
@@ -157,8 +157,14 @@ pub fn type_number(session: &mut Stub, number: u8) {
 }
 
 pub fn wait_chats(session: &mut Stub) {
+    wait_more_chats(session, 0);
+}
+
+/// Те саме, коли до чатів сервера додались ще й `more` секретних.
+pub fn wait_more_chats(session: &mut Stub, more: usize) {
     session.say("chats 0 20");
-    while session.wait_for(&["chats "], LIMIT) != format!("{CHATS}20 false") {}
+    let all = format!("chats {} 20 false", CHATS + more);
+    while session.wait_for(&["chats "], LIMIT) != all {}
 }
 
 /// Відкриває чат і гортає вгору, доки не набереться `count`.

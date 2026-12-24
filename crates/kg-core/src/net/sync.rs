@@ -1672,6 +1672,10 @@ impl Sync {
             return;
         }
         let again = all.iter().all(|queued| queued.forgotten < BROKEN_MAX);
+        let lost = match &work {
+            Work::Secret(work) => work.lost(),
+            _ => None,
+        };
         match error.name.as_str() {
             // Повтор випередив першу спробу: номер принесе різниця. Пакет секретного чату номера
             // від сервера не чекає: його просто вже взято.
@@ -1679,6 +1683,8 @@ impl Sync {
                 self.reconnected();
             }
             "MESSAGE_NOT_MODIFIED" => {}
+            // У пакеті секретного чату — ключ від саме цього вивантаження: файл піде новим.
+            "FILE_PART_MISSING" if lost.is_some() => self.changes.extend(lost),
             // Вивантажене сервер тримає недовго: поки не було зв'язку, могло й зникнути, а з
             // альбому — ще й застаріти посилання. Обриви тут не рахуються: саме після них воно й
             // зникає.
@@ -2055,7 +2061,7 @@ fn media(load: &Load, file: Held) -> enums::InputMedia {
 }
 
 /// Вид файла — за іменем, як у решти клієнтів: чужому застосунку це підказка, чим відкрити.
-fn mime(name: &str) -> &'static str {
+pub(crate) fn mime(name: &str) -> &'static str {
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     match extension.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" => "image/jpeg",

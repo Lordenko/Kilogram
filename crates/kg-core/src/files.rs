@@ -16,16 +16,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kg_crypto::{Entropy, OsEntropy};
+use kg_e2e::chat::{FILE_BLOCK, FileKey};
 use kg_ipc::{
     Content, FileAsk, FileNews, FileTrouble, MediaKind, OnceFor, PART_MAX, PHOTO_MAX, PICTURE_MAX,
     PictureOf,
 };
 use kg_secmem::Held;
-use kg_store::MediaId;
 use kg_store::chats::{Load, Outgoing};
+use kg_store::{Lock, MediaId};
 
 use crate::dialog::Choice;
-use crate::net::{Passed, Piece, Remote, Spot, Uploaded, Work, played_max};
+use crate::net::{Keys, Passed, Piece, Remote, Spot, Uploaded, Work, played_max};
 use crate::outside::{Errand, Outcome, Trouble};
 use crate::player::Recorded;
 
@@ -94,6 +95,32 @@ pub(crate) enum Do {
     VoiceSent(Option<FileTrouble>),
 }
 
+/// Файл у сховищі. Без `lock` файла секретного чату не прочитати (`AUDIT.md` S145).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stash {
+    pub(crate) media: MediaId,
+    pub(crate) lock: Option<Lock>,
+}
+
+impl From<MediaId> for Stash {
+    fn from(media: MediaId) -> Self {
+        Self { media, lock: None }
+    }
+}
+
+/// Файл повідомлення секретного чату, якого сервер ще не має. Пакета в такого немає: у ньому мусить
+/// бути номер файла на сервері.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Unloaded {
+    pub(crate) chat: i64,
+    pub(crate) id: i32,
+    /// Число, спільне для обох сторін: за ним файл упізнають і тут.
+    pub(crate) random: i64,
+    pub(crate) size: u64,
+    pub(crate) stash: Stash,
+    pub(crate) key: Box<FileKey>,
+}
+
 /// Файл повідомлення, який декодує окремий процес: голосове чи відеостікер.
 pub(crate) struct Reel {
     pub(crate) chat: i64,
@@ -108,7 +135,7 @@ pub(crate) struct Reel {
 /// Звідки читати відео: цілим воно в пам'ять не йде, хіба що одноразове.
 #[derive(Clone)]
 pub(crate) enum Tape {
-    Store(MediaId),
+    Store(Stash),
     Net(Box<Spot>),
     Memory(Arc<Held>),
 }
@@ -160,10 +187,12 @@ pub(crate) enum Shelf {
         id: i64,
         show: bool,
     },
-    /// Місце під файл; `chat` — куди його надсилатимуть.
+    /// Місце під файл; `chat` — куди його надсилатимуть. `lock` — замок файла із секретного чату:
+    /// тому, що туди йде, його дає сховище.
     Create {
         len: u64,
         chat: Option<i64>,
+        lock: Option<Lock>,
     },
     Put(Vec<u8>),
     /// Записано все: це файл із таким номером.
@@ -175,13 +204,19 @@ pub(crate) enum Shelf {
     Send(Box<Envelope>, Vec<(u32, Letter)>),
     /// Надіслати одноразове: воно на диск не лягає ніколи (інваріант 15).
     SendOnce(Box<Envelope>, Letter, Vec<u8>),
+    /// Файл секретного повідомлення вже на сервері; `None` — і не буде.
+    Loaded {
+        chat: i64,
+        id: i32,
+        upload: Option<Uploaded>,
+    },
     /// Одноразове зараз покажуть: спершу записати, що його бачили.
     Opened {
         chat: i64,
         id: i64,
     },
     Read {
-        media: MediaId,
+        stash: Stash,
         from: u64,
         len: usize,
     },
@@ -194,7 +229,8 @@ pub(crate) enum Shelved {
     Found(Box<Found>),
     /// На [`Shelf::Create`], [`Shelf::Put`] і [`Shelf::Opened`].
     Ready,
-    Kept(MediaId),
+    Kept(Box<Stash>),
+    /// Повідомлення стало в чергу.
     Sent,
     Read(Vec<u8>),
     Failed(FileTrouble),
@@ -210,9 +246,11 @@ pub(crate) struct Found {
     /// Одноразове фото, якого ще не відкривали.
     pub(crate) openable: bool,
     pub(crate) protected: bool,
-    pub(crate) stored: Option<MediaId>,
+    pub(crate) stored: Option<Stash>,
     /// Де брати на сервері.
     pub(crate) spot: Option<Spot>,
+    /// Чим відкрити взяте там, якщо чат секретний.
+    pub(crate) keys: Option<Box<Keys>>,
 }
 
 /// Куди й із яким підписом надіслати вибране.
@@ -313,7 +351,7 @@ enum Source {
     /// Ще невідомо: шукаємо повідомлення.
     Unknown,
     Net(Box<Spot>),
-    Store(MediaId),
+    Store(Stash),
     /// Файл людини: котрий із вибраних.
     Outside(u8),
     /// Одноразове: чекає тут на мережу чи на UI, буває й довго.
@@ -350,6 +388,10 @@ struct Job {
     total: u64,
     /// Скільки в шматку, що зараз у дорозі.
     moving: u64,
+    /// Файл секретного чату: на сервері він зашифрований, і шматки зчеплені. Стан — до шматка, який
+    /// у дорозі, і після нього: не дійшов — шифрувати доведеться ще раз.
+    crypt: Option<Box<FileKey>>,
+    next: Option<Box<FileKey>>,
     /// Коли спробувати знову.
     again: Option<Instant>,
     tries: u32,
@@ -382,6 +424,8 @@ impl Job {
             at: 0,
             total: 0,
             moving: 0,
+            crypt: None,
+            next: None,
             again: None,
             tries: 0,
             told: None,
@@ -404,6 +448,45 @@ impl Job {
     fn part(&self) -> usize {
         let left = self.total.saturating_sub(self.at);
         usize::try_from(left).unwrap_or(PART).min(PART)
+    }
+
+    /// Шматок із сервера — відкритим. `false` — він не тієї довжини.
+    fn open(&mut self, bytes: &mut Vec<u8>) -> bool {
+        let part = self.part();
+        let Some(key) = &self.crypt else {
+            return true;
+        };
+        // Доповнення в кінці файла інші застосунки лишають і довшим.
+        let sealed = part.next_multiple_of(FILE_BLOCK);
+        if bytes.len() < sealed {
+            return false;
+        }
+        bytes.truncate(sealed);
+        let mut key = key.clone();
+        let done = key.open(bytes);
+        bytes.truncate(part);
+        self.next = Some(key);
+        done
+    }
+
+    /// Шматок для сервера — шифротекстом: сервер бачить довжину з точністю до блока.
+    fn seal(&mut self, bytes: &mut Vec<u8>) -> bool {
+        let Some(key) = &self.crypt else {
+            return true;
+        };
+        let mut padding = [0; FILE_BLOCK];
+        if OsEntropy.fill(&mut padding).is_err() {
+            return false;
+        }
+        let short = bytes
+            .len()
+            .next_multiple_of(FILE_BLOCK)
+            .saturating_sub(bytes.len());
+        bytes.extend(padding.into_iter().take(short));
+        let mut key = key.clone();
+        let done = key.seal(bytes);
+        self.next = Some(key);
+        done
     }
 }
 
@@ -469,6 +552,8 @@ struct Waiting {
     size: u64,
     /// Підпис до одноразового: у базі його немає.
     caption: Option<String>,
+    /// Ключ файла секретного чату.
+    crypt: Option<Box<FileKey>>,
     state: State,
 }
 
@@ -889,9 +974,9 @@ impl Files {
     fn issue(&mut self, number: u32, read: &Reading) {
         let (film, from, len) = (read.film, read.from, read.len);
         self.todo.push_back(match &read.tape {
-            Tape::Store(media) => {
-                let media = *media;
-                Do::Shelf(number, Shelf::Read { media, from, len })
+            Tape::Store(stash) => {
+                let stash = *stash;
+                Do::Shelf(number, Shelf::Read { stash, from, len })
             }
             Tape::Net(spot) => Do::Net(Piece::Get {
                 job: number,
@@ -982,6 +1067,7 @@ impl Files {
         let create = Shelf::Create {
             len: letter.size,
             chat: Some(chat),
+            lock: None,
         };
         job.letter = Some(letter);
         let number = self.start(job);
@@ -1129,7 +1215,7 @@ impl Files {
             return;
         };
         let source = match (load.media, once) {
-            (Some(media), _) => Source::Store(media),
+            (Some(media), _) => Source::Store(media.into()),
             (None, Some(bytes)) => Source::Memory(Held::new(bytes)),
             // Одноразове, якого в пам'яті вже немає: людина мусить вибрати його знову.
             (None, None) => {
@@ -1146,8 +1232,23 @@ impl Files {
         }
     }
 
-    /// Чати почато спочатку: чого мережа чекає тепер. Одноразовим повертає підпис.
-    pub(crate) fn follow(&mut self, outbox: &mut [Outgoing]) {
+    /// Файл секретного повідомлення — на сервер.
+    pub(crate) fn load(&mut self, new: Unloaded) {
+        let id = i64::from(new.id);
+        // Той самий уже в дорозі чи на сервері: удруге не треба.
+        self.waiting.entry(new.random).or_insert(Waiting {
+            chat: new.chat,
+            id,
+            size: new.size,
+            caption: None,
+            crypt: Some(new.key),
+            state: State::Here(Source::Store(new.stash)),
+        });
+    }
+
+    /// Чати почато спочатку: чого мережа чекає тепер, і `loads` — чиї файли сервер мусить дістати
+    /// раніше за саме повідомлення. Одноразовим повертає підпис.
+    pub(crate) fn follow(&mut self, outbox: &mut [Outgoing], loads: Vec<Unloaded>) {
         for out in &mut *outbox {
             let kept = self.waiting.get(&out.random);
             if let Some(caption) = kept.and_then(|kept| kept.caption.as_ref()) {
@@ -1155,13 +1256,17 @@ impl Files {
             }
         }
         let outbox = &*outbox;
-        self.waiting
-            .retain(|random, _| outbox.iter().any(|out| out.random == *random));
+        let randoms = outbox.iter().map(|out| out.random);
+        let known: BTreeSet<_> = randoms.chain(loads.iter().map(|new| new.random)).collect();
+        self.waiting.retain(|random, _| known.contains(random));
         let gone = |job: &Job| match job.sink {
-            Sink::Net { random, .. } => !outbox.iter().any(|out| out.random == random),
+            Sink::Net { random, .. } => !known.contains(&random),
             _ => false,
         };
         self.jobs.retain(|_, job| !gone(job));
+        for new in loads {
+            self.load(new);
+        }
         for out in outbox {
             match self.waiting.get(&out.random).map(|old| &old.state) {
                 Some(State::There(file, _)) => {
@@ -1300,7 +1405,8 @@ impl Files {
             .iter_mut()
             .map(|(random, waiting)| (*random, waiting))
             .filter(|(_, waiting)| matches!(waiting.state, State::Here(_)))
-            .max_by_key(|(_, waiting)| waiting.id);
+            // У секретному чаті номери додатні, і менший — старіший.
+            .max_by_key(|(_, waiting)| waiting.id.min(waiting.id.saturating_neg()));
         let Some((random, waiting)) = next else {
             return;
         };
@@ -1308,12 +1414,11 @@ impl Files {
             return;
         };
         let (chat, id, total) = (waiting.chat, waiting.id, waiting.size);
+        let crypt = waiting.crypt.clone();
         let parts = i32::try_from(total.div_ceil(PART as u64));
         let mut file = [0; 8];
         let (Ok(parts), Ok(())) = (parts, OsEntropy.fill(&mut file)) else {
-            self.waiting.remove(&random);
-            self.todo.push_back(Do::Work(Work::NotUploaded(random)));
-            return;
+            return self.not_uploaded(random);
         };
         let upload = Uploaded {
             file: i64::from_le_bytes(file),
@@ -1321,10 +1426,26 @@ impl Files {
             big: total > BIG,
         };
         let mut job = Job::new(Lane::Upload, chat, id);
-        (job.source, job.total) = (source, total);
+        (job.source, job.total, job.crypt) = (source, total, crypt);
         job.sink = Sink::Net { random, upload };
         let number = self.start(job);
         self.pull(number);
+    }
+
+    fn not_uploaded(&mut self, random: i64) {
+        match self.waiting.remove(&random) {
+            Some(Waiting {
+                chat,
+                id,
+                crypt: Some(_),
+                ..
+            }) => {
+                let number = self.number();
+                let loaded = loaded(chat, id, None);
+                self.todo.push_back(Do::Shelf(number, loaded));
+            }
+            _ => self.todo.push_back(Do::Work(Work::NotUploaded(random))),
+        }
     }
 
     /// Відповідь потоку сховища. Робота могла вже й скінчитись.
@@ -1346,8 +1467,8 @@ impl Files {
             (Shelved::Ready, Step::Opening) => self.pull(number),
             (Shelved::Ready, Step::Pushing) => self.pushed(number),
             (Shelved::Read(bytes), Step::Pulling) => self.arrived(number, bytes),
-            (Shelved::Kept(media), Step::Ending) => {
-                job.source = Source::Store(media);
+            (Shelved::Kept(stash), Step::Ending) => {
+                job.source = Source::Store(*stash);
                 self.show(number);
             }
             // Записано: удруге фото вже не відкриється, і лише тепер його можна показати.
@@ -1363,6 +1484,11 @@ impl Files {
                 });
                 self.show(number);
             }
+            (Shelved::Sent, Step::Ending) if job.lane == Lane::Upload => {
+                if let Sink::Net { random, .. } = job.sink {
+                    self.settled(random);
+                }
+            }
             (Shelved::Sent, Step::Ending) => {
                 let chat = job.chat;
                 self.jobs.remove(&number);
@@ -1377,8 +1503,10 @@ impl Files {
                 job.sink = Sink::Memory(Vec::new());
                 self.pull(number);
             }
-            // А відео — просто із сервера.
-            (Shelved::Failed(FileTrouble::NoSpace), Step::Opening) if job.lane == Lane::Film => {
+            // А відео — просто із сервера; із секретного чату не вийде: шматки там зчеплені.
+            (Shelved::Failed(FileTrouble::NoSpace), Step::Opening)
+                if job.lane == Lane::Film && job.crypt.is_none() =>
+            {
                 self.show_film(number);
             }
             (Shelved::Failed(why), _) => self.fail(number, why),
@@ -1393,8 +1521,13 @@ impl Files {
         let (chat, id, once) = (job.chat, job.id, job.goal == Goal::Once);
         let fits = job.goal.suits(&found);
         (job.total, job.kind, job.sides) = (found.size, found.kind, found.sides);
+        let lock = found.keys.as_ref().map(|keys| keys.lock);
+        let secret = lock.is_some();
+        if found.stored.is_none() {
+            job.crypt = found.keys.map(|keys| Box::new(keys.file));
+        }
         let source = match (found.stored, found.spot) {
-            (Some(media), _) => Source::Store(media),
+            (Some(stash), _) => Source::Store(stash),
             (None, Some(spot)) => Source::Net(Box::new(spot)),
             (None, None) => return self.fail(number, FileTrouble::Gone),
         };
@@ -1417,7 +1550,7 @@ impl Files {
         }
         if fits && job.lane == Lane::Look && matches!(source, Source::Net(_)) {
             let goal = job.goal;
-            let whole = found.kind == MediaKind::Gif || found.size <= FILM_WHOLE;
+            let whole = found.kind == MediaKind::Gif || found.size <= FILM_WHOLE || secret;
             if goal == Goal::Film && !whole {
                 job.source = source;
                 return self.show_film(number);
@@ -1449,7 +1582,11 @@ impl Files {
                 job.sink = Sink::Store(file);
                 job.step = Step::Opening;
                 let len = found.size;
-                let create = Shelf::Create { len, chat: None };
+                let create = Shelf::Create {
+                    len,
+                    chat: None,
+                    lock,
+                };
                 self.todo.push_back(Do::Shelf(number, create));
             }
             _ => self.fail(number, FileTrouble::Gone),
@@ -1566,9 +1703,9 @@ impl Files {
                 spot: spot.clone(),
                 from,
             }),
-            Source::Store(media) => {
-                let media = *media;
-                Do::Shelf(number, Shelf::Read { media, from, len })
+            Source::Store(stash) => {
+                let stash = *stash;
+                Do::Shelf(number, Shelf::Read { stash, from, len })
             }
             Source::Outside(place) => {
                 let place = *place;
@@ -1586,10 +1723,13 @@ impl Files {
     }
 
     /// Віддає шматок приймачу.
-    fn arrived(&mut self, number: u32, bytes: Vec<u8>) {
+    fn arrived(&mut self, number: u32, mut bytes: Vec<u8>) {
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
         };
+        if matches!(job.source, Source::Net(_)) && !job.open(&mut bytes) {
+            return self.fail(number, FileTrouble::Changed);
+        }
         if bytes.is_empty() || bytes.len() != job.part() {
             // Файл виявився не тим, чим назвався.
             return self.fail(number, FileTrouble::Changed);
@@ -1617,6 +1757,9 @@ impl Files {
         }
         job.moving = bytes.len() as u64;
         job.step = Step::Pushing;
+        if matches!(job.sink, Sink::Net { .. }) && !job.seal(&mut bytes) {
+            return self.fail(number, FileTrouble::Failed);
+        }
         let todo = match &mut job.sink {
             Sink::Store(_) => Do::Shelf(number, Shelf::Put(bytes)),
             Sink::Outside => Do::Outside(number, Errand::Write(bytes)),
@@ -1675,6 +1818,9 @@ impl Files {
     fn pushed(&mut self, number: u32) {
         if let Some(job) = self.jobs.get_mut(&number) {
             job.at = job.at.saturating_add(std::mem::take(&mut job.moving));
+            if let Some(next) = job.next.take() {
+                job.crypt = Some(next);
+            }
             self.progress(number);
             self.pull(number);
         }
@@ -1705,6 +1851,11 @@ impl Files {
             Sink::Outside => self.todo.push_back(Do::Outside(number, Errand::Finish)),
             Sink::Net { random, upload } => {
                 let (random, file) = (*random, *upload);
+                if job.crypt.is_some() {
+                    // Пакет із номером файла робить сховище: відповість воно — і роботу скінчено.
+                    let loaded = loaded(job.chat, job.id, Some(file));
+                    return self.todo.push_back(Do::Shelf(number, loaded));
+                }
                 let source = std::mem::replace(&mut job.source, Source::Unknown);
                 self.jobs.remove(&number);
                 if let Some(waiting) = self.waiting.get_mut(&random) {
@@ -1756,7 +1907,7 @@ impl Files {
         };
         let (chat, id) = (job.chat, job.id);
         let tape = match job.source {
-            Source::Store(media) => Tape::Store(media),
+            Source::Store(stash) => Tape::Store(stash),
             Source::Net(spot) => Tape::Net(spot),
             _ => {
                 let why = FileTrouble::Gone;
@@ -1832,8 +1983,7 @@ impl Files {
             }
             Lane::Upload => {
                 if let Sink::Net { random, .. } = job.sink {
-                    self.waiting.remove(&random);
-                    self.todo.push_back(Do::Work(Work::NotUploaded(random)));
+                    self.not_uploaded(random);
                 }
             }
         }
@@ -1917,6 +2067,12 @@ const fn find(chat: i64, id: i64, show: bool) -> Shelf {
     Shelf::Find { chat, id, show }
 }
 
+/// Що сталось із файлом секретного повідомлення. Номер у такого — додатний, із бази.
+fn loaded(chat: i64, id: i64, upload: Option<Uploaded>) -> Shelf {
+    let id = i32::try_from(id).unwrap_or(0);
+    Shelf::Loaded { chat, id, upload }
+}
+
 const JPEG: [u8; 3] = [0xff, 0xd8, 0xff];
 const PNG: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
 
@@ -1927,6 +2083,7 @@ impl Waiting {
             id: out.num.saturating_neg(),
             size: load.size,
             caption: load.media.is_none().then(|| out.text.clone()),
+            crypt: None,
             state: State::Here(source),
         }
     }

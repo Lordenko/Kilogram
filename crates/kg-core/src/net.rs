@@ -65,7 +65,7 @@ pub(crate) use self::login::Input;
 use self::online::Works;
 pub(crate) use self::parse::{bare, channel_number, cut, line, one_line};
 pub(crate) use self::privacy::PrivacyAsk;
-pub(crate) use self::remote::{Remote, played_max};
+pub(crate) use self::remote::{Keys, Remote, played_max};
 use self::route::Road;
 pub(crate) use self::route::Route;
 pub(crate) use self::secret::{Parcel, SecretWork};
@@ -73,8 +73,9 @@ pub(crate) use self::secret::{Parcel, SecretWork};
 pub(crate) use self::sync::Manager;
 pub(crate) use self::sync::{
     Ad, Allowed, Ballot, Batch, Connected, Connection, DutyTold, DutyWork, Found, Full, Notice,
-    Page, Postponed, Search, SearchWork, Side, TalkWork, Told, TopicEdit, Work,
+    Page, Postponed, Search, SearchWork, Side, TalkWork, Told, TopicEdit, Work, mime,
 };
+use crate::files::Unloaded;
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
 use crate::seat::Seat;
 
@@ -137,6 +138,8 @@ pub(crate) struct Follow {
     pub(crate) snapshot: Snapshot,
     /// Що ще треба зробити: чого чекали від попередньої синхронізації й чого не знає знімок.
     pub(crate) works: Vec<Work>,
+    /// Чиї файли сервер мусить дістати раніше за саме повідомлення.
+    pub(crate) loads: Vec<Unloaded>,
     /// Скільки зачекати перед першим запитом.
     pub(crate) pause: Duration,
 }

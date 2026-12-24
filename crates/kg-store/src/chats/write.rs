@@ -1569,7 +1569,8 @@ impl Writer<'_> {
             // Своє фото вже тут: забирати його із сервера ще раз не треба.
             self.tx
                 .prepare(
-                    "INSERT OR IGNORE INTO tg_file SELECT ?1, file, ?4, ?5, ?6 FROM tg_message
+                    "INSERT OR IGNORE INTO tg_file (space, file, media, size, used)
+                     SELECT ?1, file, ?4, ?5, ?6 FROM tg_message
                      WHERE space = ?1 AND chat = ?2 AND id = ?3 AND file IS NOT NULL",
                 )?
                 .execute(params![

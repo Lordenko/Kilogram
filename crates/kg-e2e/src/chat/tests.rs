@@ -490,6 +490,8 @@ fn files_and_actions_survive_the_trip() {
         name: "звіт.pdf".into(),
         mime: "application/pdf".into(),
         sides: (0, 0),
+        seconds: 0,
+        wave: Vec::new(),
         thumb: vec![9; 3],
     };
     let photo = FileNote {
@@ -504,7 +506,18 @@ fn files_and_actions_survive_the_trip() {
         let bytes = cipher::open(&b.chat.key, Side::Client, &packet.bytes).unwrap();
         Layer::read(&bytes).unwrap().body
     };
-    for note in [note(Kind::File), photo] {
+    let voice = FileNote {
+        seconds: 7,
+        wave: vec![0b0110_1001; 63],
+        ..note(Kind::Voice)
+    };
+    let film = |kind| FileNote {
+        seconds: 12,
+        sides: (640, 480),
+        ..note(kind)
+    };
+    let films = [Kind::Video, Kind::Round, Kind::Animation].map(film);
+    for note in [note(Kind::File), photo, voice].into_iter().chain(films) {
         let sent = Body::Message(Message {
             ttl: 30,
             media: Media::File(Box::new(note)),
@@ -566,31 +579,48 @@ fn the_picture_is_made_of_the_first_key() {
     assert_eq!(print[16..], sha256!([7; DH_LEN])[..20]);
 }
 
+/// Файл, у якому видно кожну частину.
+fn note(kind: Kind, size: i64) -> FileNote {
+    FileNote {
+        kind,
+        size,
+        key: FileKey {
+            key: [0xa7; 32],
+            iv: [0xb8; 32],
+        },
+        name: String::new(),
+        mime: "image/jpeg".into(),
+        sides: (4, 3),
+        seconds: 0,
+        wave: Vec::new(),
+        thumb: vec![0xc9; 64],
+    }
+}
+
 /// Одноразове, яке прийшло зарано, чекає на диску — без мініатюри й ключа (інваріант 15).
 #[test]
-fn a_one_time_photo_waits_without_its_content() {
+fn one_time_media_waits_without_its_content() {
     let group = group();
     let (mut a, mut b) = pair(&group);
     settle(&mut a, &mut b);
-    let photo = |ttl| {
+    // Кружечок і анімацію офіційні застосунки ховають так само, як фото, а голосове й файл — ні.
+    let all = [
+        (Kind::Photo, ONCE_MAX, false),
+        (Kind::Video, 1, false),
+        (Kind::Round, ONCE_MAX, false),
+        (Kind::Animation, 5, false),
+        (Kind::Photo, ONCE_MAX + 1, true),
+        (Kind::Round, 0, true),
+        (Kind::Voice, 5, true),
+        (Kind::File, 5, true),
+    ];
+    for (n, (kind, ttl, kept)) in all.into_iter().enumerate() {
+        assert_eq!(kind.is_once(ttl), !kept);
         let mut message = message("підпис");
         message.ttl = ttl;
-        message.media = Media::File(Box::new(FileNote {
-            kind: Kind::Photo,
-            size: 5,
-            key: FileKey {
-                key: [0xa7; 32],
-                iv: [0xb8; 32],
-            },
-            name: String::new(),
-            mime: "image/jpeg".into(),
-            sides: (4, 3),
-            thumb: vec![0xc9; 64],
-        }));
-        message
-    };
-    for (n, ttl, kept) in [(5, ONCE_MAX, false), (7, ONCE_MAX + 1, true), (9, 0, true)] {
-        let packet = forged(&a, LAYER, 2, n, Body::Message(photo(ttl)));
+        message.media = Media::File(Box::new(note(kind, 5)));
+        let number = 5 + 2 * i32::try_from(n).unwrap();
+        let packet = forged(&a, LAYER, 2, number, Body::Message(message));
         b.hear(&packet).unwrap();
         let (_, bytes) = b.early.pop_last().unwrap();
         for secret in [
@@ -600,12 +630,45 @@ fn a_one_time_photo_waits_without_its_content() {
             "підпис".as_bytes(),
         ] {
             let found = bytes.windows(secret.len()).any(|part| part == secret);
-            assert_eq!(found, kept, "{ttl}");
+            assert_eq!(found, kept, "{kind:?} {ttl}");
         }
         let Some(Body::Message(read)) = Layer::read(&bytes).map(|layer| layer.body) else {
             panic!("не повідомлення");
         };
         assert_eq!(read.ttl, ttl);
-        assert!(matches!(read.media, Media::File(note) if note.kind == Kind::Photo));
+        let left = if kept { kind } else { Kind::Photo };
+        assert!(matches!(read.media, Media::File(note) if note.kind == left));
+    }
+}
+
+/// Старіший застосунок не знає запису з 64-бітним розміром: такий файл він побачив би порожнім.
+#[test]
+fn a_file_is_written_the_way_the_other_side_reads_it() {
+    let group = group();
+    let (mut a, mut b) = pair(&group);
+    settle(&mut a, &mut b);
+    let (old, new) = (0x7afe_8ae2_u32.to_le_bytes(), 0x6abd_9782_u32.to_le_bytes());
+    let long = i64::from(i32::MAX) + 1;
+    for (layer, id) in [(LAYER_MIN, old), (142, old), (143, new), (LAYER, new)] {
+        let mut message = message("");
+        message.media = Media::File(Box::new(note(Kind::File, 5)));
+        let packet = Layer {
+            layer,
+            seen: 0,
+            number: 1,
+            body: Body::Message(message),
+        };
+        let bytes = packet.write(&Layer::random());
+        assert!(bytes.windows(4).any(|part| part == id), "{layer}");
+        let Some(Body::Message(read)) = Layer::read(&bytes).map(|layer| layer.body) else {
+            panic!("не повідомлення");
+        };
+        assert!(read.media == Media::File(Box::new(note(Kind::File, 5))));
+
+        let mut message = self::message("");
+        message.media = Media::File(Box::new(note(Kind::File, long)));
+        a.chat.layer = layer;
+        let sent = a.run(|chat, context| chat.send(context, message));
+        assert_eq!(sent.err(), (id == old).then_some(ChatError::TooLong));
     }
 }

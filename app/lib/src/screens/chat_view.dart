@@ -570,7 +570,8 @@ class _ChatViewState extends State<ChatView> {
       if (file?.kind.isFilm ?? false)
         action(AppIcon.play, l10n.filmPlay, media.open),
       if (message.canOpen) action(AppIcon.image, l10n.onceOpen, media.open),
-      if (sent && moving) action(AppIcon.remove, l10n.fileStop, media.stop),
+      if (moving && !message.isLeaving)
+        action(AppIcon.remove, l10n.fileStop, media.stop),
       if (!moving && (file?.save ?? false))
         action(AppIcon.download, l10n.fileSave, media.save),
       if (message.delivery == Delivery.failed)
@@ -997,6 +998,7 @@ class _ChatViewState extends State<ChatView> {
             attachment: _attachment,
             file: file,
             kind: _chat.kind,
+            timer: _chat.secret?.timer ?? 0,
             tooLong: _captionTooLong,
             onChanged: _focusField,
           ),
@@ -1100,18 +1102,16 @@ class _ChatViewState extends State<ChatView> {
           if (_chat.kind == ChatKind.channel) DesignFlag.isChannel,
         },
         actions: <DesignAction, PieceAction>{
-          // Файлів секретний чат ще не вміє (AUDIT.md D70): ядро відмовило б.
-          if (_chat.kind != ChatKind.secret)
-            DesignAction.attach: PieceAction(
-              icon: AppIcon.attach,
-              tip: l10n.attachPick,
-              run:
-                  _editing != null ||
-                      _attachment.isAsking ||
-                      _attachment.file != null
-                  ? null
-                  : _attachment.pick,
-            ),
+          DesignAction.attach: PieceAction(
+            icon: AppIcon.attach,
+            tip: l10n.attachPick,
+            run:
+                _editing != null ||
+                    _attachment.isAsking ||
+                    _attachment.file != null
+                ? null
+                : _attachment.pick,
+          ),
         },
       ),
     ),

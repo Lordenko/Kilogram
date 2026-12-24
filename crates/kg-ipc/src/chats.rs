@@ -529,18 +529,22 @@ pub enum ChatRefusal {
     Gone,
     /// Забагато дій: зачекати.
     TooMany,
+    /// Файл треба вкласти знову: тут його вже немає, або він лежав без таймера, який відтоді
+    /// ввімкнено.
+    Attach,
     /// Приєднатись дозволяє адміністратор: заявку надіслано.
     Requested,
     /// Інше.
     Failed,
 }
 
-const CHAT_REFUSALS: [ChatRefusal; 7] = [
+const CHAT_REFUSALS: [ChatRefusal; 8] = [
     ChatRefusal::Offline,
     ChatRefusal::Forbidden,
     ChatRefusal::TooLong,
     ChatRefusal::Gone,
     ChatRefusal::TooMany,
+    ChatRefusal::Attach,
     ChatRefusal::Requested,
     ChatRefusal::Failed,
 ];
@@ -1098,7 +1102,7 @@ pub(crate) mod samples {
         PARTS.map(one).into()
     }
 
-    pub(crate) fn refusals() -> [ChatRefusal; 7] {
+    pub(crate) fn refusals() -> [ChatRefusal; 8] {
         CHAT_REFUSALS
     }
 }

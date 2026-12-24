@@ -3,17 +3,18 @@
 
 use std::collections::BTreeMap;
 
-use kg_crypto::OsEntropy;
+use kg_crypto::{Entropy, OsEntropy, padme};
 use kg_ipc::{FileTrouble, MediaKind};
 use kg_secmem::Arena;
 use kg_store::chats::{Attached, Stored, message_flags, peer_flags};
-use kg_store::{ContainerError, FileDevice, MediaId, MediaUpload, StoreError};
+use kg_store::{ContainerError, FileDevice, Lock, MediaUpload, StoreError};
 use kg_vault::{Accounts, VaultError};
 
 use crate::chats::queued_kind;
-use crate::files::{Found, Shelf, Shelved};
+use crate::files::{Found, Shelf, Shelved, Stash};
 use crate::net::{Remote, Spot, bare};
 use crate::seat::Seat;
+use crate::secret::is_secret;
 
 /// Чия робота і її номер: рахує їх кожен акаунт сам.
 pub(crate) type Job = (Seat, u32);
@@ -21,9 +22,9 @@ pub(crate) type Job = (Seat, u32);
 /// Недописані файли.
 pub(crate) struct Shelves {
     arena: Arena,
-    uploads: BTreeMap<Job, MediaUpload>,
-    /// Файли, яким іще звільняють місце, та їхня довжина.
-    waiting: BTreeMap<Job, u64>,
+    uploads: BTreeMap<Job, (MediaUpload, Option<Lock>)>,
+    /// Файли, яким іще звільняють місце, їхня довжина й замок.
+    waiting: BTreeMap<Job, (u64, Option<Lock>)>,
 }
 
 impl Shelves {
@@ -47,7 +48,7 @@ impl Shelves {
     pub(crate) fn abandon(&mut self, profile: &mut Accounts<'_, FileDevice>, seat: Seat) {
         self.waiting.retain(|(own, _), _| *own != seat);
         let gone = self.uploads.extract_if(.., |(own, _), _| *own == seat);
-        for (_, upload) in gone {
+        for (_, (upload, _)) in gone {
             if let Ok((db, _)) = profile.parts() {
                 db.abandon_media(upload);
             }
@@ -65,8 +66,8 @@ impl Shelves {
         profile: &mut Accounts<'_, FileDevice>,
         job: Job,
     ) -> Option<Shelved> {
-        let len = self.waiting.remove(&job)?;
-        let done = self.start(profile, job, len);
+        let (len, lock) = self.waiting.remove(&job)?;
+        let done = self.start(profile, job, len, lock);
         done.unwrap_or_else(|Fault(why)| Some(Shelved::Failed(why)))
     }
 
@@ -81,27 +82,33 @@ impl Shelves {
     ) -> Option<Shelved> {
         let done = match shelf {
             Shelf::Find { chat, id, show } => find(profile, space, (chat, id), show, now),
-            Shelf::Create { len, chat } => match self.create(profile, space, job, len, chat) {
-                Ok(done) => Ok(done?),
-                Err(e) => Err(e),
-            },
+            Shelf::Create { len, chat, lock } => {
+                match self.create(profile, space, job, len, (chat, lock)) {
+                    Ok(done) => Ok(done?),
+                    Err(e) => Err(e),
+                }
+            }
             Shelf::Put(bytes) => self.put(profile, job, &bytes),
-            Shelf::Keep { file, size } => self.finish(profile, job).and_then(|media| {
+            Shelf::Keep { file, size } => self.finish(profile, job).and_then(|stash| {
                 let (db, _) = profile.parts()?;
-                db.keep_file(space, file, Stored { media, size }, now)?;
-                Ok(Shelved::Kept(media))
+                let stored = Stored {
+                    media: stash.media,
+                    size: open_size(size, stash.lock),
+                };
+                db.keep_file(space, file, stored, now)?;
+                Ok(Shelved::Kept(Box::new(stash)))
             }),
             // Повідомленнями відає `Book`: сюди вони не доходять.
-            Shelf::Send(..) | Shelf::SendOnce(..) | Shelf::Opened { .. } => {
+            Shelf::Send(..) | Shelf::SendOnce(..) | Shelf::Opened { .. } | Shelf::Loaded { .. } => {
                 Err(Fault(FileTrouble::Failed))
             }
-            Shelf::Read { media, from, len } => self.read(profile, media, from, len),
+            Shelf::Read { stash, from, len } => self.read(profile, stash, from, len),
             Shelf::Drop => {
                 // На `Create` ще чекають: без відповіді робота лишилась би боргом назавжди.
                 if self.waiting.remove(&job).is_some() {
                     return Some(Shelved::Failed(FileTrouble::Cancelled));
                 }
-                if let Some(upload) = self.uploads.remove(&job)
+                if let Some((upload, _)) = self.uploads.remove(&job)
                     && let Ok((db, _)) = profile.parts()
                 {
                     db.abandon_media(upload);
@@ -118,7 +125,7 @@ impl Shelves {
         space: u32,
         job: Job,
         len: u64,
-        chat: Option<i64>,
+        (chat, mut lock): (Option<i64>, Option<Lock>),
     ) -> Result<Option<Shelved>, Fault> {
         if let Some(chat) = chat {
             // Краще сказати до того, як копіювати гігабайт.
@@ -127,8 +134,13 @@ impl Shelves {
             if header.flags & peer_flags::WRITE == 0 {
                 return Err(Fault(FileTrouble::Forbidden));
             }
+            if is_secret(chat) {
+                let mut new = Lock::default();
+                OsEntropy.fill(&mut new).map_err(StoreError::from)?;
+                lock = Some(new);
+            }
         }
-        self.start(profile, job, len)
+        self.start(profile, job, len, lock)
     }
 
     /// `None` — місце ще звільняють.
@@ -137,12 +149,13 @@ impl Shelves {
         profile: &mut Accounts<'_, FileDevice>,
         job: Job,
         len: u64,
+        lock: Option<Lock>,
     ) -> Result<Option<Shelved>, Fault> {
         let (db, keys) = profile.parts()?;
-        match db.create_file(len, &keys, &mut OsEntropy, &self.arena)? {
-            Some(upload) => self.uploads.insert(job, upload),
+        match db.create_file(len, lock.as_ref(), &keys, &mut OsEntropy, &self.arena)? {
+            Some(upload) => self.uploads.insert(job, (upload, lock)),
             None => {
-                self.waiting.insert(job, len);
+                self.waiting.insert(job, (len, lock));
                 return Ok(None);
             }
         };
@@ -156,7 +169,7 @@ impl Shelves {
         bytes: &[u8],
     ) -> Result<Shelved, Fault> {
         let upload = self.uploads.get_mut(&job);
-        let upload = upload.ok_or(Fault(FileTrouble::Failed))?;
+        let (upload, _) = upload.ok_or(Fault(FileTrouble::Failed))?;
         let (db, _) = profile.parts()?;
         upload.write(db, bytes)?;
         Ok(Shelved::Ready)
@@ -167,24 +180,31 @@ impl Shelves {
         &mut self,
         profile: &mut Accounts<'_, FileDevice>,
         job: Job,
-    ) -> Result<MediaId, Fault> {
+    ) -> Result<Stash, Fault> {
         let upload = self.uploads.remove(&job);
-        let upload = upload.ok_or(Fault(FileTrouble::Failed))?;
+        let (upload, lock) = upload.ok_or(Fault(FileTrouble::Failed))?;
         let (db, _) = profile.parts()?;
-        Ok(upload.finish(db)?)
+        let media = upload.finish(db)?;
+        Ok(Stash { media, lock })
     }
 
     fn read(
         &self,
         profile: &mut Accounts<'_, FileDevice>,
-        media: MediaId,
+        Stash { media, lock }: Stash,
         from: u64,
         len: usize,
     ) -> Result<Shelved, Fault> {
         let (db, keys) = profile.parts()?;
-        let bytes = db.read_media(media, &keys, &self.arena, from, len)?;
+        let bytes = db.read_media(media, lock.as_ref(), &keys, &self.arena, from, len)?;
         Ok(Shelved::Read(bytes))
     }
+}
+
+/// Довжина для відкритої колонки. Точна довжина файла секретного чату впізнала б його серед
+/// відомих, тож вона округлена так само, як і саме медіа.
+pub(crate) fn open_size(size: u64, lock: Option<Lock>) -> u64 {
+    lock.and_then(|_| padme(size)).unwrap_or(size)
 }
 
 /// `show` — картинкою: від відео тоді потрібна лише обкладинка.
@@ -212,6 +232,7 @@ fn find(
         protected,
         stored: None,
         spot: None,
+        keys: None,
     };
     let spot = |remote, channel| -> Option<Spot> {
         let id = i32::try_from(id).ok()?;
@@ -227,10 +248,11 @@ fn find(
         None => return Err(gone),
         Some(Attached::Queued(load)) => {
             (found.kind, found.sides) = (queued_kind(load.content), load.sides);
-            (found.name, found.size, found.stored) = (load.name, load.size, load.media);
+            (found.name, found.size) = (load.name, load.size);
+            found.stored = load.media.map(Stash::from);
         }
         Some(Attached::There { file, .. }) => {
-            let channel = match bare(chat) {
+            let channel = match bare(chat).filter(|_| !is_secret(chat)) {
                 Some(id) => Some((id, chats.hash(chat)?.ok_or(gone)?)),
                 None => None,
             };
@@ -238,14 +260,19 @@ fn find(
             if show && remote.kind.is_film() {
                 remote = remote.cover().ok_or(gone)?;
             }
+            let there = remote.is_there();
             let (db, _) = profile.parts()?;
             let stored = db.stored_file(space, remote.file, now)?;
+            found.keys = remote.keys.take();
             (found.kind, found.sides) = (remote.kind, remote.sides);
-            // Надіслане нами сервер стискає по-своєму: довжина тут — того, що в нас.
-            found.size = stored.map_or(remote.size, |stored| stored.size);
-            found.stored = stored.map(|stored| stored.media);
+            // Надіслане нами сервер стискає по-своєму: довжина тут — того, що в нас. У файла
+            // секретного чату вона тут округлена, а справжню каже повідомлення.
+            let ours = stored.filter(|_| found.keys.is_none());
+            found.size = ours.map_or(remote.size, |stored| stored.size);
+            let lock = found.keys.as_ref().map(|keys| keys.lock);
+            found.stored = stored.map(|Stored { media, .. }| Stash { media, lock });
             found.name.clone_from(&remote.name);
-            found.spot = spot(Some(remote), channel);
+            found.spot = spot(Some(remote), channel).filter(|_| there);
         }
     }
     if found.name.is_empty() {

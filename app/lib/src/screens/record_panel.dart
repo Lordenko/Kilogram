@@ -15,17 +15,13 @@ import 'chat_slots.dart';
 import 'chat_texts.dart';
 
 /// Мікрофон на місці «надіслати», поки надсилати нічого.
-Widget? recordButton(BuildContext context, OpenChat chat) =>
-    // Файлів секретний чат ще не вміє (AUDIT.md D70), а голосове — теж файл.
-    chat.kind == ChatKind.secret
-    ? null
-    : IconAction(
-        icon: AppIcon.recordVoice,
-        tip: AppLocalizations.of(context).recordStart,
-        color: ColorRole.composerIcon,
-        size: const Size(44, 46),
-        onPressed: chat.recorder.isOpen ? null : chat.startRecording,
-      );
+Widget? recordButton(BuildContext context, OpenChat chat) => IconAction(
+  icon: AppIcon.recordVoice,
+  tip: AppLocalizations.of(context).recordStart,
+  color: ColorRole.composerIcon,
+  size: const Size(44, 46),
+  onPressed: chat.recorder.isOpen ? null : chat.startRecording,
+);
 
 /// Панель над полем, поки записують.
 Widget? recordPanel(BuildContext context, OpenChat chat) =>

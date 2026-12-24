@@ -139,6 +139,15 @@ fn message(random: i64, timer: i32, text: &str) -> SecretMessage {
         detail: String::new(),
         reply: None,
         flags: 0,
+        file: None,
+    }
+}
+
+fn early(date: i32, bytes: &[u8]) -> Early {
+    Early {
+        date,
+        bytes: bytes.to_vec(),
+        file: None,
     }
 }
 
@@ -170,6 +179,7 @@ fn packet(number_: u32, bytes: &[u8]) -> SecretPacket {
         service: false,
         print: 55,
         bytes: Some(bytes.to_vec()),
+        file: None,
     }
 }
 
@@ -330,7 +340,7 @@ fn a_packet_waits_until_seen_and_dies_with_its_message() {
         s.keep_packet(&packet(2, b"service"), None)
     });
     assert_eq!(base.work(|s| s.unsent(number())).len(), 3);
-    base.work(|s| s.sent(number(), 1, Some(DATE + 5)));
+    base.work(|s| s.sent(number(), 1, Some(DATE + 5), None));
     assert_eq!(base.work(|s| s.unsent(number())).len(), 2);
 
     // Стерте не повторюється: лишаються номер і відбиток ключа.
@@ -351,12 +361,12 @@ fn a_packet_waits_until_seen_and_dies_with_its_message() {
 fn an_early_letter_keeps_its_place() {
     let mut base = Base::new("early");
     base.work(|s| {
-        s.keep_early(number(), 4, DATE, b"first")?;
-        s.keep_early(number(), 4, DATE + 1, b"second")
+        s.keep_early(number(), 4, &early(DATE, b"first"))?;
+        s.keep_early(number(), 4, &early(DATE + 1, b"second"))
     });
     let taken = base.work(|s| s.take_early(number(), 4));
-    assert_eq!(taken, Some((DATE, b"first".to_vec())));
-    assert_eq!(base.work(|s| s.take_early(number(), 4)), None);
+    assert!(taken == Some(early(DATE, b"first")));
+    assert!(base.work(|s| s.take_early(number(), 4)).is_none());
     assert_eq!(base.dead(), 1);
 }
 
@@ -399,7 +409,7 @@ fn a_closed_chat_keeps_only_its_history() {
     let id = base.work(|s| s.add(&pending));
     base.work(|s| {
         s.keep_packet(&packet(0, b"zero"), Some(id))?;
-        s.keep_early(number(), 4, DATE, b"early")?;
+        s.keep_early(number(), 4, &early(DATE, b"early"))?;
         s.close(&chat_of(77))
     });
     let history = base.history();
@@ -498,7 +508,7 @@ fn a_refused_packet_leaves_its_number_and_a_failed_message() {
     let waiting = base.work(|s| s.waiting(number(), id)).unwrap();
     assert_eq!((waiting.number, waiting.bytes), (0, None));
 
-    let blank = base.work(|s| s.refused(number(), 0)).unwrap();
+    let blank = base.work(|s| s.refused(number(), 0, None)).unwrap();
     assert_eq!((blank.number, blank.bytes), (0, None));
     assert_eq!(base.history().messages[0].flags, message_flags::FAILED);
     assert_eq!(base.work(|s| s.count_waiting()), 0);
@@ -507,7 +517,7 @@ fn a_refused_packet_leaves_its_number_and_a_failed_message() {
     let left: Vec<_> = left.iter().map(|p| (p.number, p.bytes.is_some())).collect();
     assert_eq!(left, [(0, false), (1, true)]);
     // У службовому повідомлення немає: таку відмову чат не переживає.
-    assert!(base.work(|s| s.refused(number(), 1)).is_none());
+    assert!(base.work(|s| s.refused(number(), 1, None)).is_none());
 }
 
 /// Повтор, обірваний блокуванням, мусить згадатись після відкриття.
@@ -517,7 +527,7 @@ fn a_repeated_packet_is_unsent_again() {
     base.work(|s| {
         for (n, bytes) in [b"zero", b"onee", b"twoo"].into_iter().enumerate() {
             s.keep_packet(&packet(u32::try_from(n).unwrap(), bytes), None)?;
-            s.sent(number(), u32::try_from(n).unwrap(), Some(DATE))?;
+            s.sent(number(), u32::try_from(n).unwrap(), Some(DATE), None)?;
         }
         Ok(())
     });
@@ -585,7 +595,7 @@ fn a_reading_that_outran_the_answer_still_starts_the_timer() {
         unanswered(&mut base, 0);
         base.work(|s| s.read_there(number(), DATE + 5, 100));
         assert_eq!(left_at(&mut base, i32::MAX), ["message 0"]);
-        base.work(|s| s.sent(number(), 0, date));
+        base.work(|s| s.sent(number(), 0, date, None));
         assert_eq!(left_at(&mut base, 119), ["message 0"]);
         assert_eq!(left_at(&mut base, 120).is_empty(), read, "{date:?}");
     }
@@ -671,4 +681,192 @@ fn without_the_ring_the_news_will_come_again() {
         ..state(3)
     };
     assert_eq!(chats.sync_state().unwrap(), Some(kept));
+}
+
+fn with_file(random: i64, timer: i32, file: i64) -> SecretMessage {
+    SecretMessage {
+        flags: message_flags::PENDING,
+        file: Some(File {
+            id: file,
+            place: format!("place of {file}").into_bytes(),
+        }),
+        ..message(random, timer, "caption")
+    }
+}
+
+const HELD: Stored = Stored {
+    media: MediaId::from_raw(4),
+    size: 300,
+};
+
+/// Файл показують за рядком, а де він і чим відкривається, знає лише запечатане.
+#[test]
+fn the_place_of_a_file_is_sealed_with_its_message() {
+    let mut base = Base::new("place");
+    let id = base.work(|s| s.add(&with_file(1, 30, -5)));
+    let shown = |base: &mut Base| base.history().messages.remove(0).file;
+    let there = |place: &[u8], here| {
+        let place = place.to_vec();
+        let file = File { id: -5, place };
+        Some(crate::chats::Attached::There { file, here })
+    };
+    assert!(shown(&mut base) == there(b"place of -5", false));
+    base.work(|s| s.hold_file(-5, HELD, DATE));
+    assert!(shown(&mut base) == there(b"place of -5", true));
+    let (cell, _) = base.sealed(id);
+    base.work(|s| s.set_place(number(), id, b"moved".to_vec()));
+    assert!(shown(&mut base) == there(b"moved", true));
+    assert_eq!(base.sealed(id).0, cell);
+
+    let sql = "SELECT place IS NULL, sealed FROM tg_message WHERE id = ?1";
+    let row = |r: &SqlRow<'_>| Ok((r.get::<_, bool>(0)?, r.get::<_, Vec<u8>>(1)?));
+    let (open, sealed) = base.db.conn().query_row(sql, [id], row).unwrap();
+    assert!(open && !contains(&sealed, b"moved"));
+    let chats = base.db.chats(SPACE, None);
+    let last = chats.message(number(), id.into()).unwrap().unwrap();
+    assert!(last.file.is_none() && last.flags & message_flags::SEALED != 0);
+}
+
+/// Без пакета повідомлення ще не має номера в чаті: вивантаження після збою починається знову.
+#[test]
+fn an_unloaded_file_is_remembered_until_its_packet() {
+    let mut base = Base::new("unloaded");
+    let id = base.work(|s| {
+        s.hold_file(-5, HELD, DATE)?;
+        s.add(&with_file(1, 0, -5))
+    });
+    base.add(2, 0, "text");
+    let mut base = base.reopen(OLD);
+    let unloaded = base.work(|s| s.unloaded(number()));
+    let waits = Unsent {
+        id,
+        random: 1,
+        media: HELD.media,
+    };
+    assert!(unloaded == [waits.clone()]);
+    assert_eq!(base.work(|s| s.count_waiting()), 1);
+    let read = base.work(|s| s.message(number(), id)).unwrap();
+    assert!(read == with_file(1, 0, -5));
+
+    base.work(|s| {
+        s.not_loaded(number(), id)?;
+        assert!(s.unloaded(number())?.is_empty());
+        // Повтор: те саме повідомлення з тим самим файлом, але новим числом.
+        let old = s.message(number(), id)?.unwrap();
+        assert_eq!(old.flags, message_flags::FAILED);
+        s.delete(number(), &[1])?;
+        s.add(&with_file(3, 0, -5))
+    });
+    let [again] = &base.work(|s| s.unloaded(number()))[..] else {
+        panic!("not one");
+    };
+    assert_eq!((again.random, again.media), (3, HELD.media));
+    let mut packet = packet(1, b"packet");
+    packet.file = Some(b"uploaded".to_vec());
+    let id = again.id;
+    base.work(|s| s.keep_packet(&packet, Some(id)));
+    assert!(base.work(|s| s.unloaded(number())).is_empty());
+    assert_eq!(base.work(|s| s.count_waiting()), 1);
+    assert!(base.work(|s| s.unsent(number())) == [packet.clone()]);
+
+    // Прийнято: повтор посилається вже на те, що записав сервер.
+    let raw = |base: &Base| -> Vec<u8> {
+        let sql = "SELECT sealed FROM tg_packet";
+        base.db.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    // Номери сервера — лише запечатаними, як і саме повідомлення.
+    assert!(!contains(&raw(&base), b"uploaded"));
+    let sent = base.work(|s| s.sent(number(), 1, None, Some(b"on the server")));
+    assert_eq!(sent, Some(id));
+    assert!(!contains(&raw(&base), b"on the server"));
+    packet.file = Some(b"on the server".to_vec());
+    assert!(base.work(|s| s.packets(number(), 1, 1)) == [packet]);
+    // Повідомлення стерто: і файла в пакеті вже немає.
+    base.work(|s| s.delete(number(), &[3]));
+    let left = base.work(|s| s.packets(number(), 1, 1));
+    assert!(left[0].bytes.is_none() && left[0].file.is_none());
+}
+
+#[test]
+fn the_only_copy_of_a_file_is_never_forgotten_for_room() {
+    let mut base = Base::new("held");
+    base.work(|s| {
+        s.hold_file(-5, HELD, DATE)?;
+        s.add(&with_file(1, 0, -5))
+    });
+    assert_eq!(base.db.files_size().unwrap(), 0);
+    base.db.forget_files().unwrap();
+    assert!(!base.db.trim_files(0).unwrap());
+    // Уже не єдина: сервер узяв (хай навіть не сказавши куди) або співрозмовник бачив.
+    for confirm in [
+        (|s| s.sent(number(), 0, None, None).map(drop)) as fn(&mut Secrets<'_, '_>) -> _,
+        |s| s.seen(number(), 1),
+    ] {
+        base.work(|s| {
+            assert!(s.hold_again(-5)?);
+            s.seen(number(), 1)?;
+            assert!(s.hold_again(-5)?);
+            s.keep_packet(&packet(0, b"packet"), Some(1))
+        });
+        assert_eq!(base.db.files_size().unwrap(), 0);
+        base.work(confirm);
+        assert_eq!(base.db.files_size().unwrap(), HELD.size);
+    }
+    base.db.forget_files().unwrap();
+    assert!(!base.work(|s| s.hold_again(-5)));
+}
+
+/// Вивантажене на сервері зникло раніше за пакет: номер іде порожнім, а повідомлення знову чекає на
+/// свій файл — під новим числом, бо старого сервер удруге не візьме.
+#[test]
+fn a_file_lost_on_the_server_waits_again() {
+    let mut base = Base::new("lost-file");
+    let id = base.work(|s| {
+        s.hold_file(-5, HELD, DATE)?;
+        let id = s.add(&with_file(1, 0, -5))?;
+        s.keep_packet(&packet(0, b"packet"), Some(id))?;
+        Ok(id)
+    });
+    assert_eq!(base.work(|s| s.carried(number(), 0)), Some(id));
+    let blank = base.work(|s| s.refused(number(), 0, Some(7))).unwrap();
+    assert!(blank.bytes.is_none() && blank.file.is_none());
+    assert_eq!(base.work(|s| s.carried(number(), 0)), None);
+    let [again] = &base.work(|s| s.unloaded(number()))[..] else {
+        panic!("not one");
+    };
+    assert_eq!((again.id, again.random), (id, 7));
+    assert_eq!(base.history().messages[0].flags, message_flags::PENDING);
+}
+
+/// Файл дістає час від сервера пізніше за текст, написаний після нього: прочитаний текст не робить
+/// прочитаним файл.
+#[test]
+fn a_late_file_is_not_read_with_the_text_after_it() {
+    let mut base = Base::new("late-file");
+    let file = base.work(|s| {
+        s.hold_file(-5, HELD, DATE)?;
+        s.add(&with_file(1, 0, -5))
+    });
+    unanswered(&mut base, 0);
+    let read = |base: &mut Base| {
+        let header = base.db.chats(SPACE, None).header(number()).unwrap();
+        header.unwrap().read_out
+    };
+    base.work(|s| s.sent(number(), 0, Some(DATE + 1), None));
+    base.work(|s| s.read_there(number(), DATE + 5, 100));
+    assert_eq!(read(&mut base), 0);
+    base.work(|s| s.keep_packet(&packet(1, b"packet"), Some(file)));
+    base.work(|s| s.sent(number(), 1, Some(DATE + 9), None));
+    assert_eq!(read(&mut base), 0);
+    base.work(|s| s.read_there(number(), DATE + 9, 200));
+    assert_eq!(read(&mut base), file + 1);
+}
+
+#[test]
+fn an_early_file_waits_with_its_letter() {
+    let mut base = Base::new("early-file");
+    let mut waits = early(DATE, b"letter");
+    waits.file = Some(b"file".to_vec());
+    base.work(|s| s.keep_early(number(), 4, &waits));
+    assert!(base.work(|s| s.take_early(number(), 4)) == Some(waits));
 }

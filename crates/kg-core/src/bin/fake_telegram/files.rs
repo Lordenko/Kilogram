@@ -46,16 +46,23 @@ struct Stored {
     dc: i32,
 }
 
+/// Файл секретного чату: сервер бачить лише шифротекст і відбиток ключа.
+struct Sealed {
+    bytes: Vec<u8>,
+    key_fingerprint: i32,
+}
+
 #[derive(Default)]
 pub struct Files {
     stored: HashMap<i64, Stored>,
+    sealed: HashMap<i64, Sealed>,
     uploads: HashMap<i64, BTreeMap<i32, Vec<u8>>>,
     /// Котре вже покоління посилань.
     age: u8,
 }
 
 /// Щоб відрізнити одні байти від інших: FNV-1a, як і в заглушки UI.
-fn sum(bytes: &[u8]) -> u64 {
+pub fn sum(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |sum, byte| {
         (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
@@ -263,8 +270,69 @@ impl Files {
         )
     }
 
+    /// Кладе шифротекст: тепер на нього можна послатись із повідомлення.
+    pub fn seal(&mut self, bytes: Vec<u8>, key_fingerprint: i32) -> Option<enums::EncryptedFile> {
+        let count = i64::try_from(self.sealed.len()).ok()?;
+        let id = count.saturating_add(5000);
+        let size = i64::try_from(bytes.len()).ok()?;
+        let sealed = Sealed {
+            bytes,
+            key_fingerprint,
+        };
+        self.sealed.insert(id, sealed);
+        let file = types::EncryptedFile {
+            id,
+            access_hash: id,
+            size,
+            dc_id: HOME,
+            key_fingerprint,
+        };
+        Some(file.into())
+    }
+
+    /// Файл, який їде з повідомленням секретного чату: сам шифротекст і чим він тут є.
+    pub fn send_sealed(
+        &mut self,
+        file: &enums::InputEncryptedFile,
+    ) -> Result<(Vec<u8>, enums::EncryptedFile), Answer> {
+        let bad = || refuse(400, "MEDIA_INVALID");
+        let (id, count, big, key) = match file {
+            enums::InputEncryptedFile::Uploaded(f) => (f.id, f.parts, false, f.key_fingerprint),
+            enums::InputEncryptedFile::BigUploaded(f) => (f.id, f.parts, true, f.key_fingerprint),
+            // Повторене після обриву: файл уже тут.
+            enums::InputEncryptedFile::File(f) => {
+                let sealed = self.sealed.get(&f.id).ok_or_else(bad)?;
+                let (bytes, key) = (sealed.bytes.clone(), sealed.key_fingerprint);
+                let file = types::EncryptedFile {
+                    id: f.id,
+                    access_hash: f.access_hash,
+                    size: i64::try_from(bytes.len()).map_err(|_| bad())?,
+                    dc_id: HOME,
+                    key_fingerprint: key,
+                };
+                return Ok((bytes, file.into()));
+            }
+            enums::InputEncryptedFile::Empty => return Err(bad()),
+        };
+        let bytes = self.collect(id, count, big)?;
+        if bytes.is_empty() || bytes.len() % 16 != 0 {
+            return Err(bad());
+        }
+        say(&format!("sealed {}", bytes.len()));
+        let file = self.seal(bytes.clone(), key).ok_or_else(bad)?;
+        Ok((bytes, file))
+    }
+
     /// Шматок файла для того, хто ввійшов у датацентрі `dc`.
     pub fn get(&self, request: &functions::upload::GetFile, dc: i32) -> Answer {
+        if let enums::InputFileLocation::InputEncryptedFileLocation(l) = &request.location {
+            return match self.sealed.get(&l.id) {
+                Some(sealed) if l.access_hash == l.id => {
+                    part(request, &sealed.bytes, &format!("-sealed {}", l.id))
+                }
+                _ => refuse(400, "LOCATION_INVALID"),
+            };
+        }
         let (id, reference, thumb) = match &request.location {
             enums::InputFileLocation::InputPhotoFileLocation(l) => (l.id, &l.file_reference, ""),
             enums::InputFileLocation::InputDocumentFileLocation(l) => {
@@ -283,28 +351,12 @@ impl Files {
             say(&format!("expired {id}"));
             return refuse(400, "FILE_REFERENCE_EXPIRED");
         }
-        let (from, limit) = (request.offset, i64::from(request.limit));
-        let last = from.saturating_add(limit).saturating_sub(1);
-        let even = from >= 0 && from % 4096 == 0 && limit > 0 && limit % 4096 == 0;
-        if !even || from / MIB != last / MIB {
-            return refuse(400, "LIMIT_INVALID");
-        }
-        let from = usize::try_from(from).unwrap_or(usize::MAX);
         let whole = match (thumb, &stored.cover) {
             ("", _) => &stored.bytes,
             ("m", Some(cover)) => cover,
             _ => return refuse(400, "LOCATION_INVALID"),
         };
-        let rest = whole.get(from..).unwrap_or_default();
-        let limit = usize::try_from(limit).unwrap_or(0);
-        let bytes = rest.get(..limit).unwrap_or(rest).to_vec();
-        say(&format!("gave{thumb} {id} {from} {}", bytes.len()));
-        let file = types::upload::File {
-            r#type: enums::storage::FileType::FileUnknown,
-            mtime: 1,
-            bytes,
-        };
-        Ok(enums::upload::File::File(file).to_bytes())
+        part(request, whole, &format!("{thumb} {id}"))
     }
 
     pub fn save(&mut self, file: i64, part: i32, bytes: Vec<u8>) -> Answer {
@@ -383,22 +435,7 @@ impl Files {
             enums::InputFile::Big(f) => (f.id, f.parts, true),
             enums::InputFile::StoryDocument(_) => return Err(bad()),
         };
-        let parts = self.uploads.remove(&id).unwrap_or_default();
-        let missing = (0..count).find(|part| !parts.contains_key(part));
-        if let Some(part) = missing {
-            return Err(refuse(400, &format!("FILE_PART_{part}_MISSING")));
-        }
-        let whole = |(part, bytes): (&i32, &Vec<u8>)| {
-            part.saturating_add(1) == count || bytes.len() == PART
-        };
-        if !parts.iter().all(whole) {
-            return Err(refuse(400, "FILE_PART_SIZE_INVALID"));
-        }
-        let bytes = parts.into_values().collect::<Vec<_>>().concat();
-        // Великі сервер бере лише іншим запитом.
-        if big != (bytes.len() > 10 << 20) {
-            return Err(refuse(400, "FILE_PARTS_INVALID"));
-        }
+        let bytes = self.collect(id, count, big)?;
         let what = match (&named, &special) {
             (None, _) => "photo",
             (_, None) => "file",
@@ -418,4 +455,46 @@ impl Files {
         };
         Ok(self.store(stored, ttl))
     }
+
+    /// Усе вивантажене під номером `id` одним файлом.
+    fn collect(&mut self, id: i64, count: i32, big: bool) -> Result<Vec<u8>, Answer> {
+        let parts = self.uploads.remove(&id).unwrap_or_default();
+        let missing = (0..count).find(|part| !parts.contains_key(part));
+        if let Some(part) = missing {
+            return Err(refuse(400, &format!("FILE_PART_{part}_MISSING")));
+        }
+        let whole = |(part, bytes): (&i32, &Vec<u8>)| {
+            part.saturating_add(1) == count || bytes.len() == PART
+        };
+        if !parts.iter().all(whole) {
+            return Err(refuse(400, "FILE_PART_SIZE_INVALID"));
+        }
+        let bytes = parts.into_values().collect::<Vec<_>>().concat();
+        // Великі сервер бере лише іншим запитом.
+        if big != (bytes.len() > 10 << 20) {
+            return Err(refuse(400, "FILE_PARTS_INVALID"));
+        }
+        Ok(bytes)
+    }
+}
+
+/// Стільки `whole`, скільки просять; `what` — чого саме, для того, хто керує.
+fn part(request: &functions::upload::GetFile, whole: &[u8], what: &str) -> Answer {
+    let (from, limit) = (request.offset, i64::from(request.limit));
+    let last = from.saturating_add(limit).saturating_sub(1);
+    let even = from >= 0 && from % 4096 == 0 && limit > 0 && limit % 4096 == 0;
+    if !even || from / MIB != last / MIB {
+        return refuse(400, "LIMIT_INVALID");
+    }
+    let from = usize::try_from(from).unwrap_or(usize::MAX);
+    let rest = whole.get(from..).unwrap_or_default();
+    let limit = usize::try_from(limit).unwrap_or(0);
+    let bytes = rest.get(..limit).unwrap_or(rest).to_vec();
+    say(&format!("gave{what} {from} {}", bytes.len()));
+    let file = types::upload::File {
+        r#type: enums::storage::FileType::FileUnknown,
+        mtime: 1,
+        bytes,
+    };
+    Ok(enums::upload::File::File(file).to_bytes())
 }

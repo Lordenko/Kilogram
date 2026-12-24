@@ -244,6 +244,7 @@ String refusalText(AppLocalizations l10n, ChatRefusal reason) =>
       ChatRefusal.tooLong => l10n.chatFailedTooLong,
       ChatRefusal.gone => l10n.chatFailedGone,
       ChatRefusal.tooMany => l10n.chatFailedTooMany,
+      ChatRefusal.attach => l10n.chatFailedAttach,
       ChatRefusal.requested => l10n.talkJoinRequested,
       ChatRefusal.other => l10n.chatFailedOther,
     };

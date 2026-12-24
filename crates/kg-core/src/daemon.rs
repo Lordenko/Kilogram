@@ -1058,13 +1058,14 @@ impl Daemon {
         let Some(mut follow) = follow else {
             return;
         };
+        let loads = std::mem::take(&mut follow.loads);
         let Tenant {
             seat, desk, files, ..
         } = &mut self.me;
         desk.epoch = Some(follow.epoch);
         desk.batches.clear();
         desk.present = None;
-        files.follow(&mut follow.snapshot.outbox);
+        files.follow(&mut follow.snapshot.outbox, loads);
         self.net.at(*seat, Act::Follow(Box::new(follow)));
         self.present();
     }
@@ -1099,6 +1100,9 @@ impl Daemon {
         self.ring(answer.rings, &answer.calm);
         self.me.desk.stale |= answer.list;
         let mut once = answer.once;
+        for new in answer.loads {
+            self.me.files.load(new);
+        }
         let mut lost = false;
         for work in answer.works {
             match &work {

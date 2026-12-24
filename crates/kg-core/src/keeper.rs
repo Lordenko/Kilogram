@@ -970,7 +970,7 @@ impl Worker {
         // Секретному чату «прочитано» кажуть часом, а не номером.
         let secret = |(chat, _): &mut (i64, i32)| is_secret(*chat);
         let reads: Vec<_> = snapshot.reads.extract_if(.., secret).collect();
-        let mut works = tenant.book.unanswered(&mut chats, &reads, now());
+        let (mut works, loads) = tenant.book.unanswered(&mut chats, &reads, now());
         tenant.epoch = epoch;
         self.epoch = epoch;
         // Нова синхронізація про вибір людини не знає, а до її слова переглядів посилань немає.
@@ -980,6 +980,7 @@ impl Worker {
             epoch,
             snapshot,
             works,
+            loads,
             pause,
         })
     }
@@ -1076,8 +1077,8 @@ impl Worker {
             Shelf::Send(envelope, letters) => {
                 // Усі до одного, хай навіть котрийсь не вдався: недописане інакше лишилось би.
                 let done = letters.into_iter().map(|(number, letter)| {
-                    let media = self.shelves.finish(&mut rooms, (seat, number))?;
-                    Ok((letter, Cargo::Stored(media)))
+                    let stash = self.shelves.finish(&mut rooms, (seat, number))?;
+                    Ok((letter, Cargo::Stored(stash)))
                 });
                 let done: Vec<Result<_, Fault>> = done.collect();
                 match done.into_iter().collect() {
@@ -1092,6 +1093,12 @@ impl Worker {
                 Some(self.post(seat, *envelope, vec![(letter, Cargo::Once(bytes))]))
             }
             Shelf::Opened { chat, id } => Some(self.opened(seat, chat, id)),
+            Shelf::Loaded { chat, id, upload } => {
+                let mut answer = self.ask(seat, Ask::Loaded { chat, id, upload });
+                let trouble = answer.take_trouble();
+                self.tell(seat, answer);
+                Some(trouble.map_or(Shelved::Sent, Shelved::Failed))
+            }
             shelf => {
                 let done = self.shelves.perform(&mut rooms, space, job, shelf, now());
                 // Кинуте чи обірване вже видалене, лишилось стерти.
@@ -1119,15 +1126,15 @@ impl Worker {
                 random: i64::from_le_bytes(random),
             });
         }
-        let answer = self.ask(seat, Ask::Post { envelope, parcels });
-        if let Some(why) = answer.trouble() {
-            // На файл ніхто не посилається.
-            let reserve = self.tenant(seat).is_some_and(|tenant| tenant.reserve);
-            self.chores(reserve).sweep = true;
-            return Shelved::Failed(why);
-        }
+        let mut answer = self.ask(seat, Ask::Post { envelope, parcels });
+        let trouble = answer.take_trouble();
         self.tell(seat, answer);
-        Shelved::Sent
+        let Some(why) = trouble else {
+            return Shelved::Sent;
+        };
+        // На файл ніхто не посилається.
+        self.chores(reserve).sweep = true;
+        Shelved::Failed(why)
     }
 
     /// Записує, що одноразове бачили. Не записалось — і показувати не можна: після розблокування

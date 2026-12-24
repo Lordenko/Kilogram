@@ -15,20 +15,20 @@ use kg_ipc::{
     Posted, Reply, ToUi, cover, pack, unpack,
 };
 use kg_secmem::Arena;
+use kg_store::StoreError;
 use kg_store::chats::{
     self, Attached, Change, Chats, Header, Load, Outgoing, Room, Shown, Stretch, Touched, Unread,
     message_flags, peer_flags,
 };
-use kg_store::{MediaId, StoreError};
 
 use self::duty::Duties;
 use self::search::Seeking;
 use self::talk::{Watching, place, room_of};
-use crate::files::{Envelope, Letter};
+use crate::files::{Envelope, Letter, Stash, Unloaded};
 use crate::net::{
-    LAYER, Page, Remote, SecretWork, Side, TalkWork, Told, Work, channel_number, line,
+    LAYER, Page, Remote, SecretWork, Side, TalkWork, Told, Uploaded, Work, channel_number, line,
 };
-use crate::secret::{self, Outcome, Whisper, Wish, is_secret};
+use crate::secret::{self, Outcome, Post, Whisper, Wish, is_secret};
 
 mod duty;
 mod extra;
@@ -112,6 +112,12 @@ pub(crate) enum Ask {
         chat: i64,
         id: i64,
     },
+    /// Файл секретного повідомлення вже на сервері; `None` — і не буде.
+    Loaded {
+        chat: i64,
+        id: i32,
+        upload: Option<Uploaded>,
+    },
     /// Почати секретний чат із людиною.
     StartSecret(i64),
     AcceptSecret(i64),
@@ -143,7 +149,7 @@ pub(crate) struct Parcel {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Cargo {
     /// Уже в сховищі.
-    Stored(MediaId),
+    Stored(Stash),
     /// Одноразове: лише в пам'яті (інваріант 15).
     Once(Vec<u8>),
 }
@@ -162,6 +168,7 @@ impl Ask {
             | Self::Delete { chat, .. }
             | Self::Retry { chat, .. }
             | Self::Read { chat, .. }
+            | Self::Loaded { chat, .. }
             | Self::StartSecret(chat)
             | Self::AcceptSecret(chat)
             | Self::CloseSecret { chat, .. }
@@ -197,6 +204,8 @@ pub(crate) struct Answer {
     pub(crate) litter: bool,
     /// Одноразове, яке щойно стало в чергу: число повідомлення і саме фото.
     pub(crate) once: Option<(i64, Vec<u8>)>,
+    /// Файли секретних чатів, які спершу мусять опинитись на сервері.
+    pub(crate) loads: Vec<Unloaded>,
     /// Сайт, який треба відкрити в браузері: сказати UI, що відкрито, можна лише після цього.
     pub(crate) open: Option<LinkInfo>,
     /// Про що сповістити людину.
@@ -256,9 +265,18 @@ impl Answer {
         })
     }
 
+    /// Те саме, але відмову скажуть файли; решту — закритий чат, прощання — треба сказати однаково.
+    pub(crate) fn take_trouble(&mut self) -> Option<FileTrouble> {
+        let why = self.trouble();
+        let refused = |told: &ToUi| matches!(told, ToUi::ChatRefused { .. });
+        self.tell.retain(|told| !refused(told));
+        why
+    }
+
     fn add(&mut self, out: Outcome) {
         self.works.extend(out.works);
         self.tell.extend(out.tell);
+        self.loads.extend(out.loads);
     }
 
     /// Номери повідомлень, про які вже сказано.
@@ -480,7 +498,8 @@ impl Book {
             Ask::Talk(talking) => self.talk(db, talking, stamp),
             Ask::Duty(errand) => self.errand(db, *errand, stamp),
             // Ці виконує `grant`.
-            Ask::StartSecret(_)
+            Ask::Loaded { .. }
+            | Ask::StartSecret(_)
             | Ask::AcceptSecret(_)
             | Ask::CloseSecret { .. }
             | Ask::SecretTimer { .. } => Ok(Answer::default()),
@@ -546,6 +565,10 @@ impl Book {
                 if !failed(&shown) {
                     return Ok(Err(Asked::Refused(chat, ChatRefusal::Gone)));
                 }
+                let random = stamp.random;
+                if shown.file.is_some() {
+                    return Ok(Err(Asked::Wish(Wish::Again { chat, id, random })));
+                }
                 Wish::Send {
                     chat,
                     reply: shown.reply.as_ref().map_or(0, |reply| reply.id.into()),
@@ -561,9 +584,38 @@ impl Book {
                     upto: i32::try_from(id).unwrap_or(top).min(top),
                 }
             }
-            // Файлів секретні чати поки не мають (`AUDIT.md` D70).
-            Ask::Post { envelope, .. } => {
-                return Ok(Err(Asked::Refused(envelope.chat, ChatRefusal::Forbidden)));
+            Ask::Loaded { chat, id, upload } => Wish::Loaded { chat, id, upload },
+            Ask::Post { envelope, parcels } => {
+                let Envelope {
+                    chat, reply, text, ..
+                } = envelope;
+                let mut text = match clean(&text, &[], CAPTION_MAX) {
+                    Ok((text, _)) => text,
+                    Err(why) => return Ok(Err(Asked::Refused(chat, why))),
+                };
+                let (groups, captioned) = arrange(parcels);
+                let typed = !text.is_empty();
+                let mut posts = Vec::new();
+                for parcel in groups.into_iter().flatten() {
+                    // Одноразове в секретному чаті — це таймер самого чату.
+                    let Cargo::Stored(stash) = parcel.cargo else {
+                        return Ok(Err(Asked::Refused(chat, ChatRefusal::Forbidden)));
+                    };
+                    posts.push(Post {
+                        letter: parcel.letter,
+                        stash,
+                        text: if posts.len() == captioned {
+                            std::mem::take(&mut text)
+                        } else {
+                            String::new()
+                        },
+                        random: parcel.random,
+                    });
+                }
+                if typed {
+                    self.whispered(chat);
+                }
+                Wish::Post { chat, reply, posts }
             }
             ask => return Ok(Ok(ask)),
         };
@@ -754,14 +806,15 @@ impl Book {
         db: &mut Chats<'_>,
         reads: &[(i64, i32)],
         now: i32,
-    ) -> Vec<Work> {
+    ) -> (Vec<Work>, Vec<Unloaded>) {
         let waits = self.open.iter().flat_map(|open| [open.older, open.newer]);
         let mut works: Vec<_> = waits.flatten().map(|wait| Work::Page(wait.page)).collect();
         // Не прочиталось — спробує наступна синхронізація, а звичайні чати чекати не мусять.
-        works.extend(self.whisper.resume(db, reads, now).unwrap_or_default());
+        let (more, loads) = self.whisper.resume(db, reads, now).unwrap_or_default();
+        works.extend(more);
         works.extend(self.unanswered_talk(db).unwrap_or_default());
         works.extend(self.unanswered_duty());
-        works
+        (works, loads)
     }
 
     fn open(
@@ -1264,28 +1317,18 @@ impl Book {
             Ok(caption) => caption,
             Err(why) => return Ok(Answer::refuse(chat, why)),
         };
-        let is_file = |parcel: &Parcel| parcel.letter.content == Content::File;
-        let (files, photos): (Vec<_>, Vec<_>) = parcels.into_iter().partition(is_file);
-        // Під фото підпис видно при першому, а під стосом файлів — при останньому.
-        let captioned = if photos.is_empty() {
-            files.len().saturating_sub(1)
-        } else {
-            0
-        };
+        let (groups, captioned) = arrange(parcels);
         let mut reply = reply_to(reply);
         let mut once = None;
-        let mut all = Vec::with_capacity(photos.len().saturating_add(files.len()));
-        for group in [photos, files]
-            .into_iter()
-            .filter(|group| !group.is_empty())
-        {
+        let mut all = Vec::new();
+        for group in groups.into_iter().filter(|group| !group.is_empty()) {
             // Число першого — своє в кожного альбому, а від'ємним його не сплутати з серверним.
             let album = group.first().filter(|_| group.len() > 1);
             let album = album.map(|first| first.random | i64::MIN);
             for parcel in group {
                 let (letter, random) = (parcel.letter, parcel.random);
                 let media = match parcel.cargo {
-                    Cargo::Stored(media) => Some(media),
+                    Cargo::Stored(stash) => Some(stash.media),
                     Cargo::Once(bytes) => {
                         once = Some((random, bytes));
                         None
@@ -1391,6 +1434,7 @@ const fn holds(room: Room, shown: &Shown) -> bool {
 fn join(answer: &mut Answer, more: Answer) {
     answer.tell.extend(more.tell);
     answer.works.extend(more.works);
+    answer.loads.extend(more.loads);
     answer.list |= more.list;
     answer.litter |= more.litter;
     if more.open.is_some() {
@@ -1766,6 +1810,19 @@ impl View {
     }
 }
 
+/// Фото окремо від файлів: разом Telegram їх не показує. Друге — котре з усіх несе підпис.
+fn arrange(parcels: Vec<Parcel>) -> ([Vec<Parcel>; 2], usize) {
+    let is_file = |parcel: &Parcel| parcel.letter.content == Content::File;
+    let (files, photos): (Vec<_>, Vec<_>) = parcels.into_iter().partition(is_file);
+    // Під фото підпис видно при першому, а під стосом файлів — при останньому.
+    let captioned = if photos.is_empty() {
+        files.len().saturating_sub(1)
+    } else {
+        0
+    };
+    ([photos, files], captioned)
+}
+
 /// На яке повідомлення відповідь; 0 — ні на яке.
 fn reply_to(id: i64) -> i32 {
     i32::try_from(id).unwrap_or(0).max(0)
@@ -1782,7 +1839,7 @@ const fn once(content: Content, secret: bool, out: bool, flags: u32) -> Once {
     } else if out && flags & message_flags::WHOLE != 0 {
         Once::Waiting
     } else if !out && (secret || flags & message_flags::WHOLE != 0) {
-        // Файлів секретного чату ця версія не бере (D70), а прапорця там немає навмисно.
+        // Одноразового секретного чату ця версія не відкриває (D144), а прапорця там немає навмисно.
         Once::Foreign
     } else {
         Once::No
