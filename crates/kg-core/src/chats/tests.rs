@@ -7,6 +7,8 @@ use kg_secmem::Arena;
 use kg_store::chats::{Dialog, Draft, Extra, Message as Row, Peer, SyncState};
 use kg_store::{Container, Database, Device, DeviceError, MediaId, Ring, Session};
 
+use kg_ipc::TalkNews;
+
 use super::*;
 
 mod duty;
@@ -315,26 +317,24 @@ fn a_known_chat_opens_without_the_server() {
 #[test]
 fn a_chat_opens_at_the_first_unread() {
     let mut base = base();
-    base.filled(PERSON, 1..200, 150);
+    base.filled(PERSON, 1..250, 150);
     let answer = base.ask(open(PERSON, 0));
     let shown = history(&answer);
     assert_eq!(shown.at, 151);
     assert!(!shown.start && !shown.end);
-    assert_eq!(
-        (shown.messages[0].id, shown.messages.last().unwrap().id),
-        (126, 176)
-    );
+    // Повна частина з кожного боку: цим UI замінює показане, коли в чат вертаються.
+    assert_eq!(ids(&shown.messages), (101..202).collect::<Vec<i64>>());
     // Далі — по частині в кожен бік, доки не скінчиться.
     let ask = |from, newer| Ask::Page {
         chat: PERSON,
         from,
         newer,
     };
-    let answer = base.ask(ask(176, true));
+    let answer = base.ask(ask(201, true));
     let newer = history(&answer);
-    assert_eq!(ids(&newer.messages), (177..200).collect::<Vec<i64>>());
+    assert_eq!(ids(&newer.messages), (202..250).collect::<Vec<i64>>());
     assert!(newer.end && newer.part == Part::Newer);
-    let answer = base.ask(ask(126, false));
+    let answer = base.ask(ask(101, false));
     assert_eq!(history(&answer).messages.len(), usize::from(PART));
     let answer = base.ask(ask(26, false));
     let first = history(&answer);
@@ -429,6 +429,70 @@ fn a_missing_message_opens_its_neighbour() {
         messages,
     }]);
     assert_eq!(history(&answer).at, 501);
+}
+
+#[test]
+fn a_deleted_message_opens_its_neighbour_without_the_server() {
+    let mut base = base();
+    base.filled(PERSON, 1..100, 99);
+    let ids = vec![50];
+    base.apply(vec![Change::Deleted { channel: None, ids }]);
+    let answer = base.ask(open(PERSON, 50));
+    let shown = history(&answer);
+    assert_eq!(shown.at, 51);
+    assert!(shown.start && shown.end && shown.messages.len() == 98);
+    assert!(plain(&answer).is_empty());
+
+    // Останнього, біля якого стояли, вже немає: чи не прийшло щось новіше, знає лише сервер.
+    let ids = vec![99];
+    base.apply(vec![Change::Deleted { channel: None, ids }]);
+    let answer = base.ask(open(PERSON, 99));
+    assert_eq!(asked_page(&answer).side, Side::Around);
+
+    // Довкола пропуск: видалене було не тут, а там, де історії ще немає.
+    base.apply(vec![
+        Change::Top(row(CHANNEL, 900)),
+        dialog(CHANNEL, 900, 900, 0),
+    ]);
+    let answer = base.ask(open(CHANNEL, 899));
+    assert_eq!(asked_page(&answer).side, Side::Around);
+}
+
+#[test]
+fn what_was_unpinned_or_erased_is_told_when_the_chat_opens() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    let answer = base.ask(open(PERSON, 0));
+    let draft = |news: &TalkNews| matches!(news, TalkNews::Draft(d) if d.text.is_empty());
+    let pins = |news: &TalkNews| matches!(news, TalkNews::Pins(p) if p.total == 0);
+    let told = |is: &dyn Fn(&TalkNews) -> bool| {
+        let mut news = answer.tell.iter();
+        news.any(|told| matches!(told, ToUi::Talk(news) if is(news)))
+    };
+    assert!(told(&draft) && told(&pins));
+}
+
+#[test]
+fn a_chat_where_messages_fade_says_so() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    let fades = |answer: &Answer| {
+        let mut told = answer.tell.iter().rev();
+        told.find_map(|told| match told {
+            ToUi::Chat(info) => Some(info.fades),
+            _ => None,
+        })
+    };
+    assert_eq!(fades(&base.ask(open(PERSON, 0))), Some(false));
+    let mut fading = row(PERSON, 11);
+    fading.expires = Some(NOW + 100);
+    let answer = base.apply(vec![Change::New(fading)]);
+    assert_eq!(fades(&answer), Some(true));
+    assert!(matches!(&answer.tell[0], ToUi::Chat(info) if info.fades));
+    // Сказано вже: доки шапка та сама, удруге нема про що.
+    assert_eq!(fades(&base.apply(Vec::new())), None);
+    assert_eq!(fades(&base.ask(open(GROUP, 0))), Some(false));
+    assert_eq!(fades(&base.ask(open(PERSON, 0))), Some(true));
 }
 
 #[test]

@@ -4,6 +4,7 @@ import 'package:kilogram/src/chats/films.dart';
 import 'package:kilogram/src/chats/following.dart';
 import 'package:kilogram/src/chats/marks.dart';
 import 'package:kilogram/src/chats/once_show.dart';
+import 'package:kilogram/src/chats/pictures.dart';
 import 'package:kilogram/src/chats/voices.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
@@ -100,6 +101,7 @@ void main() {
     final OpenChat chat = OpenChat(
       core,
       const ChatRow(chat: 1, kind: ChatKind.group, title: 'title'),
+      room: PictureRoom(),
       once: OnceShow(
         core,
         (int chat, FileTrouble trouble) {},

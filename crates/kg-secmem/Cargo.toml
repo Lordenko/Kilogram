@@ -11,6 +11,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# Syscalls — через libc: у rustix немає memfd_secret (ARCHITECTURE.md §1.5). Windows — фаза 5 (AUDIT.md D23).
+# Syscalls — через libc: у rustix немає memfd_secret (ARCHITECTURE.md §1.5). Windows — фаза 11 (AUDIT.md D23).
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc.workspace = true

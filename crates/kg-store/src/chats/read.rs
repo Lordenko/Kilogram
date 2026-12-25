@@ -831,6 +831,17 @@ impl Chats<'_> {
         Ok(Unread::Nothing)
     }
 
+    /// Чи зникають у чаті повідомлення самі, за часом.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn fades(&self, chat: i64) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM tg_message INDEXED BY tg_message_expires
+                   WHERE expires IS NOT NULL AND space = ?1 AND chat = ?2)";
+        let mut s = self.conn.prepare(sql)?;
+        Ok(s.query_row([self.space, chat], |r| r.get(0))?)
+    }
+
     /// Збережене повідомлення, найближче до `id`: воно саме, далі новіше, далі старіше.
     ///
     /// # Errors

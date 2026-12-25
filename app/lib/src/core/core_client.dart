@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
+
 import 'accounts.dart';
 import 'calls.dart';
 import 'chats.dart';
@@ -552,7 +554,16 @@ enum SecurityWarning {
   softErase,
 
   /// Чип забув ключ секретних чатів: старих уже не прочитати.
-  secretsLost,
+  secretsLost;
+
+  /// Що з [all] показати в «Безпеці». Збірка розробника завжди лежить у теці людини й чипа не
+  /// чіпає: замість порад, яких не виконати, вона каже одним рядком, що це вона (AUDIT.md D180).
+  static Set<SecurityWarning> shown(
+    Set<SecurityWarning> all, {
+    bool isDevBuild = !kReleaseMode,
+  }) => isDevBuild
+      ? all.difference(const <SecurityWarning>{replaceable, softErase})
+      : all;
 }
 
 /// Зв'язок із Telegram змінився.

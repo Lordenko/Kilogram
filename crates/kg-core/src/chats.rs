@@ -325,6 +325,8 @@ struct Open {
     room: Room,
     /// Чи відома тема: щойно відкрита може бути новою, а відома й зникла — її видалили.
     named: bool,
+    /// UI вже знає, що повідомлення тут зникають самі.
+    fades: bool,
     /// Найстаріше й найновіше з показаних. Старіші UI отримує лише частинами історії, а новіші —
     /// підряд за останнім.
     first: i64,
@@ -732,6 +734,14 @@ impl Book {
         }
         let more = self.catch_up(db, &answer.told(), now)?;
         join(&mut answer, more);
+        // Перше таке могло прийти й сторінкою, а шапки вона не міняє. Каже раніше за саме
+        // повідомлення: UI, що лишає закриті чати в пам'яті, мусить знати це, щойно його має.
+        let unsaid = |open: &&Open| !open.fades && !is_secret(open.room.chat);
+        if let Some(open) = self.open.as_ref().filter(unsaid)
+            && db.fades(open.room.chat)?
+        {
+            answer.tell.splice(0..0, self.info(db, now)?);
+        }
         Ok(answer)
     }
 
@@ -860,6 +870,7 @@ impl Book {
             asked,
             room,
             named: false,
+            fades: false,
             first: 0,
             last: 0,
             end: false,
@@ -899,6 +910,8 @@ impl Book {
             _ => db.topic(open.room)?,
         };
         open.named = topic.is_some();
+        open.fades = db.fades(header.chat)?;
+        let fades = open.fades;
         Ok(Some(ToUi::Chat(ChatInfo {
             chat: header.chat,
             kind: kind(&header),
@@ -915,6 +928,7 @@ impl Book {
             muted: header.muted > now,
             can_join: talk::can_join(&header),
             can_leave: talk::can_leave(&header),
+            fades,
             trust: extra::trust(header.flags),
         })))
     }
@@ -938,14 +952,10 @@ impl Book {
         let wanted = i32::try_from(at).ok().filter(|at| *at > 0);
         let place = match wanted {
             Some(at) if fetched => db.nearest(room, at)?,
-            Some(at)
-                if db
-                    .message(chat, at.into())?
-                    .is_some_and(|m| holds(room, &m)) =>
-            {
-                Some(at)
-            }
-            Some(from) => return Ok(self.fetch(room, from, Side::Around, Part::Opened, at)),
+            Some(from) => match stand(db, room, from)? {
+                Some(id) => Some(id),
+                None => return Ok(self.fetch(room, from, Side::Around, Part::Opened, at)),
+            },
             // Ніколи не відкритий чат показуємо з кінця: початок непрочитаного — це весь він.
             None if header.unread > 0 && header.read_in > 0 => {
                 match db.first_unread(room, header.read_in)? {
@@ -965,9 +975,10 @@ impl Book {
         };
         let view = View::new(&header, now);
         let history = if let Some((id, row)) = row {
-            let half = PART >> 1;
-            let older = db.older(room, Some(id), half, false)?;
-            let newer = db.newer(room, id, half, false)?;
+            // Повна частина в кожен бік: UI замінює цим показане, тож вона мусить накрити й високе
+            // вікно коротких повідомлень, хоч би де в ньому стояло `id`.
+            let older = db.older(room, Some(id), PART, false)?;
+            let newer = db.newer(room, id, PART, false)?;
             // Два боки ділять кадр порівну.
             let (mut messages, start) = view.before(&older, FRAME >> 1);
             messages.push(view.message(&row));
@@ -1475,6 +1486,21 @@ impl Book {
 /// Чи з цієї розмови повідомлення: чат без тем — весь.
 const fn holds(room: Room, shown: &Shown) -> bool {
     room.topic == 0 || shown.topic == room.topic
+}
+
+/// Де відкрити чат біля `at`, не питаючи сервер: саме повідомлення, а коли його видалено й пропуску
+/// на тому місці немає — наступне за ним. `None` — знає лише сервер. Новіше за все, що тут є, — теж
+/// його справа: ми могли ще не почути про нове.
+fn stand(db: &Chats<'_>, room: Room, at: i32) -> Result<Option<i32>, StoreError> {
+    let Some(near) = db.nearest(room, at)?.filter(|near| *near >= at) else {
+        return Ok(None);
+    };
+    if near == at {
+        return Ok(Some(near));
+    }
+    let older = db.older(room, Some(near), 1, false)?;
+    let hole = older.hole && older.messages.is_empty();
+    Ok((!hole).then_some(near))
 }
 
 fn join(answer: &mut Answer, more: Answer) {

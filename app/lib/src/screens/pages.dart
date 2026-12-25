@@ -165,7 +165,7 @@ Widget _security(BuildContext context, PageScene scene) {
     minPasswordChars: session.screen.minPasswordChars,
     hasAccount: session.chats != null,
     lock: session.lock,
-    warnings: session.warnings,
+    warnings: SecurityWarning.shown(session.warnings),
     eraseAfterLost: session.screen.eraseAfterLost,
     onChanged: session.onLockPrefs,
     callsDirect: session.callsDirect,

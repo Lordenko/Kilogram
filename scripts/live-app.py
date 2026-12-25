@@ -61,7 +61,8 @@ LIAR = -1_000_000_000_003
 # Група з темами.
 CLUB = -1_000_000_000_050
 KEYS = {d: 10 + (int(d) - 1) % 10 for d in "0123456789"} | {
-    "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "right": 114, "menu": 135, "esc": 9, "d": 40}
+    "enter": 36, "tab": 23, "space": 65, "up": 111, "down": 116, "right": 114, "menu": 135, "esc": 9, "d": 40,
+    "pageup": 112}
 # Елементи екрана сесії за Tab: фокус одразу в полі телефону, далі — кнопки QR-коду, проксі,
 # блокування, безпеки й нотатка. Кнопка «Далі» з порожнім номером вимкнена, тож фокус її минає.
 LOCK, SECURITY, NOTE_FIELD = 3, 4, 5
@@ -241,12 +242,23 @@ class App:
         env = os.environ | {"WAYLAND_DISPLAY": self.desktop.display}
         subprocess.run(["grim", "-o", "kilogram", self.shots / f"{name}.png"], check=True, env=env)
 
-    def share(self, *colors):
-        """Яка частка вікна точно одного з кольорів `#rrggbb`."""
+    def screen(self):
+        """Ширина екрана й пікселі, по три байти."""
         env = os.environ | {"WAYLAND_DISPLAY": self.desktop.display}
         ppm = subprocess.run(["grim", "-t", "ppm", "-o", "kilogram", "-"], capture_output=True, check=True,
                              env=env).stdout
-        pixels = ppm.split(b"\n", 3)[3]
+        _, size, _, pixels = ppm.split(b"\n", 3)
+        return int(size.split()[0]), pixels
+
+    def history(self):
+        """Рядки пікселів самої історії: без списку, шапки й поля вводу (масштаб — 2)."""
+        width, pixels = self.screen()
+        row = width * 3
+        return [pixels[at + row // 2:at + row] for at in range(160 * row, len(pixels) - 150 * row, row)]
+
+    def share(self, *colors):
+        """Яка частка вікна точно одного з кольорів `#rrggbb`."""
+        _, pixels = self.screen()
         wanted = {bytes.fromhex(color[1:]) for color in colors}
         count = sum(pixels[i:i + 3] in wanted for i in range(0, len(pixels), 3))
         return count / (len(pixels) // 3)
@@ -554,9 +566,34 @@ def chats(app, desktop, server, report):
     app.keys("enter")
     time.sleep(1)
     app.shot("c9-again")
+    returned(app)
     secret(app, server, report)
     talks(app, server, report, books)
     duties(app, server, report)
+
+
+def returned(app):
+    """Чат, у який вернулись, — той самий, що залишили: прогорнутий, до пікселя (`AUDIT.md` U180)."""
+    # З поля повз вкладення — до історії, а звідти повз «вниз» і чотири кнопки шапки — до списку.
+    app.focus("tab", "tab", mods="SHIFT")
+    app.focus("pageup", "pageup")
+    app.focus(*["tab"] * 6, mods="SHIFT")
+    time.sleep(1)
+    app.shot("r1-left")
+    before = app.history()
+    app.focus("up")
+    app.keys("enter")
+    time.sleep(1)
+    app.shot("r2-other")
+    other = sum(a != b for a, b in zip(before, app.history(), strict=True))
+    assert other > len(before) // 2, f"інший чат не відкрився: інших рядків пікселів — {other}"
+    app.focus("down")
+    app.keys("enter")
+    time.sleep(1)
+    app.shot("r3-back")
+    other = sum(a != b for a, b in zip(before, app.history(), strict=True))
+    assert other == 0, f"чат вернувся не таким: інших рядків пікселів — {other}"
+    print("повернення в чат: той самий кадр")
 
 
 def talks(app, server, report, books):

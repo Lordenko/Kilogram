@@ -134,6 +134,7 @@ pub(crate) fn info(info: kg_ipc::ChatInfo) -> api::ChatInfo {
             muted: info.muted,
             can_join: info.can_join,
             can_leave: info.can_leave,
+            fades: info.fades,
             trust: duty::trust(info.trust),
         },
     }

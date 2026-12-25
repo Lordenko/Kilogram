@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/core_client.dart';
@@ -306,6 +307,13 @@ class _SecurityViewState extends State<SecurityView> {
         for (final String text in _warningTexts(l10n)) WarningTile(text),
         if (widget.safety.hasNoCloudPassword)
           WarningTile(l10n.twoFactorMissing),
+        // Замість попереджень, яких не виправити: файли в теці людини, а чипа збірка не чіпає
+        // (AUDIT.md D180).
+        if (!kReleaseMode)
+          ListTile(
+            leading: const Icon(Icons.info_outline),
+            title: Text(l10n.securityDevBuild),
+          ),
         // Не попередження: метод вводу звідси не видно, тож це правда для кожного й завжди
         // (AUDIT.md D61).
         ListTile(
