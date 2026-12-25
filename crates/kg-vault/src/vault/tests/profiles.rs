@@ -429,6 +429,7 @@ fn power_loss_while_adding_profiles_keeps_the_main_one() {
 fn power_loss_during_erasure_is_finished_by_a_retry() {
     let host = TestHost::new(50);
     create(&host).lock().unwrap();
+    vault(&host).set_lock_look(&[7; 9]).unwrap();
     let world = host.world().clone();
     every_crash(
         &world,
@@ -441,8 +442,28 @@ fn power_loss_during_erasure_is_finished_by_a_retry() {
             let world = host.world().clone();
             let left = world.header.is_some() || world.container.is_some();
             assert!(!left && world.attempts.is_none(), "step {step}");
+            assert!(world.lock_look.is_none(), "step {step}");
         },
     );
+}
+
+/// Кольори екрана блокування — одні на всі профілі: після примусу вони ті самі, інакше самі сказали б
+/// тому, хто примусив, що пароль був не той (інваріант 6).
+#[test]
+fn lock_colours_say_nothing_about_the_profile() {
+    let host = TestHost::new(52);
+    let v = vault(&host);
+    assert!(v.lock_look(9).is_empty());
+    with_reserve(&host).lock().unwrap();
+    v.set_lock_look(&[7; 9]).unwrap();
+    assert_eq!(v.lock_look(9), [7; 9]);
+    // Не тієї довжини — стандартні, а не відмова.
+    assert!(v.lock_look(8).is_empty());
+    let mut v = vault(&host);
+    unlock(&mut v, DURESS).unwrap().lock().unwrap();
+    assert_eq!(v.lock_look(9), [7; 9]);
+    v.set_lock_look(&[]).unwrap();
+    assert!(v.lock_look(9).is_empty() && host.world().lock_look.is_none());
 }
 
 #[test]

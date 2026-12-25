@@ -80,11 +80,7 @@ final class Design {
   /// перезавантаження міняє константу, а обчисленого вже не чіпає (F202).
   static Design get standard => _standard.of(standardDesign);
 
-  /// Вигляд екрана блокування: від дизайну людини й від теми системи не залежить.
-  static Design get lock => _lock.of(lockDesign);
-
   static final _BuiltIn _standard = _BuiltIn();
-  static final _BuiltIn _lock = _BuiltIn();
 
   final List<Color> light;
   final List<Color> dark;

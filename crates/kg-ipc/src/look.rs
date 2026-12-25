@@ -10,6 +10,22 @@ use crate::wire::{Reader, WireError, by_code, code};
 pub const DESIGN_MAX: usize = 1000 << 10;
 const _: () = assert!(DESIGN_MAX + 5 <= crate::frame::MAX_BODY);
 
+/// Запис кольорів екрана блокування: `kg_theme::LOCK_LEN`. Іншого ядро не бере й не читає.
+pub const LOCK_LOOK_LEN: usize = 209;
+
+/// Тло екрана блокування з такого запису: червоний, зелений, синій. Єдине, що ядру з нього треба, —
+/// зафарбувати вікно, в якому ще нікого. `None` — запису немає, тобто діє стандартне.
+#[must_use]
+pub fn lock_ground(record: &[u8], dark: bool) -> Option<[u8; 3]> {
+    if record.len() != LOCK_LOOK_LEN {
+        return None;
+    }
+    // Байт версії, далі світла й темна теми порівну; у кожній першим — тло, а перед ним прозорість.
+    let before = if dark { LOCK_LOOK_LEN / 2 } else { 0 };
+    let [_, _, red, green, blue] = *record.get(before..)?.first_chunk()?;
+    Some([red, green, blue])
+}
+
 const THEME: u16 = 0x80;
 const TRY: u16 = 0x81;
 const KEEP: u16 = 0x82;
@@ -17,12 +33,14 @@ const BACK: u16 = 0x83;
 const RESET: u16 = 0x84;
 const PICK: u16 = 0x85;
 const USE: u16 = 0x86;
+const LOCK: u16 = 0x87;
 
 const THEME_IS: u16 = 0x180;
 const SYSTEM_DARK: u16 = 0x181;
 const DESIGN: u16 = 0x182;
 const PICKED: u16 = 0x183;
 const NOT_PICKED: u16 = 0x184;
+const LOCK_IS: u16 = 0x185;
 
 /// Вибір теми.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,6 +93,8 @@ pub enum LookAsk<'a> {
     /// Вибрати файл дизайну: ядро показує діалог. Відповідь — [`LookNews::Picked`] чи
     /// [`LookNews::NotPicked`].
     Pick,
+    /// Ці кольори — й на екран блокування; порожнє — стандартні. Відповідь — [`LookNews::Lock`].
+    Lock(&'a [u8]),
 }
 
 /// Чому діє саме цей дизайн.
@@ -110,6 +130,9 @@ pub enum LookNews {
     Picked(Vec<u8>),
     /// Файла не буде.
     NotPicked(FileTrouble),
+    /// Кольори екрана блокування; порожнє — стандартні. Будь-якому екрану й раніше за нього: вони
+    /// лежать відкритими, бо потрібні до пароля.
+    Lock(Vec<u8>),
 }
 
 impl<'a> LookAsk<'a> {
@@ -122,6 +145,7 @@ impl<'a> LookAsk<'a> {
             Self::Back => BACK,
             Self::Reset => RESET,
             Self::Pick => PICK,
+            Self::Lock(_) => LOCK,
         }
     }
 
@@ -130,6 +154,7 @@ impl<'a> LookAsk<'a> {
             THEME => Some(1),
             TRY | USE => Some(DESIGN_MAX),
             KEEP | BACK | RESET | PICK => Some(0),
+            LOCK => Some(LOCK_LOOK_LEN),
             _ => None,
         }
     }
@@ -143,6 +168,7 @@ impl<'a> LookAsk<'a> {
             BACK => Self::Back,
             RESET => Self::Reset,
             PICK => Self::Pick,
+            LOCK => Self::Lock(lock_record(r.rest())?),
             _ => return Err(WireError::Kind),
         })
     }
@@ -151,9 +177,19 @@ impl<'a> LookAsk<'a> {
         match self {
             Self::Theme(theme) => body.push(code(&THEMES, &theme)?),
             Self::Try(text) | Self::Use(text) => put_design(body, text.as_bytes())?,
+            Self::Lock(record) => body.extend_from_slice(lock_record(record)?),
             Self::Keep | Self::Back | Self::Reset | Self::Pick => {}
         }
         Ok(())
+    }
+}
+
+/// Або нічого, або рівно запис.
+const fn lock_record(record: &[u8]) -> Result<&[u8], WireError> {
+    if record.is_empty() || record.len() == LOCK_LOOK_LEN {
+        Ok(record)
+    } else {
+        Err(WireError::Length)
     }
 }
 
@@ -173,6 +209,7 @@ impl LookNews {
             Self::Design { .. } => DESIGN,
             Self::Picked(_) => PICKED,
             Self::NotPicked(_) => NOT_PICKED,
+            Self::Lock(_) => LOCK_IS,
         }
     }
 
@@ -181,6 +218,7 @@ impl LookNews {
             THEME_IS | SYSTEM_DARK | NOT_PICKED => Some(1),
             DESIGN => Some(1 + 4 + DESIGN_MAX),
             PICKED => Some(DESIGN_MAX),
+            LOCK_IS => Some(LOCK_LOOK_LEN),
             _ => None,
         }
     }
@@ -196,6 +234,7 @@ impl LookNews {
             },
             PICKED => Self::Picked(r.rest().to_vec()),
             NOT_PICKED => Self::NotPicked(by_code(&TROUBLES, r.u8()?)?),
+            LOCK_IS => Self::Lock(lock_record(r.rest())?.to_vec()),
             _ => return Err(WireError::Kind),
         })
     }
@@ -215,6 +254,7 @@ impl LookNews {
             }
             Self::Picked(bytes) => put_design(body, bytes)?,
             Self::NotPicked(why) => body.push(code(&TROUBLES, why)?),
+            Self::Lock(record) => body.extend_from_slice(lock_record(record)?),
         }
         Ok(())
     }
@@ -233,6 +273,8 @@ pub(crate) mod samples {
             LookAsk::Back,
             LookAsk::Reset,
             LookAsk::Pick,
+            LookAsk::Lock(&[]),
+            LookAsk::Lock(&[7; LOCK_LOOK_LEN]),
         ]);
         all
     }
@@ -247,6 +289,7 @@ pub(crate) mod samples {
         }));
         all.push(LookNews::Picked(vec![0xff, 0, 1]));
         all.push(LookNews::NotPicked(FileTrouble::Cancelled));
+        all.extend([Vec::new(), vec![7; LOCK_LOOK_LEN]].map(LookNews::Lock));
         all
     }
 }
@@ -261,5 +304,19 @@ mod tests {
             assert_eq!(ThemeChoice::from_number(theme.number()), Some(theme));
         }
         assert_eq!(ThemeChoice::from_number(3), None);
+    }
+
+    #[test]
+    fn a_lock_record_is_whole_or_nothing() {
+        for len in [1, LOCK_LOOK_LEN - 1, LOCK_LOOK_LEN + 1] {
+            let mut body = Vec::new();
+            assert!(LookAsk::Lock(&vec![0; len]).write(&mut body).is_err());
+            assert!(LookNews::Lock(vec![0; len]).write(&mut body).is_err());
+            let record = vec![0; len];
+            assert!(LookAsk::read(LOCK, &mut Reader::new(&record)).is_err());
+            assert!(LookNews::read(LOCK_IS, &mut Reader::new(&record)).is_err());
+            assert_eq!(lock_ground(&record, false), None);
+        }
+        assert_eq!(lock_ground(&[], true), None);
     }
 }

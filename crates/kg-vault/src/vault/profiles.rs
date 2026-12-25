@@ -284,7 +284,7 @@ impl<H: Host> Vault<H> {
         (prefix.pepper() != PepperKind::None).then(|| *prefix.salt())
     }
 
-    /// Стирає все: апаратний ключ → заголовок → контейнер → лічильник (інваріант 5). Збій одного
+    /// Стирає все: апаратний ключ → заголовок → контейнер → лічильник і кольори (інваріант 5). Збій одного
     /// кроку решти не спиняє. Профіль має бути вже закрито.
     ///
     /// # Errors
@@ -307,6 +307,7 @@ impl<H: Host> Vault<H> {
         });
         let container = self.host.remove_container();
         let attempts = self.host.remove_attempts();
+        let look = self.host.remove_lock_look();
         // Решту вже стерто, а чип міг бути зайнятий кимось іншим.
         for _ in 0..KEY_TRIES {
             if vault_key {
@@ -318,6 +319,7 @@ impl<H: Host> Vault<H> {
         let header_wiped = header?;
         container?;
         attempts?;
+        look?;
         self.throttle.reset();
         self.unread = false;
         Ok(Erased {

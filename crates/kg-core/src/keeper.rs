@@ -10,7 +10,10 @@ use grammers_crypto::AuthKey;
 use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
-use kg_ipc::{CacheLimit, ChatPrefs, FileTrouble, GuardDone, Refusal, TalkNews, ThemeChoice, ToUi};
+use kg_ipc::{
+    CacheLimit, ChatPrefs, FileTrouble, GuardDone, LOCK_LOOK_LEN, Refusal, TalkNews, ThemeChoice,
+    ToUi,
+};
 use kg_platform::{HardwareKeyError, PepperKind};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
@@ -81,6 +84,8 @@ pub(crate) enum Task {
     },
     /// Яку тему вибрала людина.
     SetTheme(ThemeChoice),
+    /// Кольори екрана блокування; порожнє — стандартні.
+    SetLockLook(Vec<u8>),
     /// Дизайн, який людина лишила; порожній — стандартний.
     SetDesign(Arc<str>),
     /// З ним упало вікно. Профіль саме закривається, тож відповіді ніхто не чекає.
@@ -207,6 +212,8 @@ pub(crate) enum Report {
     },
     /// Так само.
     Theme(Option<ThemeChoice>),
+    /// Кольори екрана блокування, що діють відтепер.
+    LockLook(Vec<u8>),
     /// Чи дизайн записано.
     Design(bool),
     /// Чим секретні чати тримаються тепер: чип міг зникнути чи відмовляти посеред сесії.
@@ -742,6 +749,11 @@ impl Worker {
             Task::SetTheme(theme) => {
                 let saved = self.profile.as_mut().and_then(|p| theme::put(p, theme));
                 Report::Theme(saved.map(|()| theme))
+            }
+            Task::SetLockLook(record) => {
+                // Не вийшло — скаже те, що лишилось на диску.
+                let _ = self.vault.set_lock_look(&record);
+                Report::LockLook(self.vault.lock_look(LOCK_LOOK_LEN))
             }
             Task::SetDesign(text) => {
                 let saved = self.profile.as_mut().and_then(|p| design::put(p, &text));

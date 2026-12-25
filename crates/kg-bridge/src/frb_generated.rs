@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 906104125;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -200981308;
 
 // Section: executor
 
@@ -1977,6 +1977,37 @@ fn wire__crate__api__lock_impl(
         },
     )
 }
+fn wire__crate__api__lock_colors_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lock_colors",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_cells = <Vec<i32>>::sse_decode(&mut deserializer);
+            let api_dark = <Option<bool>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::lock_colors(api_cells, api_dark))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__log_out_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -3780,6 +3811,38 @@ fn wire__crate__api__set_lock_impl(
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>({
                     crate::api::set_lock(api_settings);
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__set_lock_look_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_lock_look",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_record = <Vec<u8>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::set_lock_look(api_record);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -6206,6 +6269,7 @@ impl SseDecode for crate::api::FromCore {
         let mut var_designChecked = <Option<crate::api::DesignInfo>>::sse_decode(deserializer);
         let mut var_designNotPicked =
             <Option<crate::api::FileTroubleWhy>>::sse_decode(deserializer);
+        let mut var_lockLook = <Option<crate::api::LockLook>>::sse_decode(deserializer);
         let mut var_note = <Option<String>>::sse_decode(deserializer);
         return crate::api::FromCore {
             setup: var_setup,
@@ -6265,6 +6329,7 @@ impl SseDecode for crate::api::FromCore {
             design: var_design,
             design_checked: var_designChecked,
             design_not_picked: var_designNotPicked,
+            lock_look: var_lockLook,
             note: var_note,
         };
     }
@@ -6799,6 +6864,18 @@ impl SseDecode for crate::api::LockInfo {
             wait_ms: var_waitMs,
             dead: var_dead,
             not_erased: var_notErased,
+        };
+    }
+}
+
+impl SseDecode for crate::api::LockLook {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_record = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_cells = <Vec<i32>>::sse_decode(deserializer);
+        return crate::api::LockLook {
+            record: var_record,
+            cells: var_cells,
         };
     }
 }
@@ -7730,6 +7807,17 @@ impl SseDecode for Option<crate::api::LockInfo> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::LockInfo>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::LockLook> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::LockLook>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -9199,96 +9287,98 @@ fn pde_ffi_dispatcher_sync_impl(
         58 => wire__crate__api__leave_password_impl(ptr, rust_vec_len, data_len),
         59 => wire__crate__api__load_history_impl(ptr, rust_vec_len, data_len),
         60 => wire__crate__api__lock_impl(ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__log_out_impl(ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__login_back_impl(ptr, rust_vec_len, data_len),
-        63 => wire__crate__api__login_code_impl(ptr, rust_vec_len, data_len),
-        64 => wire__crate__api__login_password_impl(ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__login_phone_impl(ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__login_qr_impl(ptr, rust_vec_len, data_len),
-        67 => wire__crate__api__login_resend_impl(ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__duty__manage_bot_impl(ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__talk__more_found_impl(ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__duty__move_later_impl(ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__duty__open_ad_impl(ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__open_chat_impl(ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__duty__open_link_impl(ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__open_once_impl(ptr, rust_vec_len, data_len),
-        75 => wire__crate__api__talk__open_topic_impl(ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__talk__order_folders_impl(ptr, rust_vec_len, data_len),
-        77 => wire__crate__api__talk__order_pinned_chats_impl(ptr, rust_vec_len, data_len),
-        78 => wire__crate__api__duty__pause_bot_impl(ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__pause_film_impl(ptr, rust_vec_len, data_len),
-        80 => wire__crate__api__pick_design_impl(ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__pick_files_impl(ptr, rust_vec_len, data_len),
-        82 => wire__crate__api__talk__pin_chat_impl(ptr, rust_vec_len, data_len),
-        83 => wire__crate__api__talk__pin_message_impl(ptr, rust_vec_len, data_len),
-        84 => wire__crate__api__talk__pin_topic_impl(ptr, rust_vec_len, data_len),
-        85 => wire__crate__api__play_film_impl(ptr, rust_vec_len, data_len),
-        86 => wire__crate__api__play_sticker_impl(ptr, rust_vec_len, data_len),
-        87 => wire__crate__api__play_voice_impl(ptr, rust_vec_len, data_len),
-        88 => wire__crate__api__duty__protect_chat_impl(ptr, rust_vec_len, data_len),
-        89 => wire__crate__api__put_note_impl(ptr, rust_vec_len, data_len),
-        90 => wire__crate__api__read_chat_impl(ptr, rust_vec_len, data_len),
-        91 => wire__crate__api__record_voice_impl(ptr, rust_vec_len, data_len),
-        92 => wire__crate__api__remind_later_impl(ptr, rust_vec_len, data_len),
-        93 => wire__crate__api__duty__remove_bot_impl(ptr, rust_vec_len, data_len),
-        94 => wire__crate__api__remove_duress_impl(ptr, rust_vec_len, data_len),
-        95 => wire__crate__api__talk__rename_topic_impl(ptr, rust_vec_len, data_len),
-        96 => wire__crate__api__duty__report_ad_impl(ptr, rust_vec_len, data_len),
-        97 => wire__crate__api__reset_design_impl(ptr, rust_vec_len, data_len),
-        98 => wire__crate__api__retry_message_impl(ptr, rust_vec_len, data_len),
-        99 => wire__crate__api__talk__save_draft_impl(ptr, rust_vec_len, data_len),
-        100 => wire__crate__api__save_file_impl(ptr, rust_vec_len, data_len),
-        101 => wire__crate__api__talk__save_folder_impl(ptr, rust_vec_len, data_len),
-        102 => wire__crate__api__talk__search_impl(ptr, rust_vec_len, data_len),
-        103 => wire__crate__api__seen_impl(ptr, rust_vec_len, data_len),
-        104 => wire__crate__api__duty__send_later_impl(ptr, rust_vec_len, data_len),
-        105 => wire__crate__api__duty__send_later_now_impl(ptr, rust_vec_len, data_len),
-        106 => wire__crate__api__send_picked_impl(ptr, rust_vec_len, data_len),
-        107 => wire__crate__api__send_text_impl(ptr, rust_vec_len, data_len),
-        108 => wire__crate__api__send_voice_impl(ptr, rust_vec_len, data_len),
-        109 => wire__crate__api__set_autoload_impl(ptr, rust_vec_len, data_len),
-        110 => wire__crate__api__set_cache_impl(ptr, rust_vec_len, data_len),
-        111 => wire__crate__api__set_call_direct_impl(ptr, rust_vec_len, data_len),
-        112 => wire__crate__api__set_camera_impl(ptr, rust_vec_len, data_len),
-        113 => wire__crate__api__talk__set_chat_prefs_impl(ptr, rust_vec_len, data_len),
-        114 => wire__crate__api__set_last_seen_impl(ptr, rust_vec_len, data_len),
-        115 => wire__crate__api__set_lock_impl(ptr, rust_vec_len, data_len),
-        116 => wire__crate__api__set_microphone_impl(ptr, rust_vec_len, data_len),
-        117 => wire__crate__api__set_notify_impl(ptr, rust_vec_len, data_len),
-        118 => wire__crate__api__set_proxy_impl(ptr, rust_vec_len, data_len),
-        119 => wire__crate__api__duty__set_reaction_impl(ptr, rust_vec_len, data_len),
-        120 => wire__crate__api__set_secret_timer_impl(ptr, rust_vec_len, data_len),
-        121 => wire__crate__api__set_theme_impl(ptr, rust_vec_len, data_len),
-        122 => wire__crate__api__duty__show_card_impl(ptr, rust_vec_len, data_len),
-        123 => wire__crate__api__talk__show_chats_impl(ptr, rust_vec_len, data_len),
-        124 => wire__crate__api__show_devices_impl(ptr, rust_vec_len, data_len),
-        125 => wire__crate__api__duty__show_facts_impl(ptr, rust_vec_len, data_len),
-        126 => wire__crate__api__talk__show_folder_impl(ptr, rust_vec_len, data_len),
-        127 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
-        128 => wire__crate__api__show_privacy_impl(ptr, rust_vec_len, data_len),
-        129 => wire__crate__api__talk__show_topics_impl(ptr, rust_vec_len, data_len),
-        130 => wire__crate__api__warm__stand_at_impl(ptr, rust_vec_len, data_len),
-        131 => wire__crate__api__duty__start_bot_impl(ptr, rust_vec_len, data_len),
-        132 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
-        133 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
-        134 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
-        135 => wire__crate__api__stop_film_impl(ptr, rust_vec_len, data_len),
-        136 => wire__crate__api__talk__stop_search_impl(ptr, rust_vec_len, data_len),
-        137 => wire__crate__api__stop_sticker_impl(ptr, rust_vec_len, data_len),
-        138 => wire__crate__api__stop_voice_impl(ptr, rust_vec_len, data_len),
-        139 => wire__crate__api__switch_account_impl(ptr, rust_vec_len, data_len),
-        140 => wire__crate__api__try_design_impl(ptr, rust_vec_len, data_len),
-        141 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
-        142 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
-        143 => wire__crate__api__unpick_files_impl(ptr, rust_vec_len, data_len),
-        144 => wire__crate__api__talk__unpin_all_impl(ptr, rust_vec_len, data_len),
-        145 => wire__crate__api__talk__unpin_message_impl(ptr, rust_vec_len, data_len),
-        146 => wire__crate__api__use_contrast_design_impl(ptr, rust_vec_len, data_len),
-        147 => wire__crate__api__use_proxy_impl(ptr, rust_vec_len, data_len),
-        148 => wire__crate__api__duty__vote_poll_impl(ptr, rust_vec_len, data_len),
-        149 => wire__crate__api__talk__watch_folders_impl(ptr, rust_vec_len, data_len),
-        150 => wire__crate__api__duty__watch_later_impl(ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__lock_colors_impl(ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__log_out_impl(ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__login_back_impl(ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__login_code_impl(ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__login_password_impl(ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__login_phone_impl(ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__login_qr_impl(ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__login_resend_impl(ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__duty__manage_bot_impl(ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__talk__more_found_impl(ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__duty__move_later_impl(ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__duty__open_ad_impl(ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__open_chat_impl(ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__duty__open_link_impl(ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__open_once_impl(ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__talk__open_topic_impl(ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__talk__order_folders_impl(ptr, rust_vec_len, data_len),
+        78 => wire__crate__api__talk__order_pinned_chats_impl(ptr, rust_vec_len, data_len),
+        79 => wire__crate__api__duty__pause_bot_impl(ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__pause_film_impl(ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__pick_design_impl(ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__pick_files_impl(ptr, rust_vec_len, data_len),
+        83 => wire__crate__api__talk__pin_chat_impl(ptr, rust_vec_len, data_len),
+        84 => wire__crate__api__talk__pin_message_impl(ptr, rust_vec_len, data_len),
+        85 => wire__crate__api__talk__pin_topic_impl(ptr, rust_vec_len, data_len),
+        86 => wire__crate__api__play_film_impl(ptr, rust_vec_len, data_len),
+        87 => wire__crate__api__play_sticker_impl(ptr, rust_vec_len, data_len),
+        88 => wire__crate__api__play_voice_impl(ptr, rust_vec_len, data_len),
+        89 => wire__crate__api__duty__protect_chat_impl(ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__put_note_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__api__read_chat_impl(ptr, rust_vec_len, data_len),
+        92 => wire__crate__api__record_voice_impl(ptr, rust_vec_len, data_len),
+        93 => wire__crate__api__remind_later_impl(ptr, rust_vec_len, data_len),
+        94 => wire__crate__api__duty__remove_bot_impl(ptr, rust_vec_len, data_len),
+        95 => wire__crate__api__remove_duress_impl(ptr, rust_vec_len, data_len),
+        96 => wire__crate__api__talk__rename_topic_impl(ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__duty__report_ad_impl(ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__reset_design_impl(ptr, rust_vec_len, data_len),
+        99 => wire__crate__api__retry_message_impl(ptr, rust_vec_len, data_len),
+        100 => wire__crate__api__talk__save_draft_impl(ptr, rust_vec_len, data_len),
+        101 => wire__crate__api__save_file_impl(ptr, rust_vec_len, data_len),
+        102 => wire__crate__api__talk__save_folder_impl(ptr, rust_vec_len, data_len),
+        103 => wire__crate__api__talk__search_impl(ptr, rust_vec_len, data_len),
+        104 => wire__crate__api__seen_impl(ptr, rust_vec_len, data_len),
+        105 => wire__crate__api__duty__send_later_impl(ptr, rust_vec_len, data_len),
+        106 => wire__crate__api__duty__send_later_now_impl(ptr, rust_vec_len, data_len),
+        107 => wire__crate__api__send_picked_impl(ptr, rust_vec_len, data_len),
+        108 => wire__crate__api__send_text_impl(ptr, rust_vec_len, data_len),
+        109 => wire__crate__api__send_voice_impl(ptr, rust_vec_len, data_len),
+        110 => wire__crate__api__set_autoload_impl(ptr, rust_vec_len, data_len),
+        111 => wire__crate__api__set_cache_impl(ptr, rust_vec_len, data_len),
+        112 => wire__crate__api__set_call_direct_impl(ptr, rust_vec_len, data_len),
+        113 => wire__crate__api__set_camera_impl(ptr, rust_vec_len, data_len),
+        114 => wire__crate__api__talk__set_chat_prefs_impl(ptr, rust_vec_len, data_len),
+        115 => wire__crate__api__set_last_seen_impl(ptr, rust_vec_len, data_len),
+        116 => wire__crate__api__set_lock_impl(ptr, rust_vec_len, data_len),
+        117 => wire__crate__api__set_lock_look_impl(ptr, rust_vec_len, data_len),
+        118 => wire__crate__api__set_microphone_impl(ptr, rust_vec_len, data_len),
+        119 => wire__crate__api__set_notify_impl(ptr, rust_vec_len, data_len),
+        120 => wire__crate__api__set_proxy_impl(ptr, rust_vec_len, data_len),
+        121 => wire__crate__api__duty__set_reaction_impl(ptr, rust_vec_len, data_len),
+        122 => wire__crate__api__set_secret_timer_impl(ptr, rust_vec_len, data_len),
+        123 => wire__crate__api__set_theme_impl(ptr, rust_vec_len, data_len),
+        124 => wire__crate__api__duty__show_card_impl(ptr, rust_vec_len, data_len),
+        125 => wire__crate__api__talk__show_chats_impl(ptr, rust_vec_len, data_len),
+        126 => wire__crate__api__show_devices_impl(ptr, rust_vec_len, data_len),
+        127 => wire__crate__api__duty__show_facts_impl(ptr, rust_vec_len, data_len),
+        128 => wire__crate__api__talk__show_folder_impl(ptr, rust_vec_len, data_len),
+        129 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
+        130 => wire__crate__api__show_privacy_impl(ptr, rust_vec_len, data_len),
+        131 => wire__crate__api__talk__show_topics_impl(ptr, rust_vec_len, data_len),
+        132 => wire__crate__api__warm__stand_at_impl(ptr, rust_vec_len, data_len),
+        133 => wire__crate__api__duty__start_bot_impl(ptr, rust_vec_len, data_len),
+        134 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
+        135 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
+        136 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
+        137 => wire__crate__api__stop_film_impl(ptr, rust_vec_len, data_len),
+        138 => wire__crate__api__talk__stop_search_impl(ptr, rust_vec_len, data_len),
+        139 => wire__crate__api__stop_sticker_impl(ptr, rust_vec_len, data_len),
+        140 => wire__crate__api__stop_voice_impl(ptr, rust_vec_len, data_len),
+        141 => wire__crate__api__switch_account_impl(ptr, rust_vec_len, data_len),
+        142 => wire__crate__api__try_design_impl(ptr, rust_vec_len, data_len),
+        143 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
+        144 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
+        145 => wire__crate__api__unpick_files_impl(ptr, rust_vec_len, data_len),
+        146 => wire__crate__api__talk__unpin_all_impl(ptr, rust_vec_len, data_len),
+        147 => wire__crate__api__talk__unpin_message_impl(ptr, rust_vec_len, data_len),
+        148 => wire__crate__api__use_contrast_design_impl(ptr, rust_vec_len, data_len),
+        149 => wire__crate__api__use_proxy_impl(ptr, rust_vec_len, data_len),
+        150 => wire__crate__api__duty__vote_poll_impl(ptr, rust_vec_len, data_len),
+        151 => wire__crate__api__talk__watch_folders_impl(ptr, rust_vec_len, data_len),
+        152 => wire__crate__api__duty__watch_later_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -10744,6 +10834,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::FromCore {
             self.design.into_into_dart().into_dart(),
             self.design_checked.into_into_dart().into_dart(),
             self.design_not_picked.into_into_dart().into_dart(),
+            self.lock_look.into_into_dart().into_dart(),
             self.note.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -11037,6 +11128,22 @@ impl flutter_rust_bridge::IntoDart for crate::api::LockInfo {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::LockInfo {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::LockInfo> for crate::api::LockInfo {
     fn into_into_dart(self) -> crate::api::LockInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::LockLook {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.record.into_into_dart().into_dart(),
+            self.cells.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::LockLook {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::LockLook> for crate::api::LockLook {
+    fn into_into_dart(self) -> crate::api::LockLook {
         self
     }
 }
@@ -13494,6 +13601,7 @@ impl SseEncode for crate::api::FromCore {
         <Option<crate::api::DesignShown>>::sse_encode(self.design, serializer);
         <Option<crate::api::DesignInfo>>::sse_encode(self.design_checked, serializer);
         <Option<crate::api::FileTroubleWhy>>::sse_encode(self.design_not_picked, serializer);
+        <Option<crate::api::LockLook>>::sse_encode(self.lock_look, serializer);
         <Option<String>>::sse_encode(self.note, serializer);
     }
 }
@@ -13967,6 +14075,14 @@ impl SseEncode for crate::api::LockInfo {
         <u32>::sse_encode(self.wait_ms, serializer);
         <bool>::sse_encode(self.dead, serializer);
         <bool>::sse_encode(self.not_erased, serializer);
+    }
+}
+
+impl SseEncode for crate::api::LockLook {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<u8>>::sse_encode(self.record, serializer);
+        <Vec<i32>>::sse_encode(self.cells, serializer);
     }
 }
 
@@ -14748,6 +14864,16 @@ impl SseEncode for Option<crate::api::LockInfo> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::LockInfo>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::LockLook> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::LockLook>::sse_encode(value, serializer);
         }
     }
 }

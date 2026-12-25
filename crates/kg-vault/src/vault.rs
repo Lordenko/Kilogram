@@ -282,6 +282,8 @@ impl<H: Host> Vault<H> {
         self.rng.fill(cont_seed.expose_mut())?;
 
         self.host.remove_container()?;
+        // Нове сховище — як щойно встановлений застосунок, хоч би чиїми були старі кольори.
+        self.host.remove_lock_look()?;
         let rng = &mut *self.rng;
         self.host
             .create_container(&mut |dev| Container::format(dev, groups, rng, progress))?;
@@ -647,6 +649,30 @@ impl<H: Host> Vault<H> {
     /// Скільки ще чекати до наступної спроби.
     pub fn wait(&mut self) -> std::time::Duration {
         self.throttle.wait(self.host.boot_time())
+    }
+
+    /// Кольори екрана блокування, `len` байтів; порожньо — стандартні. Вони потрібні до пароля,
+    /// тож лежать відкритими й однакові для всіх профілів (рішення власника 25/12/2026). Тут — лише
+    /// байти: чи з ними видно поле пароля, перевіряє той, хто показує.
+    #[must_use]
+    pub fn lock_look(&self, len: usize) -> Vec<u8> {
+        let mut bytes = vec![0; len];
+        if self.host.read_small(SmallFile::LockLook, &mut bytes) != Ok(true) {
+            // Немає, не прочитався чи не тієї довжини: екран блокування мусить бути завжди.
+            bytes.clear();
+        }
+        bytes
+    }
+
+    /// Замінює їх; порожньо — повертає стандартні.
+    ///
+    /// # Errors
+    /// [`VaultError::Host`]: діють старі.
+    pub fn set_lock_look(&self, bytes: &[u8]) -> Result<(), VaultError> {
+        if bytes.is_empty() {
+            return Ok(self.host.remove_lock_look()?);
+        }
+        Ok(self.host.replace_lock_look(bytes)?)
     }
 
     /// Після скількох невдач стерти все. Число лежить відкрито: до пароля ядро читає лише те, що

@@ -411,6 +411,14 @@ abstract interface class CoreClient {
   /// Вбудований контрастний дизайн. Проби він не потребує.
   void useContrastDesign();
 
+  /// Запис кольорів дизайну [cells] для екрана блокування; порожній — вони й так стандартні.
+  /// [dark] — яку тему тримає людина; `null` — як у системі.
+  List<int> lockColors(List<int> cells, {bool? dark});
+
+  /// Показувати їх на екрані блокування; порожній запис — стандартні. Відповідь —
+  /// [LockLookChanged].
+  void setLockLook(List<int> record);
+
   /// Заблокувати зараз. Відповіді UI не дочекається: ядро його вб'є.
   void lock();
 
@@ -1346,6 +1354,17 @@ final class SystemThemeChanged extends CoreEvent {
   const SystemThemeChanged({required this.dark});
 
   final bool dark;
+}
+
+/// Кольори екрана блокування. Перший раз — ще до будь-якого екрана.
+final class LockLookChanged extends CoreEvent {
+  const LockLookChanged(this.record, this.cells);
+
+  /// Порожній — стандартні.
+  final List<int> record;
+
+  /// Перевірений дизайн числами; порожньо — стандартний.
+  final List<int> cells;
 }
 
 /// Про дизайн відкритого профілю.

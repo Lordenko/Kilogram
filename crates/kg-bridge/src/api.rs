@@ -132,6 +132,8 @@ pub struct FromCore {
     pub design_checked: Option<DesignInfo>,
     /// Файл дизайну не вибрано.
     pub design_not_picked: Option<FileTroubleWhy>,
+    /// Кольори екрана блокування.
+    pub lock_look: Option<LockLook>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -2124,6 +2126,29 @@ pub fn reset_design() {
 pub fn use_contrast_design() {
     #[cfg(target_os = "linux")]
     crate::designs::use_contrast();
+}
+
+/// Кольори екрана блокування: ті самі для всіх профілів, і видно їх без пароля.
+#[derive(Clone)]
+pub struct LockLook {
+    /// Запис, як він лежить на диску; порожній — стандартні.
+    pub record: Vec<u8>,
+    /// Готовий дизайн числами (`kg_theme::encode`); порожньо — стандартний.
+    pub cells: Vec<i32>,
+}
+
+/// Запис кольорів дизайну `cells` для екрана блокування; порожній — вони й так стандартні. `dark` —
+/// яку тему тримає людина; `null` — як у системі.
+#[frb(sync)]
+#[must_use]
+pub fn lock_colors(cells: Vec<i32>, dark: Option<bool>) -> Vec<u8> {
+    kg_theme::lock_colors(&cells, dark)
+}
+
+/// Показувати на екрані блокування ці кольори; порожній запис — стандартні. Відповідь — `lock_look`.
+#[frb(sync)]
+pub fn set_lock_look(record: Vec<u8>) {
+    look(kg_ipc::LookAsk::Lock(&record));
 }
 
 fn look(ask: kg_ipc::LookAsk<'_>) -> bool {

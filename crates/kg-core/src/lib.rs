@@ -55,11 +55,11 @@ mod pace;
 #[cfg(target_os = "linux")]
 mod phone;
 #[cfg(target_os = "linux")]
-mod place;
-#[cfg(target_os = "linux")]
 mod player;
 #[cfg(target_os = "linux")]
 mod process;
+#[cfg(target_os = "linux")]
+mod raise;
 #[cfg(target_os = "linux")]
 mod scheme;
 #[cfg(target_os = "linux")]
@@ -76,6 +76,8 @@ mod tongue;
 mod ui;
 #[cfg(target_os = "linux")]
 mod watch;
+#[cfg(target_os = "linux")]
+mod window;
 
 #[cfg(all(target_os = "linux", feature = "dev"))]
 pub use dialog::Trial;
