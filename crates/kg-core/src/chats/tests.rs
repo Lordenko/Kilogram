@@ -10,10 +10,12 @@ use kg_store::{Container, Database, Device, DeviceError, MediaId, Ring, Session}
 use kg_ipc::TalkNews;
 
 use super::*;
+use crate::files::Label;
 
 mod duty;
 mod held;
 mod secret;
+mod stock;
 mod talk;
 mod warm;
 
@@ -298,6 +300,7 @@ fn send(chat: i64, reply: i64, text: &str) -> Ask {
     Ask::Send {
         room: chat.into(),
         reply,
+        quiet: false,
         text: text.into(),
         marks: Vec::new(),
     }
@@ -1157,6 +1160,7 @@ fn post(chat: i64, content: Content, text: &str) -> Ask {
         reply: 0,
         text: text.into(),
         once: None,
+        quiet: false,
         marks: Vec::new(),
     };
     let parcels = vec![parcel(content, 1)];
@@ -1175,6 +1179,7 @@ fn parcel(content: Content, random: i64) -> Parcel {
             length: 0,
             wave: Vec::new(),
             cover: Vec::new(),
+            label: Label::default(),
         },
         cargo: if once {
             Cargo::Once(vec![1, 2, 3])
@@ -1210,6 +1215,7 @@ fn picked_files_become_albums() {
                 reply,
                 text,
                 once: None,
+                quiet: false,
                 marks: bold.clone(),
             },
             parcels: parcels.collect(),
@@ -1245,6 +1251,60 @@ fn picked_files_become_albums() {
     // Одне — не альбом.
     let (works, shown) = sent(&[Content::Photo]);
     assert!(works[0].album.is_none() && works[0].text == "підпис" && shown == [0]);
+}
+
+/// Свій підпис — у кожного, а спільний не губиться: він там, де своїх немає.
+#[test]
+fn every_file_may_have_its_own_caption() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    base.ask(open(PERSON, 0));
+    let mut last = 0;
+    let mut sent = |contents: &[(Content, &str)], shared: &str| {
+        let parcels = contents.iter().map(|(content, own)| {
+            last += 1;
+            let mut parcel = parcel(*content, last);
+            parcel.letter.label = Label {
+                spoiler: *content == Content::Photo,
+                text: (*own).into(),
+                marks: Vec::new(),
+            };
+            parcel
+        });
+        let parcels = parcels.collect();
+        let Ask::Post { mut envelope, .. } = post(PERSON, Content::Photo, shared) else {
+            panic!("not a post");
+        };
+        envelope.quiet = true;
+        base.ask(Ask::Post { envelope, parcels })
+    };
+    let texts = |answer: &Answer| -> Vec<(String, bool, bool)> {
+        let works = answer.works.iter().map(|work| match work {
+            Work::Send(out) => {
+                let hidden = out.load.as_ref().unwrap().spoiler;
+                (out.text.clone(), hidden, out.quiet)
+            }
+            _ => panic!("not sent"),
+        });
+        works.collect()
+    };
+    let (photo, file) = (Content::Photo, Content::File);
+    let one = |text: &str, hidden| (text.to_owned(), hidden, true);
+    let answer = sent(&[(photo, "а"), (photo, ""), (file, "б")], "");
+    assert_eq!(
+        texts(&answer),
+        [one("а", true), one("", true), one("б", false)]
+    );
+    // Відправник бачить своє теж схованим.
+    let hidden: Vec<_> = messages(&answer)
+        .iter()
+        .map(|m| m.media.as_ref().unwrap().spoiler)
+        .collect();
+    assert_eq!(hidden, [true, true, false]);
+    let answer = sent(&[(photo, "а"), (photo, "")], "спільний");
+    assert_eq!(texts(&answer), [one("а", true), one("спільний", true)]);
+    let answer = sent(&[(photo, "а"), (file, "б")], "зайвий");
+    assert!(answer.works.is_empty() && answer.trouble().is_some());
 }
 
 #[test]

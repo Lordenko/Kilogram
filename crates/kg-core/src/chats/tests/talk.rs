@@ -176,6 +176,7 @@ fn a_letter_goes_to_the_open_topic_and_not_to_a_closed_one() {
     let write = |topic| Ask::Send {
         room: room(topic),
         reply: 0,
+        quiet: false,
         text: "лист".into(),
         marks: Vec::new(),
     };

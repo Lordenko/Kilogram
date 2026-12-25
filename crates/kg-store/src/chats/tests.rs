@@ -4,6 +4,7 @@ use super::*;
 use crate::db::tests::{Dir, arena, canary, file_has, key};
 
 mod extra;
+mod library;
 mod rooms;
 
 const SPACE: u32 = 0xfeed_beef;
@@ -355,6 +356,7 @@ fn a_sent_message_replaces_the_queued_one() {
         reply: 100,
         load: None,
         album: None,
+        quiet: false,
     };
     with("outbox", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
@@ -436,6 +438,7 @@ fn an_album_is_queued_whole() {
         reply: 0,
         load: None,
         album: Some(-7),
+        quiet: false,
     };
     with("album", |chats| {
         fresh(chats, PERSON, 100, 100, 0);
@@ -510,6 +513,7 @@ fn the_list_is_ordered_like_everywhere_else() {
             reply: 0,
             load: None,
             album: None,
+            quiet: false,
         };
         chats.enqueue(vec![waiting], 9999).unwrap().unwrap();
         assert_eq!(order(chats), [4, 3, 5, 2, 1]);
@@ -679,6 +683,7 @@ fn a_chat_that_is_gone_leaves_no_history() {
         reply: 0,
         load: None,
         album: None,
+        quiet: false,
     };
     let empty = |chats: &Chats<'_>| {
         let left = chats.older(CHANNEL.into(), None, 50, true).unwrap();

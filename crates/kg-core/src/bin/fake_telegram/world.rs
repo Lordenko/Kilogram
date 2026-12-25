@@ -10,9 +10,11 @@ use crate::friend::{self, Friend};
 use crate::say;
 
 mod duty;
+mod stock;
 mod talk;
 
 use self::duty::{ChatDuty, Duty};
+use self::stock::Stock;
 use self::talk::{ChatTalk, LetterTalk};
 
 /// Каналам передує `-100`, як у Bot API: так їх зве й ядро.
@@ -149,6 +151,7 @@ pub struct World {
     too_long: bool,
     folders: Vec<(i32, enums::DialogFilter)>,
     duty: Duty,
+    stock: Stock,
     /// Інші сесії акаунта: номер і чи не підтверджено.
     devices: Vec<(i64, bool)>,
     /// Чи є хмарний пароль.
@@ -290,6 +293,7 @@ impl World {
             too_long: false,
             folders: Vec::new(),
             duty: Duty::default(),
+            stock: Stock::default(),
             devices: vec![(11, false)],
             guarded: false,
             seen_by: vec![enums::PrivacyRule::PrivacyValueAllowAll],
@@ -625,7 +629,9 @@ impl World {
             "notice" => self.notice(line.split_once(' ')?.1),
             _ => {
                 let done = self.talk_command(command, chat, rest);
-                return done.or_else(|| self.duty_command(command, chat, rest));
+                return done
+                    .or_else(|| self.duty_command(command, chat, rest))
+                    .or_else(|| self.stock_command(command, first, rest));
             }
         }
         Some(())
@@ -1027,6 +1033,7 @@ impl World {
                 random_id: request.random_id,
                 text: &request.message,
                 entities: request.entities.as_ref(),
+                silent: request.silent,
             };
             // Те саме число вдруге: файла вже немає, але й не треба.
             let media = match self.randoms.contains_key(&request.random_id) {
@@ -1242,6 +1249,7 @@ impl World {
                     random_id: request.random_id,
                     text: &request.message,
                     entities: request.entities.as_ref(),
+                    silent: request.silent,
                 };
                 world.send(&sent, None)
             }
@@ -1387,6 +1395,7 @@ impl World {
         });
         self.talk(body)
             .or_else(|| self.duty(body))
+            .or_else(|| self.stock(body))
             .or_else(|| self.secret(body))
     }
 
@@ -1771,6 +1780,7 @@ impl World {
                 random_id: part.random_id,
                 text: &part.message,
                 entities: part.entities.as_ref(),
+                silent: request.silent,
             };
             let Some((chat, id)) = self.place(&sent, Some(media), album) else {
                 return refuse(400, "PEER_ID_INVALID");
@@ -1839,6 +1849,15 @@ impl World {
                     say(&format!("formatted {chat} {id} {}", entities.len()));
                 }
                 self.randoms.insert(random_id, (chat, id));
+                if request.silent {
+                    say(&format!("hushed {chat} {id}"));
+                }
+                if let Some(media) = media {
+                    if media.hidden {
+                        say(&format!("covered {chat} {id}"));
+                    }
+                    self.posted(media);
+                }
                 say(&format!("sent {chat} {id} {}", request.text));
                 id
             }
@@ -1854,6 +1873,7 @@ struct Sent<'a> {
     random_id: i64,
     text: &'a str,
     entities: Option<&'a Vec<enums::MessageEntity>>,
+    silent: bool,
 }
 
 fn numbers(messages: &[enums::InputMessage]) -> Vec<i32> {

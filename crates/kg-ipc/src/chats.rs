@@ -473,6 +473,8 @@ pub struct Media {
     pub unheard: bool,
     /// Файл можна зберегти: чат не захищено.
     pub save: bool,
+    /// Сховане під спойлером, доки людина не торкнеться.
+    pub spoiler: bool,
     /// Мініатюра; порожня — немає.
     pub tiny: Vec<u8>,
 }
@@ -786,6 +788,7 @@ impl Media {
             kind: MediaKind::from_code(r.u8()?).ok_or(WireError::Value)?,
             save: r.bool()?,
             unheard: r.bool()?,
+            spoiler: r.bool()?,
             seconds: r.u32()?,
             wave: r.bytes(WAVE_MAX)?,
             tiny: r.bytes(TINY_MAX)?,
@@ -797,7 +800,7 @@ impl Media {
         body.extend(self.height.to_le_bytes());
         body.extend(self.size.to_le_bytes());
         body.push(self.kind.code());
-        body.extend([self.save, self.unheard].map(u8::from));
+        body.extend([self.save, self.unheard, self.spoiler].map(u8::from));
         body.extend(self.seconds.to_le_bytes());
         put_bytes(body, &self.wave, WAVE_MAX)?;
         put_bytes(body, &self.tiny, TINY_MAX)
@@ -818,7 +821,7 @@ impl Message {
             .saturating_add(tiny)
             .saturating_add(origin)
             .saturating_add(self.extra.wire_len())
-            .saturating_add(124 + WAVE_MAX);
+            .saturating_add(125 + WAVE_MAX);
         texts.map(String::len).fold(base, usize::saturating_add)
     }
 
@@ -1064,6 +1067,7 @@ pub(crate) mod samples {
                 wave: vec![9; WAVE_MAX],
                 unheard: content == Content::File,
                 save: content == Content::File,
+                spoiler: content != Content::File,
                 tiny: vec![1, 30, 40, 5],
             }),
             album: i64::from(content == Content::Photo).saturating_neg(),

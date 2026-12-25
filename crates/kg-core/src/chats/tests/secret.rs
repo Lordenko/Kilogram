@@ -261,6 +261,7 @@ impl World {
             text,
             marks: Vec::new(),
             once: None,
+            quiet: false,
         };
         self.ask(who, Ask::Post { envelope, parcels });
     }
@@ -1223,6 +1224,7 @@ fn a_file_the_other_app_cannot_describe_fails() {
         text,
         marks: Vec::new(),
         once: None,
+        quiet: false,
     };
     world.ask(A, Ask::Post { envelope, parcels });
     world.load(A, true);
@@ -1253,6 +1255,7 @@ fn files_go_all_or_none() {
         text,
         marks: Vec::new(),
         once: None,
+        quiet: false,
     };
     world.ask(A, Ask::Post { envelope, parcels });
     assert_eq!(world.sides[A].refusals(), [ChatRefusal::Failed]);

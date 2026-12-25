@@ -35,6 +35,7 @@ use kg_store::{Lock, MediaId};
 use crate::dialog::Choice;
 use crate::net::{Keys, Passed, Piece, Remote, Spot, Uploaded, Work, played_max};
 use crate::outside::{Errand, Outcome, Trouble};
+use crate::parcel::Given;
 use crate::player::Recorded;
 use crate::secret::is_secret;
 use faces::Faces;
@@ -330,6 +331,8 @@ pub(crate) struct Envelope {
     pub(crate) text: String,
     /// Одноразово.
     pub(crate) once: Option<OnceFor>,
+    /// Без звуку в тих, хто одержить.
+    pub(crate) quiet: bool,
     /// Оформлення тексту: [`kg_ipc::pack`].
     pub(crate) marks: Vec<u8>,
 }
@@ -349,6 +352,18 @@ pub(crate) struct Letter {
     pub(crate) wave: Vec<u8>,
     /// Обкладинка відео, JPEG.
     pub(crate) cover: Vec<u8>,
+    /// Як його підписано: спільний підпис — в [`Envelope`].
+    pub(crate) label: Label,
+}
+
+/// Підпис і вигляд одного з вибраних файлів.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Label {
+    pub(crate) spoiler: bool,
+    /// Порожній — спільний.
+    pub(crate) text: String,
+    /// Оформлення: [`kg_ipc::pack`].
+    pub(crate) marks: Vec<u8>,
 }
 
 impl Letter {
@@ -363,6 +378,11 @@ impl Letter {
             length: 0,
             wave: Vec::new(),
             cover: Vec::new(),
+            label: Label {
+                spoiler: false,
+                text: String::new(),
+                marks: Vec::new(),
+            },
         }
     }
 }
@@ -734,6 +754,7 @@ struct Picked {
     photo: Option<Photo>,
     /// Відео, яке можна надіслати як відео.
     film: Option<kg_movie::Outgoing>,
+    label: Label,
 }
 
 struct Photo {
@@ -747,8 +768,16 @@ struct Picks {
     /// Про які вже сказано UI.
     files: Vec<Picked>,
     /// Ще не відкриті.
-    paths: VecDeque<PathBuf>,
+    paths: VecDeque<Origin>,
     count: u8,
+}
+
+/// Звідки вибране.
+enum Origin {
+    /// Файл людини.
+    Path(PathBuf),
+    /// Скопійована картинка: на диску її немає й не буде.
+    Copied(Vec<u8>),
 }
 
 /// Вибране, що надсилається: файли один за одним лягають у сховище, а в чергу стають разом, бо
@@ -764,8 +793,16 @@ struct Batch {
 
 /// Для чого діалог.
 enum Choosing {
-    Pick { many: bool },
-    Save { chat: i64, id: i64, total: u64 },
+    Pick {
+        many: bool,
+    },
+    /// Не діалог: перетягнуте чи скопійоване ще йде каналом (`parcel`).
+    Parcel,
+    Save {
+        chat: i64,
+        id: i64,
+        total: u64,
+    },
 }
 
 /// Файл повідомлення з черги.
@@ -985,8 +1022,7 @@ impl Files {
             FileAsk::SaveFile { chat, id } => self.save(chat, id),
             FileAsk::StopFile { chat, id } => self.stop(chat, id),
             FileAsk::Pick { many } => {
-                let busy = self.choosing.is_some() || self.find(Lane::Choose).is_some();
-                if busy || self.find(Lane::Send).is_some() {
+                if !self.may_choose() {
                     self.tell(FileNews::NotPicked(FileTrouble::Busy));
                     return;
                 }
@@ -1006,6 +1042,9 @@ impl Files {
                 }
                 if let Some(envelope) = self.held.take() {
                     self.moved(envelope.chat, 0, Some(FileTrouble::Cancelled));
+                }
+                if matches!(self.choosing, Some(Choosing::Parcel)) {
+                    self.choosing = None;
                 }
                 if matches!(self.choosing, Some(Choosing::Pick { .. })) {
                     self.choosing = None;
@@ -1033,6 +1072,7 @@ impl Files {
                 chat,
                 reply,
                 once,
+                quiet,
                 marks,
                 text,
             } => {
@@ -1044,6 +1084,7 @@ impl Files {
                     text,
                     marks,
                     once,
+                    quiet,
                 };
                 if self.voice_goes() {
                     // Друге натискання нічого не міняє.
@@ -1054,6 +1095,59 @@ impl Files {
             }
             // Це — до сховища напряму: файлів у дорозі воно не торкається.
             FileAsk::SetCache(_) | FileAsk::ClearCache(_) | FileAsk::AskCache => {}
+        }
+    }
+
+    /// Чи можна зараз вибирати файли.
+    fn may_choose(&self) -> bool {
+        self.choosing.is_none()
+            && self.find(Lane::Choose).is_none()
+            && self.find(Lane::Send).is_none()
+    }
+
+    /// Перетягнуте чи скопійоване вже в дорозі: діалогу поруч із ним не буде. `false` — зараз не до
+    /// нього. Те, що вибрано й ще не надіслано, перетягнуте не заміняє: людина його бачить.
+    pub(crate) fn expect(&mut self) -> bool {
+        let free = self.may_choose() && self.picked.is_none();
+        if free {
+            self.choosing = Some(Choosing::Parcel);
+        }
+        free
+    }
+
+    /// Перетягнуте чи скопійоване прийшло.
+    pub(crate) fn given(&mut self, given: Result<Given, FileTrouble>) {
+        // Людина вже передумала.
+        if self
+            .choosing
+            .take_if(|c| matches!(c, Choosing::Parcel))
+            .is_none()
+        {
+            return;
+        }
+        match given {
+            Ok(Given::Files(paths)) => self.choose(paths.into_iter().map(Origin::Path).collect()),
+            Ok(Given::Picture(bytes)) => self.choose([Origin::Copied(bytes)].into()),
+            Err(why) => self.tell(FileNews::NotPicked(why)),
+        }
+    }
+
+    fn choose(&mut self, paths: VecDeque<Origin>) {
+        // Запізніле фото від попереднього вибору цього не псує.
+        (self.photo, self.spoiled) = (Vec::new(), false);
+        self.picked = Some(Picks {
+            count: u8::try_from(paths.len()).unwrap_or(u8::MAX),
+            paths,
+            files: Vec::new(),
+        });
+        self.open_next();
+    }
+
+    /// Підпис і вигляд вибраного файла `place`. Його вже немає — запізніле.
+    pub(crate) fn label(&mut self, place: u8, label: Label) {
+        let files = self.picked.as_mut().map(|picks| &mut picks.files);
+        if let Some(file) = files.and_then(|files| files.get_mut(usize::from(place))) {
+            file.label = label;
         }
     }
 
@@ -1122,7 +1216,8 @@ impl Files {
         let files = self.picked.take().map(|picks| picks.files);
         let mut left = VecDeque::new();
         for (place, file) in (0..).zip(files.unwrap_or_default()) {
-            left.push_back(match (file.photo, file.film) {
+            let label = file.label;
+            let (source, letter) = match (file.photo, file.film) {
                 (None, _) => {
                     let letter = Letter {
                         name: file.name,
@@ -1147,7 +1242,8 @@ impl Files {
                     let cut = Box::new(Cut::new(film.feed));
                     (Source::Film(place, cut), letter)
                 }
-            });
+            };
+            left.push_back((source, Letter { label, ..letter }));
         }
         let Some(once) = envelope.once else {
             self.send_all(envelope, left);
@@ -1158,6 +1254,8 @@ impl Files {
             content: Content::OneTime,
             seconds: once.seconds(),
             cover: Vec::new(),
+            // Одноразове й так закрите, а підпис у нього один.
+            label: Label::default(),
             ..letter
         };
         self.send_once(envelope, source, letter)
@@ -1555,7 +1653,7 @@ impl Files {
         let Some(picks) = &mut self.picked else {
             return;
         };
-        let Some(path) = picks.paths.pop_front() else {
+        let Some(origin) = picks.paths.pop_front() else {
             return;
         };
         let place = u8::try_from(picks.files.len()).unwrap_or(u8::MAX);
@@ -1563,7 +1661,10 @@ impl Files {
         job.source = Source::Outside(place);
         job.step = Step::Opening;
         let number = self.start(job);
-        let open = Errand::Open { place, path };
+        let open = match origin {
+            Origin::Path(path) => Errand::Open { place, path },
+            Origin::Copied(bytes) => Errand::Hold { place, bytes },
+        };
         self.todo.push_back(Do::Outside(number, open));
     }
 
@@ -1576,14 +1677,7 @@ impl Files {
         };
         match (self.choosing.take(), choice) {
             (Some(Choosing::Pick { .. }), Choice::Chosen(paths)) => {
-                // Запізніле фото від попереднього вибору цього не псує.
-                (self.photo, self.spoiled) = (Vec::new(), false);
-                self.picked = Some(Picks {
-                    count: u8::try_from(paths.len()).unwrap_or(u8::MAX),
-                    paths: paths.into(),
-                    files: Vec::new(),
-                });
-                self.open_next();
+                self.choose(paths.into_iter().map(Origin::Path).collect());
             }
             (Some(Choosing::Pick { .. }), _) => self.tell(FileNews::NotPicked(trouble)),
             (Some(Choosing::Save { chat, id, total }), Choice::Chosen(mut paths)) => {
@@ -1601,13 +1695,14 @@ impl Files {
                 });
             }
             (Some(Choosing::Save { chat, id, .. }), _) => self.moved(chat, id, Some(trouble)),
-            (None, _) => {}
+            (Some(Choosing::Parcel) | None, _) => {}
         }
     }
 
     /// Повідомлення з файлом стало в чергу мережі. `once` — одноразове, яке є лише тут.
     pub(crate) fn send(&mut self, out: &Outgoing, once: Option<Vec<u8>>) {
-        let Some(load) = &out.load else {
+        // Стікер із панелі сервер уже має: вивантажувати нема чого, і невдачі тут не буває.
+        let Some(load) = out.load.as_ref().filter(|load| load.doc.is_none()) else {
             return;
         };
         let source = match (load.media, once) {
@@ -2189,6 +2284,7 @@ impl Files {
                     size,
                     photo: None,
                     film: None,
+                    label: Label::default(),
                 });
                 self.pull(number);
             }

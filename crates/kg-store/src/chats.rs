@@ -27,6 +27,7 @@ use crate::ring::Ring;
 mod extra;
 mod files;
 mod folders;
+mod library;
 mod mute;
 mod places;
 mod read;
@@ -39,6 +40,8 @@ pub use extra::{Answer, Extra, Mark, Poll, Reaction, Votes, answer_flags, poll_f
 pub use files::{Face, Kept, SMALL_MAX, Stored};
 pub(crate) use files::{MIGRATION as MIGRATION_12, MIGRATION_14, NO_FACE, Views};
 pub use folders::{Folder, FolderRow, Shelf, folder_flags};
+pub(crate) use library::MIGRATION_15;
+pub use library::{Doc, List, Listed, Pack, Stock, doc_flags, set_flags};
 pub(crate) use mute::MIGRATION_7;
 pub use mute::{Hush, Rings};
 pub(crate) use places::MIGRATION_13;
@@ -348,6 +351,8 @@ pub mod message_flags {
     pub const UNHEARD: u32 = 1 << 11;
     /// Закріплене. Число — ще й у частковому індексі `tg_message_pinned` і його запитах.
     pub const PINNED: u32 = 1 << 12;
+    /// Фото чи відео сховано під спойлером.
+    pub const SPOILER: u32 = 1 << 13;
     /// Усе, з чого видно вид вмісту. У рядку секретного чату прапорці — відкрита колонка, тож туди
     /// вони не пишуться: вид знає лише запечатане (інваріант 16, `AUDIT.md` S83).
     pub(super) const KIND: u32 = ONE_TIME | OPENABLE | SPENT | WHOLE;
@@ -590,6 +595,8 @@ pub struct Outgoing {
     pub album: Option<i64>,
     /// Це пересилання, і що саме.
     pub forward: Option<Forward>,
+    /// Без звуку в тих, хто одержить.
+    pub quiet: bool,
 }
 
 /// Повідомлення, яке пересилається. Текст і вид вмісту в черзі — лише щоб показати, що чекає.
@@ -613,7 +620,8 @@ impl Outgoing {
     pub fn is_typed(&self) -> bool {
         // Одноразове голосове теж іде повз поле: тривалість є, а сторін немає.
         let spoken = |load: &Load| load.length > 0 && load.sides == (0, 0);
-        let once = |load: &Load| load.media.is_none() && !spoken(load);
+        // А стікер — із панелі.
+        let once = |load: &Load| load.media.is_none() && load.doc.is_none() && !spoken(load);
         let once = self.load.as_ref().is_some_and(once);
         self.forward.is_none() && (self.load.is_none() || once || !self.text.is_empty())
     }
@@ -636,8 +644,13 @@ pub struct Load {
     pub content: u8,
     /// Ім'я файла.
     pub name: String,
-    /// Сам файл; `None` — одноразове: його на диску немає ніколи (інваріант 15).
+    /// Сам файл; `None` — одноразове, якого на диску немає ніколи (інваріант 15), або [`Self::doc`].
     pub media: Option<MediaId>,
+    /// Документ, який на сервері вже є: стікер чи GIF. Де він, черга не пише: каже `tg_doc`, і
+    /// порожнє місце — його там уже немає.
+    pub doc: Option<File>,
+    /// Сховати під спойлером.
+    pub spoiler: bool,
     /// Довжина.
     pub size: u64,
     /// Ширина й висота фото чи відео; 0 — ні те, ні те.
@@ -943,6 +956,8 @@ pub enum Change {
     FolderGone(i32),
     /// Порядок папок.
     FolderOrder(Vec<i32>),
+    /// Стікери, GIF, власні емодзі й переліки їх.
+    Stock(Box<Stock>),
 }
 
 /// Що змінилось: за цим ядро оновлює показане.
@@ -974,6 +989,12 @@ pub struct Touched {
     pub folders: bool,
     /// Розмови, у яких є нове для людини.
     pub rings: BTreeMap<Room, Rings>,
+    /// Документи, про які сервер щойно розповів.
+    pub docs: BTreeSet<i64>,
+    /// Набори.
+    pub packs: BTreeSet<i64>,
+    /// Переліки.
+    pub lists: BTreeSet<List>,
 }
 
 /// З чого мережі починати.
@@ -1016,7 +1037,10 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 27] = [
+const TABLES: [&str; 30] = [
+    "tg_doc",
+    "tg_set",
+    "tg_shelf",
     "tg_place",
     "tg_mute",
     "tg_inbox",

@@ -24,6 +24,7 @@ use kg_store::chats::{
 use self::duty::Duties;
 use self::held::{Held, forget, forgot, origins};
 use self::search::Seeking;
+use self::stock::Stall;
 use self::talk::{Watching, place, room_of};
 use crate::files::{Envelope, Letter, Stash, Unloaded};
 use crate::net::{
@@ -36,9 +37,11 @@ mod extra;
 mod held;
 mod links;
 mod search;
+mod stock;
 mod talk;
 
 pub(crate) use self::duty::Errand;
+pub(crate) use self::stock::StockAsk;
 pub(crate) use self::talk::Talking;
 
 /// Скільки тексту везе один кадр: менше за найбільший кадр IPC, і UI встигає показати.
@@ -77,6 +80,8 @@ pub(crate) enum Ask {
     Send {
         room: Room,
         reply: i64,
+        /// Без звуку в тих, хто одержить.
+        quiet: bool,
         text: String,
         marks: Vec<u8>,
     },
@@ -136,6 +141,8 @@ pub(crate) enum Ask {
     Talk(Talking),
     /// Реакції, опитування, відкладене, реклама, картка чату, боти й посилання.
     Duty(Box<Errand>),
+    /// Панель стікерів, GIF і емодзі.
+    Stock(Box<StockAsk>),
 }
 
 /// Повідомлення з файлом.
@@ -165,6 +172,7 @@ impl Ask {
             Self::Open { room, .. } | Self::Send { room, .. } => Some(room.chat),
             Self::Talk(talking) => Some(talking.chat()),
             Self::Duty(errand) => Some(errand.chat()),
+            Self::Stock(ask) => ask.chat(),
             Self::Page { chat, .. }
             | Self::Edit { chat, .. }
             | Self::Delete { chat, .. }
@@ -371,6 +379,7 @@ pub(crate) struct Book {
     watching: Watching,
     seeking: Seeking,
     duties: Duties,
+    stall: Stall,
     /// Кому відмовити, коли базі знову вдасться записати.
     stumbled: Vec<ToUi>,
 }
@@ -386,6 +395,7 @@ impl Book {
             watching: Watching::default(),
             seeking: Seeking::default(),
             duties: Duties::default(),
+            stall: Stall::default(),
             stumbled: Vec::new(),
         }
     }
@@ -443,6 +453,7 @@ impl Book {
             Ask::Send {
                 room,
                 reply,
+                quiet,
                 text,
                 marks,
             } => match clean(&text, &marks, TEXT_MAX) {
@@ -461,6 +472,7 @@ impl Book {
                         load: None,
                         album: None,
                         forward: None,
+                        quiet,
                     };
                     self.send(db, room, vec![out], stamp.now)
                 }
@@ -524,6 +536,7 @@ impl Book {
             }
             Ask::Talk(talking) => self.talk(db, talking, stamp),
             Ask::Duty(errand) => self.errand(db, *errand, stamp),
+            Ask::Stock(ask) => self.stock(db, *ask, stamp),
             // Ці виконує `grant`.
             Ask::Loaded { .. }
             | Ask::StartSecret(_)
@@ -561,7 +574,12 @@ impl Book {
             },
             Ask::SecretTimer { chat, seconds } => Wish::Timer { chat, seconds },
             ask if !ask.chat().is_some_and(is_secret) => return Ok(Ok(ask)),
-            // Оформлення тексту секретні чати поки не несуть (`AUDIT.md` D122).
+            // «Без звуку» й спойлера секретні чати поки не несуть (`AUDIT.md` D241): краще відмова, ніж
+            // не те, що просили.
+            Ask::Send {
+                room, quiet: true, ..
+            } => return Ok(Err(Asked::Refused(room.chat, ChatRefusal::Forbidden))),
+            // Оформлення тексту — теж (`AUDIT.md` D122).
             Ask::Send {
                 room, reply, text, ..
             } => match clean(&text, &[], TEXT_MAX) {
@@ -618,28 +636,30 @@ impl Book {
             Ask::Loaded { chat, id, upload } => Wish::Loaded { chat, id, upload },
             Ask::Post { envelope, parcels } => {
                 let Envelope {
-                    chat, reply, text, ..
+                    chat, reply, quiet, ..
                 } = envelope;
-                let mut text = match clean(&text, &[], CAPTION_MAX) {
-                    Ok((text, _)) => text,
-                    Err(why) => return Ok(Err(Asked::Refused(chat, why))),
-                };
+                let refuse = |why| Ok(Err(Asked::Refused(chat, why)));
+                let hidden = |parcel: &Parcel| parcel.letter.label.spoiler;
+                if quiet || parcels.iter().any(hidden) {
+                    return refuse(ChatRefusal::Forbidden);
+                }
                 let (groups, captioned) = arrange(parcels);
-                let typed = !text.is_empty();
+                let shared = (envelope.text.as_str(), &[][..]);
+                let captions = match captions(&groups, captioned, shared) {
+                    Ok(captions) => captions,
+                    Err(why) => return refuse(why),
+                };
+                let typed = captions.iter().any(|(text, _)| !text.is_empty());
                 let mut posts = Vec::new();
-                for parcel in groups.into_iter().flatten() {
+                for (parcel, (text, _)) in groups.into_iter().flatten().zip(captions) {
                     // Одноразове в секретному чаті — це таймер самого чату.
                     let Cargo::Stored(stash) = parcel.cargo else {
-                        return Ok(Err(Asked::Refused(chat, ChatRefusal::Forbidden)));
+                        return refuse(ChatRefusal::Forbidden);
                     };
                     posts.push(Post {
                         letter: parcel.letter,
                         stash,
-                        text: if posts.len() == captioned {
-                            std::mem::take(&mut text)
-                        } else {
-                            String::new()
-                        },
+                        text,
                         random: parcel.random,
                     });
                 }
@@ -786,6 +806,11 @@ impl Book {
                     join(&mut answer, more);
                     continue;
                 }
+                Told::Stock(news) => {
+                    let more = self.heard_stock(db, *news, now)?;
+                    join(&mut answer, more);
+                    continue;
+                }
                 Told::NoGroup { why, wait } => {
                     answer.tell.extend(self.whisper.give_up(why, wait));
                     continue;
@@ -845,6 +870,7 @@ impl Book {
         works.extend(more);
         works.extend(self.unanswered_talk(db).unwrap_or_default());
         works.extend(self.unanswered_duty());
+        works.extend(self.unanswered_stock(db, now).unwrap_or_default());
         (works, loads)
     }
 
@@ -1160,6 +1186,8 @@ impl Book {
         let more = self.show_talk(db, &touched, now)?;
         join(&mut answer, more);
         answer.tell.extend(self.show_duty(db, &touched)?);
+        let stock = self.show_stock(db, &touched)?;
+        join(&mut answer, stock);
         let rung = touched.rings.keys().map(|room| &room.chat);
         for chat in touched.headers.iter().chain(rung) {
             if db.header(*chat)?.is_none_or(|header| header.unread == 0) {
@@ -1364,15 +1392,16 @@ impl Book {
             chat,
             topic,
             reply,
+            quiet,
             text,
             marks,
             ..
         } = envelope;
-        let mut caption = match clean(&text, &marks, CAPTION_MAX) {
-            Ok(caption) => caption,
+        let (groups, captioned) = arrange(parcels);
+        let mut captions = match captions(&groups, captioned, (&text, &marks)) {
+            Ok(captions) => captions.into_iter(),
             Err(why) => return Ok(Answer::refuse(chat, why)),
         };
-        let (groups, captioned) = arrange(parcels);
         let mut reply = reply_to(reply);
         let mut once = None;
         let mut all = Vec::new();
@@ -1389,11 +1418,7 @@ impl Book {
                         None
                     }
                 };
-                let (text, marks) = if all.len() == captioned {
-                    std::mem::take(&mut caption)
-                } else {
-                    Default::default()
-                };
+                let (text, marks) = captions.next().unwrap_or_default();
                 all.push(Outgoing {
                     num: 0,
                     random,
@@ -1412,9 +1437,13 @@ impl Book {
                         length: letter.length,
                         wave: letter.wave,
                         cover: letter.cover,
+                        doc: None,
+                        // Одноразове й так сховане, доки його не відкриють.
+                        spoiler: letter.label.spoiler && letter.content != Content::OneTime,
                     }),
                     album,
                     forward: None,
+                    quiet,
                 });
             }
             // Відповідь — одна, хай навіть груп дві.
@@ -1898,6 +1927,30 @@ fn arrange(parcels: Vec<Parcel>) -> ([Vec<Parcel>; 2], usize) {
     ([photos, files], captioned)
 }
 
+/// Підписи за порядком. Свій — у кожного, а спільний — там, де його видно під усіма; там уже свій —
+/// у першого, хто без нього.
+fn captions(
+    groups: &[Vec<Parcel>],
+    captioned: usize,
+    (text, marks): (&str, &[u8]),
+) -> Result<Vec<(String, Vec<u8>)>, ChatRefusal> {
+    let own = groups.iter().flatten().map(|parcel| {
+        let label = &parcel.letter.label;
+        clean(&label.text, &label.marks, CAPTION_MAX)
+    });
+    let mut all = own.collect::<Result<Vec<_>, _>>()?;
+    let shared = clean(text, marks, CAPTION_MAX)?;
+    if shared.0.is_empty() {
+        return Ok(all);
+    }
+    let free = |place: &usize| all.get(*place).is_some_and(|(text, _)| text.is_empty());
+    let place = std::iter::once(captioned).chain(0..all.len()).find(free);
+    // Місця немає: мовчки загубити набране не можна.
+    let place = place.and_then(|place| all.get_mut(place));
+    *place.ok_or(ChatRefusal::Failed)? = shared;
+    Ok(all)
+}
+
 /// На яке повідомлення відповідь; 0 — ні на яке.
 fn reply_to(id: i64) -> i32 {
     i32::try_from(id).unwrap_or(0).max(0)
@@ -1946,6 +1999,23 @@ fn media(file: &Attached, protected: bool, flags: u32) -> Option<Media> {
                 unheard: flags & message_flags::UNHEARD != 0,
                 save: !protected,
                 tiny: remote.tiny,
+                spoiler: flags & message_flags::SPOILER != 0,
+            })
+        }
+        // Стікер із панелі: сервер його вже має, а файл просять так само, як і в надісланого.
+        Attached::Queued(Load { doc: Some(doc), .. }) => {
+            let remote = Remote::decode(doc.id, &doc.place)?;
+            Some(Media {
+                width: remote.sides.0,
+                height: remote.sides.1,
+                size: remote.size,
+                kind: remote.kind,
+                seconds: remote.seconds,
+                wave: Vec::new(),
+                unheard: false,
+                save: false,
+                tiny: remote.tiny,
+                spoiler: false,
             })
         }
         // Одноразового немає й тут: своє людина вже бачила.
@@ -1959,6 +2029,7 @@ fn media(file: &Attached, protected: bool, flags: u32) -> Option<Media> {
             unheard: false,
             save: false,
             tiny: Vec::new(),
+            spoiler: load.spoiler,
         }),
     }
 }

@@ -417,6 +417,7 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
         load: None,
         album: None,
         forward: None,
+        quiet: false,
     };
     with("draft-sent", |chats| {
         forum(chats);
@@ -445,6 +446,8 @@ fn a_draft_leaves_with_the_message_and_with_the_chat() {
                 length: 0,
                 wave: Vec::new(),
                 cover: Vec::new(),
+                doc: None,
+                spoiler: false,
             }),
             ..out(FORUM, random)
         };
@@ -494,6 +497,7 @@ fn forwards_wait_in_the_queue_together() {
             content,
             bare: 0,
         }),
+        quiet: false,
     };
     with("forwards", |chats| {
         fresh(chats, PERSON, 100, 100, 0);

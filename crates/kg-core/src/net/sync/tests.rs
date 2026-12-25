@@ -4,6 +4,7 @@ use super::*;
 
 mod duty;
 mod secret;
+mod stock;
 mod talk;
 
 const ME: i64 = 7;
@@ -169,6 +170,7 @@ fn letter(random: i64, chat: i64) -> Outgoing {
         load: None,
         album: None,
         forward: None,
+        quiet: false,
     }
 }
 
@@ -982,6 +984,8 @@ fn parcel(random: i64, content: Content) -> Outgoing {
             length: if content == Content::Voice { 7 } else { 0 },
             wave: vec![5; 63],
             cover: Vec::new(),
+            doc: None,
+            spoiler: false,
         }),
         ..letter(random, PERSON)
     }

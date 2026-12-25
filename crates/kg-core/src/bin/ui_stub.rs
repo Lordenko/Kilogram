@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 #[path = "ui_stub/duty.rs"]
 mod duty;
+#[path = "ui_stub/panel.rs"]
+mod panel;
 #[path = "ui_stub/talk.rs"]
 mod talk;
 
@@ -161,7 +163,7 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 _ => SystemAsk::Privacy,
             }),
             "show" | "face" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick"
-            | "send-picked" | "send-once" | "cache" => file_command(command, rest),
+            | "send-picked" | "send-quietly" | "send-once" | "cache" => file_command(command, rest),
             "clip" | "voice" | "hush" | "record" | "send-record" | "drop-record" | "film"
             | "stop-film" => play_command(command, rest),
             // Фото замість вибраного файла — байтами: мосту, який стискає, тут немає.
@@ -187,7 +189,10 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 Some(message) => message,
                 None => {
                     let frame = match talk::command(command, rest)? {
-                        None => duty::command(command, rest)?,
+                        None => match duty::command(command, rest)? {
+                            None => panel::command(command, rest)?,
+                            frame => frame,
+                        },
                         frame => frame,
                     };
                     if let Some(frame) = frame {
@@ -257,6 +262,7 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
                 "30" => OnceFor::Thirty,
                 _ => OnceFor::View,
             }),
+            quiet: false,
             marks: &[],
             text,
         },
@@ -264,6 +270,7 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
             chat,
             reply: id,
             once: None,
+            quiet: command == "send-quietly",
             marks: &[],
             text,
         },
@@ -295,6 +302,7 @@ fn play_command(command: &str, rest: &str) -> ToCore<'static> {
         "film" => {
             let mut small = || number().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
             let (from, take, loud, side) = (small(), small(), small() == 1, small());
+            let (speed, volume) = (small(), small());
             PlayAsk::ShowFilm {
                 take,
                 chat,
@@ -303,6 +311,13 @@ fn play_command(command: &str, rest: &str) -> ToCore<'static> {
                 loud,
                 side: side.try_into().unwrap_or(0).max(1),
                 tapped: false,
+                speed: match speed {
+                    200 => Speed::Double,
+                    150 => Speed::Fast,
+                    _ => Speed::Usual,
+                },
+                // Не названо — на повну.
+                volume: volume.try_into().ok().filter(|v| *v > 0).unwrap_or(100),
             }
         }
         "stop-film" => PlayAsk::StopFilm {
@@ -565,6 +580,7 @@ fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
             chat,
             topic: 0,
             reply: id,
+            quiet: false,
             marks: &[],
             text,
         },
@@ -611,6 +627,7 @@ fn tell_messages(told: &mut UnixStream, messages: &[Message]) -> io::Result<()> 
         }
         talk::tell_more(told, m)?;
         duty::tell_more(told, m)?;
+        panel::tell_more(told, m)?;
     }
     Ok(())
 }
@@ -737,6 +754,7 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
             }
             ToUi::Talk(news) => talk::tell(told, &news)?,
             ToUi::Duty(news) => duty::tell(told, &news)?,
+            ToUi::Panel(news) => panel::tell(told, &news)?,
             ToUi::History(history) => {
                 tell_messages(&mut *told, &history.messages)?;
                 let (chat, count) = (history.chat, history.messages.len());

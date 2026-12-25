@@ -8,15 +8,21 @@
 //!   існує; про вікно він говорить зі своїми номерами `xdg_surface` і `xdg_toplevel`.
 //! - **Чого немає в `tables.rs`, того клієнт не бачить:** ні знімків екрана, ні віртуальної
 //!   клавіатури, ні чужого буфера обміну.
+//! - **Перетягнутих файлів клієнт не бачить:** їх бере ядро (`parcels.rs`).
 //! - **Клавіш не розбираємо:** їхні події — такі самі байти, як решта.
 
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::OwnedFd;
 
+pub(crate) use parcels::Drag;
+use parcels::Parcels;
+
 use super::tables as t;
 use super::wire::{
     Arg, Broken, Inbox, Interface, Message, Outbox, pixel, put, span, string, text, word, words,
 };
+
+mod parcels;
 
 /// Звідси починаються номери, які дає сервер.
 const SERVER: u32 = 0xff00_0000;
@@ -84,6 +90,8 @@ pub(super) mod op {
         pub(crate) const SET_APP_ID: u16 = 3;
         pub(crate) const SET_MAX_SIZE: u16 = 7;
         pub(crate) const SET_MIN_SIZE: u16 = 8;
+        pub(crate) const SET_FULLSCREEN: u16 = 11;
+        pub(crate) const UNSET_FULLSCREEN: u16 = 12;
         pub(crate) const CONFIGURE: u16 = 0;
         pub(crate) const CLOSE: u16 = 1;
         pub(crate) const CONFIGURE_BOUNDS: u16 = 2;
@@ -98,6 +106,24 @@ pub(super) mod op {
         pub(crate) const ENTER: u16 = 1;
         pub(crate) const LEAVE: u16 = 2;
         pub(crate) const KEY: u16 = 3;
+    }
+    pub(crate) mod data_device {
+        pub(crate) const START_DRAG: u16 = 0;
+        pub(crate) const DATA_OFFER: u16 = 0;
+        pub(crate) const ENTER: u16 = 1;
+        pub(crate) const LEAVE: u16 = 2;
+        pub(crate) const MOTION: u16 = 3;
+        pub(crate) const DROP: u16 = 4;
+        pub(crate) const SELECTION: u16 = 5;
+    }
+    pub(crate) mod data_offer {
+        pub(crate) const ACCEPT: u16 = 0;
+        pub(crate) const RECEIVE: u16 = 1;
+        pub(crate) const FINISH: u16 = 3;
+        pub(crate) const SET_ACTIONS: u16 = 4;
+        pub(crate) const OFFER: u16 = 0;
+        pub(crate) const SOURCE_ACTIONS: u16 = 1;
+        pub(crate) const ACTION: u16 = 2;
     }
     pub(crate) mod text_input {
         pub(crate) const SET_CURSOR_RECTANGLE: u16 = 6;
@@ -203,6 +229,8 @@ struct Window {
     asked: bool,
     /// Чи вже на екрані.
     mapped: bool,
+    /// На весь екран його розгорнув клієнт, а не людина через композитор.
+    full: bool,
     size: (u32, u32),
     /// Незавершене `xdg_toplevel.configure`: діє з наступним `xdg_surface.configure`.
     coming: Wish,
@@ -264,6 +292,8 @@ pub(crate) struct Relay {
     held: Vec<u32>,
     drawn: Option<u32>,
     color: [u8; 3],
+    /// Перетягнуте й скопійоване.
+    parcels: Parcels,
     /// Вікно просили закрити, а клієнта, якому це сказати, немає.
     closing: bool,
 }
@@ -301,6 +331,7 @@ impl Relay {
             held: Vec::new(),
             drawn: None,
             color,
+            parcels: Parcels::default(),
             closing: false,
         };
         relay.mint(&t::WL_DISPLAY, 1, Owner::Keeper)?;
@@ -338,7 +369,8 @@ impl Relay {
         let uppers = self.uppers.iter().flatten().chain(self.given.values());
         let mut left = uppers.filter(|upper| upper.alive && upper.owner != Owner::Keeper);
         // Прощатись вміють не всі, але видно лише поверхні й буфери.
-        self.held.is_empty() && left.all(|upper| upper.interface.farewell(upper.version).is_none())
+        let nothing = self.held.is_empty() && !self.has_parcels();
+        nothing && left.all(|upper| upper.interface.farewell(upper.version).is_none())
     }
 
     /// Чи просили закрити вікно, в якому нікого.
@@ -369,6 +401,13 @@ impl Relay {
         };
         let keep = keep && client.shown.is_some_and(|shown| shown.drawn);
         self.uncover()?;
+        self.forget_parcels()?;
+        // Розгорнув його клієнт, якого вже немає: згорнути більше нікому.
+        if let Some(window) = self.window.as_mut().filter(|window| window.full) {
+            window.full = false;
+            let toplevel = window.toplevel;
+            self.ask(toplevel, op::toplevel::UNSET_FULLSCREEN, &[])?;
+        }
         let mut left: Vec<(u64, u32)> = Vec::new();
         let small = (0..).zip(&mut self.uppers);
         let small = small.filter_map(|(id, upper)| Some((id, upper.as_mut()?)));
@@ -606,6 +645,7 @@ impl Relay {
             toplevel,
             asked: false,
             mapped: false,
+            full: false,
             size: (0, 0),
             coming: Wish::default(),
             wish: None,
@@ -781,6 +821,10 @@ impl Relay {
         if kind.is(&t::WL_SEAT) && opcode == op::seat::RELEASE {
             return self.forget(object);
         }
+        if kind.is(&t::WL_DATA_DEVICE) && opcode == op::data_device::START_DRAG {
+            // Перетягнуте на вікно бере ядро, а це був би шлях від самого UI.
+            return Ok(());
+        }
         if let Upstream::Undecided(surface) = lower.upper {
             return self.decide(object, surface, opcode, body);
         }
@@ -824,6 +868,15 @@ impl Relay {
                     op::surface::DESTROY => return Err(Broken),
                     _ => {}
                 }
+            }
+            let full = match opcode {
+                op::toplevel::SET_FULLSCREEN => Some(true),
+                op::toplevel::UNSET_FULLSCREEN => Some(false),
+                _ => None,
+            };
+            let full = full.filter(|_| object == shown.toplevel);
+            if let Some((window, full)) = self.window.as_mut().zip(full) {
+                window.full = full;
             }
         }
         self.pass(lower, object, opcode, message, body)
@@ -909,6 +962,9 @@ impl Relay {
             client.waiting.retain(|(waits, _)| *waits != upper);
             if object >= SERVER {
                 client.spare.push(object);
+            }
+            if lower.interface.is(&t::WL_DATA_DEVICE) {
+                self.forget_device(upper)?;
             }
         }
         Ok(())
@@ -1273,6 +1329,9 @@ impl Relay {
         if interface.is(&t::WL_SEAT) {
             return self.seated(object, opcode, body);
         }
+        if interface.is(&t::WL_DATA_OFFER) {
+            return self.described(object, opcode, body);
+        }
         let Some(window) = &mut self.window else {
             return Ok(());
         };
@@ -1377,6 +1436,9 @@ impl Relay {
         };
         let interface = known.interface;
         if self.waits(object, interface, opcode, &body)? {
+            return Ok(());
+        }
+        if interface.is(&t::WL_DATA_DEVICE) && self.handed(object, known.version, opcode, &body)? {
             return Ok(());
         }
         let window = self.window.as_ref().map(|window| window.surface);

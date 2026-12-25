@@ -40,7 +40,8 @@ const SLOW: usize = 2;
 /// Де взяти файл.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Spot {
-    /// Повідомлення з ним: посилання на файл старіє, а свіже є лише в самому повідомленні.
+    /// Повідомлення з ним: посилання на файл старіє, а свіже є лише в самому повідомленні. 0 —
+    /// документ із панелі: свіже дає його набір.
     pub(crate) id: i32,
     /// Канал і право звертатись до нього; `None` — решта чатів, у них нумерація спільна.
     pub(crate) channel: Option<(i64, i64)>,
@@ -129,6 +130,7 @@ impl Files {
             guests: RefCell::default(),
             lines: RefCell::default(),
             door: Mutex::default(),
+            fresh: RefCell::default(),
         };
         Self {
             run: Box::pin(Rc::new(runner).run(pieces)),
@@ -176,7 +178,13 @@ struct Runner {
     lines: RefCell<BTreeMap<i32, Vec<Line>>>,
     /// Вхід у чужий датацентр переносить хтось один, решта бере готове.
     door: Mutex<()>,
+    /// Свіжі посилання на документи панелі. Набір старіє весь одразу: без цього кожен його стікер
+    /// питав би про нього знову.
+    fresh: RefCell<BTreeMap<i64, Remote>>,
 }
+
+/// Скільки таких пам'ятати: кілька великих наборів.
+const FRESH_MAX: usize = 1000;
 
 /// Шматок у дорозі.
 struct Trip {
@@ -291,9 +299,19 @@ impl Runner {
         let home = self.home().await;
         let (mut fresh, mut seconds) = (None, 0);
         let cover = spot.remote.as_ref().is_some_and(Remote::is_cover);
+        let doc = spot.remote.clone().filter(|_| spot.id == 0);
+        if let Some(doc) = &doc
+            && let Some(known) = self.known(doc)
+        {
+            spot.remote = Some(known);
+        }
         for _ in 0..ROUNDS {
             let remote = match spot.remote.take() {
                 Some(remote) => remote,
+                None if let Some(doc) = &doc => {
+                    self.ask_kin(&home, doc).await?;
+                    self.known(doc).ok_or(Stop::Trouble(FileTrouble::Gone))?
+                }
                 None => {
                     let (remote, shown) = self.look_up(&home, &spot).await?;
                     seconds = shown;
@@ -378,6 +396,52 @@ impl Runner {
             }
         }
         Err(Stop::Trouble(FileTrouble::Failed))
+    }
+
+    /// Документ панелі зі свіжим посиланням, якщо воно вже є.
+    fn known(&self, doc: &Remote) -> Option<Remote> {
+        let fresh = self.fresh.borrow();
+        if doc.is_cover() {
+            fresh.get(&!doc.file)?.cover()
+        } else {
+            fresh.get(&doc.file).cloned()
+        }
+    }
+
+    /// Питає там, звідки документ: разом із ним свіжими стають і його сусіди.
+    async fn ask_kin(&self, home: &Home, doc: &Remote) -> Result<(), Stop> {
+        use functions::messages;
+        let dc = home.dc.id;
+        let id = if doc.is_cover() { !doc.file } else { doc.file };
+        let kin = match doc.kit {
+            Some(kit) if kit.emoji => {
+                let document_id = vec![id];
+                let request = messages::GetCustomEmojiDocuments { document_id };
+                self.call(home, dc, &quietly(request)).await?
+            }
+            Some(kit) => {
+                let (stickerset, hash) = (kit.input(), 0);
+                let request = messages::GetStickerSet { stickerset, hash };
+                match self.call(home, dc, &quietly(request)).await? {
+                    enums::messages::StickerSet::Set(set) => set.documents,
+                    enums::messages::StickerSet::NotModified => Vec::new(),
+                }
+            }
+            None => {
+                let request = messages::GetSavedGifs { hash: 0 };
+                match self.call(home, dc, &quietly(request)).await? {
+                    enums::messages::SavedGifs::Gifs(gifs) => gifs.gifs,
+                    enums::messages::SavedGifs::NotModified => Vec::new(),
+                }
+            }
+        };
+        let mut fresh = self.fresh.borrow_mut();
+        if fresh.len() > FRESH_MAX {
+            fresh.clear();
+        }
+        let kin = kin.iter().filter_map(Remote::document);
+        fresh.extend(kin.map(|remote| (remote.file, remote)));
+        Ok(())
     }
 
     /// Питає саме повідомлення: у ньому свіже посилання на файл.

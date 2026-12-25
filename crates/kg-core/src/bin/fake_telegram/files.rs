@@ -20,9 +20,23 @@ const SPENT: i64 = 0;
 pub struct Media {
     file: i64,
     ttl: Option<i32>,
+    /// Під спойлером.
+    pub hidden: bool,
 }
 
 impl Media {
+    pub const fn of(file: i64) -> Self {
+        Self {
+            file,
+            ttl: None,
+            hidden: false,
+        }
+    }
+
+    pub const fn file(self) -> i64 {
+        self.file
+    }
+
     pub const fn is_once(self) -> bool {
         self.ttl.is_some()
     }
@@ -160,6 +174,46 @@ impl Files {
         Some(self.store(stored, ttl))
     }
 
+    /// Стікер чи власний емодзі набору `set` — номер і хеш; рядок той самий, що в [`Self::special`].
+    pub fn sticker(&mut self, line: &str, set: (i64, i64), emoji: bool) -> Option<Media> {
+        let media = self.special(line)?;
+        let set = types::InputStickerSetId {
+            id: set.0,
+            access_hash: set.1,
+        };
+        let (_, attributes) = self.stored.get_mut(&media.file)?.special.as_mut()?;
+        for attribute in attributes {
+            if let enums::DocumentAttribute::Sticker(sticker) = attribute {
+                sticker.stickerset = set.clone().into();
+                if emoji {
+                    let custom = types::DocumentAttributeCustomEmoji {
+                        free: true,
+                        text_color: false,
+                        alt: sticker.alt.clone(),
+                        stickerset: set.clone().into(),
+                    };
+                    *attribute = custom.into();
+                }
+            }
+        }
+        Some(media)
+    }
+
+    /// Документ, на який послались: він є, і посилання свіже.
+    pub fn known(&self, document: &enums::InputDocument) -> Result<Media, Answer> {
+        let enums::InputDocument::Document(document) = document else {
+            return Err(refuse(400, "MEDIA_EMPTY"));
+        };
+        if !self.stored.contains_key(&document.id) {
+            return Err(refuse(400, "STICKER_ID_INVALID"));
+        }
+        if document.file_reference != self.reference() {
+            say(&format!("expired {}", document.id));
+            return Err(refuse(400, "FILE_REFERENCE_EXPIRED"));
+        }
+        Ok(Media::of(document.id))
+    }
+
     /// Чи це голосове або кружечок: про них кажуть, коли їх прослухали.
     pub fn is_voice(&self, media: Media) -> bool {
         let special = self.stored.get(&media.file).map(|stored| &stored.special);
@@ -176,7 +230,10 @@ impl Files {
     fn store(&mut self, stored: Stored, ttl: Option<i32>) -> Media {
         let file = i64::try_from(self.stored.len()).map_or(i64::MAX, |n| n.saturating_add(1000));
         self.stored.insert(file, stored);
-        Media { file, ttl }
+        Media {
+            ttl,
+            ..Media::of(file)
+        }
     }
 
     /// Усі посилання, які вже комусь дали, більше не діють.
@@ -191,7 +248,7 @@ impl Files {
     /// Те, що піде в повідомленні.
     pub fn show(&self, media: Media) -> Option<enums::MessageMedia> {
         let photo = |photo| types::MessageMediaPhoto {
-            spoiler: false,
+            spoiler: media.hidden,
             live_photo: false,
             photo,
             ttl_seconds: media.ttl,
@@ -266,7 +323,7 @@ impl Files {
         Some(
             types::MessageMediaDocument {
                 nopremium: false,
-                spoiler: false,
+                spoiler: media.hidden,
                 video: false,
                 round: false,
                 voice: false,
@@ -406,13 +463,13 @@ impl Files {
 
     /// Файл, який сервер уже має, стає частиною альбому: самого вивантаженого тут не беруть.
     pub fn attach(&self, media: &enums::InputMedia) -> Result<Media, Answer> {
-        let (id, reference) = match media {
+        let (id, reference, hidden) = match media {
             enums::InputMedia::Photo(m) => match &m.id {
-                enums::InputPhoto::Photo(photo) => (photo.id, &photo.file_reference),
+                enums::InputPhoto::Photo(photo) => (photo.id, &photo.file_reference, m.spoiler),
                 enums::InputPhoto::Empty => return Err(refuse(400, "MEDIA_EMPTY")),
             },
             enums::InputMedia::Document(m) => match &m.id {
-                enums::InputDocument::Document(file) => (file.id, &file.file_reference),
+                enums::InputDocument::Document(file) => (file.id, &file.file_reference, m.spoiler),
                 enums::InputDocument::Empty => return Err(refuse(400, "MEDIA_EMPTY")),
             },
             _ => return Err(refuse(400, "MEDIA_INVALID")),
@@ -424,8 +481,8 @@ impl Files {
             return Err(refuse(400, "FILE_REFERENCE_0_EXPIRED"));
         }
         Ok(Media {
-            file: id,
-            ttl: None,
+            hidden,
+            ..Media::of(id)
         })
     }
 
@@ -433,6 +490,19 @@ impl Files {
     pub fn send(&mut self, media: &enums::InputMedia) -> Result<Media, Answer> {
         let bad = || refuse(400, "MEDIA_INVALID");
         let (mut special, mut cover) = (None, None);
+        let hidden = match media {
+            // Уже на сервері: стікер, GIF.
+            enums::InputMedia::Document(m) => {
+                let hidden = m.spoiler;
+                return Ok(Media {
+                    hidden,
+                    ..self.known(&m.id)?
+                });
+            }
+            enums::InputMedia::UploadedPhoto(m) => m.spoiler,
+            enums::InputMedia::UploadedDocument(m) => m.spoiler,
+            _ => false,
+        };
         let (file, named, ttl) = match media {
             enums::InputMedia::UploadedPhoto(m) => (&m.file, None, m.ttl_seconds),
             enums::InputMedia::UploadedDocument(m) if m.mime_type == "audio/ogg" => {
@@ -498,7 +568,8 @@ impl Files {
             said: HOME,
             dc: HOME,
         };
-        Ok(self.store(stored, ttl))
+        let stored = self.store(stored, ttl);
+        Ok(Media { hidden, ..stored })
     }
 
     /// Усе вивантажене під номером `id` одним файлом.

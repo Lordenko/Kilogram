@@ -8,6 +8,7 @@
 mod accounts;
 mod guard;
 mod notes;
+mod parcels;
 mod places;
 mod system;
 
@@ -53,6 +54,7 @@ use crate::net::{
 };
 use crate::outside::{Errand, Outcome, Outside};
 use crate::pace::Pace;
+use crate::parcel::Parcel;
 use crate::player::{self, Player};
 use crate::process::Fatal;
 use crate::raise::Raiser;
@@ -333,6 +335,8 @@ pub(crate) struct Daemon {
     opener: Option<(Dialog, LinkInfo)>,
     /// Раніше за цей час наступного посилання не відкриваємо.
     opener_rest: Option<Instant>,
+    /// Перетягнуте чи скопійоване, яке ще пише чужа програма.
+    parcel: Option<Parcel>,
     /// Дзвінок. Блокування онлайн його не обриває.
     talk: Talk,
     /// Голосові, запис і відеостікери.
@@ -460,6 +464,7 @@ impl Daemon {
             dialog: None,
             opener: None,
             opener_rest: None,
+            parcel: None,
             talk: Talk::new(engine),
             player: Player::new(),
             blur_by: None,
@@ -574,6 +579,7 @@ impl Daemon {
         self.serve_call()?;
         // Перед файлами: програвачу потрібні саме вони.
         self.serve_player()?;
+        self.serve_parcel();
         self.serve_files()?;
         self.serve_link()?;
         // Після файлів: їхнє прохання до чатів інакше чекало б на наступну подію (P13).
@@ -641,6 +647,9 @@ impl Daemon {
         if let Some((opener, _)) = &self.opener {
             fds.push(PollFd::from_borrowed_fd(opener.socket(), PollFlags::IN));
         }
+        if let Some(parcel) = &self.parcel {
+            fds.push(PollFd::from_borrowed_fd(parcel.socket(), PollFlags::IN));
+        }
         if let Some(bell) = self.notes.bell() {
             fds.push(PollFd::from_borrowed_fd(bell.ready(), PollFlags::IN));
         }
@@ -696,6 +705,7 @@ impl Daemon {
             self.player.deadline(),
             self.watch.deadline(),
             self.window.as_ref().and_then(Window::deadline),
+            self.parcel.as_ref().and_then(Parcel::deadline),
         ];
         let nearest = deadlines.into_iter().flatten().min();
         let timeout = nearest.map(|d| timespec(d.duration_since(Instant::now())));
@@ -1543,11 +1553,13 @@ impl Daemon {
                 chat,
                 topic,
                 reply,
+                quiet,
                 marks,
                 text,
             } => Ask::Send {
                 room: Room { chat, topic },
                 reply,
+                quiet,
                 text: text.to_owned(),
                 marks: marks.to_vec(),
             },
@@ -1579,6 +1591,7 @@ impl Daemon {
                 for_all,
             },
             ToCore::SecretTimer { chat, seconds } => Ask::SecretTimer { chat, seconds },
+            ToCore::Panel(ask) => return self.panel(ask),
             ToCore::File(FileAsk::SetCache(limit)) => return self.cache(Some(limit), &[]),
             ToCore::File(FileAsk::ClearCache(kind)) => {
                 let kinds = match &kind {
@@ -2163,17 +2176,25 @@ impl Daemon {
     /// Що сталось із вікном без нашої волі.
     fn serve_window(&mut self) -> Result<(), Fatal> {
         match self.window.as_mut().map(Window::listen) {
-            Some(Ok(true)) => self.window_closed(),
+            Some(Ok(news)) => {
+                self.dragged(news.dragging, news.dropped)?;
+                if news.closing {
+                    return self.window_closed();
+                }
+                Ok(())
+            }
             // Разом із процесом зникає й вікно, хоч би що в ньому лишалось.
             Some(Err(Lost)) => {
                 self.close_window();
                 self.ui_lost()
             }
-            Some(Ok(false)) | None => Ok(()),
+            None => Ok(()),
         }
     }
 
     fn end_ui(&mut self) {
+        // Кому це несли, того вже немає; програмі, з якої тягли, про це скаже тримач.
+        self.parcel = None;
         if let Some(ui) = self.ui.take() {
             if ui.since.elapsed() > STABLE {
                 self.crashes = 0;
@@ -2695,6 +2716,9 @@ fn outdate(asks: &mut VecDeque<Ask>, new: &Ask) {
         }
         Ask::Duty(new) => {
             asks.retain(|old| !matches!(old, Ask::Duty(old) if new.replaces(old)));
+        }
+        Ask::Stock(new) => {
+            asks.retain(|old| !matches!(old, Ask::Stock(old) if new.replaces(old)));
         }
         _ => {}
     }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::os::unix::net::UnixStream;
 
-use super::relay::{Relay, op};
+use super::relay::{Drag, Relay, op};
 use super::wire::{Arg, Inbox, Interface, Outbox, span, word, words};
 use super::{GivenReader, Holder, WindowLink, WindowLost, WindowNews, tables as t};
 
@@ -431,6 +431,18 @@ fn numbers_match_the_tables() {
             "set_min_size",
             op::toplevel::SET_MIN_SIZE,
         ),
+        (
+            "xdg_toplevel",
+            false,
+            "set_fullscreen",
+            op::toplevel::SET_FULLSCREEN,
+        ),
+        (
+            "xdg_toplevel",
+            false,
+            "unset_fullscreen",
+            op::toplevel::UNSET_FULLSCREEN,
+        ),
         ("xdg_toplevel", true, "configure", op::toplevel::CONFIGURE),
         ("xdg_toplevel", true, "close", op::toplevel::CLOSE),
         (
@@ -459,6 +471,45 @@ fn numbers_match_the_tables() {
         ),
         ("zwp_text_input_v3", true, "enter", op::text_input::ENTER),
         ("zwp_text_input_v3", true, "leave", op::text_input::LEAVE),
+        (
+            "wl_data_device",
+            false,
+            "start_drag",
+            op::data_device::START_DRAG,
+        ),
+        (
+            "wl_data_device",
+            true,
+            "data_offer",
+            op::data_device::DATA_OFFER,
+        ),
+        ("wl_data_device", true, "enter", op::data_device::ENTER),
+        ("wl_data_device", true, "leave", op::data_device::LEAVE),
+        ("wl_data_device", true, "motion", op::data_device::MOTION),
+        ("wl_data_device", true, "drop", op::data_device::DROP),
+        (
+            "wl_data_device",
+            true,
+            "selection",
+            op::data_device::SELECTION,
+        ),
+        ("wl_data_offer", false, "accept", op::data_offer::ACCEPT),
+        ("wl_data_offer", false, "receive", op::data_offer::RECEIVE),
+        ("wl_data_offer", false, "finish", op::data_offer::FINISH),
+        (
+            "wl_data_offer",
+            false,
+            "set_actions",
+            op::data_offer::SET_ACTIONS,
+        ),
+        ("wl_data_offer", true, "offer", op::data_offer::OFFER),
+        (
+            "wl_data_offer",
+            true,
+            "source_actions",
+            op::data_offer::SOURCE_ACTIONS,
+        ),
+        ("wl_data_offer", true, "action", op::data_offer::ACTION),
     ] {
         let found = place(interface, events, message);
         assert_eq!(found, Some(usize::from(number)), "{interface}.{message}");
@@ -784,10 +835,16 @@ fn news_for_a_lost_client_is_not_heard_by_the_next() {
         bench.event(id, 0, &string("text/plain"));
     };
     offer(&mut bench, SERVER);
+    // Чим вона є, ще не сказано, тож клієнт про неї не чув.
+    assert!(bench.client().is_empty());
+    bench.event(above, op::data_device::SELECTION, &words(&[SERVER]));
     let said = bench.client();
     assert_eq!(said[0].1, device);
     let offers = bench.client.all(&t::WL_DATA_OFFER);
     assert_eq!(offers.len(), 1);
+    assert_eq!(find(&said, "wl_data_offer", 0), [string("text/plain")]);
+    let selected = find(&said, "wl_data_device", op::data_device::SELECTION);
+    assert_eq!(selected, [words(&offers)]);
     bench.attach();
     offer(&mut bench, SERVER + 1);
     assert!(find(&bench.client(), "wl_data_offer", 0).is_empty());
@@ -874,6 +931,42 @@ fn the_name_of_the_window_is_not_the_clients() {
     }
 }
 
+/// Відео на весь екран не лишає таким екрана блокування. Розгорнутого людиною не чіпаємо.
+#[test]
+fn a_full_screen_ends_with_the_client_who_asked_for_it() {
+    let unset = |said: &[Said]| {
+        let name = op::toplevel::UNSET_FULLSCREEN;
+        find(said, "xdg_toplevel", name).len()
+    };
+    for (asks, expected) in [
+        (&[][..], 0),
+        (&[op::toplevel::SET_FULLSCREEN][..], 1),
+        (
+            &[op::toplevel::SET_FULLSCREEN, op::toplevel::UNSET_FULLSCREEN],
+            0,
+        ),
+    ] {
+        for keep in [None, Some(false), Some(true)] {
+            let (mut bench, shown) = Bench::shown();
+            for opcode in asks {
+                let output: &[u32] = match *opcode {
+                    op::toplevel::SET_FULLSCREEN => &[0],
+                    _ => &[],
+                };
+                bench.request(shown.toplevel, *opcode, &words(output));
+            }
+            bench.compositor();
+            match keep {
+                None => bench.relay.cover([1, 2, 3]).unwrap(),
+                Some(keep) => bench.relay.lose(keep).unwrap(),
+            }
+            assert_eq!(unset(&bench.compositor()), expected);
+            bench.relay.cover([1, 2, 3]).unwrap();
+            assert_eq!(unset(&bench.compositor()), 0);
+        }
+    }
+}
+
 #[test]
 fn a_cover_is_confirmed_once_the_compositor_has_it() {
     let pair = || UnixStream::pair().unwrap();
@@ -901,6 +994,7 @@ fn a_cover_is_confirmed_once_the_compositor_has_it() {
     let covered = WindowNews {
         closing: false,
         covered: 2,
+        ..WindowNews::default()
     };
     assert_eq!(link.news(), Ok(covered));
     drop(holder);
@@ -933,4 +1027,148 @@ fn what_is_sent_is_wiped_though_more_is_waiting() {
     let step = 60_008;
     let starts = got.chunks(step).map(|one| word(one, 0).unwrap());
     assert!(starts.eq(1..40));
+}
+
+/// Клієнт із буфером обміну, і `wl_data_device` з боку композитора.
+fn with_clipboard() -> (Bench, u32, u32) {
+    let (mut bench, _) = Bench::shown();
+    let seat = bench.bind(&t::WL_SEAT, 5);
+    let manager = bench.bind(&t::WL_DATA_DEVICE_MANAGER, 3);
+    let device = bench.make(manager, 1, &t::WL_DATA_DEVICE, &[seat]);
+    bench.compositor();
+    let above = bench.compositor.one(&t::WL_DATA_DEVICE);
+    (bench, device, above)
+}
+
+impl Bench {
+    fn offer(&mut self, device: u32, id: u32, kinds: &[&str]) {
+        self.compositor.objects.insert(id, &t::WL_DATA_OFFER);
+        self.event(device, op::data_device::DATA_OFFER, &words(&[id]));
+        for kind in kinds {
+            self.event(id, op::data_offer::OFFER, &string(kind));
+        }
+        self.event(id, op::data_offer::SOURCE_ACTIONS, &words(&[3]));
+    }
+
+    fn drag(&mut self, device: u32, id: u32) {
+        let body = words(&[70, self.top, 0, 0, id]);
+        self.event(device, op::data_device::ENTER, &body);
+        self.event(device, op::data_device::MOTION, &words(&[1, 2, 3]));
+    }
+}
+
+fn null() -> std::os::fd::OwnedFd {
+    std::fs::File::open("/dev/null").unwrap().into()
+}
+
+/// Шлях від UI був би шляхом від кого завгодно: про перетягнуте він не чує нічого, а сам
+/// перетягнути нічого не може (`AUDIT.md` S240).
+#[test]
+fn a_dropped_file_goes_past_the_client() {
+    let (mut bench, device, above) = with_clipboard();
+    bench.offer(above, SERVER, &["text/plain", "text/uri-list"]);
+    bench.drag(above, SERVER);
+    let said = bench.compositor();
+    let accepted = [words(&[70]), string("text/uri-list")].concat();
+    let accept = find(&said, "wl_data_offer", op::data_offer::ACCEPT);
+    assert_eq!(accept, [accepted]);
+    let copies = find(&said, "wl_data_offer", op::data_offer::SET_ACTIONS);
+    assert_eq!(copies, [words(&[1, 1])]);
+    assert_eq!(bench.relay.take_drags(), [Drag::Over]);
+    // Ще не відпустили: брати нічого.
+    bench.relay.take_drop(null()).unwrap();
+    assert!(bench.compositor().is_empty());
+
+    bench.event(SERVER, op::data_offer::ACTION, &words(&[1]));
+    bench.event(above, op::data_device::DROP, &[]);
+    bench.event(above, op::data_device::LEAVE, &[]);
+    assert_eq!(bench.relay.take_drags(), [Drag::Dropped]);
+    bench.relay.take_drop(null()).unwrap();
+    let said = bench.compositor();
+    let asked = find(&said, "wl_data_offer", op::data_offer::RECEIVE);
+    assert_eq!(asked, [string("text/uri-list")]);
+    bench.relay.end_drop().unwrap();
+    let said = bench.compositor();
+    assert_eq!(
+        find(&said, "wl_data_offer", op::data_offer::FINISH).len(),
+        1
+    );
+    assert!(bench.compositor.all(&t::WL_DATA_OFFER).is_empty());
+    assert!(bench.client().is_empty());
+
+    // Свого клієнт не перетягує.
+    let manager = bench.client.one(&t::WL_DATA_DEVICE_MANAGER);
+    let source = bench.make(manager, 0, &t::WL_DATA_SOURCE, &[]);
+    let root = bench.client.all(&t::WL_SURFACE)[0];
+    let drag = words(&[source, root, 0, 5]);
+    bench.compositor();
+    bench.request(device, op::data_device::START_DRAG, &drag);
+    assert!(bench.relay.has_client());
+    assert!(bench.compositor().is_empty());
+}
+
+#[test]
+fn only_files_are_taken_and_only_while_there_is_someone_to_take_them() {
+    let (mut bench, _, above) = with_clipboard();
+    bench.offer(above, SERVER, &["text/plain"]);
+    bench.drag(above, SERVER);
+    let said = bench.compositor();
+    let accept = find(&said, "wl_data_offer", op::data_offer::ACCEPT);
+    assert_eq!(accept, [words(&[70, 0])]);
+    bench.event(above, op::data_device::DROP, &[]);
+    assert!(bench.relay.take_drags().is_empty());
+
+    // Понесли далі.
+    bench.offer(above, SERVER + 1, &["text/uri-list"]);
+    bench.drag(above, SERVER + 1);
+    bench.event(above, op::data_device::LEAVE, &[]);
+    assert_eq!(bench.relay.take_drags(), [Drag::Over, Drag::Away]);
+
+    // Відпустили, а вікно вже закрили.
+    bench.offer(above, SERVER + 2, &["text/uri-list"]);
+    bench.drag(above, SERVER + 2);
+    bench.event(above, op::data_device::DROP, &[]);
+    bench.relay.cover([1, 2, 3]).unwrap();
+    assert!(bench.relay.is_covered());
+    bench.compositor();
+    bench.relay.take_drop(null()).unwrap();
+    assert!(bench.compositor().is_empty());
+    assert!(bench.compositor.all(&t::WL_DATA_OFFER).is_empty());
+}
+
+#[test]
+fn a_copied_picture_is_given_to_the_core_and_the_client_keeps_the_clipboard() {
+    let (mut bench, _, above) = with_clipboard();
+    let received = |bench: &mut Bench| {
+        bench.relay.paste(null()).unwrap();
+        let said = bench.compositor();
+        let kinds = find(&said, "wl_data_offer", op::data_offer::RECEIVE);
+        kinds.first().map(|kind| kind.to_vec())
+    };
+    let select = |bench: &mut Bench, id: u32| {
+        bench.event(above, op::data_device::SELECTION, &words(&[id]));
+        bench.compositor();
+    };
+    bench.offer(above, SERVER, &["image/jpeg", "image/png", "text/html"]);
+    // Чим вона є, ще не сказано.
+    assert_eq!(received(&mut bench), None);
+    select(&mut bench, SERVER);
+    assert_eq!(received(&mut bench), Some(string("image/png")));
+    let said = bench.client();
+    assert_eq!(find(&said, "wl_data_offer", 0).len(), 3);
+
+    // Клієнт із нею попрощався.
+    let offer = bench.client.one(&t::WL_DATA_OFFER);
+    bench.request(offer, 2, &[]);
+    bench.compositor();
+    assert_eq!(received(&mut bench), None);
+
+    bench.offer(above, SERVER + 1, &["text/plain"]);
+    select(&mut bench, SERVER + 1);
+    assert_eq!(received(&mut bench), None);
+    bench.offer(above, SERVER + 2, &["image/jpeg"]);
+    select(&mut bench, SERVER + 2);
+    assert_eq!(received(&mut bench), Some(string("image/jpeg")));
+    select(&mut bench, 0);
+    assert_eq!(received(&mut bench), None);
 }

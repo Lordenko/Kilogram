@@ -65,7 +65,7 @@ pub(crate) use self::login::Input;
 use self::online::Works;
 pub(crate) use self::parse::{bare, channel_number, cut, line, one_line};
 pub(crate) use self::privacy::PrivacyAsk;
-pub(crate) use self::remote::{Keys, Remote, played_max};
+pub(crate) use self::remote::{Keys, Kit, Remote, played_max};
 use self::route::Road;
 pub(crate) use self::route::Route;
 pub(crate) use self::secret::{Parcel, SecretWork};
@@ -73,7 +73,8 @@ pub(crate) use self::secret::{Parcel, SecretWork};
 pub(crate) use self::sync::Manager;
 pub(crate) use self::sync::{
     Ad, Allowed, Ballot, Batch, Connected, Connection, DutyTold, DutyWork, Found, Full, Notice,
-    Page, Postponed, Search, SearchWork, Side, TalkWork, Told, TopicEdit, Work, mime,
+    Origin, Page, Postponed, Query, Search, SearchWork, Side, StockTold, StockWork, TalkWork, Then,
+    Told, TopicEdit, Work, mime,
 };
 use crate::files::Unloaded;
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};
