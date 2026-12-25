@@ -144,6 +144,7 @@ Widget _storage(BuildContext context, PageScene scene) =>
     switch (scene.session.chats) {
       final Chats chats => StorageView(
         cache: chats.cache,
+        settings: scene.session.system,
         onBack: scene.onBack,
       ),
       // Меню з цим рядком без акаунта немає.

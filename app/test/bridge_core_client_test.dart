@@ -823,6 +823,9 @@ void main() {
           event(FromCore(notify: mode)) as NotifyChanged;
       expect(changed.mode.name, mode.name);
     }
+    for (final bool on in <bool>[false, true]) {
+      expect((event(FromCore(autoload: on)) as AutoloadChanged).on, on);
+    }
     expect((event(const FromCore(open: -7)) as NoteOpened).chat, -7);
     for (final rust.LastSeenBy by in rust.LastSeenBy.values) {
       final PrivacyChanged changed = event(

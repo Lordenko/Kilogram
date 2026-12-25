@@ -85,8 +85,13 @@ class _Core extends FakeCoreClient {
   }
 
   @override
-  void showPicture(int chat, int id, {required bool full}) =>
-      commands.add('show $id${full ? ' full' : ''}');
+  void showPicture(
+    int chat,
+    int id, {
+    required bool full,
+    required int side,
+    PictureNeed need = PictureNeed.seen,
+  }) => commands.add('show $id${full ? ' full' : ''}');
 
   @override
   void openOnce(int chat, int id) => commands.add('once $id');
@@ -401,6 +406,19 @@ void main() {
       expect(core.take(), <String>['show 1']);
       expect(find.text(_l10n.photoRetry), findsNothing);
       expect(_layer, findsNothing);
+    });
+
+    testWidgets('that waits for a tap is not a failure', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_photo(1)]);
+      core.take();
+      await _emit(tester, core, const PictureFailed(_chat, 1, FileTrouble.off));
+      expect(find.text(_l10n.photoRetry), findsNothing);
+      expect(find.text(_l10n.photoLoad), findsOneWidget);
+      await _tap(tester, find.byType(PhotoBox));
+      expect(core.take(), <String>['show 1']);
+      expect(find.text(_l10n.photoLoad), findsNothing);
     });
 
     testWidgets('of your own fills the bubble in a group too', (

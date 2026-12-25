@@ -177,6 +177,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     two_factor: None,
     proxy: None,
     notify: None,
+    autoload: None,
     open: None,
     chip: None,
     privacy: None,
@@ -264,7 +265,10 @@ fn show(message: ToUi) -> FromCore {
         }
         ToUi::Talk(news) => event.talk = Some(talk::info(news)),
         ToUi::Duty(news) => event.duty = Some(duty::info(news)),
-        ToUi::Gone { chat, ids } => event.gone = Some(GoneInfo { chat, ids }),
+        ToUi::Gone { chat, ids } => {
+            moving::gone(chat, &ids);
+            event.gone = Some(GoneInfo { chat, ids });
+        }
         ToUi::ChatRefused {
             chat,
             why,

@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    FileAsk, FileNews, FileTrouble, MediaKind, OnceFor, PART_MAX, PHOTO_MAX, PictureOf,
+    FileAsk, FileNews, FileTrouble, MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX, PictureOf,
     PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, ToCore,
 };
 use kg_media::{Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
@@ -24,7 +24,7 @@ use crate::client::{EMPTY, send};
 use crate::frb_generated::StreamSink;
 use crate::{films, moving, once, play};
 
-/// Найдовша сторона картинки в чаті й на весь екран.
+/// Найдовша сторона картинки в чаті, доки Dart не сказав, у якій її видно, і найдовша взагалі.
 const SMALL: u32 = 960;
 const FULL: u32 = 2560;
 /// Сторона нерухомого векторного стікера.
@@ -38,8 +38,11 @@ const _: () =
     assert!(Limits::RECEIVED.side == SHOWN_SIDE_MAX && Limits::RECEIVED.pixels == SHOWN_PIXELS_MAX);
 
 static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
-/// Які розміри чекає Dart: ядро про них не знає.
-static WANTED: Mutex<BTreeMap<(i64, i64), Wanted>> = Mutex::new(BTreeMap::new());
+/// Чат, повідомлення й чи на весь екран.
+type Key = (i64, i64, bool);
+/// Картинки, яких чекає Dart, і найдовша сторона, в якій їх видно, — в пікселях екрана: більші лише
+/// їли б пам'ять (`AUDIT.md` D260). Ядро про це не знає.
+static WANTED: Mutex<BTreeMap<Key, u32>> = Mutex::new(BTreeMap::new());
 
 /// Одноразове, яке людина хоче бачити саме зараз: чат і повідомлення. Під цим замком ідуть і
 /// прохання до ядра: інакше потік картинок, закриваючи одне фото, закрив би вже наступне, а
@@ -48,17 +51,12 @@ static ONCE: Mutex<Option<(i64, i64)>> = Mutex::new(None);
 /// Картинки, що ще приходять: зі сховища, із сервера, одноразова й вибрана — навперемін. Де треба
 /// обидва замки, [`ONCE`] — перший.
 static PARTS: Mutex<Vec<Raw>> = Mutex::new(Vec::new());
-/// Більше разом ядро не шле: найстаріше — від роботи, яку воно кинуло.
-const PARTS_ALIVE: usize = 4;
+/// Більше разом ядро не шле (по чотири зі сховища й із сервера, одноразова й вибрана): найстаріше —
+/// від роботи, яку воно кинуло.
+const PARTS_ALIVE: usize = 10;
 /// Скільки разів від вибраного відмовились. Надсилає його інший потік, і скасування мусить
 /// наздогнати його й там.
 static UNPICKED: Mutex<u64> = Mutex::new(0);
-
-#[derive(Clone, Copy, Default)]
-struct Wanted {
-    small: bool,
-    full: bool,
-}
 
 enum Job {
     Picture(Raw),
@@ -120,18 +118,20 @@ impl Raw {
     }
 }
 
-/// Просить картинку повідомлення.
-pub(crate) fn show(chat: i64, id: i64, full: bool) {
-    let mut all = lock(&WANTED);
-    let wanted = all.entry((chat, id)).or_default();
-    wanted.small |= !full;
-    wanted.full |= full;
-    drop(all);
-    send(&ToCore::File(FileAsk::Show { chat, id }));
+/// Просить картинку повідомлення не більшою за `side`.
+pub(crate) fn show((chat, id, full): Key, side: u32, need: Need) {
+    lock(&WANTED).insert((chat, id, full), side.clamp(1, FULL));
+    send(&ToCore::File(FileAsk::Show {
+        chat,
+        id,
+        full,
+        need,
+    }));
 }
 
-fn wanted(chat: i64, id: i64) -> Wanted {
-    lock(&WANTED).remove(&(chat, id)).unwrap_or_default()
+/// Чат почато спочатку: на що чекали, могло вже й не прийти.
+pub(crate) fn forget() {
+    lock(&WANTED).clear();
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -238,13 +238,13 @@ impl Pictures {
                     }
                     event.once = Some(once_over(chat, id, Some(trouble(why))));
                 } else {
-                    let still = lock(&WANTED).remove(&(chat, id));
+                    let full = of == PictureOf::Full;
+                    let still = lock(&WANTED).remove(&(chat, id, full));
                     let moves = of == PictureOf::Message && moving::leave((chat, id)).is_some();
                     if moves {
                         play::sticker(((chat, id), Err(PlayTrouble::File(why))), &mut event);
                     }
                     if still.is_some() || !moves {
-                        let full = still.unwrap_or_default().full;
                         event.picture = Some(no_picture(of, (chat, id), full, why));
                     }
                 }
@@ -472,19 +472,20 @@ impl Worker {
         let (of, chat, id) = (raw.of, raw.chat, raw.id);
         if of == PictureOf::Message && moving::side((chat, id)).is_some() {
             // Нерухомого не просили — вистачить і рухомого.
-            let still = lock(&WANTED).contains_key(&(chat, id));
+            let still = lock(&WANTED).contains_key(&(chat, id, false));
             if !still {
                 return moving::vector((chat, id), std::mem::take(&mut raw.bytes));
             }
             moving::vector((chat, id), raw.bytes.clone());
         }
+        let full = of == PictureOf::Full;
         let wanted = match of {
-            PictureOf::Message => wanted(chat, id),
-            PictureOf::Once | PictureOf::Picked => Wanted::default(),
+            PictureOf::Message | PictureOf::Full => lock(&WANTED).remove(&(chat, id, full)),
+            PictureOf::Once | PictureOf::Picked => None,
         };
         let limits = match of {
             PictureOf::Picked => Limits::PICKED,
-            PictureOf::Message | PictureOf::Once => Limits::RECEIVED,
+            PictureOf::Message | PictureOf::Full | PictureOf::Once => Limits::RECEIVED,
         };
         let Ok(picture) = decode(&raw.bytes, &limits) else {
             let why = FileTrouble::Unreadable;
@@ -492,11 +493,14 @@ impl Worker {
                 return self.close_once(Some(FileTroubleWhy::Unreadable));
             }
             return self.tell(|event| {
-                event.picture = Some(no_picture(of, (chat, id), wanted.full, why));
+                event.picture = Some(no_picture(of, (chat, id), full, why));
             });
         };
-        let picture = picture.fit(FULL);
-        let give = |picture: Picture, full| {
+        let picture = picture.fit(wanted.unwrap_or(match of {
+            PictureOf::Message => SMALL,
+            PictureOf::Full | PictureOf::Once | PictureOf::Picked => FULL,
+        }));
+        let give = |picture: Picture| {
             self.tell(|event| event.picture = Some(pixels(of, (chat, id), full, picture)));
         };
         match of {
@@ -525,14 +529,7 @@ impl Worker {
                     });
                 });
             }
-            PictureOf::Message => {
-                if wanted.full {
-                    give(picture.clone(), true);
-                }
-                if wanted.small || !wanted.full {
-                    give(picture.fit(SMALL), false);
-                }
-            }
+            PictureOf::Message | PictureOf::Full => give(picture),
             PictureOf::Picked => {
                 let (long, short) = (
                     picture.width().max(picture.height()),
@@ -548,7 +545,7 @@ impl Worker {
                     let none = no_picture(of, (chat, id), false, FileTrouble::Unreadable);
                     return self.tell(|event| event.picture = Some(none));
                 };
-                give(picture.fit(SMALL), false);
+                give(picture.fit(SMALL));
                 self.picked.insert(place, ready);
             }
         }
@@ -667,7 +664,7 @@ const fn once_over(chat: i64, id: i64, trouble: Option<FileTroubleWhy>) -> OnceI
 
 const fn kind(of: PictureOf) -> PictureKind {
     match of {
-        PictureOf::Message | PictureOf::Once => PictureKind::Message,
+        PictureOf::Message | PictureOf::Full | PictureOf::Once => PictureKind::Message,
         PictureOf::Picked => PictureKind::Picked,
     }
 }
@@ -691,5 +688,6 @@ pub(crate) const fn trouble(from: FileTrouble) -> FileTroubleWhy {
         FileTrouble::TooMany => FileTroubleWhy::TooMany,
         FileTrouble::NoDialog => FileTroubleWhy::NoDialog,
         FileTrouble::Failed => FileTroubleWhy::Failed,
+        FileTrouble::Off => FileTroubleWhy::Off,
     }
 }

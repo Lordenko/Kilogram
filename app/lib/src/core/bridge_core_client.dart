@@ -175,8 +175,23 @@ class BridgeCoreClient implements CoreClient {
       rust.setSecretTimer(chat: chat, seconds: seconds);
 
   @override
-  void showPicture(int chat, int id, {required bool full}) =>
-      rust.showPicture(chat: chat, id: id, full: full);
+  void showPicture(
+    int chat,
+    int id, {
+    required bool full,
+    required int side,
+    PictureNeed need = PictureNeed.seen,
+  }) => rust.showPicture(
+    chat: chat,
+    id: id,
+    full: full,
+    side: side,
+    need: switch (need) {
+      PictureNeed.ahead => rust.PictureNeed.ahead,
+      PictureNeed.seen => rust.PictureNeed.seen,
+      PictureNeed.tapped => rust.PictureNeed.tapped,
+    },
+  );
 
   @override
   void openOnce(int chat, int id) => rust.openOnce(chat: chat, id: id);
@@ -236,8 +251,19 @@ class BridgeCoreClient implements CoreClient {
   void askCache() => rust.askCache();
 
   @override
-  int? playSticker(int chat, int id, {required bool clip, required int side}) =>
-      rust.playSticker(chat: chat, id: id, clip: clip, side: side);
+  int? playSticker(
+    int chat,
+    int id, {
+    required bool clip,
+    required int side,
+    bool tapped = false,
+  }) => rust.playSticker(
+    chat: chat,
+    id: id,
+    clip: clip,
+    side: side,
+    tapped: tapped,
+  );
 
   @override
   void stopSticker(int chat, int id) => rust.stopSticker(chat: chat, id: id);
@@ -249,6 +275,7 @@ class BridgeCoreClient implements CoreClient {
     required int from,
     required bool loud,
     required int side,
+    bool tapped = false,
     int? instead,
   }) => switch (rust.playFilm(
     chat: chat,
@@ -256,6 +283,7 @@ class BridgeCoreClient implements CoreClient {
     from: from,
     loud: loud,
     side: side,
+    tapped: tapped,
     instead: instead,
   )) {
     final rust.FilmTake film => (take: film.take, place: film.place),
@@ -402,6 +430,9 @@ class BridgeCoreClient implements CoreClient {
 
   @override
   void forgetProxy() => rust.forgetProxy();
+
+  @override
+  void setAutoload({required bool on}) => rust.setAutoload(on_: on);
 
   @override
   void setNotify(NotifyMode mode) => rust.setNotify(
@@ -961,6 +992,7 @@ PlayTrouble _playTrouble(rust.PlayTroubleWhy? why) => switch (why) {
   rust.PlayTroubleWhy.unreadable => PlayTrouble.unreadable,
   rust.PlayTroubleWhy.noSpace => PlayTrouble.noSpace,
   rust.PlayTroubleWhy.tooLarge => PlayTrouble.tooLarge,
+  rust.PlayTroubleWhy.off => PlayTrouble.off,
   rust.PlayTroubleWhy.failed || null => PlayTrouble.other,
 };
 
@@ -1003,6 +1035,7 @@ FileTrouble _trouble(rust.FileTroubleWhy why) => switch (why) {
   rust.FileTroubleWhy.busy => FileTrouble.busy,
   rust.FileTroubleWhy.tooMany => FileTrouble.tooMany,
   rust.FileTroubleWhy.noDialog => FileTrouble.noDialog,
+  rust.FileTroubleWhy.off => FileTrouble.off,
   rust.FileTroubleWhy.failed => FileTrouble.other,
 };
 
@@ -1293,6 +1326,9 @@ CoreEvent? _systemEvent(rust.FromCore message) {
       minPasswordChars: info.minChars == 0 ? null : info.minChars,
       places: info.places,
     );
+  }
+  if (message.autoload case final bool on) {
+    return AutoloadChanged(on: on);
   }
   if (message.notify case final rust.NotifyMode mode) {
     return NotifyChanged(switch (mode) {

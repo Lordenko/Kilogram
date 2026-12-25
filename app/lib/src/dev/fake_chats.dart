@@ -299,10 +299,17 @@ class FakeChats {
     _deliver(chat, waiting);
   }
 
-  void showPicture(int id, int message, {required bool full}) => _later(() {
+  void showPicture(
+    int id,
+    int message, {
+    required bool full,
+    required bool loads,
+  }) => _later(() {
     final bool known = _chats[id]?.find(message)?.file?.still ?? false;
     _emit(
-      known
+      !loads
+          ? PictureFailed(id, message, FileTrouble.off)
+          : known
           ? PictureArrived(
               id,
               message,

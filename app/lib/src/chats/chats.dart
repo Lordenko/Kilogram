@@ -559,6 +559,12 @@ class Chats extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Автозавантаження ввімкнули: те, що чекало на натиск, забирається саме.
+  void loadAgain() {
+    films.loadAgain();
+    open?.loadAgain();
+  }
+
   @override
   void dispose() {
     _disposed = true;
@@ -598,6 +604,10 @@ class OpenChat extends ChangeNotifier {
   static const double roundSide = 240;
   static const double _filmSide = 1280;
 
+  /// Довша сторона картинки, пікселів екрана: для чату й на все вікно.
+  static const int _smallSide = 360;
+  static const int _fullSide = 2560;
+
   static const Duration _readPause = Duration(milliseconds: 300);
   static const Duration _typingPause = Duration(seconds: 5);
 
@@ -636,7 +646,12 @@ class OpenChat extends ChangeNotifier {
   final Following following;
   late final Duties duties = Duties(_core.duty, chat);
   late final Pictures pictures = Pictures(
-    (int id, {required bool full}) => _core.showPicture(chat, id, full: full),
+    (int id, {required bool full}) => _core.showPicture(
+      chat,
+      id,
+      full: full,
+      side: full ? _fullSide : _smallSide,
+    ),
   );
   late final Attachment attachment = Attachment(_core);
   ChatInfo? info;
@@ -1081,6 +1096,27 @@ class OpenChat extends ChangeNotifier {
     pictures.show(
       messages.where((Message message) => !stickers.moves(message.id)),
     );
+    _showAgain = () => show(
+      <Message>[for (final Message message in messages) ?window[message.id]],
+      scale: scale,
+      calm: calm,
+    );
+  }
+
+  /// Останнє [show] ще раз: просити тепер можна більше.
+  VoidCallback? _showAgain;
+
+  /// Людина натиснула на те, чого немає: не вийшло або автозавантаження вимкнено.
+  void load(int id) {
+    stickers.tap(id);
+    // Спершу рухоме: нерухома картинка йому вже не потрібна.
+    _showAgain?.call();
+    pictures.retry(id);
+  }
+
+  void loadAgain() {
+    stickers.loadAgain();
+    _showAgain?.call();
   }
 
   void startRecording() {
@@ -1212,7 +1248,7 @@ class OpenChat extends ChangeNotifier {
       Message(file: Media(kind: MediaKind.round)) => playRound(message.id),
       _ => openPhoto(message),
     },
-    retry: () => pictures.retry(message.id),
+    retry: () => load(message.id),
     save: () => saveFile(message.id),
     stop: () => stopFile(message.id),
   );

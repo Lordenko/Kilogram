@@ -26,7 +26,12 @@ pub(crate) fn show(news: GuardNews, event: &mut FromCore) {
         }
         GuardNews::Reserve(name) => event.reserve = Some(ReserveInfo { name }),
         GuardNews::Accounts(all) => event.accounts = Some(accounts(all)),
-        GuardNews::Switched => event.switched = Some(true),
+        GuardNews::Switched => {
+            // Номери чатів і повідомлень у різних акаунтів збігаються.
+            crate::pictures::forget();
+            crate::moving::forget();
+            event.switched = Some(true);
+        }
         GuardNews::Notice { what, name } => {
             event.account_notice = Some(AccountNoticeInfo {
                 what: notice(what),

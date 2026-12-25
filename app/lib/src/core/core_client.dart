@@ -165,9 +165,16 @@ abstract interface class CoreClient {
   /// Скільки секунд житимуть нові повідомлення секретного чату після прочитання; 0 — завжди.
   void setSecretTimer(int chat, int seconds);
 
-  /// Потрібна картинка повідомлення: для чату чи на все вікно ([full]). Відповідь —
-  /// [PictureArrived] чи [PictureFailed].
-  void showPicture(int chat, int id, {required bool full});
+  /// Потрібна картинка повідомлення: для чату чи на все вікно ([full]). [side] — довша сторона, у
+  /// якій її видно, пікселів екрана: більшої не дадуть. Відповідь — [PictureArrived] чи
+  /// [PictureFailed].
+  void showPicture(
+    int chat,
+    int id, {
+    required bool full,
+    required int side,
+    PictureNeed need = PictureNeed.seen,
+  });
 
   /// Відкрити одноразове. Відповідь — [OnceOpened] чи [OnceClosed].
   void openOnce(int chat, int id);
@@ -210,23 +217,30 @@ abstract interface class CoreClient {
   void askCache();
 
   /// Показувати стікер у русі, у квадраті [side] пікселів екрана. Повертає місце — номер каналу
-  /// `Texture`; `null` — рухається вже найбільша кількість. Відповідь — [StickerMoving] чи
-  /// [StickerStill].
-  int? playSticker(int chat, int id, {required bool clip, required int side});
+  /// `Texture`; `null` — рухається вже найбільша кількість. [tapped] — людина натиснула: діє й тоді,
+  /// коли автозавантаження вимкнено. Відповідь — [StickerMoving] чи [StickerStill].
+  int? playSticker(
+    int chat,
+    int id, {
+    required bool clip,
+    required int side,
+    bool tapped = false,
+  });
 
   /// Стікера не видно: місце вільне одразу.
   void stopSticker(int chat, int id);
 
   /// Показувати відео від місця [from], мілісекунд, із довшою стороною кадру [side] пікселів;
   /// [loud] — зі звуком, і тоді інше замовкає. [instead] — замість показу, який уже на екрані: місце
-  /// й останній кадр лишаються, доки не прийде новий. `null` — показується вже найбільша кількість.
-  /// Відповідь — [FilmEvent].
+  /// й останній кадр лишаються, доки не прийде новий. [tapped] — як у [playSticker]; зі звуком — завжди
+  /// так. `null` — показується вже найбільша кількість. Відповідь — [FilmEvent].
   FilmTake? playFilm(
     int chat,
     int id, {
     required int from,
     required bool loud,
     required int side,
+    bool tapped = false,
     int? instead,
   });
 
@@ -344,6 +358,10 @@ abstract interface class CoreClient {
 
   /// Які сповіщення показувати. Відповідь — [NotifyChanged].
   void setNotify(NotifyMode mode);
+
+  /// Чи забирати фото, відео, стікери й голосові, на які людина ще не натискала. Відповідь —
+  /// [AutoloadChanged].
+  void setAutoload({required bool on});
 
   /// Показати приватність акаунта. Відповідь на це й далі до [hideRead] — [PrivacyChanged].
   void showPrivacy();
@@ -1226,6 +1244,13 @@ final class NotifyChanged extends SystemEvent {
   const NotifyChanged(this.mode);
 
   final NotifyMode mode;
+}
+
+/// Чи забираються файли без натиску: те, що діє.
+final class AutoloadChanged extends SystemEvent {
+  const AutoloadChanged({required this.on});
+
+  final bool on;
 }
 
 /// Приватність акаунта на екрані.

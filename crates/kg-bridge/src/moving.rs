@@ -3,8 +3,11 @@
 //! через купу Dart не пройшли б.
 //!
 //! Грає один потік: кадр вибирає годинник, тож за браком часу кадри пропускаються, а не
-//! відстають. Уже намальоване лежить стиснутим — на другому колі стікер майже нічого не коштує.
+//! відстають. Уже намальоване лежить стиснутим — на другому колі стікер майже нічого не коштує. А
+//! те, що від'їхало з екрана, ще трохи лишається ([`KEPT_MAX`]): коли гортають туди й назад, файла
+//! вдруге не читаємо.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::OwnedFd;
@@ -14,7 +17,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use kg_ipc::{CLIP_FRAMES_MAX, CLIP_RATE, FileAsk, FileTrouble, PlayAsk, PlayTrouble, ToCore};
+use kg_ipc::{
+    CLIP_FRAMES_MAX, CLIP_RATE, FileAsk, FileTrouble, Need, PlayAsk, PlayTrouble, ToCore,
+};
 use kg_media::{Picture, Vector, pack, unpack};
 
 use crate::client::send;
@@ -23,6 +28,10 @@ use crate::client::send;
 pub(crate) const PLACES: usize = 8;
 /// Стиснутих кадрів одного стікера. Шум, який не стискається, обірветься раніше.
 const PACKED_MAX: usize = 12 << 20;
+/// Стільки разом займають стікери, яких на екрані вже немає.
+const KEPT_MAX: usize = 16 << 20;
+/// У скільки разів розібраний векторний стікер більший за файл: точно не дізнатись, тож із запасом.
+const VECTOR_GROWS: usize = 32;
 /// Частіше не малюємо: на такому розмірі різниці не видно, а роботи вдвічі менше.
 const FASTEST: Duration = Duration::from_millis(25);
 /// Найменша й найбільша сторона.
@@ -87,14 +96,50 @@ pub(crate) fn screen(place: usize) -> Option<&'static Screen> {
 pub(crate) type News = (Key, Result<(u32, u32), PlayTrouble>);
 
 enum Job {
-    Vector { key: Key, bytes: Vec<u8> },
-    Clip { key: Key, movie: Movie },
+    /// Показати: з того, що лишилось, а ні — спитати ядро.
+    Play {
+        key: Key,
+        side: u16,
+        ask: Ask,
+    },
+    Vector {
+        key: Key,
+        bytes: Vec<u8>,
+    },
+    Clip {
+        key: Key,
+        movie: Movie,
+    },
     Stop(Key),
+    /// Повідомлень уже немає; порожнє — забути все.
+    Forget(Option<(i64, Vec<i64>)>),
+}
+
+/// Чим просити стікер у ядра.
+#[derive(Clone, Copy)]
+struct Ask {
+    clip: bool,
+    tapped: bool,
+}
+
+impl Ask {
+    fn send(self, (chat, id): Key) {
+        let Self { clip, tapped } = self;
+        send(&if clip {
+            ToCore::Play(PlayAsk::ShowClip { chat, id, tapped })
+        } else {
+            ToCore::File(FileAsk::Show {
+                chat,
+                id,
+                full: false,
+                need: if tapped { Need::Tapped } else { Need::Seen },
+            })
+        });
+    }
 }
 
 /// Хоче бачити стікер у русі. Повертає місце; `None` — усі зайняті.
-pub(crate) fn play(chat: i64, id: i64, clip: bool, side: u16) -> Option<usize> {
-    let key = (chat, id);
+pub(crate) fn play(key: Key, clip: bool, side: u16, tapped: bool) -> Option<usize> {
     let mut stage = lock(&STAGE);
     if let Some(wanted) = stage.iter().find(|wanted| wanted.key == key) {
         return Some(wanted.place);
@@ -104,12 +149,19 @@ pub(crate) fn play(chat: i64, id: i64, clip: bool, side: u16) -> Option<usize> {
     let side = side.clamp(*SIDES.start(), *SIDES.end());
     stage.push(Wanted { key, place, side });
     drop(stage);
-    send(&if clip {
-        ToCore::Play(PlayAsk::ShowClip { chat, id })
-    } else {
-        ToCore::File(FileAsk::Show { chat, id })
-    });
+    let ask = Ask { clip, tapped };
+    job(Job::Play { key, side, ask });
     Some(place)
+}
+
+/// Повідомлень `ids` уже немає: їхніх стікерів у пам'яті — теж.
+pub(crate) fn gone(chat: i64, ids: &[i64]) {
+    job(Job::Forget(Some((chat, ids.to_vec()))));
+}
+
+/// Інший акаунт: номери чатів і повідомлень у нього бувають ті самі.
+pub(crate) fn forget() {
+    job(Job::Forget(None));
 }
 
 /// Стікера більше не видно.
@@ -159,6 +211,7 @@ pub(crate) fn clip(key: Key, (width, height): (u16, u16), frames: OwnedFd) {
         let mut from = File::from(frames);
         let len = usize::from(width) * usize::from(height) * 4;
         let mut movie = Movie {
+            side,
             size: (0, 0),
             pace: Duration::from_secs(1) / CLIP_RATE,
             frames: Vec::new(),
@@ -194,6 +247,8 @@ pub(crate) fn clip(key: Key, (width, height): (u16, u16), frames: OwnedFd) {
 
 /// Кадри стікера; `None` — ще не намальований.
 struct Movie {
+    /// Для якої сторони намальовано.
+    side: u16,
     size: (u32, u32),
     pace: Duration,
     frames: Vec<Option<Vec<u8>>>,
@@ -204,28 +259,35 @@ struct Source {
     vector: Vector,
     /// Через скільки кадрів файла беремо один.
     step: u16,
-    side: u16,
     packed: usize,
+    /// Скільки приблизно займає сам розібраний файл.
+    weight: usize,
 }
 
 impl Movie {
-    fn of(vector: Vector, side: u16) -> Self {
+    fn of(vector: Vector, side: u16, weight: usize) -> Self {
         let mut step = 1_u16;
         while vector.pace() * u32::from(step) < FASTEST {
             step += 1;
         }
         let count = vector.frames().div_ceil(step);
         Self {
+            side,
             size: (side.into(), side.into()),
             pace: vector.pace() * u32::from(step),
             frames: vec![None; count.into()],
             source: Some(Source {
                 vector,
                 step,
-                side,
                 packed: 0,
+                weight,
             }),
         }
+    }
+
+    fn weight(&self) -> usize {
+        let frames = self.frames.iter().flatten().map(Vec::len).sum::<usize>();
+        frames + self.source.as_ref().map_or(0, |source| source.weight)
     }
 
     /// Пікселі кадру: зі стиснутого або щойно намальовані.
@@ -240,7 +302,7 @@ impl Movie {
         let source = self.source.as_mut()?;
         let at = u16::try_from(number).ok()?.checked_mul(source.step)?;
         // Паніка растеризатора — це стікер, якого не видно, а не зниклий застосунок.
-        let drawn = catch_unwind(AssertUnwindSafe(|| source.vector.draw(at, source.side)));
+        let drawn = catch_unwind(AssertUnwindSafe(|| source.vector.draw(at, self.side)));
         let pixels = drawn.ok()?.ok()?.into_rgba();
         if source.packed < PACKED_MAX {
             let packed = pack(&pixels);
@@ -260,6 +322,8 @@ struct Actor {
 
 struct Theatre<T> {
     actors: Vec<Actor>,
+    /// Ті, що від'їхали з екрана, від найдавнішого.
+    kept: VecDeque<(Key, Movie)>,
     tell: T,
 }
 
@@ -268,6 +332,7 @@ pub(crate) fn start(tell: impl Fn(News) + Send + 'static) {
     let (jobs, inbox) = mpsc::channel();
     let mut theatre = Theatre {
         actors: Vec::new(),
+        kept: VecDeque::new(),
         tell,
     };
     let thread = std::thread::Builder::new().name("kg-stickers".into());
@@ -293,7 +358,24 @@ impl<T: Fn(News)> Theatre<T> {
 
     fn perform(&mut self, job: Job) {
         let (key, movie) = match job {
-            Job::Stop(key) => return self.actors.retain(|actor| actor.key != key),
+            Job::Stop(key) => return self.stop(key),
+            Job::Forget(whose) => {
+                // І ті, що ще на сцені: інакше вони лягли б у запас, щойно їх зупинять.
+                let stays = |(chat, id): Key| {
+                    let mine = |(of, ids): &(i64, Vec<i64>)| *of == chat && ids.contains(&id);
+                    whose.as_ref().is_some_and(|whose| !mine(whose))
+                };
+                self.kept.retain(|(key, _)| stays(*key));
+                return self.actors.retain(|actor| stays(actor.key));
+            }
+            Job::Play { key, side, ask } => {
+                let kept = self.kept.iter().position(|(old, _)| *old == key);
+                let kept = kept.and_then(|place| self.kept.remove(place));
+                match kept.filter(|(_, movie)| movie.side == side) {
+                    Some((_, movie)) if self::side(key).is_some() => (key, Some(movie)),
+                    _ => return ask.send(key),
+                }
+            }
             Job::Clip { key, movie } => (key, (!movie.frames.is_empty()).then_some(movie)),
             Job::Vector { key, bytes } => {
                 let Some(side) = side(key) else {
@@ -301,7 +383,8 @@ impl<T: Fn(News)> Theatre<T> {
                 };
                 let read = catch_unwind(AssertUnwindSafe(|| Vector::read(&bytes)));
                 let vector = read.ok().and_then(Result::ok);
-                (key, vector.map(|vector| Movie::of(vector, side)))
+                let weight = bytes.len().saturating_mul(VECTOR_GROWS);
+                (key, vector.map(|vector| Movie::of(vector, side, weight)))
             }
         };
         self.actors.retain(|actor| actor.key != key);
@@ -313,6 +396,20 @@ impl<T: Fn(News)> Theatre<T> {
                 begin: Instant::now(),
                 shown: None,
             }),
+        }
+    }
+
+    /// Стікера не видно, але, може, до нього ще повернуться.
+    fn stop(&mut self, key: Key) {
+        let Some(place) = self.actors.iter().position(|actor| actor.key == key) else {
+            return;
+        };
+        self.kept.push_back((key, self.actors.remove(place).movie));
+        let mut weight: usize = self.kept.iter().map(|(_, movie)| movie.weight()).sum();
+        while weight > KEPT_MAX
+            && let Some((_, old)) = self.kept.pop_front()
+        {
+            weight -= old.weight();
         }
     }
 
@@ -395,13 +492,14 @@ mod tests {
         let tell = Arc::clone(&heard);
         let tell = move |news| lock(&tell).push(news);
         let actors = Vec::new();
-        (Theatre { actors, tell }, heard)
+        let kept = VecDeque::new();
+        (Theatre { actors, kept, tell }, heard)
     }
 
     /// Ставить стікер на сцену, не питаючи ядра.
     fn wanted(key: Key, side: u16) -> usize {
-        let place = play(key.0, key.1, false, side).unwrap();
-        assert_eq!(play(key.0, key.1, false, side), Some(place));
+        let place = play(key, false, side, false).unwrap();
+        assert_eq!(play(key, false, side, false), Some(place));
         place
     }
 
@@ -409,6 +507,7 @@ mod tests {
     fn clip_of(shades: &[u8]) -> Movie {
         let frame = |shade: &u8| Some(pack(&[*shade; 16]));
         Movie {
+            side: 100,
             size: (2, 2),
             pace: Duration::from_millis(40),
             frames: shades.iter().map(frame).collect(),
@@ -454,13 +553,66 @@ mod tests {
         assert_eq!(lock(&heard).len(), 1);
     }
 
+    /// Погортали назад: стікер грає одразу, з того, що лишилось, і лише доки він той самий.
+    #[test]
+    fn a_sticker_that_left_the_screen_comes_back() {
+        let _alone = lock(&ALONE);
+        let (mut theatre, heard) = theatre();
+        let ask = Ask {
+            clip: false,
+            tapped: false,
+        };
+        let show = |theatre: &mut Theatre<_>, key: Key, side| {
+            wanted(key, side);
+            theatre.perform(Job::Play { key, side, ask });
+            theatre.turn(Instant::now());
+            let shown = theatre.actors.iter().any(|actor| actor.key == key);
+            stop(key.0, key.1);
+            theatre.perform(Job::Stop(key));
+            shown
+        };
+        let begin = |theatre: &mut Theatre<_>, key: Key, movie| {
+            wanted(key, 100);
+            theatre.perform(Job::Clip { key, movie });
+            stop(key.0, key.1);
+            theatre.perform(Job::Stop(key));
+        };
+        let key = (3, 10);
+        assert!(!show(&mut theatre, key, 100));
+        begin(&mut theatre, key, clip_of(&[10, 20]));
+        assert!(show(&mut theatre, key, 100) && show(&mut theatre, key, 100));
+        assert_eq!(lock(&heard).len(), 2);
+        // Вікно на іншому моніторі: сторона інша, тож і кадри інші.
+        assert!(!show(&mut theatre, key, 200));
+        // Повідомлення видалено — від стікера нічого не лишається; так само в іншому акаунті.
+        begin(&mut theatre, key, clip_of(&[10]));
+        theatre.perform(Job::Forget(Some((3, vec![9]))));
+        assert_eq!(theatre.kept.len(), 1);
+        theatre.perform(Job::Forget(Some((3, vec![10]))));
+        assert!(theatre.kept.is_empty());
+        begin(&mut theatre, key, clip_of(&[10]));
+        theatre.perform(Job::Forget(None));
+        assert!(theatre.kept.is_empty());
+        // Найдавніше забувається першим.
+        let heavy = || Movie {
+            frames: vec![Some(vec![0; KEPT_MAX / 2])],
+            ..clip_of(&[])
+        };
+        for id in 1..=3 {
+            begin(&mut theatre, (3, id), heavy());
+        }
+        let left: Vec<_> = theatre.kept.iter().map(|((_, id), _)| *id).collect();
+        assert_eq!(left, [2, 3]);
+        assert!(lock(&STAGE).is_empty());
+    }
+
     #[test]
     fn there_is_a_place_for_eight() {
         let _alone = lock(&ALONE);
         let mut places: Vec<usize> = (0..8).map(|id| wanted((2, id), 64)).collect();
-        assert_eq!(play(2, 100, false, 64), None);
+        assert_eq!(play((2, 100), false, 64, false), None);
         stop(2, 3);
-        assert_eq!(play(2, 100, false, 64), Some(places[3]));
+        assert_eq!(play((2, 100), false, 64, false), Some(places[3]));
         places.sort_unstable();
         places.dedup();
         assert_eq!(places.len(), PLACES);
@@ -518,12 +670,14 @@ mod tests {
         // Перший і єдиний, хто слухає: інші тести потоку не запускають.
         JOBS.set(jobs).unwrap();
         let taken = || inbox.recv_timeout(Duration::from_secs(5)).unwrap();
+        let asked = |job| assert!(matches!(job, Job::Play { side: 100, .. }));
         let pipe = |bytes: &[u8]| {
             let (from, mut to) = std::io::pipe().unwrap();
             to.write_all(bytes).unwrap();
             OwnedFd::from(from)
         };
         wanted(key, 100);
+        asked(taken());
         // Два цілі кадри й шматок третього.
         let bytes = [vec![200; 16], vec![100; 16], vec![1; 7]].concat();
         clip(key, (2, 2), pipe(&bytes));

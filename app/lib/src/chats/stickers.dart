@@ -39,12 +39,26 @@ class Stickers extends ChangeNotifier {
   /// Не пішли. Назавжди — лише те, чого повтор не змінить ([PlayTrouble.isFinal]); решту просимо
   /// знову, коли стікер повернеться на екран.
   final Map<int, PlayTrouble> _troubles = <int, PlayTrouble>{};
+
+  /// Людина натиснула: діє й тоді, коли автозавантаження вимкнено.
+  final Set<int> _tapped = <int>{};
   bool _disposed = false;
 
   /// `null` — не рухається чи ще не пішов.
   StickerFrame? frameOf(int id) => _moving[id]?.frame;
 
   PlayTrouble? troubleOf(int id) => _troubles[id];
+
+  /// Людина натиснула на стікер, якого ще не забрали; далі — [show].
+  void tap(int id) {
+    if (_troubles.remove(id) != null) {
+      _tapped.add(id);
+    }
+  }
+
+  /// Автозавантаження ввімкнули; далі — [show].
+  void loadAgain() =>
+      _troubles.removeWhere((_, PlayTrouble why) => why == PlayTrouble.off);
 
   /// Чи має місце: тоді нерухомої картинки йому не треба.
   bool moves(int id) => _moving.containsKey(id);
@@ -76,7 +90,13 @@ class Stickers extends ChangeNotifier {
       if (_moving.containsKey(id) || _troubles.containsKey(id)) {
         continue;
       }
-      final int? place = _core.playSticker(_chat, id, clip: clip, side: pixels);
+      final int? place = _core.playSticker(
+        _chat,
+        id,
+        clip: clip,
+        side: pixels,
+        tapped: _tapped.contains(id),
+      );
       if (place == null) {
         break;
       }
@@ -150,6 +170,7 @@ class Stickers extends ChangeNotifier {
   void forget(Iterable<int> ids) {
     ids.forEach(_stop);
     ids.forEach(_troubles.remove);
+    ids.forEach(_tapped.remove);
   }
 
   @override
