@@ -2,8 +2,8 @@
 
 use super::write::Writer;
 use super::{
-    BTreeMap, BTreeSet, CHANNELS_BELOW, Chats, Draft, GENERAL, Message, OptionalExtension, Room,
-    Shown, SqlRow, StoreError, Touched, message_flags, params, peer_flags,
+    BTreeMap, BTreeSet, CHANNELS_BELOW, Chats, Draft, GENERAL, Message, OptionalExtension, Quote,
+    Room, Shown, SqlRow, StoreError, Touched, message_flags, params, peer_flags,
 };
 
 /// Стан теми: [`Topic::flags`].
@@ -41,6 +41,10 @@ pub struct Topic {
     pub pinned: bool,
     /// До якого часу мовчить; `None` — як уся група.
     pub muted: Option<i32>,
+    /// Скільки згадок, яких ще не бачили.
+    pub mentions: u32,
+    /// Скільки реакцій на наше, яких ще не бачили.
+    pub reactions: u32,
 }
 
 /// Рядок списку тем.
@@ -55,7 +59,7 @@ pub struct TopicRow {
 }
 
 const TOPIC: &str = "SELECT id, title, color, icon, flags, top, read_in, read_out, unread,
-        pinned > 0, muted FROM tg_topic WHERE space = ?1 AND chat = ?2";
+        pinned > 0, muted, mentions, reactions FROM tg_topic WHERE space = ?1 AND chat = ?2";
 
 fn topic(chat: i64, r: &SqlRow<'_>) -> rusqlite::Result<Topic> {
     Ok(Topic {
@@ -73,10 +77,13 @@ fn topic(chat: i64, r: &SqlRow<'_>) -> rusqlite::Result<Topic> {
         unread: r.get(8)?,
         pinned: r.get(9)?,
         muted: r.get(10)?,
+        mentions: r.get(11)?,
+        reactions: r.get(12)?,
     })
 }
 
-const DRAFT: &str = "SELECT chat, topic, text, marks, reply, date FROM tg_draft WHERE space = ?1";
+const DRAFT: &str = "SELECT chat, topic, text, marks, reply, date, quote, quote_marks, quote_at
+    FROM tg_draft WHERE space = ?1";
 
 fn draft(r: &SqlRow<'_>) -> rusqlite::Result<Draft> {
     Ok(Draft {
@@ -88,6 +95,21 @@ fn draft(r: &SqlRow<'_>) -> rusqlite::Result<Draft> {
         marks: r.get(3)?,
         reply: r.get(4)?,
         date: r.get(5)?,
+        quote: quote(r, 6)?,
+    })
+}
+
+/// Фрагмент, на який відповідають: три стовпці від `at`.
+pub(super) fn quote(r: &SqlRow<'_>, at: usize) -> rusqlite::Result<Option<Quote>> {
+    let text: String = r.get(at)?;
+    Ok(if text.is_empty() {
+        None
+    } else {
+        Some(Quote {
+            text,
+            marks: r.get(at.saturating_add(1))?,
+            at: r.get(at.saturating_add(2))?,
+        })
     })
 }
 
@@ -202,18 +224,11 @@ impl Chats<'_> {
         let mut kept = None;
         let touched = self.write(0, |w| {
             let room = w.room(new.room)?;
-            let sql = "SELECT text, marks, reply, date FROM tg_draft
-                       WHERE space = ?1 AND chat = ?2 AND topic = ?3";
-            let old: Option<(String, Vec<u8>, i32, i32)> =
-                w.tx.prepare_cached(sql)?
-                    .query_row(params![w.space, room.chat, room.topic], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                    })
-                    .optional()?;
-            let (text, marks, reply, date) = old.unwrap_or_default();
-            if (&text, &marks, reply) == (&new.text, &new.marks, new.reply) {
+            let old = w.any_draft(room)?.map(|(old, _)| old);
+            if old.as_ref().is_some_and(|old| old.says(new)) || old.is_none() && new.is_empty() {
                 return Ok(());
             }
+            let date = old.map_or(0, |old| old.date);
             let draft = Draft {
                 room,
                 date: new.date.max(date.saturating_add(1)),
@@ -300,13 +315,15 @@ impl Writer<'_> {
         self.tx
             .prepare_cached(
                 "INSERT INTO tg_topic (space, chat, id, title, color, icon, flags, top, counted,
-                     read_in, read_out, told, unread, pinned, muted, date)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?10, ?12, 0, ?13, 0)
+                     read_in, read_out, told, unread, pinned, muted, date, mentions, reactions)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?10, ?12, 0, ?13, 0, ?14,
+                     ?15)
                  ON CONFLICT DO UPDATE SET title = excluded.title, color = excluded.color,
                      icon = excluded.icon, flags = excluded.flags, top = excluded.top,
                      counted = excluded.counted, read_in = excluded.read_in,
                      read_out = max(read_out, excluded.read_out), told = max(told, excluded.told),
-                     unread = excluded.unread, muted = excluded.muted",
+                     unread = excluded.unread, muted = excluded.muted,
+                     mentions = excluded.mentions, reactions = excluded.reactions",
             )?
             .execute(params![
                 self.space,
@@ -322,6 +339,8 @@ impl Writer<'_> {
                 new.read_out,
                 new.unread.saturating_add(extra),
                 new.muted,
+                new.mentions,
+                new.reactions,
             ])?;
         self.topic_pinned(room, new.pinned)?;
         // Прочитане без зв'язку сервер ще не знає.
@@ -428,16 +447,7 @@ impl Writer<'_> {
 
     pub(super) fn server_draft(&mut self, new: &Draft) -> Result<(), StoreError> {
         let room = self.room(new.room)?;
-        let sql = "SELECT text, marks, reply, date, told FROM tg_draft
-                   WHERE space = ?1 AND chat = ?2 AND topic = ?3";
-        let old: Option<(String, Vec<u8>, i32, i32, bool)> = self
-            .tx
-            .prepare_cached(sql)?
-            .query_row(params![self.space, room.chat, room.topic], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })
-            .optional()?;
-        let Some((text, marks, reply, date, told)) = old else {
+        let Some((old, told)) = self.any_draft(room)? else {
             return if new.text.is_empty() {
                 Ok(())
             } else {
@@ -446,25 +456,40 @@ impl Writer<'_> {
             };
         };
         // Набране тут і ще не прийняте сервером новіше за те, що він пам'ятає.
-        if !told && date >= new.date {
+        if !told && old.date >= new.date {
             return Ok(());
         }
-        if (&text, &marks, reply) != (&new.text, &new.marks, new.reply) {
+        if !old.says(new) {
             self.touched.drafts.insert(room);
         }
         self.put_draft(room, new, true)
+    }
+
+    /// Чернетка розмови, зокрема порожня, і чи знає про неї сервер.
+    fn any_draft(&self, room: Room) -> Result<Option<(Draft, bool)>, StoreError> {
+        let sql = "SELECT chat, topic, text, marks, reply, date, quote, quote_marks, quote_at, told
+                   FROM tg_draft WHERE space = ?1 AND chat = ?2 AND topic = ?3";
+        let mut s = self.tx.prepare_cached(sql)?;
+        let row = s.query_row(params![self.space, room.chat, room.topic], |r| {
+            Ok((draft(r)?, r.get(9)?))
+        });
+        Ok(row.optional()?)
     }
 
     fn put_draft(&mut self, room: Room, new: &Draft, told: bool) -> Result<(), StoreError> {
         if told && new.text.is_empty() {
             return self.drop_draft(room);
         }
+        let quote = new.quote.clone().unwrap_or_default();
         self.tx
             .prepare_cached(
-                "INSERT OR REPLACE INTO tg_draft VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT OR REPLACE INTO tg_draft (space, chat, topic, text, marks, reply, date, told,
+                     quote, quote_marks, quote_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?
             .execute(params![
-                self.space, room.chat, room.topic, new.text, new.marks, new.reply, new.date, told
+                self.space, room.chat, room.topic, new.text, new.marks, new.reply, new.date, told,
+                quote.text, quote.marks, quote.at
             ])?;
         self.show_room(room);
         self.settling.insert(room);
@@ -489,6 +514,7 @@ impl Writer<'_> {
             text: String::new(),
             marks: Vec::new(),
             reply: 0,
+            quote: None,
             date: date.max(old.saturating_add(1)),
         };
         self.put_draft(room, &draft, false)?;

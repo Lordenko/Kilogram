@@ -162,7 +162,7 @@ fn people() {
 
 #[test]
 fn who_may_write_to_a_channel() {
-    use peer_flags::{DELETE, EDIT, HIDDEN, OWNER, PIN, PROTECTED, WRITE};
+    use peer_flags::{DELETE, EDIT, HIDDEN, INFO, INVITE, OWNER, PIN, PROTECTED, WRITE};
     let broadcast = types::Channel {
         broadcast: true,
         ..blank_channel(3)
@@ -170,7 +170,8 @@ fn who_may_write_to_a_channel() {
     assert_eq!(flags_of(broadcast.clone()), 0);
     let mut own = broadcast.clone();
     own.creator = true;
-    assert_eq!(flags_of(own), WRITE | DELETE | EDIT | PIN | OWNER);
+    let runs = WRITE | DELETE | EDIT | PIN | OWNER;
+    assert_eq!(flags_of(own), runs | INFO | INVITE);
     let mut poster = broadcast.clone();
     poster.admin_rights = Some(
         types::ChatAdminRights {
@@ -189,9 +190,10 @@ fn who_may_write_to_a_channel() {
         noforwards: true,
         ..blank_channel(3)
     };
-    assert_eq!(flags_of(group.clone()), WRITE | PROTECTED | PIN);
+    assert_eq!(flags_of(group.clone()), WRITE | PROTECTED | PIN | INFO);
     let quiet = types::ChatBannedRights {
         send_plain: true,
+        change_info: true,
         pin_messages: true,
         ..banned()
     };
@@ -654,16 +656,17 @@ fn a_forwarded_message_names_its_origin() {
 
 #[test]
 fn who_runs_the_topics() {
-    use peer_flags::{ALL_TOPICS, DELETE, EDIT, FORUM, OWNER, PIN, TOPICS, WRITE};
+    use peer_flags::{ALL_TOPICS, DELETE, EDIT, FORUM, INFO, INVITE, OWNER, PIN, TOPICS, WRITE};
     let forum = types::Channel {
         megagroup: true,
         forum: true,
         ..blank_channel(3)
     };
-    assert_eq!(flags_of(forum.clone()), WRITE | FORUM | TOPICS | PIN);
+    assert_eq!(flags_of(forum.clone()), WRITE | FORUM | TOPICS | PIN | INFO);
     let mut strict = forum.clone();
     let bans = types::ChatBannedRights {
         manage_topics: true,
+        change_info: true,
         pin_messages: true,
         ..banned()
     };
@@ -677,7 +680,7 @@ fn who_runs_the_topics() {
     assert_eq!(flags_of(strict), WRITE | FORUM | TOPICS | ALL_TOPICS);
     let mut own = forum.clone();
     own.creator = true;
-    let all = WRITE | FORUM | TOPICS | ALL_TOPICS | PIN | OWNER;
+    let all = WRITE | FORUM | TOPICS | ALL_TOPICS | PIN | OWNER | INFO | INVITE;
     assert_eq!(flags_of(own) & !(DELETE | EDIT), all);
     // Листування з каналом виглядає як група з темами, але теми там — люди.
     let direct = types::Channel {

@@ -226,7 +226,7 @@ impl World {
         Some(())
     }
 
-    fn reacted(&mut self, chat: i64, id: i32, emoji: &str, mine: Option<i32>) {
+    pub(super) fn reacted(&mut self, chat: i64, id: i32, emoji: &str, mine: Option<i32>) {
         let all = self.duty.reactions.entry((chat, id)).or_default();
         match all.iter_mut().find(|one| one.emoji == emoji) {
             Some(one) => {
@@ -255,10 +255,38 @@ impl World {
             .into()
         });
         raw.results = results.collect();
+        raw.can_see_list = true;
+        let mut chats = self.chats.iter();
+        let unseen = chats.find(|c| c.id == chat);
+        if unseen.is_some_and(|c| c.acts.reactions.contains(&id)) {
+            raw.recent_reactions = Some(self.who_reacted(chat, id)?);
+        }
         Some(raw.into())
     }
 
-    fn reactions_update(&self, chat: i64, id: i32) -> Option<enums::Update> {
+    /// Хто відреагував: усі — «Оля», крім власника.
+    pub(super) fn who_reacted(
+        &self,
+        chat: i64,
+        id: i32,
+    ) -> Option<Vec<enums::MessagePeerReaction>> {
+        let all = self.duty.reactions.get(&(chat, id))?.iter();
+        let one = |one: &Reacted| -> enums::MessagePeerReaction {
+            let (my, emoticon) = (one.mine.is_some(), one.emoji.clone());
+            types::MessagePeerReaction {
+                big: false,
+                unread: !my,
+                my,
+                peer_id: peer(if my { self.me } else { 5 }),
+                date: now(),
+                reaction: types::ReactionEmoji { emoticon }.into(),
+            }
+            .into()
+        };
+        Some(all.map(one).collect())
+    }
+
+    pub(super) fn reactions_update(&self, chat: i64, id: i32) -> Option<enums::Update> {
         let update = types::UpdateMessageReactions {
             peer: peer(chat),
             msg_id: id,

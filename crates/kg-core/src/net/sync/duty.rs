@@ -12,7 +12,7 @@ use kg_ipc::{
     AdStep, BOT_CHATS_MAX, CHOICE_MAX, ChatRefusal, Content, LINE_MAX, SHOWN_MESSAGE_MAX,
     SPONSOR_MAX, URL_MAX, bot_chats, bot_rights, poll_bits,
 };
-use kg_store::chats::{Change, Mark, Message, Peer};
+use kg_store::chats::{Change, Mark, Message, Peer, Quote};
 
 use super::talk::reply_to;
 use super::{Kind, Sync, Told, Work, later};
@@ -57,6 +57,7 @@ pub(crate) struct Postponed {
     pub(crate) chat: i64,
     pub(crate) topic: i32,
     pub(crate) reply: i32,
+    pub(crate) quote: Option<Quote>,
     pub(crate) random: i64,
     pub(crate) date: i32,
     pub(crate) text: String,
@@ -737,7 +738,7 @@ impl Sync {
                 invert_media: false,
                 allow_paid_floodskip: false,
                 peer: self.input(new.chat)?,
-                reply_to: reply_to(new.topic, 0),
+                reply_to: reply_to(new.topic, 0, None),
                 media: ballot(new),
                 message: String::new(),
                 random_id: new.random,
@@ -767,7 +768,7 @@ impl Sync {
                 invert_media: false,
                 allow_paid_floodskip: false,
                 peer: self.input(new.chat)?,
-                reply_to: reply_to(new.topic, new.reply),
+                reply_to: reply_to(new.topic, new.reply, new.quote.as_ref()),
                 message: new.text.clone(),
                 random_id: new.random,
                 reply_markup: None,

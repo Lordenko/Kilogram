@@ -1,6 +1,7 @@
 //! Теми груп, папки, закріплення, пересилання, чернетки й «набирає» — те, що між списком чатів і
 //! самим повідомленням.
 
+use crate::actions::ReplyTo;
 use crate::chats::{
     ChatView, Content, Delivery, LINE_MAX, MESSAGE_MAX, Message, SHOWN_MESSAGE_MAX, many,
     put_count, read_content, read_delivery, read_messages, write_content, write_delivery,
@@ -57,6 +58,15 @@ pub type Places<'a> = Many<'a, 12>;
 impl<'a, const N: usize> Many<'a, N> {
     pub(crate) fn read(r: &mut Reader<'a>, max: usize) -> Result<Self, WireError> {
         Self::of(r.rest(), max)
+    }
+
+    /// Не останні в тілі: спершу `u16`, скільки їх.
+    pub(crate) fn part(r: &mut Reader<'a>, max: usize) -> Result<Self, WireError> {
+        let count = usize::from(r.u16()?);
+        if count > max {
+            return Err(WireError::Length);
+        }
+        Self::of(r.some(count.saturating_mul(N))?, max)
     }
 
     pub(crate) const fn bytes(self) -> &'a [u8] {
@@ -262,6 +272,15 @@ impl Bare {
     pub fn code(self) -> u8 {
         code(&BARES, &self).unwrap_or(0)
     }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
+        by_code(&BARES, r.u8()?)
+    }
+
+    pub(crate) fn write(self, body: &mut Vec<u8>) -> Result<(), WireError> {
+        body.push(code(&BARES, &self)?);
+        Ok(())
+    }
 }
 
 /// Чого UI хоче.
@@ -327,8 +346,8 @@ pub enum TalkAsk<'a> {
         chat: i64,
         /// Тема; 0 — без теми.
         topic: i32,
-        /// На яке повідомлення відповідь; 0 — ні на яке.
-        reply: i64,
+        /// На що відповідь.
+        reply: ReplyTo,
         /// Оформлення: байти [`pack`](crate::pack).
         marks: &'a [u8],
         /// Текст.
@@ -477,8 +496,8 @@ pub struct DraftInfo {
     pub chat: i64,
     /// Тема; 0 — без теми.
     pub topic: i32,
-    /// На яке повідомлення відповідь; 0 — ні на яке.
-    pub reply: i64,
+    /// На що відповідь.
+    pub reply: ReplyTo,
     /// Текст; порожній — чернетки немає.
     pub text: String,
     /// Його оформлення.
@@ -769,7 +788,7 @@ impl<'a> TalkAsk<'a> {
             ARRANGE => Some(1 + 5 + 8 * PLACES_MAX),
             PIN => Some(19),
             FORWARD => Some(21 + 8 * FORWARD_MAX),
-            DRAFT => Some(20 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
+            DRAFT => Some(12 + ReplyTo::LEN + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
             SEARCH => Some(SearchAsk::MAX),
             PREFS => Some(1),
             _ => None,
@@ -804,11 +823,11 @@ impl<'a> TalkAsk<'a> {
                 from: r.i64()?,
                 to: r.i64()?,
                 topic: r.i32()?,
-                bare: by_code(&BARES, r.u8()?)?,
+                bare: Bare::read(r)?,
                 ids: Many::read(r, FORWARD_MAX)?,
             },
             DRAFT => {
-                let (chat, topic, reply) = (r.i64()?, r.i32()?, r.i64()?);
+                let (chat, topic, reply) = (r.i64()?, r.i32()?, ReplyTo::read(r)?);
                 let marks = r.part(MARKS_BYTES_MAX)?;
                 let text = r.text()?;
                 unpack(text, marks)?;
@@ -865,7 +884,7 @@ impl<'a> TalkAsk<'a> {
                 body.extend(from.to_le_bytes());
                 body.extend(to.to_le_bytes());
                 body.extend(topic.to_le_bytes());
-                body.push(code(&BARES, &bare)?);
+                bare.write(body)?;
                 body.extend(ids.0);
             }
             Self::Draft {
@@ -878,7 +897,7 @@ impl<'a> TalkAsk<'a> {
                 unpack(text, marks)?;
                 body.extend(chat.to_le_bytes());
                 body.extend(topic.to_le_bytes());
-                body.extend(reply.to_le_bytes());
+                reply.write(body)?;
                 put_bytes(body, marks, MARKS_BYTES_MAX)?;
                 body.extend(text.as_bytes());
             }
@@ -1059,7 +1078,7 @@ impl TalkNews {
         match kind {
             TOPIC_LIST | FOLDER_LIST | PINS | FOLDER | FOUND => Some(MAX_BODY),
             PREFS_NOW => Some(1),
-            DRAFTED => Some(20 + 2 + SHOWN_MESSAGE_MAX + 2 + MARKS_BYTES_MAX),
+            DRAFTED => Some(12 + ReplyTo::LEN + 2 + SHOWN_MESSAGE_MAX + 2 + MARKS_BYTES_MAX),
             TYPES => Some(20 + 2 + LINE_MAX + 1),
             NOTICE => Some(1 + 2 + SHOWN_MESSAGE_MAX + 2 + MARKS_BYTES_MAX),
             _ => None,
@@ -1077,7 +1096,7 @@ impl TalkNews {
                 messages: read_messages(r)?,
             }),
             DRAFTED => {
-                let (chat, topic, reply) = (r.i64()?, r.i32()?, r.i64()?);
+                let (chat, topic, reply) = (r.i64()?, r.i32()?, ReplyTo::read(r)?);
                 let text = r.string(SHOWN_MESSAGE_MAX)?;
                 let marks = read_marks(r, &text)?;
                 Self::Draft(DraftInfo {
@@ -1123,7 +1142,7 @@ impl TalkNews {
             Self::Draft(draft) => {
                 body.extend(draft.chat.to_le_bytes());
                 body.extend(draft.topic.to_le_bytes());
-                body.extend(draft.reply.to_le_bytes());
+                draft.reply.write(body)?;
                 put_text(body, &draft.text, SHOWN_MESSAGE_MAX)?;
                 put_marks(body, &draft.text, &draft.marks)?;
             }
@@ -1227,7 +1246,7 @@ pub(crate) mod samples {
             TalkAsk::Draft {
                 chat: -5,
                 topic: 6,
-                reply: 7,
+                reply: 7.into(),
                 // Жирне на перших трьох.
                 marks: &[0, 0, 0, 3, 0],
                 text: "чернетка",
@@ -1308,7 +1327,7 @@ pub(crate) mod samples {
             TalkNews::Draft(DraftInfo {
                 chat: -5,
                 topic: 6,
-                reply: 7,
+                reply: 7.into(),
                 text: TEXT.into(),
                 marks: every(),
             }),
@@ -1369,7 +1388,7 @@ mod tests {
         let draft = TalkAsk::Draft {
             chat: 1,
             topic: 0,
-            reply: 0,
+            reply: ReplyTo::default(),
             marks: &[0, 0, 0, 9, 0],
             text: "коротка",
         };

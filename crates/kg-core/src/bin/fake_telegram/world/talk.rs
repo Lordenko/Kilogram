@@ -26,6 +26,8 @@ pub struct LetterTalk {
     /// Тема; 0 — без неї.
     pub topic: i32,
     pub entities: Option<Vec<enums::MessageEntity>>,
+    /// Процитований фрагмент і його місце.
+    pub quote: Option<(String, i32)>,
     /// Хто написав його спершу.
     from: Option<i64>,
     pinned: bool,
@@ -98,6 +100,20 @@ impl World {
                 let length = i32::try_from(rest.encode_utf16().count()).ok()?;
                 let hidden = types::MessageEntitySpoiler { offset: 0, length };
                 self.letter(chat, id)?.talk.entities = Some(vec![hidden.into()]);
+                say(&format!("said {chat} {id}"));
+                self.push_last(chat, true);
+            }
+            // Усе повідомлення — посилання: адреса, а тоді текст.
+            "linked" => {
+                let id = self.add(chat, text.to_owned(), false, None, now());
+                let length = i32::try_from(text.encode_utf16().count()).ok()?;
+                let url = word.to_owned();
+                let link = types::MessageEntityTextUrl {
+                    offset: 0,
+                    length,
+                    url,
+                };
+                self.letter(chat, id)?.talk.entities = Some(vec![link.into()]);
                 say(&format!("said {chat} {id}"));
                 self.push_last(chat, true);
             }
@@ -185,6 +201,32 @@ impl World {
         (to.top_msg_id.unwrap_or(topic), Some(id))
     }
 
+    /// Фрагмент, на який відповідають; `None` — такого в повідомленні немає, і лист не береться,
+    /// як і в справжнього сервера.
+    pub(super) fn quoted(
+        &self,
+        chat: i64,
+        reply: Option<&enums::InputReplyTo>,
+    ) -> Option<Option<(String, i32)>> {
+        let Some(enums::InputReplyTo::Message(to)) = reply else {
+            return Some(None);
+        };
+        let Some(text) = &to.quote_text else {
+            return Some(None);
+        };
+        let mut letters = self.letters.iter();
+        let origin = letters.find(|l| l.chat == chat && l.id == to.reply_to_msg_id)?;
+        let at = to.quote_offset.unwrap_or(0);
+        let from = usize::try_from(at).ok()?;
+        let units: Vec<u16> = origin.text.encode_utf16().skip(from).collect();
+        let plain = text.trim() == text && text.encode_utf16().count() <= 1024;
+        if !plain || !String::from_utf16_lossy(&units).starts_with(text.as_str()) {
+            return None;
+        }
+        say(&format!("quoted {chat} {} {at} {text}", to.reply_to_msg_id));
+        Some(Some((text.clone(), at)))
+    }
+
     /// Слово Telegram.
     pub fn notice(&mut self, text: &str) {
         let update = types::UpdateServiceNotification {
@@ -199,7 +241,7 @@ impl World {
         self.push_updates(vec![update.into()]);
     }
 
-    fn filter(id: i32, title: &str, chats: Vec<i64>) -> Option<enums::DialogFilter> {
+    pub(super) fn filter(id: i32, title: &str, chats: Vec<i64>) -> Option<enums::DialogFilter> {
         let input = |chat: &i64| {
             let access_hash = hash(*chat);
             Some(if is_channel(*chat) {
@@ -240,7 +282,7 @@ impl World {
         Some(filter.into())
     }
 
-    fn put_filter(&mut self, id: i32, filter: Option<enums::DialogFilter>) {
+    pub(super) fn put_filter(&mut self, id: i32, filter: Option<enums::DialogFilter>) {
         let place = self.folders.iter().position(|(known, _)| *known == id);
         match (place, filter) {
             (Some(place), Some(filter)) => {
@@ -312,6 +354,13 @@ impl World {
             header.reply_to_msg_id = Some(letter.reply.unwrap_or(talk.topic));
             header.reply_to_top_id = letter.reply.map(|_| talk.topic);
             raw.reply_to = Some(header.into());
+        }
+        if let (Some(enums::MessageReplyHeader::Header(to)), Some((text, at))) =
+            (&mut raw.reply_to, &talk.quote)
+        {
+            to.quote = true;
+            to.quote_text = Some(text.clone());
+            to.quote_offset = Some(*at);
         }
         Some(())
     }
@@ -385,7 +434,7 @@ impl World {
             |world, _: functions::messages::GetDialogFilters| {
                 let filters = world.folders.iter().map(|(_, filter)| filter.clone());
                 let filters = types::messages::DialogFilters {
-                    tags_enabled: false,
+                    tags_enabled: world.acts.tags,
                     filters: filters.collect(),
                 };
                 Some(enums::messages::DialogFilters::Filters(filters).to_bytes())
@@ -439,7 +488,9 @@ impl World {
                 body,
                 |world, r: functions::messages::GetReplies| {
                     let chat = number(&r.peer)?;
-                    world.page(chat, r.msg_id, (r.offset_id, r.add_offset, r.limit))
+                    let place = (r.offset_id, r.add_offset, r.limit);
+                    let place = world.dated(chat, r.offset_date, place);
+                    world.page(chat, r.msg_id, place)
                 },
             )
         })
@@ -539,15 +590,17 @@ impl World {
                 "archive",
                 body,
                 |world, r: functions::folders::EditPeerFolders| {
-                    let enums::InputFolderPeer::Peer(moved) = r.folder_peers.first()?;
-                    let (chat, folder_id) = (number(&moved.peer)?, moved.folder_id);
-                    world.chat(chat)?.talk.archived = folder_id == 1;
-                    say(&format!("moved {chat} {folder_id}"));
-                    // Ця подія — у спільному потоці, хай навіть чат — канал.
-                    let what = What::Moved { chat, folder_id };
-                    world.common.log.push(Event { date: now(), what });
-                    let update = world.last_update(world.me)?;
-                    Some(world.updates(vec![update]).to_bytes())
+                    let mut updates = Vec::new();
+                    for enums::InputFolderPeer::Peer(moved) in &r.folder_peers {
+                        let (chat, folder_id) = (number(&moved.peer)?, moved.folder_id);
+                        world.chat(chat)?.talk.archived = folder_id == 1;
+                        say(&format!("moved {chat} {folder_id}"));
+                        // Ця подія — у спільному потоці, хай навіть чат — канал.
+                        let what = What::Moved { chat, folder_id };
+                        world.common.log.push(Event { date: now(), what });
+                        updates.push(world.last_update(world.me)?);
+                    }
+                    Some(world.updates(updates).to_bytes())
                 },
             )
         })

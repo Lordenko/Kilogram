@@ -40,6 +40,7 @@ fn fill(open: &mut Unlocked<Disk>) {
         timer,
         content: 0,
         text: text.to_owned(),
+        marks: Vec::new(),
         detail: String::new(),
         reply: None,
         flags: 0,

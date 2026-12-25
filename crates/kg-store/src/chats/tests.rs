@@ -3,6 +3,7 @@
 use super::*;
 use crate::db::tests::{Dir, arena, canary, file_has, key};
 
+mod acts;
 mod extra;
 mod rooms;
 
@@ -58,6 +59,9 @@ fn message(chat: i64, id: i32) -> Message {
 
 fn dialog(chat: i64, top: i32, read_in: i32, unread: u32) -> Change {
     Change::Dialog(Dialog {
+        lives: 0,
+        mentions: 0,
+        reactions: 0,
         chat,
         top,
         read_in,
@@ -345,6 +349,9 @@ fn a_page_drops_what_the_server_no_longer_has() {
 #[test]
 fn a_sent_message_replaces_the_queued_one() {
     let out = |random| Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         num: 0,
         random,
         chat: PERSON,
@@ -426,6 +433,9 @@ fn a_sent_message_replaces_the_queued_one() {
 #[test]
 fn an_album_is_queued_whole() {
     let out = |random| Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         num: 0,
         random,
         chat: PERSON,
@@ -500,6 +510,9 @@ fn the_list_is_ordered_like_everywhere_else() {
         assert_eq!(order(chats), [4, 5, 2, 3, 1]);
         assert!(!chats.header(1).unwrap().unwrap().pinned);
         let waiting = Outgoing {
+            edit: 0,
+            excerpt: String::new(),
+            quote: None,
             topic: 0,
             marks: Vec::new(),
             forward: None,
@@ -669,6 +682,9 @@ fn text_is_not_on_disk_in_the_clear() {
 #[test]
 fn a_chat_that_is_gone_leaves_no_history() {
     let out = Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         topic: 0,
         marks: Vec::new(),
         forward: None,

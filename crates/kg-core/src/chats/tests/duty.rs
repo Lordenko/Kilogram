@@ -88,7 +88,7 @@ fn know(base: &mut Base, chat: i64, full: Full) -> Answer {
     told(base, DutyTold::Full { chat, full })
 }
 
-fn user(id: i64, change: impl FnOnce(&mut types::User)) -> Peer {
+pub(super) fn user(id: i64, change: impl FnOnce(&mut types::User)) -> Peer {
     let raw = [&[0; 8][..], &id.to_le_bytes()].concat();
     let mut user = types::User::from_bytes(&raw).unwrap();
     user.access_hash = Some(1);
@@ -134,6 +134,7 @@ fn reacted(base: &mut Base, id: i32, all: &[(&str, Option<i32>)]) -> Answer {
         mine: *mine,
     };
     base.apply(vec![Change::Reactions {
+        fresh: None,
         chat: GROUP,
         id,
         min: false,
@@ -517,7 +518,7 @@ fn a_message_for_later_needs_a_time_and_a_place() {
                 number: 4,
                 chat,
                 topic,
-                reply,
+                reply: reply.into(),
                 date,
                 marks,
                 text,

@@ -137,6 +137,7 @@ fn message(random: i64, timer: i32, text: &str) -> SecretMessage {
         timer,
         content: 0,
         text: text.to_owned(),
+        marks: Vec::new(),
         detail: String::new(),
         reply: None,
         flags: 0,
@@ -221,6 +222,30 @@ fn the_text_needs_the_ring_and_not_only_the_database() {
     for row in rows.unwrap() {
         assert!(!contains(&row.unwrap(), secret.as_bytes()));
     }
+}
+
+/// Мітки кажуть, що в тексті посилання чи сховане: лежать вони там само, де й текст.
+#[test]
+fn the_formatting_is_sealed_with_the_text() {
+    let mut base = Base::new("marks");
+    let marked = SecretMessage {
+        marks: vec![7; 40],
+        ..with_file(1, 0, -5)
+    };
+    let id = base.work(|s| {
+        s.hold_file(-5, HELD, DATE)?;
+        s.add(&marked)
+    });
+    base.add(2, 0, "plain");
+    let sql = "SELECT marks IS NULL OR length(marks) = 0 FROM tg_message WHERE id = ?1";
+    let conn = base.db.conn();
+    let open: bool = conn.query_row(sql, [id], |r| r.get(0)).unwrap();
+    assert!(open);
+    let history = base.history();
+    assert_eq!(history.messages[0].marks, marked.marks);
+    assert!(history.messages[0].file.is_some() && history.messages[1].marks.is_empty());
+    let whole = base.work(|s| s.message(number(), id)).unwrap();
+    assert_eq!(whole.marks, marked.marks);
 }
 
 #[test]
@@ -511,6 +536,61 @@ fn the_list_of_the_server_does_not_touch_secret_chats() {
     assert_eq!(chats.header(number()).unwrap().unwrap().title, "Renamed");
 }
 
+/// Закріпити й сховати в архів секретний чат може лише цей пристрій: порядок, який назве сервер,
+/// його не зрушить (`AUDIT.md` D121).
+#[test]
+fn a_pinned_secret_chat_stays_where_it_was_put() {
+    let mut base = Base::new("pins");
+    let mut chats = base.db.chats(SPACE, Some(&base.ring));
+    let (one, two, secret) = (41, 42, number());
+    let mut changes = Vec::new();
+    for chat in [one, two] {
+        changes.push(Change::Peer(Peer {
+            id: chat,
+            hash: Some(1),
+            face: None,
+            kind: 0,
+            title: String::new(),
+            flags: 0,
+            tl: Vec::new(),
+        }));
+        changes.push(Change::Dialog(crate::chats::Dialog {
+            chat,
+            top: 5,
+            read_in: 5,
+            read_out: 0,
+            unread: 0,
+            marked: false,
+            pinned: false,
+            archived: false,
+            mentions: 0,
+            reactions: 0,
+            lives: 0,
+        }));
+    }
+    let pins = |order: &[i64]| Change::Pins {
+        archived: false,
+        order: order.to_vec(),
+    };
+    let order = |chats: &Chats<'_>| -> Vec<i64> {
+        let (_, rows) = chats.list(Shelf::Main, 0, 10, 0).unwrap();
+        let pinned = rows.iter().filter(|row| row.header.pinned);
+        pinned.map(|row| row.header.chat).collect()
+    };
+    changes.push(pins(&[one, secret, two]));
+    chats.apply(1, &changes).unwrap();
+    assert_eq!(order(&chats), [one, secret, two]);
+    chats.apply(1, &[pins(&[two, one])]).unwrap();
+    assert_eq!(order(&chats), [two, secret, one]);
+    chats.apply(1, &[pins(&[])]).unwrap();
+    assert_eq!(order(&chats), [secret]);
+    let on = true;
+    chats
+        .apply(1, &[Change::Archived { chat: secret, on }])
+        .unwrap();
+    assert_eq!(chats.list(Shelf::Archive, 0, 10, 0).unwrap().0, 1);
+}
+
 #[test]
 fn an_erased_account_leaves_no_living_cell() {
     let mut base = Base::new("account");
@@ -527,6 +607,7 @@ fn without_the_chip_the_ring_waits_and_a_new_one_starts_clean() {
     let (mut db, arena, _dir) = base.crash();
     let soft = RingKey { chip: None, ..OLD };
     let folder = Folder {
+        color: None,
         id: 0,
         title: "Own".to_owned(),
         emoticon: String::new(),

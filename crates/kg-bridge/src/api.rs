@@ -6,11 +6,13 @@
 
 use flutter_rust_bridge::frb;
 
+use self::act::{ActInfo, ReplySpot};
 use self::duty::DutyInfo;
 use self::talk::{ChatMore, ChatPlace, ChatRowMore, MarkInfo, MessageMore, TalkInfo};
 use self::warm::WarmInfo;
 use crate::frb_generated::StreamSink;
 
+pub mod act;
 pub mod duty;
 pub mod talk;
 pub mod warm;
@@ -82,6 +84,8 @@ pub struct FromCore {
     pub talk: Option<TalkInfo>,
     /// Реакції, відкладене, реклама, картки, боти, посилання.
     pub duty: Option<DutyInfo>,
+    /// Переходи, хто прочитав, скарга, запрошення й теги папок.
+    pub act: Option<ActInfo>,
     /// Повернення в чат.
     pub warm: Option<WarmInfo>,
     /// Дію з паролем зроблено.
@@ -1634,14 +1638,19 @@ pub fn load_history(chat: i64, from: i64, newer: bool) {
     send(&kg_ipc::ToCore::Page { chat, from, newer });
 }
 
-/// Надіслати текст; `topic` — 0 чи тема, `reply` — 0 чи номер повідомлення. `false` — задовгий:
-/// ядру нічого не надіслано.
+/// Надіслати текст; `topic` — 0 чи тема. `false` — задовгий: ядру нічого не надіслано.
 #[frb(sync)]
-pub fn send_text(chat: i64, topic: i32, reply: i64, text: String, marks: Vec<MarkInfo>) -> bool {
+pub fn send_text(
+    chat: i64,
+    topic: i32,
+    reply: ReplySpot,
+    text: String,
+    marks: Vec<MarkInfo>,
+) -> bool {
     send(&kg_ipc::ToCore::Send {
         chat,
         topic,
-        reply,
+        reply: reply.into(),
         marks: &crate::marks::pack(&text, marks),
         text: &text,
     })
@@ -1789,7 +1798,7 @@ pub fn unpick_files() {
 #[frb(sync)]
 pub fn send_picked(
     chat: i64,
-    reply: i64,
+    reply: ReplySpot,
     text: String,
     marks: Vec<MarkInfo>,
     photos: Vec<u8>,
@@ -1804,7 +1813,7 @@ pub fn send_picked(
     #[cfg(target_os = "linux")]
     {
         let caption = (crate::marks::pack(&text, marks), text);
-        crate::pictures::send_picked(chat, reply, caption, photos, once)
+        crate::pictures::send_picked(chat, reply.into(), caption, photos, once)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1965,10 +1974,10 @@ pub fn record_voice() {
     play(kg_ipc::PlayAsk::Record);
 }
 
-/// Досить: надіслати записане. `reply` — на яке повідомлення відповідь; 0 — ні на яке. `once` —
-/// послухати його можна буде лише раз.
+/// Досить: надіслати записане. `once` — послухати його можна буде лише раз.
 #[frb(sync)]
-pub fn send_voice(chat: i64, reply: i64, once: bool) {
+pub fn send_voice(chat: i64, reply: ReplySpot, once: bool) {
+    let reply = reply.into();
     play(kg_ipc::PlayAsk::SendRecord { chat, reply, once });
 }
 

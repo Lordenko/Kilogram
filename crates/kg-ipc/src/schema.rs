@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use crate::actions::{ActAsk, ActNews, ReplyTo};
 use crate::calls::{CallAsk, CallNews};
 use crate::chats::{
     self, ChatInfo, ChatList, ChatRefusal, ChatView, History, MESSAGE_MAX, Message,
@@ -189,8 +190,8 @@ pub enum ToCore<'a> {
         chat: i64,
         /// Тема; 0 — без теми.
         topic: i32,
-        /// На яке повідомлення відповідь; 0 — ні на яке.
-        reply: i64,
+        /// На що відповідь.
+        reply: ReplyTo,
         /// Оформлення: байти [`pack`](crate::pack).
         marks: &'a [u8],
         /// Текст.
@@ -279,6 +280,8 @@ pub enum ToCore<'a> {
     Look(LookAsk<'a>),
     /// Повернення в чат.
     Warm(WarmAsk),
+    /// Про дії над чатами й повідомленнями.
+    Act(ActAsk<'a>),
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
@@ -730,6 +733,8 @@ pub enum ToUi {
     Look(LookNews),
     /// Повернення в чат.
     Warm(WarmNews),
+    /// Про дії над чатами й повідомленнями.
+    Act(ActNews),
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
     Note(String),
@@ -793,6 +798,7 @@ impl<'a> ToCore<'a> {
             Self::Play(ask) => ask.kind(),
             Self::Look(ask) => ask.kind(),
             Self::Warm(ask) => ask.kind(),
+            Self::Act(ask) => ask.kind(),
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
         }
@@ -814,7 +820,8 @@ impl<'a> ToCore<'a> {
             SECRET_TIMER => Some(12),
             OPEN_CHAT | RETRY | READ => Some(16),
             PAGE | DELETE => Some(17),
-            SEND | EDIT => Some(20 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
+            SEND => Some(12 + ReplyTo::LEN + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
+            EDIT => Some(16 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
             SET_LOCK => Some(LockPrefs::LEN),
             #[cfg(feature = "dev")]
             PUT_NOTE => Some(NOTE_MAX),
@@ -826,6 +833,7 @@ impl<'a> ToCore<'a> {
             0x65..=0x6f => PlayAsk::limit(kind),
             0x80..=0x8f => LookAsk::limit(kind),
             0xe0..=0xef => WarmAsk::limit(kind),
+            0xa0..=0xaf => ActAsk::limit(kind),
             _ => FileAsk::limit(kind),
         }
     }
@@ -887,7 +895,7 @@ impl<'a> ToCore<'a> {
                 newer: r.bool()?,
             },
             SEND => {
-                let (chat, topic, reply) = (r.i64()?, r.i32()?, r.i64()?);
+                let (chat, topic, reply) = (r.i64()?, r.i32()?, ReplyTo::read(&mut r)?);
                 let (marks, text) = marked(&mut r)?;
                 Self::Send {
                     chat,
@@ -942,6 +950,7 @@ impl<'a> ToCore<'a> {
             0x65..=0x6f => Self::Play(PlayAsk::read(kind, &mut r)?),
             0x80..=0x8f => Self::Look(LookAsk::read(kind, &mut r)?),
             0xe0..=0xef => Self::Warm(WarmAsk::read(kind, &mut r)?),
+            0xa0..=0xaf => Self::Act(ActAsk::read(kind, &mut r)?),
             _ => Self::File(FileAsk::read(kind, &mut r)?),
         };
         r.end()?;
@@ -1030,7 +1039,7 @@ impl<'a> ToCore<'a> {
                 unpack(text, marks)?;
                 head.extend(chat.to_le_bytes());
                 head.extend(topic.to_le_bytes());
-                head.extend(reply.to_le_bytes());
+                reply.write(&mut head)?;
                 put_bytes(&mut head, marks, MARKS_BYTES_MAX)?;
                 text
             }
@@ -1094,6 +1103,10 @@ impl<'a> ToCore<'a> {
                 ask.write(&mut head)?;
                 ""
             }
+            Self::Act(ask) => {
+                ask.write(&mut head)?;
+                ""
+            }
             Self::Look(ask) => {
                 ask.write(&mut head)?;
                 ""
@@ -1139,6 +1152,7 @@ impl ToUi {
             Self::Play(news) => news.kind(),
             Self::Look(news) => news.kind(),
             Self::Warm(news) => news.kind(),
+            Self::Act(news) => news.kind(),
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
         }
@@ -1173,6 +1187,7 @@ impl ToUi {
             0x161..=0x16f => PlayNews::limit(kind),
             0x180..=0x18f => LookNews::limit(kind),
             0x1e0..=0x1ef => WarmNews::limit(kind),
+            0x1a0..=0x1af => ActNews::limit(kind),
             _ => FileNews::limit(kind),
         }
     }
@@ -1254,6 +1269,7 @@ impl ToUi {
             0x161..=0x16f => Self::Play(PlayNews::read(kind, &mut r)?),
             0x180..=0x18f => Self::Look(LookNews::read(kind, &mut r)?),
             0x1e0..=0x1ef => Self::Warm(WarmNews::read(kind, &mut r)?),
+            0x1a0..=0x1af => Self::Act(ActNews::read(kind, &mut r)?),
             _ => Self::File(FileNews::read(kind, &mut r)?),
         };
         r.end()?;
@@ -1357,6 +1373,7 @@ impl ToUi {
             Self::Play(news) => news.write(&mut body)?,
             Self::Look(news) => news.write(&mut body)?,
             Self::Warm(news) => news.write(&mut body)?,
+            Self::Act(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
         }
@@ -1392,7 +1409,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::{calls, duty, files, guard, look, play, system, talk, warm};
+    use crate::{actions, calls, duty, files, guard, look, play, system, talk, warm};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1458,7 +1475,11 @@ mod tests {
             ToCore::Send {
                 chat: 5,
                 topic: 6,
-                reply: 7,
+                reply: ReplyTo {
+                    id: 7,
+                    start: 8,
+                    len: 9,
+                },
                 // Курсив на перших двох.
                 marks: &[1, 0, 0, 2, 0],
                 text: "привіт",
@@ -1500,6 +1521,7 @@ mod tests {
         all.extend(play::samples::asks().into_iter().map(ToCore::Play));
         all.extend(look::samples::asks().into_iter().map(ToCore::Look));
         all.extend(warm::samples::asks().into_iter().map(ToCore::Warm));
+        all.extend(actions::samples::asks().into_iter().map(ToCore::Act));
         all
     }
 
@@ -1568,6 +1590,7 @@ mod tests {
         all.extend(play::samples::news().into_iter().map(ToUi::Play));
         all.extend(look::samples::news().into_iter().map(ToUi::Look));
         all.extend(warm::samples::news().into_iter().map(ToUi::Warm));
+        all.extend(actions::samples::news().into_iter().map(ToUi::Act));
         all.extend(LINKS.map(ToUi::Link));
         all.extend(LOGIN_REFUSALS.map(|why| ToUi::LoginRefused { why, wait: 7 }));
         all.extend(CODE_VIAS.map(|via| {

@@ -58,6 +58,7 @@ fn reactions_change_without_the_message() {
         apply(chats, &[Change::New(with_extra(PERSON, 11, first.clone()))]);
         assert!(extra(chats, PERSON, 11) == first);
         let told = |min, all| Change::Reactions {
+            fresh: None,
             chat: PERSON,
             id: 11,
             min,
@@ -101,6 +102,7 @@ fn reactions_change_without_the_message() {
         assert!(extra(chats, PERSON, 11) == Extra::default());
         // Про невідоме повідомлення нічого не лишається.
         let unknown = Change::Reactions {
+            fresh: None,
             chat: PERSON,
             id: 500,
             min: false,

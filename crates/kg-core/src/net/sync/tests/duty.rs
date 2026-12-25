@@ -373,6 +373,7 @@ fn postponed_messages_never_reach_the_base() {
     assert!(changes(&mut sync).is_empty());
 
     let postponed = Postponed {
+        quote: None,
         number: 9,
         chat: PERSON,
         topic: 0,
@@ -572,6 +573,7 @@ fn a_pause_of_the_card_does_not_hold_what_a_person_does() {
 fn whatever_was_typed_gets_its_answer() {
     let postponed = || {
         DutyWork::SendLater(Box::new(Postponed {
+            quote: None,
             number: 9,
             chat: PERSON,
             topic: 0,

@@ -9,9 +9,11 @@ use crate::files::{Files, HOME, Media};
 use crate::friend::{self, Friend};
 use crate::say;
 
+mod act;
 mod duty;
 mod talk;
 
+use self::act::{Acts, ChatActs};
 use self::duty::{ChatDuty, Duty};
 use self::talk::{ChatTalk, LetterTalk};
 
@@ -50,6 +52,7 @@ struct Chat {
     flow: Flow,
     talk: ChatTalk,
     duty: ChatDuty,
+    acts: ChatActs,
     /// Номер фото; 0 — фото немає.
     face: i64,
 }
@@ -149,6 +152,7 @@ pub struct World {
     too_long: bool,
     folders: Vec<(i32, enums::DialogFilter)>,
     duty: Duty,
+    acts: Acts,
     /// Інші сесії акаунта: номер і чи не підтверджено.
     devices: Vec<(i64, bool)>,
     /// Чи є хмарний пароль.
@@ -290,6 +294,7 @@ impl World {
             too_long: false,
             folders: Vec::new(),
             duty: Duty::default(),
+            acts: Acts::default(),
             devices: vec![(11, false)],
             guarded: false,
             seen_by: vec![enums::PrivacyRule::PrivacyValueAllowAll],
@@ -355,6 +360,7 @@ impl World {
             flow: Flow::default(),
             talk: ChatTalk::default(),
             duty: ChatDuty::default(),
+            acts: ChatActs::default(),
             face: 0,
         });
         let mut date = from;
@@ -436,7 +442,10 @@ impl World {
             "say" | "miss" | "mention" => {
                 self.chat(chat)?;
                 let id = self.add(chat, rest.to_owned(), false, None, now());
-                self.letter(chat, id)?.mentioned = command == "mention";
+                if command == "mention" {
+                    self.letter(chat, id)?.mentioned = true;
+                    self.chat(chat)?.acts.mentions.insert(id);
+                }
                 say(&format!("said {chat} {id}"));
                 self.push_last(chat, command != "miss");
             }
@@ -625,7 +634,8 @@ impl World {
             "notice" => self.notice(line.split_once(' ')?.1),
             _ => {
                 let done = self.talk_command(command, chat, rest);
-                return done.or_else(|| self.duty_command(command, chat, rest));
+                let done = done.or_else(|| self.duty_command(command, chat, rest));
+                return done.or_else(|| self.act_command(command, chat, rest));
             }
         }
         Some(())
@@ -780,7 +790,9 @@ impl World {
         }
         raw.media = letter.media.and_then(|media| self.files.show(media));
         let voice = letter.media.is_some_and(|media| self.files.is_voice(media));
-        raw.media_unread = voice && !letter.heard;
+        let unseen = self.chats.iter().find(|c| c.id == chat);
+        let unseen = unseen.is_some_and(|c| c.acts.mentions.contains(&id));
+        raw.media_unread = (voice && !letter.heard) || unseen;
         raw.grouped_id = letter.album;
         raw.edit_date = letter.edited.then(now);
         if let Some(to) = letter.reply {
@@ -854,7 +866,7 @@ impl World {
             channel.access_hash = Some(hash(id));
             channel.megagroup = chat.writes;
             channel.broadcast = !chat.writes;
-            channel.creator = chat.talk.forum;
+            channel.creator = chat.talk.forum || chat.acts.owned;
             channel.forum = chat.talk.forum;
             channel.left = chat.talk.away;
             channel.username.clone_from(&chat.talk.name);
@@ -1276,7 +1288,11 @@ impl World {
                     let mine = |l: &&mut Letter| l.id == *id && !is_channel(l.chat);
                     let letter = world.letters.iter_mut().find(mine)?;
                     let chat = letter.chat;
-                    match letter.media.as_mut()? {
+                    let Some(media) = letter.media.as_mut() else {
+                        world.look(chat, *id);
+                        continue;
+                    };
+                    match media {
                         media if media.is_once() => {
                             media.open();
                             say(&format!("opened {chat} {id}"));
@@ -1309,6 +1325,13 @@ impl World {
             functions::messages::EditMessage,
             |world, request| {
                 let chat = number(&request.peer)?;
+                if let Some(media) = &request.media {
+                    let Ok(media) = world.files.send(media) else {
+                        return None;
+                    };
+                    world.letter(chat, request.id)?.media = Some(media);
+                    say(&format!("swapped {chat} {}", request.id));
+                }
                 let letter = world.letter(chat, request.id)?;
                 letter.text = request.message?;
                 letter.edited = true;
@@ -1387,6 +1410,7 @@ impl World {
         });
         self.talk(body)
             .or_else(|| self.duty(body))
+            .or_else(|| self.acts(body))
             .or_else(|| self.secret(body))
     }
 
@@ -1578,10 +1602,11 @@ impl World {
         raw.mute_until = self.hushed.get(&chat.id.to_string()).copied();
         let unread = |l: &&Letter| l.chat == chat.id && !l.out && l.id > chat.read_in;
         let unread = self.letters.iter().filter(unread).count();
+        let acts = &chat.acts;
         Some(
             types::Dialog {
                 pinned: chat.pinned,
-                unread_mark: false,
+                unread_mark: acts.marked,
                 view_forum_as_messages: false,
                 spam: false,
                 peer: peer(chat.id),
@@ -1589,14 +1614,14 @@ impl World {
                 read_inbox_max_id: chat.read_in,
                 read_outbox_max_id: chat.read_out,
                 unread_count: i32::try_from(unread).ok()?,
-                unread_mentions_count: 0,
-                unread_reactions_count: 0,
+                unread_mentions_count: i32::try_from(acts.mentions.len()).ok()?,
+                unread_reactions_count: i32::try_from(acts.reactions.len()).ok()?,
                 unread_poll_votes_count: 0,
                 notify_settings: raw.into(),
                 pts: is_channel(chat.id).then(|| chat.flow.pts()),
                 draft: None,
                 folder_id: chat.talk.archived.then_some(1),
-                ttl_period: None,
+                ttl_period: acts.lives,
             }
             .into(),
         )
@@ -1676,7 +1701,18 @@ impl World {
     /// Вікно в списку від найновішого: `offset_id` — перше, старіше за яке, `add_offset` — зсув.
     fn history(&mut self, request: functions::messages::GetHistory) -> Option<Vec<u8>> {
         let place = (request.offset_id, request.add_offset, request.limit);
+        let place = self.dated(number(&request.peer)?, request.offset_date, place);
         self.page(number(&request.peer)?, 0, place)
+    }
+
+    /// Місце за датою — те саме, що за першим повідомленням не старшим за неї.
+    fn dated(&self, chat: i64, date: i32, place: (i32, i32, i32)) -> (i32, i32, i32) {
+        if date == 0 || place.0 != 0 {
+            return place;
+        }
+        let later = |l: &&Letter| l.chat == chat && l.date >= date;
+        let first = self.letters.iter().filter(later).map(|l| l.id).min();
+        (first.unwrap_or(0), place.1, place.2)
     }
 
     /// `topic` 0 — увесь чат.
@@ -1830,10 +1866,12 @@ impl World {
                 *id
             }
             None => {
+                let quote = self.quoted(chat, request.reply)?;
                 let id = self.add(chat, request.text.to_owned(), true, reply, now());
                 let letter = self.letter(chat, id)?;
                 (letter.media, letter.album) = (media, album);
                 letter.talk.topic = topic;
+                letter.talk.quote = quote;
                 letter.talk.entities = request.entities.cloned();
                 if let Some(entities) = request.entities {
                     say(&format!("formatted {chat} {id} {}", entities.len()));

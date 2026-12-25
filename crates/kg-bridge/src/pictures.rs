@@ -12,8 +12,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    FileAsk, FileNews, FileTrouble, MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX, PictureOf,
-    PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, ToCore,
+    ActAsk, FileAsk, FileNews, FileTrouble, MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX,
+    PictureOf, PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, ToCore,
 };
 use kg_media::{Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
 
@@ -83,10 +83,19 @@ enum Job {
     },
 }
 
+/// Чим стане вибране.
+#[derive(Clone, Copy)]
+enum SendTo {
+    /// Новими повідомленнями.
+    New(kg_ipc::ReplyTo),
+    /// Файлом цього надісланого повідомлення.
+    Instead(i64),
+}
+
 /// Вибране, де хоч щось іде як фото.
 struct Sending {
     chat: i64,
-    reply: i64,
+    to: SendTo,
     /// Оформлення підпису й сам підпис.
     caption: (Vec<u8>, String),
     /// Котрі з вибраних — фото: решта йде файлами, і людина це бачить.
@@ -97,13 +106,22 @@ struct Sending {
 }
 
 impl Sending {
-    fn ask(&self) -> FileAsk<'_> {
-        FileAsk::SendPicked {
-            chat: self.chat,
-            reply: self.reply,
-            once: self.once,
-            marks: &self.caption.0,
-            text: &self.caption.1,
+    fn ask(&self) -> ToCore<'_> {
+        let (chat, marks, text) = (self.chat, &self.caption.0, &self.caption.1);
+        match self.to {
+            SendTo::New(reply) => ToCore::File(FileAsk::SendPicked {
+                chat,
+                reply,
+                once: self.once,
+                marks,
+                text,
+            }),
+            SendTo::Instead(id) => ToCore::Act(ActAsk::Replace {
+                chat,
+                id,
+                marks,
+                text,
+            }),
         }
     }
 }
@@ -188,20 +206,35 @@ pub(crate) fn unpick() {
 /// `false` — підпис задовгий.
 pub(crate) fn send_picked(
     chat: i64,
-    reply: i64,
+    reply: kg_ipc::ReplyTo,
     caption: (Vec<u8>, String),
     photos: Vec<u8>,
     once: Option<OnceFor>,
 ) -> bool {
-    let sending = Sending {
+    start(Sending {
         chat,
-        reply,
+        to: SendTo::New(reply),
         caption,
         photos,
         once,
         unpicked: *lock(&UNPICKED),
-    };
-    if ToCore::File(sending.ask()).frame().is_err() {
+    })
+}
+
+/// Так само, але перше з вибраного стає файлом уже надісланого повідомлення.
+pub(crate) fn replace_file(chat: i64, id: i64, caption: (Vec<u8>, String), photo: bool) -> bool {
+    start(Sending {
+        chat,
+        to: SendTo::Instead(id),
+        caption,
+        photos: if photo { vec![0] } else { Vec::new() },
+        once: None,
+        unpicked: *lock(&UNPICKED),
+    })
+}
+
+fn start(sending: Sending) -> bool {
+    if sending.ask().frame().is_err() {
         return false;
     }
     job(Job::Send(sending));
@@ -660,7 +693,7 @@ fn give_photos(sending: &Sending, photos: &[(u8, Ready)]) {
             height: sides.1,
         }));
     }
-    send(&ToCore::File(sending.ask()));
+    send(&sending.ask());
 }
 
 /// Вид — за вмістом: стікери приходять тією самою дорогою. Векторний стоїть на середньому кадрі, бо

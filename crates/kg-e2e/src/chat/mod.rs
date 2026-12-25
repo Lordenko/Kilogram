@@ -27,7 +27,7 @@ use kg_crypto::Entropy;
 use kg_secmem::Arena;
 
 pub use self::file::{FILE_BLOCK, FileKey};
-pub use self::wire::{Action, FileNote, Kind, LAYER, Media, Message, ONCE_MAX};
+pub use self::wire::{Action, FileNote, Kind, LAYER, Media, Message, ONCE_MAX, Span, Style};
 use self::wire::{Body, Layer};
 use crate::dh::{E2eError, Group, Secret, SharedKey};
 
@@ -54,6 +54,8 @@ pub enum ChatError {
     Broken,
     /// Тіло завелике.
     TooLong,
+    /// Застосунок співрозмовника не вміє ховати слів: показав би їх одразу.
+    Unhidden,
     /// Немає випадкових байтів або місця для ключа.
     Memory,
 }
@@ -65,6 +67,7 @@ impl fmt::Display for ChatError {
             Self::Old => "повідомлення вже було",
             Self::Broken => "протокол порушено",
             Self::TooLong => "повідомлення завелике",
+            Self::Unhidden => "сховане показалось би",
             Self::Memory => "немає пам'яті для ключа",
         })
     }
@@ -237,19 +240,32 @@ impl Chat {
         self.act(context, Action::Layer(LAYER))
     }
 
+    /// Чи прочитає повідомлення застосунок співрозмовника: спитати, доки його ніде не записано.
+    ///
+    /// # Errors
+    /// [`ChatError::TooLong`] — файл завеликий для його шару, [`ChatError::Unhidden`].
+    pub fn takes(&self, message: &Message) -> Result<(), ChatError> {
+        let layer = self.layer();
+        if !message.media.fits(layer) {
+            return Err(ChatError::TooLong);
+        }
+        message
+            .hides(layer)
+            .then_some(())
+            .ok_or(ChatError::Unhidden)
+    }
+
     /// Пише повідомлення. Номер (`random_id`) вигадує викликач: за ним він його й шукатиме.
     ///
     /// # Errors
     /// [`ChatError::Memory`], [`ChatError::TooLong`] — і тоді, коли файл завеликий для шару
-    /// співрозмовника.
+    /// співрозмовника, [`ChatError::Unhidden`].
     pub fn send<E: Entropy>(
         &mut self,
         context: &mut Context<'_, E>,
         message: Message,
     ) -> Result<Vec<Effect>, ChatError> {
-        if !message.media.fits(self.layer()) {
-            return Err(ChatError::TooLong);
-        }
+        self.takes(&message)?;
         let id = message.random_id;
         let mut effects = Vec::new();
         self.write(context, id, Body::Message(message), &mut effects)?;

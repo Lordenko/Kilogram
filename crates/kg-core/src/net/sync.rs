@@ -21,6 +21,7 @@ use kg_store::chats::{
     Change, ChannelState, Hush, Load, Outgoing, Room, Snapshot, SyncState, peer_flags, secret_id,
 };
 
+pub(crate) use self::act::{ActTold, ActWork, Invitation, Invite};
 use self::duty::Duty;
 #[cfg(test)]
 pub(crate) use self::duty::Manager;
@@ -37,6 +38,7 @@ use super::marks;
 use super::parse::{self, bare};
 use super::secret::{self, SecretWork};
 
+mod act;
 mod duty;
 mod search;
 mod talk;
@@ -50,7 +52,7 @@ const CHANNEL_UPDATES: i32 = 100;
 /// Про скільки чатів питати разом.
 const PEEKS: usize = 50;
 /// Скільки робіт чекає разом, крім надсилання: йому межу ставить база.
-const WORKS_MAX: usize = 64;
+const WORKS_MAX: usize = 256;
 /// Пауза після збою сервера.
 const TROUBLE: Duration = Duration::from_secs(5);
 /// Список чатів не розібрати: питати знову немає сенсу довго.
@@ -95,7 +97,7 @@ pub(crate) enum Work {
     },
     Delete {
         chat: i64,
-        id: i32,
+        ids: Vec<i32>,
         for_all: bool,
     },
     Read {
@@ -115,6 +117,8 @@ pub(crate) enum Work {
     Talk(TalkWork),
     /// Реакції, голоси, відкладене, реклама, картка чату й боти.
     Duty(DutyWork),
+    /// Звук, очищення, вихід, переходи, скарга й запрошення в папки.
+    Act(ActWork),
 }
 
 /// Яку частину історії забрати.
@@ -185,6 +189,8 @@ pub(crate) enum Told {
     Contacts,
     /// Реакції, відкладене, реклама, картка чату, боти й посилання.
     Duty(Box<DutyTold>),
+    /// Переходи, хто прочитав, скарга, посилання й запрошення.
+    Act(Box<ActTold>),
 }
 
 /// Що саме спитано. За цим розбирається відповідь.
@@ -235,10 +241,12 @@ pub(super) enum Kind {
     Card,
     /// Хто ховається за @ім'ям.
     Names,
+    /// «Згадку побачено»: про це каже екран, а не людина.
+    Looks,
     Other,
 }
 
-const KINDS: [Kind; 17] = [
+const KINDS: [Kind; 18] = [
     Kind::State,
     Kind::Difference,
     Kind::Channel,
@@ -255,6 +263,7 @@ const KINDS: [Kind; 17] = [
     Kind::Ads,
     Kind::Card,
     Kind::Names,
+    Kind::Looks,
     Kind::Other,
 ];
 
@@ -269,7 +278,7 @@ impl Work {
                 Kind::Send
             }
             Self::Page(_) => Kind::History,
-            Self::Read { .. } => Kind::Read,
+            Self::Read { .. } | Self::Unmark(_) => Kind::Read,
             Self::Secret(work) => match work {
                 SecretWork::Send(_) => Kind::Secret,
                 SecretWork::Group(_) | SecretWork::Request { .. } | SecretWork::Accept { .. } => {
@@ -279,6 +288,7 @@ impl Work {
             },
             Self::Talk(work) => work.kind(),
             Self::Duty(work) => work.kind(),
+            Self::Act(work) => work.kind(),
             _ => Kind::Other,
         }
     }
@@ -296,11 +306,16 @@ impl Work {
     /// Чи чекає, скільки б не було зв'язку: про решту людина дізнається одразу.
     const fn lasts(&self) -> bool {
         match self {
-            Self::Send(_) | Self::Read { .. } | Self::Opened(_) | Self::Heard { .. } => true,
+            Self::Send(_)
+            | Self::Read { .. }
+            | Self::Unmark(_)
+            | Self::Opened(_)
+            | Self::Heard { .. } => true,
             // Решта вже в базі, і людина свого дочекалась.
             Self::Secret(work) => !matches!(work, SecretWork::Group(_)),
             Self::Talk(work) => work.lasts(),
             Self::Duty(work) => work.lasts(),
+            Self::Act(work) => work.lasts(),
             _ => false,
         }
     }
@@ -620,10 +635,26 @@ impl Sync {
                     return;
                 }
             }
+            Work::Act(new) => {
+                if self.add_act(new) {
+                    return;
+                }
+            }
             Work::Edit { .. } | Work::Delete { .. } | Work::Opened(_) | Work::Heard { .. } => {}
         }
-        let others = |q: &&Queued| !matches!(q.work, Work::Send(_) | Work::Secret(_));
-        if self.works.iter().filter(others).count() >= WORKS_MAX {
+        // Скільки ненадісланого й секретного, обмежує база, а «прочитано» — одне на розмову.
+        let bounded = |work: &Work| {
+            matches!(
+                work,
+                Work::Send(_)
+                    | Work::Secret(_)
+                    | Work::Read { .. }
+                    | Work::Unmark(_)
+                    | Work::Act(ActWork::AllLooked { .. })
+            )
+        };
+        let others = |q: &&Queued| !bounded(&q.work);
+        if !bounded(&work) && self.works.iter().filter(others).count() >= WORKS_MAX {
             self.refuse(&work, ChatRefusal::TooMany, 0);
         } else {
             self.push(work);
@@ -962,7 +993,7 @@ impl Sync {
                 return None;
             };
             if peer.is_none() {
-                (peer, reply) = (self.input(out.chat), reply_to(out.topic, out.reply));
+                (peer, reply) = (self.input(out.chat), answering(out));
             }
             let single = types::InputSingleMedia {
                 media: media(out.load.as_ref()?, queued.file.clone()?),
@@ -997,15 +1028,37 @@ impl Sync {
     fn request(&self, work: &Work, file: Option<Held>) -> Option<Vec<u8>> {
         Some(match work {
             Work::Send(Outgoing {
-                random,
                 chat,
-                topic,
                 text,
                 marks,
-                reply,
                 load: Some(load),
+                edit: edit @ 1..,
                 ..
-            }) => functions::messages::SendMedia {
+            }) => functions::messages::EditMessage {
+                no_webpage: false,
+                invert_media: false,
+                peer: self.input(*chat)?,
+                id: *edit,
+                message: Some(text.clone()),
+                media: Some(media(load, file?)),
+                reply_markup: None,
+                entities: marks::said(text, marks, |user| self.user(user)),
+                schedule_date: None,
+                schedule_repeat_period: None,
+                quick_reply_shortcut_id: None,
+                rich_message: None,
+            }
+            .to_bytes(),
+            Work::Send(
+                out @ Outgoing {
+                    random,
+                    chat,
+                    text,
+                    marks,
+                    load: Some(load),
+                    ..
+                },
+            ) => functions::messages::SendMedia {
                 silent: false,
                 background: false,
                 // Файл ішов довго, і тепер там може стояти вже нова: стару стерто окремо.
@@ -1015,7 +1068,7 @@ impl Sync {
                 invert_media: false,
                 allow_paid_floodskip: false,
                 peer: self.input(*chat)?,
-                reply_to: reply_to(*topic, *reply),
+                reply_to: answering(out),
                 media: media(load, file?),
                 message: text.clone(),
                 random_id: *random,
@@ -1040,7 +1093,7 @@ impl Sync {
                 invert_media: false,
                 allow_paid_floodskip: false,
                 peer: self.input(out.chat)?,
-                reply_to: reply_to(out.topic, out.reply),
+                reply_to: answering(out),
                 message: out.text.clone(),
                 random_id: out.random,
                 reply_markup: None,
@@ -1075,14 +1128,14 @@ impl Sync {
                 rich_message: None,
             }
             .to_bytes(),
-            Work::Delete { chat, id, for_all } => match self.input_channel(*chat) {
+            Work::Delete { chat, ids, for_all } => match self.input_channel(*chat) {
                 Some(channel) => {
-                    let id = vec![*id];
+                    let id = ids.clone();
                     functions::channels::DeleteMessages { channel, id }.to_bytes()
                 }
                 None => functions::messages::DeleteMessages {
                     revoke: *for_all,
-                    id: vec![*id],
+                    id: ids.clone(),
                 }
                 .to_bytes(),
             },
@@ -1123,6 +1176,7 @@ impl Sync {
             Work::Secret(work) => return work.request(|chat| self.hashes.get(&chat).copied()),
             Work::Talk(work) => return self.talk_request(work),
             Work::Duty(work) => return self.duty_request(work),
+            Work::Act(work) => return self.act_request(work),
             Work::Typing(room) => functions::messages::SetTyping {
                 peer: self.input(room.chat)?,
                 top_msg_id: (room.topic != 0).then_some(room.topic),
@@ -1612,6 +1666,10 @@ impl Sync {
                 Ok(history) => return self.page(*page, history),
                 Err(e) => e,
             },
+            (Work::Send(out), Ok(body)) if out.edit != 0 => {
+                let random = out.random;
+                return self.replaced(random, &body);
+            }
             (Work::Send(_), Ok(body)) => return self.sent(&body),
             (Work::Secret(work), Ok(body)) => {
                 let Some(done) = work.done(&body) else {
@@ -1630,6 +1688,12 @@ impl Sync {
                 return;
             }
             (Work::Duty(work), Ok(body)) => return self.duty_done(work, &body),
+            (Work::Act(work), Ok(body)) => {
+                if self.act_done(work, &body) {
+                    self.requeue(queued);
+                }
+                return;
+            }
             (_, Ok(_)) => return self.done(&queued.work),
             (_, Err(e)) => Some(e),
         };
@@ -1645,6 +1709,29 @@ impl Sync {
         if enums::Updates::from_bytes(body).is_err() {
             self.reconnected();
         }
+    }
+
+    /// Файл повідомлення замінено. Нове повідомлення беремо звідси ж: інакше вивантажене дісталось
+    /// б старому файлу, а його можуть мати й інші повідомлення.
+    fn replaced(&mut self, random: i64, body: &[u8]) {
+        let updates = match enums::Updates::from_bytes(body) {
+            Ok(enums::Updates::Updates(all)) => all.updates,
+            Ok(enums::Updates::Combined(all)) => all.updates,
+            Ok(enums::Updates::UpdateShort(one)) => vec![one.update],
+            _ => Vec::new(),
+        };
+        let edited = updates
+            .iter()
+            .find_map(|one| match parse::update(one, self.me) {
+                Some(edited @ Change::Edited(_)) => Some(edited),
+                _ => None,
+            });
+        let kept = edited.is_some();
+        if !kept {
+            self.reconnected();
+        }
+        self.changes.extend(edited);
+        self.changes.push(Change::Replaced { random, kept });
     }
 
     /// Сервер відмовив у запиті, який ніс усі ці роботи: одну чи альбом.
@@ -1682,7 +1769,11 @@ impl Sync {
             "RANDOM_ID_DUPLICATE" if !matches!(work, Work::Secret(SecretWork::Send(_))) => {
                 self.reconnected();
             }
-            "MESSAGE_NOT_MODIFIED" => {}
+            "MESSAGE_NOT_MODIFIED" => {
+                if matches!(work, Work::Send(_)) {
+                    self.unsent(&work);
+                }
+            }
             // У пакеті секретного чату — ключ від саме цього вивантаження: файл піде новим.
             "FILE_PART_MISSING" if lost.is_some() => self.changes.extend(lost),
             // Вивантажене сервер тримає недовго: поки не було зв'язку, могло й зникнути, а з
@@ -1707,6 +1798,7 @@ impl Sync {
                 match &work {
                     Work::Secret(work) => self.changes.extend(work.refused(error)),
                     Work::Duty(work) if self.duty_refused(work, error) => return,
+                    Work::Act(work) if self.act_refused(work, error) => return,
                     _ => all.iter().for_each(|queued| self.unsent(&queued.work)),
                 }
                 self.refuse(&work, refusal(error), 0);
@@ -1737,9 +1829,9 @@ impl Sync {
             Work::Opened(id) => self.changes.push(Change::OpenedTold(id)),
             Work::Heard { chat, id } => self.changes.push(Change::HeardTold { chat, id }),
             Work::Unmark(chat) => self.changes.push(Change::Marked { chat, on: false }),
-            Work::Delete { chat, id, .. } => self.changes.push(Change::Deleted {
+            Work::Delete { chat, ref ids, .. } => self.changes.push(Change::Deleted {
                 channel: bare(chat).map(|_| chat),
-                ids: vec![id],
+                ids: ids.clone(),
             }),
             _ => {}
         }
@@ -1752,6 +1844,10 @@ impl Sync {
 
     fn unsent(&mut self, work: &Work) {
         match *work {
+            Work::Send(Outgoing { random, edit, .. }) if edit != 0 => {
+                let kept = false;
+                self.changes.push(Change::Replaced { random, kept });
+            }
             Work::Send(Outgoing { random, .. }) => {
                 self.changes.push(Change::SendFailed { random });
             }
@@ -1801,6 +1897,13 @@ impl Sync {
             Work::Duty(work) => {
                 self.duty_failed(work, why);
                 match work.blamed() {
+                    Some(chat) => (chat, 0),
+                    None => return,
+                }
+            }
+            Work::Act(work) => {
+                self.act_failed(work, why);
+                match work.blames() {
                     Some(chat) => (chat, 0),
                     None => return,
                 }
@@ -1933,6 +2036,11 @@ type Answer<T> = Result<T, Option<RpcError>>;
 
 fn read<T: Deserializable>(answer: Result<Vec<u8>, RpcError>) -> Answer<T> {
     T::from_bytes(&answer?).map_err(|_| None)
+}
+
+/// На що відповідає повідомлення з черги.
+fn answering(out: &Outgoing) -> Option<enums::InputReplyTo> {
+    reply_to(out.topic, out.reply, out.quote.as_ref())
 }
 
 fn holds_all(count: i32, messages: &[enums::Message]) -> bool {

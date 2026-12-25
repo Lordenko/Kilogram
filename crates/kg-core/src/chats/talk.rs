@@ -6,10 +6,10 @@
 
 use kg_crypto::{Entropy, OsEntropy};
 use kg_ipc::{
-    Bare, ChatAct, ChatKind, ChatPrefs, ChatRefusal, ChatView, Content, DraftInfo, FORWARD_MAX,
-    FolderAsk, FolderBody, FolderChat, FolderInfo, FolderList, Notice, PLACES_MAX, PinAct, PinList,
-    TOPIC_ROWS_MAX, TalkAsk, TalkNews, ToUi, TopicAct, TopicInfo, TopicList, TopicRow, TypingInfo,
-    cover, unpack,
+    Bare, ChatAct, ChatKind, ChatPrefs, ChatRefusal, ChatView, Content, DraftInfo, FolderAsk,
+    FolderBody, FolderChat, FolderInfo, FolderList, Notice, PLACES_MAX, PinAct, PinList, ReplyTo,
+    RowAct, TOPIC_ROWS_MAX, TalkAsk, TalkNews, ToUi, TopicAct, TopicInfo, TopicList, TopicRow,
+    TypingInfo, cover, unpack,
 };
 use kg_store::StoreError;
 use kg_store::chats::{
@@ -17,6 +17,7 @@ use kg_store::chats::{
     Touched, folder_flags, peer_flags, topic_flags,
 };
 
+use super::acts::{Acting, answering, is_bearable, target};
 use super::search::Seek;
 use super::{
     Answer, Ask, Book, FRAME, Stamp, TEXT_MAX, View, delivery, excerpt, fits, kind, own_marks,
@@ -64,15 +65,6 @@ pub(crate) enum Talking {
     },
     DropFolder(i32),
     OrderFolders(Vec<i32>),
-    Archive {
-        chat: i64,
-        on: bool,
-    },
-    PinChat {
-        view: ChatView,
-        chat: i64,
-        on: bool,
-    },
     OrderChats {
         view: ChatView,
         chats: Vec<i64>,
@@ -88,7 +80,7 @@ pub(crate) enum Talking {
         bare: Bare,
         ids: Vec<i64>,
     },
-    Draft(Draft),
+    Draft(Draft, ReplyTo),
     Search(Seek),
     Join {
         chat: i64,
@@ -102,15 +94,11 @@ impl Talking {
     /// Кому сказати про відмову; 0 — це про папку.
     pub(super) const fn chat(&self) -> i64 {
         match self {
-            Self::Topics { chat, .. }
-            | Self::Archive { chat, .. }
-            | Self::PinChat { chat, .. }
-            | Self::Join { chat, .. }
-            | Self::Pin { chat, .. } => *chat,
+            Self::Topics { chat, .. } | Self::Join { chat, .. } | Self::Pin { chat, .. } => *chat,
             // «Збережене» UI за номером не знає, тож про невдачу каже чат, звідки пересилали.
             Self::Forward { to, from, .. } if to.chat == 0 => *from,
             Self::Topic { room, .. } | Self::Forward { to: room, .. } => room.chat,
-            Self::Draft(draft) => draft.room.chat,
+            Self::Draft(draft, _) => draft.room.chat,
             Self::Folders
             | Self::Folder(_)
             | Self::SaveFolder { .. }
@@ -130,7 +118,7 @@ impl Talking {
             (Self::Search(Seek::More(_)), Self::Search(old)) => matches!(old, Seek::More(_)),
             (Self::Search(_), Self::Search(_)) => true,
             (Self::Prefs(new), Self::Prefs(old)) => new.is_some() || old.is_none(),
-            (Self::Draft(new), Self::Draft(old)) => new.room == old.room,
+            (Self::Draft(new, _), Self::Draft(old, _)) => new.room == old.room,
             _ => false,
         }
     }
@@ -142,7 +130,11 @@ impl From<TalkAsk<'_>> for Ask {
             TalkAsk::Topics { chat, first, count } => Talking::Topics { chat, first, count },
             TalkAsk::OpenTopic { chat, topic, at } => {
                 let room = Room { chat, topic };
-                return Self::Open { room, at };
+                return Self::Open {
+                    room,
+                    at,
+                    peek: false,
+                };
             }
             TalkAsk::Topic { chat, topic, act } => Talking::Topic {
                 room: Room { chat, topic },
@@ -167,14 +159,18 @@ impl From<TalkAsk<'_>> for Ask {
                     title: line(title).trim().to_owned(),
                     emoticon: line(emoticon),
                     flags: flags & FOLDER_FLAGS,
+                    // Колір тегу вибирають окремо: `save_folder` лишає той, що був.
+                    color: None,
                     tl: Vec::new(),
                     chats: chats.all().collect(),
                 },
                 local,
             },
-            TalkAsk::Arrange(ChatAct::Archive { chat, on }) => Talking::Archive { chat, on },
+            TalkAsk::Arrange(ChatAct::Archive { chat, on }) => {
+                return Self::arrange(RowAct::Archive(on), chat);
+            }
             TalkAsk::Arrange(ChatAct::Pin { view, chat, on }) => {
-                Talking::PinChat { view, chat, on }
+                return Self::arrange(RowAct::Pin(view, on), chat);
             }
             TalkAsk::Arrange(ChatAct::Order { view, chats }) => Talking::OrderChats {
                 view,
@@ -202,14 +198,26 @@ impl From<TalkAsk<'_>> for Ask {
                 reply,
                 marks,
                 text,
-            } => Talking::Draft(Draft {
-                room: Room { chat, topic },
-                text: text.to_owned(),
-                marks: marks.to_vec(),
-                reply: i32::try_from(reply).unwrap_or(0).max(0),
-                date: 0,
-            }),
+            } => Talking::Draft(
+                Draft {
+                    room: Room { chat, topic },
+                    text: text.to_owned(),
+                    marks: marks.to_vec(),
+                    reply: super::reply_to(reply.id),
+                    quote: None,
+                    date: 0,
+                },
+                reply,
+            ),
         })
+    }
+}
+
+impl Ask {
+    /// Те саме, що й із кількома чатами, лише з одним.
+    fn arrange(act: RowAct, chat: i64) -> Self {
+        let chats = vec![chat];
+        Self::Act(Box::new(Acting::Chats { act, chats }))
     }
 }
 
@@ -350,7 +358,7 @@ pub(super) const fn shelf(view: ChatView) -> Shelf {
 }
 
 /// Кінець списку закріплених у папці: щойно закріплений — найперший.
-fn highest(folder: &Folder) -> i32 {
+pub(super) fn highest(folder: &Folder) -> i32 {
     let ranks = folder.chats.iter().map(|(_, how)| *how);
     ranks.max().unwrap_or(0).max(0)
 }
@@ -360,13 +368,31 @@ fn told(news: TalkNews) -> ToUi {
 }
 
 fn draft_info(room: Room, draft: Option<Draft>) -> TalkNews {
-    let (text, marks, reply) = draft.map_or_else(Default::default, |d| (d.text, d.marks, d.reply));
+    let Some(draft) = draft else {
+        return TalkNews::Draft(DraftInfo {
+            chat: room.chat,
+            topic: room.topic,
+            reply: ReplyTo::default(),
+            marks: Vec::new(),
+            text: String::new(),
+        });
+    };
+    // Межі, які не влазять, — не цитата: відповідь лишається на все повідомлення.
+    let place = draft.quote.as_ref().and_then(|quote| {
+        let len = u16::try_from(quote.text.encode_utf16().count()).ok()?;
+        Some((u16::try_from(quote.at).ok()?, len))
+    });
+    let (start, len) = place.unwrap_or_default();
     TalkNews::Draft(DraftInfo {
         chat: room.chat,
         topic: room.topic,
-        reply: reply.into(),
-        marks: unpack(&text, &marks).unwrap_or_default(),
-        text,
+        reply: ReplyTo {
+            id: draft.reply.into(),
+            start,
+            len,
+        },
+        marks: unpack(&draft.text, &draft.marks).unwrap_or_default(),
+        text: draft.text,
     })
 }
 
@@ -399,6 +425,7 @@ impl Book {
             Talking::Folders => {
                 self.watching.folders = true;
                 self.watching.told = None;
+                self.deeds.retell();
                 answer.tell.extend(self.folder_list(db, stamp.now)?);
                 Ok(answer)
             }
@@ -416,40 +443,6 @@ impl Book {
                 }
             },
             Talking::OrderFolders(order) => self.order_folders(db, order, stamp.now),
-            Talking::Archive { chat, on } => {
-                // Секретного чату сервер не знає, а свого архіву для них поки немає (`D121`).
-                if is_secret(chat) {
-                    return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
-                }
-                let work = TalkWork::Archive { chat, on };
-                answer.works.push(Work::Talk(work));
-                Ok(answer)
-            }
-            Talking::PinChat {
-                view: ChatView::Folder(id),
-                chat,
-                on,
-            } => self.change_folder(db, id, stamp.now, |folder| {
-                let how = if on {
-                    highest(folder).saturating_add(1)
-                } else {
-                    0
-                };
-                match folder.chats.iter_mut().find(|(c, _)| *c == chat) {
-                    // Закріплений лишається на своєму місці.
-                    Some((_, old)) if on && *old > 0 => {}
-                    Some((_, old)) => *old = how,
-                    None => folder.chats.push((chat, how)),
-                }
-            }),
-            Talking::PinChat { chat, on, .. } => {
-                if is_secret(chat) {
-                    return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
-                }
-                let work = TalkWork::PinChat { chat, on };
-                answer.works.push(Work::Talk(work));
-                Ok(answer)
-            }
             Talking::OrderChats {
                 view: ChatView::Folder(id),
                 chats,
@@ -461,8 +454,7 @@ impl Book {
                     *how = ranks.get(chat).copied().unwrap_or(0);
                 }
             }),
-            Talking::OrderChats { view, mut chats } => {
-                chats.retain(|chat| !is_secret(*chat));
+            Talking::OrderChats { view, chats } => {
                 answer.works.push(Work::Talk(TalkWork::ChatOrder {
                     archived: view == ChatView::Archive,
                     order: chats,
@@ -475,9 +467,9 @@ impl Book {
                 to,
                 bare,
                 ids,
-            } => self.forward(db, (from, &ids), to, bare, stamp.now),
-            Talking::Draft(draft) if is_secret(draft.room.chat) => self.whisper_draft(db, draft),
-            Talking::Draft(draft) => self.draft(db, draft, stamp.now),
+            } => self.forward(db, (from, &ids), &[to], bare, stamp.now),
+            Talking::Draft(draft, _) if is_secret(draft.room.chat) => self.whisper_draft(db, draft),
+            Talking::Draft(draft, reply) => self.draft(db, draft, reply, stamp.now),
             Talking::Search(seek) => self.seek(db, seek),
             Talking::Join { chat, on } => {
                 let header = db.header(chat)?;
@@ -553,10 +545,11 @@ impl Book {
     }
 
     /// Папки, якщо про них ще не сказано саме це.
-    fn folder_list(&mut self, db: &Chats<'_>, now: i32) -> Result<Option<ToUi>, StoreError> {
+    fn folder_list(&mut self, db: &Chats<'_>, now: i32) -> Result<Vec<ToUi>, StoreError> {
         if !self.watching.folders {
-            return Ok(None);
+            return Ok(Vec::new());
         }
+        let mut tell = Vec::from_iter(self.tag_list(db, now)?);
         let list = FolderList {
             folders: db
                 .folders(now)?
@@ -571,11 +564,11 @@ impl Book {
             archived: db.list(Shelf::Archive, 0, 0, now)?.0,
             archived_unread: db.unread_in(true)?,
         };
-        if self.watching.told.as_ref() == Some(&list) {
-            return Ok(None);
+        if self.watching.told.as_ref() != Some(&list) {
+            self.watching.told = Some(list.clone());
+            tell.push(told(TalkNews::Folders(list)));
         }
-        self.watching.told = Some(list.clone());
-        Ok(Some(told(TalkNews::Folders(list))))
+        Ok(tell)
     }
 
     /// Закріплене в розмові.
@@ -736,8 +729,11 @@ impl Book {
             return refuse(ChatRefusal::Failed);
         }
         if folder.id < 0 || (folder.id == 0 && local) {
-            if folder.id < 0 && db.folder(folder.id)?.is_none() {
-                return refuse(ChatRefusal::Gone);
+            if folder.id < 0 {
+                let Some((old, _)) = db.folder(folder.id)? else {
+                    return refuse(ChatRefusal::Gone);
+                };
+                folder.color = old.color;
             }
             // Серверних рахує сервер, а цих — ніхто: список папок мусить улізти в один кадр.
             let own = |id: i32| id < 0;
@@ -770,7 +766,7 @@ impl Book {
                 return refuse(ChatRefusal::Gone);
             };
             folder.flags |= old.flags & folder_flags::SHARED;
-            folder.tl = old.tl;
+            (folder.tl, folder.color) = (old.tl, old.color);
         }
         self.shared_folder(db, folder, now)
     }
@@ -789,7 +785,7 @@ impl Book {
         Ok(answer)
     }
 
-    fn change_folder(
+    pub(super) fn change_folder(
         &mut self,
         db: &mut Chats<'_>,
         id: i32,
@@ -879,39 +875,43 @@ impl Book {
 
     /// Захищене, одноразове й секретне не виходить зі свого чату, а в секретний чужого не несуть:
     /// сервер не вміє цього сам.
-    fn forward(
+    pub(super) fn forward(
         &mut self,
         db: &mut Chats<'_>,
         (from, ids): (i64, &[i64]),
-        to: Room,
+        to: &[Room],
         bare: Bare,
         now: i32,
     ) -> Result<Answer, StoreError> {
-        // Чат 0 — «Збережене»: номера свого акаунта UI не знає. Відмову тоді чує чат, звідки несли.
-        let (to, heard) = match to.chat {
-            0 => match db.only(ChatKind::Saved.code())? {
-                Some(own) => (Room::from(own), from),
-                None => return Ok(Answer::refuse(from, ChatRefusal::Failed)),
-            },
-            chat => (to, chat),
+        // Відмову чує чат, у який несли, а коли їх кілька чи це «Збережене» — той, звідки.
+        let heard = match to {
+            [Room { chat, .. }] if *chat != 0 => *chat,
+            _ => from,
         };
         let refuse = |why| Ok(Answer::refuse(heard, why));
-        let (Some(source), Some(target)) = (db.header(from)?, db.header(to.chat)?) else {
-            return refuse(ChatRefusal::Gone);
-        };
-        let to = room_of(&target, to);
-        let writes = place(db, to)?.is_some_and(|place| place.flags & peer_flags::WRITE != 0);
-        if !writes || is_secret(to.chat) || is_secret(from) {
-            return refuse(ChatRefusal::Forbidden);
-        }
-        let view = View::new(&source, now);
         let mut ids = ids.to_vec();
         ids.sort_unstable();
         ids.dedup();
-        if ids.is_empty() || ids.len() > FORWARD_MAX {
+        if !is_bearable(ids.len(), to.len()) {
             return refuse(ChatRefusal::TooMany);
         }
-        let mut queue = Vec::with_capacity(ids.len());
+        let Some(source) = db.header(from)? else {
+            return refuse(ChatRefusal::Gone);
+        };
+        if is_secret(from) {
+            return refuse(ChatRefusal::Forbidden);
+        }
+        // Спершу всі місця: переслане в половину чатів людина мусила б розшукувати сама.
+        let mut rooms = Vec::with_capacity(to.len());
+        for to in to {
+            match target(db, *to)? {
+                Ok(room) if rooms.contains(&room) => {}
+                Ok(room) => rooms.push(room),
+                Err(why) => return refuse(why),
+            }
+        }
+        let view = View::new(&source, now);
+        let mut picked = Vec::with_capacity(ids.len());
         for id in ids {
             let (Some(shown), Ok(id)) = (db.message(from, id)?, i32::try_from(id)) else {
                 return refuse(ChatRefusal::Gone);
@@ -919,18 +919,19 @@ impl Book {
             if !view.message(&shown).can_forward {
                 return refuse(ChatRefusal::Forbidden);
             }
-            let mut random = [0; 8];
-            OsEntropy.fill(&mut random)?;
             let caption = bare == Bare::Caption && shown.content != Content::Text.code();
             let whole = !caption;
-            queue.push(Outgoing {
+            picked.push(Outgoing {
                 num: 0,
-                random: i64::from_le_bytes(random),
-                chat: to.chat,
-                topic: to.topic,
+                random: 0,
+                chat: 0,
+                topic: 0,
                 text: if whole { shown.text } else { String::new() },
                 marks: if whole { shown.marks } else { Vec::new() },
                 reply: 0,
+                quote: None,
+                excerpt: String::new(),
+                edit: 0,
                 load: None,
                 album: None,
                 forward: Some(Forward {
@@ -940,6 +941,19 @@ impl Book {
                     bare: bare.code(),
                 }),
             });
+        }
+        let mut queue = Vec::with_capacity(picked.len().saturating_mul(rooms.len()));
+        for room in rooms {
+            for one in &picked {
+                let mut random = [0; 8];
+                OsEntropy.fill(&mut random)?;
+                queue.push(Outgoing {
+                    random: i64::from_le_bytes(random),
+                    chat: room.chat,
+                    topic: room.topic,
+                    ..one.clone()
+                });
+            }
         }
         let Some(queued) = db.enqueue(queue, now)? else {
             return refuse(ChatRefusal::TooMany);
@@ -953,6 +967,7 @@ impl Book {
         &mut self,
         db: &mut Chats<'_>,
         mut draft: Draft,
+        reply: ReplyTo,
         now: i32,
     ) -> Result<Answer, StoreError> {
         let chat = draft.room.chat;
@@ -961,6 +976,11 @@ impl Book {
         };
         if draft.text.encode_utf16().count() > TEXT_MAX {
             return Ok(Answer::refuse(chat, ChatRefusal::TooLong));
+        }
+        // Фрагмента вже немає чи цитувати його не можна — лишається відповідь на все повідомлення.
+        let to = answering(db, chat, reply)?.unwrap_or_default();
+        if to.reply != 0 {
+            draft.quote = to.quote;
         }
         draft.room = room_of(&header, draft.room);
         draft.marks = own_marks(&draft.text, &draft.marks, &draft.text);

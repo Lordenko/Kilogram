@@ -18,6 +18,8 @@ const fn room(topic: i32) -> Room {
 
 fn topic(id: i32, top: i32, unread: u32, flags: u32) -> Change {
     Change::Topic(Topic {
+        mentions: 0,
+        reactions: 0,
         room: room(id),
         title: format!("Тема {id}"),
         color: 1,
@@ -175,7 +177,7 @@ fn a_letter_goes_to_the_open_topic_and_not_to_a_closed_one() {
     let mut base = forum(RIGHTS);
     let write = |topic| Ask::Send {
         room: room(topic),
-        reply: 0,
+        reply: ReplyTo::default(),
         text: "лист".into(),
         marks: Vec::new(),
     };
@@ -406,7 +408,9 @@ fn a_local_folder_never_reaches_the_server() {
 fn a_shared_folder_changes_at_once_and_goes_to_the_server() {
     let mut base = base();
     base.filled(PERSON, 1..4, 1);
+    base.filled(GROUP, 1..4, 1);
     let folder = |id, title: &str| Folder {
+        color: None,
         id,
         title: title.into(),
         emoticon: String::new(),
@@ -612,7 +616,7 @@ fn a_draft_follows_its_chat() {
     let write = |text| TalkAsk::Draft {
         chat: PERSON,
         topic: 0,
-        reply: 2,
+        reply: 2_i64.into(),
         marks: &[],
         text,
     };
@@ -625,10 +629,14 @@ fn a_draft_follows_its_chat() {
     let [draft] = drafts(&answer)[..] else {
         panic!();
     };
-    assert_eq!((draft.text.as_str(), draft.reply), ("не дописав", 2));
+    assert_eq!(
+        (draft.text.as_str(), draft.reply),
+        ("не дописав", 2_i64.into())
+    );
     // На іншому пристрої дописали: відкритий чат про це знає.
     let told = |text: &str, date| {
         Change::Draft(Draft {
+            quote: None,
             room: PERSON.into(),
             text: text.into(),
             marks: Vec::new(),
@@ -776,7 +784,7 @@ fn a_draft_in_the_list_hides_what_a_spoiler_hides() {
     let typed = TalkAsk::Draft {
         chat: PERSON,
         topic: 0,
-        reply: 0,
+        reply: 0_i64.into(),
         marks: &marks,
         text,
     };

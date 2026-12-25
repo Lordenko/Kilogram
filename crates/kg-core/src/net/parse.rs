@@ -4,10 +4,12 @@
 
 use grammers_session::types::{PeerId, PeerKind};
 use grammers_tl_types::{Serializable, enums, types};
-use kg_ipc::{ChatKind, Content, LINE_MAX, SHOWN_MESSAGE_MAX, TypingAct, cover};
+use kg_ipc::{
+    ChatKind, Content, LINE_MAX, MESSAGE_MAX, SHOWN_MESSAGE_MAX, TAG_COLORS, TypingAct, cover,
+};
 use kg_store::chats::{
-    Change, Dialog, Draft, Extra, File, Folder, Hush, Message, Origin, Peer, Photo, Rings, Room,
-    Topic, folder_flags, message_flags, peer_flags, topic_flags,
+    Change, Dialog, Draft, Extra, File, Folder, Hush, Message, Origin, Peer, Photo, Quote, Rings,
+    Room, Topic, folder_flags, message_flags, peer_flags, topic_flags,
 };
 
 use super::remote::{ONCE_MAX, Remote, played_max};
@@ -190,12 +192,20 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
                 (None, Some(enums::ChatBannedRights::Rights(r))) => !r.pin_messages,
                 (None, None) => true,
             };
+            // Рядове право групи: заборонити його можна всім разом.
+            let informs = match (&c.admin_rights, &c.default_banned_rights) {
+                _ if c.creator => true,
+                (Some(enums::ChatAdminRights::Rights(r)), _) => r.change_info,
+                (None, Some(enums::ChatBannedRights::Rights(r))) => !r.change_info,
+                (None, None) => true,
+            };
             let flags = flag(writes, peer_flags::WRITE)
                 | flag(pins && !c.left && !c.deactivated, peer_flags::PIN)
                 | flag(c.noforwards, peer_flags::PROTECTED)
                 | flag(admin, peer_flags::DELETE)
                 | flag(c.migrated_to.is_some(), peer_flags::HIDDEN)
                 | flag(c.creator, peer_flags::OWNER)
+                | flag(informs && !c.left && !c.deactivated, peer_flags::INFO)
                 | peer_flags::GROUP;
             group(c.id, &c.title, flags, Some(chat_face(&c.photo, None)))
         }
@@ -226,6 +236,7 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
             } else {
                 can(|r| r.pin_messages) || free(|r| r.pin_messages)
             };
+            let informs = can(|r| r.change_info) || (!c.broadcast && free(|r| r.change_info));
             let forum = c.forum && !c.broadcast && !c.monoforum;
             let manages = can(|r| r.manage_topics);
             let topics = manages || free(|r| r.manage_topics);
@@ -245,6 +256,12 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
                 | flag(c.broadcast && can(|r| r.edit_messages), peer_flags::EDIT)
                 | flag(c.left || c.monoforum, peer_flags::HIDDEN)
                 | flag(c.creator, peer_flags::OWNER)
+                | flag(
+                    c.username.is_some() || c.usernames.is_some(),
+                    peer_flags::PUBLIC,
+                )
+                | flag(informs && !c.left, peer_flags::INFO)
+                | flag(can(|r| r.invite_users) && !c.left, peer_flags::INVITE)
                 | warned(c.scam, c.fake, c.verified);
             let hash = c.access_hash.filter(|_| !c.min);
             let face = Some(chat_face(&c.photo, c.access_hash));
@@ -267,6 +284,7 @@ fn draft(room: Room, draft: Option<&enums::DraftMessage>) -> Draft {
         text: String::new(),
         marks: Vec::new(),
         reply: 0,
+        quote: None,
         date: 0,
     };
     match draft {
@@ -277,22 +295,38 @@ fn draft(room: Room, draft: Option<&enums::DraftMessage>) -> Draft {
         },
         Some(enums::DraftMessage::Message(d)) => {
             let text = cut(d.message.clone(), SHOWN_MESSAGE_MAX);
-            let reply = match &d.reply_to {
+            let (reply, quote) = match &d.reply_to {
                 Some(enums::InputReplyTo::Message(r)) if r.reply_to_peer_id.is_none() => {
-                    r.reply_to_msg_id.max(0)
+                    (r.reply_to_msg_id.max(0), quoted(r))
                 }
-                _ => 0,
+                _ => (0, None),
+            };
+            // Перше повідомлення теми — лише її адреса, якщо не цитують саме його.
+            let reply = if reply == room.topic && quote.is_none() {
+                0
+            } else {
+                reply
             };
             Draft {
                 marks: marks::heard(&text, d.entities.as_deref()).0,
                 text,
-                // Перше повідомлення теми — лише її адреса.
-                reply: if reply == room.topic { 0 } else { reply },
+                quote: quote.filter(|_| reply != 0),
+                reply,
                 date: d.date,
                 room,
             }
         }
     }
+}
+
+/// Фрагмент, на який відповідає чернетка.
+fn quoted(reply: &types::InputReplyToMessage) -> Option<Quote> {
+    let text = cut(reply.quote_text.clone()?, MESSAGE_MAX);
+    (!text.is_empty()).then(|| Quote {
+        marks: marks::heard(&text, reply.quote_entities.as_deref()).0,
+        text,
+        at: reply.quote_offset.unwrap_or(0).max(0),
+    })
 }
 
 /// Тема й чернетка в ній. Скорочений об'єкт не знає ні лічильників, ні меж: його пропускаємо.
@@ -318,6 +352,8 @@ pub(super) fn topic(chat: i64, raw: &enums::ForumTopic) -> Option<(Topic, Draft)
         unread: t.unread_count.max(0).unsigned_abs(),
         pinned: t.pinned,
         muted: until(&t.notify_settings),
+        mentions: t.unread_mentions_count.max(0).unsigned_abs(),
+        reactions: t.unread_reactions_count.max(0).unsigned_abs(),
     };
     Some((parsed, draft(room, t.draft.as_ref())))
 }
@@ -347,6 +383,11 @@ pub(super) fn folder(filter: &enums::DialogFilter, me: i64) -> Folder {
     };
     let title =
         |enums::TextWithEntities::Entities(title): &enums::TextWithEntities| line(&title.text);
+    let color = match filter {
+        F::Default => None,
+        F::Filter(f) => f.color,
+        F::Chatlist(f) => f.color,
+    };
     let (id, title, emoticon, flags, pinned, others, out) = match filter {
         F::Default => (
             0,
@@ -399,6 +440,7 @@ pub(super) fn folder(filter: &enums::DialogFilter, me: i64) -> Folder {
         title,
         emoticon: emoticon.map(|text| line(text)).unwrap_or_default(),
         flags,
+        color: color.filter(|color| (0..TAG_COLORS.into()).contains(color)),
         tl: filter.to_bytes(),
         chats,
     }
@@ -423,6 +465,9 @@ pub(super) fn dialog(dialog: &enums::Dialog) -> Option<(Dialog, Option<i32>, Dra
         marked: d.unread_mark,
         pinned: d.pinned,
         archived: d.folder_id == Some(1),
+        mentions: d.unread_mentions_count.max(0).unsigned_abs(),
+        reactions: d.unread_reactions_count.max(0).unsigned_abs(),
+        lives: d.ttl_period.unwrap_or(0).max(0),
     };
     let draft = draft(parsed.chat.into(), d.draft.as_ref());
     Some((parsed, d.pts, draft))
@@ -565,7 +610,7 @@ fn action(action: &enums::MessageAction) -> (Content, String) {
         A::ChatEditPhoto(_) | A::ChatDeletePhoto => Content::PhotoChanged,
         A::PinMessage => Content::Pinned,
         A::PhoneCall(_) | A::GroupCall(_) | A::ConferenceCall(_) => Content::Call,
-        A::SetMessagesTtl(_) => Content::TimerChanged,
+        A::SetMessagesTtl(a) => return (Content::TimerChanged, a.period.max(0).to_string()),
         _ => Content::Service,
     };
     (kind, String::new())
@@ -649,6 +694,11 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 flags: flag(m.noforwards, message_flags::PROTECTED)
                     | flag(m.fwd_from.is_some(), message_flags::FORWARDED)
                     | flag(m.pinned, message_flags::PINNED)
+                    | flag(
+                        m.mentioned && m.media_unread && !m.out,
+                        message_flags::MENTION,
+                    )
+                    | flag(is_fresh(m.reactions.as_ref()), message_flags::REACTED)
                     | flag(!whole, message_flags::FORMATTED),
                 file: m.media.as_ref().and_then(file),
                 extra: Extra {
@@ -688,7 +738,12 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
                 quote: String::new(),
                 edited: false,
                 expires: m.ttl_period.map(|period| m.date.saturating_add(period)),
-                flags: message_flags::SERVICE,
+                flags: message_flags::SERVICE
+                    | flag(
+                        m.mentioned && m.media_unread && !m.out,
+                        message_flags::MENTION,
+                    )
+                    | flag(is_fresh(m.reactions.as_ref()), message_flags::REACTED),
                 file: None,
                 extra: reacted(m.reactions.as_ref()),
                 album: None,
@@ -723,6 +778,15 @@ fn reacted(raw: Option<&enums::MessageReactions>) -> Extra {
         min,
         ..Extra::default()
     }
+}
+
+/// Чи є серед реакцій така, якої ми ще не бачили: буває лише на наших повідомленнях.
+fn is_fresh(raw: Option<&enums::MessageReactions>) -> bool {
+    let Some(enums::MessageReactions::Reactions(all)) = raw else {
+        return false;
+    };
+    let new = |enums::MessagePeerReaction::Reaction(one): &enums::MessagePeerReaction| one.unread;
+    all.recent_reactions.iter().flatten().any(new)
 }
 
 const fn raw_media(raw: &enums::Message) -> Option<&enums::MessageMedia> {
@@ -873,6 +937,7 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
                 id: u.msg_id,
                 min,
                 all,
+                fresh: (!min).then(|| is_fresh(Some(&u.reactions))),
             }
         }
         U::MessagePoll(u) => Change::Poll {
@@ -929,6 +994,12 @@ pub(super) fn update(update: &enums::Update, me: i64) -> Option<Change> {
             },
             enums::NotifyPeer::NotifyCommunity(_) => return None,
         },
+        U::PeerHistoryTtl(u) => Change::Lives {
+            chat: number(&u.peer)?,
+            seconds: u.ttl_period.unwrap_or(0).max(0),
+        },
+        // Історію каналу чи групи стерто в нас: що лишилось, скаже сервер.
+        U::ChannelAvailableMessages(u) => Change::Cleared(channel_number(u.channel_id)?),
         U::PinnedDialogs(u) => Change::Pins {
             archived: u.folder_id == Some(1),
             order: u.order.as_ref()?.iter().filter_map(dialog_number).collect(),

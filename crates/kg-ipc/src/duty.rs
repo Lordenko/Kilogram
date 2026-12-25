@@ -5,6 +5,7 @@
 //! має, і довільна адреса в браузері була б їй заміною (інваріант 17). Попросити відкрити котресь
 //! із надісланих людині посилань зламаний UI може й сам: цього звідси не видно.
 
+use crate::actions::ReplyTo;
 use crate::chats::{
     ChatKind, ChatRefusal, LINE_MAX, MESSAGE_MAX, Message, SHOWN_MESSAGE_MAX, many, put_count,
     read_messages, write_messages,
@@ -169,8 +170,8 @@ pub enum LaterAsk<'a> {
         chat: i64,
         /// Тема; 0 — без теми.
         topic: i32,
-        /// На що відповідь; 0 — ні на що.
-        reply: i64,
+        /// На що відповідь.
+        reply: ReplyTo,
         /// Коли, Unix; [`WHEN_ONLINE`] — щойно людина буде в мережі.
         date: i32,
         /// Оформлення.
@@ -795,7 +796,7 @@ impl<'a> LaterAsk<'a> {
             0 => Self::Watch(r.i64()?),
             1 => {
                 let (number, chat, topic) = (r.u32()?, r.i64()?, r.i32()?);
-                let (reply, date) = (r.i64()?, r.i32()?);
+                let (reply, date) = (ReplyTo::read(r)?, r.i32()?);
                 let marks = r.part(MARKS_BYTES_MAX)?;
                 let text = r.text()?;
                 unpack(text, marks)?;
@@ -845,7 +846,7 @@ impl<'a> LaterAsk<'a> {
                 body.push(1);
                 body.extend(number.to_le_bytes());
                 put_later(body, chat, topic);
-                body.extend(reply.to_le_bytes());
+                reply.write(body)?;
                 body.extend(date.to_le_bytes());
                 put_bytes(body, marks, MARKS_BYTES_MAX)?;
                 body.extend(text.as_bytes());
@@ -1026,7 +1027,7 @@ impl<'a> DutyAsk<'a> {
         match kind {
             REACT => Some(16 + 2 + 1 + LINE_MAX),
             POLL => Some(1 + 21 + 2 + SOLUTION_MAX + POLL_MAX),
-            LATER => Some(1 + 28 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
+            LATER => Some(1 + 20 + ReplyTo::LEN + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
             AD => Some(7),
             ABOUT => Some(1 + 18 + 8 * BOT_CHATS_MAX),
             LINK => Some(20),
@@ -1587,7 +1588,7 @@ pub(crate) mod samples {
                 number: 4,
                 chat: -5,
                 topic: 6,
-                reply: 7,
+                reply: 7.into(),
                 date: 8,
                 marks: &[1, 0, 0, 2, 0],
                 text: "потім",

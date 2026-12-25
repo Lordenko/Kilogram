@@ -2,7 +2,7 @@
 
 use kg_ipc::{ChatKind, ChatRefusal, Content, Delivery, Part, SecretStage};
 
-use crate::{api, duty, marks, pictures, play, talk};
+use crate::{acts, api, duty, marks, pictures, play, talk};
 
 pub(crate) const fn refused(from: ChatRefusal) -> api::ChatRefusedWhy {
     match from {
@@ -99,6 +99,8 @@ fn row(row: kg_ipc::ChatRow) -> api::ChatRowInfo {
             draft: row.draft,
             trust: duty::trust(row.trust),
             photo: row.photo,
+            acts: acts::can(row.acts),
+            tags: row.tags,
         },
     }
 }
@@ -137,6 +139,10 @@ pub(crate) fn info(info: kg_ipc::ChatInfo) -> api::ChatInfo {
             can_leave: info.can_leave,
             trust: duty::trust(info.trust),
             photo: info.photo,
+            acts: acts::can(info.acts),
+            mentions: info.mentions,
+            reactions: info.reactions,
+            lives: info.lives,
         },
     }
 }
@@ -220,6 +226,7 @@ pub(crate) fn message(message: kg_ipc::Message) -> api::MessageInfo {
             pinned: message.pinned,
             can_forward: message.can_forward,
             can_pin: message.can_pin,
+            fresh: message.fresh,
             rank: message.extra.rank,
             reactions: duty::reactions(message.extra.reactions),
             poll: message.extra.poll.map(duty::poll),

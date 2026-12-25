@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 use grammers_mtsender::RpcError;
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 use kg_ipc::ChatRefusal;
-use kg_store::chats::{Change, Draft, Folder, Forward, GENERAL, Outgoing, Room, folder_flags};
+use kg_store::chats::{
+    Change, Draft, Folder, Forward, GENERAL, Outgoing, Quote, Room, folder_flags, secret_id,
+};
 
 use super::{Answer, Ask, Kind, Queued, SearchWork, Sync, Told, Work, read, wait};
 use crate::net::marks;
@@ -41,7 +43,7 @@ pub(crate) enum TalkWork {
         edit: TopicEdit,
     },
     Archive {
-        chat: i64,
+        chats: Vec<i64>,
         on: bool,
     },
     PinChat {
@@ -120,15 +122,18 @@ impl TalkWork {
     }
 
     /// Чат, про який людині сказати «не вдалось»; 0 — це про папку, `None` — вона цього не просила.
-    pub(super) const fn blames(&self) -> Option<i64> {
+    pub(super) fn blames(&self) -> Option<i64> {
         match self {
             Self::Draft(_) | Self::TopicPeek(_) | Self::Pins(_) | Self::Search(_) => None,
             Self::Topics(chat)
-            | Self::Archive { chat, .. }
             | Self::PinChat { chat, .. }
             | Self::Join { chat, .. }
             | Self::Pin { chat, .. } => Some(*chat),
             Self::Topic { room, .. } | Self::UnpinAll(room) => Some(room.chat),
+            Self::Archive { chats, .. } => Some(match chats.as_slice() {
+                [chat] => *chat,
+                _ => 0,
+            }),
             Self::ChatOrder { .. }
             | Self::Folder(_)
             | Self::FolderGone(_)
@@ -199,18 +204,24 @@ impl Talk {
 }
 
 /// Куди відповідають і в яку тему пишуть. Новий лист у тему — відповідь на її перше повідомлення, а
-/// тему відповіді називають окремо, якщо це не «General» (`api/forum`).
-pub(super) fn reply_to(topic: i32, reply: i32) -> Option<enums::InputReplyTo> {
+/// тему відповіді називають окремо, якщо це не «General» (`api/forum`). Фрагмент — слово в слово, як
+/// у повідомленні: інакше сервер відмовить (`QUOTE_TEXT_INVALID`).
+pub(super) fn reply_to(
+    topic: i32,
+    reply: i32,
+    quote: Option<&Quote>,
+) -> Option<enums::InputReplyTo> {
     let inside = topic > GENERAL;
     let id = if reply == 0 && inside { topic } else { reply };
+    let quote = quote.filter(|_| reply != 0);
     (id != 0).then(|| {
         types::InputReplyToMessage {
             reply_to_msg_id: id,
             top_msg_id: (inside && id != topic).then_some(topic),
             reply_to_peer_id: None,
-            quote_text: None,
-            quote_entities: None,
-            quote_offset: None,
+            quote_text: quote.map(|quote| quote.text.clone()),
+            quote_entities: quote.and_then(marks::quoted),
+            quote_offset: quote.map(|quote| quote.at),
             monoforum_peer_id: None,
             todo_item_id: None,
             poll_option: None,
@@ -402,6 +413,7 @@ impl Sync {
                         all.insert(0, parse::folder(&enums::DialogFilter::Default, self.me));
                     }
                     self.changes.push(Change::Folders(all));
+                    self.changes.push(Change::Tags(d.tags_enabled));
                 }
                 Err(Some(e)) if is_final(&e) => self.talk.folders = false,
                 Err(e) => self.trouble(Kind::Topics, e.as_ref()),
@@ -604,7 +616,7 @@ impl Sync {
             TalkWork::Draft(draft) => functions::messages::SaveDraft {
                 no_webpage: !self.duty.previews,
                 invert_media: false,
-                reply_to: reply_to(draft.room.topic, draft.reply),
+                reply_to: reply_to(draft.room.topic, draft.reply, draft.quote.as_ref()),
                 peer: self.input(draft.room.chat)?,
                 message: draft.text.clone(),
                 entities: marks::said(&draft.text, &draft.marks, |user| self.user(user)),
@@ -615,16 +627,14 @@ impl Sync {
             }
             .to_bytes(),
             TalkWork::Topic { room, edit } => self.topic_request(*room, edit)?,
-            TalkWork::Archive { chat, on } => functions::folders::EditPeerFolders {
-                folder_peers: vec![
-                    types::InputFolderPeer {
-                        peer: self.input(*chat)?,
-                        folder_id: i32::from(*on),
-                    }
-                    .into(),
-                ],
+            TalkWork::Archive { chats, on } => {
+                let one = |chat: &i64| {
+                    let (peer, folder_id) = (self.input(*chat)?, i32::from(*on));
+                    Some(types::InputFolderPeer { peer, folder_id }.into())
+                };
+                let folder_peers = chats.iter().map(one).collect::<Option<_>>()?;
+                functions::folders::EditPeerFolders { folder_peers }.to_bytes()
             }
-            .to_bytes(),
             TalkWork::PinChat { chat, on } => functions::messages::ToggleDialogPin {
                 pinned: *on,
                 peer: self.input_dialog(*chat)?,
@@ -633,8 +643,10 @@ impl Sync {
             TalkWork::ChatOrder { archived, order } => functions::messages::ReorderPinnedDialogs {
                 force: true,
                 folder_id: i32::from(*archived),
+                // Секретних чатів сервер не знає: їхні місця пам'ятає лише цей пристрій.
                 order: order
                     .iter()
+                    .filter(|chat| secret_id(**chat).is_none())
                     .filter_map(|chat| self.input_dialog(*chat))
                     .collect(),
             }
@@ -691,7 +703,7 @@ impl Sync {
         })
     }
 
-    fn input_dialog(&self, chat: i64) -> Option<enums::InputDialogPeer> {
+    pub(super) fn input_dialog(&self, chat: i64) -> Option<enums::InputDialogPeer> {
         let peer = self.input(chat)?;
         Some(types::InputDialogPeer { peer }.into())
     }
@@ -805,6 +817,7 @@ impl Sync {
                 emoticon,
                 pinned_peers: pinned,
                 include_peers: others,
+                color: new.color,
                 ..old
             }
             .into();
@@ -827,7 +840,7 @@ impl Sync {
             id: new.id,
             title: title(old.as_ref().map(|old| &old.title)),
             emoticon,
-            color: old.as_ref().and_then(|old| old.color),
+            color: new.color,
             pinned_peers: pinned,
             include_peers: others,
             exclude_peers: out,
@@ -859,9 +872,9 @@ impl Sync {
                     self.talk.peek(*room);
                 }
             },
-            TalkWork::Archive { chat, on } => {
-                let (chat, on) = (*chat, *on);
-                self.changes.push(Change::Archived { chat, on });
+            TalkWork::Archive { chats, on } => {
+                let all = chats.iter().map(|&chat| Change::Archived { chat, on: *on });
+                self.changes.extend(all);
             }
             TalkWork::PinChat { chat, on } => {
                 let (chat, on) = (*chat, *on);
@@ -905,7 +918,7 @@ impl Sync {
     }
 
     /// Сервер стер частину історії: що саме, скаже різниця. `true` — стер не все.
-    fn erased(&mut self, chat: i64, body: &[u8]) -> bool {
+    pub(super) fn erased(&mut self, chat: i64, body: &[u8]) -> bool {
         let Ok(enums::messages::AffectedHistory::History(done)) =
             enums::messages::AffectedHistory::from_bytes(body)
         else {

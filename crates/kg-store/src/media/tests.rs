@@ -411,6 +411,9 @@ fn keep(db: &Database, file: i64, len: usize, now: i32, arena: &Arena) -> MediaI
 
 fn outgoing(random: i64, media: MediaId, size: u64) -> Outgoing {
     Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         topic: 0,
         marks: Vec::new(),
         forward: None,

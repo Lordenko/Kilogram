@@ -4,7 +4,7 @@ use super::{
     BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, Draft, Extra, File, Forward,
     Load, MediaId, Message, NO_FACE, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Photo, Room,
     Snapshot, StoreError, SyncState, Touched, Transaction, Waiting, message_flags, params,
-    peer_flags, secret_id,
+    peer_flags, secret_id, topics::quote,
 };
 
 /// Стільки повідомлень зі строком стирає одна транзакція.
@@ -298,7 +298,8 @@ pub(super) fn in_turn(changes: &[Change]) -> impl Iterator<Item = &Change> {
 
 const QUEUED: &str =
     "SELECT random, chat, text, reply, content, detail, media, size, width, height,
-        num, seconds, album, length, wave, topic, marks, source, source_id, bare, cover
+        num, seconds, album, length, wave, topic, marks, source, source_id, bare, cover,
+        quote, quote_marks, quote_at, excerpt, edit
     FROM tg_outbox";
 
 fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
@@ -329,6 +330,9 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         text: r.get(2)?,
         marks: r.get(16)?,
         reply: r.get(3)?,
+        quote: quote(r, 21)?,
+        excerpt: r.get(24)?,
+        edit: r.get(25)?,
         load: (content != 0 && forward.is_none()).then_some(load),
         album: r.get(12)?,
         forward,
@@ -397,12 +401,16 @@ impl Writer<'_> {
                 }
                 Ok(())
             }
-            Change::Opened { ids, date } => self.opened(ids, *date),
+            Change::Opened { ids, date } => {
+                self.opened(ids, *date)?;
+                self.looked(None, ids)
+            }
             Change::OpenedHere(id) => {
                 self.tx
                     .prepare_cached("INSERT OR IGNORE INTO tg_opened VALUES (?1, ?2)")?
                     .execute(params![self.space, id])?;
-                self.opened(&[*id], None)
+                self.opened(&[*id], None)?;
+                self.looked(None, &[*id])
             }
             Change::OpenedTold(id) => {
                 self.tx
@@ -414,7 +422,7 @@ impl Writer<'_> {
                 for id in ids {
                     self.heard(*chat, *id, true)?;
                 }
-                Ok(())
+                self.looked(Some(*chat), ids)
             }
             Change::HeardHere { chat, id } => {
                 if self.heard(*chat, *id, false)? {
@@ -422,7 +430,8 @@ impl Writer<'_> {
                         .prepare_cached("INSERT OR IGNORE INTO tg_heard VALUES (?1, ?2, ?3)")?
                         .execute(params![self.space, chat, id])?;
                 }
-                Ok(())
+                // Серверу піде «прослухано», а для нього це й «згадку побачено».
+                self.looked(Some(*chat), &[*id])
             }
             Change::HeardTold { chat, id } => {
                 self.tx
@@ -484,7 +493,18 @@ impl Writer<'_> {
                 }
                 Ok(())
             }
-            Change::Reactions { chat, id, min, all } => self.reacted(*chat, *id, *min, all),
+            Change::Reactions {
+                chat,
+                id,
+                min,
+                all,
+                fresh,
+            } => {
+                self.reacted(*chat, *id, *min, all)?;
+                fresh.map_or(Ok(()), |on| {
+                    self.stirred(*chat, *id, message_flags::REACTED, on)
+                })
+            }
             Change::Guarded { chat, on } => self.guarded(*chat, *on),
             Change::Detail {
                 chat,
@@ -502,13 +522,20 @@ impl Writer<'_> {
             Change::Folder(folder) => self.folder(folder),
             Change::FolderGone(id) => self.folder_gone(*id),
             Change::FolderOrder(order) => self.folder_order(order),
+            Change::Tags(on) => self.tags(*on),
+            Change::Looked { chat, ids } => self.looked(Some(*chat), ids),
+            Change::AllLooked { room, mentions } => self.all_looked(*room, *mentions),
+            Change::Lives { chat, seconds } => self.lives(*chat, *seconds),
+            Change::Cleared(chat) => self.cleared(*chat),
+            Change::Replaced { random, kept } => self.replaced(*random, *kept),
         }
     }
 
     fn state(&self, state: SyncState) -> Result<(), StoreError> {
         self.tx
             .prepare_cached(
-                "INSERT INTO tg_sync VALUES (?1, ?2, ?3, ?4, ?5, 0)
+                "INSERT INTO tg_sync (space, pts, qts, date, seq, listed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0)
                  ON CONFLICT DO UPDATE SET pts = excluded.pts, qts = excluded.qts,
                      date = excluded.date, seq = excluded.seq",
             )?
@@ -785,20 +812,32 @@ impl Writer<'_> {
         let old = self.dialog(chat)?;
         self.touched.unsure.remove(&chat);
         // Повідомлення, новіші за названі сервером, прийшли, поки він відповідав.
-        let (highest, extra) = self
+        let place = params![
+            self.space,
+            chat,
+            new.top,
+            new.read_in,
+            message_flags::MENTION
+        ];
+        let (highest, extra, mentions) = self
             .tx
             .prepare_cached(
-                "SELECT max(id), count(*) FILTER (WHERE out = 0 AND id > ?3 AND id > ?4)
+                "SELECT max(id), count(*) FILTER (WHERE out = 0 AND id > ?3 AND id > ?4),
+                     count(*) FILTER (WHERE id > ?3 AND flags & ?5 <> 0)
              FROM tg_message WHERE space = ?1 AND chat = ?2",
             )?
-            .query_row(params![self.space, chat, new.top, new.read_in], |r| {
-                Ok((r.get::<_, Option<i32>>(0)?, r.get::<_, u32>(1)?))
+            .query_row(place, |r| {
+                Ok((
+                    r.get::<_, Option<i32>>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, u32>(2)?,
+                ))
             })?;
         self.tx
             .prepare_cached(
                 "UPDATE tg_dialog SET top = ?3, counted = ?4, read_in = ?5,
                      read_out = max(read_out, ?6), told = max(told, ?5), unread = ?7, marked = ?8,
-                     archived = ?9, blank = 0,
+                     archived = ?9, blank = 0, mentions = ?11, reactions = ?12, lives = ?13,
                      guest = guest AND EXISTS (SELECT 1 FROM tg_peer p
                          WHERE p.space = ?1 AND p.id = ?2 AND p.flags & ?10 <> 0)
                  WHERE space = ?1 AND chat = ?2",
@@ -814,6 +853,9 @@ impl Writer<'_> {
                 new.marked,
                 new.archived,
                 super::peer_flags::HIDDEN,
+                new.mentions.saturating_add(mentions),
+                new.reactions,
+                new.lives,
             ])?;
         self.pin(chat, new.pinned)?;
         // Прочитане без зв'язку сервер ще не знає.
@@ -842,7 +884,8 @@ impl Writer<'_> {
                    (SELECT 1 FROM tg_outbox o WHERE o.space = ?1 AND o.chat = ?2)";
         if self.tx.prepare_cached(sql)?.execute([self.space, chat])? == 0 {
             let sql =
-                "UPDATE tg_dialog SET top = 0, counted = 0, unread = 0, marked = 0, pinned = 0
+                "UPDATE tg_dialog SET top = 0, counted = 0, unread = 0, marked = 0, pinned = 0,
+                           mentions = 0, reactions = 0
                        WHERE space = ?1 AND chat = ?2";
             self.tx.prepare_cached(sql)?.execute([self.space, chat])?;
         }
@@ -892,7 +935,22 @@ impl Writer<'_> {
         self.flag(set, chat, i32::from(on))
     }
 
+    /// Порядок закріплених. Секретних чатів сервер не називає: вони лишаються на своїх місцях, хіба
+    /// що порядок назвала сама людина.
     fn pins(&mut self, archived: bool, order: &[i64]) -> Result<(), StoreError> {
+        let mut order = order.to_vec();
+        let sql = "SELECT chat FROM tg_dialog
+                   WHERE space = ?1 AND archived = ?2 AND pinned > 0 ORDER BY pinned DESC, chat";
+        let old: Vec<i64> = self
+            .tx
+            .prepare_cached(sql)?
+            .query_map(params![self.space, archived], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for (at, chat) in old.into_iter().enumerate() {
+            if super::secret_id(chat).is_some() && !order.contains(&chat) {
+                order.insert(at.min(order.len()), chat);
+            }
+        }
         self.tx
             .prepare_cached("UPDATE tg_dialog SET pinned = 0 WHERE space = ?1 AND archived = ?2")?
             .execute(params![self.space, archived])?;
@@ -1041,14 +1099,13 @@ impl Writer<'_> {
         let (quote, (flags, detail)) = (self.quote(m)?, self.once(m)?);
         let (file, place) = m.file.as_ref().map(|f| (f.id, &f.place)).unzip();
         let (origin, name) = m.origin.as_ref().map(|o| (o.peer, &o.name)).unzip();
-        let sql = "SELECT flags & ?4 <> ?5 & ?4 FROM tg_message
-                   WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let place_of = params![self.space, m.chat, m.id, message_flags::PINNED, flags];
-        if self
+        let sql = "SELECT flags FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
+        let place_of = params![self.space, m.chat, m.id];
+        let old: u32 = self
             .tx
             .prepare_cached(sql)?
-            .query_row(place_of, |r| r.get(0))?
-        {
+            .query_row(place_of, |r| r.get(0))?;
+        if (old ^ flags) & message_flags::PINNED != 0 {
             self.touched.pins.insert(m.chat);
         }
         if let Some(file) = file {
@@ -1078,7 +1135,8 @@ impl Writer<'_> {
         self.touch(m.chat, m.id);
         let topic = self.rooms(m)?.1.map_or(0, |room| room.topic);
         self.settle_topic(m.chat, topic);
-        Ok(())
+        // Побачене на іншому пристрої; нове сюди так не приходить.
+        self.stir((m.chat, topic), old & !flags, -1)
     }
 
     pub(super) fn touch(&mut self, chat: i64, id: i32) {
@@ -1119,15 +1177,17 @@ impl Writer<'_> {
         })?;
         out.topic = room.topic;
         let (load, forward) = (out.load.as_ref(), out.forward);
+        let quote = out.quote.clone().unwrap_or_default();
         let (width, height) = load.map_or((0, 0), |load| load.sides);
         let content = forward.map_or(load.map_or(0, |load| load.content), |f| f.content);
         self.tx
             .prepare_cached(
                 "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed,
                      content, detail, media, size, width, height, topic, marks, source, source_id,
-                     bare, seconds, album, length, wave, cover)
+                     bare, seconds, album, length, wave, cover, quote, quote_marks, quote_at,
+                     excerpt, edit)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?22)",
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
             )?
             .execute(params![
                 self.space,
@@ -1152,8 +1212,18 @@ impl Writer<'_> {
                 load.map_or(0, |load| load.length),
                 load.map_or(&[][..], |load| load.wave.as_slice()),
                 load.map_or(&[][..], |load| load.cover.as_slice()),
+                quote.text,
+                quote.marks,
+                quote.at,
+                out.excerpt,
+                out.edit,
             ])?;
         out.num = self.tx.last_insert_rowid();
+        if out.edit != 0 {
+            // Це ще не повідомлення: видно лише, що файл у старому замінюється.
+            self.touch(out.chat, out.edit);
+            return Ok(None);
+        }
         // З текстом чернетку сервер стирає сам (`clear_draft`). Файл же йде й годину, і за цей час
         // набирають нове: стерли б його. Тож про підпис кажемо одразу й окремо.
         let mut empty = None;
@@ -1242,6 +1312,12 @@ impl Writer<'_> {
         }
         if !m.out && m.id > known.read_in && m.id > known.counted {
             self.set_unread(room, known.unread.saturating_add(1))?;
+        }
+        if m.id > known.counted && m.flags & message_flags::MENTION != 0 {
+            // Лише ця розмова: чат і тему ведуть окремими викликами.
+            let set = "mentions = mentions + ?3";
+            self.update(set, room, 1)?;
+            self.show_room(room);
         }
         Ok(())
     }
@@ -1344,18 +1420,20 @@ impl Writer<'_> {
     }
 
     pub(super) fn remove(&mut self, chat: i64, id: i32) -> Result<(), StoreError> {
-        let sql = "SELECT topic, joined, threaded, out, flags & ?4 <> 0 FROM tg_message
+        let sql = "SELECT topic, joined, threaded, out, flags FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let row: Option<(i32, bool, bool, bool, bool)> = self
+        let row: Option<(i32, bool, bool, bool, u32)> = self
             .tx
             .prepare_cached(sql)?
-            .query_row(params![self.space, chat, id, message_flags::PINNED], |r| {
+            .query_row(params![self.space, chat, id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .optional()?;
-        let Some((topic, joined, threaded, out, pinned)) = row else {
+        let Some((topic, joined, threaded, out, flags)) = row else {
             return Ok(());
         };
+        let pinned = flags & message_flags::PINNED != 0;
+        self.stir((chat, topic), flags, -1)?;
         let whole = Room::from(chat);
         let room = Room { chat, topic };
         let rooms = [
@@ -1580,7 +1658,7 @@ impl Writer<'_> {
         let mut s = self.tx.prepare_cached(
             "DELETE FROM tg_outbox WHERE space = ?1 AND random = ?2
              RETURNING num, chat, text, reply, date, content, detail, media, size, topic, marks,
-                 source, bare, album",
+                 source, bare, album, excerpt",
         )?;
         let row = s.query_row([self.space, random], |r| {
             let reply: i32 = r.get(3)?;
@@ -1602,7 +1680,7 @@ impl Writer<'_> {
                 detail: r.get(6)?,
                 origin: None,
                 reply: (reply != 0).then_some(reply),
-                quote: String::new(),
+                quote: r.get(14)?,
                 edited: false,
                 expires: None,
                 flags: if once {
@@ -1678,7 +1756,7 @@ impl Writer<'_> {
                          coalesce((SELECT m.date FROM tg_message m WHERE m.space = ?1
                              AND m.chat = ?2 AND m.id = {table}.top), 0),
                          coalesce((SELECT max(o.date) FROM tg_outbox o WHERE o.space = ?1
-                             AND o.chat = ?2{}), 0),
+                             AND o.chat = ?2 AND o.edit = 0{}), 0),
                          coalesce((SELECT r.date FROM tg_draft r WHERE r.space = ?1
                              AND r.chat = ?2 AND r.topic = ?3 AND r.text <> ''), 0),
                          coalesce((SELECT s.date FROM tg_secret s WHERE s.space = ?1

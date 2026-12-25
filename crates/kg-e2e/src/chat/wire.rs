@@ -6,7 +6,7 @@ use grammers_tl_types::deserialize::Cursor;
 use super::file::FileKey;
 use crate::enums::{
     DecryptedMessage as Tl, DecryptedMessageAction as TlAction, DecryptedMessageMedia as TlMedia,
-    DocumentAttribute as Attribute,
+    DocumentAttribute as Attribute, MessageEntity as TlEntity,
 };
 use crate::{Deserializable, Identifiable, Serializable, types};
 
@@ -18,6 +18,11 @@ const RANDOM_LEN: usize = 31;
 
 /// Шар, з якого розмір файла — 64 біти; старіший застосунок такого запису не розбере.
 const LAYER_LONG: i32 = 143;
+
+/// Шар, з якого є підкреслене й закреслене.
+const LAYER_STYLES: i32 = 101;
+/// Шар, з якого є сховане й власні емодзі.
+const LAYER_HIDDEN: i32 = 144;
 
 /// Фото й відео з таймером до стількох секунд — одноразові.
 pub const ONCE_MAX: i32 = 60;
@@ -113,6 +118,126 @@ pub enum Media {
     Unknown,
 }
 
+/// Чим позначено шматок тексту.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Style {
+    /// Жирне.
+    Bold,
+    /// Курсив.
+    Italic,
+    /// Підкреслене.
+    Underline,
+    /// Закреслене.
+    Strike,
+    /// Сховане, доки не торкнутись.
+    Spoiler,
+    /// Моноширинне в рядку.
+    Code,
+    /// Блок коду: мова.
+    Pre(String),
+    /// Цитата.
+    Quote,
+    /// Посилання під словами: адреса.
+    Link(String),
+    /// Власний емодзі: номер картинки.
+    Emoji(i64),
+    /// @ім'я.
+    Mention,
+    /// #тег.
+    Hashtag,
+    /// /команда.
+    Command,
+    /// Адреса, видна в самому тексті.
+    Url,
+    /// Пошта.
+    Email,
+    /// Телефон.
+    Phone,
+    /// $тег.
+    Cashtag,
+    /// Картка.
+    Card,
+}
+
+/// Позначений шматок; одиниці — UTF-16. Чужі межі тут не перевірено.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Span {
+    /// Чим.
+    pub style: Style,
+    /// Де починається.
+    pub start: i32,
+    /// Скільки одиниць.
+    pub len: i32,
+}
+
+impl Span {
+    /// `None` — вид, якого не показуємо: названа за номером людина нам тут невідома.
+    fn of(tl: TlEntity) -> Option<Self> {
+        use TlEntity as E;
+        let (style, start, len) = match tl {
+            E::Bold(e) => (Style::Bold, e.offset, e.length),
+            E::Italic(e) => (Style::Italic, e.offset, e.length),
+            E::Underline(e) => (Style::Underline, e.offset, e.length),
+            E::Strike(e) => (Style::Strike, e.offset, e.length),
+            E::Spoiler(e) => (Style::Spoiler, e.offset, e.length),
+            E::Code(e) => (Style::Code, e.offset, e.length),
+            E::Pre(e) => (Style::Pre(e.language), e.offset, e.length),
+            E::Blockquote(e) => (Style::Quote, e.offset, e.length),
+            E::TextUrl(e) => (Style::Link(e.url), e.offset, e.length),
+            E::CustomEmoji(e) => (Style::Emoji(e.document_id), e.offset, e.length),
+            E::Mention(e) => (Style::Mention, e.offset, e.length),
+            E::Hashtag(e) => (Style::Hashtag, e.offset, e.length),
+            E::BotCommand(e) => (Style::Command, e.offset, e.length),
+            E::Url(e) => (Style::Url, e.offset, e.length),
+            E::Email(e) => (Style::Email, e.offset, e.length),
+            E::Phone(e) => (Style::Phone, e.offset, e.length),
+            E::Cashtag(e) => (Style::Cashtag, e.offset, e.length),
+            E::BankCard(e) => (Style::Card, e.offset, e.length),
+            E::Unknown(_) | E::MentionName(_) => return None,
+        };
+        Some(Self { style, start, len })
+    }
+
+    /// Лише те, що шле TDLib, і лише видами, які є в шарі `layer`: незнайомий конструктор зробив би
+    /// незрозумілим усе повідомлення. Адреси й імена співрозмовник знаходить у тексті сам.
+    fn into_tl(self, layer: i32) -> Option<TlEntity> {
+        let (offset, length) = (self.start, self.len);
+        Some(match self.style {
+            Style::Bold => types::MessageEntityBold { offset, length }.into(),
+            Style::Italic => types::MessageEntityItalic { offset, length }.into(),
+            Style::Code => types::MessageEntityCode { offset, length }.into(),
+            Style::Pre(language) => types::MessageEntityPre {
+                offset,
+                length,
+                language,
+            }
+            .into(),
+            Style::Link(url) => types::MessageEntityTextUrl {
+                offset,
+                length,
+                url,
+            }
+            .into(),
+            Style::Underline if layer >= LAYER_STYLES => {
+                types::MessageEntityUnderline { offset, length }.into()
+            }
+            Style::Strike if layer >= LAYER_STYLES => {
+                types::MessageEntityStrike { offset, length }.into()
+            }
+            Style::Spoiler if layer >= LAYER_HIDDEN => {
+                types::MessageEntitySpoiler { offset, length }.into()
+            }
+            Style::Emoji(document_id) if layer >= LAYER_HIDDEN => types::MessageEntityCustomEmoji {
+                offset,
+                length,
+                document_id,
+            }
+            .into(),
+            _ => return None,
+        })
+    }
+}
+
 /// Повідомлення людини.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Message {
@@ -122,10 +247,19 @@ pub struct Message {
     pub ttl: i32,
     /// Текст або підпис.
     pub text: String,
+    /// Оформлення тексту.
+    pub spans: Vec<Span>,
     /// Що, крім тексту.
     pub media: Media,
     /// На що це відповідь.
     pub reply_to: Option<i64>,
+}
+
+impl Message {
+    /// Чи дійде сховане схованим: старіший застосунок показав би його одразу.
+    pub(super) fn hides(&self, layer: i32) -> bool {
+        layer >= LAYER_HIDDEN || !self.spans.iter().any(|span| span.style == Style::Spoiler)
+    }
 }
 
 /// Службове: про чат, а не для людини.
@@ -200,6 +334,7 @@ impl Layer {
                     random_id: number.into(),
                     ttl: 0,
                     text: String::new(),
+                    spans: Vec::new(),
                     media: Media::Unknown,
                     reply_to: None,
                 }),
@@ -238,6 +373,7 @@ impl Layer {
             random_id,
             ttl,
             text: String::new(),
+            spans: Vec::new(),
             media: Media::File(Box::new(note.bare())),
             reply_to,
         });
@@ -252,13 +388,17 @@ impl Layer {
 impl Body {
     fn of(tl: Tl) -> Self {
         match tl {
-            Tl::Message8(m) => Self::text(m.random_id, 0, m.message, Some(m.media), None),
-            Tl::Message23(m) => Self::text(m.random_id, m.ttl, m.message, Some(m.media), None),
+            Tl::Message8(m) => Self::text(m.random_id, 0, (m.message, None), Some(m.media), None),
+            Tl::Message23(m) => {
+                Self::text(m.random_id, m.ttl, (m.message, None), Some(m.media), None)
+            }
             Tl::Message46(m) => {
-                Self::text(m.random_id, m.ttl, m.message, m.media, m.reply_to_random_id)
+                let text = (m.message, m.entities);
+                Self::text(m.random_id, m.ttl, text, m.media, m.reply_to_random_id)
             }
             Tl::Message(m) => {
-                Self::text(m.random_id, m.ttl, m.message, m.media, m.reply_to_random_id)
+                let text = (m.message, m.entities);
+                Self::text(m.random_id, m.ttl, text, m.media, m.reply_to_random_id)
             }
             Tl::Service8(m) => Self::Action(m.random_id, Action::of(m.action)),
             Tl::Service(m) => Self::Action(m.random_id, Action::of(m.action)),
@@ -268,7 +408,7 @@ impl Body {
     fn text(
         random_id: i64,
         ttl: i32,
-        mut text: String,
+        (mut text, entities): (String, Option<Vec<TlEntity>>),
         media: Option<TlMedia>,
         reply_to: Option<i64>,
     ) -> Self {
@@ -281,6 +421,11 @@ impl Body {
             random_id,
             ttl: ttl.max(0),
             text,
+            spans: entities
+                .into_iter()
+                .flatten()
+                .filter_map(Span::of)
+                .collect(),
             media,
             reply_to,
         })
@@ -288,18 +433,22 @@ impl Body {
 
     fn into_tl(self, layer: i32) -> Tl {
         match self {
-            Self::Message(m) => types::DecryptedMessage {
-                silent: false,
-                random_id: m.random_id,
-                ttl: m.ttl,
-                message: m.text,
-                media: m.media.into_tl(layer),
-                entities: None,
-                via_bot_name: None,
-                reply_to_random_id: m.reply_to,
-                grouped_id: None,
+            Self::Message(m) => {
+                let spans = m.spans.into_iter();
+                let entities: Vec<_> = spans.filter_map(|span| span.into_tl(layer)).collect();
+                types::DecryptedMessage {
+                    silent: false,
+                    random_id: m.random_id,
+                    ttl: m.ttl,
+                    message: m.text,
+                    media: m.media.into_tl(layer),
+                    entities: (!entities.is_empty()).then_some(entities),
+                    via_bot_name: None,
+                    reply_to_random_id: m.reply_to,
+                    grouped_id: None,
+                }
+                .into()
             }
-            .into(),
             Self::Action(random_id, action) => types::DecryptedMessageService {
                 random_id,
                 action: action.into_tl(),

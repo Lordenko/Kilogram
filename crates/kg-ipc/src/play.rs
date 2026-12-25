@@ -2,6 +2,7 @@
 //! (інваріант 10; `ARCHITECTURE.md` §1.13): UI дістає кадри через канал, а звуку й запису з
 //! мікрофона не бачить зовсім.
 
+use crate::actions::ReplyTo;
 use crate::files::{FileTrouble, trouble_code, trouble_from};
 use crate::wire::{Reader, WireError, by_code, code};
 
@@ -162,8 +163,8 @@ pub enum PlayAsk {
     SendRecord {
         /// Чат.
         chat: i64,
-        /// На яке повідомлення відповідь; 0 — ні на яке.
-        reply: i64,
+        /// На що відповідь.
+        reply: ReplyTo,
         /// Одноразово: зникне, щойно його прослухають.
         once: bool,
     },
@@ -377,7 +378,7 @@ impl PlayAsk {
         match kind {
             SHOW_CLIP => Some(17),
             VOICE => Some(21),
-            SEND_RECORD => Some(17),
+            SEND_RECORD => Some(8 + ReplyTo::LEN + 1),
             STOP | RECORD | DROP_RECORD => Some(0),
             SHOW_FILM => Some(28),
             STOP_FILM => Some(4),
@@ -402,7 +403,7 @@ impl PlayAsk {
             RECORD => Self::Record,
             SEND_RECORD => Self::SendRecord {
                 chat: r.i64()?,
-                reply: r.i64()?,
+                reply: ReplyTo::read(r)?,
                 once: r.bool()?,
             },
             DROP_RECORD => Self::DropRecord,
@@ -437,7 +438,8 @@ impl PlayAsk {
                 body.push(code(&SPEEDS, &speed)?);
             }
             Self::SendRecord { chat, reply, once } => {
-                body.extend([chat, reply].map(i64::to_le_bytes).as_flattened());
+                body.extend(chat.to_le_bytes());
+                reply.write(body)?;
                 body.push(once.into());
             }
             Self::Stop | Self::Record | Self::DropRecord => {}
@@ -656,12 +658,12 @@ pub(crate) mod samples {
             PlayAsk::Record,
             PlayAsk::SendRecord {
                 chat: 5,
-                reply: 0,
+                reply: ReplyTo::default(),
                 once: false,
             },
             PlayAsk::SendRecord {
                 chat: 5,
-                reply: 6,
+                reply: 6.into(),
                 once: true,
             },
             PlayAsk::DropRecord,

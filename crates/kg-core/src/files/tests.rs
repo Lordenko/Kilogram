@@ -477,6 +477,9 @@ fn want(id: i64, need: Need) -> FileAsk<'static> {
 
 fn out(random: i64, num: i64, media: Option<i64>, size: usize) -> Outgoing {
     Outgoing {
+        edit: 0,
+        excerpt: String::new(),
+        quote: None,
         num,
         random,
         chat: CHAT,
@@ -515,7 +518,7 @@ fn picked(count: usize) -> Choice {
 fn send(once: Option<OnceFor>) -> FileAsk<'static> {
     FileAsk::SendPicked {
         chat: CHAT,
-        reply: 4,
+        reply: 4_i64.into(),
         once,
         marks: &[],
         text: "підпис",
@@ -785,7 +788,8 @@ fn a_recorded_voice_is_queued() {
     let envelope = Envelope {
         chat: CHAT,
         topic: 0,
-        reply: 4,
+        reply: 4_i64.into(),
+        edit: 0,
         text: String::new(),
         once: None,
         marks: Vec::new(),
@@ -849,7 +853,8 @@ fn picked_files_wait_for_a_voice() {
         let envelope = Envelope {
             chat: CHAT,
             topic: 0,
-            reply: 0,
+            reply: 0_i64.into(),
+            edit: 0,
             text: String::new(),
             once: None,
             marks: Vec::new(),
@@ -1349,7 +1354,7 @@ fn a_picked_file_is_shown_kept_and_uploaded() {
     let letter = bench.letters.pop().unwrap();
     assert!(letter.content == Content::File && letter.name == "вибране");
     let envelope = bench.envelopes.pop().unwrap();
-    assert!(envelope.reply == 4 && envelope.text == "підпис");
+    assert!(envelope.reply == 4_i64.into() && envelope.text == "підпис");
     assert!(bench.media[&900] == bench.source);
     bench.files.send(&out(1, 3, Some(900), PART + 9), None);
     assert_eq!(bench.run(), ["uploaded 1 2 false"]);
