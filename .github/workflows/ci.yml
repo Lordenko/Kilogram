@@ -113,9 +113,6 @@ jobs:
             ~/.cargo/git
             target
           key: rust-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
-          # Змінились залежності — найближчий кеш main: перезбирається лише змінене, а не все.
-          # Сам main бере лише точний, інакше його кеш ріс би з кожною зміною.
-          restore-keys: ${{ github.event_name == 'pull_request' && 'rust-linux-' || '' }}
       # Голосові й відеостікери декодує системний FFmpeg; без нього їхні тести тут падають навмисне.
       - name: ffmpeg
         run: |
@@ -157,9 +154,6 @@ jobs:
             ~/.cargo/git
             target
           key: rust-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
-          # Змінились залежності — найближчий кеш main: перезбирається лише змінене, а не все.
-          # Сам main бере лише точний, інакше його кеш ріс би з кожною зміною.
-          restore-keys: ${{ github.event_name == 'pull_request' && 'rust-linux-' || '' }}
       - name: ffmpeg
         run: |
           sudo apt-get update
@@ -214,8 +208,7 @@ jobs:
 
   # Фазинг розбору недовірених даних (інваріант 10, ARCHITECTURE.md §1.5): 60 с на ціль у кожному
   # PR, щоночі — 15 хвилин, і корпус нічних прогонів росте далі. fuzz/ — окремий workspace на
-  # nightly. Цілі поділено на три раннери: з одним кожна нова ціль подовжувала PR, а нічний прогін
-  # перестав уміщатись у свою межу (AUDIT.md W264).
+  # nightly. Цілі поділено на три раннери: з одним кожна нова ціль подовжувала б PR (AUDIT.md W263).
   fuzz:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
@@ -253,9 +246,10 @@ jobs:
             fuzz-corpus-
       # Цілі — паралельно, по одній на ядро раннера: послідовно кожна нова ціль додавала б хвилину
       # (AUDIT.md W7). Вхід, що впав, скрипт пише в лог дампом: без upload-artifact.
-      - run: scripts/fuzz.sh "$SECONDS_PER_TARGET" 4 "$PART/3"
+      - run: scripts/fuzz.sh "$SECONDS_PER_TARGET" 4 "$PART/$PARTS"
         env:
           PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
       # Після падіння — теж: шлях до поганого входу вже в корпусі.
       - name: save corpus
         if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
@@ -283,9 +277,6 @@ jobs:
             ~/.cargo/git
             target
           key: rust-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
-          # Змінились залежності — найближчий кеш main: перезбирається лише змінене, а не все.
-          # Сам main бере лише точний, інакше його кеш ріс би з кожною зміною.
-          restore-keys: ${{ github.event_name == 'pull_request' && 'rust-windows-' || '' }}
       # Код під cfg(windows) clippy на Linux не бачить, а там житиме unsafe kg-platform-windows.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
