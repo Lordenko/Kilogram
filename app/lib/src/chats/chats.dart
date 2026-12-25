@@ -73,7 +73,14 @@ class Chats extends ChangeNotifier {
 
   /// Хто в мережі, і хто ми самі.
   final People people = People();
-  late final Wardrobe wardrobe = Wardrobe(_core);
+  late final Wardrobe wardrobe = Wardrobe(_core, isWorn: _isWorn);
+
+  bool _isWorn(int wall) => <DressChanged>[?open?.dress, ..._kept.dresses].any(
+    (DressChanged dress) =>
+        dress.wall?.id == wall ||
+        dress.theme?.light.wall.id == wall ||
+        dress.theme?.dark.wall.id == wall,
+  );
   late final Business business = Business(_core.duty);
   late final Following following = Following(_core.duty, _follow);
   ChatPrefs prefs = const ChatPrefs();
@@ -222,6 +229,8 @@ class Chats extends ChangeNotifier {
           _core.unpickFiles();
         }
     }
+    // Чату вже немає або вдягнули його інакше: чужого фото тримати нема чого.
+    wardrobe.trim();
   }
 
   void _applyTalk(TalkNews news) {

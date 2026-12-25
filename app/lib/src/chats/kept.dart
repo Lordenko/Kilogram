@@ -81,6 +81,10 @@ class KeptChats {
 
   int get length => _all.length;
 
+  /// Як вдягнені залишені.
+  Iterable<DressChanged> get dresses =>
+      _all.map((KeptChat kept) => kept.dress).nonNulls;
+
   void keep(KeptChat chat) {
     take(chat.chat, chat.topic)?.pictures.dispose();
     _all.add(chat);

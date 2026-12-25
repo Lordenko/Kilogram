@@ -872,7 +872,7 @@ impl Writer<'_> {
         if self.tx.prepare_cached(sql)?.execute([self.space, chat])? == 0 {
             let sql =
                 "UPDATE tg_dialog SET top = 0, counted = 0, unread = 0, marked = 0, pinned = 0,
-                           mentions = 0, reactions = 0
+                           mentions = 0, reactions = 0, scene = x''
                        WHERE space = ?1 AND chat = ?2";
             self.tx.prepare_cached(sql)?.execute([self.space, chat])?;
         }
@@ -980,7 +980,7 @@ impl Writer<'_> {
     /// стане «ще не відкритим» (U28).
     fn once(&self, m: &Message) -> Result<(u32, String), StoreError> {
         const NEW: u32 = message_flags::OPENABLE | message_flags::WHOLE;
-        let now = self.unseen(m.chat, m.id, m.flags)?;
+        let now = self.unseen_in(m)?;
         let spent = now & !NEW | message_flags::SPENT;
         if now & message_flags::UNHEARD != 0 {
             return Ok((self.unheard(m, now)?, m.detail.clone()));
@@ -1019,18 +1019,20 @@ impl Writer<'_> {
     }
 
     /// Те саме про голосове: сервер, що ще не знає про прослухане, називає його новим. Своє, якого
-    /// він щойно не бачив, у нас без позначки лише тому, що про неї ще ніхто не сказав.
+    /// він щойно не бачив, у нас без позначки лише тому, що про неї ще ніхто не сказав. У черзі
+    /// «побачено» своє буває лише через реакцію на нього: співрозмовник його ще не слухав.
     fn unheard(&self, m: &Message, flags: u32) -> Result<u32, StoreError> {
         let heard: bool = self
             .tx
             .prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM tg_heard WHERE space = ?1 AND chat = ?2 AND id = ?3)
+                "SELECT NOT ?5 AND EXISTS (SELECT 1 FROM tg_heard
+                                           WHERE space = ?1 AND chat = ?2 AND id = ?3)
                      OR EXISTS (SELECT 1 FROM tg_message
                                 WHERE space = ?1 AND chat = ?2 AND id = ?3 AND file > 0
                                     AND flags & ?4 = 0)",
             )?
             .query_row(
-                params![self.space, m.chat, m.id, message_flags::UNHEARD],
+                params![self.space, m.chat, m.id, message_flags::UNHEARD, m.out],
                 |r| r.get(0),
             )?;
         Ok(if heard {

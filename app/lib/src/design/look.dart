@@ -108,6 +108,24 @@ class Look {
     'Vazirmatn',
   ];
 
+  /// [role], якщо його видно на [on], а ні — [or], який читається завжди: тло там міг назвати
+  /// співрозмовник, і кольору небезпеки на ньому може не бути видно.
+  Color seen(
+    ColorRole role, {
+    required ColorRole on,
+    required ColorRole or,
+    Tone tone = const Tone(),
+  }) {
+    double shine(Color color) => color.computeLuminance() + 0.05;
+    final double over = shine(color(role, tone));
+    final double under = shine(color(on, tone));
+    final double contrast = over > under ? over / under : under / over;
+    return color(contrast < _marked ? or : role, tone);
+  }
+
+  /// Менше за найтихіше в стандартному дизайні: червоне на своїй бульбашці вночі.
+  static const double _marked = 1.9;
+
   Color color(ColorRole role, [Tone tone = const Tone()]) =>
       _colors[role.slot + tone._shift(role.vary)];
 

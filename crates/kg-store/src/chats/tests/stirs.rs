@@ -152,11 +152,42 @@ fn a_reaction_to_own_message_is_counted_once() {
         // Неповне про це мовчить, а не каже «ні».
         apply(chats, &[reaction(PERSON, 11, None)]);
         assert_eq!(stirs(chats, PERSON), (0, 1));
+        // Змінене повідомлення з неповними реакціями — так само.
+        let mut own = Message {
+            out: true,
+            edited: true,
+            ..message(PERSON, 11)
+        };
+        own.extra.min = true;
+        apply(chats, &[Change::Edited(own)]);
+        assert_eq!(flags(chats, PERSON, 11), STIRRED);
         apply(chats, &[reaction(PERSON, 11, Some(false))]);
         assert_eq!(stirs(chats, PERSON), (0, 0));
         // Старе, якого тут немає: лічильник скаже сервер.
         let touched = apply(chats, &[reaction(PERSON, 5, Some(true))]);
         assert!(touched.unsure.contains(&PERSON));
+    });
+}
+
+/// Побачити реакцію на своє голосове — не те саме, що співрозмовник його прослухав.
+#[test]
+fn a_seen_reaction_does_not_make_own_voice_heard() {
+    with("reactions-voice", |chats| {
+        apply(chats, &[peer(PERSON), told(PERSON, 10, 0, 0)]);
+        let own = Message {
+            out: true,
+            flags: message_flags::UNHEARD | STIRRED,
+            ..message(PERSON, 11)
+        };
+        apply(chats, &[Change::New(own.clone())]);
+        let (chat, id) = (PERSON, 11);
+        apply(chats, &[Change::SeenHere { chat, id }]);
+        assert_eq!(chats.snapshot().unwrap().heard, [(PERSON, 11)]);
+        apply(chats, &[Change::Edited(own.clone())]);
+        assert_eq!(flags(chats, PERSON, 11), message_flags::UNHEARD);
+        let own = Message { flags: 0, ..own };
+        apply(chats, &[Change::Edited(own)]);
+        assert_eq!(flags(chats, PERSON, 11), 0);
     });
 }
 
@@ -226,6 +257,25 @@ fn a_scene_goes_with_its_chat() {
         assert!(!chats.set_scene(PERSON, b"theme").unwrap());
         assert_eq!(chats.scene(PERSON).unwrap(), b"theme");
         apply(chats, &[told(PERSON, 0, 0, 0)]);
+        assert_eq!(chats.scene(PERSON).unwrap(), b"");
+        // Ненадіслане лишає рядок чату в базі, а мініатюрі шпалер у ньому вже не місце.
+        apply(chats, &[told(PERSON, 10, 0, 0)]);
+        assert!(chats.set_scene(PERSON, b"theme").unwrap());
+        let queued = Outgoing {
+            num: 0,
+            random: 1,
+            chat: PERSON,
+            text: "своє".into(),
+            topic: 0,
+            marks: Vec::new(),
+            forward: None,
+            reply: 0,
+            load: None,
+            album: None,
+        };
+        chats.enqueue(vec![queued], 5000).unwrap().unwrap();
+        apply(chats, &[told(PERSON, 0, 0, 0)]);
+        assert!(!chats.outbox(PERSON.into()).unwrap().is_empty());
         assert_eq!(chats.scene(PERSON).unwrap(), b"");
     });
 }

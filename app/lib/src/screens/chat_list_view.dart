@@ -163,16 +163,13 @@ class _ChatListViewState extends State<ChatListView>
   }
 
   /// Де тепер рядок клавіатури: за номером чату, а поки його не видно — де був.
-  int get _cursorNow {
-    final int at = _list.rows.indexWhere((ChatRow r) => r.chat == _cursor);
-    return at < 0 ? _cursorIndex : _list.first + at;
-  }
+  int get _cursorNow => _moves.placeOf(_cursor) ?? _cursorIndex;
 
   void _move(int step) {
     final int next = (_cursorNow + step).clamp(0, _list.total - 1);
     setState(() {
       _cursorIndex = next;
-      _cursor = rowAt(_list, next)?.chat;
+      _cursor = _moves.at(_list, next)?.chat;
     });
     final double top =
         next * _rowHeight +
@@ -188,7 +185,7 @@ class _ChatListViewState extends State<ChatListView>
 
   void _openCursor() {
     final int now = _cursorNow;
-    final ChatRow? row = rowAt(_list, now);
+    final ChatRow? row = _moves.at(_list, now);
     // Рядок, якого ще не було видно, коли на нього стали: відкриваємо лише побачене.
     if (row != null && row.chat == _cursor) {
       widget.chats.tap(row);
@@ -205,7 +202,7 @@ class _ChatListViewState extends State<ChatListView>
 
   void _menuAtCursor() {
     final int now = _cursorNow;
-    final ChatRow? row = rowAt(_list, now);
+    final ChatRow? row = _moves.at(_list, now);
     final RenderObject? box = context.findRenderObject();
     if (row != null && box is RenderBox) {
       final double y =
@@ -293,7 +290,7 @@ class _ChatListViewState extends State<ChatListView>
                 onFocusChange: (bool focused) => setState(() {
                   if (focused) {
                     _cursorIndex = _cursorNow;
-                    _cursor ??= rowAt(_list, _cursorIndex)?.chat;
+                    _cursor ??= _moves.at(_list, _cursorIndex)?.chat;
                   }
                 }),
                 child: RowMenu(

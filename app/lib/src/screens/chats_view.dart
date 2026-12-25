@@ -327,9 +327,8 @@ class _ChatsViewState extends State<ChatsView> {
     final bool busy = safety.isAskingDevices;
     return Notice(
       text: <String>[
-        // Спершу — чому не вийшло: дві перші стрічки видно завжди.
-        ?devicesTroubleText(l10n, safety.devicesTrouble),
         newLoginText(l10n, device),
+        ?devicesTroubleText(l10n, safety.devicesTrouble),
       ].join('\n'),
       urgent: true,
       must: true,

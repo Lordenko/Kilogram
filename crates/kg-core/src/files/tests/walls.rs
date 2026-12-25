@@ -57,6 +57,24 @@ fn a_wall_waits_as_long_as_the_server_said() {
     assert!(wait > Duration::from_secs(8), "{wait:?}");
 }
 
+/// Час настав, а вікно ще зайняте: минулий строк крутив би головний цикл без сну.
+#[test]
+fn a_wall_whose_time_came_does_not_hurry_anyone() {
+    let mut bench = Bench {
+        flood: true,
+        ..bench()
+    };
+    assert_eq!(hang(&mut bench, 5), ["get wall 50"]);
+    (bench.flood, bench.busy) = (false, true);
+    let past = Instant::now().checked_sub(Duration::from_secs(1));
+    bench.files.walls.set_again(past);
+    assert!(bench.files.deadline().is_some());
+    bench.files.calm = past;
+    assert!(bench.run().is_empty() && bench.files.deadline().is_none());
+    bench.busy = false;
+    assert_eq!(bench.run(), ["get wall 50", "wall 5 307200"]);
+}
+
 #[test]
 fn without_autoload_a_wall_stays_small() {
     let mut bench = Bench {

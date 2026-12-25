@@ -721,6 +721,9 @@ pub(super) fn message(raw: &enums::Message, me: i64) -> Option<Message> {
         parsed.marks.clear();
         parsed.file = None;
         parsed.flags |= message_flags::ONE_TIME | once(raw, parsed.out);
+        // «Бачив згадку» й «відкрив» — той самий запит: сказане з рядка збрехало б відправникові, а
+        // сервер прибрав би файл. Згадку зніме саме відкриття (`AUDIT.md` S181).
+        parsed.flags &= !message_flags::MENTION;
     } else {
         let unread = matches!(raw, enums::Message::Message(m) if m.media_unread);
         // Кружечок теж «не прослухано», доки його не ввімкнули.

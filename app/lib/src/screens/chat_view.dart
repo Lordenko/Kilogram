@@ -874,7 +874,8 @@ class _ChatViewState extends State<ChatView> {
           label: l10n.dutyPollNew,
           onPressed: () => _chat.openSheet(const PollSheet()),
         ),
-      if (_hasCard)
+      // Решті чатів вигляд міняють не звідси: ядро однаково відмовило б.
+      if (_chat.kind == ChatKind.person)
         MenuEntry(
           icon: AppIcon.palette,
           label: l10n.dressTitle,

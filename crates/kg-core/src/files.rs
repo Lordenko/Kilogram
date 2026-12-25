@@ -1726,6 +1726,7 @@ impl Files {
         self.autoload(auto);
         self.calm.take_if(|at| *at <= now);
         self.faces.wake(now);
+        self.walls.wake(now);
         let ready = |job: &Job| {
             job.again.is_some_and(|at| at <= now) || (free && job.step == Step::Showing)
         };

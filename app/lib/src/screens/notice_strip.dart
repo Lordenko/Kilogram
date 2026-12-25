@@ -23,7 +23,7 @@ class Notice {
   /// Про безпеку: кольором небезпеки.
   final bool urgent;
 
-  /// Видно й тоді, коли решту згорнуто: новий вхід і слова самого Telegram.
+  /// Видно завжди й цілим: новий вхід і слова самого Telegram.
   final bool must;
 
   /// `null` — закрити не можна: спершу треба відповісти.
@@ -74,8 +74,12 @@ class _NoticeStripState extends State<NoticeStrip> {
         if (index == 0 || notice.must) notice,
     ];
     final int more = notices.length - short.length;
+    final bool warns = notices.any(
+      (Notice notice) => notice.urgent && !short.contains(notice),
+    );
     return Material(
-      color: look.color(ColorRole.windowBgOver),
+      // Саме на цьому тлі дизайн мусить довести, що небезпеку й текст видно (інваріант 14).
+      color: look.color(ColorRole.windowBg),
       child: AnimatedSize(
         duration: Motion.of(context).chat ? Times.row : Duration.zero,
         curve: Curves.easeOutCubic,
@@ -91,6 +95,11 @@ class _NoticeStripState extends State<NoticeStrip> {
                 if (more > 0 || _open)
                   TextButton(
                     onPressed: () => setState(() => _open = !_open),
+                    style: _open || !warns
+                        ? null
+                        : TextButton.styleFrom(
+                            foregroundColor: look.color(ColorRole.dangerFg),
+                          ),
                     child: Text(
                       _open ? l10n.noticeCollapse : l10n.noticeMore(more),
                     ),
@@ -131,7 +140,8 @@ class _NoticeRowState extends State<_NoticeRow> {
       :String? closeTip,
       :List<Widget> actions,
     ) = widget.notice;
-    final bool whole = widget.whole || _whole;
+    final bool must = widget.notice.must;
+    final bool whole = widget.whole || must || _whole;
     return Padding(
       padding: const EdgeInsets.only(left: 12),
       child: Column(
@@ -146,7 +156,7 @@ class _NoticeRowState extends State<_NoticeRow> {
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     excludeFromSemantics: whole,
-                    onTap: () => setState(() => _whole = !_whole),
+                    onTap: must ? null : () => setState(() => _whole = !_whole),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 6),
                       child: Text(

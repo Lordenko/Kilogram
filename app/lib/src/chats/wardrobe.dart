@@ -9,7 +9,7 @@ import 'pictures.dart' show PictureDecoder, imageOf;
 /// З чого вибирають вигляд чату і фото шпалер. Фото живуть лише тут: на диск вони не йдуть
 /// (`AUDIT.md` D182).
 class Wardrobe extends ChangeNotifier {
-  Wardrobe(this._core, {this._decode = imageOf});
+  Wardrobe(this._core, {this._decode = imageOf, this._isWorn = _always});
 
   /// Фото на все вікно — це мегабайти: пам'ятаємо останні чати, між якими ходять.
   static const int most = 3;
@@ -19,6 +19,11 @@ class Wardrobe extends ChangeNotifier {
 
   final CoreClient _core;
   final PictureDecoder _decode;
+
+  /// Чи носить ці шпалери чат, який іще в пам'яті.
+  final bool Function(int wall) _isWorn;
+
+  static bool _always(int _) => true;
 
   /// Від найдавніше показаних: порядок у `Map` — порядок вставляння.
   final Map<int, ui.Image> _photos = <int, ui.Image>{};
@@ -79,6 +84,28 @@ class Wardrobe extends ChangeNotifier {
   /// Про вигляд сказали знову: не вийшло минулого разу — може вийти тепер.
   void forgetAsked(int? wall) => _asked.remove(wall);
 
+  /// Шпалери зняли чи чату вже немає: співрозмовник міг поставити й особисте фото.
+  void trim() {
+    bool changed = false;
+    for (final Map<int, ui.Image> images in <Map<int, ui.Image>>[
+      _photos,
+      _tiny,
+    ]) {
+      images.removeWhere((int wall, ui.Image image) {
+        final bool over = !_isWorn(wall);
+        if (over) {
+          image.dispose();
+          _asked.remove(wall);
+          changed = true;
+        }
+        return over;
+      });
+    }
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
   Future<void> _put(Map<int, ui.Image> into, int wall, Pixels pixels) async {
     final ui.Image image;
     try {
@@ -87,8 +114,9 @@ class Wardrobe extends ChangeNotifier {
       // Лишаються кольори.
       return;
     }
-    if (_disposed) {
+    if (_disposed || !_isWorn(wall)) {
       image.dispose();
+      _asked.remove(wall);
       return;
     }
     into.remove(wall)?.dispose();

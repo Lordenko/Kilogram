@@ -35,8 +35,9 @@ class PhotoView extends StatelessWidget {
         pictures: chat.pictures,
         id: message?.id,
         ratio: media == null ? 1 : photoPlace(media).ratio,
-        // Стерте, поки на нього дивились, зникає одразу.
-        leaves: (int id) => chat.window[id] != null,
+        // Стерте, поки на нього дивились, зникає одразу, а секретне — завжди.
+        leaves: (int id) =>
+            chat.kind != ChatKind.secret && chat.window[id] != null,
         builder: (BuildContext context, Widget Function(Widget) fly) =>
             _layer(context, message!, fly),
       );

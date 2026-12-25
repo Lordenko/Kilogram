@@ -768,7 +768,14 @@ class _Meta extends StatelessWidget {
               l10n.messageFailed,
               style: over
                   ? style
-                  : style.copyWith(color: look.color(ColorRole.dangerFg)),
+                  : style.copyWith(
+                      color: look.seen(
+                        ColorRole.dangerFg,
+                        on: ColorRole.bubbleBg,
+                        or: ColorRole.bubbleDate,
+                        tone: tone,
+                      ),
+                    ),
             ),
           ),
         if (message.more.pinned)

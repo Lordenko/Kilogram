@@ -63,7 +63,8 @@ class _AppearingState extends State<Appearing>
     final double goal = widget.visible ? 1 : 0;
     if (!_moves || !isWatched) {
       _place.value = goal;
-    } else if (_place.value != goal) {
+    } else if (_place.isAnimating || _place.value != goal) {
+      // Рух назад міг лише початись і ще стояти на місці: напрям важливіший за саме значення.
       unawaited(widget.visible ? _place.forward() : _place.reverse());
     }
   }

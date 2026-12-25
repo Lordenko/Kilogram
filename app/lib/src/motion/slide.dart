@@ -131,9 +131,8 @@ class _Slide extends SingleChildRenderObjectWidget {
 class _RenderSlide extends RenderProxyBox {
   _RenderSlide(this._place, this._old, {required this.back});
 
-  /// На скільки зсунуто новий на початку і яка частка його непрозорості вже є.
+  /// На скільки зсунуто новий на початку.
   static const double _shift = 100;
-  static const double _seen = 0.6;
 
   final Animation<double> _place;
   bool back;
@@ -147,7 +146,7 @@ class _RenderSlide extends RenderProxyBox {
   }
 
   final LayerHandle<ClipRectLayer> _clip = LayerHandle<ClipRectLayer>();
-  final LayerHandle<OpacityLayer> _fade = LayerHandle<OpacityLayer>();
+  final LayerHandle<ClipRectLayer> _strip = LayerHandle<ClipRectLayer>();
 
   @override
   bool get isRepaintBoundary => true;
@@ -172,30 +171,41 @@ class _RenderSlide extends RenderProxyBox {
     final double t = Curves.easeOutCubic.transform(_place.value);
     if (t == 1) {
       _clip.layer = null;
-      _fade.layer = null;
+      _strip.layer = null;
       super.paint(context, offset);
       return;
     }
     final double from = back ? -_shift : _shift;
+    final double by = from * (1 - t);
     _clip.layer = context.pushClipRect(true, offset, Offset.zero & size, (
       PaintingContext context,
       Offset offset,
     ) {
-      _old?.paint(context, offset.translate(-from / 3 * t, 0));
-      _fade.layer = context.pushOpacity(
-        offset.translate(from * (1 - t), 0),
-        // Без старого під ним новий лише в'їжджає: напівпрозорий блимнув би тлом вікна.
-        _old == null ? 255 : (255 * (_seen + (1 - _seen) * t)).round(),
-        super.paint,
-        oldLayer: _fade.layer,
-      );
+      // Старе — лише там, куди новий ще не доїхав, а сам новий непрозорий: прозорість на весь чат
+      // коштувала б другого повного малювання щокадру (`ARCHITECTURE.md` §1.20).
+      _strip.layer = _old == null
+          ? null
+          : context.pushClipRect(
+              true,
+              offset,
+              Rect.fromLTWH(
+                back ? size.width + by : 0,
+                0,
+                by.abs(),
+                size.height,
+              ),
+              (PaintingContext context, Offset offset) =>
+                  _old?.paint(context, offset.translate(-from / 3 * t, 0)),
+              oldLayer: _strip.layer,
+            );
+      super.paint(context, offset.translate(by, 0));
     }, oldLayer: _clip.layer);
   }
 
   @override
   void dispose() {
     _clip.layer = null;
-    _fade.layer = null;
+    _strip.layer = null;
     super.dispose();
   }
 }

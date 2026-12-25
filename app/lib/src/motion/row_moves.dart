@@ -60,6 +60,9 @@ class RowMoves {
     _ => null,
   };
 
+  /// Де тепер цей чат; `null` — його не видно.
+  int? placeOf(int? chat) => _places[chat];
+
   /// Список тепер такий: хто змінив місце, їде зі старого.
   void update(ChatList list) {
     final List<int>? own = _own;
@@ -155,11 +158,11 @@ class RowMoves {
     }
     if (_own?.contains(chat) != true) {
       final (int from, List<int> chats) = _pinsAround(list, chat);
-      // Початку закріплених не видно: порядку всіх ми не знаємо.
+      // Краю закріплених не видно: порядку всіх ми не знаємо, а не названих ядро відкріпило б.
+      final int end = from + chats.length;
       final bool whole =
-          from > list.first ||
-          from == 0 ||
-          (rowAt(list, from - 1)?.pinned ?? true) == false;
+          (from == 0 || from > list.first) &&
+          (end == list.total || end < list.first + list.rows.length);
       if (chats.length < 2 || !whole) {
         return;
       }

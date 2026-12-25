@@ -4,6 +4,7 @@
 //! невеликий. Не вийшло — на екрані лишається мініатюра, і помилки нема кому казати: наступне
 //! відкриття чату попросить знову.
 
+use std::mem;
 use std::time::{Duration, Instant};
 
 use kg_ipc::{SceneNews, WALL_PHOTO_MAX};
@@ -24,6 +25,8 @@ struct Now {
     tries: u32,
     /// Коли спробувати знову.
     again: Option<Instant>,
+    /// Час настав, а місця ще немає.
+    due: bool,
 }
 
 #[derive(Default)]
@@ -37,9 +40,27 @@ impl Walls {
         self.now.as_ref()?.again
     }
 
+    /// Час настав. Забути його треба, навіть коли місця ще немає: минулий строк крутив би головний
+    /// цикл без сну.
+    pub(super) fn wake(&mut self, now: Instant) {
+        if let Some(wall) = &mut self.now
+            && wall.again.take_if(|at| *at <= now).is_some()
+        {
+            wall.due = true;
+        }
+    }
+
     /// Чи є кому чекати на сервер.
     pub(super) const fn waits(&self) -> bool {
         !self.asked.is_empty()
+    }
+}
+
+#[cfg(test)]
+impl Walls {
+    /// Ніби сервер просив чекати до цієї миті.
+    pub(super) fn set_again(&mut self, at: Option<Instant>) {
+        self.now.iter_mut().for_each(|now| now.again = at);
     }
 }
 
@@ -66,7 +87,7 @@ impl Files {
             return;
         }
         if let Some(now) = &mut self.walls.now {
-            if now.again.take_if(|at| *at <= Instant::now()).is_some() {
+            if mem::take(&mut now.due) {
                 self.pull_wall();
             }
             return;
@@ -79,6 +100,7 @@ impl Files {
                 file: None,
                 tries: 0,
                 again: None,
+                due: false,
             });
             self.todo.push_back(Do::Shelf(job, Shelf::Wall(wall)));
         }

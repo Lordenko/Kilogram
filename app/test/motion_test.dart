@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/core/bridge_scene.dart';
@@ -13,11 +14,13 @@ import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/motion/dust.dart';
 import 'package:kilogram/src/motion/motion.dart';
+import 'package:kilogram/src/motion/pop.dart';
 import 'package:kilogram/src/motion/slide.dart';
 import 'package:kilogram/src/motion/sparks.dart';
 import 'package:kilogram/src/rust/api/scene.dart' as rust;
 import 'package:kilogram/src/screens/chat_row_tile.dart';
 import 'package:kilogram/src/screens/chat_status.dart';
+import 'package:kilogram/src/screens/devices_view.dart';
 import 'package:kilogram/src/screens/main_menu.dart';
 import 'package:kilogram/src/screens/message_bubble.dart';
 import 'package:kilogram/src/screens/message_list.dart';
@@ -440,6 +443,24 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  test('a mark of danger is seen on any bubble', () {
+    for (final Look look in <Look>[Look.safe.light, Look.safe.dark]) {
+      for (final bool out in <bool>[false, true]) {
+        final Tone tone = Tone(out: out);
+        Color on(ColorRole ground) => look.seen(
+          ColorRole.dangerFg,
+          on: ground,
+          or: ColorRole.bubbleDate,
+          tone: tone,
+        );
+        final Color danger = look.color(ColorRole.dangerFg, tone);
+        expect(on(ColorRole.bubbleBg), danger);
+        // Бульбашка того самого кольору, що й напис на ній.
+        expect(on(ColorRole.dangerFg), look.color(ColorRole.bubbleDate, tone));
+      }
+    }
+  });
+
   group('the look of a chat', () {
     const Wall green = Wall(id: 4, colors: <int>[0x336633]);
     const Coat coat = Coat(accent: 0x112233, wall: green);
@@ -643,6 +664,104 @@ void main() {
       await tester.pumpAndSettle();
       expect(top(1), lessThan(top(2)));
     });
+
+    testWidgets('stay while not all of them are known', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _show(tester);
+      // Закріплених більше, ніж ядро дало рядків: не названі воно відкріпило б.
+      await _emit(
+        tester,
+        core,
+        ChatsChanged(
+          ChatList(
+            total: 60,
+            loading: false,
+            rows: <ChatRow>[for (int chat = 1; chat <= 9; chat++) pin(chat)],
+          ),
+        ),
+      );
+      core.talk.asked.clear();
+      final TestGesture hand = await tester.startGesture(
+        tester.getCenter(_row(1)),
+        kind: PointerDeviceKind.mouse,
+      );
+      for (int i = 0; i < 10; i++) {
+        await hand.moveBy(const Offset(0, 30));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await hand.up();
+      await tester.pumpAndSettle();
+      expect(core.talk.asked, isEmpty);
+      expect(
+        tester.getTopLeft(_row(1)).dy,
+        lessThan(tester.getTopLeft(_row(2)).dy),
+      );
+    });
+
+    testWidgets('are found by the keyboard where they were put', (
+      WidgetTester tester,
+    ) async {
+      await _show(tester, rows: <ChatRow>[pin(1), pin(2), pin(3)]);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      int focused() => tester
+          .widgetList<ChatRowTile>(find.byType(ChatRowTile))
+          .singleWhere((ChatRowTile tile) => tile.focused)
+          .row
+          .chat;
+      expect(focused(), 1);
+      final TestGesture hand = await tester.startGesture(
+        tester.getCenter(_row(1)),
+        kind: PointerDeviceKind.mouse,
+      );
+      final double height =
+          tester.getTopLeft(_row(2)).dy - tester.getTopLeft(_row(1)).dy;
+      for (int i = 0; i < 10; i++) {
+        await hand.moveBy(Offset(0, height / 5));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await hand.up();
+      await tester.pump(const Duration(milliseconds: 500));
+      // Ядро ще не відповіло, а рамка й Enter — вже про той самий чат.
+      expect(focused(), 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(focused(), 3);
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+    });
+  });
+
+  testWidgets('what flickers ends as it was last asked', (
+    WidgetTester tester,
+  ) async {
+    Future<void> show(bool visible) => tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Builder(
+          builder: (BuildContext context) => MotionScope.over(
+            context,
+            motion: const Motion(),
+            child: Appearing(visible: visible, child: const Text('x')),
+          ),
+        ),
+      ),
+    );
+    for (final bool last in <bool>[true, false]) {
+      await show(last);
+      await tester.pumpAndSettle();
+      // Рух назад ще не встиг зрушити з місця.
+      await show(!last);
+      await show(last);
+      await tester.pumpAndSettle();
+      expect(find.text('x'), last ? findsOneWidget : findsNothing);
+      if (last) {
+        final FadeTransition fade = tester.widget(find.byType(FadeTransition));
+        expect(fade.opacity.value, 1);
+      }
+    }
   });
 
   group('notices', () {
@@ -673,7 +792,6 @@ void main() {
         const Notice(text: 'fourth'),
       ]);
       expect(find.text('second'), findsNothing);
-      // Новий вхід і слова Telegram не ховаються ніколи.
       expect(find.text('must'), findsOneWidget);
       expect(tester.getSize(find.text(long)).height, lessThan(50));
       await tester.tap(find.text(long));
@@ -685,6 +803,38 @@ void main() {
       expect(find.text('fourth'), findsOneWidget);
       await tester.tap(find.byTooltip(_l10n.actionClose));
       expect(closed, isTrue);
+    });
+
+    testWidgets('a new login is never cut, and hidden danger shows', (
+      WidgetTester tester,
+    ) async {
+      final String long = 'word ' * 120;
+      await show(tester, <Notice>[
+        Notice(text: long, urgent: true, must: true),
+        const Notice(text: 'attempts', urgent: true),
+      ]);
+      expect(tester.getSize(find.text(long)).height, greaterThan(50));
+      final Finder more = find.widgetWithText(TextButton, _l10n.noticeMore(1));
+      final Color? colour = tester
+          .widget<TextButton>(more)
+          .style
+          ?.foregroundColor
+          ?.resolve(<WidgetState>{});
+      expect(colour, Look.safe.light.color(ColorRole.dangerFg));
+    });
+
+    test('a long device name does not push out where the login is from', () {
+      final String text = newLoginText(
+        _l10n,
+        Device(
+          id: 9,
+          name: 'x' * 128,
+          place: 'Kyiv, Ukraine',
+          address: '203.0.113.7',
+        ),
+      );
+      expect(text, contains('Kyiv, Ukraine, 203.0.113.7, xxx'));
+      expect(text, isNot(contains('x' * 41)));
     });
   });
 

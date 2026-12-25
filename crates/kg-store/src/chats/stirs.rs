@@ -5,7 +5,7 @@
 //! словами сервера, про чат перепитуємо (`Touched::unsure`), а не гадаємо.
 
 use super::write::Writer;
-use super::{Chats, OptionalExtension, Room, StoreError, message_flags, params};
+use super::{Chats, Message, OptionalExtension, Room, StoreError, message_flags, params};
 
 /// Міграція 15. `scene` — тема й шпалери чату, як їх пише ядро: без них чат, відкритий до
 /// відповіді сервера, блимнув би чужим тлом. Лічильників у збереженого до неї немає, тож списки
@@ -162,6 +162,22 @@ impl Writer<'_> {
             .prepare_cached(sql)?
             .query_row(params![self.space, chat, id], |r| r.get(0))?;
         Ok(if told { flags & !STIRS } else { flags })
+    }
+
+    /// Те саме для цілого повідомлення. Неповні реакції (`min`) не кажуть, чи їх бачили: це знає лише
+    /// збережене.
+    pub(super) fn unseen_in(&self, m: &Message) -> Result<u32, StoreError> {
+        if !m.extra.min {
+            return self.unseen(m.chat, m.id, m.flags);
+        }
+        let stirred = message_flags::STIRRED;
+        let sql = "SELECT flags & ?4 FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
+        let known: Option<u32> = self
+            .tx
+            .prepare_cached(sql)?
+            .query_row(params![self.space, m.chat, m.id, stirred], |r| r.get(0))
+            .optional()?;
+        self.unseen(m.chat, m.id, m.flags & !stirred | known.unwrap_or(0))
     }
 
     /// Збережене каже одне, а сервер — інше: скільки їх насправді, знає лише він.
