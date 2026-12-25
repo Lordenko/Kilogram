@@ -10,7 +10,9 @@
 він виходить з акаунта сам. Основним не входь: акаунти неофіційних клієнтів під наглядом Telegram.
 
 Застосунок тримає дані в target/live-login, окремо від справжніх; каталог лишається для наступного
-запуску. Це збірка розробника, її вікно пам'яті не захищає: основним акаунтом не входь. Дзвінки
+запуску. Збірка оптимізована, тож про плавність судити за нею можна, але це однаково збірка
+розробника: файли — у теці людини, чипа вона не чіпає, вікно пам'яті не захищає, і про це каже рядок
+у «Безпеці» (AUDIT.md D180). Основним акаунтом не входь. Дзвінки
 працюють, якщо зібрано рушій (third_party/calls/UPSTREAM.md); мікрофон і динамік тоді справжні.
 
 api_id і api_hash — з .secrets/telegram.env (KILOGRAM_API_ID, KILOGRAM_API_HASH). Скрипт передає їх
@@ -45,8 +47,8 @@ def secrets() -> dict[str, str]:
 
 def app() -> int:
     """Ядро з api_id і вікно Flutter. У середовищі запуску секретів уже немає: вони в бінарнику."""
-    bundle = ROOT / "app/build/linux/x64/debug/bundle/kilogram-ui"
-    subprocess.run(["flutter", "build", "linux", "--debug"], cwd=ROOT / "app", check=True)
+    bundle = ROOT / "app/build/linux/x64/profile/bundle/kilogram-ui"
+    subprocess.run(["flutter", "build", "linux", "--profile"], cwd=ROOT / "app", check=True)
     data = ROOT / "target/live-login"
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     environment = os.environ | {"XDG_DATA_HOME": str(data), "KG_DEV_UI": str(bundle)}
@@ -57,13 +59,14 @@ def app() -> int:
     # Без дозволу збірка розробника камери не відкриває (AUDIT.md W30).
     if "--camera" in sys.argv[1:]:
         environment["KG_DEV_CAMERA"] = "1"
-    return subprocess.run([TARGET / "debug/kilogram"], env=environment, check=False).returncode
+    return subprocess.run([TARGET / "release/kilogram"], env=environment, check=False).returncode
 
 
 def main() -> int:
     environment = os.environ | secrets() | {"CARGO_TARGET_DIR": str(TARGET)}
     if "--app" in sys.argv[1:]:
-        cargo = ["cargo", "build", "-p", "kg-core", "--features", "dev"]
+        # Оптимізовано, як реліз, але з фічею `dev`: без неї ядро не взяло б `KG_DEV_UI`.
+        cargo = ["cargo", "build", "--release", "-p", "kg-core", "--features", "dev"]
         subprocess.run(cargo, cwd=ROOT, env=environment, check=True)
         return app()
     cargo = ["cargo", "test", "-p", "kg-core", "--features", "dev", "--test", "live"]

@@ -1456,7 +1456,7 @@ pub struct TwoFactorInfo {
 pub fn connect(fd: i32, sink: StreamSink<FromCore>) {
     #[cfg(target_os = "linux")]
     crate::client::connect(fd, sink);
-    // На Android і Windows каналу ще немає (фази 4 і 5).
+    // На Android і Windows каналу ще немає (фази 10 і 11).
     #[cfg(not(target_os = "linux"))]
     drop((fd, sink));
 }

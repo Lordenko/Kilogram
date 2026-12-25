@@ -504,21 +504,26 @@ void main() {
           WarningsChanged(SecurityWarning.values.toSet()),
         );
         final Set<String> texts = <String>{
-          l10n.warningReplaceable,
           l10n.warningWeakerMemory,
           l10n.warningSharedParent,
           l10n.warningWeakerSandbox,
           l10n.warningLockUnseen,
           l10n.warningSleepUnheld,
           l10n.warningKeepsOld,
-          l10n.warningSoftErase,
           l10n.warningSecretsLost,
           l10n.warningEraseAfterLost,
         };
-        expect(texts, hasLength(SecurityWarning.values.length + 1));
         for (final String text in texts) {
           expect(find.text(text), findsOneWidget);
         }
+        // Тести — теж збірка розробника: про файли й чип — одним рядком (AUDIT.md D180).
+        expect(find.text(l10n.warningReplaceable), findsNothing);
+        expect(find.text(l10n.warningSoftErase), findsNothing);
+        expect(find.text(l10n.securityDevBuild), findsOneWidget);
+        expect(texts, hasLength(SecurityWarning.values.length - 1));
+        // Справжня каже все.
+        final Set<SecurityWarning> all = SecurityWarning.values.toSet();
+        expect(SecurityWarning.shown(all, isDevBuild: false), all);
       });
 
       testWidgets('login by phone, code and cloud password', (
@@ -790,13 +795,10 @@ void main() {
         }
         await openPage(tester, l10n, l10n.accountOpen(0));
         await _tap(tester, find.text(l10n.accountLogOut));
-        await tester.ensureVisible(
-          find.text(l10n.securityOpen(SecurityWarning.values.length + 1)),
-        );
-        await _tap(
-          tester,
-          find.text(l10n.securityOpen(SecurityWarning.values.length + 1)),
-        );
+        final int warnings =
+            SecurityWarning.shown(SecurityWarning.values.toSet()).length + 1;
+        await tester.ensureVisible(find.text(l10n.securityOpen(warnings)));
+        await _tap(tester, find.text(l10n.securityOpen(warnings)));
         await _tap(tester, find.text(l10n.panicErases));
         expect(find.text(l10n.panicErasesConfirm), findsOneWidget);
         await _emit(

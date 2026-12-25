@@ -220,7 +220,7 @@ notes = "Build.rs generic-array: версія rustc. Міст FRB, лише в U
 [[exemptions.windows-sys]]
 version = "0.61.2"
 criteria = "safe-to-deploy"
-notes = "Лише target_os = windows: через tokio, mio і socket2 (форк grammers), rustix і errno. Збірки для Windows ще немає (фаза 5). Борг AUDIT.md D26"
+notes = "Лише target_os = windows: через tokio, mio і socket2 (форк grammers), rustix і errno. Збірки для Windows ще немає (фаза 11). Борг AUDIT.md D26"
 
 [[exemptions.zune-core]]
 version = "0.5.4"

@@ -48,7 +48,7 @@ class _Store {
     pictures = Pictures(
       (int id, {required bool full}) => asked.add('$id${full ? ' full' : ''}'),
       decode: decoder.call,
-      limit: limit,
+      room: PictureRoom(limit: limit),
     );
     addTearDown(pictures.dispose);
   }
@@ -121,6 +121,60 @@ void main() {
     expect(store.small(1), isNotNull, reason: 'it is on the screen');
     expect(store.small(3), isNull);
     expect(store.small(4), isNull);
+  });
+
+  test('closed chats give their room first, unseen pictures before', () async {
+    final PictureRoom room = PictureRoom(limit: 4 * 10 * 10 * 4);
+    final _Decoder decoder = _Decoder();
+    Pictures chat() {
+      final Pictures pictures = Pictures(
+        (int id, {required bool full}) {},
+        decode: decoder.call,
+        room: room,
+      );
+      addTearDown(pictures.dispose);
+      return pictures;
+    }
+
+    Future<void> give(Pictures to, int id, {int side = 10}) async {
+      to.arrived(PictureArrived(_chat, id, _pixels(side), full: false));
+      await decoder.settle();
+    }
+
+    List<int> held(Pictures of) => <int>[
+      for (int id = 1; id < 10; id++)
+        if (of[(id, PictureSize.small)] != null) id,
+    ];
+    final Pictures first = chat()..show(<Message>[_photo(2)]);
+    await give(first, 1);
+    await give(first, 2);
+    first.leave();
+    final Pictures second = chat()..show(<Message>[_photo(3)]);
+    await give(second, 3);
+    await give(second, 4);
+    expect(held(first), <int>[1, 2]);
+    expect(held(second), <int>[3, 4]);
+
+    // Спершу небачене: у закритому, далі у відкритому.
+    await give(second, 5);
+    expect(held(first), <int>[2]);
+    await give(second, 6);
+    expect(held(first), <int>[2]);
+    expect(held(second), <int>[3, 5, 6]);
+    // Не досить і цього — видиме в закритому, але не те, що перед очима.
+    second.show(<Message>[_photo(3), _photo(7)]);
+    await give(second, 7, side: 100);
+    expect(held(first), isEmpty);
+    expect(held(second), <int>[3, 7]);
+
+    // Вернулись, і тепер закритий — той, другий.
+    second.leave();
+    first
+      ..enter()
+      ..show(<Message>[_photo(1)]);
+    await give(first, 1, side: 100);
+    expect(held(first), <int>[1]);
+    expect(held(second), isEmpty);
   });
 
   test('a sent message keeps its picture under the new number', () async {
@@ -223,6 +277,7 @@ void main() {
       final Pictures pictures = Pictures(
         (int id, {required bool full}) {},
         decode: decoder.call,
+        room: PictureRoom(),
       );
       for (int id = 1; id <= 3; id++) {
         pictures.arrived(PictureArrived(_chat, id, _pixels(4), full: false));

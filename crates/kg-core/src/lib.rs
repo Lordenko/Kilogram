@@ -100,7 +100,7 @@ pub(crate) fn test_arena(capacity: usize) -> kg_secmem::Arena {
     }
 }
 
-/// На цій платформі процесу ядра ще немає: Android — фаза 4, Windows — фаза 5.
+/// На цій платформі процесу ядра ще немає: Android — фаза 10, Windows — фаза 11.
 #[cfg(not(target_os = "linux"))]
 pub fn run() -> std::process::ExitCode {
     std::process::ExitCode::FAILURE

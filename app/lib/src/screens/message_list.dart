@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../chats/albums.dart';
 import '../chats/chat_window.dart';
 import '../chats/chats.dart';
+import '../chats/kept.dart';
 import '../content/scene.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
@@ -19,6 +20,7 @@ import '../design/parts/service_pill.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/anchored_scroll.dart';
 import 'ad_view.dart';
+import 'chat_outlines.dart';
 import 'chat_slots.dart';
 import 'chat_texts.dart';
 import 'duty_actions.dart' show asksUnguard;
@@ -54,9 +56,13 @@ class MessageListState extends State<MessageList> {
 
   final Map<int, _RowState> _rows = <int, _RowState>{};
   final GlobalKey _area = GlobalKey();
+
+  /// Де список стояв, коли цей чат закрили минулого разу.
+  late final ChatSpot? _spot = _chat.takeSpot();
   late final AnchoredScrollController _scroll = AnchoredScrollController(
     below: _below,
     follows: () => _follows,
+    initialScrollOffset: _spot?.pixels ?? 0,
   );
   final FocusNode _focus = FocusNode();
   final FocusNode _firstAction = FocusNode();
@@ -65,10 +71,11 @@ class MessageListState extends State<MessageList> {
 
   /// Список від опори вниз. Нова опора — новий ключ: старий ішов би до неї через усе проміжне.
   GlobalKey _newer = GlobalKey();
-  late int _epoch = _window.epoch;
+  late int _epoch;
 
-  /// Екран стоїть на кінці чату: нові повідомлення його посувають.
-  bool _follows = true;
+  /// Екран стоїть на кінці чату: нові повідомлення його посувають. Історія може прийти й раніше за
+  /// перший кадр: тоді місце каже вже вона.
+  late bool _follows;
 
   /// Опору вже поставлено, а розкладено ще стару: другий раз рахувати місце нема з чого.
   bool _anchored = false;
@@ -109,9 +116,12 @@ class MessageListState extends State<MessageList> {
   @override
   void initState() {
     super.initState();
+    _epoch = _window.epoch;
+    _follows = _spot?.follows ?? _window.at == 0;
     _chat
       ..addListener(_onChange)
       ..onGoTo = goTo
+      ..whereNow = _whereNow
       ..beforeChange = _anchor;
     _scroll.addListener(_onScroll);
     // Те, що вже на екрані, прочитано з миті, коли вікно знову у фокусі.
@@ -134,6 +144,7 @@ class MessageListState extends State<MessageList> {
     _chat
       ..removeListener(_onChange)
       ..onGoTo = null
+      ..whereNow = null
       ..beforeChange = null;
     _flash?.cancel();
     _lifecycle.dispose();
@@ -242,6 +253,40 @@ class MessageListState extends State<MessageList> {
     _anchored = true;
   }
 
+  ChatSpot? _whereNow() {
+    if (!_scroll.hasClients ||
+        !_position.hasContentDimensions ||
+        _rows.isEmpty) {
+      return null;
+    }
+    _anchor();
+    return ChatSpot(
+      // Перехід, який не встиг закінчитись, наступного разу вже закінчено.
+      pixels: _moving ? _goal : _position.pixels,
+      follows: _follows,
+      middle: _middle ?? _window.pivot,
+    );
+  }
+
+  /// Надіслане повідомлення, найближче до середини екрана.
+  int? get _middle {
+    int? middle;
+    double least = double.infinity;
+    final double center = _height / 2;
+    for (final int id in _rows.keys) {
+      final ({double top, double bottom})? place = _placeOf(id);
+      if (id > 0 && place != null) {
+        final double away = (center - center.clamp(place.top, place.bottom))
+            .abs();
+        if (away < least) {
+          least = away;
+          middle = id;
+        }
+      }
+    }
+    return middle;
+  }
+
   void _onScroll() {
     _updateFollows();
     _scheduleLook();
@@ -326,8 +371,11 @@ class MessageListState extends State<MessageList> {
 
   /// До кінця чату.
   void toEnd() {
-    if (!_window.end || _window.messages.isEmpty) {
+    final bool isHere = _window.end && _window.messages.isNotEmpty;
+    if (!isHere || _window.held) {
       _chat.openAt(0);
+    }
+    if (!isHere) {
       return;
     }
     setState(() {
@@ -372,11 +420,14 @@ class MessageListState extends State<MessageList> {
     });
   }
 
+  /// Повідомлення, до якого переходять, стає на чверть екрана нижче від верху.
+  double get _goal => (-_position.viewportDimension / 4).clamp(
+    _position.minScrollExtent,
+    _position.maxScrollExtent,
+  );
+
   Future<void> _settle(int move) async {
-    final double goal = (-_position.viewportDimension / 4).clamp(
-      _position.minScrollExtent,
-      _position.maxScrollExtent,
-    );
+    final double goal = _goal;
     if (MediaQuery.disableAnimationsOf(context)) {
       _position.jumpTo(goal);
     } else {
@@ -571,11 +622,14 @@ class MessageListState extends State<MessageList> {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final List<Message> messages = _window.messages;
     if (messages.isEmpty) {
-      return Center(
+      return SizedBox.expand(
         key: _area,
-        child: ServicePill(
-          _window.isLoading ? l10n.chatLoading : l10n.chatEmpty,
-        ),
+        child: !_window.isLoading
+            ? Center(child: ServicePill(l10n.chatEmpty))
+            // Чату вже немає, і причину сказано рядком: вантажити нема чого.
+            : _chat.isGone
+            ? null
+            : const ChatOutlines(),
       );
     }
     _placeAds();

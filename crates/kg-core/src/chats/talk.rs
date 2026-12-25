@@ -614,11 +614,10 @@ impl Book {
             answer.tell.extend(draft);
             return Ok(answer);
         }
-        let draft = db.draft(room)?;
-        let draft = draft.map(|draft| told(draft_info(room, Some(draft))));
-        answer.tell.extend(draft);
+        // Порожні — теж: UI показує чат таким, яким його закрили, а стерти чи відкріпити могли потім.
+        answer.tell.push(told(draft_info(room, db.draft(room)?)));
         let pins = Self::pin_list(db, header, room, now)?;
-        if pins.total > 0 {
+        if pins.total > 0 || db.has_pins(chat)? {
             answer.tell.push(told(TalkNews::Pins(pins)));
         }
         answer.works.extend(Self::unknown(db, room)?);

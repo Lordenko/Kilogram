@@ -158,6 +158,8 @@ pub struct ChatMore {
     pub can_join: bool,
     /// Можна вийти.
     pub can_leave: bool,
+    /// Повідомлення тут зникають самі, за часом: закритого чату в пам'яті не тримати.
+    pub fades: bool,
     /// Що про чат каже Telegram: шахрайство й підробку показувати завжди.
     pub trust: TrustKind,
 }
