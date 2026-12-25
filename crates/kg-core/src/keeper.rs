@@ -1135,7 +1135,7 @@ impl Worker {
                 });
                 let done: Vec<Result<_, Fault>> = done.collect();
                 match done.into_iter().collect() {
-                    Ok(files) => Some(self.post(seat, *envelope, files)),
+                    Ok(files) => self.post(job, *envelope, files),
                     Err(Fault(why)) => {
                         self.chores(reserve).sweep = true;
                         Some(Shelved::Failed(why))
@@ -1143,7 +1143,7 @@ impl Worker {
                 }
             }
             Shelf::SendOnce(envelope, letter, bytes) => {
-                Some(self.post(seat, *envelope, vec![(letter, Cargo::Once(bytes))]))
+                self.post(job, *envelope, vec![(letter, Cargo::Once(bytes))])
             }
             Shelf::Opened { chat, id } => Some(self.opened(seat, chat, id)),
             Shelf::Loaded { chat, id, upload } => {
@@ -1163,15 +1163,21 @@ impl Worker {
         }
     }
 
-    /// Ставить у чергу повідомлення з файлами.
-    fn post(&mut self, seat: Seat, envelope: Envelope, files: Vec<(Letter, Cargo)>) -> Shelved {
+    /// Ставить у чергу повідомлення з файлами. `None` — уже відповіло саме.
+    fn post(
+        &mut self,
+        job: Job,
+        envelope: Envelope,
+        files: Vec<(Letter, Cargo)>,
+    ) -> Option<Shelved> {
+        let (seat, _) = job;
         let reserve = self.tenant(seat).is_some_and(|tenant| tenant.reserve);
         let mut parcels = Vec::with_capacity(files.len());
         for (letter, cargo) in files {
             let mut random = [0; 8];
             if OsEntropy.fill(&mut random).is_err() {
                 self.chores(reserve).sweep = true;
-                return Shelved::Failed(FileTrouble::Failed);
+                return Some(Shelved::Failed(FileTrouble::Failed));
             }
             parcels.push(Parcel {
                 letter,
@@ -1180,14 +1186,17 @@ impl Worker {
             });
         }
         let mut answer = self.ask(seat, Ask::Post { envelope, parcels });
-        let trouble = answer.take_trouble();
-        self.tell(seat, answer);
-        let Some(why) = trouble else {
-            return Shelved::Sent;
+        let Some(why) = answer.take_trouble() else {
+            // Спершу — що роботу скінчено: показане повідомлення вже дозволяє вибирати далі, і
+            // прохання, яке встигло б між ними, дістало б «зайнято» (`AUDIT.md` C262).
+            self.report(Some(Report::File(job, Shelved::Sent)));
+            self.tell(seat, answer);
+            return None;
         };
+        self.tell(seat, answer);
         // На файл ніхто не посилається.
         self.chores(reserve).sweep = true;
-        Shelved::Failed(why)
+        Some(Shelved::Failed(why))
     }
 
     /// Записує, що одноразове бачили. Не записалось — і показувати не можна: після розблокування

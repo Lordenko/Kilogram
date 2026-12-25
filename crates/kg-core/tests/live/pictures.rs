@@ -18,6 +18,21 @@ fn written(core: &Core) -> (u64, u64) {
     (field("syscw:"), field("write_bytes:"))
 }
 
+/// Записане, коли копії щойно забраного вже лягли: скільки це триває, залежить від машини.
+fn written_at_rest(core: &Core) -> (u64, u64) {
+    let begin = Instant::now();
+    let mut before = written(core);
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = written(core);
+        if now.1 == before.1 {
+            return now;
+        }
+        assert!(begin.elapsed() < LIMIT, "it never stops writing");
+        before = now;
+    }
+}
+
 fn show_all(session: &mut Stub, ids: &[i64]) -> Duration {
     let begin = Instant::now();
     for id in ids {
@@ -64,9 +79,7 @@ pub fn run(base: &Path) {
     };
     // Менше — одним шматком, і найбільшого сервера не просили.
     assert_eq!(gave(&mut server), SCREEN);
-    std::thread::sleep(Duration::from_millis(500));
-
-    let before = written(&core);
+    let before = written_at_rest(&core);
     let mut times: Vec<_> = (0..ROUNDS).map(|_| show_all(&mut session, &ids)).collect();
     std::thread::sleep(Duration::from_millis(500));
     let after = written(&core);
