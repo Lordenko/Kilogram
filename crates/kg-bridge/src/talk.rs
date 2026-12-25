@@ -105,6 +105,8 @@ fn topics(list: kg_ipc::TopicList) -> to::TopicListInfo {
         text: row.text,
         date: row.date,
         unread: row.unread,
+        mentions: row.mentions,
+        reactions: row.reactions,
         draft: row.draft,
     });
     to::TopicListInfo {

@@ -381,12 +381,20 @@ class ChatRowMore {
   /// Так само.
   final PlatformInt64 photo;
 
+  /// Скільки разів тут згадали людину, а вона ще не бачила.
+  final int mentions;
+
+  /// Скільки реакцій на її повідомлення вона ще не бачила.
+  final int reactions;
+
   const ChatRowMore({
     required this.forum,
     required this.muted,
     required this.draft,
     required this.trust,
     required this.photo,
+    required this.mentions,
+    required this.reactions,
   });
 
   @override
@@ -395,7 +403,9 @@ class ChatRowMore {
       muted.hashCode ^
       draft.hashCode ^
       trust.hashCode ^
-      photo.hashCode;
+      photo.hashCode ^
+      mentions.hashCode ^
+      reactions.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -406,7 +416,9 @@ class ChatRowMore {
           muted == other.muted &&
           draft == other.draft &&
           trust == other.trust &&
-          photo == other.photo;
+          photo == other.photo &&
+          mentions == other.mentions &&
+          reactions == other.reactions;
 }
 
 /// Те саме, що `kg_ipc::DraftInfo`.
@@ -1003,6 +1015,9 @@ class MessageMore {
   /// Опитування.
   final PollInfo? poll;
 
+  /// Тут є згадка чи реакція, якої людина ще не бачила: [`saw_stir`](super::scene::saw_stir).
+  final bool stirs;
+
   const MessageMore({
     required this.topic,
     required this.marks,
@@ -1013,6 +1028,7 @@ class MessageMore {
     required this.rank,
     required this.reactions,
     this.poll,
+    required this.stirs,
   });
 
   @override
@@ -1025,7 +1041,8 @@ class MessageMore {
       canPin.hashCode ^
       rank.hashCode ^
       reactions.hashCode ^
-      poll.hashCode;
+      poll.hashCode ^
+      stirs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1040,7 +1057,8 @@ class MessageMore {
           canPin == other.canPin &&
           rank == other.rank &&
           reactions == other.reactions &&
-          poll == other.poll;
+          poll == other.poll &&
+          stirs == other.stirs;
 }
 
 /// Те саме, що `kg_ipc::Notice`.
@@ -1376,6 +1394,12 @@ class TopicRowInfo {
   /// Скільки непрочитаних.
   final int unread;
 
+  /// Як у [`ChatRowMore`].
+  final int mentions;
+
+  /// Так само.
+  final int reactions;
+
   /// Уривок чернетки; порожній — її немає.
   final String draft;
 
@@ -1389,6 +1413,8 @@ class TopicRowInfo {
     required this.text,
     required this.date,
     required this.unread,
+    required this.mentions,
+    required this.reactions,
     required this.draft,
   });
 
@@ -1403,6 +1429,8 @@ class TopicRowInfo {
       text.hashCode ^
       date.hashCode ^
       unread.hashCode ^
+      mentions.hashCode ^
+      reactions.hashCode ^
       draft.hashCode;
 
   @override
@@ -1419,6 +1447,8 @@ class TopicRowInfo {
           text == other.text &&
           date == other.date &&
           unread == other.unread &&
+          mentions == other.mentions &&
+          reactions == other.reactions &&
           draft == other.draft;
 }
 

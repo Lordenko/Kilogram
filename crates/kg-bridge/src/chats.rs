@@ -99,6 +99,8 @@ fn row(row: kg_ipc::ChatRow) -> api::ChatRowInfo {
             draft: row.draft,
             trust: duty::trust(row.trust),
             photo: row.photo,
+            mentions: row.mentions,
+            reactions: row.reactions,
         },
     }
 }
@@ -223,6 +225,7 @@ pub(crate) fn message(message: kg_ipc::Message) -> api::MessageInfo {
             rank: message.extra.rank,
             reactions: duty::reactions(message.extra.reactions),
             poll: message.extra.poll.map(duty::poll),
+            stirs: message.stirs,
         },
     }
 }
