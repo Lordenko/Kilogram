@@ -159,7 +159,7 @@ pub use tpm::{Mark, NvPublic, TpmCells, TpmError, answer_body, nv_data, nv_publi
 #[doc(hidden)]
 pub use window::window_talk;
 #[cfg(target_os = "linux")]
-pub use window::{Color, WindowLink, WindowLost, hold_window};
+pub use window::{Color, WindowLink, WindowLost, WindowNews, hold_window};
 
 /// Код помилки ОС без подробиць: номер `errno` у журналі не описує ні пристрою, ні
 /// користувача, а шлях описав би (інваріант 8).

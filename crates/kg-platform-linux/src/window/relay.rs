@@ -15,7 +15,7 @@ use std::os::fd::OwnedFd;
 
 use super::tables as t;
 use super::wire::{
-    Arg, Broken, Inbox, Interface, Message, Outbox, pixel, put, span, text, word, words,
+    Arg, Broken, Inbox, Interface, Message, Outbox, pixel, put, span, string, text, word, words,
 };
 
 /// Звідси починаються номери, які дає сервер.
@@ -80,6 +80,10 @@ pub(super) mod op {
     }
     pub(crate) mod toplevel {
         pub(crate) const DESTROY: u16 = 0;
+        pub(crate) const SET_TITLE: u16 = 2;
+        pub(crate) const SET_APP_ID: u16 = 3;
+        pub(crate) const SET_MAX_SIZE: u16 = 7;
+        pub(crate) const SET_MIN_SIZE: u16 = 8;
         pub(crate) const CONFIGURE: u16 = 0;
         pub(crate) const CLOSE: u16 = 1;
         pub(crate) const CONFIGURE_BOUNDS: u16 = 2;
@@ -264,6 +268,11 @@ pub(crate) struct Relay {
     closing: bool,
 }
 
+/// Назва вікна і його програми — завжди наші, а не сказані клієнтом: їх видно кожній програмі
+/// людини, і під екраном блокування теж.
+const TITLE: &str = "Kilogram";
+const APP_ID: &str = "io.github.lordenko.kilogram";
+
 /// `xdg_toplevel.state`: вікно діє.
 const ACTIVATED: [u8; 4] = 4_u32.to_ne_bytes();
 
@@ -388,6 +397,20 @@ impl Relay {
     pub(crate) fn cover(&mut self, color: [u8; 3]) -> Result<(), Broken> {
         self.lose(false)?;
         self.uncover()?;
+        // Межі розміру — того, хто вже не малює: наступному вони не вказ. Діють із комітом.
+        if let Some(window) = self.window.as_ref() {
+            let (toplevel, mapped) = (window.toplevel, window.mapped);
+            self.ask(toplevel, op::toplevel::SET_MIN_SIZE, &[0, 0])?;
+            self.ask(toplevel, op::toplevel::SET_MAX_SIZE, &[0, 0])?;
+            if mapped {
+                self.commit_window()?;
+            }
+        }
+        self.ground(color)
+    }
+
+    /// Рівне тло — цього кольору. Того, хто малює, не чіпає.
+    pub(crate) fn ground(&mut self, color: [u8; 3]) -> Result<(), Broken> {
         if color == self.color {
             return Ok(());
         }
@@ -510,11 +533,8 @@ impl Relay {
         owner: Owner,
     ) -> Result<u32, Broken> {
         let id = self.mint(interface, version, owner)?;
-        let len = u32::try_from(interface.name.len()).map_err(|_| Broken)?;
-        let mut body = words(&[name, len.saturating_add(1)]);
-        body.extend(interface.name.as_bytes());
-        body.push(0);
-        body.resize(body.len().next_multiple_of(4), 0);
+        let mut body = words(&[name]);
+        body.extend(string(interface.name)?);
         body.extend(words(&[version, id]));
         self.to_server
             .say(REGISTRY, op::registry::BIND, body, None)?;
@@ -573,6 +593,12 @@ impl Relay {
         self.ask(tools.wm, op::wm_base::GET_XDG_SURFACE, &[xdg, surface])?;
         let toplevel = self.mint(&t::XDG_TOPLEVEL, wm, Owner::Keeper)?;
         self.ask(xdg, op::xdg_surface::GET_TOPLEVEL, &[toplevel])?;
+        for (opcode, name) in [
+            (op::toplevel::SET_TITLE, TITLE),
+            (op::toplevel::SET_APP_ID, APP_ID),
+        ] {
+            self.to_server.say(toplevel, opcode, string(name)?, None)?;
+        }
         self.window = Some(Window {
             surface,
             viewport,
@@ -785,6 +811,10 @@ impl Relay {
                 self.part_with(subsurface)?;
                 self.close()?;
                 return self.forget(object);
+            }
+            let names = [op::toplevel::SET_TITLE, op::toplevel::SET_APP_ID];
+            if object == shown.toplevel && names.contains(&opcode) {
+                return Ok(());
             }
             if object == shown.root {
                 match opcode {

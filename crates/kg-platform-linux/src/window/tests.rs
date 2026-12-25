@@ -4,10 +4,12 @@
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
+use std::io::Read as _;
+use std::os::unix::net::UnixStream;
 
 use super::relay::{Relay, op};
-use super::tables as t;
-use super::wire::{Arg, Inbox, Interface, span, word, words};
+use super::wire::{Arg, Inbox, Interface, Outbox, span, word, words};
+use super::{GivenReader, Holder, WindowLink, WindowLost, WindowNews, tables as t};
 
 const SERVER: u32 = 0xff00_0000;
 
@@ -410,6 +412,25 @@ fn numbers_match_the_tables() {
         ),
         ("xdg_surface", true, "configure", op::xdg_surface::CONFIGURE),
         ("xdg_toplevel", false, "destroy", op::toplevel::DESTROY),
+        ("xdg_toplevel", false, "set_title", op::toplevel::SET_TITLE),
+        (
+            "xdg_toplevel",
+            false,
+            "set_app_id",
+            op::toplevel::SET_APP_ID,
+        ),
+        (
+            "xdg_toplevel",
+            false,
+            "set_max_size",
+            op::toplevel::SET_MAX_SIZE,
+        ),
+        (
+            "xdg_toplevel",
+            false,
+            "set_min_size",
+            op::toplevel::SET_MIN_SIZE,
+        ),
         ("xdg_toplevel", true, "configure", op::toplevel::CONFIGURE),
         ("xdg_toplevel", true, "close", op::toplevel::CLOSE),
         (
@@ -777,7 +798,8 @@ fn news_for_a_lost_client_is_not_heard_by_the_next() {
 
 #[test]
 fn a_client_out_of_order_loses_its_place_and_not_the_window() {
-    let broken: [&dyn Fn(&mut Bench, Shown); 8] = [
+    type Act<'a> = &'a dyn Fn(&mut Bench, Shown);
+    let broken: [Act<'_>; 8] = [
         &|bench, _| bench.request(4000, 0, &[]),
         &|bench, shown| bench.request(shown.root, 77, &[]),
         // Дія новіша за версію, яку клієнт узяв сам.
@@ -805,4 +827,110 @@ fn a_client_out_of_order_loses_its_place_and_not_the_window() {
         assert_eq!(bench.compositor.one(&t::WL_SURFACE), bench.top, "{number}");
         assert_eq!(bench.compositor.all(&t::XDG_TOPLEVEL).len(), 1, "{number}");
     }
+}
+
+#[test]
+fn a_new_ground_leaves_the_client_alone() {
+    let (mut bench, _) = Bench::shown();
+    bench.compositor();
+    bench.relay.ground([9, 9, 9]).unwrap();
+    let said = bench.compositor();
+    assert_eq!(find(&said, "wl_surface", op::surface::ATTACH).len(), 1);
+    assert_eq!(find(&said, "wl_surface", op::surface::DESTROY).len(), 0);
+    assert!(bench.relay.has_client());
+    // І тому, хто ще лише стартує, — теж.
+    let mut bench = Bench::new();
+    bench.relay.attach(false).unwrap();
+    bench.relay.ground([7, 7, 7]).unwrap();
+    assert!(bench.relay.has_client());
+    bench.join();
+    bench.window();
+    assert!(bench.relay.has_client());
+}
+
+#[test]
+fn the_name_of_the_window_is_not_the_clients() {
+    let (mut bench, shown) = Bench::shown();
+    bench.compositor();
+    for opcode in [op::toplevel::SET_TITLE, op::toplevel::SET_APP_ID] {
+        bench.request(shown.toplevel, opcode, &string("what the chat says"));
+    }
+    assert!(bench.relay.has_client());
+    assert!(bench.compositor().is_empty());
+    // Межі розміру — теж не спадок.
+    bench.request(
+        shown.toplevel,
+        op::toplevel::SET_MAX_SIZE,
+        &words(&[10, 10]),
+    );
+    bench.compositor();
+    bench.relay.cover([1, 2, 3]).unwrap();
+    let said = bench.compositor();
+    for opcode in [op::toplevel::SET_MAX_SIZE, op::toplevel::SET_MIN_SIZE] {
+        assert_eq!(
+            find(&said, "xdg_toplevel", opcode),
+            [words(&[0, 0]).as_slice()]
+        );
+    }
+}
+
+#[test]
+fn a_cover_is_confirmed_once_the_compositor_has_it() {
+    let pair = || UnixStream::pair().unwrap();
+    let ((server, compositor), (core, holder)) = (pair(), pair());
+    for socket in [&server, &core, &holder] {
+        socket.set_nonblocking(true).unwrap();
+    }
+    let link = WindowLink::new(core);
+    let mut holder = Holder {
+        relay: Relay::new([0; 3]).unwrap(),
+        server,
+        core: GivenReader::new(holder.try_clone().unwrap()),
+        news: holder,
+        order: Vec::new(),
+        client: None,
+        keep: false,
+        covered: 0,
+    };
+    link.cover([1, 2, 3]).unwrap();
+    link.cover([4, 5, 6]).unwrap();
+    assert!(holder.turn().unwrap());
+    // Композитор ще не чув.
+    assert_eq!(link.news(), Ok(WindowNews::default()));
+    holder.flush().unwrap();
+    let covered = WindowNews {
+        closing: false,
+        covered: 2,
+    };
+    assert_eq!(link.news(), Ok(covered));
+    drop(holder);
+    assert_eq!(link.news(), Err(WindowLost));
+    drop(compositor);
+}
+
+#[test]
+fn what_is_sent_is_wiped_though_more_is_waiting() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    ours.set_nonblocking(true).unwrap();
+    let mut out = Outbox::default();
+    let body = vec![7; 60_000];
+    for object in 1..40 {
+        out.say(object, 0, body.clone(), None).unwrap();
+    }
+    let all = out.len();
+    out.flush(&ours).unwrap();
+    // Лишилось рівно те, чого сокет не взяв, і читач дістане все підряд.
+    let left = out.len();
+    assert!(left > 0 && left < all);
+    let mut got = Vec::new();
+    let mut part = vec![0; 1 << 16];
+    while got.len() < all {
+        let read = (&theirs).read(&mut part).unwrap();
+        got.extend_from_slice(&part[..read]);
+        out.flush(&ours).unwrap();
+    }
+    assert_eq!(out.len(), 0);
+    let step = 60_008;
+    let starts = got.chunks(step).map(|one| word(one, 0).unwrap());
+    assert!(starts.eq(1..40));
 }

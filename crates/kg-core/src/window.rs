@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use kg_platform_linux::{
     Child, ChildCommand, Color, Sandbox, WindowLink, enter_child, hold_window, inherited, ipc_pair,
@@ -25,9 +26,18 @@ pub(crate) const INHERITED: &str = "KG_WINDOW";
 /// Що треба, щоб знайти композитор.
 const ENVIRONMENT: [&str; 2] = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"];
 
+/// Скільки чекати, доки тримач прибере з екрана кадр: довше — він завис, і вікно прибираємо разом
+/// із ним (`AUDIT.md` S202).
+const COVER: Duration = Duration::from_secs(1);
+/// Те саме, доки процес лише стартує: на екрані ще нічого немає.
+const START: Duration = Duration::from_secs(10);
+
 pub(crate) struct Window {
     child: Child,
     link: WindowLink,
+    /// Накази закрити вікно, про виконання яких тримач іще не сказав.
+    covering: u32,
+    cover_by: Option<Instant>,
 }
 
 impl Window {
@@ -48,21 +58,24 @@ impl Window {
         let (command, environment) = dev(command, environment);
         let command = command.env(environment).sandbox(sandbox);
         let child = command.spawn(theirs).map_err(|_| Lost)?;
-        let window = Self {
-            child,
-            link: WindowLink::new(socket),
-        };
-        window.cover(color)?;
+        let mut window = Self::new(child, WindowLink::new(socket));
+        window.order_cover(color, START)?;
         Ok(Some(window))
     }
 
     /// Вікно попереднього образу ядра. Лише до першого потоку.
     pub(crate) fn inherit() -> Option<Self> {
         let (socket, child) = inherited(INHERITED)?;
-        Some(Self {
+        Some(Self::new(child, WindowLink::new(socket.into())))
+    }
+
+    const fn new(child: Child, link: WindowLink) -> Self {
+        Self {
             child,
-            link: WindowLink::new(socket.into()),
-        })
+            link,
+            covering: 0,
+            cover_by: None,
+        }
     }
 
     pub(crate) fn pid(&self) -> u32 {
@@ -86,14 +99,40 @@ impl Window {
         self.link.keep().map_err(|_| Lost)
     }
 
-    /// Негайно лишити саме тло.
-    pub(crate) fn cover(&self, color: Color) -> Result<(), Lost> {
-        self.link.cover(color).map_err(|_| Lost)
+    /// Негайно лишити саме тло. Не чекає: чи виконано, каже [`Self::listen`].
+    pub(crate) fn cover(&mut self, color: Color) -> Result<(), Lost> {
+        self.order_cover(color, COVER)
     }
 
-    /// Чи просили закрити вікно, в якому нікого.
-    pub(crate) fn closing(&self) -> Result<bool, Lost> {
-        self.link.closing().map_err(|_| Lost)
+    /// Лише перефарбувати тло: хто малює чи ось-ось почне, лишається.
+    pub(crate) fn ground(&self, color: Color) -> Result<(), Lost> {
+        self.link.ground(color).map_err(|_| Lost)
+    }
+
+    fn order_cover(&mut self, color: Color, within: Duration) -> Result<(), Lost> {
+        self.link.cover(color).map_err(|_| Lost)?;
+        self.covering = self.covering.saturating_add(1);
+        let by = Instant::now().checked_add(within);
+        self.cover_by = [self.cover_by, by].into_iter().flatten().min();
+        Ok(())
+    }
+
+    /// Доки тримач мусить озватись.
+    pub(crate) const fn deadline(&self) -> Option<Instant> {
+        self.cover_by
+    }
+
+    /// Чи просили закрити вікно, в якому нікого. Помилка — тримача немає або він завис.
+    pub(crate) fn listen(&mut self) -> Result<bool, Lost> {
+        let news = self.link.news().map_err(|_| Lost)?;
+        self.covering = self.covering.saturating_sub(news.covered);
+        if self.covering == 0 {
+            self.cover_by = None;
+        }
+        if self.cover_by.is_some_and(|by| Instant::now() >= by) {
+            return Err(Lost);
+        }
+        Ok(news.closing)
     }
 
     /// Убиває процес, не чекаючи: збирає його викликач (`AUDIT.md` D30).

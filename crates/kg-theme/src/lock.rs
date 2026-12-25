@@ -58,6 +58,9 @@ const OVER_GLOW: [(&str, f64); 3] = [
     ("window_fg", 4.5),
     ("danger_fg", 3.0),
 ];
+/// Тло поля пароля і те, що на ньому: у дизайні з ним звіряють лише підказку пошуку.
+const FIELD: [&str; 2] = ["search_bg", "search_bg_active"];
+const OVER_FIELD: [(&str, f64); 3] = [("window_fg", 4.5), ("link_fg", 3.0), ("window_sub_fg", 1.9)];
 
 /// Кольори дизайну, який уже на екрані (`encode`), записом. `dark` — людина тримає одну тему попри
 /// систему: вона й буде в обох місцях, бо її вибору до пароля теж не прочитати. Порожньо — вийшли б
@@ -116,6 +119,18 @@ pub fn lock_design(bytes: &[u8]) -> Option<Design> {
         };
         if !OVER_GLOW.into_iter().all(seen) {
             paint(palette, GLOW, ground);
+        }
+        for field in FIELD {
+            let under = color(palette, field).over(ground);
+            let seen = |(role, least): (&str, f64)| {
+                color(palette, role).over(under.color()).contrast(under) >= least
+            };
+            if !OVER_FIELD.into_iter().all(seen) {
+                paint(palette, field, ground);
+                // Підказка читалась на полі, а не на вікні.
+                let hint = color(palette, "window_sub_fg");
+                paint(palette, "placeholder_fg", hint);
+            }
         }
     }
     Some(design)
@@ -182,6 +197,28 @@ mod tests {
                 assert!(lock.images.is_empty() && lock.name == plain.name);
             }
         }
+    }
+
+    /// У дизайні з полем звіряють лише підказку пошуку, а на екрані блокування в ньому — пароль.
+    #[test]
+    fn the_password_is_seen_in_its_field() {
+        let mut design = standard().unwrap();
+        let [black, white] = [Color::BLACK, Color(0xffff_ffff)];
+        for field in FIELD {
+            paint(&mut design.light, field, black);
+        }
+        paint(&mut design.light, "placeholder_fg", white);
+        let lock = lock_design(&lock_colors(&encode(&design), None)).unwrap();
+        for field in FIELD {
+            let ground = all(&design, "window_bg")[0];
+            assert_eq!(
+                all(&lock, field),
+                [ground, all(&design, field)[1]],
+                "{field}"
+            );
+        }
+        let [hint, _] = all(&lock, "placeholder_fg");
+        assert_ne!(hint, white);
     }
 
     #[test]

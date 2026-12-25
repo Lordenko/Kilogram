@@ -20,9 +20,10 @@ pub fn lock_ground(record: &[u8], dark: bool) -> Option<[u8; 3]> {
     if record.len() != LOCK_LOOK_LEN {
         return None;
     }
-    // Версія, далі світла й темна теми порівну; у кожній першим — тло, а перед ним прозорість.
-    let at = if dark { 1 + LOCK_LOOK_LEN / 2 } else { 1 };
-    record.get(at + 1..at + 4)?.try_into().ok()
+    // Байт версії, далі світла й темна теми порівну; у кожній першим — тло, а перед ним прозорість.
+    let before = if dark { LOCK_LOOK_LEN / 2 } else { 0 };
+    let [_, _, red, green, blue] = *record.get(before..)?.first_chunk()?;
+    Some([red, green, blue])
 }
 
 const THEME: u16 = 0x80;

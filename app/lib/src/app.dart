@@ -116,10 +116,12 @@ class _KilogramAppState extends State<KilogramApp> {
     WidgetsBinding.instance.deferFirstFrame();
     _events = widget.core.events.listen(
       (CoreEvent event) {
-        setState(() => _apply(event));
-        if (event is CoreScreen) {
-          _showFrames();
-        }
+        setState(() {
+          _apply(event);
+          if (event is CoreScreen) {
+            _showFrames();
+          }
+        });
       },
       // Ядра немає: показаного не лишаємо. Причина в тексті помилки, і її ніхто не друкує
       // (інваріант 8).
@@ -138,8 +140,10 @@ class _KilogramAppState extends State<KilogramApp> {
   }
 
   void _loseCore() {
-    setState(_forget);
-    _showFrames();
+    setState(() {
+      _forget();
+      _showFrames();
+    });
   }
 
   void _showFrames() {
@@ -394,6 +398,11 @@ class _KilogramAppState extends State<KilogramApp> {
 
   @override
   Widget build(BuildContext context) {
+    // Тему ядро каже перед екраном. Побудований раніше застосунок починав би зі світлої й плавно
+    // темнішав уже на очах (`AUDIT.md` U201).
+    if (_hidden) {
+      return const SizedBox.shrink();
+    }
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       onGenerateTitle: (BuildContext context) =>
@@ -490,7 +499,7 @@ class _KilogramAppState extends State<KilogramApp> {
   Widget _home() {
     final CoreScreen? screen = _screen;
     return switch (screen) {
-      // До першого екрана цього не видно (`_showFrames`); далі — лише коли зникло ядро.
+      // Лише коли зникло ядро: до першого екрана застосунку ще немає.
       null => const Scaffold(),
       SetupScreen() => SetupView(
         key: ObjectKey(screen),

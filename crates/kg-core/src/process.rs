@@ -29,7 +29,8 @@ const OWN_ENV: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
     // Де сокет композитора: натиснуте сповіщення показує вікно (`raise.rs`).
     kg_platform_linux::hyprland::SIGNATURE,
-    // Композитор: адресу знає лише тримач вікна (`AUDIT.md` S200).
+    // Композитор: для тримача вікна й монітора блокування екрана. UI адреси не дістає
+    // (`AUDIT.md` S200).
     "WAYLAND_DISPLAY",
     "XDG_DATA_HOME",
 ];
@@ -37,6 +38,8 @@ const OWN_ENV: &[&str] = &[
 /// Що стирання лишило: новому образу від старого (`AUDIT.md` D62). На диск не записати — саме він
 /// і відмовив.
 const LEFTOVER: &str = "KG_LEFTOVER";
+/// Система темна: новому образу від старого, доки не відповів портал.
+const DARK: &str = "KG_DARK";
 const LEFT_STORE: &str = "store";
 const LEFT_HEADER: &str = "header";
 
@@ -124,10 +127,12 @@ pub fn run() -> ExitCode {
         Ok(Ended {
             end: End::Restart(left),
             window,
+            dark,
             killed: _killed,
         }) => {
             let mut environment = clean_environment();
             environment.extend(left.map(|left| (LEFTOVER.into(), leftover_name(left).into())));
+            environment.extend(dark.then(|| (DARK.into(), "1".into())));
             window::restart(environment, window.as_ref()).into()
         }
         // Уже працює, можливо у фоні: другий запуск — прохання показати вікно.
@@ -172,7 +177,8 @@ fn start() -> Result<Ended, Fatal> {
         known.into_iter().find(|left| name == leftover_name(*left))
     });
     let window = Window::inherit();
-    let foreign = |name: &OsString| !allowed(name) && *name != LEFTOVER;
+    let dark = std::env::var_os(DARK).is_some();
+    let foreign = |name: &OsString| !allowed(name) && *name != LEFTOVER && *name != DARK;
     if std::env::vars_os().any(|(name, _)| foreign(&name)) {
         return Err(window::restart(clean_environment(), window.as_ref()).into());
     }
@@ -221,6 +227,7 @@ fn start() -> Result<Ended, Fatal> {
         status,
         left,
         window,
+        dark,
     };
     Daemon::new(start)?.run()
 }
@@ -240,7 +247,7 @@ fn allowed(name: &std::ffi::OsStr) -> bool {
     UI_ENV_ALLOWED.iter().chain(OWN_ENV).any(|v| *v == name)
 }
 
-/// Без [`LEFTOVER`]: про нього каже лише образ, що щойно замінив себе.
+/// Без [`LEFTOVER`] і [`DARK`]: про них каже лише образ, що щойно замінив себе.
 fn clean_environment() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
         .filter(|(name, _)| allowed(name))

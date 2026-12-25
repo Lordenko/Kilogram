@@ -42,8 +42,11 @@ const ORDER: usize = 4;
 const ATTACH: u8 = 1;
 const KEEP: u8 = 2;
 const COVER: u8 = 3;
-/// Єдина звістка назад: вікно просили закрити, а в ньому нікого.
+const GROUND: u8 = 4;
+/// Звістка назад — один байт. Вікно просили закрити, а в ньому нікого.
 const CLOSING: u8 = 1;
+/// [`COVER`] виконано: про це вже знає композитор.
+const COVERED: u8 = 2;
 
 /// Колір тла: червоний, зелений, синій.
 pub type Color = [u8; 3];
@@ -59,6 +62,15 @@ impl fmt::Display for WindowLost {
 }
 
 impl std::error::Error for WindowLost {}
+
+/// Що тримач сказав ядру відтоді, як слухали востаннє.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowNews {
+    /// Вікно просили закрити, доки в ньому нікого.
+    pub closing: bool,
+    /// Скільки наказів [`WindowLink::cover`] виконано.
+    pub covered: u32,
+}
 
 /// Канал ядра до тримача. Не блокує ніколи.
 #[derive(Debug)]
@@ -89,6 +101,8 @@ impl WindowLink {
     }
 
     /// Негайно прибрати з вікна все: лишається рівне тло. Не чекає, доки помре процес, який малював.
+    /// `Ok` — наказ у дорозі, а виконано його, коли прийде [`WindowNews::covered`]: завислий тримач
+    /// лишив би кадр на екрані (`AUDIT.md` S202).
     ///
     /// # Errors
     /// [`WindowLost`].
@@ -96,25 +110,40 @@ impl WindowLink {
         self.order([COVER, red, green, blue])
     }
 
+    /// Лише перефарбувати тло; хто малює у вікні, той малює далі.
+    ///
+    /// # Errors
+    /// [`WindowLost`].
+    pub fn ground(&self, [red, green, blue]: Color) -> Result<(), WindowLost> {
+        self.order([GROUND, red, green, blue])
+    }
+
     fn order(&self, order: [u8; ORDER]) -> Result<(), WindowLost> {
         let sent = (&self.0).write(&order);
         (sent.ok() == Some(ORDER)).then_some(()).ok_or(WindowLost)
     }
 
-    /// Чи просили закрити вікно, доки в ньому нікого.
+    /// Що нового.
     ///
     /// # Errors
-    /// [`WindowLost`] — процесу більше немає.
-    pub fn closing(&self) -> Result<bool, WindowLost> {
-        let mut news = [0; 16];
-        match (&self.0).read(&mut news) {
-            Ok(0) => Err(WindowLost),
-            Ok(_) => Ok(true),
-            Err(e) if [ErrorKind::WouldBlock, ErrorKind::Interrupted].contains(&e.kind()) => {
-                Ok(false)
+    /// [`WindowLost`] — процесу більше немає, або він каже незрозуміле.
+    pub fn news(&self) -> Result<WindowNews, WindowLost> {
+        let mut said = [0; 16];
+        let count = match (&self.0).read(&mut said) {
+            Ok(0) => return Err(WindowLost),
+            Ok(count) => count,
+            Err(e) if [ErrorKind::WouldBlock, ErrorKind::Interrupted].contains(&e.kind()) => 0,
+            Err(_) => return Err(WindowLost),
+        };
+        let mut news = WindowNews::default();
+        for word in said.iter().take(count) {
+            match *word {
+                CLOSING => news.closing = true,
+                COVERED => news.covered = news.covered.saturating_add(1),
+                _ => return Err(WindowLost),
             }
-            Err(_) => Err(WindowLost),
         }
+        Ok(news)
     }
 }
 
@@ -142,6 +171,7 @@ pub fn hold_window(core: OwnedFd) -> Result<(), WindowLost> {
         order: Vec::with_capacity(ORDER),
         client: None,
         keep: false,
+        covered: 0,
     };
     loop {
         match holder.turn() {
@@ -168,7 +198,10 @@ fn talk(mut script: &[u8]) -> Result<(), Broken> {
             .unwrap_or((rest, &[]));
         script = rest;
         match what % 8 {
-            0 => relay.attach(false)?,
+            0 => match opcode {
+                0 => relay.attach(false)?,
+                _ => relay.ground([*object, *opcode, *len])?,
+            },
             1 => relay.lose(true)?,
             2 => {
                 relay.cover([*object, *opcode, *len])?;
@@ -218,6 +251,8 @@ struct Holder {
     order: Vec<u8>,
     client: Option<UnixStream>,
     keep: bool,
+    /// Виконані накази закрити вікно, про які композитор іще не знає.
+    covered: u32,
 }
 
 impl Holder {
@@ -256,6 +291,12 @@ impl Holder {
 
     fn flush(&mut self) -> Result<(), Broken> {
         self.relay.to_server.flush(&self.server)?;
+        if self.relay.to_server.len() == 0 {
+            for _ in 0..std::mem::take(&mut self.covered) {
+                // Не вийшло сказати — ядро вб'є нас, коли мине строк.
+                let _ = self.news.write(&[COVERED]);
+            }
+        }
         let Some(client) = &self.client else {
             return Ok(());
         };
@@ -334,7 +375,9 @@ impl Holder {
                     self.keep = false;
                     self.relay.cover([red, green, blue])?;
                     self.client = None;
+                    self.covered = self.covered.saturating_add(1);
                 }
+                GROUND => self.relay.ground([red, green, blue])?,
                 _ => return Err(Broken),
             }
         }

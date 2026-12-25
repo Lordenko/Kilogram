@@ -149,6 +149,8 @@ pub(crate) struct Start {
     pub(crate) left: Option<Leftover>,
     /// Вікно, яке лишив попередній образ.
     pub(crate) window: Option<Window>,
+    /// Чи була система темною, коли він закінчив.
+    pub(crate) dark: bool,
 }
 
 /// Що лишилось від роботи.
@@ -159,6 +161,9 @@ pub(crate) struct Ended {
     pub(crate) killed: Vec<Child>,
     /// Вікно, яке лишається на екрані для наступного образу.
     pub(crate) window: Option<Window>,
+    /// Чи темна зараз система: доки портал відповість наступному образові, те саме вікно блимнуло б
+    /// світлим.
+    pub(crate) dark: bool,
 }
 
 /// Акаунт очима UI. Після блокування не лишається.
@@ -368,6 +373,7 @@ impl Daemon {
             status,
             left,
             window,
+            dark,
         } = start;
         // Заголовок, що не читається, — це сховище, але пошкоджене: скаже про це екран
         // блокування, а не рядок у stderr, якого ніхто не побачить.
@@ -419,7 +425,7 @@ impl Daemon {
             design_job: 0,
             // Не запустився — діє світла.
             scheme: Scheme::start().ok(),
-            system_dark: false,
+            system_dark: dark,
             unseen: false,
             in_force: None,
             idle_at: None,
@@ -599,6 +605,7 @@ impl Daemon {
             end,
             killed: self.killed,
             window: self.window,
+            dark: self.system_dark,
         }
     }
 
@@ -670,6 +677,7 @@ impl Daemon {
             self.designs.until(),
             self.player.deadline(),
             self.watch.deadline(),
+            self.window.as_ref().and_then(Window::deadline),
         ];
         let nearest = deadlines.into_iter().flatten().min();
         let timeout = nearest.map(|d| timespec(d.duration_since(Instant::now())));
@@ -816,6 +824,10 @@ impl Daemon {
                 let who = residents.iter().filter(|own| !own.reserve);
                 let who = who.map(|own| (own.seat, (own.account.dc, own.account.user_id)));
                 self.net.reseat(who.collect());
+                if self.screen == Screen::Setup {
+                    // Щойно створене сховище починає зі стандартного вигляду, і файл уже прибрано.
+                    self.lock_look.clear();
+                }
                 // Після прощання з попереднім профілем: його дії машина ставить у чергу першими.
                 self.step(Event::Opened(settings))?;
                 self.open_accounts(residents, active)
@@ -1728,9 +1740,14 @@ impl Daemon {
     fn window_closed(&mut self) -> Result<(), Fatal> {
         let online = |now: LockSettings| now.mode == LockMode::Online;
         let stays = match self.screen {
-            Screen::Session => self.in_force.is_some_and(online) && self.has_account(),
-            // Ще невідомо, чи лишився зв'язок, — вирішить `stay_or_exit`.
-            Screen::Lock => (!self.held.is_empty() || self.silences > 0) && self.busy.is_none(),
+            Screen::Session if self.in_force.is_some() => {
+                self.in_force.is_some_and(online) && self.has_account()
+            }
+            // Заблоковано чи саме блокується: вікно стоїть і тоді, тож закрити його встигають. Чи
+            // лишився зв'язок, ще невідомо — вирішить `stay_or_exit`.
+            Screen::Session | Screen::Lock => {
+                (!self.held.is_empty() || self.silences > 0) && self.busy.is_none()
+            }
             Screen::Setup => false,
         };
         if !stays {
@@ -1927,9 +1944,11 @@ impl Daemon {
             Some(Ok(Some(dark))) => {
                 self.system_dark = dark;
                 // Вікно вже є, а намалювати в ньому ще нікому: інакше в темній системі воно
-                // світилось би, доки UI стартує.
-                if self.ui.as_ref().is_none_or(|ui| !ui.greeted) {
-                    self.cover();
+                // світилось би, доки UI стартує. Самого UI не чіпати: він уже під'єднаний.
+                let color = self.curtain();
+                let refused = |window: &Window| window.ground(color).is_err();
+                if self.window.as_ref().is_some_and(refused) {
+                    self.close_window();
                 }
                 self.tell(&ToUi::Look(LookNews::SystemDark(dark)))
             }
@@ -2042,10 +2061,10 @@ impl Daemon {
         lock_ground(&self.lock_look, self.system_dark).unwrap_or(standard)
     }
 
-    /// Убиває UI й закриває все, що він показував. Чекати на смерть процесу нема чого: вікно не його.
+    /// Закриває все, що показував UI, і вбиває його. Чекати на смерть процесу нема чого: вікно не його.
     fn kill_ui(&mut self) {
-        self.end_ui();
         self.cover();
+        self.end_ui();
     }
 
     /// Зафарбовує вікно: від того, що показував UI, не лишається нічого.
@@ -2053,7 +2072,7 @@ impl Daemon {
         let color = self.curtain();
         if self
             .window
-            .as_ref()
+            .as_mut()
             .is_some_and(|w| w.cover(color).is_err())
         {
             self.close_window();
@@ -2066,8 +2085,9 @@ impl Daemon {
 
     /// Що сталось із вікном без нашої волі.
     fn serve_window(&mut self) -> Result<(), Fatal> {
-        match self.window.as_ref().map(Window::closing) {
+        match self.window.as_mut().map(Window::listen) {
             Some(Ok(true)) => self.window_closed(),
+            // Разом із процесом зникає й вікно, хоч би що в ньому лишалось.
             Some(Err(Lost)) => {
                 self.close_window();
                 self.ui_lost()
@@ -2095,6 +2115,11 @@ impl Daemon {
             self.crashes = self.crashes.saturating_add(1);
             if self.crashes > CRASHES_MAX {
                 return self.fail(Fatal::Ui);
+            }
+            if self.crashes > 1 {
+                // Двічі поспіль — може, річ не в UI: зламаний попередник міг зайняти в тримача всі
+                // номери об'єктів (S202).
+                self.close_window();
             }
             let pause = Duration::from_secs(u64::from(self.crashes.saturating_sub(1)));
             self.respawn_at = after(pause);
@@ -2620,7 +2645,7 @@ mod tests {
             assert_eq!(lock_ground(&record, true), Some(color));
         }
         // Своя тема — у кожному місці своя.
-        let (_, contrast) = kg_theme::BUILT_IN[1];
+        let (_, contrast) = kg_theme::BUILT_IN.last().unwrap();
         let contrast = kg_theme::encode(&kg_theme::read(contrast).0.unwrap());
         let record = kg_theme::lock_colors(&contrast, None);
         assert_ne!(lock_ground(&record, false), lock_ground(&record, true));

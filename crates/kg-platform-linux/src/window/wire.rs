@@ -117,9 +117,30 @@ pub(super) fn text(body: &[u8], at: usize) -> Result<&[u8], Broken> {
     bytes.strip_suffix(&[0]).ok_or(Broken)
 }
 
+/// Рядок у тілі: довжина з кінцевим нулем і байти, доповнені до слова.
+pub(super) fn string(text: &str) -> Result<Vec<u8>, Broken> {
+    let len = u32::try_from(text.len()).map_err(|_| Broken)?;
+    let mut body = words(&[len.saturating_add(1)]);
+    body.extend(text.as_bytes());
+    body.push(0);
+    body.resize(body.len().next_multiple_of(4), 0);
+    Ok(body)
+}
+
 /// Тіло повідомлення зі слів.
 pub(super) fn words(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_ne_bytes()).collect()
+}
+
+/// Стирає перші `count` байтів, а решту зсуває на їхнє місце.
+fn forget(bytes: &mut Vec<u8>, count: usize) {
+    let count = count.min(bytes.len());
+    let left = bytes.len().saturating_sub(count);
+    bytes.copy_within(count.., 0);
+    if let Some(old) = bytes.get_mut(left..) {
+        old.zeroize();
+    }
+    bytes.truncate(left);
 }
 
 /// Те, що прийшло, але ще не розібране.
@@ -178,13 +199,7 @@ impl Inbox {
     }
 
     fn forget_taken(&mut self) {
-        let taken = std::mem::take(&mut self.taken);
-        self.bytes.copy_within(taken.., 0);
-        let left = self.bytes.len().saturating_sub(taken);
-        if let Some(old) = self.bytes.get_mut(left..) {
-            old.zeroize();
-        }
-        self.bytes.truncate(left);
+        forget(&mut self.bytes, std::mem::take(&mut self.taken));
     }
 
     /// Заголовок наступного повідомлення, яке прийшло цілим.
@@ -222,7 +237,6 @@ impl Inbox {
 #[derive(Default)]
 pub(crate) struct Outbox {
     bytes: Vec<u8>,
-    sent: usize,
     /// Дескриптори й місце повідомлення, якому кожен належить.
     fds: VecDeque<(usize, OwnedFd)>,
 }
@@ -249,19 +263,17 @@ impl Outbox {
 
     /// Скільки ще чекає.
     pub(crate) fn len(&self) -> usize {
-        self.bytes.len().saturating_sub(self.sent)
+        self.bytes.len()
     }
 
-    /// Дописує, скільки влазить у сокет.
+    /// Дописує, скільки влазить у сокет. Відправлене стирає одразу, хоч би скільки ще лишалось.
     pub(crate) fn flush(&mut self, socket: impl AsFd) -> Result<(), Broken> {
         while self.len() > 0 {
             // Дескриптор мусить прийти не пізніше за своє повідомлення: більше, ніж ідуть разом, —
             // решту байтів наступним разом.
             let more = self.fds.get(FDS).map(|(at, _)| *at);
-            let end = more
-                .unwrap_or(self.bytes.len())
-                .max(self.sent.saturating_add(1));
-            let part = self.bytes.get(self.sent..end).ok_or(Broken)?;
+            let end = more.unwrap_or(self.bytes.len()).max(1);
+            let part = self.bytes.get(..end).ok_or(Broken)?;
             let given: Vec<_> = self
                 .fds
                 .iter()
@@ -279,15 +291,16 @@ impl Outbox {
                 Ok(written) => {
                     let gone = given.len();
                     drop(self.fds.drain(..gone));
-                    self.sent = self.sent.saturating_add(written);
+                    for (at, _) in &mut self.fds {
+                        *at = at.saturating_sub(written);
+                    }
+                    forget(&mut self.bytes, written);
                 }
                 Err(rustix::io::Errno::INTR) => {}
                 Err(rustix::io::Errno::AGAIN) => return Ok(()),
                 Err(_) => return Err(Broken),
             }
         }
-        self.bytes.zeroize();
-        self.sent = 0;
         Ok(())
     }
 

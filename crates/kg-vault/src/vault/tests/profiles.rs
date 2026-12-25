@@ -452,7 +452,7 @@ fn power_loss_during_erasure_is_finished_by_a_retry() {
 #[test]
 fn lock_colours_say_nothing_about_the_profile() {
     let host = TestHost::new(52);
-    let mut v = vault(&host);
+    let v = vault(&host);
     assert!(v.lock_look(9).is_empty());
     with_reserve(&host).lock().unwrap();
     v.set_lock_look(&[7; 9]).unwrap();

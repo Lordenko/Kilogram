@@ -966,6 +966,7 @@ def filmed(app, desktop, server):
     pause(1)
     app.shot("v1-own-camera")
     # Людина дивиться в інше вікно: це, якого не видно, мусить лишатись живим.
+    home = json.loads(desktop.hypr("-j", "activeworkspace"))["name"]
     desktop.dispatch("focus({ workspace = 'name:other' })")
     ui = app.ui
     time.sleep(12)
@@ -975,8 +976,11 @@ def filmed(app, desktop, server):
     os.kill(ui, signal.SIGSTOP)
     app.next_screen(10)
     assert not camera(), "вікно зависло, а камера знімає"
-    app.shot("v2-hung")
     print("зависле вікно: заблоковано, камера згасла")
+    # Вікно лишилось на своєму столі, тож і людина мусить повернутись до нього.
+    desktop.dispatch(f"focus({{ workspace = '{home}' }})")
+    pause(1)
+    app.shot("v2-hung")
     app.focus("tab", mods="SHIFT")
     app.keys("enter")
     assert server.expect("peer ", 5) == "Ended(HungUp)", "слухавку не покладено"
@@ -1454,6 +1458,22 @@ def system_lock(app, desktop):
     app.next_screen()
 
 
+def stuck_window(app, desktop):
+    """Тримач вікна завис: чат не сміє лишитись на екрані, хоч прибрати його нікому (`AUDIT.md` S202)."""
+    old = app.window["address"]
+    os.kill(app.window["pid"], signal.SIGSTOP)
+    begin = time.monotonic()
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    wait("завислого вікна немає", lambda: old not in desktop.hypr("-j", "clients"), 5)
+    took = time.monotonic() - begin
+    # Той, хто малював би в ньому, пішов разом із ним.
+    pause(0.5)
+    app.window = None
+    app.next_screen()
+    app.shot("8-stuck")
+    print(f"завислий тримач вікна: чат зник за {took:.1f} с, екран блокування в новому вікні")
+
+
 def triggers(app, desktop):
     """Кожен тригер мусить дати новий екран — блокування."""
     system_lock(app, desktop)
@@ -1482,6 +1502,8 @@ def triggers(app, desktop):
     app.next_screen()
     app.shot("8-panic")
     print("kilogram --panic: заблоковано")
+    app.unlock()
+    stuck_window(app, desktop)
     app.unlock()
 
 
