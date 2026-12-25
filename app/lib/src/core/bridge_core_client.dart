@@ -507,6 +507,13 @@ class BridgeCoreClient implements CoreClient {
   void useContrastDesign() => rust.useContrastDesign();
 
   @override
+  List<int> lockColors(List<int> cells, {bool? dark}) =>
+      rust.lockColors(cells: cells, dark: dark);
+
+  @override
+  void setLockLook(List<int> record) => rust.setLockLook(record: record);
+
+  @override
   void lock() => rust.lock();
 
   @override
@@ -712,6 +719,9 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   }
   if (message.systemDark case final bool dark) {
     return SystemThemeChanged(dark: dark);
+  }
+  if (message.lockLook case final rust.LockLook look) {
+    return LockLookChanged(look.record, look.cells);
   }
   if (message.design case final rust.DesignShown shown) {
     return DesignChanged(

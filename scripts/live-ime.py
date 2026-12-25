@@ -118,21 +118,21 @@ def check(base, desktop, method):
     method.start()
     app = live.App(base, desktop, False, KG_DEV_UI=str(base / "ui.sh"))
     try:
-        app.next_window()
+        app.next_screen()
         password("створення")
         password("підтвердження", ["-k", "Tab"], ["-k", "Tab"], ["-k", "space"],
                  ["-M", "shift", "-k", "Tab", "-m", "shift"])
         app.shot("1-password")
         method.wtype("-k", "Return")
-        app.next_window(40)
+        app.next_screen(40)
         for _ in range(live.LOCK):
             method.wtype("-k", "Tab")
         method.wtype("-k", "Return")
-        app.next_window()
+        app.next_screen()
         password("розблокування")
         app.shot("2-unlock")
         method.wtype("-k", "Return")
-        app.next_window()
+        app.next_screen()
         assert not told("preedit_string") and not told("commit_string"), "метод вводу взявся за пароль"
         assert method.stop() == untouched, "після пароля словник fcitx5 змінився"
         print("пароль: літерами, повз метод вводу; словник не змінився")

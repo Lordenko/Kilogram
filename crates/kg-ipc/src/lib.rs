@@ -59,7 +59,9 @@ pub use guard::{
     ACCOUNTS_MAX, AccountEvent, AccountRow, Accounts, DEVICE_TEXT_MAX, DEVICES_MAX, Device,
     DeviceRefusal, Entering, GuardAsk, GuardDone, GuardNews, GuardRefusal,
 };
-pub use look::{DESIGN_MAX, DesignState, LookAsk, LookNews, ThemeChoice};
+pub use look::{
+    DESIGN_MAX, DesignState, LOCK_LOOK_LEN, LookAsk, LookNews, ThemeChoice, lock_ground,
+};
 pub use marks::{MARKS_BYTES_MAX, MARKS_MAX, Mark, MarkKind, URL_MAX, cover, pack, unpack};
 pub use play::{
     CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILM_RATE, FILM_SIDE_MAX, FILMS, LEVEL_MAX,

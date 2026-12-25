@@ -110,10 +110,17 @@ pub fn run(base: &Path) {
     let mut screen = core.ui();
     screen.expect("locked");
     server.expect("proxy plain ee 2");
+    // Проксі каже про з'єднання раніше, ніж його прийняв сервер: обрив, сказаний між ними, не
+    // дістався б нікому (`AUDIT.md` W201).
+    let begin = Instant::now();
     server.said();
-    server.say("drop");
-    server.expect("proxy plain ee 2");
-    let said = server.said();
+    let mut said = Vec::new();
+    while !said.iter().any(|line| line == "proxy plain ee 2") {
+        assert!(begin.elapsed() < LIMIT, "{said:?}");
+        server.say("drop");
+        std::thread::sleep(Duration::from_millis(500));
+        said.extend(server.said());
+    }
     assert!(!said.iter().any(|line| line == "direct"), "{said:?}");
     screen.say(&format!("unlock {PASSWORD}"));
     let mut session = core.ui();

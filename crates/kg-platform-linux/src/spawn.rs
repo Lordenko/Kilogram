@@ -19,14 +19,14 @@ use std::fmt;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{self, Command, ExitStatus, Stdio};
 
 use rustix::io::Errno;
 use rustix::process::{
-    Pid, PidfdFlags, Signal, getpid, getppid, pidfd_open, pidfd_send_signal,
-    set_parent_process_death_signal,
+    Pid, PidfdFlags, Signal, WaitId, WaitIdOptions, getpid, getppid, pidfd_open, pidfd_send_signal,
+    set_parent_process_death_signal, waitid,
 };
 
 use seccompiler::sock_filter;
@@ -39,13 +39,16 @@ pub const IPC_FD_ENV: &str = "KG_IPC_FD";
 /// Скільки дескрипторів дістає дочірній: канал і чотири кільця рушія дзвінків.
 const KEPT_MAX: usize = 5;
 
-/// Змінні, які UI-процес отримує з середовища ядра як є. Решти UI не бачить: ні `LD_*`, ні
+/// Канал UI-процесу до тримача вікна ([`crate::hold_window`]): так його шукає сама libwayland.
+pub const WAYLAND_FD_ENV: &str = "WAYLAND_SOCKET";
+
+/// Змінні, які UI-процес отримує з середовища ядра як є. Решти UI не бачить: ні адреси композитора
+/// (з ним говорить тримач вікна, `AUDIT.md` S200), ні `LD_*`, ні
 /// `PATH` (бінарники запускаються за абсолютним шляхом, інваріант 12), ні `XDG_DATA_DIRS` з
 /// `XDG_CONFIG_DIRS` (без них бібліотеки беруть системні каталоги), ні `DISPLAY` (лише
 /// нативний Wayland, без XWayland), ні змінних методу вводу на D-Bus — fcitx5 приходить через
 /// протокол Wayland `text-input`.
 pub const UI_ENV_ALLOWED: &[&str] = &[
-    "WAYLAND_DISPLAY",
     "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE",
     "XDG_CURRENT_DESKTOP",
@@ -338,7 +341,7 @@ impl ChildCommand {
         let pid = Pid::from_child(&inner);
         match pidfd_open(pid, PidfdFlags::empty()) {
             Ok(pidfd) => Ok(Child {
-                inner,
+                inner: Inner::Ours(inner),
                 pidfd,
                 reaped: false,
             }),
@@ -350,6 +353,17 @@ impl ChildCommand {
             }
         }
     }
+}
+
+/// Збирає процес, який завершився; `None` — ще живий.
+fn reap(pidfd: &OwnedFd, options: WaitIdOptions) -> io::Result<Option<ExitStatus>> {
+    let Some(ended) = waitid(WaitId::PidFd(pidfd.as_fd()), options)? else {
+        return Ok(None);
+    };
+    // Статус у тому вигляді, який дає `wait`: код — у старшому байті, сигнал — у молодшому.
+    let code = ended.exit_status().map(|code| (code & 0xff) << 8);
+    let raw = code.or(ended.terminating_signal()).unwrap_or_default();
+    Ok(Some(ExitStatus::from_raw(raw)))
 }
 
 /// Чи дає `execve` цієї програми нові права. Перевірка до `fork`, за шляхом, як і сам
@@ -476,12 +490,38 @@ pub(crate) fn cloexec_range(first: u32, last: u32) -> io::Result<()> {
 /// дескриптор (інваріант 17).
 #[derive(Debug)]
 pub struct Child {
-    inner: process::Child,
+    inner: Inner,
     pidfd: OwnedFd,
     reaped: bool,
 }
 
+/// Хто запустив процес.
+#[derive(Debug)]
+enum Inner {
+    Ours(process::Child),
+    /// Попередній образ того самого ядра: pid і батьківство `execve` лишає, а `process::Child` — ні.
+    Inherited(Pid),
+}
+
 impl Child {
+    /// Дочірній, якого запустив попередній образ цього процесу ([`crate::reexec`]).
+    ///
+    /// # Errors
+    /// [`SpawnError::Os`]: такого процесу немає, або він не наш: чужого так не вб'ють.
+    pub fn inherit(pid: u32) -> Result<Self, SpawnError> {
+        let pid = i32::try_from(pid).ok().and_then(Pid::from_raw);
+        let pid = pid.ok_or(SpawnError::Os(libc::ESRCH))?;
+        let pidfd = pidfd_open(pid, PidfdFlags::empty())?;
+        // `NOWAIT` — лише подивитись: про чужого ядро ОС відповість `ECHILD`.
+        let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        waitid(WaitId::PidFd(pidfd.as_fd()), look)?;
+        Ok(Self {
+            inner: Inner::Inherited(pid),
+            pidfd,
+            reaped: false,
+        })
+    }
+
     /// pidfd процесу: стає читабельним, коли процес завершився, — для `poll` у циклі ядра.
     pub fn pidfd(&self) -> BorrowedFd<'_> {
         self.pidfd.as_fd()
@@ -489,7 +529,10 @@ impl Child {
 
     /// pid процесу — лише для журналу розробника й тестів; сигнали — через [`Self::pidfd`].
     pub fn id(&self) -> u32 {
-        self.inner.id()
+        match &self.inner {
+            Inner::Ours(child) => child.id(),
+            Inner::Inherited(pid) => pid.as_raw_nonzero().get().unsigned_abs(),
+        }
     }
 
     /// Чи поставив собі процес фільтр syscalls — на кожному потоці. Каже це ядро ОС, а не сам
@@ -530,14 +573,24 @@ impl Child {
 
     /// Чекає на завершення.
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
-        let status = self.inner.wait()?;
+        let status = match &mut self.inner {
+            Inner::Ours(child) => child.wait()?,
+            Inner::Inherited(_) => reap(&self.pidfd, WaitIdOptions::EXITED)?
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::ECHILD))?,
+        };
         self.reaped = true;
         Ok(status)
     }
 
     /// Статус, якщо процес уже завершився.
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        let status = self.inner.try_wait()?;
+        let status = match &mut self.inner {
+            Inner::Ours(child) => child.try_wait()?,
+            Inner::Inherited(_) if self.reaped => Some(ExitStatus::default()),
+            Inner::Inherited(_) => {
+                reap(&self.pidfd, WaitIdOptions::EXITED | WaitIdOptions::NOHANG)?
+            }
+        };
         if status.is_some() {
             self.reaped = true;
         }
@@ -584,12 +637,12 @@ mod tests {
             ("XDG_DATA_DIRS", "/home/user/share"),
         ]);
         let env = ui_environment(src, false);
-        assert_eq!(get(&env, "WAYLAND_DISPLAY"), Some(OsStr::new("wayland-1")));
         assert_eq!(get(&env, "LANG"), Some(OsStr::new("uk_UA.UTF-8")));
         for gone in [
             "LD_PRELOAD",
             "PATH",
             "DISPLAY",
+            "WAYLAND_DISPLAY",
             "GTK_IM_MODULE",
             "KG_IPC_FD",
             "XDG_DATA_DIRS",

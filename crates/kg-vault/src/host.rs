@@ -13,6 +13,8 @@ pub enum SmallFile {
     Header,
     /// Лічильник спроб.
     Attempts,
+    /// Кольори екрана блокування.
+    LockLook,
 }
 
 /// Платформа очима сховища: каталог даних, годинник, апаратний ключ. Каталог тримає один процес.
@@ -64,6 +66,18 @@ pub trait Host {
     /// # Errors
     /// [`HostError`].
     fn remove_attempts(&self) -> Result<(), HostError>;
+
+    /// Замінює кольори екрана блокування атомарно.
+    ///
+    /// # Errors
+    /// [`HostError`].
+    fn replace_lock_look(&self, bytes: &[u8]) -> Result<(), HostError>;
+
+    /// Видаляє кольори екрана блокування, якщо вони є.
+    ///
+    /// # Errors
+    /// [`HostError`].
+    fn remove_lock_look(&self) -> Result<(), HostError>;
 
     /// Створює контейнер: `fill` наповнює порожній пристрій, і лише цілий отримує ім'я.
     ///

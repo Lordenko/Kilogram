@@ -1389,7 +1389,7 @@
   "@storageAutoloadAbout": {"description": "Note under that switch."},
   "design": "Chat design",
   "@design": {"description": "Heading over the choice of a design: colours, sizes and layout of the chat list and the chat."},
-  "designScope": "Changes the chat list and the chat. The lock screen has a look of its own, and Security, the account and this page are always standard: your design does not change them.",
+  "designScope": "Changes the chat list and the chat. Security, the account and this page are always standard: your design does not change them.",
   "@designScope": {"description": "Under the heading of the choice of a design: what it changes and what it never does."},
   "designStandard": "Standard",
   "@designStandard": {"description": "The built-in design."},
@@ -1469,6 +1469,34 @@
   "@designReset": {"description": "Row on the security screen."},
   "designResetHint": "Your own design will be erased. Ctrl+Alt+Shift+D does the same.",
   "@designResetHint": {"description": "Under the row designReset."},
+  "lockLook": "Lock screen",
+  "@lockLook": {
+    "description": "Section of the Look page about the colours of the lock screen"
+  },
+  "lockLookAbout": "Anyone who picks up this device sees the same screen. It takes only colours from a design, never pictures or layout.",
+  "@lockLookAbout": {
+    "description": "Under the lock screen section"
+  },
+  "lockLookStandard": "Standard, same as the system",
+  "@lockLookStandard": {
+    "description": "Choice: standard light or dark lock screen, following the system"
+  },
+  "lockLookOwn": "Chat colours",
+  "@lockLookOwn": {
+    "description": "Choice: the colours of the design and theme now on the chats"
+  },
+  "lockLookOlder": "Colours chosen earlier",
+  "@lockLookOlder": {
+    "description": "Shown as chosen when the lock screen keeps colours taken from another design or theme"
+  },
+  "lockLookWarning": "These colours will be stored unencrypted on the disk and will be visible without the password. If chats in another profile have different colours, someone who makes you open that profile may notice.",
+  "@lockLookWarning": {
+    "description": "Warning before the colours go to the lock screen. Must not say which profile is open"
+  },
+  "lockLookUse": "Use these colours on the lock screen",
+  "@lockLookUse": {
+    "description": "Button that confirms it"
+  },
   "demoGroup": "Mountain trip",
   "@demoGroup": {"description": "Name of a made-up group in the preview of a design."},
   "demoFriend": "Oksana",

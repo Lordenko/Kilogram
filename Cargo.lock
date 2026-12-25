@@ -804,6 +804,7 @@ dependencies = [
  "kg-platform-linux",
  "kg-secmem",
  "kg-store",
+ "kg-theme",
  "kg-vault",
  "qrcodegen",
  "rustix",
@@ -877,6 +878,7 @@ dependencies = [
  "libc",
  "rustix",
  "seccompiler",
+ "zeroize",
 ]
 
 [[package]]

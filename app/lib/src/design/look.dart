@@ -65,17 +65,6 @@ class Look {
 
   static LookPair? _safe;
 
-  /// Екран блокування: свій вигляд, один на всі профілі й на обидві теми. Дизайну людини тут бути
-  /// не може — до пароля його не прочитати, — тож різниця з чатами — задум (`AUDIT.md` U105).
-  static Look get lock {
-    if (!identical(_lock?.design, Design.lock)) {
-      _lock = pair(Design.lock).dark;
-    }
-    return _lock!;
-  }
-
-  static Look? _lock;
-
   final Design design;
   final Brightness brightness;
   final List<Color> _colors;

@@ -60,6 +60,7 @@ impl Image {
 pub(crate) struct World {
     pub(crate) header: Option<Vec<u8>>,
     pub(crate) attempts: Option<Vec<u8>>,
+    pub(crate) lock_look: Option<Vec<u8>>,
     pub(crate) container: Option<Image>,
     /// Несинхронізовані записи: номер і що там було.
     pending: Vec<(u64, Option<Arc<Block>>)>,
@@ -124,6 +125,7 @@ impl TestHost {
         Self::of(World {
             header: None,
             attempts: None,
+            lock_look: None,
             container: None,
             pending: Vec::new(),
             steps: 0,
@@ -161,6 +163,7 @@ impl TestHost {
         match file {
             SmallFile::Header => &mut world.header,
             SmallFile::Attempts => &mut world.attempts,
+            SmallFile::LockLook => &mut world.lock_look,
         }
     }
 }
@@ -382,6 +385,24 @@ impl Host for TestHost {
             return Err(DEAD);
         }
         world.attempts = None;
+        Ok(())
+    }
+
+    fn replace_lock_look(&self, bytes: &[u8]) -> Result<(), HostError> {
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(DEAD);
+        }
+        world.lock_look = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    fn remove_lock_look(&self) -> Result<(), HostError> {
+        let mut world = self.world();
+        if !world.tick() {
+            return Err(DEAD);
+        }
+        world.lock_look = None;
         Ok(())
     }
 

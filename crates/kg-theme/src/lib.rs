@@ -23,6 +23,7 @@ mod design;
 mod encode;
 mod json;
 mod kit;
+mod lock;
 mod near;
 mod problem;
 mod schema;
@@ -30,9 +31,10 @@ pub mod words;
 
 pub use color::Color;
 pub use dart::dart;
-pub use design::{BUILT_IN, Design, Image, LOCK, lock, read, standard};
+pub use design::{BUILT_IN, Design, Image, read, standard};
 pub use encode::{NONE, encode};
 pub use kit::{EXAMPLES, WISH_MAX, extract, kit, prompt, retry};
+pub use lock::{LOCK_LEN, lock_colors, lock_design};
 pub use problem::Problem;
 pub use schema::schema;
 

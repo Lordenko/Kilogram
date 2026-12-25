@@ -7,17 +7,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kg_ipc::Status;
-use kg_platform_linux::hyprland::Workspace;
 use kg_platform_linux::{
     Ancestors, DataDir, DataDirError, FULL_SANDBOX_ABI, HardenError, InstallStatus, Signals,
     UI_ENV_ALLOWED, bundle_install_status, harden_process, install_status, is_traced, landlock_abi,
-    reexec, send_panic, send_show,
+    send_panic, send_show,
 };
 use kg_secmem::{Arena, Backing, SecMemError};
 use kg_vault::{ARENA_CAPACITY, Leftover, LinuxHost, Vault};
 
 use crate::daemon::{Daemon, End, Ended, Start};
 use crate::phone::{camera, sound};
+use crate::window::{self, Window};
 use crate::{dialog, net, scheme};
 
 /// Арена: операції сховища й тіла кадрів із паролем.
@@ -27,16 +27,19 @@ const ARENA: usize = ARENA_CAPACITY + 32 * 1024;
 /// бере з оточення конфіг, а з ним і чужу бібліотеку (`AUDIT.md` D36).
 const OWN_ENV: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
-    // Де сокет композитора: вікно повертається на свій стіл (`AUDIT.md` D87).
+    // Де сокет композитора: натиснуте сповіщення показує вікно (`raise.rs`).
     kg_platform_linux::hyprland::SIGNATURE,
+    // Композитор: для тримача вікна й монітора блокування екрана. UI адреси не дістає
+    // (`AUDIT.md` S200).
+    "WAYLAND_DISPLAY",
     "XDG_DATA_HOME",
 ];
 
 /// Що стирання лишило: новому образу від старого (`AUDIT.md` D62). На диск не записати — саме він
 /// і відмовив.
 const LEFTOVER: &str = "KG_LEFTOVER";
-/// Стіл, на якому стояло вікно: новий образ ядра його не пам'ятає (`AUDIT.md` D87).
-const PLACE: &str = "KG_PLACE";
+/// Система темна: новому образу від старого, доки не відповів портал.
+const DARK: &str = "KG_DARK";
 const LEFT_STORE: &str = "store";
 const LEFT_HEADER: &str = "header";
 
@@ -109,6 +112,9 @@ pub fn run() -> ExitCode {
         if argument == sound::ARGUMENT && arguments.next().is_none() {
             return sound::serve();
         }
+        if argument == window::ARGUMENT && arguments.next().is_none() {
+            return window::serve();
+        }
         if argument == camera::ARGUMENT && arguments.next().is_none() {
             return camera::serve();
         }
@@ -120,13 +126,14 @@ pub fn run() -> ExitCode {
         // Усе, що ядро тримало, вже стерто; решту — стеки, буфери бібліотек — лишає старий образ.
         Ok(Ended {
             end: End::Restart(left),
-            place,
+            window,
+            dark,
             killed: _killed,
         }) => {
             let mut environment = clean_environment();
             environment.extend(left.map(|left| (LEFTOVER.into(), leftover_name(left).into())));
-            environment.extend(place.map(|place| (PLACE.into(), place.name().into())));
-            reexec(environment).into()
+            environment.extend(dark.then(|| (DARK.into(), "1".into())));
+            window::restart(environment, window.as_ref()).into()
         }
         // Уже працює, можливо у фоні: другий запуск — прохання показати вікно.
         Err(Fatal::Data(DataDirError::AlreadyRunning)) if matches!(send_show(), Ok(true)) => {
@@ -169,11 +176,11 @@ fn start() -> Result<Ended, Fatal> {
         let known = [Leftover::Store, Leftover::Header];
         known.into_iter().find(|left| name == leftover_name(*left))
     });
-    let place = std::env::var(PLACE).ok();
-    let place = place.and_then(|name| Workspace::known(&name));
-    let foreign = |name: &OsString| !allowed(name) && *name != LEFTOVER && *name != PLACE;
+    let window = Window::inherit();
+    let dark = std::env::var_os(DARK).is_some();
+    let foreign = |name: &OsString| !allowed(name) && *name != LEFTOVER && *name != DARK;
     if std::env::vars_os().any(|(name, _)| foreign(&name)) {
-        return Err(reexec(clean_environment()).into());
+        return Err(window::restart(clean_environment(), window.as_ref()).into());
     }
     // Після `reexec` у списку процесів було б «exe».
     rustix::thread::set_name(c"kilogram")?;
@@ -219,7 +226,8 @@ fn start() -> Result<Ended, Fatal> {
         engine,
         status,
         left,
-        place,
+        window,
+        dark,
     };
     Daemon::new(start)?.run()
 }
@@ -239,7 +247,7 @@ fn allowed(name: &std::ffi::OsStr) -> bool {
     UI_ENV_ALLOWED.iter().chain(OWN_ENV).any(|v| *v == name)
 }
 
-/// Без [`LEFTOVER`] і [`PLACE`]: про них каже лише образ, що щойно замінив себе.
+/// Без [`LEFTOVER`] і [`DARK`]: про них каже лише образ, що щойно замінив себе.
 fn clean_environment() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
         .filter(|(name, _)| allowed(name))
