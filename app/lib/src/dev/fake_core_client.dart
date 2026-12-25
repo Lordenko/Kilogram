@@ -268,6 +268,14 @@ class FakeCoreClient implements CoreClient {
   void openChat(int chat, {int at = 0}) => _chats.open(chat, at);
 
   @override
+  void standAt(
+    int chat, {
+    required int topic,
+    required int id,
+    int shift = 0,
+  }) {}
+
+  @override
   void closeChat() => _chats.close();
 
   @override

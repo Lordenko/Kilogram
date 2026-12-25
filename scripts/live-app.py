@@ -570,6 +570,7 @@ def chats(app, desktop, server, report):
     secret(app, server, report)
     talks(app, server, report, books)
     duties(app, server, report)
+    resumed(app, desktop, report)
 
 
 def returned(app):
@@ -594,6 +595,30 @@ def returned(app):
     other = sum(a != b for a, b in zip(before, app.history(), strict=True))
     assert other == 0, f"чат вернувся не таким: інших рядків пікселів — {other}"
     print("повернення в чат: той самий кадр")
+
+
+def resumed(app, desktop, report):
+    """Після пароля чат відкривається сам і там, де його прогорнули (F446, F447). Останнім: паніка
+    місць не пише, тож доти після кожного пароля стояв список."""
+    system_lock(app, desktop)
+    app.unlock()
+    pause(1)
+    # Поле — у чаті, якого ніхто не відкривав: звідти шлях той самий, що й у `returned`.
+    app.focus("tab", "tab", mods="SHIFT")
+    app.focus("pageup", "pageup")
+    pause(1.5)
+    app.shot("r4-left")
+    before = app.history()
+    system_lock(app, desktop)
+    report("ядро після блокування з прогорнутим чатом", app.leaks())
+    app.unlock()
+    pause(1)
+    app.shot("r5-resumed")
+    now = app.history()
+    # Місце — у цілих логічних пікселях, а гортає й на частки: рядок пікселів угору чи вниз — воно.
+    others = [sum(a != b for a, b in zip(before[max(by, 0):], now[max(-by, 0):])) for by in (-1, 0, 1)]
+    assert min(others) < len(before) // 20, f"після пароля чат стоїть не там: інших рядків пікселів — {others}"
+    print("після пароля: той самий чат на тому самому місці")
 
 
 def talks(app, server, report, books):

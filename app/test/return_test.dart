@@ -92,18 +92,8 @@ HistoryLoaded _history(
   ),
 );
 
-ChatChanged _info(
-  int chat, {
-  ChatKind kind = ChatKind.person,
-  bool fades = false,
-}) => ChatChanged(
-  ChatInfo(
-    chat: chat,
-    kind: kind,
-    title: 'Чат $chat',
-    more: ChatMore(fades: fades),
-  ),
-);
+ChatChanged _info(int chat, {ChatKind kind = ChatKind.person}) =>
+    ChatChanged(ChatInfo(chat: chat, kind: kind, title: 'Чат $chat'));
 
 Future<void> _emit(WidgetTester tester, _Core core, CoreEvent event) async {
   core.emit(event);
@@ -119,7 +109,6 @@ Future<_Core> _open(
   WidgetTester tester,
   List<Message> messages, {
   ChatKind kind = ChatKind.person,
-  bool fades = false,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1000, 700);
@@ -150,7 +139,7 @@ Future<_Core> _open(
   );
   await _tap(tester, _chat);
   await tester.pump();
-  await _emit(tester, core, _info(_chat, kind: kind, fades: fades));
+  await _emit(tester, core, _info(_chat, kind: kind));
   await _emit(tester, core, _history(messages));
   core.take();
   return core;
@@ -572,41 +561,34 @@ void main() {
     expect(kept.length, before - 1);
   });
 
-  for (final (String name, ChatKind kind, bool fades)
-      in const <(String, ChatKind, bool)>[
-        ('a secret chat', ChatKind.secret, false),
-        ('a chat where messages fade', ChatKind.person, true),
-      ]) {
-    testWidgets('$name is not kept', (WidgetTester tester) async {
-      final _Core core = await _open(
-        tester,
-        _range(1, 60),
-        kind: kind,
-        fades: fades,
-      );
-      final Pictures pictures = _view(tester).chat.pictures;
-      await _wheel(tester, -600);
-      await _leave(tester, core);
-      expect(await _return(tester, core), 0);
-      expect(_seen(tester), isEmpty);
-      expect(_view(tester).chat.pictures, isNot(same(pictures)));
-      expect(_view(tester).chat.info, isNull);
+  testWidgets('a secret chat is not kept', (WidgetTester tester) async {
+    final _Core core = await _open(
+      tester,
+      _range(1, 60),
+      kind: ChatKind.secret,
+    );
+    final Pictures pictures = _view(tester).chat.pictures;
+    await _wheel(tester, -600);
+    await _leave(tester, core);
+    expect(await _return(tester, core), 0);
+    expect(_seen(tester), isEmpty);
+    expect(_view(tester).chat.pictures, isNot(same(pictures)));
+    expect(_view(tester).chat.info, isNull);
 
-      double outlines() => tester
-          .widget<AnimatedOpacity>(
-            find.descendant(
-              of: find.byType(ChatOutlines),
-              matching: find.byType(AnimatedOpacity),
-            ),
-          )
-          .opacity;
-      // Обриси — лише коли чекати доводиться довго.
-      expect(outlines(), 0);
-      await tester.pump(ChatOutlines.delay);
-      await tester.pump();
-      expect(outlines(), 1);
-      await _emit(tester, core, _history(const <Message>[]));
-      expect(find.byType(ChatOutlines), findsNothing);
-    });
-  }
+    double outlines() => tester
+        .widget<AnimatedOpacity>(
+          find.descendant(
+            of: find.byType(ChatOutlines),
+            matching: find.byType(AnimatedOpacity),
+          ),
+        )
+        .opacity;
+    // Обриси — лише коли чекати доводиться довго.
+    expect(outlines(), 0);
+    await tester.pump(ChatOutlines.delay);
+    await tester.pump();
+    expect(outlines(), 1);
+    await _emit(tester, core, _history(const <Message>[]));
+    expect(find.byType(ChatOutlines), findsNothing);
+  });
 }

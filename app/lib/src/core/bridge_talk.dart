@@ -295,7 +295,6 @@ ChatMore chatMoreFrom(rust.ChatMore more) => ChatMore(
   muted: more.muted,
   canJoin: more.canJoin,
   canLeave: more.canLeave,
-  fades: more.fades,
   trust: trustFrom(more.trust),
 );
 

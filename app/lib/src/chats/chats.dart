@@ -130,6 +130,7 @@ class Chats extends ChangeNotifier {
             voices.gone(event.chat, event.ids);
             _kept.gone(event.chat, event.ids);
           case MessagesChanged():
+            _kept.changed(event.chat, event.messages);
             _stopTyping(event);
           case ChatRefused() when business.refused(event):
             // Про бота каже його екран.
@@ -173,6 +174,15 @@ class Chats extends ChangeNotifier {
         }
       case NoteOpened():
         openChat(_rowOf(event.chat));
+      case ChatResumed():
+        // Людина могла встигнути раніше за ядро.
+        if (open == null) {
+          openChat(_rowOf(event.chat), topic: event.topic);
+        }
+      case ChatStood():
+        open?.stood(event);
+      case ChatForgotten():
+        _kept.forget(event.chat, event.topic);
       case OnceEvent():
         once.apply(event);
       case VoiceEvent():
@@ -643,6 +653,9 @@ class OpenChat extends ChangeNotifier {
   static const Duration _readPause = Duration(milliseconds: 300);
   static const Duration _typingPause = Duration(seconds: 5);
 
+  /// Скільки список має простояти, щоб місце на ньому стало тим, де людина спинилась.
+  static const Duration _placePause = Duration(milliseconds: 400);
+
   /// Через скільки після відмови просити історію знову, якщо сервер не назвав більшого.
   static const Duration _askPause = Duration(seconds: 3);
 
@@ -767,6 +780,20 @@ class OpenChat extends ChangeNotifier {
     return spot;
   }
 
+  /// Тема, з якою розмову востаннє просили в ядра: під нею воно її й знає.
+  late int _asked = topic;
+
+  /// Де чат стояв до блокування чи того, як його забули. Діє для першої непорожньої історії.
+  ChatStood? _stood;
+
+  /// Де список зараз: перше видиме повідомлення (0 — на кінці) і наскільки верх екрана нижчий за
+  /// його верх. `null` — невідомо.
+  ({int id, int shift})? Function()? placeNow;
+
+  /// Місце, яке ядро вже знає.
+  ({int id, int shift})? _told;
+  Timer? _placeTimer;
+
   /// Просили інше місце, доки показано залишене: відповідь — уже про нього.
   bool _jumps = false;
 
@@ -829,10 +856,53 @@ class OpenChat extends ChangeNotifier {
 
   void _openCore(int at) {
     _isKnown = false;
+    if (_asked != topic) {
+      _asked = topic;
+      _told = null;
+    }
     if (topic == 0) {
       _core.openChat(chat, at: at);
     } else {
       _core.talk.openTopic(chat, topic, at: at);
+    }
+  }
+
+  /// Ядро пам'ятає, де чат стояв: історія прийде звідти, і перепитувати треба теж про це місце.
+  void stood(ChatStood place) {
+    if (place.chat == chat && place.topic == _asked && !_jumps) {
+      _stood = place;
+      _at = place.id;
+    }
+  }
+
+  /// Історія прийшла: список стане туди, де стояв. Самого повідомлення вже немає — на наступне.
+  void _comeBack() {
+    final ChatStood? place = _stood;
+    if (place == null || window.isBlank) {
+      return;
+    }
+    _stood = null;
+    if (window.at == place.id && window.pivot == place.id) {
+      _spot = ChatSpot(
+        pixels: place.shift.toDouble(),
+        follows: false,
+        middle: place.id,
+      );
+    }
+  }
+
+  /// Список рушив: ядру скажемо, коли він спиниться.
+  void moved() {
+    _placeTimer?.cancel();
+    _placeTimer = Timer(_placePause, _tellPlace);
+  }
+
+  void _tellPlace() {
+    _placeTimer?.cancel();
+    final ({int id, int shift})? place = placeNow?.call();
+    if (place != null && place != _told) {
+      _told = place;
+      _core.standAt(chat, topic: _asked, id: place.id, shift: place.shift);
     }
   }
 
@@ -1018,6 +1088,7 @@ class OpenChat extends ChangeNotifier {
           }
           window.add(history);
         }
+        _comeBack();
         _jumps = false;
         isGone = false;
         if (!window.isBlank) {
@@ -1404,6 +1475,7 @@ class OpenChat extends ChangeNotifier {
       return;
     }
     _jumps = true;
+    _stood = null;
     _at = id;
     _openCore(id);
   }
@@ -1517,9 +1589,10 @@ class OpenChat extends ChangeNotifier {
 
   /// Закриває чат. Повертає те, з чого він наступного разу покажеться одразу; `null` — нічого.
   ///
-  /// Не лишаємо того, що може стертись саме, поки чат закрито: ядро каже про стерте лише відкритому
-  /// (секретні чати — інваріант 16, автовидалення — `ARCHITECTURE.md` §1.16).
+  /// Секретного не лишаємо (інваріант 16). Про стерте в решті ядро каже й закритим: видаливши чи
+  /// діждавшись строку — номерами, а змінилось інше — «забудь» (`ARCHITECTURE.md` §1.16).
   KeptChat? leave() {
+    _tellPlace();
     final ChatInfo? info = this.info;
     final ChatSpot? spot = whereNow?.call();
     _tellDraft();
@@ -1533,7 +1606,6 @@ class OpenChat extends ChangeNotifier {
     final bool keeps =
         info != null &&
         info.kind != ChatKind.secret &&
-        !info.more.fades &&
         !_leaving &&
         !isGone &&
         !window.isBlank;
@@ -1548,6 +1620,7 @@ class OpenChat extends ChangeNotifier {
     final KeptChat left = KeptChat(
       chat: chat,
       topic: topic,
+      asked: _asked,
       window: window,
       pictures: pictures,
       info: info,
@@ -1574,6 +1647,7 @@ class OpenChat extends ChangeNotifier {
     _tellDraft();
     _typingTimer?.cancel();
     _askTimer?.cancel();
+    _placeTimer?.cancel();
     _savedTimer?.cancel();
     if (!_handedOver) {
       pictures.dispose();

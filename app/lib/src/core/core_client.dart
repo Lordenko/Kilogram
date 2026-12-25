@@ -113,9 +113,15 @@ abstract interface class CoreClient {
     ChatPlace place = ChatPlace.all,
   });
 
-  /// Відкрити чат біля повідомлення [at]; 0 — з кінця. Відповідь — [ChatChanged] і
-  /// [HistoryLoaded].
+  /// Відкрити чат біля повідомлення [at]; 0 — там, де людина спинилась минулого разу
+  /// ([ChatStood]), а нема такого місця чи чат уже відкрито — з кінця. Відповідь — [ChatChanged]
+  /// і [HistoryLoaded].
   void openChat(int chat, {int at = 0});
+
+  /// Відкрита розмова тепер стоїть тут: [id] — перше видиме повідомлення, 0 — на кінці; [shift] —
+  /// наскільки верх екрана нижчий за його верх, логічні пікселі. Ядро пам'ятає це й після
+  /// блокування.
+  void standAt(int chat, {required int topic, required int id, int shift = 0});
 
   void closeChat();
 
@@ -703,6 +709,41 @@ final class NoteOpened extends ChatEvent {
   const NoteOpened(this.chat);
 
   final int chat;
+}
+
+/// Повернення в чат: що було на екрані до блокування і де в ньому спинились.
+sealed class ReturnEvent extends ChatEvent {
+  const ReturnEvent(this.chat, this.topic);
+
+  final int chat;
+
+  /// 0 — чат увесь.
+  final int topic;
+}
+
+/// Цей чат був на екрані до блокування: відкрити його. Приходить щонайбільше раз.
+final class ChatResumed extends ReturnEvent {
+  const ChatResumed(super.chat, super.topic);
+}
+
+/// Чат, який саме відкривають, стояв на повідомленні [id]; історія звідти — далі.
+final class ChatStood extends ReturnEvent {
+  const ChatStood(
+    super.chat,
+    super.topic, {
+    required this.id,
+    required this.shift,
+  });
+
+  final int id;
+
+  /// Наскільки верх екрана нижчий за верх повідомлення, логічні пікселі.
+  final int shift;
+}
+
+/// Закритий чат змінився чи зник: показаного з нього в пам'яті більше не тримати.
+final class ChatForgotten extends ReturnEvent {
+  const ChatForgotten(super.chat, super.topic);
 }
 
 /// Подія одного чату: може бути й про той, що вже закрито.

@@ -122,6 +122,7 @@ class MessageListState extends State<MessageList> {
       ..addListener(_onChange)
       ..onGoTo = goTo
       ..whereNow = _whereNow
+      ..placeNow = _placeNow
       ..beforeChange = _anchor;
     _scroll.addListener(_onScroll);
     // Те, що вже на екрані, прочитано з миті, коли вікно знову у фокусі.
@@ -145,6 +146,7 @@ class MessageListState extends State<MessageList> {
       ..removeListener(_onChange)
       ..onGoTo = null
       ..whereNow = null
+      ..placeNow = null
       ..beforeChange = null;
     _flash?.cancel();
     _lifecycle.dispose();
@@ -168,10 +170,12 @@ class MessageListState extends State<MessageList> {
 
   void _restart() {
     _epoch = _window.epoch;
-    _pivotAt(0);
+    // Після пароля чат відкривається там, де стояв до блокування.
+    final ChatSpot? spot = _chat.takeSpot();
+    _pivotAt(spot?.pixels ?? 0);
     _moving = false;
     _moves++;
-    _follows = _window.at == 0;
+    _follows = spot?.follows ?? _window.at == 0;
     _selected = null;
     final int? awaited = _awaited;
     _awaited = null;
@@ -186,6 +190,8 @@ class MessageListState extends State<MessageList> {
     _anchored = true;
     if (_scroll.hasClients) {
       _position.restartAt(pixels);
+    } else {
+      _scroll.startsAt = pixels;
     }
   }
 
@@ -268,6 +274,29 @@ class MessageListState extends State<MessageList> {
     );
   }
 
+  /// Те саме для ядра: воно пам'ятає місце повідомленням, а не опорою.
+  ({int id, int shift})? _placeNow() {
+    if (!_scroll.hasClients ||
+        !_position.hasContentDimensions ||
+        _rows.isEmpty) {
+      return null;
+    }
+    if (_moving && _window.pivot > 0) {
+      return (id: _window.pivot, shift: _goal.round());
+    }
+    if (_follows) {
+      return (id: 0, shift: 0);
+    }
+    final int? first = _firstVisible;
+    if (first == null || _window[first] == null) {
+      return null;
+    }
+    // Вище за все надіслане — лише ненадіслане: це вже кінець.
+    return first < 0
+        ? (id: 0, shift: 0)
+        : (id: first, shift: -_placeOf(first)!.top.round());
+  }
+
   /// Надіслане повідомлення, найближче до середини екрана.
   int? get _middle {
     int? middle;
@@ -335,6 +364,7 @@ class MessageListState extends State<MessageList> {
       scale: _scale,
       calm: _calm,
     );
+    _chat.moved();
     if (_shown && life == AppLifecycleState.resumed) {
       _tellSeen();
     }

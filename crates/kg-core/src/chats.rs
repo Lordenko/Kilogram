@@ -325,8 +325,6 @@ struct Open {
     room: Room,
     /// Чи відома тема: щойно відкрита може бути новою, а відома й зникла — її видалили.
     named: bool,
-    /// UI вже знає, що повідомлення тут зникають самі.
-    fades: bool,
     /// Найстаріше й найновіше з показаних. Старіші UI отримує лише частинами історії, а новіші —
     /// підряд за останнім.
     first: i64,
@@ -734,14 +732,6 @@ impl Book {
         }
         let more = self.catch_up(db, &answer.told(), now)?;
         join(&mut answer, more);
-        // Перше таке могло прийти й сторінкою, а шапки вона не міняє. Каже раніше за саме
-        // повідомлення: UI, що лишає закриті чати в пам'яті, мусить знати це, щойно його має.
-        let unsaid = |open: &&Open| !open.fades && !is_secret(open.room.chat);
-        if let Some(open) = self.open.as_ref().filter(unsaid)
-            && db.fades(open.room.chat)?
-        {
-            answer.tell.splice(0..0, self.info(db, now)?);
-        }
         Ok(answer)
     }
 
@@ -870,7 +860,6 @@ impl Book {
             asked,
             room,
             named: false,
-            fades: false,
             first: 0,
             last: 0,
             end: false,
@@ -910,8 +899,6 @@ impl Book {
             _ => db.topic(open.room)?,
         };
         open.named = topic.is_some();
-        open.fades = db.fades(header.chat)?;
-        let fades = open.fades;
         Ok(Some(ToUi::Chat(ChatInfo {
             chat: header.chat,
             kind: kind(&header),
@@ -928,7 +915,6 @@ impl Book {
             muted: header.muted > now,
             can_join: talk::can_join(&header),
             can_leave: talk::can_leave(&header),
-            fades,
             trust: extra::trust(header.flags),
         })))
     }
