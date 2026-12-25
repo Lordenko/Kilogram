@@ -184,17 +184,15 @@ fn start() -> Result<Ended, Fatal> {
     let data = DataDir::open().map_err(Fatal::Data)?;
     let ui = ui_program()?;
     let engine = call_program()?;
-    let installed = [
-        install_status(),
-        bundle_install_status(&ui),
-        // Підмінений рушій отримав би ключ розмови, мікрофон і мережу.
-        bundle_install_status(&engine),
-    ];
     let status = Status {
-        // Збірка розробника завжди лежить у теці людини: замість цього UI каже, що це вона
-        // (`AUDIT.md` D180).
-        replaceable: !cfg!(feature = "dev")
-            && installed.iter().any(|s| *s != InstallStatus::Protected),
+        replaceable: [
+            install_status(),
+            bundle_install_status(&ui),
+            // Підмінений рушій отримав би ключ розмови, мікрофон і мережу.
+            bundle_install_status(&engine),
+        ]
+        .iter()
+        .any(|s| *s != InstallStatus::Protected),
         weaker_memory: [&arena, &keys]
             .iter()
             .any(|arena| arena.backing() != Backing::SecretMem),
@@ -211,11 +209,6 @@ fn start() -> Result<Ended, Fatal> {
     };
     #[cfg(not(feature = "dev"))]
     let host = LinuxHost::new(data);
-    // Чипа не чіпає сама збірка: казати, що його немає, — неправда (`AUDIT.md` D180).
-    #[cfg(feature = "dev")]
-    let chip_unused = std::env::var_os(dev::CHIP).is_none();
-    #[cfg(not(feature = "dev"))]
-    let chip_unused = false;
     let vault = Vault::new(host, arena.clone());
     let start = Start {
         signals,
@@ -225,7 +218,6 @@ fn start() -> Result<Ended, Fatal> {
         program: ui,
         engine,
         status,
-        chip_unused,
         left,
         place,
     };

@@ -143,8 +143,6 @@ pub(crate) struct Start {
     /// Рушій дзвінків.
     pub(crate) engine: PathBuf,
     pub(crate) status: Status,
-    /// Чипа не чіпаємо, бо так велено збірці розробника, а не бо його немає.
-    pub(crate) chip_unused: bool,
     /// Що лишило стирання перед цим образом.
     pub(crate) left: Option<Leftover>,
     /// Де стояло вікно попереднього образу.
@@ -233,7 +231,6 @@ pub(crate) struct Daemon {
     program: PathBuf,
     /// Попередження, які показує UI. Частина їх міняється: [`Self::status`].
     told: Status,
-    chip_unused: bool,
     free: u64,
     machine: Machine,
     ui: Option<Ui>,
@@ -362,7 +359,6 @@ impl Daemon {
             program,
             engine,
             status,
-            chip_unused,
             left,
             place,
         } = start;
@@ -388,7 +384,6 @@ impl Daemon {
             keys,
             program,
             told: status,
-            chip_unused,
             free,
             machine,
             ui: None,
@@ -2295,11 +2290,10 @@ impl Daemon {
             lock_unseen: !self.watch.sees_lock(),
             sleep_unheld: !self.watch.holds_sleep(),
             keeps_old: self.session.as_ref().is_some_and(|s| s.keeps_old),
-            soft_erase: !self.chip_unused
-                && self
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| s.secret_keys != SecretKeys::Hard),
+            soft_erase: self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.secret_keys != SecretKeys::Hard),
             secrets_lost: self.session.as_ref().is_some_and(|s| s.secrets_lost),
             ..self.told
         }
