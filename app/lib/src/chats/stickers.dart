@@ -39,6 +39,9 @@ class Stickers extends ChangeNotifier {
   /// Не пішли. Назавжди — лише те, чого повтор не змінить ([PlayTrouble.isFinal]); решту просимо
   /// знову, коли стікер повернеться на екран.
   final Map<int, PlayTrouble> _troubles = <int, PlayTrouble>{};
+
+  /// Людина натиснула: діє й тоді, коли автозавантаження вимкнено.
+  final Set<int> _tapped = <int>{};
   bool _disposed = false;
 
   /// `null` — не рухається чи ще не пішов.
@@ -46,15 +49,28 @@ class Stickers extends ChangeNotifier {
 
   PlayTrouble? troubleOf(int id) => _troubles[id];
 
+  /// Людина натиснула на стікер, якого ще не забрали; далі — [show].
+  void tap(int id) {
+    if (_troubles.remove(id) != null) {
+      _tapped.add(id);
+    }
+  }
+
+  /// Автозавантаження ввімкнули; далі — [show].
+  void loadAgain() =>
+      _troubles.removeWhere((_, PlayTrouble why) => why == PlayTrouble.off);
+
   /// Чи має місце: тоді нерухомої картинки йому не треба.
   bool moves(int id) => _moving.containsKey(id);
 
   /// На екрані зараз [messages]; [scale] — пікселів екрана на один логічний. [calm] — людина
-  /// просила систему без анімацій.
+  /// просила систему без анімацій. [keep] — ті, що від'їхали, можна пам'ятати: чат не
+  /// секретний, а про стерте у відкритому ядро скаже номерами.
   void show(
     Iterable<Message> messages, {
     required double scale,
     required bool calm,
+    bool keep = false,
   }) {
     final Map<int, bool> wanted = <int, bool>{
       if (!calm)
@@ -69,14 +85,20 @@ class Stickers extends ChangeNotifier {
     _moving.keys
         .where((int id) => !wanted.containsKey(id))
         .toList()
-        .forEach(_stop);
+        .forEach((int id) => _stop(id, keep: keep));
     final int pixels = (side * scale).round().clamp(1, _sideMax);
     for (final MapEntry<int, bool>(key: int id, value: bool clip)
         in wanted.entries) {
       if (_moving.containsKey(id) || _troubles.containsKey(id)) {
         continue;
       }
-      final int? place = _core.playSticker(_chat, id, clip: clip, side: pixels);
+      final int? place = _core.playSticker(
+        _chat,
+        id,
+        clip: clip,
+        side: pixels,
+        tapped: _tapped.contains(id),
+      );
       if (place == null) {
         break;
       }
@@ -125,10 +147,10 @@ class Stickers extends ChangeNotifier {
     }
   }
 
-  void _stop(int id) {
+  void _stop(int id, {bool keep = false}) {
     if (_moving.remove(id) case final _Moving moving) {
       _hide(moving);
-      _core.stopSticker(_chat, id);
+      _core.stopSticker(_chat, id, keep: keep);
       if (!_disposed) {
         notifyListeners();
       }
@@ -150,6 +172,7 @@ class Stickers extends ChangeNotifier {
   void forget(Iterable<int> ids) {
     ids.forEach(_stop);
     ids.forEach(_troubles.remove);
+    ids.forEach(_tapped.remove);
   }
 
   @override

@@ -36,11 +36,12 @@ mod write;
 
 pub(crate) use extra::MIGRATION as MIGRATION_9;
 pub use extra::{Answer, Extra, Mark, Poll, Reaction, Votes, answer_flags, poll_flags};
-pub use files::Stored;
+pub use files::{Kept, SMALL_MAX, Stored};
+pub(crate) use files::{MIGRATION as MIGRATION_12, Views};
 pub use folders::{Folder, FolderRow, Shelf, folder_flags};
 pub(crate) use mute::MIGRATION_7;
 pub use mute::{Hush, Rings};
-pub(crate) use places::MIGRATION_12;
+pub(crate) use places::MIGRATION_13;
 pub use places::{PLACES_MAX, Place, Places};
 pub use read::{Attached, ChatRow, Header, Named, Quoted, Shown, Stretch, Unread};
 pub use secret::{
@@ -133,7 +134,7 @@ CREATE INDEX tg_outbox_chat ON tg_outbox (space, chat, num);";
 
 /// Міграція 4: файли повідомлень. Сам файл — медіа в контейнері, а рядок `tg_file` каже, з якого
 /// він повідомлення: видалили повідомлення — [`Database::delete_lost_files`] видаляє і файл.
-/// `used` — коли його востаннє відкривали: бракує місця — першим іде найдавніший. `place` —
+/// `used` — якого дня його востаннє відкривали: бракує місця — першим іде найдавніший. `place` —
 /// звідки файл брати: сирого об'єкта для цього мало, бо старий шар TL нова версія вже не
 /// прочитає. `tg_opened` — одноразові, які вже бачили, а сервер про це ще не знає: для нього вони
 /// й досі нові (`AUDIT.md` S74).
@@ -999,7 +1000,7 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 25] = [
+const TABLES: [&str; 26] = [
     "tg_place",
     "tg_mute",
     "tg_inbox",
@@ -1011,6 +1012,7 @@ const TABLES: [&str; 25] = [
     "tg_opened",
     "tg_heard",
     "tg_file",
+    "tg_small",
     "tg_sync",
     "tg_channel",
     "tg_peer",

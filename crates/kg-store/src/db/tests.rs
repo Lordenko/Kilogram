@@ -49,6 +49,7 @@ impl Database {
         migrate(&mut conn, migrations)?;
         Ok(Self {
             conn,
+            views: Box::default(),
             space: None,
             _mount: None,
         })

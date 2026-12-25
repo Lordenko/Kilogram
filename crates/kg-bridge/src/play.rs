@@ -61,6 +61,7 @@ const fn trouble(from: PlayTrouble) -> PlayTroubleWhy {
             | FileTrouble::TooMany
             | FileTrouble::NoDialog
             | FileTrouble::Failed => PlayTroubleWhy::Failed,
+            FileTrouble::Off => PlayTroubleWhy::Off,
         },
     }
 }

@@ -9,6 +9,7 @@ import '../chats/albums.dart';
 import '../chats/chat_window.dart';
 import '../chats/chats.dart';
 import '../chats/kept.dart';
+import '../content/photo.dart' show photoPlace;
 import '../content/scene.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
@@ -47,6 +48,9 @@ class MessageListState extends State<MessageList> {
 
   /// За скільки екранів до краю просити наступну частину.
   static const double _ahead = 2;
+
+  /// Найнижче повідомлення: текст в один рядок.
+  static const double _line = 36;
 
   /// Довша мовчанка — уже нова група.
   static const int _joinSeconds = 15 * 60;
@@ -359,11 +363,10 @@ class MessageListState extends State<MessageList> {
     // У згорнутому вікні стікери декодувались би ні для кого.
     final bool hidden =
         life == AppLifecycleState.hidden || life == AppLifecycleState.paused;
-    _chat.show(
-      _shown && !hidden ? _visible().toList() : const <Message>[],
-      scale: _scale,
-      calm: _calm,
-    );
+    final List<Message> visible = _shown && !hidden
+        ? _visible().toList()
+        : const <Message>[];
+    _chat.show(visible, ahead: _near(visible), scale: _scale, calm: _calm);
     _chat.moved();
     if (_shown && life == AppLifecycleState.resumed) {
       _tellSeen();
@@ -380,6 +383,40 @@ class MessageListState extends State<MessageList> {
         }
       }
     }
+  }
+
+  /// Те, до чого від [visible] у кожен бік не більше за [_ahead] екранів. Висота — на око: цих
+  /// повідомлень ще не розкладено.
+  List<Message> _near(List<Message> visible) {
+    if (visible.isEmpty) {
+      return const <Message>[];
+    }
+    final List<Message> all = _window.messages;
+    final Set<int> seen = <int>{for (final Message one in visible) one.id};
+    final int first = all.indexWhere((Message one) => seen.contains(one.id));
+    final int last = all.lastIndexWhere((Message one) => seen.contains(one.id));
+    final double far = _ahead * _position.viewportDimension;
+    Iterable<Message> within(Iterable<Message> messages) {
+      double height = 0;
+      return messages.takeWhile((Message one) {
+        final bool isNear = height < far;
+        height += _guess(one);
+        return isNear;
+      });
+    }
+
+    return <Message>[
+      ...within(all.skip(last + 1)),
+      ...within(all.take(math.max(first, 0)).toList().reversed),
+    ];
+  }
+
+  static double _guess(Message message) {
+    if (message.file case final Media media when media.still) {
+      final ({double width, double ratio}) place = photoPlace(media);
+      return place.width / place.ratio;
+    }
+    return _line;
   }
 
   /// Прочитане — те, чий кінець видно: довге повідомлення ще читають, доки до нього не дійшли.

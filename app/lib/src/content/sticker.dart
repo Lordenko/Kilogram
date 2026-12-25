@@ -16,15 +16,13 @@ import 'scene.dart';
 BubbleContent stickerContent(BuildContext context, MessageScene scene) {
   final Size size = stickerSize(scene.message.file!);
   return BubbleContent(
-    // Що це стікер, каже саме повідомлення.
-    block: ExcludeSemantics(
-      child: SizedBox.fromSize(
-        size: size,
-        child: StickerFace(
-          message: scene.message,
-          pictures: scene.pictures,
-          stickers: scene.stickers,
-        ),
+    block: SizedBox.fromSize(
+      size: size,
+      child: StickerFace(
+        message: scene.message,
+        pictures: scene.pictures,
+        stickers: scene.stickers,
+        onLoad: scene.commands.retry,
       ),
     ),
     edge: true,
@@ -49,6 +47,7 @@ class StickerFace extends StatelessWidget {
     required this.message,
     required this.pictures,
     required this.stickers,
+    required this.onLoad,
     super.key,
   });
 
@@ -56,29 +55,60 @@ class StickerFace extends StatelessWidget {
   final Pictures pictures;
   final Stickers stickers;
 
+  /// Забрати стікер, якого через вимкнене автозавантаження ще немає.
+  final VoidCallback onLoad;
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge(<Listenable>[pictures, stickers]),
     builder: (BuildContext context, _) {
-      final int id = message.id;
-      if (stickers.frameOf(id) case final StickerFrame frame) {
-        return RepaintBoundary(
-          child: FittedBox(
-            child: SizedBox(
-              width: frame.width.toDouble(),
-              height: frame.height.toDouble(),
-              child: Texture(textureId: frame.texture),
-            ),
-          ),
-        );
+      final Widget face = _face();
+      if (!_isOff) {
+        // Що це стікер, каже саме повідомлення.
+        return ExcludeSemantics(child: face);
       }
-      final ui.Image? image =
-          pictures[(id, PictureSize.small)] ?? pictures[(id, PictureSize.tiny)];
-      return image == null
-          ? _Words(message: message, trouble: stickers.troubleOf(id))
-          : RawImage(image: image, filterQuality: FilterQuality.medium);
+      return Semantics(
+        button: true,
+        excludeSemantics: true,
+        label: AppLocalizations.of(context).stickerLoad,
+        onTap: onLoad,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onLoad,
+            child: face,
+          ),
+        ),
+      );
     },
   );
+
+  bool get _isOff =>
+      stickers.troubleOf(message.id) == PlayTrouble.off ||
+      pictures[(message.id, PictureSize.small)] == null &&
+          !stickers.moves(message.id) &&
+          pictures.troubleOf(message.id) == FileTrouble.off;
+
+  Widget _face() {
+    final int id = message.id;
+    if (stickers.frameOf(id) case final StickerFrame frame) {
+      return RepaintBoundary(
+        child: FittedBox(
+          child: SizedBox(
+            width: frame.width.toDouble(),
+            height: frame.height.toDouble(),
+            child: Texture(textureId: frame.texture),
+          ),
+        ),
+      );
+    }
+    final ui.Image? image =
+        pictures[(id, PictureSize.small)] ?? pictures[(id, PictureSize.tiny)];
+    return image == null
+        ? _Words(message: message, trouble: stickers.troubleOf(id))
+        : RawImage(image: image, filterQuality: FilterQuality.medium);
+  }
 }
 
 /// Доки стікера немає — його емодзі; без FFmpeg відеостікера не буде, і про це сказано.

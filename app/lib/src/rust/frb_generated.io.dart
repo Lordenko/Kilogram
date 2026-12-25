@@ -1026,6 +1026,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PictureKind dco_decode_picture_kind(dynamic raw);
 
   @protected
+  PictureNeed dco_decode_picture_need(dynamic raw);
+
+  @protected
   PinListInfo dco_decode_pin_list_info(dynamic raw);
 
   @protected
@@ -2401,6 +2404,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PictureKind sse_decode_picture_kind(SseDeserializer deserializer);
+
+  @protected
+  PictureNeed sse_decode_picture_need(SseDeserializer deserializer);
 
   @protected
   PinListInfo sse_decode_pin_list_info(SseDeserializer deserializer);
@@ -4214,6 +4220,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_picture_kind(PictureKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_picture_need(PictureNeed self, SseSerializer serializer);
 
   @protected
   void sse_encode_pin_list_info(PinListInfo self, SseSerializer serializer);

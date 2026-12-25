@@ -824,6 +824,9 @@ void main() {
           event(FromCore(notify: mode)) as NotifyChanged;
       expect(changed.mode.name, mode.name);
     }
+    for (final bool on in <bool>[false, true]) {
+      expect((event(FromCore(autoload: on)) as AutoloadChanged).on, on);
+    }
     expect((event(const FromCore(open: -7)) as NoteOpened).chat, -7);
     final ChatResumed resumed = event(
       const FromCore(warm: WarmInfo(resume: RoomInfo(chat: -7, topic: 3))),

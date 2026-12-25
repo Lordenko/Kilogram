@@ -38,8 +38,6 @@ BubbleContent photoContent(BuildContext context, MessageScene scene) {
 /// Вужчим за це стовпчик підпису читати незручно.
 const double captionMin = 200;
 
-/// Довша сторона фото в чаті.
-const double photoSide = 360;
 const double _photoMin = 120;
 
 /// Ширина місця під фото і його співвідношення сторін. Лише зі слів повідомлення: місце, що
@@ -173,14 +171,19 @@ class PhotoFace extends StatelessWidget {
   Widget _photo(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final Color back = Look.of(context).color(ColorRole.windowBgOver);
-    final bool failed =
-        pictures[(id, PictureSize.small)] == null &&
-        pictures.troubleOf(id) != null;
+    final FileTrouble? trouble = pictures[(id, PictureSize.small)] == null
+        ? pictures.troubleOf(id)
+        : null;
+    final bool failed = trouble != null;
+    // Вимкнене автозавантаження — не помилка.
+    final String again = trouble == FileTrouble.off
+        ? l10n.photoLoad
+        : l10n.photoRetry;
     final VoidCallback onTap = failed ? commands.retry : commands.open;
     return Semantics(
       button: true,
       excludeSemantics: true,
-      label: failed ? l10n.photoRetry : l10n.photoOpen,
+      label: failed ? again : l10n.photoOpen,
       onTap: onTap,
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
@@ -204,7 +207,7 @@ class PhotoFace extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
                             const AppIconView(AppIcon.fileDownload),
-                            Text(l10n.photoRetry, textAlign: TextAlign.center),
+                            Text(again, textAlign: TextAlign.center),
                           ],
                         ),
                       ),

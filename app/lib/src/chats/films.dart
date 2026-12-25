@@ -153,6 +153,10 @@ class Films extends ChangeNotifier {
   }) {
     // Те саме чи інше: одне зі звуком уже було.
     _stopAll((Film film) => film._loud || film.chat == chat && film._id == id);
+    if (_troubles[(chat, id)] == PlayTrouble.off) {
+      // Чекала на натиск, і ось він: у чаті її далі гратимуть із забраного.
+      _troubles.remove((chat, id));
+    }
     return _start(chat, id, use, side, loops: loops);
   }
 
@@ -322,6 +326,11 @@ class Films extends ChangeNotifier {
   /// Надіслане отримало номер від сервера: на екрані те саме.
   void rename(int chat, int was, int id) => of(chat, was)?._id = id;
 
+  /// Автозавантаження ввімкнули: те, що чекало на натиск, — знову саме.
+  void loadAgain() => _troubles.removeWhere(
+    ((int, int) _, PlayTrouble why) => why == PlayTrouble.off,
+  );
+
   void gone(int chat, Iterable<int> ids) {
     for (final int id in ids) {
       if (of(chat, id) case final Film film) {
@@ -377,7 +386,8 @@ class Films extends ChangeNotifier {
     if (trouble != null) {
       unawaited(stop(film));
       if (film.use == FilmUse.gif) {
-        // Її ніхто не просив: обкладинка з «грати» каже досить, а чому — скаже шар на все вікно.
+        // Її ніхто не просив: обкладинка з «грати» каже досить, а чому — скаже шар на все вікно. З
+        // вимкненим автозавантаженням так само: натиск забере й обкладинку, й саму анімацію.
         _troubles[(film.chat, film._id)] = trouble;
       } else {
         _tell(film.chat, trouble);

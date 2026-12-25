@@ -106,6 +106,8 @@ pub struct FromCore {
     pub proxy: Option<ProxyNews>,
     /// Які сповіщення показуються.
     pub notify: Option<NotifyMode>,
+    /// Чи забираються файли без натиску.
+    pub autoload: Option<bool>,
     /// Людина натиснула на сповіщення про цей чат: відкрити його.
     pub open: Option<i64>,
     /// Чи можна прив'язати нове сховище до чипа.
@@ -761,6 +763,8 @@ pub enum PlayTroubleWhy {
     TooLarge,
     /// Інше.
     Failed,
+    /// Автозавантаження вимкнено: грати, коли людина натисне.
+    Off,
 }
 
 /// Чия це картинка.
@@ -924,6 +928,19 @@ pub enum FileTroubleWhy {
     NoDialog,
     /// Інше.
     Failed,
+    /// Автозавантаження вимкнено: забрати, коли людина натисне.
+    Off,
+}
+
+/// Наскільки потрібна картинка. Те саме, що `kg_ipc::Need`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureNeed {
+    /// Ще не видно, але до неї вже недалеко.
+    Ahead,
+    /// Перед очима.
+    Seen,
+    /// Людина натиснула: діє й тоді, коли автозавантаження вимкнено.
+    Tapped,
 }
 
 /// Те саме, що `kg_ipc::Reply`.
@@ -1557,6 +1574,8 @@ pub fn open_chat(chat: i64, at: i64) {
 /// Чат закрито.
 #[frb(sync)]
 pub fn close_chat() {
+    #[cfg(target_os = "linux")]
+    crate::moving::rest();
     send(&kg_ipc::ToCore::CloseChat);
 }
 
@@ -1643,13 +1662,21 @@ pub fn typing(chat: i64) {
     send(&kg_ipc::ToCore::Typing { chat });
 }
 
-/// Потрібна картинка повідомлення: для чату чи на весь екран. Відповідь — `picture`.
+/// Потрібна картинка повідомлення: для чату чи на весь екран; `side` — довша сторона, в якій її
+/// видно, пікселів екрана. Відповідь — `picture`.
 #[frb(sync)]
-pub fn show_picture(chat: i64, id: i64, full: bool) {
+pub fn show_picture(chat: i64, id: i64, full: bool, side: u32, need: PictureNeed) {
     #[cfg(target_os = "linux")]
-    crate::pictures::show(chat, id, full);
+    {
+        let need = match need {
+            PictureNeed::Ahead => kg_ipc::Need::Ahead,
+            PictureNeed::Seen => kg_ipc::Need::Seen,
+            PictureNeed::Tapped => kg_ipc::Need::Tapped,
+        };
+        crate::pictures::show((chat, id, full), side, need);
+    }
     #[cfg(not(target_os = "linux"))]
-    let _ = (chat, id, full);
+    let _ = (chat, id, full, side, need);
 }
 
 /// Відкрити одноразове. Відповідь — `once`.
@@ -1750,31 +1777,36 @@ pub fn ask_cache() {
 }
 
 /// Показувати стікер у русі, у квадраті `side` пікселів. `clip` — це відеостікер. Повертає місце:
-/// номер каналу `Texture`; порожнє — рухається вже найбільша кількість. Відповідь — `sticker`.
+/// номер каналу `Texture`; порожнє — рухається вже найбільша кількість. `tapped` — людина натиснула:
+/// забрати й тоді, коли автозавантаження вимкнено. Відповідь — `sticker`.
 #[frb(sync)]
-pub fn play_sticker(chat: i64, id: i64, clip: bool, side: u16) -> Option<u32> {
+pub fn play_sticker(chat: i64, id: i64, clip: bool, side: u16, tapped: bool) -> Option<u32> {
     #[cfg(target_os = "linux")]
-    return crate::moving::play(chat, id, clip, side).and_then(|place| place.try_into().ok());
+    {
+        let place = crate::moving::play((chat, id), clip, side, tapped)?;
+        place.try_into().ok()
+    }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (chat, id, clip, side);
+        let _ = (chat, id, clip, side, tapped);
         None
     }
 }
 
-/// Стікера не видно: місце вільне одразу.
+/// Стікера не видно: місце вільне одразу. `keep` — до нього ще можуть погортати; у чаті, де
+/// повідомлення стираються самі, — ніколи.
 #[frb(sync)]
-pub fn stop_sticker(chat: i64, id: i64) {
+pub fn stop_sticker(chat: i64, id: i64, keep: bool) {
     #[cfg(target_os = "linux")]
-    crate::moving::stop(chat, id);
+    crate::moving::stop(chat, id, keep);
     #[cfg(not(target_os = "linux"))]
-    let _ = (chat, id);
+    let _ = (chat, id, keep);
 }
 
 /// Показувати відео від місця `from`, мілісекунд; `loud` — зі звуком, і тоді інше замовкає; `side` —
 /// довша сторона кадру в пікселях. `instead` — замість показу, який уже на екрані: місце й останній
-/// кадр лишаються, доки не прийде новий. Порожнє — показується вже найбільша кількість. Відповідь —
-/// `film`.
+/// кадр лишаються, доки не прийде новий. `tapped` — як у [`play_sticker`]; зі звуком — завжди так.
+/// Порожнє — показується вже найбільша кількість. Відповідь — `film`.
 #[frb(sync)]
 pub fn play_film(
     chat: i64,
@@ -1782,6 +1814,7 @@ pub fn play_film(
     from: u32,
     loud: bool,
     side: u16,
+    tapped: bool,
     instead: Option<u32>,
 ) -> Option<FilmTake> {
     #[cfg(target_os = "linux")]
@@ -1792,6 +1825,7 @@ pub fn play_film(
             from,
             loud,
             side,
+            tapped,
         };
         let (take, place) = crate::films::play(asked, instead)?;
         let place = place.try_into().ok()?;
@@ -1799,7 +1833,7 @@ pub fn play_film(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (chat, id, from, loud, side, instead);
+        let _ = (chat, id, from, loud, side, tapped, instead);
         None
     }
 }
@@ -2212,6 +2246,13 @@ pub fn set_notify(mode: NotifyMode) {
         NotifyMode::Names => kg_ipc::Notify::Names,
     };
     system(kg_ipc::SystemAsk::Notify(mode));
+}
+
+/// Чи забирати фото, відео, стікери й голосові, на які людина ще не натискала. Відповідь —
+/// `autoload`.
+#[frb(sync)]
+pub fn set_autoload(on: bool) {
+    system(kg_ipc::SystemAsk::Autoload(on));
 }
 
 /// Показати приватність акаунта. Відповідь на це й далі — `privacy`.

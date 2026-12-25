@@ -11,7 +11,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `look`, `play`, `send`, `system`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -158,12 +158,21 @@ void setSecretTimer({required PlatformInt64 chat, required int seconds}) =>
 void typing({required PlatformInt64 chat}) =>
     RustLib.instance.api.crateApiTyping(chat: chat);
 
-/// Потрібна картинка повідомлення: для чату чи на весь екран. Відповідь — `picture`.
+/// Потрібна картинка повідомлення: для чату чи на весь екран; `side` — довша сторона, в якій її
+/// видно, пікселів екрана. Відповідь — `picture`.
 void showPicture({
   required PlatformInt64 chat,
   required PlatformInt64 id,
   required bool full,
-}) => RustLib.instance.api.crateApiShowPicture(chat: chat, id: id, full: full);
+  required int side,
+  required PictureNeed need,
+}) => RustLib.instance.api.crateApiShowPicture(
+  chat: chat,
+  id: id,
+  full: full,
+  side: side,
+  need: need,
+);
 
 /// Відкрити одноразове. Відповідь — `once`.
 void openOnce({required PlatformInt64 chat, required PlatformInt64 id}) =>
@@ -220,33 +229,41 @@ void clearCache() => RustLib.instance.api.crateApiClearCache();
 void askCache() => RustLib.instance.api.crateApiAskCache();
 
 /// Показувати стікер у русі, у квадраті `side` пікселів. `clip` — це відеостікер. Повертає місце:
-/// номер каналу `Texture`; порожнє — рухається вже найбільша кількість. Відповідь — `sticker`.
+/// номер каналу `Texture`; порожнє — рухається вже найбільша кількість. `tapped` — людина натиснула:
+/// забрати й тоді, коли автозавантаження вимкнено. Відповідь — `sticker`.
 int? playSticker({
   required PlatformInt64 chat,
   required PlatformInt64 id,
   required bool clip,
   required int side,
+  required bool tapped,
 }) => RustLib.instance.api.crateApiPlaySticker(
   chat: chat,
   id: id,
   clip: clip,
   side: side,
+  tapped: tapped,
 );
 
-/// Стікера не видно: місце вільне одразу.
-void stopSticker({required PlatformInt64 chat, required PlatformInt64 id}) =>
-    RustLib.instance.api.crateApiStopSticker(chat: chat, id: id);
+/// Стікера не видно: місце вільне одразу. `keep` — до нього ще можуть погортати; у чаті, де
+/// повідомлення стираються самі, — ніколи.
+void stopSticker({
+  required PlatformInt64 chat,
+  required PlatformInt64 id,
+  required bool keep,
+}) => RustLib.instance.api.crateApiStopSticker(chat: chat, id: id, keep: keep);
 
 /// Показувати відео від місця `from`, мілісекунд; `loud` — зі звуком, і тоді інше замовкає; `side` —
 /// довша сторона кадру в пікселях. `instead` — замість показу, який уже на екрані: місце й останній
-/// кадр лишаються, доки не прийде новий. Порожнє — показується вже найбільша кількість. Відповідь —
-/// `film`.
+/// кадр лишаються, доки не прийде новий. `tapped` — як у [`play_sticker`]; зі звуком — завжди так.
+/// Порожнє — показується вже найбільша кількість. Відповідь — `film`.
 FilmTake? playFilm({
   required PlatformInt64 chat,
   required PlatformInt64 id,
   required int from,
   required bool loud,
   required int side,
+  required bool tapped,
   int? instead,
 }) => RustLib.instance.api.crateApiPlayFilm(
   chat: chat,
@@ -254,6 +271,7 @@ FilmTake? playFilm({
   from: from,
   loud: loud,
   side: side,
+  tapped: tapped,
   instead: instead,
 );
 
@@ -439,6 +457,11 @@ void freeChip({required int places}) =>
 /// Які сповіщення показувати. Відповідь — `notify`.
 void setNotify({required NotifyMode mode}) =>
     RustLib.instance.api.crateApiSetNotify(mode: mode);
+
+/// Чи забирати фото, відео, стікери й голосові, на які людина ще не натискала. Відповідь —
+/// `autoload`.
+void setAutoload({required bool on_}) =>
+    RustLib.instance.api.crateApiSetAutoload(on_: on_);
 
 /// Показати приватність акаунта. Відповідь на це й далі — `privacy`.
 void showPrivacy() => RustLib.instance.api.crateApiShowPrivacy();
@@ -1609,6 +1632,9 @@ enum FileTroubleWhy {
 
   /// Інше.
   failed,
+
+  /// Автозавантаження вимкнено: забрати, коли людина натисне.
+  off,
 }
 
 /// Що з відео.
@@ -1870,6 +1896,9 @@ class FromCore {
   /// Які сповіщення показуються.
   final NotifyMode? notify;
 
+  /// Чи забираються файли без натиску.
+  final bool? autoload;
+
   /// Людина натиснула на сповіщення про цей чат: відкрити його.
   final PlatformInt64? open;
 
@@ -1954,6 +1983,7 @@ class FromCore {
     this.twoFactor,
     this.proxy,
     this.notify,
+    this.autoload,
     this.open,
     this.chip,
     this.privacy,
@@ -2015,6 +2045,7 @@ class FromCore {
       twoFactor.hashCode ^
       proxy.hashCode ^
       notify.hashCode ^
+      autoload.hashCode ^
       open.hashCode ^
       chip.hashCode ^
       privacy.hashCode ^
@@ -2078,6 +2109,7 @@ class FromCore {
           twoFactor == other.twoFactor &&
           proxy == other.proxy &&
           notify == other.notify &&
+          autoload == other.autoload &&
           open == other.open &&
           chip == other.chip &&
           privacy == other.privacy &&
@@ -3110,6 +3142,18 @@ enum PictureKind {
   picked,
 }
 
+/// Наскільки потрібна картинка. Те саме, що `kg_ipc::Need`.
+enum PictureNeed {
+  /// Ще не видно, але до неї вже недалеко.
+  ahead,
+
+  /// Перед очима.
+  seen,
+
+  /// Людина натиснула: діє й тоді, коли автозавантаження вимкнено.
+  tapped,
+}
+
 /// Те, що каже `kg_ipc::PlayTrouble`, без причин, яких тут не буває.
 enum PlayTroubleWhy {
   /// Бракує пакета FFmpeg.
@@ -3135,6 +3179,9 @@ enum PlayTroubleWhy {
 
   /// Інше.
   failed,
+
+  /// Автозавантаження вимкнено: грати, коли людина натисне.
+  off,
 }
 
 /// Те саме, що `kg_ipc::Privacy`.

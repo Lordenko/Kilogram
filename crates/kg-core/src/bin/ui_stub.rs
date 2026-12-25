@@ -23,7 +23,7 @@ use kg_ipc::{
     LockPrefs, LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor, PlayAsk, PlayNews,
     Receiver, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
-use kg_ipc::{LastSeen, Notify, Spot, SystemAsk, SystemNews, WarmAsk, WarmNews};
+use kg_ipc::{LastSeen, Need, Notify, Spot, SystemAsk, SystemNews, WarmAsk, WarmNews};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
 /// Про інший акаунт на екрані каже `arrived`, а не заглушка сама: так перевіряють прохання, що
@@ -151,6 +151,7 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 "names" => Notify::Names,
                 _ => Notify::Plain,
             })),
+            "autoload" => ToCore::System(SystemAsk::Autoload(rest == "on")),
             "privacy" => ToCore::System(match rest {
                 "everybody" => SystemAsk::LastSeen(LastSeen::Everybody),
                 "contacts" => SystemAsk::LastSeen(LastSeen::Contacts),
@@ -208,7 +209,17 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
     let chat = first.parse().unwrap_or(0);
     let id = second.parse().unwrap_or(0);
     ToCore::File(match command {
-        "show" => FileAsk::Show { chat, id },
+        // Третє слово: «full» — на весь екран, «ahead» — наперед, «tap» — натиснуто.
+        "show" => FileAsk::Show {
+            chat,
+            id,
+            full: text == "full",
+            need: match text {
+                "ahead" => Need::Ahead,
+                "tap" => Need::Tapped,
+                _ => Need::Seen,
+            },
+        },
         "once" => FileAsk::OpenOnce { chat, id },
         "close-once" => FileAsk::CloseOnce,
         "save" => FileAsk::SaveFile { chat, id },
@@ -253,7 +264,11 @@ fn play_command(command: &str, rest: &str) -> ToCore<'static> {
     let mut number = || words.next().and_then(|word| word.parse::<i64>().ok());
     let (chat, id) = (number().unwrap_or(0), number().unwrap_or(0));
     ToCore::Play(match command {
-        "clip" => PlayAsk::ShowClip { chat, id },
+        "clip" => PlayAsk::ShowClip {
+            chat,
+            id,
+            tapped: number() == Some(1),
+        },
         "voice" => PlayAsk::Voice {
             chat,
             id,
@@ -274,6 +289,7 @@ fn play_command(command: &str, rest: &str) -> ToCore<'static> {
                 from,
                 loud,
                 side: side.try_into().unwrap_or(0).max(1),
+                tapped: false,
             }
         }
         "stop-film" => PlayAsk::StopFilm {
@@ -786,6 +802,7 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 }
             }
             ToUi::System(SystemNews::Notify(mode)) => say!(told, "notify {mode:?}")?,
+            ToUi::System(SystemNews::Autoload(on)) => say!(told, "autoload {on}")?,
             ToUi::System(SystemNews::Open(chat)) => say!(told, "open-note {chat}")?,
             ToUi::System(SystemNews::Chip { min_chars, places }) => {
                 say!(told, "chip {min_chars} {places}")?;

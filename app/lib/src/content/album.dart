@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../chats/albums.dart';
 import '../chats/marks.dart';
+import '../chats/pictures.dart' show photoSide;
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/look.dart';

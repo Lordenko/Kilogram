@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
 import '../core/core_client.dart';
+import 'stickers.dart';
 
 /// Котра з картинок повідомлення.
 enum PictureSize {
@@ -16,6 +18,17 @@ enum PictureSize {
   /// На все вікно.
   full,
 }
+
+/// Довша сторона фото в чаті.
+const double photoSide = 360;
+
+/// Прохання до ядра; `side` — довша сторона, у якій картинку видно, пікселів екрана.
+typedef AskPicture = void Function(
+  int id, {
+  required bool full,
+  required int side,
+  required PictureNeed need,
+});
 
 typedef PictureDecoder = Future<ui.Image> Function(Pixels pixels);
 
@@ -67,8 +80,8 @@ class PictureRoom {
   }
 }
 
-/// Картинки одного чату: просить у ядра лише ті, що на екрані, і тримає, доки є місце в [_room].
-/// Екран бере картинку щоразу звідси й не зберігає: витіснену вже звільнено.
+/// Картинки одного чату: просить у ядра ті, що на екрані, а за ними — ті, до яких недалеко, і
+/// тримає, доки є місце в [_room]. Екран бере картинку щоразу звідси й не зберігає: витіснену вже звільнено.
 class Pictures extends ChangeNotifier {
   Pictures(this._ask, {required this._room, this._decode = imageOf}) {
     _room._enter(this);
@@ -77,7 +90,14 @@ class Pictures extends ChangeNotifier {
   /// Ядру зараз не до картинок: одразу воно відмовило б знову.
   static const Duration _busyPause = Duration(seconds: 1);
 
-  final void Function(int id, {required bool full}) _ask;
+  /// Більшої на все вікно міст не дає.
+  static const int fullSide = 2560;
+
+  /// Наскільки більшою має стати картинка, щоб просити її знову: дрібна зміна масштабу того не
+  /// варта.
+  static const double _grown = 1.25;
+
+  final AskPicture _ask;
   final PictureDecoder _decode;
   final PictureRoom _room;
 
@@ -90,11 +110,25 @@ class Pictures extends ChangeNotifier {
   final Map<(int, PictureSize), Object> _decoding =
       <(int, PictureSize), Object>{};
   final Map<int, FileTrouble> _troubles = <int, FileTrouble>{};
-  final Set<(int, PictureSize)> _asked = <(int, PictureSize)>{};
+  final Map<(int, PictureSize), PictureNeed> _asked =
+      <(int, PictureSize), PictureNeed>{};
+
+  /// У якій стороні просили картинку для чату.
+  final Map<int, int> _sides = <int, int>{};
+
+  /// Людина натиснула: діє й тоді, коли автозавантаження вимкнено.
+  final Set<int> _tapped = <int>{};
+
+  /// Не прийшло, поки його ще не було видно: стане видно — попросимо знову.
+  final Set<int> _skipped = <int>{};
 
   /// Нові номери надісланих: відповідь ядра може бути ще про старий.
   final Map<int, int> _renamed = <int, int>{};
   Map<int, Message> _visible = const <int, Message>{};
+  Map<int, Message> _ahead = const <int, Message>{};
+
+  /// Пікселів екрана на один логічний.
+  double _scale = 1;
 
   /// Повідомлення, розгорнуте на все вікно.
   int? _open;
@@ -116,6 +150,9 @@ class Pictures extends ChangeNotifier {
     _again = null;
     _asked.clear();
     _troubles.clear();
+    _tapped.clear();
+    _skipped.clear();
+    _ahead = const <int, Message>{};
   }
 
   /// До чату вернулись.
@@ -124,31 +161,47 @@ class Pictures extends ChangeNotifier {
     _room._enter(this);
   }
 
-  /// На екрані зараз [messages].
-  void show(Iterable<Message> messages) {
-    _visible = <int, Message>{
-      for (final Message message in messages)
-        if (message.file?.still ?? false) message.id: message,
-    };
+  /// На екрані зараз [messages], а недалеко від нього — [ahead]; [scale] — пікселів екрана на один
+  /// логічний.
+  void show(
+    Iterable<Message> messages, {
+    Iterable<Message> ahead = const <Message>[],
+    double scale = 1,
+  }) {
+    _scale = scale;
+    _visible = _still(messages);
+    _ahead = _still(ahead);
+    _skipped.removeWhere((int id) => !_ahead.containsKey(id));
     _askVisible();
+    if (!_room._isFull) {
+      for (final MapEntry<int, Message>(key: int id, value: Message message)
+          in _ahead.entries) {
+        if (!_visible.containsKey(id) && !_skipped.contains(id)) {
+          _askFor(id, PictureSize.small, message, PictureNeed.ahead);
+        }
+      }
+    }
   }
+
+  static Map<int, Message> _still(Iterable<Message> messages) => <int, Message>{
+    for (final Message message in messages)
+      if (message.file?.still ?? false) message.id: message,
+  };
 
   void _askVisible() {
     // Номер — з ключа: у самого повідомлення він міг лишитись старий.
     for (final MapEntry<int, Message>(key: int id, value: Message message)
         in _visible.entries) {
       _touch((id, PictureSize.tiny));
-      if (_touch((id, PictureSize.small))) {
-        continue;
-      }
+      final bool isHere = _touch((id, PictureSize.small));
       if (message.file?.tiny case final Pixels tiny
-          when !_has((id, PictureSize.tiny))) {
+          when !isHere && !_has((id, PictureSize.tiny))) {
         unawaited(_put((id, PictureSize.tiny), tiny));
       }
-      _askFor(id, PictureSize.small);
+      _askFor(id, PictureSize.small, message, PictureNeed.seen);
     }
     if (_open case final int id) {
-      _askFor(id, PictureSize.full);
+      _askFor(id, PictureSize.full, null, PictureNeed.tapped);
     }
   }
 
@@ -163,11 +216,39 @@ class Pictures extends ChangeNotifier {
   bool _has((int, PictureSize) key) =>
       _images.containsKey(key) || _decoding.containsKey(key);
 
-  void _askFor(int id, PictureSize size) {
+  void _askFor(int id, PictureSize size, Message? message, PictureNeed need) {
     final (int, PictureSize) key = (id, size);
-    if (!_has(key) && !_troubles.containsKey(id) && _asked.add(key)) {
-      _ask(id, full: size == PictureSize.full);
+    final PictureNeed now = _tapped.contains(id) ? PictureNeed.tapped : need;
+    // Те саме вдруге — хіба що тепер воно потрібне дужче.
+    if (_troubles.containsKey(id) || (_asked[key]?.index ?? -1) >= now.index) {
+      return;
     }
+    final int side = message == null
+        ? fullSide
+        : (_placeOf(message) * _scale).ceil().clamp(1, fullSide);
+    if (_has(key) && !_isSmallFor(id, side)) {
+      return;
+    }
+    _asked[key] = now;
+    if (size == PictureSize.small) {
+      _sides[id] = side;
+    }
+    _ask(id, full: size == PictureSize.full, side: side, need: now);
+  }
+
+  static double _placeOf(Message message) => switch (message.file?.kind) {
+    MediaKind.sticker || MediaKind.clip || MediaKind.vector => Stickers.side,
+    _ => photoSide,
+  };
+
+  /// Картинка для чату є, але її зменшили під менший масштаб.
+  bool _isSmallFor(int id, int side) {
+    final ui.Image? image = _images[(id, PictureSize.small)];
+    final int? had = _sides[id];
+    return image != null &&
+        had != null &&
+        side > had * _grown &&
+        math.max(image.width, image.height) >= had;
   }
 
   /// Повідомлення [id] розгорнуто на все вікно.
@@ -186,12 +267,17 @@ class Pictures extends ChangeNotifier {
     }
   }
 
-  /// Людина просить ще раз те, що не вийшло.
+  /// Людина просить те, що не вийшло чи чекало на натиск.
   void retry(int id) {
     _troubles.remove(id);
+    _tapped.add(id);
     _askVisible();
     notifyListeners();
   }
+
+  /// Автозавантаження ввімкнули; далі — [show].
+  void loadAgain() =>
+      _troubles.removeWhere((_, FileTrouble why) => why == FileTrouble.off);
 
   void arrived(PictureArrived event) {
     final int id = _idNow(event.id);
@@ -209,12 +295,18 @@ class Pictures extends ChangeNotifier {
 
   void failed(PictureFailed event) {
     final int id = _idNow(event.id);
-    _asked
-      ..remove((id, PictureSize.small))
-      ..remove((id, PictureSize.full));
+    final PictureNeed? small = _asked.remove((id, PictureSize.small));
+    final PictureNeed? full = _asked.remove((id, PictureSize.full));
     if (id != event.id) {
       // Старого номера ядро вже не знає, а про новий ще не питали.
       _askVisible();
+    } else if (small == PictureNeed.ahead &&
+        full == null &&
+        event.trouble != FileTrouble.off) {
+      // Його ще ніхто не бачив: чому не вийшло, скаже прохання, коли стане видно.
+      if (event.trouble != FileTrouble.busy) {
+        _skipped.add(id);
+      }
     } else if (event.trouble == FileTrouble.busy) {
       _again ??= Timer(_busyPause, () {
         _again = null;
@@ -298,9 +390,15 @@ class Pictures extends ChangeNotifier {
       if (_decoding.remove(old) case final Object mark) {
         _decoding[now] = mark;
       }
-      if (_asked.remove(old)) {
-        _asked.add(now);
+      if (_asked.remove(old) case final PictureNeed need) {
+        _asked[now] = need;
       }
+    }
+    if (_sides.remove(was) case final int side) {
+      _sides[id] = side;
+    }
+    if (_tapped.remove(was)) {
+      _tapped.add(id);
     }
     if (_troubles.remove(was) case final FileTrouble trouble) {
       _troubles[id] = trouble;
@@ -328,14 +426,20 @@ class Pictures extends ChangeNotifier {
         _asked.remove((id, size));
       }
       _troubles.remove(id);
+      _sides.remove(id);
+      _tapped.remove(id);
     }
-    _visible = <int, Message>{..._visible}
-      ..removeWhere((int id, _) => gone.contains(id));
+    bool isGone(int id, _) => gone.contains(id);
+    _visible = <int, Message>{..._visible}..removeWhere(isGone);
+    _ahead = <int, Message>{..._ahead}..removeWhere(isGone);
     notifyListeners();
   }
 
   /// Чат почато спочатку: на що чекали, могло вже й не прийти.
-  void forgetAsked() => _asked.clear();
+  void forgetAsked() {
+    _asked.clear();
+    _skipped.clear();
+  }
 
   @override
   void dispose() {
