@@ -13,7 +13,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::build::check_build;
 use crate::chats::Views;
 use crate::error::StoreError;
-use crate::migrate::{MIGRATIONS, migrate};
+use crate::migrate::{MIGRATIONS, prepare};
 use crate::session::MediaSpace;
 
 /// Довжина сирого ключа в записі SQLCipher: `x'` + 64 шістнадцяткові цифри + `'`.
@@ -102,7 +102,7 @@ impl Opening {
                 return Err(StoreError::Unexpected);
             }
         }
-        migrate(&mut db.conn, MIGRATIONS)?;
+        prepare(&mut db.conn)?;
         if db.space.is_some() {
             db.delete_unfinished()?;
         }

@@ -24,6 +24,7 @@ const REQUIRED: &[&str] = &[
     "TEMP_STORE=3",
     "SECURE_DELETE",
     "DEFAULT_LOOKASIDE=0,0",
+    "DEFAULT_MEMSTATUS=0",
     "DQS=0",
 ];
 // `DEBUG` і `MEMDEBUG` видно в `compile_options`; `CODEC_DEBUG*` SQLCipher (сторінки відкритим
