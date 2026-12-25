@@ -4457,10 +4457,11 @@ fn wire__crate__api__stop_sticker_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_chat = <i64>::sse_decode(&mut deserializer);
             let api_id = <i64>::sse_decode(&mut deserializer);
+            let api_keep = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>({
-                    crate::api::stop_sticker(api_chat, api_id);
+                    crate::api::stop_sticker(api_chat, api_id, api_keep);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())

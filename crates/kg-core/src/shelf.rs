@@ -95,14 +95,20 @@ impl Shelves {
                     media: stash.media,
                     size: open_size(size, stash.lock),
                 };
-                db.keep_file(space, file, stored, now)?;
-                Ok(Shelved::Kept(Box::new(stash)))
+                if db.keep_file(space, file, stored, now)? {
+                    Ok(Shelved::Kept(Box::new(stash)))
+                } else {
+                    Err(Fault(FileTrouble::Gone))
+                }
             }),
             // Дрібне й так відкрите: замка воно не мало б, тож із секретного чату сюди не йде.
             Shelf::KeepSmall { file, bytes } => {
                 profile.parts().map_err(Fault::from).and_then(|(db, _)| {
-                    db.keep_small(space, file, &bytes, now)?;
-                    Ok(Shelved::Saved)
+                    if db.keep_small(space, file, &bytes, now)? {
+                        Ok(Shelved::Saved)
+                    } else {
+                        Err(Fault(FileTrouble::Gone))
+                    }
                 })
             }
             // Повідомленнями відає `Book`: сюди вони не доходять.

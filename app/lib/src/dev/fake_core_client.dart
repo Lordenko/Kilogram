@@ -390,7 +390,7 @@ class FakeCoreClient implements CoreClient {
   }) => null;
 
   @override
-  void stopSticker(int chat, int id) {}
+  void stopSticker(int chat, int id, {required bool keep}) {}
 
   /// Відео тут немає звідки взяти: лишається обкладинка.
   @override

@@ -143,8 +143,24 @@ impl Database {
         Ok(tx.commit()?)
     }
 
+    /// Забуває, коли що відкривали, нічого не пишучи.
+    pub fn forget_views(&self) {
+        self.views.borrow_mut().seen.clear();
+    }
+
+    /// Чи є повідомлення, якому файл `file` належить. Поки копія писалась, його могли видалити, і
+    /// прибирання вже пройшло.
+    fn is_wanted(&self, space: u32, file: i64) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM tg_message INDEXED BY tg_message_file
+                   WHERE file IS NOT NULL AND space = ?1 AND file IN (?2, ~?2))";
+        Ok(self
+            .conn
+            .query_row(sql, params![space, file], |r| r.get(0))?)
+    }
+
     /// Файл `file` — це `bytes`, до [`SMALL_MAX`]. Попередній, якщо був, видалить
-    /// [`delete_lost_files`](Self::delete_lost_files).
+    /// [`delete_lost_files`](Self::delete_lost_files). `false` — повідомлення вже немає, і файл не
+    /// записано.
     ///
     /// # Errors
     /// [`StoreError::Unexpected`] — завеликий чи порожній; помилка SQLite.
@@ -154,9 +170,12 @@ impl Database {
         file: i64,
         bytes: &[u8],
         now: i32,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         if !(1..=SMALL_MAX).contains(&bytes.len()) {
             return Err(StoreError::Unexpected);
+        }
+        if !self.is_wanted(space, file)? {
+            return Ok(false);
         }
         let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
         let tx = self.conn.unchecked_transaction()?;
@@ -174,11 +193,15 @@ impl Database {
              VALUES (?1, ?2, -last_insert_rowid(), ?3, ?4)",
             params![space, file, size, day(now)],
         )?;
-        Ok(tx.commit()?)
+        tx.commit()?;
+        // Щойно показане — не те, чого найдовше не відкривали.
+        self.views.borrow_mut().saw(space, file, now);
+        Ok(true)
     }
 
     /// Файл `file` — це `media`. Попередній, якщо був, видалить
-    /// [`delete_lost_files`](Self::delete_lost_files).
+    /// [`delete_lost_files`](Self::delete_lost_files). `false` — повідомлення вже немає, і медіа
+    /// видалено.
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -188,7 +211,11 @@ impl Database {
         file: i64,
         stored: Stored,
         now: i32,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
+        if !self.is_wanted(space, file)? {
+            self.delete_media(stored.media)?;
+            return Ok(false);
+        }
         let size = i64::try_from(stored.size).unwrap_or(i64::MAX);
         self.conn
             .prepare(
@@ -196,7 +223,8 @@ impl Database {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             )?
             .execute(params![space, file, stored.media.get(), size, day(now)])?;
-        Ok(())
+        self.views.borrow_mut().saw(space, file, now);
+        Ok(true)
     }
 
     /// Починає запис файла повідомлення. Бракує місця — стирає видалене, а тоді забуває забрані

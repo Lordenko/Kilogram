@@ -220,7 +220,7 @@ impl Bench {
             Do::Film(print) => {
                 let tape = match print.tape {
                     Tape::Store(_) => "store",
-                    Tape::Net(_) => "net",
+                    Tape::Net(..) => "net",
                     Tape::Memory(_) => "memory",
                     Tape::Outside(_) => "outside",
                 };
@@ -1161,6 +1161,75 @@ fn nothing_is_fetched_without_a_tap() {
         assert_eq!(bench.answer(), ["get 0"]);
     }
     assert_eq!(bench.answer(), ["get 0", "picture Message"]);
+}
+
+/// Вимкнули, коли частину картинки вже показано: решти не просимо. Анімації, яку через брак місця
+/// грають просто із сервера, — так само (`AUDIT.md` S262).
+#[test]
+fn what_is_half_way_stops_without_a_tap() {
+    let mut bench = Bench {
+        server: bytes(PART + 9),
+        busy: true,
+        full: true,
+        ..Bench::default()
+    };
+    bench.shelf.insert(1, (true, false, false, None));
+    bench.shelf.insert(2, (false, false, false, None));
+    bench.kinds.insert(2, MediaKind::Gif);
+    assert_eq!(bench.ask(show(1)), ["get 0", "drop"]);
+    (bench.manual, bench.busy) = (true, false);
+    assert_eq!(bench.run(), ["no picture Message Off"]);
+
+    bench.manual = false;
+    for (need, part) in [
+        (SEEN, Err(FileTrouble::Off)),
+        (Need::Tapped, Ok(bytes(PART))),
+    ] {
+        bench.files.film(CHAT, 2, need);
+        assert_eq!(bench.run(), ["film 2 Gif net"]);
+        bench.manual = true;
+        let tape = bench.prints.pop().unwrap().tape;
+        bench.run();
+        bench.files.read(7, tape, 0, PART);
+        bench.run();
+        assert!(bench.parts.pop() == Some(part));
+        bench.manual = false;
+        bench.run();
+    }
+}
+
+/// «Очистити», поки копія ще пишеться: показане лишається на екрані, а копії вже не буде.
+#[test]
+fn a_cleared_storage_gets_no_late_copy() {
+    for size in [9, SMALL_MAX + 9] {
+        let mut bench = Bench {
+            server: bytes(size),
+            stuck: Some(Vec::new()),
+            ..Bench::default()
+        };
+        bench.shelf.insert(1, (true, false, false, None));
+        bench.ask(show(1));
+        // Знайшли, а далі сховище знову зайняте.
+        let free = |bench: &mut Bench| {
+            for (job, shelf) in bench.stuck.replace(Vec::new()).unwrap() {
+                let answer = bench.shelve(job, shelf);
+                if let Some(answer) = answer {
+                    bench.files.shelved(job, answer);
+                }
+            }
+            bench.run()
+        };
+        let mut frees = (0..4).flat_map(|_| free(&mut bench));
+        assert!(frees.any(|line| line == "picture Message"));
+        drop(frees);
+        bench.files.forget_copies();
+        for _ in 0..4 {
+            free(&mut bench);
+        }
+        assert!(bench.media.is_empty() && bench.files.jobs.is_empty());
+        // Дрібне вже було в дорозі до сховища: «очистити» дійде туди слідом.
+        assert_eq!(bench.small.is_empty(), size > SMALL_MAX);
+    }
 }
 
 /// На весь екран і в чаті — два різні показані файли, і прохання їх не плутають.

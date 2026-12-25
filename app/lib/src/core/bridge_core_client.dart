@@ -266,7 +266,8 @@ class BridgeCoreClient implements CoreClient {
   );
 
   @override
-  void stopSticker(int chat, int id) => rust.stopSticker(chat: chat, id: id);
+  void stopSticker(int chat, int id, {required bool keep}) =>
+      rust.stopSticker(chat: chat, id: id, keep: keep);
 
   @override
   FilmTake? playFilm(

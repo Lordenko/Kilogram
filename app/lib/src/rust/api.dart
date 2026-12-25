@@ -244,9 +244,13 @@ int? playSticker({
   tapped: tapped,
 );
 
-/// Стікера не видно: місце вільне одразу.
-void stopSticker({required PlatformInt64 chat, required PlatformInt64 id}) =>
-    RustLib.instance.api.crateApiStopSticker(chat: chat, id: id);
+/// Стікера не видно: місце вільне одразу. `keep` — до нього ще можуть погортати; у чаті, де
+/// повідомлення стираються самі, — ніколи.
+void stopSticker({
+  required PlatformInt64 chat,
+  required PlatformInt64 id,
+  required bool keep,
+}) => RustLib.instance.api.crateApiStopSticker(chat: chat, id: id, keep: keep);
 
 /// Показувати відео від місця `from`, мілісекунд; `loud` — зі звуком, і тоді інше замовкає; `side` —
 /// довша сторона кадру в пікселях. `instead` — замість показу, який уже на екрані: місце й останній

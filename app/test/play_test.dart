@@ -112,8 +112,8 @@ class _Core extends FakeCoreClient {
   }
 
   @override
-  void stopSticker(int chat, int id) {
-    commands.add('still $id');
+  void stopSticker(int chat, int id, {required bool keep}) {
+    commands.add('still $id${keep ? ' kept' : ''}');
     _taken.remove(id);
   }
 
@@ -1061,7 +1061,7 @@ void main() {
       ]) {
         show(<Message>[_sticker(1)]);
         expect(core.take(), <String>['sticker 1 224']);
-        core.stopSticker(_chat, 1);
+        core.stopSticker(_chat, 1, keep: false);
         stickers.still(StickerStill(_chat, 1, why));
         core.take();
         // Поки він на екрані — ні: мережа, якої немає, крутила б це без кінця.

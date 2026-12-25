@@ -626,6 +626,12 @@ fn looking_writes_nothing_until_the_end() {
     assert_eq!(left(&db), [50, 70]);
     assert!(db.trim_files(9000).unwrap());
     assert_eq!(left(&db), [50]);
+    // Поспіхом чи перед стиранням не пишемо нічого, і згодом теж (`AUDIT.md` S260).
+    let before = used(&db, 50);
+    db.stored_file(1, 50, 9 * DAY).unwrap();
+    db.forget_views();
+    db.save_views().unwrap();
+    assert_eq!(used(&db, 50), before);
 }
 
 /// Дрібне лежить у базі й зникає так само, як і решта: з повідомленням, за межею, з акаунтом.
@@ -681,10 +687,33 @@ fn small_files_live_in_the_database() {
     db.chats(1, None).apply(1, &[gone]).unwrap();
     sweep(&db);
     assert_eq!((small(&db), rows(&db)), (0, 2));
-    db.keep_small(1, 70, b"account", DAY).unwrap();
+    // Копія, що дописалась, коли повідомлення вже видалили, не лишається (`AUDIT.md` S263).
+    assert!(!db.keep_small(1, 60, b"late", DAY).unwrap());
+    keep(&db, 60, 9000, DAY, &arena);
+    erase(&db);
+    assert_eq!((small(&db), rows(&db)), (0, 2));
+    assert!(db.keep_small(1, 70, b"account", DAY).unwrap());
     assert_eq!(db.chat_spaces().unwrap(), [1]);
     db.erase_chats(1).unwrap();
     assert_eq!(small(&db), 0);
+}
+
+/// Повне сховище забуває давнє, а не те, що щойно забрали й показали (`AUDIT.md` C260).
+#[test]
+fn a_file_just_kept_is_not_the_oldest() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    let new = [photo(1, 50), photo(2, 60), photo(3, 70)];
+    db.chats(1, None).apply(1, &new).unwrap();
+    keep(&db, 50, 9000, DAY, &arena);
+    keep(&db, 60, 9000, DAY, &arena);
+    db.stored_file(1, 50, DAY).unwrap();
+    db.keep_small(1, 70, &[7; 9000], DAY).unwrap();
+    assert!(db.trim_files(20_000).unwrap());
+    assert_eq!(left(&db), [50, 70]);
+    assert!(db.trim_files(10_000).unwrap());
+    assert_eq!(left(&db), [70]);
 }
 
 /// Межа забирає те, чого найдовше не відкривали, а «очистити» — усе, крім ненадісланого.
@@ -701,6 +730,8 @@ fn the_cache_has_a_limit_and_can_be_emptied() {
     for (file, used) in [(50, 3), (60, 1), (70, 2)] {
         keep(&db, file, 9000, used * DAY, &arena);
     }
+    // Наступне відкриття бази: точного порядку вже немає, лише дні.
+    db.save_views().unwrap();
     assert_eq!(db.files_size().unwrap(), 27_000);
     assert!(!db.trim_files(27_000).unwrap());
     assert!(db.trim_files(10_000).unwrap());

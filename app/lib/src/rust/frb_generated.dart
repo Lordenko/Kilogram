@@ -564,6 +564,7 @@ abstract class RustLibApi extends BaseApi {
   void crateApiStopSticker({
     required PlatformInt64 chat,
     required PlatformInt64 id,
+    required bool keep,
   });
 
   void crateApiStopVoice();
@@ -4258,6 +4259,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void crateApiStopSticker({
     required PlatformInt64 chat,
     required PlatformInt64 id,
+    required bool keep,
   }) {
     return handler.executeSync(
       SyncTask(
@@ -4265,6 +4267,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_i_64(chat, serializer);
           sse_encode_i_64(id, serializer);
+          sse_encode_bool(keep, serializer);
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4276,14 +4279,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiStopStickerConstMeta,
-        argValues: [chat, id],
+        argValues: [chat, id, keep],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiStopStickerConstMeta =>
-      const TaskConstMeta(debugName: "stop_sticker", argNames: ["chat", "id"]);
+  TaskConstMeta get kCrateApiStopStickerConstMeta => const TaskConstMeta(
+    debugName: "stop_sticker",
+    argNames: ["chat", "id", "keep"],
+  );
 
   @override
   void crateApiStopVoice() {

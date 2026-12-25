@@ -377,7 +377,7 @@ impl Film {
             return Ok(());
         };
         reel.parts.put(from, part.map_err(PlayTrouble::File)?);
-        if let (Tape::Net(spot), Some(fresh)) = (&mut reel.print.tape, fresh) {
+        if let (Tape::Net(spot, _), Some(fresh)) = (&mut reel.print.tape, fresh) {
             spot.remote = Some(*fresh);
         }
         Ok(())
@@ -404,7 +404,8 @@ impl Film {
                 wants.extend(show.pump(&mut reel.parts));
                 // Із сервера кожен шматок іде частку секунди: починати варто з тим, що прошено
                 // наперед, інакше відео спинилось би, щойно пішло.
-                let ahead = !matches!(reel.print.tape, Tape::Net(_)) || reel.parts.asked.is_empty();
+                let ahead =
+                    !matches!(reel.print.tape, Tape::Net(..)) || reel.parts.asked.is_empty();
                 let lap = kind == MediaKind::Gif && self.asked.from == 0;
                 match show.turn(&self.asked, kind, free && ahead, todo) {
                     Ok(Turn::Over) if lap && show.is_hasty() => Err(UNREADABLE),

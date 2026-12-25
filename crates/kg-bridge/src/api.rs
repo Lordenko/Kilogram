@@ -1570,6 +1570,8 @@ pub fn open_chat(chat: i64, at: i64) {
 /// Чат закрито.
 #[frb(sync)]
 pub fn close_chat() {
+    #[cfg(target_os = "linux")]
+    crate::moving::rest();
     send(&kg_ipc::ToCore::CloseChat);
 }
 
@@ -1787,13 +1789,14 @@ pub fn play_sticker(chat: i64, id: i64, clip: bool, side: u16, tapped: bool) -> 
     }
 }
 
-/// Стікера не видно: місце вільне одразу.
+/// Стікера не видно: місце вільне одразу. `keep` — до нього ще можуть погортати; у чаті, де
+/// повідомлення стираються самі, — ніколи.
 #[frb(sync)]
-pub fn stop_sticker(chat: i64, id: i64) {
+pub fn stop_sticker(chat: i64, id: i64, keep: bool) {
     #[cfg(target_os = "linux")]
-    crate::moving::stop(chat, id);
+    crate::moving::stop(chat, id, keep);
     #[cfg(not(target_os = "linux"))]
-    let _ = (chat, id);
+    let _ = (chat, id, keep);
 }
 
 /// Показувати відео від місця `from`, мілісекунд; `loud` — зі звуком, і тоді інше замовкає; `side` —

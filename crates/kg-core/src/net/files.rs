@@ -32,8 +32,6 @@ use super::{Context, Dc, News};
 
 /// З'єднання, яким довго не користувались, закриваємо: сервер зробив би це сам.
 const IDLE: Duration = Duration::from_secs(60);
-/// Пауза після обриву.
-const TROUBLE: Duration = Duration::from_secs(2);
 /// Шматків довгих файлів у дорозі. Картинок не більше, ніж робіт у [`crate::files`].
 const SLOW: usize = 2;
 
@@ -199,6 +197,8 @@ const ROUNDS: u32 = 4;
 
 impl Runner {
     async fn run(self: Rc<Self>, mut pieces: mpsc::UnboundedReceiver<Piece>) {
+        let mut road = self.context.road.clone();
+        road.now();
         let mut trips: Vec<Trip> = Vec::new();
         let mut queue = VecDeque::new();
         loop {
@@ -218,6 +218,8 @@ impl Runner {
                     None => return,
                 },
                 place = arrival(&mut trips) => drop(trips.swap_remove(place)),
+                // Людина вибрала іншу дорогу: стара не має лишатись навіть без діла.
+                () = road.changed() => self.lines.borrow_mut().clear(),
                 () = tokio::time::sleep(IDLE), if !self.lines.borrow().is_empty() => {}
             }
             self.lines.borrow_mut().retain(|_, lines| {
@@ -594,7 +596,8 @@ fn refusal(error: &CallError) -> Passed {
                 _ => FileTrouble::Failed,
             })
         }
-        _ => Passed::Later(TROUBLE),
+        // Скільки чекати, сервер не сказав.
+        _ => Passed::Later(Duration::ZERO),
     }
 }
 
@@ -623,7 +626,8 @@ mod tests {
             said(400, "LOCATION_INVALID", None),
             Passed::Failed(FileTrouble::Gone)
         ));
-        assert!(matches!(refusal(&CallError::Lost), Passed::Later(_)));
+        // Обірване з'єднання — не прохання сервера: решти картинок воно не спиняє.
+        assert!(matches!(refusal(&CallError::Lost), Passed::Later(pause) if pause.is_zero()));
         // Вхід закінчився: про це дізнається з'єднання повідомлень, а файл зачекає.
         assert!(matches!(
             said(401, "AUTH_KEY_UNREGISTERED", None),

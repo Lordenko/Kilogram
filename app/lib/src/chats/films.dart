@@ -153,6 +153,10 @@ class Films extends ChangeNotifier {
   }) {
     // Те саме чи інше: одне зі звуком уже було.
     _stopAll((Film film) => film._loud || film.chat == chat && film._id == id);
+    if (_troubles[(chat, id)] == PlayTrouble.off) {
+      // Чекала на натиск, і ось він: у чаті її далі гратимуть із забраного.
+      _troubles.remove((chat, id));
+    }
     return _start(chat, id, use, side, loops: loops);
   }
 

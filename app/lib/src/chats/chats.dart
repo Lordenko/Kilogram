@@ -1090,7 +1090,13 @@ class OpenChat extends ChangeNotifier {
     required double scale,
     required bool calm,
   }) {
-    stickers.show(messages, scale: scale, calm: calm);
+    final ChatInfo? info = this.info;
+    stickers.show(
+      messages,
+      scale: scale,
+      calm: calm,
+      keep: info != null && info.kind != ChatKind.secret,
+    );
     films.show(chat, messages, scale: scale, calm: calm);
     // Рухомому нерухома картинка ні до чого: ядро читало б той самий файл двічі.
     pictures.show(
@@ -1167,6 +1173,9 @@ class OpenChat extends ChangeNotifier {
         side: _filmSide,
         loops: message.file?.kind == MediaKind.gif,
       );
+      if (pictures.troubleOf(message.id) == FileTrouble.off) {
+        pictures.retry(message.id);
+      }
     } else {
       pictures.open(message.id);
     }

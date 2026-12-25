@@ -163,7 +163,8 @@ pub(crate) struct Reel {
 #[derive(Clone)]
 pub(crate) enum Tape {
     Store(Stash),
-    Net(Box<Spot>),
+    /// Із сервера, і наскільки воно потрібне: ненатиснуте спиняє вимикач автозавантаження.
+    Net(Box<Spot>, Need),
     Memory(Arc<Held>),
     /// Файл людини: котрий із вибраних. Лише для обкладинки.
     Outside(u8),
@@ -494,6 +495,8 @@ struct Job {
     copy: Copy,
     /// Шматок, який уже показано, а в копію ще ні.
     spare: Vec<u8>,
+    /// Сховище тим часом очистили: копії вже не лишати.
+    vain: bool,
     step: Step,
     /// Скільки приймач уже взяв.
     at: u64,
@@ -535,6 +538,7 @@ impl Job {
             source: Source::Unknown,
             sink: Sink::None,
             copy: Copy::No,
+            vain: false,
             spare: Vec::new(),
             step: Step::Finding,
             at: 0,
@@ -854,6 +858,13 @@ impl Files {
         dropped.extend(drain(&mut self.fetches, gone));
         for look in dropped {
             self.no_picture(look, FileTrouble::Busy);
+        }
+    }
+
+    /// Людина очистила сховище: те, що ще дописується, лягло б туди вже після цього.
+    pub(crate) fn forget_copies(&mut self) {
+        for job in self.jobs.values_mut() {
+            job.vain = job.copy != Copy::No;
         }
     }
 
@@ -1250,7 +1261,7 @@ impl Files {
     pub(crate) fn read(&mut self, film: u32, tape: Tape, from: u64, len: usize) {
         let swamped = match &tape {
             Tape::Store(_) => self.is_swamped(),
-            Tape::Net(_) => self.afar.len() >= OWED_MAX,
+            Tape::Net(..) => self.afar.len() >= OWED_MAX || self.calm.is_some(),
             Tape::Memory(_) | Tape::Outside(_) => false,
         };
         let number = self.number();
@@ -1278,7 +1289,13 @@ impl Files {
                 let stash = *stash;
                 Do::Shelf(number, Shelf::Read { stash, from, len })
             }
-            Tape::Net(spot) => Do::Net(Piece::Get {
+            Tape::Net(_, need) if !self.auto && *need != Need::Tapped => Do::Part {
+                film,
+                from,
+                part: Err(FileTrouble::Off),
+                fresh: None,
+            },
+            Tape::Net(spot, _) => Do::Net(Piece::Get {
                 job: number,
                 spot: spot.clone(),
                 from,
@@ -2016,6 +2033,9 @@ impl Files {
                 read.tries = read.tries.saturating_add(1);
                 let backoff = Duration::from_secs(1 << read.tries.min(3));
                 read.again = Instant::now().checked_add(pause.max(backoff));
+                if !pause.is_zero() {
+                    self.calm = self.calm.max(read.again);
+                }
                 return;
             }
             passed => passed,
@@ -2052,7 +2072,8 @@ impl Files {
                 job.tries = job.tries.saturating_add(1);
                 let backoff = Duration::from_secs(1 << job.tries.min(5));
                 let again = Instant::now().checked_add(pause.max(backoff));
-                if matches!(job.lane, Lane::Fetch | Lane::Film) {
+                // Загублене з'єднання — лише свій клопіт: інший датацентр міг би віддавати далі.
+                if !pause.is_zero() && matches!(job.source, Source::Net(_)) {
                     self.calm = self.calm.max(again);
                 }
                 if job.need == Need::Ahead {
@@ -2127,9 +2148,14 @@ impl Files {
         if job.at >= job.total && job.total > 0 {
             return self.end(number);
         }
+        // Вимкнули посеред дороги: решти без натиску вже не просимо (F450).
+        let fetches = matches!(job.lane, Lane::Fetch | Lane::Film);
+        if fetches && !self.auto && job.need != Need::Tapped {
+            return self.fail(number, FileTrouble::Off);
+        }
         job.step = Step::Pulling;
-        // Сусідній картинці сервер сказав зачекати — це про всіх.
-        if job.lane == Lane::Fetch
+        // Комусь сервер сказав зачекати — це про всіх: питають вони те саме.
+        if matches!(job.source, Source::Net(_))
             && let Some(calm) = self.calm
         {
             job.again = Some(calm);
@@ -2268,6 +2294,10 @@ impl Files {
             return;
         };
         let shelf = match job.copy {
+            Copy::New { .. } if job.vain => {
+                (job.copy, job.spare) = (Copy::No, Vec::new());
+                return self.copied(number);
+            }
             Copy::No => return self.copied(number),
             Copy::New { file, lock: None } if job.total <= SMALL_MAX as u64 => {
                 let bytes = std::mem::take(&mut job.spare);
@@ -2463,8 +2493,11 @@ impl Files {
         };
         if let Copy::Open(file) = job.copy {
             let size = job.total;
-            let keep = Shelf::Keep { file, size };
-            return self.todo.push_back(Do::Shelf(number, keep));
+            if !job.vain {
+                let keep = Shelf::Keep { file, size };
+                return self.todo.push_back(Do::Shelf(number, keep));
+            }
+            self.todo.push_back(Do::Shelf(number, Shelf::Drop));
         }
         self.jobs.remove(&number);
     }
@@ -2477,7 +2510,7 @@ impl Files {
         let (chat, id) = (job.chat, job.id);
         let tape = match job.source {
             Source::Store(stash) => Tape::Store(stash),
-            Source::Net(spot) => Tape::Net(spot),
+            Source::Net(spot) => Tape::Net(spot, job.need),
             _ => {
                 let why = FileTrouble::Gone;
                 return self.todo.push_back(Do::NotFilmed { chat, id, why });

@@ -334,6 +334,8 @@ pub(crate) struct Daemon {
     slits: Vec<Seat>,
     /// Чи блокуємось онлайн, тобто чи буде кому слухати листи секретних чатів.
     listens: bool,
+    /// Наступне закриття профілю — без запису про переглянуте.
+    forgets_views: bool,
     /// Вікно закрито, ядро лишилось у фоні (`ARCHITECTURE.md` §1.8).
     away: bool,
     /// Заголовок не прочитати ніколи (`AUDIT.md` D43).
@@ -442,6 +444,7 @@ impl Daemon {
             held: Vec::new(),
             slits: Vec::new(),
             listens: false,
+            forgets_views: false,
             away: false,
             dead,
             key_gone: false,
@@ -676,6 +679,7 @@ impl Daemon {
                 Action::StartUi => self.show(Screen::Session)?,
                 Action::KillUi => self.kill_ui(),
                 Action::Open => self.keeper.send(Task::Open)?,
+                Action::ForgetViews => self.forgets_views = true,
                 Action::CloseStore => {
                     self.hush_notes();
                     self.enforce(None);
@@ -713,7 +717,10 @@ impl Daemon {
                         self.keeper.send(Task::PauseDesign)?;
                     }
                     self.close_by = after(CLOSE);
-                    self.keeper.send(Task::Close(self.listens))?;
+                    self.keeper.send(Task::Close {
+                        online: self.listens,
+                        views: !std::mem::take(&mut self.forgets_views),
+                    })?;
                 }
                 Action::DropStore => self.keeper.send(Task::Abandon)?,
                 Action::EraseAll => {
@@ -1764,6 +1771,9 @@ impl Daemon {
             .or_else(|| self.designs.take_wanted().map(Task::SetDesign))
             .or_else(|| {
                 let Caching { limit, clear } = self.wanted_cache.take()?;
+                if clear {
+                    self.me.files.forget_copies();
+                }
                 Some(Task::Cache { limit, clear })
             });
         let task = task.or_else(|| self.safety.next());

@@ -110,7 +110,13 @@ enum Job {
         key: Key,
         movie: Movie,
     },
-    Stop(Key),
+    /// `keep` — до стікера ще можуть погортати.
+    Stop {
+        key: Key,
+        keep: bool,
+    },
+    /// Чат закрито чи почато спочатку: гортати назад нема до чого.
+    Rest,
     /// Повідомлень уже немає; порожнє — забути все.
     Forget(Option<(i64, Vec<i64>)>),
 }
@@ -164,14 +170,21 @@ pub(crate) fn forget() {
     job(Job::Forget(None));
 }
 
-/// Стікера більше не видно.
-pub(crate) fn stop(chat: i64, id: i64) {
+/// Показаного ще недавно вже не берегти: чат закрито, відмовлено в ньому або почато спочатку, і про
+/// стерте в ньому ядро могло не сказати номерами.
+pub(crate) fn rest() {
+    job(Job::Rest);
+}
+
+/// Стікера більше не видно. `keep` — лише від'їхав з екрана; у чаті, де повідомлення стираються
+/// самі, не лишаємо й такого (інваріант 16, `AUDIT.md` S261).
+pub(crate) fn stop(chat: i64, id: i64, keep: bool) {
     let key = (chat, id);
     if let Some(place) = leave(key) {
         if let Some(screen) = screen(place) {
             screen.put((0, 0), Vec::new());
         }
-        job(Job::Stop(key));
+        job(Job::Stop { key, keep });
     }
 }
 
@@ -358,7 +371,8 @@ impl<T: Fn(News)> Theatre<T> {
 
     fn perform(&mut self, job: Job) {
         let (key, movie) = match job {
-            Job::Stop(key) => return self.stop(key),
+            Job::Stop { key, keep } => return self.stop(key, keep),
+            Job::Rest => return self.kept.clear(),
             Job::Forget(whose) => {
                 // І ті, що ще на сцені: інакше вони лягли б у запас, щойно їх зупинять.
                 let stays = |(chat, id): Key| {
@@ -400,7 +414,11 @@ impl<T: Fn(News)> Theatre<T> {
     }
 
     /// Стікера не видно, але, може, до нього ще повернуться.
-    fn stop(&mut self, key: Key) {
+    fn stop(&mut self, key: Key, keep: bool) {
+        if !keep {
+            self.kept.retain(|(old, _)| *old != key);
+            return self.actors.retain(|actor| actor.key != key);
+        }
         let Some(place) = self.actors.iter().position(|actor| actor.key == key) else {
             return;
         };
@@ -540,7 +558,7 @@ mod tests {
             assert!(theatre.turn(after(ms)).is_some());
             assert_eq!(seen(place), vec![shade; 16], "{ms} ms");
         }
-        stop(key.0, key.1);
+        stop(key.0, key.1, true);
         assert_eq!(
             (seen(place), screen(place).unwrap().size()),
             (vec![], (0, 0))
@@ -548,7 +566,7 @@ mod tests {
         // Кадр зупиненого вже нікуди не ляже, хоч потік іще й не знає.
         theatre.turn(after(245));
         assert_eq!(seen(place), vec![]);
-        theatre.perform(Job::Stop(key));
+        theatre.perform(Job::Stop { key, keep: true });
         assert!(theatre.turn(after(300)).is_none());
         assert_eq!(lock(&heard).len(), 1);
     }
@@ -567,15 +585,15 @@ mod tests {
             theatre.perform(Job::Play { key, side, ask });
             theatre.turn(Instant::now());
             let shown = theatre.actors.iter().any(|actor| actor.key == key);
-            stop(key.0, key.1);
-            theatre.perform(Job::Stop(key));
+            stop(key.0, key.1, true);
+            theatre.perform(Job::Stop { key, keep: true });
             shown
         };
         let begin = |theatre: &mut Theatre<_>, key: Key, movie| {
             wanted(key, 100);
             theatre.perform(Job::Clip { key, movie });
-            stop(key.0, key.1);
-            theatre.perform(Job::Stop(key));
+            stop(key.0, key.1, true);
+            theatre.perform(Job::Stop { key, keep: true });
         };
         let key = (3, 10);
         assert!(!show(&mut theatre, key, 100));
@@ -593,6 +611,18 @@ mod tests {
         begin(&mut theatre, key, clip_of(&[10]));
         theatre.perform(Job::Forget(None));
         assert!(theatre.kept.is_empty());
+        // Чат закрито; стерте само чи видалене, поки стікер був на екрані.
+        begin(&mut theatre, key, clip_of(&[10]));
+        theatre.perform(Job::Rest);
+        assert!(theatre.kept.is_empty());
+        wanted(key, 100);
+        theatre.perform(Job::Clip {
+            key,
+            movie: clip_of(&[10]),
+        });
+        stop(key.0, key.1, false);
+        theatre.perform(Job::Stop { key, keep: false });
+        assert!(theatre.kept.is_empty() && theatre.actors.is_empty());
         // Найдавніше забувається першим.
         let heavy = || Movie {
             frames: vec![Some(vec![0; KEPT_MAX / 2])],
@@ -611,13 +641,13 @@ mod tests {
         let _alone = lock(&ALONE);
         let mut places: Vec<usize> = (0..8).map(|id| wanted((2, id), 64)).collect();
         assert_eq!(play((2, 100), false, 64, false), None);
-        stop(2, 3);
+        stop(2, 3, true);
         assert_eq!(play((2, 100), false, 64, false), Some(places[3]));
         places.sort_unstable();
         places.dedup();
         assert_eq!(places.len(), PLACES);
         for id in (0..8).chain([100]) {
-            stop(2, id);
+            stop(2, id, false);
         }
         assert!(lock(&STAGE).is_empty());
     }
@@ -643,7 +673,7 @@ mod tests {
         let other = movie.pixels(15).unwrap();
         assert!(movie.frames[15].is_some() && other != first);
         assert_eq!(movie.pixels(15).unwrap(), other);
-        stop(key.0, key.1);
+        stop(key.0, key.1, true);
 
         wanted(key, 40);
         theatre.perform(Job::Vector {

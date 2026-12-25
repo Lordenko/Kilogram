@@ -64,11 +64,13 @@ class Stickers extends ChangeNotifier {
   bool moves(int id) => _moving.containsKey(id);
 
   /// На екрані зараз [messages]; [scale] — пікселів екрана на один логічний. [calm] — людина
-  /// просила систему без анімацій.
+  /// просила систему без анімацій. [keep] — ті, що від'їхали, можна пам'ятати: у цьому чаті
+  /// повідомлення не стираються самі.
   void show(
     Iterable<Message> messages, {
     required double scale,
     required bool calm,
+    bool keep = false,
   }) {
     final Map<int, bool> wanted = <int, bool>{
       if (!calm)
@@ -83,7 +85,7 @@ class Stickers extends ChangeNotifier {
     _moving.keys
         .where((int id) => !wanted.containsKey(id))
         .toList()
-        .forEach(_stop);
+        .forEach((int id) => _stop(id, keep: keep));
     final int pixels = (side * scale).round().clamp(1, _sideMax);
     for (final MapEntry<int, bool>(key: int id, value: bool clip)
         in wanted.entries) {
@@ -145,10 +147,10 @@ class Stickers extends ChangeNotifier {
     }
   }
 
-  void _stop(int id) {
+  void _stop(int id, {bool keep = false}) {
     if (_moving.remove(id) case final _Moving moving) {
       _hide(moving);
-      _core.stopSticker(_chat, id);
+      _core.stopSticker(_chat, id, keep: keep);
       if (!_disposed) {
         notifyListeners();
       }
