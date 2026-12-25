@@ -16,6 +16,7 @@
     python3 scripts/live-app.py target/live-app --calls    # дзвінок зі справжнім рушієм з обох боків
     python3 scripts/live-app.py target/live-app --media    # стікери, альбом, голосові; потрібні ffmpeg і PipeWire
     python3 scripts/live-app.py target/live-app --films    # GIF, відео, кружечок, одноразове відео; те саме
+    python3 scripts/live-app.py target/live-app --looks    # «у мережі», тема, шпалери, риска, видалене
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
 для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
@@ -631,6 +632,68 @@ def chats(app, desktop, server, report):
     talks(app, server, report, books)
     duties(app, server, report)
     resumed(app, desktop, report)
+
+
+def looks(app, server, report):
+    """Вигляд і рух: хто в мережі, згадка й реакція, тема й шпалери, риска, видалене (§1.20)."""
+    wall = app.shots / "wall.jpg"
+    subprocess.run(["magick", "-size", "1200x900", "plasma:navy-orange", wall], check=True)
+    subprocess.run(["magick", wall, "-resize", "40x30", f"{wall}.x"], check=False, capture_output=True)
+    faces(app, server, 5, 7)
+    server.say("online 5 900")
+    server.say(f"crowd {CLUB} 7")
+    server.say(f"wallpaper 0 1200x900 {wall}")
+    enter(app, server)
+    pause(1)
+    app.shot("l1-online")
+    plain = app.history()
+
+    def changed(what, before, least=0.3):
+        now = app.history()
+        share = sum(a != b for a, b in zip(before, now, strict=True)) / len(before)
+        assert share > least, f"{what}: змінилось лише {share:.0%} рядків пікселів"
+        return now
+    server.say("worn 5 🎄")
+    pause(1)
+    app.shot("l2-theme")
+    themed = changed("тема чату", plain)
+    server.say("hung 5 1000")
+    pause(1.5)
+    app.shot("l3-wallpaper")
+    changed("шпалери", themed)
+    # Видалене розсипається, а за секунду на екрані те саме, що й до нього.
+    before = app.history()
+    server.say("say 5 Мене зараз не стане")
+    gone = server.expect("said 5 ")
+    pause(1)
+    changed("нове повідомлення", before, 0.05)
+    server.say(f"remove 5 {gone}")
+    app.shot("l4-dust")
+    pause(1)
+    app.shot("l5-gone")
+    other = sum(a != b for a, b in zip(before, app.history(), strict=True))
+    assert other == 0, f"після видаленого лишився слід: інших рядків пікселів — {other}"
+    print("видалене: сліду на екрані немає")
+    # До каналу, а тим часом Оля пише, згадує й реагує.
+    app.focus("tab", "tab", mods="SHIFT")
+    app.focus(*["tab"] * 6, mods="SHIFT")
+    app.focus("up")
+    app.keys("enter")
+    pause(1)
+    server.say("away 5 125")
+    for text in ("Ти тут?", "Подивись, коли зможеш"):
+        server.say(f"say 5 {text}")
+    server.say("mention 5 І ти, @you")
+    pause(1)
+    app.shot("l6-stirred")
+    app.focus("down")
+    app.keys("enter")
+    pause(1)
+    app.shot("l7-line")
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_screen()
+    app.shot("l8-locked")
+    report("ядро після блокування", app.leaks())
 
 
 def returned(app):
@@ -1622,6 +1685,7 @@ def main():
     parser.add_argument("--calls", action="store_true", help="дзвінок із рушієм target/calls; збірка розробника")
     parser.add_argument("--media", action="store_true", help="стікери, альбом і голосові; збірка розробника")
     parser.add_argument("--films", action="store_true", help="відео, кружечок і GIF; збірка розробника")
+    parser.add_argument("--looks", action="store_true", help="вигляд і рух чату; збірка розробника")
     options = parser.parse_args()
     release, shots = options.release, options.shots.resolve()
     shots.mkdir(parents=True, exist_ok=True)
@@ -1641,7 +1705,7 @@ def main():
 
     begin = time.time()
     talks = options.chats or options.accounts or options.design or options.calls or options.notes
-    talks = talks or options.media or options.films
+    talks = talks or options.media or options.films or options.looks
     server = Server(shots / "server.txt", options.calls) if talks else None
     desktop, app, room, notices, run, sound, more = Desktop(shots), None, None, None, None, None, {}
     if server:
@@ -1703,6 +1767,8 @@ def main():
             media(app, server, sound, report)
         elif options.films:
             films(app, server, sound, report)
+        elif options.looks:
+            looks(app, server, report)
         elif server:
             chats(app, desktop, server, report)
         else:
