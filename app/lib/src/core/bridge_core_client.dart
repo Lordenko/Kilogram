@@ -7,6 +7,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import '../rust/api.dart' as rust;
 import '../rust/api/duty.dart' as rust show DutyInfo;
 import '../rust/api/talk.dart' as rust show TalkInfo, showChats;
+import '../rust/api/warm.dart'
+    as rust
+    show RoomInfo, SpotInfo, WarmInfo, standAt;
 import '../rust/frb_generated.dart';
 import 'bridge_duty.dart';
 import 'bridge_talk.dart';
@@ -116,6 +119,14 @@ class BridgeCoreClient implements CoreClient {
 
   @override
   void openChat(int chat, {int at = 0}) => rust.openChat(chat: chat, at: at);
+
+  @override
+  void standAt(
+    int chat, {
+    required int topic,
+    required int id,
+    int shift = 0,
+  }) => rust.standAt(chat: chat, topic: topic, id: id, shift: shift);
 
   @override
   void closeChat() => rust.closeChat();
@@ -666,6 +677,11 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
       return TalkChanged(news);
     }
   }
+  if (message.warm case final rust.WarmInfo info) {
+    if (_returnEvent(info) case final CoreEvent event) {
+      return event;
+    }
+  }
   if (message.duty case final rust.DutyInfo info) {
     if (dutyNews(info) case final DutyNews news) {
       return DutyChanged(news);
@@ -1012,6 +1028,19 @@ Pixels? _pixels(int width, int height, Uint8List rgba) =>
     width == 0 || height == 0
     ? null
     : Pixels(width: width, height: height, rgba: rgba);
+
+ReturnEvent? _returnEvent(rust.WarmInfo info) {
+  if (info.resume case final rust.RoomInfo room) {
+    return ChatResumed(room.chat, room.topic);
+  }
+  if (info.stood case final rust.SpotInfo spot) {
+    return ChatStood(spot.chat, spot.topic, id: spot.id, shift: spot.shift);
+  }
+  if (info.forget case final rust.RoomInfo room) {
+    return ChatForgotten(room.chat, room.topic);
+  }
+  return null;
+}
 
 CoreEvent _picture(rust.PictureInfo info) {
   final Pixels? pixels = _pixels(info.width, info.height, info.rgba);

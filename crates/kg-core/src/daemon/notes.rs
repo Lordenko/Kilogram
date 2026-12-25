@@ -308,6 +308,11 @@ impl Daemon {
         self.open_noted()
     }
 
+    /// Чи чекає натиснуте сповіщення цього акаунта.
+    pub(super) fn is_noted(&self, seat: Seat) -> bool {
+        self.notes.noted.is_some_and(|(at, _)| at == seat)
+    }
+
     /// Відкриває чат, на сповіщення про який натиснули, щойно вікно готове: прохання, що
     /// випередило зміну акаунта чи свіжий процес, UI забув би разом зі старим списком.
     pub(super) fn open_noted(&mut self) -> Result<(), Fatal> {
@@ -316,6 +321,15 @@ impl Daemon {
         }
         match self.notes.noted.take() {
             Some((seat, chat)) if seat == self.shown && self.screen == Screen::Session => {
+                // Кличе нове повідомлення, а не те, на якому колись спинились.
+                if self
+                    .me
+                    .desk
+                    .room
+                    .is_none_or(|open| !open.is_same(chat.into()))
+                {
+                    self.me.desk.places.drop_at(chat.into());
+                }
                 self.tell_all(&ToUi::System(SystemNews::Open(chat)))
             }
             _ => Ok(()),

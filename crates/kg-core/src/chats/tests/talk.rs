@@ -2,7 +2,7 @@
 
 use kg_ipc::{
     Bare, ChatAct, ChatPrefs, DraftInfo, FolderAsk, FolderList, MarkKind, Numbers, PinAct, PinList,
-    Places, TalkAsk, TalkNews, TopicAct, TopicList, TypingAct, TypingInfo, folder_bits,
+    Places, TalkAsk, TalkNews, TopicAct, TopicList, TypingAct, TypingInfo, WarmNews, folder_bits,
 };
 use kg_store::chats::{Draft, Folder, GENERAL, Hush, Rings, Topic, folder_flags, topic_flags};
 
@@ -206,6 +206,24 @@ fn an_erased_topic_closes() {
     assert_eq!(refusal(&answer), None);
     let peek = TalkWork::TopicPeek(vec![room(9)]);
     assert!(answer.works.contains(&Work::Talk(peek)));
+}
+
+/// Закрита тема зникла — копію геть; а закрита група без теми — під тим номером, який знає UI.
+#[test]
+fn a_closed_topic_is_forgotten_with_its_topic() {
+    let forgets = |answer: &Answer, topic| {
+        answer
+            .tell
+            .contains(&ToUi::Warm(WarmNews::Forget { chat: FORUM, topic }))
+    };
+    let mut base = forum(RIGHTS);
+    talk(&mut base, opened(4));
+    base.ask(open(FORUM, 0));
+    base.ask(Ask::Close);
+    let answer = base.apply(vec![Change::TopicGone(room(4))]);
+    assert!(forgets(&answer, 4) && !forgets(&answer, 0));
+    let answer = base.apply(vec![Change::Left(FORUM)]);
+    assert!(forgets(&answer, 0) && !forgets(&answer, GENERAL));
 }
 
 #[test]

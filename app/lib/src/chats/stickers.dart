@@ -64,8 +64,8 @@ class Stickers extends ChangeNotifier {
   bool moves(int id) => _moving.containsKey(id);
 
   /// На екрані зараз [messages]; [scale] — пікселів екрана на один логічний. [calm] — людина
-  /// просила систему без анімацій. [keep] — ті, що від'їхали, можна пам'ятати: у цьому чаті
-  /// повідомлення не стираються самі.
+  /// просила систему без анімацій. [keep] — ті, що від'їхали, можна пам'ятати: чат не
+  /// секретний, а про стерте у відкритому ядро скаже номерами.
   void show(
     Iterable<Message> messages, {
     required double scale,

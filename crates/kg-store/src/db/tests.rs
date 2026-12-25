@@ -310,6 +310,61 @@ fn memory_canary_after_lock() {
     assert!(hits.is_empty(), "canary still in memory: {hits:#?}");
 }
 
+/// Готові запити лишаються до закриття бази, а прочитане ними й передане їм — ні: ні після
+/// обірваного читання, ні після помилки в рядку, ні після відмови самої бази. І закритись базі
+/// вони не заважають.
+#[cfg(target_os = "linux")]
+#[test]
+fn cached_queries_keep_nothing() {
+    const MASK: u8 = 0x3c;
+    let dir = Dir::new("cached");
+    let arena = arena();
+    // Довга: коротку зіпсував би й сам glibc (правило 2 `kg-core`), а в сторінку вона влазить.
+    let long = |tag: &str| canary(tag).repeat(20);
+    let masked: Vec<Vec<u8>> = {
+        let secrets = [long("row"), long("bound"), long("refused")];
+        let [row, bound, refused] = &secrets;
+        let db = Database::create(&dir.db(), &key(&arena, 0x43), &arena).unwrap();
+        let conn = db.conn();
+        conn.execute_batch("CREATE TABLE c (n INTEGER PRIMARY KEY, v TEXT NOT NULL UNIQUE)")
+            .unwrap();
+        let insert = "INSERT INTO c (v) VALUES (?1)";
+        for n in 0..3 {
+            let mut s = conn.prepare_cached(insert).unwrap();
+            s.execute([format!("{row}{n}")]).unwrap();
+        }
+        {
+            let mut s = conn.prepare_cached("SELECT v FROM c ORDER BY v").unwrap();
+            let mut rows = s.query([]).unwrap();
+            let first: String = rows.next().unwrap().unwrap().get(0).unwrap();
+            assert!(first.starts_with(row.as_str()));
+        }
+        {
+            let mut s = conn.prepare_cached("SELECT v FROM c WHERE v > ?1").unwrap();
+            let wrong = s.query_row([&bound[..1]], |r| r.get::<_, i64>(0));
+            assert!(wrong.is_err());
+            s.exists([bound]).unwrap();
+        }
+        let mut s = conn.prepare_cached(insert).unwrap();
+        s.execute([refused]).unwrap();
+        assert!(s.execute([refused]).is_err());
+        drop(s);
+        let masked = secrets
+            .iter()
+            .map(|s| s.bytes().map(|b| b ^ MASK).collect())
+            .collect::<Vec<Vec<u8>>>();
+        // Пошук бачить те, що є: сторінка з рядком ще в пам'яті бази.
+        assert!(!memory_hits(&masked[0], MASK).is_empty());
+        drop(secrets);
+        db.close_for_lock().unwrap();
+        masked
+    };
+    for masked in &masked {
+        let hits = memory_hits(masked, MASK);
+        assert!(hits.is_empty(), "canary still in memory: {hits:#?}");
+    }
+}
+
 /// Ділянки пам'яті процесу, де є `masked ^ mask`. Шаблон — під XOR, щоб сам пошук не дав збігу.
 #[cfg(target_os = "linux")]
 pub(crate) fn memory_hits(masked: &[u8], mask: u8) -> Vec<String> {
