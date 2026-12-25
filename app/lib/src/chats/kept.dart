@@ -38,6 +38,7 @@ class KeptChat {
     this.pinAt = 0,
     this.pinsClosed = false,
     this.draft,
+    this.dress,
     this.card,
   }) : asked = asked ?? topic;
 
@@ -55,6 +56,7 @@ class KeptChat {
   final int pinAt;
   final bool pinsClosed;
   final Draft? draft;
+  final DressChanged? dress;
   final ChatCard? card;
 
   void _gone(List<int> ids) {

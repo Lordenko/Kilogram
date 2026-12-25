@@ -284,6 +284,8 @@ ChatRowMore rowMoreFrom(rust.ChatRowMore more) => ChatRowMore(
   draft: more.draft,
   trust: trustFrom(more.trust),
   photo: more.photo,
+  mentions: more.mentions,
+  reactions: more.reactions,
 );
 
 ChatMore chatMoreFrom(rust.ChatMore more) => ChatMore(
@@ -316,6 +318,7 @@ MessageMore messageMoreFrom(rust.MessageMore more) => MessageMore(
   rank: more.rank,
   reactions: reactionsFrom(more.reactions),
   poll: pollFrom(more.poll),
+  stirs: more.stirs,
 );
 
 List<Mark> marksFrom(List<rust.MarkInfo> marks) => <Mark>[
@@ -363,6 +366,8 @@ TopicRow _topicRow(rust.TopicRowInfo row) => TopicRow(
   date: row.date,
   unread: row.unread,
   draft: row.draft,
+  mentions: row.mentions,
+  reactions: row.reactions,
 );
 
 FolderBody _folder(rust.FolderBodyInfo folder) => FolderBody(

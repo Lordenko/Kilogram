@@ -17,6 +17,7 @@ import 'forwarding.dart';
 import 'kept.dart';
 import 'marks.dart';
 import 'once_show.dart';
+import 'people.dart';
 import 'pictures.dart';
 import 'recorder.dart';
 import 'search.dart';
@@ -24,6 +25,7 @@ import 'stickers.dart';
 import 'topics.dart';
 import 'typists.dart';
 import 'voices.dart';
+import 'wardrobe.dart';
 
 /// Чати відкритого профілю: вікно списку, відкритий чат і останні закриті. Без віджетів: дизайн
 /// міняє вигляд, а не поведінку.
@@ -68,6 +70,10 @@ class Chats extends ChangeNotifier {
   Topics? topics;
   late final Search search = Search(_core);
   final Typists typists = Typists();
+
+  /// Хто в мережі, і хто ми самі.
+  final People people = People();
+  late final Wardrobe wardrobe = Wardrobe(_core);
   late final Business business = Business(_core.duty);
   late final Following following = Following(_core.duty, _follow);
   ChatPrefs prefs = const ChatPrefs();
@@ -167,6 +173,12 @@ class Chats extends ChangeNotifier {
         _applyTalk(event.news);
       case DutyChanged():
         _applyDuty(event.news);
+      case SceneChanged():
+        if (event.news case final DressChanged dress) {
+          open?.wear(dress);
+        } else if (!people.apply(event.news)) {
+          wardrobe.apply(event.news);
+        }
       case SecretReady():
         // Поки сервер відповідав, людина могла піти в інший чат: звідти її не забираємо.
         if (open case final OpenChat from when from.chat == event.from) {
@@ -381,6 +393,7 @@ class Chats extends ChangeNotifier {
       films: films,
       confirms: () => prefs.confirm,
       following: following,
+      wardrobe: wardrobe,
       topic: topic,
       topicName: name,
       at: at,
@@ -594,6 +607,26 @@ class Chats extends ChangeNotifier {
     open?.loadAgain();
   }
 
+  /// Кольори теми [colors] у темі [coat] й на шпалерах [wall]; читність — справа ядра.
+  List<int> dressColors(List<int> colors, {Coat? coat, Wall? wall}) =>
+      _core.scene.dressColors(colors, paint: coat, wall: wall);
+
+  /// Закріплені тепер стоять так; згоден сервер чи ні, покаже список. `false` — ядру не до цього.
+  bool orderPins(List<int> chats) => _core.talk.orderPinnedChats(place, chats);
+
+  /// Яке фото в чату [chat], якщо він десь на очах; 0 — невідомо.
+  int photoOf(int chat) {
+    if (open case final OpenChat open when open.chat == chat) {
+      return open.photo;
+    }
+    return list.rows
+            .where((ChatRow row) => row.chat == chat)
+            .firstOrNull
+            ?.more
+            .photo ??
+        faces.lastOf(chat);
+  }
+
   @override
   void dispose() {
     _disposed = true;
@@ -601,6 +634,8 @@ class Chats extends ChangeNotifier {
     topics?.dispose();
     search.dispose();
     typists.dispose();
+    people.dispose();
+    wardrobe.dispose();
     business.dispose();
     following.dispose();
     once.dispose();
@@ -627,6 +662,7 @@ class OpenChat extends ChangeNotifier {
     required this.films,
     required this.confirms,
     required this.following,
+    required this.wardrobe,
     this.topic = 0,
     this._topicName = '',
     int at = 0,
@@ -637,6 +673,7 @@ class OpenChat extends ChangeNotifier {
        pinAt = left?.pinAt ?? 0,
        pinsClosed = left?.pinsClosed ?? false,
        draft = left?.draft,
+       dress = left?.dress,
        _isDraftStored = left?.draft?.text.isNotEmpty ?? false,
        _spot = left?.spot,
        _at = switch (left?.spot) {
@@ -776,6 +813,82 @@ class OpenChat extends ChangeNotifier {
   /// Чернетка, якою її знає ядро; `null` — ще не сказало.
   Draft? draft;
 
+  /// Вигляд чату; `null` — ядро ще не сказало.
+  DressChanged? dress;
+
+  /// Звідки брати фото шпалер і що вибирати.
+  final Wardrobe wardrobe;
+
+  /// Просить тему; порожній [emoji] — без неї. Що вийшло, покаже [dress].
+  void wearTheme(String emoji) => _core.scene.wearTheme(chat, emoji);
+
+  /// Просить шпалери; 0 — без них.
+  void hangWall(int wall, {required bool both}) =>
+      _core.scene.hangWall(chat, wall, both: both);
+
+  void wear(DressChanged dress) {
+    if (dress.chat == chat) {
+      wardrobe.forgetAsked(dress.wall?.id);
+      this.dress = dress;
+      notifyListeners();
+    }
+  }
+
+  /// Останнє прочитане, коли чат відкрили чи відвернулись від нього: під ним — риска «непрочитані».
+  /// Стоїть, доки з чату не підуть чи не напишуть своє.
+  int? _line;
+  bool _isLineDrawn = false;
+
+  /// Чи людина зараз бачить чат: каже список.
+  bool isWatched = true;
+
+  /// Котре у вікні перше непрочитане; −1 — риски немає.
+  int get unreadIndex {
+    final int? line = _line;
+    if (line == null) {
+      return -1;
+    }
+    final int index = window.messages.indexWhere(
+      (Message message) => message.id > line && !message.out,
+    );
+    // Історії над ним ще немає: чи воно справді перше, невідомо.
+    return index == 0 && !window.start ? -1 : index;
+  }
+
+  void _drawLine() {
+    final ChatInfo? info = this.info;
+    if (!_isLineDrawn && info != null && _isKnown && !window.isBlank) {
+      _isLineDrawn = true;
+      _line = info.unread > 0 ? info.readIn : null;
+    }
+  }
+
+  /// Нове прийшло, поки людина дивилась не сюди.
+  void _drawLineAt(List<Message> fresh) {
+    if (isWatched || !window.end || window.held) {
+      return;
+    }
+    bool isTheirs(Message message) => message.id > 0 && !message.out;
+    final int last =
+        window.messages.reversed.where(isTheirs).firstOrNull?.id ?? 0;
+    final bool isNew = fresh.any(
+      (Message message) => isTheirs(message) && message.id > last,
+    );
+    // Непрочитане вище — отже, й риска вже вище.
+    if (isNew && last != 0 && last <= math.max(_seen, info?.readIn ?? 0)) {
+      _line = last;
+    }
+  }
+
+  /// Згадки й реакції, про які ядру вже сказано, що людина їх бачила.
+  final Set<int> _stirsSeen = <int>{};
+
+  void sawStir(int id) {
+    if (_stirsSeen.add(id)) {
+      _core.scene.sawStir(chat, id);
+    }
+  }
+
   /// Відкласти набране до дати; `null` — доки людина не з'явиться в мережі.
   void Function(int? date)? onDelay;
 
@@ -842,6 +955,9 @@ class OpenChat extends ChangeNotifier {
 
   /// Екран ставить тут опору на те, що читають, поки повідомлення ще на старих місцях.
   VoidCallback? beforeChange;
+
+  /// Те саме перед самим зникненням: далі показати, як воно зникає, вже нема з чого.
+  void Function(List<int> ids)? beforeGone;
 
   /// Зміни, на які ядро ще не відповіло: відмовить — набране вернеться людині.
   final Map<int, (Message, Marked)> _edits = <int, (Message, Marked)>{};
@@ -1121,6 +1237,7 @@ class OpenChat extends ChangeNotifier {
           window.add(history);
         }
         _comeBack();
+        _drawLine();
         _isForgotten = false;
         _jumps = false;
         isGone = false;
@@ -1139,6 +1256,13 @@ class OpenChat extends ChangeNotifier {
           return;
         }
         beforeChange?.call();
+        _drawLineAt(own);
+        for (final Message message in own) {
+          if (!message.more.stirs) {
+            // Прочитане знову ворухнулось: наступного разу це вже інша реакція.
+            _stirsSeen.remove(message.id);
+          }
+        }
         own.forEach(_follow);
         window.put(own);
         for (final Message message in own) {
@@ -1146,6 +1270,7 @@ class OpenChat extends ChangeNotifier {
         }
       case MessagesGone():
         beforeChange?.call();
+        beforeGone?.call(event.ids);
         window.remove(event.ids);
         event.ids.forEach(_moving.remove);
         event.ids.forEach(pictures.forget);
@@ -1578,6 +1703,7 @@ class OpenChat extends ChangeNotifier {
 
   void _beforeSend() {
     forgetRefusal();
+    _line = null;
     if (!window.end || window.held) {
       // Своє повідомлення стане в кінець, а його тут не видно. Залишене кінця ще не знає.
       openAt(0);
@@ -1699,6 +1825,7 @@ class OpenChat extends ChangeNotifier {
       pinAt: pinAt,
       pinsClosed: pinsClosed,
       draft: draft,
+      dress: dress,
       card: duties.card,
     );
     dispose();

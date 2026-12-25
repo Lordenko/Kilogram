@@ -8,6 +8,8 @@ import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/icon_action.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/activity.dart';
+import '../motion/motion.dart';
 import '../widgets/countdown.dart' show durationText;
 import '../widgets/screen_body.dart';
 import 'ask_panel.dart';
@@ -127,12 +129,19 @@ class RecordPanel extends StatelessWidget {
             // Червона крапка — лише поки мікрофон справді слухає.
             SizedBox.square(
               dimension: 12,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: look.color(
-                    listening ? ColorRole.dangerFg : ColorRole.disabledFg,
+              child: Pulsing(
+                on: listening,
+                moves: (Motion motion) => motion.chat,
+                builder: (_, double t) => DecoratedBox(
+                  decoration: BoxDecoration(
+                    // Навіть найблідіша її видно: мікрофон слухає весь цей час.
+                    color: look
+                        .color(
+                          listening ? ColorRole.dangerFg : ColorRole.disabledFg,
+                        )
+                        .withValues(alpha: 0.5 + 0.5 * t),
+                    shape: BoxShape.circle,
                   ),
-                  shape: BoxShape.circle,
                 ),
               ),
             ),

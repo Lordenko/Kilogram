@@ -1,5 +1,3 @@
-import 'package:flutter/widgets.dart' show StringCharacters;
-
 import '../chats/chats.dart';
 import '../chats/marks.dart';
 import '../content/scene.dart';
@@ -14,9 +12,6 @@ String chatTitle(AppLocalizations l10n, ChatKind kind, String title) =>
       _ when title.isEmpty => l10n.chatDeleted,
       _ => title,
     };
-
-/// Літера замість фото.
-String initialOf(String title) => title.characters.first.toUpperCase();
 
 /// Що показати замість вмісту, якого ще не показуємо, і служебне повідомлення. [name] — хто це
 /// зробив, [detail] — подробиця чи підпис. У секретному чаті ядро автора не називає: це або ми
@@ -175,6 +170,37 @@ String topicTitle(AppLocalizations l10n, int topic, String title) =>
 String placeTitle(AppLocalizations l10n, OpenChat chat) => chat.topic == 0
     ? chatTitle(l10n, chat.kind, chat.title)
     : topicTitle(l10n, chat.topic, chat.topicTitle);
+
+/// Коли людину бачили в мережі; порожнє — невідомо.
+String presenceText(AppLocalizations l10n, Seen? seen) {
+  if (seen == null) {
+    return '';
+  }
+  switch (seen.kind) {
+    case PresenceKind.unknown:
+      return l10n.presenceLong;
+    case PresenceKind.online:
+      return l10n.presenceOnline;
+    case PresenceKind.recently:
+      return l10n.presenceRecently;
+    case PresenceKind.week:
+      return l10n.presenceWeek;
+    case PresenceKind.month:
+      return l10n.presenceMonth;
+    case PresenceKind.offline:
+  }
+  final DateTime now = DateTime.now();
+  final DateTime then = timeOf(seen.at);
+  final int minutes = now.difference(then).inMinutes;
+  final int days = daysBetween(then, now);
+  return switch (null) {
+    _ when minutes < 1 => l10n.presenceNow,
+    _ when minutes < 60 => l10n.presenceMinutes(minutes),
+    _ when days == 0 => l10n.presenceToday(clockText(seen.at)),
+    _ when days == 1 => l10n.presenceYesterday(clockText(seen.at)),
+    _ => l10n.presenceDate(dateText(seen.at)),
+  };
+}
 
 /// Хто зараз набирає; порожнє — ніхто.
 String typingText(AppLocalizations l10n, List<TypingChanged> typists) {

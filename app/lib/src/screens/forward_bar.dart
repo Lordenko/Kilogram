@@ -6,6 +6,7 @@ import '../design/generated.dart';
 import '../design/parts/icon_action.dart';
 import '../design/parts/menu_entry.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/motion.dart';
 import 'pinned_strip.dart' show excerptOf;
 import 'quote_bar.dart';
 
@@ -41,15 +42,16 @@ class ForwardBar extends StatelessWidget {
             onClose: onClose,
           ),
         ),
-        _menu(l10n),
+        _menu(context, l10n),
       ],
     );
   }
 
-  Widget _menu(AppLocalizations l10n) {
+  Widget _menu(BuildContext context, AppLocalizations l10n) {
     final bool captioned =
         what.message.content != Content.text && what.message.text.isNotEmpty;
     return MenuAnchor(
+      animated: Motion.of(context).chat,
       consumeOutsideTap: true,
       semanticLabel: l10n.talkForwardLook,
       menuChildren: <Widget>[

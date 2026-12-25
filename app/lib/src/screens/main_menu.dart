@@ -1,11 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../chats/people.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/app_icon.dart';
 import '../design/parts/avatar.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/motion.dart';
 import '../widgets/layer_focus.dart';
 import 'chats_view.dart' show linkText;
 
@@ -23,6 +25,7 @@ typedef MainMenuEntry = ({
 class MainMenu extends StatefulWidget {
   const MainMenu({
     required this.account,
+    required this.people,
     required this.link,
     required this.entries,
     required this.onClose,
@@ -30,6 +33,9 @@ class MainMenu extends StatefulWidget {
   });
 
   final String account;
+
+  /// Знає, яке в нас фото.
+  final People people;
   final LinkState link;
   final List<MainMenuEntry> entries;
   final VoidCallback onClose;
@@ -51,10 +57,10 @@ class _MainMenuState extends State<MainMenu>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _slide.value = 1;
-    } else {
+    if (Motion.of(context).chat) {
       _slide.forward();
+    } else {
+      _slide.value = 1;
     }
   }
 
@@ -126,15 +132,25 @@ class _MainMenuState extends State<MainMenu>
     );
   }
 
+  AvatarFace get _face => switch (widget.people.me) {
+    final MeKnown me => AvatarFace.chat(
+      me.chat,
+      ChatKind.person,
+      widget.account,
+      photo: me.photo,
+    ),
+    null => AvatarFace(letters: initials(widget.account), colour: 5),
+  };
+
   Widget _cover(AppLocalizations l10n, Look look) => Padding(
     padding: const EdgeInsets.fromLTRB(24, 20, 16, 14),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         ExcludeSemantics(
-          child: Avatar(
-            face: AvatarFace(letters: initials(widget.account), colour: 5),
-            size: 48,
+          child: ListenableBuilder(
+            listenable: widget.people,
+            builder: (_, _) => Avatar(face: _face, size: 48),
           ),
         ),
         const SizedBox(height: 14),

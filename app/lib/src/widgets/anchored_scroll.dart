@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import '../motion/motion.dart';
+
 /// Прокрутка `CustomScrollView(center:)`, у якого опору можна міняти, не зрушивши показаного:
 /// нуль — верх опорного рядка, тож з новою опорою рахунок починається від неї.
 class AnchoredScrollController extends ScrollController {
@@ -55,6 +57,55 @@ class AnchoredScrollPosition extends ScrollPositionWithSingleContext {
   final double Function() below;
   final bool Function() follows;
 
+  /// Наскільки екран ще не доїхав до кінця: нове повідомлення виростає знизу, а не вискакує.
+  double _lag = 0;
+  double _far = 0;
+  bool _glides = false;
+  bool _layouts = false;
+  late final AnimationController _glide = AnimationController(
+    vsync: context.vsync,
+    duration: Times.row,
+  )..addListener(_ride);
+
+  /// Кінець, що ось-ось від'їде через нове повідомлення, наздогнати плавно.
+  void glide() => _glides = true;
+
+  void _ride() {
+    if (_layouts) {
+      return;
+    }
+    _lag = _far * (1 - Curves.easeOutCubic.transform(_glide.value));
+    if (follows() && hasContentDimensions) {
+      forcePixels(math.max(minScrollExtent, maxScrollExtent - _lag));
+    }
+  }
+
+  /// Далі веде людина.
+  void _land() {
+    if (_lag != 0) {
+      _lag = 0;
+      _glide.stop();
+    }
+  }
+
+  @override
+  void applyUserOffset(double delta) {
+    _land();
+    super.applyUserOffset(delta);
+  }
+
+  @override
+  void pointerScroll(double delta) {
+    _land();
+    super.pointerScroll(delta);
+  }
+
+  @override
+  void dispose() {
+    _glide.dispose();
+    super.dispose();
+  }
+
   /// Наскільки зсунулась опора, відколи розкладали востаннє: межі рахує лише розкладка.
   double _shift = 0;
 
@@ -64,7 +115,7 @@ class AnchoredScrollPosition extends ScrollPositionWithSingleContext {
   @override
   double get maxScrollExtent => super.maxScrollExtent - _shift;
 
-  bool get isAtEnd => pixels >= maxScrollExtent - 0.01;
+  bool get isAtEnd => pixels + _lag >= maxScrollExtent - 0.01;
 
   /// Опора тепер на [offset] нижче. На екрані не зрушується нічого, і гортання триває.
   void rebase(double offset) {
@@ -92,19 +143,33 @@ class AnchoredScrollPosition extends ScrollPositionWithSingleContext {
 
   /// Стати на [value] від нової опори; межі виправить розкладка.
   void restartAt(double value) {
+    _land();
     goIdle();
     correctBy(value - pixels);
   }
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    final double? was = _glides && hasContentDimensions
+        ? this.maxScrollExtent
+        : null;
     _shift = 0;
     // Коротку історію, що вся влазить в екран, притискаємо до верху.
     final double end = math.max(
       minScrollExtent,
       math.min(maxScrollExtent, below() - viewportDimension),
     );
-    final double place = follows() ? end : pixels.clamp(minScrollExtent, end);
+    if (was != null && follows() && end > was) {
+      _lag = math.min(_lag + end - was, viewportDimension);
+      _far = _lag;
+      _layouts = true;
+      _glide.forward(from: 0);
+      _layouts = false;
+    }
+    _glides = false;
+    final double place = follows()
+        ? math.max(minScrollExtent, end - _lag)
+        : pixels.clamp(minScrollExtent, end);
     if ((place - pixels).abs() > 0.01) {
       correctPixels(place);
       super.applyContentDimensions(minScrollExtent, end);

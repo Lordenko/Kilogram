@@ -13,6 +13,7 @@ import 'design/lock_look.dart';
 import 'design/look.dart';
 import 'dev/note_panel.dart';
 import 'l10n/generated/app_localizations.dart';
+import 'motion/motion.dart';
 import 'screens/account_panel.dart';
 import 'screens/lock_view.dart';
 import 'screens/login_panel.dart';
@@ -71,6 +72,12 @@ class _KilogramAppState extends State<KilogramApp> {
   /// Система просить темне.
   bool _systemDark = false;
   ThemeChoice? _theme;
+
+  /// Рух, який людина вимкнула в цьому профілі.
+  MotionOff _motionOff = const MotionOff();
+
+  /// Система просить менше руху: це про вікно, а не про профіль.
+  bool _calm = false;
 
   /// Кольори екрана блокування: з профілем не міняються, тож і не забуваються.
   LockLook _lockLook = LockLook.standard();
@@ -232,6 +239,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _callsDirect = null;
     _savingDirect = false;
     _theme = null;
+    _motionOff = const MotionOff();
     _savingTheme = false;
     _savingLockLook = false;
   }
@@ -310,8 +318,9 @@ class _KilogramAppState extends State<KilogramApp> {
     }
     switch (event) {
       case CoreScreen():
-        // Тему й дизайн профілю ядро каже раніше за його екран.
+        // Тему, рух і дизайн профілю ядро каже раніше за його екран.
         final ThemeChoice? theme = _theme;
+        final MotionOff motionOff = _motionOff;
         final DesignShow? designs = _designs;
         final bool opened = event is SessionScreen;
         if (opened) {
@@ -321,6 +330,7 @@ class _KilogramAppState extends State<KilogramApp> {
         _screen = event;
         if (opened) {
           _theme = theme;
+          _motionOff = motionOff;
           _designs = designs ?? DesignShow(widget.core);
           _lock = event.lock;
           _warnings = event.warnings;
@@ -389,6 +399,10 @@ class _KilogramAppState extends State<KilogramApp> {
       case ThemeChanged():
         _theme = event.theme;
         _savingTheme = false;
+      case MotionChanged():
+        _motionOff = event.off;
+      case CalmChanged():
+        _calm = event.calm;
       case LockLookChanged():
         _lockLook = LockLook(event);
         _savingLockLook = false;
@@ -415,11 +429,15 @@ class _KilogramAppState extends State<KilogramApp> {
       theme: Look.safe.light.theme,
       darkTheme: Look.safe.dark.theme,
       themeMode: _themeMode,
-      builder: (BuildContext context, Widget? child) => LookScope(
-        look: Theme.of(context).brightness == Brightness.dark
-            ? Look.safe.dark
-            : Look.safe.light,
-        child: child!,
+      builder: (BuildContext context, Widget? child) => MotionScope.over(
+        context,
+        motion: Motion(off: _motionOff, calm: _calm),
+        child: LookScope(
+          look: Theme.of(context).brightness == Brightness.dark
+              ? Look.safe.dark
+              : Look.safe.light,
+          child: child!,
+        ),
       ),
       home: _home(),
     );
@@ -546,6 +564,7 @@ class _KilogramAppState extends State<KilogramApp> {
         lockLook: _lockLook,
         lockColors: widget.core.lockColors,
         onLockLook: _savingLockLook ? null : _setLockLook,
+        onMotion: widget.core.scene.setMotion,
         link: _link,
         chats: _chats,
         noted: _noted,

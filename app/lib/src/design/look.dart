@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../motion/motion.dart';
 import 'design.dart';
 import 'generated.dart';
 
@@ -27,6 +28,14 @@ class Tone {
   };
 }
 
+/// Колір, що прийшов числом: ARGB, а з [opaque] прозорості в ньому немає.
+Color solidColor(int argb, {bool opaque = true}) => Color.fromARGB(
+  opaque ? 0xFF : argb >> 24 & 0xFF,
+  argb >> 16 & 0xFF,
+  argb >> 8 & 0xFF,
+  argb & 0xFF,
+);
+
 /// Той самий дизайн у двох темах.
 typedef LookPair = ({Look light, Look dark});
 
@@ -41,6 +50,11 @@ extension LookOf on LookPair {
 class Look {
   Look._(this.design, this.brightness, this._pictures)
     : _colors = brightness == Brightness.dark ? design.dark : design.light;
+
+  Look._worn(Look look, this._colors)
+    : design = look.design,
+      brightness = look.brightness,
+      _pictures = look._pictures;
 
   factory Look.of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<LookScope>()!.look;
@@ -69,6 +83,18 @@ class Look {
   final Brightness brightness;
   final List<Color> _colors;
   final List<ui.Image> _pictures;
+
+  /// Той самий вигляд, кольори якого перефарбував [dress]: по одному на місце палітри.
+  Look wearing(List<int> Function(List<int> colors) dress) {
+    final List<int> worn = dress(<int>[
+      for (final Color color in _colors) color.toARGB32(),
+    ]);
+    return worn.length == _colors.length
+        ? Look._worn(this, <Color>[
+            for (final int color in worn) solidColor(color, opaque: false),
+          ])
+        : this;
+  }
 
   /// Зображення дизайну; `null` — не задано чи ще не дійшло. Звільняє його той, хто дав.
   ui.Image? picture(int? number) =>
@@ -120,6 +146,12 @@ class Look {
 
   /// Те саме для готових віджетів Material: меню, кнопок, полів, перемикачів.
   late final ThemeData theme = _theme(this);
+
+  /// Вона ж, а від натиску розходиться хвиля.
+  late final ThemeData lively = theme.copyWith(
+    splashFactory: InkRipple.splashFactory,
+    splashColor: color(ColorRole.windowBgRipple),
+  );
 
   static ThemeData _theme(Look look) {
     Color of(ColorRole role) => look.color(role);
@@ -320,11 +352,25 @@ class Look {
 class LookScope extends InheritedWidget {
   LookScope({required this.look, required Widget child, super.key})
     : super(
-        child: Theme(data: look.theme, child: child),
+        child: _LookTheme(look: look, child: child),
       );
 
   final Look look;
 
   @override
   bool updateShouldNotify(LookScope old) => !identical(look, old.look);
+}
+
+/// Готовим віджетам — той самий вигляд; хвиля від натиску — лише поки рух дозволено.
+class _LookTheme extends StatelessWidget {
+  const _LookTheme({required this.look, required this.child});
+
+  final Look look;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: Motion.of(context).chat ? look.lively : look.theme,
+    child: child,
+  );
 }

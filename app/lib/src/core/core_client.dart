@@ -9,6 +9,7 @@ import 'designs.dart';
 import 'duty.dart';
 import 'guard.dart';
 import 'media.dart';
+import 'scene.dart';
 import 'system.dart';
 import 'talk.dart';
 
@@ -19,6 +20,7 @@ export 'designs.dart';
 export 'duty.dart';
 export 'guard.dart';
 export 'media.dart';
+export 'scene.dart';
 export 'system.dart';
 export 'talk.dart';
 
@@ -104,6 +106,9 @@ abstract interface class CoreClient {
   /// Реакції, опитування, відкладене, реклама, картки, боти й посилання. Відповідь —
   /// [DutyChanged].
   DutyClient get duty;
+
+  /// Вигляд чатів, хто в мережі й що може рухатись.
+  SceneClient get scene;
 
   /// Які рядки списку чатів [place] видно, до [chatRowsMax]. Відповідь — [ChatsChanged], і далі
   /// щоразу, як вони зміняться.
@@ -724,6 +729,13 @@ final class DutyChanged extends ChatEvent {
   const DutyChanged(this.news);
 
   final DutyNews news;
+}
+
+/// Хто в мережі, вигляд чату, власне фото.
+final class SceneChanged extends ChatEvent {
+  const SceneChanged(this.news);
+
+  final SceneNews news;
 }
 
 /// Секретний чат створено: його вже можна відкрити.
@@ -1393,6 +1405,20 @@ final class SystemThemeChanged extends CoreEvent {
   const SystemThemeChanged({required this.dark});
 
   final bool dark;
+}
+
+/// Що людина вимкнула з руху: живе у профілі, тож приходить раніше за його екран.
+final class MotionChanged extends CoreEvent {
+  const MotionChanged(this.off);
+
+  final MotionOff off;
+}
+
+/// Чи просить система менше руху; доти, доки не сказала, — ні. Діє й на екрані блокування.
+final class CalmChanged extends CoreEvent {
+  const CalmChanged({required this.calm});
+
+  final bool calm;
 }
 
 /// Кольори екрана блокування. Перший раз — ще до будь-якого екрана.

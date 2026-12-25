@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/app.dart';
 import 'package:kilogram/src/core/core_client.dart';
+import 'package:kilogram/src/design/parts/avatar.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
 import 'package:kilogram/src/screens/call_view.dart';
@@ -340,6 +341,33 @@ void main() {
       await after(_call(CallStage.ended, end: CallEnd.hungUp, camera: Gear.on)),
       isEmpty,
     );
+  });
+
+  testWidgets('a call shows the photo of the one who is called', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester);
+    await _emit(
+      tester,
+      core,
+      const ChatChanged(
+        ChatInfo(
+          chat: _chat,
+          kind: ChatKind.person,
+          title: 'Оля',
+          canWrite: true,
+          more: ChatMore(photo: 7),
+        ),
+      ),
+    );
+    await _press(tester, _l10n.callVoice);
+    await _emit(tester, core, CallChanged(_call(CallStage.dialing)));
+    final AvatarFace face = tester
+        .widget<Avatar>(
+          find.descendant(of: _layer, matching: find.byType(Avatar)),
+        )
+        .face;
+    expect((face.chat, face.photo), (_chat, 7));
   });
 
   testWidgets('chats stay at hand during a call', (WidgetTester tester) async {

@@ -4,6 +4,7 @@ import '../calls/call_show.dart';
 import '../chats/chats.dart';
 import '../chats/faces.dart';
 import '../chats/forwarding.dart';
+import '../chats/people.dart';
 import '../chats/search.dart';
 import '../chats/topics.dart';
 import '../core/core_client.dart';
@@ -11,13 +12,12 @@ import '../design/design_view.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/chat_back.dart';
-import '../design/parts/icon_action.dart';
 import '../design/parts/service_pill.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/slide.dart';
+import '../motion/sparks.dart';
 import '../security/safety.dart';
-import '../widgets/closable_note.dart';
 import '../widgets/row_list.dart';
-import '../widgets/screen_body.dart';
 import '../widgets/search_field.dart';
 import 'chat_list_view.dart';
 import 'chat_sheets.dart';
@@ -26,6 +26,7 @@ import 'chat_view.dart';
 import 'devices_view.dart';
 import 'folder_places.dart';
 import 'main_menu.dart';
+import 'notice_strip.dart';
 import 'once_view.dart';
 import 'photo_view.dart';
 import 'pinned_strip.dart' show excerptOf;
@@ -175,16 +176,19 @@ class _ChatsViewState extends State<ChatsView> {
   @override
   Widget build(BuildContext context) => FaceScope(
     faces: widget.chats.faces,
-    child: Scaffold(
-      body: SafeArea(
-        child: ListenableBuilder(
-          listenable: Listenable.merge(<Listenable>[
-            widget.chats,
-            widget.safety,
-          ]),
-          builder: (BuildContext context, Widget? child) => LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints box) =>
-                _panes(context, box.biggest),
+    child: PeopleScope(
+      people: widget.chats.people,
+      child: Scaffold(
+        body: SafeArea(
+          child: ListenableBuilder(
+            listenable: Listenable.merge(<Listenable>[
+              widget.chats,
+              widget.safety,
+            ]),
+            builder: (BuildContext context, Widget? child) => LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints box) =>
+                  Sparks(child: _panes(context, box.biggest)),
+            ),
           ),
         ),
       ),
@@ -212,7 +216,14 @@ class _ChatsViewState extends State<ChatsView> {
     );
     final Widget chat = FocusTraversalGroup(
       key: _chatPane,
-      child: _chat(context, open, wide: wide),
+      child: SlideSwitch(
+        id: open,
+        rank: open == null ? 0 : 1,
+        moves: wide,
+        // Секретний чат не лишається на екрані й на мить.
+        keeps: open?.kind != ChatKind.secret,
+        child: _chat(context, open, wide: wide),
+      ),
     );
     return Stack(
       children: <Widget>[
@@ -231,12 +242,17 @@ class _ChatsViewState extends State<ChatsView> {
                     DesignNode.chatPane: (_) => chat,
                   }),
                 )
-              : Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    _shown(list, visible: needsList),
-                    _shown(chat, visible: !needsList),
-                  ],
+              : SlideSwitch(
+                  id: needsList,
+                  rank: needsList ? 0 : 1,
+                  keeps: needsList || open.kind != ChatKind.secret,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      _shown(list, visible: needsList),
+                      _shown(chat, visible: !needsList),
+                    ],
+                  ),
                 ),
         ),
         // Поверх обох частин: фото займає все вікно.
@@ -268,6 +284,7 @@ class _ChatsViewState extends State<ChatsView> {
             key: const ValueKey<String>('menu'),
             child: MainMenu(
               account: widget.account,
+              people: widget.chats.people,
               link: widget.link,
               entries: widget.menu,
               onClose: () => setState(() => _menuOpen = false),
@@ -305,35 +322,27 @@ class _ChatsViewState extends State<ChatsView> {
 
   /// Новий вхід чужим лишитись не мусить: рядок не закрити, доки людина не скаже, чий він
   /// (<https://core.telegram.org/api/auth#confirming-login>).
-  Widget _newLogin(AppLocalizations l10n, Device device) {
+  Notice _newLogin(AppLocalizations l10n, Device device) {
     final Safety safety = widget.safety;
     final bool busy = safety.isAskingDevices;
-    final String? trouble = devicesTroubleText(l10n, safety.devicesTrouble);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 8, 8, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 8,
-        children: <Widget>[
-          ErrorNote(newLoginText(l10n, device)),
-          if (trouble != null) ErrorNote(trouble),
-          Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              TextButton(
-                onPressed: busy ? null : () => safety.confirmDevice(device),
-                child: Text(l10n.deviceItWasMe),
-              ),
-              FilledButton(
-                onPressed: busy ? null : () => safety.endDevice(device),
-                child: Text(l10n.deviceNotMe),
-              ),
-            ],
-          ),
-        ],
-      ),
+    return Notice(
+      text: <String>[
+        // Спершу — чому не вийшло: дві перші стрічки видно завжди.
+        ?devicesTroubleText(l10n, safety.devicesTrouble),
+        newLoginText(l10n, device),
+      ].join('\n'),
+      urgent: true,
+      must: true,
+      actions: <Widget>[
+        TextButton(
+          onPressed: busy ? null : () => safety.confirmDevice(device),
+          child: Text(l10n.deviceItWasMe),
+        ),
+        FilledButton(
+          onPressed: busy ? null : () => safety.endDevice(device),
+          child: Text(l10n.deviceNotMe),
+        ),
+      ],
     );
   }
 
@@ -341,28 +350,43 @@ class _ChatsViewState extends State<ChatsView> {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final Look look = Look.of(context);
     final Safety safety = widget.safety;
-    final List<Widget> notes = <Widget>[
+    final List<Notice> notices = <Notice>[
       if (safety.newLogins.firstOrNull case final Device device)
         _newLogin(l10n, device),
       if (widget.failedAttempts > 0 && !_attemptsClosed)
-        ClosableNote(
-          l10n.sessionFailedAttempts(widget.failedAttempts),
+        Notice(
+          text: l10n.sessionFailedAttempts(widget.failedAttempts),
+          urgent: true,
           onClose: () => setState(() => _attemptsClosed = true),
         ),
       if (widget.secretsLost && !_lostClosed)
-        ClosableNote(
-          l10n.warningSecretsLost,
+        Notice(
+          text: l10n.warningSecretsLost,
+          urgent: true,
           onClose: () => setState(() => _lostClosed = true),
         ),
       // Слово самого Telegram: показати його — умова API.
       for (final NoticeArrived notice in widget.chats.notices)
-        _telegram(l10n, look, notice),
+        Notice(
+          text: notice.text,
+          must: true,
+          onClose: () => widget.chats.closeNotice(notice),
+        ),
       if (widget.chats.rowTrouble ?? widget.chats.folderTrouble
           case final ChatRefusal trouble)
-        ClosableNote(
-          refusalText(l10n, trouble),
+        Notice(
+          text: refusalText(l10n, trouble),
+          urgent: true,
           onClose: widget.chats.forgetTrouble,
         ),
+      if (safety.remindsCloudPassword)
+        Notice(
+          text: l10n.twoFactorMissing,
+          onClose: safety.remindLater,
+          closeTip: l10n.twoFactorLater,
+        ),
+    ];
+    final List<Widget> strips = <Widget>[
       if (widget.chats.forwarding case final Forwarding what
           when widget.chats.isAiming)
         QuoteBar(
@@ -371,12 +395,8 @@ class _ChatsViewState extends State<ChatsView> {
           text: excerptOf(l10n, what.message),
           onClose: widget.chats.stopForwarding,
         ),
-      if (safety.remindsCloudPassword)
-        ClosableNote(
-          l10n.twoFactorMissing,
-          onClose: safety.remindLater,
-          tooltip: l10n.twoFactorLater,
-        ),
+      if (notices.isNotEmpty)
+        NoticeStrip(notices: notices, maxHeight: height / 4),
     ];
     return Stack(
       children: <Widget>[
@@ -392,14 +412,11 @@ class _ChatsViewState extends State<ChatsView> {
                   child: _header(l10n, look),
                 ),
               ),
-              if (notes.isNotEmpty)
-                // Не більше за третину: у малому вікні з великим шрифтом витіснило б сам список.
-                DesignNode.notices: (_) => ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: height / 3),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Column(children: notes),
-                  ),
+              if (strips.isNotEmpty)
+                DesignNode.notices: (_) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: strips,
                 ),
               if (strip && hasFolders(widget.chats) && !_search.isOpen)
                 DesignNode.foldersStrip: (_) =>
@@ -429,51 +446,40 @@ class _ChatsViewState extends State<ChatsView> {
   Widget _rows() {
     final Topics? topics = widget.chats.topics;
     final bool found = _search.isOpen;
-    return Stack(
-      fit: StackFit.expand,
-      children: <Widget>[
-        _shown(
-          ChatListView(
-            key: ValueKey<ChatPlace>(widget.chats.place),
-            chats: widget.chats,
-            focus: _listing,
-          ),
-          visible: !found && topics == null,
-        ),
-        if (topics != null)
+    final ChatPlace place = widget.chats.place;
+    final int folder = widget.chats.folders.folders.indexWhere(
+      (Folder folder) => folder.id == place.folder,
+    );
+    return SlideSwitch(
+      id: (place, topics, found),
+      // Папки — в тому порядку, у якому стоять; теми — глибше за них, а пошук — над усім.
+      rank: found ? 1 << 17 : (topics == null ? folder : 1 << 16),
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
           _shown(
-            TopicsView(
-              key: ObjectKey(topics),
+            ChatListView(
+              key: ValueKey<ChatPlace>(widget.chats.place),
               chats: widget.chats,
-              topics: topics,
-              onBack: _closeTopics,
+              focus: _listing,
             ),
-            visible: !found,
+            visible: !found && topics == null,
           ),
-        if (found) SearchView(chats: widget.chats, rows: _found),
-      ],
+          if (topics != null)
+            _shown(
+              TopicsView(
+                key: ObjectKey(topics),
+                chats: widget.chats,
+                topics: topics,
+                onBack: _closeTopics,
+              ),
+              visible: !found,
+            ),
+          if (found) SearchView(chats: widget.chats, rows: _found),
+        ],
+      ),
     );
   }
-
-  Widget _telegram(AppLocalizations l10n, Look look, NoticeArrived notice) =>
-      Row(
-        children: <Widget>[
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(17, 8, 8, 8),
-              child: Semantics(
-                liveRegion: true,
-                child: Text(notice.text, style: look.text(TextRole.body)),
-              ),
-            ),
-          ),
-          IconAction(
-            icon: AppIcon.close,
-            tip: l10n.actionClose,
-            onPressed: () => widget.chats.closeNotice(notice),
-          ),
-        ],
-      );
 
   Widget _header(AppLocalizations l10n, Look look) => DesignView(
     screen: DesignScreen.listHeader,

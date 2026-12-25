@@ -10,6 +10,7 @@ import '../design/look.dart';
 import '../design/parts/icon_action.dart';
 import '../design/parts/menu_entry.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../motion/motion.dart';
 import '../widgets/whole_seen.dart';
 
 /// Реклама Telegram (F300): показувати всю, з позначкою, рекламодавцем і скаргою, велять умови API
@@ -111,6 +112,7 @@ class _AdBody extends StatelessWidget {
           ),
           if (menu.isNotEmpty)
             MenuAnchor(
+              animated: Motion.of(context).chat,
               consumeOutsideTap: true,
               semanticLabel: l10n.dutyAdMenu,
               menuChildren: menu,

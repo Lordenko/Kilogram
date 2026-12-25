@@ -12,6 +12,7 @@ import 'package:kilogram/src/content/voice.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
+import 'package:kilogram/src/screens/message_bubble.dart';
 import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/screens/quote_bar.dart';
 import 'package:kilogram/src/screens/record_panel.dart';
@@ -209,9 +210,7 @@ Future<_Core> _open(
   tester.platformDispatcher.localesTestValue = <Locale>[const Locale('en')];
   addTearDown(tester.platformDispatcher.clearLocalesTestValue);
   if (calm) {
-    tester.platformDispatcher.accessibilityFeaturesTestValue =
-        const FakeAccessibilityFeatures(disableAnimations: true);
-    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    moves(on: false);
   }
   final _Core core = _Core();
   await tester.pumpWidget(KilogramApp(core: core));
@@ -398,7 +397,11 @@ void main() {
         ),
       ]);
       // Сховане зчитувач екрана не вимовляє, і в альбомі теж.
-      final String said = tester.getSemantics(_at(1)).label;
+      final String said = tester
+          .getSemantics(
+            find.descendant(of: _at(1), matching: find.byType(MessageBubble)),
+          )
+          .label;
       expect(said, contains('▒▒▒ did it\nat home'));
       expect(said, isNot(contains('who')));
       semantics.dispose();
@@ -934,6 +937,8 @@ void main() {
   });
 
   group('a sticker', () {
+    setUp(() => moves(on: true));
+
     late List<String> frames;
 
     setUp(() {

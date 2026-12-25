@@ -403,7 +403,7 @@ void main() {
           const TwoFactorChanged(missing: true, remind: true),
         );
         // Текст не торкається краю панелі.
-        expect(tester.getTopLeft(find.text(l10n.twoFactorMissing)).dx, 8);
+        expect(tester.getTopLeft(find.text(l10n.twoFactorMissing)).dx, 12);
         await _tap(tester, find.byTooltip(l10n.twoFactorLater));
         expect(core.commands.last, 'later');
         await _emit(
