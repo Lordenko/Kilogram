@@ -795,8 +795,9 @@ void main() {
       await _openChat(tester, core, _secret);
       await _emit(tester, core, _header(SecretStage.open));
       expect(warning, findsNothing);
-      await openPage(tester, _l10n, _l10n.securityOpen(1));
-      expect(warning, findsOneWidget);
+      // У «Безпеці» збірки розробника — свій рядок (AUDIT.md D180), а тут застереження — правда.
+      await openPage(tester, _l10n, _l10n.securityOpen(0));
+      expect(find.text(_l10n.securityDevBuild), findsOneWidget);
     });
 
     testWidgets('that old chats are lost stands above the list', (

@@ -5397,6 +5397,7 @@ impl SseDecode for crate::api::talk::ChatMore {
         let mut var_muted = <bool>::sse_decode(deserializer);
         let mut var_canJoin = <bool>::sse_decode(deserializer);
         let mut var_canLeave = <bool>::sse_decode(deserializer);
+        let mut var_fades = <bool>::sse_decode(deserializer);
         let mut var_trust = <crate::api::duty::TrustKind>::sse_decode(deserializer);
         return crate::api::talk::ChatMore {
             forum: var_forum,
@@ -5405,6 +5406,7 @@ impl SseDecode for crate::api::talk::ChatMore {
             muted: var_muted,
             can_join: var_canJoin,
             can_leave: var_canLeave,
+            fades: var_fades,
             trust: var_trust,
         };
     }
@@ -9730,6 +9732,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::talk::ChatMore {
             self.muted.into_into_dart().into_dart(),
             self.can_join.into_into_dart().into_dart(),
             self.can_leave.into_into_dart().into_dart(),
+            self.fades.into_into_dart().into_dart(),
             self.trust.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -12704,6 +12707,7 @@ impl SseEncode for crate::api::talk::ChatMore {
         <bool>::sse_encode(self.muted, serializer);
         <bool>::sse_encode(self.can_join, serializer);
         <bool>::sse_encode(self.can_leave, serializer);
+        <bool>::sse_encode(self.fades, serializer);
         <crate::api::duty::TrustKind>::sse_encode(self.trust, serializer);
     }
 }

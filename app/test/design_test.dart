@@ -311,7 +311,7 @@ void main() {
     testWidgets('marks where a warning waits', (WidgetTester tester) async {
       final FakeCoreClient core = FakeCoreClient(
         first: const SessionScreen(
-          warnings: <SecurityWarning>{SecurityWarning.softErase},
+          warnings: <SecurityWarning>{SecurityWarning.lockUnseen},
         ),
       );
       await tester.pumpWidget(KilogramApp(core: core));

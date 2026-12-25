@@ -203,7 +203,7 @@ pub const DESKTOP_TARGET: CalibrationTarget = CalibrationTarget {
 };
 
 /// Android: ~1 с, до 256 MiB. Доріжок поки одна: рішення про паралельність стосувалось ПК, а
-/// big.LITTLE і LMK треба поміряти на пристроях (фаза 4, `AUDIT.md` D25).
+/// big.LITTLE і LMK треба поміряти на пристроях (фаза 10, `AUDIT.md` D25).
 pub const ANDROID_TARGET: CalibrationTarget = CalibrationTarget {
     time: Duration::from_secs(1),
     max_m_kib: 262_144,

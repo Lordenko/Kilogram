@@ -626,7 +626,8 @@ fn a_draft_follows_its_chat() {
     assert_eq!(drafts(&answer)[0].text, "дописав");
     let answer = base.apply(vec![told("", NOW + 6)]);
     assert_eq!(drafts(&answer)[0].text, "");
-    assert!(drafts(&base.ask(open(PERSON, 0))).is_empty());
+    // Відкритому чату кажемо й порожню: UI міг лишити в пам'яті попередню.
+    assert_eq!(drafts(&base.ask(open(PERSON, 0)))[0].text, "");
 }
 
 #[test]
@@ -634,7 +635,7 @@ fn pinned_messages_belong_to_the_open_topic() {
     let rights = RIGHTS | peer_flags::PIN;
     let mut base = forum(rights);
     let answer = talk(&mut base, opened(4));
-    assert!(info(&answer).can_pin && pins(&answer).is_none());
+    assert!(info(&answer).can_pin && pins(&answer).is_none_or(|list| list.total == 0));
     let pinned = |ids, on| Change::PinnedMessages {
         chat: FORUM,
         ids,

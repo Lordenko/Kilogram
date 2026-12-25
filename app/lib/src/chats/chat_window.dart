@@ -38,6 +38,10 @@ class ChatWindow {
   /// Росте, коли вікно починається заново: старе місце на екрані вже нічого не означає.
   int epoch = 0;
 
+  /// Показане — з минулого разу, а що в чаті тепер, ядро ще не сказало. Сусідніх частин доти не
+  /// просимо й нового не додаємо: між ними й показаним лишився б непомічений пропуск.
+  bool held = false;
+
   /// Що вже просили в ядра: один запит у кожен бік за раз.
   bool _asksOlder = false;
   bool _asksNewer = false;
@@ -53,7 +57,7 @@ class ChatWindow {
 
   /// Номер, від якого просити старіші; `null` — не треба або вже просили.
   int? askOlder() {
-    if (_asksOlder || start || isBlank) {
+    if (_asksOlder || held || start || isBlank) {
       return null;
     }
     _asksOlder = true;
@@ -62,7 +66,7 @@ class ChatWindow {
 
   /// Те саме для новіших.
   int? askNewer() {
-    if (_asksNewer || end || _messages.isEmpty || isBlank) {
+    if (_asksNewer || held || end || _messages.isEmpty || isBlank) {
       return null;
     }
     _asksNewer = true;
@@ -97,8 +101,43 @@ class ChatWindow {
     start = part.start;
     end = part.end;
     at = part.at;
+    held = false;
     forgetAsked();
     _begin();
+  }
+
+  /// Чи є в [part] місце опори. Доки ядро відповідало, людина могла прогорнути далі.
+  bool isCoveredBy(History part) {
+    final List<Message> now = part.messages;
+    return (part.start ||
+            now.isNotEmpty && compareIds(now.first.id, pivot) <= 0) &&
+        (part.end || now.isNotEmpty && compareIds(now.last.id, pivot) >= 0);
+  }
+
+  /// Замінює показане з минулого разу тим, що є тепер. Місце на екрані те саме: опора лишається, а
+  /// коли її видалили — стає наступне за нею.
+  void renew(History part) {
+    _messages = part.messages.toList();
+    start = part.start;
+    end = part.end;
+    at = part.at;
+    held = false;
+    forgetAsked();
+    if (_messages.isNotEmpty && _find(pivot) < 0) {
+      pivot = _messages[math.min(_lowerBound(pivot), _messages.length - 1)].id;
+    }
+    _trim();
+  }
+
+  /// Нічого не показано й нічого не відомо.
+  void clear() {
+    _messages = <Message>[];
+    start = false;
+    end = false;
+    at = 0;
+    held = false;
+    forgetAsked();
+    epoch++;
   }
 
   void _addOlder(History part) {
@@ -176,6 +215,9 @@ class ChatWindow {
 
   /// Чи місце повідомленню у вікні. За краєм, де ще є невідоме, лишився б непомічений пропуск.
   bool _belongs(int id) {
+    if (held) {
+      return end && id < 0;
+    }
     if (_messages.isEmpty || compareIds(id, _messages.last.id) > 0) {
       return end;
     }
@@ -193,6 +235,9 @@ class ChatWindow {
       if (id == pivot && _messages.isNotEmpty) {
         pivot = _messages[math.min(index, _messages.length - 1)].id;
       }
+    }
+    if (held && _messages.isEmpty) {
+      clear();
     }
   }
 

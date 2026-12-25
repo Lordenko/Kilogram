@@ -54,6 +54,69 @@ void main() {
     expect(ids, <int>[1, 5, -1, -2, -10]);
   });
 
+  group('what is held from the last time', () {
+    ChatWindow held(int first, int last, {bool end = true}) =>
+        _opened(first, last, end: end)
+          ..pivot = 5
+          ..held = true;
+
+    test('asks for nothing and takes only its own', () {
+      final ChatWindow window = held(1, 9, end: false);
+      expect(window.askOlder(), isNull);
+      expect(window.askNewer(), isNull);
+      final ChatWindow whole = held(1, 9)
+        ..put(<Message>[
+          _message(12),
+          _message(-1),
+          _message(3, text: 'edited'),
+        ]);
+      expect(_ids(whole), <int>[1, 2, 3, 4, 5, 6, 7, 8, 9, -1]);
+      expect(whole[3]?.text, 'edited');
+    });
+
+    test('is renewed around the same message', () {
+      final ChatWindow window = held(1, 9);
+      final int epoch = window.epoch;
+      window.renew(_part(HistoryPart.opened, _range(4, 20)));
+      expect(window.epoch, epoch);
+      expect(window.pivot, 5);
+      expect(window.held, isFalse);
+      expect(_ids(window).first, 4);
+      expect(window.askOlder(), 4);
+      expect(window.askNewer(), 20);
+
+      // Опору видалили: далі нею стає наступне.
+      final ChatWindow other = held(1, 9)
+        ..renew(_part(HistoryPart.opened, <Message>[_message(4), _message(7)]));
+      expect(other.pivot, 7);
+    });
+
+    test('an answer about another place does not cover it', () {
+      final ChatWindow window = held(1, 9);
+      bool covers(
+        int first,
+        int last, {
+        bool start = false,
+        bool end = false,
+      }) => window.isCoveredBy(
+        _part(HistoryPart.opened, _range(first, last), start: start, end: end),
+      );
+      expect(covers(3, 8), isTrue);
+      expect(covers(6, 8), isFalse);
+      expect(covers(1, 4), isFalse);
+      // Самого повідомлення вже немає, але край — ось він.
+      expect(covers(6, 8, start: true), isTrue);
+      expect(covers(1, 4, end: true), isTrue);
+    });
+
+    test('is empty at once when all of it is erased', () {
+      final ChatWindow window = held(1, 3)..remove(<int>[1, 2, 3]);
+      expect(window.held, isFalse);
+      expect(window.isBlank, isTrue);
+      expect(window.isLoading, isTrue);
+    });
+  });
+
   group('history', () {
     test('newer messages come before the unsent ones', () {
       final ChatWindow window = _opened(1, 5)..put(<Message>[_message(-1)]);

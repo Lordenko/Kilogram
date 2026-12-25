@@ -237,7 +237,8 @@ class _SessionViewState extends State<SessionView> {
   @override
   Widget build(BuildContext context) {
     final int warnings =
-        widget.warnings.length + (widget.screen.eraseAfterLost ? 1 : 0);
+        SecurityWarning.shown(widget.warnings).length +
+        (widget.screen.eraseAfterLost ? 1 : 0);
     final Chats? chats = widget.chats;
     final PageScene scene = PageScene(
       session: widget,

@@ -33,6 +33,7 @@ const talk.ChatMore _more = talk.ChatMore(
   muted: false,
   canJoin: false,
   canLeave: false,
+  fades: false,
   trust: duty.TrustKind.none,
 );
 

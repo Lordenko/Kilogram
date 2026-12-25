@@ -10,7 +10,7 @@ endif()
 project(kilogram_calls LANGUAGES C CXX)
 
 if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    message(FATAL_ERROR "Поки лише Linux: Android і Windows — фази 4 і 5.")
+    message(FATAL_ERROR "Поки лише Linux: Android і Windows — фази 10 і 11.")
 endif()
 
 # Лише для розбору несправностей: stderr рушія не йде в /dev/null. У пакет така збірка не йде.

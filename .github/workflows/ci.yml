@@ -262,7 +262,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      # Версія NDK закріплена, а не LATEST; рівень API 31 — тимчасовий, minSdk вирішує фаза 4.
+      # Версія NDK закріплена, а не LATEST; рівень API 31 — тимчасовий, minSdk вирішує фаза 10.
       NDK_VERSION: 27.3.13750724
       ANDROID_API: "31"
     steps:
@@ -291,7 +291,7 @@ jobs:
       - run: cargo build --workspace --locked --target aarch64-linux-android
 
   # Застосунок на Flutter (ARCHITECTURE.md §9.1): формат, аналіз, тести й релізна збірка під Linux.
-  # Android і Windows — у фазах 4 і 5, коли буде що запускати.
+  # Android і Windows — у фазах 10 і 11, коли буде що запускати.
   app:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
