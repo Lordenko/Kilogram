@@ -20,6 +20,7 @@ mod play;
 mod proxy;
 mod secret;
 mod talk;
+mod warm;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -406,12 +407,13 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 21] = [
+    let scenarios: [(&str, Scenario); 22] = [
         ("session", session),
         ("chats", chats::run),
         ("talk", talk::run),
         ("duty", duty::run),
         ("secret", secret::run),
+        ("warm", warm::run),
         ("files", files::run),
         ("play", play::run),
         ("awake", play::awake),

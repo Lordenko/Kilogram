@@ -10,6 +10,7 @@ use kg_store::{Container, Database, Device, DeviceError, MediaId, Ring, Session}
 use super::*;
 
 mod duty;
+mod held;
 mod secret;
 mod talk;
 mod warm;
@@ -490,7 +491,7 @@ fn changes_and_removals_reach_only_the_open_chat() {
     };
     assert!(answer.tell.contains(&gone));
     base.ask(Ask::Close);
-    assert!(base.apply(vec![edited(PERSON, 4)]).tell.is_empty());
+    assert!(messages(&base.apply(vec![edited(PERSON, 4)])).is_empty());
 }
 
 #[test]

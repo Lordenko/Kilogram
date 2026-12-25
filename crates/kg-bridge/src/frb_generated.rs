@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 120828039;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1613970387;
 
 // Section: executor
 
@@ -4206,6 +4206,41 @@ fn wire__crate__api__talk__show_topics_impl(
         },
     )
 }
+fn wire__crate__api__warm__stand_at_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "stand_at",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_chat = <i64>::sse_decode(&mut deserializer);
+            let api_topic = <i32>::sse_decode(&mut deserializer);
+            let api_id = <i32>::sse_decode(&mut deserializer);
+            let api_shift = <i32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::warm::stand_at(api_chat, api_topic, api_id, api_shift);
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__duty__start_bot_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -6103,6 +6138,7 @@ impl SseDecode for crate::api::FromCore {
         let mut var_callDirect = <Option<bool>>::sse_decode(deserializer);
         let mut var_talk = <Option<crate::api::talk::TalkInfo>>::sse_decode(deserializer);
         let mut var_duty = <Option<crate::api::duty::DutyInfo>>::sse_decode(deserializer);
+        let mut var_warm = <Option<crate::api::warm::WarmInfo>>::sse_decode(deserializer);
         let mut var_guardDone = <Option<crate::api::GuardDoneInfo>>::sse_decode(deserializer);
         let mut var_guardRefused = <Option<crate::api::GuardRefusedInfo>>::sse_decode(deserializer);
         let mut var_reserve = <Option<crate::api::ReserveInfo>>::sse_decode(deserializer);
@@ -6163,6 +6199,7 @@ impl SseDecode for crate::api::FromCore {
             call_direct: var_callDirect,
             talk: var_talk,
             duty: var_duty,
+            warm: var_warm,
             guard_done: var_guardDone,
             guard_refused: var_guardRefused,
             reserve: var_reserve,
@@ -8003,6 +8040,17 @@ impl SseDecode for Option<crate::api::ReserveInfo> {
     }
 }
 
+impl SseDecode for Option<crate::api::warm::RoomInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::warm::RoomInfo>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::SecretInfo> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -8041,6 +8089,17 @@ impl SseDecode for Option<crate::api::SetupInfo> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::SetupInfo>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::warm::SpotInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::warm::SpotInfo>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -8173,6 +8232,17 @@ impl SseDecode for Option<crate::api::VoiceSpeed> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::VoiceSpeed>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::warm::WarmInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::warm::WarmInfo>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -8567,6 +8637,18 @@ impl SseDecode for crate::api::ReserveInfo {
     }
 }
 
+impl SseDecode for crate::api::warm::RoomInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_chat = <i64>::sse_decode(deserializer);
+        let mut var_topic = <i32>::sse_decode(deserializer);
+        return crate::api::warm::RoomInfo {
+            chat: var_chat,
+            topic: var_topic,
+        };
+    }
+}
+
 impl SseDecode for crate::api::talk::SearchFilter {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -8654,6 +8736,22 @@ impl SseDecode for crate::api::SetupInfo {
             suggested: var_suggested,
             sizes: var_sizes,
             header_left: var_headerLeft,
+        };
+    }
+}
+
+impl SseDecode for crate::api::warm::SpotInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_chat = <i64>::sse_decode(deserializer);
+        let mut var_topic = <i32>::sse_decode(deserializer);
+        let mut var_id = <i32>::sse_decode(deserializer);
+        let mut var_shift = <i32>::sse_decode(deserializer);
+        return crate::api::warm::SpotInfo {
+            chat: var_chat,
+            topic: var_topic,
+            id: var_id,
+            shift: var_shift,
         };
     }
 }
@@ -8925,6 +9023,20 @@ impl SseDecode for crate::api::VoiceSpeed {
     }
 }
 
+impl SseDecode for crate::api::warm::WarmInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_resume = <Option<crate::api::warm::RoomInfo>>::sse_decode(deserializer);
+        let mut var_stood = <Option<crate::api::warm::SpotInfo>>::sse_decode(deserializer);
+        let mut var_forget = <Option<crate::api::warm::RoomInfo>>::sse_decode(deserializer);
+        return crate::api::warm::WarmInfo {
+            resume: var_resume,
+            stood: var_stood,
+            forget: var_forget,
+        };
+    }
+}
+
 impl SseDecode for crate::api::WarningsInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -9100,26 +9212,27 @@ fn pde_ffi_dispatcher_sync_impl(
         126 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
         127 => wire__crate__api__show_privacy_impl(ptr, rust_vec_len, data_len),
         128 => wire__crate__api__talk__show_topics_impl(ptr, rust_vec_len, data_len),
-        129 => wire__crate__api__duty__start_bot_impl(ptr, rust_vec_len, data_len),
-        130 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
-        131 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
-        132 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
-        133 => wire__crate__api__stop_film_impl(ptr, rust_vec_len, data_len),
-        134 => wire__crate__api__talk__stop_search_impl(ptr, rust_vec_len, data_len),
-        135 => wire__crate__api__stop_sticker_impl(ptr, rust_vec_len, data_len),
-        136 => wire__crate__api__stop_voice_impl(ptr, rust_vec_len, data_len),
-        137 => wire__crate__api__switch_account_impl(ptr, rust_vec_len, data_len),
-        138 => wire__crate__api__try_design_impl(ptr, rust_vec_len, data_len),
-        139 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
-        140 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
-        141 => wire__crate__api__unpick_files_impl(ptr, rust_vec_len, data_len),
-        142 => wire__crate__api__talk__unpin_all_impl(ptr, rust_vec_len, data_len),
-        143 => wire__crate__api__talk__unpin_message_impl(ptr, rust_vec_len, data_len),
-        144 => wire__crate__api__use_contrast_design_impl(ptr, rust_vec_len, data_len),
-        145 => wire__crate__api__use_proxy_impl(ptr, rust_vec_len, data_len),
-        146 => wire__crate__api__duty__vote_poll_impl(ptr, rust_vec_len, data_len),
-        147 => wire__crate__api__talk__watch_folders_impl(ptr, rust_vec_len, data_len),
-        148 => wire__crate__api__duty__watch_later_impl(ptr, rust_vec_len, data_len),
+        129 => wire__crate__api__warm__stand_at_impl(ptr, rust_vec_len, data_len),
+        130 => wire__crate__api__duty__start_bot_impl(ptr, rust_vec_len, data_len),
+        131 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
+        132 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
+        133 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
+        134 => wire__crate__api__stop_film_impl(ptr, rust_vec_len, data_len),
+        135 => wire__crate__api__talk__stop_search_impl(ptr, rust_vec_len, data_len),
+        136 => wire__crate__api__stop_sticker_impl(ptr, rust_vec_len, data_len),
+        137 => wire__crate__api__stop_voice_impl(ptr, rust_vec_len, data_len),
+        138 => wire__crate__api__switch_account_impl(ptr, rust_vec_len, data_len),
+        139 => wire__crate__api__try_design_impl(ptr, rust_vec_len, data_len),
+        140 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
+        141 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
+        142 => wire__crate__api__unpick_files_impl(ptr, rust_vec_len, data_len),
+        143 => wire__crate__api__talk__unpin_all_impl(ptr, rust_vec_len, data_len),
+        144 => wire__crate__api__talk__unpin_message_impl(ptr, rust_vec_len, data_len),
+        145 => wire__crate__api__use_contrast_design_impl(ptr, rust_vec_len, data_len),
+        146 => wire__crate__api__use_proxy_impl(ptr, rust_vec_len, data_len),
+        147 => wire__crate__api__duty__vote_poll_impl(ptr, rust_vec_len, data_len),
+        148 => wire__crate__api__talk__watch_folders_impl(ptr, rust_vec_len, data_len),
+        149 => wire__crate__api__duty__watch_later_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -10548,6 +10661,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::FromCore {
             self.call_direct.into_into_dart().into_dart(),
             self.talk.into_into_dart().into_dart(),
             self.duty.into_into_dart().into_dart(),
+            self.warm.into_into_dart().into_dart(),
             self.guard_done.into_into_dart().into_dart(),
             self.guard_refused.into_into_dart().into_dart(),
             self.reserve.into_into_dart().into_dart(),
@@ -11808,6 +11922,22 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::ReserveInfo> for crate::api::
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::warm::RoomInfo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.chat.into_into_dart().into_dart(),
+            self.topic.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::warm::RoomInfo {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::warm::RoomInfo> for crate::api::warm::RoomInfo {
+    fn into_into_dart(self) -> crate::api::warm::RoomInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::talk::SearchFilter {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -11920,6 +12050,24 @@ impl flutter_rust_bridge::IntoDart for crate::api::SetupInfo {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::SetupInfo {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::SetupInfo> for crate::api::SetupInfo {
     fn into_into_dart(self) -> crate::api::SetupInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::warm::SpotInfo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.chat.into_into_dart().into_dart(),
+            self.topic.into_into_dart().into_dart(),
+            self.id.into_into_dart().into_dart(),
+            self.shift.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::warm::SpotInfo {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::warm::SpotInfo> for crate::api::warm::SpotInfo {
+    fn into_into_dart(self) -> crate::api::warm::SpotInfo {
         self
     }
 }
@@ -12194,6 +12342,23 @@ impl flutter_rust_bridge::IntoDart for crate::api::VoiceSpeed {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::VoiceSpeed {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::VoiceSpeed> for crate::api::VoiceSpeed {
     fn into_into_dart(self) -> crate::api::VoiceSpeed {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::warm::WarmInfo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.resume.into_into_dart().into_dart(),
+            self.stood.into_into_dart().into_dart(),
+            self.forget.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::warm::WarmInfo {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::warm::WarmInfo> for crate::api::warm::WarmInfo {
+    fn into_into_dart(self) -> crate::api::warm::WarmInfo {
         self
     }
 }
@@ -13226,6 +13391,7 @@ impl SseEncode for crate::api::FromCore {
         <Option<bool>>::sse_encode(self.call_direct, serializer);
         <Option<crate::api::talk::TalkInfo>>::sse_encode(self.talk, serializer);
         <Option<crate::api::duty::DutyInfo>>::sse_encode(self.duty, serializer);
+        <Option<crate::api::warm::WarmInfo>>::sse_encode(self.warm, serializer);
         <Option<crate::api::GuardDoneInfo>>::sse_encode(self.guard_done, serializer);
         <Option<crate::api::GuardRefusedInfo>>::sse_encode(self.guard_refused, serializer);
         <Option<crate::api::ReserveInfo>>::sse_encode(self.reserve, serializer);
@@ -14818,6 +14984,16 @@ impl SseEncode for Option<crate::api::ReserveInfo> {
     }
 }
 
+impl SseEncode for Option<crate::api::warm::RoomInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::warm::RoomInfo>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::SecretInfo> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -14854,6 +15030,16 @@ impl SseEncode for Option<crate::api::SetupInfo> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::SetupInfo>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::warm::SpotInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::warm::SpotInfo>::sse_encode(value, serializer);
         }
     }
 }
@@ -14974,6 +15160,16 @@ impl SseEncode for Option<crate::api::VoiceSpeed> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::VoiceSpeed>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::warm::WarmInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::warm::WarmInfo>::sse_encode(value, serializer);
         }
     }
 }
@@ -15277,6 +15473,14 @@ impl SseEncode for crate::api::ReserveInfo {
     }
 }
 
+impl SseEncode for crate::api::warm::RoomInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i64>::sse_encode(self.chat, serializer);
+        <i32>::sse_encode(self.topic, serializer);
+    }
+}
+
 impl SseEncode for crate::api::talk::SearchFilter {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -15351,6 +15555,16 @@ impl SseEncode for crate::api::SetupInfo {
         <u32>::sse_encode(self.suggested, serializer);
         <Vec<u32>>::sse_encode(self.sizes, serializer);
         <bool>::sse_encode(self.header_left, serializer);
+    }
+}
+
+impl SseEncode for crate::api::warm::SpotInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i64>::sse_encode(self.chat, serializer);
+        <i32>::sse_encode(self.topic, serializer);
+        <i32>::sse_encode(self.id, serializer);
+        <i32>::sse_encode(self.shift, serializer);
     }
 }
 
@@ -15561,6 +15775,15 @@ impl SseEncode for crate::api::VoiceSpeed {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::warm::WarmInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<crate::api::warm::RoomInfo>>::sse_encode(self.resume, serializer);
+        <Option<crate::api::warm::SpotInfo>>::sse_encode(self.stood, serializer);
+        <Option<crate::api::warm::RoomInfo>>::sse_encode(self.forget, serializer);
     }
 }
 
