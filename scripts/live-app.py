@@ -204,7 +204,7 @@ class App:
         self.core = subprocess.Popen([core], env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.window = self.ui = None
 
-    def screen(self):
+    def painter(self):
         """pid процесу, який зараз малює у вікні; `None` — ніхто."""
         for stat in pathlib.Path("/proc").glob("[0-9]*/stat"):
             try:
@@ -222,7 +222,7 @@ class App:
         old = self.ui
 
         def fresh():
-            pid = self.screen()
+            pid = self.painter()
             return pid if pid != old else None
         self.ui = wait("новий екран", fresh, seconds)
         if old is not None:
