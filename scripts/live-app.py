@@ -256,6 +256,12 @@ class App:
         row = width * 3
         return [pixels[at + row // 2:at + row] for at in range(160 * row, len(pixels) - 150 * row, row)]
 
+    def lines(self):
+        """Те саме, але лише де в рядку чорнило: шпалера стоїть, коли текст гортають. Стовпці — праворуч
+        від вказівника миші й ліворуч від кнопки «вниз»."""
+        ink = bytes(by < 90 for by in range(256))
+        return [row[420:2370][1::3].translate(ink) for row in self.history()]
+
     def share(self, *colors):
         """Яка частка вікна точно одного з кольорів `#rrggbb`."""
         _, pixels = self.screen()
@@ -597,6 +603,12 @@ def returned(app):
     print("повернення в чат: той самий кадр")
 
 
+def apart(one, two, by):
+    """Яка частка рядків пікселів інша, коли друге зсунуто вниз на `by`."""
+    pairs = list(zip(one[max(-by, 0):], two[max(by, 0):]))
+    return sum(a != b for a, b in pairs) / len(pairs)
+
+
 def resumed(app, desktop, report):
     """Після пароля чат відкривається сам і там, де його прогорнули (F446, F447). Останнім: паніка
     місць не пише, тож доти після кожного пароля стояв список."""
@@ -607,17 +619,26 @@ def resumed(app, desktop, report):
     app.focus("tab", "tab", mods="SHIFT")
     app.focus("pageup", "pageup")
     pause(1.5)
+    before = app.lines()
+    # У довгому повідомленні всі рядки однакові, і чуже місце виглядало б своїм: гортаємо до його краю.
+    for _ in range(8):
+        if min(apart(before, before, by) for by in range(8, 200)) > 0.05:
+            break
+        app.focus("pageup")
+        pause(1.5)
+        before = app.lines()
+    else:
+        sys.exit("місця, яке ні з чим не сплутати, в історії немає")
     app.shot("r4-left")
-    before = app.history()
     system_lock(app, desktop)
     report("ядро після блокування з прогорнутим чатом", app.leaks())
     app.unlock()
     pause(1)
     app.shot("r5-resumed")
-    now = app.history()
+    now = app.lines()
     # Місце — у цілих логічних пікселях, а гортає й на частки: рядок пікселів угору чи вниз — воно.
-    others = [sum(a != b for a, b in zip(before[max(by, 0):], now[max(-by, 0):])) for by in (-1, 0, 1)]
-    assert min(others) < len(before) // 20, f"після пароля чат стоїть не там: інших рядків пікселів — {others}"
+    others = [apart(before, now, by) for by in (-1, 0, 1)]
+    assert min(others) < 0.05, f"після пароля чат стоїть не там: інших рядків пікселів — {others}"
     print("після пароля: той самий чат на тому самому місці")
 
 
