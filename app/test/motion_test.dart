@@ -333,6 +333,52 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    testWidgets('nothing is built anew while it moves', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _show(tester);
+      await _openChat(tester, core, <Message>[
+        for (int id = 1; id <= 40; id++) _message(id),
+      ]);
+      await tester.pumpAndSettle();
+      await _openChat(tester, core, <Message>[
+        for (int id = 100; id <= 140; id++) _message(id),
+      ], chat: _other);
+      await tester.pump(const Duration(milliseconds: 16));
+      final List<String> built = <String>[];
+      debugOnRebuildDirtyWidget = (Element element, _) =>
+          built.add('${element.widget.runtimeType}');
+      for (int frame = 0; frame < 8; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      debugOnRebuildDirtyWidget = null;
+      expect(built, isEmpty);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('a wave runs from any place of the row', (
+      WidgetTester tester,
+    ) async {
+      await _show(tester);
+      final Finder wave = find.descendant(
+        of: _row(_chat),
+        matching: find.byType(PressWave),
+      );
+      final TestGesture hand = await tester.startGesture(
+        tester.getTopRight(wave) - const Offset(3, -3),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        tester.renderObject(
+          find.descendant(of: wave, matching: find.byType(CustomPaint)).first,
+        ),
+        paints..circle(),
+      );
+      await hand.up();
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('nothing slides when the system asks for less motion', (
       WidgetTester tester,
     ) async {

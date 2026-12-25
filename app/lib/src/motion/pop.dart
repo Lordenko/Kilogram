@@ -130,8 +130,9 @@ class _PressWaveState extends State<PressWave>
     final AnimationController wave = _wave ??= AnimationController(
       vsync: this,
       duration: _time,
-    )..addListener(() => setState(() {}));
-    _at = event.localPosition;
+    );
+    // Далі хвиля лише перемальовується: рядка вона щокадру не перебудовує.
+    setState(() => _at = event.localPosition);
     unawaited(wave.forward(from: 0));
   }
 
@@ -143,16 +144,18 @@ class _PressWaveState extends State<PressWave>
 
   @override
   Widget build(BuildContext context) => Listener(
+    // І між словами рядка: вони займають не весь.
+    behavior: HitTestBehavior.translucent,
     onPointerDown: _press,
     child: CustomPaint(
       painter: switch (_wave) {
-        final AnimationController wave when wave.isAnimating => _WavePainter(
+        final AnimationController wave => _WavePainter(
           _at,
-          wave.value,
+          wave,
           widget.color,
           widget.corners,
         ),
-        _ => null,
+        null => null,
       },
       child: widget.child,
     ),
@@ -160,15 +163,20 @@ class _PressWaveState extends State<PressWave>
 }
 
 class _WavePainter extends CustomPainter {
-  _WavePainter(this.at, this.t, this.color, this.corners);
+  _WavePainter(this.at, this.wave, this.color, this.corners)
+    : super(repaint: wave);
 
   final Offset at;
-  final double t;
+  final Animation<double> wave;
   final Color color;
   final BorderRadius corners;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final double t = wave.value;
+    if (!wave.isAnimating) {
+      return;
+    }
     final double far =
         <Offset>[
           Offset.zero,
@@ -195,5 +203,6 @@ class _WavePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_WavePainter old) => t != old.t || at != old.at;
+  bool shouldRepaint(_WavePainter old) =>
+      at != old.at || color != old.color || corners != old.corners;
 }

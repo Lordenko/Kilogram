@@ -123,6 +123,12 @@ class _KilogramAppState extends State<KilogramApp> {
     WidgetsBinding.instance.deferFirstFrame();
     _events = widget.core.events.listen(
       (CoreEvent event) {
+        // Чатів слухають самі екрани, а картинок і рядків за один перехід приходить з десяток:
+        // перебудовувати заради кожної весь застосунок — це кадри, яких бракувало б руху.
+        if (event is ChatEvent && event is! NoteOpened) {
+          _apply(event);
+          return;
+        }
         setState(() {
           _apply(event);
           if (event is CoreScreen) {
