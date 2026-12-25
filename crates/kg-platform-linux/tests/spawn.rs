@@ -211,14 +211,15 @@ mod linux {
         Some(words.join(" "))
     }
 
-    fn sandbox_leaves_only_one_socket() -> Check {
+    /// UI не дістається сам нікуди, навіть до композитора: з ним говорить тримач вікна.
+    fn sandbox_leaves_at_most_one_socket() -> Check {
         let abi = landlock_abi().unwrap_or(0);
         let can = |since: u32| if abi >= since { "no" } else { "yes" };
         let (file, tcp, other, bus, udp) = (can(1), can(4), can(6), can(9), can(10));
-        let ui = |relaxed| move |wayland: &Path| os(Sandbox::ui(Some(wayland), relaxed), "sandbox");
+        let ui = |relaxed| move |_: &Path| os(Sandbox::ui(relaxed), "sandbox");
         let strict = attempts(ui(false))?;
         let expected = format!(
-            "write={file} null=yes shm={file} tcp={tcp} udp={udp} wayland=yes bus={bus} \
+            "write={file} null=yes shm={file} tcp={tcp} udp={udp} wayland={bus} bus={bus} \
              abstract={other} signal={other} read=yes self=yes others=yes"
         );
         ensure(strict == expected, || {
@@ -226,18 +227,16 @@ mod linux {
         })?;
         let relaxed = attempts(ui(true))?;
         let expected = format!(
-            "write=yes null=yes shm={file} tcp=yes udp=yes wayland=yes bus={bus} abstract=yes \
+            "write=yes null=yes shm={file} tcp=yes udp=yes wayland={bus} bus={bus} abstract=yes \
              signal={other} read=yes self=yes others=yes"
         );
         ensure(relaxed == expected, || format!("relaxed: {relaxed}"))?;
-        // Процесові діалогу — шина замість композитора.
+        // Процесові діалогу — шина.
         let dialog = attempts(|wayland| {
             let bus = wayland.with_file_name("bus");
             os(Sandbox::dialog(&bus), "sandbox")
         })?;
-        let expected = strict
-            .replace("wayland=yes", &format!("wayland={bus}"))
-            .replace(&format!("bus={bus}"), "bus=yes");
+        let expected = strict.replace(&format!(" bus={bus}"), " bus=yes");
         ensure(dialog == expected, || format!("dialog: {dialog}"))
     }
 
@@ -252,6 +251,8 @@ mod linux {
                  abstract={other} signal={other} read={file} self=yes others={file}"
             )
         };
+        let window = attempts(|server| os(Sandbox::window(server), "sandbox"))?;
+        ensure(window == expect("yes", udp), || format!("window: {window}"))?;
         // Кожен запускається з файла, який йому дозволено читати, — тут це сам тест.
         let me = os(std::env::current_exe(), "current_exe")?;
         let sound = attempts(|server| os(Sandbox::sound(server, &me), "sandbox"))?;
@@ -405,8 +406,8 @@ mod linux {
             ),
             ("child_has_no_blocked_signals", child_has_no_blocked_signals),
             (
-                "sandbox_leaves_only_one_socket",
-                sandbox_leaves_only_one_socket,
+                "sandbox_leaves_at_most_one_socket",
+                sandbox_leaves_at_most_one_socket,
             ),
             ("call_processes_are_blind", call_processes_are_blind),
         ];

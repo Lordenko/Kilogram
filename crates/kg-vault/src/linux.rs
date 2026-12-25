@@ -66,6 +66,7 @@ const fn small(file: SmallFile) -> kg_platform_linux::SmallFile {
     match file {
         SmallFile::Header => kg_platform_linux::SmallFile::Header,
         SmallFile::Attempts => kg_platform_linux::SmallFile::Attempts,
+        SmallFile::LockLook => kg_platform_linux::SmallFile::LockLook,
     }
 }
 
@@ -115,6 +116,16 @@ impl Host for LinuxHost {
 
     fn remove_attempts(&self) -> Result<(), HostError> {
         let removed = self.dir.remove_small(small(SmallFile::Attempts));
+        removed.map(|_| ()).map_err(error)
+    }
+
+    fn replace_lock_look(&self, bytes: &[u8]) -> Result<(), HostError> {
+        let replaced = self.dir.replace_small(small(SmallFile::LockLook), bytes);
+        replaced.map(|_| ()).map_err(error)
+    }
+
+    fn remove_lock_look(&self) -> Result<(), HostError> {
+        let removed = self.dir.remove_small(small(SmallFile::LockLook));
         removed.map(|_| ()).map_err(error)
     }
 

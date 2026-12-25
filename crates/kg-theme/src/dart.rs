@@ -10,7 +10,7 @@ use crate::encode::encode;
 use crate::words::{self, FONTS, ICONS, PAINTS, SCREENS, TEXTS, Vary, WIDGETS};
 
 /// Текст `app/lib/src/design/generated.dart` до `dart format`.
-pub fn dart(standard: &Design, lock: &Design) -> String {
+pub fn dart(standard: &Design) -> String {
     let mut out = String::from(
         "// Згенеровано з crates/kg-theme/src/words.rs і designs/, руками не правити:\n\
          // `python3 scripts/design.py`.\n\n\
@@ -100,20 +100,14 @@ pub fn dart(standard: &Design, lock: &Design) -> String {
         let _ = write!(out, "'{family}',");
     }
     out.push_str("];\n");
-    for (about, name, design) in [
-        ("Стандартний дизайн", "standardDesign", standard),
-        ("Вигляд екрана блокування", "lockDesign", lock),
-    ] {
-        let _ = write!(
-            out,
-            "\n/// {about}, уже перевірений: порядок — crates/kg-theme/src/encode.rs.\n\
-             const List<int> {name} = ["
-        );
-        for cell in encode(design) {
-            let _ = write!(out, "{cell},");
-        }
-        out.push_str("];\n");
+    out.push_str(
+        "\n/// Стандартний дизайн, уже перевірений: порядок — crates/kg-theme/src/encode.rs.\n\
+         const List<int> standardDesign = [",
+    );
+    for cell in encode(standard) {
+        let _ = write!(out, "{cell},");
     }
+    out.push_str("];\n");
     out
 }
 

@@ -9,7 +9,7 @@ import 'calls/call_show.dart';
 import 'chats/chats.dart';
 import 'core/core_client.dart';
 import 'design/design_show.dart';
-import 'design/generated.dart' show ColorRole;
+import 'design/lock_look.dart';
 import 'design/look.dart';
 import 'dev/note_panel.dart';
 import 'l10n/generated/app_localizations.dart';
@@ -72,6 +72,13 @@ class _KilogramAppState extends State<KilogramApp> {
   bool _systemDark = false;
   ThemeChoice? _theme;
 
+  /// Кольори екрана блокування: з профілем не міняються, тож і не забуваються.
+  LockLook _lockLook = LockLook.standard();
+  bool _savingLockLook = false;
+
+  /// Кадри ще не показуються.
+  bool _hidden = true;
+
   DesignShow? _designs;
 
   /// Вибір теми надіслано, відповіді ще немає.
@@ -104,12 +111,22 @@ class _KilogramAppState extends State<KilogramApp> {
   @override
   void initState() {
     super.initState();
+    // У вікні ще те, що було до цього процесу: колір екрана блокування чи сам він. Порожній кадр
+    // блимнув би поверх.
+    WidgetsBinding.instance.deferFirstFrame();
     _events = widget.core.events.listen(
-      (CoreEvent event) => setState(() => _apply(event)),
+      (CoreEvent event) {
+        setState(() {
+          _apply(event);
+          if (event is CoreScreen) {
+            _showFrames();
+          }
+        });
+      },
       // Ядра немає: показаного не лишаємо. Причина в тексті помилки, і її ніхто не друкує
       // (інваріант 8).
-      onError: (Object _) => setState(_forget),
-      onDone: () => setState(_forget),
+      onError: (Object _) => _loseCore(),
+      onDone: _loseCore,
     );
     _lifecycle = AppLifecycleListener(
       onExitRequested: () async {
@@ -122,8 +139,23 @@ class _KilogramAppState extends State<KilogramApp> {
     _onLifecycle(WidgetsBinding.instance.lifecycleState);
   }
 
+  void _loseCore() {
+    setState(() {
+      _forget();
+      _showFrames();
+    });
+  }
+
+  void _showFrames() {
+    if (_hidden) {
+      _hidden = false;
+      WidgetsBinding.instance.allowFirstFrame();
+    }
+  }
+
   @override
   void dispose() {
+    _showFrames();
     _unfocused?.cancel();
     unawaited(_events.cancel());
     _lifecycle.dispose();
@@ -201,6 +233,7 @@ class _KilogramAppState extends State<KilogramApp> {
     _savingDirect = false;
     _theme = null;
     _savingTheme = false;
+    _savingLockLook = false;
   }
 
   /// Усе про той акаунт, що був на екрані.
@@ -356,6 +389,9 @@ class _KilogramAppState extends State<KilogramApp> {
       case ThemeChanged():
         _theme = event.theme;
         _savingTheme = false;
+      case LockLookChanged():
+        _lockLook = LockLook(event);
+        _savingLockLook = false;
       case DesignEvent():
         (_designs ??= DesignShow(widget.core)).apply(event);
       case NoteChanged():
@@ -365,6 +401,11 @@ class _KilogramAppState extends State<KilogramApp> {
 
   @override
   Widget build(BuildContext context) {
+    // Тему ядро каже перед екраном. Побудований раніше застосунок починав би зі світлої й плавно
+    // темнішав уже на очах (`AUDIT.md` U201).
+    if (_hidden) {
+      return const SizedBox.shrink();
+    }
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       onGenerateTitle: (BuildContext context) =>
@@ -395,6 +436,11 @@ class _KilogramAppState extends State<KilogramApp> {
   void _setTheme(ThemeChoice theme) {
     setState(() => _savingTheme = true);
     widget.core.setTheme(theme);
+  }
+
+  void _setLockLook(List<int> record) {
+    setState(() => _savingLockLook = true);
+    widget.core.setLockLook(record);
   }
 
   void _setLockPrefs(LockPrefs prefs) {
@@ -456,8 +502,8 @@ class _KilogramAppState extends State<KilogramApp> {
   Widget _home() {
     final CoreScreen? screen = _screen;
     return switch (screen) {
-      // Далі майже завжди екран блокування: у світлій системі біле вікно блимнуло б перед ним.
-      null => Scaffold(backgroundColor: Look.lock.color(ColorRole.windowBg)),
+      // Лише коли зникло ядро: до першого екрана застосунку ще немає.
+      null => const Scaffold(),
       SetupScreen() => SetupView(
         key: ObjectKey(screen),
         screen: screen,
@@ -470,6 +516,7 @@ class _KilogramAppState extends State<KilogramApp> {
       ),
       LockScreen() => LockView(
         key: ObjectKey(screen),
+        looks: _lockLook.looks,
         screen: screen,
         failure: _unlockFailure,
         onUnlock: (String password) => widget.core.unlock(password: password),
@@ -496,6 +543,9 @@ class _KilogramAppState extends State<KilogramApp> {
         themeMode: _theme,
         onThemeMode: _savingTheme ? null : _setTheme,
         designs: _designs!,
+        lockLook: _lockLook,
+        lockColors: widget.core.lockColors,
+        onLockLook: _savingLockLook ? null : _setLockLook,
         link: _link,
         chats: _chats,
         noted: _noted,

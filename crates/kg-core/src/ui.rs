@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use kg_ipc::{Buffers, Receiver, SECRET_BODY_MAX, Step, ToCore, ToUi};
 use kg_platform_linux::{
-    Child, ChildCommand, Sandbox, ipc_pair, send_with, ui_environment, wayland_socket,
+    Child, ChildCommand, Sandbox, WAYLAND_FD_ENV, ipc_pair, send_with, ui_environment,
 };
 use kg_secmem::{Arena, SecretArray};
 
@@ -126,16 +126,24 @@ pub(crate) struct Ui {
 }
 
 impl Ui {
-    /// Запускає процес. Лише з головного потоку (пастка 1 зони `kg-platform-linux`).
-    pub(crate) fn start(program: &Path, arena: &Arena) -> Result<Self, Lost> {
+    /// Запускає процес. Лише з головного потоку (пастка 1 зони `kg-platform-linux`). `window` — канал
+    /// до тримача вікна: самого композитора процес не бачить (`AUDIT.md` S200).
+    pub(crate) fn start(
+        program: &Path,
+        arena: &Arena,
+        window: Option<OwnedFd>,
+    ) -> Result<Self, Lost> {
         let (ours, theirs) = ipc_pair().map_err(|_| Lost)?;
         let socket = UnixStream::from(ours);
         socket.set_nonblocking(true).map_err(|_| Lost)?;
         let environment = ui_environment(std::env::vars_os(), false);
         // Landlock є, а набір не склався — не запускаємо: тихо без пісочниці гірше.
         let relaxed = cfg!(feature = "dev");
-        let sandbox = Sandbox::ui(wayland_socket().as_deref(), relaxed).map_err(|_| Lost)?;
+        let sandbox = Sandbox::ui(relaxed).map_err(|_| Lost)?;
         let command = ChildCommand::new(program).sandbox(sandbox);
+        let command = window
+            .into_iter()
+            .fold(command, |command, fd| command.give(WAYLAND_FD_ENV, fd));
         #[cfg(feature = "dev")]
         let (command, environment) = dev(command, environment);
         let child = command.env(environment).spawn(theirs).map_err(|_| Lost)?;
@@ -185,10 +193,6 @@ impl Ui {
     }
 
     /// Стає читабельним, коли процес завершився.
-    pub(crate) fn pid(&self) -> u32 {
-        self.child.id()
-    }
-
     pub(crate) fn exit(&self) -> BorrowedFd<'_> {
         self.child.pidfd()
     }

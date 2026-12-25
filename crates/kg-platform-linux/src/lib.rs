@@ -97,11 +97,13 @@ mod signals;
 mod spawn;
 #[cfg(target_os = "linux")]
 mod tpm;
+#[cfg(target_os = "linux")]
+mod window;
 
 #[cfg(target_os = "linux")]
 pub use camera::{Camera, CameraError};
 #[cfg(target_os = "linux")]
-pub use child::{EnterError, claim_core_socket, enter_child, enter_child_with};
+pub use child::{EnterError, claim_core_socket, enter_child, enter_child_with, inherited};
 #[cfg(target_os = "linux")]
 pub use clock::{SleepWatch, boot_time};
 #[cfg(target_os = "linux")]
@@ -145,12 +147,19 @@ pub use seccomp::{FilterError, call_engine_filter};
 pub use signals::{Notice, Signals};
 #[cfg(target_os = "linux")]
 pub use spawn::{
-    Child, ChildCommand, IPC_FD_ENV, Output, SpawnError, UI_ENV_ALLOWED, ui_environment,
+    Child, ChildCommand, IPC_FD_ENV, Output, SpawnError, UI_ENV_ALLOWED, WAYLAND_FD_ENV,
+    ui_environment,
 };
 #[cfg(target_os = "linux")]
 pub use tpm::key::{TpmKey, handles, hmac_data, permanent, primary_handle};
 #[cfg(target_os = "linux")]
 pub use tpm::{Mark, NvPublic, TpmCells, TpmError, answer_body, nv_data, nv_public};
+
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use window::window_talk;
+#[cfg(target_os = "linux")]
+pub use window::{Color, WindowLink, WindowLost, WindowNews, hold_window};
 
 /// Код помилки ОС без подробиць: номер `errno` у журналі не описує ні пристрою, ні
 /// користувача, а шлях описав би (інваріант 8).

@@ -214,8 +214,7 @@ void main() {
     testWidgets('follows the system until chosen, and always when locked', (
       WidgetTester tester,
     ) async {
-      // Сам екран блокування завжди темний, тож питаємо застосунок: вибір профілю він мусить
-      // забути разом із профілем.
+      // Вибір профілю застосунок мусить забути разом із профілем.
       ThemeMode? mode() =>
           tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode;
       final FakeCoreClient core = FakeCoreClient(first: const LockScreen());
@@ -240,6 +239,17 @@ void main() {
       await _emit(tester, core, const SystemThemeChanged(dark: false));
       await _emit(tester, core, const ThemeChanged(ThemeChoice.dark));
       await _emit(tester, core, const SessionScreen());
+      expect(shown(tester), Brightness.dark);
+    });
+
+    testWidgets('is already dark in the first frame', (
+      WidgetTester tester,
+    ) async {
+      // Вікно не порожнє: у ньому темне тло, і світлий кадр поверх був би спалахом.
+      await tester.pumpWidget(KilogramApp(core: _DarkCore()));
+      // Без жодної миті: плавний перехід показав би тут світле.
+      await tester.pump();
+      await tester.pump();
       expect(shown(tester), Brightness.dark);
     });
 
@@ -320,6 +330,17 @@ void main() {
       expect(find.text(_l10n.securityOpen(1)), findsOneWidget);
     });
   });
+}
+
+/// Темна система: про неї ядро каже одразу перед екраном.
+class _DarkCore extends FakeCoreClient {
+  _DarkCore() : super(first: const LockScreen());
+
+  @override
+  Stream<CoreEvent> get events async* {
+    yield const SystemThemeChanged(dark: true);
+    yield* super.events;
+  }
 }
 
 class _Core extends FakeCoreClient {

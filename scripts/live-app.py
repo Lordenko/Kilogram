@@ -10,7 +10,7 @@
     python3 scripts/live-app.py target/live-app --release  # релізна: сувора пісочниця, Argon2id
     python3 scripts/live-app.py target/live-app --chats    # чати з підставним сервером Telegram
     python3 scripts/live-app.py target/live-app --chats --chip  # те саме зі справжнім TPM
-    python3 scripts/live-app.py target/live-app --notes    # сповіщення зі справжнім dunst, стіл вікна
+    python3 scripts/live-app.py target/live-app --notes    # сповіщення зі справжнім dunst
     python3 scripts/live-app.py target/live-app --accounts # кілька акаунтів, резервний і примус
     python3 scripts/live-app.py target/live-app --design   # дизайн із буфера: приклад, проба, скидання
     python3 scripts/live-app.py target/live-app --calls    # дзвінок зі справжнім рушієм з обох боків
@@ -19,8 +19,8 @@
 
 Спершу зібрати: `cargo build -p kg-core --features dev` і `flutter build linux --debug` у `app/`, а
 для релізу — `cargo build --release -p kg-core` і `flutter build linux --release`. Релізне ядро
-пам'яті не показує нікому, тож там перевіряється лише шлях екранів і файли. Справжнього чипа воно
-торкнулось би саме, тож сховище там без прив'язки.
+пам'яті не показує нікому, тож там перевіряється лише шлях екранів і файли. Справжній чип воно бере
+саме: сховище там без прив'язки, а місце ключів секретних чатів скрипт наприкінці звільняє.
 `--chip` займає місця в чипі цього комп'ютера й наприкінці звільняє саме їх: місця там буває на одне
 сховище, тож зі справжнім сховищем поруч ключ не запускай. Потрібні `tpm2-tools` і група `tss`.
 Знімки вікна лишаються в каталозі з аргументу: подивитись очима. Каталог — на диску, не на `tmpfs`.
@@ -181,7 +181,7 @@ class App:
         self.shots, self.desktop = shots, desktop
         env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "XDG_RUNTIME_DIR",
                "DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
-        # Стіл вікна ядро питає у вкладеного композитора, а сповіщень людині не шле: шини немає.
+        # Показати вікно ядро просить вкладений композитор, а сповіщень людині не шле: шини немає.
         env |= {"WAYLAND_DISPLAY": desktop.display, "XDG_DATA_HOME": str(shots / "data"),
                 "HYPRLAND_INSTANCE_SIGNATURE": desktop.instance,
                 "KG_DEV_SESSION_BUS": str(shots / "no-session-bus")}
@@ -202,22 +202,63 @@ class App:
         log = open(shots / "log.txt", "ab")
         self.program, self.env = core, env | more
         self.core = subprocess.Popen([core], env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-        self.window = None
+        self.window = self.ui = None
 
-    def next_window(self, seconds=15.0):
-        """Нове вікно — новий процес: старий екран блокування не переживає."""
-        old = self.window["pid"] if self.window else None
+    def screen(self):
+        """pid процесу, який зараз малює у вікні; `None` — ніхто."""
+        for stat in pathlib.Path("/proc").glob("[0-9]*/stat"):
+            try:
+                pid, rest = stat.read_text().split(" (", 1)
+            except OSError:
+                continue
+            name, rest = rest.rsplit(")", 1)
+            state, parent = rest.split()[:2]
+            if name == "kilogram-ui" and state != "Z" and int(parent) == self.core.pid:
+                return int(pid)
+        return None
+
+    def next_screen(self, seconds=15.0):
+        """Новий екран — новий процес у тому самому вікні: старий екран блокування не переживає."""
+        old = self.ui
+
+        def fresh():
+            pid = self.screen()
+            return pid if pid != old else None
+        self.ui = wait("новий екран", fresh, seconds)
+        if old is not None:
+            wait("смерть старого UI", lambda: not pathlib.Path(f"/proc/{old}").exists(), 5)
 
         def probe():
             for c in json.loads(self.desktop.hypr("-j", "clients")):
-                if c["class"] == CLASS and c["pid"] != old:
+                if c["class"] == CLASS:
                     return c
-        self.window = wait("вікно", probe, seconds)
-        assert not self.window["xwayland"], "вікно через XWayland"
-        if old is not None:
-            wait("смерть старого UI", lambda: not pathlib.Path(f"/proc/{old}").exists(), 5)
-        # Перший кадр і фокус поля: раніша клавіша губиться. Найперше вікно ще й читає все з диска.
-        pause(2 if old else 7)
+        window = wait("вікно", probe, seconds)
+        assert not window["xwayland"], "вікно через XWayland"
+        same = self.window is None or (window["address"], window["pid"]) == (self.window["address"], self.window["pid"])
+        assert same, "вікно відкрилось заново"
+        self.window = window
+        # Вікно те саме, тож доки новий процес малює, на екрані порожнє тло або кадр попереднього:
+        # перше, що змінилось, — уже від нового. Швидкий міг намалювати й раніше, ніж ми подивились:
+        # тоді блимає курсор у полі. Вікно на іншому столі не малюється зовсім.
+        here = json.loads(self.desktop.hypr("-j", "activeworkspace")).get("name")
+        if old is not None and window["workspace"]["name"] == here:
+            before = self.picture()
+
+            def drawn():
+                now = self.picture()
+                return len(set(now)) > 1 and now != before
+            wait("перший кадр", drawn, seconds)
+        # І фокус поля: раніша клавіша губиться.
+        pause(1.5 if old else 7)
+
+    def picture(self):
+        """Точки лівої частини вікна: вказівник стоїть посередині. Порожнє вікно — один колір."""
+        (x, y), (width, height) = self.window["at"], self.window["size"]
+        env = os.environ | {"WAYLAND_DISPLAY": self.desktop.display}
+        ppm = subprocess.run(["grim", "-s", "1", "-t", "ppm", "-g", f"{x},{y} {width * 9 // 20}x{height}", "-"],
+                             capture_output=True, check=True, env=env).stdout
+        pixels = ppm.split(b"\n", 3)[3]
+        return [pixels[i:i + 3] for i in range(0, len(pixels), 3)]
 
     def keys(self, *keys, mods=""):
         for key in keys:
@@ -235,7 +276,7 @@ class App:
 
     def unlock(self):
         self.keys(*PASSWORD, "enter")
-        self.next_window()
+        self.next_screen()
 
     def shot(self, name):
         time.sleep(0.4)
@@ -264,9 +305,12 @@ class App:
         return count / (len(pixels) // 3)
 
     def leaks(self, pid=None, marks=MARKS):
-        """Де в пам'яті ядра лишились мітки. Арени `memfd_secret` не прочитає й предок."""
+        """Де в пам'яті ядра й тримача вікна лишились мітки: через тримача йшло все набране, а
+        блокування він переживає. Арени `memfd_secret` не прочитає й предок."""
+        if pid is None:
+            holder = self.leaks(self.window["pid"], marks) if self.window else []
+            return self.leaks(self.core.pid, marks) + [f"тримач вікна: {place}" for place in holder]
         found = []
-        pid = pid or self.core.pid
         with open(f"/proc/{pid}/mem", "rb", buffering=0) as mem:
             for line in open(f"/proc/{pid}/maps"):
                 a, b, perms = re.match(r"(\w+)-(\w+) (\S+)", line).groups()
@@ -467,7 +511,7 @@ def accounts(app, server, report):
     app.keys(*PASSWORD)
     app.focus()
     app.keys("enter")
-    app.next_window()
+    app.next_screen()
     app.shot("a2-reserve")
     log_in(app, server, 2)
     security(3)
@@ -478,7 +522,7 @@ def accounts(app, server, report):
     app.focus()
     app.shot("a3-duress")
     app.keys("enter")
-    app.next_window()
+    app.next_screen()
     app.shot("a4-done")
     # Відповідь, а тоді й сам екран безпеки.
     app.focus("tab")
@@ -502,10 +546,10 @@ def accounts(app, server, report):
     assert app.leaks(), "пошук не бачить повідомлення в пам'яті ядра, поки воно на екрані"
     marks = [*MARKS, DURESS.encode(), DURESS.encode("utf-16-le")]
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     report("ядро після блокування", app.leaks(marks=marks))
     app.keys(*DURESS, "enter")
-    app.next_window()
+    app.next_screen()
     pause(1.5)
     app.shot("a7-after")
     account()
@@ -551,7 +595,7 @@ def chats(app, desktop, server, report):
     app.keys(*NOTE)
     app.shot("c6-typed")
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     app.shot("c7-locked")
     report("ядро після блокування", app.leaks())
     report("буфер після блокування", [kind for kind in [desktop.pasted("--no-newline")] if NOTE in kind])
@@ -601,7 +645,7 @@ def talks(app, server, report, books):
     server.say(f"folder 2 Робота 5 {CLUB}")
     server.say(f"talk {CLUB} {books} Нова книга")
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     app.unlock()
     pause(1)
     app.shot("t1-folders")
@@ -618,7 +662,7 @@ def talks(app, server, report, books):
     assert server.expect(f"draft {CLUB} ") == f"{books} {NOTE}", "чернетка не та"
     app.shot("t2-topic")
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     report("ядро після блокування з чернеткою", app.leaks())
     app.unlock()
     # Приховане показує лише дотик: на знімку має бути пляма, і крізь неї не видно й емодзі.
@@ -640,7 +684,7 @@ def talks(app, server, report, books):
     pause(1)
     app.shot("t4-hidden")
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     report("ядро після блокування з пошуком", app.leaks())
     app.unlock()
 
@@ -656,7 +700,7 @@ def duties(app, server, report):
     app.shot("d1-ad")
     assert app.leaks(), "пошук не бачить реклами в пам'яті ядра"
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     report("ядро після блокування з рекламою", app.leaks())
     app.unlock()
     server.say("poll 5 Підете в гори?|так|ні|ще не знаю")
@@ -743,7 +787,7 @@ def secret(app, server, report):
     app.shot("s4-key")
     app.focus("esc")
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     report("ядро після блокування секретного чату", app.leaks())
     server.say(f"whisper {long}")
     server.say("whisper Поки ви спали")
@@ -774,7 +818,7 @@ def design(app, desktop, server, report):
         assert (share > 0.1) == expected, f"{name}: кольорів дизайну {share:.0%}"
 
     def look():
-        """«Вигляд» з меню; у ньому три теми й два дизайни, далі побажання."""
+        """«Вигляд» з меню; у ньому три теми, два дизайни й екран блокування, далі побажання."""
         app.focus("tab")
         app.keys("enter")
         pause(1)
@@ -785,7 +829,7 @@ def design(app, desktop, server, report):
     def attempt():
         desktop.copy("Ось ваш дизайн:\n```json\n" + json.dumps(file) + "\n```\nГарного дня!")
         look()
-        app.focus(*["tab"] * 8)
+        app.focus(*["tab"] * 9)
         app.keys("enter")
         pause(2)
         app.shot("d2-preview")
@@ -807,14 +851,33 @@ def design(app, desktop, server, report):
     time.sleep(16)
     shown("d6-kept", True)
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     shown("d7-locked", False)
     report("ядро після блокування", app.leaks())
     app.unlock()
     shown("d8-unlocked", True)
+    # Ті самі кольори — й на екран блокування: після свого дизайну, його копії й стандартного
+    # вигляду. Перша кнопка попередження — «Скасувати».
+    look()
+    app.focus(*["tab"] * 8)
+    app.keys("enter")
+    pause(1)
+    app.shot("d9-lock-asked")
+    app.focus("tab")
+    app.keys("enter")
+    pause(1)
+    app.shot("d10-lock-own")
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_screen()
+    shown("d11-locked-own", True)
+    # Відкрито лежать лише кольори.
+    record = (pathlib.Path(app.env["XDG_DATA_HOME"]) / "kilogram/lock-look").read_bytes()
+    assert len(record) == 209, f"запис кольорів: {len(record)} байтів"
+    report("ядро після блокування зі своїми кольорами", app.leaks())
+    app.unlock()
     app.keys("d", mods="CTRL ALT SHIFT")
     pause(1)
-    shown("d9-reset", False)
+    shown("d12-reset", False)
 
 
 def calls(app, desktop, server):
@@ -889,7 +952,7 @@ def filmed(app, desktop, server):
                 return True
         return False
 
-    app.next_window()
+    app.next_screen()
     app.unlock()
     app.focus("down")
     app.keys("enter")
@@ -903,37 +966,41 @@ def filmed(app, desktop, server):
     pause(1)
     app.shot("v1-own-camera")
     # Людина дивиться в інше вікно: це, якого не видно, мусить лишатись живим.
+    home = json.loads(desktop.hypr("-j", "activeworkspace"))["name"]
     desktop.dispatch("focus({ workspace = 'name:other' })")
-    ui = app.window["pid"]
+    ui = app.ui
     time.sleep(12)
     said = server.said("peer ")
     assert pathlib.Path(f"/proc/{ui}").exists() and camera() and not said, f"камера згасла: {said}"
     print("своя камера: 12 с без дій, вікна не видно — розмова й камера живі")
     os.kill(ui, signal.SIGSTOP)
-    app.next_window(10)
+    app.next_screen(10)
     assert not camera(), "вікно зависло, а камера знімає"
-    app.shot("v2-hung")
     print("зависле вікно: заблоковано, камера згасла")
+    # Вікно лишилось на своєму столі, тож і людина мусить повернутись до нього.
+    desktop.dispatch(f"focus({{ workspace = '{home}' }})")
+    pause(1)
+    app.shot("v2-hung")
     app.focus("tab", mods="SHIFT")
     app.keys("enter")
     assert server.expect("peer ", 5) == "Ended(HungUp)", "слухавку не покладено"
 
 
 def moves(desktop, seen):
-    """Коли вікна з'являлись і переїздили: рядки подій композитора з часом."""
+    """Що коїться з вікнами композитора: відкрились, закрились, переїхали."""
     where = pathlib.Path(os.environ["XDG_RUNTIME_DIR"], "hypr", desktop.instance, ".socket2.sock")
     events = socket.socket(socket.AF_UNIX)
     events.connect(str(where))
 
     def listen():
         for line in events.makefile(errors="replace"):
-            if line.startswith(("openwindow>>", "movewindow>>")):
-                seen.append((time.monotonic(), line.split(">>")[0]))
+            if line.startswith(("openwindow>>", "closewindow>>", "movewindow>>")) and "dunst" not in line:
+                seen.append(line.split(">>")[0])
     threading.Thread(target=listen, daemon=True).start()
 
 
 def notes(app, desktop, server, notices, report):
-    """Сповіщення без тексту, їхній слід в історії `dunst` і стіл, на який повертається вікно."""
+    """Сповіщення без тексту, їхній слід в історії `dunst` і вікно, яке нікуди не дівається."""
     enter(app, server)
     seen = []
     moves(desktop, seen)
@@ -945,12 +1012,12 @@ def notes(app, desktop, server, notices, report):
     def here():
         return json.loads(desktop.hypr("-j", "activeworkspace"))["name"]
 
-    def returned(how):
-        """Нове вікно — на столі попереднього, а людина — там, де була."""
+    def stayed(how):
+        """Вікно не ворухнулось, а людина — там, де була."""
         assert place() == home, f"{how}: вікно на столі {place()}, а було на {home}"
         assert here() == "other", f"{how}: вікно забрало людину з її столу"
-        opened, moved = (next(at for at, what in seen if what == name) for name in ("openwindow", "movewindow"))
-        print(f"{how}: вікно на своєму столі за {(moved - opened) * 1000:.0f} мс, фокус не зачеплено")
+        assert not seen, f"{how}: {seen}"
+        print(f"{how}: вікно те саме, на своєму столі, фокус не зачеплено")
     home = place()
     server.say(f"say 5 {NOTE}")
     time.sleep(2)
@@ -968,7 +1035,7 @@ def notes(app, desktop, server, notices, report):
     notices.shown("друге сповіщення")
     seen.clear()
     system_lock(app, desktop)
-    returned("hyprlock")
+    stayed("hyprlock")
     notices.gone("сповіщення прибрано при блокуванні")
     time.sleep(3.5)
     server.say(f"say 5 {NOTE}")
@@ -984,13 +1051,13 @@ def notes(app, desktop, server, notices, report):
     report("історія dunst", [m for m in (NOTE, PASSWORD) if m in said + notices.ctl("history")])
     app.unlock()
     app.shot("n4-unlocked")
-    # Паніка замінює й саме ядро: стіл мусить пережити і це.
+    # Паніка замінює й саме ядро: вікно мусить пережити і це.
     desktop.dispatch("focus({ workspace = 'name:other' })")
     time.sleep(1)
     seen.clear()
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
-    returned("--panic")
+    app.next_screen()
+    stayed("--panic")
     # Вікно на прихованому столі клавіш не бере: до нього йде людина.
     desktop.dispatch(f"focus({{ window = 'address:{app.window['address']}' }})")
     pause(1)
@@ -1221,7 +1288,7 @@ def media(app, server, sound, report):
     app.shot("m7-record")
     assert "pw-cat" in helpers(app), "пошук не бачить програм звуку"
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     assert not helpers(app) and not sound.listens(), "мікрофон слухає після блокування"
     print("голосове: грає; запис блокування обриває")
     report("ядро після блокування посеред запису", app.leaks())
@@ -1323,7 +1390,7 @@ def films(app, server, sound, report):
     first()
     wait("звук одноразового", sound.plays)
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     assert not helpers(app) and not sound.plays(), "відео грає після блокування"
     report("ядро після блокування посеред одноразового", app.leaks(marks=marks) + app.leaks())
     kept = subprocess.run(["grep", "-rlaF", "-e", ONCE, app.shots / "data"], capture_output=True, text=True)
@@ -1335,11 +1402,13 @@ def films(app, server, sound, report):
 def background(app, ui, report):
     """З акаунтом закрите вікно лишає заблоковане ядро у фоні, а другий запуск повертає екран."""
     wait("смерть UI закритого вікна", lambda: not pathlib.Path(f"/proc/{ui}").exists(), 5)
+    wait("закрите вікно", lambda: CLASS not in app.desktop.hypr("-j", "clients"), 5)
+    app.window = None
     time.sleep(1)
     assert app.core.poll() is None, "ядро з акаунтом вийшло разом із вікном"
     report("ядро у фоні", app.leaks())
     subprocess.run([app.program], env=app.env, check=True, timeout=10)
-    app.next_window()
+    app.next_screen()
     app.shot("c10-back")
     print("закриття вікна: ядро у фоні, другий запуск показав екран")
     app.core.send_signal(signal.SIGTERM)
@@ -1371,7 +1440,7 @@ def changed_files(since):
 
 def system_lock(app, desktop):
     """Блокування екрана системою, яке не обриває ні зв'язку, ні розмови."""
-    locker, ui = desktop.lock_screen(), pathlib.Path(f"/proc/{app.window['pid']}")
+    locker, ui = desktop.lock_screen(), pathlib.Path(f"/proc/{app.ui}")
     try:
         wait("блокування від hyprlock", lambda: not ui.exists())
         print("hyprlock: заблоковано")
@@ -1386,11 +1455,27 @@ def system_lock(app, desktop):
         except subprocess.TimeoutExpired:
             locker.kill()
             raise
-    app.next_window()
+    app.next_screen()
+
+
+def stuck_window(app, desktop):
+    """Тримач вікна завис: чат не сміє лишитись на екрані, хоч прибрати його нікому (`AUDIT.md` S202)."""
+    old = app.window["address"]
+    os.kill(app.window["pid"], signal.SIGSTOP)
+    begin = time.monotonic()
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    wait("завислого вікна немає", lambda: old not in desktop.hypr("-j", "clients"), 5)
+    took = time.monotonic() - begin
+    # Той, хто малював би в ньому, пішов разом із ним.
+    pause(0.5)
+    app.window = None
+    app.next_screen()
+    app.shot("8-stuck")
+    print(f"завислий тримач вікна: чат зник за {took:.1f} с, екран блокування в новому вікні")
 
 
 def triggers(app, desktop):
-    """Кожен тригер мусить дати нове вікно — екран блокування."""
+    """Кожен тригер мусить дати новий екран — блокування."""
     system_lock(app, desktop)
     app.unlock()
     app.focus(*["tab"] * SECURITY)
@@ -1406,17 +1491,19 @@ def triggers(app, desktop):
     app.keys("space")
     app.shot("7-on-blur")
     desktop.dispatch("focus({ workspace = 'name:other' })")
-    app.next_window()
-    # Нове вікно — на столі попереднього, тож іде до нього людина.
+    app.next_screen()
+    # Вікно лишилось на своєму столі, тож іде до нього людина.
     desktop.dispatch(f"focus({{ window = 'address:{app.window['address']}' }})")
     pause(1)
     app.shot("8-blurred")
     print("втрата фокуса: заблоковано")
     app.unlock()
     subprocess.run([app.program, "--panic"], env=app.env, check=True)
-    app.next_window()
+    app.next_screen()
     app.shot("8-panic")
     print("kilogram --panic: заблоковано")
+    app.unlock()
+    stuck_window(app, desktop)
     app.unlock()
 
 
@@ -1434,7 +1521,7 @@ def session(app, desktop, shots, release, report):
     assert header, "сховища немає"
     app.focus(*["tab"] * LOCK)
     app.keys("enter")
-    app.next_window()
+    app.next_screen()
     app.shot("4-locked")
     if not release:
         report("ядро після блокування", app.leaks())
@@ -1447,7 +1534,7 @@ def session(app, desktop, shots, release, report):
     app.shot("5-warned")
     app.focus(*["tab"] * LOCK)
     app.keys("enter")
-    app.next_window()
+    app.next_screen()
     app.unlock()
     app.shot("6-unlocked")
     triggers(app, desktop)
@@ -1506,7 +1593,7 @@ def main():
             more["KG_DEV_SESSION_BUS"] = str(notices.socket)
         app = App(shots, desktop, release, **more)
         assert app.leaks(os.getpid()), "пошук не бачить міток навіть у власній пам'яті"
-        app.next_window()
+        app.next_screen()
         app.shot("1-setup")
         if release:
             # Релізне ядро бере справжній чип, а місця в ньому людини: без прив'язки. Перемикач —
@@ -1524,10 +1611,12 @@ def main():
         app.shot("1-typed")
         app.keys("enter")
         app.shot("1-creating")
-        app.next_window(40)
+        app.next_screen(40)
         app.shot("2-session")
         if release and pathlib.Path("/dev/tpmrm0").exists():
-            assert not Room(shots / "data/kilogram/header").taken(), "сховище без прив'язки зайняло місце в чипі"
+            # Ключі секретних чатів беруть своє місце в чипі й без прив'язки, тож звільняти є що.
+            room = Room(shots / "data/kilogram/header")
+            assert "сховище" not in room.taken(), "сховище без прив'язки зайняло місце в чипі"
         if options.chip:
             room = Room(shots / "data/kilogram/header")
             assert "сховище" in room.taken(), "сховище не прив'язалось до чипа"
@@ -1548,7 +1637,7 @@ def main():
             chats(app, desktop, server, report)
         else:
             session(app, desktop, shots, release, report)
-        ui = app.window["pid"]
+        ui = app.ui
         desktop.dispatch(f"window.close({{ window = 'address:{app.window['address']}' }})")
         if server:
             background(app, ui, report)
@@ -1561,9 +1650,9 @@ def main():
         if not release and not server:
             # П'ять хвилин із налаштувань тут — п'ять секунд.
             app = App(shots, desktop, release, KG_DEV_HASTE="1")
-            app.next_window()
+            app.next_screen()
             app.unlock()
-            app.next_window(8)
+            app.next_screen(8)
             app.shot("9-idle")
             print("бездіяльність: заблоковано")
         hits, looked = changed_files(begin)
@@ -1597,7 +1686,7 @@ def main():
             desktop.stop()
             # Сценарій міг спинитись і до того, як місця пораховано.
             header = shots / "data/kilogram/header"
-            if options.chip and not room and header.exists():
+            if (options.chip or release) and not room and header.exists():
                 room = Room(header)
             if room:
                 print("чип наприкінці, зайнято:", ", ".join(room.taken()) or "нічого")
