@@ -2,9 +2,9 @@
 
 use super::{
     BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, Draft, Extra, File, Forward,
-    Load, MediaId, Message, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Photo, Room, Snapshot,
-    StoreError, SyncState, Touched, Transaction, Waiting, message_flags, params, peer_flags,
-    secret_id,
+    Load, MediaId, Message, NO_FACE, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Photo, Room,
+    Snapshot, StoreError, SyncState, Touched, Transaction, Waiting, message_flags, params,
+    peer_flags, secret_id,
 };
 
 /// Стільки повідомлень зі строком стирає одна транзакція.
@@ -605,12 +605,14 @@ impl Writer<'_> {
             let sql = "DELETE FROM tg_face WHERE space = ?1 AND peer = ?2";
             self.tx.prepare(sql)?.execute([self.space, peer])?;
         } else {
-            let sql =
-                "INSERT INTO tg_face (space, peer, photo, dc, hash) VALUES (?1, ?2, ?3, ?4, ?5)
+            let sql = "INSERT INTO tg_face (space, peer, photo, dc, hash)
+                       VALUES (?1, ?2, ?3, ?4, coalesce(?5, 0))
                        ON CONFLICT DO UPDATE SET photo = excluded.photo, dc = excluded.dc,
-                           hash = excluded.hash, used = iif(photo = excluded.photo, used, 0),
+                           hash = coalesce(?5, hash), used = iif(photo = excluded.photo, used, 0),
+                           size = iif(photo = excluded.photo, size, 0),
                            data = iif(photo = excluded.photo, data, NULL)
-                       WHERE (photo, dc, hash) IS NOT (excluded.photo, excluded.dc, excluded.hash)";
+                       WHERE (photo, dc, hash)
+                           IS NOT (excluded.photo, excluded.dc, coalesce(?5, hash))";
             let place = params![self.space, peer, new.id, new.dc, new.hash];
             self.tx.prepare(sql)?.execute(place)?;
         }
@@ -840,6 +842,13 @@ impl Writer<'_> {
         }
         let sql = "DELETE FROM tg_draft WHERE space = ?1 AND chat = ?2";
         self.tx.prepare(sql)?.execute([self.space, chat])?;
+        // Забрана картинка каже, що людину бачили: чату з нею вже немає — немає й картинки.
+        let sql = format!(
+            "{NO_FACE} WHERE space = ?1 AND peer = ?2
+                 AND NOT EXISTS (SELECT 1 FROM tg_dialog WHERE space = ?1 AND chat = ?2)
+                 AND NOT EXISTS (SELECT 1 FROM tg_secret WHERE space = ?1 AND user = ?2)"
+        );
+        self.tx.prepare(&sql)?.execute([self.space, chat])?;
         self.forget(Some(chat))
     }
 

@@ -66,6 +66,16 @@ fn only_two_faces_travel_at_once() {
     assert!(log.contains(&"face 100 41".into()) && !log.contains(&"face 36 41".into()));
 }
 
+/// Роздуті до межі фото переповнили б чергу до UI, якби ядро не чекало, доки він прочитає.
+#[test]
+fn a_face_waits_for_the_window() {
+    let mut bench = bench(1);
+    bench.busy = true;
+    assert_eq!(bench.ask(face(1, SEEN)), [""; 0]);
+    bench.busy = false;
+    assert_eq!(bench.run(), ["get face 1", "face 1 41", "keep face 1"]);
+}
+
 #[test]
 fn nobody_is_fetched_without_a_tap() {
     let mut bench = bench(3);
@@ -104,13 +114,32 @@ fn a_pause_is_for_everyone() {
     assert!(log.contains(&"face 2 41".into()) && !log.contains(&"face 1 41".into()));
 }
 
+/// Строк, який минув, а місця немає: головний цикл не має крутитись, доки воно з'явиться.
+#[test]
+fn a_past_pause_does_not_wake_anyone() {
+    let mut bench = bench(3);
+    bench.offline = true;
+    for chat in 1..=3 {
+        bench.files.ask(face(chat, SEEN), 0);
+    }
+    assert_eq!(bench.run(), ["ask", "ask"]);
+    let waiting = &mut bench.files.faces.fetches;
+    assert_eq!(waiting.len(), 1);
+    waiting[0].again = Some(Instant::now());
+    assert!(bench.files.deadline().is_some());
+    assert!(bench.run().is_empty());
+    assert!(bench.files.deadline().is_none() && bench.files.faces.fetches.len() == 1);
+}
+
 /// «Очистити» й пізнє фото не розминаються: на екрані воно є, у сховищі — ні.
 #[test]
 fn a_cleared_storage_gets_no_late_face() {
     let mut bench = bench(1);
     bench.offline = true;
     assert_eq!(bench.ask(face(1, SEEN)), ["ask"]);
-    bench.files.forget_copies();
+    bench.files.forget_copies(&[CacheKind::Photos]);
+    assert!(bench.files.faces.coming.values().all(|fetch| !fetch.vain));
+    bench.files.forget_copies(&[CacheKind::Faces]);
     assert_eq!(bench.answer(), ["get face 1", "face 1 41"]);
     // Чужий акаунт на екрані: про фото цього вже ніхто не чекає.
     bench.faces.insert(2, (PHOTO, Vec::new()));

@@ -122,7 +122,7 @@ fn face(id: i64, dc: i32, hash: Option<i64>) -> Photo {
     Photo {
         id,
         dc,
-        hash: hash.unwrap_or(0),
+        hash,
         sure: true,
     }
 }

@@ -17,6 +17,12 @@ class Face extends ChangeNotifier {
   int _photo = 0;
   ui.Image? _image;
 
+  /// Прийшло й саме декодується.
+  int _coming = 0;
+
+  /// Попередні його фото: на них іще вказують показані раніше повідомлення.
+  final Set<int> _past = <int>{};
+
   /// Просили в ядра: чи з натиску; `null` — не просили.
   bool? _asked;
 
@@ -27,8 +33,21 @@ class Face extends ChangeNotifier {
 
   bool get _isSeen => hasListeners;
 
-  /// Саме це фото; `null` — поки літери.
-  ui.Image? of(int photo) => photo == _photo ? _image : null;
+  /// Саме це фото, а замість попереднього — нинішнє; `null` — поки літери.
+  ui.Image? of(int photo) =>
+      photo == _photo || _past.contains(photo) ? _image : null;
+
+  /// Тепер у нього таке фото.
+  void _turnTo(int photo) {
+    if (_wanted != 0) {
+      _past.add(_wanted);
+    }
+    _past.remove(photo);
+    _wanted = photo;
+    _trouble = null;
+    // Натиск був про попереднє: нове без нього не забираємо.
+    _tapped = false;
+  }
 
   void _show(ui.Image image, int photo) {
     _image?.dispose();
@@ -72,16 +91,21 @@ class Faces {
   bool _disposed = false;
 
   /// Фото [photo] чату [chat] стало на екран; [scale] — пікселів екрана на один логічний,
-  /// [tapped] — людина прийшла саме до нього.
-  Face want(int chat, int photo, {required double scale, bool tapped = false}) {
+  /// [tapped] — людина прийшла саме до нього, [old] — номер відтоді міг змінитись.
+  Face want(
+    int chat,
+    int photo, {
+    required double scale,
+    bool tapped = false,
+    bool old = false,
+  }) {
     _scale = scale;
     final Face face = _faces.remove(chat) ?? Face._(chat);
     _faces[chat] = face;
-    if (face._wanted != photo) {
+    if (face._wanted != photo && !(old && face._past.contains(photo))) {
       face
-        .._wanted = photo
-        .._stale = face._asked != null
-        .._trouble = null;
+        .._turnTo(photo)
+        .._stale = face._asked != null;
     }
     if (tapped && !face._tapped) {
       face
@@ -100,6 +124,7 @@ class Faces {
   void _ask(Face face) {
     if (face._asked == null &&
         face._trouble == null &&
+        face._coming != face._wanted &&
         face.of(face._wanted) == null) {
       face._asked = face._tapped;
       _core.showFace(
@@ -120,11 +145,15 @@ class Faces {
     face._stale = false;
     switch (event) {
       case FaceArrived():
-        unawaited(_put(face, event));
-        // Те саме фото вдруге не питаємо, навіть якщо рядок списку каже про інше.
-        if (stale && event.photo != face._wanted) {
-          _ask(face);
+        if (event.photo != face._wanted) {
+          if (stale) {
+            _ask(face);
+          } else {
+            // Питали вже про нинішнє, а в ядра — інше: старим був наш номер.
+            face._turnTo(event.photo);
+          }
         }
+        unawaited(_put(face, event));
       case FaceFailed() when stale:
         _ask(face);
       case FaceFailed(trouble: FileTrouble.busy):
@@ -138,13 +167,17 @@ class Faces {
   }
 
   Future<void> _put(Face face, FaceArrived event) async {
+    face._coming = event.photo;
     final ui.Image image;
     try {
       image = await _decode(event.pixels);
     } on Object {
-      face._trouble = FileTrouble.unreadable;
+      face
+        .._coming = 0
+        .._trouble = FileTrouble.unreadable;
       return;
     }
+    face._coming = 0;
     if (_disposed || !identical(_faces[event.chat], face)) {
       image.dispose();
       return;

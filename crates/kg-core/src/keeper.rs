@@ -205,6 +205,12 @@ pub(crate) enum Report {
         /// Нове не лишається: місця немає, хоч усе давнє вже забуто.
         full: bool,
     },
+    /// Те саме, але ніхто не питав: зайве для нової межі прибрано.
+    Trimmed {
+        used: CacheUse,
+        limit: CacheLimit,
+        full: bool,
+    },
     /// Так само.
     Theme(Option<ThemeChoice>),
     /// Чи дизайн записано.
@@ -313,6 +319,7 @@ impl Keeper {
             own: Chores::default(),
             reserve: Chores::default(),
             limit: CacheLimit::Gib1,
+            trimming: false,
         };
         std::thread::Builder::new()
             .name("kg-keeper".into())
@@ -421,6 +428,8 @@ struct Worker {
     reserve: Chores,
     /// Скільки місця можуть займати забрані файли в кожній із них.
     limit: CacheLimit,
+    /// Людина вибрала межу, і до неї ще прибираємо.
+    trimming: bool,
     reports: Outbox<Report>,
 }
 
@@ -532,6 +541,7 @@ impl Worker {
     fn tidy(&mut self) {
         if self.profile.is_none() {
             (self.own, self.reserve) = (Chores::default(), Chores::default());
+            self.trimming = false;
             return self.shelves.forget();
         }
         // Решта — після того, хто чекає.
@@ -564,6 +574,7 @@ impl Worker {
             left
         });
         *self.chores(reserve) = left.unwrap_or_default();
+        self.trimmed();
     }
 
     fn tenant(&self, seat: Seat) -> Option<&Tenant> {
@@ -745,7 +756,24 @@ impl Worker {
         {
             self.limit = limit;
             (self.own.trim, self.reserve.trim) = (true, true);
+            self.trimming = true;
         }
+        let used = self.cached(clear);
+        if !clear.is_empty() {
+            for job in self.shelves.emptied(clear) {
+                let cancelled = Shelved::Failed(FileTrouble::Cancelled);
+                self.reports.send(Report::File(job, cancelled));
+            }
+        }
+        Report::Cache {
+            used,
+            limit: self.limit,
+            full: self.shelves.is_full(),
+        }
+    }
+
+    /// Забуває файли видів `clear` і лічить решту.
+    fn cached(&mut self, clear: &[CacheKind]) -> CacheUse {
         let mut used = CacheUse::default();
         for reserve in [false, true] {
             let rooms = self.profile.as_mut().and_then(|p| accounts(p, reserve));
@@ -760,14 +788,18 @@ impl Worker {
             let _ = cache::measure(db, &mut used);
             self.chores(reserve).erase |= cleared;
         }
-        if !clear.is_empty() {
-            self.shelves.breathe();
+        used
+    }
+
+    /// Нова межа менша за те, що лежить: доки зайве не прибрано, сказане людині число — старе.
+    fn trimmed(&mut self) {
+        if !self.trimming || self.own.trim || self.reserve.trim {
+            return;
         }
-        Report::Cache {
-            used,
-            limit: self.limit,
-            full: self.shelves.is_full(),
-        }
+        self.trimming = false;
+        let used = self.cached(&[]);
+        let (limit, full) = (self.limit, self.shelves.is_full());
+        self.reports.send(Report::Trimmed { used, limit, full });
     }
 
     fn create(

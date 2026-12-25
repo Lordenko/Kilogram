@@ -18,6 +18,7 @@ class AvatarFace {
     this.chat = 0,
     this.photo = 0,
     this.tapped = false,
+    this.old = false,
   }) : icon = null;
 
   const AvatarFace.saved()
@@ -26,6 +27,7 @@ class AvatarFace {
       chat = 0,
       photo = 0,
       tapped = false,
+      old = false,
       icon = AppIcon.savedAvatar;
 
   /// Чат: у збереженого свій значок.
@@ -35,6 +37,7 @@ class AvatarFace {
     String title, {
     int photo = 0,
     bool tapped = false,
+    bool old = false,
   }) => kind == ChatKind.saved
       ? const AvatarFace.saved()
       : AvatarFace(
@@ -43,6 +46,7 @@ class AvatarFace {
           chat: chat,
           photo: photo,
           tapped: tapped,
+          old: old,
         );
 
   final String letters;
@@ -57,6 +61,9 @@ class AvatarFace {
 
   /// Людина прийшла саме до цього чату: фото — і з вимкненим автозавантаженням.
   final bool tapped;
+
+  /// Номер — з минулого: фото відтоді могли змінити.
+  final bool old;
 }
 
 /// Перші літери першого й останнього слова.
@@ -121,7 +128,8 @@ class _AvatarState extends State<Avatar> {
 
   void _watch() {
     final Faces? faces = FaceScope.of(context);
-    final AvatarFace(:int chat, :int photo, :bool tapped) = widget.face;
+    final AvatarFace(:int chat, :int photo, :bool tapped, :bool old) =
+        widget.face;
     final Face? now = faces == null || photo == 0
         ? null
         : faces.want(
@@ -129,6 +137,7 @@ class _AvatarState extends State<Avatar> {
             photo,
             scale: MediaQuery.devicePixelRatioOf(context),
             tapped: tapped,
+            old: old,
           );
     if (!identical(now, _photo)) {
       _photo?.removeListener(_turn);

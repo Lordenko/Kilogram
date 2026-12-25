@@ -87,6 +87,12 @@ impl Limits {
         side: 4096,
         pixels: 10_000_000,
     };
+    /// Для аватара: маленьке фото профілю має 160 пікселів і завжди JPEG.
+    pub const FACE: Self = Self {
+        bytes: 64 << 10,
+        side: 640,
+        pixels: 640 * 640,
+    };
     /// Для файла, який людина вибрала сама: знімок сучасної камери.
     pub const PICKED: Self = Self {
         bytes: 32 << 20,

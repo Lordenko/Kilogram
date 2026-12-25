@@ -734,7 +734,7 @@ const fn portrait(id: i64, hash: i64) -> Option<Photo> {
     Some(Photo {
         id,
         dc: 2,
-        hash,
+        hash: Some(hash),
         sure: true,
     })
 }
@@ -769,6 +769,12 @@ fn a_face_lives_as_long_as_the_photo() {
     let face = tell(&mut db, portrait(7, 71)).unwrap();
     assert_eq!((face.hash, face.data), (71, b"seven".to_vec()));
     assert_eq!(tell(&mut db, None).unwrap().data, b"seven");
+    // Повний об'єкт буває й без права: відоме лишається.
+    let unnamed = portrait(7, 0).map(|photo| Photo {
+        hash: None,
+        ..photo
+    });
+    assert_eq!(tell(&mut db, unnamed).unwrap().hash, 71);
     // Неповний об'єкт про знайомого фото не міняє, а про нового — каже.
     let unsure = |id| {
         portrait(id, 5).map(|photo| Photo {
@@ -815,6 +821,10 @@ fn faces_share_the_limit_and_are_counted_apart() {
     }
     assert_eq!(db.files_size().unwrap(), 12_500);
     assert_eq!(db.faces_size().unwrap(), 3000);
+    // Кого забути, каже самий індекс: інакше кожен крок читав би всі картинки.
+    let plan = "EXPLAIN QUERY PLAN SELECT space, peer, 0, size, used FROM tg_face WHERE size > 0";
+    let plan: String = db.conn().query_row(plan, [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("COVERING INDEX tg_face_used"), "{plan}");
     // Менша картинка — той самий вид, що й повідомлення.
     assert_eq!(db.files_by_content().unwrap(), [(PHOTO, 9500)]);
     db.save_views().unwrap();
@@ -834,6 +844,45 @@ fn faces_share_the_limit_and_are_counted_apart() {
     assert!(db.keep_face(1, (2, 20), b"again", DAY).unwrap());
     db.forget_files().unwrap();
     assert_eq!((faces(&db), left(&db)), (vec![], vec![]));
+}
+
+/// Забули картинку — забули й те, що її бачили: інакше закриття записало б день перегляду
+/// знову (`AUDIT.md` S264).
+#[test]
+fn a_forgotten_face_was_never_seen() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    let listed = |db: &mut Database, chats| {
+        let told = db.chats(1, None).apply(1, &[Change::Listed(Some(chats))]);
+        drop(told.unwrap());
+    };
+    let used = |db: &Database| -> Vec<i32> {
+        db.save_views().unwrap();
+        let mut s = db.conn().prepare("SELECT used FROM tg_face").unwrap();
+        let rows = s.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let seen = |db: &Database| {
+        assert!(db.keep_face(1, (CHAT, 7), b"seven", DAY).unwrap());
+        assert_eq!(db.face(1, CHAT, 5 * DAY).unwrap().unwrap().data, b"seven");
+    };
+    let new = [owner(CHAT, portrait(7, 70)), photo(1, 50)];
+    db.chats(1, None).apply(1, &new).unwrap();
+    seen(&db);
+    assert_eq!(used(&db), [5 * DAY]);
+    seen(&db);
+    db.forget_faces().unwrap();
+    assert_eq!(used(&db), [0]);
+    // Фото змінили.
+    seen(&db);
+    let new = [owner(CHAT, portrait(8, 70)), owner(CHAT, portrait(7, 70))];
+    db.chats(1, None).apply(1, &new).unwrap();
+    assert_eq!(used(&db), [0]);
+    // Чату з людиною більше немає.
+    seen(&db);
+    listed(&mut db, Vec::new());
+    assert_eq!((used(&db), db.faces_size().unwrap()), (vec![0], 0));
 }
 
 /// Повне сховище: дрібному місце звільняє найдавніше, а ненадісланого не чіпає ніхто

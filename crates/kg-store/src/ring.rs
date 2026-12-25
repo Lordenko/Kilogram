@@ -19,6 +19,7 @@ use kg_crypto::{CELL_EXTRA, CryptoError, Entropy, open_cell, ring_kek, seal_cell
 use kg_secmem::{Arena, SecretArray};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::chats::NO_FACE;
 use crate::db::Database;
 use crate::error::StoreError;
 
@@ -276,7 +277,7 @@ impl Database {
         let sealed = ring.seal(key, rng, arena)?;
         let tx = self.conn.transaction()?;
         // Чати, яких уже не прочитати, лише плутали б: ні історії, ні ключа в них немає.
-        tx.execute_batch(
+        tx.execute_batch(&format!(
             "DELETE FROM secret_ring;
              DELETE FROM tg_packet;
              DELETE FROM tg_early;
@@ -284,10 +285,12 @@ impl Database {
              DELETE FROM tg_dialog WHERE (space, chat) IN (SELECT space, chat FROM tg_secret);
              DELETE FROM tg_peer WHERE (space, id) IN (SELECT space, chat FROM tg_secret);
              DELETE FROM tg_folder_chat WHERE (space, chat) IN (SELECT space, chat FROM tg_secret);
+             {NO_FACE} WHERE (space, peer) IN (SELECT space, user FROM tg_secret)
+                 AND (space, peer) NOT IN (SELECT space, chat FROM tg_dialog);
              DELETE FROM tg_secret;
              UPDATE tg_inbox SET cell = NULL, sealed = NULL;
-             DELETE FROM secret_dead;",
-        )?;
+             DELETE FROM secret_dead;"
+        ))?;
         put(&tx, 0, key, &sealed)?;
         tx.commit()?;
         Ok(ring)

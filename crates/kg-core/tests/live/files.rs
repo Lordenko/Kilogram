@@ -335,6 +335,8 @@ fn cache(world: &mut World, session: &mut Stub) {
     show(session, id, &bytes);
     assert_eq!(world.count("gave "), 1, "it was not forgotten");
     assert_eq!(used(session, "cache 256").1, "Mib256");
+    // І ще раз — коли зайве для нової межі прибрано.
+    session.wait_for(&["cache "], LIMIT);
 }
 
 /// Файла не буде: портал відмовив або показав на те, чого вже немає.

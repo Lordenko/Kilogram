@@ -235,14 +235,14 @@ fn faces_come_with_people_and_chats() {
         ..blank_user(5)
     };
     let of = |raw: &types::User| seen(user(&raw.clone().into()).unwrap().face);
-    assert_eq!(of(&raw), (41, 4, 9, true));
+    assert_eq!(of(&raw), (41, 4, Some(9), true));
     raw.min = true;
-    assert_eq!(of(&raw), (41, 4, 9, false));
+    assert_eq!(of(&raw), (41, 4, Some(9), false));
     raw.apply_min_photo = true;
-    assert_eq!(of(&raw), (41, 4, 9, true));
+    assert_eq!(of(&raw), (41, 4, Some(9), true));
     for none in [None, Some(enums::UserProfilePhoto::Empty)] {
         raw.photo = none;
-        assert_eq!(of(&raw), (0, 0, 0, true));
+        assert_eq!(of(&raw), (0, 0, None, true));
     }
     let photo = types::ChatPhoto {
         photo_id: 42,
@@ -256,9 +256,9 @@ fn faces_come_with_people_and_chats() {
         ..blank_channel(3)
     };
     let of = |raw: &types::Channel| seen(chat(&raw.clone().into()).unwrap().face);
-    assert_eq!(of(&raw), (42, 1, 8, true));
+    assert_eq!(of(&raw), (42, 1, Some(8), true));
     raw.photo = enums::ChatPhoto::Empty;
-    assert_eq!(of(&raw), (0, 0, 0, true));
+    assert_eq!(of(&raw), (0, 0, None, true));
 }
 
 #[test]

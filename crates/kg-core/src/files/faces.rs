@@ -31,24 +31,24 @@ struct Look {
 }
 
 /// Фото, якого в сховищі немає.
-struct Fetch {
+pub(super) struct Fetch {
     look: Look,
     /// Чиє і яке. Самої картинки тут ще немає.
     face: Box<Face>,
     /// Коли спробувати знову.
-    again: Option<Instant>,
+    pub(super) again: Option<Instant>,
     tries: u32,
     /// Сховище тим часом очистили: фото вже не лишати.
-    vain: bool,
+    pub(super) vain: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Faces {
     turn: u64,
     looks: Vec<Look>,
-    fetches: Vec<Fetch>,
+    pub(super) fetches: Vec<Fetch>,
     finding: BTreeMap<u32, Look>,
-    coming: BTreeMap<u32, Fetch>,
+    pub(super) coming: BTreeMap<u32, Fetch>,
 }
 
 /// Де в черзі той, у кого `rank` найбільший; `None` — того й не беремо.
@@ -79,6 +79,14 @@ impl Faces {
         self.fetches.iter().filter_map(|fetch| fetch.again).min()
     }
 
+    /// Чиє чекання скінчилось, той далі чекає лише на вільне місце: інакше минулий строк будив би
+    /// головний цикл без упину.
+    pub(super) fn wake(&mut self, now: Instant) {
+        for fetch in &mut self.fetches {
+            fetch.again.take_if(|at| *at <= now);
+        }
+    }
+
     pub(super) fn forget_copies(&mut self) {
         let fetches = self.fetches.iter_mut().chain(self.coming.values_mut());
         fetches.for_each(|fetch| fetch.vain = true);
@@ -103,8 +111,12 @@ impl Files {
         }
     }
 
-    /// Дає роботу вільним місцям.
-    pub(super) fn turn_faces(&mut self, now: Instant) {
+    /// Дає роботу вільним місцям. `free` — UI прочитав усе, що йому сказали: інакше фото, роздуті
+    /// до межі, переповнили б чергу до нього.
+    pub(super) fn turn_faces(&mut self, free: bool) {
+        if !free {
+            return;
+        }
         while self.faces.finding.len() < AT_ONCE && !self.is_swamped() {
             let newest = last(&self.faces.looks, |look| Some(look.turn));
             let Some(look) = newest.map(|at| self.faces.looks.swap_remove(at)) else {
@@ -119,8 +131,7 @@ impl Files {
                 break;
             }
             let newest = last(&self.faces.fetches, |fetch| {
-                let ready = fetch.again.is_none_or(|at| at <= now);
-                ready.then_some(fetch.look.turn)
+                fetch.again.is_none().then_some(fetch.look.turn)
             });
             let Some(fetch) = newest.map(|at| self.faces.fetches.swap_remove(at)) else {
                 break;

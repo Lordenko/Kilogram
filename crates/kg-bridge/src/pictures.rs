@@ -607,7 +607,8 @@ impl Worker {
 }
 
 fn face((chat, photo): (i64, i64), bytes: &[u8]) -> FaceInfo {
-    let Ok(picture) = decode(bytes, &Limits::RECEIVED) else {
+    // Стікером аватар не буває, тож розбирачів для них йому не даємо.
+    let Ok(picture) = caught(|| kg_media::decode(bytes, &Limits::FACE)) else {
         return no_face(chat, FileTrouble::Unreadable);
     };
     let picture = picture.fit(FACE_SIDE.load(Ordering::Relaxed));
@@ -665,7 +666,7 @@ fn give_photos(sending: &Sending, photos: &[(u8, Ready)]) {
 /// Вид — за вмістом: стікери приходять тією самою дорогою. Векторний стоїть на середньому кадрі, бо
 /// перший у них часто порожній.
 fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture, MediaError> {
-    let decoded = catch_unwind(AssertUnwindSafe(|| {
+    caught(|| {
         if is_webp(bytes) {
             return sticker(bytes);
         }
@@ -674,8 +675,12 @@ fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture, MediaError> {
             return vector.draw(vector.frames() / 2, STICKER);
         }
         kg_media::decode(bytes, limits)
-    }));
-    decoded.unwrap_or(Err(MediaError::Damaged))
+    })
+}
+
+/// Паніка декодера — це зіпсована картинка, а не кінець потоку.
+fn caught(decode: impl FnOnce() -> Result<Picture, MediaError>) -> Result<Picture, MediaError> {
+    catch_unwind(AssertUnwindSafe(decode)).unwrap_or(Err(MediaError::Damaged))
 }
 
 /// Мініатюра з повідомлення: ширина, висота й пікселі; порожньо — її немає.
@@ -753,5 +758,28 @@ pub(crate) const fn trouble(from: FileTrouble) -> FileTroubleWhy {
         FileTrouble::NoDialog => FileTroubleWhy::NoDialog,
         FileTrouble::Failed => FileTroubleWhy::Failed,
         FileTrouble::Off => FileTroubleWhy::Off,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Аватар — лише звичайна маленька картинка: стікер чи роздуте фото — це літери.
+    #[test]
+    fn a_face_is_a_small_photo() {
+        let square = |side: u16| {
+            let pixels = vec![200; usize::from(side) * usize::from(side) * 4];
+            let picture = Picture::from_frame(side, side, pixels).unwrap();
+            picture.to_jpeg(80).unwrap()
+        };
+        let small = face((5, 7), &square(160));
+        assert!(small.trouble.is_none() && small.photo == 7 && small.width == small.height);
+        let sticker = include_bytes!("../../../fuzz/seeds/stickers/opaque.webp");
+        for wrong in [&square(1000)[..], sticker, b"nothing"] {
+            let info = face((5, 7), wrong);
+            assert!(info.trouble.is_some() && info.rgba.is_empty());
+        }
     }
 }

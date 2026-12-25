@@ -3,7 +3,7 @@
 use kg_crypto::OsEntropy;
 
 use super::*;
-use crate::chats::{Folder, Peer, Shelf, Shown, Stretch, SyncState};
+use crate::chats::{Folder, Peer, Photo, Shelf, Shown, Stretch, SyncState};
 use crate::db::Database;
 use crate::db::tests::{Dir, arena_of, canary, contains, key};
 use crate::ring::{RingKey, RingOpened};
@@ -437,6 +437,56 @@ fn a_closed_chat_keeps_only_its_history() {
     );
     // Рання, старий стан, останній стан і вміст.
     assert_eq!(base.dead(), 4);
+}
+
+/// Картинка людини каже, що її бачили: останній чат із нею зник — зникає й картинка.
+#[test]
+fn a_face_goes_with_the_last_chat() {
+    let mut base = Base::new("face");
+    let photo = Photo {
+        id: 7,
+        dc: 2,
+        hash: Some(1),
+        sure: true,
+    };
+    let person = |id| {
+        Change::Peer(Peer {
+            id,
+            hash: Some(1),
+            face: Some(photo),
+            kind: 0,
+            title: "Person".to_owned(),
+            flags: 0,
+            tl: Vec::new(),
+        })
+    };
+    let mut chats = base.db.chats(SPACE, Some(&base.ring));
+    chats.apply(1, &[person(USER), person(USER + 1)]).unwrap();
+    let left = |db: &Database| {
+        let kept = |id: &i64| !db.face(SPACE, *id, 0).unwrap().unwrap().data.is_empty();
+        [USER, USER + 1].iter().filter(|id| kept(id)).count()
+    };
+    // Тут база без контейнера, а `keep_face` питає в нього про місце.
+    let keep = "UPDATE tg_face SET data = x'07', size = 1";
+    base.db.conn().execute_batch(keep).unwrap();
+    // Другий чат із тією самою людиною ще є.
+    base.work(|s| {
+        assert!(s.create(&chat_of(78), 5, b"state")?);
+        s.update(&chat_of(78), true)?;
+        s.forget(number())
+    });
+    assert_eq!(left(&base.db), 2);
+    base.work(|s| s.forget(secret_number(78)));
+    assert_eq!(left(&base.db), 1);
+    // Нове кільце забирає всі секретні чати одразу.
+    base.work(|s| {
+        assert!(s.create(&chat_of(79), 5, b"state")?);
+        s.update(&chat_of(79), true)
+    });
+    base.db.conn().execute_batch(keep).unwrap();
+    let ring = base.db.create_ring(NEW, &mut OsEntropy, &base.arena);
+    base.ring = ring.unwrap();
+    assert_eq!(left(&base.db), 1);
 }
 
 #[test]

@@ -249,9 +249,23 @@ fn login_with_many_files() {
     db.close_for_lock().unwrap();
     session.close().unwrap();
     let after = login(&dir, &arena, 20);
+    // Далі потік сховища прибирає, а перше прохання людини може його й застати.
+    cold(&dir);
+    let (session, db) = open(&dir, &arena, false);
+    let begin = Instant::now();
+    db.delete_lost_files().unwrap();
+    let sweep = begin.elapsed();
+    let begin = Instant::now();
+    assert!(db.trim_files(1 << 20).unwrap());
+    let trim = begin.elapsed();
+    db.close_for_lock().unwrap();
+    session.close().unwrap();
     std::fs::remove_dir_all(&base).unwrap();
-    println!("без файлів: {before:?}; {FILES} файлів: {after:?}");
+    println!(
+        "без файлів: {before:?}; {FILES} файлів: {after:?}; сироти: {sweep:?}; забути один: {trim:?}"
+    );
     assert!(after < before + Duration::from_millis(50));
+    assert!(sweep < Duration::from_millis(200), "{sweep:?}");
 }
 
 /// Людина з фото — для аватара, повідомлення з файлом — для решти.
@@ -264,7 +278,7 @@ fn change(id: i32) -> Change {
             face: Some(Photo {
                 id: n,
                 dc: 2,
-                hash: 1,
+                hash: Some(1),
                 sure: true,
             }),
             kind: 0,
@@ -300,13 +314,17 @@ fn change(id: i32) -> Change {
     })
 }
 
+/// Кеш диска — порожній.
+fn cold(dir: &DataDir) {
+    let file = dir.open_container().unwrap().unwrap();
+    rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).unwrap();
+}
+
 /// Медіана входу з холодним кешем диска: відкрити базу й показати `faces` аватарів.
 fn login(dir: &DataDir, arena: &Arena, faces: i64) -> Duration {
     let mut times: Vec<_> = (0..11)
         .map(|_| {
-            let file = dir.open_container().unwrap().unwrap();
-            rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).unwrap();
-            drop(file);
+            cold(dir);
             let begin = Instant::now();
             let (session, db) = open(dir, arena, false);
             for n in 0..faces {

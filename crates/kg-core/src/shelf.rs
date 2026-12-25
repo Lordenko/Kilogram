@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use kg_crypto::{Entropy, OsEntropy, padme};
-use kg_ipc::{FileTrouble, MediaKind};
+use kg_ipc::{CacheKind, FileTrouble, MediaKind};
 use kg_secmem::Arena;
 use kg_store::chats::{Attached, Kept, Stored, message_flags, peer_flags};
 use kg_store::{ContainerError, FileDevice, Lock, MediaUpload, StoreError};
@@ -55,9 +55,20 @@ impl Shelves {
         self.full
     }
 
-    /// Людина звільнила місце: чи вистачить його, скаже наступний файл.
-    pub(crate) const fn breathe(&mut self) {
+    /// Людина очистила у сховищі файли видів `kinds`: чи вистачить тепер місця, скаже наступний
+    /// файл. Дрібне, що на нього чекало, лягло б уже після цього, тож лишається ні з чим (`AUDIT.md`
+    /// S264); повертає, хто це. Якого виду дрібний файл повідомлення, тут не видно: досить будь-якого.
+    pub(crate) fn emptied(&mut self, kinds: &[CacheKind]) -> Vec<Job> {
         self.full = false;
+        let faces = kinds.contains(&CacheKind::Faces);
+        let files = kinds.iter().any(|kind| *kind != CacheKind::Faces);
+        let small = |_: &Job, waiting: &mut Waiting| match waiting {
+            Waiting::Small(_, Shelf::KeepFace { .. }, _) => faces,
+            Waiting::Small(..) => files,
+            Waiting::Media(..) => false,
+        };
+        let late = self.waiting.extract_if(.., small);
+        late.map(|(job, _)| job).collect()
     }
 
     /// Профіль закривають. Місце недописаного поверне наступне відкриття.
@@ -429,5 +440,33 @@ impl From<StoreError> for Fault {
 impl From<VaultError> for Fault {
     fn from(_: VaultError) -> Self {
         Self(FileTrouble::Failed)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Дрібне чекало на місце, а людина тим часом очистила сховище (`AUDIT.md` S264).
+    #[test]
+    fn what_waited_for_room_is_not_kept_after_clearing() {
+        let mut shelves = Shelves::new(Arena::new(64 * 1024).unwrap());
+        let (small, big) = ((Seat::NOBODY, 1), (Seat::NOBODY, 2));
+        let bytes = vec![7; 100];
+        let shelf = Shelf::KeepFace {
+            peer: 5,
+            photo: 7,
+            bytes,
+        };
+        shelves.waiting.insert(small, Waiting::Small(0, shelf, 1));
+        shelves.waiting.insert(big, Waiting::Media(9000, None));
+        shelves.full = true;
+        assert!(shelves.emptied(&[CacheKind::Films]).is_empty());
+        assert_eq!(shelves.emptied(&[CacheKind::Faces]), [small]);
+        assert_eq!(
+            (shelves.awaits_room(), shelves.is_full()),
+            (Some(big), false)
+        );
     }
 }

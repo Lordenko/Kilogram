@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use kg_crypto::{Entropy, OsEntropy};
 use kg_e2e::chat::{FILE_BLOCK, FileKey};
 use kg_ipc::{
-    COVER_MAX, COVER_SIDE, Content, FileAsk, FileNews, FileTrouble, MediaKind, Need, OnceFor,
-    PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf,
+    COVER_MAX, COVER_SIDE, CacheKind, Content, FileAsk, FileNews, FileTrouble, MediaKind, Need,
+    OnceFor, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf,
 };
 use kg_movie::Cut;
 use kg_secmem::Held;
@@ -36,6 +36,7 @@ use crate::dialog::Choice;
 use crate::net::{Keys, Passed, Piece, Remote, Spot, Uploaded, Work, played_max};
 use crate::outside::{Errand, Outcome, Trouble};
 use crate::player::Recorded;
+use crate::secret::is_secret;
 use faces::Faces;
 
 /// Шматок файла: стільки ж сервер віддає й приймає за один запит.
@@ -539,6 +540,18 @@ struct Job {
 }
 
 impl Job {
+    /// Чи може файл бути одного з видів `kinds`. Картинку надсилають і файлом, тож вона буває двох.
+    fn is_of(&self, kinds: &[CacheKind]) -> bool {
+        let own: &[CacheKind] = match self.kind {
+            _ if is_secret(self.chat) => &[CacheKind::Other],
+            MediaKind::Picture => &[CacheKind::Photos, CacheKind::Other],
+            MediaKind::Video | MediaKind::Round | MediaKind::Gif => &[CacheKind::Films],
+            MediaKind::Sticker | MediaKind::Vector | MediaKind::Clip => &[CacheKind::Stickers],
+            MediaKind::File | MediaKind::Voice => &[CacheKind::Other],
+        };
+        own.iter().any(|kind| kinds.contains(kind))
+    }
+
     fn new(lane: Lane, chat: i64, id: i64) -> Self {
         Self {
             lane,
@@ -884,10 +897,14 @@ impl Files {
         }
     }
 
-    /// Людина очистила сховище: те, що ще дописується, лягло б туди вже після цього.
-    pub(crate) fn forget_copies(&mut self) {
+    /// Людина очистила у сховищі файли видів `kinds`: такі, що ще дописуються, лягли б туди вже
+    /// після цього.
+    pub(crate) fn forget_copies(&mut self, kinds: &[CacheKind]) {
         for job in self.jobs.values_mut() {
-            job.vain = job.copy != Copy::No;
+            job.vain |= job.copy != Copy::No && job.is_of(kinds);
+        }
+        if !kinds.contains(&CacheKind::Faces) {
+            return;
         }
         self.faces.forget_copies();
         let late = |what: &Do| matches!(what, Do::Shelf(_, Shelf::KeepFace { .. }));
@@ -1677,6 +1694,7 @@ impl Files {
         let now = Instant::now();
         self.autoload(auto);
         self.calm.take_if(|at| *at <= now);
+        self.faces.wake(now);
         let ready = |job: &Job| {
             job.again.is_some_and(|at| at <= now) || (free && job.step == Step::Showing)
         };
@@ -1716,7 +1734,7 @@ impl Files {
             {
                 self.start_look(Lane::Film, look);
             }
-            self.turn_faces(now);
+            self.turn_faces(free);
             self.start_save();
             if !self.voice_goes()
                 && let Some(envelope) = self.held.take()

@@ -81,6 +81,38 @@ void main() {
     faces.dispose();
   });
 
+  test('messages shown before the photo changed follow it', () async {
+    final Face face = faces.want(1, 7, scale: 1, old: true);
+    faces.apply(FaceArrived(1, 7, _pixels()));
+    // Поки декодується, вдруге не просимо.
+    faces.want(1, 7, scale: 1, old: true);
+    await pumpEventQueue();
+    faces.want(1, 8, scale: 1);
+    expect(face.of(7), isNotNull, reason: 'the new one is on its way');
+    expect(face.of(8), isNull);
+    faces.apply(FaceArrived(1, 8, _pixels(12)));
+    await pumpEventQueue();
+    expect(core.take(), <String>['1 56', '1 56']);
+    faces.want(1, 7, scale: 1, old: true);
+    expect(core.take(), isEmpty);
+    expect(face.of(7)!.width, 12);
+    // Попереднє повернули: про це каже рядок списку, а не старе повідомлення.
+    faces.want(1, 7, scale: 1);
+    expect(core.take(), <String>['1 56']);
+    faces.apply(FaceArrived(1, 7, _pixels()));
+    await pumpEventQueue();
+    expect(face.of(7)!.width, 10);
+    // Знайомство почалось зі старого повідомлення: нинішнє знає ядро.
+    final Face other = faces.want(2, 7, scale: 1, old: true);
+    faces.apply(FaceArrived(2, 9, _pixels()));
+    await pumpEventQueue();
+    expect(other.of(7), isNotNull);
+    expect(other.of(9), isNotNull);
+    faces.want(2, 7, scale: 1, old: true);
+    expect(core.take(), <String>['2 56']);
+    faces.dispose();
+  });
+
   test('what failed waits for its reason to go', () async {
     final Face seen = faces.want(1, 7, scale: 1)..addListener(_nothing);
     faces.want(2, 7, scale: 1);
@@ -97,6 +129,13 @@ void main() {
     faces.want(1, 7, scale: 1);
     expect(core.take(), isEmpty);
     // Людина прийшла саме до нього.
+    faces.want(1, 7, scale: 1, tapped: true);
+    expect(core.take(), <String>['1 56 tapped']);
+    // Натиск був про це фото, а не про наступне.
+    faces.apply(const FaceFailed(1, FileTrouble.other));
+    faces.want(1, 8, scale: 1);
+    expect(core.take(), <String>['1 56']);
+    faces.apply(const FaceFailed(1, FileTrouble.off));
     faces.want(1, 7, scale: 1, tapped: true);
     expect(core.take(), <String>['1 56 tapped']);
     faces.apply(const FaceFailed(1, FileTrouble.other));

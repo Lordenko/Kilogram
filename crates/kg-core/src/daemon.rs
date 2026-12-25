@@ -852,6 +852,13 @@ impl Daemon {
                 }
                 self.tell_status()
             }
+            // Прибирання дійшло до межі, яку людина вибрала щойно.
+            Report::Trimmed { used, limit, full } => {
+                if self.wanted_cache.is_some() || self.in_force.is_none() {
+                    return Ok(());
+                }
+                self.tell(&ToUi::File(FileNews::Cache { used, limit, full }))
+            }
             Report::Cache { used, limit, full } => {
                 self.asked = false;
                 let stale = self.wanted_cache.is_some();
@@ -1779,7 +1786,7 @@ impl Daemon {
             .or_else(|| {
                 let Caching { limit, clear } = self.wanted_cache.take()?;
                 if !clear.is_empty() {
-                    self.me.files.forget_copies();
+                    self.me.files.forget_copies(&clear);
                 }
                 Some(Task::Cache { limit, clear })
             });

@@ -48,10 +48,16 @@ CREATE TABLE tg_face (
     photo INTEGER NOT NULL,
     dc INTEGER NOT NULL,
     hash INTEGER NOT NULL,
-    data BLOB,
     used INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0,
+    data BLOB,
     PRIMARY KEY (space, peer)
-) STRICT;";
+) STRICT;
+CREATE INDEX tg_face_used ON tg_face (used, space, peer, size) WHERE size > 0;
+CREATE INDEX tg_small_id ON tg_small (id);";
+
+/// Забуває картинку, а не те, яке фото в людини.
+pub(crate) const NO_FACE: &str = "UPDATE tg_face SET used = 0, size = 0, data = NULL";
 
 /// Файл, не більший за стільки, лягає в базу, а не в контейнер.
 pub const SMALL_MAX: usize = 64 * 1024;
@@ -128,16 +134,14 @@ impl Which {
         match self {
             Self::All => {
                 "SELECT space, file, media, size, used FROM tg_file WHERE held = 0
-                 UNION ALL SELECT space, peer, 0, length(data), used FROM tg_face
-                 WHERE data IS NOT NULL"
+                 UNION ALL SELECT space, peer, 0, size, used FROM tg_face WHERE size > 0"
             }
             Self::Media => {
                 "SELECT space, file, media, size, used FROM tg_file WHERE held = 0 AND media > 0"
             }
             Self::Small => {
                 "SELECT space, file, media, size, used FROM tg_file WHERE held = 0 AND media < 0
-                 UNION ALL SELECT space, peer, 0, length(data), used FROM tg_face
-                 WHERE data IS NOT NULL"
+                 UNION ALL SELECT space, peer, 0, size, used FROM tg_face WHERE size > 0"
             }
         }
     }
@@ -229,7 +233,7 @@ impl Database {
         if !self.has_room(bytes.len())? {
             return Err(ContainerError::NoSpace.into());
         }
-        let sql = "UPDATE tg_face SET data = ?4, used = ?5
+        let sql = "UPDATE tg_face SET data = ?4, size = length(?4), used = ?5
                    WHERE space = ?1 AND peer = ?2 AND photo = ?3";
         let place = params![space, peer, photo, bytes, day(now)];
         let kept = self.conn.prepare(sql)?.execute(place)? != 0;
@@ -250,7 +254,9 @@ impl Database {
         {
             let sql = "UPDATE tg_file SET used = ?3 WHERE space = ?1 AND file = ?2 AND used < ?3";
             let mut files = tx.prepare(sql)?;
-            let sql = "UPDATE tg_face SET used = ?3 WHERE space = ?1 AND peer = ?2 AND used < ?3";
+            // Картинку тим часом забули — забуто й те, що її бачили.
+            let sql = "UPDATE tg_face SET used = ?3
+                       WHERE space = ?1 AND peer = ?2 AND used < ?3 AND size > 0";
             let mut faces = tx.prepare(sql)?;
             for (what, (_, day)) in seen {
                 match what {
@@ -442,7 +448,7 @@ impl Database {
     /// # Errors
     /// Помилка SQLite.
     pub fn faces_size(&self) -> Result<u64, StoreError> {
-        let sql = "SELECT coalesce(sum(length(data)), 0) FROM tg_face";
+        let sql = "SELECT coalesce(sum(size), 0) FROM tg_face WHERE size > 0";
         let size: i64 = self.conn.query_row(sql, [], |r| r.get(0))?;
         Ok(size.try_into().unwrap_or(0))
     }
@@ -495,8 +501,10 @@ impl Database {
     /// # Errors
     /// Помилка SQLite.
     pub fn forget_faces(&self) -> Result<(), StoreError> {
-        let sql = "UPDATE tg_face SET data = NULL, used = 0 WHERE data IS NOT NULL";
-        self.conn.prepare(sql)?.execute([])?;
+        let sql = format!("{NO_FACE} WHERE size > 0");
+        self.conn.prepare(&sql)?.execute([])?;
+        let seen = &mut self.views.borrow_mut().seen;
+        seen.retain(|what, _| matches!(what, Seen::File(..)));
         Ok(())
     }
 
@@ -541,8 +549,8 @@ impl Database {
         let (space, file) = match place {
             Seen::File(space, file) => (space, file),
             Seen::Face(space, peer) => {
-                let sql = "UPDATE tg_face SET data = NULL, used = 0 WHERE space = ?1 AND peer = ?2";
-                self.conn.prepare(sql)?.execute(params![space, peer])?;
+                let sql = format!("{NO_FACE} WHERE space = ?1 AND peer = ?2");
+                self.conn.prepare(&sql)?.execute(params![space, peer])?;
                 return Ok(true);
             }
         };
@@ -588,7 +596,12 @@ impl Database {
             )?
             .execute([])?;
         self.conn
-            .prepare("DELETE FROM tg_small WHERE -id NOT IN (SELECT media FROM tg_file)")?
+            // Номери — з індексу: таблиця лежить упереміш із самими картинками, і прочитати її всю
+            // одразу після пароля — це секунда.
+            .prepare(
+                "DELETE FROM tg_small WHERE id IN (SELECT id FROM tg_small INDEXED BY tg_small_id
+                 WHERE -id NOT IN (SELECT media FROM tg_file))",
+            )?
             .execute([])?;
         Ok(())
     }

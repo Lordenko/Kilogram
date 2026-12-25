@@ -1259,7 +1259,12 @@ fn a_cleared_storage_gets_no_late_copy() {
         let mut frees = (0..4).flat_map(|_| free(&mut bench));
         assert!(frees.any(|line| line == "picture Message"));
         drop(frees);
-        bench.files.forget_copies();
+        // Чистили інше: копія лишається.
+        bench
+            .files
+            .forget_copies(&[CacheKind::Films, CacheKind::Faces]);
+        assert!(bench.files.jobs.values().all(|job| !job.vain));
+        bench.files.forget_copies(&[CacheKind::Photos]);
         for _ in 0..4 {
             free(&mut bench);
         }
