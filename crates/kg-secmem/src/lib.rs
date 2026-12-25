@@ -50,7 +50,7 @@ pub enum Backing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SecMemError {
-    /// На цій платформі заблокованої пам'яті ще немає: Windows — фаза 5 (`AUDIT.md` D23).
+    /// На цій платформі заблокованої пам'яті ще немає: Windows — фаза 11 (`AUDIT.md` D23).
     Unsupported,
     /// Арена більша за [`MAX_CAPACITY`]: вона для ключів, а не для даних.
     TooLarge,

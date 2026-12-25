@@ -1,5 +1,5 @@
 //! Платформи без реалізації. Windows (`VirtualLock`, guard-сторінки,
-//! `WerRegisterExcludedMemoryBlock`) — фаза 5 (`AUDIT.md` D23).
+//! `WerRegisterExcludedMemoryBlock`) — фаза 11 (`AUDIT.md` D23).
 
 use std::convert::Infallible;
 
