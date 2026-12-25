@@ -107,7 +107,7 @@ impl Database {
                    FROM tg_file WHERE space = ?1 AND file = ?2";
         let row = self
             .conn
-            .prepare(sql)?
+            .prepare_cached(sql)?
             .query_row(params![space, file], |r| {
                 let media: i64 = r.get(0)?;
                 if media < 0 {
