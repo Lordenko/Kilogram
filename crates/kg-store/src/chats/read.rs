@@ -1,4 +1,10 @@
 //! Читання: рядки списку, шапка, суцільні шматки історії.
+//!
+//! Додаткове до повідомлень — однією вибіркою на всю частину, а не по запиту на кожне:
+//! кожен розбір SQL коштує десятки виділень пам'яті, яку SQLCipher щоразу блокує й стирає
+//! (`AUDIT.md` D261).
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::folders::MUTED;
 use super::secret::{Body, SealedBody, open_body};
@@ -164,6 +170,15 @@ const SHOWN: &str = "SELECT m.id, m.date, m.sender, coalesce(p.title, ''), m.out
         LEFT JOIN tg_file f ON f.space = m.space AND f.file = m.file
     WHERE m.space = ?1 AND m.chat = ?2 AND";
 
+/// Рядки з цими номерами: перелік — один параметр, тож текст запиту той самий для будь-якого.
+const LISTED: &str = "IN (SELECT value FROM json_each(?3))";
+
+/// Перелік номерів для [`LISTED`].
+pub(super) fn listing(ids: impl IntoIterator<Item = i64>) -> String {
+    let ids: Vec<String> = ids.into_iter().map(|id| id.to_string()).collect();
+    format!("[{}]", ids.join(","))
+}
+
 /// Скільки символів тексту брати: для показу — весь.
 const WHOLE: u32 = u32::MAX;
 
@@ -326,30 +341,55 @@ impl Chats<'_> {
              WHERE d.space = ?1 AND {shown} AND ?5 >= 0 AND ?6 >= 0"
         );
         let place = params![self.space, folder, flags, now, first, count];
-        let total = self.conn.prepare(&sql)?.query_row(place, |r| r.get(0))?;
+        let mut s = self.conn.prepare(&sql)?;
+        let total = s.query_row(place, |r| r.get(0))?;
         let sql = format!(
             "{} {shown} ORDER BY {order} LIMIT ?6 OFFSET ?5",
             header_sql(pinned, joins)
         );
         let mut s = self.conn.prepare(&sql)?;
         let headers = s.query_map(place, header)?;
+        // Ненадіслане й чернетки є в одиниць чатів: дешевше спитати, у яких, ніж питати про кожен.
+        let (queued, mut drafts) = (self.queued_chats()?, self.chat_drafts()?);
         let rows = headers.map(|header| {
             let header = header?;
+            let chat = header.chat;
+            let waiting = if queued.contains(&chat) {
+                self.last_queued(chat.into())?
+            } else {
+                None
+            };
             Ok(ChatRow {
-                last: self.last(header.chat.into(), header.top)?,
-                draft: self.draft(header.chat.into())?,
+                last: match waiting {
+                    Some(waiting) => Some(waiting),
+                    None => self.excerpt(chat, header.top)?,
+                },
+                draft: drafts.remove(&chat),
                 header,
             })
         });
         Ok((total, rows.collect::<Result<_, StoreError>>()?))
     }
 
+    /// Чати, де щось чекає на надсилання.
+    fn queued_chats(&self) -> Result<BTreeSet<i64>, StoreError> {
+        let sql = "SELECT DISTINCT chat FROM tg_outbox WHERE space = ?1";
+        let mut s = self.conn.prepare(sql)?;
+        let chats = s.query_map([self.space], |r| r.get(0))?;
+        Ok(chats.collect::<Result<_, _>>()?)
+    }
+
     /// Останнє в розмові: ненадіслане або `top`.
     pub(super) fn last(&self, room: Room, top: i32) -> Result<Option<Shown>, StoreError> {
-        if let Some(queued) = self.outbox(room)?.pop() {
-            return Ok(Some(queued));
+        match self.last_queued(room)? {
+            Some(queued) => Ok(Some(queued)),
+            None => self.excerpt(room.chat, top),
         }
-        self.excerpt(room.chat, top)
+    }
+
+    /// Найновіше з ненадісланого — без того, на що воно відповідає.
+    fn last_queued(&self, room: Room) -> Result<Option<Shown>, StoreError> {
+        Ok(self.queue(room, "DESC LIMIT 1")?.pop())
     }
 
     /// Повідомлення з початком тексту й без того, на що воно відповідає.
@@ -528,8 +568,38 @@ impl Chats<'_> {
             let queued = self.outbox(chat.into())?;
             return Ok(queued.into_iter().find(|m| m.id == id));
         }
-        let found = self.row(chat, place, WHOLE)?;
-        found.map(|m| self.quoted(chat, m)).transpose()
+        let mut found: Vec<Shown> = self.row(chat, place, WHOLE)?.into_iter().collect();
+        self.complete(chat, &mut found)?;
+        Ok(found.pop())
+    }
+
+    /// Кілька повідомлень чату одразу, від найстарішого; від'ємні номери — із черги, після решти.
+    /// Яких уже немає, тих немає й тут.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn messages(&self, chat: i64, ids: &[i64]) -> Result<Vec<Shown>, StoreError> {
+        let mut found = self.rows(chat, ids.iter().copied().filter(|id| *id > 0), WHOLE)?;
+        self.complete(chat, &mut found)?;
+        if ids.iter().any(|id| *id < 0) {
+            let queued = self.outbox(chat.into())?.into_iter();
+            found.extend(queued.filter(|m| ids.contains(&m.id)));
+        }
+        Ok(found)
+    }
+
+    /// Збережені рядки з цими номерами, від найстарішого.
+    fn rows(
+        &self,
+        chat: i64,
+        ids: impl IntoIterator<Item = i64>,
+        length: u32,
+    ) -> Result<Vec<Shown>, StoreError> {
+        let ids = listing(ids);
+        let sql = format!("{SHOWN} m.id {LISTED} ORDER BY m.id");
+        let mut s = self.conn.prepare(&sql)?;
+        let rows = s.query_map(params![self.space, chat, ids, length], shown)?;
+        rows.map(|row| self.unseal(chat, row?, length)).collect()
     }
 
     /// Скільки секунд живе повідомлення секретного чату після прочитання; 0 — без таймера.
@@ -549,10 +619,16 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn outbox(&self, room: Room) -> Result<Vec<Shown>, StoreError> {
+        let mut queued = self.queue(room, "")?;
+        self.complete(room.chat, &mut queued)?;
+        Ok(queued)
+    }
+
+    fn queue(&self, room: Room, order: &str) -> Result<Vec<Shown>, StoreError> {
         let mut s = self.conn.prepare(&format!(
             "SELECT num, date, text, reply, failed, content, detail, media, size, width, height,
                  seconds, album, length, wave, topic, marks, source, bare, cover
-             FROM tg_outbox WHERE space = ?1 AND chat = ?2{} ORDER BY num",
+             FROM tg_outbox WHERE space = ?1 AND chat = ?2{} ORDER BY num {order}",
             room.only()
         ))?;
         let rows = s.query_map([self.space, room.chat], |r| {
@@ -601,27 +677,27 @@ impl Chats<'_> {
                 album: r.get(12)?,
             })
         })?;
-        rows.map(|m| self.quoted(room.chat, m?)).collect()
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Додає уривок повідомлення, на яке відповідають, якщо воно тут є, реакції й опитування.
-    fn quoted(&self, chat: i64, mut message: Shown) -> Result<Shown, StoreError> {
-        if let Some(reply) = &mut message.reply
-            && reply.id != 0
-            && let Some(origin) = self.row(chat, reply.id, EXCERPT)?
-        {
-            reply.content = Some(origin.content);
-            reply.author = origin.author;
-            if reply.text.is_empty() {
-                reply.text = if origin.text.is_empty() {
-                    origin.detail
-                } else {
-                    reply.marks = origin.marks;
-                    origin.text
-                };
+    /// Додає уривки повідомлень, на які відповідають, якщо вони тут є, реакції й опитування.
+    fn complete(&self, chat: i64, messages: &mut [Shown]) -> Result<(), StoreError> {
+        let replies: BTreeSet<i32> = messages
+            .iter()
+            .filter_map(|m| m.reply.as_ref())
+            .map(|reply| reply.id)
+            .filter(|id| *id != 0)
+            .collect();
+        if !replies.is_empty() {
+            let origins = self.rows(chat, replies.into_iter().map(i64::from), EXCERPT)?;
+            let origins: BTreeMap<i64, Shown> = origins.into_iter().map(|m| (m.id, m)).collect();
+            for reply in messages.iter_mut().filter_map(|m| m.reply.as_mut()) {
+                if let Some(origin) = origins.get(&reply.id.into()) {
+                    quote(reply, origin);
+                }
             }
         }
-        self.dress(chat, message)
+        self.dress(chat, messages)
     }
 
     /// Кінець розмови на сервері; 0 — повідомлень немає чи про неї нічого не відомо.
@@ -681,13 +757,13 @@ impl Chats<'_> {
         for row in rows {
             let row = row?;
             let joined = row.is_joined(room);
-            let message = self.unseal(room.chat, row, WHOLE)?;
-            stretch.messages.push(self.quoted(room.chat, message)?);
+            stretch.messages.push(self.unseal(room.chat, row, WHOLE)?);
             if !joined {
                 stretch.hole = true;
                 break;
             }
         }
+        self.complete(room.chat, &mut stretch.messages)?;
         stretch.done = !stretch.hole && stretch.messages.len() < usize::from(limit);
         stretch.messages.reverse();
         Ok(stretch)
@@ -716,10 +792,13 @@ impl Chats<'_> {
             let row = row?;
             if !row.is_joined(room) && !(fetched && stretch.messages.is_empty()) {
                 stretch.hole = true;
-                return Ok(stretch);
+                break;
             }
-            let message = self.unseal(room.chat, row, WHOLE)?;
-            stretch.messages.push(self.quoted(room.chat, message)?);
+            stretch.messages.push(self.unseal(room.chat, row, WHOLE)?);
+        }
+        self.complete(room.chat, &mut stretch.messages)?;
+        if stretch.hole {
+            return Ok(stretch);
         }
         let last = stretch.messages.last().map_or(from.into(), |m| m.id);
         stretch.done = last >= i64::from(top);
@@ -776,6 +855,20 @@ impl Chats<'_> {
         ))?;
         let row = s.query_row(params![self.space, room.chat, id], |r| r.get(0));
         Ok(row.optional()?)
+    }
+}
+
+/// Уривок повідомлення, на яке відповідають. Цитату, яку вибрав автор, він не заступає.
+fn quote(reply: &mut Quoted, origin: &Shown) {
+    reply.content = Some(origin.content);
+    reply.author.clone_from(&origin.author);
+    if reply.text.is_empty() {
+        if origin.text.is_empty() {
+            reply.text.clone_from(&origin.detail);
+        } else {
+            reply.marks.clone_from(&origin.marks);
+            reply.text.clone_from(&origin.text);
+        }
     }
 }
 

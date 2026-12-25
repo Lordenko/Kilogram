@@ -2,8 +2,8 @@
 
 use super::write::Writer;
 use super::{
-    BTreeSet, CHANNELS_BELOW, Chats, Draft, GENERAL, Message, OptionalExtension, Room, Shown,
-    SqlRow, StoreError, Touched, message_flags, params, peer_flags,
+    BTreeMap, BTreeSet, CHANNELS_BELOW, Chats, Draft, GENERAL, Message, OptionalExtension, Room,
+    Shown, SqlRow, StoreError, Touched, message_flags, params, peer_flags,
 };
 
 /// Стан теми: [`Topic::flags`].
@@ -175,6 +175,15 @@ impl Chats<'_> {
             s.query_row(params![self.space, room.chat, room.topic], draft)
                 .optional()?,
         )
+    }
+
+    /// Чернетки чатів без тем: за номером чату.
+    pub(super) fn chat_drafts(&self) -> Result<BTreeMap<i64, Draft>, StoreError> {
+        let sql = format!("{DRAFT} AND topic = 0 AND text <> ''");
+        let mut s = self.conn.prepare(&sql)?;
+        let drafts = s.query_map([self.space], draft)?;
+        let drafts = drafts.map(|draft| draft.map(|draft| (draft.room.chat, draft)));
+        Ok(drafts.collect::<Result<_, _>>()?)
     }
 
     /// Чернетки, про які сервер ще не знає.

@@ -4,7 +4,9 @@
 //! лишається тим самим, а опитування одне на всі чати, куди його переслали. Рядки зникають разом
 //! із повідомленням — тригером: видаляють його в багатьох місцях, і забути одне не можна.
 
-use super::read::Shown;
+use std::collections::BTreeMap;
+
+use super::read::{Shown, listing};
 use super::write::Writer;
 use super::{Chats, Message, OptionalExtension, StoreError, params};
 
@@ -202,21 +204,48 @@ impl Poll {
 }
 
 impl Chats<'_> {
-    /// Додає подробиці до повідомлення, яке показують цілим.
-    pub(super) fn dress(&self, chat: i64, mut message: Shown) -> Result<Shown, StoreError> {
-        if message.id <= 0 {
-            return Ok(message);
+    /// Додає подробиці до повідомлень, які показують цілими: по запиту на таблицю, а не на
+    /// повідомлення.
+    pub(super) fn dress(&self, chat: i64, messages: &mut [Shown]) -> Result<(), StoreError> {
+        // Ненадіслане подробиць не має.
+        let ids = messages.iter().map(|m| m.id).filter(|id| *id > 0);
+        let mut there: BTreeMap<i64, Extra> = ids.map(|id| (id, Extra::default())).collect();
+        if there.is_empty() {
+            return Ok(());
         }
-        let place = [self.space, chat, message.id];
-        let sql = "SELECT rank, poll FROM tg_extra WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let mut s = self.conn.prepare(sql)?;
-        let row = s.query_row(place, |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?)));
-        if let Some((rank, poll)) = row.optional()? {
-            message.extra.rank = rank;
-            message.extra.poll = poll.map(|id| self.poll(id)).transpose()?.flatten();
+        let place = params![self.space, chat, listing(there.keys().copied())];
+        let mut s = self.conn.prepare(
+            "SELECT id, rank, poll FROM tg_extra WHERE space = ?1 AND chat = ?2
+                 AND id IN (SELECT value FROM json_each(?3))",
+        )?;
+        let mut rows = s.query(place)?;
+        while let Some(r) = rows.next()? {
+            if let Some(extra) = there.get_mut(&r.get(0)?) {
+                extra.rank = r.get(1)?;
+                let poll: Option<i64> = r.get(2)?;
+                extra.poll = poll.map(|id| self.poll(id)).transpose()?.flatten();
+            }
         }
-        message.extra.reactions = self.reactions(chat, message.id)?;
-        Ok(message)
+        let mut s = self.conn.prepare(
+            "SELECT id, emoji, custom, count, mine FROM tg_reaction WHERE space = ?1 AND chat = ?2
+                 AND id IN (SELECT value FROM json_each(?3)) ORDER BY id, place",
+        )?;
+        let mut rows = s.query(place)?;
+        while let Some(r) = rows.next()? {
+            if let Some(extra) = there.get_mut(&r.get(0)?) {
+                extra.reactions.push(Reaction {
+                    mark: Mark::of(r.get(1)?, r.get(2)?),
+                    count: r.get(3)?,
+                    mine: r.get(4)?,
+                });
+            }
+        }
+        for message in messages {
+            if let Some(extra) = there.remove(&message.id) {
+                message.extra = extra;
+            }
+        }
+        Ok(())
     }
 
     /// Повідомлення, як його прислав сервер, і версія схеми, у якій воно записане. У секретних
@@ -273,21 +302,6 @@ impl Chats<'_> {
         let place = params![self.space, chat, first, last, limit];
         let ids = s.query_map(place, |r| r.get(0))?;
         Ok(ids.collect::<Result<_, _>>()?)
-    }
-
-    fn reactions(&self, chat: i64, id: i64) -> Result<Vec<Reaction>, StoreError> {
-        let mut s = self.conn.prepare(
-            "SELECT emoji, custom, count, mine FROM tg_reaction
-             WHERE space = ?1 AND chat = ?2 AND id = ?3 ORDER BY place",
-        )?;
-        let rows = s.query_map([self.space, chat, id], |r| {
-            Ok(Reaction {
-                mark: Mark::of(r.get(0)?, r.get(1)?),
-                count: r.get(2)?,
-                mine: r.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     fn poll(&self, id: i64) -> Result<Option<Poll>, StoreError> {
