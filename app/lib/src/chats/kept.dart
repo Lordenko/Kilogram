@@ -29,6 +29,7 @@ class KeptChat {
   KeptChat({
     required this.chat,
     required this.topic,
+    int? asked,
     required this.window,
     required this.pictures,
     required this.info,
@@ -38,10 +39,14 @@ class KeptChat {
     this.pinsClosed = false,
     this.draft,
     this.card,
-  });
+  }) : asked = asked ?? topic;
 
   final int chat;
   final int topic;
+
+  /// Під якою темою цю розмову просили в ядра: групу, що завела теми, вже відкритою, воно знає без
+  /// теми.
+  final int asked;
   final ChatWindow window;
   final Pictures pictures;
   final ChatInfo info;
@@ -105,6 +110,34 @@ class KeptChats {
       return empty;
     });
   }
+
+  /// Ядро каже: показане вже не те, або за ним більше ніхто не стежить. Без теми — чат увесь: група
+  /// могла завести теми вже відкритою.
+  void forget(int chat, int topic) => _drop(
+    (KeptChat kept) =>
+        kept.chat == chat &&
+        (topic == 0 || kept.asked == topic || kept.topic == topic),
+  );
+
+  /// Чат відкривають заради нового в ньому: прогорнутий показав би старе.
+  void unroll(int chat) =>
+      _drop((KeptChat kept) => kept.chat == chat && !kept.spot.follows);
+
+  /// Повідомлення змінили, коли чат саме закривали: ядро ще казало про нього як про відкритий.
+  void changed(int chat, List<Message> messages) => _drop(
+    (KeptChat kept) =>
+        kept.chat == chat &&
+        messages.any((Message message) => kept.window[message.id] != null),
+  );
+
+  void _drop(bool Function(KeptChat kept) isWrong) =>
+      _all.removeWhere((KeptChat kept) {
+        final bool wrong = isWrong(kept);
+        if (wrong) {
+          kept.pictures.dispose();
+        }
+        return wrong;
+      });
 
   void dispose() {
     for (final KeptChat kept in _all) {

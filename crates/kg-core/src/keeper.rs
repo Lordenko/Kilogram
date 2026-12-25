@@ -17,7 +17,7 @@ use kg_ipc::{
 use kg_platform::{HardwareKeyError, PepperKind};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
-use kg_store::chats::{Change, SyncState};
+use kg_store::chats::{Change, Places, SyncState};
 use kg_store::{ContainerError, DeviceError, FileDevice, StoreError};
 use kg_vault::{
     Accounts, Checked, Found, HostError, LinuxHost, LockSettings, NewPassword, Opened, Password,
@@ -108,6 +108,9 @@ pub(crate) enum Task {
     },
     /// Його й показувати першим наступного разу.
     Active(Seat),
+    /// Де людина спинилась у чатах своїх акаунтів. Теж у купі, хоч скільки їх є: інакше в блоці
+    /// каналу лишився б номер останнього чату.
+    Places(Vec<(Seat, Places)>),
     /// Датацентр і постійний ключ акаунта до нього.
     SaveLine(Seat, i32, AuthKey),
     /// Робота з файлами і що для неї зробити.
@@ -167,6 +170,8 @@ pub(crate) struct Resident {
     pub(crate) reserve: bool,
     pub(crate) account: Account,
     pub(crate) unread: u32,
+    /// Де людина спинилась у його чатах минулого разу.
+    pub(crate) places: Places,
     /// З чого починати його чати.
     pub(crate) follow: Option<Follow>,
 }
@@ -429,14 +434,23 @@ struct Worker {
 impl Worker {
     fn run(mut self, inbox: &mpsc::Receiver<Task>) {
         loop {
-            if self.is_untidy() {
-                match inbox.try_recv() {
-                    Ok(task) => self.obey(task),
-                    // Потроху й лише без діла: шум на місці великого файла — це секунди, а
-                    // блокування не чекає (`AUDIT.md` S70).
-                    Err(TryRecvError::Empty) => self.tidy(),
-                    Err(TryRecvError::Disconnected) => return,
+            match inbox.try_recv() {
+                Ok(task) => {
+                    self.obey(task);
+                    continue;
                 }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => return,
+            }
+            // Раніше за прибирання: воно буває довгим, а стерте таймером мусить зникнути вчасно
+            // (`AUDIT.md` C280).
+            if self.meet_deadlines() {
+                continue;
+            }
+            // Потроху й лише без діла: шум на місці великого файла — це секунди, а блокування не
+            // чекає (`AUDIT.md` S70).
+            if self.is_untidy() {
+                self.tidy();
                 continue;
             }
             let expires = self.tenants.iter().map(|tenant| tenant.expires);
@@ -445,23 +459,29 @@ impl Worker {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
             };
-            let past = |at: Option<Instant>| at.is_some_and(|at| at <= Instant::now());
             match task {
                 Ok(task) => self.obey(task),
-                Err(RecvTimeoutError::Timeout) => {
-                    let due = self.tenants.iter().filter(|tenant| past(tenant.expires));
-                    for seat in due.map(|tenant| tenant.seat).collect::<Vec<_>>() {
-                        let report = self.expire(seat);
-                        self.report(report);
-                        self.plan_burn();
-                    }
-                    if past(self.burns) {
-                        self.burn();
-                    }
-                }
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+    }
+
+    /// Робить те, чий час настав: стирає минуле за таймером і ключі видаленого. `false` — нічого.
+    fn meet_deadlines(&mut self) -> bool {
+        let past = |at: Option<Instant>| at.is_some_and(|at| at <= Instant::now());
+        let due = self.tenants.iter().filter(|tenant| past(tenant.expires));
+        let due: Vec<_> = due.map(|tenant| tenant.seat).collect();
+        for seat in &due {
+            let report = self.expire(*seat);
+            self.report(report);
+            self.plan_burn();
+        }
+        let burns = past(self.burns);
+        if burns {
+            self.burn();
+        }
+        burns || !due.is_empty()
     }
 
     fn obey(&mut self, task: Task) {
@@ -661,6 +681,19 @@ impl Worker {
             Task::Active(seat) => {
                 let space = self.tenant(seat).filter(|own| !own.reserve)?.space;
                 account::active::put(self.profile.as_mut()?, space);
+                return None;
+            }
+            Task::Places(all) => {
+                let own = |seat| {
+                    let mut own = self.tenants.iter().filter(|own| !own.reserve);
+                    own.find(|own| own.seat == seat).map(|own| own.space)
+                };
+                let all = all.into_iter();
+                let all: Vec<_> = all
+                    .filter_map(|(seat, at)| Some((own(seat)?, at)))
+                    .collect();
+                // Не вдалось — чат відкриється, як завжди: блокування через це не спиняють.
+                let _ = accounts(self.profile.as_mut()?, false)?.set_places(&all);
                 return None;
             }
             Task::SaveLine(seat, dc, key) => {
@@ -877,11 +910,15 @@ impl Worker {
                 welcome.active = Some(seat);
             }
             let follow = self.begin(seat, reserve, space, &account);
+            let places = self
+                .at(seat)
+                .and_then(|(mut rooms, _)| rooms.chats(space).places().ok());
             welcome.accounts.push(Resident {
                 seat,
                 reserve,
                 account,
                 unread: self.count_unread(seat).unwrap_or(0),
+                places: places.unwrap_or_default(),
                 follow,
             });
         }
@@ -1195,10 +1232,10 @@ impl Worker {
         let done = tenant.book.expire(&mut rooms.chats(tenant.space), now);
         // Не вдалось — спробуємо за хвилину: повідомлення, чий строк минув, мусить зникнути.
         let next = match &done {
-            Ok((_, next)) => next.map(|at| at.saturating_sub(now)),
-            Err(_) => Some(i32::MAX),
+            Ok((_, next)) => next.map(until),
+            Err(_) => Some(EXPIRY),
         };
-        let wait = next.map(|s| Duration::from_secs(u64::try_from(s).unwrap_or(0)).min(EXPIRY));
+        let wait = next.map(|wait| wait.min(EXPIRY));
         tenant.expires = wait.and_then(|wait| Instant::now().checked_add(wait));
         let reserve = tenant.reserve;
         let (answer, _) = done.ok()?;
@@ -1259,6 +1296,14 @@ impl Worker {
             },
         }
     }
+}
+
+/// Скільки лишилось до цієї секунди. Не різниця цілих: та запізнювалась би майже на секунду.
+fn until(at: i32) -> Duration {
+    let at = Duration::from_secs(u64::try_from(at).unwrap_or(0));
+    let left = SystemTime::UNIX_EPOCH.checked_add(at);
+    let left = left.and_then(|at| at.duration_since(SystemTime::now()).ok());
+    left.unwrap_or_default()
 }
 
 /// Unix-час; годинник поза межами `i32` — крайнє значення.

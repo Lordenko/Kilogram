@@ -31,6 +31,7 @@ mod schema;
 mod search;
 mod system;
 mod talk;
+mod warm;
 mod wire;
 
 pub use calls::{CallAsk, CallEnd, CallInfo, CallNews, CallStage, Covered, EMOJI, Gear};
@@ -82,6 +83,7 @@ pub use talk::{
     TOPIC_ROWS_MAX, TalkAsk, TalkNews, TopicAct, TopicInfo, TopicList, TopicRow, TypingAct,
     TypingInfo,
 };
+pub use warm::{Spot, WarmAsk, WarmNews};
 pub use wire::WireError;
 
 /// Прапорці папки: [`FolderBody::flags`]. Ті самі числа, що й у базі (`kg-store::folder_flags`);
@@ -125,6 +127,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("system.rs"));
     hash = fnv(hash, include_bytes!("play.rs"));
     hash = fnv(hash, include_bytes!("look.rs"));
+    hash = fnv(hash, include_bytes!("warm.rs"));
     hash = fnv(hash, include_bytes!("wire.rs"));
     hash = fnv(hash, include_bytes!("frame.rs"));
     hash = fnv(hash, env!("CARGO_PKG_VERSION").as_bytes());

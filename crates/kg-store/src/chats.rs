@@ -28,6 +28,7 @@ mod extra;
 mod files;
 mod folders;
 mod mute;
+mod places;
 mod read;
 pub(crate) mod secret;
 mod topics;
@@ -40,6 +41,8 @@ pub(crate) use files::{MIGRATION as MIGRATION_12, Views};
 pub use folders::{Folder, FolderRow, Shelf, folder_flags};
 pub(crate) use mute::MIGRATION_7;
 pub use mute::{Hush, Rings};
+pub(crate) use places::MIGRATION_13;
+pub use places::{PLACES_MAX, Place, Places};
 pub use read::{Attached, ChatRow, Header, Named, Quoted, Shown, Stretch, Unread};
 pub use secret::{
     Early, Hand, SecretChat, SecretMessage, SecretNews, SecretPacket, SecretState, Secrets, Timers,
@@ -410,11 +413,23 @@ impl From<i64> for Room {
 pub const GENERAL: i32 = 1;
 
 impl Room {
-    /// Умова на рядок `tg_message` і `tg_outbox`. У тексті запиту — лише число.
-    fn only(self) -> String {
+    /// Чи це та сама розмова: групу з темами можна відкрити й без теми, і це буде «General».
+    #[must_use]
+    pub const fn is_same(self, other: Self) -> bool {
+        let common = self.topic <= GENERAL && other.topic <= GENERAL;
+        self.chat == other.chat && (common || self.topic == other.topic)
+    }
+
+    /// Умова на рядок `tg_message` і `tg_outbox`. Тема — параметр `?n` в обох випадках: текст
+    /// запиту мусить бути сталий, бо готовий запит живе до закриття бази.
+    fn only(self, n: u8) -> String {
+        self.is("topic", n)
+    }
+
+    fn is(self, column: &str, n: u8) -> String {
         match self.topic {
-            0 => String::new(),
-            topic => format!(" AND topic = {topic}"),
+            0 => format!(" AND ?{n} = 0"),
+            _ => format!(" AND {column} = ?{n}"),
         }
     }
 
@@ -427,12 +442,13 @@ impl Room {
         }
     }
 
-    /// Де лежать межі прочитаного й лічильник розмови.
-    fn bounds(self) -> (&'static str, String) {
-        match self.topic {
-            0 => ("tg_dialog", String::new()),
-            topic => ("tg_topic", format!(" AND id = {topic}")),
-        }
+    /// Де лежать межі прочитаного й лічильник розмови; тема — параметр `?n`.
+    fn bounds(self, n: u8) -> (&'static str, String) {
+        let table = match self.topic {
+            0 => "tg_dialog",
+            _ => "tg_topic",
+        };
+        (table, self.is("id", n))
     }
 }
 
@@ -984,7 +1000,8 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 25] = [
+const TABLES: [&str; 26] = [
+    "tg_place",
     "tg_mute",
     "tg_inbox",
     "tg_packet",

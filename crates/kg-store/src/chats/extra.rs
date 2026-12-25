@@ -4,7 +4,9 @@
 //! лишається тим самим, а опитування одне на всі чати, куди його переслали. Рядки зникають разом
 //! із повідомленням — тригером: видаляють його в багатьох місцях, і забути одне не можна.
 
-use super::read::Shown;
+use std::collections::BTreeMap;
+
+use super::read::{Shown, listing};
 use super::write::Writer;
 use super::{Chats, Message, OptionalExtension, StoreError, params};
 
@@ -202,21 +204,48 @@ impl Poll {
 }
 
 impl Chats<'_> {
-    /// Додає подробиці до повідомлення, яке показують цілим.
-    pub(super) fn dress(&self, chat: i64, mut message: Shown) -> Result<Shown, StoreError> {
-        if message.id <= 0 {
-            return Ok(message);
+    /// Додає подробиці до повідомлень, які показують цілими: по запиту на таблицю, а не на
+    /// повідомлення.
+    pub(super) fn dress(&self, chat: i64, messages: &mut [Shown]) -> Result<(), StoreError> {
+        // Ненадіслане подробиць не має.
+        let ids = messages.iter().map(|m| m.id).filter(|id| *id > 0);
+        let mut there: BTreeMap<i64, Extra> = ids.map(|id| (id, Extra::default())).collect();
+        if there.is_empty() {
+            return Ok(());
         }
-        let place = [self.space, chat, message.id];
-        let sql = "SELECT rank, poll FROM tg_extra WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let mut s = self.conn.prepare(sql)?;
-        let row = s.query_row(place, |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?)));
-        if let Some((rank, poll)) = row.optional()? {
-            message.extra.rank = rank;
-            message.extra.poll = poll.map(|id| self.poll(id)).transpose()?.flatten();
+        let place = params![self.space, chat, listing(there.keys().copied())];
+        let mut s = self.conn.prepare_cached(
+            "SELECT id, rank, poll FROM tg_extra WHERE space = ?1 AND chat = ?2
+                 AND id IN (SELECT value FROM json_each(?3))",
+        )?;
+        let mut rows = s.query(place)?;
+        while let Some(r) = rows.next()? {
+            if let Some(extra) = there.get_mut(&r.get(0)?) {
+                extra.rank = r.get(1)?;
+                let poll: Option<i64> = r.get(2)?;
+                extra.poll = poll.map(|id| self.poll(id)).transpose()?.flatten();
+            }
         }
-        message.extra.reactions = self.reactions(chat, message.id)?;
-        Ok(message)
+        let mut s = self.conn.prepare_cached(
+            "SELECT id, emoji, custom, count, mine FROM tg_reaction WHERE space = ?1 AND chat = ?2
+                 AND id IN (SELECT value FROM json_each(?3)) ORDER BY id, place",
+        )?;
+        let mut rows = s.query(place)?;
+        while let Some(r) = rows.next()? {
+            if let Some(extra) = there.get_mut(&r.get(0)?) {
+                extra.reactions.push(Reaction {
+                    mark: Mark::of(r.get(1)?, r.get(2)?),
+                    count: r.get(3)?,
+                    mine: r.get(4)?,
+                });
+            }
+        }
+        for message in messages {
+            if let Some(extra) = there.remove(&message.id) {
+                message.extra = extra;
+            }
+        }
+        Ok(())
     }
 
     /// Повідомлення, як його прислав сервер, і версія схеми, у якій воно записане. У секретних
@@ -227,7 +256,7 @@ impl Chats<'_> {
     pub fn raw(&self, chat: i64, id: i64) -> Result<Option<(i32, Vec<u8>)>, StoreError> {
         let sql = "SELECT layer, tl FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND id = ?3 AND cell IS NULL";
-        let mut s = self.conn.prepare(sql)?;
+        let mut s = self.conn.prepare_cached(sql)?;
         let row = s.query_row([self.space, chat, id], |r| Ok((r.get(0)?, r.get(1)?)));
         Ok(row.optional()?)
     }
@@ -238,7 +267,7 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn raw_peer(&self, id: i64) -> Result<Option<(i32, Vec<u8>)>, StoreError> {
         let sql = "SELECT layer, tl FROM tg_peer WHERE space = ?1 AND id = ?2";
-        let mut s = self.conn.prepare(sql)?;
+        let mut s = self.conn.prepare_cached(sql)?;
         let row = s.query_row([self.space, id], |r| Ok((r.get(0)?, r.get(1)?)));
         Ok(row.optional()?)
     }
@@ -249,7 +278,7 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn raw_own(&self, kind: u8) -> Result<Option<(i32, Vec<u8>)>, StoreError> {
         let sql = "SELECT layer, tl FROM tg_peer WHERE space = ?1 AND kind = ?2 LIMIT 1";
-        let mut s = self.conn.prepare(sql)?;
+        let mut s = self.conn.prepare_cached(sql)?;
         let row = s.query_row(params![self.space, kind], |r| Ok((r.get(0)?, r.get(1)?)));
         Ok(row.optional()?)
     }
@@ -264,7 +293,7 @@ impl Chats<'_> {
         (first, last): (i64, i64),
         limit: u32,
     ) -> Result<Vec<i32>, StoreError> {
-        let mut s = self.conn.prepare(
+        let mut s = self.conn.prepare_cached(
             "SELECT DISTINCT r.id FROM tg_reaction r
              JOIN tg_message m ON m.space = r.space AND m.chat = r.chat AND m.id = r.id
              WHERE r.space = ?1 AND r.chat = ?2 AND r.id BETWEEN ?3 AND ?4 AND NOT m.out
@@ -275,23 +304,8 @@ impl Chats<'_> {
         Ok(ids.collect::<Result<_, _>>()?)
     }
 
-    fn reactions(&self, chat: i64, id: i64) -> Result<Vec<Reaction>, StoreError> {
-        let mut s = self.conn.prepare(
-            "SELECT emoji, custom, count, mine FROM tg_reaction
-             WHERE space = ?1 AND chat = ?2 AND id = ?3 ORDER BY place",
-        )?;
-        let rows = s.query_map([self.space, chat, id], |r| {
-            Ok(Reaction {
-                mark: Mark::of(r.get(0)?, r.get(1)?),
-                count: r.get(2)?,
-                mine: r.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
     fn poll(&self, id: i64) -> Result<Option<Poll>, StoreError> {
-        let mut s = self.conn.prepare(
+        let mut s = self.conn.prepare_cached(
             "SELECT question, flags, closes, total, solution FROM tg_poll
              WHERE space = ?1 AND id = ?2",
         )?;
@@ -312,7 +326,7 @@ impl Chats<'_> {
         let Some(mut poll) = poll.optional()? else {
             return Ok(None);
         };
-        let mut s = self.conn.prepare(
+        let mut s = self.conn.prepare_cached(
             "SELECT text, option, voters, flags FROM tg_answer
              WHERE space = ?1 AND poll = ?2 ORDER BY place",
         )?;
@@ -337,19 +351,19 @@ impl Writer<'_> {
         // Опитування було інше: прибрати його вміє лише видалення рядка.
         let sql = "DELETE FROM tg_extra
                    WHERE space = ?1 AND chat = ?2 AND id = ?3 AND poll IS NOT ?4";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         s.execute(params![self.space, chat, id, poll.map(|p| p.id)])?;
         if let Some(poll) = poll {
             self.poll(poll)?;
         }
         if m.extra.rank.is_empty() && poll.is_none() {
             let sql = "DELETE FROM tg_extra WHERE space = ?1 AND chat = ?2 AND id = ?3";
-            let mut s = self.tx.prepare(sql)?;
+            let mut s = self.tx.prepare_cached(sql)?;
             s.execute(params![self.space, chat, id])?;
         } else {
             let sql = "INSERT INTO tg_extra VALUES (?1, ?2, ?3, ?4, ?5)
                        ON CONFLICT DO UPDATE SET rank = excluded.rank, poll = excluded.poll";
-            let mut s = self.tx.prepare(sql)?;
+            let mut s = self.tx.prepare_cached(sql)?;
             s.execute(params![
                 self.space,
                 chat,
@@ -371,7 +385,7 @@ impl Writer<'_> {
     ) -> Result<(), StoreError> {
         let mut all = all.to_vec();
         if min {
-            let mut s = self.tx.prepare(
+            let mut s = self.tx.prepare_cached(
                 "SELECT mine FROM tg_reaction WHERE space = ?1 AND chat = ?2 AND id = ?3
                      AND emoji = ?4 AND custom = ?5",
             )?;
@@ -383,10 +397,10 @@ impl Writer<'_> {
             }
         }
         let sql = "DELETE FROM tg_reaction WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         s.execute(params![self.space, chat, id])?;
         let sql = "INSERT INTO tg_reaction VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         for (place, one) in (0_u32..).zip(&all) {
             let (emoji, custom) = one.mark.parts();
             let (count, mine) = (one.count, one.mine);
@@ -417,7 +431,7 @@ impl Writer<'_> {
         let sql = "INSERT INTO tg_poll VALUES (?1, ?2, ?3, ?4, ?5, 0, '')
                    ON CONFLICT DO UPDATE SET question = excluded.question,
                        flags = excluded.flags, closes = excluded.closes";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         s.execute(params![
             self.space,
             poll.id,
@@ -427,14 +441,14 @@ impl Writer<'_> {
         ])?;
         let count = u32::try_from(poll.answers.len()).unwrap_or(u32::MAX);
         let sql = "DELETE FROM tg_answer WHERE space = ?1 AND poll = ?2 AND place >= ?3";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         s.execute(params![self.space, poll.id, count])?;
         // Інша відповідь на тому самому місці — уже не та, за яку голосували.
         let sql = "INSERT INTO tg_answer VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0)
                    ON CONFLICT DO UPDATE SET text = excluded.text, option = excluded.option,
                        voters = iif(option = excluded.option, voters, NULL),
                        flags = iif(option = excluded.option, flags, 0)";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         for (place, answer) in (0_u32..).zip(&poll.answers) {
             s.execute(params![
                 self.space,
@@ -450,17 +464,17 @@ impl Writer<'_> {
     fn votes(&self, poll: i64, votes: &Votes) -> Result<(), StoreError> {
         let sql = "UPDATE tg_poll SET total = coalesce(?3, total),
                        solution = coalesce(?4, solution) WHERE space = ?1 AND id = ?2";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         s.execute(params![self.space, poll, votes.total, votes.solution])?;
         if !votes.min {
             // Голос забрали: повний перелік без нього це й каже.
             let sql =
                 "UPDATE tg_answer SET voters = NULL, flags = 0 WHERE space = ?1 AND poll = ?2";
-            self.tx.prepare(sql)?.execute([self.space, poll])?;
+            self.tx.prepare_cached(sql)?.execute([self.space, poll])?;
         }
         let sql = "UPDATE tg_answer SET voters = coalesce(?4, voters), flags = iif(?5, flags, ?6)
                    WHERE space = ?1 AND poll = ?2 AND option = ?3";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         for (option, voters, flags) in &votes.answers {
             s.execute(params![self.space, poll, option, voters, votes.min, flags])?;
         }
@@ -475,7 +489,7 @@ impl Writer<'_> {
         votes: &Votes,
     ) -> Result<(), StoreError> {
         let sql = "SELECT chat, id FROM tg_extra WHERE space = ?1 AND poll = ?2";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         let rows = s.query_map([self.space, id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let places: Vec<(i64, i32)> = rows.collect::<Result<_, _>>()?;
         // Опитування, якого ніхто не показує, лишилось би в базі назавжди.

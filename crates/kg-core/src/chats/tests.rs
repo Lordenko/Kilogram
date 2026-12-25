@@ -12,8 +12,10 @@ use kg_ipc::TalkNews;
 use super::*;
 
 mod duty;
+mod held;
 mod secret;
 mod talk;
+mod warm;
 
 const PERSON: i64 = 5;
 const GROUP: i64 = -6;
@@ -471,29 +473,6 @@ fn what_was_unpinned_or_erased_is_told_when_the_chat_opens() {
 }
 
 #[test]
-fn a_chat_where_messages_fade_says_so() {
-    let mut base = base();
-    base.filled(PERSON, 1..11, 10);
-    let fades = |answer: &Answer| {
-        let mut told = answer.tell.iter().rev();
-        told.find_map(|told| match told {
-            ToUi::Chat(info) => Some(info.fades),
-            _ => None,
-        })
-    };
-    assert_eq!(fades(&base.ask(open(PERSON, 0))), Some(false));
-    let mut fading = row(PERSON, 11);
-    fading.expires = Some(NOW + 100);
-    let answer = base.apply(vec![Change::New(fading)]);
-    assert_eq!(fades(&answer), Some(true));
-    assert!(matches!(&answer.tell[0], ToUi::Chat(info) if info.fades));
-    // Сказано вже: доки шапка та сама, удруге нема про що.
-    assert_eq!(fades(&base.apply(Vec::new())), None);
-    assert_eq!(fades(&base.ask(open(GROUP, 0))), Some(false));
-    assert_eq!(fades(&base.ask(open(PERSON, 0))), Some(true));
-}
-
-#[test]
 fn new_messages_follow_the_shown_ones_without_gaps() {
     let mut base = base();
     base.filled(PERSON, 1..11, 10);
@@ -553,7 +532,7 @@ fn changes_and_removals_reach_only_the_open_chat() {
     };
     assert!(answer.tell.contains(&gone));
     base.ask(Ask::Close);
-    assert!(base.apply(vec![edited(PERSON, 4)]).tell.is_empty());
+    assert!(messages(&base.apply(vec![edited(PERSON, 4)])).is_empty());
 }
 
 #[test]

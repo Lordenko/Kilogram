@@ -130,12 +130,15 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn folder(&self, id: i32) -> Result<Option<(Folder, i32)>, StoreError> {
-        let mut s = self.conn.prepare(&format!("{FOLDERS} AND id = ?2"))?;
+        let mut s = self
+            .conn
+            .prepare_cached(&format!("{FOLDERS} AND id = ?2"))?;
         let mut rows = s.query(params![self.space, id])?;
         let Some((mut found, layer)) = rows.next()?.map(folder).transpose()? else {
             return Ok(None);
         };
-        found.chats = self.members(&mut self.conn.prepare(MEMBERS)?, id)?;
+        let mut members = self.conn.prepare_cached(MEMBERS)?;
+        found.chats = self.members(&mut members, id)?;
         Ok(Some((found, layer)))
     }
 
@@ -155,11 +158,11 @@ impl Chats<'_> {
     pub fn folders(&self, now: i32) -> Result<Vec<FolderRow>, StoreError> {
         let mut s = self
             .conn
-            .prepare(&format!("{FOLDERS} ORDER BY place, id"))?;
+            .prepare_cached(&format!("{FOLDERS} ORDER BY place, id"))?;
         let rows = s.query_map([self.space], folder)?;
         // Готуються один раз на всі папки: лічильники рахуються після кожної зміни в чатах.
-        let mut members = self.conn.prepare(MEMBERS)?;
-        let mut count = self.conn.prepare(&format!(
+        let mut members = self.conn.prepare_cached(MEMBERS)?;
+        let mut count = self.conn.prepare_cached(&format!(
             "SELECT count(*) FROM tg_dialog d JOIN tg_peer p
                  ON p.space = d.space AND p.id = d.chat {HOW}
              WHERE d.space = ?1 AND {} AND (d.unread > 0 OR d.marked)
@@ -197,7 +200,7 @@ impl Chats<'_> {
                  AND (d.unread > 0 OR d.marked)",
             listed()
         );
-        let mut s = self.conn.prepare(&sql)?;
+        let mut s = self.conn.prepare_cached(&sql)?;
         Ok(s.query_row(params![self.space, archive], |r| r.get(0))?)
     }
 
@@ -248,7 +251,7 @@ impl Writer<'_> {
     pub(super) fn folder(&mut self, new: &Folder) -> Result<(), StoreError> {
         // Нова — за рештою; змінена лишається на своєму місці.
         self.tx
-            .prepare(
+            .prepare_cached(
                 "INSERT INTO tg_folder (space, id, place, title, emoticon, flags, layer, tl)
                  VALUES (?1, ?2, (SELECT coalesce(max(place), 0) + 1 FROM tg_folder
                      WHERE space = ?1), ?3, ?4, ?5, ?6, ?7)
@@ -267,7 +270,7 @@ impl Writer<'_> {
         self.empty_folder(new.id)?;
         for (chat, how) in &new.chats {
             self.tx
-                .prepare("INSERT OR REPLACE INTO tg_folder_chat VALUES (?1, ?2, ?3, ?4)")?
+                .prepare_cached("INSERT OR REPLACE INTO tg_folder_chat VALUES (?1, ?2, ?3, ?4)")?
                 .execute(params![self.space, new.id, chat, how.max(&-1)])?;
         }
         self.touched.folders = true;
@@ -277,14 +280,18 @@ impl Writer<'_> {
 
     fn empty_folder(&self, id: i32) -> Result<(), StoreError> {
         let sql = "DELETE FROM tg_folder_chat WHERE space = ?1 AND folder = ?2";
-        self.tx.prepare(sql)?.execute(params![self.space, id])?;
+        self.tx
+            .prepare_cached(sql)?
+            .execute(params![self.space, id])?;
         Ok(())
     }
 
     pub(super) fn folder_gone(&mut self, id: i32) -> Result<(), StoreError> {
         self.empty_folder(id)?;
         let sql = "DELETE FROM tg_folder WHERE space = ?1 AND id = ?2";
-        self.tx.prepare(sql)?.execute(params![self.space, id])?;
+        self.tx
+            .prepare_cached(sql)?
+            .execute(params![self.space, id])?;
         self.touched.folders = true;
         self.touched.list = true;
         Ok(())
@@ -294,7 +301,7 @@ impl Writer<'_> {
     pub(super) fn all_folders(&mut self, all: &[Folder]) -> Result<(), StoreError> {
         let known: Vec<i32> = self
             .tx
-            .prepare("SELECT id FROM tg_folder WHERE space = ?1 AND id >= 0")?
+            .prepare_cached("SELECT id FROM tg_folder WHERE space = ?1 AND id >= 0")?
             .query_map([self.space], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for id in known {
@@ -311,7 +318,7 @@ impl Writer<'_> {
     pub(super) fn folder_order(&mut self, order: &[i32]) -> Result<(), StoreError> {
         let mut places: Vec<(i32, i32)> = self
             .tx
-            .prepare("SELECT id, place FROM tg_folder WHERE space = ?1 ORDER BY place, id")?
+            .prepare_cached("SELECT id, place FROM tg_folder WHERE space = ?1 ORDER BY place, id")?
             .query_map([self.space], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let mut named: Vec<i32> = Vec::new();
@@ -331,7 +338,7 @@ impl Writer<'_> {
         }
         for (place, (id, _)) in (1..).zip(places) {
             self.tx
-                .prepare("UPDATE tg_folder SET place = ?3 WHERE space = ?1 AND id = ?2")?
+                .prepare_cached("UPDATE tg_folder SET place = ?3 WHERE space = ?1 AND id = ?2")?
                 .execute(params![self.space, id, place])?;
         }
         self.touched.folders = true;

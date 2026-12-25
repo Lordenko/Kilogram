@@ -16,6 +16,7 @@ use crate::marks::{MARKS_BYTES_MAX, unpack};
 use crate::play::{PlayAsk, PlayNews};
 use crate::system::{SystemAsk, SystemNews};
 use crate::talk::{TalkAsk, TalkNews};
+use crate::warm::{WarmAsk, WarmNews};
 use crate::wire::{Reader, WireError, by_code, code, put_bytes};
 
 /// Пароль, як його ввели: до нормалізації символ може займати більше, ніж після.
@@ -276,6 +277,8 @@ pub enum ToCore<'a> {
     Play(PlayAsk),
     /// Вигляд.
     Look(LookAsk<'a>),
+    /// Повернення в чат.
+    Warm(WarmAsk),
     /// Записати нотатку перевірки.
     #[cfg(feature = "dev")]
     PutNote(&'a str),
@@ -725,6 +728,8 @@ pub enum ToUi {
     Play(PlayNews),
     /// Вигляд.
     Look(LookNews),
+    /// Повернення в чат.
+    Warm(WarmNews),
     /// Нотатка перевірки.
     #[cfg(feature = "dev")]
     Note(String),
@@ -787,6 +792,7 @@ impl<'a> ToCore<'a> {
             Self::System(ask) => ask.kind(),
             Self::Play(ask) => ask.kind(),
             Self::Look(ask) => ask.kind(),
+            Self::Warm(ask) => ask.kind(),
             #[cfg(feature = "dev")]
             Self::PutNote(_) => PUT_NOTE,
         }
@@ -819,6 +825,7 @@ impl<'a> ToCore<'a> {
             0x70..=0x7e => GuardAsk::limit(kind),
             0x65..=0x6f => PlayAsk::limit(kind),
             0x80..=0x8f => LookAsk::limit(kind),
+            0xe0..=0xef => WarmAsk::limit(kind),
             _ => FileAsk::limit(kind),
         }
     }
@@ -934,6 +941,7 @@ impl<'a> ToCore<'a> {
             0x70..=0x7e => Self::Guard(GuardAsk::read(kind, &mut r)?),
             0x65..=0x6f => Self::Play(PlayAsk::read(kind, &mut r)?),
             0x80..=0x8f => Self::Look(LookAsk::read(kind, &mut r)?),
+            0xe0..=0xef => Self::Warm(WarmAsk::read(kind, &mut r)?),
             _ => Self::File(FileAsk::read(kind, &mut r)?),
         };
         r.end()?;
@@ -1082,6 +1090,10 @@ impl<'a> ToCore<'a> {
                 return build(ask.kind(), Self::limit(ask.kind()), &parts);
             }
             Self::System(ask) => ask.write(&mut head)?,
+            Self::Warm(ask) => {
+                ask.write(&mut head)?;
+                ""
+            }
             Self::Look(ask) => {
                 ask.write(&mut head)?;
                 ""
@@ -1126,6 +1138,7 @@ impl ToUi {
             Self::System(news) => news.kind(),
             Self::Play(news) => news.kind(),
             Self::Look(news) => news.kind(),
+            Self::Warm(news) => news.kind(),
             #[cfg(feature = "dev")]
             Self::Note(_) => NOTE,
         }
@@ -1159,6 +1172,7 @@ impl ToUi {
             0x170..=0x179 => GuardNews::limit(kind),
             0x161..=0x16f => PlayNews::limit(kind),
             0x180..=0x18f => LookNews::limit(kind),
+            0x1e0..=0x1ef => WarmNews::limit(kind),
             _ => FileNews::limit(kind),
         }
     }
@@ -1239,6 +1253,7 @@ impl ToUi {
             0x170..=0x179 => Self::Guard(GuardNews::read(kind, &mut r)?),
             0x161..=0x16f => Self::Play(PlayNews::read(kind, &mut r)?),
             0x180..=0x18f => Self::Look(LookNews::read(kind, &mut r)?),
+            0x1e0..=0x1ef => Self::Warm(WarmNews::read(kind, &mut r)?),
             _ => Self::File(FileNews::read(kind, &mut r)?),
         };
         r.end()?;
@@ -1341,6 +1356,7 @@ impl ToUi {
             Self::System(news) => news.write(&mut body)?,
             Self::Play(news) => news.write(&mut body)?,
             Self::Look(news) => news.write(&mut body)?,
+            Self::Warm(news) => news.write(&mut body)?,
             #[cfg(feature = "dev")]
             Self::Note(text) => body.extend_from_slice(text.as_bytes()),
         }
@@ -1376,7 +1392,7 @@ fn build(kind: u16, limit: Option<usize>, parts: &[&[u8]]) -> Result<Vec<u8>, Wi
 mod tests {
     use super::*;
     use crate::chats::samples;
-    use crate::{calls, duty, files, guard, look, play, system, talk};
+    use crate::{calls, duty, files, guard, look, play, system, talk, warm};
 
     // Сусідні поля різні: переставлені місцями, вони не зійшлися б.
     const PREFS: LockPrefs = LockPrefs {
@@ -1483,6 +1499,7 @@ mod tests {
         all.extend(system::samples::asks().into_iter().map(ToCore::System));
         all.extend(play::samples::asks().into_iter().map(ToCore::Play));
         all.extend(look::samples::asks().into_iter().map(ToCore::Look));
+        all.extend(warm::samples::asks().into_iter().map(ToCore::Warm));
         all
     }
 
@@ -1550,6 +1567,7 @@ mod tests {
         all.extend(system::samples::news().into_iter().map(ToUi::System));
         all.extend(play::samples::news().into_iter().map(ToUi::Play));
         all.extend(look::samples::news().into_iter().map(ToUi::Look));
+        all.extend(warm::samples::news().into_iter().map(ToUi::Warm));
         all.extend(LINKS.map(ToUi::Link));
         all.extend(LOGIN_REFUSALS.map(|why| ToUi::LoginRefused { why, wait: 7 }));
         all.extend(CODE_VIAS.map(|via| {
