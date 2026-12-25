@@ -15,6 +15,7 @@
 //! не звільняє, і зламаний UI міг би засипати їх парами «відкрити — закрити» (`AUDIT.md` S76).
 
 mod faces;
+mod walls;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -25,7 +26,7 @@ use kg_crypto::{Entropy, OsEntropy, wipe_call_stack};
 use kg_e2e::chat::{FILE_BLOCK, FileKey};
 use kg_ipc::{
     COVER_MAX, COVER_SIDE, CacheKind, Content, FileAsk, FileNews, FileTrouble, MediaKind, Need,
-    OnceFor, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf,
+    OnceFor, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf, SceneNews,
 };
 use kg_movie::Cut;
 use kg_secmem::Held;
@@ -33,11 +34,12 @@ use kg_store::chats::{Face, Load, Outgoing, SMALL_MAX};
 use kg_store::{Lock, MediaId};
 
 use crate::dialog::Choice;
-use crate::net::{Keys, Passed, Piece, Remote, Spot, Uploaded, Work, played_max};
+use crate::net::{Keys, Passed, Piece, Remote, Spot, Uploaded, WallFile, Work, played_max};
 use crate::outside::{Errand, Outcome, Trouble};
 use crate::player::Recorded;
 use crate::secret::is_secret;
 use faces::Faces;
+use walls::Walls;
 
 /// Шматок файла: стільки ж сервер віддає й приймає за один запит.
 pub(crate) const PART: usize = PART_MAX;
@@ -76,6 +78,8 @@ pub(crate) enum Do {
     Net(Piece),
     Outside(u32, Errand),
     Tell(FileNews),
+    /// Фото шпалер.
+    Hang(SceneNews),
     Work(Work),
     Dialog(Wish),
     /// Діалог на екрані вже ні до чого.
@@ -252,6 +256,8 @@ pub(crate) enum Shelf {
     Face {
         chat: i64,
     },
+    /// Де лежить фото шпалер із цим номером.
+    Wall(i64),
     /// Забране фото співрозмовника, увесь файл: до [`SMALL_MAX`].
     KeepFace {
         peer: i64,
@@ -292,6 +298,8 @@ pub(crate) enum Shelved {
     Saved,
     /// На [`Shelf::Face`]; `None` — фото немає.
     Face(Option<Box<Face>>),
+    /// На [`Shelf::Wall`]; `None` — таких шпалер ніхто не бачив.
+    Wall(Option<Box<WallFile>>),
     /// Повідомлення стало в чергу.
     Sent,
     Read(Vec<u8>),
@@ -809,6 +817,8 @@ pub(crate) struct Files {
     calm: Option<Instant>,
     /// Аватари.
     faces: Faces,
+    /// Фото шпалер.
+    walls: Walls,
     /// Шматки відео, які зараз грають.
     reads: BTreeMap<u32, Reading>,
     /// Відкрите одноразове, яке грає.
@@ -847,6 +857,7 @@ impl Files {
         self.fetches.clear();
         self.films.clear();
         self.faces = Faces::default();
+        self.walls = Walls::default();
         self.reads.clear();
         self.choosing = None;
         self.dialog_at = None;
@@ -874,7 +885,12 @@ impl Files {
             Do::Shelf(number, _) => {
                 self.owed.insert(*number);
             }
-            Do::Net(Piece::Get { job, .. } | Piece::Face { job, .. } | Piece::Put { job, .. }) => {
+            Do::Net(
+                Piece::Get { job, .. }
+                | Piece::Face { job, .. }
+                | Piece::Wall { job, .. }
+                | Piece::Put { job, .. },
+            ) => {
                 self.afar.insert(*job);
             }
             _ => {}
@@ -891,8 +907,10 @@ impl Files {
     pub(crate) fn deadline(&self) -> Option<Instant> {
         let again = self.jobs.values().filter_map(|job| job.again);
         let reads = self.reads.values().filter_map(|read| read.again);
-        let faces = self.faces.deadline();
-        let waits = faces.is_some() || self.faces.waits() || !self.fetches.is_empty();
+        let faces = [self.faces.deadline(), self.walls.deadline()];
+        let faces = faces.into_iter().flatten().min();
+        let waits =
+            faces.is_some() || self.faces.waits() || self.walls.waits() || !self.fetches.is_empty();
         let calm = self.calm.filter(|_| waits);
         // Доки сервер просив зачекати, решта строків аватарів нічого не дасть.
         let faces = faces.map(|at| self.calm.map_or(at, |calm| at.max(calm)));
@@ -1748,6 +1766,7 @@ impl Files {
                 self.start_look(Lane::Film, look);
             }
             self.turn_faces(free);
+            self.turn_walls(free);
             self.start_save();
             if !self.voice_goes()
                 && let Some(envelope) = self.held.take()
@@ -1900,6 +1919,9 @@ impl Files {
             answer => answer,
         };
         let Err(answer) = self.face_found(number, answer) else {
+            return;
+        };
+        let Err(answer) = self.wall_found(number, answer) else {
             return;
         };
         let Some(job) = self.jobs.get_mut(&number) else {
@@ -2104,6 +2126,9 @@ impl Files {
             passed => passed,
         };
         let Err(passed) = self.face_came(number, passed) else {
+            return;
+        };
+        let Err(passed) = self.wall_came(number, passed) else {
             return;
         };
         let Some(job) = self.jobs.get_mut(&number) else {

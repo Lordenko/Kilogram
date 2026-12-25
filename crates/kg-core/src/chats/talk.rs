@@ -274,6 +274,7 @@ pub(super) fn place(db: &Chats<'_>, room: Room) -> Result<Option<Header>, StoreE
         header.read_in = topic.map_or(0, |topic| topic.read_in);
         header.read_out = topic.map_or(0, |topic| topic.read_out);
         header.unread = topic.map_or(0, |topic| topic.unread);
+        header.stirs = topic.map_or_else(Default::default, |topic| topic.stirs);
         header.muted = topic.and_then(|topic| topic.muted).unwrap_or(header.muted);
     }
     Ok(Some(header))
@@ -336,6 +337,8 @@ fn topic_row(header: &Header, row: &chats::TopicRow, now: i32) -> TopicRow {
         text,
         date: last.map_or(0, |last| last.date),
         unread: topic.unread,
+        mentions: topic.stirs.mentions,
+        reactions: topic.stirs.reactions,
         draft: row.draft.as_ref().map_or_else(String::new, draft_line),
     }
 }

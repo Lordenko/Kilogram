@@ -80,6 +80,8 @@ fn full() -> Full {
         manager: None,
         allowed: Allowed::All(true),
         unique: 0,
+        online: 0,
+        dress: crate::net::Dress::default(),
     }
 }
 
@@ -138,6 +140,7 @@ fn reacted(base: &mut Base, id: i32, all: &[(&str, Option<i32>)]) -> Answer {
         id,
         min: false,
         all: all.iter().map(one).collect(),
+        fresh: None,
     }])
 }
 

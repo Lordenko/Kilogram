@@ -1,4 +1,4 @@
-//! Чого просить система — темного чи світлого: стеження в окремому процесі.
+//! Чого просить система — темного чи світлого й чи менше руху: стеження в окремому процесі.
 //!
 //! Портал не відповідає процесу, який закрив свій `/proc/<pid>` (`AUDIT.md` P11), тож питає не
 //! ядро, а той самий бінарник свіжим образом, як і для діалогу (`dialog.rs`): ключів у ньому ніколи
@@ -7,6 +7,7 @@
 //! Дитина → ядро: байт на кожну зміну, перший — одразу. Ядро мовчить: кінець потоку означає «час
 //! виходити». Помилка тут нічого не коштує: діє останнє відоме, а спершу — світле.
 
+use std::ffi::OsStr;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
@@ -23,8 +24,51 @@ use crate::ui::Lost;
 /// Аргумент, за яким бінарник стає цим процесом.
 pub(crate) const ARGUMENT: &str = "--system-theme";
 
-const LIGHT: u8 = 0;
 const DARK: u8 = 1;
+const CALM: u8 = 1 << 1;
+
+/// Чого просить система. Спершу — світлого й звичайного руху.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Taste {
+    pub(crate) dark: bool,
+    /// Менше руху.
+    pub(crate) calm: bool,
+}
+
+impl Taste {
+    /// Як назвати це наступному образу; `None` — звичайне, і називати нема чого.
+    pub(crate) const fn name(self) -> Option<&'static str> {
+        match (self.dark, self.calm) {
+            (false, false) => None,
+            (true, false) => Some("dark"),
+            (false, true) => Some("calm"),
+            (true, true) => Some("dark,calm"),
+        }
+    }
+
+    /// Навпаки; чого не розуміємо, те звичайне.
+    pub(crate) fn named(name: Option<&OsStr>) -> Self {
+        let name = name.and_then(OsStr::to_str).unwrap_or_default();
+        Self {
+            dark: name.split(',').any(|part| part == "dark"),
+            calm: name.split(',').any(|part| part == "calm"),
+        }
+    }
+
+    const fn byte(self) -> u8 {
+        (if self.dark { DARK } else { 0 }) | (if self.calm { CALM } else { 0 })
+    }
+
+    const fn of(byte: u8) -> Option<Self> {
+        if byte & !(DARK | CALM) != 0 {
+            return None;
+        }
+        Some(Self {
+            dark: byte & DARK != 0,
+            calm: byte & CALM != 0,
+        })
+    }
+}
 
 /// Скільки чекати, перш ніж питати портал знову: він перезапускається або сесія лише стартує. Далі
 /// вдвічі довше щоразу, але не довше за [`AGAIN_MOST`].
@@ -44,8 +88,8 @@ impl Scheme {
         Ok(Self { child, socket })
     }
 
-    /// Чи просить система темне, якщо є новина. Не блокує ніколи; [`Lost`] — новин більше не буде.
-    pub(crate) fn next(&self) -> Result<Option<bool>, Lost> {
+    /// Чого система просить тепер, якщо є новина. Не блокує ніколи; [`Lost`] — новин більше не буде.
+    pub(crate) fn next(&self) -> Result<Option<Taste>, Lost> {
         read(&self.socket)
     }
 
@@ -64,7 +108,7 @@ impl Scheme {
 
 /// Одного читання досить: що не влізло, лишається на наступний оберт, і балакучий процес не тримає
 /// головного циклу.
-fn read(mut socket: &UnixStream) -> Result<Option<bool>, Lost> {
+fn read(mut socket: &UnixStream) -> Result<Option<Taste>, Lost> {
     let mut part = [0; 64];
     let read = match socket.read(&mut part) {
         Err(e) if [ErrorKind::WouldBlock, ErrorKind::Interrupted].contains(&e.kind()) => {
@@ -73,11 +117,8 @@ fn read(mut socket: &UnixStream) -> Result<Option<bool>, Lost> {
         Ok(read) if read > 0 => read,
         _ => return Err(Lost),
     };
-    match part.get(..read).and_then(<[u8]>::last) {
-        Some(&LIGHT) => Ok(Some(false)),
-        Some(&DARK) => Ok(Some(true)),
-        _ => Err(Lost),
-    }
+    let last = part.get(..read).and_then(<[u8]>::last);
+    last.and_then(|byte| Taste::of(*byte)).map(Some).ok_or(Lost)
 }
 
 /// Сам процес. Запущений не ядром — мовчки код 2.
@@ -111,17 +152,19 @@ fn watch(mut core: UnixStream) -> Result<(), Lost> {
 }
 
 /// Стежить, доки портал відповідає; `None` — ядро закрило канал.
-fn follow(core: &mut UnixStream, told: &mut Option<bool>) -> Option<PortalError> {
+fn follow(core: &mut UnixStream, told: &mut Option<Taste>) -> Option<PortalError> {
     let mut scheme = match SchemeWatch::open_at(&bus()) {
         Ok(scheme) => scheme,
         Err(e) => return Some(e),
     };
     loop {
-        let dark = Some(scheme.is_dark());
-        if *told != dark {
-            let byte = if scheme.is_dark() { DARK } else { LIGHT };
-            core.write_all(&[byte]).ok()?;
-            *told = dark;
+        let taste = Taste {
+            dark: scheme.is_dark(),
+            calm: scheme.is_calm(),
+        };
+        if *told != Some(taste) {
+            core.write_all(&[taste.byte()]).ok()?;
+            *told = Some(taste);
         }
         let mut fds = [
             PollFd::new(&*core, PollFlags::IN),
@@ -161,7 +204,7 @@ mod tests {
     use super::*;
 
     /// Що ядро зрозуміє з `said`.
-    fn heard(said: &[u8], open: bool) -> Result<Option<bool>, Lost> {
+    fn heard(said: &[u8], open: bool) -> Result<Option<Taste>, Lost> {
         let (ours, theirs) = ipc_pair().unwrap();
         let (socket, mut theirs) = (UnixStream::from(ours), UnixStream::from(theirs));
         socket.set_nonblocking(true).unwrap();
@@ -172,10 +215,12 @@ mod tests {
 
     #[test]
     fn the_last_word_counts() {
+        let said = |dark, calm| Ok(Some(Taste { dark, calm }));
         assert_eq!(heard(&[], true), Ok(None));
-        assert_eq!(heard(&[LIGHT], true), Ok(Some(false)));
-        assert_eq!(heard(&[LIGHT, DARK], true), Ok(Some(true)));
-        assert_eq!(heard(&[DARK], false), Ok(Some(true)));
+        assert_eq!(heard(&[0], true), said(false, false));
+        assert_eq!(heard(&[0, DARK], true), said(true, false));
+        assert_eq!(heard(&[DARK, CALM], true), said(false, true));
+        assert_eq!(heard(&[DARK | CALM], false), said(true, true));
     }
 
     #[test]

@@ -11,8 +11,8 @@ use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
 use kg_ipc::{
-    CacheKind, CacheLimit, CacheUse, ChatPrefs, FileTrouble, GuardDone, LOCK_LOOK_LEN, Refusal,
-    TalkNews, ThemeChoice, ToUi,
+    CacheKind, CacheLimit, CacheUse, ChatPrefs, FileTrouble, GuardDone, LOCK_LOOK_LEN, Motion,
+    Refusal, TalkNews, ThemeChoice, ToUi,
 };
 use kg_platform::{HardwareKeyError, PepperKind};
 use kg_platform_linux::{DataDir, Overwrite};
@@ -84,6 +84,8 @@ pub(crate) enum Task {
     },
     /// Яку тему вибрала людина.
     SetTheme(ThemeChoice),
+    /// Що вона просила не рухати.
+    SetMotion(Motion),
     /// Кольори екрана блокування; порожнє — стандартні.
     SetLockLook(Vec<u8>),
     /// Дизайн, який людина лишила; порожній — стандартний.
@@ -153,6 +155,7 @@ pub(crate) struct Welcome {
     /// Проксі й сповіщення.
     pub(crate) system: Settings,
     pub(crate) theme: ThemeChoice,
+    pub(crate) motion: Motion,
     /// Файл дизайну; порожній — стандартний.
     pub(crate) design: String,
     /// З ним упало вікно, і людина ще нічого не вирішила.
@@ -220,6 +223,8 @@ pub(crate) enum Report {
     },
     /// Так само.
     Theme(Option<ThemeChoice>),
+    /// Так само.
+    Motion(Option<Motion>),
     /// Кольори екрана блокування, що діють відтепер.
     LockLook(Vec<u8>),
     /// Чи дизайн записано.
@@ -766,6 +771,10 @@ impl Worker {
                 let saved = self.profile.as_mut().and_then(|p| theme::put(p, theme));
                 Report::Theme(saved.map(|()| theme))
             }
+            Task::SetMotion(motion) => {
+                let saved = self.profile.as_mut().and_then(|p| motion::put(p, motion));
+                Report::Motion(saved.map(|()| motion))
+            }
             Task::SetLockLook(record) => {
                 // Не вийшло — скаже те, що лишилось на диску.
                 let _ = self.vault.set_lock_look(&record);
@@ -930,6 +939,7 @@ impl Worker {
             direct: direct::get(profile),
             system: Settings::load(profile),
             theme: theme::get(profile),
+            motion: motion::get(profile),
             design: design::get(profile).unwrap_or_default(),
             design_paused: design::is_paused(profile),
             server,
@@ -992,7 +1002,7 @@ impl Worker {
             reserve,
             space,
             who: (account.dc.test, account.user_id),
-            book: Book::new(self.keys.clone()),
+            book: Book::new(self.keys.clone()).of(account.user_id),
             epoch: 0,
             failures: 0,
             expires: Some(Instant::now()),
@@ -1009,7 +1019,10 @@ impl Worker {
         rooms.chats(tenant.space).count_unread().ok()
     }
 
-    fn answered(&mut self, seat: Seat, to: Whom, answer: Answer) -> Report {
+    fn answered(&mut self, seat: Seat, to: Whom, mut answer: Answer) -> Report {
+        if let Some(tenant) = self.tenants.iter_mut().find(|own| own.seat == seat) {
+            tenant.book.accompany(&mut answer);
+        }
         let unread = answer.list.then(|| self.count_unread(seat)).flatten();
         Report::Chat {
             seat,
@@ -1186,6 +1199,10 @@ impl Worker {
                 self.post(job, *envelope, vec![(letter, Cargo::Once(bytes))])
             }
             Shelf::Opened { chat, id } => Some(self.opened(seat, chat, id)),
+            Shelf::Wall(wall) => {
+                let file = self.tenant(seat).and_then(|own| own.book.wall_file(wall));
+                Some(Shelved::Wall(file.map(Box::new)))
+            }
             Shelf::Loaded { chat, id, upload } => {
                 let mut answer = self.ask(seat, Ask::Loaded { chat, id, upload });
                 let trouble = answer.take_trouble();
@@ -1498,6 +1515,29 @@ mod theme {
         match pref::get(profile, NAME).flatten().as_deref() {
             Some(&[number]) => ThemeChoice::from_number(number).unwrap_or_default(),
             _ => ThemeChoice::default(),
+        }
+    }
+}
+
+/// Що людина просила не рухати (F445).
+mod motion {
+    use kg_ipc::Motion;
+    use kg_store::FileDevice;
+    use kg_vault::Unlocked;
+
+    use super::pref;
+
+    const NAME: &[u8] = b"look/motion";
+
+    pub(super) fn put(profile: &mut Unlocked<FileDevice>, motion: Motion) -> Option<()> {
+        pref::put(profile, NAME, &[motion.off()])
+    }
+
+    /// Не записано, не прочиталось чи записала новіша версія — рухається все.
+    pub(super) fn get(profile: &mut Unlocked<FileDevice>) -> Motion {
+        match pref::get(profile, NAME).flatten().as_deref() {
+            Some(&[off]) => Motion::new(off).unwrap_or_default(),
+            _ => Motion::default(),
         }
     }
 }

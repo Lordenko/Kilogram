@@ -30,8 +30,8 @@ mod linux {
     use rustix::process::{Pid, Signal, kill_process};
 
     use super::fake_portal::{
-        Bus, FakePortal, REQUEST, STEP, Script, addressed, chosen, handle_of, option, response,
-        scheme_changed, wait_readable,
+        Bus, FakePortal, REQUEST, STEP, Script, addressed, chosen, handle_of, motion_changed,
+        option, response, scheme_changed, wait_readable,
     };
 
     const KILOGRAM: &str = env!("CARGO_BIN_EXE_kilogram");
@@ -262,7 +262,7 @@ mod linux {
     /// Процес теми: каже одразу й на кожну зміну, а портал, що перезапустився, питає знову.
     fn the_theme_follows_the_system() {
         let bus = Bus::start("theme");
-        let mut portal = FakePortal::start(&bus.socket, Script::Scheme(1));
+        let mut portal = FakePortal::start(&bus.socket, Script::Scheme(1, 0));
         let (ours, theirs) = ipc_pair().unwrap();
         let mut ours = UnixStream::from(ours);
         let environment = vec![(SESSION_BUS.into(), bus.socket.clone().into())];
@@ -284,9 +284,13 @@ mod linux {
             portal.emit(scheme_changed(number));
         }
         assert_eq!([heard(), heard()], [0, 1]);
+        for number in [0, 1, 0] {
+            portal.emit(motion_changed(number));
+        }
+        assert_eq!([heard(), heard()], [3, 1]);
         portal.stop();
-        let _portal = FakePortal::start(&bus.socket, Script::Scheme(0));
-        assert_eq!(heard(), 0);
+        let _portal = FakePortal::start(&bus.socket, Script::Scheme(0, 1));
+        assert_eq!(heard(), 2);
         drop(ours);
         assert_eq!(child.wait().unwrap().code(), Some(0));
     }

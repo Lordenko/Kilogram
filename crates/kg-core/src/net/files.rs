@@ -30,6 +30,7 @@ use tokio::time::Instant;
 use super::keys::{Temporary, server_now};
 use super::link::{CallError, Link, permanent_key};
 use super::remote::Remote;
+use super::scene::WallFile;
 use super::{Context, Dc, News};
 
 /// З'єднання, яким довго не користувались, закриваємо: сервер зробив би це сам.
@@ -71,6 +72,8 @@ pub(crate) enum Piece {
     },
     /// Фото співрозмовника, найменше: приходить одним шматком.
     Face { job: u32, face: Box<Face> },
+    /// Фото шпалер: теж одним шматком, до [`kg_ipc::WALL_PHOTO_MAX`].
+    Wall { job: u32, file: Box<WallFile> },
     Put {
         job: u32,
         upload: Uploaded,
@@ -242,6 +245,7 @@ impl Runner {
                 job, spot, from, ..
             } => (job, self.get(*spot, from).await),
             Piece::Face { job, face } => (job, self.face(&face).await),
+            Piece::Wall { job, file } => (job, self.wall(&file).await),
             Piece::Put {
                 job,
                 upload,
@@ -352,16 +356,40 @@ impl Runner {
             peer: owner(face).ok_or_else(gone)?,
             photo_id: face.photo,
         };
+        let limit = i32::try_from(PART_MAX).unwrap_or(i32::MAX);
+        self.small(&home, location.into(), face.dc, limit).await
+    }
+
+    async fn wall(&self, file: &WallFile) -> Result<Passed, Stop> {
+        let home = self.home().await;
+        let location = types::InputDocumentFileLocation {
+            id: file.file,
+            access_hash: file.hash,
+            file_reference: file.reference.clone(),
+            thumb_size: file.thumb.clone(),
+        };
+        // Сервер бере лише такі межі, на які ділиться мегабайт.
+        self.small(&home, location.into(), file.dc, 1024 * 1024)
+            .await
+    }
+
+    /// Файл, що вміщується в одну відповідь.
+    async fn small(
+        &self,
+        home: &Home,
+        location: enums::InputFileLocation,
+        mut dc: i32,
+        limit: i32,
+    ) -> Result<Passed, Stop> {
         let request = functions::upload::GetFile {
             precise: false,
             cdn_supported: false,
-            location: location.into(),
+            location,
             offset: 0,
-            limit: i32::try_from(PART_MAX).unwrap_or(i32::MAX),
+            limit,
         };
-        let mut dc = face.dc;
         for _ in 0..ROUNDS {
-            match self.call(&home, dc, &request).await {
+            match self.call(home, dc, &request).await {
                 Ok(enums::upload::File::File(file)) => {
                     return Ok(Passed::Got {
                         bytes: file.bytes,
@@ -573,7 +601,10 @@ impl Runner {
 
 impl Piece {
     const fn is_quick(&self) -> bool {
-        matches!(self, Self::Get { quick: true, .. } | Self::Face { .. })
+        matches!(
+            self,
+            Self::Get { quick: true, .. } | Self::Face { .. } | Self::Wall { .. }
+        )
     }
 }
 

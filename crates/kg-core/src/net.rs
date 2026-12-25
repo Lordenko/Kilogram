@@ -34,6 +34,7 @@ mod parse;
 mod privacy;
 mod remote;
 mod route;
+mod scene;
 mod secret;
 mod sync;
 
@@ -68,12 +69,14 @@ pub(crate) use self::privacy::PrivacyAsk;
 pub(crate) use self::remote::{Keys, Remote, played_max};
 use self::route::Road;
 pub(crate) use self::route::Route;
+pub(crate) use self::scene::{Dress, Hung, WallFile, Worn};
 pub(crate) use self::secret::{Parcel, SecretWork};
 #[cfg(test)]
 pub(crate) use self::sync::Manager;
 pub(crate) use self::sync::{
     Ad, Allowed, Ballot, Batch, Connected, Connection, DutyTold, DutyWork, Found, Full, Notice,
-    Page, Postponed, Search, SearchWork, Side, TalkWork, Told, TopicEdit, Work, mime,
+    Page, Postponed, SceneTold, SceneWork, Search, SearchWork, Side, TalkWork, Told, TopicEdit,
+    Work, mime,
 };
 use crate::files::Unloaded;
 use crate::mailbox::{Closed, Inbox, Outbox, mailbox};

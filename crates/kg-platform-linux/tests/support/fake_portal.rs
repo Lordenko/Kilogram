@@ -27,9 +27,9 @@ pub enum Script {
     /// Свій шлях, як у порталу до 0.9.
     Handle(&'static str),
     Refuse,
-    /// На `ReadOne` — таке число теми.
+    /// На `ReadOne` — таке число теми й таке — про менше руху; решти налаштувань портал не знає.
     #[allow(dead_code)] // Не всі тести, що беруть файл, питають про тему.
-    Scheme(u32),
+    Scheme(u32, u32),
 }
 
 enum Cmd {
@@ -66,7 +66,7 @@ impl FakePortal {
                 while let Some(r) = c.receive().unwrap() {
                     // Про тему ядро питає саме й не раз: тестові про файли воно не цікаве.
                     let theme = r.message.member() == Some("ReadOne");
-                    if theme && !matches!(script, Script::Scheme(_)) {
+                    if theme && !matches!(script, Script::Scheme(..)) {
                         c.send(refusal(&r.message), &[]).unwrap();
                     } else if r.message.kind == Kind::MethodCall {
                         serve(&mut c, &r.message, script);
@@ -128,10 +128,25 @@ pub fn serve(c: &mut Connection, call: &Message, script: Script) {
     if call.member() == Some("Close") {
         return;
     }
-    if let Script::Scheme(number) = script {
-        let scheme = Value::Variant(Box::new(Value::U32(number)));
-        c.send(Message::method_return(call, vec![scheme]), &[])
-            .unwrap();
+    if let Script::Scheme(scheme, motion) = script {
+        let number = match call.body.as_slice() {
+            [Value::Str(space), Value::Str(key)] if space == "org.freedesktop.appearance" => {
+                match key.as_str() {
+                    "color-scheme" => Some(scheme),
+                    "reduced-motion" => Some(motion),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let reply = number.map_or_else(
+            || refusal(call),
+            |number| {
+                let number = Value::Variant(Box::new(Value::U32(number)));
+                Message::method_return(call, vec![number])
+            },
+        );
+        c.send(reply, &[]).unwrap();
         return;
     }
     let handle = match script {
@@ -194,13 +209,24 @@ pub fn response(handle: &str, code: u32, uris: &[&str]) -> Message {
 /// Система перемкнулась на тему `number`.
 #[allow(dead_code)] // Як і `Script::Scheme`.
 pub fn scheme_changed(number: u32) -> Message {
+    setting_changed("color-scheme", number)
+}
+
+/// Людина попросила менше руху чи звичайного.
+#[allow(dead_code)] // Як і `Script::Scheme`.
+pub fn motion_changed(number: u32) -> Message {
+    setting_changed("reduced-motion", number)
+}
+
+#[allow(dead_code)] // Як і `Script::Scheme`.
+fn setting_changed(key: &str, number: u32) -> Message {
     Message::signal(
         "/org/freedesktop/portal/desktop",
         "org.freedesktop.portal.Settings",
         "SettingChanged",
         vec![
             Value::Str("org.freedesktop.appearance".into()),
-            Value::Str("color-scheme".into()),
+            Value::Str(key.into()),
             Value::Variant(Box::new(Value::U32(number))),
         ],
     )
