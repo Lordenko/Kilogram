@@ -25,9 +25,10 @@ mod talk;
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -177,7 +178,7 @@ impl Core {
 
     fn memory_of(&self, needle: &[u8]) -> BTreeMap<String, usize> {
         let maps = std::fs::read_to_string(format!("/proc/{}/maps", self.pid())).unwrap();
-        let mut memory = File::open(format!("/proc/{}/mem", self.pid())).unwrap();
+        let memory = File::open(format!("/proc/{}/mem", self.pid())).unwrap();
         let mut hits = BTreeMap::new();
         let mut buffer = vec![0; 1 << 20];
         for line in maps.lines() {
@@ -190,10 +191,7 @@ impl Core {
             }
             let name = fields.nth(3).unwrap_or("anonymous");
             // Файл із бінарником ядра й бібліотеки: мітки там немає й бути не може.
-            memory.seek(SeekFrom::Start(start)).unwrap();
-            let region = (&memory).take(end - start);
-            // Недоступне читанню (`memfd_secret`, `[vvar]`) обриває ділянку, а не тест.
-            let count = count(region, needle, &mut buffer);
+            let count = count(Region(&memory, start, end), needle, &mut buffer);
             if count > 0 {
                 *hits.entry(name.to_owned()).or_default() += count;
             }
@@ -206,7 +204,7 @@ impl Core {
     fn places(&self, needle: &str) -> Vec<String> {
         let pid = self.pid();
         let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
-        let mut memory = File::open(format!("/proc/{pid}/mem")).unwrap();
+        let memory = File::open(format!("/proc/{pid}/mem")).unwrap();
         let mut stacks = Vec::new();
         for task in std::fs::read_dir(format!("/proc/{pid}/task")).unwrap() {
             let task = task.unwrap().path();
@@ -226,8 +224,7 @@ impl Core {
                 continue;
             }
             let mut bytes = Vec::new();
-            memory.seek(SeekFrom::Start(start)).unwrap();
-            let _ = (&memory).take(end - start).read_to_end(&mut bytes);
+            Region(&memory, start, end).read_to_end(&mut bytes).unwrap();
             let hits = bytes.windows(needle.len()).enumerate();
             for (at, _) in hits.filter(|(_, w)| *w == needle.as_bytes()).take(20) {
                 let near = &bytes[at.saturating_sub(48)..bytes.len().min(at + 80)];
@@ -268,6 +265,26 @@ impl Core {
 }
 
 /// Скільки разів `needle` є в потоці; збіг на межі шматків теж рахується.
+/// Ділянка пам'яті процесу від і до. Недоступну сторінку (`memfd_secret`, `[vvar]`) читає нулями й
+/// іде далі: захисна сторінка стека лежить у тій самій ділянці, і першою (`AUDIT.md` W261).
+struct Region<'a>(&'a File, u64, u64);
+
+impl Read for Region<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        const PAGE: u64 = 4096;
+
+        let Self(memory, at, end) = self;
+        let left = usize::try_from(*end - *at).unwrap().min(into.len());
+        let read = memory.read_at(&mut into[..left], *at).unwrap_or_else(|_| {
+            let page = usize::try_from(PAGE - *at % PAGE).unwrap().min(left);
+            into[..page].fill(0);
+            page
+        });
+        *at += read as u64;
+        Ok(read)
+    }
+}
+
 fn count(mut from: impl Read, needle: &[u8], buffer: &mut [u8]) -> usize {
     let (first, keep) = (needle[0], needle.len() - 1);
     let (mut hits, mut have) = (0, 0);

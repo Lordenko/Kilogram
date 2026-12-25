@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kg_crypto::{Entropy, OsEntropy};
+use kg_crypto::{Entropy, OsEntropy, wipe_call_stack};
 use kg_e2e::chat::{FILE_BLOCK, FileKey};
 use kg_ipc::{
     COVER_MAX, COVER_SIDE, CacheKind, Content, FileAsk, FileNews, FileTrouble, MediaKind, Need,
@@ -661,6 +661,19 @@ impl Job {
         self.next = Some(key);
         done
     }
+}
+
+/// Копії ключа файла не мають лишатись на стеку: звідти вони їхали б далі разом із невживаними
+/// байтами доручень (`AUDIT.md` S265).
+fn cleanly(work: impl FnOnce() -> bool) -> bool {
+    #[inline(never)]
+    fn apart(work: impl FnOnce() -> bool) -> bool {
+        work()
+    }
+
+    let done = apart(work);
+    wipe_call_stack();
+    done
 }
 
 /// Файл повідомлення, на який чекає екран чи декодер.
@@ -2256,7 +2269,7 @@ impl Files {
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
         };
-        if matches!(job.source, Source::Net(_)) && !job.open(&mut bytes) {
+        if matches!(job.source, Source::Net(_)) && !cleanly(|| job.open(&mut bytes)) {
             return self.fail(number, FileTrouble::Changed);
         }
         if bytes.is_empty() || bytes.len() != job.part() {
@@ -2289,7 +2302,7 @@ impl Files {
         if job.copy != Copy::No {
             job.spare.clone_from(&bytes);
         }
-        if matches!(job.sink, Sink::Net { .. }) && !job.seal(&mut bytes) {
+        if matches!(job.sink, Sink::Net { .. }) && !cleanly(|| job.seal(&mut bytes)) {
             return self.fail(number, FileTrouble::Failed);
         }
         let todo = match &mut job.sink {

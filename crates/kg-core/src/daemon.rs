@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use kg_calls::machine::{Do as CallDo, Stage as CallStage};
+use kg_crypto::wipe_call_stack;
 use kg_ipc::{
     BUILD, CACHE_KINDS, CacheKind, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView,
     DESIGN_MAX, DutyNews, FileAsk, FileNews, FileTrouble, GuardAsk, LOCK_LOOK_LEN, LinkInfo,
@@ -482,7 +483,11 @@ impl Daemon {
             }
             // Помилка тут — у самому циклі: закрити профіль як слід уже нікому, тож потік сховища
             // відпускає його сам, а `finish` на це чекає.
-            if let Err(e) = self.turn() {
+            let turn = self.turn();
+            // Крізь цей потік іде текст повідомлень і файлів, а після блокування стек живе далі
+            // (`AUDIT.md` S265).
+            wipe_call_stack();
+            if let Err(e) = turn {
                 break (End::Exit, Some(e));
             }
         };
@@ -508,6 +513,7 @@ impl Daemon {
         (self.end.is_some() || self.machine.is_settled() || abandoned).then_some(End::Exit)
     }
 
+    #[inline(never)]
     fn turn(&mut self) -> Result<(), Fatal> {
         self.wait()?;
         while let Some(notice) = self.signals.read()? {

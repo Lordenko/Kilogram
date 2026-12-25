@@ -204,7 +204,7 @@ class App:
         self.core = subprocess.Popen([core], env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.window = self.ui = None
 
-    def screen(self):
+    def painter(self):
         """pid процесу, який зараз малює у вікні; `None` — ніхто."""
         for stat in pathlib.Path("/proc").glob("[0-9]*/stat"):
             try:
@@ -222,7 +222,7 @@ class App:
         old = self.ui
 
         def fresh():
-            pid = self.screen()
+            pid = self.painter()
             return pid if pid != old else None
         self.ui = wait("новий екран", fresh, seconds)
         if old is not None:
@@ -316,11 +316,16 @@ class App:
                 a, b, perms = re.match(r"(\w+)-(\w+) (\S+)", line).groups()
                 if not perms.startswith("r"):
                     continue
-                try:
-                    mem.seek(int(a, 16))
-                    data = mem.read(int(b, 16) - int(a, 16))
-                except (OSError, ValueError, OverflowError):
-                    continue
+                at, end, data = int(a, 16), int(b, 16), bytearray()
+                while at < end:
+                    try:
+                        part = os.pread(mem.fileno(), min(end - at, 1 << 26), at)
+                    except (OSError, OverflowError):
+                        part = b""
+                    # Недоступну сторінку минаємо: захисна сторінка стека лежить у тій самій ділянці
+                    # (`AUDIT.md` W261).
+                    data += part
+                    at += len(part) or 4096
                 found += [line.split()[-1] for m in marks if m in data]
         return found
 

@@ -577,7 +577,12 @@ pub(crate) fn memory_hits(masked: &[u8], mask: u8) -> Vec<String> {
             let len = usize::try_from((to - at).min(chunk.len() as u64)).unwrap();
             let buf = &mut chunk[..len];
             if mem.read_exact_at(buf, at).is_err() {
-                break;
+                // Захисна сторінка стека лежить у тій самій ділянці (`AUDIT.md` W261).
+                for (page, at) in buf.chunks_mut(4096).zip((at..).step_by(4096)) {
+                    if mem.read_exact_at(page, at).is_err() {
+                        page.fill(0);
+                    }
+                }
             }
             let found = buf
                 .windows(masked.len())

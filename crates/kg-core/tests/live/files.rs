@@ -637,11 +637,19 @@ fn secret(world: &mut World, core: &Core, mut session: Stub) -> Stub {
     session
 }
 
-/// Чекає, доки в пам'яті не лишиться міток: останній шматок стирається вже після відповіді.
+/// Чекає, доки в пам'яті не лишиться міток: останній шматок стирається вже після відповіді. Шукає
+/// уламки: будь-які 16 байтів вмісту мають хоч один із них, а ціла мітка в залишок такої довжини
+/// потрапляє зрідка (`AUDIT.md` S265).
 fn settle(core: &Core) {
+    let left = || {
+        let pieces = ["KG-CAN", "ARY-9f", "9f2e6b"];
+        pieces
+            .into_iter()
+            .find(|piece| !core.memory(piece).is_empty())
+    };
     let begin = Instant::now();
-    while !core.memory(CANARY).is_empty() {
-        assert!(begin.elapsed() < LIMIT, "{:?}", core.places(CANARY));
+    while let Some(piece) = left() {
+        assert!(begin.elapsed() < LIMIT, "{:?}", core.places(piece));
         std::thread::sleep(Duration::from_millis(50));
     }
 }
