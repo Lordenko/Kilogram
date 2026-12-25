@@ -121,7 +121,10 @@ fn dev(
 ) -> (ChildCommand, Vec<(OsString, OsString)>) {
     let watched = crate::process::dev::DUMPABLE;
     environment.extend(std::env::var_os(watched).map(|value| (watched.into(), value)));
-    (command.output(kg_platform_linux::Output::Inherit), environment)
+    (
+        command.output(kg_platform_linux::Output::Inherit),
+        environment,
+    )
 }
 
 /// Сам процес. Запущений не ядром — мовчки код 2.

@@ -12,12 +12,14 @@ use kg_theme::{Problem, encode, extract, read};
 
 use crate::api::{
     DesignInfo, DesignKind, DesignPicture, DesignProblem, DesignShown, DesignState, FromCore,
+    LockLook,
 };
 use crate::client::{EMPTY, send};
 use crate::frb_generated::StreamSink;
 use crate::pictures::trouble;
 
 const _: () = assert!(kg_theme::FILE_MAX == kg_ipc::DESIGN_MAX);
+const _: () = assert!(kg_theme::LOCK_LEN == kg_ipc::LOCK_LOOK_LEN);
 
 /// Дизайн, який нічого не міняє в контрастному.
 const CONTRAST: &str = r#"{"kilogram_design": 1, "name": "Contrast", "base": "contrast"}"#;
@@ -62,7 +64,23 @@ pub(crate) fn hear(news: LookNews, event: &mut FromCore) {
         // Не текст — порожнє: розбір скаже, що це не дизайн.
         LookNews::Picked(bytes) => check(String::from_utf8(bytes).unwrap_or_default()),
         LookNews::NotPicked(why) => event.design_not_picked = Some(trouble(why)),
+        LookNews::Lock(record) => event.lock_look = Some(lock_look(record)),
         LookNews::Theme(_) | LookNews::SystemDark(_) => {}
+    }
+}
+
+/// Файл лежав відкритим, тож непридатний — те саме, що його немає.
+fn lock_look(record: Vec<u8>) -> LockLook {
+    let design = catch_unwind(AssertUnwindSafe(|| kg_theme::lock_design(&record)));
+    match design {
+        Ok(Some(design)) => LockLook {
+            cells: encode(&design),
+            record,
+        },
+        _ => LockLook {
+            record: Vec::new(),
+            cells: Vec::new(),
+        },
     }
 }
 
@@ -192,6 +210,18 @@ mod tests {
         let info = examine(String::new());
         assert!(info.kind == DesignKind::Own && info.problems.len() == 1);
         assert!(standard().kind == DesignKind::Standard && standard().problems.is_empty());
+    }
+
+    #[test]
+    fn a_spoiled_lock_look_is_the_standard_one() {
+        let design = examine(CONTRAST.to_owned());
+        let record = kg_theme::lock_colors(&design.cells, None);
+        let shown = lock_look(record.clone());
+        assert!(shown.record == record && !shown.cells.is_empty());
+        for spoiled in [Vec::new(), vec![0; record.len()], vec![1; record.len()]] {
+            let shown = lock_look(spoiled);
+            assert!(shown.record.is_empty() && shown.cells.is_empty());
+        }
     }
 
     #[test]

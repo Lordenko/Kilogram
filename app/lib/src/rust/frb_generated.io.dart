@@ -210,6 +210,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LockInfo dco_decode_box_autoadd_lock_info(dynamic raw);
 
   @protected
+  LockLook dco_decode_box_autoadd_lock_look(dynamic raw);
+
+  @protected
   LockSettingsInfo dco_decode_box_autoadd_lock_settings_info(dynamic raw);
 
   @protected
@@ -645,6 +648,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LockInfo dco_decode_lock_info(dynamic raw);
 
   @protected
+  LockLook dco_decode_lock_look(dynamic raw);
+
+  @protected
   LockSettingsInfo dco_decode_lock_settings_info(dynamic raw);
 
   @protected
@@ -842,6 +848,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LockInfo? dco_decode_opt_box_autoadd_lock_info(dynamic raw);
+
+  @protected
+  LockLook? dco_decode_opt_box_autoadd_lock_look(dynamic raw);
 
   @protected
   LockSettingsInfo? dco_decode_opt_box_autoadd_lock_settings_info(dynamic raw);
@@ -1364,6 +1373,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LockInfo sse_decode_box_autoadd_lock_info(SseDeserializer deserializer);
 
   @protected
+  LockLook sse_decode_box_autoadd_lock_look(SseDeserializer deserializer);
+
+  @protected
   LockSettingsInfo sse_decode_box_autoadd_lock_settings_info(
     SseDeserializer deserializer,
   );
@@ -1853,6 +1865,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LockInfo sse_decode_lock_info(SseDeserializer deserializer);
 
   @protected
+  LockLook sse_decode_lock_look(SseDeserializer deserializer);
+
+  @protected
   LockSettingsInfo sse_decode_lock_settings_info(SseDeserializer deserializer);
 
   @protected
@@ -2108,6 +2123,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LockInfo? sse_decode_opt_box_autoadd_lock_info(SseDeserializer deserializer);
+
+  @protected
+  LockLook? sse_decode_opt_box_autoadd_lock_look(SseDeserializer deserializer);
 
   @protected
   LockSettingsInfo? sse_decode_opt_box_autoadd_lock_settings_info(
@@ -2817,6 +2835,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_lock_look(
+    LockLook self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_lock_settings_info(
     LockSettingsInfo self,
     SseSerializer serializer,
@@ -3495,6 +3519,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_lock_info(LockInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_lock_look(LockLook self, SseSerializer serializer);
+
+  @protected
   void sse_encode_lock_settings_info(
     LockSettingsInfo self,
     SseSerializer serializer,
@@ -3821,6 +3848,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_lock_info(
     LockInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_lock_look(
+    LockLook? self,
     SseSerializer serializer,
   );
 

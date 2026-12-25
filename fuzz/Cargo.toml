@@ -265,6 +265,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "lock_look"
+path = "fuzz_targets/lock_look.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "window_talk"
 path = "fuzz_targets/window_talk.rs"
 test = false

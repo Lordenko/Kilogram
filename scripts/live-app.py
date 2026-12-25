@@ -818,7 +818,7 @@ def design(app, desktop, server, report):
         assert (share > 0.1) == expected, f"{name}: кольорів дизайну {share:.0%}"
 
     def look():
-        """«Вигляд» з меню; у ньому три теми й два дизайни, далі побажання."""
+        """«Вигляд» з меню; у ньому три теми, два дизайни й екран блокування, далі побажання."""
         app.focus("tab")
         app.keys("enter")
         pause(1)
@@ -829,7 +829,7 @@ def design(app, desktop, server, report):
     def attempt():
         desktop.copy("Ось ваш дизайн:\n```json\n" + json.dumps(file) + "\n```\nГарного дня!")
         look()
-        app.focus(*["tab"] * 8)
+        app.focus(*["tab"] * 9)
         app.keys("enter")
         pause(2)
         app.shot("d2-preview")
@@ -856,9 +856,28 @@ def design(app, desktop, server, report):
     report("ядро після блокування", app.leaks())
     app.unlock()
     shown("d8-unlocked", True)
+    # Ті самі кольори — й на екран блокування: після свого дизайну, його копії й стандартного
+    # вигляду. Перша кнопка попередження — «Скасувати».
+    look()
+    app.focus(*["tab"] * 8)
+    app.keys("enter")
+    pause(1)
+    app.shot("d9-lock-asked")
+    app.focus("tab")
+    app.keys("enter")
+    pause(1)
+    app.shot("d10-lock-own")
+    subprocess.run([app.program, "--panic"], env=app.env, check=True)
+    app.next_screen()
+    shown("d11-locked-own", True)
+    # Відкрито лежать лише кольори.
+    record = (pathlib.Path(app.env["XDG_DATA_HOME"]) / "kilogram/lock-look").read_bytes()
+    assert len(record) == 209, f"запис кольорів: {len(record)} байтів"
+    report("ядро після блокування зі своїми кольорами", app.leaks())
+    app.unlock()
     app.keys("d", mods="CTRL ALT SHIFT")
     pause(1)
-    shown("d9-reset", False)
+    shown("d12-reset", False)
 
 
 def calls(app, desktop, server):

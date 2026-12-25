@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/core_client.dart';
+import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/countdown.dart';
 import '../widgets/password_field.dart';
@@ -11,6 +12,7 @@ import 'lock_scene.dart';
 /// (інваріант 6).
 class LockView extends StatefulWidget {
   const LockView({
+    required this.looks,
     required this.screen,
     required this.failure,
     required this.onUnlock,
@@ -20,6 +22,8 @@ class LockView extends StatefulWidget {
     super.key,
   });
 
+  /// Кольори цього екрана.
+  final LookPair looks;
   final LockScreen screen;
 
   /// Остання невдала спроба; `null` — спроб ще не було.
@@ -100,6 +104,7 @@ class _LockViewState extends State<LockView> {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final String? error = _error(l10n);
     return LockScene(
+      looks: widget.looks,
       checking: _checking,
       refusal: widget.failure,
       children: <Widget>[

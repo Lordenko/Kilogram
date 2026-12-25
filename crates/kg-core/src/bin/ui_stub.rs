@@ -790,6 +790,8 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
             }
             ToUi::Look(LookNews::Picked(bytes)) => say!(told, "picked {}", bytes.len())?,
             ToUi::Look(LookNews::NotPicked(why)) => say!(told, "not picked {why:?}")?,
+            ToUi::Look(LookNews::Lock(record)) if record.is_empty() => {}
+            ToUi::Look(LookNews::Lock(record)) => say!(told, "lock-look {}", record.len())?,
             // Залежить від комп'ютера, на якому йде перевірка.
             ToUi::Look(LookNews::SystemDark(_)) => {}
             ToUi::Note(text) => say!(told, "note {text}")?,

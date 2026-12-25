@@ -266,11 +266,7 @@ impl Bench {
         self.request(shm, op::shm::CREATE_POOL, &words(&[pool, 64]));
         let shape = [0, 1, 1, 4, 1];
         let buffer = self.make(pool, op::pool::CREATE_BUFFER, &t::WL_BUFFER, &shape);
-        self.request(
-            shown.xdg,
-            op::xdg_surface::ACK_CONFIGURE,
-            &words(&[serial]),
-        );
+        self.request(shown.xdg, op::xdg_surface::ACK_CONFIGURE, &words(&[serial]));
         let place = words(&[10, 20, width, height]);
         self.request(shown.xdg, op::xdg_surface::SET_WINDOW_GEOMETRY, &place);
         self.request(shown.root, op::surface::ATTACH, &words(&[buffer, 0, 0]));
@@ -292,7 +288,9 @@ impl Bench {
 }
 
 fn find<'a>(said: &'a [Said], name: &str, opcode: u16) -> Vec<&'a [u8]> {
-    let same = said.iter().filter(|(n, _, o, _)| *n == name && *o == opcode);
+    let same = said
+        .iter()
+        .filter(|(n, _, o, _)| *n == name && *o == opcode);
     same.map(|(_, _, _, body)| body.as_slice()).collect()
 }
 
@@ -306,44 +304,126 @@ fn numbers_match_the_tables() {
         let text = &text[..text.find("\n};").unwrap()];
         let (requests, rest) = text.split_once("events:").unwrap();
         let side = if events { rest } else { requests };
-        let mut lines = side.lines().filter(|line| line.contains("(") && line.contains("// "));
+        let mut lines = side
+            .lines()
+            .filter(|line| line.contains("(") && line.contains("// "));
         lines.position(|line| line.ends_with(&format!("// {message}")))
     };
     for (interface, events, message, number) in [
         ("wl_display", false, "sync", op::display::SYNC),
-        ("wl_display", false, "get_registry", op::display::GET_REGISTRY),
+        (
+            "wl_display",
+            false,
+            "get_registry",
+            op::display::GET_REGISTRY,
+        ),
         ("wl_display", true, "delete_id", op::display::DELETE_ID),
         ("wl_registry", false, "bind", op::registry::BIND),
         ("wl_registry", true, "global", op::registry::GLOBAL),
-        ("wl_registry", true, "global_remove", op::registry::GLOBAL_REMOVE),
-        ("wl_compositor", false, "create_surface", op::compositor::CREATE_SURFACE),
-        ("wl_subcompositor", false, "get_subsurface", op::subcompositor::GET_SUBSURFACE),
-        ("wl_subsurface", false, "set_position", op::subsurface::SET_POSITION),
-        ("wl_subsurface", false, "set_desync", op::subsurface::SET_DESYNC),
+        (
+            "wl_registry",
+            true,
+            "global_remove",
+            op::registry::GLOBAL_REMOVE,
+        ),
+        (
+            "wl_compositor",
+            false,
+            "create_surface",
+            op::compositor::CREATE_SURFACE,
+        ),
+        (
+            "wl_subcompositor",
+            false,
+            "get_subsurface",
+            op::subcompositor::GET_SUBSURFACE,
+        ),
+        (
+            "wl_subsurface",
+            false,
+            "set_position",
+            op::subsurface::SET_POSITION,
+        ),
+        (
+            "wl_subsurface",
+            false,
+            "set_desync",
+            op::subsurface::SET_DESYNC,
+        ),
         ("wl_shm", false, "create_pool", op::shm::CREATE_POOL),
-        ("wl_shm_pool", false, "create_buffer", op::pool::CREATE_BUFFER),
+        (
+            "wl_shm_pool",
+            false,
+            "create_buffer",
+            op::pool::CREATE_BUFFER,
+        ),
         ("wl_surface", false, "destroy", op::surface::DESTROY),
         ("wl_surface", false, "attach", op::surface::ATTACH),
         ("wl_surface", false, "damage", op::surface::DAMAGE),
         ("wl_surface", false, "frame", op::surface::FRAME),
         ("wl_surface", false, "commit", op::surface::COMMIT),
-        ("wp_viewporter", false, "get_viewport", op::viewporter::GET_VIEWPORT),
-        ("wp_viewport", false, "set_destination", op::viewport::SET_DESTINATION),
+        (
+            "wp_viewporter",
+            false,
+            "get_viewport",
+            op::viewporter::GET_VIEWPORT,
+        ),
+        (
+            "wp_viewport",
+            false,
+            "set_destination",
+            op::viewport::SET_DESTINATION,
+        ),
         ("xdg_wm_base", false, "destroy", op::wm_base::DESTROY),
-        ("xdg_wm_base", false, "get_xdg_surface", op::wm_base::GET_XDG_SURFACE),
+        (
+            "xdg_wm_base",
+            false,
+            "get_xdg_surface",
+            op::wm_base::GET_XDG_SURFACE,
+        ),
         ("xdg_wm_base", false, "pong", op::wm_base::PONG),
         ("xdg_wm_base", true, "ping", op::wm_base::PING),
         ("xdg_surface", false, "destroy", op::xdg_surface::DESTROY),
-        ("xdg_surface", false, "get_toplevel", op::xdg_surface::GET_TOPLEVEL),
-        ("xdg_surface", false, "get_popup", op::xdg_surface::GET_POPUP),
-        ("xdg_surface", false, "set_window_geometry", op::xdg_surface::SET_WINDOW_GEOMETRY),
-        ("xdg_surface", false, "ack_configure", op::xdg_surface::ACK_CONFIGURE),
+        (
+            "xdg_surface",
+            false,
+            "get_toplevel",
+            op::xdg_surface::GET_TOPLEVEL,
+        ),
+        (
+            "xdg_surface",
+            false,
+            "get_popup",
+            op::xdg_surface::GET_POPUP,
+        ),
+        (
+            "xdg_surface",
+            false,
+            "set_window_geometry",
+            op::xdg_surface::SET_WINDOW_GEOMETRY,
+        ),
+        (
+            "xdg_surface",
+            false,
+            "ack_configure",
+            op::xdg_surface::ACK_CONFIGURE,
+        ),
         ("xdg_surface", true, "configure", op::xdg_surface::CONFIGURE),
         ("xdg_toplevel", false, "destroy", op::toplevel::DESTROY),
         ("xdg_toplevel", true, "configure", op::toplevel::CONFIGURE),
         ("xdg_toplevel", true, "close", op::toplevel::CLOSE),
-        ("xdg_toplevel", true, "configure_bounds", op::toplevel::CONFIGURE_BOUNDS),
-        ("xdg_toplevel", true, "wm_capabilities", op::toplevel::WM_CAPABILITIES),
+        (
+            "xdg_toplevel",
+            true,
+            "configure_bounds",
+            op::toplevel::CONFIGURE_BOUNDS,
+        ),
+        (
+            "xdg_toplevel",
+            true,
+            "wm_capabilities",
+            op::toplevel::WM_CAPABILITIES,
+        ),
         ("wl_seat", false, "release", op::seat::RELEASE),
         ("wl_seat", true, "capabilities", op::seat::CAPABILITIES),
         ("wl_seat", true, "name", op::seat::NAME),
@@ -453,7 +533,11 @@ fn a_kept_frame_waits_for_the_next_one() {
     let before = bench.compositor.objects.clone();
     bench.draw(shown, [800, 600], 7);
     let said = bench.compositor();
-    assert!(frame.iter().all(|id| bench.compositor.objects.contains_key(id)));
+    assert!(
+        frame
+            .iter()
+            .all(|id| bench.compositor.objects.contains_key(id))
+    );
     // Новий кадр справді на екрані.
     let asked = find(&said, "wl_surface", op::surface::FRAME);
     assert!(!before.contains_key(&word(asked[0], 0).unwrap()));
@@ -499,7 +583,10 @@ fn keys_go_to_the_client_only_after_it_is_seen() {
             bench.event(seat, op::seat::NAME, &string("seat0"));
         }
         let said = bench.client();
-        assert_eq!(find(&said, "wl_seat", op::seat::CAPABILITIES), [words(&[3])]);
+        assert_eq!(
+            find(&said, "wl_seat", op::seat::CAPABILITIES),
+            [words(&[3])]
+        );
         assert_eq!(find(&said, "wl_seat", op::seat::NAME), [string("seat0")]);
         let keys = bench.compositor.one(&t::WL_KEYBOARD);
         let enter = words(&[5, bench.top, 0]);
@@ -543,7 +630,9 @@ fn a_window_with_the_keyboard_is_active() {
     let states = |bench: &mut Bench| {
         let said = bench.client();
         let told = find(&said, "xdg_toplevel", op::toplevel::CONFIGURE);
-        told.iter().map(|body| body[8..].to_vec()).collect::<Vec<_>>()
+        told.iter()
+            .map(|body| body[8..].to_vec())
+            .collect::<Vec<_>>()
     };
     bench.event(keys, op::keyboard::ENTER, &words(&[8, top, 0]));
     assert_eq!(states(&mut bench), [words(&[4, 4])]);
@@ -595,20 +684,29 @@ fn a_ping_and_a_close_find_who_can_answer() {
     bench.event(wm, op::wm_base::PING, &words(&[41]));
     bench.event(window, op::toplevel::CLOSE, &[]);
     let said = bench.client();
-    assert_eq!(find(&said, "xdg_wm_base", op::wm_base::PING), [words(&[41])]);
+    assert_eq!(
+        find(&said, "xdg_wm_base", op::wm_base::PING),
+        [words(&[41])]
+    );
     assert_eq!(find(&said, "xdg_toplevel", op::toplevel::CLOSE).len(), 1);
     assert!(!bench.relay.take_closing());
     assert!(bench.compositor().is_empty());
     let base = bench.client.one(&t::XDG_WM_BASE);
     bench.request(base, op::wm_base::PONG, &words(&[41]));
     let said = bench.compositor();
-    assert_eq!(find(&said, "xdg_wm_base", op::wm_base::PONG), [words(&[41])]);
+    assert_eq!(
+        find(&said, "xdg_wm_base", op::wm_base::PONG),
+        [words(&[41])]
+    );
 
     bench.relay.lose(false).unwrap();
     bench.compositor();
     bench.event(wm, op::wm_base::PING, &words(&[42]));
     let said = bench.compositor();
-    assert_eq!(find(&said, "xdg_wm_base", op::wm_base::PONG), [words(&[42])]);
+    assert_eq!(
+        find(&said, "xdg_wm_base", op::wm_base::PONG),
+        [words(&[42])]
+    );
     bench.event(window, op::toplevel::CLOSE, &[]);
     assert!(bench.relay.take_closing());
 

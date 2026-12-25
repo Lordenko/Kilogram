@@ -258,9 +258,16 @@ impl Outbox {
             // Дескриптор мусить прийти не пізніше за своє повідомлення: більше, ніж ідуть разом, —
             // решту байтів наступним разом.
             let more = self.fds.get(FDS).map(|(at, _)| *at);
-            let end = more.unwrap_or(self.bytes.len()).max(self.sent.saturating_add(1));
+            let end = more
+                .unwrap_or(self.bytes.len())
+                .max(self.sent.saturating_add(1));
             let part = self.bytes.get(self.sent..end).ok_or(Broken)?;
-            let given: Vec<_> = self.fds.iter().take(FDS).map(|(_, fd)| fd.as_fd()).collect();
+            let given: Vec<_> = self
+                .fds
+                .iter()
+                .take(FDS)
+                .map(|(_, fd)| fd.as_fd())
+                .collect();
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(FDS))];
             let mut control = SendAncillaryBuffer::new(&mut space);
             if !given.is_empty() && !control.push(SendAncillaryMessage::ScmRights(&given)) {

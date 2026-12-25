@@ -163,7 +163,9 @@ fn talk(mut script: &[u8]) -> Result<(), Broken> {
     let mut relay = Relay::new([0; 3])?;
     relay.meet_everything()?;
     while let Some(([what, object, opcode, len], rest)) = script.split_first_chunk() {
-        let (body, rest) = rest.split_at_checked(usize::from(*len)).unwrap_or((rest, &[]));
+        let (body, rest) = rest
+            .split_at_checked(usize::from(*len))
+            .unwrap_or((rest, &[]));
         script = rest;
         match what % 8 {
             0 => relay.attach(false)?,
@@ -179,11 +181,15 @@ fn talk(mut script: &[u8]) -> Result<(), Broken> {
                 relay.serve_server()?;
             }
             4 => {
-                relay.from_server.put(&message((*object).into(), *opcode, body)?);
+                relay
+                    .from_server
+                    .put(&message((*object).into(), *opcode, body)?);
                 relay.serve_server()?;
             }
             _ => {
-                relay.from_client.put(&message((*object).into(), *opcode, body)?);
+                relay
+                    .from_client
+                    .put(&message((*object).into(), *opcode, body)?);
                 relay.serve_client()?;
             }
         }
@@ -282,7 +288,10 @@ impl Holder {
         ];
         if let Some(client) = &self.client {
             let reads = self.relay.ready() && to_server < UNSENT_MAX;
-            fds.push(PollFd::new(client, flags(reads, self.relay.to_client.len())));
+            fds.push(PollFd::new(
+                client,
+                flags(reads, self.relay.to_client.len()),
+            ));
         }
         match poll(&mut fds, None) {
             Ok(_) | Err(Errno::INTR) => {}

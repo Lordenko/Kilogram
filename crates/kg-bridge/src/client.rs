@@ -189,6 +189,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     design: None,
     design_checked: None,
     design_not_picked: None,
+    lock_look: None,
     note: None,
 };
 

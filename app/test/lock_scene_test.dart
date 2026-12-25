@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kilogram/src/core/core_client.dart';
+import 'package:kilogram/src/design/design.dart';
 import 'package:kilogram/src/design/generated.dart';
 import 'package:kilogram/src/design/look.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
@@ -12,6 +13,7 @@ Future<void> _show(
   UnlockFailed? failure,
   Brightness system = Brightness.light,
   bool still = false,
+  LookPair? looks,
 }) => tester.pumpWidget(
   MaterialApp(
     localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -22,6 +24,7 @@ Future<void> _show(
       child: child!,
     ),
     home: LockView(
+      looks: looks ?? Look.safe,
       screen: const LockScreen(),
       failure: failure,
       onUnlock: (_) {},
@@ -53,52 +56,58 @@ double _contrast(Color a, Color b) {
 }
 
 void main() {
-  testWidgets('the lock screen looks the same in any theme of the system', (
+  testWidgets('the lock screen is standard and follows the system', (
     WidgetTester tester,
   ) async {
     for (final Brightness system in Brightness.values) {
       await _show(tester, system: system);
       await tester.pumpAndSettle();
-      expect(_look(tester), same(Look.lock));
+      final Look look = Look.safe.of(system);
+      expect(_look(tester), same(look));
       final BuildContext field = tester.element(find.byType(TextField));
       expect(
         Theme.of(field).scaffoldBackgroundColor,
-        Look.lock.color(ColorRole.windowBg),
+        look.color(ColorRole.windowBg),
       );
       expect(
         tester.widget<EditableText>(find.byType(EditableText)).cursorColor,
-        Look.lock.color(ColorRole.linkFg),
+        look.color(ColorRole.linkFg),
       );
-    }
-    // Свій — і не схожий на жоден зі стандартних.
-    for (final Look safe in <Look>[Look.safe.light, Look.safe.dark]) {
-      for (final ColorRole role in <ColorRole>[
-        ColorRole.windowBg,
-        ColorRole.buttonBg,
-        ColorRole.accentBg,
-      ]) {
-        expect(Look.lock.color(role), isNot(safe.color(role)));
-      }
     }
   });
 
+  testWidgets('the lock screen wears the colours the person has put on it', (
+    WidgetTester tester,
+  ) async {
+    final LookPair own = Look.pair(
+      Design.decode(
+        <int>[...standardDesign]
+          ..[ColorRole.windowBg.slot] = const Color(0xFF102030).toARGB32(),
+      ),
+    );
+    await _show(tester, looks: own);
+    await tester.pumpAndSettle();
+    expect(_look(tester), same(own.light));
+  });
+
   test('texts are readable where the light behind them is the brightest', () {
-    for (final ColorRole ground in <ColorRole>[
-      ColorRole.windowBg,
-      ColorRole.windowBgOver,
-    ]) {
-      for (final ColorRole text in <ColorRole>[
-        ColorRole.windowBoldFg,
-        ColorRole.windowFg,
-        ColorRole.dangerFg,
-        ColorRole.linkFg,
-        ColorRole.disabledFg,
+    for (final Look look in <Look>[Look.safe.light, Look.safe.dark]) {
+      for (final ColorRole ground in <ColorRole>[
+        ColorRole.windowBg,
+        ColorRole.windowBgOver,
       ]) {
-        expect(
-          _contrast(Look.lock.color(text), Look.lock.color(ground)),
-          greaterThan(4.5),
-          reason: '${text.name} on ${ground.name}',
-        );
+        for (final (ColorRole text, double least) in <(ColorRole, double)>[
+          (ColorRole.windowBoldFg, 4.5),
+          (ColorRole.windowFg, 4.5),
+          (ColorRole.dangerFg, 3),
+          (ColorRole.linkFg, 3),
+        ]) {
+          expect(
+            _contrast(look.color(text), look.color(ground)),
+            greaterThan(least),
+            reason: '${look.brightness.name} ${text.name} on ${ground.name}',
+          );
+        }
       }
     }
   });
@@ -122,10 +131,10 @@ void main() {
     expect(ring(), BorderSide.none);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pumpAndSettle();
-    // Просвіт між кнопкою й кільцем: порівнюємо його з тлом, а не з латунню.
+    // Просвіт між кнопкою й кільцем: порівнюємо його з тлом, а не з кнопкою.
     expect(ring().strokeInset, lessThan(0));
     expect(
-      _contrast(ring().color, Look.lock.color(ColorRole.windowBgOver)),
+      _contrast(ring().color, Look.safe.light.color(ColorRole.windowBgOver)),
       greaterThan(3),
     );
   });

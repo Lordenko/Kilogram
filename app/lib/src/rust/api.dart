@@ -10,7 +10,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `look`, `play`, `send`, `system`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -368,6 +368,15 @@ void resetDesign() => RustLib.instance.api.crateApiResetDesign();
 
 /// Вбудований контрастний дизайн.
 void useContrastDesign() => RustLib.instance.api.crateApiUseContrastDesign();
+
+/// Запис кольорів дизайну `cells` для екрана блокування; порожній — вони й так стандартні. `dark` —
+/// яку тему тримає людина; `null` — як у системі.
+Uint8List lockColors({required List<int> cells, bool? dark}) =>
+    RustLib.instance.api.crateApiLockColors(cells: cells, dark: dark);
+
+/// Показувати на екрані блокування ці кольори; порожній запис — стандартні. Відповідь — `lock_look`.
+void setLockLook({required List<int> record}) =>
+    RustLib.instance.api.crateApiSetLockLook(record: record);
 
 /// Змінити пароль профілю. Відповідь на це й далі до [`create_hidden`] — `guard_done` чи
 /// `guard_refused`; `false` — як у [`create`].
@@ -1902,6 +1911,9 @@ class FromCore {
   /// Файл дизайну не вибрано.
   final FileTroubleWhy? designNotPicked;
 
+  /// Кольори екрана блокування.
+  final LockLook? lockLook;
+
   /// Нотатка живої перевірки: лише збірка розробника.
   final String? note;
 
@@ -1961,6 +1973,7 @@ class FromCore {
     this.design,
     this.designChecked,
     this.designNotPicked,
+    this.lockLook,
     this.note,
   });
 
@@ -2021,6 +2034,7 @@ class FromCore {
       design.hashCode ^
       designChecked.hashCode ^
       designNotPicked.hashCode ^
+      lockLook.hashCode ^
       note.hashCode;
 
   @override
@@ -2083,6 +2097,7 @@ class FromCore {
           design == other.design &&
           designChecked == other.designChecked &&
           designNotPicked == other.designNotPicked &&
+          lockLook == other.lockLook &&
           note == other.note;
 }
 
@@ -2342,6 +2357,28 @@ class LockInfo {
           waitMs == other.waitMs &&
           dead == other.dead &&
           notErased == other.notErased;
+}
+
+/// Кольори екрана блокування: ті самі для всіх профілів, і видно їх без пароля.
+class LockLook {
+  /// Запис, як він лежить на диску; порожній — стандартні.
+  final Uint8List record;
+
+  /// Готовий дизайн числами (`kg_theme::encode`); порожньо — стандартний.
+  final Int32List cells;
+
+  const LockLook({required this.record, required this.cells});
+
+  @override
+  int get hashCode => record.hashCode ^ cells.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LockLook &&
+          runtimeType == other.runtimeType &&
+          record == other.record &&
+          cells == other.cells;
 }
 
 /// Те саме, що `kg_ipc::LockPrefs`.

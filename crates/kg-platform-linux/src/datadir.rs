@@ -45,13 +45,18 @@ pub enum SmallFile {
     Header,
     /// Лічильник спроб.
     Attempts,
+    /// Кольори екрана блокування: потрібні до пароля, тож відкриті (`ARCHITECTURE.md` §1.11).
+    LockLook,
 }
 
 impl SmallFile {
+    const ALL: [Self; 3] = [Self::Header, Self::Attempts, Self::LockLook];
+
     const fn name(self) -> &'static str {
         match self {
             Self::Header => "header",
             Self::Attempts => "attempts",
+            Self::LockLook => "lock-look",
         }
     }
 
@@ -59,6 +64,7 @@ impl SmallFile {
         match self {
             Self::Header => ".header.new",
             Self::Attempts => ".attempts.new",
+            Self::LockLook => ".lock-look.new",
         }
     }
 }
@@ -229,7 +235,7 @@ impl DataDir {
         };
         // Слід обірваної заміни. Під тимчасовим ім'ям може лежати й попередній заголовок — його
         // слоти ще відкриваються старим паролем, — тож спершу затерти.
-        for file in [SmallFile::Header, SmallFile::Attempts] {
+        for file in SmallFile::ALL {
             dir.wipe_and_remove(file)?;
         }
         remove(&dir.fd, CONTAINER_TEMPORARY)?;
@@ -313,8 +319,8 @@ impl DataDir {
         no_cow(&fd);
         write_all(&fd, bytes)?;
         fsync(&fd)?;
-        if file == SmallFile::Attempts {
-            // Старий лічильник нічого не відкриває.
+        if file != SmallFile::Header {
+            // Старий лічильник чи старі кольори нічого не відкривають.
             renameat(dir, temporary, dir, name)?;
             self.sync()?;
             return Ok(Replaced::OldWiped);
@@ -782,6 +788,24 @@ pub(crate) mod tests {
         assert!(replace(&[2; 64]).is_ok());
         assert_eq!(fs::read(path.join("attempts")).unwrap(), [2; 64]);
         assert!(replace(&[3; 65]).is_err());
+    }
+
+    /// Кольори екрана блокування — звичайна атомарна заміна, без сліду старого чи обірваного.
+    #[test]
+    fn the_lock_look_is_replaced_and_removed() {
+        let s = Scratch::new();
+        let dir = DataDir::open_in(&s.0).unwrap();
+        let path = s.0.join(DIR_NAME);
+        for byte in [1, 2] {
+            let _ = dir.replace_small(SmallFile::LockLook, &[byte; 9]).unwrap();
+            assert_eq!(fs::read(path.join("lock-look")).unwrap(), [byte; 9]);
+        }
+        let _ = dir.remove_small(SmallFile::LockLook).unwrap();
+        assert!(!path.join("lock-look").exists());
+        drop(dir);
+        fs::write(path.join(".lock-look.new"), [3; 4]).unwrap();
+        drop(DataDir::open_in(&s.0).unwrap());
+        assert!(!path.join(".lock-look.new").exists());
     }
 
     /// Процес загинув між обміном імен і затиранням: старий заголовок — під тимчасовим ім'ям.

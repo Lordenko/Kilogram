@@ -18,12 +18,21 @@ import 'design_preview.dart';
 /// Вибір дизайну і цикл із нейронкою: побажання — запит — відповідь — перевірка — приклад — проба.
 /// Нейронку людина відкриває сама: у мережу звідси не йде нічого (`ARCHITECTURE.md` §9.2).
 class DesignPanel extends StatefulWidget {
-  const DesignPanel({required this.designs, required this.onTrial, super.key});
+  const DesignPanel({
+    required this.designs,
+    required this.onTrial,
+    required this.lock,
+    super.key,
+  });
 
   final DesignShow designs;
 
   /// Дизайн пішов на пробу: показати, на чому.
   final VoidCallback onTrial;
+
+  /// Те, що залежить від вибраного: кольори екрана блокування. Під довгим шляхом до нового дизайну
+  /// їх ніхто б не знайшов.
+  final Widget lock;
 
   @override
   State<DesignPanel> createState() => _DesignPanelState();
@@ -121,6 +130,7 @@ class _DesignPanelState extends State<DesignPanel> {
         spacing: screenGap,
         children: <Widget>[
           _choice(l10n),
+          widget.lock,
           ..._maker(l10n),
           // Ще є що сказати про щойно скопійоване.
           if (_copied case final String copied)

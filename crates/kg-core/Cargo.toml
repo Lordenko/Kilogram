@@ -76,6 +76,10 @@ tokio.workspace = true
 tracing.workspace = true
 
 # poll і eventfd головного циклу (ARCHITECTURE.md §1.5): безпечні обгортки, `unsafe` тут немає.
+[dev-dependencies]
+# Лише звірити тло екрана блокування: дизайну ядро не розбирає (інваріант 17).
+kg-theme = { path = "../kg-theme" }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 kg-platform-linux = { path = "../kg-platform-linux" }
 rustix.workspace = true

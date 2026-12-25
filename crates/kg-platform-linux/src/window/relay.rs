@@ -329,8 +329,7 @@ impl Relay {
         let uppers = self.uppers.iter().flatten().chain(self.given.values());
         let mut left = uppers.filter(|upper| upper.alive && upper.owner != Owner::Keeper);
         // Прощатись вміють не всі, але видно лише поверхні й буфери.
-        self.held.is_empty()
-            && left.all(|upper| upper.interface.farewell(upper.version).is_none())
+        self.held.is_empty() && left.all(|upper| upper.interface.farewell(upper.version).is_none())
     }
 
     /// Чи просили закрити вікно, в якому нікого.
@@ -517,7 +516,8 @@ impl Relay {
         body.push(0);
         body.resize(body.len().next_multiple_of(4), 0);
         body.extend(words(&[version, id]));
-        self.to_server.say(REGISTRY, op::registry::BIND, body, None)?;
+        self.to_server
+            .say(REGISTRY, op::registry::BIND, body, None)?;
         Ok(id)
     }
 
@@ -593,12 +593,7 @@ impl Relay {
             return Ok(());
         };
         self.uncover()?;
-        for id in [
-            window.toplevel,
-            window.xdg,
-            window.viewport,
-            window.surface,
-        ] {
+        for id in [window.toplevel, window.xdg, window.viewport, window.surface] {
             self.part_with(id)?;
         }
         Ok(())
@@ -930,8 +925,7 @@ impl Relay {
         self.client()?.registries.push(id);
         for global in self.globals.iter().filter(|global| global.live) {
             let body = announce(global)?;
-            self.to_client
-                .say(id, op::registry::GLOBAL, body, None)?;
+            self.to_client.say(id, op::registry::GLOBAL, body, None)?;
         }
         Ok(())
     }
@@ -1272,7 +1266,9 @@ impl Relay {
                 let shown = self.client.as_ref().and_then(|c| c.shown.as_ref());
                 if let Some(shown) = shown.filter(|shown| shown.told) {
                     let to = shown.toplevel;
-                    return self.to_client.say(to, op::toplevel::CLOSE, Vec::new(), None);
+                    return self
+                        .to_client
+                        .say(to, op::toplevel::CLOSE, Vec::new(), None);
                 }
                 self.closing = true;
             }

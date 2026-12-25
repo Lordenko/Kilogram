@@ -63,6 +63,12 @@ class _Core extends FakeCoreClient {
 
   @override
   void useContrastDesign() => commands.add('contrast');
+
+  @override
+  void setLockLook(List<int> record) {
+    commands.add('lock look ${record.length}');
+    super.setLockLook(record);
+  }
 }
 
 Future<void> _emit(WidgetTester tester, _Core core, CoreEvent event) async {
@@ -145,7 +151,81 @@ Future<void> _tap(WidgetTester tester, String text) async {
   await tester.pump();
 }
 
+/// Чим намальовано екран блокування.
+Color _lockBack(WidgetTester tester) =>
+    Theme.of(tester.element(find.byType(TextField))).scaffoldBackgroundColor;
+
 void main() {
+  testWidgets('the colours of the chats go to the lock screen when asked', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _show(
+      tester,
+      design: DesignChanged(DesignState.kept, _own()),
+      // Попередження — нижче за край невеликого вікна: до нього прокручує сам екран.
+      size: const Size(800, 600),
+    );
+    await openPage(tester, _l10n, _l10n.lookTitle);
+    await _tap(tester, _l10n.lockLookOwn);
+    // Лише після попередження: ці кольори видно без пароля.
+    expect(core.commands, isEmpty);
+    expect(find.text(_l10n.lockLookWarning).hitTestable(), findsOneWidget);
+    await _tap(tester, _l10n.lockLookUse);
+    expect(core.commands.single, startsWith('lock look '));
+    expect(find.text(_l10n.lockLookWarning), findsNothing);
+
+    // Дизайн став іншим, а екран блокування — ні: сам він не міняється.
+    await _emit(
+      tester,
+      core,
+      const DesignChanged(DesignState.kept, DesignFile.standard),
+    );
+    expect(find.text(_l10n.lockLookOlder), findsOneWidget);
+
+    await _emit(tester, core, const LockScreen());
+    expect(_lockBack(tester), _mark);
+    await _emit(tester, core, const SystemThemeChanged(dark: true));
+    await tester.pumpAndSettle();
+    expect(_lockBack(tester), Look.safe.dark.color(ColorRole.windowBg));
+  });
+
+  testWidgets('the standard lock screen comes back at once', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _show(
+      tester,
+      design: DesignChanged(DesignState.kept, _own()),
+    );
+    core.setLockLook(core.lockColors(_marked, dark: false));
+    core.commands.clear();
+    await tester.pump();
+    await openPage(tester, _l10n, _l10n.lookTitle);
+    expect(find.text(_l10n.lockLookOlder), findsNothing);
+    await _tap(tester, _l10n.lockLookStandard);
+    expect(core.commands, <String>['lock look 0']);
+    await _emit(tester, core, const LockScreen());
+    expect(_lockBack(tester), Look.safe.light.color(ColorRole.windowBg));
+  });
+
+  testWidgets('a design on trial cannot be put on the lock screen', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _show(
+      tester,
+      design: DesignChanged(
+        DesignState.trial,
+        _own(),
+        left: const Duration(seconds: 15),
+      ),
+    );
+    await openPage(tester, _l10n, _l10n.lookTitle);
+    await _tap(tester, _l10n.lockLookOwn);
+    await _tap(tester, _l10n.lockLookStandard);
+    expect(find.text(_l10n.lockLookWarning), findsNothing);
+    expect(core.commands, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a design changes the chats and nothing else', (
     WidgetTester tester,
   ) async {

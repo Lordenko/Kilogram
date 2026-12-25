@@ -9,6 +9,7 @@ import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../core/user_activity.dart';
 import '../design/design_show.dart';
+import '../design/lock_look.dart';
 import '../design/look.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../security/safety.dart';
@@ -43,6 +44,9 @@ class SessionView extends StatefulWidget {
     required this.themeMode,
     required this.onThemeMode,
     required this.designs,
+    required this.lockLook,
+    required this.lockColors,
+    required this.onLockLook,
     required this.link,
     required this.chats,
     required this.noted,
@@ -90,6 +94,11 @@ class SessionView extends StatefulWidget {
   final ThemeChoice? themeMode;
   final ValueChanged<ThemeChoice>? onThemeMode;
   final DesignShow designs;
+
+  /// Як у [LookView].
+  final LockLook lockLook;
+  final List<int> Function(List<int> cells, {bool? dark}) lockColors;
+  final ValueChanged<List<int>>? onLockLook;
   final LinkState link;
 
   /// Чати акаунта; `null` — вхід ще не зроблено, і головним лишається цей екран.

@@ -8,15 +8,19 @@ import '../widgets/screen_body.dart';
 
 /// Сцена екрана блокування: гиря із замковою щілиною, а під нею — те, що дав екран.
 ///
-/// Вигляд свій і завжди однаковий: ні дизайну, ні теми, ні того, який профіль був відкрито, з нього
-/// не видно (інваріанти 6 і 14). Рух — теж: гиря гойдається від будь-якої відмови однаково.
+/// Кольори — з [looks]: стандартні або ті, які людина сама зробила видними без пароля. Який профіль
+/// було відкрито, з них не видно (інваріанти 6 і 14). З руху — теж: гиря гойдається від будь-якої
+/// відмови однаково.
 class LockScene extends StatefulWidget {
   const LockScene({
+    required this.looks,
     required this.checking,
     required this.refusal,
     required this.children,
     super.key,
   });
+
+  final LookPair looks;
 
   /// Пароль перевіряється: світиться кільце довкола гирі.
   final bool checking;
@@ -60,7 +64,8 @@ class _LockSceneState extends State<LockScene>
 
   @override
   Widget build(BuildContext context) {
-    final Look look = Look.lock;
+    // Тема — від системи: вибору людини до пароля не прочитати.
+    final Look look = widget.looks.of(Theme.of(context).brightness);
     return LookScope(
       look: look,
       child: Theme(
@@ -228,8 +233,13 @@ class _WeightPainter extends CustomPainter {
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: <Color>[
-          look.color(ColorRole.iconFg),
-          look.color(ColorRole.windowBgRipple),
+          look.color(ColorRole.iconFgOver),
+          // Саме лише тло натиску світло з'їло б: у світлій темі воно майже біле.
+          Color.lerp(
+            look.color(ColorRole.iconFg),
+            look.color(ColorRole.windowBgRipple),
+            0.4,
+          )!,
         ],
         stops: const <double>[0, 0.72],
       ).createShader(Offset.zero & _drawn);

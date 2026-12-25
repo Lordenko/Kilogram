@@ -616,6 +616,27 @@ class FakeCoreClient implements CoreClient {
     ),
   );
 
+  /// Справжній запис складає `kg-theme` за мостом; тут — лише щоб різні кольори були різними.
+  @override
+  List<int> lockColors(List<int> cells, {bool? dark}) {
+    final bool isStandard = cells.isEmpty || identical(cells, standardDesign);
+    return isStandard && dark == null
+        ? const <int>[]
+        : <int>[if (dark case final bool dark) dark ? 2 : 1 else 0, ...cells];
+  }
+
+  @override
+  void setLockLook(List<int> record) => emit(
+    LockLookChanged(
+      record,
+      record.isEmpty
+          ? const <int>[]
+          : record.length == 1
+          ? standardDesign
+          : record.sublist(1),
+    ),
+  );
+
   void _use(DesignFile file) {
     _trial?.cancel();
     _tried = null;

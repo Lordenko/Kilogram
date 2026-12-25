@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 use kg_calls::machine::{Do as CallDo, Stage as CallStage};
 use kg_ipc::{
     BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView, DESIGN_MAX, DutyNews, FileAsk,
-    FileNews, FileTrouble, GuardAsk, LinkInfo, LinkStep, LockPrefs, LoginRefusal, LoginStep,
-    LookAsk, LookNews, PlayAsk, Posted, Refusal, Status, SystemAsk, SystemNews, TalkNews,
-    ThemeChoice, ToCore, ToUi,
+    FileNews, FileTrouble, GuardAsk, LOCK_LOOK_LEN, LinkInfo, LinkStep, LockPrefs, LoginRefusal,
+    LoginStep, LookAsk, LookNews, PlayAsk, Posted, Refusal, Status, SystemAsk, SystemNews,
+    TalkNews, ThemeChoice, ToCore, ToUi, lock_ground,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, Color, DataDir, Notice, Signals};
@@ -117,6 +117,10 @@ pub(crate) enum End {
     /// Свіжий образ процесу: суворий режим чи стирання, яке щось лишило.
     Restart(Option<Leftover>),
 }
+
+/// `window_bg` стандартного дизайну: ядро його не розбирає, а звіряє це тест.
+const LIGHT: Color = [0xff, 0xff, 0xff];
+const DARK: Color = [0x17, 0x21, 0x2b];
 
 impl End {
     /// Те саме, коли вікна немає. Новий образ тоді нікому не потрібен: він лише показав би екран
@@ -259,6 +263,10 @@ pub(crate) struct Daemon {
     wanted_theme: Option<ThemeChoice>,
     theme: ThemeChoice,
     designs: Designs,
+    /// Кольори екрана блокування; порожньо — стандартні. Одні на всі профілі: про те, який
+    /// відкрито, вони не кажуть нічого (інваріант 6).
+    lock_look: Vec<u8>,
+    wanted_lock_look: Option<Vec<u8>>,
     /// Раніше за цей час дизайну не вибирають: щойно на екрані був інший діалог.
     dialog_rest: Option<Instant>,
     /// Файл дизайну, який людина вибирає, і номер доручення прочитати його.
@@ -367,6 +375,7 @@ impl Daemon {
         let dead = vault.is_dead();
         let wait = vault.wait();
         let safety = Safety::new(vault.halt());
+        let lock_look = vault.lock_look(LOCK_LOOK_LEN);
         let mut free = vault.host().dir().free_space().map_err(Fatal::Data)?;
         if !exists {
             free = free.saturating_add(unfinished(vault.host().dir()));
@@ -403,6 +412,8 @@ impl Daemon {
             wanted_theme: None,
             theme: ThemeChoice::default(),
             designs: Designs::default(),
+            lock_look,
+            wanted_lock_look: None,
             dialog_rest: None,
             design_pick: None,
             design_job: 0,
@@ -717,6 +728,9 @@ impl Daemon {
                     if let Some(wanted) = designs.take_wanted() {
                         self.keeper.send(Task::SetDesign(wanted))?;
                     }
+                    if let Some(wanted) = self.wanted_lock_look.take() {
+                        self.keeper.send(Task::SetLockLook(wanted))?;
+                    }
                     if designs.has_fallen() {
                         self.keeper.send(Task::PauseDesign)?;
                     }
@@ -817,6 +831,7 @@ impl Daemon {
             } => {
                 self.busy = None;
                 self.server = server;
+                self.lock_look.clear();
                 self.step(Event::Gone { erase_failed })
             }
             Report::Stale => {
@@ -884,6 +899,16 @@ impl Daemon {
                 }
                 self.tell(&ToUi::Look(LookNews::Theme(self.theme)))
             }
+            Report::LockLook(record) => {
+                self.asked = false;
+                self.lock_look = record;
+                let stale = self.wanted_lock_look.is_some();
+                self.save_wanted()?;
+                if stale || self.in_force.is_none() {
+                    return Ok(());
+                }
+                self.tell_lock_look()
+            }
             Report::Design(saved) => {
                 self.asked = false;
                 let undone = self.designs.saved(saved);
@@ -939,9 +964,12 @@ impl Daemon {
                 }
                 self.tell(&ToUi::System(SystemNews::Chip { min_chars, places }))
             }
-            Report::Erased { old_opens } => self.step(Event::Erased {
-                header_left: old_opens,
-            }),
+            Report::Erased { old_opens } => {
+                self.lock_look.clear();
+                self.step(Event::Erased {
+                    header_left: old_opens,
+                })
+            }
             Report::NotErased => self.step(Event::EraseFailed),
             // Профіль уже закривають — нема й кому: потік мережі вийшов із незаписаного сам.
             Report::AccountSaved(..) if self.in_force.is_none() => Ok(()),
@@ -1769,6 +1797,7 @@ impl Daemon {
             .or_else(|| self.wanted_direct.take().map(Task::SetDirect))
             .or_else(|| self.wanted_theme.take().map(Task::SetTheme))
             .or_else(|| self.designs.take_wanted().map(Task::SetDesign))
+            .or_else(|| self.wanted_lock_look.take().map(Task::SetLockLook))
             .or_else(|| {
                 let Caching { limit, clear } = self.wanted_cache.take()?;
                 Some(Task::Cache { limit, clear })
@@ -1787,6 +1816,11 @@ impl Daemon {
         self.tell_all(&ToUi::Look(news))
     }
 
+    fn tell_lock_look(&mut self) -> Result<(), Fatal> {
+        let record = self.lock_look.clone();
+        self.tell_all(&ToUi::Look(LookNews::Lock(record)))
+    }
+
     /// Прохання про вигляд від екрана відкритого профілю.
     fn look(&mut self, ask: LookAsk<'_>) -> Result<(), Fatal> {
         match ask {
@@ -1802,6 +1836,10 @@ impl Daemon {
             LookAsk::Use(text) => self.designs.choose(text.into()),
             LookAsk::Reset => self.designs.reset(),
             LookAsk::Pick => return self.pick_design(),
+            LookAsk::Lock(record) => {
+                self.wanted_lock_look = Some(record.to_vec());
+                return self.save_wanted();
+            }
         }
         self.tell_design()?;
         self.save_wanted()
@@ -1888,6 +1926,11 @@ impl Daemon {
             Some(Ok(Some(dark))) if dark == self.system_dark => Ok(()),
             Some(Ok(Some(dark))) => {
                 self.system_dark = dark;
+                // Вікно вже є, а намалювати в ньому ще нікому: інакше в темній системі воно
+                // світилось би, доки UI стартує.
+                if self.ui.as_ref().is_none_or(|ui| !ui.greeted) {
+                    self.cover();
+                }
                 self.tell(&ToUi::Look(LookNews::SystemDark(dark)))
             }
             // Порталу немає чи він про тему не знає: діє останнє відоме.
@@ -1993,20 +2036,26 @@ impl Daemon {
         Ui::start(&self.program, &self.arena, invited?)
     }
 
-    /// Колір вікна, в якому нікого.
-    const fn curtain(&self) -> Color {
-        if self.system_dark {
-            [0x17, 0x21, 0x2b]
-        } else {
-            [0xff, 0xff, 0xff]
-        }
+    /// Колір вікна, в якому нікого: тло екрана блокування, тож він з'являється без спалаху.
+    fn curtain(&self) -> Color {
+        let standard = if self.system_dark { DARK } else { LIGHT };
+        lock_ground(&self.lock_look, self.system_dark).unwrap_or(standard)
     }
 
     /// Убиває UI й закриває все, що він показував. Чекати на смерть процесу нема чого: вікно не його.
     fn kill_ui(&mut self) {
         self.end_ui();
+        self.cover();
+    }
+
+    /// Зафарбовує вікно: від того, що показував UI, не лишається нічого.
+    fn cover(&mut self) {
         let color = self.curtain();
-        if self.window.as_ref().is_some_and(|w| w.cover(color).is_err()) {
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|w| w.cover(color).is_err())
+        {
             self.close_window();
         }
     }
@@ -2306,6 +2355,7 @@ impl Daemon {
         };
         // Першим: інакше темна система бачила б спалах світлого екрана.
         self.tell(&ToUi::Look(LookNews::SystemDark(self.system_dark)))?;
+        self.tell_lock_look()?;
         if self.screen == Screen::Session {
             self.tell(&ToUi::Look(LookNews::Theme(self.theme)))?;
             self.tell_design()?;
@@ -2559,6 +2609,21 @@ mod tests {
         }
         assert!(End::Restart(None).unattended() == End::Exit);
         assert!(End::Exit.unattended() == End::Exit);
+    }
+
+    #[test]
+    fn an_empty_window_is_of_the_colour_of_the_lock_screen() {
+        let standard = kg_theme::encode(&kg_theme::standard().unwrap());
+        for (dark, color) in [(false, LIGHT), (true, DARK)] {
+            let record = kg_theme::lock_colors(&standard, Some(dark));
+            assert_eq!(lock_ground(&record, false), Some(color));
+            assert_eq!(lock_ground(&record, true), Some(color));
+        }
+        // Своя тема — у кожному місці своя.
+        let (_, contrast) = kg_theme::BUILT_IN[1];
+        let contrast = kg_theme::encode(&kg_theme::read(contrast).0.unwrap());
+        let record = kg_theme::lock_colors(&contrast, None);
+        assert_ne!(lock_ground(&record, false), lock_ground(&record, true));
     }
 
     #[test]
