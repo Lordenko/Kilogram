@@ -48,7 +48,7 @@ impl Places {
     }
 
     pub(super) fn of(&self, room: Room) -> Option<Spot> {
-        let place = self.all.iter().find(|place| place.room == room)?;
+        let place = self.all.iter().find(|place| place.room.is_same(room))?;
         Some(Spot {
             chat: room.chat,
             topic: room.topic,
@@ -60,12 +60,17 @@ impl Places {
     /// Розмова тепер стоїть тут; номер 0 — на кінці.
     pub(super) fn stand(&mut self, spot: Spot) {
         let room = room_of(spot);
-        self.all.retain(|place| place.room != room);
+        self.all.retain(|place| !place.room.is_same(room));
         if spot.id > 0 {
             let Spot { id, shift, .. } = spot;
             self.all.insert(0, Place { room, id, shift });
             self.all.truncate(PLACES_MAX);
         }
+    }
+
+    /// Розмову відкривають заради нового в ній, а не там, де спинились.
+    pub(super) fn drop_at(&mut self, room: Room) {
+        self.all.retain(|place| !place.room.is_same(room));
     }
 
     /// Паніка: на диск — нічого, навіть того, що людина щось читала.
@@ -121,6 +126,24 @@ mod tests {
         assert!(places.of(499.into()).is_some() && places.of(1.into()).is_none());
         let left = places.leave(None).unwrap();
         assert!(left.all.len() == PLACES_MAX && left.all.first() == Some(&at(499, 5)));
+    }
+
+    /// Групу з темами можна відкрити й без теми: це «General», і місце в ній одне.
+    #[test]
+    fn the_general_topic_is_the_group_itself() {
+        let topic = |topic, id| Spot {
+            topic,
+            ..spot(1, id)
+        };
+        let mut places = Places::default();
+        places.stand(topic(0, 10));
+        places.stand(topic(7, 70));
+        assert!(places.of(room_of(topic(1, 0))) == Some(topic(1, 10)));
+        places.stand(topic(1, 0));
+        assert!(places.of(1.into()).is_none());
+        assert!(places.of(room_of(topic(7, 0))) == Some(topic(7, 70)));
+        places.drop_at(room_of(topic(7, 0)));
+        assert!(places.leave(None).is_none());
     }
 
     #[test]

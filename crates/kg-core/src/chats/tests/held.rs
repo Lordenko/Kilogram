@@ -68,6 +68,41 @@ fn what_expires_leaves_a_closed_chat_too() {
     assert!(answer.tell == [ToUi::Gone { chat: PERSON, ids }]);
 }
 
+/// Уривок стертого лежить і у відповіді на нього: копії з ним не лишаємо.
+#[test]
+fn an_answer_to_what_is_deleted_takes_the_copy_along() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    let mut answer = row(PERSON, 11);
+    answer.reply = Some(4);
+    base.apply(vec![Change::New(answer)]);
+    base.ask(open(PERSON, 0));
+    base.ask(Ask::Close);
+    // На це ніхто не відповідав.
+    let ids = vec![5];
+    assert!(base.apply(vec![gone(&[5])]).tell == [ToUi::Gone { chat: PERSON, ids }]);
+    assert!(base.apply(vec![gone(&[4])]).tell == [forget(PERSON, 0)]);
+}
+
+#[test]
+fn an_answer_on_the_screen_loses_the_excerpt_too() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    let mut answer = row(PERSON, 11);
+    answer.reply = Some(4);
+    base.apply(vec![Change::New(answer)]);
+    let excerpt = |answer: &Answer| {
+        let told = messages(answer).into_iter();
+        let reply = told.filter(|m| m.id == 11).find_map(|m| m.reply.clone());
+        reply.map(|reply| (reply.content.is_some(), reply.text))
+    };
+    base.ask(open(PERSON, 0));
+    let told = base.apply(vec![edited(PERSON, 4)]);
+    assert_eq!(excerpt(&told), Some((true, "інакше".into())));
+    let told = base.apply(vec![gone(&[4])]);
+    assert_eq!(excerpt(&told), Some((false, String::new())));
+}
+
 /// Тексту закритої розмови ядро не шле, лише велить забути — раз.
 #[test]
 fn a_changed_chat_is_forgotten_and_not_shown() {
@@ -111,6 +146,29 @@ fn an_opened_chat_is_not_held() {
     base.ask(open(PERSON, 0));
     let told = base.apply(vec![edited(PERSON, 4)]).tell;
     assert!(!told.contains(&forget(PERSON, 0)) && told.len() == 1);
+}
+
+/// З розмови пішли раніше, ніж дійшла відповідь: у UI лишилось усе, що він мав до неї.
+#[test]
+fn a_chat_left_at_once_is_followed_as_before() {
+    for again in 0..3 {
+        let mut base = base();
+        base.filled(PERSON, 1..301, 300);
+        base.ask(open(PERSON, 0));
+        let (chat, newer) = (PERSON, false);
+        for _ in 0..3 {
+            let from = base.book.open.as_ref().unwrap().first;
+            base.ask(Ask::Page { chat, from, newer });
+        }
+        let first = i32::try_from(base.book.open.as_ref().unwrap().first).unwrap();
+        base.ask(Ask::Close);
+        for _ in 0..again {
+            base.ask(open(PERSON, 0));
+            base.ask(Ask::Close);
+        }
+        let told = base.apply(vec![edited(PERSON, first)]).tell;
+        assert!(told == [forget(PERSON, 0)], "{again}");
+    }
 }
 
 /// За чим ядро не стежить, того UI не тримає.

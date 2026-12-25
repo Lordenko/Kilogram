@@ -302,7 +302,7 @@ pub(crate) struct Daemon {
     /// З кого починати наступного разу і що про це вже записано.
     active: (Option<Seat>, Option<Seat>),
     /// Де людина спинилась у чатах акаунтів, яких уже забуто: записати перед закриттям бази.
-    left_places: Vec<Task>,
+    left_places: Vec<(Seat, kg_store::chats::Places)>,
     /// Чи вводили в цьому вікні пароль від хмари.
     typed_secret: bool,
     /// Чи застарів показаний список акаунтів.
@@ -708,8 +708,9 @@ impl Daemon {
                     if let Some(active) = active {
                         self.keeper.send(active)?;
                     }
-                    for places in std::mem::take(&mut self.left_places) {
-                        self.keeper.send(places)?;
+                    let places = std::mem::take(&mut self.left_places);
+                    if !places.is_empty() {
+                        self.keeper.send(Task::Places(places))?;
                     }
                     if let Some(wanted) = self.wanted_theme.take() {
                         self.keeper.send(Task::SetTheme(wanted))?;
@@ -1456,7 +1457,8 @@ impl Daemon {
             },
             ToCore::Warm(WarmAsk::Place(spot)) => {
                 // Запізніле: розмову вже закрито. Про невідкриту UI не каже нічого.
-                if self.me.desk.room == Some(places::room_of(spot)) {
+                let room = places::room_of(spot);
+                if self.me.desk.room.is_some_and(|open| open.is_same(room)) {
                     self.me.desk.places.stand(spot);
                 }
                 return Ok(());
@@ -1542,7 +1544,7 @@ impl Daemon {
     /// відкритій це означає «до кінця».
     fn come_to(&mut self, room: Room, at: &mut i64) -> Result<(), Fatal> {
         let desk = &mut self.me.desk;
-        let fresh = desk.room.replace(room) != Some(room);
+        let fresh = !desk.room.replace(room).is_some_and(|old| old.is_same(room));
         let Some(place) = desk.places.of(room).filter(|_| fresh && *at == 0) else {
             return Ok(());
         };

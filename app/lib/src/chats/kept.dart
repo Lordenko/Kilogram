@@ -111,11 +111,17 @@ class KeptChats {
     });
   }
 
-  /// Ядро каже: показане вже не те, або за ним більше ніхто не стежить.
+  /// Ядро каже: показане вже не те, або за ним більше ніхто не стежить. Без теми — чат увесь: група
+  /// могла завести теми вже відкритою.
   void forget(int chat, int topic) => _drop(
     (KeptChat kept) =>
-        kept.chat == chat && (kept.asked == topic || kept.topic == topic),
+        kept.chat == chat &&
+        (topic == 0 || kept.asked == topic || kept.topic == topic),
   );
+
+  /// Чат відкривають заради нового в ньому: прогорнутий показав би старе.
+  void unroll(int chat) =>
+      _drop((KeptChat kept) => kept.chat == chat && !kept.spot.follows);
 
   /// Повідомлення змінили, коли чат саме закривали: ядро ще казало про нього як про відкритий.
   void changed(int chat, List<Message> messages) => _drop(

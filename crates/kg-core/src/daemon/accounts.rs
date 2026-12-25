@@ -204,12 +204,12 @@ impl Daemon {
 
     /// Де людина спинилась у чатах — перед закриттям бази. Що дивились у резервному акаунті, не
     /// пишемо, як і те, що він був на екрані.
-    pub(super) fn take_places(&mut self) -> Vec<Task> {
+    pub(super) fn take_places(&mut self) -> Vec<(Seat, kg_store::chats::Places)> {
         let all = std::iter::once(&mut self.me).chain(&mut self.others);
         let own = all.filter(|tenant| tenant.saved && !tenant.reserve);
         let left = own.filter_map(|tenant| {
             let Desk { places, room, .. } = &mut tenant.desk;
-            Some(Task::Places(tenant.seat, places.leave(*room)?))
+            Some((tenant.seat, places.leave(*room)?))
         });
         left.collect()
     }

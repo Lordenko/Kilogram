@@ -173,6 +173,7 @@ class Chats extends ChangeNotifier {
           );
         }
       case NoteOpened():
+        _kept.unroll(event.chat);
         openChat(_rowOf(event.chat));
       case ChatResumed():
         // Людина могла встигнути раніше за ядро.
@@ -183,6 +184,7 @@ class Chats extends ChangeNotifier {
         open?.stood(event);
       case ChatForgotten():
         _kept.forget(event.chat, event.topic);
+        open?.forgotten(event);
       case OnceEvent():
         once.apply(event);
       case VoiceEvent():
@@ -790,6 +792,9 @@ class OpenChat extends ChangeNotifier {
   /// його верх. `null` — невідомо.
   ({int id, int shift})? Function()? placeNow;
 
+  /// Ядро сказало «забудь», поки показано залишене: удруге цього чату не лишаємо.
+  bool _isForgotten = false;
+
   /// Місце, яке ядро вже знає.
   ({int id, int shift})? _told;
   Timer? _placeTimer;
@@ -872,6 +877,14 @@ class OpenChat extends ChangeNotifier {
     if (place.chat == chat && place.topic == _asked && !_jumps) {
       _stood = place;
       _at = place.id;
+    }
+  }
+
+  /// Показане ще з минулого разу, а ядро за ним уже не стежить. Лишається воно тільки до відповіді:
+  /// підуть звідси раніше — ядро прохання відкрити може й не побачити.
+  void forgotten(ChatForgotten news) {
+    if (news.chat == chat && window.held) {
+      _isForgotten = true;
     }
   }
 
@@ -1089,6 +1102,7 @@ class OpenChat extends ChangeNotifier {
           window.add(history);
         }
         _comeBack();
+        _isForgotten = false;
         _jumps = false;
         isGone = false;
         if (!window.isBlank) {
@@ -1608,6 +1622,7 @@ class OpenChat extends ChangeNotifier {
         info.kind != ChatKind.secret &&
         !_leaving &&
         !isGone &&
+        !_isForgotten &&
         !window.isBlank;
     if (!keeps || spot == null) {
       dispose();

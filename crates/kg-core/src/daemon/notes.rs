@@ -321,6 +321,15 @@ impl Daemon {
         }
         match self.notes.noted.take() {
             Some((seat, chat)) if seat == self.shown && self.screen == Screen::Session => {
+                // Кличе нове повідомлення, а не те, на якому колись спинились.
+                if self
+                    .me
+                    .desk
+                    .room
+                    .is_none_or(|open| !open.is_same(chat.into()))
+                {
+                    self.me.desk.places.drop_at(chat.into());
+                }
                 self.tell_all(&ToUi::System(SystemNews::Open(chat)))
             }
             _ => Ok(()),

@@ -3,13 +3,16 @@
 //! Пишеться один раз — перед закриттям бази: запис на кожен рух видав би за двома знімками диска,
 //! що людина щось читала (інваріант 18). Секретних чатів тут немає ніколи (інваріант 16).
 
-use super::{Chats, OptionalExtension, Room, StoreError, params, secret_id};
+use super::{Chats, OptionalExtension, Room, StoreError, params, peer_flags, secret_id};
+use crate::Database;
+use rusqlite::Connection;
 
 /// Стільки розмов пам'ятаємо.
 pub const PLACES_MAX: usize = 200;
 
 /// Міграція 12. `id` = 0 — кінець розмови: такий рядок є лише в тієї, що була на екрані. Рядок
-/// зникає з чатом і темою — тригером: видаляють їх у багатьох місцях, і забути одне не можна.
+/// зникає з чатом — тригером: видаляють його в багатьох місцях, і забути одне не можна. З темою —
+/// ні: після довгої перерви список тем забувають цілком і читають наново, а самі теми є.
 pub(crate) const MIGRATION_12: &str = "\
 CREATE TABLE tg_place (
     space INTEGER NOT NULL,
@@ -23,9 +26,6 @@ CREATE TABLE tg_place (
 ) STRICT, WITHOUT ROWID;
 CREATE TRIGGER tg_place_chat AFTER DELETE ON tg_dialog BEGIN
     DELETE FROM tg_place WHERE space = OLD.space AND chat = OLD.chat;
-END;
-CREATE TRIGGER tg_place_topic AFTER DELETE ON tg_topic BEGIN
-    DELETE FROM tg_place WHERE space = OLD.space AND chat = OLD.chat AND topic = OLD.id;
 END;";
 
 /// Де людина спинилась у розмові.
@@ -75,51 +75,58 @@ impl Chats<'_> {
         }
         Ok(places)
     }
+}
 
-    /// Записує місця замість попередніх. Розмов, яких уже немає, і секретних чатів не пише.
+impl Database {
+    /// Записує місця акаунтів (за простором) замість попередніх. Розмов, яких уже немає, і секретних
+    /// чатів не пише. Коміт — один на всіх: на нього чекає блокування.
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn set_places(&mut self, new: &Places) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
-        tx.prepare_cached("DELETE FROM tg_place WHERE space = ?1")?
-            .execute([self.space])?;
-        let is_open = |room: Room| new.open == Some(room);
-        let end = |room| Place {
-            room,
-            id: 0,
-            shift: 0,
-        };
-        let known = |room: &Room| new.all.iter().any(|place| place.room == *room);
-        let open = new.open.filter(|room| !known(room)).map(end);
-        let all = new.all.iter().copied().take(PLACES_MAX);
-        {
-            let mut there = tx.prepare_cached(
-                "SELECT 1 FROM tg_dialog WHERE space = ?1 AND chat = ?2 AND (?3 = 0 OR EXISTS
-                     (SELECT 1 FROM tg_topic WHERE space = ?1 AND chat = ?2 AND id = ?3))",
-            )?;
-            let mut put = tx.prepare_cached(
-                "INSERT OR IGNORE INTO tg_place (space, chat, topic, id, shift, rank, open)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            )?;
-            for (rank, Place { room, id, shift }) in (0_u32..).zip(open.into_iter().chain(all)) {
-                let Room { chat, topic } = room;
-                let place = params![self.space, chat, topic];
-                let exists = there.query_row(place, |_| Ok(())).optional()?.is_some();
-                if exists && secret_id(chat).is_none() {
-                    put.execute(params![
-                        self.space,
-                        chat,
-                        topic,
-                        id,
-                        shift,
-                        rank,
-                        is_open(room)
-                    ])?;
-                }
-            }
-        }
-        tx.commit()?;
-        Ok(())
+    pub fn set_places(&mut self, all: &[(u32, Places)]) -> Result<(), StoreError> {
+        put(&mut self.conn, all)
     }
+}
+
+pub(super) fn put(conn: &mut Connection, all: &[(u32, Places)]) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    for (space, new) in all {
+        write(&tx, (*space).into(), new)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn write(tx: &Connection, space: i64, new: &Places) -> Result<(), StoreError> {
+    tx.prepare_cached("DELETE FROM tg_place WHERE space = ?1")?
+        .execute([space])?;
+    let end = |room| Place {
+        room,
+        id: 0,
+        shift: 0,
+    };
+    let known = |room: &Room| new.all.iter().any(|place| place.room == *room);
+    let open = new.open.filter(|room| !known(room)).map(end);
+    let all = new.all.iter().copied().take(PLACES_MAX);
+    // Доки список тем групи не прочитано, про тему без рядка невідомо нічого.
+    let mut there = tx.prepare_cached(
+        "SELECT 1 FROM tg_dialog WHERE space = ?1 AND chat = ?2 AND (?3 = 0
+             OR EXISTS (SELECT 1 FROM tg_topic WHERE space = ?1 AND chat = ?2 AND id = ?3)
+             OR topics = 0 AND EXISTS
+                 (SELECT 1 FROM tg_peer WHERE space = ?1 AND id = ?2 AND flags & ?4 <> 0))",
+    )?;
+    let mut put = tx.prepare_cached(
+        "INSERT OR IGNORE INTO tg_place (space, chat, topic, id, shift, rank, open)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for (rank, Place { room, id, shift }) in (0_u32..).zip(open.into_iter().chain(all)) {
+        let Room { chat, topic } = room;
+        let place = params![space, chat, topic, peer_flags::FORUM];
+        let exists = there.query_row(place, |_| Ok(())).optional()?.is_some();
+        if exists && secret_id(chat).is_none() {
+            let open = new.open == Some(room);
+            put.execute(params![space, chat, topic, id, shift, rank, open])?;
+        }
+    }
+    Ok(())
 }

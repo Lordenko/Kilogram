@@ -314,6 +314,41 @@ void main() {
     });
   }
 
+  testWidgets('a chat forgotten while it opens is not kept again', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester, _range(1, 200));
+    await _leave(tester, core);
+    await _tap(tester, _chat);
+    // Прохання відкрити ще в черзі, а чат уже змінився; далі людина йде з нього.
+    await _emit(tester, core, const ChatForgotten(_chat, 0));
+    expect(_view(tester).chat.window.messages, hasLength(200));
+    await _tap(tester, _other);
+    await _tap(tester, _chat);
+    expect(_view(tester).chat.window.messages, isEmpty);
+
+    // А відповідь ядра — уже правда, і її тримати можна.
+    await _emit(tester, core, _info(_chat));
+    await _emit(tester, core, _history(_range(1, 100)));
+    await _tap(tester, _other);
+    await _tap(tester, _chat);
+    expect(_view(tester).chat.window.messages, hasLength(100));
+  });
+
+  testWidgets('a note opens what is new, not the place left', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester, _range(1, 200));
+    await _wheel(tester, -2500);
+    await _leave(tester, core);
+    core.commands.clear();
+    await _emit(tester, core, const NoteOpened(_chat));
+    expect(core.commands, contains('open $_chat 0'));
+    await _emit(tester, core, _info(_chat));
+    await _emit(tester, core, _history(_range(150, 260), at: 201));
+    expect(_seen(tester)[201], closeTo(0, 0.01));
+  });
+
   testWidgets('news about other chats leaves the kept one', (
     WidgetTester tester,
   ) async {

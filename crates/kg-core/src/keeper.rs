@@ -99,8 +99,9 @@ pub(crate) enum Task {
     },
     /// Його й показувати першим наступного разу.
     Active(Seat),
-    /// Де людина спинилась у його чатах.
-    Places(Seat, Places),
+    /// Де людина спинилась у чатах своїх акаунтів. Теж у купі, хоч скільки їх є: інакше в блоці
+    /// каналу лишився б номер останнього чату.
+    Places(Vec<(Seat, Places)>),
     /// Датацентр і постійний ключ акаунта до нього.
     SaveLine(Seat, i32, AuthKey),
     /// Робота з файлами і що для неї зробити.
@@ -671,10 +672,17 @@ impl Worker {
                 account::active::put(self.profile.as_mut()?, space);
                 return None;
             }
-            Task::Places(seat, places) => {
-                let (mut rooms, tenant) = self.at(seat).filter(|(_, own)| !own.reserve)?;
+            Task::Places(all) => {
+                let own = |seat| {
+                    let mut own = self.tenants.iter().filter(|own| !own.reserve);
+                    own.find(|own| own.seat == seat).map(|own| own.space)
+                };
+                let all = all.into_iter();
+                let all: Vec<_> = all
+                    .filter_map(|(seat, at)| Some((own(seat)?, at)))
+                    .collect();
                 // Не вдалось — чат відкриється, як завжди: блокування через це не спиняють.
-                let _ = rooms.chats(tenant.space).set_places(&places);
+                let _ = accounts(self.profile.as_mut()?, false)?.set_places(&all);
                 return None;
             }
             Task::SaveLine(seat, dc, key) => {
@@ -1260,7 +1268,6 @@ impl Worker {
     }
 }
 
-/// Unix-час; годинник поза межами `i32` — крайнє значення.
 /// Скільки лишилось до цієї секунди. Не різниця цілих: та запізнювалась би майже на секунду.
 fn until(at: i32) -> Duration {
     let at = Duration::from_secs(u64::try_from(at).unwrap_or(0));
@@ -1269,6 +1276,7 @@ fn until(at: i32) -> Duration {
     left.unwrap_or_default()
 }
 
+/// Unix-час; годинник поза межами `i32` — крайнє значення.
 fn now() -> i32 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     i32::try_from(since.unwrap_or_default().as_secs()).unwrap_or(i32::MAX)

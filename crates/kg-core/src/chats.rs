@@ -22,7 +22,7 @@ use kg_store::chats::{
 };
 
 use self::duty::Duties;
-use self::held::{Held, forget, forgot};
+use self::held::{Held, forget, forgot, origins};
 use self::search::Seeking;
 use self::talk::{Watching, place, room_of};
 use crate::files::{Envelope, Letter, Stash, Unloaded};
@@ -325,6 +325,8 @@ struct Open {
     room: Room,
     /// Чи відома тема: щойно відкрита може бути новою, а відома й зникла — її видалили.
     named: bool,
+    /// Те саме, що `first` і `last`, але з минулого разу: доки відповідь дійде, UI показує його.
+    before: Option<(i64, i64)>,
     /// Найстаріше й найновіше з показаних. Старіші UI отримує лише частинами історії, а новіші —
     /// підряд за останнім.
     first: i64,
@@ -402,11 +404,14 @@ impl Book {
         match ask {
             Ask::List { view, first, count } => self.list(db, view, (first, count), stamp.now),
             Ask::Open { room, at } => {
-                self.unhold(room);
+                let before = self.unhold(room);
                 let left = self.hold();
                 self.owed.extend(left);
                 let met = self.meet(db, room.chat)?;
                 let mut answer = self.open(db, room, at, stamp.now)?;
+                if let Some(open) = &mut self.open {
+                    open.before = before;
+                }
                 if let Some(touched) = met {
                     self.look_at_held(db, &touched);
                     let more = self.show_open(db, touched, stamp.now)?;
@@ -860,6 +865,7 @@ impl Book {
             asked,
             room,
             named: false,
+            before: None,
             first: 0,
             last: 0,
             end: false,
@@ -1198,6 +1204,12 @@ impl Book {
             let more = self.open(db, asked, 0, now)?;
             join(&mut answer, more);
             return Ok(answer);
+        }
+        // Уривок стертого чи зміненого стоїть і у відповідях на нього.
+        for id in db.answers(chat, &shown, &origins(&touched, chat, *shown.end()))? {
+            if !changed.iter().any(|(known, _)| *known == id) {
+                changed.push((id, 0));
+            }
         }
         if touched.headers.contains(&chat) || (room.topic != 0 && touched.topics.contains(&chat)) {
             answer.tell.extend(self.info(db, now)?);

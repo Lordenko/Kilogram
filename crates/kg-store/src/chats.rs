@@ -412,6 +412,13 @@ impl From<i64> for Room {
 pub const GENERAL: i32 = 1;
 
 impl Room {
+    /// Чи це та сама розмова: групу з темами можна відкрити й без теми, і це буде «General».
+    #[must_use]
+    pub const fn is_same(self, other: Self) -> bool {
+        let common = self.topic <= GENERAL && other.topic <= GENERAL;
+        self.chat == other.chat && (common || self.topic == other.topic)
+    }
+
     /// Умова на рядок `tg_message` і `tg_outbox`. Тема — параметр `?n` в обох випадках: текст
     /// запиту мусить бути сталий, бо готовий запит живе до закриття бази.
     fn only(self, n: u8) -> String {

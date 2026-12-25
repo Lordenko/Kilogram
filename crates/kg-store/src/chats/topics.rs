@@ -345,6 +345,10 @@ impl Writer<'_> {
         for topic in known.into_iter().filter(|id| !all.contains(id)) {
             self.topic_gone(Room { chat, topic })?;
         }
+        // Список забували: тема могла зникнути, поки її рядка тут не було.
+        let stood = "DELETE FROM tg_place WHERE space = ?1 AND chat = ?2 AND topic <> 0
+                         AND topic NOT IN (SELECT id FROM tg_topic WHERE space = ?1 AND chat = ?2)";
+        self.tx.prepare_cached(stood)?.execute([self.space, chat])?;
         self.touched.topics.insert(chat);
         self.settling.insert(chat.into());
         Ok(())
@@ -354,6 +358,7 @@ impl Writer<'_> {
         for sql in [
             "DELETE FROM tg_topic WHERE space = ?1 AND chat = ?2 AND id = ?3",
             "DELETE FROM tg_draft WHERE space = ?1 AND chat = ?2 AND topic = ?3",
+            "DELETE FROM tg_place WHERE space = ?1 AND chat = ?2 AND topic = ?3",
         ] {
             let place = params![self.space, room.chat, room.topic];
             self.tx.prepare_cached(sql)?.execute(place)?;
@@ -576,7 +581,7 @@ impl Writer<'_> {
             let moved = "UPDATE OR REPLACE tg_draft SET topic = ?3 WHERE space = ?1 AND chat = ?2";
             let place = params![self.space, chat, if was { 0 } else { GENERAL }];
             self.tx.prepare_cached(moved)?.execute(place)?;
-            // Місце в групі без тем у групі з темами нічого не значить, а місця тем зникли з ними.
+            // Місце в групі без тем у групі з темами нічого не значить, і навпаки.
             let stood = "DELETE FROM tg_place WHERE space = ?1 AND chat = ?2";
             self.tx.prepare_cached(stood)?.execute([self.space, chat])?;
             self.touched.unsure.insert(chat);

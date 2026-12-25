@@ -5,12 +5,13 @@
 //! (`AUDIT.md` D261).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use super::folders::MUTED;
 use super::secret::{Body, SealedBody, open_body};
 use super::{
     Chats, Draft, Extra, File, Load, MediaId, OptionalExtension, Origin, Room, Shelf, SqlRow,
-    StoreError, message_flags, params, peer_flags,
+    StoreError, message_flags, params, peer_flags, secret_id,
 };
 
 /// Рядок списку чатів.
@@ -587,6 +588,44 @@ impl Chats<'_> {
             found.extend(queued.filter(|m| ids.contains(&m.id)));
         }
         Ok(found)
+    }
+
+    /// Повідомлення чату між `shown`, що відповідають на котресь із `origins`, і такі самі
+    /// ненадіслані: уривок у них — від того самого тексту.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn answers(
+        &self,
+        chat: i64,
+        shown: &RangeInclusive<i64>,
+        origins: &BTreeSet<i64>,
+    ) -> Result<Vec<i64>, StoreError> {
+        if origins.is_empty() {
+            return Ok(Vec::new());
+        }
+        let quotes = |m: &Shown| {
+            let reply = m.reply.as_ref();
+            reply.is_some_and(|reply| origins.contains(&reply.id.into()))
+        };
+        let secret = secret_id(chat).is_some();
+        let mut s = self.conn.prepare_cached(
+            "SELECT id FROM tg_message WHERE space = ?1 AND chat = ?2 AND id BETWEEN ?4 AND ?5
+                 AND (?6 OR reply IN (SELECT value FROM json_each(?3)))",
+        )?;
+        let (first, last) = (shown.start(), shown.end());
+        let origins = listing(origins.iter().copied());
+        let place = params![self.space, chat, origins, first, last, secret];
+        let ids = s.query_map(place, |r| r.get(0))?;
+        let mut ids: Vec<i64> = ids.collect::<Result<_, _>>()?;
+        if secret {
+            // На що відповідають у секретному чаті, видно лише в запечатаному.
+            let rows = self.rows(chat, ids, 0)?.into_iter();
+            ids = rows.filter(quotes).map(|m| m.id).collect();
+        }
+        let queued = self.queue(chat.into(), "")?.into_iter();
+        ids.extend(queued.filter(quotes).map(|m| m.id));
+        Ok(ids)
     }
 
     /// Збережені рядки з цими номерами, від найстарішого.

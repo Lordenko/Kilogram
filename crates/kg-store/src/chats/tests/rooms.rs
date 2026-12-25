@@ -852,7 +852,8 @@ const fn stands(room: Room, id: i32) -> Place {
 
 fn stand_at(chats: &mut Chats<'_>, all: &[Place], open: Option<Room>) {
     let all = all.to_vec();
-    chats.set_places(&Places { all, open }).unwrap();
+    let places = Places { all, open };
+    super::super::places::put(chats.conn, &[(SPACE, places)]).unwrap();
 }
 
 /// Місця повертаються такими, якими їх записали, а нові заступають старі цілком.
@@ -924,6 +925,30 @@ fn a_place_vanishes_with_its_chat_and_topic() {
         // Пам'ять ядра про зниклий чат знає довше за базу: записати його вдруге вона не мусить.
         stand_at(chats, &all, Some(GROUP.into()));
         assert_eq!(rooms(chats), (Vec::new(), None));
+    });
+}
+
+/// Після довгої перерви сервер каже забути історію групи, і список тем читається наново: місця в них
+/// це переживають, крім тих, чиєї теми вже немає.
+#[test]
+fn a_place_outlives_the_topics_read_anew() {
+    with("places-anew", |chats| {
+        forum(chats);
+        let all = [stands(room(10), 99), stands(room(20), 100)];
+        stand_at(chats, &all, Some(room(20)));
+        apply(chats, &[Change::Forget(Some(FORUM))]);
+        assert!(chats.places().unwrap().all == all);
+        // Заблокували раніше, ніж теми прочитано.
+        stand_at(chats, &all, Some(room(10)));
+        assert!(chats.places().unwrap().all == all);
+        let (chat, all_topics) = (FORUM, vec![10]);
+        let read = Change::Topics {
+            chat,
+            all: all_topics,
+        };
+        apply(chats, &[Change::Topic(topic(10, 99, 99, 0)), read]);
+        let places = chats.places().unwrap();
+        assert!(places.all == all[..1] && places.open == Some(room(10)));
     });
 }
 
