@@ -8,7 +8,7 @@ use kg_secmem::Arena;
 use rusqlite::{Connection, params};
 
 use super::*;
-use crate::migrate::Migration;
+use crate::migrate::{Migration, migrate};
 
 /// Усі прагми разом.
 pub(crate) fn configure(conn: &Connection) -> Result<(), StoreError> {
@@ -24,7 +24,7 @@ impl Database {
         k_db: &SecretArray<32>,
         arena: &Arena,
     ) -> Result<Self, StoreError> {
-        Self::open_with(path, k_db, arena, MIGRATIONS, true)
+        Self::open_by(path, k_db, arena, true, prepare)
     }
 
     pub(crate) fn open(
@@ -32,7 +32,7 @@ impl Database {
         k_db: &SecretArray<32>,
         arena: &Arena,
     ) -> Result<Self, StoreError> {
-        Self::open_with(path, k_db, arena, MIGRATIONS, false)
+        Self::open_by(path, k_db, arena, false, prepare)
     }
 
     pub(crate) fn open_with(
@@ -42,11 +42,21 @@ impl Database {
         migrations: &[Migration],
         create: bool,
     ) -> Result<Self, StoreError> {
+        Self::open_by(path, k_db, arena, create, |conn| migrate(conn, migrations))
+    }
+
+    fn open_by(
+        path: &Path,
+        k_db: &SecretArray<32>,
+        arena: &Arena,
+        create: bool,
+        schema: impl FnOnce(&mut Connection) -> Result<(), StoreError>,
+    ) -> Result<Self, StoreError> {
         check_build()?;
         let mut conn = Connection::open_with_flags(path, flags(create))?;
         unlock(&conn, k_db, arena)?;
         configure(&conn)?;
-        migrate(&mut conn, migrations)?;
+        schema(&mut conn)?;
         Ok(Self {
             conn,
             views: Box::default(),

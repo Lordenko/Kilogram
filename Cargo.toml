@@ -179,6 +179,16 @@ opt-level = 3
 [profile.dev.package.kg-crypto]
 opt-level = 2
 
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+# Стирання звільненої пам'яті: Argon2 віддає мегабайти за раз.
+[profile.dev.package.kg-secmem]
+opt-level = 2
+
+[profile.dev.package.zeroize]
+opt-level = 3
+
 [profile.dev.package.kg-store]
 opt-level = 2
 
