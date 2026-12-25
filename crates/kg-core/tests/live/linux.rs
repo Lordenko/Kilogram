@@ -201,6 +201,50 @@ impl Core {
         hits
     }
 
+    /// Де саме лежить знайдене: ділянка, місце в ній, скільки байтів поспіль схожі на вміст файла, і
+    /// чий це стек.
+    fn places(&self, needle: &str) -> Vec<String> {
+        let pid = self.pid();
+        let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
+        let mut memory = File::open(format!("/proc/{pid}/mem")).unwrap();
+        let mut stacks = Vec::new();
+        for task in std::fs::read_dir(format!("/proc/{pid}/task")).unwrap() {
+            let task = task.unwrap().path();
+            let name = std::fs::read_to_string(task.join("comm")).unwrap_or_default();
+            let call = std::fs::read_to_string(task.join("syscall")).unwrap_or_default();
+            let sp = call.split_whitespace().rev().nth(1).unwrap_or_default();
+            let sp = u64::from_str_radix(sp.trim_start_matches("0x"), 16).unwrap_or(0);
+            stacks.push((sp, name.trim().to_owned()));
+        }
+        let mut found = Vec::new();
+        for line in maps.lines() {
+            let (range, rest) = line.split_once(' ').unwrap();
+            let (start, end) = range.split_once('-').unwrap();
+            let start = u64::from_str_radix(start, 16).unwrap();
+            let end = u64::from_str_radix(end, 16).unwrap();
+            if !rest.starts_with('r') || end - start > 1 << 30 {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            memory.seek(SeekFrom::Start(start)).unwrap();
+            let _ = (&memory).take(end - start).read_to_end(&mut bytes);
+            let hits = bytes.windows(needle.len()).enumerate();
+            for (at, _) in hits.filter(|(_, w)| *w == needle.as_bytes()).take(20) {
+                let near = &bytes[at.saturating_sub(48)..bytes.len().min(at + 80)];
+                let near: String = near.escape_ascii().to_string();
+                let place = start + at as u64;
+                let whose = stacks.iter().filter(|(sp, _)| (start..end).contains(sp));
+                let whose: Vec<_> = whose
+                    .map(|(sp, name)| {
+                        format!("{name} sp{:+}", place.cast_signed() - sp.cast_signed())
+                    })
+                    .collect();
+                found.push(format!("{line} +{at:#x} {whose:?} {near}"));
+            }
+        }
+        found
+    }
+
     fn assert_clean(&self, what: &str) {
         assert!(!self.memory(CONTROL).is_empty(), "the search sees nothing");
         for needle in [CANARY, PASSWORD] {

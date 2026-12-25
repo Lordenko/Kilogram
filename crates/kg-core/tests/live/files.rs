@@ -641,7 +641,7 @@ fn secret(world: &mut World, core: &Core, mut session: Stub) -> Stub {
 fn settle(core: &Core) {
     let begin = Instant::now();
     while !core.memory(CANARY).is_empty() {
-        assert!(begin.elapsed() < LIMIT, "{:?}", core.memory(CANARY));
+        assert!(begin.elapsed() < LIMIT, "{:?}", core.places(CANARY));
         std::thread::sleep(Duration::from_millis(50));
     }
 }
