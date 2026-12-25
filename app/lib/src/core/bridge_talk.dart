@@ -283,6 +283,7 @@ ChatRowMore rowMoreFrom(rust.ChatRowMore more) => ChatRowMore(
   muted: more.muted,
   draft: more.draft,
   trust: trustFrom(more.trust),
+  photo: more.photo,
 );
 
 ChatMore chatMoreFrom(rust.ChatMore more) => ChatMore(
@@ -297,6 +298,7 @@ ChatMore chatMoreFrom(rust.ChatMore more) => ChatMore(
   canLeave: more.canLeave,
   fades: more.fades,
   trust: trustFrom(more.trust),
+  photo: more.photo,
 );
 
 MessageMore messageMoreFrom(rust.MessageMore more) => MessageMore(
@@ -403,6 +405,7 @@ Found _found(rust.FoundInfo found) => Found(
         name: chat.name,
         known: chat.known,
         trust: trustFrom(chat.trust),
+        photo: chat.photo,
       ),
   ],
   messages: <FoundMessage>[

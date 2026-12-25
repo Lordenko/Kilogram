@@ -105,6 +105,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CacheInfo dco_decode_box_autoadd_cache_info(dynamic raw);
 
   @protected
+  CacheKind dco_decode_box_autoadd_cache_kind(dynamic raw);
+
+  @protected
   CallEndWhy dco_decode_box_autoadd_call_end_why(dynamic raw);
 
   @protected
@@ -157,6 +160,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DutyInfo dco_decode_box_autoadd_duty_info(dynamic raw);
+
+  @protected
+  FaceInfo dco_decode_box_autoadd_face_info(dynamic raw);
 
   @protected
   FileTroubleWhy dco_decode_box_autoadd_file_trouble_why(dynamic raw);
@@ -366,7 +372,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CacheInfo dco_decode_cache_info(dynamic raw);
 
   @protected
+  CacheKind dco_decode_cache_kind(dynamic raw);
+
+  @protected
   CacheLimit dco_decode_cache_limit(dynamic raw);
+
+  @protected
+  CacheShare dco_decode_cache_share(dynamic raw);
 
   @protected
   CallEndWhy dco_decode_call_end_why(dynamic raw);
@@ -466,6 +478,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   EnteringWhere dco_decode_entering_where(dynamic raw);
+
+  @protected
+  FaceInfo dco_decode_face_info(dynamic raw);
 
   @protected
   FileTroubleWhy dco_decode_file_trouble_why(dynamic raw);
@@ -580,6 +595,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BusinessBotInfo> dco_decode_list_business_bot_info(dynamic raw);
+
+  @protected
+  List<CacheShare> dco_decode_list_cache_share(dynamic raw);
 
   @protected
   List<ChatRowInfo> dco_decode_list_chat_row_info(dynamic raw);
@@ -740,6 +758,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CacheInfo? dco_decode_opt_box_autoadd_cache_info(dynamic raw);
 
   @protected
+  CacheKind? dco_decode_opt_box_autoadd_cache_kind(dynamic raw);
+
+  @protected
   CallEndWhy? dco_decode_opt_box_autoadd_call_end_why(dynamic raw);
 
   @protected
@@ -791,6 +812,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DutyInfo? dco_decode_opt_box_autoadd_duty_info(dynamic raw);
+
+  @protected
+  FaceInfo? dco_decode_opt_box_autoadd_face_info(dynamic raw);
 
   @protected
   FileTroubleWhy? dco_decode_opt_box_autoadd_file_trouble_why(dynamic raw);
@@ -1234,6 +1258,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CacheInfo sse_decode_box_autoadd_cache_info(SseDeserializer deserializer);
 
   @protected
+  CacheKind sse_decode_box_autoadd_cache_kind(SseDeserializer deserializer);
+
+  @protected
   CallEndWhy sse_decode_box_autoadd_call_end_why(SseDeserializer deserializer);
 
   @protected
@@ -1300,6 +1327,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DutyInfo sse_decode_box_autoadd_duty_info(SseDeserializer deserializer);
+
+  @protected
+  FaceInfo sse_decode_box_autoadd_face_info(SseDeserializer deserializer);
 
   @protected
   FileTroubleWhy sse_decode_box_autoadd_file_trouble_why(
@@ -1555,7 +1585,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CacheInfo sse_decode_cache_info(SseDeserializer deserializer);
 
   @protected
+  CacheKind sse_decode_cache_kind(SseDeserializer deserializer);
+
+  @protected
   CacheLimit sse_decode_cache_limit(SseDeserializer deserializer);
+
+  @protected
+  CacheShare sse_decode_cache_share(SseDeserializer deserializer);
 
   @protected
   CallEndWhy sse_decode_call_end_why(SseDeserializer deserializer);
@@ -1657,6 +1693,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   EnteringWhere sse_decode_entering_where(SseDeserializer deserializer);
+
+  @protected
+  FaceInfo sse_decode_face_info(SseDeserializer deserializer);
 
   @protected
   FileTroubleWhy sse_decode_file_trouble_why(SseDeserializer deserializer);
@@ -1773,6 +1812,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BusinessBotInfo> sse_decode_list_business_bot_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<CacheShare> sse_decode_list_cache_share(SseDeserializer deserializer);
 
   @protected
   List<ChatRowInfo> sse_decode_list_chat_row_info(SseDeserializer deserializer);
@@ -1963,6 +2005,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CacheKind? sse_decode_opt_box_autoadd_cache_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CallEndWhy? sse_decode_opt_box_autoadd_call_end_why(
     SseDeserializer deserializer,
   );
@@ -2038,6 +2085,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DutyInfo? sse_decode_opt_box_autoadd_duty_info(SseDeserializer deserializer);
+
+  @protected
+  FaceInfo? sse_decode_opt_box_autoadd_face_info(SseDeserializer deserializer);
 
   @protected
   FileTroubleWhy? sse_decode_opt_box_autoadd_file_trouble_why(
@@ -2613,6 +2663,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_cache_kind(
+    CacheKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_call_end_why(
     CallEndWhy self,
     SseSerializer serializer,
@@ -2717,6 +2773,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_duty_info(
     DutyInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_face_info(
+    FaceInfo self,
     SseSerializer serializer,
   );
 
@@ -3126,7 +3188,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_cache_info(CacheInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_cache_kind(CacheKind self, SseSerializer serializer);
+
+  @protected
   void sse_encode_cache_limit(CacheLimit self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_cache_share(CacheShare self, SseSerializer serializer);
 
   @protected
   void sse_encode_call_end_why(CallEndWhy self, SseSerializer serializer);
@@ -3238,6 +3306,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_entering_where(EnteringWhere self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_face_info(FaceInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_file_trouble_why(
@@ -3380,6 +3451,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_business_bot_info(
     List<BusinessBotInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_cache_share(
+    List<CacheShare> self,
     SseSerializer serializer,
   );
 
@@ -3627,6 +3704,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_cache_kind(
+    CacheKind? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_call_end_why(
     CallEndWhy? self,
     SseSerializer serializer,
@@ -3725,6 +3808,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_duty_info(
     DutyInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_face_info(
+    FaceInfo? self,
     SseSerializer serializer,
   );
 

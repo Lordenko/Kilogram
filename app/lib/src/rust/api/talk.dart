@@ -260,6 +260,9 @@ class ChatMore {
   /// Що про чат каже Telegram: шахрайство й підробку показувати завжди.
   final TrustKind trust;
 
+  /// Номер фото; 0 — немає.
+  final PlatformInt64 photo;
+
   const ChatMore({
     required this.forum,
     this.topic,
@@ -269,6 +272,7 @@ class ChatMore {
     required this.canLeave,
     required this.fades,
     required this.trust,
+    required this.photo,
   });
 
   @override
@@ -280,7 +284,8 @@ class ChatMore {
       canJoin.hashCode ^
       canLeave.hashCode ^
       fades.hashCode ^
-      trust.hashCode;
+      trust.hashCode ^
+      photo.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -294,7 +299,8 @@ class ChatMore {
           canJoin == other.canJoin &&
           canLeave == other.canLeave &&
           fades == other.fades &&
-          trust == other.trust;
+          trust == other.trust &&
+          photo == other.photo;
 }
 
 /// Те саме, що `kg_ipc::ChatView`: який список чатів.
@@ -378,16 +384,24 @@ class ChatRowMore {
   /// Як у [`ChatMore`].
   final TrustKind trust;
 
+  /// Так само.
+  final PlatformInt64 photo;
+
   const ChatRowMore({
     required this.forum,
     required this.muted,
     required this.draft,
     required this.trust,
+    required this.photo,
   });
 
   @override
   int get hashCode =>
-      forum.hashCode ^ muted.hashCode ^ draft.hashCode ^ trust.hashCode;
+      forum.hashCode ^
+      muted.hashCode ^
+      draft.hashCode ^
+      trust.hashCode ^
+      photo.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -397,7 +411,8 @@ class ChatRowMore {
           forum == other.forum &&
           muted == other.muted &&
           draft == other.draft &&
-          trust == other.trust;
+          trust == other.trust &&
+          photo == other.photo;
 }
 
 /// Те саме, що `kg_ipc::DraftInfo`.
@@ -688,6 +703,9 @@ class FoundChatInfo {
   /// Що про нього каже Telegram.
   final TrustKind trust;
 
+  /// Номер фото; 0 — немає.
+  final PlatformInt64 photo;
+
   const FoundChatInfo({
     required this.chat,
     required this.kind,
@@ -695,6 +713,7 @@ class FoundChatInfo {
     required this.name,
     required this.known,
     required this.trust,
+    required this.photo,
   });
 
   @override
@@ -704,7 +723,8 @@ class FoundChatInfo {
       title.hashCode ^
       name.hashCode ^
       known.hashCode ^
-      trust.hashCode;
+      trust.hashCode ^
+      photo.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -716,7 +736,8 @@ class FoundChatInfo {
           title == other.title &&
           name == other.name &&
           known == other.known &&
-          trust == other.trust;
+          trust == other.trust &&
+          photo == other.photo;
 }
 
 /// Те саме, що `kg_ipc::Found`: кожна наступна з тим самим номером додає до попередньої.

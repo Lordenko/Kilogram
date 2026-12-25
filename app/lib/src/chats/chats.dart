@@ -9,6 +9,7 @@ import 'business.dart';
 import 'chat_rows.dart';
 import 'chat_window.dart';
 import 'duties.dart';
+import 'faces.dart';
 import 'file_cache.dart';
 import 'films.dart';
 import 'following.dart';
@@ -102,6 +103,7 @@ class Chats extends ChangeNotifier {
   late final VoiceShow voices = VoiceShow(_core, _sayPlay);
   late final Films films = Films(_core, _sayPlay);
   late final FileCache cache = FileCache(_core);
+  late final Faces faces = Faces(_core);
 
   late final RowsAsker _rows = RowsAsker(
     (int first, int count) =>
@@ -187,6 +189,8 @@ class Chats extends ChangeNotifier {
         }
       case CacheChanged():
         cache.apply(event);
+      case FaceEvent():
+        faces.apply(event);
       case PickEvent():
         if (open case final OpenChat open) {
           open.pick(event);
@@ -574,6 +578,7 @@ class Chats extends ChangeNotifier {
   /// Автозавантаження ввімкнули: те, що чекало на натиск, забирається саме.
   void loadAgain() {
     films.loadAgain();
+    faces.loadAgain();
     open?.loadAgain();
   }
 
@@ -590,6 +595,7 @@ class Chats extends ChangeNotifier {
     films.dispose();
     voices.dispose();
     cache.dispose();
+    faces.dispose();
     open?.dispose();
     _kept.dispose();
     super.dispose();
@@ -820,6 +826,9 @@ class OpenChat extends ChangeNotifier {
   int get chat => _row.chat;
   ChatKind get kind => info?.kind ?? _row.kind;
   String get title => info?.title ?? _row.title;
+
+  /// Номер фото; 0 — немає.
+  int get photo => info?.more.photo ?? _row.more.photo;
 
   /// Назва відкритої теми; порожня — розмова без тем.
   String get topicTitle => info?.more.topic?.title ?? _topicName;

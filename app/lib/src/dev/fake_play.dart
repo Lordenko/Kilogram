@@ -92,13 +92,29 @@ class FakePlay {
   }
 
   CacheChanged _cache = const CacheChanged(
-    used: 734003200,
+    used: <CacheKind, int>{
+      CacheKind.photos: 220200960,
+      CacheKind.films: 492830720,
+      CacheKind.stickers: 9437184,
+      CacheKind.faces: 3145728,
+      CacheKind.other: 12582912,
+    },
     limit: CacheLimit.gib1,
   );
 
-  void tellCache({CacheLimit? limit, bool clear = false}) {
+  void tellCache({
+    CacheLimit? limit,
+    List<CacheKind> clear = const <CacheKind>[],
+  }) {
     _cache = CacheChanged(
-      used: clear ? 0 : _cache.used,
+      used: <CacheKind, int>{
+        for (final MapEntry<CacheKind, int>(
+              key: CacheKind kind,
+              value: int used,
+            )
+            in _cache.used.entries)
+          if (!clear.contains(kind)) kind: used,
+      },
       limit: limit ?? _cache.limit,
     );
     _later(() => _emit(_cache));

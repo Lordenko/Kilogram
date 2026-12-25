@@ -19,9 +19,11 @@ use std::time::Duration;
 
 use grammers_crypto::AuthKey;
 use grammers_mtsender::RpcError;
+use grammers_session::types::{PeerId, PeerKind};
 use grammers_tl_types::{RemoteCall, enums, functions, types};
 use kg_crypto::wipe_call_stack;
 use kg_ipc::{FileTrouble, PART_MAX};
+use kg_store::chats::Face;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::Instant;
 
@@ -67,6 +69,8 @@ pub(crate) enum Piece {
         /// На нього чекає екран: довгі файли його не затримують.
         quick: bool,
     },
+    /// Фото співрозмовника, найменше: приходить одним шматком.
+    Face { job: u32, face: Box<Face> },
     Put {
         job: u32,
         upload: Uploaded,
@@ -237,6 +241,7 @@ impl Runner {
             Piece::Get {
                 job, spot, from, ..
             } => (job, self.get(*spot, from).await),
+            Piece::Face { job, face } => (job, self.face(&face).await),
             Piece::Put {
                 job,
                 upload,
@@ -334,6 +339,42 @@ impl Runner {
             } else if remote.is_secret() || !error.name.starts_with("FILE_REFERENCE_") {
                 // Номера повідомлення секретного чату сервер не знає: під ним лежало б чуже.
                 return Err(CallError::Rpc(error).into());
+            }
+        }
+        Err(Stop::Trouble(FileTrouble::Failed))
+    }
+
+    async fn face(&self, face: &Face) -> Result<Passed, Stop> {
+        let home = self.home().await;
+        let gone = || Stop::Trouble(FileTrouble::Gone);
+        let location = types::InputPeerPhotoFileLocation {
+            big: false,
+            peer: owner(face).ok_or_else(gone)?,
+            photo_id: face.photo,
+        };
+        let request = functions::upload::GetFile {
+            precise: false,
+            cdn_supported: false,
+            location: location.into(),
+            offset: 0,
+            limit: i32::try_from(PART_MAX).unwrap_or(i32::MAX),
+        };
+        let mut dc = face.dc;
+        for _ in 0..ROUNDS {
+            match self.call(&home, dc, &request).await {
+                Ok(enums::upload::File::File(file)) => {
+                    return Ok(Passed::Got {
+                        bytes: file.bytes,
+                        fresh: None,
+                        seconds: 0,
+                    });
+                }
+                Ok(enums::upload::File::CdnRedirect(_)) => break,
+                Err(Stop::Call(CallError::Rpc(error))) => match moved(&error) {
+                    Some(there) => dc = there,
+                    None => return Err(CallError::Rpc(error).into()),
+                },
+                Err(stop) => return Err(stop),
             }
         }
         Err(Stop::Trouble(FileTrouble::Failed))
@@ -532,7 +573,7 @@ impl Runner {
 
 impl Piece {
     const fn is_quick(&self) -> bool {
-        matches!(self, Self::Get { quick: true, .. })
+        matches!(self, Self::Get { quick: true, .. } | Self::Face { .. })
     }
 }
 
@@ -569,6 +610,25 @@ fn unwelcome(error: &CallError) -> bool {
         CallError::Rpc(e) => (400..500).contains(&e.code) && error.flood().is_none(),
         CallError::Unreachable | CallError::Lost => false,
     }
+}
+
+/// Чиє це фото, словами сервера.
+fn owner(face: &Face) -> Option<enums::InputPeer> {
+    let id = PeerId::from_bot_api_dialog_id(face.peer)?;
+    let (bare, access_hash) = (id.bare_id()?, face.hash);
+    Some(match id.kind() {
+        PeerKind::Chat => types::InputPeerChat { chat_id: bare }.into(),
+        PeerKind::Channel => types::InputPeerChannel {
+            channel_id: bare,
+            access_hash,
+        }
+        .into(),
+        _ => types::InputPeerUser {
+            user_id: bare,
+            access_hash,
+        }
+        .into(),
+    })
 }
 
 /// `FILE_MIGRATE_X`: файл в іншому датацентрі.

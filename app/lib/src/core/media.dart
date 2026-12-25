@@ -112,6 +112,9 @@ enum OnceLimit {
   final int seconds;
 }
 
+/// Вид забраного, яким його бачить людина.
+enum CacheKind { photos, films, stickers, faces, other }
+
 /// Скільки місця можна забраним фото й файлам.
 enum CacheLimit {
   mib256(256 << 20),

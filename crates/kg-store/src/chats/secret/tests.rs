@@ -55,6 +55,7 @@ impl Base {
         let person = Change::Peer(Peer {
             id: USER,
             hash: Some(1),
+            face: None,
             kind: 0,
             title: "Person".to_owned(),
             flags: 0,
@@ -448,6 +449,7 @@ fn the_list_of_the_server_does_not_touch_secret_chats() {
     let renamed = Change::Peer(Peer {
         id: USER,
         hash: Some(1),
+        face: None,
         kind: 0,
         title: "Renamed".to_owned(),
         flags: 0,

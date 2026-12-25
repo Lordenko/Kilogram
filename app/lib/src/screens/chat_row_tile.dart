@@ -271,6 +271,7 @@ class _RowPieces extends Pieces {
           row.chat,
           row.kind,
           chatTitle(l10n, row.kind, row.title),
+          photo: row.more.photo,
         );
 
   @override

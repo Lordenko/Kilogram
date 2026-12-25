@@ -153,6 +153,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     chat_refused: None,
     secret_ready: None,
     picture: None,
+    face: None,
     once: None,
     moving: None,
     moved: None,

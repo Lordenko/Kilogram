@@ -162,6 +162,8 @@ pub struct ChatMore {
     pub fades: bool,
     /// Що про чат каже Telegram: шахрайство й підробку показувати завжди.
     pub trust: TrustKind,
+    /// Номер фото; 0 — немає.
+    pub photo: i64,
 }
 
 /// Подробиці рядка списку чатів.
@@ -175,6 +177,8 @@ pub struct ChatRowMore {
     pub draft: String,
     /// Як у [`ChatMore`].
     pub trust: TrustKind,
+    /// Так само.
+    pub photo: i64,
 }
 
 /// Те саме, що `kg_ipc::TopicInfo`.
@@ -426,6 +430,8 @@ pub struct FoundChatInfo {
     pub known: bool,
     /// Що про нього каже Telegram.
     pub trust: TrustKind,
+    /// Номер фото; 0 — немає.
+    pub photo: i64,
 }
 
 /// Те саме, що `kg_ipc::FoundMessage`.

@@ -104,6 +104,7 @@ fn user(id: i64, change: impl FnOnce(&mut types::User)) -> Peer {
     Peer {
         id,
         hash: Some(1),
+        face: None,
         kind: kind.code(),
         title: format!("Людина {id}"),
         flags: peer_flags::WRITE,

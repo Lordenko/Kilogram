@@ -17,6 +17,7 @@ import '../design/design_view.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/app_icon.dart';
+import '../design/parts/avatar.dart';
 import '../design/parts/chat_back.dart';
 import '../design/parts/icon_action.dart';
 import '../design/parts/menu_entry.dart';
@@ -801,6 +802,12 @@ class _ChatViewState extends State<ChatView> {
               ),
           },
           heading: DesignField.title,
+          face: AvatarFace.chat(
+            _chat.chat,
+            _chat.kind,
+            title,
+            photo: _chat.photo,
+          ),
         ),
       ),
     );

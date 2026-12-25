@@ -194,6 +194,10 @@ class BridgeCoreClient implements CoreClient {
   );
 
   @override
+  void showFace(int chat, {required int side, bool tapped = false}) =>
+      rust.showFace(chat: chat, side: side, tapped: tapped);
+
+  @override
   void openOnce(int chat, int id) => rust.openOnce(chat: chat, id: id);
 
   @override
@@ -245,7 +249,16 @@ class BridgeCoreClient implements CoreClient {
   );
 
   @override
-  void clearCache() => rust.clearCache();
+  void clearCache([CacheKind? kind]) => rust.clearCache(
+    kind: switch (kind) {
+      null => null,
+      CacheKind.photos => rust.CacheKind.photos,
+      CacheKind.films => rust.CacheKind.films,
+      CacheKind.stickers => rust.CacheKind.stickers,
+      CacheKind.faces => rust.CacheKind.faces,
+      CacheKind.other => rust.CacheKind.other,
+    },
+  );
 
   @override
   void askCache() => rust.askCache();
@@ -670,6 +683,9 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   if (message.picture case final rust.PictureInfo info) {
     return _picture(info);
   }
+  if (message.face case final rust.FaceInfo info) {
+    return _face(info);
+  }
   if (message.call case final rust.CallInfo info) {
     return CallChanged(_call(info));
   }
@@ -809,7 +825,17 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   }
   if (message.cache case final rust.CacheInfo info) {
     return CacheChanged(
-      used: info.used,
+      used: <CacheKind, int>{
+        for (final rust.CacheShare share in info.used)
+          switch (share.kind) {
+            rust.CacheKind.photos => CacheKind.photos,
+            rust.CacheKind.films => CacheKind.films,
+            rust.CacheKind.stickers => CacheKind.stickers,
+            rust.CacheKind.faces => CacheKind.faces,
+            rust.CacheKind.other => CacheKind.other,
+          }: share.used,
+      },
+      isFull: info.full,
       limit: switch (info.limit) {
         rust.CacheLimit.mib256 => CacheLimit.mib256,
         rust.CacheLimit.gib1 => CacheLimit.gib1,
@@ -890,6 +916,7 @@ Message messageFrom(rust.MessageInfo info) => Message(
   delivery: deliveryFrom(info.delivery),
   author: info.author,
   authorId: info.authorId,
+  authorPhoto: info.authorPhoto,
   content: contentFrom(info.content),
   text: info.text,
   detail: info.detail,
@@ -1020,6 +1047,15 @@ CoreEvent _picture(rust.PictureInfo info) {
     ),
   };
 }
+
+CoreEvent _face(rust.FaceInfo info) =>
+    switch (_pixels(info.width, info.height, info.rgba)) {
+      final Pixels pixels => FaceArrived(info.chat, info.photo, pixels),
+      null => FaceFailed(
+        info.chat,
+        _maybeTrouble(info.trouble) ?? FileTrouble.other,
+      ),
+    };
 
 FileTrouble? _maybeTrouble(rust.FileTroubleWhy? why) =>
     why == null ? null : _trouble(why);

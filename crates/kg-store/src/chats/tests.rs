@@ -23,6 +23,7 @@ fn peer(id: i64) -> Change {
     Change::Peer(Peer {
         id,
         hash: Some(id ^ 0x55),
+        face: None,
         kind: 0,
         title: format!("peer {id}"),
         flags: peer_flags::WRITE,
@@ -532,6 +533,7 @@ fn an_incomplete_peer_does_not_replace_a_whole_one() {
         let min = Peer {
             id: PERSON,
             hash: None,
+            face: None,
             kind: 0,
             title: "неповний".into(),
             flags: 0,

@@ -61,6 +61,7 @@ class PartPieces extends Pieces {
     this.flags = const <DesignFlag>{},
     this.actions = const <DesignAction, PieceAction>{},
     this.heading,
+    this.face,
   });
 
   final Map<DesignNode, WidgetBuilder> parts;
@@ -70,6 +71,9 @@ class PartPieces extends Pieces {
 
   @override
   final DesignField? heading;
+
+  @override
+  final AvatarFace? face;
 
   @override
   bool flag(DesignFlag flag) => flags.contains(flag);

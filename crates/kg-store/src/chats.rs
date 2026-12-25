@@ -35,8 +35,8 @@ mod write;
 
 pub(crate) use extra::MIGRATION as MIGRATION_9;
 pub use extra::{Answer, Extra, Mark, Poll, Reaction, Votes, answer_flags, poll_flags};
-pub use files::{Kept, SMALL_MAX, Stored};
-pub(crate) use files::{MIGRATION as MIGRATION_12, Views};
+pub use files::{Face, Kept, SMALL_MAX, Stored};
+pub(crate) use files::{MIGRATION as MIGRATION_12, MIGRATION_13, Views};
 pub use folders::{Folder, FolderRow, Shelf, folder_flags};
 pub(crate) use mute::MIGRATION_7;
 pub use mute::{Hush, Rings};
@@ -389,6 +389,21 @@ pub struct Peer {
     pub flags: u32,
     /// Сирий об'єкт.
     pub tl: Vec<u8>,
+    /// Фото; `None` — цей об'єкт про нього не каже, і відоме лишається.
+    pub face: Option<Photo>,
+}
+
+/// Де на сервері фото співрозмовника.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Photo {
+    /// Номер; 0 — фото немає.
+    pub id: i64,
+    /// Датацентр.
+    pub dc: i32,
+    /// Право звертатись до співрозмовника: для фото годиться й неповне.
+    pub hash: i64,
+    /// Чи це справді його фото зараз. Неповний об'єкт про знайомого може казати й застаріле.
+    pub sure: bool,
 }
 
 /// Розмова: чат увесь або одна тема групи.
@@ -984,7 +999,7 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 25] = [
+const TABLES: [&str; 26] = [
     "tg_mute",
     "tg_inbox",
     "tg_packet",
@@ -996,6 +1011,7 @@ const TABLES: [&str; 25] = [
     "tg_heard",
     "tg_file",
     "tg_small",
+    "tg_face",
     "tg_sync",
     "tg_channel",
     "tg_peer",

@@ -200,6 +200,7 @@ fn a_protection_outlives_a_new_object() {
         let named = Change::Peer(Peer {
             id: PERSON,
             hash: Some(1),
+            face: None,
             kind: 0,
             title: "Інше ім'я".into(),
             flags: 0,
@@ -288,6 +289,7 @@ fn what_the_server_sent_is_at_hand() {
         let me = Change::Peer(Peer {
             id: 7,
             hash: None,
+            face: None,
             kind: 2,
             title: String::new(),
             flags: 0,

@@ -1,31 +1,62 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/widgets.dart';
 
+import '../../chats/faces.dart';
 import '../../core/chats.dart';
 import '../generated.dart';
 import '../look.dart';
 import 'app_icon.dart';
+import 'picture_painter.dart';
 
-/// Що на аватарі без фото.
+/// Що на аватарі: фото, а доки його немає — літери.
 @immutable
 class AvatarFace {
-  const AvatarFace({required this.letters, required this.colour}) : icon = null;
+  const AvatarFace({
+    required this.letters,
+    required this.colour,
+    this.chat = 0,
+    this.photo = 0,
+    this.tapped = false,
+  }) : icon = null;
 
   const AvatarFace.saved()
     : letters = '',
       colour = -1,
+      chat = 0,
+      photo = 0,
+      tapped = false,
       icon = AppIcon.savedAvatar;
 
   /// Чат: у збереженого свій значок.
-  factory AvatarFace.chat(int chat, ChatKind kind, String title) =>
-      kind == ChatKind.saved
+  factory AvatarFace.chat(
+    int chat,
+    ChatKind kind,
+    String title, {
+    int photo = 0,
+    bool tapped = false,
+  }) => kind == ChatKind.saved
       ? const AvatarFace.saved()
-      : AvatarFace(letters: initials(title), colour: peerColour(chat));
+      : AvatarFace(
+          letters: initials(title),
+          colour: peerColour(chat),
+          chat: chat,
+          photo: photo,
+          tapped: tapped,
+        );
 
   final String letters;
 
   /// Від 0 до 6.
   final int colour;
   final AppIcon? icon;
+
+  /// Чиє фото і яке; 0 — немає.
+  final int chat;
+  final int photo;
+
+  /// Людина прийшла саме до цього чату: фото — і з вимкненим автозавантаженням.
+  final bool tapped;
 }
 
 /// Перші літери першого й останнього слова.
@@ -58,8 +89,77 @@ ColorRole peerRole(int id) =>
     ColorRole.values[ColorRole.peer1.index + peerColour(id)];
 
 /// Аватар: форму дає дизайн. Літера росте разом із колом, а не зі шрифтом системи.
-class Avatar extends StatelessWidget {
+class Avatar extends StatefulWidget {
   const Avatar({required this.face, required this.size, super.key});
+
+  final AvatarFace face;
+  final double size;
+
+  @override
+  State<Avatar> createState() => _AvatarState();
+}
+
+class _AvatarState extends State<Avatar> {
+  Face? _photo;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _watch();
+  }
+
+  @override
+  void didUpdateWidget(Avatar old) {
+    super.didUpdateWidget(old);
+    final AvatarFace face = widget.face;
+    if (face.chat != old.face.chat ||
+        face.photo != old.face.photo ||
+        face.tapped != old.face.tapped) {
+      _watch();
+    }
+  }
+
+  void _watch() {
+    final Faces? faces = FaceScope.of(context);
+    final AvatarFace(:int chat, :int photo, :bool tapped) = widget.face;
+    final Face? now = faces == null || photo == 0
+        ? null
+        : faces.want(
+            chat,
+            photo,
+            scale: MediaQuery.devicePixelRatioOf(context),
+            tapped: tapped,
+          );
+    if (!identical(now, _photo)) {
+      _photo?.removeListener(_turn);
+      _photo = now?..addListener(_turn);
+    }
+  }
+
+  void _turn() => setState(() {});
+
+  @override
+  void dispose() {
+    _photo?.removeListener(_turn);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Look look = Look.of(context);
+    final AvatarFace(:int photo) = widget.face;
+    return switch (_photo?.of(photo)) {
+      final ui.Image image => CustomPaint(
+        size: Size.square(widget.size),
+        painter: PicturePainter(image, radius: avatarRadius(look, widget.size)),
+      ),
+      null => _Letters(face: widget.face, size: widget.size),
+    };
+  }
+}
+
+class _Letters extends StatelessWidget {
+  const _Letters({required this.face, required this.size});
 
   final AvatarFace face;
   final double size;

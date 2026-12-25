@@ -340,6 +340,10 @@ class FakeCoreClient implements CoreClient {
   );
 
   @override
+  void showFace(int chat, {required int side, bool tapped = false}) =>
+      _chats.showFace(chat, loads: _autoload || tapped);
+
+  @override
   void openOnce(int chat, int id) => _chats.openOnce(chat, id);
 
   @override
@@ -374,7 +378,9 @@ class FakeCoreClient implements CoreClient {
   void setCache(CacheLimit limit) => _play.tellCache(limit: limit);
 
   @override
-  void clearCache() => _play.tellCache(clear: true);
+  void clearCache([CacheKind? kind]) => _play.tellCache(
+    clear: kind == null ? CacheKind.values : <CacheKind>[kind],
+  );
 
   @override
   void askCache() => _play.tellCache();

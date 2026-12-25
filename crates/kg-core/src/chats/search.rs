@@ -220,6 +220,7 @@ impl Book {
             name: String::new(),
             known: true,
             trust: extra::trust(chat.flags),
+            photo: chat.face,
         });
         Ok(chats.collect())
     }
@@ -271,6 +272,8 @@ impl Book {
                     known: own,
                     // Саме тут на чужий канал і натрапляють: позначка — ще до відкриття (F304).
                     trust: extra::trust(peer.flags),
+                    // Кого в базі немає, того й фото просити нікуди: ключа до нього в ній теж немає.
+                    photo: if own { db.photo(chat)? } else { 0 },
                 });
             }
         }

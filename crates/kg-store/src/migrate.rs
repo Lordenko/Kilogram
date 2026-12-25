@@ -63,6 +63,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_12,
     },
+    // 13 — аватари (кеш, фаза 4).
+    Migration {
+        sql: crate::chats::MIGRATION_13,
+    },
 ];
 
 /// Доводить схему до `list.len()`.
@@ -117,6 +121,8 @@ mod tests {
         "f4232c0832ed677c99fb3ddd22077d852f6d6916b7e0fa02829e443de1b5ea54",
         // 12 — дрібні файли в базі, «Швидкі картинки» фази 4.
         "f00195045a2123c8a76215b7607d17b861a38449ff29af99e55f407c3b86f0d4",
+        // 13 — аватари, «Сховище й аватари» фази 4.
+        "51870dbec838dfdb4a935198f2d7fad32d4a24160b29b67dfe2940a5d5051aa6",
     ];
 
     #[test]

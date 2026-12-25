@@ -6,8 +6,8 @@ use grammers_session::types::{PeerId, PeerKind};
 use grammers_tl_types::{Serializable, enums, types};
 use kg_ipc::{ChatKind, Content, LINE_MAX, SHOWN_MESSAGE_MAX, TypingAct, cover};
 use kg_store::chats::{
-    Change, Dialog, Draft, Extra, File, Folder, Hush, Message, Origin, Peer, Rings, Room, Topic,
-    folder_flags, message_flags, peer_flags, topic_flags,
+    Change, Dialog, Draft, Extra, File, Folder, Hush, Message, Origin, Peer, Photo, Rings, Room,
+    Topic, folder_flags, message_flags, peer_flags, topic_flags,
 };
 
 use super::remote::{ONCE_MAX, Remote, played_max};
@@ -107,7 +107,31 @@ pub(super) fn user(user: &enums::User) -> Option<Peer> {
             | warned(u.scam, u.fake, u.verified)
             | class,
         tl: user.to_bytes(),
+        face: Some(Photo {
+            // Без прапорця фото в неповному об'єкті — не конче те, яке видно нам.
+            sure: !u.min || u.apply_min_photo,
+            ..match &u.photo {
+                Some(enums::UserProfilePhoto::Photo(p)) => face(p.photo_id, p.dc_id, u.access_hash),
+                Some(enums::UserProfilePhoto::Empty) | None => Photo::default(),
+            }
+        }),
     })
+}
+
+fn face(id: i64, dc: i32, hash: Option<i64>) -> Photo {
+    Photo {
+        id,
+        dc,
+        hash: hash.unwrap_or(0),
+        sure: true,
+    }
+}
+
+fn chat_face(photo: &enums::ChatPhoto, hash: Option<i64>) -> Photo {
+    match photo {
+        enums::ChatPhoto::Photo(p) => face(p.photo_id, p.dc_id, hash),
+        enums::ChatPhoto::Empty => face(0, 0, None),
+    }
 }
 
 /// Що про чат каже сам Telegram (F304).
@@ -127,7 +151,7 @@ fn bars(rights: Option<&enums::ChatBannedRights>) -> bool {
 /// Група чи канал; `None` — порожній об'єкт або те, чого ми не показуємо.
 pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
     let tl = chat.to_bytes();
-    let group = |id, title: &str, flags| {
+    let group = |id, title: &str, flags, photo| {
         Some(Peer {
             id: PeerId::chat(id)?.bot_api_dialog_id()?,
             // Звичайна група права звертатись не потребує.
@@ -136,9 +160,10 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
             title: line(title),
             flags,
             tl: tl.clone(),
+            face: photo,
         })
     };
-    let channel = |id, hash, broadcast, title: &str, flags| {
+    let channel = |id, hash, broadcast, title: &str, flags, photo| {
         let kind = if broadcast {
             ChatKind::Channel
         } else {
@@ -151,6 +176,7 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
             title: line(title),
             flags,
             tl: tl.clone(),
+            face: photo,
         })
     };
     match chat {
@@ -171,9 +197,9 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
                 | flag(c.migrated_to.is_some(), peer_flags::HIDDEN)
                 | flag(c.creator, peer_flags::OWNER)
                 | peer_flags::GROUP;
-            group(c.id, &c.title, flags)
+            group(c.id, &c.title, flags, Some(chat_face(&c.photo, None)))
         }
-        enums::Chat::Forbidden(c) => group(c.id, &c.title, 0),
+        enums::Chat::Forbidden(c) => group(c.id, &c.title, 0, None),
         enums::Chat::Channel(c) => {
             let rights = c.admin_rights.as_ref();
             let can = |right: fn(&types::ChatAdminRights) -> bool| {
@@ -221,11 +247,12 @@ pub(super) fn chat(chat: &enums::Chat) -> Option<Peer> {
                 | flag(c.creator, peer_flags::OWNER)
                 | warned(c.scam, c.fake, c.verified);
             let hash = c.access_hash.filter(|_| !c.min);
-            channel(c.id, hash, c.broadcast, &c.title, flags)
+            let face = Some(chat_face(&c.photo, c.access_hash));
+            channel(c.id, hash, c.broadcast, &c.title, flags, face)
         }
         enums::Chat::ChannelForbidden(c) => {
             let hash = Some(c.access_hash);
-            channel(c.id, hash, c.broadcast, &c.title, peer_flags::HIDDEN)
+            channel(c.id, hash, c.broadcast, &c.title, peer_flags::HIDDEN, None)
         }
         enums::Chat::Empty(_) | enums::Chat::Community(_) | enums::Chat::CommunityForbidden(_) => {
             None

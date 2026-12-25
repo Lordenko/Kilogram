@@ -10,7 +10,10 @@ use grammers_crypto::AuthKey;
 use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
-use kg_ipc::{CacheLimit, ChatPrefs, FileTrouble, GuardDone, Refusal, TalkNews, ThemeChoice, ToUi};
+use kg_ipc::{
+    CacheKind, CacheLimit, CacheUse, ChatPrefs, FileTrouble, GuardDone, Refusal, TalkNews,
+    ThemeChoice, ToUi,
+};
 use kg_platform::{HardwareKeyError, PepperKind};
 use kg_platform_linux::{DataDir, Overwrite};
 use kg_secmem::Arena;
@@ -74,10 +77,10 @@ pub(crate) enum Task {
     SetEraseAfter(Option<u32>),
     /// Про хмарний пароль нагадати пізніше.
     RemindLater,
-    /// Межа забраних файлів, якщо її міняють, і чи забути їх усі.
+    /// Межа забраних файлів, якщо її міняють, і які з них забути.
     Cache {
         limit: Option<CacheLimit>,
-        clear: bool,
+        clear: Vec<CacheKind>,
     },
     /// Яку тему вибрала людина.
     SetTheme(ThemeChoice),
@@ -197,8 +200,10 @@ pub(crate) enum Report {
     ErasesAfter(Option<u32>),
     /// Скільки займають забрані файли і скільки їм можна.
     Cache {
-        used: u64,
+        used: CacheUse,
         limit: CacheLimit,
+        /// Нове не лишається: місця немає, хоч усе давнє вже забуто.
+        full: bool,
     },
     /// Так само.
     Theme(Option<ThemeChoice>),
@@ -705,7 +710,7 @@ impl Worker {
                 guard::remind_later(self.profile.as_mut()?);
                 return None;
             }
-            Task::Cache { limit, clear } => self.cache(limit, clear),
+            Task::Cache { limit, clear } => self.cache(limit, &clear),
             Task::SetTheme(theme) => {
                 let saved = self.profile.as_mut().and_then(|p| theme::put(p, theme));
                 Report::Theme(saved.map(|()| theme))
@@ -734,14 +739,14 @@ impl Worker {
     }
 
     /// Акаунтів у базі може бути кілька, і межа в них спільна; у бази резервного — така сама своя.
-    fn cache(&mut self, limit: Option<CacheLimit>, clear: bool) -> Report {
+    fn cache(&mut self, limit: Option<CacheLimit>, clear: &[CacheKind]) -> Report {
         if let (Some(profile), Some(limit)) = (self.profile.as_mut(), limit)
             && cache::put(profile, limit).is_some()
         {
             self.limit = limit;
             (self.own.trim, self.reserve.trim) = (true, true);
         }
-        let mut all = 0_u64;
+        let mut used = CacheUse::default();
         for reserve in [false, true] {
             let rooms = self.profile.as_mut().and_then(|p| accounts(p, reserve));
             let Some(mut rooms) = rooms else {
@@ -750,15 +755,18 @@ impl Worker {
             let Ok((db, _)) = rooms.parts() else {
                 continue;
             };
-            let cleared = clear && db.forget_files().is_ok();
-            let used = db.files_size().unwrap_or(0);
+            let cleared = !clear.is_empty() && cache::forget(db, clear).is_ok();
+            // Не порахувалось — людина побачить нуль, а не помилку: спитає ще раз.
+            let _ = cache::measure(db, &mut used);
             self.chores(reserve).erase |= cleared;
-            // Зайве за новою межею піде потроху, а людина бачить, скільки лишиться.
-            all = all.saturating_add(used.min(self.limit.bytes()));
+        }
+        if !clear.is_empty() {
+            self.shelves.breathe();
         }
         Report::Cache {
-            used: all,
+            used,
             limit: self.limit,
+            full: self.shelves.is_full(),
         }
     }
 
@@ -1299,8 +1307,8 @@ pub(crate) const fn refusal(e: VaultError) -> Refusal {
 
 /// Скільки місця можуть займати забрані файли.
 mod cache {
-    use kg_ipc::CacheLimit;
-    use kg_store::FileDevice;
+    use kg_ipc::{CACHE_KINDS, CacheKind, CacheLimit, CacheUse, Content};
+    use kg_store::{Database, FileDevice, StoreError};
     use kg_vault::Unlocked;
 
     use super::pref;
@@ -1317,6 +1325,42 @@ mod cache {
             Some(&[code]) => CacheLimit::from_code(code).unwrap_or(CacheLimit::Gib1),
             _ => CacheLimit::Gib1,
         }
+    }
+
+    /// Котрого виду файл повідомлення з таким вмістом. 0 — і текст, і вміст секретного чату: у
+    /// відкритих колонках його не назвати (інваріант 16).
+    fn kind(content: u8) -> CacheKind {
+        match Content::from_code(content) {
+            Some(Content::Photo) => CacheKind::Photos,
+            Some(Content::Video | Content::VideoNote | Content::Animation) => CacheKind::Films,
+            Some(Content::Sticker) => CacheKind::Stickers,
+            _ => CacheKind::Other,
+        }
+    }
+
+    /// Додає до `used` те, що займають файли бази `db`.
+    pub(super) fn measure(db: &Database, used: &mut CacheUse) -> Result<(), StoreError> {
+        for (content, bytes) in db.files_by_content()? {
+            used.add(kind(content), bytes);
+        }
+        used.add(CacheKind::Faces, db.faces_size()?);
+        Ok(())
+    }
+
+    /// Забуває файли таких видів.
+    pub(super) fn forget(db: &Database, kinds: &[CacheKind]) -> Result<(), StoreError> {
+        if CACHE_KINDS.iter().all(|kind| kinds.contains(kind)) {
+            return db.forget_files();
+        }
+        if kinds.contains(&CacheKind::Faces) {
+            db.forget_faces()?;
+        }
+        let contents = db
+            .files_by_content()?
+            .into_iter()
+            .map(|(content, _)| content);
+        let contents: Vec<u8> = contents.filter(|one| kinds.contains(&kind(*one))).collect();
+        db.forget_files_of(&contents)
     }
 }
 

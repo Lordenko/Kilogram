@@ -246,6 +246,7 @@ final class ChatMore {
     this.canLeave = false,
     this.fades = false,
     this.trust = Trust.none,
+    this.photo = 0,
   });
 
   /// Група з темами.
@@ -263,6 +264,9 @@ final class ChatMore {
   /// Повідомлення тут зникають самі, за часом: закритого такого чату не тримаємо.
   final bool fades;
   final Trust trust;
+
+  /// Номер фото; 0 — немає.
+  final int photo;
 }
 
 /// Подробиці рядка списку чатів.
@@ -272,6 +276,7 @@ final class ChatRowMore {
     this.muted = false,
     this.draft = '',
     this.trust = Trust.none,
+    this.photo = 0,
   });
 
   /// Група з темами: відкривати список тем, а не історію.
@@ -281,6 +286,9 @@ final class ChatRowMore {
   /// Уривок чернетки; порожній — її немає.
   final String draft;
   final Trust trust;
+
+  /// Номер фото; 0 — немає.
+  final int photo;
 }
 
 /// Тема групи.
@@ -497,6 +505,7 @@ final class FoundChat {
     this.name = '',
     this.known = false,
     this.trust = Trust.none,
+    this.photo = 0,
   });
 
   final int chat;
@@ -511,6 +520,9 @@ final class FoundChat {
 
   /// Що про нього каже Telegram.
   final Trust trust;
+
+  /// Номер фото; 0 — немає чи його не дадуть.
+  final int photo;
 }
 
 /// Знайдене повідомлення.

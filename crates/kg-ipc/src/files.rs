@@ -11,6 +11,8 @@ use crate::wire::{Reader, WireError, by_code, code, put_bytes, put_text};
 
 /// Найбільший шматок картинки чи фото в одному кадрі.
 pub const PART_MAX: usize = 512 * 1024;
+/// Найбільше фото чату чи автора, байтів: сервер віддає його у 160 пікселів.
+pub const FACE_MAX: usize = 64 * 1024;
 /// Найбільша картинка, яку ядро віддає в UI, байтів.
 pub const PICTURE_MAX: u32 = 20 * 1024 * 1024;
 /// Найдовша сторона картинки з повідомлення, яку UI ще декодує, і скільки в ній пікселів. Ядро
@@ -42,6 +44,7 @@ const SEND_PICKED: u16 = 0x61;
 const SET_CACHE: u16 = 0x62;
 const CLEAR_CACHE: u16 = 0x63;
 const ASK_CACHE: u16 = 0x64;
+const FACE: u16 = 0xd0;
 
 const PICTURE: u16 = 0x130;
 const NO_PICTURE: u16 = 0x131;
@@ -51,6 +54,8 @@ const MOVED: u16 = 0x134;
 const PICKED: u16 = 0x135;
 const NOT_PICKED: u16 = 0x136;
 const CACHE: u16 = 0x160;
+const FACE_HERE: u16 = 0x1d1;
+const NO_FACE: u16 = 0x1d2;
 
 /// Чого UI хоче від файлів.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,6 +69,13 @@ pub enum FileAsk<'a> {
         id: i64,
         /// На весь екран: найбільша, яка є. Інакше досить меншої.
         full: bool,
+        /// Навіщо.
+        need: Need,
+    },
+    /// Фото чату чи автора. Відповідь — [`FileNews::Face`] чи [`FileNews::NoFace`].
+    Face {
+        /// Чиє.
+        chat: i64,
         /// Навіщо.
         need: Need,
     },
@@ -126,8 +138,9 @@ pub enum FileAsk<'a> {
     },
     /// Скільки місця можуть займати забрані файли. Відповідь — [`FileNews::Cache`].
     SetCache(CacheLimit),
-    /// Забути забрані файли: сервер віддасть їх знову. Відповідь — [`FileNews::Cache`].
-    ClearCache,
+    /// Забути забрані файли, усі чи одного виду: сервер віддасть їх знову. Відповідь —
+    /// [`FileNews::Cache`].
+    ClearCache(Option<CacheKind>),
     /// Скільки місця займають забрані файли. Відповідь — [`FileNews::Cache`].
     AskCache,
 }
@@ -178,6 +191,56 @@ impl OnceFor {
             Self::Ten => 10,
             Self::Thirty => 30,
         }
+    }
+}
+
+/// Вид забраних файлів, яким його бачить людина.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheKind {
+    /// Фото.
+    Photos,
+    /// Відео, кружечки й GIF.
+    Films,
+    /// Стікери.
+    Stickers,
+    /// Аватари.
+    Faces,
+    /// Голосові, файли й усе з секретних чатів: що саме в них, відкрито не пишеться.
+    Other,
+}
+
+/// Усі види; код — місце в переліку.
+pub const CACHE_KINDS: [CacheKind; 5] = [
+    CacheKind::Photos,
+    CacheKind::Films,
+    CacheKind::Stickers,
+    CacheKind::Faces,
+    CacheKind::Other,
+];
+
+/// Скільки займають забрані файли кожного виду, байтів.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheUse([u64; CACHE_KINDS.len()]);
+
+impl CacheUse {
+    /// Додає `bytes` до виду `kind`.
+    pub fn add(&mut self, kind: CacheKind, bytes: u64) {
+        for (own, used) in CACHE_KINDS.iter().zip(&mut self.0) {
+            if *own == kind {
+                *used = used.saturating_add(bytes);
+            }
+        }
+    }
+
+    /// Скільки займає кожен вид.
+    pub fn kinds(&self) -> impl Iterator<Item = (CacheKind, u64)> {
+        CACHE_KINDS.into_iter().zip(self.0)
+    }
+
+    /// Скільки разом.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.0.iter().fold(0, |sum, used| sum.saturating_add(*used))
     }
 }
 
@@ -388,10 +451,28 @@ pub enum FileNews {
     NotPicked(FileTrouble),
     /// Скільки займають забрані файли.
     Cache {
-        /// Байтів.
-        used: u64,
+        /// За видами.
+        used: CacheUse,
         /// Скільки їм можна.
         limit: CacheLimit,
+        /// У сховищі бракує місця: нове показуємо, але не лишаємо.
+        full: bool,
+    },
+    /// Фото чату чи автора, увесь файл: до [`FACE_MAX`].
+    Face {
+        /// Чиє.
+        chat: i64,
+        /// Номер фото: інший — фото змінили.
+        photo: i64,
+        /// Байти.
+        data: Vec<u8>,
+    },
+    /// Фото не буде.
+    NoFace {
+        /// Чийого.
+        chat: i64,
+        /// Чому.
+        why: FileTrouble,
     },
 }
 
@@ -439,7 +520,8 @@ impl<'a> FileAsk<'a> {
             Self::Photo { .. } => PHOTO,
             Self::SendPicked { .. } => SEND_PICKED,
             Self::SetCache(_) => SET_CACHE,
-            Self::ClearCache => CLEAR_CACHE,
+            Self::ClearCache(_) => CLEAR_CACHE,
+            Self::Face { .. } => FACE,
             Self::AskCache => ASK_CACHE,
         }
     }
@@ -448,8 +530,9 @@ impl<'a> FileAsk<'a> {
         match kind {
             SHOW => Some(MESSAGE_PLACE + 2),
             OPEN_ONCE | SAVE_FILE | STOP_FILE => Some(MESSAGE_PLACE),
-            CLOSE_ONCE | UNPICK | CLEAR_CACHE | ASK_CACHE => Some(0),
-            PICK | SET_CACHE => Some(1),
+            CLOSE_ONCE | UNPICK | ASK_CACHE => Some(0),
+            PICK | SET_CACHE | CLEAR_CACHE => Some(1),
+            FACE => Some(9),
             PHOTO_PART => Some(PART_MAX),
             PHOTO => Some(9),
             SEND_PICKED => Some(MESSAGE_PLACE + 1 + 2 + MARKS_BYTES_MAX + MESSAGE_MAX),
@@ -495,7 +578,14 @@ impl<'a> FileAsk<'a> {
                 }
             }
             SET_CACHE => Self::SetCache(by_code(&CACHE_LIMITS, r.u8()?)?),
-            CLEAR_CACHE => Self::ClearCache,
+            CLEAR_CACHE => Self::ClearCache(match r.u8()? {
+                0 => None,
+                kind => Some(by_code(&CACHE_KINDS, kind.saturating_sub(1))?),
+            }),
+            FACE => Self::Face {
+                chat: r.i64()?,
+                need: by_code(&NEEDS, r.u8()?)?,
+            },
             ASK_CACHE => Self::AskCache,
             _ => return Err(WireError::Kind),
         })
@@ -521,7 +611,19 @@ impl<'a> FileAsk<'a> {
                 put_place(&mut head, chat, id);
                 &[]
             }
-            Self::CloseOnce | Self::Unpick | Self::ClearCache | Self::AskCache => &[],
+            Self::CloseOnce | Self::Unpick | Self::AskCache => &[],
+            Self::ClearCache(kind) => {
+                head.push(match kind {
+                    None => 0,
+                    Some(kind) => code(&CACHE_KINDS, &kind)?.saturating_add(1),
+                });
+                &[]
+            }
+            Self::Face { chat, need } => {
+                head.extend(chat.to_le_bytes());
+                head.push(code(&NEEDS, &need)?);
+                &[]
+            }
             Self::Pick { many } => {
                 head.push(many.into());
                 &[]
@@ -570,6 +672,8 @@ impl FileNews {
             Self::Picked { .. } => PICKED,
             Self::NotPicked(_) => NOT_PICKED,
             Self::Cache { .. } => CACHE,
+            Self::Face { .. } => FACE_HERE,
+            Self::NoFace { .. } => NO_FACE,
         }
     }
 
@@ -580,7 +684,9 @@ impl FileNews {
             ONCE => Some(MESSAGE_PLACE + 9),
             MOVING => Some(MESSAGE_PLACE + 16),
             PICKED => Some(4 + NAME_MAX + 14),
-            CACHE => Some(9),
+            CACHE => Some(size_of::<CacheUse>().saturating_add(2)),
+            FACE_HERE => Some(MESSAGE_PLACE + FACE_MAX),
+            NO_FACE => Some(9),
             NOT_PICKED => Some(1),
             _ => None,
         }
@@ -659,9 +765,28 @@ impl FileNews {
                     raw: r.bool()?,
                 }
             }
-            CACHE => Self::Cache {
-                used: r.u64()?,
-                limit: by_code(&CACHE_LIMITS, r.u8()?)?,
+            CACHE => {
+                let mut used = CacheUse::default();
+                for kind in &mut used.0 {
+                    *kind = r.u64()?;
+                }
+                Self::Cache {
+                    used,
+                    limit: by_code(&CACHE_LIMITS, r.u8()?)?,
+                    full: r.bool()?,
+                }
+            }
+            FACE_HERE => {
+                let (chat, photo) = place(r)?;
+                let data = r.rest().to_vec();
+                if data.is_empty() {
+                    return Err(WireError::Value);
+                }
+                Self::Face { chat, photo, data }
+            }
+            NO_FACE => Self::NoFace {
+                chat: r.i64()?,
+                why: by_code(&TROUBLES, r.u8()?)?,
             },
             NOT_PICKED => Self::NotPicked(by_code(&TROUBLES, r.u8()?)?),
             _ => return Err(WireError::Kind),
@@ -735,9 +860,17 @@ impl FileNews {
                 body.push((*raw).into());
             }
             Self::NotPicked(why) => body.push(code(&TROUBLES, why)?),
-            Self::Cache { used, limit } => {
-                body.extend(used.to_le_bytes());
-                body.push(code(&CACHE_LIMITS, limit)?);
+            Self::Cache { used, limit, full } => {
+                body.extend(used.0.iter().flat_map(|used| used.to_le_bytes()));
+                body.extend([code(&CACHE_LIMITS, limit)?, (*full).into()]);
+            }
+            Self::Face { chat, photo, data } => {
+                put_place(body, *chat, *photo);
+                body.extend_from_slice(data);
+            }
+            Self::NoFace { chat, why } => {
+                body.extend(chat.to_le_bytes());
+                body.push(code(&TROUBLES, why)?);
             }
         }
         Ok(())
@@ -763,7 +896,7 @@ pub(crate) mod samples {
                 width: 7,
                 height: 8,
             },
-            FileAsk::ClearCache,
+            FileAsk::ClearCache(None),
             FileAsk::AskCache,
         ];
         for full in [false, true] {
@@ -782,6 +915,8 @@ pub(crate) mod samples {
             text: "підпис",
         }));
         all.extend(CACHE_LIMITS.map(FileAsk::SetCache));
+        all.extend(CACHE_KINDS.map(|kind| FileAsk::ClearCache(Some(kind))));
+        all.extend(NEEDS.map(|need| FileAsk::Face { chat: -5, need }));
         all
     }
 
@@ -816,7 +951,17 @@ pub(crate) mod samples {
                 raw: true,
             },
         ];
-        all.extend(CACHE_LIMITS.map(|limit| FileNews::Cache { used: 7, limit }));
+        let mut used = CacheUse::default();
+        for (kind, bytes) in CACHE_KINDS.into_iter().zip(7..) {
+            used.add(kind, bytes);
+        }
+        let full = true;
+        all.extend(CACHE_LIMITS.map(|limit| FileNews::Cache { used, limit, full }));
+        all.push(FileNews::Face {
+            chat: -5,
+            photo: 6,
+            data: vec![1, 2, 3],
+        });
         all.extend(PICTURES_OF.map(|of| FileNews::Picture {
             of,
             chat,
@@ -831,6 +976,7 @@ pub(crate) mod samples {
             all.push(FileNews::NoPicture { of, chat, id, why });
             all.push(FileNews::Moved { chat, id, trouble });
             all.push(FileNews::NotPicked(why));
+            all.push(FileNews::NoFace { chat, why });
         }
         all
     }

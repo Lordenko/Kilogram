@@ -17,10 +17,10 @@ use std::time::{Duration, Instant};
 
 use kg_calls::machine::{Do as CallDo, Stage as CallStage};
 use kg_ipc::{
-    BUILD, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView, DESIGN_MAX, DutyNews, FileAsk,
-    FileNews, FileTrouble, GuardAsk, LinkInfo, LinkStep, LockPrefs, LoginRefusal, LoginStep,
-    LookAsk, LookNews, PlayAsk, Posted, Refusal, Status, SystemAsk, SystemNews, TalkNews,
-    ThemeChoice, ToCore, ToUi,
+    BUILD, CACHE_KINDS, CacheKind, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView,
+    DESIGN_MAX, DutyNews, FileAsk, FileNews, FileTrouble, GuardAsk, LinkInfo, LinkStep, LockPrefs,
+    LoginRefusal, LoginStep, LookAsk, LookNews, PlayAsk, Posted, Refusal, Status, SystemAsk,
+    SystemNews, TalkNews, ThemeChoice, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::hyprland::Workspace;
@@ -180,7 +180,8 @@ enum Screen {
 #[derive(Default)]
 struct Caching {
     limit: Option<CacheLimit>,
-    clear: bool,
+    /// Що забути.
+    clear: Vec<CacheKind>,
 }
 
 /// Чати акаунта очима головного потоку: лише те, що ще не віддано сховищу. Після блокування — порожньо.
@@ -851,14 +852,14 @@ impl Daemon {
                 }
                 self.tell_status()
             }
-            Report::Cache { used, limit } => {
+            Report::Cache { used, limit, full } => {
                 self.asked = false;
                 let stale = self.wanted_cache.is_some();
                 self.save_wanted()?;
                 if stale || self.in_force.is_none() {
                     return Ok(());
                 }
-                self.tell(&ToUi::File(FileNews::Cache { used, limit }))
+                self.tell(&ToUi::File(FileNews::Cache { used, limit, full }))
             }
             Report::Direct(saved) => {
                 self.asked = false;
@@ -1490,9 +1491,15 @@ impl Daemon {
                 for_all,
             },
             ToCore::SecretTimer { chat, seconds } => Ask::SecretTimer { chat, seconds },
-            ToCore::File(FileAsk::SetCache(limit)) => return self.cache(Some(limit), false),
-            ToCore::File(FileAsk::ClearCache) => return self.cache(None, true),
-            ToCore::File(FileAsk::AskCache) => return self.cache(None, false),
+            ToCore::File(FileAsk::SetCache(limit)) => return self.cache(Some(limit), &[]),
+            ToCore::File(FileAsk::ClearCache(kind)) => {
+                let kinds = match &kind {
+                    Some(kind) => std::slice::from_ref(kind),
+                    None => &CACHE_KINDS,
+                };
+                return self.cache(None, kinds);
+            }
+            ToCore::File(FileAsk::AskCache) => return self.cache(None, &[]),
             ToCore::File(ask) => {
                 if matches!(ask, FileAsk::OpenOnce { .. } | FileAsk::CloseOnce) {
                     self.player.close_once(self.me.files.once());
@@ -1771,7 +1778,7 @@ impl Daemon {
             .or_else(|| self.designs.take_wanted().map(Task::SetDesign))
             .or_else(|| {
                 let Caching { limit, clear } = self.wanted_cache.take()?;
-                if clear {
+                if !clear.is_empty() {
                     self.me.files.forget_copies();
                 }
                 Some(Task::Cache { limit, clear })
@@ -1875,11 +1882,13 @@ impl Daemon {
     }
 
     /// Прохання про забрані файли: поки сховище зайняте, наступні додаються до того, що чекає.
-    fn cache(&mut self, limit: Option<CacheLimit>, clear: bool) -> Result<(), Fatal> {
-        let old = self.wanted_cache.take().unwrap_or_default();
+    fn cache(&mut self, limit: Option<CacheLimit>, kinds: &[CacheKind]) -> Result<(), Fatal> {
+        let mut old = self.wanted_cache.take().unwrap_or_default();
+        old.clear.retain(|kind| !kinds.contains(kind));
+        old.clear.extend(kinds);
         self.wanted_cache = Some(Caching {
             limit: limit.or(old.limit),
-            clear: clear || old.clear,
+            clear: old.clear,
         });
         self.save_wanted()
     }

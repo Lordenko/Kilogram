@@ -157,6 +157,7 @@ void main() {
         canLeave: true,
         fades: true,
         trust: duty.TrustKind.scam,
+        photo: 5,
       ),
     );
     expect(chat.trust, Trust.scam);
@@ -318,6 +319,7 @@ void main() {
               name: 'name',
               known: true,
               trust: duty.TrustKind.scam,
+              photo: 6,
             ),
           ],
           messages: <rust.FoundMessageInfo>[

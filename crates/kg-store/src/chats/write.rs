@@ -2,7 +2,7 @@
 
 use super::{
     BTreeSet, CHANNELS_BELOW, Change, ChannelState, Chats, Dialog, Draft, Extra, File, Forward,
-    Load, MediaId, Message, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Room, Snapshot,
+    Load, MediaId, Message, OUTBOX_MAX, OptionalExtension, Outgoing, Peer, Photo, Room, Snapshot,
     StoreError, SyncState, Touched, Transaction, Waiting, message_flags, params, peer_flags,
     secret_id,
 };
@@ -551,6 +551,10 @@ impl Writer<'_> {
 
     fn peer(&mut self, peer: &Peer) -> Result<(), StoreError> {
         let was = self.is_forum(peer.id)?;
+        let face = match peer.face {
+            Some(photo) if !photo.sure && self.knows(peer.id)? => None,
+            face => face,
+        };
         // Неповний об'єкт (`min`) не знає ні права звертатись, ні чи можна писати: повного він
         // не заступає. А повний заступає будь-який, якщо в ньому щось змінилось.
         let mut s = self.tx.prepare(
@@ -576,6 +580,48 @@ impl Writer<'_> {
             self.show_room(peer.id.into());
             self.rename_secrets(peer.id, &peer.title)?;
             self.renew_forum(peer.id, was)?;
+        }
+        if let Some(photo) = face {
+            self.face(peer.id, photo)?;
+        }
+        Ok(())
+    }
+
+    fn knows(&self, peer: i64) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM tg_peer WHERE space = ?1 AND id = ?2)";
+        let mut s = self.tx.prepare(sql)?;
+        Ok(s.query_row([self.space, peer], |r| r.get(0))?)
+    }
+
+    /// У співрозмовника таке фото. Інше, ніж було, — стара картинка зникає.
+    fn face(&mut self, peer: i64, new: Photo) -> Result<(), StoreError> {
+        let sql = "SELECT photo FROM tg_face WHERE space = ?1 AND peer = ?2";
+        let row = self
+            .tx
+            .prepare(sql)?
+            .query_row([self.space, peer], |r| r.get(0));
+        let old: i64 = row.optional()?.unwrap_or(0);
+        if new.id == 0 {
+            let sql = "DELETE FROM tg_face WHERE space = ?1 AND peer = ?2";
+            self.tx.prepare(sql)?.execute([self.space, peer])?;
+        } else {
+            let sql =
+                "INSERT INTO tg_face (space, peer, photo, dc, hash) VALUES (?1, ?2, ?3, ?4, ?5)
+                       ON CONFLICT DO UPDATE SET photo = excluded.photo, dc = excluded.dc,
+                           hash = excluded.hash, used = iif(photo = excluded.photo, used, 0),
+                           data = iif(photo = excluded.photo, data, NULL)
+                       WHERE (photo, dc, hash) IS NOT (excluded.photo, excluded.dc, excluded.hash)";
+            let place = params![self.space, peer, new.id, new.dc, new.hash];
+            self.tx.prepare(sql)?.execute(place)?;
+        }
+        if old != new.id {
+            self.show_room(peer.into());
+            let sql = "SELECT chat FROM tg_secret WHERE space = ?1 AND user = ?2";
+            let mut s = self.tx.prepare(sql)?;
+            let rows = s.query_map([self.space, peer], |r| r.get(0))?;
+            for chat in rows {
+                self.touched.headers.insert(chat?);
+            }
         }
         Ok(())
     }
