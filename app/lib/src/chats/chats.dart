@@ -637,22 +637,18 @@ class OpenChat extends ChangeNotifier {
   /// Без посилання на сам чат: картинки переживають його.
   static Pictures _picturesOf(CoreClient core, int chat, PictureRoom room) =>
       Pictures(
-        (int id, {required bool full}) => core.showPicture(
-          chat,
-          id,
-          full: full,
-          side: full ? _fullSide : _smallSide,
-        ),
+        (
+          int id, {
+          required bool full,
+          required int side,
+          required PictureNeed need,
+        }) => core.showPicture(chat, id, full: full, side: side, need: need),
         room: room,
       );
 
   /// Довша сторона кружечка в чаті й відео на все вікно.
   static const double roundSide = 240;
   static const double _filmSide = 1280;
-
-  /// Довша сторона картинки, пікселів екрана: для чату й на все вікно.
-  static const int _smallSide = 360;
-  static const int _fullSide = 2560;
 
   static const Duration _readPause = Duration(milliseconds: 300);
   static const Duration _typingPause = Duration(seconds: 5);
@@ -1234,9 +1230,11 @@ class OpenChat extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// На екрані зараз [messages]; [scale] і [calm] — як у [Stickers.show].
+  /// На екрані зараз [messages], а недалеко від нього — [ahead]; [scale] і [calm] — як у
+  /// [Stickers.show].
   void show(
     List<Message> messages, {
+    List<Message> ahead = const <Message>[],
     required double scale,
     required bool calm,
   }) {
@@ -1245,18 +1243,21 @@ class OpenChat extends ChangeNotifier {
       messages,
       scale: scale,
       calm: calm,
-      keep: info != null && info.kind != ChatKind.secret,
+      // Про стерте в закритому чаті ядро не каже (`AUDIT.md` S261).
+      keep: info != null && info.kind != ChatKind.secret && !info.more.fades,
     );
     films.show(chat, messages, scale: scale, calm: calm);
     // Рухомому нерухома картинка ні до чого: ядро читало б той самий файл двічі.
     pictures.show(
       messages.where((Message message) => !stickers.moves(message.id)),
-    );
-    _showAgain = () => show(
-      <Message>[for (final Message message in messages) ?window[message.id]],
+      ahead: ahead,
       scale: scale,
-      calm: calm,
     );
+    List<Message> now(List<Message> old) => <Message>[
+      for (final Message message in old) ?window[message.id],
+    ];
+    _showAgain = () =>
+        show(now(messages), ahead: now(ahead), scale: scale, calm: calm);
   }
 
   /// Останнє [show] ще раз: просити тепер можна більше.
@@ -1272,6 +1273,7 @@ class OpenChat extends ChangeNotifier {
 
   void loadAgain() {
     stickers.loadAgain();
+    pictures.loadAgain();
     _showAgain?.call();
   }
 

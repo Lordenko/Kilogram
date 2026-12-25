@@ -46,7 +46,15 @@ class _Store {
   _Store({int limit = 1 << 20, PictureDecoder decode = imageOf})
     : decoder = _Decoder(decode) {
     pictures = Pictures(
-      (int id, {required bool full}) => asked.add('$id${full ? ' full' : ''}'),
+      (
+        int id, {
+        required bool full,
+        required int side,
+        required PictureNeed need,
+      }) {
+        asked.add('$id${full ? ' full' : ''}');
+        needs.add('$id ${need.name} $side');
+      },
       decode: decoder.call,
       room: PictureRoom(limit: limit),
     );
@@ -56,6 +64,9 @@ class _Store {
   final _Decoder decoder;
   late final Pictures pictures;
   final List<String> asked = <String>[];
+
+  /// Те саме з потребою й стороною.
+  final List<String> needs = <String>[];
 
   List<String> take() {
     final List<String> taken = asked.toList();
@@ -128,7 +139,12 @@ void main() {
     final _Decoder decoder = _Decoder();
     Pictures chat() {
       final Pictures pictures = Pictures(
-        (int id, {required bool full}) {},
+        (
+          int id, {
+          required bool full,
+          required int side,
+          required PictureNeed need,
+        }) {},
         decode: decoder.call,
         room: room,
       );
@@ -250,12 +266,98 @@ void main() {
     expect(store.pictures.troubleOf(1), FileTrouble.unreadable);
   });
 
+  test('what is near is asked for later and more weakly', () async {
+    final _Store store = _Store();
+    final List<Message> near = <Message>[_photo(1), _photo(2)];
+    store.pictures.show(<Message>[_photo(1)], ahead: near);
+    expect(store.needs, <String>['1 seen 360', '2 ahead 360']);
+    store.needs.clear();
+    // Під'їхало на екран раніше, ніж прийшло.
+    store.pictures.show(near);
+    expect(store.needs, <String>['2 seen 360']);
+    store.needs.clear();
+    store.pictures.show(near.sublist(0, 1), ahead: near);
+    expect(store.needs, isEmpty, reason: 'it is asked for already');
+  });
+
+  test('what did not come unseen is asked for when it is seen', () async {
+    final _Store store = _Store();
+    void show({required bool seen}) => store.pictures.show(
+      seen ? <Message>[_photo(1)] : const <Message>[],
+      ahead: <Message>[_photo(1)],
+    );
+    show(seen: false);
+    store.pictures.failed(const PictureFailed(_chat, 1, FileTrouble.other));
+    expect(store.pictures.troubleOf(1), isNull);
+    store.needs.clear();
+    show(seen: false);
+    expect(store.needs, isEmpty, reason: 'nobody waits for it');
+    show(seen: true);
+    expect(store.needs, <String>['1 seen 360']);
+  });
+
+  test('nothing is asked for ahead when there is no room', () async {
+    final _Store store = _Store(limit: 10);
+    store.pictures.show(<Message>[_photo(1)]);
+    expect(await store.give(1), isNotNull);
+    store.take();
+    store.pictures.show(<Message>[_photo(1)], ahead: <Message>[_photo(2)]);
+    expect(store.take(), isEmpty);
+  });
+
+  test('a dense screen gets a larger picture', () async {
+    final _Store store = _Store();
+    store.pictures.show(<Message>[_photo(1)], scale: 1);
+    await store.give(1, side: 360);
+    store.needs.clear();
+    store.pictures.show(<Message>[_photo(1)], scale: 1.2);
+    expect(store.needs, isEmpty, reason: 'the difference is not seen');
+    store.pictures.show(<Message>[_photo(1)], scale: 2);
+    expect(store.needs, <String>['1 seen 720']);
+    expect(store.small(1), isNotNull, reason: 'the old one stays till then');
+  });
+
+  test('a small photo is not asked for again and again', () async {
+    final _Store store = _Store();
+    store.pictures.show(<Message>[_photo(1)], scale: 1);
+    await store.give(1, side: 100);
+    store.needs.clear();
+    store.pictures.show(<Message>[_photo(1)], scale: 2);
+    expect(store.needs, isEmpty, reason: 'there are no more pixels in it');
+  });
+
+  test('without automatic downloads a tap brings the picture', () async {
+    final _Store store = _Store();
+    void show() => store.pictures.show(<Message>[_photo(1), _photo(2)]);
+    void refuse(int id) =>
+        store.pictures.failed(PictureFailed(_chat, id, FileTrouble.off));
+    show();
+    refuse(1);
+    refuse(2);
+    expect(store.pictures.troubleOf(1), FileTrouble.off);
+    store.needs.clear();
+    show();
+    expect(store.needs, isEmpty);
+    store.pictures.retry(1);
+    expect(store.needs, <String>['1 tapped 360']);
+    store.needs.clear();
+    // Автозавантаження ввімкнули.
+    store.pictures.loadAgain();
+    show();
+    expect(store.needs, <String>['2 seen 360']);
+  });
+
   test('the full picture lives while it is looked at', () async {
     final _Store store = _Store();
     store.pictures
       ..show(<Message>[_photo(1)])
       ..open(1);
-    expect(store.take(), <String>['1', '1 full']);
+    // Натиснуте потрібне дужче: ядро забере його першим.
+    expect(store.needs, <String>[
+      '1 seen 360',
+      '1 tapped 360',
+      '1 tapped 2560',
+    ]);
     await store.give(1, full: true);
     final ui.Image image = store.full(1)!;
     store.pictures.close();
@@ -275,7 +377,12 @@ void main() {
         return made.last;
       });
       final Pictures pictures = Pictures(
-        (int id, {required bool full}) {},
+        (
+          int id, {
+          required bool full,
+          required int side,
+          required PictureNeed need,
+        }) {},
         decode: decoder.call,
         room: PictureRoom(),
       );

@@ -1087,7 +1087,7 @@ void main() {
       ]) {
         tester.binding.handleAppLifecycleStateChanged(state);
       }
-      expect(core.take(), <String>['still 1']);
+      expect(core.take(), <String>['still 1 kept']);
       for (final AppLifecycleState state in <AppLifecycleState>[
         AppLifecycleState.inactive,
         AppLifecycleState.resumed,
@@ -1097,6 +1097,43 @@ void main() {
       await tester.pump();
       expect(core.take(), <String>['sticker 1 224']);
     });
+
+    // Про стерте в закритому чаті ядро не каже (`AUDIT.md` S261).
+    for (final (ChatKind kind, bool fades, String stopped)
+        in <(ChatKind, bool, String)>[
+          (ChatKind.person, false, 'still 1 kept'),
+          (ChatKind.person, true, 'still 1'),
+          (ChatKind.secret, false, 'still 1'),
+        ]) {
+      testWidgets('is kept unpacked: ${kind.name}, fades: $fades', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _open(tester, <Message>[
+          _sticker(1),
+        ], kind: kind);
+        await _emit(
+          tester,
+          core,
+          ChatChanged(
+            ChatInfo(
+              chat: _chat,
+              kind: kind,
+              title: 'Оля',
+              more: ChatMore(fades: fades),
+            ),
+          ),
+        );
+        core.take();
+        tester.binding
+          ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+          ..handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        expect(core.take(), <String>[stopped]);
+        tester.binding
+          ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+          ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+      });
+    }
 
     test('gives its place up before another takes it', () {
       final _Core core = _Core()..places = 1;

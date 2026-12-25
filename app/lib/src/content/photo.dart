@@ -38,8 +38,6 @@ BubbleContent photoContent(BuildContext context, MessageScene scene) {
 /// Вужчим за це стовпчик підпису читати незручно.
 const double captionMin = 200;
 
-/// Довша сторона фото в чаті.
-const double photoSide = 360;
 const double _photoMin = 120;
 
 /// Ширина місця під фото і його співвідношення сторін. Лише зі слів повідомлення: місце, що
