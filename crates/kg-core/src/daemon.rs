@@ -1214,7 +1214,7 @@ impl Daemon {
         }
         while let Some(act) = self.player.next() {
             match act {
-                player::Act::Fetch { chat, id } => self.me.files.play(chat, id),
+                player::Act::Fetch { chat, id, need } => self.me.files.play(chat, id, need),
                 player::Act::Leave { chat, id } => self.me.files.unplay(chat, id),
                 player::Act::Tell(news) => self.tell(&ToUi::Play(news))?,
                 player::Act::Show(news, frames) => {
@@ -1225,7 +1225,7 @@ impl Daemon {
                     }
                 }
                 player::Act::Heard { chat, id } => self.ask(Ask::Heard { chat, id })?,
-                player::Act::Film { chat, id } => self.me.files.film(chat, id),
+                player::Act::Film { chat, id, need } => self.me.files.film(chat, id, need),
                 player::Act::Unfilm { chat, id } => self.me.files.unfilm(chat, id),
                 player::Act::Read {
                     film,
@@ -1291,7 +1291,7 @@ impl Daemon {
             // Шматок картинки — лише коли UI прочитав попередній: інакше черга росла б, скільки
             // важить картинка.
             let free = self.ui.as_ref().is_some_and(|ui| !ui.has_queued());
-            self.me.files.turn(free);
+            self.me.files.turn(free, self.system.autoload_wanted());
             let mut idle = true;
             while let Some(what) = self.me.files.next() {
                 idle = false;
@@ -1511,8 +1511,14 @@ impl Daemon {
             _ => return Ok(()),
         };
         match &ask {
-            Ask::Open { room, .. } => self.me.desk.room = Some(*room),
-            Ask::Close => self.me.desk.room = None,
+            Ask::Open { room, .. } => {
+                self.me.desk.room = Some(*room);
+                self.me.files.attend(Some(room.chat));
+            }
+            Ask::Close => {
+                self.me.desk.room = None;
+                self.me.files.attend(None);
+            }
             _ => {}
         }
         self.ask(ask)

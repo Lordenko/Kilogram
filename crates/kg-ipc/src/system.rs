@@ -18,6 +18,7 @@ const NOTIFY: u16 = 0x17b;
 const OPEN: u16 = 0x17c;
 const CHIP: u16 = 0x17d;
 const PRIVACY: u16 = 0x17e;
+const AUTOLOAD: u16 = 0x1d0;
 
 /// Що показувати про нове повідомлення поза вікном.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,6 +55,9 @@ pub enum SystemAsk<'a> {
     LastSeen(LastSeen),
     /// Чи ховати час прочитання від тих, хто не бачить «востаннє в мережі».
     HideRead(bool),
+    /// Чи забирати файли, щойно їх видно. Ні — лише ті, на які людина натиснула. Відповідь —
+    /// [`SystemNews::Autoload`].
+    Autoload(bool),
 }
 
 /// Хто бачить, коли людина востаннє була в мережі.
@@ -99,7 +103,7 @@ const PRIVACY_REFUSALS: [Option<PrivacyRefusal>; 4] = [
     Some(PrivacyRefusal::Failed),
 ];
 
-const PLAINS: [SystemAsk<'static>; 12] = [
+const PLAINS: [SystemAsk<'static>; 14] = [
     SystemAsk::UseProxy(false),
     SystemAsk::UseProxy(true),
     SystemAsk::ForgetProxy,
@@ -112,6 +116,8 @@ const PLAINS: [SystemAsk<'static>; 12] = [
     SystemAsk::LastSeen(LastSeen::Nobody),
     SystemAsk::HideRead(false),
     SystemAsk::HideRead(true),
+    SystemAsk::Autoload(false),
+    SystemAsk::Autoload(true),
 ];
 
 const NOTIFIES: [Notify; 3] = [Notify::Off, Notify::Plain, Notify::Names];
@@ -168,6 +174,8 @@ pub enum SystemNews {
         /// `None` — виконано.
         refused: Option<PrivacyRefusal>,
     },
+    /// Чи файли забираються самі.
+    Autoload(bool),
 }
 
 impl<'a> SystemAsk<'a> {
@@ -215,13 +223,14 @@ impl SystemNews {
             Self::Open(_) => OPEN,
             Self::Chip { .. } => CHIP,
             Self::Privacy { .. } => PRIVACY,
+            Self::Autoload(_) => AUTOLOAD,
         }
     }
 
     pub(crate) const fn limit(kind: u16) -> Option<usize> {
         match kind {
             PROXY => Some(2 + 2 + 1 + 2 + HOST_MAX),
-            NOTIFY => Some(1),
+            NOTIFY | AUTOLOAD => Some(1),
             OPEN | CHIP => Some(8),
             PRIVACY => Some(5),
             _ => None,
@@ -244,6 +253,7 @@ impl SystemNews {
                 Ok(Self::Proxy { saved, refused })
             }
             NOTIFY => Ok(Self::Notify(by_code(&NOTIFIES, r.u8()?)?)),
+            AUTOLOAD => Ok(Self::Autoload(r.bool()?)),
             OPEN => Ok(Self::Open(r.i64()?)),
             CHIP => Ok(Self::Chip {
                 min_chars: r.u32()?,
@@ -279,6 +289,7 @@ impl SystemNews {
             }
             Self::Notify(mode) => body.push(code(&NOTIFIES, mode)?),
             Self::Open(chat) => body.extend(chat.to_le_bytes()),
+            Self::Autoload(on) => body.push((*on).into()),
             Self::Chip { min_chars, places } => {
                 body.extend(min_chars.to_le_bytes());
                 body.extend(places.to_le_bytes());
@@ -313,6 +324,7 @@ pub(crate) mod samples {
     pub(crate) fn news() -> Vec<SystemNews> {
         let mut all: Vec<_> = NOTIFIES.map(SystemNews::Notify).into();
         all.push(SystemNews::Open(-1_000_000_000_009));
+        all.extend([false, true].map(SystemNews::Autoload));
         all.push(SystemNews::Chip {
             min_chars: 8,
             places: 2,

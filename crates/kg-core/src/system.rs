@@ -1,5 +1,5 @@
-//! Налаштування профілю, які стосуються системи: через який проксі з'єднуватись і що казати у
-//! сповіщенні. Лежать у профілі, тож без пароля про них не каже ніщо на диску (інваріант 1).
+//! Налаштування профілю, які стосуються системи: через який проксі з'єднуватись, що казати у
+//! сповіщенні й чи забирати файли без натиску. Лежать у профілі, тож без пароля про них не каже ніщо на диску (інваріант 1).
 
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ use crate::net::Route;
 
 const PROXY: &[u8] = b"net/proxy";
 const NOTIFY: &[u8] = b"system/notify";
+const AUTOLOAD: &[u8] = b"files/auto";
 
 const NOTIFIES: [Notify; 3] = [Notify::Off, Notify::Plain, Notify::Names];
 
@@ -47,6 +48,7 @@ pub(crate) enum Setting {
     /// `None` — забути.
     Proxy(Option<Saved>),
     Notify(Notify),
+    Autoload(bool),
 }
 
 impl Setting {
@@ -63,6 +65,7 @@ impl Setting {
                     let place = NOTIFIES.iter().position(|one| one == mode)?;
                     (NOTIFY, vec![u8::try_from(place).ok()?])
                 }
+                Self::Autoload(on) => (AUTOLOAD, vec![u8::from(*on)]),
             };
             store.put(name, &value, &mut OsEntropy).ok()
         })
@@ -75,6 +78,8 @@ pub(crate) struct Settings {
     /// Проксі, можливо, є, але не прочитався.
     pub(crate) unsure: bool,
     pub(crate) notify: Notify,
+    /// Чи забирати із сервера файли, на які людина не натискала.
+    pub(crate) autoload: bool,
 }
 
 impl Settings {
@@ -83,6 +88,7 @@ impl Settings {
         proxy: None,
         unsure: true,
         notify: Notify::Plain,
+        autoload: false,
     };
 
     pub(crate) fn load(profile: &mut Unlocked<FileDevice>) -> Self {
@@ -95,11 +101,16 @@ impl Settings {
             let place = saved.map_or(Some(1), |s| s.value().first().copied())?;
             NOTIFIES.get(usize::from(place)).copied()
         });
+        let autoload = with(profile, |store| {
+            let saved = store.get(AUTOLOAD).ok()?;
+            Some(saved.is_none_or(|s| s.value() == [1]))
+        });
         Self {
             unsure: proxy.is_none(),
             proxy: proxy.flatten(),
             // Не прочиталось — менше, а не більше.
             notify: notify.unwrap_or(Notify::Off),
+            autoload: autoload.unwrap_or(false),
         }
     }
 

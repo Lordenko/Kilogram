@@ -3,7 +3,7 @@
 use kg_crypto::{KEYRING_BODY_LEN, MIN_GROUPS, OsEntropy};
 
 use super::*;
-use crate::chats::{Attached, Change, File, Load, Message, Outgoing, Stored};
+use crate::chats::{Attached, Change, File, Kept, Load, Message, Outgoing, SMALL_MAX, Stored};
 use crate::container::tests::disk::{Crashes, Disk, Fate, Image, Rng, Step};
 use crate::container::tests::{lane, readable, readable_mk};
 use crate::db::tests::{canary, contains, key};
@@ -508,8 +508,9 @@ fn a_sent_file_stays() {
                 .unwrap();
         }
         sweep(&db);
-        let stored = db.stored_file(1, file, 9).unwrap().unwrap();
-        assert!(stored.media == waiting && stored.size == 5);
+        let stored = db.stored_file(1, file, 9).unwrap();
+        let (media, size) = (waiting, 5);
+        assert!(stored == Some(Kept::Media(Stored { media, size })));
     }
     // Самого повідомлення ще немає, а файл уже не в черзі.
     let waiting = upload(&db, b"photo", &arena).unwrap();
@@ -525,7 +526,9 @@ fn a_sent_file_stays() {
     ));
     db.chats(1, None).apply(1, &[photo(3, 53)]).unwrap();
     sweep(&db);
-    assert!(db.stored_file(1, 53, 9).unwrap().unwrap().media == waiting);
+    let (media, size) = (waiting, 5);
+    let stored = db.stored_file(1, 53, 9).unwrap();
+    assert!(stored == Some(Kept::Media(Stored { media, size })));
 }
 
 /// Ненадіслане — єдина копія: ні брак місця, ні прибирання його не чіпають.
@@ -568,6 +571,122 @@ fn space_is_taken_from_files_opened_long_ago() {
     assert_eq!(rows(&db), 3);
 }
 
+const DAY: i32 = 24 * 60 * 60;
+
+fn used(db: &Database, file: i64) -> i32 {
+    let sql = "SELECT used FROM tg_file WHERE space = 1 AND file = ?1";
+    db.conn().query_row(sql, [file], |r| r.get(0)).unwrap()
+}
+
+/// Що тут лишилось; саме питання переглядом не є.
+fn left(db: &Database) -> Vec<i64> {
+    let sql = "SELECT file FROM tg_file ORDER BY file";
+    let mut s = db.conn().prepare(sql).unwrap();
+    let rows = s.query_map([], |r| r.get(0)).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// Перегляд диска не торкається, а на диск іде лише день (інваріант 18). Доки база відкрита, порядок
+/// усе одно точний: забувається те, чого не відкривали, а з відкритого — давніше.
+#[test]
+fn looking_writes_nothing_until_the_end() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    let files = [50, 60, 70, 80];
+    let new: Vec<_> = (1..).zip(files).map(|(id, file)| photo(id, file)).collect();
+    db.chats(1, None).apply(1, &new).unwrap();
+    for file in files {
+        keep(&db, file, 9000, DAY + 5, &arena);
+    }
+    assert_eq!(files.map(|file| used(&db, file)), [DAY; 4]);
+    let changes = || db.conn().total_changes();
+    let before = (changes(), disk.writes());
+    for file in [70, 50, 60, 50, 70] {
+        assert!(db.stored_file(1, file, 3 * DAY + 7).unwrap().is_some());
+    }
+    assert_eq!((changes(), disk.writes()), before);
+    assert!(db.trim_files(30_000).unwrap());
+    db.save_views().unwrap();
+    assert_eq!([50, 60, 70].map(|file| used(&db, file)), [3 * DAY; 3]);
+    assert_eq!(left(&db), [50, 60, 70]);
+    // Другий раз того ж дня писати вже нічого.
+    let rows = changes();
+    for file in [60, 70, 50] {
+        db.stored_file(1, file, 3 * DAY + 9).unwrap();
+    }
+    db.save_views().unwrap();
+    assert_eq!(changes(), rows);
+    // Завеликий іде першим, хоч його щойно відкривали.
+    keep(&db, 60, 20_000, DAY, &arena);
+    for file in [70, 60, 50] {
+        db.stored_file(1, file, 4 * DAY).unwrap();
+    }
+    assert!(db.trim_files(19_000).unwrap());
+    assert_eq!(left(&db), [50, 70]);
+    assert!(db.trim_files(9000).unwrap());
+    assert_eq!(left(&db), [50]);
+}
+
+/// Дрібне лежить у базі й зникає так само, як і решта: з повідомленням, за межею, з акаунтом.
+#[test]
+fn small_files_live_in_the_database() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    let new = [photo(1, 50), photo(2, 60), photo(3, 70)];
+    db.chats(1, None).apply(1, &new).unwrap();
+    let small = |db: &Database| -> i64 {
+        let sql = "SELECT count(*) FROM tg_small";
+        db.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let read = |db: &Database, file| match db.stored_file(1, file, 0).unwrap() {
+        Some(Kept::Small(bytes)) => bytes,
+        _ => panic!("not a small file"),
+    };
+    db.keep_small(1, 50, b"first", DAY).unwrap();
+    db.keep_small(1, 50, b"second", DAY).unwrap();
+    db.keep_small(1, 60, &[7; SMALL_MAX], 2 * DAY).unwrap();
+    assert_eq!(
+        (read(&db, 50), read(&db, 60).len()),
+        (b"second".into(), SMALL_MAX)
+    );
+    assert_eq!((small(&db), rows(&db)), (2, 0));
+    assert!(db.stored_file(2, 50, 0).unwrap().is_none());
+    assert!(matches!(
+        db.chats(1, None).message(CHAT, 1).unwrap().unwrap().file,
+        Some(Attached::There { here: true, .. })
+    ));
+    for wrong in [&[][..], &[7; SMALL_MAX + 1]] {
+        assert!(db.keep_small(1, 70, wrong, DAY).is_err());
+    }
+    // Звичайний файл поруч живе, а межа рахує обидва.
+    let media = keep(&db, 70, 9000, 3 * DAY, &arena);
+    sweep(&db);
+    assert_eq!(download(&db, media, &arena).unwrap(), bytes(1, 9000));
+    let all = SMALL_MAX as u64 + 9006;
+    assert_eq!(db.files_size().unwrap(), all);
+    // Те саме, але вже в контейнері: старого в базі не лишається.
+    keep(&db, 50, 9000, 4 * DAY, &arena);
+    sweep(&db);
+    assert_eq!((small(&db), rows(&db)), (1, 2));
+    db.save_views().unwrap();
+    assert!(db.trim_files(20_000).unwrap());
+    assert_eq!(small(&db), 0);
+    db.keep_small(1, 60, b"again", DAY).unwrap();
+    let gone = Change::Deleted {
+        channel: None,
+        ids: vec![2],
+    };
+    db.chats(1, None).apply(1, &[gone]).unwrap();
+    sweep(&db);
+    assert_eq!((small(&db), rows(&db)), (0, 2));
+    db.keep_small(1, 70, b"account", DAY).unwrap();
+    assert_eq!(db.chat_spaces().unwrap(), [1]);
+    db.erase_chats(1).unwrap();
+    assert_eq!(small(&db), 0);
+}
+
 /// Межа забирає те, чого найдовше не відкривали, а «очистити» — усе, крім ненадісланого.
 #[test]
 fn the_cache_has_a_limit_and_can_be_emptied() {
@@ -580,21 +699,20 @@ fn the_cache_has_a_limit_and_can_be_emptied() {
     let out = outgoing(1, waiting, 7);
     db.chats(1, None).enqueue(vec![out], 5).unwrap().unwrap();
     for (file, used) in [(50, 3), (60, 1), (70, 2)] {
-        keep(&db, file, 9000, used, &arena);
+        keep(&db, file, 9000, used * DAY, &arena);
     }
     assert_eq!(db.files_size().unwrap(), 27_000);
     assert!(!db.trim_files(27_000).unwrap());
-    let here = |db: &Database| [50, 60, 70].map(|n| db.stored_file(1, n, 0).unwrap().is_some());
     assert!(db.trim_files(10_000).unwrap());
-    assert_eq!(here(&db), [true, false, true]);
+    assert_eq!(left(&db), [50, 70]);
     assert!(db.trim_files(10_000).unwrap());
-    assert_eq!(here(&db), [true, false, false]);
+    assert_eq!(left(&db), [50]);
     assert!(!db.trim_files(10_000).unwrap());
     // Завеликий сам іде раніше за давніший малий.
-    keep(&db, 60, 20_000, 4, &arena);
+    keep(&db, 60, 20_000, 4 * DAY, &arena);
     assert!(db.trim_files(10_000).unwrap());
-    assert_eq!(here(&db), [true, false, false]);
-    keep(&db, 60, 9000, 4, &arena);
+    assert_eq!(left(&db), [50]);
+    keep(&db, 60, 9000, 4 * DAY, &arena);
     db.forget_files().unwrap();
     erase(&db);
     assert_eq!((db.files_size().unwrap(), rows(&db)), (0, 1));

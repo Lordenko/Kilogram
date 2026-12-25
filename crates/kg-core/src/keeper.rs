@@ -1104,7 +1104,7 @@ impl Worker {
                 // Кинуте чи обірване вже видалене, лишилось стерти.
                 let chores = self.chores(reserve);
                 chores.erase |= matches!(done, None | Some(Shelved::Failed(_)));
-                chores.trim |= matches!(done, Some(Shelved::Kept(_)));
+                chores.trim |= matches!(done, Some(Shelved::Kept(_) | Shelved::Saved));
                 done
             }
         }
@@ -1203,6 +1203,15 @@ impl Worker {
         let Some(mut profile) = self.profile.take() else {
             return Report::Closed(Vec::new());
         };
+        // Перегляд на диск не писав: коли що відкривали, іде сюди разом (інваріант 18). При стиранні
+        // профілю сюди не доходить, а не вийшло — забудеться лише не той файл.
+        for reserve in [false, true] {
+            if let Some(mut rooms) = accounts(&mut profile, reserve)
+                && let Ok((db, _)) = rooms.parts()
+            {
+                let _ = db.save_views();
+            }
+        }
         // До першої синхронізації листів ще не було, і рахувати їх нема від чого.
         let places = own.into_iter().filter_map(|(seat, space)| {
             let state = profile.chats(space).sync_state().ok().flatten()?;

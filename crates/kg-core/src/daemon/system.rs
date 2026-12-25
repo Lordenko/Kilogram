@@ -1,4 +1,4 @@
-//! Проксі й сповіщення очима головного потоку: що людина вибрала і що вже записано.
+//! Проксі, сповіщення й автозавантаження очима головного потоку: що людина вибрала і що вже записано.
 
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ pub(super) struct System {
     /// чергу (`AUDIT.md` S45).
     proxy: Option<Setting>,
     notify: Option<Setting>,
+    autoload: Option<Setting>,
     /// Що сховище пише зараз.
     saving: Option<Setting>,
 }
@@ -28,6 +29,7 @@ impl System {
             now: Settings::NONE,
             proxy: None,
             notify: None,
+            autoload: None,
             saving: None,
         }
     }
@@ -35,6 +37,7 @@ impl System {
     /// Наступне завдання сховищу.
     pub(super) fn next(&mut self) -> Option<Task> {
         let next = self.proxy.take().or_else(|| self.notify.take());
+        let next = next.or_else(|| self.autoload.take());
         self.saving.clone_from(&next);
         next.map(Task::System)
     }
@@ -44,6 +47,14 @@ impl System {
         match (&self.notify, &self.saving) {
             (Some(Setting::Notify(mode)), _) | (_, Some(Setting::Notify(mode))) => *mode,
             _ => self.now.notify,
+        }
+    }
+
+    /// Чи забирати файли без натиску, навіть якщо цього ще не записано.
+    pub(super) const fn autoload_wanted(&self) -> bool {
+        match (&self.autoload, &self.saving) {
+            (Some(Setting::Autoload(on)), _) | (_, Some(Setting::Autoload(on))) => *on,
+            _ => self.now.autoload,
         }
     }
 
@@ -57,7 +68,7 @@ impl System {
         let settings = Settings {
             proxy: proxy.clone(),
             unsure: false,
-            notify: self.now.notify,
+            ..Settings::NONE
         };
         Some(settings.route())
     }
@@ -106,6 +117,7 @@ impl Daemon {
             }
             SystemAsk::ForgetProxy => self.system.proxy = Some(Setting::Proxy(None)),
             SystemAsk::Notify(mode) => self.system.notify = Some(Setting::Notify(mode)),
+            SystemAsk::Autoload(on) => self.system.autoload = Some(Setting::Autoload(on)),
             SystemAsk::FreeChip { .. } => return Ok(()),
             SystemAsk::Privacy => return self.ask_privacy(PrivacyAsk::Show),
             SystemAsk::LastSeen(seen) => return self.ask_privacy(PrivacyAsk::LastSeen(seen)),
@@ -172,12 +184,24 @@ impl Daemon {
                 }
                 self.tell_notify()
             }
+            Setting::Autoload(on) => {
+                if done {
+                    self.system.now.autoload = on;
+                }
+                self.tell_autoload()
+            }
         }
     }
 
     pub(super) fn greet_system(&mut self) -> Result<(), Fatal> {
         self.tell_proxy(None)?;
+        self.tell_autoload()?;
         self.tell_notify()
+    }
+
+    fn tell_autoload(&mut self) -> Result<(), Fatal> {
+        let on = self.system.now.autoload;
+        self.tell(&ToUi::System(SystemNews::Autoload(on)))
     }
 
     fn tell_proxy(&mut self, refused: Option<ProxyRefusal>) -> Result<(), Fatal> {

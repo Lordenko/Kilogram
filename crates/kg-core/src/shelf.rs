@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 use kg_crypto::{Entropy, OsEntropy, padme};
 use kg_ipc::{FileTrouble, MediaKind};
 use kg_secmem::Arena;
-use kg_store::chats::{Attached, Stored, message_flags, peer_flags};
+use kg_store::chats::{Attached, Kept, Stored, message_flags, peer_flags};
 use kg_store::{ContainerError, FileDevice, Lock, MediaUpload, StoreError};
 use kg_vault::{Accounts, VaultError};
 
 use crate::chats::queued_kind;
-use crate::files::{Found, Shelf, Shelved, Stash};
+use crate::files::{Found, Shelf, Shelved, Show, Stash};
 use crate::net::{Remote, Spot, bare};
 use crate::seat::Seat;
 use crate::secret::is_secret;
@@ -98,6 +98,13 @@ impl Shelves {
                 db.keep_file(space, file, stored, now)?;
                 Ok(Shelved::Kept(Box::new(stash)))
             }),
+            // Дрібне й так відкрите: замка воно не мало б, тож із секретного чату сюди не йде.
+            Shelf::KeepSmall { file, bytes } => {
+                profile.parts().map_err(Fault::from).and_then(|(db, _)| {
+                    db.keep_small(space, file, &bytes, now)?;
+                    Ok(Shelved::Saved)
+                })
+            }
             // Повідомленнями відає `Book`: сюди вони не доходять.
             Shelf::Send(..) | Shelf::SendOnce(..) | Shelf::Opened { .. } | Shelf::Loaded { .. } => {
                 Err(Fault(FileTrouble::Failed))
@@ -207,12 +214,11 @@ pub(crate) fn open_size(size: u64, lock: Option<Lock>) -> u64 {
     lock.and_then(|_| padme(size)).unwrap_or(size)
 }
 
-/// `show` — картинкою: від відео тоді потрібна лише обкладинка.
 fn find(
     profile: &mut Accounts<'_, FileDevice>,
     space: u32,
     (chat, id): (i64, i64),
-    show: bool,
+    show: Option<Show>,
     now: i32,
 ) -> Result<Shelved, Fault> {
     let gone = Fault(FileTrouble::Gone);
@@ -233,7 +239,7 @@ fn find(
         openable,
         protected,
         stored: None,
-        cover: Vec::new(),
+        bytes: Vec::new(),
         spot: None,
         keys: None,
     };
@@ -250,9 +256,9 @@ fn find(
         // чату сервер не має.
         _ if openable && !is_secret(chat) => found.spot = spot(None, None),
         None => return Err(gone),
-        Some(Attached::Queued(load)) if show && !load.cover.is_empty() => {
+        Some(Attached::Queued(load)) if show.is_some() && !load.cover.is_empty() => {
             (found.kind, found.sides) = (MediaKind::Picture, load.sides);
-            (found.size, found.cover) = (load.cover.len() as u64, load.cover);
+            (found.size, found.bytes) = (load.cover.len() as u64, load.cover);
         }
         Some(Attached::Queued(load)) => {
             (found.kind, found.sides) = (queued_kind(load.content), load.sides);
@@ -265,7 +271,7 @@ fn find(
                 None => None,
             };
             let mut remote = Remote::decode(file.id, &file.place).ok_or(gone)?;
-            if show && remote.kind.is_film() {
+            if show.is_some() && remote.kind.is_film() {
                 remote = remote.cover().ok_or(gone)?;
             }
             let there = remote.is_there();
@@ -273,13 +279,39 @@ fn find(
                 found.seconds = chats.timer(chat, id)?;
             }
             let (db, _) = profile.parts()?;
-            let stored = db.stored_file(space, remote.file, now)?;
+            let small = remote.cover().filter(|_| show == Some(Show::Small));
+            let mut kept = match &small {
+                Some(small) => db.stored_file(space, small.file, now)?,
+                None => None,
+            };
+            if kept.is_none() {
+                // Меншого немає, а найбільше вже тут (своє надіслане) — досить його.
+                kept = db.stored_file(space, remote.file, now)?;
+            }
+            if kept.is_none()
+                && let Some(small) = small
+            {
+                remote = small;
+            }
+            let stored = match kept {
+                Some(Kept::Media(stored)) => Some(stored),
+                // Відео читають із будь-якого місця, а це вміє лише контейнер.
+                Some(Kept::Small(bytes)) if show.is_some() || !remote.kind.is_film() => {
+                    found.bytes = bytes;
+                    None
+                }
+                _ => None,
+            };
             found.keys = remote.keys.take();
             (found.kind, found.sides, found.length) = (remote.kind, remote.sides, remote.seconds);
             // Надіслане нами сервер стискає по-своєму: довжина тут — того, що в нас. У файла
             // секретного чату вона тут округлена, а справжню каже повідомлення.
             let ours = stored.filter(|_| found.keys.is_none());
-            found.size = ours.map_or(remote.size, |stored| stored.size);
+            found.size = match (ours, found.bytes.len()) {
+                (Some(stored), _) => stored.size,
+                (None, 0) => remote.size,
+                (None, len) => len as u64,
+            };
             let lock = found.keys.as_ref().map(|keys| keys.lock);
             found.stored = stored.map(|Stored { media, .. }| Stash { media, lock });
             found.name.clone_from(&remote.name);

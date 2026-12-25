@@ -1581,7 +1581,7 @@ impl Writer<'_> {
                     id,
                     media,
                     size,
-                    message.date
+                    super::files::day(message.date)
                 ])?;
         }
         let place = (message.chat, i64::from(id));

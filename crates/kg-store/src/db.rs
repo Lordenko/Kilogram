@@ -1,6 +1,7 @@
 //! База SQLCipher (ARCHITECTURE.md §5): відкриття сирим ключем, прагми й закриття при
 //! блокуванні.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::build::check_build;
+use crate::chats::Views;
 use crate::error::StoreError;
 use crate::migrate::{MIGRATIONS, migrate};
 use crate::session::MediaSpace;
@@ -22,6 +24,8 @@ const RAW_KEY_LEN: usize = 67;
 pub struct Database {
     // Поля закриваються в цьому порядку: спершу з'єднання.
     pub(crate) conn: Connection,
+    /// Які файли відкривали: на диск — раз, перед закриттям.
+    pub(crate) views: Box<RefCell<Views>>,
     space: Option<Arc<dyn MediaSpace>>,
     _mount: Option<Mount>,
 }
@@ -125,6 +129,7 @@ pub(crate) fn open_mounted(
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     let db = Database {
         conn,
+        views: Box::default(),
         space: Some(space),
         _mount: Some(mount),
     };
@@ -214,6 +219,7 @@ impl Database {
     pub fn close_for_lock(self) -> Result<(), CloseError> {
         let Self {
             conn,
+            views,
             space,
             _mount: mount,
         } = self;
@@ -234,6 +240,7 @@ impl Database {
                 error: StoreError::NotClosed,
                 db: Some(Self {
                     conn,
+                    views,
                     space,
                     _mount: mount,
                 }),
