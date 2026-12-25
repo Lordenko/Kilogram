@@ -52,7 +52,7 @@ CREATE TABLE tg_dialog (
     marked INTEGER NOT NULL CHECK (marked IN (0, 1)),
     pinned INTEGER NOT NULL,
     archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
-    date INTEGER NOT NULL, topics INTEGER NOT NULL DEFAULT 0 CHECK (topics IN (0, 1)), pins INTEGER NOT NULL DEFAULT 0 CHECK (pins IN (0, 1)), guest INTEGER NOT NULL DEFAULT 0 CHECK (guest IN (0, 1)), blank INTEGER NOT NULL DEFAULT 0 CHECK (blank IN (0, 1)),
+    date INTEGER NOT NULL, topics INTEGER NOT NULL DEFAULT 0 CHECK (topics IN (0, 1)), pins INTEGER NOT NULL DEFAULT 0 CHECK (pins IN (0, 1)), guest INTEGER NOT NULL DEFAULT 0 CHECK (guest IN (0, 1)), blank INTEGER NOT NULL DEFAULT 0 CHECK (blank IN (0, 1)), mentions INTEGER NOT NULL DEFAULT 0 CHECK (mentions >= 0), reactions INTEGER NOT NULL DEFAULT 0 CHECK (reactions >= 0), scene BLOB NOT NULL DEFAULT x'',
     PRIMARY KEY (space, chat)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX tg_dialog_order ON tg_dialog (space, archived, pinned DESC, date DESC, chat);
@@ -234,7 +234,7 @@ CREATE TABLE tg_topic (
     unread INTEGER NOT NULL CHECK (unread >= 0),
     pinned INTEGER NOT NULL,
     muted INTEGER,
-    date INTEGER NOT NULL,
+    date INTEGER NOT NULL, mentions INTEGER NOT NULL DEFAULT 0 CHECK (mentions >= 0), reactions INTEGER NOT NULL DEFAULT 0 CHECK (reactions >= 0),
     PRIMARY KEY (space, chat, id)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE tg_draft (

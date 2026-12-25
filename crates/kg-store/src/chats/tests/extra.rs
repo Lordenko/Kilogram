@@ -62,6 +62,7 @@ fn reactions_change_without_the_message() {
             id: 11,
             min,
             all,
+            fresh: None,
         };
         let paid = Reaction {
             mark: Mark::Paid,
@@ -105,6 +106,7 @@ fn reactions_change_without_the_message() {
             id: 500,
             min: false,
             all: vec![emoji("👍", 1, None)],
+            fresh: None,
         };
         assert!(apply(chats, &[unknown]).messages.is_empty());
         assert_eq!(rows(chats, "tg_reaction"), 0);

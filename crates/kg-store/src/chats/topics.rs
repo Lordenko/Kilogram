@@ -3,7 +3,7 @@
 use super::write::Writer;
 use super::{
     BTreeMap, BTreeSet, CHANNELS_BELOW, Chats, Draft, GENERAL, Message, OptionalExtension, Room,
-    Shown, SqlRow, StoreError, Touched, message_flags, params, peer_flags,
+    Shown, SqlRow, Stirs, StoreError, Touched, message_flags, params, peer_flags,
 };
 
 /// Стан теми: [`Topic::flags`].
@@ -37,6 +37,8 @@ pub struct Topic {
     pub read_out: i32,
     /// Скільки непрочитаних.
     pub unread: u32,
+    /// Згадки й реакції, яких не бачили.
+    pub stirs: Stirs,
     /// Закріплено.
     pub pinned: bool,
     /// До якого часу мовчить; `None` — як уся група.
@@ -55,7 +57,7 @@ pub struct TopicRow {
 }
 
 const TOPIC: &str = "SELECT id, title, color, icon, flags, top, read_in, read_out, unread,
-        pinned > 0, muted FROM tg_topic WHERE space = ?1 AND chat = ?2";
+        pinned > 0, muted, mentions, reactions FROM tg_topic WHERE space = ?1 AND chat = ?2";
 
 fn topic(chat: i64, r: &SqlRow<'_>) -> rusqlite::Result<Topic> {
     Ok(Topic {
@@ -73,6 +75,10 @@ fn topic(chat: i64, r: &SqlRow<'_>) -> rusqlite::Result<Topic> {
         unread: r.get(8)?,
         pinned: r.get(9)?,
         muted: r.get(10)?,
+        stirs: Stirs {
+            mentions: r.get(11)?,
+            reactions: r.get(12)?,
+        },
     })
 }
 
@@ -291,22 +297,38 @@ impl Writer<'_> {
         self.touched.unsure_topics.remove(&room);
         let old = self.known(room)?;
         // Повідомлення, новіші за названі сервером, прийшли, поки він відповідав.
-        let sql = "SELECT max(id), count(*) FILTER (WHERE out = 0 AND id > ?4 AND id > ?5)
+        let sql = "SELECT max(id), count(*) FILTER (WHERE out = 0 AND id > ?4 AND id > ?5),
+                 count(*) FILTER (WHERE id > ?4 AND flags & ?6 <> 0),
+                 count(*) FILTER (WHERE id > ?4 AND flags & ?7 <> 0)
              FROM tg_message WHERE space = ?1 AND chat = ?2 AND topic = ?3";
-        let place = params![self.space, room.chat, room.topic, new.top, new.read_in];
-        let (highest, extra) = self.tx.prepare_cached(sql)?.query_row(place, |r| {
-            Ok((r.get::<_, Option<i32>>(0)?, r.get::<_, u32>(1)?))
+        let place = params![
+            self.space,
+            room.chat,
+            room.topic,
+            new.top,
+            new.read_in,
+            message_flags::MENTION,
+            message_flags::STIRRED
+        ];
+        let (highest, extra, stirs) = self.tx.prepare_cached(sql)?.query_row(place, |r| {
+            let later = Stirs {
+                mentions: r.get(2)?,
+                reactions: r.get(3)?,
+            };
+            Ok((r.get::<_, Option<i32>>(0)?, r.get::<_, u32>(1)?, later))
         })?;
         self.tx
             .prepare_cached(
                 "INSERT INTO tg_topic (space, chat, id, title, color, icon, flags, top, counted,
-                     read_in, read_out, told, unread, pinned, muted, date)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?10, ?12, 0, ?13, 0)
+                     read_in, read_out, told, unread, pinned, muted, date, mentions, reactions)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?10, ?12, 0, ?13, 0, ?14,
+                     ?15)
                  ON CONFLICT DO UPDATE SET title = excluded.title, color = excluded.color,
                      icon = excluded.icon, flags = excluded.flags, top = excluded.top,
                      counted = excluded.counted, read_in = excluded.read_in,
                      read_out = max(read_out, excluded.read_out), told = max(told, excluded.told),
-                     unread = excluded.unread, muted = excluded.muted",
+                     unread = excluded.unread, muted = excluded.muted,
+                     mentions = excluded.mentions, reactions = excluded.reactions",
             )?
             .execute(params![
                 self.space,
@@ -322,6 +344,8 @@ impl Writer<'_> {
                 new.read_out,
                 new.unread.saturating_add(extra),
                 new.muted,
+                new.stirs.mentions.saturating_add(stirs.mentions),
+                new.stirs.reactions.saturating_add(stirs.reactions),
             ])?;
         self.topic_pinned(room, new.pinned)?;
         // Прочитане без зв'язку сервер ще не знає.
