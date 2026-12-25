@@ -59,6 +59,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_11,
     },
+    // 12 — місця в чатах (фаза 4, «Після пароля»).
+    Migration {
+        sql: crate::chats::MIGRATION_12,
+    },
 ];
 
 /// Доводить схему до `list.len()`.
@@ -111,6 +115,8 @@ mod tests {
         "4a90985767b465cdde7b9914988895d135d1809de76efa96b28f6a1f71cd5da5",
         // 11 — обкладинка відео в черзі, «Медіа-4» фази 3.
         "f4232c0832ed677c99fb3ddd22077d852f6d6916b7e0fa02829e443de1b5ea54",
+        // 12 — місця в чатах, «Після пароля» фази 4.
+        "00bd81115e04c97059191e5f6814922963f97041f7737dd81102797d94e79baa",
     ];
 
     #[test]

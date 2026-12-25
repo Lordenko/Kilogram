@@ -28,6 +28,7 @@ mod extra;
 mod files;
 mod folders;
 mod mute;
+mod places;
 mod read;
 pub(crate) mod secret;
 mod topics;
@@ -39,6 +40,8 @@ pub use files::Stored;
 pub use folders::{Folder, FolderRow, Shelf, folder_flags};
 pub(crate) use mute::MIGRATION_7;
 pub use mute::{Hush, Rings};
+pub(crate) use places::MIGRATION_12;
+pub use places::{PLACES_MAX, Place, Places};
 pub use read::{Attached, ChatRow, Header, Named, Quoted, Shown, Stretch, Unread};
 pub use secret::{
     Early, Hand, SecretChat, SecretMessage, SecretNews, SecretPacket, SecretState, Secrets, Timers,
@@ -983,7 +986,8 @@ impl std::fmt::Debug for Chats<'_> {
     }
 }
 
-const TABLES: [&str; 24] = [
+const TABLES: [&str; 25] = [
+    "tg_place",
     "tg_mute",
     "tg_inbox",
     "tg_packet",

@@ -574,6 +574,9 @@ impl Writer<'_> {
             let moved = "UPDATE OR REPLACE tg_draft SET topic = ?3 WHERE space = ?1 AND chat = ?2";
             let place = params![self.space, chat, if was { 0 } else { GENERAL }];
             self.tx.prepare(moved)?.execute(place)?;
+            // Місце в групі без тем у групі з темами нічого не значить, а місця тем зникли з ними.
+            let stood = "DELETE FROM tg_place WHERE space = ?1 AND chat = ?2";
+            self.tx.prepare(stood)?.execute([self.space, chat])?;
             self.touched.unsure.insert(chat);
         }
         Ok(())
