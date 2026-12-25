@@ -182,15 +182,16 @@ jobs:
         run: python3 scripts/check-dep-age.py --base HEAD^1 Cargo.lock fuzz/Cargo.lock app/pubspec.lock prototypes/chat/rust/Cargo.lock prototypes/chat/pubspec.lock
 
   # Фазинг розбору недовірених даних (інваріант 10, ARCHITECTURE.md §1.5): 60 с на ціль у кожному
-  # PR, щоночі — 15 хвилин, і корпус нічних прогонів росте далі. fuzz/ — окремий workspace на
-  # nightly.
+  # PR, щоночі — 10 хвилин, і корпус нічних прогонів росте далі. fuzz/ — окремий workspace на
+  # nightly. Чотири цілі водночас, тож у нічні 120 хвилин уміщуються 44 цілі; обірваний джоб
+  # корпусу не зберігає (AUDIT.md W203).
   fuzz:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event_name == 'schedule' && 120 || 30 }}
     env:
-      SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '900' || '60' }}
+      SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '600' || '60' }}
       # Nightly закріплено датою: новий nightly ламав би фазинг без змін у коді.
       FUZZ_TOOLCHAIN: nightly-2026-12-09
       CARGO_FUZZ_VERSION: 0.13.2
