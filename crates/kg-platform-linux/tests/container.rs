@@ -10,7 +10,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kg_crypto::{
     KEYRING_BODY_LEN, KeyKind, KeyringBody, Lane, MIN_GROUPS, Namespace, OsEntropy,
@@ -18,6 +18,7 @@ use kg_crypto::{
 };
 use kg_platform_linux::DataDir;
 use kg_secmem::{Arena, SecretArray};
+use kg_store::chats::{Change, Extra, File, Message, Peer, Photo};
 use kg_store::{Container, Database, FileDevice, MediaId, Session};
 
 const SEED: [u8; 32] = [0x11; 32];
@@ -207,4 +208,116 @@ fn run(base: &Path) {
         tail.drain(..tail.len() - 64);
     }
     println!("canary scan: {:?}", begin.elapsed());
+}
+
+/// Скільки з десяти тисяч забраних файлів додає до входу: половина — аватари, половина — дрібне з
+/// повідомлень (`ARCHITECTURE.md` §12.4: не більше 50 мс).
+#[test]
+#[ignore = "пише 1 ГіБ"]
+fn login_with_many_files() {
+    const FILES: i32 = 10_000;
+    let base = std::env::var_os("KG_LIVE_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let base = base.join(format!("kg-login-{}", std::process::id()));
+    std::fs::create_dir(&base).unwrap();
+    let arena = Arena::new(256 * 1024).unwrap();
+    let dir = DataDir::open_in(&base).unwrap();
+    let new = dir.new_container().unwrap();
+    let mut dev = FileDevice::new(new.file().try_clone().unwrap());
+    Container::format(&mut dev, MIN_GROUPS, &mut OsEntropy, &mut |_| ()).unwrap();
+    new.publish().unwrap();
+    let (session, db) = open(&dir, &arena, true);
+    db.close_for_lock().unwrap();
+    session.close().unwrap();
+    let before = login(&dir, &arena, 0);
+
+    let (session, mut db) = open(&dir, &arena, false);
+    for from in (0..FILES).step_by(1000) {
+        let new: Vec<Change> = (from..from + 1000).map(change).collect();
+        db.chats(1, None).apply(1, &new).unwrap();
+    }
+    // Разом — трохи менше за межу дрібного, 64 МіБ.
+    let bytes = [0x5a; 6500];
+    for id in 0..FILES {
+        let n = i64::from(id) + 1;
+        let kept = if id % 2 == 0 {
+            db.keep_face(1, (n, n), &bytes, 1).unwrap()
+        } else {
+            db.keep_small(1, n, &bytes, 1).unwrap()
+        };
+        assert!(kept, "{id}");
+    }
+    db.close_for_lock().unwrap();
+    session.close().unwrap();
+    let after = login(&dir, &arena, 20);
+    std::fs::remove_dir_all(&base).unwrap();
+    println!("без файлів: {before:?}; {FILES} файлів: {after:?}");
+    assert!(after < before + Duration::from_millis(50));
+}
+
+/// Людина з фото — для аватара, повідомлення з файлом — для решти.
+fn change(id: i32) -> Change {
+    let n = i64::from(id) + 1;
+    if id % 2 == 0 {
+        return Change::Peer(Peer {
+            id: n,
+            hash: Some(1),
+            face: Some(Photo {
+                id: n,
+                dc: 2,
+                hash: 1,
+                sure: true,
+            }),
+            kind: 0,
+            title: format!("peer {n}"),
+            flags: 0,
+            tl: Vec::new(),
+        });
+    }
+    Change::New(Message {
+        topic: 0,
+        marks: Vec::new(),
+        origin: None,
+        chat: 1,
+        id: id + 1,
+        date: 1000 + id,
+        sender: 1,
+        out: false,
+        content: 1,
+        text: String::new(),
+        detail: String::new(),
+        reply: None,
+        quote: String::new(),
+        edited: false,
+        expires: None,
+        flags: 0,
+        file: Some(File {
+            id: n,
+            place: vec![1],
+        }),
+        extra: Extra::default(),
+        album: None,
+        tl: Vec::new(),
+    })
+}
+
+/// Медіана входу з холодним кешем диска: відкрити базу й показати `faces` аватарів.
+fn login(dir: &DataDir, arena: &Arena, faces: i64) -> Duration {
+    let mut times: Vec<_> = (0..11)
+        .map(|_| {
+            let file = dir.open_container().unwrap().unwrap();
+            rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).unwrap();
+            drop(file);
+            let begin = Instant::now();
+            let (session, db) = open(dir, arena, false);
+            for n in 0..faces {
+                assert!(!db.face(1, n * 2 + 1, 1).unwrap().unwrap().data.is_empty());
+            }
+            let took = begin.elapsed();
+            db.close_for_lock().unwrap();
+            session.close().unwrap();
+            took
+        })
+        .collect();
+    times.sort_unstable();
+    times[times.len() / 2]
 }

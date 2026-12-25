@@ -50,6 +50,8 @@ struct Chat {
     flow: Flow,
     talk: ChatTalk,
     duty: ChatDuty,
+    /// Номер фото; 0 — фото немає.
+    face: i64,
 }
 
 struct Letter {
@@ -225,7 +227,7 @@ fn peer(chat: i64) -> enums::Peer {
 }
 
 /// Номер чату, якщо ядро знає його `access_hash`.
-fn number(peer: &enums::InputPeer) -> Option<i64> {
+pub fn number(peer: &enums::InputPeer) -> Option<i64> {
     match peer {
         enums::InputPeer::User(p) => (p.access_hash == hash(p.user_id)).then_some(p.user_id),
         enums::InputPeer::Chat(p) => Some(p.chat_id.saturating_neg()),
@@ -353,6 +355,7 @@ impl World {
             flow: Flow::default(),
             talk: ChatTalk::default(),
             duty: ChatDuty::default(),
+            face: 0,
         });
         let mut date = from;
         for n in 1..=count {
@@ -569,6 +572,15 @@ impl World {
                 self.refusals.push_back((first.to_owned(), refusal));
             }
             "rename" => rest.clone_into(&mut self.chat(chat)?.title),
+            // Нове фото чату чи людини: `face <чат> <номер> <шлях>`; номер 0 — фото прибрали.
+            "face" => {
+                let (photo, path) = rest.split_once(' ').unwrap_or((rest, ""));
+                let photo = photo.parse().ok()?;
+                if photo != 0 {
+                    self.files.face(chat, photo, std::fs::read(path).ok()?);
+                }
+                self.chat(chat)?.face = photo;
+            }
             // Дзвінки: відповідь на `phone <номер> <запит>` і оновлення, обидва — байтами.
             "reply" => {
                 let (id, answer) = (first.parse().ok()?, unhex(rest)?);
@@ -802,6 +814,16 @@ impl World {
                 user.bot_info_version = Some(1);
             }
             user.scam = chat.duty.scam;
+            user.photo = (chat.face != 0).then(|| {
+                types::UserProfilePhoto {
+                    has_video: false,
+                    personal: false,
+                    photo_id: chat.face,
+                    stripped_thumb: None,
+                    dc_id: HOME,
+                }
+                .into()
+            });
             user.username.clone_from(&chat.talk.name);
             Some(user.into())
         });
@@ -809,16 +831,25 @@ impl World {
     }
 
     fn groups(&self) -> Vec<enums::Chat> {
-        let nothing = enums::ChatPhoto::Empty.to_bytes();
         let group = |chat: &Chat| {
             let title = chat.title.to_bytes();
+            let photo = types::ChatPhoto {
+                has_video: false,
+                photo_id: chat.face,
+                stripped_thumb: None,
+                dc_id: HOME,
+            };
+            let photo = match chat.face {
+                0 => enums::ChatPhoto::Empty.to_bytes(),
+                _ => enums::ChatPhoto::Photo(photo).to_bytes(),
+            };
             if !is_channel(chat.id) {
                 let id = chat.id.saturating_neg().to_le_bytes();
-                let raw = [&[0; 4][..], &id, &title, &nothing, &[0; 12]];
+                let raw = [&[0; 4][..], &id, &title, &photo, &[0; 12]];
                 return blank::<types::Chat>(&raw).map(Into::into);
             }
             let id = channel_id(chat.id);
-            let raw = [&[0; 8][..], &id.to_le_bytes(), &title, &nothing, &[0; 4]];
+            let raw = [&[0; 8][..], &id.to_le_bytes(), &title, &photo, &[0; 4]];
             let mut channel: types::Channel = blank(&raw)?;
             channel.access_hash = Some(hash(id));
             channel.megagroup = chat.writes;

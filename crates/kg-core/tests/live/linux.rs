@@ -6,6 +6,7 @@ mod chats;
 mod chip;
 mod duty;
 pub mod exchange;
+mod faces;
 #[path = "../../../kg-platform-linux/tests/support/fake_logind.rs"]
 mod fake_logind;
 #[path = "../../../kg-platform-linux/tests/support/fake_notify.rs"]
@@ -408,7 +409,7 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 22] = [
+    let scenarios: [(&str, Scenario); 23] = [
         ("session", session),
         ("chats", chats::run),
         ("talk", talk::run),
@@ -416,6 +417,7 @@ pub fn main() {
         ("secret", secret::run),
         ("files", files::run),
         ("pictures", pictures::run),
+        ("faces", faces::run),
         ("play", play::run),
         ("awake", play::awake),
         ("calls", calls::run),

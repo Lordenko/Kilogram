@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use grammers_tl_types::{Serializable, enums, functions, types};
 
 use crate::say;
-use crate::world::{Answer, refuse};
+use crate::world::{Answer, number, refuse};
 
 /// Датацентр акаунта.
 pub const HOME: i32 = 2;
@@ -57,6 +57,8 @@ pub struct Files {
     stored: HashMap<i64, Stored>,
     sealed: HashMap<i64, Sealed>,
     uploads: HashMap<i64, BTreeMap<i32, Vec<u8>>>,
+    /// Маленькі фото чатів і людей: чат і номер фото.
+    faces: HashMap<(i64, i64), Vec<u8>>,
     /// Котре вже покоління посилань.
     age: u8,
 }
@@ -331,6 +333,10 @@ impl Files {
         Ok((bytes, file))
     }
 
+    pub fn face(&mut self, chat: i64, photo: i64, bytes: Vec<u8>) {
+        self.faces.insert((chat, photo), bytes);
+    }
+
     /// Шматок файла для того, хто ввійшов у датацентрі `dc`.
     pub fn get(&self, request: &functions::upload::GetFile, dc: i32) -> Answer {
         if let enums::InputFileLocation::InputEncryptedFileLocation(l) = &request.location {
@@ -338,6 +344,13 @@ impl Files {
                 Some(sealed) if l.access_hash == l.id => {
                     part(request, &sealed.bytes, &format!("-sealed {}", l.id))
                 }
+                _ => refuse(400, "LOCATION_INVALID"),
+            };
+        }
+        if let enums::InputFileLocation::InputPeerPhotoFileLocation(l) = &request.location {
+            let face = number(&l.peer).and_then(|chat| self.faces.get(&(chat, l.photo_id)));
+            return match face {
+                Some(face) if !l.big => part(request, face, "-face"),
                 _ => refuse(400, "LOCATION_INVALID"),
             };
         }

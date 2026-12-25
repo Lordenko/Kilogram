@@ -320,8 +320,9 @@ fn cache(world: &mut World, session: &mut Stub) {
     let used = |session: &mut Stub, line: &str| {
         session.say(line);
         let said = session.wait_for(&["cache "], LIMIT);
-        let (used, limit) = said["cache ".len()..].split_once(' ').unwrap();
-        (used.parse::<u64>().unwrap(), limit.to_owned())
+        let mut parts = said.split(' ').skip(1);
+        let mut next = || parts.next().unwrap().to_owned();
+        (next().parse::<u64>().unwrap(), next())
     };
     let bytes = content(14, 200_000);
     let path = world.write("кеш.jpg", &bytes);

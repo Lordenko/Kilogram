@@ -423,23 +423,23 @@ def menu_row(page):
     return next(place for place, row in enumerate(rows) if re.search(rf"\b{page}\b", row))
 
 
+def page(app, place):
+    """Рядок головного меню від списку чатів: нагадування про хмарний пароль, замок, пошук, меню."""
+    app.focus("tab", "tab", "tab", "tab", mods="SHIFT")
+    app.keys("enter")
+    pause(1)
+    for _ in range(place):
+        app.focus("tab")
+    app.keys("enter")
+    pause(1)
+
+
 def accounts(app, server, report):
     """Два акаунти, резервний, пароль-примус — і від решти не лишилось нічого."""
-    def page(place):
-        """Рядок головного меню від списку чатів: нагадування про хмарний пароль, замок, пошук,
-        меню."""
-        app.focus("tab", "tab", "tab", "tab", mods="SHIFT")
-        app.keys("enter")
-        pause(1)
-        for _ in range(place):
-            app.focus("tab")
-        app.keys("enter")
-        pause(1)
-
     def security(place):
         """Рядок екрана безпеки. Екран довгий, і збірка розробника малює його довше за решту:
         клавіша, що випередила перший кадр, губиться."""
-        page(menu_row("securityPage"))
+        page(app, menu_row("securityPage"))
         pause(2)
         for _ in range(place):
             app.focus("tab")
@@ -447,7 +447,7 @@ def accounts(app, server, report):
         pause(1)
 
     def account():
-        page(0)
+        page(app, 0)
 
     log_in(app, server, 0)
     account()
@@ -519,6 +519,7 @@ def chats(app, desktop, server, report):
     server.say(f"forum {CLUB} Гурток")
     server.say(f"topic {CLUB} Книжки")
     books = server.expect(f"topic {CLUB} ")
+    faces(app, server, 5, CLUB)
     # Щойно створена тема — остання подія, тож група стоїть над Олею, доки та не напише.
     enter(app, server, row=2)
     app.keys(*NOTE, "enter")
@@ -560,12 +561,16 @@ def chats(app, desktop, server, report):
     server.say("say 5 Поки ви спали")
     time.sleep(1)
     report("ядро, поки заблоковане отримує", app.leaks())
+    server.said("")
     app.unlock()
     app.shot("c8-unlocked")
     app.focus("down")
     app.keys("enter")
     time.sleep(1)
     app.shot("c9-again")
+    asked = server.said("gave-face")
+    assert not asked, f"аватари після пароля завантажено знову: {asked}"
+    print("аватари після пароля: зі сховища")
     returned(app)
     secret(app, server, report)
     talks(app, server, report, books)
@@ -1003,6 +1008,15 @@ def picture(path, color, mark):
                     " ".join([mark] * 3000), path], check=True)
 
 
+def faces(app, server, *chats):
+    """Фото чатам, з міткою, як і решта. До 64 КіБ: більшого аватара не буває."""
+    for chat, color in zip(chats, ("purple", "green")):
+        path = app.shots / f"face{chat}.jpg"
+        subprocess.run(["magick", "-size", "160x160", f"radial-gradient:{color}-white", "-set", "comment",
+                        " ".join([NOTE] * 500), path], check=True)
+        server.say(f"face {chat} {chat & 0xFFFF} {path}")
+
+
 def pictures(app, server, report):
     """Фото в бульбашці й на все вікно, одноразове: до кінця відліку й закрите людиною."""
     paths = {name: app.shots / f"{name}.jpg" for name in ("photo", "once")}
@@ -1268,6 +1282,7 @@ def films(app, server, sound, report):
         time.sleep(0.4)
         app.keys("enter")
 
+    faces(app, server, 5)
     enter(app, server)
     # З поля стрілки повідомлень не вибирають: фокус — в історії, і туди ж він вертається після відео.
     app.focus("tab", "tab", mods="SHIFT")
@@ -1330,6 +1345,10 @@ def films(app, server, sound, report):
     report("файли сховища після одноразового", kept.stdout.split())
     # Паніка блокує суворо, і з закритим вікном вийшло б і ядро: далі перевіряємо те, що лишається.
     app.unlock()
+    # Скільки що займає: фото, відео й аватари — кожне своїм рядком.
+    app.focus("tab", mods="SHIFT")
+    page(app, menu_row("_storage"))
+    app.shot("f9-storage")
 
 
 def background(app, ui, report):
