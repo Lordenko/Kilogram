@@ -519,6 +519,8 @@ void main() {
         for (final String text in texts) {
           expect(find.text(text), findsOneWidget);
         }
+        // Тести — теж збірка розробника (AUDIT.md D180).
+        expect(find.text(l10n.securityDevBuild), findsOneWidget);
       });
 
       testWidgets('login by phone, code and cloud password', (

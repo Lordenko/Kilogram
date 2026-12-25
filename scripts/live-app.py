@@ -681,8 +681,8 @@ def secret(app, server, report):
     server.say(f"whisper-file 30 photo:640x400 {once}")
     time.sleep(1)
     app.shot("s6-once")
-    # З поля назад: вкладення, без чипа — ще й кнопка застереження, а за ними історія.
-    back = ["tab"] * (2 if "KG_DEV_CHIP" in app.env else 3)
+    # З поля назад: вкладення, а за ним історія.
+    back = ["tab"] * 2
     app.focus(*back, mods="SHIFT")
     app.focus(*["down"] * 4)
     app.keys("menu")
