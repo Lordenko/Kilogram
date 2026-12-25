@@ -7,6 +7,7 @@ import 'package:kilogram/src/core/bridge_core_client.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/rust/api.dart'
     hide
+        CacheKind,
         CacheLimit,
         ChatInfo,
         ChatKind,
@@ -35,6 +36,7 @@ const talk.ChatMore _more = talk.ChatMore(
   canJoin: false,
   canLeave: false,
   trust: duty.TrustKind.none,
+  photo: 0,
 );
 
 const WarningsInfo _noWarnings = WarningsInfo(
@@ -247,6 +249,7 @@ void main() {
                     muted: false,
                     draft: 'draft',
                     trust: duty.TrustKind.fake,
+                    photo: 77,
                   ),
                 ),
               ],
@@ -339,6 +342,7 @@ void main() {
       delivery: DeliveryState.failed,
       author: 'author',
       authorId: 6,
+      authorPhoto: 66,
       content: content,
       text: 'text',
       detail: 'detail',
@@ -453,6 +457,7 @@ void main() {
       expect((first.edited, first.out), (true, false));
       expect(first.delivery, Delivery.failed);
       expect((first.author, first.authorId), ('author', 6));
+      expect(first.authorPhoto, 66);
       expect((first.text, first.detail), ('text', 'detail'));
       expect(
         (first.canEdit, first.canRevoke, first.canDelete, first.protected),
@@ -744,10 +749,22 @@ void main() {
     for (final rust.CacheLimit limit in rust.CacheLimit.values) {
       final CacheChanged cache = event(
         FromCore(
-          cache: CacheInfo(used: 1 << 33, limit: limit),
+          cache: CacheInfo(
+            used: <CacheShare>[
+              for (final rust.CacheKind kind in rust.CacheKind.values)
+                CacheShare(kind: kind, used: kind.index + (1 << 33)),
+            ],
+            limit: limit,
+            full: limit == rust.CacheLimit.whole,
+          ),
         ),
       );
-      expect((cache.used, cache.limit.name), (1 << 33, limit.name));
+      expect(cache.limit.name, limit.name);
+      expect(cache.isFull, limit == rust.CacheLimit.whole);
+      for (final CacheKind kind in CacheKind.values) {
+        final int place = rust.CacheKind.values.byName(kind.name).index;
+        expect(cache.used[kind], place + (1 << 33));
+      }
     }
   });
 

@@ -278,6 +278,8 @@ class MessageBubble extends StatelessWidget {
                   message.authorId,
                   ChatKind.person,
                   message.author.isEmpty ? peer : message.author,
+                  photo: message.authorPhoto,
+                  old: true,
                 ),
                 size: avatar,
               ),

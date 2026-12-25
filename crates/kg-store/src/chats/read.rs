@@ -36,6 +36,8 @@ pub struct Named {
     pub title: String,
     /// [`peer_flags`].
     pub flags: u32,
+    /// Номер фото; 0 — немає.
+    pub face: i64,
 }
 
 /// Чат без повідомлень.
@@ -65,6 +67,8 @@ pub struct Header {
     pub archived: bool,
     /// До якого часу мовчить; 0 — не мовчить.
     pub muted: i32,
+    /// Номер фото; 0 — немає.
+    pub face: i64,
 }
 
 /// Повідомлення, як його показують.
@@ -80,6 +84,8 @@ pub struct Shown {
     pub sender: i64,
     /// Його ім'я; порожнє — не знаємо.
     pub author: String,
+    /// Номер його фото; 0 — немає.
+    pub face: i64,
     /// Чи своє.
     pub out: bool,
     /// Вид вмісту.
@@ -165,7 +171,8 @@ const EXCERPT: u32 = 256;
 const SHOWN: &str = "SELECT m.id, m.date, m.sender, coalesce(p.title, ''), m.out, m.content,
         substr(m.text, 1, ?4), m.detail, m.reply, m.quote, m.edited, m.flags, m.joined, m.file,
         m.place, f.media IS NOT NULL, m.cell, m.sealed, m.topic, m.marks, m.origin,
-        coalesce(nullif(o.title, ''), m.origin_name), m.threaded, m.album
+        coalesce(nullif(o.title, ''), m.origin_name), m.threaded, m.album,
+        (SELECT t.photo FROM tg_face t WHERE t.space = m.space AND t.peer = m.sender)
     FROM tg_message m LEFT JOIN tg_peer p ON p.space = m.space AND p.id = m.sender
         LEFT JOIN tg_peer o ON o.space = m.space AND o.id = m.origin
         LEFT JOIN tg_file f ON f.space = m.space AND f.file = m.file
@@ -215,6 +222,7 @@ fn shown(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
         date: r.get(1)?,
         sender: r.get(2)?,
         author: r.get(3)?,
+        face: r.get::<_, Option<i64>>(24)?.unwrap_or(0),
         out: r.get(4)?,
         content: r.get(5)?,
         text: r.get(6)?,
@@ -275,7 +283,10 @@ pub(super) fn listed() -> String {
 fn header_sql(pinned: &str, joins: &str) -> String {
     format!(
         "SELECT d.chat, p.kind, p.title, p.flags, d.top, d.read_in, d.read_out,
-             d.unread, d.marked, {pinned}, d.archived, {MUTED}
+             d.unread, d.marked, {pinned}, d.archived, {MUTED},
+             (SELECT t.photo FROM tg_face t WHERE t.space = d.space AND t.peer = coalesce(
+                 (SELECT s.user FROM tg_secret s WHERE s.space = d.space AND s.chat = d.chat),
+                 d.chat))
          FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat {joins}
          WHERE d.space = ?1 AND"
     )
@@ -300,6 +311,7 @@ fn header(r: &SqlRow<'_>) -> rusqlite::Result<Header> {
         pinned: r.get(9)?,
         archived: r.get(10)?,
         muted: r.get(11)?,
+        face: r.get::<_, Option<i64>>(12)?.unwrap_or(0),
     })
 }
 
@@ -508,7 +520,9 @@ impl Chats<'_> {
         limit: usize,
     ) -> Result<Vec<Named>, StoreError> {
         let sql = format!(
-            "SELECT p.id, p.kind, p.title, p.flags FROM tg_peer p
+            "SELECT p.id, p.kind, p.title, p.flags,
+                 (SELECT t.photo FROM tg_face t WHERE t.space = p.space AND t.peer = p.id)
+             FROM tg_peer p
                  LEFT JOIN tg_dialog d ON d.space = p.space AND d.chat = p.id
              WHERE p.space = ?1 AND p.title <> ''
                  AND ((d.chat IS NOT NULL AND {}) OR p.flags & {} <> 0)
@@ -527,6 +541,7 @@ impl Chats<'_> {
                     kind: row.get(1)?,
                     title,
                     flags: row.get(3)?,
+                    face: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
                 });
                 if found.len() >= limit {
                     break;
@@ -545,6 +560,17 @@ impl Chats<'_> {
         let mut s = self.conn.prepare_cached(sql)?;
         let row = s.query_row([self.space, id], |r| r.get(0));
         Ok(row.optional()?.unwrap_or_default())
+    }
+
+    /// Номер фото людини чи чату; 0 — немає.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn photo(&self, id: i64) -> Result<i64, StoreError> {
+        let sql = "SELECT photo FROM tg_face WHERE space = ?1 AND peer = ?2";
+        let mut s = self.conn.prepare_cached(sql)?;
+        let row = s.query_row([self.space, id], |r| r.get(0));
+        Ok(row.optional()?.unwrap_or(0))
     }
 
     /// Прапорці людини чи чату; 0 — такого не знаємо.
@@ -692,6 +718,7 @@ impl Chats<'_> {
                 date: r.get(1)?,
                 sender: 0,
                 author: String::new(),
+                face: 0,
                 out: true,
                 content,
                 text: r.get(2)?,

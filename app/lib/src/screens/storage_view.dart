@@ -9,7 +9,15 @@ import '../system/system_settings.dart';
 import '../widgets/screen_body.dart';
 import 'chat_texts.dart';
 
-/// «Завантажені файли»: скільки місця вони займають, скільки їм можна і як їх забути.
+String _kindText(AppLocalizations l10n, CacheKind kind) => switch (kind) {
+  CacheKind.photos => l10n.storagePhotos,
+  CacheKind.films => l10n.storageFilms,
+  CacheKind.stickers => l10n.storageStickers,
+  CacheKind.faces => l10n.storageFaces,
+  CacheKind.other => l10n.storageOther,
+};
+
+/// «Завантажені файли»: скільки місця займає кожен вид, скільки їм можна разом і як їх забути.
 class StorageView extends StatefulWidget {
   const StorageView({
     required this.cache,
@@ -42,9 +50,22 @@ class _StorageViewState extends State<StorageView> {
       builder: (BuildContext context, _) => ScreenBody(
         children: <Widget>[
           ScreenTitle(l10n.storageTitle),
+          if (cache.isFull) ErrorNote(l10n.storageFull),
           SettingsSection(
+            title: l10n.storageKinds,
             about: l10n.storageClearAbout,
             children: <Widget>[
+              for (final CacheKind kind in CacheKind.values)
+                SettingsRow(
+                  label: _kindText(l10n, kind),
+                  value: switch (cache.usedBy(kind)) {
+                    final int used => sizeText(l10n, used),
+                    null => l10n.chatLoading,
+                  },
+                  onTap: cache.isBusy || cache.usedBy(kind) == 0
+                      ? null
+                      : () => cache.clear(kind),
+                ),
               Semantics(
                 liveRegion: true,
                 child: SettingsRow(

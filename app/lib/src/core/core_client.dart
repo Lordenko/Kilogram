@@ -184,6 +184,11 @@ abstract interface class CoreClient {
     PictureNeed need = PictureNeed.seen,
   });
 
+  /// Потрібне фото чату чи автора, зі стороною до [side] пікселів екрана. [tapped] — людина
+  /// натиснула: діє й тоді, коли автозавантаження вимкнено. Відповідь — [FaceArrived] чи
+  /// [FaceFailed].
+  void showFace(int chat, {required int side, bool tapped = false});
+
   /// Відкрити одноразове. Відповідь — [OnceOpened] чи [OnceClosed].
   void openOnce(int chat, int id);
 
@@ -219,8 +224,8 @@ abstract interface class CoreClient {
   /// [CacheChanged].
   void setCache(CacheLimit limit);
 
-  /// Забути забране: сервер віддасть його знову.
-  void clearCache();
+  /// Забути забране, усе чи виду [kind]: сервер віддасть його знову.
+  void clearCache([CacheKind? kind]);
 
   void askCache();
 
@@ -1070,11 +1075,45 @@ final class RecordChanged extends ChatEvent {
 
 /// Скільки займають забрані фото й файли.
 final class CacheChanged extends ChatEvent {
-  const CacheChanged({required this.used, required this.limit});
+  const CacheChanged({
+    required this.used,
+    required this.limit,
+    this.isFull = false,
+  });
 
-  /// Байтів.
-  final int used;
+  /// Байтів за видами.
+  final Map<CacheKind, int> used;
   final CacheLimit limit;
+
+  /// У сховищі бракує місця: нове показуємо, але не лишаємо.
+  final bool isFull;
+}
+
+/// Фото чатів і людей.
+sealed class FaceEvent extends ChatEvent {
+  const FaceEvent();
+
+  /// Чиє.
+  int get chat;
+}
+
+/// Фото з номером [photo].
+final class FaceArrived extends FaceEvent {
+  const FaceArrived(this.chat, this.photo, this.pixels);
+
+  @override
+  final int chat;
+  final int photo;
+  final Pixels pixels;
+}
+
+/// Фото не буде.
+final class FaceFailed extends FaceEvent {
+  const FaceFailed(this.chat, this.trouble);
+
+  @override
+  final int chat;
+  final FileTrouble trouble;
 }
 
 /// Файли, які людина вибирає для надсилання. Чату в них ще немає.

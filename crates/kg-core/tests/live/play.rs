@@ -878,8 +878,9 @@ pub fn awake(base: &Path) {
     // Тримало б — то не менш ніж сім секунд звуку й ще дві: зайнятій машині лишається запас.
     let soon = |took: Option<Duration>| took.is_some_and(|t| t > IDLE && t < IDLE * 4);
     assert!(soon(took), "no one watches the screen: {took:?}");
-    let _logind = FakeLogind::start(&bus.socket);
     session = again(session);
+    // Уже після входу: сказане під час нього ніхто б не почув.
+    let _logind = FakeLogind::start(&bus.socket);
     session.say("set 60");
     session.wait_for(&["status false false"], LIMIT);
     for what in [&voice, &film] {

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -17,8 +18,8 @@ use kg_ipc::{
 use kg_media::{Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
 
 use crate::api::{
-    CacheInfo, CacheLimit, FileTroubleWhy, FromCore, MovedInfo, MovingInfo, OnceInfo, PickedInfo,
-    PictureInfo, PictureKind,
+    CacheInfo, CacheKind, CacheLimit, CacheShare, FaceInfo, FileTroubleWhy, FromCore, MovedInfo,
+    MovingInfo, OnceInfo, PickedInfo, PictureInfo, PictureKind,
 };
 use crate::client::{EMPTY, send};
 use crate::frb_generated::StreamSink;
@@ -27,6 +28,8 @@ use crate::{films, moving, once, play};
 /// Найдовша сторона картинки в чаті, доки Dart не сказав, у якій її видно, і найдовша взагалі.
 const SMALL: u32 = 960;
 const FULL: u32 = 2560;
+/// Більшого фото профілю ядро не просить.
+const FACE: u32 = 160;
 /// Сторона нерухомого векторного стікера.
 const STICKER: u16 = 512;
 /// Якість фото, яке надсилаємо: далі файл росте, а різниці не видно.
@@ -43,6 +46,9 @@ type Key = (i64, i64, bool);
 /// Картинки, яких чекає Dart, і найдовша сторона, в якій їх видно, — в пікселях екрана: більші лише
 /// їли б пам'ять (`AUDIT.md` D260). Ядро про це не знає.
 static WANTED: Mutex<BTreeMap<Key, u32>> = Mutex::new(BTreeMap::new());
+
+/// Найдовша сторона аватара на екрані.
+static FACE_SIDE: AtomicU32 = AtomicU32::new(FACE);
 
 /// Одноразове, яке людина хоче бачити саме зараз: чат і повідомлення. Під цим замком ідуть і
 /// прохання до ядра: інакше потік картинок, закриваючи одне фото, закрив би вже наступне, а
@@ -70,6 +76,11 @@ enum Job {
     CloseOnce,
     Unpick,
     Send(Sending),
+    Face {
+        chat: i64,
+        photo: i64,
+        bytes: Vec<u8>,
+    },
 }
 
 /// Вибране, де хоч щось іде як фото.
@@ -127,6 +138,13 @@ pub(crate) fn show((chat, id, full): Key, side: u32, need: Need) {
         full,
         need,
     }));
+}
+
+/// Просить фото чату зі стороною до `side`: вона в усіх аватарів одна.
+pub(crate) fn show_face(chat: i64, side: u32, tapped: bool) {
+    FACE_SIDE.store(side.clamp(1, FACE), Ordering::Relaxed);
+    let need = if tapped { Need::Tapped } else { Need::Seen };
+    send(&ToCore::File(FileAsk::Face { chat, need }));
 }
 
 /// Чат почато спочатку: на що чекали, могло вже й не прийти.
@@ -309,9 +327,25 @@ impl Pictures {
                 job(Job::Unpick);
                 event.not_picked = Some(trouble(why));
             }
-            FileNews::Cache { used, limit } => {
-                event.cache = Some(CacheInfo {
+            FileNews::Face { chat, photo, data } => {
+                let bytes = data;
+                return job(Job::Face { chat, photo, bytes });
+            }
+            FileNews::NoFace { chat, why } => event.face = Some(no_face(chat, why)),
+            FileNews::Cache { used, limit, full } => {
+                let used = used.kinds().map(|(kind, used)| CacheShare {
+                    kind: match kind {
+                        kg_ipc::CacheKind::Photos => CacheKind::Photos,
+                        kg_ipc::CacheKind::Films => CacheKind::Films,
+                        kg_ipc::CacheKind::Stickers => CacheKind::Stickers,
+                        kg_ipc::CacheKind::Faces => CacheKind::Faces,
+                        kg_ipc::CacheKind::Other => CacheKind::Other,
+                    },
                     used: size(used),
+                });
+                event.cache = Some(CacheInfo {
+                    used: used.collect(),
+                    full,
                     limit: match limit {
                         kg_ipc::CacheLimit::Mib256 => CacheLimit::Mib256,
                         kg_ipc::CacheLimit::Gib1 => CacheLimit::Gib1,
@@ -421,6 +455,10 @@ impl Worker {
                 }
             }
             Job::Unpick => self.picked.clear(),
+            Job::Face { chat, photo, bytes } => {
+                let face = face((chat, photo), &bytes);
+                self.tell(|event| event.face = Some(face));
+            }
             Job::Send(sending) => {
                 let mut picked = std::mem::take(&mut self.picked);
                 let photos = sending.photos.iter();
@@ -568,6 +606,33 @@ impl Worker {
     }
 }
 
+fn face((chat, photo): (i64, i64), bytes: &[u8]) -> FaceInfo {
+    // Стікером аватар не буває, тож розбирачів для них йому не даємо.
+    let Ok(picture) = caught(|| kg_media::decode(bytes, &Limits::FACE)) else {
+        return no_face(chat, FileTrouble::Unreadable);
+    };
+    let picture = picture.fit(FACE_SIDE.load(Ordering::Relaxed));
+    FaceInfo {
+        chat,
+        photo,
+        width: picture.width(),
+        height: picture.height(),
+        rgba: picture.into_rgba(),
+        trouble: None,
+    }
+}
+
+const fn no_face(chat: i64, why: FileTrouble) -> FaceInfo {
+    FaceInfo {
+        chat,
+        photo: 0,
+        width: 0,
+        height: 0,
+        rgba: Vec::new(),
+        trouble: Some(trouble(why)),
+    }
+}
+
 /// `None` — не стиснулось чи завелике.
 fn compress(picture: &Picture) -> Option<Ready> {
     let jpeg = catch_unwind(AssertUnwindSafe(|| picture.to_jpeg(QUALITY)));
@@ -601,7 +666,7 @@ fn give_photos(sending: &Sending, photos: &[(u8, Ready)]) {
 /// Вид — за вмістом: стікери приходять тією самою дорогою. Векторний стоїть на середньому кадрі, бо
 /// перший у них часто порожній.
 fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture, MediaError> {
-    let decoded = catch_unwind(AssertUnwindSafe(|| {
+    caught(|| {
         if is_webp(bytes) {
             return sticker(bytes);
         }
@@ -610,8 +675,12 @@ fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture, MediaError> {
             return vector.draw(vector.frames() / 2, STICKER);
         }
         kg_media::decode(bytes, limits)
-    }));
-    decoded.unwrap_or(Err(MediaError::Damaged))
+    })
+}
+
+/// Паніка декодера — це зіпсована картинка, а не кінець потоку.
+fn caught(decode: impl FnOnce() -> Result<Picture, MediaError>) -> Result<Picture, MediaError> {
+    catch_unwind(AssertUnwindSafe(decode)).unwrap_or(Err(MediaError::Damaged))
 }
 
 /// Мініатюра з повідомлення: ширина, висота й пікселі; порожньо — її немає.
@@ -689,5 +758,28 @@ pub(crate) const fn trouble(from: FileTrouble) -> FileTroubleWhy {
         FileTrouble::NoDialog => FileTroubleWhy::NoDialog,
         FileTrouble::Failed => FileTroubleWhy::Failed,
         FileTrouble::Off => FileTroubleWhy::Off,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Аватар — лише звичайна маленька картинка: стікер чи роздуте фото — це літери.
+    #[test]
+    fn a_face_is_a_small_photo() {
+        let square = |side: u16| {
+            let pixels = vec![200; usize::from(side) * usize::from(side) * 4];
+            let picture = Picture::from_frame(side, side, pixels).unwrap();
+            picture.to_jpeg(80).unwrap()
+        };
+        let small = face((5, 7), &square(160));
+        assert!(small.trouble.is_none() && small.photo == 7 && small.width == small.height);
+        let sticker = include_bytes!("../../../fuzz/seeds/stickers/opaque.webp");
+        for wrong in [&square(1000)[..], sticker, b"nothing"] {
+            let info = face((5, 7), wrong);
+            assert!(info.trouble.is_some() && info.rgba.is_empty());
+        }
     }
 }

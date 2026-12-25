@@ -19,9 +19,9 @@ mod duty;
 mod talk;
 
 use kg_ipc::{
-    BUILD, CacheLimit, CallAsk, CallNews, ChatView, FileAsk, FileNews, GuardAsk, GuardNews, Heap,
-    LockPrefs, LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor, PlayAsk, PlayNews,
-    Receiver, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
+    BUILD, CacheKind, CacheLimit, CallAsk, CallNews, ChatView, FileAsk, FileNews, GuardAsk,
+    GuardNews, Heap, LockPrefs, LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor,
+    PlayAsk, PlayNews, Receiver, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
 use kg_ipc::{LastSeen, Need, Notify, Spot, SystemAsk, SystemNews, WarmAsk, WarmNews};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
@@ -160,7 +160,7 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 "show-read" => SystemAsk::HideRead(false),
                 _ => SystemAsk::Privacy,
             }),
-            "show" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick"
+            "show" | "face" | "once" | "close-once" | "save" | "stop" | "pick" | "unpick"
             | "send-picked" | "send-once" | "cache" => file_command(command, rest),
             "clip" | "voice" | "hush" | "record" | "send-record" | "drop-record" | "film"
             | "stop-film" => play_command(command, rest),
@@ -220,6 +220,15 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
                 _ => Need::Seen,
             },
         },
+        // Друге слово — навіщо.
+        "face" => FileAsk::Face {
+            chat,
+            need: if second == "tap" {
+                Need::Tapped
+            } else {
+                Need::Seen
+            },
+        },
         "once" => FileAsk::OpenOnce { chat, id },
         "close-once" => FileAsk::CloseOnce,
         "save" => FileAsk::SaveFile { chat, id },
@@ -229,7 +238,11 @@ fn file_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
         },
         "unpick" => FileAsk::Unpick,
         "cache" => match first {
-            "clear" => FileAsk::ClearCache,
+            "clear" => FileAsk::ClearCache(match second {
+                "photos" => Some(CacheKind::Photos),
+                "faces" => Some(CacheKind::Faces),
+                _ => None,
+            }),
             "256" => FileAsk::SetCache(CacheLimit::Mib256),
             "all" => FileAsk::SetCache(CacheLimit::Whole),
             _ => FileAsk::AskCache,
@@ -429,7 +442,18 @@ fn tell_file(told: &mut UnixStream, news: FileNews, picture: &mut Vec<u8>) -> io
             told,
             "picked {place}/{count} {size} {picture} {length} {raw} {name}"
         ),
-        FileNews::Cache { used, limit } => say!(told, "cache {used} {limit:?}"),
+        FileNews::Cache { used, limit, full } => {
+            let kinds: Vec<String> = used
+                .kinds()
+                .map(|(kind, bytes)| format!("{kind:?}={bytes}"))
+                .collect();
+            let kinds = kinds.join(" ");
+            say!(told, "cache {} {limit:?} {full} {kinds}", used.total())
+        }
+        FileNews::Face { chat, photo, data } => {
+            say!(told, "face {chat} {photo} {}", data.len())
+        }
+        FileNews::NoFace { chat, why } => say!(told, "no-face {chat} {why:?}"),
         FileNews::NotPicked(why) => say!(told, "not-picked {why:?}"),
     }
 }

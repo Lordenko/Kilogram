@@ -75,6 +75,8 @@ pub struct FoundChat {
     pub known: bool,
     /// Що про нього каже Telegram.
     pub trust: Trust,
+    /// Номер фото; 0 — немає чи нам його не дадуть.
+    pub photo: i64,
 }
 
 /// Знайдене повідомлення.
@@ -214,6 +216,7 @@ impl FoundChat {
             name: r.string(LINE_MAX)?,
             known: r.bool()?,
             trust: read_trust(r)?,
+            photo: r.i64()?,
         })
     }
 
@@ -223,7 +226,9 @@ impl FoundChat {
         put_text(body, &self.title, LINE_MAX)?;
         put_text(body, &self.name, LINE_MAX)?;
         body.push(self.known.into());
-        write_trust(body, self.trust)
+        write_trust(body, self.trust)?;
+        body.extend(self.photo.to_le_bytes());
+        Ok(())
     }
 }
 
@@ -324,6 +329,7 @@ pub(crate) mod samples {
             name: "someone".into(),
             known: false,
             trust: Trust::Scam,
+            photo: 5,
         };
         let message = FoundMessage {
             chat: -6,

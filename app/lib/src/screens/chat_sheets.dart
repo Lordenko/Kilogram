@@ -104,7 +104,13 @@ class ChatSheets extends StatelessWidget {
     final String title = chatTitle(l10n, chat.kind, chat.title);
     return <Widget>[
       _Head(
-        face: AvatarFace.chat(chat.chat, chat.kind, title),
+        face: AvatarFace.chat(
+          chat.chat,
+          chat.kind,
+          title,
+          photo: chat.photo,
+          tapped: true,
+        ),
         title: title,
         name: card.name,
         trust: card.trust,

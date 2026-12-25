@@ -217,6 +217,50 @@ fn channels_keep_their_place_among_chats() {
     assert!(chat(&blank_channel(-3).into()).is_none());
 }
 
+/// Фото з неповного об'єкта — лише коли сервер каже, що воно й для нас; право на нього своє.
+#[test]
+fn faces_come_with_people_and_chats() {
+    let seen = |photo: Option<Photo>| {
+        let photo = photo.unwrap();
+        (photo.id, photo.dc, photo.hash, photo.sure)
+    };
+    let photo = types::UserProfilePhoto {
+        photo_id: 41,
+        dc_id: 4,
+        ..blank(&[&[0; 16]])
+    };
+    let mut raw = types::User {
+        access_hash: Some(9),
+        photo: Some(photo.into()),
+        ..blank_user(5)
+    };
+    let of = |raw: &types::User| seen(user(&raw.clone().into()).unwrap().face);
+    assert_eq!(of(&raw), (41, 4, Some(9), true));
+    raw.min = true;
+    assert_eq!(of(&raw), (41, 4, Some(9), false));
+    raw.apply_min_photo = true;
+    assert_eq!(of(&raw), (41, 4, Some(9), true));
+    for none in [None, Some(enums::UserProfilePhoto::Empty)] {
+        raw.photo = none;
+        assert_eq!(of(&raw), (0, 0, None, true));
+    }
+    let photo = types::ChatPhoto {
+        photo_id: 42,
+        dc_id: 1,
+        ..blank(&[&[0; 16]])
+    };
+    let mut raw = types::Channel {
+        access_hash: Some(8),
+        min: true,
+        photo: photo.into(),
+        ..blank_channel(3)
+    };
+    let of = |raw: &types::Channel| seen(chat(&raw.clone().into()).unwrap().face);
+    assert_eq!(of(&raw), (42, 1, Some(8), true));
+    raw.photo = enums::ChatPhoto::Empty;
+    assert_eq!(of(&raw), (0, 0, None, true));
+}
+
 #[test]
 fn nothing_of_a_one_time_photo_is_kept() {
     let mut raw = blank_message(1, &person(5));

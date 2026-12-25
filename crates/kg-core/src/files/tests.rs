@@ -1,6 +1,8 @@
 //! Дороги файлів: події й дії, без жодного вводу-виводу. Сховище, сервер і диск людини тут —
 //! кілька масивів, і кожна відповідь приходить одразу.
 
+mod faces;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -71,6 +73,8 @@ struct Bench {
     parts: Vec<Result<Vec<u8>, FileTrouble>>,
     /// Робота, що чекає на обкладинку.
     cover: Option<u32>,
+    /// Фото чатів у сховищі: номер фото й байти, якщо їх забрали.
+    faces: BTreeMap<i64, (i64, Vec<u8>)>,
 }
 
 fn slice(bytes: &[u8], from: u64, len: usize) -> Vec<u8> {
@@ -147,6 +151,19 @@ impl Bench {
                         bytes: slice(&self.server, from, PART),
                         fresh: spot.remote.is_none().then(|| Box::new(fresh)),
                         seconds: 30,
+                    }
+                };
+                self.files.passed(job, passed);
+            }
+            Do::Net(Piece::Face { job, face }) => {
+                self.say(format!("get face {}", face.peer));
+                let passed = if self.flood {
+                    Passed::Later(Duration::from_secs(9))
+                } else {
+                    Passed::Got {
+                        bytes: self.server.clone(),
+                        fresh: None,
+                        seconds: 0,
                     }
                 };
                 self.files.passed(job, passed);
@@ -317,6 +334,21 @@ impl Bench {
                 self.small.insert(file, bytes);
                 Shelved::Saved
             }
+            Shelf::Face { chat } => Shelved::Face(self.faces.get(&chat).map(|(photo, data)| {
+                Box::new(Face {
+                    peer: chat,
+                    photo: *photo,
+                    dc: 2,
+                    hash: 3,
+                    data: data.clone(),
+                })
+            })),
+            Shelf::KeepFace { .. } if self.full => Shelved::Failed(FileTrouble::NoSpace),
+            Shelf::KeepFace { peer, photo, bytes } => {
+                self.say(format!("keep face {peer}"));
+                self.faces.insert(peer, (photo, bytes));
+                Shelved::Saved
+            }
             Shelf::Send(envelope, letters) => {
                 self.envelopes.push(*envelope);
                 for (place, (number, letter)) in (0..).zip(letters) {
@@ -396,6 +428,11 @@ impl Bench {
             }
             FileNews::NotPicked(why) => self.say(format!("not picked {why:?}")),
             FileNews::Cache { .. } => panic!("not from here"),
+            FileNews::Face { chat, photo, data } => {
+                self.say(format!("face {chat} {photo}"));
+                self.picture = data;
+            }
+            FileNews::NoFace { chat, why } => self.say(format!("no face {chat} {why:?}")),
         }
     }
 }
@@ -1222,7 +1259,12 @@ fn a_cleared_storage_gets_no_late_copy() {
         let mut frees = (0..4).flat_map(|_| free(&mut bench));
         assert!(frees.any(|line| line == "picture Message"));
         drop(frees);
-        bench.files.forget_copies();
+        // Чистили інше: копія лишається.
+        bench
+            .files
+            .forget_copies(&[CacheKind::Films, CacheKind::Faces]);
+        assert!(bench.files.jobs.values().all(|job| !job.vain));
+        bench.files.forget_copies(&[CacheKind::Photos]);
         for _ in 0..4 {
             free(&mut bench);
         }

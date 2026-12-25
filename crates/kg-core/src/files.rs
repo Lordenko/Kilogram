@@ -14,26 +14,30 @@
 //! доручень ще без відповіді, рахує [`Files::next`]: кинута робота місця в черзі сховища чи мережі
 //! не звільняє, і зламаний UI міг би засипати їх парами «відкрити — закрити» (`AUDIT.md` S76).
 
+mod faces;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kg_crypto::{Entropy, OsEntropy};
+use kg_crypto::{Entropy, OsEntropy, wipe_call_stack};
 use kg_e2e::chat::{FILE_BLOCK, FileKey};
 use kg_ipc::{
-    COVER_MAX, COVER_SIDE, Content, FileAsk, FileNews, FileTrouble, MediaKind, Need, OnceFor,
-    PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf,
+    COVER_MAX, COVER_SIDE, CacheKind, Content, FileAsk, FileNews, FileTrouble, MediaKind, Need,
+    OnceFor, PART_MAX, PHOTO_MAX, PICTURE_MAX, PictureOf,
 };
 use kg_movie::Cut;
 use kg_secmem::Held;
-use kg_store::chats::{Load, Outgoing, SMALL_MAX};
+use kg_store::chats::{Face, Load, Outgoing, SMALL_MAX};
 use kg_store::{Lock, MediaId};
 
 use crate::dialog::Choice;
 use crate::net::{Keys, Passed, Piece, Remote, Spot, Uploaded, Work, played_max};
 use crate::outside::{Errand, Outcome, Trouble};
 use crate::player::Recorded;
+use crate::secret::is_secret;
+use faces::Faces;
 
 /// Шматок файла: стільки ж сервер віддає й приймає за один запит.
 pub(crate) const PART: usize = PART_MAX;
@@ -244,6 +248,16 @@ pub(crate) enum Shelf {
         file: i64,
         bytes: Vec<u8>,
     },
+    /// Фото чату.
+    Face {
+        chat: i64,
+    },
+    /// Забране фото співрозмовника, увесь файл: до [`SMALL_MAX`].
+    KeepFace {
+        peer: i64,
+        photo: i64,
+        bytes: Vec<u8>,
+    },
     /// Записано все: надіслати. Число біля файла — робота, під якою його записано.
     Send(Box<Envelope>, Vec<(u32, Letter)>),
     /// Надіслати одноразове: воно на диск не лягає ніколи (інваріант 15).
@@ -274,8 +288,10 @@ pub(crate) enum Shelved {
     /// На [`Shelf::Create`], [`Shelf::Put`] і [`Shelf::Opened`].
     Ready,
     Kept(Box<Stash>),
-    /// На [`Shelf::KeepSmall`].
+    /// На [`Shelf::KeepSmall`] і [`Shelf::KeepFace`].
     Saved,
+    /// На [`Shelf::Face`]; `None` — фото немає.
+    Face(Option<Box<Face>>),
     /// Повідомлення стало в чергу.
     Sent,
     Read(Vec<u8>),
@@ -524,6 +540,18 @@ struct Job {
 }
 
 impl Job {
+    /// Чи може файл бути одного з видів `kinds`. Картинку надсилають і файлом, тож вона буває двох.
+    fn is_of(&self, kinds: &[CacheKind]) -> bool {
+        let own: &[CacheKind] = match self.kind {
+            _ if is_secret(self.chat) => &[CacheKind::Other],
+            MediaKind::Picture => &[CacheKind::Photos, CacheKind::Other],
+            MediaKind::Video | MediaKind::Round | MediaKind::Gif => &[CacheKind::Films],
+            MediaKind::Sticker | MediaKind::Vector | MediaKind::Clip => &[CacheKind::Stickers],
+            MediaKind::File | MediaKind::Voice => &[CacheKind::Other],
+        };
+        own.iter().any(|kind| kinds.contains(kind))
+    }
+
     fn new(lane: Lane, chat: i64, id: i64) -> Self {
         Self {
             lane,
@@ -633,6 +661,19 @@ impl Job {
         self.next = Some(key);
         done
     }
+}
+
+/// Копії ключа файла не мають лишатись на стеку: звідти вони їхали б далі разом із невживаними
+/// байтами доручень (`AUDIT.md` S265).
+fn cleanly(work: impl FnOnce() -> bool) -> bool {
+    #[inline(never)]
+    fn apart(work: impl FnOnce() -> bool) -> bool {
+        work()
+    }
+
+    let done = apart(work);
+    wipe_call_stack();
+    done
 }
 
 /// Файл повідомлення, на який чекає екран чи декодер.
@@ -766,6 +807,8 @@ pub(crate) struct Files {
     auto: bool,
     /// Сервер просив зачекати: доти жодної картинки, хоч би скільки їх було в дорозі.
     calm: Option<Instant>,
+    /// Аватари.
+    faces: Faces,
     /// Шматки відео, які зараз грають.
     reads: BTreeMap<u32, Reading>,
     /// Відкрите одноразове, яке грає.
@@ -803,6 +846,7 @@ impl Files {
         self.looks.clear();
         self.fetches.clear();
         self.films.clear();
+        self.faces = Faces::default();
         self.reads.clear();
         self.choosing = None;
         self.dialog_at = None;
@@ -830,7 +874,7 @@ impl Files {
             Do::Shelf(number, _) => {
                 self.owed.insert(*number);
             }
-            Do::Net(Piece::Get { job, .. } | Piece::Put { job, .. }) => {
+            Do::Net(Piece::Get { job, .. } | Piece::Face { job, .. } | Piece::Put { job, .. }) => {
                 self.afar.insert(*job);
             }
             _ => {}
@@ -847,8 +891,13 @@ impl Files {
     pub(crate) fn deadline(&self) -> Option<Instant> {
         let again = self.jobs.values().filter_map(|job| job.again);
         let reads = self.reads.values().filter_map(|read| read.again);
-        let calm = self.calm.filter(|_| !self.fetches.is_empty());
-        again.chain(reads).chain(self.dialog_at).chain(calm).min()
+        let faces = self.faces.deadline();
+        let waits = faces.is_some() || self.faces.waits() || !self.fetches.is_empty();
+        let calm = self.calm.filter(|_| waits);
+        // Доки сервер просив зачекати, решта строків аватарів нічого не дасть.
+        let faces = faces.map(|at| self.calm.map_or(at, |calm| at.max(calm)));
+        let own = [self.dialog_at, calm, faces].into_iter().flatten();
+        again.chain(reads).chain(own).min()
     }
 
     /// Людина бачить чат `chat`: у решті нічого наперед не забираємо.
@@ -861,11 +910,18 @@ impl Files {
         }
     }
 
-    /// Людина очистила сховище: те, що ще дописується, лягло б туди вже після цього.
-    pub(crate) fn forget_copies(&mut self) {
+    /// Людина очистила у сховищі файли видів `kinds`: такі, що ще дописуються, лягли б туди вже
+    /// після цього.
+    pub(crate) fn forget_copies(&mut self, kinds: &[CacheKind]) {
         for job in self.jobs.values_mut() {
-            job.vain = job.copy != Copy::No;
+            job.vain |= job.copy != Copy::No && job.is_of(kinds);
         }
+        if !kinds.contains(&CacheKind::Faces) {
+            return;
+        }
+        self.faces.forget_copies();
+        let late = |what: &Do| matches!(what, Do::Shelf(_, Shelf::KeepFace { .. }));
+        self.todo.retain(|what| !late(what));
     }
 
     /// Людина вимкнула чи ввімкнула автозавантаження.
@@ -890,6 +946,7 @@ impl Files {
         for number in jobs.map(|(number, _)| *number).collect::<Vec<_>>() {
             self.fail(number, FileTrouble::Off);
         }
+        self.drop_faces();
     }
 
     /// Прохання UI. Зайве чи запізніле — не помилка.
@@ -912,6 +969,7 @@ impl Files {
                     file: None,
                 });
             }
+            FileAsk::Face { chat, need } => self.ask_face(chat, need),
             FileAsk::OpenOnce { chat, id } => {
                 // Одна на екрані: попередню вже закрили.
                 self.close_once();
@@ -995,7 +1053,7 @@ impl Files {
                 }
             }
             // Це — до сховища напряму: файлів у дорозі воно не торкається.
-            FileAsk::SetCache(_) | FileAsk::ClearCache | FileAsk::AskCache => {}
+            FileAsk::SetCache(_) | FileAsk::ClearCache(_) | FileAsk::AskCache => {}
         }
     }
 
@@ -1649,6 +1707,7 @@ impl Files {
         let now = Instant::now();
         self.autoload(auto);
         self.calm.take_if(|at| *at <= now);
+        self.faces.wake(now);
         let ready = |job: &Job| {
             job.again.is_some_and(|at| at <= now) || (free && job.step == Step::Showing)
         };
@@ -1688,6 +1747,7 @@ impl Files {
             {
                 self.start_look(Lane::Film, look);
             }
+            self.turn_faces(free);
             self.start_save();
             if !self.voice_goes()
                 && let Some(envelope) = self.held.take()
@@ -1838,6 +1898,9 @@ impl Files {
             }
             Shelved::Failed(why) if self.read_part(number, Err(why), None) => return,
             answer => answer,
+        };
+        let Err(answer) = self.face_found(number, answer) else {
+            return;
         };
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
@@ -2040,6 +2103,9 @@ impl Files {
             }
             passed => passed,
         };
+        let Err(passed) = self.face_came(number, passed) else {
+            return;
+        };
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
         };
@@ -2203,7 +2269,7 @@ impl Files {
         let Some(job) = self.jobs.get_mut(&number) else {
             return;
         };
-        if matches!(job.source, Source::Net(_)) && !job.open(&mut bytes) {
+        if matches!(job.source, Source::Net(_)) && !cleanly(|| job.open(&mut bytes)) {
             return self.fail(number, FileTrouble::Changed);
         }
         if bytes.is_empty() || bytes.len() != job.part() {
@@ -2236,7 +2302,7 @@ impl Files {
         if job.copy != Copy::No {
             job.spare.clone_from(&bytes);
         }
-        if matches!(job.sink, Sink::Net { .. }) && !job.seal(&mut bytes) {
+        if matches!(job.sink, Sink::Net { .. }) && !cleanly(|| job.seal(&mut bytes)) {
             return self.fail(number, FileTrouble::Failed);
         }
         let todo = match &mut job.sink {

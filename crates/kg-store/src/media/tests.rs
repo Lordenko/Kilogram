@@ -3,7 +3,9 @@
 use kg_crypto::{KEYRING_BODY_LEN, MIN_GROUPS, OsEntropy};
 
 use super::*;
-use crate::chats::{Attached, Change, File, Kept, Load, Message, Outgoing, SMALL_MAX, Stored};
+use crate::chats::{
+    Attached, Change, File, Kept, Load, Message, Outgoing, Peer, Photo, SMALL_MAX, Stored,
+};
 use crate::container::tests::disk::{Crashes, Disk, Fate, Image, Rng, Step};
 use crate::container::tests::{lane, readable, readable_mk};
 use crate::db::tests::{canary, contains, key};
@@ -714,6 +716,212 @@ fn a_file_just_kept_is_not_the_oldest() {
     assert_eq!(left(&db), [50, 70]);
     assert!(db.trim_files(10_000).unwrap());
     assert_eq!(left(&db), [70]);
+}
+
+fn owner(id: i64, photo: Option<Photo>) -> Change {
+    Change::Peer(Peer {
+        id,
+        hash: Some(1),
+        face: photo,
+        kind: 0,
+        title: format!("peer {id}"),
+        flags: 0,
+        tl: Vec::new(),
+    })
+}
+
+const fn portrait(id: i64, hash: i64) -> Option<Photo> {
+    Some(Photo {
+        id,
+        dc: 2,
+        hash: Some(hash),
+        sure: true,
+    })
+}
+
+/// Картинка живе, доки фото те саме, а де його взяти, знає останній об'єкт сервера.
+#[test]
+fn a_face_lives_as_long_as_the_photo() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    let tell = |db: &mut Database, photo| {
+        let told = db.chats(1, None).apply(1, &[owner(CHAT, photo)]);
+        drop(told.unwrap());
+        db.face(1, CHAT, DAY).unwrap()
+    };
+    assert!(tell(&mut db, None).is_none());
+    let face = tell(&mut db, portrait(7, 70)).unwrap();
+    assert_eq!(
+        (face.peer, face.photo, face.dc, face.hash),
+        (CHAT, 7, 2, 70)
+    );
+    assert!(face.data.is_empty());
+    assert_eq!(db.chats(1, None).photo(CHAT).unwrap(), 7);
+    // Пізня копія попереднього фото, чужий акаунт, завелике — ні.
+    assert!(!db.keep_face(1, (CHAT, 6), b"late", DAY).unwrap());
+    assert!(!db.keep_face(2, (CHAT, 7), b"other", DAY).unwrap());
+    for wrong in [&[][..], &[7; SMALL_MAX + 1]] {
+        assert!(db.keep_face(1, (CHAT, 7), wrong, DAY).is_err());
+    }
+    assert!(db.keep_face(1, (CHAT, 7), b"seven", DAY).unwrap());
+    // Нове право чи мовчання про фото картинки не чіпають.
+    let face = tell(&mut db, portrait(7, 71)).unwrap();
+    assert_eq!((face.hash, face.data), (71, b"seven".to_vec()));
+    assert_eq!(tell(&mut db, None).unwrap().data, b"seven");
+    // Повний об'єкт буває й без права: відоме лишається.
+    let unnamed = portrait(7, 0).map(|photo| Photo {
+        hash: None,
+        ..photo
+    });
+    assert_eq!(tell(&mut db, unnamed).unwrap().hash, 71);
+    // Неповний об'єкт про знайомого фото не міняє, а про нового — каже.
+    let unsure = |id| {
+        portrait(id, 5).map(|photo| Photo {
+            sure: false,
+            ..photo
+        })
+    };
+    assert_eq!(tell(&mut db, unsure(0)).unwrap().photo, 7);
+    assert_eq!(tell(&mut db, unsure(9)).unwrap().photo, 7);
+    let stranger = [owner(CHAT + 1, unsure(9))];
+    db.chats(1, None).apply(1, &stranger).unwrap();
+    assert_eq!(db.face(1, CHAT + 1, DAY).unwrap().unwrap().photo, 9);
+    // Інше фото — старе зникає одразу; фото прибрали — немає й рядка.
+    let face = tell(&mut db, portrait(8, 71)).unwrap();
+    assert!(face.photo == 8 && face.data.is_empty());
+    assert!(db.keep_face(1, (CHAT, 8), b"eight", DAY).unwrap());
+    assert_eq!(db.faces_size().unwrap(), 5);
+    assert!(tell(&mut db, portrait(0, 0)).is_none());
+    assert_eq!(db.faces_size().unwrap(), 0);
+    db.erase_chats(1).unwrap();
+    assert!(db.face(1, CHAT + 1, DAY).unwrap().is_none());
+}
+
+/// Аватари — частина тієї самої межі, а чистити їх можна й окремо.
+#[test]
+fn faces_share_the_limit_and_are_counted_apart() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    let mut new = vec![photo(1, 50), photo(2, 60)];
+    new.extend([1, 2, 3].map(|id| owner(id, portrait(id * 10, 1))));
+    db.chats(1, None).apply(1, &new).unwrap();
+    let faces = |db: &Database| {
+        let kept = |id: &i64| !db.face(1, *id, 0).unwrap().unwrap().data.is_empty();
+        let left: Vec<i64> = [1, 2, 3].into_iter().filter(kept).collect();
+        db.forget_views();
+        left
+    };
+    keep(&db, 50, 9000, 2 * DAY, &arena);
+    db.keep_small(1, !50, &[7; 500], 9 * DAY).unwrap();
+    for (id, day) in [(1, 1), (2, 3), (3, 4)] {
+        let picture = [7; 1000];
+        assert!(db.keep_face(1, (id, id * 10), &picture, day * DAY).unwrap());
+    }
+    assert_eq!(db.files_size().unwrap(), 12_500);
+    assert_eq!(db.faces_size().unwrap(), 3000);
+    // Кого забути, каже самий індекс: інакше кожен крок читав би всі картинки.
+    let plan = "EXPLAIN QUERY PLAN SELECT space, peer, 0, size, used FROM tg_face WHERE size > 0";
+    let plan: String = db.conn().query_row(plan, [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("COVERING INDEX tg_face_used"), "{plan}");
+    // Менша картинка — той самий вид, що й повідомлення.
+    assert_eq!(db.files_by_content().unwrap(), [(PHOTO, 9500)]);
+    db.save_views().unwrap();
+    // Найдавніше першим, хоч би що воно було.
+    assert!(db.trim_files(12_000).unwrap());
+    assert_eq!((faces(&db), left(&db)), (vec![2, 3], vec![!50, 50]));
+    assert!(db.trim_files(11_000).unwrap());
+    assert_eq!((faces(&db), left(&db)), (vec![2, 3], vec![!50]));
+    db.forget_files_of(&[PHOTO + 1, 0]).unwrap();
+    assert_eq!(left(&db), [!50]);
+    db.forget_files_of(&[PHOTO]).unwrap();
+    assert_eq!((faces(&db), left(&db)), (vec![2, 3], vec![]));
+    keep(&db, 60, 9000, DAY, &arena);
+    db.forget_faces().unwrap();
+    assert_eq!((faces(&db), left(&db)), (vec![], vec![60]));
+    // Саме фото нікуди не ділось: картинку сервер віддасть знову.
+    assert!(db.keep_face(1, (2, 20), b"again", DAY).unwrap());
+    db.forget_files().unwrap();
+    assert_eq!((faces(&db), left(&db)), (vec![], vec![]));
+}
+
+/// Забули картинку — забули й те, що її бачили: інакше закриття записало б день перегляду
+/// знову (`AUDIT.md` S264).
+#[test]
+fn a_forgotten_face_was_never_seen() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    let listed = |db: &mut Database, chats| {
+        let told = db.chats(1, None).apply(1, &[Change::Listed(Some(chats))]);
+        drop(told.unwrap());
+    };
+    let used = |db: &Database| -> Vec<i32> {
+        db.save_views().unwrap();
+        let mut s = db.conn().prepare("SELECT used FROM tg_face").unwrap();
+        let rows = s.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let seen = |db: &Database| {
+        assert!(db.keep_face(1, (CHAT, 7), b"seven", DAY).unwrap());
+        assert_eq!(db.face(1, CHAT, 5 * DAY).unwrap().unwrap().data, b"seven");
+    };
+    let new = [owner(CHAT, portrait(7, 70)), photo(1, 50)];
+    db.chats(1, None).apply(1, &new).unwrap();
+    seen(&db);
+    assert_eq!(used(&db), [5 * DAY]);
+    seen(&db);
+    db.forget_faces().unwrap();
+    assert_eq!(used(&db), [0]);
+    // Фото змінили.
+    seen(&db);
+    let new = [owner(CHAT, portrait(8, 70)), owner(CHAT, portrait(7, 70))];
+    db.chats(1, None).apply(1, &new).unwrap();
+    assert_eq!(used(&db), [0]);
+    // Чату з людиною більше немає.
+    seen(&db);
+    listed(&mut db, Vec::new());
+    assert_eq!((used(&db), db.faces_size().unwrap()), (vec![0], 0));
+}
+
+/// Повне сховище: дрібному місце звільняє найдавніше, а ненадісланого не чіпає ніхто
+/// (`AUDIT.md` D100).
+#[test]
+fn a_small_file_waits_for_room() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    let mut new: Vec<Change> = (3..40).map(|id| photo(id, id.into())).collect();
+    new.extend([photo(2, 60), owner(1, portrait(10, 1))]);
+    db.chats(1, None).apply(1, &new).unwrap();
+    let room = |db: &Database| usize::try_from(db.space().unwrap().room().unwrap()).unwrap();
+    let small = [7; SMALL_MAX];
+    let half = room(&db) / 2;
+    let waiting = upload(&db, &bytes(1, half * 4096), &arena).unwrap();
+    let out = outgoing(1, waiting, (half * 4096) as u64);
+    db.chats(1, None).enqueue(vec![out], 5).unwrap().unwrap();
+    for file in 3..40 {
+        // Разом із мітками справжності файл займає трохи більше, ніж важить.
+        if room(&db) > 20 {
+            keep(&db, file, room(&db) * 9 / 10 * 4096, DAY, &arena);
+        }
+    }
+    let full = StoreError::Container(ContainerError::NoSpace);
+    assert_eq!(db.keep_small(1, 60, &small, DAY).unwrap_err(), full);
+    assert_eq!(db.keep_face(1, (1, 10), &small, DAY).unwrap_err(), full);
+    let mut steps = 0;
+    while db.keep_small(1, 60, &small, DAY).is_err() {
+        assert!(db.free_step().unwrap());
+        steps += 1;
+    }
+    // Пішло найдавніше, і лише воно: далі місця вже досить.
+    let after = left(&db);
+    assert!(steps > 1 && !after.contains(&3) && after.contains(&4) && after.contains(&60));
+    assert!(db.keep_face(1, (1, 10), &small, 0).unwrap());
+    while db.free_step().unwrap() {}
+    assert_eq!((db.files_size().unwrap(), rows(&db)), (0, 1));
+    assert_eq!(download(&db, waiting, &arena).unwrap().len(), half * 4096);
 }
 
 /// Межа забирає те, чого найдовше не відкривали, а «очистити» — усе, крім ненадісланого.

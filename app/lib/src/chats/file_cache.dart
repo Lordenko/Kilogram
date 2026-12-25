@@ -14,7 +14,14 @@ class FileCache extends ChangeNotifier {
   /// Просили змінити чи очистити, відповіді ще немає.
   bool _busy = false;
 
-  int? get used => _now?.used;
+  int? get used =>
+      _now?.used.values.fold<int>(0, (int sum, int used) => sum + used);
+
+  /// Байтів одного виду; `null` — ядро ще не сказало.
+  int? usedBy(CacheKind kind) => _now == null ? null : _now?.used[kind] ?? 0;
+
+  /// У сховищі бракує місця: нове не лишається.
+  bool get isFull => _now?.isFull ?? false;
   CacheLimit? get limit => _now?.limit;
   bool get isBusy => _busy || _now == null;
 
@@ -25,8 +32,9 @@ class FileCache extends ChangeNotifier {
     _wait();
   }
 
-  void clear() {
-    _core.clearCache();
+  /// Усе чи лише [kind].
+  void clear([CacheKind? kind]) {
+    _core.clearCache(kind);
     _wait();
   }
 

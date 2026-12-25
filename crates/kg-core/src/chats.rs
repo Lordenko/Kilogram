@@ -922,6 +922,7 @@ impl Book {
             can_join: talk::can_join(&header),
             can_leave: talk::can_leave(&header),
             trust: extra::trust(header.flags),
+            photo: header.face,
         })))
     }
 
@@ -1710,6 +1711,7 @@ fn row(row: &chats::ChatRow, now: i32) -> ChatRow {
         chat: header.chat,
         kind: kind(header),
         trust: extra::trust(header.flags),
+        photo: header.face,
         title: header.title.clone(),
         author: String::new(),
         out: false,
@@ -1832,6 +1834,7 @@ impl View {
                 String::new()
             },
             author_id: shown.sender,
+            author_photo: shown.face,
             content,
             text,
             detail: shown.detail.clone(),

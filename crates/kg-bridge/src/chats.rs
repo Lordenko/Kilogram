@@ -98,6 +98,7 @@ fn row(row: kg_ipc::ChatRow) -> api::ChatRowInfo {
             muted: row.muted,
             draft: row.draft,
             trust: duty::trust(row.trust),
+            photo: row.photo,
         },
     }
 }
@@ -135,6 +136,7 @@ pub(crate) fn info(info: kg_ipc::ChatInfo) -> api::ChatInfo {
             can_join: info.can_join,
             can_leave: info.can_leave,
             trust: duty::trust(info.trust),
+            photo: info.photo,
         },
     }
 }
@@ -191,6 +193,7 @@ pub(crate) fn message(message: kg_ipc::Message) -> api::MessageInfo {
         delivery: delivery(message.delivery),
         author: message.author,
         author_id: message.author_id,
+        author_photo: message.author_photo,
         content: content(message.content),
         text: message.text,
         detail: message.detail,

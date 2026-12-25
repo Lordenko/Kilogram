@@ -11,7 +11,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call`, `file`, `guard`, `look`, `play`, `send`, `system`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Забирає канал до ядра й починає читати. Кликати раз на процес: удруге потік одразу
 /// закінчиться, як і тоді, коли `fd` — не канал до ядра. Кінець потоку — ядра більше немає.
@@ -181,6 +181,18 @@ void openOnce({required PlatformInt64 chat, required PlatformInt64 id}) =>
 /// Закрити одноразове фото: кадр стирається одразу.
 void closeOnce() => RustLib.instance.api.crateApiCloseOnce();
 
+/// Показати фото чату чи автора зі стороною до `side` пікселів екрана. `tapped` — людина натиснула:
+/// забрати й тоді, коли автозавантаження вимкнено. Відповідь — `face`.
+void showFace({
+  required PlatformInt64 chat,
+  required int side,
+  required bool tapped,
+}) => RustLib.instance.api.crateApiShowFace(
+  chat: chat,
+  side: side,
+  tapped: tapped,
+);
+
 /// Зберегти файл повідомлення: місце вибирають у системному діалозі. Відповідь — `moving` і
 /// `moved`.
 void saveFile({required PlatformInt64 chat, required PlatformInt64 id}) =>
@@ -221,9 +233,10 @@ bool sendPicked({
 void setCache({required CacheLimit limit}) =>
     RustLib.instance.api.crateApiSetCache(limit: limit);
 
-/// Забути забрані фото й файли: сервер віддасть їх знову. Ненадіслане лишається. Відповідь —
-/// `cache`.
-void clearCache() => RustLib.instance.api.crateApiClearCache();
+/// Забути забрані фото й файли, усі чи виду `kind`: сервер віддасть їх знову. Ненадіслане
+/// лишається. Відповідь — `cache`.
+void clearCache({CacheKind? kind}) =>
+    RustLib.instance.api.crateApiClearCache(kind: kind);
 
 /// Спитати, скільки вони займають. Відповідь — `cache`.
 void askCache() => RustLib.instance.api.crateApiAskCache();
@@ -618,16 +631,23 @@ class AccountsInfo {
 
 /// Забрані фото й файли.
 class CacheInfo {
-  /// Скільки займають, байтів.
-  final PlatformInt64 used;
+  /// Скільки займає кожен вид.
+  final List<CacheShare> used;
 
-  /// Скільки можна.
+  /// Скільки можна всім разом.
   final CacheLimit limit;
 
-  const CacheInfo({required this.used, required this.limit});
+  /// У сховищі бракує місця: нове показуємо, але не лишаємо.
+  final bool full;
+
+  const CacheInfo({
+    required this.used,
+    required this.limit,
+    required this.full,
+  });
 
   @override
-  int get hashCode => used.hashCode ^ limit.hashCode;
+  int get hashCode => used.hashCode ^ limit.hashCode ^ full.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -635,7 +655,26 @@ class CacheInfo {
       other is CacheInfo &&
           runtimeType == other.runtimeType &&
           used == other.used &&
-          limit == other.limit;
+          limit == other.limit &&
+          full == other.full;
+}
+
+/// Те саме, що `kg_ipc::CacheKind`.
+enum CacheKind {
+  /// Фото.
+  photos,
+
+  /// Відео, кружечки й GIF.
+  films,
+
+  /// Стікери.
+  stickers,
+
+  /// Аватари.
+  faces,
+
+  /// Решта: голосові, файли й усе із секретних чатів.
+  other,
 }
 
 /// Скільки місця можуть займати забрані фото й файли.
@@ -651,6 +690,28 @@ enum CacheLimit {
 
   /// Скільки є в сховищі.
   whole,
+}
+
+/// Скільки займає один вид.
+class CacheShare {
+  /// Вид.
+  final CacheKind kind;
+
+  /// Байтів.
+  final PlatformInt64 used;
+
+  const CacheShare({required this.kind, required this.used});
+
+  @override
+  int get hashCode => kind.hashCode ^ used.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CacheShare &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          used == other.used;
 }
 
 /// Те саме, що `kg_ipc::CallEnd`.
@@ -1604,6 +1665,57 @@ enum EnteringWhere {
   reserve,
 }
 
+/// Фото чату чи автора: [`show_face`].
+class FaceInfo {
+  /// Чиє.
+  final PlatformInt64 chat;
+
+  /// Номер фото; 0 — фото не буде.
+  final PlatformInt64 photo;
+
+  /// Ширина.
+  final int width;
+
+  /// Висота.
+  final int height;
+
+  /// Пікселі RGBA.
+  final Uint8List rgba;
+
+  /// Чому фото не буде.
+  final FileTroubleWhy? trouble;
+
+  const FaceInfo({
+    required this.chat,
+    required this.photo,
+    required this.width,
+    required this.height,
+    required this.rgba,
+    this.trouble,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      photo.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      rgba.hashCode ^
+      trouble.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FaceInfo &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          photo == other.photo &&
+          width == other.width &&
+          height == other.height &&
+          rgba == other.rgba &&
+          trouble == other.trouble;
+}
+
 /// Те саме, що `kg_ipc::FileTrouble`.
 enum FileTroubleWhy {
   /// Людина передумала.
@@ -1830,6 +1942,9 @@ class FromCore {
   /// Картинка чи звістка, що її не буде.
   final PictureInfo? picture;
 
+  /// Фото чату чи автора або звістка, що його не буде.
+  final FaceInfo? face;
+
   /// Одноразове фото відкрито чи закрито.
   final OnceInfo? once;
 
@@ -1970,6 +2085,7 @@ class FromCore {
     this.chatRefused,
     this.secretReady,
     this.picture,
+    this.face,
     this.once,
     this.moving,
     this.moved,
@@ -2033,6 +2149,7 @@ class FromCore {
       chatRefused.hashCode ^
       secretReady.hashCode ^
       picture.hashCode ^
+      face.hashCode ^
       once.hashCode ^
       moving.hashCode ^
       moved.hashCode ^
@@ -2098,6 +2215,7 @@ class FromCore {
           chatRefused == other.chatRefused &&
           secretReady == other.secretReady &&
           picture == other.picture &&
+          face == other.face &&
           once == other.once &&
           moving == other.moving &&
           moved == other.moved &&
@@ -2729,6 +2847,9 @@ class MessageInfo {
   /// Число автора.
   final PlatformInt64 authorId;
 
+  /// Номер фото автора; 0 — немає.
+  final PlatformInt64 authorPhoto;
+
   /// Що в ньому.
   final ContentKind content;
 
@@ -2774,6 +2895,7 @@ class MessageInfo {
     required this.delivery,
     required this.author,
     required this.authorId,
+    required this.authorPhoto,
     required this.content,
     required this.text,
     required this.detail,
@@ -2798,6 +2920,7 @@ class MessageInfo {
       delivery.hashCode ^
       author.hashCode ^
       authorId.hashCode ^
+      authorPhoto.hashCode ^
       content.hashCode ^
       text.hashCode ^
       detail.hashCode ^
@@ -2824,6 +2947,7 @@ class MessageInfo {
           delivery == other.delivery &&
           author == other.author &&
           authorId == other.authorId &&
+          authorPhoto == other.authorPhoto &&
           content == other.content &&
           text == other.text &&
           detail == other.detail &&

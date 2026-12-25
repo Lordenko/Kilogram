@@ -378,10 +378,10 @@ fn cached_queries_keep_nothing() {
 /// Ділянки пам'яті процесу, де є `masked ^ mask`. Шаблон — під XOR, щоб сам пошук не дав збігу.
 #[cfg(target_os = "linux")]
 pub(crate) fn memory_hits(masked: &[u8], mask: u8) -> Vec<String> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::FileExt;
 
     let maps = fs::read_to_string("/proc/self/maps").unwrap();
-    let mut mem = fs::File::open("/proc/self/mem").unwrap();
+    let mem = fs::File::open("/proc/self/mem").unwrap();
     let mut hits = Vec::new();
     let mut chunk = vec![0u8; 1 << 20];
     for line in maps.lines() {
@@ -404,8 +404,13 @@ pub(crate) fn memory_hits(masked: &[u8], mask: u8) -> Vec<String> {
         while at < b {
             let len = usize::try_from((b - at).min(chunk.len() as u64)).unwrap();
             let buf = &mut chunk[..len];
-            if mem.seek(SeekFrom::Start(at)).is_err() || mem.read_exact(buf).is_err() {
-                break;
+            if mem.read_exact_at(buf, at).is_err() {
+                // Захисна сторінка стека лежить у тій самій ділянці (`AUDIT.md` W261).
+                for (page, at) in buf.chunks_mut(4096).zip((at..).step_by(4096)) {
+                    if mem.read_exact_at(page, at).is_err() {
+                        page.fill(0);
+                    }
+                }
             }
             // Перекриття шматків не потрібне: канарка шукається у межах шматка, а межі 1 MiB
             // вирівняні, тож пропуск на межі можливий, але рідкісний — його ловить повтор.

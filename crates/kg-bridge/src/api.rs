@@ -56,6 +56,8 @@ pub struct FromCore {
     pub secret_ready: Option<SecretReadyInfo>,
     /// Картинка чи звістка, що її не буде.
     pub picture: Option<PictureInfo>,
+    /// Фото чату чи автора або звістка, що його не буде.
+    pub face: Option<FaceInfo>,
     /// Одноразове фото відкрито чи закрито.
     pub once: Option<OnceInfo>,
     /// Файл у дорозі.
@@ -549,6 +551,8 @@ pub struct MessageInfo {
     pub author: String,
     /// Число автора.
     pub author_id: i64,
+    /// Номер фото автора; 0 — немає.
+    pub author_photo: i64,
     /// Що в ньому.
     pub content: ContentKind,
     /// Текст чи підпис.
@@ -799,6 +803,23 @@ pub struct PictureInfo {
     pub trouble: Option<FileTroubleWhy>,
 }
 
+/// Фото чату чи автора: [`show_face`].
+#[derive(Clone)]
+pub struct FaceInfo {
+    /// Чиє.
+    pub chat: i64,
+    /// Номер фото; 0 — фото не буде.
+    pub photo: i64,
+    /// Ширина.
+    pub width: u32,
+    /// Висота.
+    pub height: u32,
+    /// Пікселі RGBA.
+    pub rgba: Vec<u8>,
+    /// Чому фото не буде.
+    pub trouble: Option<FileTroubleWhy>,
+}
+
 /// Одноразове. Пікселів тут немає: фото малює `Texture` (`app/linux/runner/bridge_texture.h`), а
 /// відео й голосове грають, як звичайні, доки це відкрито.
 #[derive(Clone, Copy)]
@@ -894,13 +915,39 @@ pub enum CacheLimit {
     Whole,
 }
 
-/// Забрані фото й файли.
+/// Те саме, що `kg_ipc::CacheKind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheKind {
+    /// Фото.
+    Photos,
+    /// Відео, кружечки й GIF.
+    Films,
+    /// Стікери.
+    Stickers,
+    /// Аватари.
+    Faces,
+    /// Решта: голосові, файли й усе із секретних чатів.
+    Other,
+}
+
+/// Скільки займає один вид.
 #[derive(Clone, Copy)]
-pub struct CacheInfo {
-    /// Скільки займають, байтів.
+pub struct CacheShare {
+    /// Вид.
+    pub kind: CacheKind,
+    /// Байтів.
     pub used: i64,
-    /// Скільки можна.
+}
+
+/// Забрані фото й файли.
+#[derive(Clone)]
+pub struct CacheInfo {
+    /// Скільки займає кожен вид.
+    pub used: Vec<CacheShare>,
+    /// Скільки можна всім разом.
     pub limit: CacheLimit,
+    /// У сховищі бракує місця: нове показуємо, але не лишаємо.
+    pub full: bool,
 }
 
 /// Те саме, що `kg_ipc::FileTrouble`.
@@ -1697,6 +1744,18 @@ pub fn close_once() {
     crate::pictures::close_once();
 }
 
+/// Показати фото чату чи автора зі стороною до `side` пікселів екрана. `tapped` — людина натиснула:
+/// забрати й тоді, коли автозавантаження вимкнено. Відповідь — `face`.
+#[frb(sync)]
+pub fn show_face(chat: i64, side: u32, tapped: bool) {
+    #[cfg(target_os = "linux")]
+    crate::pictures::show_face(chat, side, tapped);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (chat, side, tapped);
+    }
+}
+
 /// Зберегти файл повідомлення: місце вибирають у системному діалозі. Відповідь — `moving` і
 /// `moved`.
 #[frb(sync)]
@@ -1765,11 +1824,17 @@ pub fn set_cache(limit: CacheLimit) {
     }));
 }
 
-/// Забути забрані фото й файли: сервер віддасть їх знову. Ненадіслане лишається. Відповідь —
-/// `cache`.
+/// Забути забрані фото й файли, усі чи виду `kind`: сервер віддасть їх знову. Ненадіслане
+/// лишається. Відповідь — `cache`.
 #[frb(sync)]
-pub fn clear_cache() {
-    file(kg_ipc::FileAsk::ClearCache);
+pub fn clear_cache(kind: Option<CacheKind>) {
+    file(kg_ipc::FileAsk::ClearCache(kind.map(|kind| match kind {
+        CacheKind::Photos => kg_ipc::CacheKind::Photos,
+        CacheKind::Films => kg_ipc::CacheKind::Films,
+        CacheKind::Stickers => kg_ipc::CacheKind::Stickers,
+        CacheKind::Faces => kg_ipc::CacheKind::Faces,
+        CacheKind::Other => kg_ipc::CacheKind::Other,
+    })));
 }
 
 /// Спитати, скільки вони займають. Відповідь — `cache`.

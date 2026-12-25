@@ -11,8 +11,8 @@ use kg_crypto::{
     Argon2Params, CryptoError, DESKTOP_TARGET, Entropy, OsEntropy, calibrate, wipe_call_stack,
 };
 use kg_ipc::{
-    CacheLimit, ChatPrefs, FileTrouble, GuardDone, LOCK_LOOK_LEN, Refusal, TalkNews, ThemeChoice,
-    ToUi,
+    CacheKind, CacheLimit, CacheUse, ChatPrefs, FileTrouble, GuardDone, LOCK_LOOK_LEN, Refusal,
+    TalkNews, ThemeChoice, ToUi,
 };
 use kg_platform::{HardwareKeyError, PepperKind};
 use kg_platform_linux::{DataDir, Overwrite};
@@ -77,10 +77,10 @@ pub(crate) enum Task {
     SetEraseAfter(Option<u32>),
     /// Про хмарний пароль нагадати пізніше.
     RemindLater,
-    /// Межа забраних файлів, якщо її міняють, і чи забути їх усі.
+    /// Межа забраних файлів, якщо її міняють, і які з них забути.
     Cache {
         limit: Option<CacheLimit>,
-        clear: bool,
+        clear: Vec<CacheKind>,
     },
     /// Яку тему вибрала людина.
     SetTheme(ThemeChoice),
@@ -207,8 +207,16 @@ pub(crate) enum Report {
     ErasesAfter(Option<u32>),
     /// Скільки займають забрані файли і скільки їм можна.
     Cache {
-        used: u64,
+        used: CacheUse,
         limit: CacheLimit,
+        /// Нове не лишається: місця немає, хоч усе давнє вже забуто.
+        full: bool,
+    },
+    /// Те саме, але ніхто не питав: зайве для нової межі прибрано.
+    Trimmed {
+        used: CacheUse,
+        limit: CacheLimit,
+        full: bool,
     },
     /// Так само.
     Theme(Option<ThemeChoice>),
@@ -248,6 +256,9 @@ pub(crate) enum Report {
     },
     /// Відповідь на [`Task::File`].
     File(Job, Shelved),
+    /// Повідомлення з файлами в черзі — і роботу скінчено. Одним звітом: між двома вікно вже
+    /// показувало б повідомлення, а вибрати наступний файл йому відмовляли б (`AUDIT.md` C262).
+    Posted(Box<Report>, Job),
     /// Записати не вдалось або роботи загублено: почати чати знову з того, що є в базі.
     Follow(Seat, Follow),
     #[cfg(feature = "dev")]
@@ -320,6 +331,7 @@ impl Keeper {
             own: Chores::default(),
             reserve: Chores::default(),
             limit: CacheLimit::Gib1,
+            trimming: false,
         };
         std::thread::Builder::new()
             .name("kg-keeper".into())
@@ -428,6 +440,8 @@ struct Worker {
     reserve: Chores,
     /// Скільки місця можуть займати забрані файли в кожній із них.
     limit: CacheLimit,
+    /// Людина вибрала межу, і до неї ще прибираємо.
+    trimming: bool,
     reports: Outbox<Report>,
 }
 
@@ -554,6 +568,7 @@ impl Worker {
     fn tidy(&mut self) {
         if self.profile.is_none() {
             (self.own, self.reserve) = (Chores::default(), Chores::default());
+            self.trimming = false;
             return self.shelves.forget();
         }
         // Решта — після того, хто чекає.
@@ -586,6 +601,7 @@ impl Worker {
             left
         });
         *self.chores(reserve) = left.unwrap_or_default();
+        self.trimmed();
     }
 
     fn tenant(&self, seat: Seat) -> Option<&Tenant> {
@@ -745,7 +761,7 @@ impl Worker {
                 guard::remind_later(self.profile.as_mut()?);
                 return None;
             }
-            Task::Cache { limit, clear } => self.cache(limit, clear),
+            Task::Cache { limit, clear } => self.cache(limit, &clear),
             Task::SetTheme(theme) => {
                 let saved = self.profile.as_mut().and_then(|p| theme::put(p, theme));
                 Report::Theme(saved.map(|()| theme))
@@ -779,14 +795,31 @@ impl Worker {
     }
 
     /// Акаунтів у базі може бути кілька, і межа в них спільна; у бази резервного — така сама своя.
-    fn cache(&mut self, limit: Option<CacheLimit>, clear: bool) -> Report {
+    fn cache(&mut self, limit: Option<CacheLimit>, clear: &[CacheKind]) -> Report {
         if let (Some(profile), Some(limit)) = (self.profile.as_mut(), limit)
             && cache::put(profile, limit).is_some()
         {
             self.limit = limit;
             (self.own.trim, self.reserve.trim) = (true, true);
+            self.trimming = true;
         }
-        let mut all = 0_u64;
+        let used = self.cached(clear);
+        if !clear.is_empty() {
+            for job in self.shelves.emptied(clear) {
+                let cancelled = Shelved::Failed(FileTrouble::Cancelled);
+                self.reports.send(Report::File(job, cancelled));
+            }
+        }
+        Report::Cache {
+            used,
+            limit: self.limit,
+            full: self.shelves.is_full(),
+        }
+    }
+
+    /// Забуває файли видів `clear` і лічить решту.
+    fn cached(&mut self, clear: &[CacheKind]) -> CacheUse {
+        let mut used = CacheUse::default();
         for reserve in [false, true] {
             let rooms = self.profile.as_mut().and_then(|p| accounts(p, reserve));
             let Some(mut rooms) = rooms else {
@@ -795,16 +828,23 @@ impl Worker {
             let Ok((db, _)) = rooms.parts() else {
                 continue;
             };
-            let cleared = clear && db.forget_files().is_ok();
-            let used = db.files_size().unwrap_or(0);
+            let cleared = !clear.is_empty() && cache::forget(db, clear).is_ok();
+            // Не порахувалось — людина побачить нуль, а не помилку: спитає ще раз.
+            let _ = cache::measure(db, &mut used);
             self.chores(reserve).erase |= cleared;
-            // Зайве за новою межею піде потроху, а людина бачить, скільки лишиться.
-            all = all.saturating_add(used.min(self.limit.bytes()));
         }
-        Report::Cache {
-            used: all,
-            limit: self.limit,
+        used
+    }
+
+    /// Нова межа менша за те, що лежить: доки зайве не прибрано, сказане людині число — старе.
+    fn trimmed(&mut self) {
+        if !self.trimming || self.own.trim || self.reserve.trim {
+            return;
         }
+        self.trimming = false;
+        let used = self.cached(&[]);
+        let (limit, full) = (self.limit, self.shelves.is_full());
+        self.reports.send(Report::Trimmed { used, limit, full });
     }
 
     fn create(
@@ -1135,7 +1175,7 @@ impl Worker {
                 });
                 let done: Vec<Result<_, Fault>> = done.collect();
                 match done.into_iter().collect() {
-                    Ok(files) => Some(self.post(seat, *envelope, files)),
+                    Ok(files) => self.post(job, *envelope, files),
                     Err(Fault(why)) => {
                         self.chores(reserve).sweep = true;
                         Some(Shelved::Failed(why))
@@ -1143,7 +1183,7 @@ impl Worker {
                 }
             }
             Shelf::SendOnce(envelope, letter, bytes) => {
-                Some(self.post(seat, *envelope, vec![(letter, Cargo::Once(bytes))]))
+                self.post(job, *envelope, vec![(letter, Cargo::Once(bytes))])
             }
             Shelf::Opened { chat, id } => Some(self.opened(seat, chat, id)),
             Shelf::Loaded { chat, id, upload } => {
@@ -1163,15 +1203,21 @@ impl Worker {
         }
     }
 
-    /// Ставить у чергу повідомлення з файлами.
-    fn post(&mut self, seat: Seat, envelope: Envelope, files: Vec<(Letter, Cargo)>) -> Shelved {
+    /// Ставить у чергу повідомлення з файлами. `None` — уже відповіло саме.
+    fn post(
+        &mut self,
+        job: Job,
+        envelope: Envelope,
+        files: Vec<(Letter, Cargo)>,
+    ) -> Option<Shelved> {
+        let (seat, _) = job;
         let reserve = self.tenant(seat).is_some_and(|tenant| tenant.reserve);
         let mut parcels = Vec::with_capacity(files.len());
         for (letter, cargo) in files {
             let mut random = [0; 8];
             if OsEntropy.fill(&mut random).is_err() {
                 self.chores(reserve).sweep = true;
-                return Shelved::Failed(FileTrouble::Failed);
+                return Some(Shelved::Failed(FileTrouble::Failed));
             }
             parcels.push(Parcel {
                 letter,
@@ -1180,14 +1226,15 @@ impl Worker {
             });
         }
         let mut answer = self.ask(seat, Ask::Post { envelope, parcels });
-        let trouble = answer.take_trouble();
-        self.tell(seat, answer);
-        let Some(why) = trouble else {
-            return Shelved::Sent;
+        let Some(why) = answer.take_trouble() else {
+            let posted = self.answered(seat, Whom::Nobody, answer);
+            self.report(Some(Report::Posted(Box::new(posted), job)));
+            return None;
         };
+        self.tell(seat, answer);
         // На файл ніхто не посилається.
         self.chores(reserve).sweep = true;
-        Shelved::Failed(why)
+        Some(Shelved::Failed(why))
     }
 
     /// Записує, що одноразове бачили. Не записалось — і показувати не можна: після розблокування
@@ -1356,8 +1403,8 @@ pub(crate) const fn refusal(e: VaultError) -> Refusal {
 
 /// Скільки місця можуть займати забрані файли.
 mod cache {
-    use kg_ipc::CacheLimit;
-    use kg_store::FileDevice;
+    use kg_ipc::{CACHE_KINDS, CacheKind, CacheLimit, CacheUse, Content};
+    use kg_store::{Database, FileDevice, StoreError};
     use kg_vault::Unlocked;
 
     use super::pref;
@@ -1374,6 +1421,42 @@ mod cache {
             Some(&[code]) => CacheLimit::from_code(code).unwrap_or(CacheLimit::Gib1),
             _ => CacheLimit::Gib1,
         }
+    }
+
+    /// Котрого виду файл повідомлення з таким вмістом. 0 — і текст, і вміст секретного чату: у
+    /// відкритих колонках його не назвати (інваріант 16).
+    fn kind(content: u8) -> CacheKind {
+        match Content::from_code(content) {
+            Some(Content::Photo) => CacheKind::Photos,
+            Some(Content::Video | Content::VideoNote | Content::Animation) => CacheKind::Films,
+            Some(Content::Sticker) => CacheKind::Stickers,
+            _ => CacheKind::Other,
+        }
+    }
+
+    /// Додає до `used` те, що займають файли бази `db`.
+    pub(super) fn measure(db: &Database, used: &mut CacheUse) -> Result<(), StoreError> {
+        for (content, bytes) in db.files_by_content()? {
+            used.add(kind(content), bytes);
+        }
+        used.add(CacheKind::Faces, db.faces_size()?);
+        Ok(())
+    }
+
+    /// Забуває файли таких видів.
+    pub(super) fn forget(db: &Database, kinds: &[CacheKind]) -> Result<(), StoreError> {
+        if CACHE_KINDS.iter().all(|kind| kinds.contains(kind)) {
+            return db.forget_files();
+        }
+        if kinds.contains(&CacheKind::Faces) {
+            db.forget_faces()?;
+        }
+        let contents = db
+            .files_by_content()?
+            .into_iter()
+            .map(|(content, _)| content);
+        let contents: Vec<u8> = contents.filter(|one| kinds.contains(&kind(*one))).collect();
+        db.forget_files_of(&contents)
     }
 }
 

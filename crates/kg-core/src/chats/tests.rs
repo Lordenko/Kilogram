@@ -188,6 +188,7 @@ fn peer(id: i64, kind: ChatKind, flags: u32) -> Change {
     Change::Peer(Peer {
         id,
         hash: Some(1),
+        face: None,
         kind: kind.code(),
         title: format!("Чат {id}"),
         flags,
@@ -682,12 +683,14 @@ fn what_can_be_done_with_a_message() {
         pinned: false,
         archived: false,
         muted: 0,
+        face: 0,
     };
     let shown = |out, age, flags| Shown {
         id: 3,
         date: NOW - age,
         sender: PERSON,
         author: "Хтось".into(),
+        face: 0,
         out,
         content: 0,
         text: "слова".into(),

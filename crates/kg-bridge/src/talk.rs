@@ -183,6 +183,7 @@ fn found(news: kg_ipc::Found) -> to::FoundInfo {
         name: chat.name,
         known: chat.known,
         trust: crate::duty::trust(chat.trust),
+        photo: chat.photo,
     });
     let messages = news.messages.into_iter().map(|m| to::FoundMessageInfo {
         chat: m.chat,

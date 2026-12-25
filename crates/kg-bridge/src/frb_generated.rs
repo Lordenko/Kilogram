@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -200981308;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 411289655;
 
 // Section: executor
 
@@ -613,10 +613,11 @@ fn wire__crate__api__clear_cache_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_kind = <Option<crate::api::CacheKind>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>({
-                    crate::api::clear_cache();
+                    crate::api::clear_cache(api_kind);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -4140,6 +4141,40 @@ fn wire__crate__api__show_devices_impl(
         },
     )
 }
+fn wire__crate__api__show_face_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "show_face",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_chat = <i64>::sse_decode(&mut deserializer);
+            let api_side = <u32>::sse_decode(&mut deserializer);
+            let api_tapped = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::show_face(api_chat, api_side, api_tapped);
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__duty__show_facts_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -5281,11 +5316,28 @@ impl SseDecode for crate::api::duty::BusinessBotInfo {
 impl SseDecode for crate::api::CacheInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_used = <i64>::sse_decode(deserializer);
+        let mut var_used = <Vec<crate::api::CacheShare>>::sse_decode(deserializer);
         let mut var_limit = <crate::api::CacheLimit>::sse_decode(deserializer);
+        let mut var_full = <bool>::sse_decode(deserializer);
         return crate::api::CacheInfo {
             used: var_used,
             limit: var_limit,
+            full: var_full,
+        };
+    }
+}
+
+impl SseDecode for crate::api::CacheKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::CacheKind::Photos,
+            1 => crate::api::CacheKind::Films,
+            2 => crate::api::CacheKind::Stickers,
+            3 => crate::api::CacheKind::Faces,
+            4 => crate::api::CacheKind::Other,
+            _ => unreachable!("Invalid variant for CacheKind: {}", inner),
         };
     }
 }
@@ -5300,6 +5352,18 @@ impl SseDecode for crate::api::CacheLimit {
             2 => crate::api::CacheLimit::Gib4,
             3 => crate::api::CacheLimit::Whole,
             _ => unreachable!("Invalid variant for CacheLimit: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::CacheShare {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_kind = <crate::api::CacheKind>::sse_decode(deserializer);
+        let mut var_used = <i64>::sse_decode(deserializer);
+        return crate::api::CacheShare {
+            kind: var_kind,
+            used: var_used,
         };
     }
 }
@@ -5496,6 +5560,7 @@ impl SseDecode for crate::api::talk::ChatMore {
         let mut var_canJoin = <bool>::sse_decode(deserializer);
         let mut var_canLeave = <bool>::sse_decode(deserializer);
         let mut var_trust = <crate::api::duty::TrustKind>::sse_decode(deserializer);
+        let mut var_photo = <i64>::sse_decode(deserializer);
         return crate::api::talk::ChatMore {
             forum: var_forum,
             topic: var_topic,
@@ -5504,6 +5569,7 @@ impl SseDecode for crate::api::talk::ChatMore {
             can_join: var_canJoin,
             can_leave: var_canLeave,
             trust: var_trust,
+            photo: var_photo,
         };
     }
 }
@@ -5627,11 +5693,13 @@ impl SseDecode for crate::api::talk::ChatRowMore {
         let mut var_muted = <bool>::sse_decode(deserializer);
         let mut var_draft = <String>::sse_decode(deserializer);
         let mut var_trust = <crate::api::duty::TrustKind>::sse_decode(deserializer);
+        let mut var_photo = <i64>::sse_decode(deserializer);
         return crate::api::talk::ChatRowMore {
             forum: var_forum,
             muted: var_muted,
             draft: var_draft,
             trust: var_trust,
+            photo: var_photo,
         };
     }
 }
@@ -5933,6 +6001,26 @@ impl SseDecode for crate::api::EnteringWhere {
     }
 }
 
+impl SseDecode for crate::api::FaceInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_chat = <i64>::sse_decode(deserializer);
+        let mut var_photo = <i64>::sse_decode(deserializer);
+        let mut var_width = <u32>::sse_decode(deserializer);
+        let mut var_height = <u32>::sse_decode(deserializer);
+        let mut var_rgba = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_trouble = <Option<crate::api::FileTroubleWhy>>::sse_decode(deserializer);
+        return crate::api::FaceInfo {
+            chat: var_chat,
+            photo: var_photo,
+            width: var_width,
+            height: var_height,
+            rgba: var_rgba,
+            trouble: var_trouble,
+        };
+    }
+}
+
 impl SseDecode for crate::api::FileTroubleWhy {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6145,6 +6233,7 @@ impl SseDecode for crate::api::talk::FoundChatInfo {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_known = <bool>::sse_decode(deserializer);
         let mut var_trust = <crate::api::duty::TrustKind>::sse_decode(deserializer);
+        let mut var_photo = <i64>::sse_decode(deserializer);
         return crate::api::talk::FoundChatInfo {
             chat: var_chat,
             kind: var_kind,
@@ -6152,6 +6241,7 @@ impl SseDecode for crate::api::talk::FoundChatInfo {
             name: var_name,
             known: var_known,
             trust: var_trust,
+            photo: var_photo,
         };
     }
 }
@@ -6228,6 +6318,7 @@ impl SseDecode for crate::api::FromCore {
         let mut var_chatRefused = <Option<crate::api::ChatRefusedInfo>>::sse_decode(deserializer);
         let mut var_secretReady = <Option<crate::api::SecretReadyInfo>>::sse_decode(deserializer);
         let mut var_picture = <Option<crate::api::PictureInfo>>::sse_decode(deserializer);
+        let mut var_face = <Option<crate::api::FaceInfo>>::sse_decode(deserializer);
         let mut var_once = <Option<crate::api::OnceInfo>>::sse_decode(deserializer);
         let mut var_moving = <Option<crate::api::MovingInfo>>::sse_decode(deserializer);
         let mut var_moved = <Option<crate::api::MovedInfo>>::sse_decode(deserializer);
@@ -6291,6 +6382,7 @@ impl SseDecode for crate::api::FromCore {
             chat_refused: var_chatRefused,
             secret_ready: var_secretReady,
             picture: var_picture,
+            face: var_face,
             once: var_once,
             moving: var_moving,
             moved: var_moved,
@@ -6629,6 +6721,18 @@ impl SseDecode for Vec<crate::api::duty::BusinessBotInfo> {
             ans_.push(<crate::api::duty::BusinessBotInfo>::sse_decode(
                 deserializer,
             ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::CacheShare> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::CacheShare>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -7112,6 +7216,7 @@ impl SseDecode for crate::api::MessageInfo {
         let mut var_delivery = <crate::api::DeliveryState>::sse_decode(deserializer);
         let mut var_author = <String>::sse_decode(deserializer);
         let mut var_authorId = <i64>::sse_decode(deserializer);
+        let mut var_authorPhoto = <i64>::sse_decode(deserializer);
         let mut var_content = <crate::api::ContentKind>::sse_decode(deserializer);
         let mut var_text = <String>::sse_decode(deserializer);
         let mut var_detail = <String>::sse_decode(deserializer);
@@ -7133,6 +7238,7 @@ impl SseDecode for crate::api::MessageInfo {
             delivery: var_delivery,
             author: var_author,
             author_id: var_authorId,
+            author_photo: var_authorPhoto,
             content: var_content,
             text: var_text,
             detail: var_detail,
@@ -7439,6 +7545,17 @@ impl SseDecode for Option<crate::api::CacheInfo> {
     }
 }
 
+impl SseDecode for Option<crate::api::CacheKind> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::CacheKind>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::CallEndWhy> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7620,6 +7737,17 @@ impl SseDecode for Option<crate::api::duty::DutyInfo> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::duty::DutyInfo>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::FaceInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::FaceInfo>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -9353,32 +9481,33 @@ fn pde_ffi_dispatcher_sync_impl(
         124 => wire__crate__api__duty__show_card_impl(ptr, rust_vec_len, data_len),
         125 => wire__crate__api__talk__show_chats_impl(ptr, rust_vec_len, data_len),
         126 => wire__crate__api__show_devices_impl(ptr, rust_vec_len, data_len),
-        127 => wire__crate__api__duty__show_facts_impl(ptr, rust_vec_len, data_len),
-        128 => wire__crate__api__talk__show_folder_impl(ptr, rust_vec_len, data_len),
-        129 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
-        130 => wire__crate__api__show_privacy_impl(ptr, rust_vec_len, data_len),
-        131 => wire__crate__api__talk__show_topics_impl(ptr, rust_vec_len, data_len),
-        132 => wire__crate__api__warm__stand_at_impl(ptr, rust_vec_len, data_len),
-        133 => wire__crate__api__duty__start_bot_impl(ptr, rust_vec_len, data_len),
-        134 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
-        135 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
-        136 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
-        137 => wire__crate__api__stop_film_impl(ptr, rust_vec_len, data_len),
-        138 => wire__crate__api__talk__stop_search_impl(ptr, rust_vec_len, data_len),
-        139 => wire__crate__api__stop_sticker_impl(ptr, rust_vec_len, data_len),
-        140 => wire__crate__api__stop_voice_impl(ptr, rust_vec_len, data_len),
-        141 => wire__crate__api__switch_account_impl(ptr, rust_vec_len, data_len),
-        142 => wire__crate__api__try_design_impl(ptr, rust_vec_len, data_len),
-        143 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
-        144 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
-        145 => wire__crate__api__unpick_files_impl(ptr, rust_vec_len, data_len),
-        146 => wire__crate__api__talk__unpin_all_impl(ptr, rust_vec_len, data_len),
-        147 => wire__crate__api__talk__unpin_message_impl(ptr, rust_vec_len, data_len),
-        148 => wire__crate__api__use_contrast_design_impl(ptr, rust_vec_len, data_len),
-        149 => wire__crate__api__use_proxy_impl(ptr, rust_vec_len, data_len),
-        150 => wire__crate__api__duty__vote_poll_impl(ptr, rust_vec_len, data_len),
-        151 => wire__crate__api__talk__watch_folders_impl(ptr, rust_vec_len, data_len),
-        152 => wire__crate__api__duty__watch_later_impl(ptr, rust_vec_len, data_len),
+        127 => wire__crate__api__show_face_impl(ptr, rust_vec_len, data_len),
+        128 => wire__crate__api__duty__show_facts_impl(ptr, rust_vec_len, data_len),
+        129 => wire__crate__api__talk__show_folder_impl(ptr, rust_vec_len, data_len),
+        130 => wire__crate__api__show_picture_impl(ptr, rust_vec_len, data_len),
+        131 => wire__crate__api__show_privacy_impl(ptr, rust_vec_len, data_len),
+        132 => wire__crate__api__talk__show_topics_impl(ptr, rust_vec_len, data_len),
+        133 => wire__crate__api__warm__stand_at_impl(ptr, rust_vec_len, data_len),
+        134 => wire__crate__api__duty__start_bot_impl(ptr, rust_vec_len, data_len),
+        135 => wire__crate__api__start_over_impl(ptr, rust_vec_len, data_len),
+        136 => wire__crate__api__start_secret_impl(ptr, rust_vec_len, data_len),
+        137 => wire__crate__api__stop_file_impl(ptr, rust_vec_len, data_len),
+        138 => wire__crate__api__stop_film_impl(ptr, rust_vec_len, data_len),
+        139 => wire__crate__api__talk__stop_search_impl(ptr, rust_vec_len, data_len),
+        140 => wire__crate__api__stop_sticker_impl(ptr, rust_vec_len, data_len),
+        141 => wire__crate__api__stop_voice_impl(ptr, rust_vec_len, data_len),
+        142 => wire__crate__api__switch_account_impl(ptr, rust_vec_len, data_len),
+        143 => wire__crate__api__try_design_impl(ptr, rust_vec_len, data_len),
+        144 => wire__crate__api__typing_impl(ptr, rust_vec_len, data_len),
+        145 => wire__crate__api__unlock_impl(ptr, rust_vec_len, data_len),
+        146 => wire__crate__api__unpick_files_impl(ptr, rust_vec_len, data_len),
+        147 => wire__crate__api__talk__unpin_all_impl(ptr, rust_vec_len, data_len),
+        148 => wire__crate__api__talk__unpin_message_impl(ptr, rust_vec_len, data_len),
+        149 => wire__crate__api__use_contrast_design_impl(ptr, rust_vec_len, data_len),
+        150 => wire__crate__api__use_proxy_impl(ptr, rust_vec_len, data_len),
+        151 => wire__crate__api__duty__vote_poll_impl(ptr, rust_vec_len, data_len),
+        152 => wire__crate__api__talk__watch_folders_impl(ptr, rust_vec_len, data_len),
+        153 => wire__crate__api__duty__watch_later_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -9711,6 +9840,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::CacheInfo {
         [
             self.used.into_into_dart().into_dart(),
             self.limit.into_into_dart().into_dart(),
+            self.full.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9718,6 +9848,25 @@ impl flutter_rust_bridge::IntoDart for crate::api::CacheInfo {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::CacheInfo {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::CacheInfo> for crate::api::CacheInfo {
     fn into_into_dart(self) -> crate::api::CacheInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::CacheKind {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Photos => 0.into_dart(),
+            Self::Films => 1.into_dart(),
+            Self::Stickers => 2.into_dart(),
+            Self::Faces => 3.into_dart(),
+            Self::Other => 4.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::CacheKind {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::CacheKind> for crate::api::CacheKind {
+    fn into_into_dart(self) -> crate::api::CacheKind {
         self
     }
 }
@@ -9736,6 +9885,22 @@ impl flutter_rust_bridge::IntoDart for crate::api::CacheLimit {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::CacheLimit {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::CacheLimit> for crate::api::CacheLimit {
     fn into_into_dart(self) -> crate::api::CacheLimit {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::CacheShare {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.kind.into_into_dart().into_dart(),
+            self.used.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::CacheShare {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::CacheShare> for crate::api::CacheShare {
+    fn into_into_dart(self) -> crate::api::CacheShare {
         self
     }
 }
@@ -9934,6 +10099,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::talk::ChatMore {
             self.can_join.into_into_dart().into_dart(),
             self.can_leave.into_into_dart().into_dart(),
             self.trust.into_into_dart().into_dart(),
+            self.photo.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10086,6 +10252,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::talk::ChatRowMore {
             self.muted.into_into_dart().into_dart(),
             self.draft.into_into_dart().into_dart(),
             self.trust.into_into_dart().into_dart(),
+            self.photo.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10442,6 +10609,26 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::EnteringWhere> for crate::api
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FaceInfo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.chat.into_into_dart().into_dart(),
+            self.photo.into_into_dart().into_dart(),
+            self.width.into_into_dart().into_dart(),
+            self.height.into_into_dart().into_dart(),
+            self.rgba.into_into_dart().into_dart(),
+            self.trouble.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FaceInfo {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FaceInfo> for crate::api::FaceInfo {
+    fn into_into_dart(self) -> crate::api::FaceInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::FileTroubleWhy {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -10706,6 +10893,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::talk::FoundChatInfo {
             self.name.into_into_dart().into_dart(),
             self.known.into_into_dart().into_dart(),
             self.trust.into_into_dart().into_dart(),
+            self.photo.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10796,6 +10984,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::FromCore {
             self.chat_refused.into_into_dart().into_dart(),
             self.secret_ready.into_into_dart().into_dart(),
             self.picture.into_into_dart().into_dart(),
+            self.face.into_into_dart().into_dart(),
             self.once.into_into_dart().into_dart(),
             self.moving.into_into_dart().into_dart(),
             self.moved.into_into_dart().into_dart(),
@@ -11399,6 +11588,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::MessageInfo {
             self.delivery.into_into_dart().into_dart(),
             self.author.into_into_dart().into_dart(),
             self.author_id.into_into_dart().into_dart(),
+            self.author_photo.into_into_dart().into_dart(),
             self.content.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
             self.detail.into_into_dart().into_dart(),
@@ -12805,8 +12995,28 @@ impl SseEncode for crate::api::duty::BusinessBotInfo {
 impl SseEncode for crate::api::CacheInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i64>::sse_encode(self.used, serializer);
+        <Vec<crate::api::CacheShare>>::sse_encode(self.used, serializer);
         <crate::api::CacheLimit>::sse_encode(self.limit, serializer);
+        <bool>::sse_encode(self.full, serializer);
+    }
+}
+
+impl SseEncode for crate::api::CacheKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::CacheKind::Photos => 0,
+                crate::api::CacheKind::Films => 1,
+                crate::api::CacheKind::Stickers => 2,
+                crate::api::CacheKind::Faces => 3,
+                crate::api::CacheKind::Other => 4,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 
@@ -12825,6 +13035,14 @@ impl SseEncode for crate::api::CacheLimit {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::CacheShare {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::CacheKind>::sse_encode(self.kind, serializer);
+        <i64>::sse_encode(self.used, serializer);
     }
 }
 
@@ -12977,6 +13195,7 @@ impl SseEncode for crate::api::talk::ChatMore {
         <bool>::sse_encode(self.can_join, serializer);
         <bool>::sse_encode(self.can_leave, serializer);
         <crate::api::duty::TrustKind>::sse_encode(self.trust, serializer);
+        <i64>::sse_encode(self.photo, serializer);
     }
 }
 
@@ -13075,6 +13294,7 @@ impl SseEncode for crate::api::talk::ChatRowMore {
         <bool>::sse_encode(self.muted, serializer);
         <String>::sse_encode(self.draft, serializer);
         <crate::api::duty::TrustKind>::sse_encode(self.trust, serializer);
+        <i64>::sse_encode(self.photo, serializer);
     }
 }
 
@@ -13343,6 +13563,18 @@ impl SseEncode for crate::api::EnteringWhere {
     }
 }
 
+impl SseEncode for crate::api::FaceInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i64>::sse_encode(self.chat, serializer);
+        <i64>::sse_encode(self.photo, serializer);
+        <u32>::sse_encode(self.width, serializer);
+        <u32>::sse_encode(self.height, serializer);
+        <Vec<u8>>::sse_encode(self.rgba, serializer);
+        <Option<crate::api::FileTroubleWhy>>::sse_encode(self.trouble, serializer);
+    }
+}
+
 impl SseEncode for crate::api::FileTroubleWhy {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -13509,6 +13741,7 @@ impl SseEncode for crate::api::talk::FoundChatInfo {
         <String>::sse_encode(self.name, serializer);
         <bool>::sse_encode(self.known, serializer);
         <crate::api::duty::TrustKind>::sse_encode(self.trust, serializer);
+        <i64>::sse_encode(self.photo, serializer);
     }
 }
 
@@ -13563,6 +13796,7 @@ impl SseEncode for crate::api::FromCore {
         <Option<crate::api::ChatRefusedInfo>>::sse_encode(self.chat_refused, serializer);
         <Option<crate::api::SecretReadyInfo>>::sse_encode(self.secret_ready, serializer);
         <Option<crate::api::PictureInfo>>::sse_encode(self.picture, serializer);
+        <Option<crate::api::FaceInfo>>::sse_encode(self.face, serializer);
         <Option<crate::api::OnceInfo>>::sse_encode(self.once, serializer);
         <Option<crate::api::MovingInfo>>::sse_encode(self.moving, serializer);
         <Option<crate::api::MovedInfo>>::sse_encode(self.moved, serializer);
@@ -13885,6 +14119,16 @@ impl SseEncode for Vec<crate::api::duty::BusinessBotInfo> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::duty::BusinessBotInfo>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::CacheShare> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::CacheShare>::sse_encode(item, serializer);
         }
     }
 }
@@ -14278,6 +14522,7 @@ impl SseEncode for crate::api::MessageInfo {
         <crate::api::DeliveryState>::sse_encode(self.delivery, serializer);
         <String>::sse_encode(self.author, serializer);
         <i64>::sse_encode(self.author_id, serializer);
+        <i64>::sse_encode(self.author_photo, serializer);
         <crate::api::ContentKind>::sse_encode(self.content, serializer);
         <String>::sse_encode(self.text, serializer);
         <String>::sse_encode(self.detail, serializer);
@@ -14528,6 +14773,16 @@ impl SseEncode for Option<crate::api::CacheInfo> {
     }
 }
 
+impl SseEncode for Option<crate::api::CacheKind> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::CacheKind>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::CallEndWhy> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -14694,6 +14949,16 @@ impl SseEncode for Option<crate::api::duty::DutyInfo> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::duty::DutyInfo>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::FaceInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::FaceInfo>::sse_encode(value, serializer);
         }
     }
 }

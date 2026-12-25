@@ -290,6 +290,8 @@ pub struct ChatRow {
     pub draft: String,
     /// Що про чат каже Telegram: шахрайство й підробку показуємо завжди (F304).
     pub trust: Trust,
+    /// Номер фото; 0 — немає.
+    pub photo: i64,
 }
 
 /// Вікно списку чатів: рядки від `first` з `total`.
@@ -380,6 +382,8 @@ pub struct ChatInfo {
     pub can_leave: bool,
     /// Що про чат каже Telegram (F304).
     pub trust: Trust,
+    /// Номер фото; 0 — немає.
+    pub photo: i64,
 }
 
 /// Від кого переслано.
@@ -410,6 +414,8 @@ pub struct Message {
     pub author: String,
     /// Число автора: однакове в одного автора.
     pub author_id: i64,
+    /// Номер фото автора; 0 — немає.
+    pub author_photo: i64,
     /// Що в ньому.
     pub content: Content,
     /// Текст чи підпис.
@@ -614,6 +620,7 @@ impl ChatRow {
             muted: r.bool()?,
             draft: r.string(LINE_MAX)?,
             trust: read_trust(r)?,
+            photo: r.i64()?,
         })
     }
 
@@ -637,7 +644,9 @@ impl ChatRow {
         ];
         body.extend(flags.map(u8::from));
         put_text(body, &self.draft, LINE_MAX)?;
-        write_trust(body, self.trust)
+        write_trust(body, self.trust)?;
+        body.extend(self.photo.to_le_bytes());
+        Ok(())
     }
 }
 
@@ -664,7 +673,7 @@ impl ChatList {
 
 impl ChatInfo {
     pub(crate) const MAX: usize =
-        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 7 + TopicInfo::MAX;
+        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 7 + TopicInfo::MAX + 8;
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
@@ -692,6 +701,7 @@ impl ChatInfo {
             can_join: r.bool()?,
             can_leave: r.bool()?,
             trust: read_trust(r)?,
+            photo: r.i64()?,
         })
     }
 
@@ -713,7 +723,9 @@ impl ChatInfo {
         }
         let flags = [self.can_pin, self.muted, self.can_join, self.can_leave];
         body.extend(flags.map(u8::from));
-        write_trust(body, self.trust)
+        write_trust(body, self.trust)?;
+        body.extend(self.photo.to_le_bytes());
+        Ok(())
     }
 }
 
@@ -820,6 +832,7 @@ impl Message {
             delivery: by_code(&DELIVERIES, r.u8()?)?,
             author: r.string(LINE_MAX)?,
             author_id: r.i64()?,
+            author_photo: r.i64()?,
             content: by_code(&CONTENTS, r.u8()?)?,
             text: r.string(SHOWN_MESSAGE_MAX)?,
             detail: r.string(LINE_MAX)?,
@@ -866,6 +879,7 @@ impl Message {
         body.push(code(&DELIVERIES, &self.delivery)?);
         put_text(body, &self.author, LINE_MAX)?;
         body.extend(self.author_id.to_le_bytes());
+        body.extend(self.author_photo.to_le_bytes());
         body.push(code(&CONTENTS, &self.content)?);
         put_text(body, &self.text, SHOWN_MESSAGE_MAX)?;
         put_text(body, &self.detail, LINE_MAX)?;
@@ -962,6 +976,7 @@ pub(crate) mod samples {
             muted: true,
             draft: "недописане".into(),
             trust: Trust::Fake,
+            photo: -8,
         }
     }
 
@@ -1002,6 +1017,7 @@ pub(crate) mod samples {
             can_join: false,
             can_leave: true,
             trust: Trust::Scam,
+            photo: 9,
         }
     }
 
@@ -1031,6 +1047,7 @@ pub(crate) mod samples {
             delivery,
             author: "Автор".into(),
             author_id: 99,
+            author_photo: 98,
             content,
             text: "багато\nрядків".into(),
             detail: "подробиця".into(),

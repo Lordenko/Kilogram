@@ -12,7 +12,7 @@ use kg_secmem::{Arena, SecretArray};
 
 use super::write::Writer;
 use super::{
-    Change, Chats, File, MediaId, OptionalExtension, SqlRow, StoreError, Stored, Touched,
+    Change, Chats, File, MediaId, NO_FACE, OptionalExtension, SqlRow, StoreError, Stored, Touched,
     message_flags, params, peer_flags,
 };
 use crate::ring::{NONCE_LEN, Place, Ring, Table, take_cell, take_chat_cell};
@@ -834,7 +834,17 @@ impl Secrets<'_, '_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn forget(&mut self, chat: i64) -> Result<(), StoreError> {
+        // Картинка людини, з якою більше немає жодного чату, казала б, що він був.
+        let face = format!(
+            "{NO_FACE} WHERE space = ?1
+                 AND peer = (SELECT user FROM tg_secret WHERE space = ?1 AND chat = ?2)
+                 AND NOT EXISTS (SELECT 1 FROM tg_dialog d
+                     WHERE d.space = ?1 AND d.chat = tg_face.peer)
+                 AND NOT EXISTS (SELECT 1 FROM tg_secret s
+                     WHERE s.space = ?1 AND s.user = tg_face.peer AND s.chat != ?2)"
+        );
         for sql in [
+            face.as_str(),
             "DELETE FROM tg_packet WHERE space = ?1 AND chat = ?2",
             "DELETE FROM tg_early WHERE space = ?1 AND chat = ?2",
             "DELETE FROM tg_message WHERE space = ?1 AND chat = ?2",

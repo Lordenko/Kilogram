@@ -1,4 +1,4 @@
-//! Файли повідомлень: де лежить забране, скільки йому жити й що забути, коли бракує місця.
+//! Файли повідомлень і аватари: де лежить забране, скільки йому жити й що забути, коли бракує місця.
 //!
 //! Рядок `tg_file` і медіа — не одна транзакція: стирання блоків іде після неї. Тому правду каже
 //! рядок, а медіа без рядка — сміття, яке видаляє [`Database::delete_lost_files`]: після видалення
@@ -11,6 +11,10 @@
 //! всіх його файлів, і тисячі стікерів сповільнили б вхід (`AUDIT.md` D262). `tg_file.media` у
 //! такого — від'ємний номер рядка `tg_small`. Файлів секретних чатів тут не буває: їхній замок — лише
 //! в контейнері (інваріант 16).
+//!
+//! **Аватар** — рядок `tg_face` на співрозмовника, у якого є фото, разом із самою картинкою, коли її
+//! забрано. Номером файла він бути не може: фото профілю люди пересилають і повідомленням, а це вже
+//! інший розмір того самого номера. Змінилось фото — старе зникає тим самим записом.
 //!
 //! **Перегляд на диск не пише.** Коли файл відкривали, пам'ятає [`Views`], а в базу це йде раз, перед
 //! закриттям, і лише днем: за двома знімками диска не має бути видно, що людина щось гортала
@@ -35,6 +39,26 @@ CREATE TABLE tg_small (
 ) STRICT;
 UPDATE tg_file SET used = used - used % 86400;";
 
+/// Міграція 14: аватари. `hash` — право звертатись, з яким фото можна забрати: його має й неповний
+/// об'єкт, чиє право для решти запитів не годиться.
+pub(crate) const MIGRATION_14: &str = "\
+CREATE TABLE tg_face (
+    space INTEGER NOT NULL,
+    peer INTEGER NOT NULL,
+    photo INTEGER NOT NULL,
+    dc INTEGER NOT NULL,
+    hash INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0,
+    data BLOB,
+    PRIMARY KEY (space, peer)
+) STRICT;
+CREATE INDEX tg_face_used ON tg_face (used, space, peer, size) WHERE size > 0;
+CREATE INDEX tg_small_id ON tg_small (id);";
+
+/// Забуває картинку, а не те, яке фото в людини.
+pub(crate) const NO_FACE: &str = "UPDATE tg_face SET used = 0, size = 0, data = NULL";
+
 /// Файл, не більший за стільки, лягає в базу, а не в контейнер.
 pub const SMALL_MAX: usize = 64 * 1024;
 /// Скільки такі важать разом: база росте з ними, а менша після них не стає.
@@ -58,17 +82,39 @@ pub enum Kept {
     Small(Vec<u8>),
 }
 
+/// Фото співрозмовника.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Face {
+    /// Чиє: у секретного чату — людини, з якою він.
+    pub peer: i64,
+    /// Номер на сервері.
+    pub photo: i64,
+    /// Датацентр, де воно лежить.
+    pub dc: i32,
+    /// Право звертатись до його власника.
+    pub hash: i64,
+    /// Сама картинка; порожньо — ще не забрано.
+    pub data: Vec<u8>,
+}
+
+/// Чий це час перегляду.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Seen {
+    File(u32, i64),
+    Face(u32, i64),
+}
+
 /// Що відкривали, відколи відкрито базу: котрим за ліком і якого дня.
 #[derive(Default)]
 pub(crate) struct Views {
     last: u64,
-    seen: BTreeMap<(u32, i64), (u64, i32)>,
+    seen: BTreeMap<Seen, (u64, i32)>,
 }
 
 impl Views {
-    fn saw(&mut self, space: u32, file: i64, now: i32) {
+    fn saw(&mut self, what: Seen, now: i32) {
         self.last = self.last.saturating_add(1);
-        self.seen.insert((space, file), (self.last, day(now)));
+        self.seen.insert(what, (self.last, day(now)));
     }
 }
 
@@ -83,14 +129,29 @@ enum Which {
 }
 
 impl Which {
+    /// Такі файли: простір, номер, медіа (0 — аватар), розмір, якого дня відкривали.
     const fn sql(self) -> &'static str {
         match self {
-            Self::All => "held = 0",
-            Self::Media => "held = 0 AND media > 0",
-            Self::Small => "held = 0 AND media < 0",
+            Self::All => {
+                "SELECT space, file, media, size, used FROM tg_file WHERE held = 0
+                 UNION ALL SELECT space, peer, 0, size, used FROM tg_face WHERE size > 0"
+            }
+            Self::Media => {
+                "SELECT space, file, media, size, used FROM tg_file WHERE held = 0 AND media > 0"
+            }
+            Self::Small => {
+                "SELECT space, file, media, size, used FROM tg_file WHERE held = 0 AND media < 0
+                 UNION ALL SELECT space, peer, 0, size, used FROM tg_face WHERE size > 0"
+            }
         }
     }
 }
+
+/// Вміст повідомлення, чий це файл; 0 — секретного чату або нічий. Файл буває й під `~`: це менша
+/// картинка того самого.
+const CONTENT: &str = "coalesce((SELECT m.content FROM tg_message m INDEXED BY tg_message_file
+    WHERE m.file IS NOT NULL AND m.space = tg_file.space
+        AND m.file IN (tg_file.file, ~tg_file.file) LIMIT 1), 0)";
 
 /// Початок дня.
 pub(super) const fn day(now: i32) -> i32 {
@@ -120,7 +181,64 @@ impl Database {
             });
         let kept = row.optional()?.flatten();
         if kept.is_some() {
-            self.views.borrow_mut().saw(space, file, now);
+            self.views.borrow_mut().saw(Seen::File(space, file), now);
+        }
+        Ok(kept)
+    }
+
+    /// Фото чату `chat`: `None` — немає. У секретного чату — людини, з якою він.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn face(&self, space: u32, chat: i64, now: i32) -> Result<Option<Face>, StoreError> {
+        let sql = "SELECT peer, photo, dc, hash, data FROM tg_face WHERE space = ?1 AND peer =
+                   coalesce((SELECT user FROM tg_secret WHERE space = ?1 AND chat = ?2), ?2)";
+        let row = self
+            .conn
+            .prepare_cached(sql)?
+            .query_row(params![space, chat], |r| {
+                Ok(Face {
+                    peer: r.get(0)?,
+                    photo: r.get(1)?,
+                    dc: r.get(2)?,
+                    hash: r.get(3)?,
+                    data: r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
+                })
+            });
+        let face = row.optional()?;
+        if let Some(face) = face.as_ref().filter(|face| !face.data.is_empty()) {
+            self.views
+                .borrow_mut()
+                .saw(Seen::Face(space, face.peer), now);
+        }
+        Ok(face)
+    }
+
+    /// Фото `photo` співрозмовника `peer` — це `bytes`, до [`SMALL_MAX`]. `false` — у нього вже інше
+    /// або жодного, і нічого не записано.
+    ///
+    /// # Errors
+    /// [`StoreError::Unexpected`] — завелике чи порожнє; [`ContainerError::NoSpace`] — спершу
+    /// [`free_step`](Self::free_step); помилка SQLite.
+    pub fn keep_face(
+        &self,
+        space: u32,
+        (peer, photo): (i64, i64),
+        bytes: &[u8],
+        now: i32,
+    ) -> Result<bool, StoreError> {
+        if !(1..=SMALL_MAX).contains(&bytes.len()) {
+            return Err(StoreError::Unexpected);
+        }
+        if !self.has_room(bytes.len())? {
+            return Err(ContainerError::NoSpace.into());
+        }
+        let sql = "UPDATE tg_face SET data = ?4, size = length(?4), used = ?5
+                   WHERE space = ?1 AND peer = ?2 AND photo = ?3";
+        let place = params![space, peer, photo, bytes, day(now)];
+        let kept = self.conn.prepare_cached(sql)?.execute(place)? != 0;
+        if kept {
+            self.views.borrow_mut().saw(Seen::Face(space, peer), now);
         }
         Ok(kept)
     }
@@ -135,9 +253,16 @@ impl Database {
         let tx = self.conn.unchecked_transaction()?;
         {
             let sql = "UPDATE tg_file SET used = ?3 WHERE space = ?1 AND file = ?2 AND used < ?3";
-            let mut s = tx.prepare(sql)?;
-            for ((space, file), (_, day)) in seen {
-                s.execute(params![space, file, day])?;
+            let mut files = tx.prepare_cached(sql)?;
+            // Картинку тим часом забули — забуто й те, що її бачили.
+            let sql = "UPDATE tg_face SET used = ?3
+                       WHERE space = ?1 AND peer = ?2 AND used < ?3 AND size > 0";
+            let mut faces = tx.prepare_cached(sql)?;
+            for (what, (_, day)) in seen {
+                match what {
+                    Seen::File(space, file) => files.execute(params![space, file, day])?,
+                    Seen::Face(space, peer) => faces.execute(params![space, peer, day])?,
+                };
             }
         }
         Ok(tx.commit()?)
@@ -146,6 +271,24 @@ impl Database {
     /// Забуває, коли що відкривали, нічого не пишучи.
     pub fn forget_views(&self) {
         self.views.borrow_mut().seen.clear();
+    }
+
+    /// Чи влізе в базу стільки байтів. Запасу, який лишає їй контейнер, кеш не чіпає: без нього не
+    /// записати було б ні повідомлення, ні навіть видалення. Удвічі — бо шматок спершу лягає в журнал.
+    fn has_room(&self, len: usize) -> Result<bool, StoreError> {
+        let sql = "PRAGMA freelist_count";
+        let free: u32 = self.conn.query_row(sql, [], |r| r.get(0))?;
+        let room = u64::from(self.space()?.room()?).saturating_add(free.into());
+        Ok(room.saturating_mul(4096) >= (len as u64).saturating_mul(2))
+    }
+
+    /// Крок до вільного місця: стирає видалене або забуває те, чого найдовше не відкривали. `false` —
+    /// забувати вже нема чого.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn free_step(&self) -> Result<bool, StoreError> {
+        Ok(self.erase_step()? > 0 || self.forget_oldest(u64::MAX, Which::All)?)
     }
 
     /// Чи є повідомлення, якому файл `file` належить. Поки копія писалась, його могли видалити, і
@@ -163,7 +306,8 @@ impl Database {
     /// записано.
     ///
     /// # Errors
-    /// [`StoreError::Unexpected`] — завеликий чи порожній; помилка SQLite.
+    /// [`StoreError::Unexpected`] — завеликий чи порожній; [`ContainerError::NoSpace`] — спершу
+    /// [`free_step`](Self::free_step); помилка SQLite.
     pub fn keep_small(
         &self,
         space: u32,
@@ -176,6 +320,9 @@ impl Database {
         }
         if !self.is_wanted(space, file)? {
             return Ok(false);
+        }
+        if !self.has_room(bytes.len())? {
+            return Err(ContainerError::NoSpace.into());
         }
         let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
         let tx = self.conn.unchecked_transaction()?;
@@ -195,7 +342,7 @@ impl Database {
         )?;
         tx.commit()?;
         // Щойно показане — не те, чого найдовше не відкривали.
-        self.views.borrow_mut().saw(space, file, now);
+        self.views.borrow_mut().saw(Seen::File(space, file), now);
         Ok(true)
     }
 
@@ -223,7 +370,7 @@ impl Database {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             )?
             .execute(params![space, file, stored.media.get(), size, day(now)])?;
-        self.views.borrow_mut().saw(space, file, now);
+        self.views.borrow_mut().saw(Seen::File(space, file), now);
         Ok(true)
     }
 
@@ -265,7 +412,7 @@ impl Database {
         }
     }
 
-    /// Скільки важать забрані файли всіх акаунтів профілю: ті, які сервер віддасть знову.
+    /// Скільки важать забрані файли й аватари всіх акаунтів профілю: те, що сервер віддасть знову.
     ///
     /// # Errors
     /// Помилка SQLite.
@@ -275,8 +422,34 @@ impl Database {
 
     fn size_of(&self, which: Which) -> Result<u64, StoreError> {
         let which = which.sql();
-        let sql = format!("SELECT coalesce(sum(size), 0) FROM tg_file WHERE {which}");
+        let sql = format!("SELECT coalesce(sum(size), 0) FROM ({which})");
         let size: i64 = self.conn.query_row(&sql, [], |r| r.get(0))?;
+        Ok(size.try_into().unwrap_or(0))
+    }
+
+    /// Скільки важать забрані файли за вмістом їхніх повідомлень; 0 — секретних чатів: що в них, у
+    /// відкритих колонках не пишеться.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn files_by_content(&self) -> Result<Vec<(u8, u64)>, StoreError> {
+        let sql = format!(
+            "SELECT content, sum(size) FROM
+                 (SELECT {CONTENT} AS content, size FROM tg_file WHERE held = 0) GROUP BY content"
+        );
+        let mut s = self.conn.prepare_cached(&sql)?;
+        let rows = s.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)))?;
+        let rows = rows.map(|row| row.map(|(kind, size)| (kind, size.try_into().unwrap_or(0))));
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Скільки важать аватари.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn faces_size(&self) -> Result<u64, StoreError> {
+        let sql = "SELECT coalesce(sum(size), 0) FROM tg_face WHERE size > 0";
+        let size: i64 = self.conn.query_row(sql, [], |r| r.get(0))?;
         Ok(size.try_into().unwrap_or(0))
     }
 
@@ -305,7 +478,34 @@ impl Database {
     pub fn forget_files(&self) -> Result<(), StoreError> {
         let sql = "DELETE FROM tg_file WHERE held = 0";
         self.conn.prepare_cached(sql)?.execute([])?;
+        self.forget_faces()?;
         self.delete_lost_files()
+    }
+
+    /// Те саме, але лише файли повідомлень із таким вмістом, як у [`files_by_content`]
+    /// (Self::files_by_content).
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn forget_files_of(&self, contents: &[u8]) -> Result<(), StoreError> {
+        let sql = format!("DELETE FROM tg_file WHERE held = 0 AND {CONTENT} = ?1");
+        let mut s = self.conn.prepare_cached(&sql)?;
+        for content in contents {
+            s.execute([content])?;
+        }
+        self.delete_lost_files()
+    }
+
+    /// Забуває картинки аватарів; у кого яка, лишається.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn forget_faces(&self) -> Result<(), StoreError> {
+        let sql = format!("{NO_FACE} WHERE size > 0");
+        self.conn.prepare_cached(&sql)?.execute([])?;
+        let seen = &mut self.views.borrow_mut().seen;
+        seen.retain(|what, _| matches!(what, Seen::File(..)));
+        Ok(())
     }
 
     /// Файли, більші за `large`, — раніше за давні. `false` — забувати нічого.
@@ -315,17 +515,21 @@ impl Database {
     fn forget_oldest(&self, large: u64, which: Which) -> Result<bool, StoreError> {
         let which = which.sql();
         let sql = format!(
-            "SELECT space, file, media, size > ?1 FROM tg_file WHERE {which}
+            "SELECT space, file, media, size > ?1 FROM ({which})
              ORDER BY size > ?1 DESC, used, abs(media)"
         );
         let large = i64::try_from(large).unwrap_or(i64::MAX);
-        let mut oldest: Option<(u64, (u32, i64), i64, bool)> = None;
+        let mut oldest: Option<(u64, Seen, i64, bool)> = None;
         {
             let views = self.views.borrow();
             let mut s = self.conn.prepare_cached(&sql)?;
             let mut rows = s.query([large])?;
             while let Some(r) = rows.next()? {
-                let (place, media, large) = ((r.get(0)?, r.get(1)?), r.get(2)?, r.get(3)?);
+                let (space, number, media, large) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+                let place = match media {
+                    0 => Seen::Face(space, number),
+                    _ => Seen::File(space, number),
+                };
                 if oldest.is_some_and(|(.., was)| was != large) {
                     break;
                 }
@@ -338,17 +542,27 @@ impl Database {
                 }
             }
         }
-        let Some((_, (space, file), media, _)) = oldest else {
+        let Some((_, place, media, _)) = oldest else {
             return Ok(false);
         };
-        self.views.borrow_mut().seen.remove(&(space, file));
+        self.views.borrow_mut().seen.remove(&place);
+        let (space, file) = match place {
+            Seen::File(space, file) => (space, file),
+            Seen::Face(space, peer) => {
+                let sql = format!("{NO_FACE} WHERE space = ?1 AND peer = ?2");
+                self.conn
+                    .prepare_cached(&sql)?
+                    .execute(params![space, peer])?;
+                return Ok(true);
+            }
+        };
         // Рядок — першим: обірветься тут — решту прибере `delete_lost_files`.
         self.conn
-            .prepare("DELETE FROM tg_file WHERE space = ?1 AND file = ?2")?
+            .prepare_cached("DELETE FROM tg_file WHERE space = ?1 AND file = ?2")?
             .execute(params![space, file])?;
         if media < 0 {
             let sql = "DELETE FROM tg_small WHERE id = -?1";
-            self.conn.prepare(sql)?.execute([media])?;
+            self.conn.prepare_cached(sql)?.execute([media])?;
         } else {
             self.delete_media(MediaId::from_raw(media))?;
         }
@@ -384,7 +598,12 @@ impl Database {
             )?
             .execute([])?;
         self.conn
-            .prepare("DELETE FROM tg_small WHERE -id NOT IN (SELECT media FROM tg_file)")?
+            // Номери — з індексу: таблиця лежить упереміш із самими картинками, і прочитати її всю
+            // одразу після пароля — це секунда.
+            .prepare_cached(
+                "DELETE FROM tg_small WHERE id IN (SELECT id FROM tg_small INDEXED BY tg_small_id
+                 WHERE -id NOT IN (SELECT media FROM tg_file))",
+            )?
             .execute([])?;
         Ok(())
     }

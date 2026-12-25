@@ -422,6 +422,7 @@ fn later_shown(db: &Chats<'_>, m: &Message) -> Result<Shown, StoreError> {
         date: m.date,
         sender: m.sender,
         author: db.title(m.sender)?,
+        face: db.photo(m.sender)?,
         out: m.out,
         content: m.content,
         text: m.text.clone(),

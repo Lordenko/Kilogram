@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use kg_crypto::{Entropy, OsEntropy, padme};
-use kg_ipc::{FileTrouble, MediaKind};
+use kg_ipc::{CacheKind, FileTrouble, MediaKind};
 use kg_secmem::Arena;
 use kg_store::chats::{Attached, Kept, Stored, message_flags, peer_flags};
 use kg_store::{ContainerError, FileDevice, Lock, MediaUpload, StoreError};
@@ -16,6 +16,8 @@ use crate::net::{Remote, Spot, bare};
 use crate::seat::Seat;
 use crate::secret::is_secret;
 
+const SQLITE_FULL: i32 = 13;
+
 /// Чия робота і її номер: рахує їх кожен акаунт сам.
 pub(crate) type Job = (Seat, u32);
 
@@ -23,8 +25,18 @@ pub(crate) type Job = (Seat, u32);
 pub(crate) struct Shelves {
     arena: Arena,
     uploads: BTreeMap<Job, (MediaUpload, Option<Lock>)>,
-    /// Файли, яким іще звільняють місце, їхня довжина й замок.
-    waiting: BTreeMap<Job, (u64, Option<Lock>)>,
+    /// Файли, яким іще звільняють місце.
+    waiting: BTreeMap<Job, Waiting>,
+    /// Останньому файлу місця не знайшлось, хоч забувати вже нема чого.
+    full: bool,
+}
+
+/// Чому саме бракує місця.
+enum Waiting {
+    /// Файл у контейнері: його довжина й замок.
+    Media(u64, Option<Lock>),
+    /// Дрібний у базі: чий і саме доручення.
+    Small(u32, Shelf, i32),
 }
 
 impl Shelves {
@@ -34,13 +46,36 @@ impl Shelves {
             arena,
             uploads: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            full: false,
         }
+    }
+
+    /// Чи не лишаються забрані файли через брак місця.
+    pub(crate) const fn is_full(&self) -> bool {
+        self.full
+    }
+
+    /// Людина очистила у сховищі файли видів `kinds`: чи вистачить тепер місця, скаже наступний
+    /// файл. Дрібне, що на нього чекало, лягло б уже після цього, тож лишається ні з чим (`AUDIT.md`
+    /// S264); повертає, хто це. Якого виду дрібний файл повідомлення, тут не видно: досить будь-якого.
+    pub(crate) fn emptied(&mut self, kinds: &[CacheKind]) -> Vec<Job> {
+        self.full = false;
+        let faces = kinds.contains(&CacheKind::Faces);
+        let files = kinds.iter().any(|kind| *kind != CacheKind::Faces);
+        let small = |_: &Job, waiting: &mut Waiting| match waiting {
+            Waiting::Small(_, Shelf::KeepFace { .. }, _) => faces,
+            Waiting::Small(..) => files,
+            Waiting::Media(..) => false,
+        };
+        let late = self.waiting.extract_if(.., small);
+        late.map(|(job, _)| job).collect()
     }
 
     /// Профіль закривають. Місце недописаного поверне наступне відкриття.
     pub(crate) fn forget(&mut self) {
         self.uploads.clear();
         self.waiting.clear();
+        self.full = false;
     }
 
     /// Акаунта на цьому місці більше немає: те, що він саме забирав чи копіював, зникає одразу
@@ -66,8 +101,10 @@ impl Shelves {
         profile: &mut Accounts<'_, FileDevice>,
         job: Job,
     ) -> Option<Shelved> {
-        let (len, lock) = self.waiting.remove(&job)?;
-        let done = self.start(profile, job, len, lock);
+        let done = match self.waiting.remove(&job)? {
+            Waiting::Media(len, lock) => self.start(profile, job, len, lock),
+            Waiting::Small(space, shelf, now) => self.small(profile, space, job, shelf, now),
+        };
         done.unwrap_or_else(|Fault(why)| Some(Shelved::Failed(why)))
     }
 
@@ -82,6 +119,10 @@ impl Shelves {
     ) -> Option<Shelved> {
         let done = match shelf {
             Shelf::Find { chat, id, show } => find(profile, space, (chat, id), show, now),
+            Shelf::Face { chat } => profile.parts().map_err(Fault::from).and_then(|(db, _)| {
+                let face = db.face(space, chat, now)?;
+                Ok(Shelved::Face(face.map(Box::new)))
+            }),
             Shelf::Create { len, chat, lock } => {
                 match self.create(profile, space, job, len, (chat, lock)) {
                     Ok(done) => Ok(done?),
@@ -101,15 +142,11 @@ impl Shelves {
                     Err(Fault(FileTrouble::Gone))
                 }
             }),
-            // Дрібне й так відкрите: замка воно не мало б, тож із секретного чату сюди не йде.
-            Shelf::KeepSmall { file, bytes } => {
-                profile.parts().map_err(Fault::from).and_then(|(db, _)| {
-                    if db.keep_small(space, file, &bytes, now)? {
-                        Ok(Shelved::Saved)
-                    } else {
-                        Err(Fault(FileTrouble::Gone))
-                    }
-                })
+            Shelf::KeepSmall { .. } | Shelf::KeepFace { .. } => {
+                match self.small(profile, space, job, shelf, now) {
+                    Ok(done) => Ok(done?),
+                    Err(e) => Err(e),
+                }
             }
             // Повідомленнями відає `Book`: сюди вони не доходять.
             Shelf::Send(..) | Shelf::SendOnce(..) | Shelf::Opened { .. } | Shelf::Loaded { .. } => {
@@ -165,14 +202,54 @@ impl Shelves {
         lock: Option<Lock>,
     ) -> Result<Option<Shelved>, Fault> {
         let (db, keys) = profile.parts()?;
-        match db.create_file(len, lock.as_ref(), &keys, &mut OsEntropy, &self.arena)? {
+        let started = db.create_file(len, lock.as_ref(), &keys, &mut OsEntropy, &self.arena);
+        let started = started.map_err(Fault::from);
+        self.full = matches!(started, Err(Fault(FileTrouble::NoSpace)));
+        match started? {
             Some(upload) => self.uploads.insert(job, (upload, lock)),
             None => {
-                self.waiting.insert(job, (len, lock));
+                self.waiting.insert(job, Waiting::Media(len, lock));
                 return Ok(None);
             }
         };
         Ok(Some(Shelved::Ready))
+    }
+
+    /// Дрібне — у базу. Воно й так відкрите: замка воно не мало б, тож із секретного чату сюди не йде.
+    /// `None` — місце ще звільняють.
+    fn small(
+        &mut self,
+        profile: &mut Accounts<'_, FileDevice>,
+        space: u32,
+        job: Job,
+        shelf: Shelf,
+        now: i32,
+    ) -> Result<Option<Shelved>, Fault> {
+        let (db, _) = profile.parts()?;
+        let kept = match &shelf {
+            Shelf::KeepSmall { file, bytes } => db.keep_small(space, *file, bytes, now),
+            Shelf::KeepFace { peer, photo, bytes } => {
+                db.keep_face(space, (*peer, *photo), bytes, now)
+            }
+            _ => return Err(Fault(FileTrouble::Failed)),
+        };
+        match kept.map_err(Fault::from) {
+            Err(Fault(FileTrouble::NoSpace)) => {
+                self.full = !db.free_step()?;
+                if self.full {
+                    return Err(Fault(FileTrouble::NoSpace));
+                }
+                self.waiting.insert(job, Waiting::Small(space, shelf, now));
+                Ok(None)
+            }
+            kept => {
+                let kept = kept?;
+                self.full = false;
+                // Поки воно їхало, повідомлення чи фото вже не стало.
+                let gone = Fault(FileTrouble::Gone);
+                kept.then_some(Some(Shelved::Saved)).ok_or(gone)
+            }
+        }
     }
 
     fn put(
@@ -350,6 +427,10 @@ impl From<StoreError> for Fault {
             StoreError::Container(ContainerError::NoSpace | ContainerError::ExtentLimit) => {
                 FileTrouble::NoSpace
             }
+            // Те саме словами SQLite.
+            StoreError::Sqlite { extended } if extended & 0xff == SQLITE_FULL => {
+                FileTrouble::NoSpace
+            }
             StoreError::NoMedia => FileTrouble::Gone,
             _ => FileTrouble::Failed,
         })
@@ -359,5 +440,33 @@ impl From<StoreError> for Fault {
 impl From<VaultError> for Fault {
     fn from(_: VaultError) -> Self {
         Self(FileTrouble::Failed)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Дрібне чекало на місце, а людина тим часом очистила сховище (`AUDIT.md` S264).
+    #[test]
+    fn what_waited_for_room_is_not_kept_after_clearing() {
+        let mut shelves = Shelves::new(Arena::new(64 * 1024).unwrap());
+        let (small, big) = ((Seat::NOBODY, 1), (Seat::NOBODY, 2));
+        let bytes = vec![7; 100];
+        let shelf = Shelf::KeepFace {
+            peer: 5,
+            photo: 7,
+            bytes,
+        };
+        shelves.waiting.insert(small, Waiting::Small(0, shelf, 1));
+        shelves.waiting.insert(big, Waiting::Media(9000, None));
+        shelves.full = true;
+        assert!(shelves.emptied(&[CacheKind::Films]).is_empty());
+        assert_eq!(shelves.emptied(&[CacheKind::Faces]), [small]);
+        assert_eq!(
+            (shelves.awaits_room(), shelves.is_full()),
+            (Some(big), false)
+        );
     }
 }

@@ -20,6 +20,7 @@ fn who(id: i64, flags: u32) -> Change {
     Change::Peer(Peer {
         id,
         hash: Some(1),
+        face: None,
         kind: 0,
         title: format!("peer {id}"),
         flags,

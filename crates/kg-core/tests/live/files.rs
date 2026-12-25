@@ -320,8 +320,9 @@ fn cache(world: &mut World, session: &mut Stub) {
     let used = |session: &mut Stub, line: &str| {
         session.say(line);
         let said = session.wait_for(&["cache "], LIMIT);
-        let (used, limit) = said["cache ".len()..].split_once(' ').unwrap();
-        (used.parse::<u64>().unwrap(), limit.to_owned())
+        let mut parts = said.split(' ').skip(1);
+        let mut next = || parts.next().unwrap().to_owned();
+        (next().parse::<u64>().unwrap(), next())
     };
     let bytes = content(14, 200_000);
     let path = world.write("кеш.jpg", &bytes);
@@ -334,6 +335,8 @@ fn cache(world: &mut World, session: &mut Stub) {
     show(session, id, &bytes);
     assert_eq!(world.count("gave "), 1, "it was not forgotten");
     assert_eq!(used(session, "cache 256").1, "Mib256");
+    // І ще раз — коли зайве для нової межі прибрано.
+    session.wait_for(&["cache "], LIMIT);
 }
 
 /// Файла не буде: портал відмовив або показав на те, чого вже немає.
@@ -634,11 +637,19 @@ fn secret(world: &mut World, core: &Core, mut session: Stub) -> Stub {
     session
 }
 
-/// Чекає, доки в пам'яті не лишиться міток: останній шматок стирається вже після відповіді.
+/// Чекає, доки в пам'яті не лишиться міток: останній шматок стирається вже після відповіді. Шукає
+/// уламки: будь-які 16 байтів вмісту мають хоч один із них, а ціла мітка в залишок такої довжини
+/// потрапляє зрідка (`AUDIT.md` S265).
 fn settle(core: &Core) {
+    let left = || {
+        let pieces = ["KG-CAN", "ARY-9f", "9f2e6b"];
+        pieces
+            .into_iter()
+            .find(|piece| !core.memory(piece).is_empty())
+    };
     let begin = Instant::now();
-    while !core.memory(CANARY).is_empty() {
-        assert!(begin.elapsed() < LIMIT, "{:?}", core.memory(CANARY));
+    while let Some(piece) = left() {
+        assert!(begin.elapsed() < LIMIT, "{:?}", core.places(piece));
         std::thread::sleep(Duration::from_millis(50));
     }
 }

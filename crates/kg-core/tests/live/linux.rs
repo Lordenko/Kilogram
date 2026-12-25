@@ -6,6 +6,7 @@ mod chats;
 mod chip;
 mod duty;
 pub mod exchange;
+mod faces;
 #[path = "../../../kg-platform-linux/tests/support/fake_logind.rs"]
 mod fake_logind;
 #[path = "../../../kg-platform-linux/tests/support/fake_notify.rs"]
@@ -25,9 +26,10 @@ mod warm;
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -177,7 +179,7 @@ impl Core {
 
     fn memory_of(&self, needle: &[u8]) -> BTreeMap<String, usize> {
         let maps = std::fs::read_to_string(format!("/proc/{}/maps", self.pid())).unwrap();
-        let mut memory = File::open(format!("/proc/{}/mem", self.pid())).unwrap();
+        let memory = File::open(format!("/proc/{}/mem", self.pid())).unwrap();
         let mut hits = BTreeMap::new();
         let mut buffer = vec![0; 1 << 20];
         for line in maps.lines() {
@@ -190,15 +192,55 @@ impl Core {
             }
             let name = fields.nth(3).unwrap_or("anonymous");
             // Файл із бінарником ядра й бібліотеки: мітки там немає й бути не може.
-            memory.seek(SeekFrom::Start(start)).unwrap();
-            let region = (&memory).take(end - start);
-            // Недоступне читанню (`memfd_secret`, `[vvar]`) обриває ділянку, а не тест.
-            let count = count(region, needle, &mut buffer);
+            let count = count(Region(&memory, start, end), needle, &mut buffer);
             if count > 0 {
                 *hits.entry(name.to_owned()).or_default() += count;
             }
         }
         hits
+    }
+
+    /// Де саме лежить знайдене: ділянка, місце в ній, скільки байтів поспіль схожі на вміст файла, і
+    /// чий це стек.
+    fn places(&self, needle: &str) -> Vec<String> {
+        let pid = self.pid();
+        let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
+        let memory = File::open(format!("/proc/{pid}/mem")).unwrap();
+        let mut stacks = Vec::new();
+        for task in std::fs::read_dir(format!("/proc/{pid}/task")).unwrap() {
+            let task = task.unwrap().path();
+            let name = std::fs::read_to_string(task.join("comm")).unwrap_or_default();
+            let call = std::fs::read_to_string(task.join("syscall")).unwrap_or_default();
+            let sp = call.split_whitespace().rev().nth(1).unwrap_or_default();
+            let sp = u64::from_str_radix(sp.trim_start_matches("0x"), 16).unwrap_or(0);
+            stacks.push((sp, name.trim().to_owned()));
+        }
+        let mut found = Vec::new();
+        for line in maps.lines() {
+            let (range, rest) = line.split_once(' ').unwrap();
+            let (start, end) = range.split_once('-').unwrap();
+            let start = u64::from_str_radix(start, 16).unwrap();
+            let end = u64::from_str_radix(end, 16).unwrap();
+            if !rest.starts_with('r') || end - start > 1 << 30 {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            Region(&memory, start, end).read_to_end(&mut bytes).unwrap();
+            let hits = bytes.windows(needle.len()).enumerate();
+            for (at, _) in hits.filter(|(_, w)| *w == needle.as_bytes()).take(20) {
+                let near = &bytes[at.saturating_sub(48)..bytes.len().min(at + 80)];
+                let near: String = near.escape_ascii().to_string();
+                let place = start + at as u64;
+                let whose = stacks.iter().filter(|(sp, _)| (start..end).contains(sp));
+                let whose: Vec<_> = whose
+                    .map(|(sp, name)| {
+                        format!("{name} sp{:+}", place.cast_signed() - sp.cast_signed())
+                    })
+                    .collect();
+                found.push(format!("{line} +{at:#x} {whose:?} {near}"));
+            }
+        }
+        found
     }
 
     fn assert_clean(&self, what: &str) {
@@ -224,6 +266,26 @@ impl Core {
 }
 
 /// Скільки разів `needle` є в потоці; збіг на межі шматків теж рахується.
+/// Ділянка пам'яті процесу від і до. Недоступну сторінку (`memfd_secret`, `[vvar]`) читає нулями й
+/// іде далі: захисна сторінка стека лежить у тій самій ділянці, і першою (`AUDIT.md` W261).
+struct Region<'a>(&'a File, u64, u64);
+
+impl Read for Region<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        const PAGE: u64 = 4096;
+
+        let Self(memory, at, end) = self;
+        let left = usize::try_from(*end - *at).unwrap().min(into.len());
+        let read = memory.read_at(&mut into[..left], *at).unwrap_or_else(|_| {
+            let page = usize::try_from(PAGE - *at % PAGE).unwrap().min(left);
+            into[..page].fill(0);
+            page
+        });
+        *at += read as u64;
+        Ok(read)
+    }
+}
+
 fn count(mut from: impl Read, needle: &[u8], buffer: &mut [u8]) -> usize {
     let (first, keep) = (needle[0], needle.len() - 1);
     let (mut hits, mut have) = (0, 0);
@@ -409,7 +471,7 @@ pub fn main() {
         assert!(result.is_ok());
         return;
     }
-    let scenarios: [(&str, Scenario); 23] = [
+    let scenarios: [(&str, Scenario); 24] = [
         ("session", session),
         ("chats", chats::run),
         ("talk", talk::run),
@@ -418,6 +480,7 @@ pub fn main() {
         ("warm", warm::run),
         ("files", files::run),
         ("pictures", pictures::run),
+        ("faces", faces::run),
         ("play", play::run),
         ("awake", play::awake),
         ("calls", calls::run),

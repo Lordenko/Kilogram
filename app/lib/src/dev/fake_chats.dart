@@ -55,6 +55,7 @@ class FakeChats {
               ? 'Учасник ${id % 5}'
               : '',
           authorId: out ? 0 : id % 5 + 1,
+          authorPhoto: _photoOf(out ? 0 : id % 5 + 1),
           text: 'Повідомлення $id. ${'Ще трохи тексту. ' * (id * 7 % 11)}'
               .trimRight(),
           reply: id % 10 == 0
@@ -298,6 +299,15 @@ class FakeChats {
     _put(chat, waiting);
     _deliver(chat, waiting);
   }
+
+  /// Одразу, без паузи: фото просить кожен екран із чатами, а не лише той, що перевіряють.
+  void showFace(int id, {required bool loads}) => scheduleMicrotask(
+    () => _emit(
+      loads
+          ? FaceArrived(id, _photoOf(id), _pixels(id, 100))
+          : FaceFailed(id, FileTrouble.off),
+    ),
+  );
 
   void showPicture(
     int id,
@@ -760,9 +770,13 @@ class _Chat {
       unread: unread,
       pinned: pinned,
       archived: archived,
+      more: ChatRowMore(photo: _photoOf(id)),
     );
   }
 }
+
+/// Фото є в кожного другого.
+int _photoOf(int id) => id.isEven ? id : 0;
 
 extension on Message {
   Message copyWith({
@@ -784,6 +798,7 @@ extension on Message {
     delivery: delivery ?? this.delivery,
     author: author,
     authorId: authorId,
+    authorPhoto: authorPhoto,
     content: content,
     text: text ?? this.text,
     detail: detail,

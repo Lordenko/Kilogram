@@ -466,9 +466,11 @@ Optional, and most designs need none: a picture is written into the file itself.
       {"type": "messages", "flex": 1},
       {"type": "composer"}
     ]},
-    "chat_header": {"type": "pad", "left": 17, "right": 8, "child":
+    "chat_header": {"type": "pad", "left": 14, "right": 8, "child":
       {"type": "row", "align": "center", "children": [
         {"type": "back"},
+        {"type": "avatar", "size": 34},
+        {"type": "gap", "size": 10},
         {"type": "column", "flex": 1, "align": "start", "justify": "center", "gap": 2, "children": [
           {"type": "row", "gap": 4, "align": "center", "children": [
             {"type": "secret_badge"},

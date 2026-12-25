@@ -335,3 +335,16 @@ CREATE TABLE tg_place (
 CREATE TRIGGER tg_place_chat AFTER DELETE ON tg_dialog BEGIN
     DELETE FROM tg_place WHERE space = OLD.space AND chat = OLD.chat;
 END;
+CREATE TABLE tg_face (
+    space INTEGER NOT NULL,
+    peer INTEGER NOT NULL,
+    photo INTEGER NOT NULL,
+    dc INTEGER NOT NULL,
+    hash INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0,
+    data BLOB,
+    PRIMARY KEY (space, peer)
+) STRICT;
+CREATE INDEX tg_face_used ON tg_face (used, space, peer, size) WHERE size > 0;
+CREATE INDEX tg_small_id ON tg_small (id);

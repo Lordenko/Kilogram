@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../calls/call_show.dart';
 import '../chats/chats.dart';
+import '../chats/faces.dart';
 import '../chats/forwarding.dart';
 import '../chats/search.dart';
 import '../chats/topics.dart';
@@ -172,13 +173,19 @@ class _ChatsViewState extends State<ChatsView> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
-      child: ListenableBuilder(
-        listenable: Listenable.merge(<Listenable>[widget.chats, widget.safety]),
-        builder: (BuildContext context, Widget? child) => LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints box) =>
-              _panes(context, box.biggest),
+  Widget build(BuildContext context) => FaceScope(
+    faces: widget.chats.faces,
+    child: Scaffold(
+      body: SafeArea(
+        child: ListenableBuilder(
+          listenable: Listenable.merge(<Listenable>[
+            widget.chats,
+            widget.safety,
+          ]),
+          builder: (BuildContext context, Widget? child) => LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints box) =>
+                _panes(context, box.biggest),
+          ),
         ),
       ),
     ),

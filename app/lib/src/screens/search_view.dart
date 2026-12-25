@@ -201,7 +201,7 @@ class _SearchViewState extends State<SearchView> {
             chat: chat.chat,
             kind: chat.kind,
             title: chat.title,
-            more: ChatRowMore(trust: chat.trust),
+            more: ChatRowMore(trust: chat.trust, photo: chat.photo),
           ),
           about: chat.name.isEmpty ? null : '@${chat.name}',
           open: chats.open?.chat == chat.chat,

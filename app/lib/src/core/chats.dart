@@ -263,6 +263,7 @@ final class Message {
     this.delivery = Delivery.sent,
     this.author = '',
     this.authorId = 0,
+    this.authorPhoto = 0,
     this.content = Content.text,
     this.text = '',
     this.detail = '',
@@ -296,6 +297,9 @@ final class Message {
 
   /// Однакове в одного автора.
   final int authorId;
+
+  /// Номер фото автора; 0 — немає.
+  final int authorPhoto;
   final Content content;
 
   /// Текст чи підпис.

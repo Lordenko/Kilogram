@@ -88,7 +88,8 @@ class _Core extends FakeCoreClient {
   void setAutoload({required bool on}) => commands.add('autoload $on');
 
   @override
-  void clearCache() => commands.add('clear');
+  void clearCache([CacheKind? kind]) =>
+      commands.add('clear${kind == null ? '' : ' ${kind.name}'}');
 
   @override
   void askCache() => commands.add('cache');
@@ -1154,22 +1155,46 @@ void main() {
       await _emit(
         tester,
         core,
-        const CacheChanged(used: 2048, limit: CacheLimit.gib1),
+        const CacheChanged(
+          used: <CacheKind, int>{CacheKind.photos: 2048, CacheKind.faces: 1024},
+          limit: CacheLimit.gib1,
+        ),
       );
       expect(find.text('2 KB'), findsOneWidget);
+      expect(find.text('1 KB'), findsOneWidget);
+      expect(find.text('3 KB'), findsOneWidget, reason: 'all together');
+      // Чого немає, того й не чистити.
+      await _tap(tester, find.text(_l10n.storageFilms));
+      expect(core.take(), isEmpty);
+      await _tap(tester, find.text(_l10n.storageFaces));
+      expect(core.take(), <String>['clear faces']);
+      await _emit(
+        tester,
+        core,
+        const CacheChanged(
+          used: <CacheKind, int>{CacheKind.photos: 2048},
+          limit: CacheLimit.gib1,
+        ),
+      );
+      expect(find.text(_l10n.storageFull), findsNothing);
       await _tap(tester, find.text(_l10n.storageLimitWhole));
       expect(core.take(), <String>['limit whole']);
       await _emit(
         tester,
         core,
-        const CacheChanged(used: 2048, limit: CacheLimit.whole),
+        const CacheChanged(
+          used: <CacheKind, int>{CacheKind.photos: 2048},
+          limit: CacheLimit.whole,
+          isFull: true,
+        ),
       );
+      expect(find.text(_l10n.storageFull), findsOneWidget);
       await _tap(tester, find.text(_l10n.storageClear));
       expect(core.take(), <String>['clear']);
       await _emit(
         tester,
         core,
-        const CacheChanged(used: 0, limit: CacheLimit.whole),
+        const CacheChanged(used: <CacheKind, int>{}, limit: CacheLimit.whole),
       );
       await _tap(tester, find.text(_l10n.storageClear));
       expect(core.take(), isEmpty);
