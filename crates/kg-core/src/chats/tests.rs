@@ -486,6 +486,7 @@ fn a_chat_where_messages_fade_says_so() {
     fading.expires = Some(NOW + 100);
     let answer = base.apply(vec![Change::New(fading)]);
     assert_eq!(fades(&answer), Some(true));
+    assert!(matches!(&answer.tell[0], ToUi::Chat(info) if info.fades));
     // Сказано вже: доки шапка та сама, удруге нема про що.
     assert_eq!(fades(&base.apply(Vec::new())), None);
     assert_eq!(fades(&base.ask(open(GROUP, 0))), Some(false));

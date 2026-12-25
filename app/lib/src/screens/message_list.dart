@@ -121,7 +121,7 @@ class MessageListState extends State<MessageList> {
     _chat
       ..addListener(_onChange)
       ..onGoTo = goTo
-      ..onLeave = _whereNow
+      ..whereNow = _whereNow
       ..beforeChange = _anchor;
     _scroll.addListener(_onScroll);
     // Те, що вже на екрані, прочитано з миті, коли вікно знову у фокусі.
@@ -144,7 +144,7 @@ class MessageListState extends State<MessageList> {
     _chat
       ..removeListener(_onChange)
       ..onGoTo = null
-      ..onLeave = null
+      ..whereNow = null
       ..beforeChange = null;
     _flash?.cancel();
     _lifecycle.dispose();
@@ -371,8 +371,11 @@ class MessageListState extends State<MessageList> {
 
   /// До кінця чату.
   void toEnd() {
-    if (!_window.end || _window.messages.isEmpty) {
+    final bool isHere = _window.end && _window.messages.isNotEmpty;
+    if (!isHere || _window.held) {
       _chat.openAt(0);
+    }
+    if (!isHere) {
       return;
     }
     setState(() {

@@ -266,6 +266,72 @@ void main() {
     );
   });
 
+  testWidgets('a chat left at its end is at its end after a long time', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester, _range(1, 60));
+    await _leave(tester, core);
+    await _return(tester, core);
+    // Прочитане деінде: нового більше, ніж одна частина, і старого у відповіді немає.
+    await _emit(tester, core, _history(_range(111, 160), start: false));
+    expect(core.take(), isNot(contains(startsWith('open'))));
+    expect(_seen(tester).keys.last, 160);
+  });
+
+  testWidgets('what is sent before the answer goes to the end', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester, _range(1, 200));
+    await _wheel(tester, -2500);
+    await _leave(tester, core);
+    final int at = await _return(tester, core);
+    expect(at, isNot(0));
+    _view(tester).chat.send('ok');
+    // Відповідь про старе місце повела б звідти, де стало надіслане.
+    expect(core.take(), contains('open $_chat 0'));
+    _view(tester).chat.openAt(0);
+    expect(core.take(), isEmpty, reason: 'it is asked already');
+    await _emit(tester, core, _history(_range(151, 201), start: false));
+    expect(_seen(tester).keys.last, 201);
+    await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets('a message that is gone does not take the chat along', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester, _range(1, 60));
+    final Map<int, double> before = _seen(tester);
+    await _leave(tester, core);
+    await _return(tester, core);
+    await _emit(tester, core, _info(_chat));
+    await _emit(tester, core, const ChatRefused(_chat, ChatRefusal.gone));
+    // Рядок із причиною забирає частину місця, тож звіряємо не місце, а що є.
+    expect(_seen(tester).keys.last, before.keys.last);
+    await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets('an empty draft erases only what the core had', (
+    WidgetTester tester,
+  ) async {
+    final _Core core = await _open(tester, _range(1, 60));
+    final Finder field = find.byType(EditableText).last;
+    const CoreEvent nothing = TalkChanged(DraftChanged(Draft(chat: _chat)));
+    await _emit(tester, core, nothing);
+    // Ядро її не взяло: задовга.
+    await tester.enterText(field, 'too long');
+    await tester.pump(const Duration(seconds: 1));
+    await _emit(tester, core, nothing);
+    expect(find.text('too long'), findsOneWidget);
+    await _emit(
+      tester,
+      core,
+      const TalkChanged(DraftChanged(Draft(chat: _chat, text: 'half'))),
+    );
+    expect(find.text('half'), findsOneWidget);
+    await _emit(tester, core, nothing);
+    expect(find.text('half'), findsNothing);
+  });
+
   testWidgets('what the server is still asked about erases nothing', (
     WidgetTester tester,
   ) async {
@@ -449,6 +515,28 @@ void main() {
     );
     expect(find.text('half a word'), findsNothing);
     expect(tester.getRect(find.byType(MessageList)).top, lessThan(area.top));
+  });
+
+  testWidgets('what is not sent yet is not kept', (WidgetTester tester) async {
+    Message unsent(int id, Delivery delivery) => Message(
+      id: id,
+      date: 1000000,
+      out: true,
+      text: 'unsent $id',
+      delivery: delivery,
+    );
+    final _Core core = await _open(tester, <Message>[
+      ..._range(1, 60),
+      unsent(-1, Delivery.failed),
+      unsent(-2, Delivery.pending),
+    ]);
+    expect(find.text('unsent -2'), findsOneWidget);
+    await _leave(tester, core);
+    await _return(tester, core);
+    // Дійде воно, поки чат закрито, і чат може стерти його за строком.
+    expect(find.text('unsent -2'), findsNothing);
+    expect(find.text('unsent -1'), findsOneWidget);
+    expect(_seen(tester), isNotEmpty);
   });
 
   test('only the last ten chats are kept', () {

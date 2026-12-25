@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import statistics
@@ -96,6 +97,9 @@ def main():
     parser.add_argument("--no-build", action="store_true", help="узяти вже зібране")
     parser.add_argument("--repeat", type=int, default=3, help="скільки проходів")
     options = parser.parse_args()
+    # Теку буде стерто: назва не мусить вести кудись іще.
+    if not re.fullmatch(r"[\w-]+", options.name):
+        parser.error("назва — лише літери, цифри, «-» і «_»")
     out = ROOT / "target/measure" / options.name
     if not options.no_build:
         subprocess.run(["flutter", "build", "linux", "--profile", "-t", "measure/chats.dart"], cwd=ROOT / "app",

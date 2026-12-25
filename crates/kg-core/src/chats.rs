@@ -717,12 +717,13 @@ impl Book {
         }
         let more = self.catch_up(db, &answer.told(), now)?;
         join(&mut answer, more);
-        // Перше таке могло прийти й сторінкою, а шапки вона не міняє.
+        // Перше таке могло прийти й сторінкою, а шапки вона не міняє. Каже раніше за саме
+        // повідомлення: UI, що лишає закриті чати в пам'яті, мусить знати це, щойно його має.
         let unsaid = |open: &&Open| !open.fades && !is_secret(open.room.chat);
         if let Some(open) = self.open.as_ref().filter(unsaid)
             && db.fades(open.room.chat)?
         {
-            answer.tell.extend(self.info(db, now)?);
+            answer.tell.splice(0..0, self.info(db, now)?);
         }
         Ok(answer)
     }

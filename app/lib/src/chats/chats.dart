@@ -613,6 +613,7 @@ class OpenChat extends ChangeNotifier {
        pinAt = left?.pinAt ?? 0,
        pinsClosed = left?.pinsClosed ?? false,
        draft = left?.draft,
+       _isDraftStored = left?.draft?.text.isNotEmpty ?? false,
        _spot = left?.spot,
        _at = switch (left?.spot) {
          // Залишений на кінці відкривається, як завжди: з першого непрочитаного.
@@ -753,8 +754,8 @@ class OpenChat extends ChangeNotifier {
   /// Перейти до повідомлення: де воно й чи є у вікні, знає список.
   void Function(int id)? onGoTo;
 
-  /// Де зараз список; `null` — його ще не розкладено.
-  ChatSpot? Function()? onLeave;
+  /// Де зараз список; `null` — його ще не розкладено. Опорою стає перше видиме.
+  ChatSpot? Function()? whereNow;
 
   /// Де список стояв, коли чат закрили.
   ChatSpot? _spot;
@@ -772,14 +773,20 @@ class OpenChat extends ChangeNotifier {
   /// Про місце, куди людина прогорнула за час відповіді, вже перепитали.
   bool _askedAgain = false;
 
-  /// Чату чи повідомлення вже немає: залишати таке нема чого.
+  /// Чату вже немає: ні вантажити, ні залишати нема чого.
   bool isGone = false;
+
+  /// Відколи просили відкрити чат, ядро вже сказало його шапку.
+  bool _isKnown = false;
 
   /// Картинки забрали: далі вони не наші.
   bool _handedOver = false;
 
   /// Видалене звідси, про що ядро ще не відповіло.
   final Set<int> _deleting = <int>{};
+
+  /// Остання чернетка, яку сказало ядро, — не порожня.
+  bool _isDraftStored;
 
   /// Набране, якого ядро ще не знає.
   (Marked, int)? _unsaved;
@@ -821,6 +828,7 @@ class OpenChat extends ChangeNotifier {
   void start() => _openCore(_at);
 
   void _openCore(int at) {
+    _isKnown = false;
     if (topic == 0) {
       _core.openChat(chat, at: at);
     } else {
@@ -845,6 +853,13 @@ class OpenChat extends ChangeNotifier {
         notifyListeners();
       case DraftChanged(draft: final Draft draft)
           when draft.chat == chat && !_isOther(draft.topic):
+        final bool erased = draft.text.isEmpty && !_isDraftStored;
+        _isDraftStored = draft.text.isNotEmpty;
+        if (erased) {
+          // Ядро каже це щоразу, як відкриває чат. Стирати нема чого, а в полі може стояти те, чого
+          // воно й не має: відповідь без тексту чи задовге.
+          return;
+        }
         this.draft = draft;
         if (_unsaved == null) {
           onDraft?.call(draft);
@@ -915,6 +930,7 @@ class OpenChat extends ChangeNotifier {
   void _draftSent() {
     _draftTimer?.cancel();
     _unsaved = null;
+    _isDraftStored = false;
     draft = Draft(chat: chat, topic: topic);
   }
 
@@ -981,6 +997,7 @@ class OpenChat extends ChangeNotifier {
         // Група завела теми, поки була відкрита: далі це «General».
         topic = topic == 0 ? now : topic;
         info = event.info;
+        _isKnown = true;
         accepting = false;
         if (secret?.stage == SecretStage.closed) {
           _leaving = false;
@@ -1043,7 +1060,10 @@ class OpenChat extends ChangeNotifier {
           return;
         }
         _leaving = false;
-        isGone = event.reason == ChatRefusal.gone;
+        // Те саме слово каже й про одне повідомлення, а відкриває ядро завжди з шапки: немає її —
+        // немає й чату.
+        isGone =
+            event.reason == ChatRefusal.gone && (!_isKnown || window.isBlank);
         if (window.held && isGone) {
           // Чату вже немає: лишити залишене — показувати стерте.
           pictures.forgetAll(window.messages.map((Message m) => m.id));
@@ -1095,12 +1115,16 @@ class OpenChat extends ChangeNotifier {
       // Порожня — ядро ще питає сервер.
       return false;
     }
-    final bool stays = !_jumps && (_at != 0 || history.at == 0);
+    bool stays = !_jumps && (_at != 0 || history.at == 0);
     if (stays) {
-      beforeChange?.call();
-      if (!window.isCoveredBy(history) && !_askedAgain && window.pivot > 0) {
+      final bool follows = whereNow?.call()?.follows ?? _at == 0;
+      final bool isCovered = window.isCoveredBy(history);
+      if (!isCovered && follows && history.end) {
+        // Стояли на кінці, а нового більше, ніж одна частина: місце — новий кінець.
+        stays = false;
+      } else if (!isCovered && !_askedAgain && window.pivot > 0) {
         _askedAgain = true;
-        _at = window.pivot;
+        _at = follows ? 0 : window.pivot;
         _openCore(_at);
         return false;
       }
@@ -1375,6 +1399,10 @@ class OpenChat extends ChangeNotifier {
 
   /// Перейти туди, чого у вікні немає; 0 — до кінця.
   void openAt(int id) {
+    if (window.held && _jumps && _at == id) {
+      // Уже просили, а відповіді ще немає.
+      return;
+    }
     _jumps = true;
     _at = id;
     _openCore(id);
@@ -1409,8 +1437,8 @@ class OpenChat extends ChangeNotifier {
 
   void _beforeSend() {
     forgetRefusal();
-    if (!window.end) {
-      // Своє повідомлення стане в кінець, а його тут не видно.
+    if (!window.end || window.held) {
+      // Своє повідомлення стане в кінець, а його тут не видно. Залишене кінця ще не знає.
       openAt(0);
     }
   }
@@ -1493,9 +1521,15 @@ class OpenChat extends ChangeNotifier {
   /// (секретні чати — інваріант 16, автовидалення — `ARCHITECTURE.md` §1.16).
   KeptChat? leave() {
     final ChatInfo? info = this.info;
-    final ChatSpot? spot = onLeave?.call();
+    final ChatSpot? spot = whereNow?.call();
     _tellDraft();
-    window.remove(_deleting);
+    // Строку ненадіслане ще не має, а поки чат закрито, дійде — і про стерте вже не почуємо.
+    final List<int> lost = <int>[
+      ..._deleting,
+      for (final Message message in window.messages)
+        if (message.delivery == Delivery.pending) message.id,
+    ];
+    window.remove(lost);
     final bool keeps =
         info != null &&
         info.kind != ChatKind.secret &&
@@ -1508,7 +1542,7 @@ class OpenChat extends ChangeNotifier {
       return null;
     }
     pictures
-      ..forgetAll(_deleting)
+      ..forgetAll(lost)
       ..leave();
     _handedOver = true;
     final KeptChat left = KeptChat(
