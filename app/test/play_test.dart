@@ -1099,14 +1099,12 @@ void main() {
       expect(core.take(), <String>['sticker 1 224']);
     });
 
-    // Про стерте в закритому чаті ядро не каже (`AUDIT.md` S261).
-    for (final (ChatKind kind, bool fades, String stopped)
-        in <(ChatKind, bool, String)>[
-          (ChatKind.person, false, 'still 1 kept'),
-          (ChatKind.person, true, 'still 1'),
-          (ChatKind.secret, false, 'still 1'),
-        ]) {
-      testWidgets('is kept unpacked: ${kind.name}, fades: $fades', (
+    // Від секретного чату в пам'яті не лишається нічого (`AUDIT.md` S261).
+    for (final (ChatKind kind, String stopped) in <(ChatKind, String)>[
+      (ChatKind.person, 'still 1 kept'),
+      (ChatKind.secret, 'still 1'),
+    ]) {
+      testWidgets('is kept unpacked: ${kind.name}', (
         WidgetTester tester,
       ) async {
         final _Core core = await _open(tester, <Message>[
@@ -1115,14 +1113,7 @@ void main() {
         await _emit(
           tester,
           core,
-          ChatChanged(
-            ChatInfo(
-              chat: _chat,
-              kind: kind,
-              title: 'Оля',
-              more: ChatMore(fades: fades),
-            ),
-          ),
+          ChatChanged(ChatInfo(chat: _chat, kind: kind, title: 'Оля')),
         );
         core.take();
         tester.binding

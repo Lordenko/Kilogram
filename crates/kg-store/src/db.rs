@@ -13,7 +13,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::build::check_build;
 use crate::chats::Views;
 use crate::error::StoreError;
-use crate::migrate::{MIGRATIONS, migrate};
+use crate::migrate::{MIGRATIONS, prepare};
 use crate::session::MediaSpace;
 
 /// Довжина сирого ключа в записі SQLCipher: `x'` + 64 шістнадцяткові цифри + `'`.
@@ -43,7 +43,7 @@ pub struct CloseError {
     /// База, якщо лишилась відкритою (`StoreError::NotClosed`): ключ ще в пам'яті SQLCipher, і
     /// викликач вирішує — повторити чи перейти в суворий режим. `None` — закрита, але
     /// контрольна точка не дійшла до кінця.
-    pub db: Option<Database>,
+    pub db: Option<Box<Database>>,
 }
 
 impl fmt::Debug for CloseError {
@@ -102,7 +102,7 @@ impl Opening {
                 return Err(StoreError::Unexpected);
             }
         }
-        migrate(&mut db.conn, MIGRATIONS)?;
+        prepare(&mut db.conn)?;
         if db.space.is_some() {
             db.delete_unfinished()?;
         }
@@ -238,12 +238,12 @@ impl Database {
         match conn.close() {
             Err((conn, _)) => Err(CloseError {
                 error: StoreError::NotClosed,
-                db: Some(Self {
+                db: Some(Box::new(Self {
                     conn,
                     views,
                     space,
                     _mount: mount,
-                }),
+                })),
             }),
             Ok(()) => checkpoint.map_err(|error| CloseError { error, db: None }),
         }
@@ -295,6 +295,10 @@ fn write_raw_key(key: &[u8; 32], out: &mut [u8; RAW_KEY_LEN]) {
     }
 }
 
+/// Стільки готових запитів тримає з'єднання. Текст кожного — сталий: у кеш не потрапляє жодного
+/// значення, лише `?n`.
+const STATEMENTS: usize = 128;
+
 /// Прагми, що нічого не пишуть (ARCHITECTURE.md §5): діють уже під час першого читання рядків.
 /// Тимчасове — у пам'яті вже збіркою (`TEMP_STORE=3`), а прагма — другий пасок.
 fn protect(conn: &Connection) -> Result<(), StoreError> {
@@ -305,6 +309,10 @@ fn protect(conn: &Connection) -> Result<(), StoreError> {
          PRAGMA synchronous = FULL;
          PRAGMA cell_size_check = ON;",
     )?;
+    // Розбір запиту тут дорожчий за саме читання: SQLCipher блокує в пам'яті й затирає кожне
+    // виділення (`AUDIT.md` D261). Кеш скидає значення з запиту, щойно його виконано, а сам
+    // зникає із закриттям бази.
+    conn.set_prepared_statement_cache_capacity(STATEMENTS);
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     // Без FULL закомічене могло б лишитись у пам'яті, а транзакція — не доповнена до межі

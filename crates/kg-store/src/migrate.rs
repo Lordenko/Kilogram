@@ -1,6 +1,7 @@
 //! Міграції схеми: номер версії — `PRAGMA user_version`, кожен крок — у своїй транзакції
 //! (ARCHITECTURE.md §1.5). Список лише дописується: злитий крок не змінюється ніколи, бо бази
-//! користувачів уже пройшли його — це стереже тест `frozen_migrations`.
+//! користувачів уже пройшли його — це стереже тест `frozen_migrations`. Новий крок — і нова
+//! `schema.sql` для порожніх баз.
 
 use rusqlite::Connection;
 
@@ -63,11 +64,31 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: crate::chats::MIGRATION_12,
     },
-    // 13 — аватари (кеш, фаза 4).
+    // 13 — місця в чатах (фаза 4, «Після пароля»).
     Migration {
         sql: crate::chats::MIGRATION_13,
     },
+    // 14 — аватари (кеш, фаза 4).
+    Migration {
+        sql: crate::chats::MIGRATION_14,
+    },
 ];
+
+/// Схема останньої версії: те саме, що дають усі кроки [`MIGRATIONS`] порожній базі. Згенеровано, руками
+/// не правити; звіряє й пише її тест `ready_schema_is_what_the_steps_give`.
+const READY: &str = include_str!("schema.sql");
+
+/// Доводить базу ядра до останньої версії; порожню — одразу готовою схемою. Кроками вона
+/// створювалась би тим довше, чим їх більше: після кожного `ALTER TABLE` SQLite перечитує всю
+/// схему, а `cipher_memory_security` замикає пам'ять на кожному виділенні (`AUDIT.md` P261).
+pub(crate) fn prepare(conn: &mut Connection) -> Result<(), StoreError> {
+    let current: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current != 0 {
+        return migrate(conn, MIGRATIONS);
+    }
+    let last = u32::try_from(MIGRATIONS.len()).map_err(|_| StoreError::Other)?;
+    advance(conn, READY, last)
+}
 
 /// Доводить схему до `list.len()`.
 pub(crate) fn migrate(conn: &mut Connection, list: &[Migration]) -> Result<(), StoreError> {
@@ -81,13 +102,19 @@ pub(crate) fn migrate(conn: &mut Connection, list: &[Migration]) -> Result<(), S
             .checked_add(1)
             .and_then(|s| u32::try_from(s).ok())
             .ok_or(StoreError::Other)?;
-        let fail = |_| StoreError::Migration { step };
-        let tx = conn.transaction().map_err(fail)?;
-        tx.execute_batch(m.sql).map_err(fail)?;
-        tx.pragma_update(None, "user_version", step).map_err(fail)?;
-        tx.commit().map_err(fail)?;
+        advance(conn, m.sql, step)?;
     }
     Ok(())
+}
+
+/// Схема й номер версії — однією транзакцією: збій лишає попередню версію цілою.
+fn advance(conn: &mut Connection, sql: &str, version: u32) -> Result<(), StoreError> {
+    let fail = |_| StoreError::Migration { step: version };
+    let tx = conn.transaction().map_err(fail)?;
+    tx.execute_batch(sql).map_err(fail)?;
+    tx.pragma_update(None, "user_version", version)
+        .map_err(fail)?;
+    tx.commit().map_err(fail)
 }
 
 #[cfg(test)]
@@ -121,7 +148,9 @@ mod tests {
         "f4232c0832ed677c99fb3ddd22077d852f6d6916b7e0fa02829e443de1b5ea54",
         // 12 — дрібні файли в базі, «Швидкі картинки» фази 4.
         "f00195045a2123c8a76215b7607d17b861a38449ff29af99e55f407c3b86f0d4",
-        // 13 — аватари, «Сховище й аватари» фази 4.
+        // 13 — місця в чатах, «Після пароля» фази 4.
+        "0d172b749c9349170ba6d2996df69324b7b3e39adbef13780d421dfac816b680",
+        // 14 — аватари, «Сховище й аватари» фази 4.
         "f88b9499a787337b2bf70f18961cd01288b07fbc81bb3732d1a8942307c8b86b",
     ];
 
@@ -137,6 +166,70 @@ mod tests {
             })
             .collect();
         assert_eq!(hashes, FROZEN);
+    }
+
+    /// Усе, що є в схемі, у порядку створення. Рядків у таблицях кроки не лишають — інакше готова
+    /// схема їх загубила б.
+    fn schema(c: &Connection) -> Vec<(String, String, String, Option<String>)> {
+        let mut all = c
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY rowid")
+            .unwrap();
+        let all: Vec<(String, String, String, Option<String>)> = all
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for (_, name, ..) in all.iter().filter(|(kind, ..)| kind == "table") {
+            let rows: i64 = c
+                .query_row(&format!("SELECT count(*) FROM \"{name}\""), [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(rows, 0, "{name}");
+        }
+        all
+    }
+
+    /// Порожня база дістає схему одразу, а наявна — кроками; різниці бути не може. Додав крок —
+    /// `KG_WRITE_SCHEMA=1 cargo test -p kg-store ready_schema` перепише файл.
+    #[test]
+    fn ready_schema_is_what_the_steps_give() {
+        let mut stepped = memory();
+        migrate(&mut stepped, MIGRATIONS).unwrap();
+        let expected = schema(&stepped);
+        let text: String = expected
+            .iter()
+            .filter(|(_, name, ..)| !name.starts_with("sqlite_"))
+            .filter_map(|(.., sql)| sql.as_ref())
+            .map(|sql| format!("{sql};\n"))
+            .collect();
+        if std::env::var_os("KG_WRITE_SCHEMA").is_some() {
+            std::fs::write(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/src/schema.sql"),
+                &text,
+            )
+            .unwrap();
+            // `READY` тут іще старий: нову побачить наступна збірка.
+            return;
+        }
+        // Без `assert_eq`: схема — сотні рядків, і в повідомленні вони ховали б причину.
+        assert!(
+            text == READY,
+            "schema.sql is old: KG_WRITE_SCHEMA=1 rewrites it"
+        );
+
+        let mut ready = memory();
+        prepare(&mut ready).unwrap();
+        let mut found = schema(&ready);
+        let mut expected = expected;
+        // Внутрішні індекси SQLite заводить сама, і місце в переліку в них може бути інше.
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected);
+        assert_eq!(version(&ready), version(&stepped));
+        // Удруге — нічого не робить.
+        prepare(&mut ready).unwrap();
+        assert_eq!(version(&ready), version(&stepped));
     }
 
     const STEPS: &[Migration] = &[

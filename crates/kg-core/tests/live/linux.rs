@@ -22,6 +22,7 @@ mod play;
 mod proxy;
 mod secret;
 mod talk;
+mod warm;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -476,6 +477,7 @@ pub fn main() {
         ("talk", talk::run),
         ("duty", duty::run),
         ("secret", secret::run),
+        ("warm", warm::run),
         ("files", files::run),
         ("pictures", pictures::run),
         ("faces", faces::run),

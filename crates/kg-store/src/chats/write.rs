@@ -101,8 +101,10 @@ impl Chats<'_> {
             found = w.queued(chat, id, true)?;
             if let Some(out) = &mut found {
                 out.album = None;
-                w.tx.prepare("UPDATE tg_outbox SET failed = 0, album = NULL WHERE num = -?1")?
-                    .execute([id])?;
+                w.tx.prepare_cached(
+                    "UPDATE tg_outbox SET failed = 0, album = NULL WHERE num = -?1",
+                )?
+                .execute([id])?;
                 w.touched.messages.insert((chat, id), 0);
                 w.touched.list = true;
             }
@@ -118,7 +120,7 @@ impl Chats<'_> {
     pub fn fail_lost(&self) -> Result<(), StoreError> {
         let sql = "UPDATE tg_outbox SET failed = 1
                    WHERE space = ?1 AND content != 0 AND media IS NULL AND source = 0";
-        self.conn.prepare(sql)?.execute([self.space])?;
+        self.conn.prepare_cached(sql)?.execute([self.space])?;
         Ok(())
     }
 
@@ -128,7 +130,7 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn hash(&self, chat: i64) -> Result<Option<i64>, StoreError> {
         let sql = "SELECT hash FROM tg_peer WHERE space = ?1 AND id = ?2";
-        let mut s = self.conn.prepare(sql)?;
+        let mut s = self.conn.prepare_cached(sql)?;
         let row = s.query_row([self.space, chat], |r| r.get(0));
         Ok(row.optional()?.flatten())
     }
@@ -142,7 +144,7 @@ impl Chats<'_> {
         let touched = self.write(0, |w| {
             random = w.queued(chat, id, false)?.map(|out| out.random);
             if random.is_some() {
-                w.tx.prepare("DELETE FROM tg_outbox WHERE num = -?1")?
+                w.tx.prepare_cached("DELETE FROM tg_outbox WHERE num = -?1")?
                     .execute([id])?;
                 w.touched.gone.insert((chat, id));
                 w.settle_all(chat)?;
@@ -176,7 +178,7 @@ impl Chats<'_> {
         let touched = self.write(0, |w| {
             let sql = "SELECT chat, id FROM tg_message INDEXED BY tg_message_expires
                        WHERE expires <= ?2 AND space = ?1 LIMIT ?3";
-            let mut s = w.tx.prepare(sql)?;
+            let mut s = w.tx.prepare_cached(sql)?;
             let rows = s.query_map(params![w.space, now, EXPIRED_MAX], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
@@ -260,7 +262,7 @@ impl Chats<'_> {
         sql: &str,
         one: impl FnMut(&super::SqlRow<'_>) -> rusqlite::Result<T>,
     ) -> Result<Vec<T>, StoreError> {
-        let mut s = self.conn.prepare(sql)?;
+        let mut s = self.conn.prepare_cached(sql)?;
         let rows = s.query_map([self.space], one)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -356,7 +358,7 @@ impl Writer<'_> {
             Change::State(state) => self.state(*state),
             Change::Channel(state) => {
                 self.tx
-                    .prepare(
+                    .prepare_cached(
                         "INSERT INTO tg_channel VALUES (?1, ?2, ?3, ?4)
                          ON CONFLICT DO UPDATE SET pts = excluded.pts, behind = excluded.behind",
                     )?
@@ -365,7 +367,7 @@ impl Writer<'_> {
             }
             Change::ChannelGone(chat) => {
                 self.tx
-                    .prepare("DELETE FROM tg_channel WHERE space = ?1 AND id = ?2")?
+                    .prepare_cached("DELETE FROM tg_channel WHERE space = ?1 AND id = ?2")?
                     .execute([self.space, *chat])?;
                 Ok(())
             }
@@ -398,13 +400,13 @@ impl Writer<'_> {
             Change::Opened { ids, date } => self.opened(ids, *date),
             Change::OpenedHere(id) => {
                 self.tx
-                    .prepare("INSERT OR IGNORE INTO tg_opened VALUES (?1, ?2)")?
+                    .prepare_cached("INSERT OR IGNORE INTO tg_opened VALUES (?1, ?2)")?
                     .execute(params![self.space, id])?;
                 self.opened(&[*id], None)
             }
             Change::OpenedTold(id) => {
                 self.tx
-                    .prepare("DELETE FROM tg_opened WHERE space = ?1 AND id = ?2")?
+                    .prepare_cached("DELETE FROM tg_opened WHERE space = ?1 AND id = ?2")?
                     .execute(params![self.space, id])?;
                 Ok(())
             }
@@ -417,14 +419,16 @@ impl Writer<'_> {
             Change::HeardHere { chat, id } => {
                 if self.heard(*chat, *id, false)? {
                     self.tx
-                        .prepare("INSERT OR IGNORE INTO tg_heard VALUES (?1, ?2, ?3)")?
+                        .prepare_cached("INSERT OR IGNORE INTO tg_heard VALUES (?1, ?2, ?3)")?
                         .execute(params![self.space, chat, id])?;
                 }
                 Ok(())
             }
             Change::HeardTold { chat, id } => {
                 self.tx
-                    .prepare("DELETE FROM tg_heard WHERE space = ?1 AND chat = ?2 AND id = ?3")?
+                    .prepare_cached(
+                        "DELETE FROM tg_heard WHERE space = ?1 AND chat = ?2 AND id = ?3",
+                    )?
                     .execute(params![self.space, chat, id])?;
                 Ok(())
             }
@@ -448,7 +452,7 @@ impl Writer<'_> {
             Change::Forget(chat) => self.forget(*chat),
             Change::Sent { random, id } => self.sent(*random, *id),
             Change::SendFailed { random } => {
-                let mut s = self.tx.prepare(
+                let mut s = self.tx.prepare_cached(
                     "UPDATE tg_outbox SET failed = 1 WHERE space = ?1 AND random = ?2
                      RETURNING chat, num",
                 )?;
@@ -503,7 +507,7 @@ impl Writer<'_> {
 
     fn state(&self, state: SyncState) -> Result<(), StoreError> {
         self.tx
-            .prepare(
+            .prepare_cached(
                 "INSERT INTO tg_sync VALUES (?1, ?2, ?3, ?4, ?5, 0)
                  ON CONFLICT DO UPDATE SET pts = excluded.pts, qts = excluded.qts,
                      date = excluded.date, seq = excluded.seq",
@@ -518,7 +522,7 @@ impl Writer<'_> {
     /// чат приходить раз, і лише `date` каже, що її ще не бачили.
     pub(super) fn state_but_secrets(&self, state: SyncState) -> Result<(), StoreError> {
         let sql = "UPDATE tg_sync SET pts = ?2, seq = ?3 WHERE space = ?1";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         if s.execute(params![self.space, state.pts, state.seq])? == 0 {
             self.state(state)?;
         }
@@ -527,7 +531,7 @@ impl Writer<'_> {
 
     fn listed(&mut self, all: Option<&[i64]>) -> Result<(), StoreError> {
         self.tx
-            .prepare("UPDATE tg_sync SET listed = ?2 WHERE space = ?1")?
+            .prepare_cached("UPDATE tg_sync SET listed = ?2 WHERE space = ?1")?
             .execute(params![self.space, all.is_some()])?;
         self.touched.list = true;
         let Some(all) = all else {
@@ -536,7 +540,7 @@ impl Writer<'_> {
         let all: BTreeSet<i64> = all.iter().copied().collect();
         let known: Vec<i64> = self
             .tx
-            .prepare("SELECT chat FROM tg_dialog WHERE space = ?1")?
+            .prepare_cached("SELECT chat FROM tg_dialog WHERE space = ?1")?
             .query_map([self.space], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for chat in known.into_iter().filter(|chat| !all.contains(chat)) {
@@ -557,7 +561,7 @@ impl Writer<'_> {
         };
         // Неповний об'єкт (`min`) не знає ні права звертатись, ні чи можна писати: повного він
         // не заступає. А повний заступає будь-який, якщо в ньому щось змінилось.
-        let mut s = self.tx.prepare(
+        let mut s = self.tx.prepare_cached(
             "INSERT INTO tg_peer VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT DO UPDATE SET hash = excluded.hash, kind = excluded.kind,
                  title = excluded.title, flags = excluded.flags | (flags & ?9),
@@ -589,7 +593,7 @@ impl Writer<'_> {
 
     fn knows(&self, peer: i64) -> Result<bool, StoreError> {
         let sql = "SELECT EXISTS (SELECT 1 FROM tg_peer WHERE space = ?1 AND id = ?2)";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         Ok(s.query_row([self.space, peer], |r| r.get(0))?)
     }
 
@@ -598,12 +602,12 @@ impl Writer<'_> {
         let sql = "SELECT photo FROM tg_face WHERE space = ?1 AND peer = ?2";
         let row = self
             .tx
-            .prepare(sql)?
+            .prepare_cached(sql)?
             .query_row([self.space, peer], |r| r.get(0));
         let old: i64 = row.optional()?.unwrap_or(0);
         if new.id == 0 {
             let sql = "DELETE FROM tg_face WHERE space = ?1 AND peer = ?2";
-            self.tx.prepare(sql)?.execute([self.space, peer])?;
+            self.tx.prepare_cached(sql)?.execute([self.space, peer])?;
         } else {
             let sql = "INSERT INTO tg_face (space, peer, photo, dc, hash)
                        VALUES (?1, ?2, ?3, ?4, coalesce(?5, 0))
@@ -614,12 +618,12 @@ impl Writer<'_> {
                        WHERE (photo, dc, hash)
                            IS NOT (excluded.photo, excluded.dc, coalesce(?5, hash))";
             let place = params![self.space, peer, new.id, new.dc, new.hash];
-            self.tx.prepare(sql)?.execute(place)?;
+            self.tx.prepare_cached(sql)?.execute(place)?;
         }
         if old != new.id {
             self.show_room(peer.into());
             let sql = "SELECT chat FROM tg_secret WHERE space = ?1 AND user = ?2";
-            let mut s = self.tx.prepare(sql)?;
+            let mut s = self.tx.prepare_cached(sql)?;
             let rows = s.query_map([self.space, peer], |r| r.get(0))?;
             for chat in rows {
                 self.touched.headers.insert(chat?);
@@ -631,7 +635,7 @@ impl Writer<'_> {
     fn guarded(&mut self, chat: i64, on: bool) -> Result<(), StoreError> {
         let sql = "UPDATE tg_peer SET flags = CASE ?3 WHEN 0 THEN flags & ~?4 ELSE flags | ?4 END
                    WHERE space = ?1 AND id = ?2 AND (flags & ?4 <> 0) <> ?3";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         if s.execute(params![self.space, chat, on, peer_flags::GUARDED])? != 0 {
             self.show_room(chat.into());
         }
@@ -646,7 +650,7 @@ impl Writer<'_> {
     ) -> Result<(), StoreError> {
         let sql = "UPDATE tg_message SET detail = ?5
                    WHERE space = ?1 AND chat = ?2 AND id = ?3 AND content = ?4 AND detail <> ?5";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         if s.execute(params![self.space, chat, id, content, detail])? != 0 {
             self.touch(chat, id);
         }
@@ -658,7 +662,7 @@ impl Writer<'_> {
         let sql = "UPDATE tg_peer SET title = ?3 WHERE space = ?1 AND id = ?2 AND title <> ?3";
         if self
             .tx
-            .prepare(sql)?
+            .prepare_cached(sql)?
             .execute(params![self.space, id, title])?
             != 0
         {
@@ -673,7 +677,7 @@ impl Writer<'_> {
         let sql = "UPDATE tg_peer SET title = ?3 WHERE space = ?1 AND title <> ?3 AND id IN
                        (SELECT chat FROM tg_secret WHERE space = ?1 AND user = ?2)
                    RETURNING id";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         let rows = s.query_map(params![self.space, id, title], |r| r.get(0))?;
         for chat in rows {
             self.touched.headers.insert(chat?);
@@ -683,11 +687,11 @@ impl Writer<'_> {
 
     pub(super) fn known(&self, room: impl Into<Room>) -> Result<Option<Known>, StoreError> {
         let room = room.into();
-        let (table, only) = room.bounds();
-        let mut s = self.tx.prepare(&format!(
+        let (table, only) = room.bounds(3);
+        let mut s = self.tx.prepare_cached(&format!(
             "SELECT top, counted, read_in, unread FROM {table} WHERE space = ?1 AND chat = ?2{only}"
         ))?;
-        let row = s.query_row([self.space, room.chat], |r| {
+        let row = s.query_row(params![self.space, room.chat, room.topic], |r| {
             Ok(Known {
                 top: r.get(0)?,
                 counted: r.get(1)?,
@@ -719,7 +723,9 @@ impl Writer<'_> {
     fn meet(&mut self, chat: i64, peer: Option<&Peer>) -> Result<(), StoreError> {
         let others: Vec<i64> = self
             .tx
-            .prepare("SELECT chat FROM tg_dialog WHERE space = ?1 AND guest = 1 AND chat <> ?2")?
+            .prepare_cached(
+                "SELECT chat FROM tg_dialog WHERE space = ?1 AND guest = 1 AND chat <> ?2",
+            )?
             .query_map([self.space, chat], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         others
@@ -736,7 +742,7 @@ impl Writer<'_> {
 
     pub(super) fn new_dialog(&self, chat: i64) -> Result<(), StoreError> {
         self.tx
-            .prepare(
+            .prepare_cached(
                 "INSERT OR IGNORE INTO tg_dialog (space, chat, top, counted, read_in, read_out,
                      told, unread, marked, pinned, archived, date)
                  VALUES (?1, ?2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)",
@@ -753,10 +759,10 @@ impl Writer<'_> {
         value: i32,
     ) -> Result<bool, StoreError> {
         let room = room.into();
-        let (table, only) = room.bounds();
+        let (table, only) = room.bounds(4);
         let sql = format!("UPDATE {table} SET {set} WHERE space = ?1 AND chat = ?2{only}");
-        let mut s = self.tx.prepare(&sql)?;
-        Ok(s.execute(params![self.space, room.chat, value])? != 0)
+        let mut s = self.tx.prepare_cached(&sql)?;
+        Ok(s.execute(params![self.space, room.chat, value, room.topic])? != 0)
     }
 
     fn flag(&mut self, set: &str, chat: i64, value: i32) -> Result<(), StoreError> {
@@ -781,7 +787,7 @@ impl Writer<'_> {
         // Повідомлення, новіші за названі сервером, прийшли, поки він відповідав.
         let (highest, extra) = self
             .tx
-            .prepare(
+            .prepare_cached(
                 "SELECT max(id), count(*) FILTER (WHERE out = 0 AND id > ?3 AND id > ?4)
              FROM tg_message WHERE space = ?1 AND chat = ?2",
             )?
@@ -789,7 +795,7 @@ impl Writer<'_> {
                 Ok((r.get::<_, Option<i32>>(0)?, r.get::<_, u32>(1)?))
             })?;
         self.tx
-            .prepare(
+            .prepare_cached(
                 "UPDATE tg_dialog SET top = ?3, counted = ?4, read_in = ?5,
                      read_out = max(read_out, ?6), told = max(told, ?5), unread = ?7, marked = ?8,
                      archived = ?9, blank = 0,
@@ -823,7 +829,7 @@ impl Writer<'_> {
         let sql = format!("SELECT {what} FROM tg_dialog WHERE space = ?1 AND chat = ?2");
         let row = self
             .tx
-            .prepare(&sql)?
+            .prepare_cached(&sql)?
             .query_row([self.space, chat], |r| r.get(0));
         Ok(row.optional()?.unwrap_or(false))
     }
@@ -834,21 +840,21 @@ impl Writer<'_> {
         self.touched.unsure.remove(&chat);
         let sql = "DELETE FROM tg_dialog WHERE space = ?1 AND chat = ?2 AND NOT EXISTS
                    (SELECT 1 FROM tg_outbox o WHERE o.space = ?1 AND o.chat = ?2)";
-        if self.tx.prepare(sql)?.execute([self.space, chat])? == 0 {
+        if self.tx.prepare_cached(sql)?.execute([self.space, chat])? == 0 {
             let sql =
                 "UPDATE tg_dialog SET top = 0, counted = 0, unread = 0, marked = 0, pinned = 0
                        WHERE space = ?1 AND chat = ?2";
-            self.tx.prepare(sql)?.execute([self.space, chat])?;
+            self.tx.prepare_cached(sql)?.execute([self.space, chat])?;
         }
         let sql = "DELETE FROM tg_draft WHERE space = ?1 AND chat = ?2";
-        self.tx.prepare(sql)?.execute([self.space, chat])?;
+        self.tx.prepare_cached(sql)?.execute([self.space, chat])?;
         // Забрана картинка каже, що людину бачили: чату з нею вже немає — немає й картинки.
         let sql = format!(
             "{NO_FACE} WHERE space = ?1 AND peer = ?2
                  AND NOT EXISTS (SELECT 1 FROM tg_dialog WHERE space = ?1 AND chat = ?2)
                  AND NOT EXISTS (SELECT 1 FROM tg_secret WHERE space = ?1 AND user = ?2)"
         );
-        self.tx.prepare(&sql)?.execute([self.space, chat])?;
+        self.tx.prepare_cached(&sql)?.execute([self.space, chat])?;
         self.forget(Some(chat))
     }
 
@@ -859,7 +865,7 @@ impl Writer<'_> {
             "DELETE FROM tg_outbox WHERE space = ?1 AND chat = ?2",
             "DELETE FROM tg_mute WHERE space = ?1 AND chat = ?2",
         ] {
-            self.tx.prepare(sql)?.execute([self.space, chat])?;
+            self.tx.prepare_cached(sql)?.execute([self.space, chat])?;
         }
         self.drop_dialog(chat)
     }
@@ -872,7 +878,7 @@ impl Writer<'_> {
             return Ok("");
         };
         let sql = "SELECT flags FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         let flags = s.query_row(params![self.space, m.chat, origin], |r| r.get::<_, u32>(0));
         let known = flags.optional()?;
         let lasting = known.is_some_and(|flags| flags & message_flags::ONE_TIME == 0);
@@ -888,7 +894,7 @@ impl Writer<'_> {
 
     fn pins(&mut self, archived: bool, order: &[i64]) -> Result<(), StoreError> {
         self.tx
-            .prepare("UPDATE tg_dialog SET pinned = 0 WHERE space = ?1 AND archived = ?2")?
+            .prepare_cached("UPDATE tg_dialog SET pinned = 0 WHERE space = ?1 AND archived = ?2")?
             .execute(params![self.space, archived])?;
         for (rank, chat) in (1..).zip(order.iter().rev()) {
             self.update("pinned = ?3", *chat, rank)?;
@@ -901,19 +907,19 @@ impl Writer<'_> {
     pub(super) fn has(&self, chat: i64, id: i32) -> Result<bool, StoreError> {
         let sql =
             "SELECT EXISTS (SELECT 1 FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3)";
-        let mut s = self.tx.prepare(sql)?;
+        let mut s = self.tx.prepare_cached(sql)?;
         Ok(s.query_row(params![self.space, chat, id], |r| r.get(0))?)
     }
 
     /// Найближчий новіший збережений рядок розмови.
     fn next(&self, room: Room, id: i32) -> Result<Option<(i32, bool)>, StoreError> {
-        let mut s = self.tx.prepare(&format!(
+        let mut s = self.tx.prepare_cached(&format!(
             "SELECT id, {} FROM tg_message WHERE space = ?1 AND chat = ?2 AND id > ?3{}
              ORDER BY id LIMIT 1",
             room.joined(),
-            room.only()
+            room.only(4)
         ))?;
-        let row = s.query_row(params![self.space, room.chat, id], |r| {
+        let row = s.query_row(params![self.space, room.chat, id, room.topic], |r| {
             Ok((r.get(0)?, r.get(1)?))
         });
         Ok(row.optional()?)
@@ -922,10 +928,11 @@ impl Writer<'_> {
     fn highest(&self, room: Room) -> Result<Option<i32>, StoreError> {
         let sql = format!(
             "SELECT max(id) FROM tg_message WHERE space = ?1 AND chat = ?2{}",
-            room.only()
+            room.only(3)
         );
-        let mut s = self.tx.prepare(&sql)?;
-        Ok(s.query_row([self.space, room.chat], |r| r.get(0))?)
+        let mut s = self.tx.prepare_cached(&sql)?;
+        let place = params![self.space, room.chat, room.topic];
+        Ok(s.query_row(place, |r| r.get(0))?)
     }
 
     /// Розмови, до яких належить повідомлення: чат і, якщо в ньому є теми, тема.
@@ -954,7 +961,7 @@ impl Writer<'_> {
                        AND flags & ?4 != 0";
         let known: Option<(u32, String)> = self
             .tx
-            .prepare(sql)?
+            .prepare_cached(sql)?
             .query_row(
                 params![self.space, m.chat, m.id, message_flags::ONE_TIME],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -972,7 +979,7 @@ impl Writer<'_> {
         if openable
             && self
                 .tx
-                .prepare(sql)?
+                .prepare_cached(sql)?
                 .query_row(params![self.space, m.id], |r| r.get(0))?
         {
             return Ok((spent, m.detail.clone()));
@@ -985,7 +992,7 @@ impl Writer<'_> {
     fn unheard(&self, m: &Message) -> Result<u32, StoreError> {
         let heard: bool = self
             .tx
-            .prepare(
+            .prepare_cached(
                 "SELECT EXISTS (SELECT 1 FROM tg_heard WHERE space = ?1 AND chat = ?2 AND id = ?3)
                      OR EXISTS (SELECT 1 FROM tg_message
                                 WHERE space = ?1 AND chat = ?2 AND id = ?3 AND file > 0
@@ -1009,7 +1016,7 @@ impl Writer<'_> {
         let (origin, name) = m.origin.as_ref().map(|o| (o.peer, &o.name)).unzip();
         let topic = self.rooms(m)?.1.map_or(0, |room| room.topic);
         self.tx
-            .prepare(
+            .prepare_cached(
                 "INSERT INTO tg_message (space, chat, id, date, sender, out, content, text,
                      detail, reply, quote, edited, expires, flags, joined, layer, tl, file, place,
                      album, topic, threaded, marks, origin, origin_name)
@@ -1037,13 +1044,17 @@ impl Writer<'_> {
         let sql = "SELECT flags & ?4 <> ?5 & ?4 FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND id = ?3";
         let place_of = params![self.space, m.chat, m.id, message_flags::PINNED, flags];
-        if self.tx.prepare(sql)?.query_row(place_of, |r| r.get(0))? {
+        if self
+            .tx
+            .prepare_cached(sql)?
+            .query_row(place_of, |r| r.get(0))?
+        {
             self.touched.pins.insert(m.chat);
         }
         if let Some(file) = file {
             // Своє щойно надіслане: файл уже тут, а номер йому сервер дав лише тепер.
             self.tx
-                .prepare(
+                .prepare_cached(
                     "UPDATE OR REPLACE tg_file SET file = ?4 WHERE space = ?1 AND file =
                          (SELECT file FROM tg_message
                           WHERE space = ?1 AND chat = ?2 AND id = ?3 AND file < 0)",
@@ -1051,7 +1062,7 @@ impl Writer<'_> {
                 .execute(params![self.space, m.chat, m.id, file])?;
         }
         self.tx
-            .prepare(
+            .prepare_cached(
                 "UPDATE tg_message SET date = ?4, sender = ?5, out = ?6, content = ?7, text = ?8,
                      detail = ?9, reply = ?10, quote = ?11, edited = ?12, expires = ?13,
                      flags = ?14, layer = ?15, tl = ?16, file = ?17, place = ?18, album = ?19,
@@ -1089,7 +1100,7 @@ impl Writer<'_> {
         self.settling.insert(chat.into());
         let topics: Vec<i32> = self
             .tx
-            .prepare("SELECT id FROM tg_topic WHERE space = ?1 AND chat = ?2")?
+            .prepare_cached("SELECT id FROM tg_topic WHERE space = ?1 AND chat = ?2")?
             .query_map([self.space, chat], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for topic in topics {
@@ -1111,7 +1122,7 @@ impl Writer<'_> {
         let (width, height) = load.map_or((0, 0), |load| load.sides);
         let content = forward.map_or(load.map_or(0, |load| load.content), |f| f.content);
         self.tx
-            .prepare(
+            .prepare_cached(
                 "INSERT INTO tg_outbox (space, random, chat, text, reply, date, failed,
                      content, detail, media, size, width, height, topic, marks, source, source_id,
                      bare, seconds, album, length, wave, cover)
@@ -1220,7 +1231,7 @@ impl Writer<'_> {
                        AND NOT EXISTS (SELECT 1 FROM tg_peer p
                            WHERE p.space = ?1 AND p.id = ?2 AND p.flags & ?3 <> 0)";
         let place = params![self.space, chat, super::peer_flags::HIDDEN];
-        self.tx.prepare(sql)?.execute(place)?;
+        self.tx.prepare_cached(sql)?.execute(place)?;
         Ok(())
     }
 
@@ -1241,10 +1252,10 @@ impl Writer<'_> {
         unread: u32,
     ) -> Result<(), StoreError> {
         let room = room.into();
-        let (table, only) = room.bounds();
+        let (table, only) = room.bounds(4);
         let sql = format!("UPDATE {table} SET unread = ?3 WHERE space = ?1 AND chat = ?2{only}");
-        let mut s = self.tx.prepare(&sql)?;
-        s.execute(params![self.space, room.chat, unread])?;
+        let mut s = self.tx.prepare_cached(&sql)?;
+        s.execute(params![self.space, room.chat, unread, room.topic])?;
         self.show_room(room);
         Ok(())
     }
@@ -1255,7 +1266,7 @@ impl Writer<'_> {
                 Some(chat) => Some(chat),
                 None => self
                     .tx
-                    .prepare(&format!(
+                    .prepare_cached(&format!(
                         "SELECT chat FROM tg_message INDEXED BY tg_message_common
                          WHERE space = ?1 AND id = ?2 AND chat > {CHANNELS_BELOW}"
                     ))?
@@ -1276,7 +1287,7 @@ impl Writer<'_> {
         for id in ids {
             let chat = self
                 .tx
-                .prepare(&format!(
+                .prepare_cached(&format!(
                     "UPDATE tg_message INDEXED BY tg_message_common SET
                          flags = flags & ~?4 | ?5,
                          detail = CASE WHEN out THEN ?6 ELSE detail END
@@ -1305,7 +1316,7 @@ impl Writer<'_> {
                  RETURNING chat"
             );
             let heard = params![self.space, id, message_flags::UNHEARD];
-            let mut s = self.tx.prepare(&sql)?;
+            let mut s = self.tx.prepare_cached(&sql)?;
             let chat = s.query_row(heard, |r| r.get(0)).optional()?;
             drop(s);
             if let Some(chat) = chat {
@@ -1320,7 +1331,7 @@ impl Writer<'_> {
     fn heard(&mut self, chat: i64, id: i32, ours: bool) -> Result<bool, StoreError> {
         let changed = self
             .tx
-            .prepare(
+            .prepare_cached(
                 "UPDATE tg_message SET flags = flags & ~?4
                  WHERE space = ?1 AND chat = ?2 AND id = ?3 AND flags & ?4 != 0
                      AND (?5 OR NOT out)",
@@ -1337,7 +1348,7 @@ impl Writer<'_> {
                    WHERE space = ?1 AND chat = ?2 AND id = ?3";
         let row: Option<(i32, bool, bool, bool, bool)> = self
             .tx
-            .prepare(sql)?
+            .prepare_cached(sql)?
             .query_row(params![self.space, chat, id, message_flags::PINNED], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
@@ -1357,7 +1368,7 @@ impl Writer<'_> {
             }
         }
         self.tx
-            .prepare("DELETE FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3")?
+            .prepare_cached("DELETE FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3")?
             .execute(params![self.space, chat, id])?;
         self.touched.messages.remove(&(chat, id.into()));
         self.touched.gone.insert((chat, id.into()));
@@ -1403,22 +1414,23 @@ impl Writer<'_> {
     }
 
     fn join(&self, room: Room, id: i32, joined: bool) -> Result<(), StoreError> {
-        let mut s = self.tx.prepare(&format!(
+        let mut s = self.tx.prepare_cached(&format!(
             "UPDATE tg_message SET {} = ?4 WHERE space = ?1 AND chat = ?2 AND id = ?3{}",
             room.joined(),
-            room.only()
+            room.only(5)
         ))?;
-        s.execute(params![self.space, room.chat, id, joined])?;
+        s.execute(params![self.space, room.chat, id, joined, room.topic])?;
         Ok(())
     }
 
     fn incoming(&self, room: Room, after: i32, upto: i32) -> Result<u32, StoreError> {
-        let mut s = self.tx.prepare(&format!(
+        let mut s = self.tx.prepare_cached(&format!(
             "SELECT count(*) FROM tg_message
              WHERE space = ?1 AND chat = ?2 AND id > ?3 AND id <= ?4 AND out = 0{}",
-            room.only()
+            room.only(5)
         ))?;
-        Ok(s.query_row(params![self.space, room.chat, after, upto], |r| r.get(0))?)
+        let place = params![self.space, room.chat, after, upto, room.topic];
+        Ok(s.query_row(place, |r| r.get(0))?)
     }
 
     pub(super) fn read_here(&mut self, room: Room, upto: i32) -> Result<bool, StoreError> {
@@ -1483,12 +1495,14 @@ impl Writer<'_> {
         let sql = format!(
             "SELECT id FROM tg_message
              WHERE space = ?1 AND chat = ?2 AND id >= ?3 AND id < ?4{}",
-            room.only()
+            room.only(5)
         );
         let stored: Vec<i32> = self
             .tx
-            .prepare(&sql)?
-            .query_map(params![self.space, chat, lo, next], |r| r.get(0))?
+            .prepare_cached(&sql)?
+            .query_map(params![self.space, chat, lo, next, room.topic], |r| {
+                r.get(0)
+            })?
             .collect::<Result<_, _>>()?;
         for id in stored.into_iter().filter(|id| !kept.contains(id)) {
             self.remove(chat, id)?;
@@ -1557,13 +1571,13 @@ impl Writer<'_> {
 
     fn queued(&self, chat: i64, id: i64, failed: bool) -> Result<Option<Outgoing>, StoreError> {
         let sql = format!("{QUEUED} WHERE num = -?3 AND space = ?1 AND chat = ?2 AND failed >= ?4");
-        let mut s = self.tx.prepare(&sql)?;
+        let mut s = self.tx.prepare_cached(&sql)?;
         let row = s.query_row(params![self.space, chat, id, failed], outgoing);
         Ok(row.optional()?)
     }
 
     fn sent(&mut self, random: i64, id: i32) -> Result<(), StoreError> {
-        let mut s = self.tx.prepare(
+        let mut s = self.tx.prepare_cached(
             "DELETE FROM tg_outbox WHERE space = ?1 AND random = ?2
              RETURNING num, chat, text, reply, date, content, detail, media, size, topic, marks,
                  source, bare, album",
@@ -1625,7 +1639,7 @@ impl Writer<'_> {
         if let Some((media, size)) = load {
             // Своє фото вже тут: забирати його із сервера ще раз не треба.
             self.tx
-                .prepare(
+                .prepare_cached(
                     "INSERT OR IGNORE INTO tg_file (space, file, media, size, used)
                      SELECT ?1, file, ?4, ?5, ?6 FROM tg_message
                      WHERE space = ?1 AND chat = ?2 AND id = ?3 AND file IS NOT NULL",
@@ -1657,9 +1671,9 @@ impl Writer<'_> {
         let mut rooms: Vec<Room> = rooms.into_iter().collect();
         rooms.sort_by_key(|room| room.topic == 0);
         for room in rooms {
-            let (table, only) = room.bounds();
+            let (table, only) = room.bounds(3);
             self.tx
-                .prepare(&format!(
+                .prepare_cached(&format!(
                     "UPDATE {table} SET date = max(
                          coalesce((SELECT m.date FROM tg_message m WHERE m.space = ?1
                              AND m.chat = ?2 AND m.id = {table}.top), 0),
@@ -1670,7 +1684,7 @@ impl Writer<'_> {
                          coalesce((SELECT s.date FROM tg_secret s WHERE s.space = ?1
                              AND s.chat = ?2), 0))
                      WHERE space = ?1 AND chat = ?2{only}",
-                    room.only()
+                    room.only(3)
                 ))?
                 .execute(params![self.space, room.chat, room.topic])?;
             let Some(known) = self.known(room)? else {
@@ -1681,7 +1695,7 @@ impl Writer<'_> {
                            WHERE space = ?1 AND chat = ?2";
                 let unread: u32 = self
                     .tx
-                    .prepare(sql)?
+                    .prepare_cached(sql)?
                     .query_row([self.space, room.chat], |r| r.get(0))?;
                 if unread != known.unread {
                     self.set_unread(room, unread)?;
@@ -1693,14 +1707,13 @@ impl Writer<'_> {
                      coalesce(max(id), 0)
                  FROM tg_message WHERE space = ?1 AND chat = ?2 AND id > ?3{}",
                 room.joined(),
-                room.only()
+                room.only(4)
             );
-            let (unread, whole, highest): (u32, bool, i32) = self
-                .tx
-                .prepare(&sql)?
-                .query_row(params![self.space, room.chat, known.read_in], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?;
+            let (unread, whole, highest): (u32, bool, i32) =
+                self.tx.prepare_cached(&sql)?.query_row(
+                    params![self.space, room.chat, known.read_in, room.topic],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
             let whole = whole && (highest == known.top || known.top <= known.read_in);
             if whole && unread != known.unread {
                 self.set_unread(room, unread)?;

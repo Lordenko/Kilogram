@@ -22,6 +22,7 @@ import 'package:kilogram/src/rust/api.dart'
 import 'package:kilogram/src/rust/api.dart' as rust;
 import 'package:kilogram/src/rust/api/duty.dart' as duty;
 import 'package:kilogram/src/rust/api/talk.dart' as talk;
+import 'package:kilogram/src/rust/api/warm.dart';
 
 CoreEvent _refused(RefusedWhy why, {required bool setup}) => coreEvent(
   FromCore(refused: RefusedInfo(why: why, waitMs: 1500)),
@@ -34,7 +35,6 @@ const talk.ChatMore _more = talk.ChatMore(
   muted: false,
   canJoin: false,
   canLeave: false,
-  fades: false,
   trust: duty.TrustKind.none,
   photo: 0,
 );
@@ -845,6 +845,20 @@ void main() {
       expect((event(FromCore(autoload: on)) as AutoloadChanged).on, on);
     }
     expect((event(const FromCore(open: -7)) as NoteOpened).chat, -7);
+    final ChatResumed resumed = event(
+      const FromCore(warm: WarmInfo(resume: RoomInfo(chat: -7, topic: 3))),
+    ) as ChatResumed;
+    expect((resumed.chat, resumed.topic), (-7, 3));
+    final ChatStood stood = event(
+      const FromCore(
+        warm: WarmInfo(stood: SpotInfo(chat: 5, topic: 0, id: 41, shift: -12)),
+      ),
+    ) as ChatStood;
+    expect((stood.chat, stood.topic, stood.id, stood.shift), (5, 0, 41, -12));
+    final ChatForgotten forgotten = event(
+      const FromCore(warm: WarmInfo(forget: RoomInfo(chat: 5, topic: 1))),
+    ) as ChatForgotten;
+    expect((forgotten.chat, forgotten.topic), (5, 1));
     for (final rust.LastSeenBy by in rust.LastSeenBy.values) {
       final PrivacyChanged changed = event(
         FromCore(

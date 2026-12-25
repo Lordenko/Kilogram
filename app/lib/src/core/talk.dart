@@ -244,7 +244,6 @@ final class ChatMore {
     this.muted = false,
     this.canJoin = false,
     this.canLeave = false,
-    this.fades = false,
     this.trust = Trust.none,
     this.photo = 0,
   });
@@ -261,8 +260,6 @@ final class ChatMore {
   final bool canJoin;
   final bool canLeave;
 
-  /// Повідомлення тут зникають самі, за часом: закритого такого чату не тримаємо.
-  final bool fades;
   final Trust trust;
 
   /// Номер фото; 0 — немає.

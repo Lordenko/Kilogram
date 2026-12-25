@@ -17,6 +17,12 @@ class AnchoredScrollController extends ScrollController {
   /// Триматись кінця, хоч би що змінилось: нове повідомлення, розмір вікна чи поля вводу.
   final bool Function() follows;
 
+  /// Звідки почне список, якого ще не розкладено: де він стояв, ядро каже вже після відкриття.
+  double? startsAt;
+
+  @override
+  double get initialScrollOffset => startsAt ?? super.initialScrollOffset;
+
   AnchoredScrollPosition get anchored => position as AnchoredScrollPosition;
 
   @override

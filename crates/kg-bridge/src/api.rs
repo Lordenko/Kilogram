@@ -8,10 +8,12 @@ use flutter_rust_bridge::frb;
 
 use self::duty::DutyInfo;
 use self::talk::{ChatMore, ChatPlace, ChatRowMore, MarkInfo, MessageMore, TalkInfo};
+use self::warm::WarmInfo;
 use crate::frb_generated::StreamSink;
 
 pub mod duty;
 pub mod talk;
+pub mod warm;
 
 /// Одне повідомлення ядра: заповнене рівно одне поле.
 #[derive(Clone)]
@@ -80,6 +82,8 @@ pub struct FromCore {
     pub talk: Option<TalkInfo>,
     /// Реакції, відкладене, реклама, картки, боти, посилання.
     pub duty: Option<DutyInfo>,
+    /// Повернення в чат.
+    pub warm: Option<WarmInfo>,
     /// Дію з паролем зроблено.
     pub guard_done: Option<GuardDoneInfo>,
     /// Дії з паролем не зроблено.

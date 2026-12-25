@@ -112,7 +112,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: rust-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
       # Голосові й відеостікери декодує системний FFmpeg; без нього їхні тести тут падають навмисне.
       - name: ffmpeg
         run: |
@@ -121,17 +121,6 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      # Фіча `dev` — окремо й після: workspace вище доводить, що без неї послаблень у ядрі немає.
-      # Тут — живе ядро: після блокування в пам'яті й файлах немає тексту (AUDIT.md S8).
-      - run: cargo clippy -p kg-core -p kg-ipc -p kg-bridge --all-targets --features kg-core/dev,kg-bridge/dev --locked -- -D warnings
-      - run: cargo test -p kg-core -p kg-ipc --features kg-core/dev --locked
-      # Прототип чату — окремий workspace: кореневі команди його не бачать.
-      - name: chat prototype
-        working-directory: prototypes/chat/rust
-        run: |
-          cargo fmt -- --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
       # Кеш пише лише main: кеш гілки PR іншим PR недоступний, а ліміт — 10 GB на репозиторій.
       - name: save cache
         if: github.ref == 'refs/heads/main'
@@ -141,7 +130,43 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: rust-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+
+  # Фіча `dev` — окремим джобом: linux доводить, що без неї послаблень у ядрі немає. Тут — живе
+  # ядро: після блокування в пам'яті й файлах немає тексту (AUDIT.md S8).
+  live:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: rustup toolchain install && rustc -V && cargo clippy -V
+      # Кеш джоба linux: залежності ті самі, а крейти workspace щоразу збираються наново.
+      - name: restore cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+      - name: ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: cargo clippy -p kg-core -p kg-ipc -p kg-bridge --all-targets --features kg-core/dev,kg-bridge/dev --locked -- -D warnings
+      - run: cargo test -p kg-core -p kg-ipc --features kg-core/dev --locked
+      # Прототип чату — окремий workspace: кореневі команди його не бачать.
+      - name: chat prototype
+        working-directory: prototypes/chat/rust
+        run: |
+          cargo fmt -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
 
   # Інваріант 11: ліцензії, advisories, джерела й аудити кожної залежності.
   supply-chain:
@@ -183,12 +208,16 @@ jobs:
 
   # Фазинг розбору недовірених даних (інваріант 10, ARCHITECTURE.md §1.5): 60 с на ціль у кожному
   # PR, щоночі — 15 хвилин, і корпус нічних прогонів росте далі. fuzz/ — окремий workspace на
-  # nightly.
+  # nightly. Цілі поділено на три раннери: з одним кожна нова ціль подовжувала б PR (AUDIT.md W263).
   fuzz:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event_name == 'schedule' && 120 || 30 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '900' || '60' }}
       # Nightly закріплено датою: новий nightly ламав би фазинг без змін у коді.
@@ -210,18 +239,24 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
-          key: fuzz-corpus-${{ github.run_id }}
-          restore-keys: fuzz-corpus-
+          key: fuzz-corpus-${{ matrix.part }}-${{ github.run_id }}
+          # Другий — корпус до поділу, спільний для всіх частин.
+          restore-keys: |
+            fuzz-corpus-${{ matrix.part }}-
+            fuzz-corpus-
       # Цілі — паралельно, по одній на ядро раннера: послідовно кожна нова ціль додавала б хвилину
       # (AUDIT.md W7). Вхід, що впав, скрипт пише в лог дампом: без upload-artifact.
-      - run: scripts/fuzz.sh "$SECONDS_PER_TARGET" 4
+      - run: scripts/fuzz.sh "$SECONDS_PER_TARGET" 4 "$PART/$PARTS"
+        env:
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
       # Після падіння — теж: шлях до поганого входу вже в корпусі.
       - name: save corpus
         if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
-          key: fuzz-corpus-${{ github.run_id }}
+          key: fuzz-corpus-${{ matrix.part }}-${{ github.run_id }}
 
   windows:
     needs: changes
@@ -241,7 +276,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: rust-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
       # Код під cfg(windows) clippy на Linux не бачить, а там житиме unsafe kg-platform-windows.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -253,7 +288,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: rust-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
 
   # Крос-збірка без cargo-ndk: NDK з образу раннера й лінкер змінними (вердикт dep-auditor).
   android:
@@ -297,7 +332,7 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
+    env: &flutter-version
       # Міняти разом: сума — з releases_linux.json того самого сховища, звірена 22/12/2026.
       FLUTTER_VERSION: 3.50.2
       FLUTTER_SHA256: 7a625ddf6a3370342e36e9a8b81092150f02455457ba81a17286e1ad0fd71462
@@ -306,7 +341,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: flutter
+      - &flutter
+        name: flutter
         # Пряме завантаження, а не дія третьої сторони; щоразу, без кешу, як решта інструментів
         # перевірок (AUDIT.md W4).
         run: |
@@ -321,7 +357,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev
-      - name: disable telemetry
+      - &quiet
+        name: disable telemetry
         run: flutter --disable-analytics && dart --disable-analytics
       # Розбіжність із pubspec.lock — помилка, а не тихе оновлення. Заразом пише тексти з ARB.
       - run: flutter pub get --enforce-lockfile
@@ -356,8 +393,29 @@ jobs:
           code=0
           env -u KG_IPC_FD timeout 10 ../kilogram-ui || code=$?
           test "$code" = 64
-      # Міст у git мусить бути згенерований саме з цього api.rs. Версії — як у вердикті
-      # dep-auditor 22/12/2026; без кешу, як решта інструментів перевірок (AUDIT.md W4).
+
+  # Міст у git мусить бути згенерований саме з цього api.rs. Окремо від app: генератор збирається
+  # дві хвилини, і застосунок на нього не чекає.
+  bridge:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *flutter-version
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *flutter
+      - *quiet
+      - name: packages
+        run: |
+          (cd app && flutter pub get --enforce-lockfile)
+          (cd prototypes/chat && flutter pub get --enforce-lockfile)
+      - name: toolchain
+        run: rustup toolchain install && rustc -V
+      # Версії — як у вердикті dep-auditor 22/12/2026; без кешу, як решта інструментів перевірок
+      # (AUDIT.md W4).
       - name: bridge generator
         run: |
           cargo install --locked --version 2.13.0 flutter_rust_bridge_codegen
@@ -430,7 +488,7 @@ jobs:
   # рахує успіхом, тож саме тут упалий чи скасований джоб стає червоним.
   ci-ok:
     if: ${{ always() }}
-    needs: [changes, docs, linux, supply-chain, fuzz, windows, android, app, calls]
+    needs: [changes, docs, linux, live, supply-chain, fuzz, windows, android, app, bridge, calls]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

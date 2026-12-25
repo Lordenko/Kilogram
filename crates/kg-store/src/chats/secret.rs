@@ -563,7 +563,7 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn secrets(&self) -> Result<Vec<SecretChat>, StoreError> {
-        let mut s = self.conn.prepare(CHAT)?;
+        let mut s = self.conn.prepare_cached(CHAT)?;
         let rows = s.query_map([self.space], chat)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -573,7 +573,7 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn secret(&self, number: i64) -> Result<Option<SecretChat>, StoreError> {
-        let mut s = self.conn.prepare(&format!("{CHAT} AND chat = ?2"))?;
+        let mut s = self.conn.prepare_cached(&format!("{CHAT} AND chat = ?2"))?;
         Ok(s.query_row([self.space, number], chat).optional()?)
     }
 
@@ -669,7 +669,7 @@ impl Secrets<'_, '_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn all(&self) -> Result<Vec<SecretChat>, StoreError> {
-        let mut s = self.w.tx.prepare(CHAT)?;
+        let mut s = self.w.tx.prepare_cached(CHAT)?;
         let rows = s.query_map([self.space()], chat)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -679,7 +679,7 @@ impl Secrets<'_, '_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn find(&self, number: i64) -> Result<Option<SecretChat>, StoreError> {
-        let mut s = self.w.tx.prepare(&format!("{CHAT} AND chat = ?2"))?;
+        let mut s = self.w.tx.prepare_cached(&format!("{CHAT} AND chat = ?2"))?;
         Ok(s.query_row([self.space(), number], chat).optional()?)
     }
 
@@ -695,7 +695,7 @@ impl Secrets<'_, '_> {
         let place = self.place(Table::Chat, new.chat, 0);
         let sealed = self.ring.seal_row(cell, place, state, self.rng)?;
         let tx = self.w.tx;
-        tx.prepare(
+        tx.prepare_cached(
             "INSERT INTO tg_secret VALUES
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, ?12, 0, 0)",
         )?
@@ -713,7 +713,7 @@ impl Secrets<'_, '_> {
             cell,
             sealed,
         ])?;
-        tx.prepare(
+        tx.prepare_cached(
             "INSERT OR REPLACE INTO tg_peer VALUES (?1, ?2, nullif(?5, 0), ?3, coalesce(
                  (SELECT title FROM tg_peer WHERE space = ?1 AND id = ?4), ''), 0, 0, x'')",
         )?
@@ -738,7 +738,7 @@ impl Secrets<'_, '_> {
         let row: Option<(u16, Vec<u8>)> = self
             .w
             .tx
-            .prepare(sql)?
+            .prepare_cached(sql)?
             .query_row([self.space(), chat], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         let (cell, sealed) = row.ok_or(StoreError::Corrupt)?;
@@ -761,7 +761,7 @@ impl Secrets<'_, '_> {
         let cell: u16 = self
             .w
             .tx
-            .prepare(sql)?
+            .prepare_cached(sql)?
             .query_row([self.space(), chat], |r| r.get(0))?;
         // Вільних немає, лише коли заміна кільця давно не вдається. Обірвати чат було б гірше.
         let next = if forget {
@@ -774,7 +774,9 @@ impl Secrets<'_, '_> {
         let sealed = self.ring.seal_row(cell, place, state, self.rng)?;
         self.w
             .tx
-            .prepare("UPDATE tg_secret SET cell = ?3, sealed = ?4 WHERE space = ?1 AND chat = ?2")?
+            .prepare_cached(
+                "UPDATE tg_secret SET cell = ?3, sealed = ?4 WHERE space = ?1 AND chat = ?2",
+            )?
             .execute(params![self.space(), chat, cell, sealed])?;
         Ok(())
     }
@@ -786,7 +788,7 @@ impl Secrets<'_, '_> {
     pub fn update(&mut self, new: &SecretChat, open: bool) -> Result<(), StoreError> {
         self.w
             .tx
-            .prepare(
+            .prepare_cached(
                 "UPDATE tg_secret SET hash = ?3, stage = ?4, timer = ?5, print = ?6
                  WHERE space = ?1 AND chat = ?2",
             )?
@@ -801,7 +803,7 @@ impl Secrets<'_, '_> {
         let flags = if open { peer_flags::WRITE } else { 0 };
         self.w
             .tx
-            .prepare(
+            .prepare_cached(
                 "UPDATE tg_peer SET flags = ?3, hash = nullif(?4, 0) WHERE space = ?1 AND id = ?2",
             )?
             .execute(params![self.space(), new.chat, flags, new.hash])?;
@@ -868,7 +870,7 @@ impl Secrets<'_, '_> {
         let (id, body): (i32, u16) = self
             .w
             .tx
-            .prepare(sql)?
+            .prepare_cached(sql)?
             .query_row([self.space(), m.chat], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let cell = if m.timer > 0 { self.take_cell()? } else { body };
         let reply = match m.reply {
@@ -894,7 +896,7 @@ impl Secrets<'_, '_> {
              VALUES (?1, ?2, ?3, ?4, {sender}, ?6, 0, '', '', '', 0, ?7, 1, 0, x'', ?5, ?8, ?9,
                  ?10, ?11)"
         );
-        self.w.tx.prepare(&sql)?.execute(params![
+        self.w.tx.prepare_cached(&sql)?.execute(params![
             self.space(),
             m.chat,
             id,
@@ -925,7 +927,7 @@ impl Secrets<'_, '_> {
     fn body(&self, chat: i64, id: i32) -> Result<Option<(u16, Body)>, StoreError> {
         let sql = "SELECT cell, sealed FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND id = ?3 AND cell IS NOT NULL";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let row = s.query_row(params![self.space(), chat, id], |r| {
             Ok(SealedBody {
                 cell: r.get(0)?,
@@ -955,7 +957,7 @@ impl Secrets<'_, '_> {
         let flags = body.flags();
         let sql = "SELECT random, date, out, timer, flags FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let message = s.query_row(params![self.space(), chat, id], |r| {
             Ok(SecretMessage {
                 chat,
@@ -984,7 +986,7 @@ impl Secrets<'_, '_> {
         let at = self.place(Table::Message, chat, id.into());
         let sealed = self.ring.seal_row(cell, at, &body.encode(), self.rng)?;
         let sql = "UPDATE tg_message SET sealed = ?4 WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), chat, id, sealed])?;
         self.w.touch(chat, id);
         Ok(())
@@ -1016,7 +1018,7 @@ impl Secrets<'_, '_> {
         let sql = "UPDATE tg_message SET cell = ?4, sealed = ?5,
                  expires = min(2147483647, ?6 + timer)
              WHERE space = ?1 AND chat = ?2 AND id = ?3 RETURNING random";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let row = params![self.space(), chat, id, cell, sealed, seen];
         let random = s.query_row(row, |r| r.get(0))?;
         self.w.touch(chat, id);
@@ -1029,7 +1031,7 @@ impl Secrets<'_, '_> {
         let sql = "SELECT id FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND out = 0 AND id <= ?3
                        AND timer IS NOT NULL AND expires IS NULL";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let rows = s.query_map(params![self.space(), chat, upto], |r| r.get(0))?;
         let mut read = Vec::new();
         for id in rows {
@@ -1055,7 +1057,7 @@ impl Secrets<'_, '_> {
         let size = i64::try_from(stored.size).unwrap_or(i64::MAX);
         let sql = "INSERT INTO tg_file (space, file, media, size, used, held)
                    VALUES (?1, ?2, ?3, ?4, ?5, 1)";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![
             self.space(),
             file,
@@ -1083,7 +1085,7 @@ impl Secrets<'_, '_> {
     pub fn unloaded(&self, chat: i64) -> Result<Vec<Unsent>, StoreError> {
         let sql =
             format!("SELECT m.id, m.random, f.media {UNLOADED} AND m.chat = ?3 ORDER BY m.id");
-        let mut s = self.w.tx.prepare(&sql)?;
+        let mut s = self.w.tx.prepare_cached(&sql)?;
         let rows = s.query_map(params![self.space(), message_flags::PENDING, chat], |r| {
             Ok(Unsent {
                 id: r.get(0)?,
@@ -1115,7 +1117,7 @@ impl Secrets<'_, '_> {
     /// Помилка SQLite.
     pub fn by_random(&self, chat: i64, random: i64) -> Result<Option<i32>, StoreError> {
         let sql = "SELECT id FROM tg_message WHERE space = ?1 AND chat = ?2 AND random = ?3";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let row = s.query_row([self.space(), chat, random], |r| r.get(0));
         Ok(row.optional()?)
     }
@@ -1126,7 +1128,7 @@ impl Secrets<'_, '_> {
     /// Помилка SQLite.
     pub fn random(&self, chat: i64, id: i32) -> Result<Option<i64>, StoreError> {
         let sql = "SELECT random FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let row = s.query_row(params![self.space(), chat, id], |r| r.get(0));
         Ok(row.optional()?.flatten())
     }
@@ -1154,7 +1156,7 @@ impl Secrets<'_, '_> {
     pub fn date(&self, chat: i64, upto: i32) -> Result<Option<i32>, StoreError> {
         let sql = "SELECT max(date) FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND id <= ?3 AND out = 0";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         Ok(s.query_row(params![self.space(), chat, upto], |r| r.get(0))?)
     }
 
@@ -1179,7 +1181,7 @@ impl Secrets<'_, '_> {
         self.w.forget(Some(chat))?;
         self.w
             .tx
-            .prepare(
+            .prepare_cached(
                 "UPDATE tg_dialog SET top = 0, unread = 0, marked = 0
                  WHERE space = ?1 AND chat = ?2",
             )?
@@ -1202,7 +1204,7 @@ impl Secrets<'_, '_> {
         let sql = "SELECT cell FROM tg_message
                    WHERE space = ?1 AND chat = ?2 AND id = ?3 AND cell IS NOT NULL";
         let row = params![self.space(), packet.chat, message];
-        let own = self.w.tx.prepare(sql)?.query_row(row, |r| r.get(0));
+        let own = self.w.tx.prepare_cached(sql)?.query_row(row, |r| r.get(0));
         let cell: u16 = match own.optional()? {
             Some(cell) => cell,
             None => self.take_cell()?,
@@ -1215,7 +1217,7 @@ impl Secrets<'_, '_> {
         let sealed = sealed.transpose()?;
         self.w
             .tx
-            .prepare(
+            .prepare_cached(
                 "INSERT INTO tg_packet
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11)",
             )?
@@ -1254,7 +1256,7 @@ impl Secrets<'_, '_> {
     fn move_file(&mut self, chat: i64, number: u32, file: &[u8]) -> Result<(), StoreError> {
         let sql = format!("{PACKET} AND chat = ?2 AND number = ?3 AND carries = 1");
         let row = {
-            let mut s = self.w.tx.prepare(&sql)?;
+            let mut s = self.w.tx.prepare_cached(&sql)?;
             s.query_row(params![self.space(), chat, number], packet)
                 .optional()?
         };
@@ -1266,7 +1268,7 @@ impl Secrets<'_, '_> {
         let plain = joined(Some(file), &bytes)?;
         let sealed = self.ring.seal_row(cell, place, &plain, self.rng)?;
         let sql = "UPDATE tg_packet SET sealed = ?4 WHERE space = ?1 AND chat = ?2 AND number = ?3";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), chat, number, sealed])?;
         Ok(())
     }
@@ -1277,7 +1279,7 @@ impl Secrets<'_, '_> {
     /// Помилка SQLite.
     pub fn packets(&self, chat: i64, from: u32, to: u32) -> Result<Vec<SecretPacket>, StoreError> {
         let sql = format!("{PACKET} AND chat = ?2 AND number BETWEEN ?3 AND ?4 ORDER BY number");
-        let mut s = self.w.tx.prepare(&sql)?;
+        let mut s = self.w.tx.prepare_cached(&sql)?;
         let rows = s.query_map(params![self.space(), chat, from, to], packet)?;
         rows.map(|row| self.open_packet(row?)).collect()
     }
@@ -1295,7 +1297,7 @@ impl Secrets<'_, '_> {
     ) -> Result<Vec<SecretPacket>, StoreError> {
         let sql = "UPDATE tg_packet SET sent = 0
                    WHERE space = ?1 AND chat = ?2 AND number BETWEEN ?3 AND ?4";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), chat, from, to])?;
         self.packets(chat, from, to)
     }
@@ -1306,7 +1308,7 @@ impl Secrets<'_, '_> {
     /// Помилка SQLite.
     pub fn unsent(&self, chat: i64) -> Result<Vec<SecretPacket>, StoreError> {
         let sql = format!("{PACKET} AND chat = ?2 AND sent = 0 ORDER BY number");
-        let mut s = self.w.tx.prepare(&sql)?;
+        let mut s = self.w.tx.prepare_cached(&sql)?;
         let rows = s.query_map([self.space(), chat], packet)?;
         rows.map(|row| self.open_packet(row?)).collect()
     }
@@ -1326,7 +1328,7 @@ impl Secrets<'_, '_> {
     ) -> Result<Option<i32>, StoreError> {
         let sql = "UPDATE tg_packet SET sent = 1
                    WHERE space = ?1 AND chat = ?2 AND number = ?3 RETURNING message";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let row = s.query_row(params![self.space(), chat, number], |r| {
             r.get::<_, Option<i32>>(0)
         });
@@ -1340,16 +1342,18 @@ impl Secrets<'_, '_> {
         // межею кешу довіку він не може.
         let sql = "UPDATE tg_file SET held = 0 WHERE space = ?1 AND file = (
                        SELECT file FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3)";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), chat, message])?;
         let sql = "UPDATE tg_message SET date = coalesce(?4, date), flags = flags & ~?5
                    WHERE space = ?1 AND chat = ?2 AND id = ?3 AND flags & ?5 != 0";
         let pending = message_flags::PENDING;
-        let done =
-            self.w
-                .tx
-                .prepare(sql)?
-                .execute(params![self.space(), chat, message, date, pending])?;
+        let done = self.w.tx.prepare_cached(sql)?.execute(params![
+            self.space(),
+            chat,
+            message,
+            date,
+            pending
+        ])?;
         if done != 0 {
             self.w.touch(chat, message);
             self.read_again(chat)?;
@@ -1366,7 +1370,7 @@ impl Secrets<'_, '_> {
     pub fn read_there(&mut self, chat: i64, upto: i32, at: i32) -> Result<(), StoreError> {
         let sql = "UPDATE tg_secret SET read_upto = ?3, read_at = ?4
                    WHERE space = ?1 AND chat = ?2 AND read_upto < ?3";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), chat, upto, at])?;
         self.read_again(chat)
     }
@@ -1375,7 +1379,7 @@ impl Secrets<'_, '_> {
     fn read_again(&mut self, chat: i64) -> Result<(), StoreError> {
         let sql = "SELECT read_upto, read_at FROM tg_secret
                    WHERE space = ?1 AND chat = ?2 AND read_upto > 0";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let read = s.query_row([self.space(), chat], |r| Ok((r.get(0)?, r.get(1)?)));
         let Some((upto, at)) = read.optional()? else {
             return Ok(());
@@ -1396,7 +1400,7 @@ impl Secrets<'_, '_> {
     pub fn say_goodbye(&mut self, chat: i64, for_all: bool) -> Result<(), StoreError> {
         let sql = "INSERT INTO tg_goodbye VALUES (?1, ?2, ?3)
                    ON CONFLICT DO UPDATE SET for_all = max(for_all, excluded.for_all)";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), chat, for_all])?;
         Ok(())
     }
@@ -1417,7 +1421,7 @@ impl Secrets<'_, '_> {
     /// Помилка SQLite.
     pub fn goodbyes(&self) -> Result<Vec<(i64, bool)>, StoreError> {
         let sql = "SELECT chat, for_all FROM tg_goodbye WHERE space = ?1";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let rows = s.query_map([self.space()], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -1439,7 +1443,7 @@ impl Secrets<'_, '_> {
         };
         let sql = format!("{PACKET} AND chat = ?2 AND number = ?3");
         let mut packet = {
-            let mut s = self.w.tx.prepare(&sql)?;
+            let mut s = self.w.tx.prepare_cached(&sql)?;
             s.query_row(params![self.space(), chat, number], packet)?
                 .packet
         };
@@ -1449,13 +1453,13 @@ impl Secrets<'_, '_> {
             (from, to) = (to, from);
             let sql = "UPDATE tg_message SET random = ?4
                        WHERE space = ?1 AND chat = ?2 AND id = ?3";
-            let mut s = self.w.tx.prepare(sql)?;
+            let mut s = self.w.tx.prepare_cached(sql)?;
             s.execute(params![self.space(), chat, message, random])?;
         }
         self.mark(chat, "id = ?3", message.unsigned_abs(), from, to)?;
         let sql = "UPDATE tg_packet SET cell = NULL, sealed = NULL, message = NULL
                    WHERE space = ?1 AND chat = ?2 AND number = ?3";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), chat, number])?;
         Ok(Some(packet))
     }
@@ -1467,7 +1471,7 @@ impl Secrets<'_, '_> {
     pub fn carried(&self, chat: i64, number: u32) -> Result<Option<i32>, StoreError> {
         let sql = "SELECT message FROM tg_packet
                    WHERE space = ?1 AND chat = ?2 AND number = ?3 AND message IS NOT NULL";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let row = s.query_row(params![self.space(), chat, number], |r| r.get(0));
         Ok(row.optional()?)
     }
@@ -1478,7 +1482,7 @@ impl Secrets<'_, '_> {
     /// Помилка SQLite.
     pub fn waiting(&self, chat: i64, id: i32) -> Result<Option<SecretPacket>, StoreError> {
         let sql = format!("{PACKET} AND chat = ?2 AND message = ?3 AND sent = 0");
-        let mut s = self.w.tx.prepare(&sql)?;
+        let mut s = self.w.tx.prepare_cached(&sql)?;
         let row = s.query_row(params![self.space(), chat, id], packet);
         Ok(row.optional()?.map(|row| SecretPacket {
             bytes: None,
@@ -1493,7 +1497,7 @@ impl Secrets<'_, '_> {
     pub fn is_own_note(&self, chat: i64, id: i32) -> Result<bool, StoreError> {
         let sql = "SELECT EXISTS (SELECT 1 FROM tg_message
                        WHERE space = ?1 AND chat = ?2 AND id = ?3 AND flags & ?4 != 0)";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let service = message_flags::SERVICE;
         Ok(s.query_row(params![self.space(), chat, id, service], |r| r.get(0))?)
     }
@@ -1507,7 +1511,7 @@ impl Secrets<'_, '_> {
             "SELECT (SELECT count(*) {UNLOADED}) + (SELECT count(*) FROM tg_packet
                  WHERE space = ?1 AND sent = 0 AND message IS NOT NULL)"
         );
-        let mut s = self.w.tx.prepare(&sql)?;
+        let mut s = self.w.tx.prepare_cached(&sql)?;
         let pending = message_flags::PENDING;
         Ok(s.query_row(params![self.space(), pending], |r| r.get(0))?)
     }
@@ -1527,10 +1531,10 @@ impl Secrets<'_, '_> {
                        SELECT m.file FROM tg_packet p JOIN tg_message m
                            ON m.space = p.space AND m.chat = p.chat AND m.id = p.message
                        WHERE p.space = ?1 AND p.chat = ?2 AND p.number < ?3)";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), chat, count])?;
         let sql = "DELETE FROM tg_packet WHERE space = ?1 AND chat = ?2 AND number < ?3";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), chat, count])?;
         Ok(())
     }
@@ -1543,7 +1547,7 @@ impl Secrets<'_, '_> {
         let sql = "SELECT EXISTS (SELECT 1 FROM tg_early
                        WHERE space = ?1 AND chat = ?2 AND number = ?3)";
         let place = params![self.space(), chat, number];
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         if s.query_row(place, |r| r.get::<_, bool>(0))? {
             return Ok(());
         }
@@ -1554,7 +1558,7 @@ impl Secrets<'_, '_> {
         let plain = joined(file, &early.bytes)?;
         let sealed = self.ring.seal_row(cell, place, &plain, self.rng)?;
         let sql = "INSERT INTO tg_early VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![
             self.space(),
             chat,
@@ -1574,11 +1578,11 @@ impl Secrets<'_, '_> {
     /// Помилка SQLite.
     pub fn take_early(&mut self, chat: i64, number: u32) -> Result<Option<Early>, StoreError> {
         let sql = "DELETE FROM tg_early WHERE space = ?1 AND chat = ?2 AND number < ?3";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), chat, number])?;
         let sql = "DELETE FROM tg_early WHERE space = ?1 AND chat = ?2 AND number = ?3
                    RETURNING date, cell, sealed, carries";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let row = s.query_row(params![self.space(), chat, number], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get::<_, Vec<u8>>(2)?, r.get(3)?))
         });
@@ -1615,7 +1619,7 @@ impl Secrets<'_, '_> {
             pending = message_flags::PENDING | message_flags::FAILED,
         );
         for value in values {
-            let mut s = self.w.tx.prepare(&sql)?;
+            let mut s = self.w.tx.prepare_cached(&sql)?;
             let rows = s.query_map(params![self.space(), chat, date, value], |r| {
                 Ok((r.get::<_, i32>(0)?, r.get(1)?))
             })?;
@@ -1642,7 +1646,7 @@ impl Secrets<'_, '_> {
             WHERE date <= ?3 AND flags & ?4 = 0 AND id < coalesce(
                 (SELECT min(id) FROM own
                  WHERE flags & ?4 != 0 OR date > ?3 AND flags & ?5 = 0), 2147483647)";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let pending = message_flags::PENDING;
         // Невдале ніхто не прочитає, а час службового — від нашого годинника.
         let aside = message_flags::FAILED | message_flags::SERVICE;
@@ -1671,7 +1675,7 @@ impl Secrets<'_, '_> {
              WHERE space = ?1 AND chat = ?2 AND {filter} RETURNING id"
         );
         let tx = self.w.tx;
-        let mut s = tx.prepare(&sql)?;
+        let mut s = tx.prepare_cached(&sql)?;
         let rows = s.query_map(params![self.space(), chat, value, clear, set], |r| r.get(0))?;
         let ids: Vec<i32> = rows.collect::<Result<_, _>>()?;
         for id in ids {
@@ -1689,7 +1693,7 @@ impl Secrets<'_, '_> {
         let sql = "SELECT version, g, p FROM tg_group
                    WHERE space = ?1 AND version = coalesce(?2, version)
                    ORDER BY version DESC LIMIT 1";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         let row = s.query_row(params![self.space(), version], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         });
@@ -1702,7 +1706,7 @@ impl Secrets<'_, '_> {
     /// Помилка SQLite.
     pub fn set_group(&mut self, version: i32, g: i32, p: &[u8]) -> Result<(), StoreError> {
         let sql = "INSERT OR REPLACE INTO tg_group VALUES (?1, ?2, ?3, ?4)";
-        let mut s = self.w.tx.prepare(sql)?;
+        let mut s = self.w.tx.prepare_cached(sql)?;
         s.execute(params![self.space(), version, g, p])?;
         Ok(())
     }

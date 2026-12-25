@@ -8,10 +8,13 @@
 use std::time::Instant;
 
 use kg_ipc::{
-    ACCOUNTS_MAX, AccountEvent, AccountRow, Accounts, Entering, GuardNews, Link, LoginRefusal, ToUi,
+    ACCOUNTS_MAX, AccountEvent, AccountRow, Accounts, Entering, GuardNews, Link, LoginRefusal,
+    ToUi, WarmNews,
 };
+use kg_store::chats::Room;
 
 use super::guard::Known;
+use super::places::Places;
 use super::{Daemon, Desk, Screen, Stage};
 use crate::account;
 use crate::chats::Ask;
@@ -154,12 +157,14 @@ impl Daemon {
                 reserve,
                 mut account,
                 unread,
+                places,
                 follow,
             } = resident;
             let mut tenant = Tenant::new(seat, self.free_slot(), reserve);
             tenant.saved = true;
             tenant.premium = account.premium;
             tenant.unread = unread;
+            tenant.desk.places = Places::new(places);
             tenant.stage = Stage::Account(account.name.clone());
             self.others.push(tenant);
             rest.push((seat, std::mem::take(&mut account.lines), follow));
@@ -176,8 +181,44 @@ impl Daemon {
         self.active = (active, active);
         let first = self.own().map(|tenant| tenant.seat).min();
         match active.or(first) {
-            Some(seat) => self.turn_to(seat),
+            Some(seat) => {
+                self.at(seat, |daemon| {
+                    daemon.me.desk.places.plan_resume();
+                    Ok(())
+                })?;
+                self.turn_to(seat)
+            }
             None => self.enter(false, None),
+        }
+    }
+
+    /// Вікно вперше показало профіль: далі — розмова, яка була на екрані до блокування. Натиснуте
+    /// сповіщення сильніше: чат, про який не питали, став би прочитаним.
+    pub(super) fn resume(&mut self) -> Result<(), Fatal> {
+        let room = self.me.desk.places.take_resume();
+        match room.filter(|_| self.me.desk.epoch.is_some() && !self.is_noted(self.shown)) {
+            Some(Room { chat, topic }) => self.tell(&ToUi::Warm(WarmNews::Resume { chat, topic })),
+            None => Ok(()),
+        }
+    }
+
+    /// Де людина спинилась у чатах — перед закриттям бази. Що дивились у резервному акаунті, не
+    /// пишемо, як і те, що він був на екрані.
+    pub(super) fn take_places(&mut self) -> Vec<(Seat, kg_store::chats::Places)> {
+        let all = std::iter::once(&mut self.me).chain(&mut self.others);
+        let own = all.filter(|tenant| tenant.saved && !tenant.reserve);
+        let left = own.filter_map(|tenant| {
+            let Desk { places, room, .. } = &mut tenant.desk;
+            Some((tenant.seat, places.leave(*room)?))
+        });
+        left.collect()
+    }
+
+    /// Паніка: місць не записувати.
+    pub(super) fn drop_places(&mut self) {
+        self.me.desk.places.mute();
+        for tenant in &mut self.others {
+            tenant.desk.places.mute();
         }
     }
 
@@ -195,6 +236,9 @@ impl Daemon {
             self.outside.send((seat, 0), Errand::Close);
             self.outside.send((seat, 0), Errand::Abandon);
         }
+        // Мережу спиняють раніше, ніж закривають базу, і чатів тоді вже не буде.
+        let left = self.take_places();
+        self.left_places.extend(left);
         self.close_dialog();
         self.close_opener();
         self.design_pick = None;

@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use kg_crypto::{Entropy, KEYRING_BODY_LEN, KeyKind, KeyringBody, Namespace, SlotIndex, SlotMask};
 use kg_secmem::{Arena, SecretArray};
-use kg_store::chats::Chats;
-use kg_store::{Database, Device, Ring, Session, VolumeId};
+use kg_store::chats::{Chats, Places};
+use kg_store::{Database, Device, Ring, Session, StoreError, VolumeId};
 
 use crate::vault::Secrets;
 use crate::{LockSettings, SecretKeys, VaultError};
@@ -47,7 +47,7 @@ impl Profile {
         db.close_for_lock().map_err(|e| {
             let open = e.db.map(|db| {
                 Box::new(Self {
-                    db,
+                    db: *db,
                     volume,
                     keyring,
                 })
@@ -80,6 +80,14 @@ impl<D: Device + Send + 'static> Accounts<'_, D> {
     /// Чати акаунта з простором `space`.
     pub fn chats(&mut self, space: u32) -> Chats<'_> {
         self.profile.db.chats(space, self.ring)
+    }
+
+    /// Де людина спинилась у чатах акаунтів, за простором кожного.
+    ///
+    /// # Errors
+    /// Помилка SQLite.
+    pub fn set_places(&mut self, all: &[(u32, Places)]) -> Result<(), StoreError> {
+        self.profile.db.set_places(all)
     }
 
     /// Простори, які є в профілі.

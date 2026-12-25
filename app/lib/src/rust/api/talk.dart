@@ -254,9 +254,6 @@ class ChatMore {
   /// Можна вийти.
   final bool canLeave;
 
-  /// Повідомлення тут зникають самі, за часом: закритого чату в пам'яті не тримати.
-  final bool fades;
-
   /// Що про чат каже Telegram: шахрайство й підробку показувати завжди.
   final TrustKind trust;
 
@@ -270,7 +267,6 @@ class ChatMore {
     required this.muted,
     required this.canJoin,
     required this.canLeave,
-    required this.fades,
     required this.trust,
     required this.photo,
   });
@@ -283,7 +279,6 @@ class ChatMore {
       muted.hashCode ^
       canJoin.hashCode ^
       canLeave.hashCode ^
-      fades.hashCode ^
       trust.hashCode ^
       photo.hashCode;
 
@@ -298,7 +293,6 @@ class ChatMore {
           muted == other.muted &&
           canJoin == other.canJoin &&
           canLeave == other.canLeave &&
-          fades == other.fades &&
           trust == other.trust &&
           photo == other.photo;
 }

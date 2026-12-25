@@ -8,6 +8,7 @@
 mod accounts;
 mod guard;
 mod notes;
+mod places;
 mod system;
 
 use std::collections::VecDeque;
@@ -21,7 +22,8 @@ use kg_ipc::{
     BUILD, CACHE_KINDS, CacheKind, CacheLimit, CallAsk, CallNews, ChatRefusal, ChatView,
     DESIGN_MAX, DutyNews, FileAsk, FileNews, FileTrouble, GuardAsk, LOCK_LOOK_LEN, LinkInfo,
     LinkStep, LockPrefs, LoginRefusal, LoginStep, LookAsk, LookNews, PlayAsk, Posted, Refusal,
-    Status, SystemAsk, SystemNews, TalkNews, ThemeChoice, ToCore, ToUi, lock_ground,
+    Status, SystemAsk, SystemNews, TalkNews, ThemeChoice, ToCore, ToUi, WarmAsk, WarmNews,
+    lock_ground,
 };
 use kg_platform::{LockTrigger, PepperKind};
 use kg_platform_linux::{Child, Color, DataDir, Notice, Signals};
@@ -37,6 +39,7 @@ use rustix::io::Errno;
 use self::accounts::Tenant;
 use self::guard::Safety;
 use self::notes::Notes;
+use self::places::Places;
 use self::system::System;
 use crate::call::Talk;
 use crate::chats::{Answer, Ask};
@@ -208,6 +211,8 @@ struct Desk {
     applying: bool,
     /// Яку розмову показано: набирають і вибирають файл — саме для неї.
     room: Option<Room>,
+    /// Де людина спинилась у розмовах.
+    places: Places,
     typing: Option<Instant>,
     present: Option<Instant>,
     /// Сповіщення самого Telegram, що прийшли, поки на екрані був інший акаунт: показати їх —
@@ -311,6 +316,8 @@ pub(crate) struct Daemon {
     turns: Pace,
     /// З кого починати наступного разу і що про це вже записано.
     active: (Option<Seat>, Option<Seat>),
+    /// Де людина спинилась у чатах акаунтів, яких уже забуто: записати перед закриттям бази.
+    left_places: Vec<(Seat, kg_store::chats::Places)>,
     /// Чи вводили в цьому вікні пароль від хмари.
     typed_secret: bool,
     /// Чи застарів показаний список акаунтів.
@@ -446,6 +453,7 @@ impl Daemon {
             arriving: 0,
             turns: Pace::new(TURNS, SPAN),
             active: (None, None),
+            left_places: Vec::new(),
             typed_secret: false,
             stale: false,
             blurred: false,
@@ -698,6 +706,9 @@ impl Daemon {
     }
 
     fn step(&mut self, event: Event) -> Result<(), Fatal> {
+        if matches!(event, Event::Lock(LockTrigger::Panic)) {
+            self.drop_places();
+        }
         let actions = self.machine.on(event);
         self.perform(actions)
     }
@@ -735,6 +746,10 @@ impl Daemon {
                     }
                     if let Some(active) = active {
                         self.keeper.send(active)?;
+                    }
+                    let places = std::mem::take(&mut self.left_places);
+                    if !places.is_empty() {
+                        self.keeper.send(Task::Places(places))?;
                     }
                     if let Some(wanted) = self.wanted_theme.take() {
                         self.keeper.send(Task::SetTheme(wanted))?;
@@ -1491,7 +1506,7 @@ impl Daemon {
         let (true, Some(epoch)) = (self.screen == Screen::Session, self.me.desk.epoch) else {
             return Ok(());
         };
-        let ask = match *message {
+        let mut ask = match *message {
             ToCore::Chats { view, first, count } => {
                 self.me.desk.window = Some((view, first, count));
                 self.me.desk.stale = true;
@@ -1510,6 +1525,14 @@ impl Daemon {
                 room: chat.into(),
                 at,
             },
+            ToCore::Warm(WarmAsk::Place(spot)) => {
+                // Запізніле: розмову вже закрито. Про невідкриту UI не каже нічого.
+                let room = places::room_of(spot);
+                if self.me.desk.room.is_some_and(|open| open.is_same(room)) {
+                    self.me.desk.places.stand(spot);
+                }
+                return Ok(());
+            }
             ToCore::CloseChat => Ask::Close,
             ToCore::Page { chat, from, newer } => Ask::Page { chat, from, newer },
             ToCore::Send {
@@ -1585,9 +1608,9 @@ impl Daemon {
             }
             _ => return Ok(()),
         };
-        match &ask {
-            Ask::Open { room, .. } => {
-                self.me.desk.room = Some(*room);
+        match &mut ask {
+            Ask::Open { room, at } => {
+                self.come_to(*room, at)?;
                 self.me.files.attend(Some(room.chat));
             }
             Ask::Close => {
@@ -1597,6 +1620,18 @@ impl Daemon {
             _ => {}
         }
         self.ask(ask)
+    }
+
+    /// Розмову відкривають. Без місця (`at` — 0) вона стає там, де людина спинилась; а в уже
+    /// відкритій це означає «до кінця».
+    fn come_to(&mut self, room: Room, at: &mut i64) -> Result<(), Fatal> {
+        let desk = &mut self.me.desk;
+        let fresh = !desk.room.replace(room).is_some_and(|old| old.is_same(room));
+        let Some(place) = desk.places.of(room).filter(|_| fresh && *at == 0) else {
+            return Ok(());
+        };
+        *at = place.id.into();
+        self.tell(&ToUi::Warm(WarmNews::Stood(place)))
     }
 
     fn news(&mut self, seat: Seat, news: News) -> Result<(), Fatal> {
@@ -2437,6 +2472,7 @@ impl Daemon {
             self.greet_system()?;
             self.greet_account()?;
             self.greet_outcome()?;
+            self.resume()?;
             self.open_noted()?;
         }
         #[cfg(feature = "dev")]

@@ -39,9 +39,9 @@ CREATE TABLE tg_small (
 ) STRICT;
 UPDATE tg_file SET used = used - used % 86400;";
 
-/// Міграція 13: аватари. `hash` — право звертатись, з яким фото можна забрати: його має й неповний
+/// Міграція 14: аватари. `hash` — право звертатись, з яким фото можна забрати: його має й неповний
 /// об'єкт, чиє право для решти запитів не годиться.
-pub(crate) const MIGRATION_13: &str = "\
+pub(crate) const MIGRATION_14: &str = "\
 CREATE TABLE tg_face (
     space INTEGER NOT NULL,
     peer INTEGER NOT NULL,
@@ -168,7 +168,7 @@ impl Database {
                    FROM tg_file WHERE space = ?1 AND file = ?2";
         let row = self
             .conn
-            .prepare(sql)?
+            .prepare_cached(sql)?
             .query_row(params![space, file], |r| {
                 let media: i64 = r.get(0)?;
                 if media < 0 {
@@ -195,7 +195,7 @@ impl Database {
                    coalesce((SELECT user FROM tg_secret WHERE space = ?1 AND chat = ?2), ?2)";
         let row = self
             .conn
-            .prepare(sql)?
+            .prepare_cached(sql)?
             .query_row(params![space, chat], |r| {
                 Ok(Face {
                     peer: r.get(0)?,
@@ -236,7 +236,7 @@ impl Database {
         let sql = "UPDATE tg_face SET data = ?4, size = length(?4), used = ?5
                    WHERE space = ?1 AND peer = ?2 AND photo = ?3";
         let place = params![space, peer, photo, bytes, day(now)];
-        let kept = self.conn.prepare(sql)?.execute(place)? != 0;
+        let kept = self.conn.prepare_cached(sql)?.execute(place)? != 0;
         if kept {
             self.views.borrow_mut().saw(Seen::Face(space, peer), now);
         }
@@ -253,11 +253,11 @@ impl Database {
         let tx = self.conn.unchecked_transaction()?;
         {
             let sql = "UPDATE tg_file SET used = ?3 WHERE space = ?1 AND file = ?2 AND used < ?3";
-            let mut files = tx.prepare(sql)?;
+            let mut files = tx.prepare_cached(sql)?;
             // Картинку тим часом забули — забуто й те, що її бачили.
             let sql = "UPDATE tg_face SET used = ?3
                        WHERE space = ?1 AND peer = ?2 AND used < ?3 AND size > 0";
-            let mut faces = tx.prepare(sql)?;
+            let mut faces = tx.prepare_cached(sql)?;
             for (what, (_, day)) in seen {
                 match what {
                     Seen::File(space, file) => files.execute(params![space, file, day])?,
@@ -365,7 +365,7 @@ impl Database {
         }
         let size = i64::try_from(stored.size).unwrap_or(i64::MAX);
         self.conn
-            .prepare(
+            .prepare_cached(
                 "INSERT OR REPLACE INTO tg_file (space, file, media, size, used)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             )?
@@ -437,7 +437,7 @@ impl Database {
             "SELECT content, sum(size) FROM
                  (SELECT {CONTENT} AS content, size FROM tg_file WHERE held = 0) GROUP BY content"
         );
-        let mut s = self.conn.prepare(&sql)?;
+        let mut s = self.conn.prepare_cached(&sql)?;
         let rows = s.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)))?;
         let rows = rows.map(|row| row.map(|(kind, size)| (kind, size.try_into().unwrap_or(0))));
         Ok(rows.collect::<Result<_, _>>()?)
@@ -477,7 +477,7 @@ impl Database {
     /// Помилка SQLite.
     pub fn forget_files(&self) -> Result<(), StoreError> {
         let sql = "DELETE FROM tg_file WHERE held = 0";
-        self.conn.prepare(sql)?.execute([])?;
+        self.conn.prepare_cached(sql)?.execute([])?;
         self.forget_faces()?;
         self.delete_lost_files()
     }
@@ -489,7 +489,7 @@ impl Database {
     /// Помилка SQLite.
     pub fn forget_files_of(&self, contents: &[u8]) -> Result<(), StoreError> {
         let sql = format!("DELETE FROM tg_file WHERE held = 0 AND {CONTENT} = ?1");
-        let mut s = self.conn.prepare(&sql)?;
+        let mut s = self.conn.prepare_cached(&sql)?;
         for content in contents {
             s.execute([content])?;
         }
@@ -502,7 +502,7 @@ impl Database {
     /// Помилка SQLite.
     pub fn forget_faces(&self) -> Result<(), StoreError> {
         let sql = format!("{NO_FACE} WHERE size > 0");
-        self.conn.prepare(&sql)?.execute([])?;
+        self.conn.prepare_cached(&sql)?.execute([])?;
         let seen = &mut self.views.borrow_mut().seen;
         seen.retain(|what, _| matches!(what, Seen::File(..)));
         Ok(())
@@ -522,7 +522,7 @@ impl Database {
         let mut oldest: Option<(u64, Seen, i64, bool)> = None;
         {
             let views = self.views.borrow();
-            let mut s = self.conn.prepare(&sql)?;
+            let mut s = self.conn.prepare_cached(&sql)?;
             let mut rows = s.query([large])?;
             while let Some(r) = rows.next()? {
                 let (space, number, media, large) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
@@ -550,17 +550,19 @@ impl Database {
             Seen::File(space, file) => (space, file),
             Seen::Face(space, peer) => {
                 let sql = format!("{NO_FACE} WHERE space = ?1 AND peer = ?2");
-                self.conn.prepare(&sql)?.execute(params![space, peer])?;
+                self.conn
+                    .prepare_cached(&sql)?
+                    .execute(params![space, peer])?;
                 return Ok(true);
             }
         };
         // Рядок — першим: обірветься тут — решту прибере `delete_lost_files`.
         self.conn
-            .prepare("DELETE FROM tg_file WHERE space = ?1 AND file = ?2")?
+            .prepare_cached("DELETE FROM tg_file WHERE space = ?1 AND file = ?2")?
             .execute(params![space, file])?;
         if media < 0 {
             let sql = "DELETE FROM tg_small WHERE id = -?1";
-            self.conn.prepare(sql)?.execute([media])?;
+            self.conn.prepare_cached(sql)?.execute([media])?;
         } else {
             self.delete_media(MediaId::from_raw(media))?;
         }
@@ -582,14 +584,14 @@ impl Database {
     /// Помилка SQLite.
     pub fn delete_lost_files(&self) -> Result<(), StoreError> {
         self.conn
-            .prepare(
+            .prepare_cached(
                 "DELETE FROM tg_file WHERE NOT EXISTS (SELECT 1 FROM tg_message m
                  INDEXED BY tg_message_file WHERE m.file IS NOT NULL
                      AND m.space = tg_file.space AND m.file IN (tg_file.file, ~tg_file.file))",
             )?
             .execute([])?;
         self.conn
-            .prepare(
+            .prepare_cached(
                 "UPDATE media SET state = 2, key = zeroblob(105) WHERE state = 1
                  AND id NOT IN (SELECT media FROM tg_file)
                  AND id NOT IN (SELECT media FROM tg_outbox WHERE media IS NOT NULL)",
@@ -598,7 +600,7 @@ impl Database {
         self.conn
             // Номери — з індексу: таблиця лежить упереміш із самими картинками, і прочитати її всю
             // одразу після пароля — це секунда.
-            .prepare(
+            .prepare_cached(
                 "DELETE FROM tg_small WHERE id IN (SELECT id FROM tg_small INDEXED BY tg_small_id
                  WHERE -id NOT IN (SELECT media FROM tg_file))",
             )?

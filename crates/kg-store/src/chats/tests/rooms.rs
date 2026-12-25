@@ -842,3 +842,173 @@ fn chats_and_contacts_are_found_by_name() {
         assert_eq!(named(chats, 2), all[..2]);
     });
 }
+
+const fn stands(room: Room, id: i32) -> Place {
+    Place {
+        room,
+        id,
+        shift: -3,
+    }
+}
+
+fn stand_at(chats: &mut Chats<'_>, all: &[Place], open: Option<Room>) {
+    let all = all.to_vec();
+    let places = Places { all, open };
+    super::super::places::put(chats.conn, &[(SPACE, places)]).unwrap();
+}
+
+/// Місця повертаються такими, якими їх записали, а нові заступають старі цілком.
+#[test]
+fn places_are_kept_whole() {
+    with("places", |chats| {
+        forum(chats);
+        fresh(chats, PERSON, 100, 100, 0);
+        assert!(chats.places().unwrap() == Places::default());
+        let all = [stands(room(10), 99), stands(PERSON.into(), 40)];
+        for open in [Some(PERSON.into()), Some(room(20)), None] {
+            stand_at(chats, &all, open);
+            let places = chats.places().unwrap();
+            assert!(places.all == all && places.open == open);
+        }
+        stand_at(chats, &all[1..], None);
+        assert!(chats.places().unwrap().all == all[1..]);
+        // Більше, ніж пам'ятаємо: лишаються найсвіжіші.
+        let many: Vec<i64> = (1000..).take(PLACES_MAX + 5).collect();
+        let peers: Vec<_> = many
+            .iter()
+            .flat_map(|chat| {
+                [
+                    peer(*chat),
+                    Change::Top(message(*chat, 9)),
+                    dialog(*chat, 9, 9, 0),
+                ]
+            })
+            .collect();
+        apply(chats, &peers);
+        let all: Vec<_> = many.iter().map(|c| stands((*c).into(), 5)).collect();
+        stand_at(chats, &all, None);
+        assert!(chats.places().unwrap().all == all[..PLACES_MAX]);
+    });
+}
+
+/// Рядок із номером чату чи теми зникає разом із ними: з чатом, з якого вийшли, з темою, з групою,
+/// що перестала мати теми, і зі списком, у якому чату вже немає.
+#[test]
+fn a_place_vanishes_with_its_chat_and_topic() {
+    with("places-gone", |chats| {
+        forum(chats);
+        fresh(chats, PERSON, 100, 100, 0);
+        fresh(chats, GROUP, 100, 100, 0);
+        let all = [
+            stands(room(10), 99),
+            stands(room(20), 100),
+            stands(PERSON.into(), 40),
+            stands(GROUP.into(), 41),
+        ];
+        stand_at(chats, &all, Some(room(20)));
+        let rooms = |chats: &Chats<'_>| {
+            let places = chats.places().unwrap();
+            let rooms: Vec<Room> = places.all.iter().map(|place| place.room).collect();
+            (rooms, places.open)
+        };
+        apply(chats, &[Change::TopicGone(room(20))]);
+        assert_eq!(
+            rooms(chats),
+            (vec![room(10), PERSON.into(), GROUP.into()], None)
+        );
+        apply(chats, &[Change::Left(GROUP)]);
+        assert_eq!(rooms(chats).0, [room(10), PERSON.into()]);
+        apply(chats, &[who(FORUM, peer_flags::GROUP)]);
+        assert_eq!(rooms(chats).0, [PERSON.into()]);
+        apply(chats, &[Change::Listed(Some(vec![FORUM]))]);
+        assert!(rooms(chats).0.is_empty());
+
+        // Пам'ять ядра про зниклий чат знає довше за базу: записати його вдруге вона не мусить.
+        stand_at(chats, &all, Some(GROUP.into()));
+        assert_eq!(rooms(chats), (Vec::new(), None));
+    });
+}
+
+/// Після довгої перерви сервер каже забути історію групи, і список тем читається наново: місця в них
+/// це переживають, крім тих, чиєї теми вже немає.
+#[test]
+fn a_place_outlives_the_topics_read_anew() {
+    with("places-anew", |chats| {
+        forum(chats);
+        let all = [stands(room(10), 99), stands(room(20), 100)];
+        stand_at(chats, &all, Some(room(20)));
+        apply(chats, &[Change::Forget(Some(FORUM))]);
+        assert!(chats.places().unwrap().all == all);
+        // Заблокували раніше, ніж теми прочитано.
+        stand_at(chats, &all, Some(room(10)));
+        assert!(chats.places().unwrap().all == all);
+        let (chat, all_topics) = (FORUM, vec![10]);
+        let read = Change::Topics {
+            chat,
+            all: all_topics,
+        };
+        apply(chats, &[Change::Topic(topic(10, 99, 99, 0)), read]);
+        let places = chats.places().unwrap();
+        assert!(places.all == all[..1] && places.open == Some(room(10)));
+    });
+}
+
+/// Про секретний чат на диску не лишається й цього (інваріант 16).
+#[test]
+fn a_secret_chat_leaves_no_place() {
+    with("places-secret", |chats| {
+        let secret = secret_number(7);
+        fresh(chats, secret, 10, 10, 0);
+        fresh(chats, PERSON, 100, 100, 0);
+        let all = [stands(secret.into(), 5), stands(PERSON.into(), 40)];
+        stand_at(chats, &all, Some(secret.into()));
+        let places = chats.places().unwrap();
+        assert!(places.all == all[1..] && places.open.is_none());
+        let count = "SELECT count(*) FROM tg_place";
+        let rows: i64 = chats.conn.query_row(count, [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1);
+    });
+}
+
+/// Те, що читається пачкою, — те саме, що й по одному, і за номерами, яких уже немає, — нічого.
+#[test]
+fn several_messages_read_like_one_by_one() {
+    with("messages", |chats| {
+        fresh(chats, PERSON, 100, 100, 0);
+        let reply = Message {
+            reply: Some(97),
+            ..message(PERSON, 99)
+        };
+        let reacted = Message {
+            extra: Extra {
+                rank: "admin".into(),
+                reactions: vec![Reaction {
+                    mark: Mark::Emoji("👍".into()),
+                    count: 2,
+                    mine: None,
+                }],
+                ..Extra::default()
+            },
+            ..message(PERSON, 98)
+        };
+        let messages = vec![message(PERSON, 97), reacted, reply];
+        apply(
+            chats,
+            &[Change::Page {
+                room: PERSON.into(),
+                lo: 0,
+                next: 100,
+                messages,
+            }],
+        );
+        let all = chats.messages(PERSON, &[100, 98, 99, 55]).unwrap();
+        assert_eq!(all.iter().map(|m| m.id).collect::<Vec<_>>(), [98, 99, 100]);
+        for one in &all {
+            assert!(chats.message(PERSON, one.id).unwrap().as_ref() == Some(one));
+        }
+        assert!(all[0].extra.rank == "admin" && all[0].extra.reactions.len() == 1);
+        let quoted = all[1].reply.as_ref().unwrap();
+        assert!(quoted.text == "text 97" && quoted.content == Some(0));
+        assert!(chats.messages(PERSON, &[]).unwrap().is_empty());
+    });
+}

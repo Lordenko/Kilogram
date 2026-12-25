@@ -155,7 +155,6 @@ void main() {
         muted: true,
         canJoin: false,
         canLeave: true,
-        fades: true,
         trust: duty.TrustKind.scam,
         photo: 5,
       ),
@@ -166,7 +165,6 @@ void main() {
       (chat.forum, chat.canPin, chat.muted, chat.canJoin, chat.canLeave),
       (true, false, true, false, true),
     );
-    expect(chat.fades, isTrue);
   });
 
   test('topics keep their fields', () {

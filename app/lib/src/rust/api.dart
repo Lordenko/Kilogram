@@ -5,6 +5,7 @@
 
 import 'api/duty.dart';
 import 'api/talk.dart';
+import 'api/warm.dart';
 import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -1980,6 +1981,9 @@ class FromCore {
   /// Реакції, відкладене, реклама, картки, боти, посилання.
   final DutyInfo? duty;
 
+  /// Повернення в чат.
+  final WarmInfo? warm;
+
   /// Дію з паролем зроблено.
   final GuardDoneInfo? guardDone;
 
@@ -2094,6 +2098,7 @@ class FromCore {
     this.callDirect,
     this.talk,
     this.duty,
+    this.warm,
     this.guardDone,
     this.guardRefused,
     this.reserve,
@@ -2157,6 +2162,7 @@ class FromCore {
       callDirect.hashCode ^
       talk.hashCode ^
       duty.hashCode ^
+      warm.hashCode ^
       guardDone.hashCode ^
       guardRefused.hashCode ^
       reserve.hashCode ^
@@ -2222,6 +2228,7 @@ class FromCore {
           callDirect == other.callDirect &&
           talk == other.talk &&
           duty == other.duty &&
+          warm == other.warm &&
           guardDone == other.guardDone &&
           guardRefused == other.guardRefused &&
           reserve == other.reserve &&

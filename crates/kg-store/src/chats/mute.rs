@@ -72,7 +72,7 @@ impl Writer<'_> {
         let changed = if let Some(until) = until {
             let sql = "INSERT INTO tg_mute VALUES (?1, ?2, ?3, ?4)
                 ON CONFLICT DO UPDATE SET until = excluded.until WHERE until != excluded.until";
-            let mut s = self.tx.prepare(sql)?;
+            let mut s = self.tx.prepare_cached(sql)?;
             s.execute(params![self.space, scope, chat, until])?
         } else {
             let sql = "DELETE FROM tg_mute WHERE space = ?1 AND scope = ?2 AND chat = ?3";
@@ -91,7 +91,7 @@ impl Writer<'_> {
     pub(super) fn topic_hush(&mut self, room: Room, until: Option<i32>) -> Result<(), StoreError> {
         let sql = "UPDATE tg_topic SET muted = ?4 WHERE space = ?1 AND chat = ?2 AND id = ?3";
         let place = params![self.space, room.chat, room.topic, until];
-        if self.tx.prepare(sql)?.execute(place)? != 0 {
+        if self.tx.prepare_cached(sql)?.execute(place)? != 0 {
             self.show_room(room);
         }
         Ok(())
@@ -105,7 +105,7 @@ impl Writer<'_> {
         // Тему називає саме повідомлення, і прочитано її окремо від решти групи.
         let sql = "SELECT topic FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
         let place = params![self.space, chat, id];
-        let topic = self.tx.prepare(sql)?.query_row(place, |r| r.get(0));
+        let topic = self.tx.prepare_cached(sql)?.query_row(place, |r| r.get(0));
         let topic = topic.optional()?.unwrap_or(0);
         let room = Room { chat, topic };
         let read = match topic {

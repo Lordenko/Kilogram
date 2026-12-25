@@ -380,8 +380,6 @@ pub struct ChatInfo {
     pub can_join: bool,
     /// З цього чату можна вийти.
     pub can_leave: bool,
-    /// Повідомлення тут зникають самі, за часом: закритий чат UI в пам'яті не тримає (F434).
-    pub fades: bool,
     /// Що про чат каже Telegram (F304).
     pub trust: Trust,
     /// Номер фото; 0 — немає.
@@ -675,7 +673,7 @@ impl ChatList {
 
 impl ChatInfo {
     pub(crate) const MAX: usize =
-        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 8 + TopicInfo::MAX + 8;
+        8 + 1 + 2 + LINE_MAX + 2 + 8 + 8 + 4 + 1 + SecretInfo::MAX + 7 + TopicInfo::MAX + 8;
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(Self {
@@ -702,7 +700,6 @@ impl ChatInfo {
             muted: r.bool()?,
             can_join: r.bool()?,
             can_leave: r.bool()?,
-            fades: r.bool()?,
             trust: read_trust(r)?,
             photo: r.i64()?,
         })
@@ -724,13 +721,7 @@ impl ChatInfo {
         if let Some(topic) = &self.topic {
             topic.write(body)?;
         }
-        let flags = [
-            self.can_pin,
-            self.muted,
-            self.can_join,
-            self.can_leave,
-            self.fades,
-        ];
+        let flags = [self.can_pin, self.muted, self.can_join, self.can_leave];
         body.extend(flags.map(u8::from));
         write_trust(body, self.trust)?;
         body.extend(self.photo.to_le_bytes());
@@ -1025,7 +1016,6 @@ pub(crate) mod samples {
             muted: true,
             can_join: false,
             can_leave: true,
-            fades: true,
             trust: Trust::Scam,
             photo: 9,
         }

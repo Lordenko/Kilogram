@@ -23,7 +23,7 @@ use kg_ipc::{
     GuardNews, Heap, LockPrefs, LoginStep, LookAsk, LookNews, MediaKind, Message, Once, OnceFor,
     PlayAsk, PlayNews, Receiver, Speed, Status, Step, ThemeChoice, ToCore, ToUi,
 };
-use kg_ipc::{LastSeen, Need, Notify, SystemAsk, SystemNews};
+use kg_ipc::{LastSeen, Need, Notify, Spot, SystemAsk, SystemNews, WarmAsk, WarmNews};
 use kg_platform_linux::{GivenReader, Picture, RingError, RingKind, RingReader, enter_child};
 
 /// Про інший акаунт на екрані каже `arrived`, а не заглушка сама: так перевіряють прохання, що
@@ -134,7 +134,7 @@ fn serve(core: UnixStream) -> io::Result<()> {
                 chat: rest.parse().unwrap_or(0),
             },
             "chats" | "open" | "older" | "newer" | "send" | "edit" | "delete" | "revoke"
-            | "retry" | "read" | "typing" => chat_command(command, rest),
+            | "retry" | "read" | "typing" | "stand" => chat_command(command, rest),
             "change-password" | "add-duress" | "remove-duress" | "create-hidden" | "reserve"
             | "switch" | "add-account" | "erase-after" | "devices" | "end-device"
             | "end-others" | "it-was-me" | "remind-later" | "left" => {
@@ -550,6 +550,12 @@ fn chat_command<'a>(command: &str, rest: &'a str) -> ToCore<'a> {
             count: second.parse().unwrap_or(50),
         },
         "open" => ToCore::OpenChat { chat, at: id },
+        "stand" => ToCore::Warm(WarmAsk::Place(Spot {
+            chat,
+            topic: 0,
+            id: second.parse().unwrap_or(0),
+            shift: text.parse().unwrap_or(0),
+        })),
         "older" | "newer" => ToCore::Page {
             chat,
             from: id,
@@ -742,6 +748,20 @@ fn tell(core: &mut UnixStream, answers: &ToTheCore, told: &mut UnixStream) -> io
                 say!(told, "messages {chat} {}", messages.len())?;
             }
             ToUi::Gone { chat, ids } => say!(told, "gone {chat} {ids:?}")?,
+            ToUi::Warm(news) => match news {
+                WarmNews::Resume { chat, topic } => say!(told, "resume {chat} {topic}")?,
+                WarmNews::Forget { chat, topic } => say!(told, "forget {chat} {topic}")?,
+                WarmNews::Stood(at) => {
+                    say!(
+                        told,
+                        "stood {} {} {} {}",
+                        at.chat,
+                        at.topic,
+                        at.id,
+                        at.shift
+                    )?;
+                }
+            },
             ToUi::ChatRefused {
                 chat, why, wait, ..
             } => {
