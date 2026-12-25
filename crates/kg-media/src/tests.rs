@@ -285,6 +285,35 @@ fn shrinking_keeps_the_picture() {
 }
 
 /// Мініатюра з повідомлення: `tiny_sample.bin` — JPEG Pillow з якістю 20 без сталого початку.
+/// Скільки коштує показати фото в чаті: найбільше, як було до 25/12/2026, і менше під його місце.
+/// `cargo test --release -p kg-media -- --ignored --nocapture a_photo_costs`.
+#[test]
+#[ignore = "лише замір"]
+fn a_photo_costs() {
+    for (width, height, side) in [(2560, 1920, 960), (800, 600, 360)] {
+        let noise = |x: u32, y: u32| {
+            let rough = (x.wrapping_mul(31) ^ y.wrapping_mul(17)) % 23;
+            [x / 11 + rough, y / 9 + rough, (x + y) / 19].map(|c| u8::try_from(c % 256).unwrap())
+        };
+        let jpeg = picture(width, height, noise).to_jpeg(87).unwrap();
+        let mut spent: Vec<_> = (0..20)
+            .map(|_| {
+                let from = std::time::Instant::now();
+                let shown = decode(&jpeg, &Limits::RECEIVED).unwrap().fit(side);
+                assert_eq!(shown.width(), side);
+                from.elapsed()
+            })
+            .collect();
+        spent.sort_unstable();
+        println!(
+            "{width}×{height} → {side}: {} КіБ стиснуте, {} КіБ у пам'яті, {:.1?} (медіана)",
+            jpeg.len() / 1024,
+            side * side * height / width * 4 / 1024,
+            spent[10],
+        );
+    }
+}
+
 #[test]
 fn a_tiny_preview_gets_its_header_back() {
     let sample = include_bytes!("tiny_sample.bin");
