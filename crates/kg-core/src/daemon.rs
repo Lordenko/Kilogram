@@ -23,8 +23,7 @@ use kg_ipc::{
     ThemeChoice, ToCore, ToUi,
 };
 use kg_platform::{LockTrigger, PepperKind};
-use kg_platform_linux::hyprland::Workspace;
-use kg_platform_linux::{Child, DataDir, Notice, Signals};
+use kg_platform_linux::{Child, Color, DataDir, Notice, Signals};
 use kg_secmem::Arena;
 use kg_store::chats::{Change, Room};
 use kg_vault::{
@@ -50,14 +49,15 @@ use crate::net::{
 };
 use crate::outside::{Errand, Outcome, Outside};
 use crate::pace::Pace;
-use crate::place::Place;
 use crate::player::{self, Player};
 use crate::process::Fatal;
+use crate::raise::Raiser;
 use crate::scheme::Scheme;
 use crate::seat::{Seat, Seats};
 use crate::system::Settings;
 use crate::ui::{Body, Lost, Ui};
 use crate::watch::Watch;
+use crate::window::Window;
 
 /// Скільки UI має на привітання: холодний старт Flutter — близько секунди.
 const GREETING: Duration = Duration::from_secs(10);
@@ -97,8 +97,6 @@ const CHOOSING: Duration = Duration::from_secs(120);
 const RETURN: Duration = Duration::from_secs(5);
 /// Скільки разів за [`SPAN`] людина може змінити акаунт на екрані.
 const TURNS: u32 = 30;
-/// Скільки разів за [`SPAN`] питати композитор, де вікно: доки він відповідає, екран стоїть.
-const LOOKS: u32 = 20;
 const SPAN: Duration = Duration::from_secs(10);
 /// Кадрів UI за один оберт: далі — сигнали й сховище.
 const FRAMES: usize = 64;
@@ -145,8 +143,8 @@ pub(crate) struct Start {
     pub(crate) status: Status,
     /// Що лишило стирання перед цим образом.
     pub(crate) left: Option<Leftover>,
-    /// Де стояло вікно попереднього образу.
-    pub(crate) place: Option<Workspace>,
+    /// Вікно, яке лишив попередній образ.
+    pub(crate) window: Option<Window>,
 }
 
 /// Що лишилось від роботи.
@@ -155,8 +153,8 @@ pub(crate) struct Ended {
     /// Вбиті, але ще не зібрані процеси: `Drop` для них чекає, тож викликач тримає їх, доки новий
     /// образ не замінить цей.
     pub(crate) killed: Vec<Child>,
-    /// Де стояло вікно; `None` — ніде або людина закрила його сама.
-    pub(crate) place: Option<Workspace>,
+    /// Вікно, яке лишається на екрані для наступного образу.
+    pub(crate) window: Option<Window>,
 }
 
 /// Акаунт очима UI. Після блокування не лишається.
@@ -250,8 +248,9 @@ pub(crate) struct Daemon {
     system: System,
     /// Системні сповіщення.
     notes: Notes,
-    /// Стіл, на якому стоїть вікно, і як часто про нього питати.
-    place: (Place, Pace),
+    /// Вікно, спільне для всіх UI-процесів; `None` — його закрито, або композитора немає.
+    window: Option<Window>,
+    raiser: Raiser,
     wanted_cache: Option<Caching>,
     direct: bool,
     /// Екран безпеки: паролі й пристрої.
@@ -360,7 +359,7 @@ impl Daemon {
             engine,
             status,
             left,
-            place,
+            window,
         } = start;
         // Заголовок, що не читається, — це сховище, але пошкоджене: скаже про це екран
         // блокування, а не рядок у stderr, якого ніхто не побачить.
@@ -396,7 +395,8 @@ impl Daemon {
             wanted_direct: None,
             system: System::new(),
             notes: Notes::new(),
-            place: (Place::start(place)?, Pace::new(LOOKS, SPAN)),
+            window,
+            raiser: Raiser::start()?,
             wanted_cache: None,
             direct: false,
             safety,
@@ -534,6 +534,7 @@ impl Daemon {
         if self.designs.expire(Instant::now()) {
             self.tell_design()?;
         }
+        self.serve_window()?;
         self.serve_ui()?;
         self.serve_call()?;
         // Перед файлами: програвачу потрібні саме вони.
@@ -554,8 +555,9 @@ impl Daemon {
 
     fn finish(mut self, end: End) -> Ended {
         self.kill_ui();
-        // Вікно, яке закрила людина, на старе місце не повертають.
-        let place = self.place.0.last().filter(|_| !self.away);
+        if end == End::Exit {
+            self.close_window();
+        }
         // Свіжий образ номерів сповіщень не знатиме: не прибрані зараз, лишились би на екрані.
         if let Some(bell) = self.notes.take_bell() {
             bell.stop(PART);
@@ -585,7 +587,7 @@ impl Daemon {
         Ended {
             end,
             killed: self.killed,
-            place,
+            window: self.window,
         }
     }
 
@@ -624,6 +626,9 @@ impl Daemon {
             if !ui.greeted {
                 greeting = ui.since.checked_add(GREETING);
             }
+        }
+        if let Some(window) = &self.window {
+            fds.push(PollFd::from_borrowed_fd(window.socket(), PollFlags::IN));
         }
         for (socket, writes) in self.talk.sockets() {
             let mut flags = PollFlags::IN;
@@ -669,8 +674,11 @@ impl Daemon {
     }
 
     fn perform(&mut self, actions: Vec<Action>) -> Result<(), Fatal> {
-        for action in actions {
+        let mut actions = actions.into_iter().peekable();
+        while let Some(action) = actions.next() {
             match action {
+                // Попередній процес уб'є `show`, лишивши його кадр до першого нового.
+                Action::KillUi if actions.peek() == Some(&Action::StartUi) => {}
                 Action::StartSetup => self.show(Screen::Setup)?,
                 Action::StartLockScreen => self.show(Screen::Lock)?,
                 Action::StartUi => self.show(Screen::Session)?,
@@ -1701,10 +1709,10 @@ impl Daemon {
             return self.exit();
         }
         self.away = true;
-        self.place.0.forget();
         // Говорити без вікна — це мікрофон, про який нічого не нагадує.
         self.talk.hang_up();
         self.kill_ui();
+        self.close_window();
         self.respawn_at = None;
         self.step(Event::Lock(LockTrigger::User))
     }
@@ -1722,7 +1730,12 @@ impl Daemon {
     fn exit(&mut self) -> Result<(), Fatal> {
         self.exit_by = self.exit_by.or_else(|| after(ABANDON));
         self.talk.hang_up();
-        self.step(Event::Lock(LockTrigger::User))
+        self.step(Event::Lock(LockTrigger::User))?;
+        if self.ui.is_none() {
+            // Порожнє вікно, доки закривається база, — ні до чого.
+            self.close_window();
+        }
+        Ok(())
     }
 
     /// Далі працювати не можна. Але профіль спершу закривається, а почате стирання — доробляється:
@@ -1943,7 +1956,13 @@ impl Daemon {
         self.screen = screen;
         self.respawn_at = None;
         self.typed_secret = false;
-        self.kill_ui();
+        // Відкрито: доки профіль малюється, хай лишається те, що було, а не порожнє вікно.
+        let kept = |window: &Window| window.keep().is_ok();
+        if screen == Screen::Session && self.window.as_ref().is_some_and(kept) {
+            self.end_ui();
+        } else {
+            self.kill_ui();
+        }
         if self.exit_by.is_some() || self.end.is_some() || self.away {
             return Ok(());
         }
@@ -1952,9 +1971,8 @@ impl Daemon {
             self.respawn_at = Some(Instant::now());
             return Ok(());
         }
-        match Ui::start(&self.program, &self.arena) {
+        match self.start_ui() {
             Ok(ui) => {
-                self.place.0.put(ui.pid());
                 self.ui = Some(ui);
                 Ok(())
             }
@@ -1962,17 +1980,54 @@ impl Daemon {
         }
     }
 
-    /// Де вікно зараз: коли його вб'ють, питати буде пізно.
-    fn look_around(&mut self) {
-        let (place, pace) = &mut self.place;
-        if let Some(ui) = &self.ui
-            && pace.allows(Instant::now())
-        {
-            place.look(ui.pid());
+    /// Свіжий UI-процес у тому самому вікні.
+    fn start_ui(&mut self) -> Result<Ui, Lost> {
+        if self.window.is_none() {
+            self.window = Window::start(self.curtain())?;
+        }
+        let invited = self.window.as_ref().map(Window::invite).transpose();
+        if invited.is_err() {
+            // Не слухає — завис чи зник: наступна спроба почне з нового.
+            self.close_window();
+        }
+        Ui::start(&self.program, &self.arena, invited?)
+    }
+
+    /// Колір вікна, в якому нікого.
+    const fn curtain(&self) -> Color {
+        if self.system_dark {
+            [0x17, 0x21, 0x2b]
+        } else {
+            [0xff, 0xff, 0xff]
         }
     }
 
+    /// Убиває UI й закриває все, що він показував. Чекати на смерть процесу нема чого: вікно не його.
     fn kill_ui(&mut self) {
+        self.end_ui();
+        let color = self.curtain();
+        if self.window.as_ref().is_some_and(|w| w.cover(color).is_err()) {
+            self.close_window();
+        }
+    }
+
+    fn close_window(&mut self) {
+        self.killed.extend(self.window.take().map(Window::kill));
+    }
+
+    /// Що сталось із вікном без нашої волі.
+    fn serve_window(&mut self) -> Result<(), Fatal> {
+        match self.window.as_ref().map(Window::closing) {
+            Some(Ok(true)) => self.window_closed(),
+            Some(Err(Lost)) => {
+                self.close_window();
+                self.ui_lost()
+            }
+            Some(Ok(false)) | None => Ok(()),
+        }
+    }
+
+    fn end_ui(&mut self) {
         if let Some(ui) = self.ui.take() {
             if ui.since.elapsed() > STABLE {
                 self.crashes = 0;
@@ -2162,8 +2217,6 @@ impl Daemon {
             }
             // Профіль може вже закриватись: тоді ні відкладати, ні блокувати нічого.
             Ok(ToCore::Active) => {
-                // Перенести вікно на інший стіл можна й без зміни фокуса.
-                self.look_around();
                 self.active();
                 Ok(())
             }
@@ -2180,7 +2233,6 @@ impl Daemon {
             // Лише це, а не рух миші над чужим вікном, скасовує відкладене блокування: нового
             // `Blurred` після нього вже не буде (`AUDIT.md` S71).
             Ok(ToCore::Focused) => {
-                self.look_around();
                 self.blur_by = None;
                 self.active();
                 Ok(())
@@ -2197,7 +2249,6 @@ impl Daemon {
             }
             // Вікно не перед очима: у мережі людини вже немає.
             Ok(ToCore::Blurred) => {
-                self.look_around();
                 self.blurred = true;
                 self.absent();
                 Ok(())

@@ -5,10 +5,10 @@ use std::os::fd::{FromRawFd, OwnedFd};
 
 use rustix::net::SocketType;
 use rustix::net::sockopt::{socket_peercred, socket_type};
-use rustix::process::{getppid, getuid};
+use rustix::process::{getpid, getppid, getuid};
 
 use crate::harden::status_field;
-use crate::{HardenError, IPC_FD_ENV, harden_process, is_traced};
+use crate::{Child, HardenError, IPC_FD_ENV, harden_process, is_traced};
 
 /// Чому процес не може бути дочірнім процесом ядра.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +92,27 @@ pub fn enter_child_with<const N: usize>(
     Ok((core, given))
 }
 
+/// Канал і процес, які лишив собі попередній образ цього ж процесу ([`crate::reexec`]). Змінну `name`
+/// міг підсунути й хтось інший, тож і канал, і процес мусять бути нашими; ні — `None`. Кликати до
+/// першого потоку: змінна прибирається.
+#[must_use]
+pub fn inherited(name: &str) -> Option<(OwnedFd, Child)> {
+    let value = std::env::var(name).ok()?;
+    if status_field("Threads:").as_deref() != Some("1") {
+        return None;
+    }
+    // SAFETY: рядком вище перевірено, що потік у процесі один: середовища ніхто не читає.
+    unsafe { std::env::remove_var(name) };
+    let (number, pid) = value.split_once(' ')?;
+    // SAFETY: номер назвав попередній образ, який лишив відкритим саме цей дескриптор; змінну вже
+    // прибрано, а інших дескрипторів, крім stdio, на старті процесу ніхто ще не відкривав.
+    let fd = unsafe { claim_socket(number.parse().ok()?) }.ok()?;
+    let peer = socket_peercred(&fd).ok()?;
+    let ours = peer.uid == getuid() && peer.pid == getpid();
+    let child = Child::inherit(pid.parse().ok()?).ok()?;
+    ours.then_some((fd, child))
+}
+
 /// Забирає канал до ядра за номером дескриптора: для процесу, у якого змінну й загартування вже
 /// зробив хтось інший (runner Flutter на C++).
 ///
@@ -101,6 +122,19 @@ pub fn enter_child_with<const N: usize>(
 /// # Errors
 /// [`EnterError::NoCore`], [`EnterError::WrongPeer`].
 pub unsafe fn claim_core_socket(number: i32) -> Result<OwnedFd, EnterError> {
+    // SAFETY: ту саму обіцянку дає викликач.
+    let fd = unsafe { claim_socket(number) }?;
+    // На `socketpair` це облікові дані творця пари — ядра (`AUDIT.md` P3).
+    let peer = socket_peercred(&fd).map_err(|_| EnterError::NoCore)?;
+    if peer.uid != getuid() || Some(peer.pid) != getppid() {
+        return Err(EnterError::WrongPeer);
+    }
+    Ok(fd)
+}
+
+/// # Safety
+/// Як у [`claim_core_socket`].
+unsafe fn claim_socket(number: i32) -> Result<OwnedFd, EnterError> {
     if number <= 2 {
         return Err(EnterError::NoCore);
     }
@@ -112,11 +146,6 @@ pub unsafe fn claim_core_socket(number: i32) -> Result<OwnedFd, EnterError> {
     let fd = unsafe { OwnedFd::from_raw_fd(number) };
     if socket_type(&fd) != Ok(SocketType::STREAM) {
         return Err(EnterError::NoCore);
-    }
-    // На `socketpair` це облікові дані творця пари — ядра (`AUDIT.md` P3).
-    let peer = socket_peercred(&fd).map_err(|_| EnterError::NoCore)?;
-    if peer.uid != getuid() || Some(peer.pid) != getppid() {
-        return Err(EnterError::WrongPeer);
     }
     Ok(fd)
 }

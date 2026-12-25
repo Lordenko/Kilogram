@@ -14,7 +14,7 @@
 | `third_party/` | Наші форки: `grammers` (MTProto, назавжди), `tgcalls` з WebRTC | Rust, C++ |
 | `prototypes/chat/` | Заміри списку чату: свій workspace, не в застосунку | Dart, Rust |
 | `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin, runner Linux і Windows) | Dart |
-| `docs/research/` | Дослідження фази 0: ядро, UI, безпека, форки, плагіни | — |
+| `docs/research/` | Дослідження фази 0 | — |
 
 - Далі — фаза 4, кеш (`ARCHITECTURE.md` §1.16, §12.4), і 5, чати (§12.5; екрани — §9.3, функції — `FEATURES.md` F320+). Фази 4–9 — Linux, тоді Android, Windows.
 - Процеси (`ARCHITECTURE.md` §2): ядро (ключі, мережа, сховище); UI (Flutter, вбивається при блокуванні); рушій дзвінків; хост плагінів. У UI через міст і IPC ідуть лише DTO показу й ID текстур.

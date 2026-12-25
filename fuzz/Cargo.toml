@@ -265,8 +265,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "window_places"
-path = "fuzz_targets/window_places.rs"
+name = "window_talk"
+path = "fuzz_targets/window_talk.rs"
 test = false
 doc = false
 bench = false

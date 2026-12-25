@@ -287,8 +287,8 @@ impl Daemon {
         };
         let place = cause.map(|cause| (cause.seat, cause.chat));
         self.come_back()?;
-        if let Some(ui) = &self.ui {
-            self.place.0.raise(ui.pid());
+        if let Some(window) = &self.window {
+            self.raiser.raise(window.pid());
         }
         // Заблоковано — людина побачить екран блокування, і більше нічого.
         if self.screen != Screen::Session || self.in_force.is_none() {

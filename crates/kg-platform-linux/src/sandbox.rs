@@ -90,16 +90,16 @@ pub(crate) struct Raw {
 }
 
 impl Sandbox {
-    /// Для UI. `wayland` — єдиний сокет, до якого він підключиться сам ([`wayland_socket`]).
+    /// Для UI. Сокетів, до яких він підключиться сам, немає: вікно йому дає [`crate::hold_window`].
     /// `relaxed` — збірка розробника: `flutter attach` ходить по TCP і пише в `/tmp`.
     ///
     /// # Errors
     /// [`SpawnError::Os`]: Landlock є, а набір не склався. Відсутній Landlock — не помилка.
-    pub fn ui(wayland: Option<&Path>, relaxed: bool) -> Result<Self, SpawnError> {
+    pub fn ui(relaxed: bool) -> Result<Self, SpawnError> {
         let Some(abi) = landlock_abi() else {
             return Ok(Self(None));
         };
-        let ruleset = closed(abi, wayland, 0, if relaxed { Net::Any } else { Net::None })?;
+        let ruleset = closed(abi, None, 0, if relaxed { Net::Any } else { Net::None })?;
         // Не весь `/dev`: там ще `/dev/shm` із чужими файлами, термінали й `uinput`, яким можна
         // набрати команду в сусідньому вікні.
         allow(&ruleset, Path::new("/dev/dri"), device(abi))?;
@@ -110,6 +110,15 @@ impl Sandbox {
             allow(&ruleset, Path::new("/tmp"), write(abi))?;
         }
         Ok(ruleset.into())
+    }
+
+    /// Для тримача вікна: лише композитор за адресою `wayland`. Ні файлів, ні мережі: через нього
+    /// йдуть клавіші, і нести їх йому нікуди.
+    ///
+    /// # Errors
+    /// Як у [`Self::ui`].
+    pub fn window(wayland: &Path) -> Result<Self, SpawnError> {
+        Self::blind(Some(wayland), Net::None, |_| Ok(()))
     }
 
     /// Для процесу, що просить у порталу діалог вибору файла: єдиний сокет — сесійна шина `bus`,
