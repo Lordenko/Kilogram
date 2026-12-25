@@ -5,14 +5,21 @@ import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/parts/settings.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../system/system_settings.dart';
 import '../widgets/screen_body.dart';
 import 'chat_texts.dart';
 
 /// «Завантажені файли»: скільки місця вони займають, скільки їм можна і як їх забути.
 class StorageView extends StatefulWidget {
-  const StorageView({required this.cache, required this.onBack, super.key});
+  const StorageView({
+    required this.cache,
+    required this.settings,
+    required this.onBack,
+    super.key,
+  });
 
   final FileCache cache;
+  final SystemSettings settings;
   final VoidCallback onBack;
 
   @override
@@ -31,7 +38,7 @@ class _StorageViewState extends State<StorageView> {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final FileCache cache = widget.cache;
     return ListenableBuilder(
-      listenable: cache,
+      listenable: Listenable.merge(<Listenable>[cache, widget.settings]),
       builder: (BuildContext context, _) => ScreenBody(
         children: <Widget>[
           ScreenTitle(l10n.storageTitle),
@@ -64,6 +71,18 @@ class _StorageViewState extends State<StorageView> {
                   selected: cache.limit == limit,
                   onTap: cache.isBusy ? null : () => cache.setLimit(limit),
                 ),
+            ],
+          ),
+          SettingsSection(
+            about: l10n.storageAutoloadAbout,
+            children: <Widget>[
+              SwitchListTile(
+                title: Text(l10n.storageAutoload),
+                value: widget.settings.shownAutoload,
+                onChanged: widget.settings.autoload == null
+                    ? null
+                    : (bool on) => widget.settings.setAutoload(on: on),
+              ),
             ],
           ),
           OutlinedButton(

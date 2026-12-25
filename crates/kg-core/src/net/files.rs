@@ -2,12 +2,19 @@
 //! повідомлень, і окреме майбутнє потоку мережі: блокування кидає його цілим — із чергою,
 //! з'єднаннями й постійними ключами чужих датацентрів.
 //!
+//! Кілька картинок їдуть водночас: кожен шматок — своє майбутнє, а з'єднання в них спільні
+//! ([`Runner::lines`]). Довге (відео, збереження, вивантаження) рахується окремо й картинок не
+//! тримає.
+//!
 //! Файл лежить у датацентрі, куди його надіслали. Наш — той самий тимчасовий ключ, що й у
 //! повідомлень. Для чужого треба свій постійний ключ: сервер переносить на нього вхід
 //! (`auth.exportAuthorization`), а ми зберігаємо його в профілі, щоб не робити цього щоразу.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
 use std::pin::Pin;
+use std::rc::Rc;
+use std::task::Poll;
 use std::time::Duration;
 
 use grammers_crypto::AuthKey;
@@ -15,7 +22,7 @@ use grammers_mtsender::RpcError;
 use grammers_tl_types::{RemoteCall, enums, functions, types};
 use kg_crypto::wipe_call_stack;
 use kg_ipc::{FileTrouble, PART_MAX};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::Instant;
 
 use super::keys::{Temporary, server_now};
@@ -25,8 +32,8 @@ use super::{Context, Dc, News};
 
 /// З'єднання, яким довго не користувались, закриваємо: сервер зробив би це сам.
 const IDLE: Duration = Duration::from_secs(60);
-/// Пауза після обриву.
-const TROUBLE: Duration = Duration::from_secs(2);
+/// Шматків довгих файлів у дорозі. Картинок не більше, ніж робіт у [`crate::files`].
+const SLOW: usize = 2;
 
 /// Де взяти файл.
 #[derive(Clone, PartialEq, Eq)]
@@ -57,6 +64,8 @@ pub(crate) enum Piece {
         job: u32,
         spot: Box<Spot>,
         from: u64,
+        /// На нього чекає екран: довгі файли його не затримують.
+        quick: bool,
     },
     Put {
         job: u32,
@@ -112,11 +121,13 @@ impl Files {
         let runner = Runner {
             context: context.clone(),
             home: watched,
-            foreign: keys.into_iter().collect(),
-            lines: BTreeMap::new(),
+            foreign: RefCell::new(keys.into_iter().collect()),
+            guests: RefCell::default(),
+            lines: RefCell::default(),
+            door: Mutex::default(),
         };
         Self {
-            run: Box::pin(runner.run(pieces)),
+            run: Box::pin(Rc::new(runner).run(pieces)),
             home,
         }
     }
@@ -154,8 +165,19 @@ struct Runner {
     context: Context,
     home: watch::Receiver<Option<Home>>,
     /// Постійні ключі чужих датацентрів.
-    foreign: BTreeMap<i32, AuthKey>,
-    lines: BTreeMap<i32, Line>,
+    foreign: RefCell<BTreeMap<i32, AuthKey>>,
+    /// Їхні робочі ключі й різниця годинників: друге з'єднання бере той самий.
+    guests: RefCell<BTreeMap<i32, (Temporary, i32)>>,
+    /// Вільні з'єднання; беремо останнє, щоб зайві встигли зістаритись.
+    lines: RefCell<BTreeMap<i32, Vec<Line>>>,
+    /// Вхід у чужий датацентр переносить хтось один, решта бере готове.
+    door: Mutex<()>,
+}
+
+/// Шматок у дорозі.
+struct Trip {
+    quick: bool,
+    run: Pin<Box<dyn Future<Output = ()>>>,
 }
 
 /// Чому шматка немає.
@@ -174,40 +196,65 @@ impl From<CallError> for Stop {
 const ROUNDS: u32 = 4;
 
 impl Runner {
-    async fn run(mut self, mut pieces: mpsc::UnboundedReceiver<Piece>) {
+    async fn run(self: Rc<Self>, mut pieces: mpsc::UnboundedReceiver<Piece>) {
+        let mut road = self.context.road.clone();
+        road.now();
+        let mut trips: Vec<Trip> = Vec::new();
+        let mut queue = VecDeque::new();
         loop {
-            let piece = tokio::select! {
-                piece = pieces.recv() => piece,
-                () = tokio::time::sleep(IDLE), if !self.lines.is_empty() => {
-                    self.lines.retain(|_, line| line.used.elapsed() < IDLE);
-                    continue;
-                }
-            };
-            let Some(piece) = piece else {
-                return;
-            };
-            let (job, done) = match piece {
-                Piece::Get { job, spot, from } => (job, self.get(*spot, from).await),
-                Piece::Put {
-                    job,
-                    upload,
-                    part,
-                    bytes,
-                } => {
-                    let done = self.put(upload, part, bytes).await;
-                    (job, done.map(|()| Passed::Taken))
-                }
-            };
-            let passed = done.unwrap_or_else(|stop| match stop {
-                Stop::Trouble(why) => Passed::Failed(why),
-                Stop::Call(error) => refusal(&error),
+            let slow = trips.iter().filter(|trip| !trip.quick).count();
+            let place = queue
+                .iter()
+                .position(|piece: &Piece| piece.is_quick() || slow < SLOW);
+            if let Some(piece) = place.and_then(|place| queue.remove(place)) {
+                let (quick, runner) = (piece.is_quick(), Rc::clone(&self));
+                let run = Box::pin(async move { runner.carry(piece).await });
+                trips.push(Trip { quick, run });
+                continue;
+            }
+            tokio::select! {
+                piece = pieces.recv() => match piece {
+                    Some(piece) => queue.push_back(piece),
+                    None => return,
+                },
+                place = arrival(&mut trips) => drop(trips.swap_remove(place)),
+                // Людина вибрала іншу дорогу: стара не має лишатись навіть без діла.
+                () = road.changed() => self.lines.borrow_mut().clear(),
+                () = tokio::time::sleep(IDLE), if !self.lines.borrow().is_empty() => {}
+            }
+            self.lines.borrow_mut().retain(|_, lines| {
+                lines.retain(|line| line.used.elapsed() < IDLE);
+                !lines.is_empty()
             });
+            // Ключі проходять через кадри чужих бібліотек (`AUDIT.md` S8).
             wipe_call_stack();
-            self.context.tell(News::Passed(job, passed));
         }
     }
 
-    async fn put(&mut self, upload: Uploaded, part: i32, bytes: Vec<u8>) -> Result<(), Stop> {
+    /// Везе один шматок і каже, що вийшло.
+    async fn carry(&self, piece: Piece) {
+        let (job, done) = match piece {
+            Piece::Get {
+                job, spot, from, ..
+            } => (job, self.get(*spot, from).await),
+            Piece::Put {
+                job,
+                upload,
+                part,
+                bytes,
+            } => {
+                let done = self.put(upload, part, bytes).await;
+                (job, done.map(|()| Passed::Taken))
+            }
+        };
+        let passed = done.unwrap_or_else(|stop| match stop {
+            Stop::Trouble(why) => Passed::Failed(why),
+            Stop::Call(error) => refusal(&error),
+        });
+        self.context.tell(News::Passed(job, passed));
+    }
+
+    async fn put(&self, upload: Uploaded, part: i32, bytes: Vec<u8>) -> Result<(), Stop> {
         let home = self.home().await;
         let Uploaded {
             file, parts, big, ..
@@ -235,7 +282,7 @@ impl Runner {
         }
     }
 
-    async fn get(&mut self, mut spot: Spot, from: u64) -> Result<Passed, Stop> {
+    async fn get(&self, mut spot: Spot, from: u64) -> Result<Passed, Stop> {
         let home = self.home().await;
         let (mut fresh, mut seconds) = (None, 0);
         let cover = spot.remote.as_ref().is_some_and(Remote::is_cover);
@@ -293,7 +340,7 @@ impl Runner {
     }
 
     /// Питає саме повідомлення: у ньому свіже посилання на файл.
-    async fn look_up(&mut self, home: &Home, spot: &Spot) -> Result<(Remote, u32), Stop> {
+    async fn look_up(&self, home: &Home, spot: &Spot) -> Result<(Remote, u32), Stop> {
         let id = vec![types::InputMessageId { id: spot.id }.into()];
         let messages = match spot.channel {
             Some((channel_id, access_hash)) => {
@@ -334,12 +381,13 @@ impl Runner {
     }
 
     /// Чекає, доки повідомлення буде чим передавати.
-    async fn home(&mut self) -> Home {
+    async fn home(&self) -> Home {
+        let mut watched = self.home.clone();
         loop {
-            if let Some(home) = self.home.borrow_and_update().clone() {
+            if let Some(home) = watched.borrow_and_update().clone() {
                 return home;
             }
-            if self.home.changed().await.is_err() {
+            if watched.changed().await.is_err() {
                 std::future::pending::<()>().await;
             }
         }
@@ -347,15 +395,14 @@ impl Runner {
 
     /// Запит до датацентру `dc`. З'єднання, що зламалось, наступний запит відкриє знову.
     async fn call<R: RemoteCall>(
-        &mut self,
+        &self,
         home: &Home,
         dc: i32,
         request: &R,
     ) -> Result<R::Return, Stop> {
-        let mut line = match self.lines.remove(&dc) {
-            // Домашній ключ міг змінитись: старий скоро забуде сервер.
-            Some(line) if dc != home.dc.id || same(&line, home) => line,
-            _ => self.open(home, dc).await?,
+        let mut line = match self.spare(home, dc) {
+            Some(line) => line,
+            None => self.open(home, dc).await?,
         };
         // Оновлення йдуть з'єднанням повідомлень, а не цим: файлові запити сервер і так рахує
         // такими, решту загортаємо.
@@ -364,41 +411,85 @@ impl Runner {
         line.used = Instant::now();
         match answer {
             Ok(answer) => {
-                self.lines.insert(dc, line);
+                self.give_back(dc, line);
                 Ok(answer)
             }
             Err(CallError::Rpc(error)) => {
                 let error = CallError::Rpc(error);
                 if dc != home.dc.id && error.is_logged_out() {
                     // Вхід у чужому датацентрі скінчився: домашній дасть новий.
-                    self.foreign.remove(&dc);
+                    self.forget(dc, &line.key);
                     return Err(CallError::Lost.into());
                 }
-                self.lines.insert(dc, line);
+                self.give_back(dc, line);
                 Err(error.into())
             }
             Err(error) => Err(error.into()),
         }
     }
 
-    async fn open(&mut self, home: &Home, dc: i32) -> Result<Line, Stop> {
-        let api = self.context.api.ok_or(CallError::Lost)?;
+    /// Вільне з'єднання, яке ще годиться.
+    fn spare(&self, home: &Home, dc: i32) -> Option<Line> {
+        let mut lines = self.lines.borrow_mut();
+        let lines = lines.get_mut(&dc)?;
+        // Домашній ключ міг змінитись: старий скоро забуде сервер.
+        lines.retain(|line| dc != home.dc.id || same(line, home));
+        lines.pop()
+    }
+
+    fn give_back(&self, dc: i32, line: Line) {
+        self.lines.borrow_mut().entry(dc).or_default().push(line);
+    }
+
+    /// Вхід у чужому датацентрі з ключем `key` вже не діє. Сусід міг дізнатись про це раніше й
+    /// перенести новий: того не чіпаємо.
+    fn forget(&self, dc: i32, key: &Temporary) {
+        let mut guests = self.guests.borrow_mut();
+        if guests.get(&dc).is_some_and(|(now, _)| now.key == key.key) {
+            guests.remove(&dc);
+            self.foreign.borrow_mut().remove(&dc);
+            self.lines.borrow_mut().remove(&dc);
+        }
+    }
+
+    async fn open(&self, home: &Home, dc: i32) -> Result<Line, Stop> {
         if dc == home.dc.id {
-            let key = home.key.clone();
-            let mut link =
-                Link::with_key(home.dc, &key.key, key.salt, home.offset, &self.context).await?;
-            let hello = quietly(functions::help::GetNearestDc {});
-            link.greet(api, hello).await?;
-            return Ok(Line::new(link, key));
+            return Ok(self.join(home.dc, &home.key, home.offset).await?);
         }
         let place = Dc::known(dc, home.dc.test).ok_or(Stop::Trouble(FileTrouble::Failed))?;
-        if let Some(permanent) = self.foreign.get(&dc).cloned() {
+        // Одночасно з рештою просити новий вхід не можна: сервер лічив би кожен.
+        let door = self.door.lock().await;
+        let guest = self.guests.borrow().get(&dc).cloned();
+        if let Some((key, offset)) = guest.filter(|(key, offset)| key.ends > server_now(*offset)) {
+            drop(door);
+            let joined = self.join(place, &key, offset).await;
+            if joined.as_ref().is_err_and(unwelcome) {
+                // Робочий ключ сервер забув, а постійний, може, й ні: наступна спроба скаже.
+                let mut guests = self.guests.borrow_mut();
+                if guests.get(&dc).is_some_and(|(now, _)| now.key == key.key) {
+                    guests.remove(&dc);
+                }
+                return Err(CallError::Lost.into());
+            }
+            return Ok(joined?);
+        }
+        let line = self.enter(home, place).await?;
+        let guest = (line.key.clone(), line.link.offset());
+        self.guests.borrow_mut().insert(dc, guest);
+        Ok(line)
+    }
+
+    /// Перше з'єднання з чужим датацентром.
+    async fn enter(&self, home: &Home, place: Dc) -> Result<Line, Stop> {
+        let dc = place.id;
+        let permanent = self.foreign.borrow().get(&dc).cloned();
+        if let Some(permanent) = permanent {
             let hello = quietly(functions::help::GetNearestDc {});
             match self.greet(place, &permanent, hello).await {
                 Ok(line) => return Ok(line),
                 // Забув сервер ключ чи вхід на ньому — той самий ключ дістав би ту саму відмову
                 // щоразу, і після перезапуску теж (`AUDIT.md` C12). Домашній дасть новий вхід.
-                Err(error) if unwelcome(&error) => drop(self.foreign.remove(&dc)),
+                Err(error) if unwelcome(&error) => drop(self.foreign.borrow_mut().remove(&dc)),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -411,9 +502,18 @@ impl Runner {
             bytes: exported.bytes,
         });
         let line = self.greet(place, &permanent, import).await?;
-        self.foreign.insert(dc, permanent.clone());
+        self.foreign.borrow_mut().insert(dc, permanent.clone());
         self.context.tell(News::Line(dc, permanent));
         Ok(line)
+    }
+
+    /// Ще одне з'єднання з ключем, який сервер уже знає.
+    async fn join(&self, place: Dc, key: &Temporary, offset: i32) -> Result<Line, CallError> {
+        let api = self.context.api.ok_or(CallError::Lost)?;
+        let mut link = Link::with_key(place, &key.key, key.salt, offset, &self.context).await?;
+        let hello = quietly(functions::help::GetNearestDc {});
+        link.greet(api, hello).await?;
+        Ok(Line::new(link, key.clone()))
     }
 
     /// З'єднання з чужим датацентром: `permanent` — його ключ, `hello` — перший запит.
@@ -428,6 +528,23 @@ impl Runner {
         link.greet(api, hello).await?;
         Ok(Line::new(link, key))
     }
+}
+
+impl Piece {
+    const fn is_quick(&self) -> bool {
+        matches!(self, Self::Get { quick: true, .. })
+    }
+}
+
+/// Чекає, доки хтось доїде, і каже, котрий. Їдуть усі водночас.
+async fn arrival(trips: &mut [Trip]) -> usize {
+    std::future::poll_fn(|cx| {
+        let mut trips = trips.iter_mut();
+        trips
+            .position(|trip| trip.run.as_mut().poll(cx).is_ready())
+            .map_or(Poll::Pending, Poll::Ready)
+    })
+    .await
 }
 
 impl Line {
@@ -479,7 +596,8 @@ fn refusal(error: &CallError) -> Passed {
                 _ => FileTrouble::Failed,
             })
         }
-        _ => Passed::Later(TROUBLE),
+        // Скільки чекати, сервер не сказав.
+        _ => Passed::Later(Duration::ZERO),
     }
 }
 
@@ -508,7 +626,8 @@ mod tests {
             said(400, "LOCATION_INVALID", None),
             Passed::Failed(FileTrouble::Gone)
         ));
-        assert!(matches!(refusal(&CallError::Lost), Passed::Later(_)));
+        // Обірване з'єднання — не прохання сервера: решти картинок воно не спиняє.
+        assert!(matches!(refusal(&CallError::Lost), Passed::Later(pause) if pause.is_zero()));
         // Вхід закінчився: про це дізнається з'єднання повідомлень, а файл зачекає.
         assert!(matches!(
             said(401, "AUTH_KEY_UNREGISTERED", None),

@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use kg_ipc::{
-    BUILD, CallNews, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, LookNews, PlayNews,
-    Receiver, Refusal, Status, Step, ToCore, ToUi,
+    BUILD, CallNews, CodeVia, Heap, Link, LockPrefs, LoginRefusal, LoginStep, LookNews, Part,
+    PlayNews, Receiver, Refusal, Status, Step, ToCore, ToUi,
 };
 use kg_platform_linux::{GivenReader, claim_core_socket};
 
@@ -177,6 +177,7 @@ pub(crate) const EMPTY: FromCore = FromCore {
     two_factor: None,
     proxy: None,
     notify: None,
+    autoload: None,
     open: None,
     chip: None,
     privacy: None,
@@ -254,7 +255,12 @@ fn show(message: ToUi) -> FromCore {
         ToUi::Account(name) => event.account = Some(name),
         ToUi::Chats(list) => event.chats = Some(chats::list(list)),
         ToUi::Chat(info) => event.chat = Some(chats::info(info)),
-        ToUi::History(history) => event.history = Some(chats::history(history)),
+        ToUi::History(history) => {
+            if history.part == Part::Opened {
+                moving::rest();
+            }
+            event.history = Some(chats::history(history));
+        }
         ToUi::Messages {
             chat,
             topic,
@@ -264,13 +270,17 @@ fn show(message: ToUi) -> FromCore {
         }
         ToUi::Talk(news) => event.talk = Some(talk::info(news)),
         ToUi::Duty(news) => event.duty = Some(duty::info(news)),
-        ToUi::Gone { chat, ids } => event.gone = Some(GoneInfo { chat, ids }),
+        ToUi::Gone { chat, ids } => {
+            moving::gone(chat, &ids);
+            event.gone = Some(GoneInfo { chat, ids });
+        }
         ToUi::ChatRefused {
             chat,
             why,
             wait,
             edit,
         } => {
+            moving::rest();
             event.chat_refused = Some(ChatRefusedInfo {
                 chat,
                 why: chats::refused(why),

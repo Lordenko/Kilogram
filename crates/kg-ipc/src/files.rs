@@ -62,6 +62,10 @@ pub enum FileAsk<'a> {
         chat: i64,
         /// Повідомлення.
         id: i64,
+        /// На весь екран: найбільша, яка є. Інакше досить меншої.
+        full: bool,
+        /// Навіщо.
+        need: Need,
     },
     /// Відкрити одноразове фото. Відповідь — [`FileNews::Once`], тоді картинка.
     OpenOnce {
@@ -127,6 +131,20 @@ pub enum FileAsk<'a> {
     /// Скільки місця займають забрані файли. Відповідь — [`FileNews::Cache`].
     AskCache,
 }
+
+/// Навіщо потрібен файл повідомлення: від цього залежить, чи питати про нього сервер
+/// ([`SystemAsk::Autoload`](crate::SystemAsk::Autoload)) і хто чекає першим.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
+    /// Ось-ось буде на екрані: після всіх, а не вийде — нічого.
+    Ahead,
+    /// На екрані.
+    Seen,
+    /// Людина натиснула.
+    Tapped,
+}
+
+const NEEDS: [Need; 3] = [Need::Ahead, Need::Seen, Need::Tapped];
 
 /// Скільки показувати одноразове. Перелік закритий, як у решти клієнтів: з довільним числом
 /// зламаний UI мітив би ним повідомлення людини.
@@ -211,15 +229,22 @@ impl CacheLimit {
 /// Чия це картинка.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PictureOf {
-    /// Повідомлення.
+    /// Повідомлення, для чату.
     Message,
+    /// Повідомлення, на весь екран.
+    Full,
     /// Одноразового повідомлення: ні в Dart, ні в збережене (інваріант 15).
     Once,
     /// Вибраного файла. Чату в неї ще немає: 0, а замість повідомлення — місце серед вибраних.
     Picked,
 }
 
-const PICTURES_OF: [PictureOf; 3] = [PictureOf::Message, PictureOf::Once, PictureOf::Picked];
+const PICTURES_OF: [PictureOf; 4] = [
+    PictureOf::Message,
+    PictureOf::Full,
+    PictureOf::Once,
+    PictureOf::Picked,
+];
 
 /// Чому з файлом не вийшло.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,9 +273,11 @@ pub enum FileTrouble {
     Failed,
     /// Вибрано більше файлів, ніж можна надіслати за раз.
     TooMany,
+    /// Його тут ще немає, а самі файли не завантажуються: людина це вимкнула.
+    Off,
 }
 
-pub(crate) const TROUBLES: [FileTrouble; 12] = [
+pub(crate) const TROUBLES: [FileTrouble; 13] = [
     FileTrouble::Cancelled,
     FileTrouble::Gone,
     FileTrouble::Forbidden,
@@ -263,6 +290,7 @@ pub(crate) const TROUBLES: [FileTrouble; 12] = [
     FileTrouble::NoDialog,
     FileTrouble::Failed,
     FileTrouble::TooMany,
+    FileTrouble::Off,
 ];
 
 pub(crate) fn trouble_code(why: FileTrouble) -> Result<u8, WireError> {
@@ -418,7 +446,8 @@ impl<'a> FileAsk<'a> {
 
     pub(crate) const fn limit(kind: u16) -> Option<usize> {
         match kind {
-            SHOW | OPEN_ONCE | SAVE_FILE | STOP_FILE => Some(MESSAGE_PLACE),
+            SHOW => Some(MESSAGE_PLACE + 2),
+            OPEN_ONCE | SAVE_FILE | STOP_FILE => Some(MESSAGE_PLACE),
             CLOSE_ONCE | UNPICK | CLEAR_CACHE | ASK_CACHE => Some(0),
             PICK | SET_CACHE => Some(1),
             PHOTO_PART => Some(PART_MAX),
@@ -433,7 +462,12 @@ impl<'a> FileAsk<'a> {
             SHOW | OPEN_ONCE | SAVE_FILE | STOP_FILE => {
                 let (chat, id) = place(r)?;
                 match kind {
-                    SHOW => Self::Show { chat, id },
+                    SHOW => Self::Show {
+                        chat,
+                        id,
+                        full: r.bool()?,
+                        need: by_code(&NEEDS, r.u8()?)?,
+                    },
                     OPEN_ONCE => Self::OpenOnce { chat, id },
                     SAVE_FILE => Self::SaveFile { chat, id },
                     _ => Self::StopFile { chat, id },
@@ -471,8 +505,17 @@ impl<'a> FileAsk<'a> {
     pub(crate) fn write(&self) -> Result<(Vec<u8>, &'a [u8]), WireError> {
         let mut head = Vec::new();
         let tail: &[u8] = match *self {
-            Self::Show { chat, id }
-            | Self::OpenOnce { chat, id }
+            Self::Show {
+                chat,
+                id,
+                full,
+                need,
+            } => {
+                put_place(&mut head, chat, id);
+                head.extend([full.into(), code(&NEEDS, &need)?]);
+                &[]
+            }
+            Self::OpenOnce { chat, id }
             | Self::SaveFile { chat, id }
             | Self::StopFile { chat, id } => {
                 put_place(&mut head, chat, id);
@@ -708,7 +751,6 @@ pub(crate) mod samples {
 
     pub(crate) fn asks() -> Vec<FileAsk<'static>> {
         let mut all = vec![
-            FileAsk::Show { chat: 5, id: -6 },
             FileAsk::OpenOnce { chat: 5, id: 6 },
             FileAsk::CloseOnce,
             FileAsk::SaveFile { chat: 5, id: 6 },
@@ -724,6 +766,14 @@ pub(crate) mod samples {
             FileAsk::ClearCache,
             FileAsk::AskCache,
         ];
+        for full in [false, true] {
+            all.extend(NEEDS.map(|need| FileAsk::Show {
+                chat: 5,
+                id: -6,
+                full,
+                need,
+            }));
+        }
         all.extend(ONCES_FOR.map(|once| FileAsk::SendPicked {
             chat: 5,
             reply: 6,

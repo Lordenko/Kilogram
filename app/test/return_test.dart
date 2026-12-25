@@ -52,8 +52,13 @@ class _Core extends FakeCoreClient {
       commands.add('${newer ? 'newer' : 'older'} $from');
 
   @override
-  void showPicture(int chat, int id, {required bool full}) =>
-      commands.add('picture $id');
+  void showPicture(
+    int chat,
+    int id, {
+    required bool full,
+    required int side,
+    PictureNeed need = PictureNeed.seen,
+  }) => commands.add('picture $id');
 
   @override
   void deleteMessage(int chat, int id, {required bool forAll}) {}
@@ -546,7 +551,15 @@ void main() {
       chat: chat,
       topic: topic,
       window: ChatWindow()..add(_history(_range(1, 3)).history),
-      pictures: Pictures((int id, {required bool full}) {}, room: kept.room),
+      pictures: Pictures(
+        (
+          int id, {
+          required bool full,
+          required int side,
+          required PictureNeed need,
+        }) {},
+        room: kept.room,
+      ),
       info: ChatInfo(chat: chat, kind: ChatKind.group, title: ''),
       spot: const ChatSpot(pixels: 0, follows: true, middle: 1),
     );

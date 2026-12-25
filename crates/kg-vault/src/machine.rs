@@ -228,6 +228,9 @@ pub enum Action {
     WipeOnline,
     /// Відкрити профіль, знайдений паролем.
     Open,
+    /// Не дописувати наостанок, що людина переглядала: профіль закривають поспіхом або щоб стерти
+    /// (`AUDIT.md` S260). Іде перед [`Self::CloseStore`].
+    ForgetViews,
     /// [`crate::Unlocked::lock`].
     CloseStore,
     /// Кинути профіль, що не закривається: його `Drop` стирає ключі.
@@ -512,15 +515,22 @@ fn begin_lock(end: End, panic_erases: bool) -> (State, Vec<Action>) {
     (next, actions)
 }
 
+/// Блокування, після якого про переглянуте не має лишитись нічого нового.
+fn bury(end: End, panic_erases: bool) -> (State, Vec<Action>) {
+    let (next, mut actions) = begin_lock(end, panic_erases);
+    actions.insert(0, Action::ForgetViews);
+    (next, actions)
+}
+
 fn unlocked(settings: LockSettings, hidden: bool, event: Event) -> Step {
     match event {
         PANIC => {
             let end = panic_end(settings.panic_erases);
-            Some(begin_lock(end, settings.panic_erases))
+            Some(bury(end, settings.panic_erases))
         }
         Event::Lock(_) => Some(begin_lock(end_of(settings.mode), settings.panic_erases)),
         // Поточний пароль питають і відкритого профілю: межа невдач діє й тут (`AUDIT.md` S161).
-        Event::CheckFailed { erase: true } => Some(begin_lock(End::Erase, settings.panic_erases)),
+        Event::CheckFailed { erase: true } => Some(bury(End::Erase, settings.panic_erases)),
         Event::Settings(settings) => {
             let settings = settings.for_profile(hidden);
             Some((State::Unlocked { settings, hidden }, Vec::new()))
@@ -664,6 +674,21 @@ mod tests {
             [KillUi, StopPlugins, HoldNetwork, CloseStore]
         );
         assert_eq!(last(true, &lock), [StartLockScreen]);
+    }
+
+    /// Паніка й стирання про переглянуте не дописують, звичайне блокування — дописує.
+    #[test]
+    fn what_was_viewed_is_forgotten_only_in_a_hurry() {
+        let open = [Event::Password, PASS, Event::Opened(ONLINE)];
+        let forgets = |event| {
+            let actions = last(true, &[&open[..], &[event]].concat());
+            let at = |what| actions.iter().position(|action| *action == what);
+            let forget = at(Action::ForgetViews);
+            assert!(forget.is_none() || forget < at(Action::CloseStore));
+            forget.is_some()
+        };
+        assert!(forgets(PANIC) && forgets(Event::CheckFailed { erase: true }));
+        assert!(!forgets(LOCK));
     }
 
     /// Тригер під час перевірки: що б не знайшов пароль, видно те саме — відкрито й одразу

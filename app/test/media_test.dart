@@ -85,8 +85,16 @@ class _Core extends FakeCoreClient {
   }
 
   @override
-  void showPicture(int chat, int id, {required bool full}) =>
-      commands.add('show $id${full ? ' full' : ''}');
+  void showPicture(
+    int chat,
+    int id, {
+    required bool full,
+    required int side,
+    PictureNeed need = PictureNeed.seen,
+  }) => commands.add(
+    'show $id${full ? ' full' : ''}'
+    '${need == PictureNeed.ahead ? ' ahead' : ''}',
+  );
 
   @override
   void openOnce(int chat, int id) => commands.add('once $id');
@@ -372,7 +380,7 @@ void main() {
       expect(find.text('caption'), findsOneWidget);
     });
 
-    testWidgets('is asked for only when it is seen', (
+    testWidgets('is asked for when it is seen or soon will be', (
       WidgetTester tester,
     ) async {
       final _Core core = await _open(tester, <Message>[
@@ -380,8 +388,13 @@ void main() {
       ]);
       final List<String> asked = core.take();
       expect(asked, contains('show 30'));
-      expect(asked, isNot(contains('show 1')));
-      expect(asked.length, lessThan(5));
+      bool isAhead(String command) => command.endsWith(' ahead');
+      final int seen = asked.indexWhere(isAhead);
+      expect(seen, inInclusiveRange(1, 4), reason: 'what is seen goes first');
+      expect(asked.sublist(seen), everyElement(endsWith(' ahead')));
+      // Два екрани, а не весь чат.
+      expect(asked.length, lessThan(15));
+      expect(asked, isNot(contains(startsWith('show 1 '))));
     });
 
     testWidgets('that failed is loaded again by a tap', (
@@ -401,6 +414,19 @@ void main() {
       expect(core.take(), <String>['show 1']);
       expect(find.text(_l10n.photoRetry), findsNothing);
       expect(_layer, findsNothing);
+    });
+
+    testWidgets('that waits for a tap is not a failure', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_photo(1)]);
+      core.take();
+      await _emit(tester, core, const PictureFailed(_chat, 1, FileTrouble.off));
+      expect(find.text(_l10n.photoRetry), findsNothing);
+      expect(find.text(_l10n.photoLoad), findsOneWidget);
+      await _tap(tester, find.byType(PhotoBox));
+      expect(core.take(), <String>['show 1']);
+      expect(find.text(_l10n.photoLoad), findsNothing);
     });
 
     testWidgets('of your own fills the bubble in a group too', (

@@ -18,8 +18,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use kg_ipc::{
-    CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILMS, FileTrouble, MediaKind, OnceFor, PlayAsk,
-    PlayNews, PlayTrouble, Speed,
+    CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILMS, FileTrouble, MediaKind, Need, OnceFor,
+    PlayAsk, PlayNews, PlayTrouble, Speed,
 };
 use kg_platform_linux::{Child, Decode, SpawnError, channel, decode, feed, has_bytes, speaker};
 
@@ -62,6 +62,7 @@ pub(crate) enum Act {
     Fetch {
         chat: i64,
         id: i64,
+        need: Need,
     },
     /// Уже не треба.
     Leave {
@@ -80,6 +81,7 @@ pub(crate) enum Act {
     Film {
         chat: i64,
         id: i64,
+        need: Need,
     },
     /// Уже не треба.
     Unfilm {
@@ -104,6 +106,10 @@ pub(crate) enum Act {
     },
     /// Убити й зібрати процес, який більше не потрібен.
     Bury(Child),
+}
+
+const fn need(tapped: bool) -> Need {
+    if tapped { Need::Tapped } else { Need::Seen }
 }
 
 /// Голосове, яке замовили.
@@ -384,7 +390,10 @@ impl Player {
     /// `topic` — тема, яку показано: у ній і стоятиме голосове.
     pub(crate) fn ask(&mut self, seat: Seat, ask: PlayAsk, topic: i32) {
         match ask {
-            PlayAsk::ShowClip { chat, id } => self.todo.push_back(Act::Fetch { chat, id }),
+            PlayAsk::ShowClip { chat, id, tapped } => {
+                let need = need(tapped);
+                self.todo.push_back(Act::Fetch { chat, id, need });
+            }
             PlayAsk::Voice {
                 chat,
                 id,
@@ -404,7 +413,8 @@ impl Player {
                     return self.silent(wish, from, Some(busy));
                 }
                 self.wish = Some(wish);
-                self.todo.push_back(Act::Fetch { chat, id });
+                let need = Need::Tapped;
+                self.todo.push_back(Act::Fetch { chat, id, need });
             }
             PlayAsk::Stop => self.stop(),
             PlayAsk::Record => self.record(seat),
@@ -434,19 +444,24 @@ impl Player {
                 from,
                 loud,
                 side,
-            } => self.show_film(Asked {
-                take,
-                chat,
-                id,
-                from,
-                loud,
-                side,
-            }),
+                tapped,
+            } => {
+                let asked = Asked {
+                    take,
+                    chat,
+                    id,
+                    from,
+                    loud,
+                    side,
+                };
+                // Зі звуком саме не починається нічого.
+                self.show_film(asked, need(loud || tapped));
+            }
             PlayAsk::StopFilm { take } => self.stop_films(|film| film.asked.take == take),
         }
     }
 
-    fn show_film(&mut self, asked: Asked) {
+    fn show_film(&mut self, asked: Asked, need: Need) {
         self.stop_films(|film| film.asked.take == asked.take);
         if asked.loud {
             // Звучить завжди щось одне.
@@ -461,7 +476,7 @@ impl Player {
         self.last_film = self.last_film.wrapping_add(1);
         self.films.push(Film::new(asked, self.last_film));
         let Asked { chat, id, .. } = asked;
-        self.todo.push_back(Act::Film { chat, id });
+        self.todo.push_back(Act::Film { chat, id, need });
     }
 
     fn film_over(&mut self, take: u32, trouble: Option<PlayTrouble>) {

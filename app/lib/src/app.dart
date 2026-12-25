@@ -343,6 +343,9 @@ class _KilogramAppState extends State<KilogramApp> {
         _chip = event;
       case SystemEvent():
         _system?.apply(event);
+        if (event case AutoloadChanged(on: true)) {
+          _chats?.loadAgain();
+        }
       case AccountsEvent():
         _accounts?.apply(event);
         if (event is AccountSwitched && _accounts != null) {

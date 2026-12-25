@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/core_client.dart';
 
-/// Проксі, сповіщення й приватність акаунта на екрані: те, що сказало ядро.
+/// Проксі, сповіщення, автозавантаження й приватність акаунта на екрані: те, що сказало ядро.
 class SystemSettings extends ChangeNotifier {
   SystemSettings(this._core);
 
@@ -13,6 +13,8 @@ class SystemSettings extends ChangeNotifier {
   bool _savingProxy = false;
   NotifyMode? _notify;
   bool _savingNotify = false;
+  bool? _autoload;
+  bool _savingAutoload = false;
   AccountPrivacy? _privacy;
   PrivacyFailure? _privacyFailure;
   bool _askingPrivacy = false;
@@ -32,6 +34,12 @@ class SystemSettings extends ChangeNotifier {
   /// Те, що показувати, поки зміна записується.
   NotifyMode get shownNotify => _notify ?? NotifyMode.plain;
 
+  /// Чи забираються файли без натиску; `null` — ядро ще не сказало або зміна ще записується.
+  bool? get autoload => _savingAutoload ? null : _autoload;
+
+  /// Те, що показувати, поки зміна записується.
+  bool get shownAutoload => _autoload ?? true;
+
   /// `null` — сервер ще не сказав.
   AccountPrivacy? get privacy => _privacy;
 
@@ -50,6 +58,9 @@ class SystemSettings extends ChangeNotifier {
       case NotifyChanged():
         _notify = event.mode;
         _savingNotify = false;
+      case AutoloadChanged():
+        _autoload = event.on;
+        _savingAutoload = false;
       case PrivacyChanged():
         _privacy = event.now;
         _privacyFailure = event.failure;
@@ -94,6 +105,12 @@ class SystemSettings extends ChangeNotifier {
     _askingPrivacy = true;
     notifyListeners();
     send();
+  }
+
+  void setAutoload({required bool on}) {
+    _savingAutoload = true;
+    notifyListeners();
+    _core.setAutoload(on: on);
   }
 
   void setNotify(NotifyMode mode) {
