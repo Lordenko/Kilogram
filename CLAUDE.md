@@ -16,7 +16,7 @@
 | `app/` | Flutter: рендерер дизайну, екрани, локалі uk/en/ru, тонкий платформний шар (Kotlin, runner Linux і Windows) | Dart |
 | `docs/research/` | Дослідження фази 0: ядро, UI, безпека, форки, плагіни | — |
 
-- Фаза 4 — чати як в офіційному: PR — `ARCHITECTURE.md` §12.4, межа екранів — §9.3, функції — `FEATURES.md` F320+. Спершу Linux (фази 4–8), тоді Android, Windows.
+- Далі — фаза 4, кеш (`ARCHITECTURE.md` §1.16, §12.4), і 5, чати (§12.5; екрани — §9.3, функції — `FEATURES.md` F320+). Фази 4–9 — Linux, тоді Android, Windows.
 - Процеси (`ARCHITECTURE.md` §2): ядро (ключі, мережа, сховище); UI (Flutter, вбивається при блокуванні); рушій дзвінків; хост плагінів. У UI через міст і IPC ідуть лише DTO показу й ID текстур.
 
 ## Інваріанти безпеки
@@ -74,7 +74,7 @@
 - Хост — Arch Linux, Hyprland 0.57.2 (конфіг на Lua), масштаб 1. Flutter 3.50.2 — у `~/.local/share/flutter`, команди — у `~/.local/bin`, телеметрію вимкнено. `cargo-vet` — у `~/.local/bin`. Rust — `rustup` з пакета Arch (без самооновлення): версію закріплює `rust-toolchain.toml`, nightly minimal — для `cargo-fuzz`. `cargo-deny`, `cargo-audit`, `cargo-fuzz` — пакети Arch. `flutter_rust_bridge_codegen` 2.13.0 і `cargo-expand` — у `~/.local/bin`. Ще не встановлено: `cargo-ndk`. TPM є (`/dev/tpmrm0`, група `tss`): чужих індексів і ключів не чіпай. fcitx5 — лише у вкладеному композиторі, через `scripts/live-ime.py`.
 - Перевірки: `python3 scripts/check.py` — усі разом і паралельно, близько хвилини, вивід лише впалого; зачеплено розбір даних — `--fuzz 20`. Під час роботи — `cargo test -p <крейт>`. Повний фазинг, Windows і Android перевіряє CI.
 - Міст: змінив API `kg-bridge` — `flutter_rust_bridge_codegen generate` з `app/`; згенероване комітиться разом зі зміною.
-- Linux: застосунок — нативний Wayland, без XWayland (`hyprctl clients` → `xwayland: 0`); IME — fcitx5. Android: `adb` — з пакета `android-tools`; `ANDROID_HOME` указує на `~/Android/Sdk`, але SDK там немає — SDK, NDK і емулятор ставимо у фазі 9. Windows 11 — окремий ПК; тут лише CI.
+- Linux: застосунок — нативний Wayland, без XWayland (`hyprctl clients` → `xwayland: 0`); IME — fcitx5. Android: `adb` — з пакета `android-tools`; `ANDROID_HOME` указує на `~/Android/Sdk`, але SDK там немає — SDK, NDK і емулятор ставимо у фазі 10. Windows 11 — окремий ПК; тут лише CI.
 - Сесію запускай із кореня: заборони `.claude/settings.json` (force push, push у `main`, публікація, секрети) діють звідти.
 
 ## Секрети
