@@ -36,7 +36,7 @@
 - **Питає власника лише основна сесія.** Субагенти повертають питання у звіті.
 - **Коміти, push, PR і злиття робить основна сесія.** Заборони на небезпечне — у `.claude/settings.json`.
 - **Правила бачить той, хто відкрив файл.** Правила зони вантажаться при `Read`, `Edit` і `Write`, але не при `Grep`.
-- Flutter оновлюється `flutter upgrade`; цілі Rust для Android ставляться у фазі 4.
+- Flutter оновлюється `flutter upgrade`; цілі Rust для Android ставляться у фазі 9.
 
 ## Перевірки
 
@@ -58,7 +58,7 @@
 - **Дзвінки.** Без рушія — `KG_LIVE_ONLY=calls cargo test -p kg-core --features dev --test live`: дзвінок доходить до ключа, а співрозмовник — автомат у тесті. З рушієм (`cmake` і `ctest` — `third_party/calls/UPSTREAM.md`) — `cargo test -p kg-core --features dev,engine --test calls`: два рушії, ціле ядро з розмовою за екраном блокування, камера проти бездіяльності, рушії-самозванці, звук через приватний PipeWire; одна частина — `KG_LIVE_ONLY=engines|core|camera|pretenders|sound`. Мережа там своя, без виходу назовні, а мікрофона й камери людини тест не чіпає. Руками рушій указує `KG_DEV_CALL`, а камеру дозволяє `KG_DEV_CAMERA=1`: без нього збірка розробника її не відкриває. `KG_DEV_DRAWN_CAMERA=1` — намальована замість справжньої.
 - **Розробка екранів.** `flutter run -d linux` з `app/` — із фейковим ядром, без сховища. Зі справжнім: `KG_DEV_UI=<бандл debug>/kilogram-ui target/debug/kilogram` і `flutter attach -d linux --debug-url <адреса з логу>`; hot reload працює. IME — fcitx5. Що саме працює з дробовим масштабуванням і text-input-v3 — `docs/research/ui.md`.
 - **Android.** `adb devices`, далі `flutter run -d <id>` на пристрої чи емуляторі; логи — `adb logcat` з фільтром за тегом застосунку. Перевірки, які емулятор не покаже (StrongBox, біометрія, FBE), — лише на пристрої.
-- **Windows 11.** На окремому ПК з Windows (рішення власника, `ARCHITECTURE.md`): справжні TPM, Windows Hello і GPU. Як туди потрапляє збірка (SSH, артефакт CI чи руками) — вирішує власник, коли дійде до фази 5; доти Windows перевіряє лише CI.
+- **Windows 11.** На окремому ПК з Windows (рішення власника, `ARCHITECTURE.md`): справжні TPM, Windows Hello і GPU. Як туди потрапляє збірка (SSH, артефакт CI чи руками) — вирішує власник, коли дійде до фази 10; доти Windows перевіряє лише CI.
 
 ### Перевірка безпеки: після блокування тексту немає
 
