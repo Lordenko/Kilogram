@@ -45,7 +45,7 @@ use crate::call::Talk;
 use crate::chats::{Answer, Ask};
 use crate::designs::Designs;
 use crate::dialog::{Choice, Dialog, Want};
-use crate::files::{DIALOG_REST, Do, Wish, trouble};
+use crate::files::{DIALOG_REST, Do, Shelved, Wish, trouble};
 use crate::guard::min_chars;
 use crate::keeper::{Keeper, Report, Saved, Task, Welcome, Whom, refusal};
 use crate::net::{
@@ -1051,6 +1051,10 @@ impl Daemon {
                 own.me.files.shelved(job, shelved);
                 Ok(())
             }),
+            Report::Posted(posted, job) => {
+                self.report(*posted)?;
+                self.report(Report::File(job, Shelved::Sent))
+            }
             Report::Follow(seat, follow) => self.at(seat, |own| {
                 own.me.desk.applying = false;
                 if own.me.desk.epoch.is_some() {

@@ -56,13 +56,17 @@ impl Server {
 
     /// Команда, яку сервер уже виконав: інакше ядро могло б її випередити (`AUDIT.md` W33).
     pub fn say(&mut self, line: &str) {
+        assert_eq!(self.ask(line), "done", "{line:?}");
+    }
+
+    /// Чим сервер відповів на команду; сказане до того — в `early`.
+    fn ask(&mut self, line: &str) -> String {
         writeln!(self.process.stdin.as_mut().unwrap(), "{line}").unwrap();
         loop {
             let said = self.lines.recv_timeout(LIMIT);
             let said = said.unwrap_or_else(|_| panic!("the server has not done {line:?}"));
-            assert_ne!(said, "what?", "{line:?}");
-            if said == "done" {
-                return;
+            if said == "done" || said == "what?" {
+                return said;
             }
             self.early.push_back(said);
         }
@@ -85,9 +89,11 @@ impl Server {
         }
     }
 
-    /// Усе, що сервер встиг сказати.
+    /// Усе, що сервер сказав дотепер. Порожня команда нічого не робить, а відповідь на неї йде після
+    /// вже сказаного: без неї останній рядок міг бути ще в дорозі (`AUDIT.md` W262).
     pub fn said(&mut self) -> Vec<String> {
-        self.early.drain(..).chain(self.lines.try_iter()).collect()
+        assert_eq!(self.ask(""), "what?");
+        self.early.drain(..).collect()
     }
 
     fn core(&self, base: &Path) -> Core {

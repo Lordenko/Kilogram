@@ -256,6 +256,9 @@ pub(crate) enum Report {
     },
     /// Відповідь на [`Task::File`].
     File(Job, Shelved),
+    /// Повідомлення з файлами в черзі — і роботу скінчено. Одним звітом: між двома вікно вже
+    /// показувало б повідомлення, а вибрати наступний файл йому відмовляли б (`AUDIT.md` C262).
+    Posted(Box<Report>, Job),
     /// Записати не вдалось або роботи загублено: почати чати знову з того, що є в базі.
     Follow(Seat, Follow),
     #[cfg(feature = "dev")]
@@ -1224,10 +1227,8 @@ impl Worker {
         }
         let mut answer = self.ask(seat, Ask::Post { envelope, parcels });
         let Some(why) = answer.take_trouble() else {
-            // Спершу — що роботу скінчено: показане повідомлення вже дозволяє вибирати далі, і
-            // прохання, яке встигло б між ними, дістало б «зайнято» (`AUDIT.md` C262).
-            self.report(Some(Report::File(job, Shelved::Sent)));
-            self.tell(seat, answer);
+            let posted = self.answered(seat, Whom::Nobody, answer);
+            self.report(Some(Report::Posted(Box::new(posted), job)));
             return None;
         };
         self.tell(seat, answer);
