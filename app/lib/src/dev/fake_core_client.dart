@@ -99,6 +99,7 @@ class FakeCoreClient implements CoreClient {
     emit(const CallDirectChanged(direct: true));
     emit(const ProxyChanged(null));
     emit(const NotifyChanged(NotifyMode.plain));
+    emit(AutoloadChanged(on: _autoload));
     _greet();
     _guard.greet(account: _account);
   }
@@ -325,8 +326,18 @@ class FakeCoreClient implements CoreClient {
       _chats.setSecretTimer(chat, seconds);
 
   @override
-  void showPicture(int chat, int id, {required bool full}) =>
-      _chats.showPicture(chat, id, full: full);
+  void showPicture(
+    int chat,
+    int id, {
+    required bool full,
+    required int side,
+    PictureNeed need = PictureNeed.seen,
+  }) => _chats.showPicture(
+    chat,
+    id,
+    full: full,
+    loads: _autoload || need == PictureNeed.tapped,
+  );
 
   @override
   void openOnce(int chat, int id) => _chats.openOnce(chat, id);
@@ -370,11 +381,16 @@ class FakeCoreClient implements CoreClient {
 
   // Кадрів фейк не має, тож стікер лишається нерухомим.
   @override
-  int? playSticker(int chat, int id, {required bool clip, required int side}) =>
-      null;
+  int? playSticker(
+    int chat,
+    int id, {
+    required bool clip,
+    required int side,
+    bool tapped = false,
+  }) => null;
 
   @override
-  void stopSticker(int chat, int id) {}
+  void stopSticker(int chat, int id, {required bool keep}) {}
 
   /// Відео тут немає звідки взяти: лишається обкладинка.
   @override
@@ -384,6 +400,7 @@ class FakeCoreClient implements CoreClient {
     required int from,
     required bool loud,
     required int side,
+    bool tapped = false,
     int? instead,
   }) => null;
 
@@ -526,6 +543,14 @@ class FakeCoreClient implements CoreClient {
   void forgetProxy() => _tellProxy(null);
 
   void _tellProxy(ProxyServer? proxy) => _tell(ProxyChanged(_proxy = proxy));
+
+  bool _autoload = true;
+
+  @override
+  void setAutoload({required bool on}) {
+    _autoload = on;
+    _tell(AutoloadChanged(on: on));
+  }
 
   @override
   void setNotify(NotifyMode mode) => _tell(NotifyChanged(mode));

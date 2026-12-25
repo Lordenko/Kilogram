@@ -73,11 +73,19 @@ class _Core extends FakeCoreClient {
   void unpickFiles() {}
 
   @override
-  void showPicture(int chat, int id, {required bool full}) =>
-      commands.add('picture $id');
+  void showPicture(
+    int chat,
+    int id, {
+    required bool full,
+    required int side,
+    PictureNeed need = PictureNeed.seen,
+  }) => commands.add('picture $id');
 
   @override
   void setCache(CacheLimit limit) => commands.add('limit ${limit.name}');
+
+  @override
+  void setAutoload({required bool on}) => commands.add('autoload $on');
 
   @override
   void clearCache() => commands.add('clear');
@@ -86,18 +94,26 @@ class _Core extends FakeCoreClient {
   void askCache() => commands.add('cache');
 
   @override
-  int? playSticker(int chat, int id, {required bool clip, required int side}) {
+  int? playSticker(
+    int chat,
+    int id, {
+    required bool clip,
+    required int side,
+    bool tapped = false,
+  }) {
     if (_taken.length == places) {
       return null;
     }
-    commands.add('${clip ? 'clip' : 'sticker'} $id $side');
+    commands.add(
+      '${clip ? 'clip' : 'sticker'} $id $side${tapped ? ' tapped' : ''}',
+    );
     _taken.add(id);
     return _taken.length - 1;
   }
 
   @override
-  void stopSticker(int chat, int id) {
-    commands.add('still $id');
+  void stopSticker(int chat, int id, {required bool keep}) {
+    commands.add('still $id${keep ? ' kept' : ''}');
     _taken.remove(id);
   }
 
@@ -1001,6 +1017,39 @@ void main() {
       expect(core.take(), <String>['picture 1']);
     });
 
+    testWidgets('waits for a tap, or for the switch, when nothing loads', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_sticker(1)]);
+      core.take();
+      Future<void> refuse() async {
+        await _emit(
+          tester,
+          core,
+          const StickerStill(_chat, 1, PlayTrouble.off),
+        );
+        await _emit(
+          tester,
+          core,
+          const PictureFailed(_chat, 1, FileTrouble.off),
+        );
+        core.take();
+      }
+
+      await refuse();
+      expect(find.bySemanticsLabel(_l10n.stickerLoad), findsOneWidget);
+      await _tap(tester, find.byType(StickerFace));
+      // Нерухомої не просимо: рухома вже їде.
+      expect(core.take(), <String>['sticker 1 224 tapped']);
+      expect(find.bySemanticsLabel(_l10n.stickerLoad), findsNothing);
+
+      await refuse();
+      await _emit(tester, core, const AutoloadChanged(on: false));
+      expect(core.take(), isEmpty);
+      await _emit(tester, core, const AutoloadChanged(on: true));
+      expect(core.take(), <String>['sticker 1 224 tapped']);
+    });
+
     test('tries again when it comes back, unless that is hopeless', () {
       final _Core core = _Core();
       final Stickers stickers = Stickers(core, _chat);
@@ -1012,7 +1061,7 @@ void main() {
       ]) {
         show(<Message>[_sticker(1)]);
         expect(core.take(), <String>['sticker 1 224']);
-        core.stopSticker(_chat, 1);
+        core.stopSticker(_chat, 1, keep: false);
         stickers.still(StickerStill(_chat, 1, why));
         core.take();
         // Поки він на екрані — ні: мережа, якої немає, крутила б це без кінця.
@@ -1038,7 +1087,7 @@ void main() {
       ]) {
         tester.binding.handleAppLifecycleStateChanged(state);
       }
-      expect(core.take(), <String>['still 1']);
+      expect(core.take(), <String>['still 1 kept']);
       for (final AppLifecycleState state in <AppLifecycleState>[
         AppLifecycleState.inactive,
         AppLifecycleState.resumed,
@@ -1048,6 +1097,43 @@ void main() {
       await tester.pump();
       expect(core.take(), <String>['sticker 1 224']);
     });
+
+    // Про стерте в закритому чаті ядро не каже (`AUDIT.md` S261).
+    for (final (ChatKind kind, bool fades, String stopped)
+        in <(ChatKind, bool, String)>[
+          (ChatKind.person, false, 'still 1 kept'),
+          (ChatKind.person, true, 'still 1'),
+          (ChatKind.secret, false, 'still 1'),
+        ]) {
+      testWidgets('is kept unpacked: ${kind.name}, fades: $fades', (
+        WidgetTester tester,
+      ) async {
+        final _Core core = await _open(tester, <Message>[
+          _sticker(1),
+        ], kind: kind);
+        await _emit(
+          tester,
+          core,
+          ChatChanged(
+            ChatInfo(
+              chat: _chat,
+              kind: kind,
+              title: 'Оля',
+              more: ChatMore(fades: fades),
+            ),
+          ),
+        );
+        core.take();
+        tester.binding
+          ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+          ..handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        expect(core.take(), <String>[stopped]);
+        tester.binding
+          ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+          ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+      });
+    }
 
     test('gives its place up before another takes it', () {
       final _Core core = _Core()..places = 1;
@@ -1096,6 +1182,25 @@ void main() {
       );
       await _tap(tester, find.text(_l10n.storageClear));
       expect(core.take(), isEmpty);
+    });
+
+    testWidgets('come by themselves until that is switched off', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[]);
+      await openPage(tester, _l10n, _l10n.storageTitle);
+      core.take();
+      SwitchListTile row() => tester.widget(find.byType(SwitchListTile));
+      // Ядро ще не сказало.
+      expect(row().onChanged, isNull);
+      await _emit(tester, core, const AutoloadChanged(on: true));
+      expect(row().value, isTrue);
+      await _tap(tester, find.byType(SwitchListTile));
+      expect(core.take(), <String>['autoload false']);
+      expect(row().onChanged, isNull, reason: 'it is being written');
+      await _emit(tester, core, const AutoloadChanged(on: false));
+      expect(row().value, isFalse);
+      expect(row().onChanged, isNotNull);
     });
   });
 }

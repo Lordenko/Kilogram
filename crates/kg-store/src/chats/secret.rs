@@ -1046,7 +1046,13 @@ impl Secrets<'_, '_> {
         let sql = "INSERT INTO tg_file (space, file, media, size, used, held)
                    VALUES (?1, ?2, ?3, ?4, ?5, 1)";
         let mut s = self.w.tx.prepare(sql)?;
-        s.execute(params![self.space(), file, stored.media.get(), size, now])?;
+        s.execute(params![
+            self.space(),
+            file,
+            stored.media.get(),
+            size,
+            super::files::day(now)
+        ])?;
         Ok(())
     }
 

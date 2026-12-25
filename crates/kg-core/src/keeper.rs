@@ -51,8 +51,12 @@ pub(crate) enum Task {
     Check(Password),
     /// Відкрити те, що знайшла остання перевірка.
     Open,
-    /// `true` — ядро лишається на зв'язку: лишити щілини, куди класти листи секретних чатів.
-    Close(bool),
+    Close {
+        /// Ядро лишається на зв'язку: лишити щілини, куди класти листи секретних чатів.
+        online: bool,
+        /// Записати, якого дня що відкривали; ні — забути (`AUDIT.md` S260).
+        views: bool,
+    },
     /// Листи, що прийшли до заблокованого ядра на ім'я цього акаунта: у його скриньку.
     Letters(Seat, Vec<kg_store::Letter>),
     /// Класти в скриньку цього акаунта більше нікому; `None` — ні в чию.
@@ -597,7 +601,7 @@ impl Worker {
                 },
             },
             Task::Open => self.open(),
-            Task::Close(online) => self.close(online),
+            Task::Close { online, views } => self.close(online, views),
             Task::Letters(seat, letters) => {
                 let slit = self.slits.iter().find(|(own, _)| *own == seat);
                 let kept =
@@ -1116,7 +1120,7 @@ impl Worker {
                 // Кинуте чи обірване вже видалене, лишилось стерти.
                 let chores = self.chores(reserve);
                 chores.erase |= matches!(done, None | Some(Shelved::Failed(_)));
-                chores.trim |= matches!(done, Some(Shelved::Kept(_)));
+                chores.trim |= matches!(done, Some(Shelved::Kept(_) | Shelved::Saved));
                 done
             }
         }
@@ -1202,7 +1206,7 @@ impl Worker {
         Some(self.answered(seat, Whom::Nobody, answer))
     }
 
-    fn close(&mut self, online: bool) -> Report {
+    fn close(&mut self, online: bool, views: bool) -> Report {
         // Дію, яку він спиняв, уже кинуто, а наступний профіль працює без нього.
         self.vault.halt().set(false);
         // Резервного після блокування на зв'язку немає.
@@ -1215,6 +1219,20 @@ impl Worker {
         let Some(mut profile) = self.profile.take() else {
             return Report::Closed(Vec::new());
         };
+        // Перегляд на диск не писав: коли що відкривали, іде сюди разом (інваріант 18). Не вийшло —
+        // забудеться лише не той файл. Після паніки й перед стиранням не пишемо нічого, і закритись із
+        // другої спроби теж нема з чим.
+        for reserve in [false, true] {
+            if let Some(mut rooms) = accounts(&mut profile, reserve)
+                && let Ok((db, _)) = rooms.parts()
+            {
+                if views {
+                    let _ = db.save_views();
+                } else {
+                    db.forget_views();
+                }
+            }
+        }
         // До першої синхронізації листів ще не було, і рахувати їх нема від чого.
         let places = own.into_iter().filter_map(|(seat, space)| {
             let state = profile.chats(space).sync_state().ok().flatten()?;

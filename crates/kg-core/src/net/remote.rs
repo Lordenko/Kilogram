@@ -13,6 +13,9 @@ use super::parse::line;
 
 /// Більшого за стільки пікселів фото не беремо: на екрані різниці не видно.
 const SIDE_MAX: i32 = 2560;
+/// Менший розмір фото, для чату: сервер готує такий майже кожному (`x` — 800). Ще менший був би
+/// розмитий на щільному екрані (`AUDIT.md` D260).
+const SMALL_SIDES: std::ops::RangeInclusive<i32> = 640..=800;
 /// Мініатюра — кількасот байтів JPEG без заголовків.
 const TINY_MAX: usize = 2048;
 /// Посилання на файл — десятки байтів.
@@ -78,15 +81,25 @@ pub(crate) struct Remote {
     reference: Vec<u8>,
     /// Який із розмірів фото; порожньо — документ.
     thumb: String,
-    /// Обкладинка відео.
+    /// Менша картинка того самого: обкладинка відео чи фото для чату.
     cover: Option<Cover>,
-    /// Це й є обкладинка документа, а не він сам ([`Remote::cover`]).
-    is_cover: bool,
+    /// Чи це вона сама, а не файл цілком ([`Remote::cover`]).
+    part: Part,
     /// Номер на сервері файла секретного чату; 0 — файл хмарний або ще не там. `file` у такого —
     /// свій: серверний у відкритій колонці видав би, що це за файл.
     server: i64,
     /// Чим відкрити файл секретного чату.
     pub(crate) keys: Option<Box<Keys>>,
+}
+
+/// Котрий це з файлів, які сервер тримає під одним номером.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Whole,
+    /// Обкладинка документа.
+    Cover,
+    /// Менше фото.
+    Small,
 }
 
 /// Ключі файла секретного чату.
@@ -166,7 +179,7 @@ impl Look<'_> {
     }
 }
 
-/// Кадр із відео, який сервер зробив сам.
+/// Кадр із відео чи менше фото: сервер зробив їх сам.
 #[derive(Clone, PartialEq, Eq)]
 struct Cover {
     thumb: String,
@@ -175,11 +188,17 @@ struct Cover {
 }
 
 impl Cover {
+    /// Обкладинка — найбільша з мініатюр.
     fn of(sizes: &[enums::PhotoSize]) -> Option<Self> {
+        Self::best(sizes, 1..=COVER_SIDE)
+    }
+
+    /// Найбільший розмір, у якого довша сторона — в межах `long`.
+    fn best(sizes: &[enums::PhotoSize], long: std::ops::RangeInclusive<i32>) -> Option<Self> {
         let sizes = sizes.iter().filter_map(photo_size);
         let fits = |&(_, w, h, size): &(&str, i32, i32, i32)| {
             let small = u64::try_from(size).is_ok_and(|size| (1..=COVER_MAX).contains(&size));
-            small && w.min(h) > 0 && w.max(h) <= COVER_SIDE
+            small && w.min(h) > 0 && long.contains(&w.max(h))
         };
         let (thumb, w, h, size) = sizes.filter(fits).max_by_key(|(_, w, h, _)| *w.max(h))?;
         Some(Self {
@@ -250,8 +269,9 @@ impl Remote {
             hash: photo.access_hash,
             reference: photo.file_reference.clone(),
             thumb: short(thumb)?,
-            cover: None,
-            is_cover: false,
+            // Найбільше й саме невелике — іншого не треба.
+            cover: Cover::best(&photo.sizes, SMALL_SIDES).filter(|small| small.thumb != thumb),
+            part: Part::Whole,
             server: 0,
             keys: None,
         })
@@ -297,7 +317,7 @@ impl Remote {
             reference: Vec::new(),
             thumb: String::new(),
             cover: None,
-            is_cover: false,
+            part: Part::Whole,
             server: 0,
             keys: Some(Box::new(Keys {
                 file: note.key,
@@ -399,13 +419,14 @@ impl Remote {
             reference: document.file_reference.clone(),
             thumb: String::new(),
             cover: Cover::of(thumbs).filter(|_| kind.is_film()),
-            is_cover: false,
+            part: Part::Whole,
             server: 0,
             keys: None,
         })
     }
 
-    /// Обкладинка — окремий файл: у сховищі вона лежить сама, бо саме відео можуть і не забрати.
+    /// Обкладинка чи менше фото — окремий файл: у сховищі він лежить сам, бо цілого можуть і не
+    /// забрати.
     pub(crate) fn cover(&self) -> Option<Self> {
         let cover = self.cover.as_ref()?;
         Some(Self {
@@ -423,14 +444,18 @@ impl Remote {
             reference: self.reference.clone(),
             thumb: cover.thumb.clone(),
             cover: None,
-            is_cover: true,
+            part: if self.thumb.is_empty() {
+                Part::Cover
+            } else {
+                Part::Small
+            },
             server: 0,
             keys: None,
         })
     }
 
     pub(super) const fn is_cover(&self) -> bool {
-        self.is_cover
+        !matches!(self.part, Part::Whole)
     }
 
     /// Чи лежить він серед зашифрованих: посилання на такий не застаріває, і питати про нього нема де.
@@ -440,25 +465,38 @@ impl Remote {
 
     pub(super) fn location(&self) -> enums::InputFileLocation {
         if self.server != 0 {
-            types::InputEncryptedFileLocation {
+            return types::InputEncryptedFileLocation {
                 id: self.server,
                 access_hash: self.hash,
             }
-            .into()
-        } else if self.thumb.is_empty() || self.is_cover {
-            types::InputDocumentFileLocation {
-                id: if self.is_cover { !self.file } else { self.file },
-                access_hash: self.hash,
-                file_reference: self.reference.clone(),
-                thumb_size: self.thumb.clone(),
+            .into();
+        }
+        let id = if self.is_cover() {
+            !self.file
+        } else {
+            self.file
+        };
+        let (access_hash, file_reference) = (self.hash, self.reference.clone());
+        let thumb_size = self.thumb.clone();
+        let photo = match self.part {
+            Part::Whole => !self.thumb.is_empty(),
+            Part::Cover => false,
+            Part::Small => true,
+        };
+        if photo {
+            types::InputPhotoFileLocation {
+                id,
+                access_hash,
+                file_reference,
+                thumb_size,
             }
             .into()
         } else {
-            types::InputPhotoFileLocation {
-                id: self.file,
-                access_hash: self.hash,
-                file_reference: self.reference.clone(),
-                thumb_size: self.thumb.clone(),
+            types::InputDocumentFileLocation {
+                id,
+                access_hash,
+                file_reference,
+                thumb_size,
             }
             .into()
         }
@@ -569,7 +607,7 @@ impl Remote {
                     sides: (width_of, height_of),
                 }),
             },
-            is_cover: false,
+            part: Part::Whole,
             server,
             keys,
         })
@@ -594,7 +632,7 @@ impl Remote {
             reference: vec![1],
             thumb: "y".into(),
             cover: None,
-            is_cover: false,
+            part: Part::Whole,
             server: 0,
             keys: None,
         }
@@ -735,6 +773,32 @@ pub(super) mod tests {
             panic!("not a photo");
         };
         assert_eq!((place.id, place.access_hash), (501, 502));
+    }
+
+    /// Для чату досить меншого фото, і це — окремий файл того самого фото.
+    #[test]
+    fn a_photo_carries_its_smaller_size() {
+        let mut all = sizes();
+        all.push(size("x", 800, 600, 70_000));
+        let remote = Remote::of(&media(photo(all)).into()).unwrap();
+        let read = Remote::decode(501, &remote.encode().unwrap()).unwrap();
+        assert!(read == remote);
+        let small = read.cover().unwrap();
+        assert_eq!(
+            (small.file, small.size, small.sides),
+            (!501, 70_000, (800, 600))
+        );
+        assert!(small.is_cover() && small.kind.is_picture() && small.cover().is_none());
+        let enums::InputFileLocation::InputPhotoFileLocation(place) = small.location() else {
+            panic!("not a photo");
+        };
+        assert_eq!((place.id, place.thumb_size.as_str()), (501, "x"));
+        // Немає підхожого чи саме воно й найбільше — береться те, що є.
+        let only = vec![size("m", 320, 240, 9000), size("x", 800, 600, 70_000)];
+        for sizes in [sizes(), only] {
+            let remote = Remote::of(&media(photo(sizes)).into()).unwrap();
+            assert!(remote.cover().is_none());
+        }
     }
 
     #[test]

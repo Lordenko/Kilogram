@@ -137,6 +137,8 @@ pub enum PlayAsk {
         chat: i64,
         /// Повідомлення.
         id: i64,
+        /// Людина натиснула, а не просто видно.
+        tapped: bool,
     },
     /// Грати голосове. Те, що грало, замовкає. Відповідь — [`PlayNews::Playing`], а потім
     /// [`PlayNews::Silent`].
@@ -185,6 +187,8 @@ pub enum PlayAsk {
         loud: bool,
         /// Довша сторона кадру.
         side: u16,
+        /// Людина натиснула, а не просто видно.
+        tapped: bool,
     },
     /// Відео більше не видно. Пауза — теж це.
     StopFilm {
@@ -371,11 +375,11 @@ impl PlayAsk {
 
     pub(crate) const fn limit(kind: u16) -> Option<usize> {
         match kind {
-            SHOW_CLIP => Some(16),
+            SHOW_CLIP => Some(17),
             VOICE => Some(21),
             SEND_RECORD => Some(17),
             STOP | RECORD | DROP_RECORD => Some(0),
-            SHOW_FILM => Some(27),
+            SHOW_FILM => Some(28),
             STOP_FILM => Some(4),
             _ => None,
         }
@@ -386,6 +390,7 @@ impl PlayAsk {
             SHOW_CLIP => Self::ShowClip {
                 chat: r.i64()?,
                 id: r.i64()?,
+                tapped: r.bool()?,
             },
             VOICE => Self::Voice {
                 chat: r.i64()?,
@@ -408,6 +413,7 @@ impl PlayAsk {
                 from: r.u32()?,
                 loud: r.bool()?,
                 side: side(r, FILM_SIDE_MAX)?,
+                tapped: r.bool()?,
             },
             STOP_FILM => Self::StopFilm { take: r.u32()? },
             _ => return Err(WireError::Kind),
@@ -416,8 +422,9 @@ impl PlayAsk {
 
     pub(crate) fn write(self, body: &mut Vec<u8>) -> Result<(), WireError> {
         match self {
-            Self::ShowClip { chat, id } => {
+            Self::ShowClip { chat, id, tapped } => {
                 body.extend([chat, id].map(i64::to_le_bytes).as_flattened());
+                body.push(tapped.into());
             }
             Self::Voice {
                 chat,
@@ -441,12 +448,14 @@ impl PlayAsk {
                 from,
                 loud,
                 side,
+                tapped,
             } => {
                 body.extend(take.to_le_bytes());
                 body.extend([chat, id].map(i64::to_le_bytes).as_flattened());
                 body.extend(from.to_le_bytes());
                 body.push(loud.into());
                 put_side(body, side, FILM_SIDE_MAX)?;
+                body.push(tapped.into());
             }
             Self::StopFilm { take } => body.extend(take.to_le_bytes()),
         }
@@ -638,7 +647,11 @@ pub(crate) mod samples {
 
     pub(crate) fn asks() -> Vec<PlayAsk> {
         let mut all = vec![
-            PlayAsk::ShowClip { chat: -5, id: 7 },
+            PlayAsk::ShowClip {
+                chat: -5,
+                id: 7,
+                tapped: true,
+            },
             PlayAsk::Stop,
             PlayAsk::Record,
             PlayAsk::SendRecord {
@@ -659,6 +672,7 @@ pub(crate) mod samples {
                 from: 61_000,
                 loud: true,
                 side: FILM_SIDE_MAX,
+                tapped: false,
             },
             PlayAsk::StopFilm { take: 1 },
         ];

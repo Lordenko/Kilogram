@@ -571,6 +571,12 @@ class Chats extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Автозавантаження ввімкнули: те, що чекало на натиск, забирається саме.
+  void loadAgain() {
+    films.loadAgain();
+    open?.loadAgain();
+  }
+
   @override
   void dispose() {
     _disposed = true;
@@ -631,8 +637,12 @@ class OpenChat extends ChangeNotifier {
   /// Без посилання на сам чат: картинки переживають його.
   static Pictures _picturesOf(CoreClient core, int chat, PictureRoom room) =>
       Pictures(
-        (int id, {required bool full}) =>
-            core.showPicture(chat, id, full: full),
+        (
+          int id, {
+          required bool full,
+          required int side,
+          required PictureNeed need,
+        }) => core.showPicture(chat, id, full: full, side: side, need: need),
         room: room,
       );
 
@@ -1220,18 +1230,51 @@ class OpenChat extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// На екрані зараз [messages]; [scale] і [calm] — як у [Stickers.show].
+  /// На екрані зараз [messages], а недалеко від нього — [ahead]; [scale] і [calm] — як у
+  /// [Stickers.show].
   void show(
     List<Message> messages, {
+    List<Message> ahead = const <Message>[],
     required double scale,
     required bool calm,
   }) {
-    stickers.show(messages, scale: scale, calm: calm);
+    final ChatInfo? info = this.info;
+    stickers.show(
+      messages,
+      scale: scale,
+      calm: calm,
+      // Про стерте в закритому чаті ядро не каже (`AUDIT.md` S261).
+      keep: info != null && info.kind != ChatKind.secret && !info.more.fades,
+    );
     films.show(chat, messages, scale: scale, calm: calm);
     // Рухомому нерухома картинка ні до чого: ядро читало б той самий файл двічі.
     pictures.show(
       messages.where((Message message) => !stickers.moves(message.id)),
+      ahead: ahead,
+      scale: scale,
     );
+    List<Message> now(List<Message> old) => <Message>[
+      for (final Message message in old) ?window[message.id],
+    ];
+    _showAgain = () =>
+        show(now(messages), ahead: now(ahead), scale: scale, calm: calm);
+  }
+
+  /// Останнє [show] ще раз: просити тепер можна більше.
+  VoidCallback? _showAgain;
+
+  /// Людина натиснула на те, чого немає: не вийшло або автозавантаження вимкнено.
+  void load(int id) {
+    stickers.tap(id);
+    // Спершу рухоме: нерухома картинка йому вже не потрібна.
+    _showAgain?.call();
+    pictures.retry(id);
+  }
+
+  void loadAgain() {
+    stickers.loadAgain();
+    pictures.loadAgain();
+    _showAgain?.call();
   }
 
   void startRecording() {
@@ -1282,6 +1325,9 @@ class OpenChat extends ChangeNotifier {
         side: _filmSide,
         loops: message.file?.kind == MediaKind.gif,
       );
+      if (pictures.troubleOf(message.id) == FileTrouble.off) {
+        pictures.retry(message.id);
+      }
     } else {
       pictures.open(message.id);
     }
@@ -1363,7 +1409,7 @@ class OpenChat extends ChangeNotifier {
       Message(file: Media(kind: MediaKind.round)) => playRound(message.id),
       _ => openPhoto(message),
     },
-    retry: () => pictures.retry(message.id),
+    retry: () => load(message.id),
     save: () => saveFile(message.id),
     stop: () => stopFile(message.id),
   );

@@ -38,7 +38,7 @@ struct Stored {
     name: String,
     /// Те, що показують чи грають, а не лише зберігають: вид і подробиці документа.
     special: Option<(String, Vec<enums::DocumentAttribute>)>,
-    /// Обкладинка відео.
+    /// Обкладинка відео чи менше фото.
     cover: Option<Vec<u8>>,
     sides: (i32, i32),
     /// Де він, як каже повідомлення, і де насправді.
@@ -69,7 +69,8 @@ pub fn sum(bytes: &[u8]) -> u64 {
 }
 
 impl Files {
-    /// Рядок від того, хто керує: `<датацентр>[/<справжній>] <сторони чи 0> <шлях>`.
+    /// Рядок від того, хто керує: `<датацентр>[/<справжній>] <сторони чи 0> <шлях>`. Менше фото,
+    /// якщо воно є, — поруч, у `<шлях>.x`.
     pub fn put(&mut self, line: &str, ttl: Option<i32>) -> Option<Media> {
         let (dc, rest) = line.split_once(' ')?;
         let (sides, path) = rest.split_once(' ')?;
@@ -80,9 +81,9 @@ impl Files {
         Some(self.store(
             Stored {
                 bytes: std::fs::read(path).ok()?,
+                cover: std::fs::read(format!("{path}.x")).ok(),
                 name: name.unwrap_or_default().to_owned(),
                 special: None,
-                cover: None,
                 sides: sides.unwrap_or_default(),
                 said: said.parse().ok()?,
                 dc: dc.parse().ok()?,
@@ -209,19 +210,26 @@ impl Files {
         let (id, access_hash, dc_id) = (media.file, media.file, *dc_id);
         let file_reference = self.reference();
         if name.is_empty() {
-            let size = types::PhotoSize {
-                r#type: "y".to_owned(),
-                w: *w,
-                h: *h,
-                size: i32::try_from(bytes.len()).ok()?,
+            let size = |name: &str, bytes: &[u8], (w, h)| {
+                let size = types::PhotoSize {
+                    r#type: name.to_owned(),
+                    w,
+                    h,
+                    size: i32::try_from(bytes.len()).ok()?,
+                };
+                Some(enums::PhotoSize::from(size))
             };
+            let small = cover
+                .as_ref()
+                .and_then(|small| size("x", small, (800, 800 * h / w.max(&1))));
+            let sizes = small.into_iter().chain([size("y", bytes, (*w, *h))?]);
             let shown = types::Photo {
                 has_stickers: false,
                 id,
                 access_hash,
                 file_reference,
                 date: 1,
-                sizes: vec![size.into()],
+                sizes: sizes.collect(),
                 video_sizes: None,
                 dc_id,
             };
@@ -334,7 +342,10 @@ impl Files {
             };
         }
         let (id, reference, thumb) = match &request.location {
-            enums::InputFileLocation::InputPhotoFileLocation(l) => (l.id, &l.file_reference, ""),
+            enums::InputFileLocation::InputPhotoFileLocation(l) => {
+                let thumb = Some(l.thumb_size.as_str()).filter(|thumb| *thumb != "y");
+                (l.id, &l.file_reference, thumb.unwrap_or_default())
+            }
             enums::InputFileLocation::InputDocumentFileLocation(l) => {
                 (l.id, &l.file_reference, l.thumb_size.as_str())
             }
@@ -353,7 +364,7 @@ impl Files {
         }
         let whole = match (thumb, &stored.cover) {
             ("", _) => &stored.bytes,
-            ("m", Some(cover)) => cover,
+            ("m" | "x", Some(cover)) => cover,
             _ => return refuse(400, "LOCATION_INVALID"),
         };
         part(request, whole, &format!("{thumb} {id}"))

@@ -87,6 +87,7 @@ pub(crate) struct Asked {
     pub(crate) from: u32,
     pub(crate) loud: bool,
     pub(crate) side: u16,
+    pub(crate) tapped: bool,
 }
 
 /// Починає відео. `instead` — замість того, що вже на екрані: місце його, і кадр лишається, доки не
@@ -98,6 +99,7 @@ pub(crate) fn play(asked: Asked, instead: Option<u32>) -> Option<(u32, usize)> {
         from,
         loud,
         side,
+        tapped,
     } = asked;
     let mut stage = stage();
     let old = stage.wanted.iter().position(|w| Some(w.take) == instead);
@@ -134,6 +136,7 @@ pub(crate) fn play(asked: Asked, instead: Option<u32>) -> Option<(u32, usize)> {
         from,
         loud,
         side: side.clamp(1, FILM_SIDE_MAX),
+        tapped,
     }));
     Some((take, place))
 }
@@ -337,6 +340,7 @@ mod tests {
         from: 1000,
         loud: false,
         side: 640,
+        tapped: false,
     };
 
     fn shade(place: usize) -> Option<u8> {

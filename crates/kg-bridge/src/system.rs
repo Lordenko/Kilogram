@@ -1,4 +1,4 @@
-//! Проксі, сповіщення й чип: з протоколу — в DTO.
+//! Проксі, сповіщення, автозавантаження й чип: з протоколу — в DTO.
 
 use kg_ipc::{LastSeen, Notify, PrivacyRefusal, ProxyRefusal, SystemNews};
 
@@ -44,6 +44,7 @@ pub(crate) fn show(news: SystemNews, event: &mut FromCore) {
                 }),
             });
         }
+        SystemNews::Autoload(on) => event.autoload = Some(on),
         SystemNews::Notify(mode) => {
             event.notify = Some(match mode {
                 Notify::Off => NotifyMode::Off,

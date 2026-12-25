@@ -127,6 +127,7 @@ String playTroubleText(AppLocalizations l10n, PlayTrouble trouble) =>
       PlayTrouble.unreadable => l10n.fileFailedUnreadable,
       PlayTrouble.noSpace => l10n.fileFailedNoSpace,
       PlayTrouble.tooLarge => l10n.fileFailedTooLarge,
+      PlayTrouble.off => l10n.fileNotLoaded,
       PlayTrouble.other => l10n.playFailedOther,
     };
 
@@ -261,6 +262,7 @@ String troubleText(AppLocalizations l10n, FileTrouble trouble) =>
       FileTrouble.busy => l10n.fileFailedBusy,
       FileTrouble.tooMany => l10n.fileFailedTooMany,
       FileTrouble.noDialog => l10n.fileFailedNoDialog,
+      FileTrouble.off => l10n.fileNotLoaded,
       FileTrouble.cancelled || FileTrouble.other => l10n.fileFailedOther,
     };
 

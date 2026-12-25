@@ -49,6 +49,7 @@ class _Core extends FakeCoreClient {
     required int from,
     required bool loud,
     required int side,
+    bool tapped = false,
     int? instead,
   }) {
     final int place =
@@ -101,7 +102,13 @@ class _Core extends FakeCoreClient {
   void stopVoice() => commands.add('silence');
 
   @override
-  void showPicture(int chat, int id, {required bool full}) {}
+  void showPicture(
+    int chat,
+    int id, {
+    required bool full,
+    required int side,
+    PictureNeed need = PictureNeed.seen,
+  }) {}
 
   @override
   void showChats({

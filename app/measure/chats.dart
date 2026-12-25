@@ -408,7 +408,13 @@ class _Core extends FakeCoreClient {
   }
 
   @override
-  void showPicture(int chat, int id, {required bool full}) {
+  void showPicture(
+    int chat,
+    int id, {
+    required bool full,
+    required int side,
+    PictureNeed need = PictureNeed.seen,
+  }) {
     _queue.add((chat, id, full));
     if (_queue.length == 1) {
       _later(_picture, _serve);
