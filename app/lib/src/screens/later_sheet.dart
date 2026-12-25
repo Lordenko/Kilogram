@@ -14,9 +14,8 @@ import 'chat_texts.dart';
 import 'pinned_strip.dart' show excerptOf;
 
 /// Коли піде відкладене, словами.
-String laterText(AppLocalizations l10n, int date) => date >= whenOnline
-    ? l10n.dutyWhenOnline
-    : '${dateText(date)} ${clockText(date)}';
+String laterText(AppLocalizations l10n, int date) =>
+    date >= whenOnline ? l10n.dutyWhenOnline : momentText(date);
 
 /// Дата й час із двох полів, Unix; `null` — такого часу немає.
 int? dateFrom(String day, String time) {

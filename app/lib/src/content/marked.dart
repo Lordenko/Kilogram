@@ -7,6 +7,7 @@ import '../chats/marks.dart';
 import '../core/talk.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
+import 'pickable_text.dart';
 
 /// Кольори, яких оформлення не бере зі стилю тексту: у бульбашці й у полі вони різні.
 typedef MarkColors = ({Color link, Color mono, Color quote});
@@ -16,6 +17,26 @@ MarkColors bubbleMarks(Look look, Tone tone) => (
   mono: look.color(ColorRole.bubbleMono, tone),
   quote: look.color(ColorRole.bubbleQuoteLine, tone),
 );
+
+/// Де текст ріжеться на шматки однакового вигляду: перше місце, межі позначок і кінець.
+List<int> markedEdges(
+  Marked text, {
+  ui.TextRange composing = ui.TextRange.empty,
+}) {
+  final int length = text.text.length;
+  return <int>{
+    0,
+    length,
+    for (final Mark mark in text.marks) ...<int>[
+      mark.start.clamp(0, length),
+      mark.end.clamp(0, length),
+    ],
+    if (composing.isValid && !composing.isCollapsed) ...<int>[
+      composing.start.clamp(0, length),
+      composing.end.clamp(0, length),
+    ],
+  }.toList()..sort();
+}
 
 /// Текст із позначками, порізаний на шматки однакового вигляду. [tap] каже, що робить натиск на
 /// шматок; [composing] — слово, яке ще складає метод вводу.
@@ -28,23 +49,11 @@ List<InlineSpan> markedSpans(
   ui.TextRange composing = ui.TextRange.empty,
   GestureRecognizer? Function(Mark mark)? tap,
 }) {
-  final int length = text.text.length;
   final bool composes = composing.isValid && !composing.isCollapsed;
   if (text.marks.isEmpty && !composes) {
     return <InlineSpan>[TextSpan(text: text.text, style: style)];
   }
-  final List<int> edges = <int>{
-    0,
-    length,
-    for (final Mark mark in text.marks) ...<int>[
-      mark.start.clamp(0, length),
-      mark.end.clamp(0, length),
-    ],
-    if (composes) ...<int>[
-      composing.start.clamp(0, length),
-      composing.end.clamp(0, length),
-    ],
-  }.toList()..sort();
+  final List<int> edges = markedEdges(text, composing: composing);
   return <InlineSpan>[
     for (int i = 0; i + 1 < edges.length; i++)
       _piece(
@@ -158,6 +167,7 @@ class MarkedText extends StatefulWidget {
     required this.style,
     required this.tone,
     this.onMark,
+    this.pickable,
     super.key,
   });
 
@@ -167,6 +177,9 @@ class MarkedText extends StatefulWidget {
 
   /// Натиснуто мітку, що кудись веде: котра вона. `null` — вести нікуди.
   final ValueChanged<int>? onMark;
+
+  /// Що з цього можна виділити; `null` — нічого.
+  final Pickable? pickable;
 
   @override
   State<MarkedText> createState() => _MarkedTextState();
@@ -223,19 +236,26 @@ class _MarkedTextState extends State<MarkedText> {
   @override
   Widget build(BuildContext context) {
     final Look look = Look.of(context);
-    return Text.rich(
-      TextSpan(
-        children: markedSpans(
-          widget.text,
-          style: widget.style,
-          colors: bubbleMarks(look, widget.tone),
-          monospace: look.text(TextRole.mono).fontFamily!,
-          hides: !_open,
-          tap: _tap,
-        ),
-      ),
+    final List<InlineSpan> spans = markedSpans(
+      widget.text,
+      style: widget.style,
+      colors: bubbleMarks(look, widget.tone),
+      monospace: look.text(TextRole.mono).fontFamily!,
+      hides: !_open,
+      tap: _tap,
+    );
+    final Widget text = Text.rich(
+      TextSpan(children: spans),
       textWidthBasis: TextWidthBasis.longestLine,
       style: widget.style,
     );
+    return switch (widget.pickable) {
+      null => text,
+      final Pickable pickable => PickableText(
+        pickable: pickable,
+        places: TextPlaces(widget.text, spans),
+        child: text,
+      ),
+    };
   }
 }

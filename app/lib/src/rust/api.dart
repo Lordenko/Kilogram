@@ -3,6 +3,7 @@
 
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
+import 'api/act.dart';
 import 'api/duty.dart';
 import 'api/talk.dart';
 import 'api/warm.dart';
@@ -82,12 +83,11 @@ void loadHistory({
   newer: newer,
 );
 
-/// Надіслати текст; `topic` — 0 чи тема, `reply` — 0 чи номер повідомлення. `false` — задовгий:
-/// ядру нічого не надіслано.
+/// Надіслати текст; `topic` — 0 чи тема. `false` — задовгий: ядру нічого не надіслано.
 bool sendText({
   required PlatformInt64 chat,
   required int topic,
-  required PlatformInt64 reply,
+  required ReplySpot reply,
   required String text,
   required List<MarkInfo> marks,
 }) => RustLib.instance.api.crateApiSendText(
@@ -215,7 +215,7 @@ void unpickFiles() => RustLib.instance.api.crateApiUnpickFiles();
 /// одноразове: лише для одного фото чи відео. `false` — підпис задовгий: ядру нічого не надіслано.
 bool sendPicked({
   required PlatformInt64 chat,
-  required PlatformInt64 reply,
+  required ReplySpot reply,
   required String text,
   required List<MarkInfo> marks,
   required List<int> photos,
@@ -319,11 +319,10 @@ void stopVoice() => RustLib.instance.api.crateApiStopVoice();
 /// Записувати голосове. Відповідь — `record`, раз на частку секунди.
 void recordVoice() => RustLib.instance.api.crateApiRecordVoice();
 
-/// Досить: надіслати записане. `reply` — на яке повідомлення відповідь; 0 — ні на яке. `once` —
-/// послухати його можна буде лише раз.
+/// Досить: надіслати записане. `once` — послухати його можна буде лише раз.
 void sendVoice({
   required PlatformInt64 chat,
-  required PlatformInt64 reply,
+  required ReplySpot reply,
   required bool once,
 }) => RustLib.instance.api.crateApiSendVoice(
   chat: chat,
@@ -1981,6 +1980,9 @@ class FromCore {
   /// Реакції, відкладене, реклама, картки, боти, посилання.
   final DutyInfo? duty;
 
+  /// Переходи, хто прочитав, скарга, запрошення й теги папок.
+  final ActInfo? act;
+
   /// Повернення в чат.
   final WarmInfo? warm;
 
@@ -2098,6 +2100,7 @@ class FromCore {
     this.callDirect,
     this.talk,
     this.duty,
+    this.act,
     this.warm,
     this.guardDone,
     this.guardRefused,
@@ -2162,6 +2165,7 @@ class FromCore {
       callDirect.hashCode ^
       talk.hashCode ^
       duty.hashCode ^
+      act.hashCode ^
       warm.hashCode ^
       guardDone.hashCode ^
       guardRefused.hashCode ^
@@ -2228,6 +2232,7 @@ class FromCore {
           callDirect == other.callDirect &&
           talk == other.talk &&
           duty == other.duty &&
+          act == other.act &&
           warm == other.warm &&
           guardDone == other.guardDone &&
           guardRefused == other.guardRefused &&

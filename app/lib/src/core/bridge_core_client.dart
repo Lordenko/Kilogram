@@ -5,12 +5,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../rust/api.dart' as rust;
+import '../rust/api/act.dart' as rust show ActInfo;
 import '../rust/api/duty.dart' as rust show DutyInfo;
 import '../rust/api/talk.dart' as rust show TalkInfo, showChats;
 import '../rust/api/warm.dart'
     as rust
     show RoomInfo, SpotInfo, WarmInfo, standAt;
 import '../rust/frb_generated.dart';
+import 'bridge_act.dart';
 import 'bridge_duty.dart';
 import 'bridge_talk.dart';
 import 'core_client.dart';
@@ -111,6 +113,9 @@ class BridgeCoreClient implements CoreClient {
   DutyClient get duty => const BridgeDuty();
 
   @override
+  ActClient get acts => const BridgeAct();
+
+  @override
   void showChats({
     required int first,
     required int count,
@@ -140,12 +145,12 @@ class BridgeCoreClient implements CoreClient {
     int chat,
     String text, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
   }) => rust.sendText(
     chat: chat,
     topic: topic,
-    reply: reply,
+    reply: replyTo(reply),
     text: text,
     marks: marksTo(marks),
   );
@@ -230,13 +235,13 @@ class BridgeCoreClient implements CoreClient {
   bool sendPicked(
     int chat,
     String text, {
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<int> photos = const <int>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
   }) => rust.sendPicked(
     chat: chat,
-    reply: reply,
+    reply: replyTo(reply),
     text: text,
     marks: marksTo(marks),
     photos: photos,
@@ -348,8 +353,11 @@ class BridgeCoreClient implements CoreClient {
   void recordVoice() => rust.recordVoice();
 
   @override
-  void sendVoice(int chat, {int reply = 0, bool once = false}) =>
-      rust.sendVoice(chat: chat, reply: reply, once: once);
+  void sendVoice(
+    int chat, {
+    ReplySpot reply = ReplySpot.none,
+    bool once = false,
+  }) => rust.sendVoice(chat: chat, reply: replyTo(reply), once: once);
 
   @override
   void dropVoice() => rust.dropVoice();
@@ -698,6 +706,11 @@ CoreEvent coreEvent(rust.FromCore message, {required bool setup}) {
   if (message.duty case final rust.DutyInfo info) {
     if (dutyNews(info) case final DutyNews news) {
       return DutyChanged(news);
+    }
+  }
+  if (message.act case final rust.ActInfo info) {
+    if (actNews(info) case final ActNews news) {
+      return ActChanged(news);
     }
   }
   if (message.secretReady case final rust.SecretReadyInfo info) {

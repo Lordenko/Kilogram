@@ -12,6 +12,7 @@ import 'package:kilogram/src/content/voice.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/dev/fake_core_client.dart';
 import 'package:kilogram/src/l10n/generated/app_localizations.dart';
+import 'package:kilogram/src/screens/message_bubble.dart';
 import 'package:kilogram/src/screens/message_list.dart';
 import 'package:kilogram/src/screens/quote_bar.dart';
 import 'package:kilogram/src/screens/record_panel.dart';
@@ -133,8 +134,11 @@ class _Core extends FakeCoreClient {
   void recordVoice() => commands.add('record');
 
   @override
-  void sendVoice(int chat, {int reply = 0, bool once = false}) =>
-      commands.add('voice $reply${once ? ' once' : ''}');
+  void sendVoice(
+    int chat, {
+    ReplySpot reply = ReplySpot.none,
+    bool once = false,
+  }) => commands.add('voice $reply${once ? ' once' : ''}');
 
   @override
   void dropVoice() => commands.add('drop');
@@ -398,7 +402,11 @@ void main() {
         ),
       ]);
       // Сховане зчитувач екрана не вимовляє, і в альбомі теж.
-      final String said = tester.getSemantics(_at(1)).label;
+      final String said = tester
+          .getSemantics(
+            find.descendant(of: _at(1), matching: find.byType(MessageBubble)),
+          )
+          .label;
       expect(said, contains('▒▒▒ did it\nat home'));
       expect(said, isNot(contains('who')));
       semantics.dispose();
@@ -661,7 +669,7 @@ void main() {
 
       final Recorder second = recorder()..start();
       second.apply(const RecordChanged(on: true, listening: true));
-      second.send(_chat, reply: 9);
+      second.send(_chat, reply: const ReplySpot(9));
       expect(core.take(), <String>['record', 'voice 9']);
       // Нічого не пишемо, а мікрофон слухає: спинити, хоч чий би це був запис.
       final Recorder idle = recorder()
@@ -855,7 +863,7 @@ void main() {
         tester,
         core,
         const TalkChanged(
-          DraftChanged(Draft(chat: _chat, reply: 77, text: 'later')),
+          DraftChanged(Draft(chat: _chat, reply: ReplySpot(77), text: 'later')),
         ),
       );
       await tester.enterText(_field, '');

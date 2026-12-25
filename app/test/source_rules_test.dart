@@ -37,6 +37,8 @@ const List<_Rule> _rules = <_Rule>[
   _Rule(
     r'\b(toByteData|toImage(Sync)?|toPicture)\b',
     'намальоване назад у Dart не беремо: там могло бути й одноразове (інваріант 15)',
+    // Не намальоване, а саме фото з мосту, яке людина копіює: одноразове туди не приходить.
+    except: <String>{'lib/src/core/binding.dart'},
   ),
   _Rule(
     r'\b(Texture|TextureLayer|TextureBox)\(',

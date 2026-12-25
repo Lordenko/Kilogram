@@ -49,6 +49,8 @@ class HeardTalk extends Heard implements TalkClient {}
 
 class HeardDuty extends Heard implements DutyClient {}
 
+class HeardAct extends Heard implements ActClient {}
+
 abstract class Heard {
   final List<String> asked = <String>[];
   final List<Invocation> calls = <Invocation>[];
@@ -79,6 +81,8 @@ abstract class Heard {
       'folder $folder',
     ChatPlace(:final ChatPlaceKind kind) => kind.name,
     Enum(:final String name) => name,
+    Room(:final int chat, :final int topic) =>
+      topic == 0 ? 'room $chat' : 'room $chat/$topic',
     ReactionMark(:final String emoji) => emoji,
     NewPoll(
       :final String question,
@@ -96,7 +100,8 @@ abstract class Heard {
       :final List<NamedChat> except,
     ) =>
       'bot $bot ${rights.map(wordOf).join('+')} new ${reach.fresh} except ${reach.except} ${chosen.map((NamedChat c) => c.chat)}/${except.map((NamedChat c) => c.chat)}',
-    Draft(:final String text, :final int topic, :final int reply) =>
+    List<Room>() => '[${value.map(wordOf).join(', ')}]',
+    Draft(:final String text, :final int topic, :final ReplySpot reply) =>
       'draft $topic $reply "$text"',
     FolderBody(
       :final int id,

@@ -3,6 +3,7 @@ import 'package:kilogram/src/core/bridge_core_client.dart';
 import 'package:kilogram/src/core/bridge_talk.dart';
 import 'package:kilogram/src/core/core_client.dart';
 import 'package:kilogram/src/rust/api.dart' as api;
+import 'package:kilogram/src/rust/api/act.dart' as act;
 import 'package:kilogram/src/rust/api/duty.dart' as duty;
 import 'package:kilogram/src/rust/api/talk.dart' as rust;
 
@@ -125,9 +126,11 @@ void main() {
             mine: false,
           ),
         ],
+        fresh: true,
       ),
     );
     expect(message.topic, 5);
+    expect(message.fresh, isTrue);
     expect(message.marks, isEmpty);
     expect((message.origin!.name, message.origin!.chat), ('name', -9));
     expect(
@@ -157,9 +160,27 @@ void main() {
         canLeave: true,
         trust: duty.TrustKind.scam,
         photo: 5,
+        mentions: 2,
+        reactions: 3,
+        lives: 86400,
+        acts: act.ChatActs(
+          clear: true,
+          clearBoth: false,
+          delete: true,
+          deleteBoth: false,
+          leave: false,
+          destroy: true,
+          lives: false,
+          mute: true,
+          report: false,
+          link: true,
+          mark: false,
+        ),
       ),
     );
     expect(chat.trust, Trust.scam);
+    expect((chat.mentions, chat.reactions, chat.lives), (2, 3, 86400));
+    expect((chat.acts.clear, chat.acts.clearBoth), (true, false));
     _isTopic(chat.topic!);
     expect(
       (chat.forum, chat.canPin, chat.muted, chat.canJoin, chat.canLeave),
@@ -274,7 +295,7 @@ void main() {
         draft: rust.DraftInfo(
           chat: 1,
           topic: 2,
-          reply: 3,
+          reply: act.ReplySpot(id: 3, start: 4, len: 5),
           text: 'text',
           marks: <rust.MarkInfo>[],
         ),
@@ -282,7 +303,7 @@ void main() {
     ).draft;
     expect(
       (draft.chat, draft.topic, draft.reply, draft.text),
-      (1, 2, 3, 'text'),
+      (1, 2, const ReplySpot(3, start: 4, len: 5), 'text'),
     );
     final PinsChanged pins = _news(
       const rust.TalkInfo(

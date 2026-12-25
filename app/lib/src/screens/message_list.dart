@@ -20,6 +20,7 @@ import '../design/parts/menu_entry.dart';
 import '../design/parts/service_pill.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../widgets/anchored_scroll.dart';
+import '../widgets/pick_row.dart';
 import 'ad_view.dart';
 import 'chat_outlines.dart';
 import 'chat_slots.dart';
@@ -33,10 +34,18 @@ import 'message_bubble.dart';
 /// Перед кожною зміною вікна опорою стає те, що читають зверху екрана: усе старіше росте вгору
 /// від нього, новіше — вниз, тож ні вставка, ні обрізання його не зсувають.
 class MessageList extends StatefulWidget {
-  const MessageList({required this.chat, required this.actions, super.key});
+  const MessageList({
+    required this.chat,
+    required this.actions,
+    this.picked,
+    super.key,
+  });
 
   final OpenChat chat;
   final List<MessageAction> Function(Message message) actions;
+
+  /// Вибрані повідомлення; `null` — зараз не вибирають.
+  final Set<int>? picked;
 
   @override
   State<MessageList> createState() => MessageListState();
@@ -434,6 +443,7 @@ class MessageListState extends State<MessageList> {
     if (seen > 0) {
       _chat.seen(seen);
     }
+    _chat.saw(_visible());
   }
 
   /// До кінця чату.
@@ -581,8 +591,18 @@ class MessageListState extends State<MessageList> {
     }
   }
 
+  /// Повідомлення, на якому стоїть клавіатура, доки вона у списку.
+  Message? get selected =>
+      _focus.hasFocus && _selected != null ? _window[_selected!] : null;
+
   void _openSelected() {
     final int? id = _selected;
+    if (_chat.picks.isOn) {
+      if (_window[id ?? 0] case final Message message) {
+        _chat.picks.toggle(<Message>[message]);
+      }
+      return;
+    }
     final RenderObject? row = _rows[id]?.context.findRenderObject();
     if (id != null && row is RenderBox && row.attached) {
       _openMenu(id, row.localToGlobal(row.size.center(Offset.zero)));
@@ -816,6 +836,9 @@ class MessageListState extends State<MessageList> {
           ? _selected
           : null,
       flashed: album.any((Message m) => m.id == _flashed),
+      picked: widget.picked == null
+          ? null
+          : album.every((Message m) => widget.picked!.contains(m.id)),
       list: this,
     );
   }
@@ -838,6 +861,7 @@ class _Row extends StatefulWidget {
     required this.joinedDown,
     required this.selected,
     required this.flashed,
+    required this.picked,
     required this.list,
     super.key,
   });
@@ -850,6 +874,9 @@ class _Row extends StatefulWidget {
   /// Котре з них вибрано з клавіатури.
   final int? selected;
   final bool flashed;
+
+  /// Чи вибрано рядок цілком; `null` — зараз не вибирають.
+  final bool? picked;
   final MessageListState list;
 
   @override
@@ -899,39 +926,46 @@ class _RowState extends State<_Row> {
     final Message message = messages.first;
     final int quoted = message.reply?.id ?? 0;
     void menu(int id, Offset at) => widget.list._openMenu(id, at);
-    return MessageBubble(
-      message: message,
-      peer: chatTitle(AppLocalizations.of(context), chat.kind, chat.title),
-      album: <AlbumPart>[
-        if (messages.length > 1)
-          for (final Message message in messages)
-            (
-              message: message,
-              moving: chat.movingOf(message.id),
-              commands: chat.commandsFor(message),
-              selected: widget.selected == message.id,
-              onMenu: (Offset at) => menu(message.id, at),
-            ),
-      ],
-      read:
-          messages.last.id > 0 && messages.last.id <= (chat.info?.readOut ?? 0),
-      inGroup: chat.kind == ChatKind.group,
-      joinedUp: widget.joinedUp,
-      joinedDown: widget.joinedDown,
-      selected: widget.selected != null,
-      flashed: widget.flashed,
-      onMenu: (Offset at) => menu(widget.selected ?? message.id, at),
-      onQuote: quoted == 0 ? null : () => widget.list.goTo(quoted),
-      pictures: chat.pictures,
-      stickers: chat.stickers,
-      voices: chat.voices,
-      films: chat.films,
-      chat: chat.chat,
-      moving: chat.movingOf(message.id),
-      commands: chat.commandsFor(message),
-      onUnguard: asksUnguard(chat, message)
-          ? (bool yes) => chat.duties.answerUnprotect(message.id, yes: yes)
-          : null,
+    return PickRow(
+      picked: widget.picked,
+      onPick: ({required bool range}) => range
+          ? chat.picks.upTo(chat.window.messages, messages)
+          : chat.picks.toggle(messages),
+      child: MessageBubble(
+        message: message,
+        peer: chatTitle(AppLocalizations.of(context), chat.kind, chat.title),
+        album: <AlbumPart>[
+          if (messages.length > 1)
+            for (final Message message in messages)
+              (
+                message: message,
+                moving: chat.movingOf(message.id),
+                commands: chat.commandsFor(message),
+                selected: widget.selected == message.id,
+                onMenu: (Offset at) => menu(message.id, at),
+              ),
+        ],
+        read:
+            messages.last.id > 0 &&
+            messages.last.id <= (chat.info?.readOut ?? 0),
+        inGroup: chat.kind == ChatKind.group,
+        joinedUp: widget.joinedUp,
+        joinedDown: widget.joinedDown,
+        selected: widget.selected != null,
+        flashed: widget.flashed,
+        onMenu: (Offset at) => menu(widget.selected ?? message.id, at),
+        onQuote: quoted == 0 ? null : () => widget.list.goTo(quoted),
+        pictures: chat.pictures,
+        stickers: chat.stickers,
+        voices: chat.voices,
+        films: chat.films,
+        chat: chat.chat,
+        moving: chat.movingOf(message.id),
+        commands: chat.commandsFor(message),
+        onUnguard: asksUnguard(chat, message)
+            ? (bool yes) => chat.duties.answerUnprotect(message.id, yes: yes)
+            : null,
+      ),
     );
   }
 }

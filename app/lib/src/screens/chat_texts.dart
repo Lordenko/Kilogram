@@ -227,6 +227,18 @@ String timerText(AppLocalizations l10n, int seconds) {
   };
 }
 
+/// День і година.
+String momentText(int date) => '${dateText(date)} ${clockText(date)}';
+
+/// Що сказати про зроблене.
+String noteText(AppLocalizations l10n, ChatNote note) => switch (note) {
+  ChatNote.kept => l10n.talkKept,
+  ChatNote.linkCopied => l10n.actLinkCopied,
+  ChatNote.nothingThere => l10n.actNothingThere,
+  ChatNote.pictureCopied => l10n.actPictureCopied,
+  ChatNote.pictureFailed => l10n.actPictureFailed,
+};
+
 /// Стан свого повідомлення.
 String deliveryText(
   AppLocalizations l10n,

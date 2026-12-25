@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 
 import '../core/core_client.dart';
+import 'marks.dart';
 import 'pictures.dart';
 
 /// Один із вибраних файлів.
@@ -194,7 +195,7 @@ class Attachment extends ChangeNotifier {
   bool send(
     int chat,
     String text, {
-    required int reply,
+    required ReplySpot reply,
     List<Mark> marks = const <Mark>[],
   }) {
     final bool taken = _core.sendPicked(
@@ -207,6 +208,20 @@ class Attachment extends ChangeNotifier {
       ],
       once: once,
       marks: marks,
+    );
+    _sending = taken;
+    notifyListeners();
+    return taken;
+  }
+
+  /// Замінити вибраним файл повідомлення [id]; підпис — уже новий. `false` — як у [send].
+  bool replace(int chat, int id, Marked text) {
+    final bool taken = _core.acts.replaceFile(
+      chat,
+      id,
+      text.text,
+      marks: text.marks,
+      photo: asPhoto && _shown.isNotEmpty,
     );
     _sending = taken;
     notifyListeners();

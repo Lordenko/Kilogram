@@ -57,3 +57,19 @@ class GuardedMessenger implements BinaryMessenger {
   void setMessageHandler(String channel, MessageHandler? handler) =>
       _engine.setMessageHandler(channel, handler);
 }
+
+/// Кладе картинку в буфер так само — з позначкою. Лише ту, яку вже показують і яку можна зберегти:
+/// одноразове сюди не потрапляє, бо пікселів його в Dart немає (інваріант 15).
+Future<void> copyPicture(ui.Image image) async {
+  final ByteData? png = await image.toByteData(format: ui.ImageByteFormat.png);
+  if (png == null) {
+    return;
+  }
+  const MethodCodec codec = StandardMethodCodec();
+  await ServicesBinding.instance.defaultBinaryMessenger.send(
+    GuardedMessenger.channel,
+    codec.encodeMethodCall(
+      MethodCall('copyPicture', Uint8List.sublistView(png)),
+    ),
+  );
+}

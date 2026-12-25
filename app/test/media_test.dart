@@ -66,7 +66,7 @@ class _Core extends FakeCoreClient {
     int chat,
     String text, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
   }) {
     commands.add('text $text');
@@ -118,7 +118,7 @@ class _Core extends FakeCoreClient {
   bool sendPicked(
     int chat,
     String text, {
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<int> photos = const <int>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
@@ -973,6 +973,7 @@ void main() {
       expect(await _menu(tester, 9), <String>[
         _l10n.onceOpen,
         _l10n.messageReply,
+        _l10n.actSelect,
         _l10n.dutyReact,
         _l10n.dutyFacts,
       ]);

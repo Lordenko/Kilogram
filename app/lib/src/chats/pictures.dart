@@ -132,6 +132,9 @@ class Pictures extends ChangeNotifier {
 
   /// Повідомлення, розгорнуте на все вікно.
   int? _open;
+
+  /// Велика картинка, якої чекає буфер обміну: на екрані її немає.
+  (int, void Function(ui.Image? image))? _taking;
   int _bytes = 0;
   Timer? _again;
   bool _isLeft = false;
@@ -145,6 +148,7 @@ class Pictures extends ChangeNotifier {
   /// Чат закрито, а картинки лишаються. На які чекали, тих уже ніхто не прийме.
   void leave() {
     close();
+    _taking = null;
     _isLeft = true;
     _again?.cancel();
     _again = null;
@@ -251,6 +255,34 @@ class Pictures extends ChangeNotifier {
         math.max(image.width, image.height) >= had;
   }
 
+  /// Дає [then] велику картинку повідомлення [id], нічого не розгортаючи; `null` — не вийшло.
+  /// Картинку звільняє той, хто її отримав.
+  void take(int id, void Function(ui.Image? image) then) {
+    if (_images[(id, PictureSize.full)] case final ui.Image image) {
+      then(image.clone());
+      return;
+    }
+    _taking?.$2(null);
+    _taking = (id, then);
+    _ask(id, full: true, side: fullSide, need: PictureNeed.tapped);
+  }
+
+  Future<void> _give(Pixels? pixels) async {
+    final void Function(ui.Image? image)? then = _taking?.$2;
+    _taking = null;
+    ui.Image? image;
+    try {
+      image = pixels == null ? null : await _decode(pixels);
+    } on Object {
+      // Нижче: картинки немає.
+    }
+    if (_disposed) {
+      image?.dispose();
+    } else {
+      then?.call(image);
+    }
+  }
+
   /// Повідомлення [id] розгорнуто на все вікно.
   void open(int id) {
     close();
@@ -287,6 +319,9 @@ class Pictures extends ChangeNotifier {
     );
     _asked.remove(key);
     _troubles.remove(id);
+    if (event.full && _taking?.$1 == id) {
+      unawaited(_give(event.pixels));
+    }
     // Уже закрили, поки вона йшла.
     if (!event.full || _open == id) {
       unawaited(_put(key, event.pixels));
@@ -295,6 +330,9 @@ class Pictures extends ChangeNotifier {
 
   void failed(PictureFailed event) {
     final int id = _idNow(event.id);
+    if (_taking?.$1 == id) {
+      unawaited(_give(null));
+    }
     final PictureNeed? small = _asked.remove((id, PictureSize.small));
     final PictureNeed? full = _asked.remove((id, PictureSize.full));
     if (id != event.id) {

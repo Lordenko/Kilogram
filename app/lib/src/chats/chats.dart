@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
 import '../core/core_client.dart';
+import 'acts.dart';
 import 'attachment.dart';
 import 'business.dart';
 import 'chat_rows.dart';
@@ -17,10 +19,12 @@ import 'forwarding.dart';
 import 'kept.dart';
 import 'marks.dart';
 import 'once_show.dart';
+import 'picks.dart';
 import 'pictures.dart';
 import 'recorder.dart';
 import 'search.dart';
 import 'stickers.dart';
+import 'text_pick.dart';
 import 'topics.dart';
 import 'typists.dart';
 import 'voices.dart';
@@ -32,6 +36,7 @@ class Chats extends ChangeNotifier {
     _core.talk
       ..watchFolders()
       ..askChatPrefs();
+    picks.addListener(notifyListeners);
   }
 
   final CoreClient _core;
@@ -62,7 +67,7 @@ class Chats extends ChangeNotifier {
 
   /// Чому з рядком списку не вийшло: сам чат може бути й не відкрито.
   ChatRefusal? rowTrouble;
-  int _acted = 0;
+  Set<int> _acted = const <int>{};
 
   /// Група, теми якої показано замість списку.
   Topics? topics;
@@ -70,6 +75,14 @@ class Chats extends ChangeNotifier {
   final Typists typists = Typists();
   late final Business business = Business(_core.duty);
   late final Following following = Following(_core.duty, _follow);
+  late final Acts acts = Acts(
+    _core.acts,
+    onPlace: (PlaceFound place) => open?.found(place),
+    onLink: (LinkFound link) => open?.linked(link),
+  );
+
+  /// Вибрані чати списку: щось зробити з усіма або переслати в кожен.
+  final ChatPicks picks = ChatPicks();
   ChatPrefs prefs = const ChatPrefs();
 
   /// Що пересилають: чат для цього вибирають у звичайному списку.
@@ -122,6 +135,7 @@ class Chats extends ChangeNotifier {
         // Рядки списку, який уже закрили, стали б під чужою назвою.
         if (event.list.place == place) {
           list = event.list;
+          picks.renew(list.rows);
           notifyListeners();
         }
       case OneChatEvent():
@@ -150,8 +164,8 @@ class Chats extends ChangeNotifier {
             notifyListeners();
           // Відкритий чат скаже це сам.
           case ChatRefused()
-              when event.chat == _acted && event.chat != open?.chat:
-            _acted = 0;
+              when _acted.contains(event.chat) && event.chat != open?.chat:
+            _acted = const <int>{};
             rowTrouble = event.reason;
             notifyListeners();
           case ChatRefused() when event.chat == topics?.chat:
@@ -167,6 +181,8 @@ class Chats extends ChangeNotifier {
         _applyTalk(event.news);
       case DutyChanged():
         _applyDuty(event.news);
+      case ActChanged():
+        acts.apply(event.news);
       case SecretReady():
         // Поки сервер відповідав, людина могла піти в інший чат: звідти її не забираємо.
         if (open case final OpenChat from when from.chat == event.from) {
@@ -297,8 +313,11 @@ class Chats extends ChangeNotifier {
 
   void setPrefs(ChatPrefs prefs) => _core.talk.setChatPrefs(prefs);
 
-  /// Показати інший список.
+  /// Показати інший список. Вибране для пересилання лишається: його й збирають із різних папок.
   void show(ChatPlace place) {
+    if (place != this.place && forwarding == null) {
+      picks.stop();
+    }
     if (place != this.place) {
       this.place = place;
       list = ChatList(place: place);
@@ -324,10 +343,19 @@ class Chats extends ChangeNotifier {
 
   /// Рядок списку натиснуто: у групі з темами спершу вибирають тему.
   void tap(ChatRow row) {
-    if (row.more.forum) {
+    if (picks.isOn) {
+      pick(row);
+    } else if (row.more.forum) {
       openTopics(row);
     } else {
       openChat(row);
+    }
+  }
+
+  /// Вибрати чат чи зняти; у секретний чужого не несуть.
+  void pick(ChatRow row) {
+    if (forwarding == null || row.kind != ChatKind.secret) {
+      picks.toggle(row);
     }
   }
 
@@ -348,7 +376,15 @@ class Chats extends ChangeNotifier {
   }
 
   /// Відкрити чат, а в групі — тему [topic], біля повідомлення [at]; 0 — з кінця.
-  void openChat(ChatRow row, {int topic = 0, String name = '', int at = 0}) {
+  ///
+  /// [peeks] — переглянути, не кажучи «прочитано».
+  void openChat(
+    ChatRow row, {
+    int topic = 0,
+    String name = '',
+    int at = 0,
+    bool peeks = false,
+  }) {
     if (isAiming) {
       if (row.kind == ChatKind.secret) {
         // У секретний чат чужого не несуть, а сервер сам цього не вміє.
@@ -361,6 +397,9 @@ class Chats extends ChangeNotifier {
     if (now != null && now.chat == row.chat && now.topic == topic) {
       if (at != 0) {
         now.goTo(at);
+      }
+      if (!peeks) {
+        now.stopPeeking();
       }
       notifyListeners();
       return;
@@ -381,6 +420,8 @@ class Chats extends ChangeNotifier {
       films: films,
       confirms: () => prefs.confirm,
       following: following,
+      acts: acts,
+      peeks: peeks,
       topic: topic,
       topicName: name,
       at: at,
@@ -395,8 +436,18 @@ class Chats extends ChangeNotifier {
     }
   }
 
-  void openFoundChat(FoundChat found) =>
-      openChat(ChatRow(chat: found.chat, kind: found.kind, title: found.title));
+  void openFoundChat(FoundChat found) {
+    final ChatRow row = ChatRow(
+      chat: found.chat,
+      kind: found.kind,
+      title: found.title,
+    );
+    if (picks.isOn) {
+      pick(row);
+    } else {
+      openChat(row);
+    }
+  }
 
   void openFound(FoundMessage found) => openChat(
     ChatRow(chat: found.chat, kind: found.kind, title: found.title),
@@ -423,6 +474,8 @@ class Chats extends ChangeNotifier {
 
   /// Вибрати чат, куди переслати.
   void aim(Forwarding what) {
+    open?.picks.stop();
+    picks.stop();
     forwarding = what;
     _aimed = false;
     notifyListeners();
@@ -431,6 +484,7 @@ class Chats extends ChangeNotifier {
   void stopForwarding() {
     forwarding = null;
     _aimed = false;
+    picks.stop();
     notifyListeners();
   }
 
@@ -440,7 +494,7 @@ class Chats extends ChangeNotifier {
     final OpenChat? to = open;
     if (what != null && to != null && _aimed) {
       _core.talk.forward(
-        <int>[what.message.id],
+        what.ids,
         from: what.from,
         to: to.chat,
         topic: to.topic,
@@ -450,32 +504,119 @@ class Chats extends ChangeNotifier {
     }
   }
 
-  /// Одразу у «Збережене»: який це чат, знає ядро.
-  void keep(OpenChat from, Message message) {
-    if (_core.talk.forward(<int>[message.id], from: from.chat, to: 0)) {
-      from.tellKept();
+  /// Переслати в кожен із вибраних чатів одним проханням: або в усі, або нікуди.
+  void spread(ForwardLook look) {
+    final Forwarding? what = forwarding;
+    final List<ChatRow> to = picks.rows;
+    if (what == null || to.isEmpty) {
+      return;
+    }
+    _act(<int>[what.from]);
+    final bool taken = _core.acts.spread(
+      what.ids,
+      from: what.from,
+      to: <Room>[for (final ChatRow row in to) Room(row.chat)],
+      look: look,
+    );
+    if (taken) {
+      stopForwarding();
     }
   }
 
-  void archive(ChatRow row, {required bool on}) {
-    _act(row);
-    _core.talk.archiveChat(row.chat, on: on);
+  /// Одразу у «Збережене»: який це чат, знає ядро.
+  void keep(OpenChat from, List<int> ids) {
+    if (_core.talk.forward(ids, from: from.chat, to: 0)) {
+      from.tell(ChatNote.kept);
+    }
   }
 
-  void pin(ChatRow row, {required bool on}) {
-    _act(row);
-    _core.talk.pinChat(
-      // У загальному списку архів — окремий, зі своїми закріпленими.
-      place == ChatPlace.all
-          ? (row.archived ? ChatPlace.archive : ChatPlace.main)
-          : place,
-      row.chat,
-      on: on,
+  /// Зробити [act] з кожним із [chats].
+  void run(RowAct act, List<ChatTarget> chats) {
+    final List<int> ids = _idsOf(chats);
+    _act(ids);
+    // Чату, який прибирають, на екрані вже не місце: відмовить сервер — скаже список.
+    final bool leaves = switch (act) {
+      RowAct.delete || RowAct.deleteBoth || RowAct.destroy => true,
+      _ => false,
+    };
+    if (leaves && ids.contains(open?.chat)) {
+      closeChat();
+    }
+    if (act == RowAct.read && ids.contains(open?.chat)) {
+      open?.stopPeeking();
+    }
+    _core.acts.onChats(act, ids);
+    picks.stop();
+  }
+
+  void mute(List<ChatTarget> chats, {required int until}) {
+    _act(_idsOf(chats));
+    acts.mute(chats, until: until);
+    picks.stop();
+  }
+
+  void readAll(ChatPlace place) => _core.acts.readAll(place);
+
+  void pin(List<ChatTarget> chats, {required bool on}) {
+    _act(_idsOf(chats));
+    // У загальному списку архів — окремий, зі своїми закріпленими.
+    for (final bool archived in const <bool>[false, true]) {
+      final List<int> ids = _idsOf(
+        chats.where((ChatTarget one) => one.archived == archived),
+      );
+      if (ids.isNotEmpty) {
+        _core.acts.pin(_pinsOf(archived: archived), ids, on: on);
+      }
+    }
+    picks.stop();
+  }
+
+  ChatPlace _pinsOf({required bool archived}) => place == ChatPlace.all
+      ? (archived ? ChatPlace.archive : ChatPlace.main)
+      : place;
+
+  /// Закріплені того самого списку, що й [row], згори вниз. Стоять вони першими, тож видно їх
+  /// усі, доки вікно починається з них.
+  List<ChatRow> pinsWith(ChatRow row) => <ChatRow>[
+    for (final ChatRow one in list.rows)
+      if (one.pinned && one.archived == row.archived) one,
+  ];
+
+  /// Чи можна переставити закріплений чат: коли видно весь їхній ряд.
+  bool canOrder(ChatRow row) {
+    if (!row.pinned || pinsWith(row).length < 2) {
+      return false;
+    }
+    final int first = list.rows.indexWhere(
+      (ChatRow one) => one.pinned && one.archived == row.archived,
     );
+    return list.first + first == 0 ||
+        first > 0 && list.rows[first - 1].archived != row.archived;
   }
 
-  void _act(ChatRow row) {
-    _acted = row.chat;
+  /// Поставити закріплений [row] на місце [to].
+  void movePin(ChatRow row, ChatRow to) {
+    final List<int> ids = <int>[
+      for (final ChatRow one in pinsWith(row)) one.chat,
+    ];
+    final int from = ids.indexOf(row.chat);
+    final int at = ids.indexOf(to.chat);
+    if (from < 0 || at < 0 || from == at) {
+      return;
+    }
+    ids
+      ..removeAt(from)
+      ..insert(at, row.chat);
+    _act(ids);
+    _core.talk.orderPinnedChats(_pinsOf(archived: row.archived), ids);
+  }
+
+  static List<int> _idsOf(Iterable<ChatTarget> chats) => <int>[
+    for (final ChatTarget one in chats) one.chat,
+  ];
+
+  void _act(List<int> chats) {
+    _acted = chats.toSet();
     forgetTrouble();
   }
 
@@ -527,6 +668,37 @@ class Chats extends ChangeNotifier {
   void orderFolders(List<int> ids) {
     _saved = null;
     _core.talk.orderFolders(ids);
+  }
+
+  /// Поставити папку [from] на місце [to]; «усі чати» теж рухаються.
+  void moveFolder(ChatPlace from, ChatPlace to) {
+    final List<int> ids = <int>[
+      for (final Folder folder in folders.folders) folder.id,
+    ];
+    // «Усі чати» мають номер 0, як і поле папки в місця, яке нею не є.
+    final int at = ids.indexOf(to.folder);
+    if (at >= 0 && ids.remove(from.folder)) {
+      orderFolders(ids..insert(at, from.folder));
+    }
+  }
+
+  /// Чи можна покласти чат у [place]: в архів або в папку, склад якої наш.
+  bool canPut(ChatRow row, ChatPlace place) => switch (place.kind) {
+    ChatPlaceKind.archive => !row.archived,
+    ChatPlaceKind.folder =>
+      place != this.place && (row.kind != ChatKind.secret || place.folder < 0),
+    _ => row.archived,
+  };
+
+  void put(ChatRow row, ChatPlace place) {
+    if (place.kind == ChatPlaceKind.folder) {
+      moveToFolder(row, place.folder, add: true);
+    } else {
+      run(
+        place.kind == ChatPlaceKind.archive ? RowAct.archive : RowAct.unarchive,
+        <ChatTarget>[ChatTarget.row(row)],
+      );
+    }
   }
 
   /// Додати чат у папку чи прибрати з неї: склад папки каже ядро.
@@ -608,10 +780,26 @@ class Chats extends ChangeNotifier {
     voices.dispose();
     cache.dispose();
     faces.dispose();
+    acts.dispose();
+    picks.dispose();
     open?.dispose();
     _kept.dispose();
     super.dispose();
   }
+}
+
+/// Звістка в чаті, на яку нема чого відповідати.
+enum ChatNote {
+  /// Повідомлення пішло у «Збережене».
+  kept,
+  linkCopied,
+
+  /// Переходити нема куди.
+  nothingThere,
+  pictureCopied,
+
+  /// Картинку скопіювати не вийшло.
+  pictureFailed,
 }
 
 /// Відкритий чат: шапка, вікно історії й те, що ядру кажуть не щоразу, а з паузами.
@@ -627,6 +815,8 @@ class OpenChat extends ChangeNotifier {
     required this.films,
     required this.confirms,
     required this.following,
+    required this.acts,
+    this.peeks = false,
     this.topic = 0,
     this._topicName = '',
     int at = 0,
@@ -650,6 +840,11 @@ class OpenChat extends ChangeNotifier {
       duties.card = left.card;
     }
     duties.addListener(notifyListeners);
+    picks.addListener(() {
+      // Позначки вибору звужують повідомлення: читане мусить лишитись на місці.
+      beforeChange?.call();
+      notifyListeners();
+    });
   }
 
   /// Без посилання на сам чат: картинки переживають його.
@@ -707,6 +902,16 @@ class OpenChat extends ChangeNotifier {
   );
   late final Stickers stickers = Stickers(_core, chat);
   final Following following;
+  final Acts acts;
+
+  /// Виділене мишею в тексті повідомлення.
+  final TextPick texts = TextPick();
+
+  /// Вибрані повідомлення.
+  final MessagePicks picks = MessagePicks();
+
+  /// Чат переглядають: «прочитано» й «побачено» не кажемо, доки людина не попросить чи не напише.
+  bool peeks;
   late final Duties duties = Duties(_core.duty, chat);
   final Pictures pictures;
   late final Attachment attachment = Attachment(_core);
@@ -721,23 +926,53 @@ class OpenChat extends ChangeNotifier {
   /// Чому не вийшло послухати чи записати, доки цього не закрили.
   PlayTrouble? playTrouble;
 
-  /// На що відповідає те, що зараз пишуть.
-  Message? reply;
+  /// На що відповідає те, що зараз пишуть; `null` — ні на що або повідомлення у вікні ще немає.
+  Message? get reply => _reply;
+  Message? _reply;
 
-  /// Відповідь із чернетки, поки самого повідомлення у вікні немає; 0 — такої немає.
-  int draftReply = 0;
+  /// Те саме для ядра, разом із фрагментом.
+  ReplySpot get replySpot => _replySpot;
+  ReplySpot _replySpot = ReplySpot.none;
 
-  int get replyId => reply?.id ?? draftReply;
+  /// Відповісти на [message], а з [spot] — на його фрагмент. Саме [spot] — відповідь із чернетки,
+  /// самого повідомлення якої у вікні немає.
+  void answer(Message? message, {ReplySpot? spot}) {
+    _reply = message;
+    _replySpot =
+        spot ?? (message == null ? ReplySpot.none : ReplySpot(message.id));
+  }
+
+  /// Слова фрагмента, на який відповідають; `null` — на все повідомлення.
+  String? get replyQuote {
+    final String? text = _reply?.text;
+    final int end = _replySpot.start + _replySpot.len;
+    if (text == null || _replySpot.len == 0 || end > text.length) {
+      return null;
+    }
+    // Сховане спойлером над полем не відкрити: воно лишається схованим.
+    return covered(
+      text.substring(_replySpot.start, end),
+      shifted(_reply!.more.marks, -_replySpot.start).toList(),
+    );
+  }
+
+  /// Чи можна звідси копіювати, а отже й виділяти. Без шапки ще не знаємо.
+  bool canCopy(Message message) =>
+      !message.protected &&
+      !(info?.protected ?? true) &&
+      message.content != Content.oneTime;
+
+  bool _isClosed = false;
 
   /// Файл щойно збережено.
   bool saved = false;
 
-  /// Повідомлення пішло у «Збережене».
-  bool kept = false;
+  /// Звістка, на яку нема чого відповідати.
+  ChatNote? note;
 
-  void tellKept() {
+  void tell(ChatNote note) {
     forgetRefusal();
-    kept = true;
+    this.note = note;
     _savedTimer = Timer(_savedTime, forgetRefusal);
     notifyListeners();
   }
@@ -837,7 +1072,7 @@ class OpenChat extends ChangeNotifier {
   bool _isDraftStored;
 
   /// Набране, якого ядро ще не знає.
-  (Marked, int)? _unsaved;
+  (Marked, ReplySpot)? _unsaved;
   Timer? _draftTimer;
 
   /// Екран ставить тут опору на те, що читають, поки повідомлення ще на старих місцях.
@@ -874,9 +1109,31 @@ class OpenChat extends ChangeNotifier {
 
   /// Поверх чату — шар на все вікно.
   bool get isCovered =>
-      viewed != null || once.isOpen || showsKey || duties.sheet != null;
+      viewed != null ||
+      once.isOpen ||
+      showsKey ||
+      duties.sheet != null ||
+      acts.isOpen;
+
+  Room get room => Room(chat, topic: topic);
 
   void start() => _openCore(_at);
+
+  /// Далі — як завжди: показане прочитано. Ядро теж має відкрити чат по-справжньому, тож усе
+  /// приходить ще раз, а читане лишається на місці, як і в чаті, до якого вернулись.
+  void stopPeeking() {
+    if (!peeks) {
+      return;
+    }
+    peeks = false;
+    if (!window.isBlank) {
+      final bool follows = whereNow?.call()?.follows ?? true;
+      _at = follows ? 0 : math.max(0, window.pivot);
+      window.held = true;
+    }
+    _openCore(_at);
+    notifyListeners();
+  }
 
   void _openCore(int at) {
     _isKnown = false;
@@ -884,7 +1141,9 @@ class OpenChat extends ChangeNotifier {
       _asked = topic;
       _told = null;
     }
-    if (topic == 0) {
+    if (peeks) {
+      _core.acts.peek(room, at: at);
+    } else if (topic == 0) {
       _core.openChat(chat, at: at);
     } else {
       _core.talk.openTopic(chat, topic, at: at);
@@ -978,6 +1237,51 @@ class OpenChat extends ChangeNotifier {
     duties.apply(news);
   }
 
+  /// Перейти до згадки, реакції чи на початок: де це, знає ядро.
+  void seek(SeekTo to) {
+    forgetRefusal();
+    acts.seek(room, to);
+  }
+
+  void found(PlaceFound place) {
+    if (place.room.chat != chat || _isOther(place.room.topic)) {
+      return;
+    }
+    if (place.id == 0) {
+      tell(ChatNote.nothingThere);
+    } else {
+      goTo(place.id);
+    }
+  }
+
+  /// Велика картинка [message] — у буфер: [copy] кладе її туди з позначкою для менеджерів.
+  void copyPicture(
+    Message message,
+    Future<void> Function(ui.Image image) copy,
+  ) {
+    forgetRefusal();
+    pictures.take(message.id, (ui.Image? image) async {
+      if (image != null) {
+        await copy(image);
+        image.dispose();
+      }
+      // Поки картинка йшла в буфер, чат могли й закрити.
+      if (!_isClosed) {
+        tell(image == null ? ChatNote.pictureFailed : ChatNote.pictureCopied);
+      }
+    });
+  }
+
+  /// Посилання на повідомлення прийшло: копіює його екран.
+  void Function(String url)? onLink;
+
+  void linked(LinkFound link) {
+    if (link.chat == chat) {
+      onLink?.call(link.url);
+      tell(ChatNote.linkCopied);
+    }
+  }
+
   /// Розгорнути щось поверх чату; відмова на попереднє там була б чужою.
   void openSheet(ChatSheet sheet) {
     forgetRefusal();
@@ -986,27 +1290,31 @@ class OpenChat extends ChangeNotifier {
 
   /// Що мусить стояти в полі щойно показаного чату: чернетку ядро каже раніше, ніж поле з'явиться.
   Draft? get typedDraft => switch (_unsaved) {
-    (final Marked text, final int reply) => _draftOf(text, reply),
+    (final Marked text, final ReplySpot reply) => _draftOf(text, reply),
     null => draft,
   };
 
-  Draft _draftOf(Marked text, int reply) => Draft(
+  Draft _draftOf(Marked text, ReplySpot reply) => Draft(
     chat: chat,
     topic: topic,
-    reply: text.isEmpty ? 0 : reply,
+    reply: text.isEmpty ? ReplySpot.none : reply,
     text: text.text,
     marks: text.marks,
   );
 
   /// Набране змінилось: [text] з відповіддю на [reply]. Одразу не кажемо — людина ще пише. З
   /// [waits] не кажемо, й доки чат відкрито: набране ще може стати підписом одноразового.
-  void keepDraft(Marked text, {int reply = 0, bool waits = false}) {
+  void keepDraft(
+    Marked text, {
+    ReplySpot reply = ReplySpot.none,
+    bool waits = false,
+  }) {
     final Draft? known = draft;
     _draftTimer?.cancel();
     final bool same =
         text.text == (known?.text ?? '') &&
         // Відповідь без тексту — ще не чернетка.
-        (text.isEmpty || reply == (known?.reply ?? 0)) &&
+        (text.isEmpty || reply == (known?.reply ?? ReplySpot.none)) &&
         sameMarks(text.marks, known?.marks ?? const <Mark>[]);
     if (same) {
       _unsaved = null;
@@ -1019,7 +1327,7 @@ class OpenChat extends ChangeNotifier {
   }
 
   void _tellDraft() {
-    if (_unsaved case (final Marked text, final int reply)) {
+    if (_unsaved case (final Marked text, final ReplySpot reply)) {
       _unsaved = null;
       final Draft next = _draftOf(text, reply);
       draft = next;
@@ -1077,12 +1385,10 @@ class OpenChat extends ChangeNotifier {
     _core.talk.unpinAll(chat);
   }
 
-  /// Приєднатись чи вийти.
-  void join({required bool on}) {
+  /// Приєднатись; виходять дією чату ([RowAct.delete]).
+  void join() {
     forgetRefusal();
-    // Чату, з якого вийшли, більше немає: показувати це помилкою нема чого.
-    _leaving = !on;
-    _core.talk.joinChat(chat, on: on);
+    _core.talk.joinChat(chat, on: true);
   }
 
   void apply(OneChatEvent event) {
@@ -1120,6 +1426,7 @@ class OpenChat extends ChangeNotifier {
           }
           window.add(history);
         }
+        texts.settle((int id) => window[id]);
         _comeBack();
         _isForgotten = false;
         _jumps = false;
@@ -1141,12 +1448,15 @@ class OpenChat extends ChangeNotifier {
         beforeChange?.call();
         own.forEach(_follow);
         window.put(own);
+        texts.settle((int id) => window[id]);
         for (final Message message in own) {
           _edits.remove(message.id);
         }
       case MessagesGone():
         beforeChange?.call();
         window.remove(event.ids);
+        texts.settle((int id) => window[id]);
+        picks.gone(event.ids);
         event.ids.forEach(_moving.remove);
         event.ids.forEach(pictures.forget);
         stickers.forget(event.ids);
@@ -1261,6 +1571,10 @@ class OpenChat extends ChangeNotifier {
   /// Повідомлення змінилось: те саме мусить статися з його картинкою і файлом.
   void _follow(Message message) {
     final Message? old = window[message.id];
+    if (message.id == _reply?.id) {
+      // Фрагмент показує на місце в тексті: у зміненому там уже інше.
+      answer(message, spot: message.text == _reply?.text ? _replySpot : null);
+    }
     if (message.was != 0) {
       pictures.rename(message.was, message.id);
       voices.rename(chat, message.was, message.id);
@@ -1386,9 +1700,8 @@ class OpenChat extends ChangeNotifier {
       return;
     }
     _beforeSend();
-    recorder.send(chat, reply: replyId);
-    reply = null;
-    draftReply = 0;
+    recorder.send(chat, reply: replySpot);
+    answer(null);
     // Набране лишається в полі, але відповідь забрало голосове.
     if (typedDraft case final Draft typed) {
       keepDraft(
@@ -1550,7 +1863,11 @@ class OpenChat extends ChangeNotifier {
   }
 
   /// `false` — задовге: ядро його не отримало.
-  bool send(String text, {List<Mark> marks = const <Mark>[], int reply = 0}) {
+  bool send(
+    String text, {
+    List<Mark> marks = const <Mark>[],
+    ReplySpot reply = ReplySpot.none,
+  }) {
     _beforeSend();
     final bool taken = _core.sendText(
       chat,
@@ -1570,7 +1887,7 @@ class OpenChat extends ChangeNotifier {
   bool sendAttachment(
     String text, {
     List<Mark> marks = const <Mark>[],
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
   }) {
     _beforeSend();
     return attachment.send(chat, text, reply: reply, marks: marks);
@@ -1578,6 +1895,16 @@ class OpenChat extends ChangeNotifier {
 
   void _beforeSend() {
     forgetRefusal();
+    if (peeks) {
+      // Відповівши, людина вже не вдає, що не бачила. Ядро з надісланим знімає це саме, тож
+      // прочитане кажемо після нього.
+      peeks = false;
+      _readTimer?.cancel();
+      _readTimer = Timer(_readPause, () {
+        _tellRead();
+        _tellSaw();
+      });
+    }
     if (!window.end || window.held) {
       // Своє повідомлення стане в кінець, а його тут не видно. Залишене кінця ще не знає.
       openAt(0);
@@ -1601,10 +1928,21 @@ class OpenChat extends ChangeNotifier {
   /// Зміна повідомлення [id], якої сервер ще не прийняв або не прийняв узагалі.
   (Message, Marked)? takeEdit(int id) => _edits.remove(id);
 
-  void delete(int id, {required bool forAll}) {
+  /// Видаляє [ids] одним проханням: або все, або нічого.
+  void delete(List<int> ids, {required bool forAll}) {
     forgetRefusal();
-    _deleting.add(id);
-    _core.deleteMessage(chat, id, forAll: forAll);
+    _deleting.addAll(ids);
+    if (ids case [final int id]) {
+      _core.deleteMessage(chat, id, forAll: forAll);
+    } else {
+      _core.acts.deleteMessages(chat, ids, forAll: forAll);
+    }
+  }
+
+  /// Замінити вибраним файлом той, що в [message]. `false` — підпис задовгий.
+  bool replaceFile(Message message, Marked text) {
+    forgetRefusal();
+    return attachment.replace(chat, message.id, text);
   }
 
   void retry(int id) {
@@ -1618,12 +1956,12 @@ class OpenChat extends ChangeNotifier {
         trouble != null ||
         playTrouble != null ||
         saved ||
-        kept) {
+        note != null) {
       refusal = null;
       trouble = null;
       playTrouble = null;
       saved = false;
-      kept = false;
+      note = null;
       notifyListeners();
     }
   }
@@ -1640,8 +1978,28 @@ class OpenChat extends ChangeNotifier {
     }
   }
 
+  /// На екрані згадки й реакції, яких людина ще не бачила; кажемо раз.
+  void saw(Iterable<Message> visible) {
+    for (final Message message in visible) {
+      if (message.more.fresh && message.id > 0 && _sawTold.add(message.id)) {
+        _saw.add(message.id);
+      }
+    }
+    _tellSaw();
+  }
+
+  final Set<int> _sawTold = <int>{};
+  final List<int> _saw = <int>[];
+
+  void _tellSaw() {
+    if (!peeks && _saw.isNotEmpty) {
+      _core.acts.saw(chat, _saw.take(pickedMessagesMax).toList());
+      _saw.clear();
+    }
+  }
+
   void _tellRead() {
-    if (_seen > _read) {
+    if (!peeks && _seen > _read) {
       _read = _seen;
       _core.readChat(chat, _read);
       _readTimer = Timer(_readPause, _tellRead);
@@ -1709,7 +2067,7 @@ class OpenChat extends ChangeNotifier {
   void dispose() {
     _readTimer?.cancel();
     // Прочитане перед самим виходом інакше лишилось би непрочитаним.
-    if (_seen > _read) {
+    if (!peeks && _seen > _read) {
       _core.readChat(chat, _seen);
     }
     _draftTimer?.cancel();
@@ -1726,6 +2084,9 @@ class OpenChat extends ChangeNotifier {
     recorder.dispose();
     attachment.dispose();
     duties.dispose();
+    texts.dispose();
+    picks.dispose();
+    _isClosed = true;
     super.dispose();
   }
 }

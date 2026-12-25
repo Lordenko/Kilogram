@@ -1,11 +1,18 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../actions/action.dart';
+import '../actions/folder_acts.dart';
 import '../chats/chats.dart';
 import '../core/core_client.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
 import '../design/parts/app_icon.dart';
+import '../design/parts/menu_entry.dart';
 import '../l10n/generated/app_localizations.dart';
+import '../widgets/drop_frame.dart';
+import '../widgets/mouse_drag.dart';
+import '../widgets/row_menu.dart';
+import 'chat_slots.dart' show MessageAction;
 
 /// Значок папки за емодзі, яким його називає сервер (`ui/filter_icons.cpp` Telegram Desktop).
 AppIcon folderIcon(String emoticon) =>
@@ -70,39 +77,157 @@ bool hasFolders(Chats chats) =>
     chats.folders.folders.any((Folder folder) => folder.id != 0) ||
     chats.folders.archived > 0;
 
+/// Меню папок: дії — з реєстру.
+class _PlaceMenu extends StatelessWidget {
+  const _PlaceMenu({
+    required this.chats,
+    required this.menu,
+    required this.onEdit,
+    required this.child,
+  });
+
+  final Chats chats;
+  final GlobalKey<RowMenuState> menu;
+  final VoidCallback onEdit;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = AppLocalizations.of(context);
+    return RowMenu(
+      key: menu,
+      label: l10n.actFolder,
+      items: (Object of) {
+        final _Place place = of as _Place;
+        return <Widget>[
+          for (final MessageAction one in bound(
+            folderActs,
+            l10n,
+            FolderScope(
+              chats,
+              place.place,
+              title: place.title,
+              unread: place.unread,
+              onEdit: onEdit,
+            ),
+          ))
+            MenuEntry(icon: one.icon, label: one.label, onPressed: one.run),
+        ];
+      },
+      child: child,
+    );
+  }
+}
+
+/// Місце, на яке можна покласти чат (у папку чи в архів) або іншу папку — поміняти порядок.
+class _Drop extends StatelessWidget {
+  const _Drop({
+    required this.chats,
+    required this.place,
+    required this.onMenu,
+    required this.child,
+  });
+
+  final Chats chats;
+  final _Place place;
+  final ValueChanged<Offset> onMenu;
+  final Widget child;
+
+  bool _takes(Object what) => switch (what) {
+    ChatRow() => chats.canPut(what, place.place),
+    ChatPlace() =>
+      what != place.place && place.place.kind != ChatPlaceKind.archive,
+    _ => false,
+  };
+
+  void _take(Object what) {
+    switch (what) {
+      case ChatRow():
+        chats.put(what, place.place);
+      case ChatPlace():
+        chats.moveFolder(what, place.place);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => DragTarget<Object>(
+    onWillAcceptWithDetails: (DragTargetDetails<Object> over) =>
+        _takes(over.data),
+    onAcceptWithDetails: (DragTargetDetails<Object> over) => _take(over.data),
+    builder: (_, List<Object?> over, _) {
+      final Widget item = DropFrame(
+        on: over.isNotEmpty,
+        child: GestureDetector(
+          excludeFromSemantics: true,
+          onSecondaryTapUp: (TapUpDetails tap) => onMenu(tap.globalPosition),
+          onLongPressStart: (LongPressStartDetails press) =>
+              onMenu(press.globalPosition),
+          child: child,
+        ),
+      );
+      // Архів завжди останній.
+      return place.place.kind == ChatPlaceKind.archive
+          ? item
+          : MouseDrag<ChatPlace>(
+              data: place.place,
+              feedback: DragPill(place.title),
+              child: item,
+            );
+    },
+  );
+}
+
 /// Стовпець папок ліворуч від списку.
-class FoldersColumn extends StatelessWidget {
+class FoldersColumn extends StatefulWidget {
   const FoldersColumn({required this.chats, required this.onEdit, super.key});
 
   final Chats chats;
   final VoidCallback onEdit;
 
   @override
+  State<FoldersColumn> createState() => _FoldersColumnState();
+}
+
+class _FoldersColumnState extends State<FoldersColumn> {
+  final GlobalKey<RowMenuState> _menu = GlobalKey<RowMenuState>();
+
+  @override
   Widget build(BuildContext context) {
     final AppLocalizations l10n = AppLocalizations.of(context);
     final Look look = Look.of(context);
+    final Chats chats = widget.chats;
     return SizedBox(
       width: look.metric(Metric.windowFoldersWidth),
       child: Material(
         color: look.color(ColorRole.foldersBg),
-        child: ListView(
-          children: <Widget>[
-            for (final _Place place in _placesOf(l10n, chats))
+        child: _PlaceMenu(
+          chats: chats,
+          menu: _menu,
+          onEdit: widget.onEdit,
+          child: ListView(
+            children: <Widget>[
+              for (final _Place place in _placesOf(l10n, chats))
+                _Drop(
+                  chats: chats,
+                  place: place,
+                  onMenu: (Offset at) => _menu.currentState?.open(place, at),
+                  child: _Item(
+                    icon: place.icon,
+                    title: place.title,
+                    unread: place.unread,
+                    open: chats.place == place.place,
+                    onTap: () => chats.show(place.place),
+                  ),
+                ),
               _Item(
-                icon: place.icon,
-                title: place.title,
-                unread: place.unread,
-                open: chats.place == place.place,
-                onTap: () => chats.show(place.place),
+                icon: AppIcon.folderEdit,
+                title: l10n.talkFoldersEdit,
+                unread: 0,
+                open: null,
+                onTap: widget.onEdit,
               ),
-            _Item(
-              icon: AppIcon.folderEdit,
-              title: l10n.talkFoldersEdit,
-              unread: 0,
-              open: null,
-              onTap: onEdit,
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -220,10 +345,20 @@ class _Badge extends StatelessWidget {
 }
 
 /// Ті самі папки одним рядком: у вузькому вікні стовпцеві немає місця.
-class FoldersStrip extends StatelessWidget {
-  const FoldersStrip({required this.chats, super.key});
+class FoldersStrip extends StatefulWidget {
+  const FoldersStrip({required this.chats, required this.onEdit, super.key});
 
   final Chats chats;
+  final VoidCallback onEdit;
+
+  @override
+  State<FoldersStrip> createState() => _FoldersStripState();
+}
+
+class _FoldersStripState extends State<FoldersStrip> {
+  final GlobalKey<RowMenuState> _menu = GlobalKey<RowMenuState>();
+
+  Chats get chats => widget.chats;
 
   @override
   Widget build(BuildContext context) {
@@ -231,14 +366,24 @@ class FoldersStrip extends StatelessWidget {
     final Look look = Look.of(context);
     return Material(
       color: look.color(ColorRole.windowBg),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        child: Row(
-          children: <Widget>[
-            for (final _Place place in _placesOf(l10n, chats))
-              _tab(l10n, look, place),
-          ],
+      child: _PlaceMenu(
+        chats: chats,
+        menu: _menu,
+        onEdit: widget.onEdit,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Row(
+            children: <Widget>[
+              for (final _Place place in _placesOf(l10n, chats))
+                _Drop(
+                  chats: chats,
+                  place: place,
+                  onMenu: (Offset at) => _menu.currentState?.open(place, at),
+                  child: _tab(l10n, look, place),
+                ),
+            ],
+          ),
         ),
       ),
     );

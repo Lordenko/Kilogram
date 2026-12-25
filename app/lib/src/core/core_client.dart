@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kReleaseMode;
 
 import 'accounts.dart';
+import 'acts.dart';
 import 'calls.dart';
 import 'chats.dart';
 import 'designs.dart';
@@ -13,6 +14,7 @@ import 'system.dart';
 import 'talk.dart';
 
 export 'accounts.dart';
+export 'acts.dart';
 export 'calls.dart';
 export 'chats.dart';
 export 'designs.dart';
@@ -105,6 +107,10 @@ abstract interface class CoreClient {
   /// [DutyChanged].
   DutyClient get duty;
 
+  /// Кілька чатів чи повідомлень одразу, звук, переходи, скарга, спільні папки. Відповідь —
+  /// [ActChanged].
+  ActClient get acts;
+
   /// Які рядки списку чатів [place] видно, до [chatRowsMax]. Відповідь — [ChatsChanged], і далі
   /// щоразу, як вони зміняться.
   void showChats({
@@ -128,13 +134,13 @@ abstract interface class CoreClient {
   /// Старіші чи новіші за [from]. Відповідь — [HistoryLoaded].
   void loadHistory(int chat, {required int from, required bool newer});
 
-  /// Надіслати текст; [topic] — 0 чи тема, [reply] — 0 чи номер повідомлення. `false` — задовгий:
+  /// Надіслати текст; [topic] — 0 чи тема, [reply] — на що відповідь. `false` — задовгий:
   /// ядро його не отримало, тож текст мусить лишитись у полі.
   bool sendText(
     int chat,
     String text, {
     int topic = 0,
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
   });
 
@@ -214,7 +220,7 @@ abstract interface class CoreClient {
   bool sendPicked(
     int chat,
     String text, {
-    int reply = 0,
+    ReplySpot reply = ReplySpot.none,
     List<int> photos = const <int>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
@@ -283,7 +289,11 @@ abstract interface class CoreClient {
   void recordVoice();
 
   /// Досить: надіслати записане; [once] — послухати його можна буде лише раз.
-  void sendVoice(int chat, {int reply = 0, bool once = false});
+  void sendVoice(
+    int chat, {
+    ReplySpot reply = ReplySpot.none,
+    bool once = false,
+  });
 
   /// Досить: забути записане.
   void dropVoice();
@@ -724,6 +734,13 @@ final class DutyChanged extends ChatEvent {
   const DutyChanged(this.news);
 
   final DutyNews news;
+}
+
+/// Новина про дії: місце, хто прочитав, скарга, посилання, запрошення, теги.
+final class ActChanged extends ChatEvent {
+  const ActChanged(this.news);
+
+  final ActNews news;
 }
 
 /// Секретний чат створено: його вже можна відкрити.

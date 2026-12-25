@@ -213,12 +213,23 @@ class _DemoCore implements CoreClient {
   DutyClient get duty => const _DemoDuty();
 
   @override
+  ActClient get acts => const _DemoAct();
+
+  @override
   Object? noSuchMethod(Invocation invocation) => false;
 }
 
 @immutable
 class _DemoDuty implements DutyClient {
   const _DemoDuty();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => false;
+}
+
+@immutable
+class _DemoAct implements ActClient {
+  const _DemoAct();
 
   @override
   Object? noSuchMethod(Invocation invocation) => false;

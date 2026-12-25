@@ -1,6 +1,7 @@
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../rust/api/talk.dart' as rust;
+import 'bridge_act.dart';
 import 'bridge_core_client.dart';
 import 'bridge_duty.dart';
 import 'talk.dart';
@@ -83,14 +84,6 @@ class BridgeTalk implements TalkClient {
   bool orderFolders(List<int> ids) => rust.orderFolders(ids: ids);
 
   @override
-  void archiveChat(int chat, {required bool on}) =>
-      rust.archiveChat(chat: chat, on_: on);
-
-  @override
-  void pinChat(ChatPlace place, int chat, {required bool on}) =>
-      rust.pinChat(place: placeTo(place), chat: chat, on_: on);
-
-  @override
   bool orderPinnedChats(ChatPlace place, List<int> chats) =>
       rust.orderPinnedChats(
         place: placeTo(place),
@@ -123,18 +116,14 @@ class BridgeTalk implements TalkClient {
     to: to,
     topic: topic,
     ids: Int64List.fromList(ids),
-    look: switch (look) {
-      ForwardLook.whole => rust.ForwardLook.whole,
-      ForwardLook.noAuthor => rust.ForwardLook.noAuthor,
-      ForwardLook.noCaption => rust.ForwardLook.noCaption,
-    },
+    look: lookTo(look),
   );
 
   @override
   bool saveDraft(Draft draft) => rust.saveDraft(
     chat: draft.chat,
     topic: draft.topic,
-    reply: draft.reply,
+    reply: replyTo(draft.reply),
     text: draft.text,
     marks: marksTo(draft.marks),
   );
@@ -224,7 +213,7 @@ TalkNews? talkNews(rust.TalkInfo info) {
       Draft(
         chat: draft.chat,
         topic: draft.topic,
-        reply: draft.reply,
+        reply: replyFrom(draft.reply),
         text: draft.text,
         marks: marksFrom(draft.marks),
       ),
@@ -284,6 +273,8 @@ ChatRowMore rowMoreFrom(rust.ChatRowMore more) => ChatRowMore(
   draft: more.draft,
   trust: trustFrom(more.trust),
   photo: more.photo,
+  acts: chatActsFrom(more.acts),
+  tags: more.tags.toList(growable: false),
 );
 
 ChatMore chatMoreFrom(rust.ChatMore more) => ChatMore(
@@ -298,6 +289,10 @@ ChatMore chatMoreFrom(rust.ChatMore more) => ChatMore(
   canLeave: more.canLeave,
   trust: trustFrom(more.trust),
   photo: more.photo,
+  acts: chatActsFrom(more.acts),
+  mentions: more.mentions,
+  reactions: more.reactions,
+  lives: more.lives,
 );
 
 MessageMore messageMoreFrom(rust.MessageMore more) => MessageMore(
@@ -313,6 +308,7 @@ MessageMore messageMoreFrom(rust.MessageMore more) => MessageMore(
   pinned: more.pinned,
   canForward: more.canForward,
   canPin: more.canPin,
+  fresh: more.fresh,
   rank: more.rank,
   reactions: reactionsFrom(more.reactions),
   poll: pollFrom(more.poll),

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -68,6 +69,61 @@ List<Mark> toggled(List<Mark> marks, MarkKind kind, int start, int end) {
   ];
 }
 
+/// Найдовша адреса під словом, байтів: довшої ядро не бере.
+const int maxAddress = 2048;
+
+/// Адреса, набрана людиною; `null` — це не вебадреса. Без схеми — `https`: `http` людина мусить
+/// написати сама.
+String? webAddress(String typed) {
+  final String text = typed.trim();
+  final String whole = text.contains('://') ? text : 'https://$text';
+  final Uri? uri = Uri.tryParse(whole);
+  final bool fits =
+      uri != null &&
+      const <String>{'http', 'https', 'tg'}.contains(uri.scheme) &&
+      uri.userInfo.isEmpty &&
+      (uri.scheme == 'tg' || uri.host.contains('.')) &&
+      uri.host.isNotEmpty &&
+      utf8.encode(whole).length <= maxAddress &&
+      !whole.contains(RegExp(r'\s'));
+  return fits ? whole : null;
+}
+
+/// Посилання, що стоїть на [start]–[end] чи торкається їх; порожньо — жодного.
+String linkOn(List<Mark> marks, int start, int end) => marks
+    .where(
+      (Mark mark) =>
+          mark.kind == MarkKind.link && mark.start < end && mark.end > start,
+    )
+    .map((Mark mark) => mark.detail)
+    .firstWhere((_) => true, orElse: () => '');
+
+/// Ставить на [start]–[end] посилання [address]; `null` — прибирає всі, що там є.
+List<Mark> withLink(
+  List<Mark> marks,
+  String? address,
+  int start,
+  int end,
+) => <Mark>[
+  for (final Mark mark in marks)
+    if (mark.kind != MarkKind.link || mark.end <= start || mark.start >= end)
+      mark
+    else if (address != null) ...<Mark>[
+      // Два посилання на одному слові сервер не розрізнить: старе лишається довкола нового.
+      if (mark.start < start)
+        Mark(
+          MarkKind.link,
+          mark.start,
+          start - mark.start,
+          detail: mark.detail,
+        ),
+      if (mark.end > end)
+        Mark(MarkKind.link, end, mark.end - end, detail: mark.detail),
+    ],
+  if (address != null && start < end)
+    Mark(MarkKind.link, start, end - start, detail: address),
+];
+
 /// Оформлення [marks] тексту [was] після того, як його виправили на [now].
 ///
 /// Поле редагує лише текст, і без цього виправлена літера стирала б усе оформлення повідомлення.
@@ -120,7 +176,8 @@ bool sameMarks(List<Mark> a, List<Mark> b) =>
       final Mark other = b[one.$1];
       return one.$2.kind == other.kind &&
           one.$2.start == other.start &&
-          one.$2.len == other.len;
+          one.$2.len == other.len &&
+          one.$2.detail == other.detail;
     });
 
 /// Позначка після заміни [from]–[to]; `null` — від неї нічого не лишилось.
