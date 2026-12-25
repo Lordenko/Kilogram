@@ -12,6 +12,7 @@ use super::*;
 mod duty;
 mod secret;
 mod talk;
+mod warm;
 
 const PERSON: i64 = 5;
 const GROUP: i64 = -6;
