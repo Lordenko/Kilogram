@@ -251,10 +251,10 @@ class App:
         return int(size.split()[0]), pixels
 
     def history(self):
-        """Рядки пікселів самої історії: без списку, шапки й поля вводу."""
+        """Рядки пікселів самої історії: без списку, шапки й поля вводу (масштаб — 2)."""
         width, pixels = self.screen()
         row = width * 3
-        return [pixels[at + row // 2:at + row] for at in range(100 * row, len(pixels) - 100 * row, row)]
+        return [pixels[at + row // 2:at + row] for at in range(160 * row, len(pixels) - 150 * row, row)]
 
     def share(self, *colors):
         """Яка частка вікна точно одного з кольорів `#rrggbb`."""
@@ -574,10 +574,10 @@ def chats(app, desktop, server, report):
 
 def returned(app):
     """Чат, у який вернулись, — той самий, що залишили: прогорнутий, до пікселя (`AUDIT.md` U180)."""
-    # З поля повз вкладення — до історії, а звідти повз кнопки шапки — до списку.
+    # З поля повз вкладення — до історії, а звідти повз «вниз» і чотири кнопки шапки — до списку.
     app.focus("tab", "tab", mods="SHIFT")
     app.focus("pageup", "pageup")
-    app.focus(*["tab"] * 5, mods="SHIFT")
+    app.focus(*["tab"] * 6, mods="SHIFT")
     time.sleep(1)
     app.shot("r1-left")
     before = app.history()
@@ -585,7 +585,8 @@ def returned(app):
     app.keys("enter")
     time.sleep(1)
     app.shot("r2-other")
-    assert app.history() != before, "інший чат не відкрився"
+    other = sum(a != b for a, b in zip(before, app.history(), strict=True))
+    assert other > len(before) // 2, f"інший чат не відкрився: інших рядків пікселів — {other}"
     app.focus("down")
     app.keys("enter")
     time.sleep(1)
