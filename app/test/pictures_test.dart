@@ -48,7 +48,7 @@ class _Store {
     pictures = Pictures(
       (int id, {required bool full}) => asked.add('$id${full ? ' full' : ''}'),
       decode: decoder.call,
-      limit: limit,
+      room: PictureRoom(limit: limit),
     );
     addTearDown(pictures.dispose);
   }
@@ -223,6 +223,7 @@ void main() {
       final Pictures pictures = Pictures(
         (int id, {required bool full}) {},
         decode: decoder.call,
+        room: PictureRoom(),
       );
       for (int id = 1; id <= 3; id++) {
         pictures.arrived(PictureArrived(_chat, id, _pixels(4), full: false));

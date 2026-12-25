@@ -5517,8 +5517,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatMore dco_decode_chat_more(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return ChatMore(
       forum: dco_decode_bool(arr[0]),
       topic: dco_decode_opt_box_autoadd_topic_info(arr[1]),
@@ -5526,7 +5526,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       muted: dco_decode_bool(arr[3]),
       canJoin: dco_decode_bool(arr[4]),
       canLeave: dco_decode_bool(arr[5]),
-      trust: dco_decode_trust_kind(arr[6]),
+      fades: dco_decode_bool(arr[6]),
+      trust: dco_decode_trust_kind(arr[7]),
     );
   }
 
@@ -8868,6 +8869,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_muted = sse_decode_bool(deserializer);
     var var_canJoin = sse_decode_bool(deserializer);
     var var_canLeave = sse_decode_bool(deserializer);
+    var var_fades = sse_decode_bool(deserializer);
     var var_trust = sse_decode_trust_kind(deserializer);
     return ChatMore(
       forum: var_forum,
@@ -8876,6 +8878,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       muted: var_muted,
       canJoin: var_canJoin,
       canLeave: var_canLeave,
+      fades: var_fades,
       trust: var_trust,
     );
   }
@@ -13267,6 +13270,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.muted, serializer);
     sse_encode_bool(self.canJoin, serializer);
     sse_encode_bool(self.canLeave, serializer);
+    sse_encode_bool(self.fades, serializer);
     sse_encode_trust_kind(self.trust, serializer);
   }
 

@@ -40,17 +40,46 @@ Future<ui.Image> imageOf(Pixels pixels) async {
   }
 }
 
-/// Картинки відкритого чату: просить у ядра лише ті, що на екрані, і тримає не більше за [limit]
-/// байтів. Екран бере картинку щоразу звідси й не зберігає: витіснену вже звільнено.
+/// Спільна межа пам'яті на картинки: відкритого чату й залишених закритих.
+class PictureRoom {
+  PictureRoom({this.limit = 96 * 1024 * 1024});
+
+  final int limit;
+
+  /// Від давно закритого чату до відкритого.
+  final List<Pictures> _all = <Pictures>[];
+
+  bool get _isFull =>
+      _all.fold(0, (int sum, Pictures one) => sum + one._bytes) > limit;
+
+  void _enter(Pictures pictures) => _all
+    ..remove(pictures)
+    ..add(pictures);
+
+  /// Спершу те, чого не було на екрані, далі — видиме в закритих: з нього вони й починаються. Того,
+  /// що перед очима, не чіпає, навіть коли це понад межу.
+  void _fit() {
+    for (final bool seen in const <bool>[false, true]) {
+      for (final Pictures one in _all) {
+        while ((!seen || one._isLeft) && _isFull && one._dropOldest(seen)) {}
+      }
+    }
+  }
+}
+
+/// Картинки одного чату: просить у ядра лише ті, що на екрані, і тримає, доки є місце в [_room].
+/// Екран бере картинку щоразу звідси й не зберігає: витіснену вже звільнено.
 class Pictures extends ChangeNotifier {
-  Pictures(this._ask, {this._decode = imageOf, this.limit = 96 * 1024 * 1024});
+  Pictures(this._ask, {required this._room, this._decode = imageOf}) {
+    _room._enter(this);
+  }
 
   /// Ядру зараз не до картинок: одразу воно відмовило б знову.
   static const Duration _busyPause = Duration(seconds: 1);
 
   final void Function(int id, {required bool full}) _ask;
   final PictureDecoder _decode;
-  final int limit;
+  final PictureRoom _room;
 
   /// Від тих, що найдовше не потрібні: порядок у `Map` — порядок вставляння.
   final Map<(int, PictureSize), ui.Image> _images =
@@ -71,12 +100,29 @@ class Pictures extends ChangeNotifier {
   int? _open;
   int _bytes = 0;
   Timer? _again;
+  bool _isLeft = false;
   bool _disposed = false;
 
   ui.Image? operator []((int, PictureSize) key) => _images[key];
 
   /// Чому картинки немає; `null` — є або ще прийде.
   FileTrouble? troubleOf(int id) => _troubles[id];
+
+  /// Чат закрито, а картинки лишаються. На які чекали, тих уже ніхто не прийме.
+  void leave() {
+    close();
+    _isLeft = true;
+    _again?.cancel();
+    _again = null;
+    _asked.clear();
+    _troubles.clear();
+  }
+
+  /// До чату вернулись.
+  void enter() {
+    _isLeft = false;
+    _room._enter(this);
+  }
 
   /// На екрані зараз [messages].
   void show(Iterable<Message> messages) {
@@ -204,7 +250,7 @@ class Pictures extends ChangeNotifier {
       _drop(now);
       _images[now] = image;
       _bytes += _sizeOf(image);
-      _evict();
+      _room._fit();
     } else if (now.$2 != PictureSize.tiny) {
       _troubles[now.$1] = FileTrouble.unreadable;
     }
@@ -213,16 +259,18 @@ class Pictures extends ChangeNotifier {
 
   static int _sizeOf(ui.Image image) => image.width * image.height * 4;
 
-  /// Того, що перед очима, не чіпає, навіть коли це понад межу.
-  void _evict() {
-    for (final (int, PictureSize) key in _images.keys.toList()) {
-      if (_bytes <= limit) {
-        return;
-      }
-      if (!_visible.containsKey(key.$1) && _open != key.$1) {
-        _drop(key);
-      }
+  /// Прибирає найдавніше потрібну з [seen] — видимих, інакше — з решти. `false` — таких немає.
+  bool _dropOldest(bool seen) {
+    final (int, PictureSize)? oldest = _images.keys
+        .where(
+          ((int, PictureSize) key) =>
+              seen == (_visible.containsKey(key.$1) || _open == key.$1),
+        )
+        .firstOrNull;
+    if (oldest != null) {
+      _drop(oldest);
     }
+    return oldest != null;
   }
 
   void _drop((int, PictureSize) key) {
@@ -267,13 +315,22 @@ class Pictures extends ChangeNotifier {
   }
 
   /// Повідомлення вже немає, або картинка в ньому інша.
-  void forget(int id) {
-    for (final PictureSize size in PictureSize.values) {
-      _drop((id, size));
+  void forget(int id) => forgetAll(<int>[id]);
+
+  void forgetAll(Iterable<int> ids) {
+    final Set<int> gone = ids.toSet();
+    if (gone.isEmpty) {
+      return;
     }
-    _asked.removeWhere(((int, PictureSize) key) => key.$1 == id);
-    _troubles.remove(id);
-    _visible = <int, Message>{..._visible}..remove(id);
+    for (final int id in gone) {
+      for (final PictureSize size in PictureSize.values) {
+        _drop((id, size));
+        _asked.remove((id, size));
+      }
+      _troubles.remove(id);
+    }
+    _visible = <int, Message>{..._visible}
+      ..removeWhere((int id, _) => gone.contains(id));
     notifyListeners();
   }
 
@@ -285,6 +342,7 @@ class Pictures extends ChangeNotifier {
     _disposed = true;
     _again?.cancel();
     _images.keys.toList().forEach(_drop);
+    _room._all.remove(this);
     super.dispose();
   }
 }

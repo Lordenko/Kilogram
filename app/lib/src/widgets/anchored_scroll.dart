@@ -5,7 +5,11 @@ import 'package:flutter/widgets.dart';
 /// Прокрутка `CustomScrollView(center:)`, у якого опору можна міняти, не зрушивши показаного:
 /// нуль — верх опорного рядка, тож з новою опорою рахунок починається від неї.
 class AnchoredScrollController extends ScrollController {
-  AnchoredScrollController({required this.below, required this.follows});
+  AnchoredScrollController({
+    required this.below,
+    required this.follows,
+    super.initialScrollOffset,
+  });
 
   /// Висота всього від опори вниз, за останньою розкладкою.
   final double Function() below;
@@ -25,6 +29,7 @@ class AnchoredScrollController extends ScrollController {
     follows: follows,
     physics: physics,
     context: context,
+    initialPixels: initialScrollOffset,
     oldPosition: oldPosition,
   );
 }
@@ -37,6 +42,7 @@ class AnchoredScrollPosition extends ScrollPositionWithSingleContext {
     required this.follows,
     required super.physics,
     required super.context,
+    super.initialPixels,
     super.oldPosition,
   });
 
