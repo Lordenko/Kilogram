@@ -341,13 +341,13 @@ impl Chats<'_> {
              WHERE d.space = ?1 AND {shown} AND ?5 >= 0 AND ?6 >= 0"
         );
         let place = params![self.space, folder, flags, now, first, count];
-        let mut s = self.conn.prepare(&sql)?;
+        let mut s = self.conn.prepare_cached(&sql)?;
         let total = s.query_row(place, |r| r.get(0))?;
         let sql = format!(
             "{} {shown} ORDER BY {order} LIMIT ?6 OFFSET ?5",
             header_sql(pinned, joins)
         );
-        let mut s = self.conn.prepare(&sql)?;
+        let mut s = self.conn.prepare_cached(&sql)?;
         let headers = s.query_map(place, header)?;
         // Ненадіслане й чернетки є в одиниць чатів: дешевше спитати, у яких, ніж питати про кожен.
         let (queued, mut drafts) = (self.queued_chats()?, self.chat_drafts()?);
@@ -374,7 +374,7 @@ impl Chats<'_> {
     /// Чати, де щось чекає на надсилання.
     fn queued_chats(&self) -> Result<BTreeSet<i64>, StoreError> {
         let sql = "SELECT DISTINCT chat FROM tg_outbox WHERE space = ?1";
-        let mut s = self.conn.prepare(sql)?;
+        let mut s = self.conn.prepare_cached(sql)?;
         let chats = s.query_map([self.space], |r| r.get(0))?;
         Ok(chats.collect::<Result<_, _>>()?)
     }
@@ -398,7 +398,7 @@ impl Chats<'_> {
     }
 
     fn row(&self, chat: i64, id: i32, length: u32) -> Result<Option<Shown>, StoreError> {
-        let mut s = self.conn.prepare(&format!("{SHOWN} m.id = ?3"))?;
+        let mut s = self.conn.prepare_cached(&format!("{SHOWN} m.id = ?3"))?;
         let row = s.query_row(params![self.space, chat, id, length], shown);
         let row = row.optional()?;
         row.map(|row| self.unseal(chat, row, length)).transpose()
@@ -469,7 +469,8 @@ impl Chats<'_> {
                  AND (d.unread > 0 OR d.marked)",
             listed()
         );
-        let count: i64 = self.conn.query_row(&sql, [self.space], |r| r.get(0))?;
+        let mut s = self.conn.prepare_cached(&sql)?;
+        let count: i64 = s.query_row([self.space], |r| r.get(0))?;
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
@@ -479,7 +480,7 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn header(&self, chat: i64) -> Result<Option<Header>, StoreError> {
         let sql = format!("{} d.chat = ?2", header_sql("d.pinned > 0", ""));
-        let mut s = self.conn.prepare(&sql)?;
+        let mut s = self.conn.prepare_cached(&sql)?;
         Ok(s.query_row([self.space, chat], header).optional()?)
     }
 
@@ -488,7 +489,7 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn only(&self, kind: u8) -> Result<Option<i64>, StoreError> {
-        let mut s = self.conn.prepare(
+        let mut s = self.conn.prepare_cached(
             "SELECT d.chat FROM tg_dialog d JOIN tg_peer p ON p.space = d.space AND p.id = d.chat
              WHERE d.space = ?1 AND p.kind = ?2 LIMIT 1",
         )?;
@@ -514,7 +515,7 @@ impl Chats<'_> {
             listed(),
             peer_flags::CONTACT
         );
-        let mut s = self.conn.prepare(&sql)?;
+        let mut s = self.conn.prepare_cached(&sql)?;
         let mut rows = s.query([self.space])?;
         let mut found = Vec::new();
         while let Some(row) = rows.next()? {
@@ -540,7 +541,7 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn title(&self, id: i64) -> Result<String, StoreError> {
         let sql = "SELECT title FROM tg_peer WHERE space = ?1 AND id = ?2";
-        let mut s = self.conn.prepare(sql)?;
+        let mut s = self.conn.prepare_cached(sql)?;
         let row = s.query_row([self.space, id], |r| r.get(0));
         Ok(row.optional()?.unwrap_or_default())
     }
@@ -551,7 +552,7 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn flags(&self, id: i64) -> Result<u32, StoreError> {
         let sql = "SELECT flags FROM tg_peer WHERE space = ?1 AND id = ?2";
-        let mut s = self.conn.prepare(sql)?;
+        let mut s = self.conn.prepare_cached(sql)?;
         let row = s.query_row([self.space, id], |r| r.get(0));
         Ok(row.optional()?.unwrap_or(0))
     }
@@ -597,7 +598,7 @@ impl Chats<'_> {
     ) -> Result<Vec<Shown>, StoreError> {
         let ids = listing(ids);
         let sql = format!("{SHOWN} m.id {LISTED} ORDER BY m.id");
-        let mut s = self.conn.prepare(&sql)?;
+        let mut s = self.conn.prepare_cached(&sql)?;
         let rows = s.query_map(params![self.space, chat, ids, length], shown)?;
         rows.map(|row| self.unseal(chat, row?, length)).collect()
     }
@@ -625,13 +626,13 @@ impl Chats<'_> {
     }
 
     fn queue(&self, room: Room, order: &str) -> Result<Vec<Shown>, StoreError> {
-        let mut s = self.conn.prepare(&format!(
+        let mut s = self.conn.prepare_cached(&format!(
             "SELECT num, date, text, reply, failed, content, detail, media, size, width, height,
                  seconds, album, length, wave, topic, marks, source, bare, cover
              FROM tg_outbox WHERE space = ?1 AND chat = ?2{} ORDER BY num {order}",
-            room.only()
+            room.only(3)
         ))?;
-        let rows = s.query_map([self.space, room.chat], |r| {
+        let rows = s.query_map(params![self.space, room.chat, room.topic], |r| {
             let reply: i32 = r.get(3)?;
             let (content, detail): (u8, String) = (r.get(5)?, r.get(6)?);
             let forwarded = r.get::<_, i64>(17)? != 0;
@@ -716,7 +717,7 @@ impl Chats<'_> {
             return Ok(self.topic(room)?.is_none());
         }
         let sql = "SELECT guest = 1 AND blank = 0 FROM tg_dialog WHERE space = ?1 AND chat = ?2";
-        let mut s = self.conn.prepare(sql)?;
+        let mut s = self.conn.prepare_cached(sql)?;
         let row = s.query_row([self.space, room.chat], |r| r.get(0));
         Ok(row.optional()?.unwrap_or(false))
     }
@@ -746,12 +747,12 @@ impl Chats<'_> {
                 ..Stretch::default()
             });
         }
-        let mut s = self.conn.prepare(&format!(
+        let mut s = self.conn.prepare_cached(&format!(
             "{SHOWN} m.id < ?3{} ORDER BY m.id DESC LIMIT ?5",
-            only(room)
+            room.is("m.topic", 6)
         ))?;
         let from = from.unwrap_or(i32::MAX);
-        let place = params![self.space, room.chat, from, WHOLE, limit];
+        let place = params![self.space, room.chat, from, WHOLE, limit, room.topic];
         let rows = s.query_map(place, shown)?;
         let mut stretch = Stretch::default();
         for row in rows {
@@ -781,11 +782,11 @@ impl Chats<'_> {
         fetched: bool,
     ) -> Result<Stretch, StoreError> {
         let top = self.end(room)?;
-        let mut s = self.conn.prepare(&format!(
+        let mut s = self.conn.prepare_cached(&format!(
             "{SHOWN} m.id > ?3{} ORDER BY m.id LIMIT ?5",
-            only(room)
+            room.is("m.topic", 6)
         ))?;
-        let place = params![self.space, room.chat, from, WHOLE, limit];
+        let place = params![self.space, room.chat, from, WHOLE, limit, room.topic];
         let rows = s.query_map(place, shown)?;
         let mut stretch = Stretch::default();
         for row in rows {
@@ -812,13 +813,13 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn first_unread(&self, room: Room, after: i32) -> Result<Unread, StoreError> {
-        let mut s = self.conn.prepare(&format!(
+        let mut s = self.conn.prepare_cached(&format!(
             "SELECT id, out, {} FROM tg_message
              WHERE space = ?1 AND chat = ?2 AND id > ?3{} ORDER BY id",
             room.joined(),
-            room.only()
+            room.only(4)
         ))?;
-        let mut rows = s.query(params![self.space, room.chat, after])?;
+        let mut rows = s.query(params![self.space, room.chat, after, room.topic])?;
         while let Some(r) = rows.next()? {
             if !r.get::<_, bool>(2)? {
                 return Ok(Unread::Hole);
@@ -835,25 +836,27 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn nearest(&self, room: Room, id: i32) -> Result<Option<i32>, StoreError> {
-        let only = room.only();
-        let mut s = self.conn.prepare(&format!(
+        let only = room.only(4);
+        let mut s = self.conn.prepare_cached(&format!(
             "SELECT coalesce(
                  (SELECT min(id) FROM tg_message
                   WHERE space = ?1 AND chat = ?2 AND id >= ?3{only}),
                  (SELECT max(id) FROM tg_message
                   WHERE space = ?1 AND chat = ?2 AND id < ?3{only}))"
         ))?;
-        Ok(s.query_row(params![self.space, room.chat, id], |r| r.get(0))?)
+        let place = params![self.space, room.chat, id, room.topic];
+        Ok(s.query_row(place, |r| r.get(0))?)
     }
 
     /// Чи немає пропуску просто під повідомленням; `None` — його самого в розмові немає.
     fn is_joined(&self, room: Room, id: i32) -> Result<Option<bool>, StoreError> {
-        let mut s = self.conn.prepare(&format!(
+        let mut s = self.conn.prepare_cached(&format!(
             "SELECT {} FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3{}",
             room.joined(),
-            room.only()
+            room.only(4)
         ))?;
-        let row = s.query_row(params![self.space, room.chat, id], |r| r.get(0));
+        let place = params![self.space, room.chat, id, room.topic];
+        let row = s.query_row(place, |r| r.get(0));
         Ok(row.optional()?)
     }
 }
@@ -869,13 +872,5 @@ fn quote(reply: &mut Quoted, origin: &Shown) {
             reply.marks.clone_from(&origin.marks);
             reply.text.clone_from(&origin.text);
         }
-    }
-}
-
-/// [`Room::only`] для запиту, у якому тему має не лише `m`.
-fn only(room: Room) -> String {
-    match room.topic {
-        0 => String::new(),
-        topic => format!(" AND m.topic = {topic}"),
     }
 }

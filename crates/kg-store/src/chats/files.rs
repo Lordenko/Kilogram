@@ -37,7 +37,7 @@ impl Database {
     ) -> Result<Option<Stored>, StoreError> {
         let sql = "UPDATE tg_file SET used = max(used, ?3) WHERE space = ?1 AND file = ?2
                    RETURNING media, size";
-        let mut s = self.conn.prepare(sql)?;
+        let mut s = self.conn.prepare_cached(sql)?;
         let row = s.query_row(params![space, file, now], |r| {
             Ok(Stored {
                 media: MediaId::from_raw(r.get(0)?),
@@ -61,7 +61,7 @@ impl Database {
     ) -> Result<(), StoreError> {
         let size = i64::try_from(stored.size).unwrap_or(i64::MAX);
         self.conn
-            .prepare(
+            .prepare_cached(
                 "INSERT OR REPLACE INTO tg_file (space, file, media, size, used)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             )?
@@ -135,7 +135,7 @@ impl Database {
     /// Помилка SQLite.
     pub fn forget_files(&self) -> Result<(), StoreError> {
         let sql = "DELETE FROM tg_file WHERE held = 0";
-        self.conn.prepare(sql)?.execute([])?;
+        self.conn.prepare_cached(sql)?.execute([])?;
         self.delete_lost_files()
     }
 
@@ -145,7 +145,10 @@ impl Database {
                        (SELECT space, file FROM tg_file WHERE held = 0 ORDER BY size > ?1 DESC, used LIMIT 1)
                    RETURNING media";
         let large = i64::try_from(large).unwrap_or(i64::MAX);
-        let oldest = self.conn.prepare(sql)?.query_row([large], |r| r.get(0));
+        let oldest = self
+            .conn
+            .prepare_cached(sql)?
+            .query_row([large], |r| r.get(0));
         let Some(media) = oldest.optional()? else {
             return Ok(false);
         };
@@ -166,14 +169,14 @@ impl Database {
     /// Помилка SQLite.
     pub fn delete_lost_files(&self) -> Result<(), StoreError> {
         self.conn
-            .prepare(
+            .prepare_cached(
                 "DELETE FROM tg_file WHERE NOT EXISTS (SELECT 1 FROM tg_message m
                  INDEXED BY tg_message_file WHERE m.file IS NOT NULL
                      AND m.space = tg_file.space AND m.file IN (tg_file.file, ~tg_file.file))",
             )?
             .execute([])?;
         self.conn
-            .prepare(
+            .prepare_cached(
                 "UPDATE media SET state = 2, key = zeroblob(105) WHERE state = 1
                  AND id NOT IN (SELECT media FROM tg_file)
                  AND id NOT IN (SELECT media FROM tg_outbox WHERE media IS NOT NULL)",

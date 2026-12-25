@@ -54,7 +54,7 @@ impl Chats<'_> {
     /// # Errors
     /// Помилка SQLite.
     pub fn places(&self) -> Result<Places, StoreError> {
-        let mut s = self.conn.prepare(
+        let mut s = self.conn.prepare_cached(
             "SELECT chat, topic, id, shift, open FROM tg_place WHERE space = ?1 ORDER BY rank",
         )?;
         let mut rows = s.query([self.space])?;
@@ -82,7 +82,7 @@ impl Chats<'_> {
     /// Помилка SQLite.
     pub fn set_places(&mut self, new: &Places) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
-        tx.prepare("DELETE FROM tg_place WHERE space = ?1")?
+        tx.prepare_cached("DELETE FROM tg_place WHERE space = ?1")?
             .execute([self.space])?;
         let is_open = |room: Room| new.open == Some(room);
         let end = |room| Place {
@@ -94,11 +94,11 @@ impl Chats<'_> {
         let open = new.open.filter(|room| !known(room)).map(end);
         let all = new.all.iter().copied().take(PLACES_MAX);
         {
-            let mut there = tx.prepare(
+            let mut there = tx.prepare_cached(
                 "SELECT 1 FROM tg_dialog WHERE space = ?1 AND chat = ?2 AND (?3 = 0 OR EXISTS
                      (SELECT 1 FROM tg_topic WHERE space = ?1 AND chat = ?2 AND id = ?3))",
             )?;
-            let mut put = tx.prepare(
+            let mut put = tx.prepare_cached(
                 "INSERT OR IGNORE INTO tg_place (space, chat, topic, id, shift, rank, open)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;

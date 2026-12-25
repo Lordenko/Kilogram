@@ -412,11 +412,16 @@ impl From<i64> for Room {
 pub const GENERAL: i32 = 1;
 
 impl Room {
-    /// Умова на рядок `tg_message` і `tg_outbox`. У тексті запиту — лише число.
-    fn only(self) -> String {
+    /// Умова на рядок `tg_message` і `tg_outbox`. Тема — параметр `?n` в обох випадках: текст
+    /// запиту мусить бути сталий, бо готовий запит живе до закриття бази.
+    fn only(self, n: u8) -> String {
+        self.is("topic", n)
+    }
+
+    fn is(self, column: &str, n: u8) -> String {
         match self.topic {
-            0 => String::new(),
-            topic => format!(" AND topic = {topic}"),
+            0 => format!(" AND ?{n} = 0"),
+            _ => format!(" AND {column} = ?{n}"),
         }
     }
 
@@ -429,12 +434,13 @@ impl Room {
         }
     }
 
-    /// Де лежать межі прочитаного й лічильник розмови.
-    fn bounds(self) -> (&'static str, String) {
-        match self.topic {
-            0 => ("tg_dialog", String::new()),
-            topic => ("tg_topic", format!(" AND id = {topic}")),
-        }
+    /// Де лежать межі прочитаного й лічильник розмови; тема — параметр `?n`.
+    fn bounds(self, n: u8) -> (&'static str, String) {
+        let table = match self.topic {
+            0 => "tg_dialog",
+            _ => "tg_topic",
+        };
+        (table, self.is("id", n))
     }
 }
 

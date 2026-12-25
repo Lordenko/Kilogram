@@ -47,7 +47,7 @@ impl Profile {
         db.close_for_lock().map_err(|e| {
             let open = e.db.map(|db| {
                 Box::new(Self {
-                    db,
+                    db: *db,
                     volume,
                     keyring,
                 })

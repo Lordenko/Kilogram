@@ -143,6 +143,14 @@ fn say(what: &str, mut times: Vec<Duration>) {
     );
 }
 
+/// Скільки пам'яті процесу заблоковано, КіБ.
+fn locked_kib() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix("VmLck:"));
+    let number = line.unwrap().trim().trim_end_matches(" kB");
+    number.trim().parse().unwrap()
+}
+
 /// Замір для `AUDIT.md` D261: `cargo test --release -p kg-core --lib warm::price -- --ignored
 /// --nocapture`. Контейнер — у пам'яті, тож тут ціна запитів і розшифрування, а не диска.
 #[test]
@@ -166,6 +174,7 @@ fn price_of_the_first_look() {
     base.db.close_for_lock().unwrap();
     first.close().unwrap();
 
+    let mut locked = 0;
     let mut times: [Vec<Duration>; 5] = Default::default();
     for _ in 0..20 {
         let session = session(&disk, &arena);
@@ -203,9 +212,12 @@ fn price_of_the_first_look() {
                 });
             }
         }
+        // Готові запити теж заблоковано в пам'яті, а межа на це одна з аренами ключів.
+        locked = locked.max(locked_kib());
         db.close_for_lock().unwrap();
         session.close().unwrap();
     }
+    println!("locked memory: {locked} KiB");
     let names = [
         "list, first",
         "list, again",
