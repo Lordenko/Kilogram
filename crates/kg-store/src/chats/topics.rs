@@ -445,7 +445,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    pub(super) fn server_draft(&mut self, new: &Draft) -> Result<(), StoreError> {
+    fn take_draft(&mut self, new: &Draft) -> Result<(), StoreError> {
         let room = self.room(new.room)?;
         let Some((old, told)) = self.any_draft(room)? else {
             return if new.text.is_empty() {
@@ -463,6 +463,20 @@ impl Writer<'_> {
             self.touched.drafts.insert(room);
         }
         self.put_draft(room, new, true)
+    }
+
+    /// Чернетка з іншого пристрою. Фрагмент у ній, якого тут звірити нема з чим, може бути
+    /// підписом одноразового: на диск йому не можна (інваріант 15).
+    pub(super) fn server_draft(&mut self, new: &Draft) -> Result<(), StoreError> {
+        let quoted = new.quote.is_some() && new.reply != 0;
+        if quoted && !self.lasts(new.room.chat, new.reply)? {
+            let bare = Draft {
+                quote: None,
+                ..new.clone()
+            };
+            return self.take_draft(&bare);
+        }
+        self.take_draft(new)
     }
 
     /// Чернетка розмови, зокрема порожня, і чи знає про неї сервер.

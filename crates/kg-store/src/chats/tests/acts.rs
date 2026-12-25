@@ -80,6 +80,61 @@ fn a_fragment_waits_with_its_message() {
     });
 }
 
+/// Стерте не живе далі фрагментом: ні в ненадісланій відповіді, ні в чернетці.
+#[test]
+fn a_fragment_goes_with_its_message() {
+    let quote = || {
+        Some(Quote {
+            text: "фрагмент".into(),
+            marks: Vec::new(),
+            at: 0,
+        })
+    };
+    let typed = |date| Draft {
+        room: PERSON.into(),
+        text: "бо".into(),
+        marks: Vec::new(),
+        reply: 100,
+        quote: quote(),
+        date,
+    };
+    let gone = || Change::Deleted {
+        channel: None,
+        ids: vec![100],
+    };
+    for (name, change) in [("gone", gone()), ("cleared", Change::Cleared(PERSON))] {
+        with(name, |chats| {
+            fresh(chats, PERSON, 100, 100, 0);
+            let mine = Outgoing {
+                quote: quote(),
+                excerpt: "фрагмент".into(),
+                ..out(1)
+            };
+            chats.enqueue(vec![mine], 5000).unwrap().unwrap();
+            chats.set_draft(&typed(1)).unwrap().unwrap();
+            apply(chats, &[change]);
+            let left = chats.snapshot().unwrap().outbox.remove(0);
+            assert!(left.quote.is_none() && left.excerpt.is_empty());
+            let draft = chats.draft(PERSON.into()).unwrap().unwrap();
+            assert!(draft.quote.is_none() && draft.text == "бо");
+        });
+    }
+    // Чернетка з іншого пристрою може цитувати й підпис одноразового, якого тут немає чи не видно.
+    with("server-draft", |chats| {
+        fresh(chats, PERSON, 100, 100, 0);
+        let told = |chats: &mut Chats<'_>, date| {
+            apply(chats, &[Change::Draft(typed(date))]);
+            chats.draft(PERSON.into()).unwrap().unwrap().quote
+        };
+        assert!(told(chats, 1) == quote());
+        let once = flagged(PERSON, 100, message_flags::ONE_TIME);
+        apply(chats, &[Change::Edited(once)]);
+        assert!(told(chats, 2).is_none());
+        apply(chats, &[gone()]);
+        assert!(told(chats, 3).is_none());
+    });
+}
+
 /// Заміна файла чекає в черзі, але повідомленням не є: ні в історії, ні у списку її не видно.
 #[test]
 fn a_replaced_file_is_not_a_message() {
@@ -130,7 +185,7 @@ fn a_replaced_file_is_not_a_message() {
 
 #[test]
 fn mentions_and_reactions_are_counted_until_seen() {
-    let (mention, reacted) = (message_flags::MENTION, message_flags::REACTED);
+    let mention = message_flags::MENTION;
     with("mentions", |chats| {
         fresh(chats, GROUP, 100, 100, 0);
         let changes = [
@@ -177,14 +232,27 @@ fn mentions_and_reactions_are_counted_until_seen() {
         // Видалене й перечитане вже побаченим теж не рахується.
         let fresh = [
             Change::New(flagged(GROUP, 104, mention)),
-            Change::New(flagged(GROUP, 105, mention | reacted)),
+            Change::New(flagged(GROUP, 105, mention)),
+            Change::Reactions {
+                chat: GROUP,
+                id: 105,
+                min: false,
+                all: Vec::new(),
+                fresh: Some(true),
+            },
         ];
         apply(chats, &fresh);
+        assert_eq!(stirred(chats, GROUP), (2, 1));
         let gone = Change::Deleted {
             channel: None,
             ids: vec![104],
         };
-        apply(chats, &[gone, Change::Edited(message(GROUP, 105))]);
+        // Чи бачили реакцію, сервер цього разу не сказав: вона лишається.
+        let mut edited = message(GROUP, 105);
+        edited.extra.min = true;
+        apply(chats, &[gone, Change::Edited(edited)]);
+        assert_eq!(stirred(chats, GROUP), (0, 1));
+        apply(chats, &[Change::Edited(message(GROUP, 105))]);
         assert_eq!(stirred(chats, GROUP), (0, 0));
     });
 }

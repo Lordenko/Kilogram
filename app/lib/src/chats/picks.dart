@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../core/core_client.dart';
+import 'acts.dart';
 
 /// Вибрані повідомлення відкритого чату. Вибирають лише надіслане: з рештою разом нічого не
 /// зробиш.
@@ -85,49 +86,52 @@ class MessagePicks extends ChangeNotifier {
   }
 }
 
-/// Вибрані чати списку. Рядки пам'ятаємо цілими: вибраний міг уже вийти з показаного вікна.
+/// Вибрані чати списку. Пам'ятаємо їх самі: вибраний міг уже вийти з показаного вікна. Уривка
+/// останнього повідомлення тут немає: стерте в чаті жило б у ньому до кінця вибору.
 class ChatPicks extends ChangeNotifier {
-  Map<int, ChatRow>? _rows;
+  Map<int, ChatTarget>? _chosen;
 
-  bool get isOn => _rows != null;
+  bool get isOn => _chosen != null;
 
-  List<ChatRow> get rows =>
-      _rows?.values.toList(growable: false) ?? const <ChatRow>[];
+  List<ChatTarget> get targets =>
+      _chosen?.values.toList(growable: false) ?? const <ChatTarget>[];
 
-  int get count => _rows?.length ?? 0;
+  int get count => _chosen?.length ?? 0;
 
   /// `null` — зараз не вибирають.
-  bool? has(int chat) => _rows?.containsKey(chat);
+  bool? has(int chat) => _chosen?.containsKey(chat);
 
   void start([ChatRow? first]) {
-    _rows = <int, ChatRow>{?first?.chat: ?first};
+    _chosen = <int, ChatTarget>{
+      if (first != null) first.chat: ChatTarget.row(first),
+    };
     notifyListeners();
   }
 
   void stop() {
-    if (_rows != null) {
-      _rows = null;
+    if (_chosen != null) {
+      _chosen = null;
       notifyListeners();
     }
   }
 
   void toggle(ChatRow row) {
-    final Map<int, ChatRow>? rows = _rows;
-    if (rows == null) {
+    final Map<int, ChatTarget>? chosen = _chosen;
+    if (chosen == null) {
       return;
     }
-    if (rows.remove(row.chat) == null && rows.length < pickedMax) {
-      rows[row.chat] = row;
+    if (chosen.remove(row.chat) == null && chosen.length < pickedMax) {
+      chosen[row.chat] = ChatTarget.row(row);
     }
     notifyListeners();
   }
 
   /// Список прийшов наново: що з чатом можна, могло змінитись.
   void renew(List<ChatRow> shown) {
-    if (_rows case final Map<int, ChatRow> rows) {
+    if (_chosen case final Map<int, ChatTarget> chosen) {
       for (final ChatRow row in shown) {
-        if (rows.containsKey(row.chat)) {
-          rows[row.chat] = row;
+        if (chosen.containsKey(row.chat)) {
+          chosen[row.chat] = ChatTarget.row(row);
         }
       }
       notifyListeners();

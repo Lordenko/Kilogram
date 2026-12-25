@@ -36,6 +36,7 @@ mod chats;
 mod client;
 #[cfg(target_os = "linux")]
 mod designs;
+#[cfg(target_os = "linux")]
 mod duty;
 #[cfg(target_os = "linux")]
 mod films;

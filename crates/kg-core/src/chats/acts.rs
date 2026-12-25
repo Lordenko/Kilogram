@@ -4,6 +4,8 @@
 //! Що з чатом можна, каже [`acts`], і лише він: UI показує те саме, а прохання про решту — мимо.
 //! Фрагмент для цитати ядро бере зі своєї бази: UI називає лише його межі (інваріант 17).
 
+use std::collections::BTreeSet;
+
 use kg_ipc::{
     ActAsk, ActNews, COMMENT_MAX, ChatKind, ChatRefusal, ChatView, Content, FORWARD_MAX, InviteAsk,
     InviteChat, InviteInfo, InviteList, Invited, MESSAGES_MAX, PICKED_MAX, ReplyTo, ReportInfo,
@@ -178,7 +180,8 @@ impl From<ActAsk<'_>> for Ask {
             ActAsk::Link { chat, id } => Acting::Link { chat, id },
             ActAsk::Peek { chat, topic, at } => {
                 let room = Room { chat, topic };
-                let peek = true;
+                // Секретний відкривають лише по-справжньому: надіслане в нього перегляду не знімає.
+                let peek = !is_secret(chat);
                 return Self::Open { room, at, peek };
             }
             ActAsk::Invites(InviteAsk::Show(folder)) => Acting::ShowInvites(folder),
@@ -235,8 +238,12 @@ pub(super) struct Deeds {
     at: Option<(Room, bool, i32)>,
     who: Option<Asking>,
     report: Option<Reporting>,
-    /// Посилання папки: відкликають їх за місцем у переліку.
-    invites: Option<(i32, Vec<Invite>)>,
+    /// Посилання папки, кожне під своїм номером: ним його й відкликають.
+    invites: Option<(i32, Vec<(u16, Invite)>)>,
+    /// Номер наступного посилання.
+    numbered: u16,
+    /// Групи, які позначено прочитаними раніше, ніж завантажились їхні теми.
+    reading: BTreeSet<i64>,
     invited: Option<Invitation>,
     /// Що про теги вже сказано.
     tags: Option<TagList>,
@@ -476,8 +483,8 @@ impl Book {
             }
             Acting::DropInvite { folder, at } => {
                 let known = self.deeds.invites.as_ref().filter(|(id, _)| *id == folder);
-                let invite = known.and_then(|(_, all)| all.get(usize::from(at)));
-                let Some(slug) = invite.map(|invite| invite.slug.clone()) else {
+                let invite = known.and_then(|(_, all)| all.iter().find(|(one, _)| *one == at));
+                let Some(slug) = invite.map(|(_, invite)| invite.slug.clone()) else {
                     return refuse(0, ChatRefusal::Gone);
                 };
                 answer
@@ -630,9 +637,7 @@ impl Book {
             let touched = db.apply(LAYER, &here)?;
             join(&mut answer, self.show(db, touched, now)?);
         }
-        for wish in wishes {
-            join(&mut answer, self.grant(db, wish, now)?);
-        }
+        join(&mut answer, self.grant(db, wishes, now)?);
         Ok(answer)
     }
 
@@ -644,6 +649,7 @@ impl Book {
         now: i32,
     ) -> Result<Answer, StoreError> {
         let (mut answer, mut rooms, mut here) = (Answer::default(), Vec::new(), Vec::new());
+        let mut wishes = Vec::new();
         for chat in chats {
             let Some(header) = db.header(*chat)? else {
                 continue;
@@ -654,7 +660,7 @@ impl Book {
                     here.push(Change::Marked { chat, on: false });
                 }
                 let upto = header.top;
-                join(&mut answer, self.grant(db, Wish::Read { chat, upto }, now)?);
+                wishes.push(Wish::Read { chat, upto });
                 continue;
             }
             if header.marked {
@@ -669,6 +675,11 @@ impl Book {
             }
             if header.flags & peer_flags::FORUM != 0 {
                 rooms.extend(db.unseen_topics(chat)?);
+                if !db.has_topics(chat)? {
+                    // Непрочитане в темах, про які ми ще не чули, дочитає `read_late`.
+                    self.deeds.reading.insert(chat);
+                    answer.works.push(Work::Talk(TalkWork::Topics(chat)));
+                }
             } else {
                 rooms.push((room, header.top));
             }
@@ -677,13 +688,50 @@ impl Book {
             let touched = db.apply(LAYER, &here)?;
             join(&mut answer, self.show(db, touched, now)?);
         }
-        let (touched, fresh) = db.read_all(&rooms)?;
-        join(&mut answer, self.show(db, touched, now)?);
+        join(&mut answer, self.grant(db, wishes, now)?);
+        join(&mut answer, self.read_rooms(db, &rooms, now)?);
+        Ok(answer)
+    }
+
+    fn read_rooms(
+        &mut self,
+        db: &mut Chats<'_>,
+        rooms: &[(Room, i32)],
+        now: i32,
+    ) -> Result<Answer, StoreError> {
+        let (touched, fresh) = db.read_all(rooms)?;
+        let mut answer = self.show(db, touched, now)?;
         let reads = fresh.into_iter();
         answer
             .works
             .extend(reads.map(|(room, upto)| Work::Read { room, upto }));
         Ok(answer)
+    }
+
+    /// Теми групи, яку вже позначено прочитаною, щойно завантажились: прочитати і їх.
+    pub(super) fn read_late(&mut self, db: &mut Chats<'_>, now: i32) -> Result<Answer, StoreError> {
+        let mut rooms = Vec::new();
+        for chat in std::mem::take(&mut self.deeds.reading) {
+            if db.has_topics(chat)? {
+                rooms.extend(db.unseen_topics(chat)?);
+            } else {
+                self.deeds.reading.insert(chat);
+            }
+        }
+        if rooms.is_empty() {
+            return Ok(Answer::default());
+        }
+        self.read_rooms(db, &rooms, now)
+    }
+
+    /// Чиїх тем ще чекаємо, щоб прочитати: нова синхронізація про них не знає.
+    pub(super) fn late(&self) -> impl Iterator<Item = i64> + '_ {
+        self.deeds.reading.iter().copied()
+    }
+
+    /// Тем не буде: прочитаним чат уже не стане.
+    pub(super) fn never(&mut self, chat: i64) {
+        self.deeds.reading.remove(&chat);
     }
 
     /// Закріплює чи відкріплює чати в папці; секретний сервер у ній не знає.
@@ -751,6 +799,12 @@ impl Book {
             Seek::Date(date) => ActWork::Date { room, date },
             Seek::Mention => unseen(true),
             Seek::Reaction => unseen(false),
+            // Розмов, про які ми не чули, безліч, а черга одна (правило 12).
+            Seek::MentionsSeen | Seek::ReactionsSeen
+                if room.topic != 0 && db.topic(room)?.is_none() =>
+            {
+                return Ok(Answer::refuse(chat, ChatRefusal::Failed));
+            }
             Seek::MentionsSeen | Seek::ReactionsSeen => ActWork::AllLooked {
                 room,
                 mentions: to == Seek::MentionsSeen,
@@ -889,6 +943,22 @@ impl Book {
             comment,
         }));
         Ok(answer)
+    }
+
+    /// Відоме посилання лишається під своїм номером, нове дістає наступний.
+    fn number(&mut self, old: &[(u16, Invite)], all: Vec<Invite>) -> Vec<(u16, Invite)> {
+        let number = |invite: Invite| {
+            let known = old.iter().find(|(_, one)| one.slug == invite.slug);
+            let at = known.map_or_else(
+                || {
+                    self.deeds.numbered = self.deeds.numbered.wrapping_add(1);
+                    self.deeds.numbered
+                },
+                |(at, _)| *at,
+            );
+            (at, invite)
+        };
+        all.into_iter().map(number).collect()
     }
 
     fn show_invites(&mut self, db: &Chats<'_>, folder: i32) -> Result<Answer, StoreError> {
@@ -1089,11 +1159,15 @@ impl Book {
                 answer.tell.push(told(ActNews::Link { chat, id, url }));
             }
             ActTold::Invites { folder, all } => {
+                let old = self.deeds.invites.take().filter(|(id, _)| *id == folder);
+                let old = old.map_or_else(Vec::new, |(_, all)| all);
                 let (why, all) = match all {
-                    Ok(all) => (None, all),
-                    Err(why) => (Some(why), Vec::new()),
+                    Ok(all) => (None, self.number(&old, all)),
+                    // Не вийшла одна дія, а посилання лишились.
+                    Err(why) => (Some(why), old),
                 };
-                let invites = all.iter().map(|invite| InviteInfo {
+                let invites = all.iter().map(|(at, invite)| InviteInfo {
+                    at: *at,
                     url: invite.url.clone(),
                     chats: invite.chats,
                 });

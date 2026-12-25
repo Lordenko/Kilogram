@@ -162,6 +162,20 @@ fn the_next_mention_is_the_oldest_unseen_one() {
     };
     assert_eq!(done(&mut sync, unseen(0), found(&[9, 5, 7])), place(5));
     assert_eq!(done(&mut sync, unseen(5), found(&[9, 5, 7])), place(7));
+    // Саму п'яту щойно побачили, і в переліку її вже немає: лік іде від наступної за нею.
+    let (ask, body) = asks(&mut sync, unseen(5));
+    let request = functions::messages::GetUnreadMentions {
+        peer: sync.input(PERSON).unwrap(),
+        top_msg_id: None,
+        offset_id: 6,
+        add_offset: -10,
+        limit: 10,
+        max_id: 0,
+        min_id: 0,
+    };
+    assert_eq!(body, request.to_bytes());
+    sync.answered(ask, Ok(found(&[9, 7])));
+    assert_eq!(told(&mut sync), place(7));
     // Після останньої — знову перша.
     let (ask, _) = asks(&mut sync, unseen(9));
     sync.answered(ask, Ok(found(&[9])));
@@ -410,6 +424,49 @@ fn a_new_file_goes_into_the_old_message() {
     sync.answered(ask, Err(refused(400, "MESSAGE_EDIT_TIME_EXPIRED", None)));
     let kept = false;
     assert!(changes(&mut sync).contains(&Change::Replaced { random: 1, kept }));
+}
+
+/// «General» — теж тема: без неї сервер зняв би згадки в усій групі.
+#[test]
+fn the_general_topic_is_named() {
+    let mut sync = settled(known());
+    for (topic, top_msg_id) in [(0, None), (1, Some(1)), (4, Some(4))] {
+        let room = Room {
+            chat: CHANNEL,
+            topic,
+        };
+        let mentions = true;
+        let (ask, body) = asks(&mut sync, ActWork::AllLooked { room, mentions });
+        let peer = sync.input(CHANNEL).unwrap();
+        let request = functions::messages::ReadMentions { peer, top_msg_id };
+        assert_eq!(body, request.to_bytes());
+        sync.answered(ask, Err(refused(400, "PEER_ID_INVALID", None)));
+        sync.told();
+    }
+}
+
+/// Побачене, доки сервер відповідає на попереднє, йде своїм запитом: той уже не доповнити.
+#[test]
+fn what_was_seen_meanwhile_is_told_too() {
+    let mut sync = settled(known());
+    let looked = |id| ActWork::Looked {
+        chat: PERSON,
+        ids: vec![id],
+    };
+    let (ask, _) = asks(&mut sync, looked(7));
+    sync.add(Work::Act(looked(8)));
+    sync.add(Work::Act(looked(9)));
+    let affected = types::messages::AffectedMessages {
+        pts: 0,
+        pts_count: 0,
+    };
+    let body = enums::messages::AffectedMessages::from(affected).to_bytes();
+    sync.answered(ask, Ok(body));
+    let (chat, ids) = (PERSON, vec![7]);
+    assert!(changes(&mut sync).contains(&Change::Looked { chat, ids }));
+    let (_, body) = is_work(sync.next());
+    let request = functions::messages::ReadMessageContents { id: vec![8, 9] };
+    assert_eq!(body, request.to_bytes());
 }
 
 #[test]

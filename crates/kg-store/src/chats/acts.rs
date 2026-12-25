@@ -298,6 +298,7 @@ impl Writer<'_> {
     /// Історію чату стерто, а сам він лишається: що в ньому тепер останнє, скаже сервер.
     pub(super) fn cleared(&mut self, chat: i64) -> Result<(), StoreError> {
         self.forget(Some(chat))?;
+        self.unquote(chat, None)?;
         let sql = "UPDATE tg_dialog SET top = 0, counted = 0, unread = 0, marked = 0,
                        mentions = 0, reactions = 0
                    WHERE space = ?1 AND chat = ?2";

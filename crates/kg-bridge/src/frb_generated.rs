@@ -7316,9 +7316,11 @@ impl SseDecode for crate::api::act::InviteChatInfo {
 impl SseDecode for crate::api::act::InviteInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_at = <u16>::sse_decode(deserializer);
         let mut var_url = <String>::sse_decode(deserializer);
         let mut var_chats = <u16>::sse_decode(deserializer);
         return crate::api::act::InviteInfo {
+            at: var_at,
             url: var_url,
             chats: var_chats,
         };
@@ -12421,6 +12423,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::act::InviteChatInfo>
 impl flutter_rust_bridge::IntoDart for crate::api::act::InviteInfo {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.at.into_into_dart().into_dart(),
             self.url.into_into_dart().into_dart(),
             self.chats.into_into_dart().into_dart(),
         ]
@@ -15524,6 +15527,7 @@ impl SseEncode for crate::api::act::InviteChatInfo {
 impl SseEncode for crate::api::act::InviteInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u16>::sse_encode(self.at, serializer);
         <String>::sse_encode(self.url, serializer);
         <u16>::sse_encode(self.chats, serializer);
     }

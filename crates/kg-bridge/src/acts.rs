@@ -55,6 +55,7 @@ pub(crate) fn info(news: ActNews) -> to::ActInfo {
         }
         ActNews::Invites(list) => {
             let invites = list.invites.into_iter().map(|one| to::InviteInfo {
+                at: one.at,
                 url: one.url,
                 chats: one.chats,
             });

@@ -302,6 +302,70 @@ fn everything_is_read_at_once() {
     assert_eq!(header(&mut base).unread, 0);
 }
 
+/// Тем групи ще не завантажено: прочитаними вони стають, щойно про них скаже сервер.
+#[test]
+fn topics_are_read_when_they_come() {
+    let mut base = full();
+    let topic = |id, top, unread| {
+        Change::Topic(kg_store::chats::Topic {
+            room: Room {
+                chat: MEGA,
+                topic: id,
+            },
+            title: "Тема".into(),
+            color: 0,
+            icon: 0,
+            flags: 0,
+            pinned: false,
+            top,
+            read_in: 0,
+            read_out: 0,
+            unread,
+            mentions: 0,
+            reactions: 0,
+            muted: None,
+        })
+    };
+    let forum = peer_flags::FORUM | peer_flags::WRITE;
+    base.apply(vec![
+        peer(MEGA, ChatKind::Group, forum),
+        dialog(MEGA, 9, 0, 5),
+    ]);
+    let answer = on_chats(&mut base, RowAct::Read(true), &[MEGA]);
+    assert!(answer.works == [Work::Talk(TalkWork::Topics(MEGA))]);
+    let reads = |answer: &Answer| {
+        let told = |work: &&Work| matches!(work, Work::Read { .. });
+        answer
+            .works
+            .iter()
+            .filter(told)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let came = || {
+        let all = vec![4, 6];
+        vec![
+            topic(4, 9, 5),
+            topic(6, 8, 0),
+            Change::Topics { chat: MEGA, all },
+        ]
+    };
+    let (chat, topic) = (MEGA, 4);
+    let room = Room { chat, topic };
+    assert!(reads(&base.apply(came())) == [Work::Read { room, upto: 9 }]);
+    // Удруге список тем уже нічого не читає.
+    assert!(reads(&base.apply(came())).is_empty());
+    // «Усе побачено» — лише в темі, яку ми знаємо: решти безліч, а черга одна.
+    let seen = |topic| ActAsk::Seek {
+        chat: MEGA,
+        topic,
+        to: Seek::MentionsSeen,
+    };
+    let answer = act(&mut base, seen(77));
+    assert!(answer.works.is_empty() && refusal(&answer) == Some(ChatRefusal::Failed));
+    assert_eq!(acted(&act(&mut base, seen(4))).len(), 1);
+}
+
 /// Переглянути — не прочитати, доки людина сама чогось не напише.
 #[test]
 fn a_look_is_not_a_reading() {
@@ -555,19 +619,34 @@ fn only_a_plain_folder_is_shared() {
         Some(ChatRefusal::Forbidden)
     );
     assert_eq!(acted(&new(&mut base, &[MEGA])).len(), 1);
-    // Відкликають за місцем у показаному переліку.
-    let one = Invite {
-        slug: "abc".into(),
-        url: "https://t.me/addlist/abc".into(),
+    let one = |slug: &str| Invite {
+        slug: slug.into(),
+        url: format!("https://t.me/addlist/{slug}"),
         chats: 1,
     };
-    let (folder, all) = (2, Ok(vec![one]));
-    base.told(vec![Told::Act(Box::new(ActTold::Invites { folder, all }))]);
+    let folder = 2;
+    let listed = |base: &mut Base, all| {
+        let told = Told::Act(Box::new(ActTold::Invites { folder, all }));
+        let answer = base.told(vec![told]);
+        let [ActNews::Invites(list)] = news(&answer)[..] else {
+            panic!();
+        };
+        let all = list.invites.iter().map(|one| (one.at, one.url.clone()));
+        (list.why, all.collect::<Vec<_>>())
+    };
+    let (_, all) = listed(&mut base, Ok(vec![one("abc"), one("xyz")]));
+    let ats = [all[0].0, all[1].0];
+    // Не вийшло нове — старі лишились: прибрати одне з них — єдиний спосіб звільнити місце.
+    let (why, left) = listed(&mut base, Err(ChatRefusal::TooMany));
+    assert!(why == Some(ChatRefusal::TooMany) && left == all);
+    // Перелік змінився, поки людина натискала: прибереться те, що вона бачила, або нічого.
+    let (_, left) = listed(&mut base, Ok(vec![one("new"), one("xyz")]));
+    assert!(left[1].0 == ats[1] && !ats.contains(&left[0].0));
     let drop = |at| ActAsk::Invites(InviteAsk::Drop { folder: 2, at });
-    assert!(acted(&act(&mut base, drop(1))).is_empty());
-    let slug = "abc".into();
+    assert!(acted(&act(&mut base, drop(ats[0]))).is_empty());
+    let slug = "xyz".into();
     assert_eq!(
-        acted(&act(&mut base, drop(0))),
+        acted(&act(&mut base, drop(ats[1]))),
         [&ActWork::Uninvite { folder, slug }]
     );
 }

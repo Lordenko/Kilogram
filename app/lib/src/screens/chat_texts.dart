@@ -234,6 +234,7 @@ String momentText(int date) => '${dateText(date)} ${clockText(date)}';
 String noteText(AppLocalizations l10n, ChatNote note) => switch (note) {
   ChatNote.kept => l10n.talkKept,
   ChatNote.linkCopied => l10n.actLinkCopied,
+  ChatNote.linkFailed => l10n.actLinkFailed,
   ChatNote.nothingThere => l10n.actNothingThere,
   ChatNote.pictureCopied => l10n.actPictureCopied,
   ChatNote.pictureFailed => l10n.actPictureFailed,

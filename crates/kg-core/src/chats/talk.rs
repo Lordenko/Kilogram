@@ -637,6 +637,7 @@ impl Book {
         {
             works.push(Work::Talk(TalkWork::Topics(chat)));
         }
+        works.extend(self.late().map(|chat| Work::Talk(TalkWork::Topics(chat))));
         if let Some(open) = &self.open {
             works.extend(Self::unknown(db, open.room)?);
         }

@@ -410,7 +410,7 @@ impl Book {
     ) -> Result<Answer, StoreError> {
         let ask = match self.wish(db, ask, stamp)? {
             Ok(ask) => ask,
-            Err(Asked::Wish(wish)) => return self.grant(db, wish, stamp.now),
+            Err(Asked::Wish(wish)) => return self.grant(db, vec![wish], stamp.now),
             Err(Asked::Refused(chat, why)) => return Ok(Answer::refuse(chat, why)),
         };
         match ask {
@@ -420,6 +420,7 @@ impl Book {
                 let left = self.hold();
                 self.owed.extend(left);
                 let met = self.meet(db, room.chat)?;
+                let calmed = if peek { None } else { calm(db, room.chat)? };
                 let mut answer = self.open(db, (room, at), peek, stamp.now)?;
                 if let Some(open) = &mut self.open {
                     open.before = before;
@@ -428,6 +429,9 @@ impl Book {
                     self.look_at_held(db, &touched);
                     let more = self.show_open(db, touched, stamp.now)?;
                     answer.works.extend(more.works);
+                }
+                if let Some(touched) = calmed {
+                    join(&mut answer, self.show(db, touched, stamp.now)?);
                 }
                 answer.tell.append(&mut self.owed);
                 Ok(answer)
@@ -658,8 +662,13 @@ impl Book {
                     reply,
                     text,
                     marks,
+                    edit,
                     ..
                 } = envelope;
+                if edit != 0 {
+                    // Надісланого тут не міняють: замість заміни пішов би ще один файл.
+                    return Ok(Err(Asked::Refused(chat, ChatRefusal::Forbidden)));
+                }
                 let mut text = match clean(&text, &marks, CAPTION_MAX) {
                     Ok(text) => text,
                     Err(why) => return Ok(Err(Asked::Refused(chat, why))),
@@ -694,15 +703,23 @@ impl Book {
         Ok(Err(Asked::Wish(wish)))
     }
 
-    fn grant(&mut self, db: &mut Chats<'_>, wish: Wish, now: i32) -> Result<Answer, StoreError> {
-        let chat = wish.chat();
+    /// Скільки б їх не було, запис один: блокування чекає кінця завдання (правило 12).
+    fn grant(
+        &mut self,
+        db: &mut Chats<'_>,
+        wishes: Vec<Wish>,
+        now: i32,
+    ) -> Result<Answer, StoreError> {
+        let Some(chat) = wishes.first().map(Wish::chat) else {
+            return Ok(Answer::default());
+        };
         if !db.has_ring() {
             return Ok(Answer::refuse(chat, ChatRefusal::Failed));
         }
-        let (touched, out, done) = self.whisper.grant(db, wish, now)?;
+        let (touched, out, refused) = self.whisper.grant(db, wishes, now)?;
         let mut answer = self.show_all(db, touched, now)?;
         answer.add(out);
-        if let Err(why) = done {
+        for (chat, why) in refused {
             join(&mut answer, Answer::refuse(chat, why));
         }
         Ok(answer)
@@ -776,6 +793,8 @@ impl Book {
                 open.nothing = Some((open.last, top));
             }
         }
+        let more = self.read_late(db, now)?;
+        join(&mut answer, more);
         let more = self.catch_up(db, &answer.told(), now)?;
         join(&mut answer, more);
         Ok(answer)
@@ -841,7 +860,10 @@ impl Book {
                     why,
                     wait,
                     edit,
-                } => (chat, why, wait, edit),
+                } => {
+                    self.never(chat);
+                    (chat, why, wait, edit)
+                }
                 Told::NoPage { page, why, wait } => {
                     let Some(open) = &mut self.open else {
                         continue;
@@ -1509,21 +1531,17 @@ impl Book {
             return Ok(Answer::refuse(chat, ChatRefusal::Gone));
         }
         let mut answer = Answer::default();
-        let mut cancelled = false;
-        for id in queued {
-            if let Some((touched, random)) = db.cancel(chat, id)? {
-                join(&mut answer, self.show(db, touched, now)?);
-                answer.works.push(Work::Cancel(random));
-                cancelled = true;
+        if !queued.is_empty() {
+            let (touched, randoms) = db.cancel(chat, &queued)?;
+            if sent.is_empty() && randoms.is_empty() {
+                return Ok(Answer::refuse(chat, ChatRefusal::Gone));
             }
-        }
-        if sent.is_empty() && !cancelled {
-            return Ok(Answer::refuse(chat, ChatRefusal::Gone));
+            answer = self.show(db, touched, now)?;
+            answer.works.extend(randoms.into_iter().map(Work::Cancel));
         }
         if is_secret(chat) {
-            for id in sent {
-                join(&mut answer, self.grant(db, Wish::Delete { chat, id }, now)?);
-            }
+            let wishes = sent.into_iter().map(|id| Wish::Delete { chat, id });
+            join(&mut answer, self.grant(db, wishes.collect(), now)?);
         } else if !sent.is_empty() {
             answer.works.push(Work::Delete {
                 chat,
@@ -1588,6 +1606,17 @@ fn stand(db: &Chats<'_>, room: Room, at: i32) -> Result<Option<i32>, StoreError>
     let older = db.older(room, Some(near), 1, false)?;
     let hole = older.hole && older.messages.is_empty();
     Ok((!hole).then_some(near))
+}
+
+/// Секретний чат, позначений непрочитаним, відкрили: про його позначку сервер не знає, тож
+/// знімає її не він.
+fn calm(db: &mut Chats<'_>, chat: i64) -> Result<Option<Touched>, StoreError> {
+    if !is_secret(chat) || !db.header(chat)?.is_some_and(|header| header.marked) {
+        return Ok(None);
+    }
+    Ok(Some(
+        db.apply(LAYER, &[Change::Marked { chat, on: false }])?,
+    ))
 }
 
 fn join(answer: &mut Answer, more: Answer) {

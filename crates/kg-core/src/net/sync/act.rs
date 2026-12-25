@@ -6,7 +6,7 @@
 use grammers_mtsender::RpcError;
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 use kg_ipc::{ChatRefusal, LINE_MAX, ReportStep, TITLE_MAX, URL_MAX};
-use kg_store::chats::{Change, GENERAL, Mark, Peer, Room};
+use kg_store::chats::{Change, Mark, Peer, Room};
 
 use super::{Kind, Sync, Told, Work};
 use crate::net::extra;
@@ -319,8 +319,10 @@ impl Sync {
     /// Те, що до черги не йде: `true` — уже зроблено.
     pub(super) fn add_act(&mut self, new: &ActWork) -> bool {
         // Побачене поспіль — одним запитом: гортають швидше, ніж сервер відповідає.
+        // Те, що вже в дорозі, не доповнюємо: сервер почув би лише старе, а побаченим стало б усе.
         if let ActWork::Looked { chat, ids } = new {
-            for queued in &mut self.works {
+            let sent = self.looking;
+            for queued in self.works.iter_mut().filter(|q| q.number != sent) {
                 if let Work::Act(ActWork::Looked {
                     chat: old,
                     ids: all,
@@ -352,7 +354,8 @@ impl Sync {
 
     pub(super) fn act_request(&self, work: &ActWork) -> Option<Vec<u8>> {
         use functions::{account, channels, chatlists, messages};
-        let inside = |room: &Room| (room.topic > GENERAL).then_some(room.topic);
+        // «General» — теж тема: без неї сервер узяв би всю групу.
+        let inside = |room: &Room| (room.topic != 0).then_some(room.topic);
         Some(match work {
             ActWork::Mute { chat, until } => account::UpdateNotifySettings {
                 peer: types::InputNotifyPeer {
@@ -425,10 +428,9 @@ impl Sync {
                 after,
             } => {
                 // Від найстарішої: з неї починають і офіційні застосунки.
-                let offset_id = (*after).max(1);
-                let add_offset = UNSEEN
-                    .saturating_add(i32::from(*after > 0))
-                    .saturating_neg();
+                // Сама `after` у переліку вже могла й не лишитись: її щойно побачили.
+                let offset_id = after.saturating_add(1);
+                let add_offset = UNSEEN.saturating_neg();
                 let (peer, top_msg_id) = (self.input(room.chat)?, inside(room));
                 if *mentions {
                     messages::GetUnreadMentions {

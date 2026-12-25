@@ -508,6 +508,8 @@ pub struct InviteChat {
 /// Посилання папки.
 #[derive(Clone, PartialEq, Eq)]
 pub struct InviteInfo {
+    /// Номер, яким його відкликають: місце в переліку могло змінитись, доки людина натискала.
+    pub at: u16,
     /// Адреса.
     pub url: String,
     /// Скільки чатів воно відкриває.
@@ -901,6 +903,7 @@ impl ActNews {
                 why: read_why(r)?,
                 invites: many(r, |r| {
                     Ok(InviteInfo {
+                        at: r.u16()?,
                         url: r.string(URL_MAX)?,
                         chats: r.u16()?,
                     })
@@ -961,6 +964,7 @@ impl ActNews {
                 write_why(body, list.why)?;
                 put_count(body, list.invites.len())?;
                 for one in &list.invites {
+                    body.extend(one.at.to_le_bytes());
                     put_text(body, &one.url, URL_MAX)?;
                     body.extend(one.chats.to_le_bytes());
                 }
@@ -1130,6 +1134,7 @@ pub(crate) mod samples {
                 loading: false,
                 why: Some(ChatRefusal::Forbidden),
                 invites: vec![InviteInfo {
+                    at: 7,
                     url: "https://t.me/addlist/abc".into(),
                     chats: 4,
                 }],

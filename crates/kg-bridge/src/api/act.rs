@@ -212,6 +212,8 @@ pub struct InviteChatInfo {
 /// Одне посилання папки.
 #[derive(Clone)]
 pub struct InviteInfo {
+    /// Яким номером його відкликати.
+    pub at: u16,
     /// Адреса.
     pub url: String,
     /// Скільки чатів воно відкриває.

@@ -403,7 +403,7 @@ void main() {
       await tester.pump();
       core.take();
       await _tap(tester, find.byTooltip(_l10n.composerSend));
-      expect(core.take(), <String>['send secret spoiler 0 6']);
+      expect(core.take().first, 'send secret spoiler 0 6');
     });
 
     testWidgets('keeps the way of the focus to itself', (

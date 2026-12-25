@@ -435,7 +435,7 @@ class _InvitesState extends State<_Invites> {
                 ? l10n.actInvitesNot
                 : refusalText(l10n, trouble),
           ),
-        for (final (int at, Invite invite) in now.invites.indexed)
+        for (final Invite invite in now.invites)
           SettingsRow(
             icon: AppIcon.link,
             label: invite.url,
@@ -444,7 +444,7 @@ class _InvitesState extends State<_Invites> {
             trailing: IconAction(
               icon: AppIcon.delete,
               tip: l10n.actInviteDrop,
-              onPressed: () => widget.acts.dropInvite(widget.folder, at),
+              onPressed: () => widget.acts.dropInvite(widget.folder, invite.at),
             ),
           ),
         if (now.invites.isNotEmpty) SheetText(l10n.dutyCopyHint, quiet: true),

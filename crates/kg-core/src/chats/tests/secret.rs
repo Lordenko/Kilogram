@@ -1779,6 +1779,10 @@ fn hidden_words_wait_for_an_app_that_hides_them() {
     };
     world.ask(A, ask());
     assert_eq!(world.sides[A].refusals(), [ChatRefusal::Forbidden]);
+    // Те саме підпис до файла: відмова — до вивантаження, а не після.
+    world.post_marked(A, chat, &[Content::File], ("слово", marks.clone()));
+    assert_eq!(world.sides[A].refusals(), [ChatRefusal::Forbidden]);
+    assert!(world.sides[A].loads.is_empty());
     assert_eq!(world.sides[A].shown(chat).len(), before);
     assert!(world.sides[A].works.is_empty());
     for (who, news) in world.held.take().unwrap() {
@@ -1788,6 +1792,30 @@ fn hidden_words_wait_for_an_app_that_hides_them() {
     world.ask(A, ask());
     world.settle();
     assert_eq!(world.sides[B].texts(chat), said(&[(false, "слово")]));
+}
+
+/// Позначку «непрочитане», поставлену руками, знімає відкритий чат: сервер про неї не знає.
+/// Переглянути секретний без прочитання не можна: у нього просто заходять.
+#[test]
+fn an_opened_secret_chat_loses_its_mark() {
+    use kg_ipc::{ActAsk, Numbers, RowAct};
+    let (mut world, chat) = World::open();
+    let marked = |world: &mut World| {
+        let base = &mut world.sides[A].base;
+        let chats = base.db.chats(1, base.ring.as_ref());
+        chats.header(chat).unwrap().unwrap().marked
+    };
+    for peek in [false, true] {
+        let chats = Numbers::pack(&[chat]);
+        let chats = Numbers::new(&chats).unwrap();
+        let act = RowAct::Read(false);
+        world.ask(A, ActAsk::Chats { act, chats }.into());
+        assert!(marked(&mut world));
+        let (topic, at) = (0, 0);
+        let look = ActAsk::Peek { chat, topic, at }.into();
+        world.ask(A, if peek { look } else { open(chat, 0) });
+        assert!(!marked(&mut world));
+    }
 }
 
 /// Слова з секретного чату в запит до сервера не потрапляють: там не шукаємо взагалі.

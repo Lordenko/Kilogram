@@ -385,6 +385,8 @@ pub(super) struct Sync {
     listing: Option<Listing>,
     works: VecDeque<Queued>,
     numbered: u32,
+    /// Номер «згадку побачено», яке пішло останнім.
+    looking: u32,
     peeks: BTreeSet<i64>,
     /// Одне невідоме ім'я псує всю відповідь: тоді питаємо по одному.
     peek_one: bool,
@@ -438,6 +440,7 @@ impl Sync {
             listing: (!snapshot.listed).then(Listing::new),
             works: VecDeque::new(),
             numbered: 0,
+            looking: 0,
             peeks: BTreeSet::new(),
             peek_one: false,
             pins: BTreeSet::new(),
@@ -849,6 +852,9 @@ impl Sync {
                     return Some(found);
                 }
             } else if let Some(body) = self.request(&work, file) {
+                if matches!(work, Work::Act(ActWork::Looked { .. })) {
+                    self.looking = number;
+                }
                 return Some((Ask::Work(number), body));
             }
             self.works.remove(index);

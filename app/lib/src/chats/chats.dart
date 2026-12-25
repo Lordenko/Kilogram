@@ -507,7 +507,7 @@ class Chats extends ChangeNotifier {
   /// Переслати в кожен із вибраних чатів одним проханням: або в усі, або нікуди.
   void spread(ForwardLook look) {
     final Forwarding? what = forwarding;
-    final List<ChatRow> to = picks.rows;
+    final List<ChatTarget> to = picks.targets;
     if (what == null || to.isEmpty) {
       return;
     }
@@ -515,7 +515,7 @@ class Chats extends ChangeNotifier {
     final bool taken = _core.acts.spread(
       what.ids,
       from: what.from,
-      to: <Room>[for (final ChatRow row in to) Room(row.chat)],
+      to: <Room>[for (final ChatTarget one in to) Room(one.chat)],
       look: look,
     );
     if (taken) {
@@ -793,6 +793,9 @@ enum ChatNote {
   /// Повідомлення пішло у «Збережене».
   kept,
   linkCopied,
+
+  /// Посилання сервер не дав.
+  linkFailed,
 
   /// Переходити нема куди.
   nothingThere,
@@ -1132,7 +1135,15 @@ class OpenChat extends ChangeNotifier {
       window.held = true;
     }
     _openCore(_at);
+    _tellLate();
     notifyListeners();
+  }
+
+  /// Показане під час перегляду: ядро чат уже відкрило по-справжньому, тож тепер воно прочитане.
+  void _tellLate() {
+    _readTimer?.cancel();
+    _tellRead();
+    _tellSaw();
   }
 
   void _openCore(int at) {
@@ -1276,10 +1287,16 @@ class OpenChat extends ChangeNotifier {
   void Function(String url)? onLink;
 
   void linked(LinkFound link) {
-    if (link.chat == chat) {
-      onLink?.call(link.url);
-      tell(ChatNote.linkCopied);
+    if (link.chat != chat) {
+      return;
     }
+    if (link.url.isEmpty) {
+      // Сервер не дав: те, що вже в буфері, лишається.
+      tell(ChatNote.linkFailed);
+      return;
+    }
+    onLink?.call(link.url);
+    tell(ChatNote.linkCopied);
   }
 
   /// Розгорнути щось поверх чату; відмова на попереднє там була б чужою.
@@ -1451,6 +1468,10 @@ class OpenChat extends ChangeNotifier {
         texts.settle((int id) => window[id]);
         for (final Message message in own) {
           _edits.remove(message.id);
+          if (!message.more.fresh) {
+            // Відреагують ще раз — скажемо ще раз.
+            _sawTold.remove(message.id);
+          }
         }
       case MessagesGone():
         beforeChange?.call();
@@ -1896,14 +1917,12 @@ class OpenChat extends ChangeNotifier {
   void _beforeSend() {
     forgetRefusal();
     if (peeks) {
-      // Відповівши, людина вже не вдає, що не бачила. Ядро з надісланим знімає це саме, тож
-      // прочитане кажемо після нього.
+      // Відповівши, людина вже не вдає, що не бачила. Ядро дізнається про це зараз, а не з
+      // надісланого: файл ще довго йтиме до сховища.
       peeks = false;
-      _readTimer?.cancel();
-      _readTimer = Timer(_readPause, () {
-        _tellRead();
-        _tellSaw();
-      });
+      openAt(0);
+      _tellLate();
+      return;
     }
     if (!window.end || window.held) {
       // Своє повідомлення стане в кінець, а його тут не видно. Залишене кінця ще не знає.

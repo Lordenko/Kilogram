@@ -7277,11 +7277,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   InviteInfo dco_decode_invite_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return InviteInfo(
-      url: dco_decode_String(arr[0]),
-      chats: dco_decode_u_16(arr[1]),
+      at: dco_decode_u_16(arr[0]),
+      url: dco_decode_String(arr[1]),
+      chats: dco_decode_u_16(arr[2]),
     );
   }
 
@@ -11330,9 +11331,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   InviteInfo sse_decode_invite_info(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_at = sse_decode_u_16(deserializer);
     var var_url = sse_decode_String(deserializer);
     var var_chats = sse_decode_u_16(deserializer);
-    return InviteInfo(url: var_url, chats: var_chats);
+    return InviteInfo(at: var_at, url: var_url, chats: var_chats);
   }
 
   @protected
@@ -16166,6 +16168,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_encode_invite_info(InviteInfo self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_16(self.at, serializer);
     sse_encode_String(self.url, serializer);
     sse_encode_u_16(self.chats, serializer);
   }

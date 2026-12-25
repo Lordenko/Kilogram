@@ -225,7 +225,7 @@ ActNews? actNews(rust.ActInfo info) {
       },
       invites: <Invite>[
         for (final rust.InviteInfo invite in list.invites)
-          Invite(invite.url, chats: invite.chats),
+          Invite(invite.url, at: invite.at, chats: invite.chats),
       ],
       chats: _chats(list.chats),
     );

@@ -428,9 +428,7 @@ class _ChatListViewState extends State<ChatListView> {
 }
 
 /// Вибрані чати списку очима дій.
-ChatScope pickedChats(Chats chats) => ChatScope(chats, <ChatTarget>[
-  for (final ChatRow row in chats.picks.rows) ChatTarget.row(row),
-]);
+ChatScope pickedChats(Chats chats) => ChatScope(chats, chats.picks.targets);
 
 /// Рядок, якого ядро ще не дало.
 class _Placeholder extends StatelessWidget {

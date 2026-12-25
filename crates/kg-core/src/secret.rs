@@ -306,28 +306,32 @@ impl Whisper {
     pub(crate) fn grant(
         &mut self,
         db: &mut Chats<'_>,
-        wish: Wish,
+        wishes: Vec<Wish>,
         now: i32,
-    ) -> Result<(Touched, Outcome, Result<(), ChatRefusal>), StoreError> {
+    ) -> Result<(Touched, Outcome, Vec<(i64, ChatRefusal)>), StoreError> {
         let mut out = Outcome::default();
-        let (touched, done) = db.with_secrets(&mut OsEntropy, |s| {
-            let chat = wish.chat();
+        let (touched, refused) = db.with_secrets(&mut OsEntropy, |s| {
             let mut turn = Turn {
                 s,
                 out: &mut out,
                 now,
             };
-            match self.perform(&mut turn, wish) {
-                Ok(()) => Ok(Ok(())),
-                Err(Fail::No(why)) => Ok(Err(why)),
-                Err(Fail::Store(error)) => Err(error),
-                Err(Fail::Broken) => {
-                    turn.break_up(chat)?;
-                    Ok(Err(ChatRefusal::Gone))
+            let mut refused = Vec::new();
+            for wish in wishes {
+                let chat = wish.chat();
+                match self.perform(&mut turn, wish) {
+                    Ok(()) => {}
+                    Err(Fail::No(why)) => refused.push((chat, why)),
+                    Err(Fail::Store(error)) => return Err(error),
+                    Err(Fail::Broken) => {
+                        turn.break_up(chat)?;
+                        refused.push((chat, ChatRefusal::Gone));
+                    }
                 }
             }
+            Ok(refused)
         })?;
-        Ok((touched, out, done))
+        Ok((touched, out, refused))
     }
 
     /// Повідомлення, якого наші ядра самі не пишуть, а чужі застосунки — так: одноразове.
@@ -616,6 +620,20 @@ impl Whisper {
                 // бачила б невдачу, а половина файлів пішла б.
                 let ready = posts.into_iter().map(|post| Ready::new(post, chat.timer));
                 let ready = ready.collect::<Step<Vec<_>>>()?;
+                // Про підпис теж спершу: інакше відмова прийшла б, коли файл уже вивантажено.
+                let talk = self.open(turn, chat)?;
+                for ready in ready.iter().filter(|ready| !ready.text.1.is_empty()) {
+                    let (text, marks) = &ready.text;
+                    talk.protocol.takes(&Message {
+                        random_id: ready.random,
+                        ttl: talk.chat.timer,
+                        spans: whispered(text, marks),
+                        text: text.clone(),
+                        media: Media::None,
+                        reply_to: None,
+                    })?;
+                }
+                let chat = talk.chat;
                 for (place, ready) in ready.into_iter().enumerate() {
                     turn.queue(&chat, reply.filter(|_| place == 0), ready)?;
                 }

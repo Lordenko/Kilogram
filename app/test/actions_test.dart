@@ -267,6 +267,44 @@ Future<_Core> _open(
   return core;
 }
 
+/// Чат, відкритий на перегляд, з одним непрочитаним.
+Future<_Core> _peeked(WidgetTester tester) async {
+  final _Core core = await _show(tester);
+  await _menuOf(tester, _row(_ann));
+  await _choose(tester, _l10n.actPeek);
+  expect(core.acts.take(), <String>['peek(room $_ann, at: 0)']);
+  await _emit(
+    tester,
+    core,
+    ChatChanged(
+      ChatInfo(
+        chat: _ann,
+        kind: ChatKind.person,
+        title: 'Ann',
+        canWrite: true,
+        unread: 1,
+      ),
+    ),
+  );
+  await _emit(
+    tester,
+    core,
+    HistoryLoaded(
+      History(
+        chat: _ann,
+        topic: 0,
+        part: HistoryPart.opened,
+        start: true,
+        end: true,
+        at: 0,
+        messages: <Message>[_message(1, 'hush')],
+      ),
+    ),
+  );
+  await tester.pump(const Duration(seconds: 1));
+  return core;
+}
+
 Future<void> _menuOf(WidgetTester tester, Finder row) async {
   await tester.tapAt(tester.getCenter(row), buttons: kSecondaryMouseButton);
   await _settle(tester);
@@ -778,47 +816,55 @@ void main() {
     testWidgets('are previewed without a word to the sender', (
       WidgetTester tester,
     ) async {
-      final _Core core = await _show(tester);
-      await _menuOf(tester, _row(_ann));
-      await _choose(tester, _l10n.actPeek);
-      expect(core.acts.take(), <String>['peek(room $_ann, at: 0)']);
-      await _emit(
-        tester,
-        core,
-        ChatChanged(
-          ChatInfo(
-            chat: _ann,
-            kind: ChatKind.person,
-            title: 'Ann',
-            canWrite: true,
-            unread: 1,
-          ),
-        ),
-      );
-      await _emit(
-        tester,
-        core,
-        HistoryLoaded(
-          History(
-            chat: _ann,
-            topic: 0,
-            part: HistoryPart.opened,
-            start: true,
-            end: true,
-            at: 0,
-            messages: <Message>[_message(1, 'hush')],
-          ),
-        ),
-      );
-      await tester.pump(const Duration(seconds: 1));
+      final _Core core = await _peeked(tester);
       expect(core.take(), isEmpty);
       expect(find.text(_l10n.actPeekNote), findsOneWidget);
       await _press(tester, find.widgetWithText(TextButton, _l10n.actPeekStop));
+      expect(find.text(_l10n.actPeekNote), findsNothing);
+      // Показане під час перегляду прочитано тепер, а не з наступним повідомленням.
+      expect(core.take(), <String>['read $_ann 1']);
+    });
+
+    testWidgets('are read once the person answers', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _peeked(tester);
+      expect(core.take(), isEmpty);
+      await tester.enterText(_field, 'yes');
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await _settle(tester);
+      expect(core.take(), <String>[
+        'read $_ann 1',
+        'send $_ann yes to ${ReplySpot.none}',
+      ]);
       expect(find.text(_l10n.actPeekNote), findsNothing);
     });
   });
 
   group('in an open chat', () {
+    testWidgets('each new reaction is seen anew', (WidgetTester tester) async {
+      Message reacted({required bool fresh}) => _message(
+        1,
+        'mine',
+        out: true,
+        more: MessageMore(canForward: true, fresh: fresh),
+      );
+      final _Core core = await _open(
+        tester,
+        messages: <Message>[reacted(fresh: true)],
+      );
+      Future<void> change({required bool fresh}) => _emit(
+        tester,
+        core,
+        MessagesChanged(_ann, <Message>[reacted(fresh: fresh)]),
+      );
+      core.acts.take();
+      await change(fresh: false);
+      await change(fresh: true);
+      await tester.pump(const Duration(seconds: 1));
+      expect(core.acts.take(), <String>['saw($_ann, [1])']);
+    });
+
     testWidgets('a mention and a reaction are found', (
       WidgetTester tester,
     ) async {
@@ -908,6 +954,10 @@ void main() {
       );
       expect(copied, <String>['https://t.me/c/13/2']);
       expect(find.text(_l10n.actLinkCopied), findsOneWidget);
+      // Сервер посилання не дав: скопійоване раніше лишається.
+      await _act(tester, core, const LinkFound(chat: _group, id: 2, url: ''));
+      expect(copied, hasLength(1));
+      expect(find.text(_l10n.actLinkFailed), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
     });
 

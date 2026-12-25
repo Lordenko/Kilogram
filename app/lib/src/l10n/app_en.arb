@@ -1896,6 +1896,8 @@
   "@actNothingThere": {"description": "Note: there is no message at the asked place."},
   "actLinkCopied": "Link copied.",
   "@actLinkCopied": {"description": "Note after copying a link to a message."},
+  "actLinkFailed": "Could not get the link.",
+  "@actLinkFailed": {"description": "Note when the server gave no link to a message."},
   "actPictureCopied": "Image copied.",
   "@actPictureCopied": {"description": "Note after copying a picture."},
   "actPictureFailed": "Could not copy the image.",

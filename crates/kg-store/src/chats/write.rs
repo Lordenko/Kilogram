@@ -139,14 +139,19 @@ impl Chats<'_> {
     ///
     /// # Errors
     /// Помилка SQLite.
-    pub fn cancel(&mut self, chat: i64, id: i64) -> Result<Option<(Touched, i64)>, StoreError> {
-        let mut random = None;
+    pub fn cancel(&mut self, chat: i64, ids: &[i64]) -> Result<(Touched, Vec<i64>), StoreError> {
+        let mut randoms = Vec::new();
         let touched = self.write(0, |w| {
-            random = w.queued(chat, id, false)?.map(|out| out.random);
-            if random.is_some() {
+            for id in ids {
+                let Some(out) = w.queued(chat, *id, false)? else {
+                    continue;
+                };
+                randoms.push(out.random);
                 w.tx.prepare_cached("DELETE FROM tg_outbox WHERE num = -?1")?
                     .execute([id])?;
-                w.touched.gone.insert((chat, id));
+                w.touched.gone.insert((chat, *id));
+            }
+            if !randoms.is_empty() {
                 w.settle_all(chat)?;
                 w.touched.list = true;
                 // Чату в списку вже немає, а тримало його лише ненадіслане.
@@ -156,7 +161,7 @@ impl Chats<'_> {
             }
             Ok(())
         })?;
-        Ok(random.map(|random| (touched, random)))
+        Ok((touched, randoms))
     }
 
     /// Стирає повідомлення, чий строк минув, і каже, коли наступний.
@@ -920,12 +925,35 @@ impl Writer<'_> {
         let Some(origin) = m.reply.filter(|_| !m.quote.is_empty()) else {
             return Ok("");
         };
+        Ok(if self.lasts(m.chat, origin)? {
+            &m.quote
+        } else {
+            ""
+        })
+    }
+
+    /// Чи повідомлення тут і не одноразове: лише з такого на диск може лягти уривок.
+    pub(super) fn lasts(&self, chat: i64, id: i32) -> Result<bool, StoreError> {
         let sql = "SELECT flags FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
         let mut s = self.tx.prepare_cached(sql)?;
-        let flags = s.query_row(params![self.space, m.chat, origin], |r| r.get::<_, u32>(0));
+        let flags = s.query_row(params![self.space, chat, id], |r| r.get::<_, u32>(0));
         let known = flags.optional()?;
-        let lasting = known.is_some_and(|flags| flags & message_flags::ONE_TIME == 0);
-        Ok(if lasting { &m.quote } else { "" })
+        Ok(known.is_some_and(|flags| flags & message_flags::ONE_TIME == 0))
+    }
+
+    /// Стерте не живе далі фрагментом у ненадісланому й у чернетках. Без `id` — усе в чаті.
+    pub(super) fn unquote(&mut self, chat: i64, id: Option<i32>) -> Result<(), StoreError> {
+        for sql in [
+            "UPDATE tg_outbox SET quote = '', quote_marks = x'', quote_at = 0, excerpt = ''
+             WHERE space = ?1 AND chat = ?2 AND (?3 IS NULL OR reply = ?3)
+                 AND (quote <> '' OR excerpt <> '')",
+            "UPDATE tg_draft SET quote = '', quote_marks = x'', quote_at = 0
+             WHERE space = ?1 AND chat = ?2 AND (?3 IS NULL OR reply = ?3) AND quote <> ''",
+        ] {
+            let mut s = self.tx.prepare_cached(sql)?;
+            s.execute(params![self.space, chat, id])?;
+        }
+        Ok(())
     }
 
     fn pin(&mut self, chat: i64, on: bool) -> Result<(), StoreError> {
@@ -1096,7 +1124,7 @@ impl Writer<'_> {
     }
 
     fn rewrite(&mut self, m: &Message) -> Result<(), StoreError> {
-        let (quote, (flags, detail)) = (self.quote(m)?, self.once(m)?);
+        let (quote, (mut flags, detail)) = (self.quote(m)?, self.once(m)?);
         let (file, place) = m.file.as_ref().map(|f| (f.id, &f.place)).unzip();
         let (origin, name) = m.origin.as_ref().map(|o| (o.peer, &o.name)).unzip();
         let sql = "SELECT flags FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3";
@@ -1105,6 +1133,10 @@ impl Writer<'_> {
             .tx
             .prepare_cached(sql)?
             .query_row(place_of, |r| r.get(0))?;
+        if m.extra.min {
+            // Чи бачили ми ці реакції, сервер цього разу не сказав.
+            flags |= old & message_flags::REACTED;
+        }
         if (old ^ flags) & message_flags::PINNED != 0 {
             self.touched.pins.insert(m.chat);
         }
@@ -1448,6 +1480,7 @@ impl Writer<'_> {
         self.tx
             .prepare_cached("DELETE FROM tg_message WHERE space = ?1 AND chat = ?2 AND id = ?3")?
             .execute(params![self.space, chat, id])?;
+        self.unquote(chat, Some(id))?;
         self.touched.messages.remove(&(chat, id.into()));
         self.touched.gone.insert((chat, id.into()));
         self.touched.list = true;

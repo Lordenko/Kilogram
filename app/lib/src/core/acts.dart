@@ -202,7 +202,7 @@ abstract interface class ActClient {
 
   bool createInvite(int folder, List<int> chats);
 
-  /// Прибрати запрошення за його місцем у переліку.
+  /// Прибрати запрошення за його номером, [Invite.at].
   void dropInvite(int folder, int at);
 
   /// Прийняти запрошення, про яке ядро сказало [InvitedFound].
@@ -322,8 +322,10 @@ final class InviteChat {
 }
 
 final class Invite {
-  const Invite(this.url, {this.chats = 0});
+  const Invite(this.url, {this.at = 0, this.chats = 0});
 
+  /// Яким номером його прибрати.
+  final int at;
   final String url;
   final int chats;
 }

@@ -11,7 +11,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'talk.dart';
 
-// These functions are ignored because they are not marked as `pub`: `act`, `row`, `with`
+// These functions are ignored because they are not marked as `pub`: `act`, `numbers`, `row`, `with`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 /// Зробити одне й те саме з кількома чатами. `false` — їх забагато.
@@ -332,22 +332,26 @@ class InviteChatInfo {
 
 /// Одне посилання папки.
 class InviteInfo {
+  /// Яким номером його відкликати.
+  final int at;
+
   /// Адреса.
   final String url;
 
   /// Скільки чатів воно відкриває.
   final int chats;
 
-  const InviteInfo({required this.url, required this.chats});
+  const InviteInfo({required this.at, required this.url, required this.chats});
 
   @override
-  int get hashCode => url.hashCode ^ chats.hashCode;
+  int get hashCode => at.hashCode ^ url.hashCode ^ chats.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is InviteInfo &&
           runtimeType == other.runtimeType &&
+          at == other.at &&
           url == other.url &&
           chats == other.chats;
 }

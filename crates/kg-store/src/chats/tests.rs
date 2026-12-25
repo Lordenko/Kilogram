@@ -415,9 +415,12 @@ fn a_sent_message_replaces_the_queued_one() {
                     ..out(1)
                 }
         );
-        assert!(chats.cancel(GROUP, id).unwrap().is_none(), "чужий чат");
-        let (touched, random) = chats.cancel(PERSON, id).unwrap().unwrap();
-        assert_eq!(random, 1);
+        assert!(
+            chats.cancel(GROUP, &[id]).unwrap().1.is_empty(),
+            "чужий чат"
+        );
+        let (touched, randoms) = chats.cancel(PERSON, &[id]).unwrap();
+        assert_eq!(randoms, [1]);
         assert!(touched.gone.contains(&(PERSON, id)));
         // Номер не повторюється: запізніла дія не зачепить іншого повідомлення.
         let touched = chats.enqueue(vec![out(3)], 5000).unwrap().unwrap().touched;
@@ -714,7 +717,7 @@ fn a_chat_that_is_gone_leaves_no_history() {
         assert!(empty(chats));
         assert_eq!(chats.outbox(CHANNEL.into()).unwrap().len(), 1);
         assert_eq!(chats.header(CHANNEL).unwrap().unwrap().top, 0);
-        chats.cancel(CHANNEL, id).unwrap().unwrap();
+        assert_eq!(chats.cancel(CHANNEL, &[id]).unwrap().1.len(), 1);
         assert!(chats.header(CHANNEL).unwrap().is_none());
     });
     with("gone-left", |chats| {
