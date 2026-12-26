@@ -11,12 +11,14 @@ use crate::say;
 
 mod act;
 mod duty;
+mod reach;
 mod scene;
 mod stock;
 mod talk;
 
 use self::act::{Acts, ChatActs};
 use self::duty::{ChatDuty, Duty};
+use self::reach::Reach;
 use self::scene::Scenery;
 use self::stock::Stock;
 use self::talk::{ChatTalk, LetterTalk};
@@ -159,6 +161,7 @@ pub struct World {
     acts: Acts,
     stock: Stock,
     scenery: Scenery,
+    reach: Reach,
     /// Інші сесії акаунта: номер і чи не підтверджено.
     devices: Vec<(i64, bool)>,
     /// Чи є хмарний пароль.
@@ -317,6 +320,7 @@ impl World {
             acts: Acts::default(),
             stock: Stock::default(),
             scenery: Scenery::default(),
+            reach: Reach::default(),
             devices: vec![(11, false)],
             guarded: false,
             seen_by: vec![enums::PrivacyRule::PrivacyValueAllowAll],
@@ -663,7 +667,8 @@ impl World {
                     .or_else(|| self.duty_command(command, chat, rest))
                     .or_else(|| self.act_command(command, chat, rest))
                     .or_else(|| self.scene_command(command, chat, rest))
-                    .or_else(|| self.stock_command(command, first, rest));
+                    .or_else(|| self.stock_command(command, first, rest))
+                    .or_else(|| self.reach_command(command, first, rest));
             }
         }
         Some(())
@@ -828,6 +833,7 @@ impl World {
         }
         self.dress(&mut raw, letter)?;
         self.adorn(&mut raw, letter)?;
+        self.arm(&mut raw, letter)?;
         Some(raw.into())
     }
 
@@ -837,12 +843,15 @@ impl World {
         user.premium = self.duty.premium;
         user.access_hash = Some(hash(self.me));
         user.first_name = Some(self.name.to_owned());
+        // Свій номер сервер каже завжди: ним людина ділиться з ботом.
+        user.phone = Some("380000000000".to_owned());
         user.photo = portrait(self.scenery.face);
         Some(user.into())
     }
 
     fn users(&self) -> Vec<enums::User> {
-        let people = self.chats.iter().filter(|chat| chat.id > 0);
+        let other = |chat: &&Chat| chat.id > 0 && chat.id != self.me;
+        let people = self.chats.iter().filter(other);
         let people = people.filter_map(|chat| {
             let mut user: types::User = blank(&[&[0; 8], &chat.id.to_le_bytes()])?;
             user.access_hash = Some(hash(chat.id));
@@ -852,6 +861,7 @@ impl World {
                 (user.bot, user.bot_business) = (true, true);
                 user.bot_info_version = Some(1);
             }
+            self.arm_user(&mut user);
             user.scam = chat.duty.scam;
             user.photo = portrait(chat.face);
             user.status = self.status(chat.id);
@@ -1045,9 +1055,14 @@ impl World {
             let refused = self.refused("send-album");
             return Some(refused.unwrap_or_else(|| self.album(&request)));
         }
-        // Опитування — теж «медіа», але без файла: його бере `duty`.
+        // Опитування, місце й контакт — теж «медіа», але без файла: їх беруть `duty` і `reach`.
         if let Some(request) = parse::<functions::messages::SendMedia>(body)
-            && !matches!(request.media, enums::InputMedia::Poll(_))
+            && !matches!(
+                request.media,
+                enums::InputMedia::Poll(_)
+                    | enums::InputMedia::GeoPoint(_)
+                    | enums::InputMedia::Contact(_)
+            )
         {
             if let Some(refusal) = self.refused("send") {
                 return Some(refusal);
@@ -1444,6 +1459,7 @@ impl World {
             .or_else(|| self.acts(body))
             .or_else(|| self.stock(body))
             .or_else(|| self.scene(body))
+            .or_else(|| self.reach(body))
             .or_else(|| self.secret(body))
     }
 
@@ -1641,7 +1657,7 @@ impl World {
             types::Dialog {
                 pinned: chat.pinned,
                 unread_mark: acts.marked,
-                view_forum_as_messages: false,
+                view_forum_as_messages: self.reach.flat.contains(&chat.id),
                 spam: false,
                 peer: peer(chat.id),
                 top_message: self.top(chat.id).map_or(0, |l| l.id),

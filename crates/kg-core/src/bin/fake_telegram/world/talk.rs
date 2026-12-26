@@ -638,7 +638,7 @@ impl World {
         })
     }
 
-    fn moved_in(&mut self, chat: i64, away: bool) -> Option<enums::Updates> {
+    pub(super) fn moved_in(&mut self, chat: i64, away: bool) -> Option<enums::Updates> {
         self.chat(chat)?.talk.away = away;
         say(&format!("{} {chat}", if away { "left" } else { "joined" }));
         let channel_id = channel_id(chat);
@@ -680,13 +680,24 @@ impl World {
             self.on("search", body, |world, r: functions::messages::Search| {
                 let chat = number(&r.peer)?;
                 let pinned = matches!(r.filter, enums::MessagesFilter::InputMessagesFilterPinned);
-                if !pinned {
+                let from = r.from_id.as_ref().and_then(number);
+                let (after, before) = (r.min_date, r.max_date);
+                let tags = r.saved_reaction.map_or(0, |tags| tags.len());
+                if from.is_some() || after != 0 || before != 0 || tags != 0 {
+                    let from = from.unwrap_or(0);
+                    say(&format!(
+                        "asked quest {chat} {from} {after} {before} {tags} {}",
+                        r.q
+                    ));
+                } else if !pinned {
                     say(&format!("asked search {chat} {}", r.q));
                 }
                 let topic = r.top_msg_id.unwrap_or(0);
                 let fits = |l: &Letter| {
                     l.chat == chat
                         && (topic == 0 || l.talk.topic.max(GENERAL) == topic)
+                        && l.date >= after
+                        && (before == 0 || l.date <= before)
                         && if pinned {
                             l.talk.pinned
                         } else {
@@ -752,6 +763,18 @@ impl World {
         }
         self.put_filter(r.id, r.filter);
         Some(true.to_bytes())
+    }
+
+    /// Обговорення допису: тема групи, у якій тем немає.
+    pub(super) fn thread(&mut self, chat: i64, id: i32) -> Option<()> {
+        self.chat(chat)?.talk.topics.push(Topic {
+            id,
+            title: String::new(),
+            closed: false,
+            pinned: false,
+            read_in: id,
+        });
+        Some(())
     }
 
     fn topic(&mut self, chat: i64, id: i32) -> Option<&mut Topic> {
@@ -874,7 +897,12 @@ impl World {
     }
 
     /// Повідомлення, які підійшли, від найновішого.
-    fn matching(&self, fits: impl Fn(&Letter) -> bool, before: i32, limit: i32) -> Option<Vec<u8>> {
+    pub(super) fn matching(
+        &self,
+        fits: impl Fn(&Letter) -> bool,
+        before: i32,
+        limit: i32,
+    ) -> Option<Vec<u8>> {
         let mut found: Vec<&Letter> = self.letters.iter().filter(|l| fits(l)).collect();
         found.sort_by_key(|l| std::cmp::Reverse((l.date, l.id)));
         let count = i32::try_from(found.len()).ok()?;
