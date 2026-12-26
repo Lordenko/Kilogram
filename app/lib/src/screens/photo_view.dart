@@ -66,6 +66,8 @@ class _PhotoViewState extends State<PhotoView> {
   void _onChat() {
     if (_chat.viewed == null) {
       _seeks = 0;
+      // Віджет живе далі: наступне фото інакше відкрилось би збільшеним.
+      _zoom.value = Matrix4.identity();
       FullScreen.instance.leave();
     } else if (_seeks != 0 && _chat.window.messages.length != _had) {
       _turn(_seeks, again: true);

@@ -415,7 +415,7 @@ class Films extends ChangeNotifier {
     },
   );
 
-  /// Про стерте в чаті [chat] ядро більше не скаже: показувати далі не можна.
+  /// Маленьке з чату [chat] показувати далі не можна: його стерто або чат секретний.
   void forget(int chat) =>
       _stopAll((Film film) => film.use == FilmUse.small && film.chat == chat);
 

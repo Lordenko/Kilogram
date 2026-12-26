@@ -21,6 +21,7 @@ class AttachPanel extends StatefulWidget {
     required this.kind,
     required this.timer,
     required this.tooLong,
+    required this.noPlace,
     required this.onChanged,
     required this.onSend,
     super.key,
@@ -39,6 +40,9 @@ class AttachPanel extends StatefulWidget {
 
   /// Текст у полі не вліз би в підпис.
   final bool tooLong;
+
+  /// Текст у полі нема чому підписати: свій підпис має кожен файл.
+  final bool noPlace;
 
   /// Вибір зроблено: фокус — назад у поле, щоб Enter надсилав.
   final VoidCallback onChanged;
@@ -118,7 +122,7 @@ class _AttachPanelState extends State<AttachPanel> {
             label: l10n.attachCaptionOf(chosen.file.place + 1),
             canMark: widget.kind != ChatKind.secret,
             maxLength: captionMax,
-            onChanged: () => chosen.caption = _caption.value,
+            onChanged: () => _attachment.describe(chosen, _caption.value),
             onSubmitted: widget.onSend,
           ),
         Row(
@@ -183,7 +187,10 @@ class _AttachPanelState extends State<AttachPanel> {
             _many ? l10n.attachAsIsNote(count) : l10n.attachPhotoAsFileNote,
             style: small,
           ),
-        if (widget.tooLong) ErrorNote(l10n.attachCaptionTooLong(captionMax)),
+        if (widget.tooLong)
+          ErrorNote(l10n.attachCaptionTooLong(captionMax))
+        else if (widget.noPlace)
+          ErrorNote(l10n.attachCaptionNoPlace),
       ],
     );
   }

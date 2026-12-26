@@ -146,6 +146,7 @@ Future<_Core> _open(
   List<Message> messages, {
   bool start = true,
   ChatKind kind = ChatKind.person,
+  ChatKind other = ChatKind.person,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1000, 900);
@@ -166,7 +167,7 @@ Future<_Core> _open(
         loading: false,
         rows: <ChatRow>[
           ChatRow(chat: _chat, kind: kind, title: 'Оля'),
-          const ChatRow(chat: _chat + 1, kind: ChatKind.person, title: 'Петро'),
+          ChatRow(chat: _chat + 1, kind: other, title: 'Петро'),
         ],
       ),
     ),
@@ -294,6 +295,13 @@ void main() {
       expect(scale(), 1.5);
       await tester.sendKeyEvent(LogicalKeyboardKey.minus, character: '-');
       expect(scale(), closeTo(1, 0.001));
+      // Закрите збільшеним відкривається знову цілим.
+      await tester.sendKeyEvent(LogicalKeyboardKey.equal, character: '=');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(find.byType(InteractiveViewer), findsNothing);
+      await _tap(tester, find.byType(PhotoFace));
+      expect(scale(), 1);
       await tester.pump(const Duration(milliseconds: 400));
     });
 
@@ -354,6 +362,12 @@ void main() {
       expect(find.byType(WindowLayer), findsNothing);
       await _tap(tester, find.byType(PhotoFace));
       expect(_full(1), findsOneWidget);
+      // Чат закрили й відкрили знову: сховане — знову сховане.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await _tap(tester, find.byKey(const ValueKey<int>(_chat + 1)));
+      await _tap(tester, find.byKey(const ValueKey<int>(_chat)));
+      expect(veil, findsOneWidget);
     });
 
     testWidgets('take the whole screen, and give it back', (
@@ -492,6 +506,23 @@ void main() {
       await _tap(tester, find.byKey(const ValueKey<int>(_chat + 1)));
       expect(core.said(), contains('stop'));
       expect(find.byType(Texture), findsNothing);
+    });
+
+    testWidgets('of another chat goes on after a secret one is left', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[
+        _film(1),
+      ], other: ChatKind.secret);
+      await _tap(tester, find.byType(FilmFace));
+      await _emit(tester, core, _shown(1));
+      await _tap(tester, find.byTooltip(_l10n.filmShrink));
+      await _tap(tester, find.byKey(const ValueKey<int>(_chat + 1)));
+      core.said();
+      await _tap(tester, find.byTooltip(_l10n.filmEnlarge));
+      expect(core.said(), isNot(contains('stop')));
+      expect(find.byType(FilmStage), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 400));
     });
   });
 }

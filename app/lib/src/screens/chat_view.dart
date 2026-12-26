@@ -323,7 +323,10 @@ class _ChatViewState extends State<ChatView> {
   bool get _captionTooLong => _text.text.length > captionMax;
 
   bool get _canSend => _sendsFile
-      ? _attachment.isReady && !_captionTooLong && !_attachment.isTooLong
+      ? _attachment.isReady &&
+            !_captionTooLong &&
+            !_attachment.isTooLong &&
+            !_attachment.hasNoPlace(_text.text)
       : _text.text.trim().isNotEmpty || _forwarding != null;
 
   /// Фокус під час запису — у полі: інакше голосове з клавіатури надсилали б за три Tab. Але лише
@@ -1063,6 +1066,7 @@ class _ChatViewState extends State<ChatView> {
             kind: _chat.kind,
             timer: _chat.secret?.timer ?? 0,
             tooLong: _captionTooLong || _attachment.isTooLong,
+            noPlace: _attachment.hasNoPlace(_text.text),
             onChanged: _focusField,
             onSend: _send,
           ),

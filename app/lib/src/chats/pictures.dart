@@ -156,9 +156,11 @@ class Pictures extends ChangeNotifier {
   /// Чому картинки немає; `null` — є або ще прийде.
   FileTrouble? troubleOf(int id) => _troubles[id];
 
-  /// Чат закрито, а картинки лишаються. На які чекали, тих уже ніхто не прийме.
+  /// Чат закрито, а картинки лишаються. На які чекали, тих уже ніхто не прийме, а сховане під
+  /// спойлером — знову сховане.
   void leave() {
     close();
+    _bare.clear();
     _isLeft = true;
     _again?.cancel();
     _again = null;

@@ -293,11 +293,12 @@ class Library extends ChangeNotifier {
     ..remove(glyph)
     ..insert(0, glyph);
 
-  /// Ядро чекає на це й тоді, коли нового немає: так воно й дізнається, що панель закрито.
+  /// Ядро чекає на це й тоді, коли нового немає: так воно й дізнається, що панель закрито. Кажемо
+  /// лише взяте: попередніх ядро могло ще й не назвати, і наш перелік стер би їх.
   void _tellUsed() {
+    _core.panel.used(_taken.take(usedMax).toList());
     _used = <Glyph>{..._taken, ..._used}.take(usedMax).toList();
     _taken.clear();
-    _core.panel.used(_used);
   }
 
   void apply(PanelNews news) {

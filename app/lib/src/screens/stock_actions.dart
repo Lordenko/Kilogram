@@ -43,8 +43,8 @@ Iterable<MessageAction> stockActions(
       danger: false,
     );
   }
-  // Заборонене до збереження не лишаємо й собі.
-  if (sticker || !message.protected && !(chat.info?.protected ?? true)) {
+  // Заборонене до збереження не лишаємо й собі: стікер без набору — теж будь-яка картинка.
+  if (!message.protected && !(chat.info?.protected ?? true)) {
     yield (
       icon: AppIcon.saved,
       label: sticker ? l10n.stockFave : l10n.stockGifKeep,

@@ -285,6 +285,10 @@ void main() {
       expect(core.panel.take(), <String>['used [😃, 😀]']);
       await _tap(tester, find.byTooltip(_l10n.stockOpen));
       expect(_plain('😃'), findsOneWidget);
+      // Удруге не взято нічого: про вже сказане не повторюємо, а що було раніше, пам'ятає ядро.
+      await _tap(tester, find.byTooltip(_l10n.stockClose).first);
+      expect(core.panel.take(), <String>['show emoji', 'used []']);
+      await _tap(tester, find.byTooltip(_l10n.stockOpen));
       await _news(
         tester,
         core,
@@ -628,6 +632,41 @@ void main() {
     });
   });
 
+  // Стікер без набору — будь-яка картинка, а собі з такого чату не лишають нічого (інваріант 15).
+  for (final bool closed in <bool>[false, true]) {
+    testWidgets('a sticker of a ${closed ? 'closed' : 'usual'} chat is kept', (
+      WidgetTester tester,
+    ) async {
+      await _open(
+        tester,
+        messages: <Message>[
+          Message(
+            id: 3,
+            date: 1000000,
+            content: Content.sticker,
+            protected: closed,
+            media: const Media(
+              width: 512,
+              height: 512,
+              size: 9,
+              kind: MediaKind.sticker,
+            ),
+          ),
+        ],
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<int>(3)),
+        buttons: kSecondaryButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(_l10n.stockShowSet), findsOneWidget);
+      expect(
+        find.text(_l10n.stockFave),
+        closed ? findsNothing : findsOneWidget,
+      );
+    });
+  }
+
   testWidgets('a message goes without a sound from the menu of the button', (
     WidgetTester tester,
   ) async {
@@ -725,6 +764,27 @@ void main() {
       library.hold(2);
       await tester.pump(const Duration(milliseconds: 50));
       expect(core.panel.take(), <String>['emoji [2]']);
+    });
+
+    // Перелік наборів називає лише номер документа, яким набір позначено.
+    testWidgets('asks about the picture of a set', (WidgetTester tester) async {
+      final _Core core = await _open(tester);
+      await _tap(tester, find.byTooltip(_l10n.stockOpen));
+      await _tap(tester, find.byTooltip(_l10n.stockStickers));
+      core.panel.take();
+      Future<void> sets(int cover) => _news(
+        tester,
+        core,
+        SetsShown(PanelTab.stickers, <StickerSet>[
+          StickerSet(id: 7, title: 'Cats', count: 1, added: true, cover: cover),
+        ]),
+      );
+      await sets(0);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(core.panel.take(), isEmpty);
+      await sets(31);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(core.panel.take(), <String>['emoji [31]']);
     });
 
     testWidgets('asks in parts the core can take', (WidgetTester tester) async {

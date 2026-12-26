@@ -133,6 +133,18 @@ class Attachment extends ChangeNotifier {
   bool get isTooLong =>
       _files.any((PickedFile file) => file.caption.text.length > captionMax);
 
+  /// Свій підпис файла: від нього залежить, чи можна надсилати.
+  void describe(PickedFile file, Marked caption) {
+    file.caption = caption;
+    notifyListeners();
+  }
+
+  /// Чи нікуди поставити [text] із поля: свій підпис уже має кожен.
+  bool hasNoPlace(String text) =>
+      text.trim().isNotEmpty &&
+      _files.isNotEmpty &&
+      _files.every((PickedFile file) => file.caption.text.trim().isNotEmpty);
+
   /// Одноразовим буває лише одне фото чи відео.
   bool get canOnce => asPhoto && _files.length == 1;
 

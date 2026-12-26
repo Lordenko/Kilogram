@@ -580,8 +580,11 @@ class Chats extends ChangeNotifier {
   /// Голосове грає далі: спинити його можна рядком над чатами (`VoiceBar`).
   void _leave() {
     once.close();
-    // Від секретного чату на екрані не лишається нічого.
-    films.leave(keepsSmall: open?.kind != ChatKind.secret);
+    films.leave(keepsSmall: true);
+    // Від секретного чату на екрані не лишається нічого, а чуже маленьке грає далі.
+    if (open case OpenChat(kind: ChatKind.secret, :final int chat)) {
+      films.forget(chat);
+    }
     if (open case final OpenChat open) {
       voices.leave(open.chat, open.title);
       if (open.leave() case final KeptChat left) {

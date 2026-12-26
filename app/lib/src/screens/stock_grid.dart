@@ -218,8 +218,9 @@ class _StockGridState extends State<StockGrid> {
   }
 }
 
-/// Позначка набору: його документ чи перша літера назви.
-class SetMark extends StatelessWidget {
+/// Позначка набору: його документ чи перша літера назви. Перелік називає лише номер документа, тож
+/// про незнайомий питає сама позначка.
+class SetMark extends StatefulWidget {
   const SetMark({required this.library, required this.set, super.key});
 
   static const double side = 28;
@@ -228,14 +229,56 @@ class SetMark extends StatelessWidget {
   final StickerSet set;
 
   @override
+  State<SetMark> createState() => _SetMarkState();
+}
+
+class _SetMarkState extends State<SetMark> {
+  /// 0 — позначки ще ніхто не назвав.
+  int get _cover => widget.set.cover;
+
+  @override
+  void initState() {
+    super.initState();
+    _hold(_cover);
+  }
+
+  @override
+  void didUpdateWidget(SetMark old) {
+    super.didUpdateWidget(old);
+    if (old.set.cover != _cover) {
+      _hold(_cover);
+      _release(old.set.cover);
+    }
+  }
+
+  @override
+  void dispose() {
+    _release(_cover);
+    super.dispose();
+  }
+
+  void _hold(int id) {
+    if (id != 0) {
+      widget.library.hold(id);
+    }
+  }
+
+  void _release(int id) {
+    if (id != 0) {
+      widget.library.release(id);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final StockDoc? cover = library[set.cover];
+    final StickerSet set = widget.set;
+    final StockDoc? cover = widget.library[_cover];
     final Look look = Look.of(context);
     if (cover != null) {
-      return StockFace(library: library, doc: cover, side: side);
+      return StockFace(library: widget.library, doc: cover, side: SetMark.side);
     }
     return SizedBox.square(
-      dimension: side,
+      dimension: SetMark.side,
       child: Center(
         child: set.title.isEmpty
             ? AppIconView(

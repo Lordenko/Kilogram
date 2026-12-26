@@ -1360,6 +1360,50 @@ void main() {
       );
     });
 
+    testWidgets('a text with no file left to caption is not sent', (
+      WidgetTester tester,
+    ) async {
+      final _Core core = await _open(tester, <Message>[_photo(1)]);
+      Finder tile(int number) => find.bySemanticsLabel(
+        '${_l10n.attachCaptionOf(number)}, file ${number - 1}',
+      );
+      await _tap(tester, find.byTooltip(_l10n.attachPick));
+      for (int place = 0; place < 2; place++) {
+        await _emit(
+          tester,
+          core,
+          FilePicked(name: 'file $place', size: 1, place: place, count: 2),
+        );
+      }
+      core.take();
+      await _type(tester, 'all');
+      for (int number = 1; number <= 2; number++) {
+        expect(find.text(_l10n.attachCaptionNoPlace), findsNothing);
+        await _tap(tester, tile(number));
+        await tester.enterText(
+          find.descendant(
+            of: find.byWidgetPredicate(
+              (Widget widget) =>
+                  widget is MessageField &&
+                  widget.label == _l10n.attachCaptionOf(number),
+            ),
+            matching: find.byType(EditableText),
+          ),
+          'own $number',
+        );
+        await tester.pump();
+      }
+      expect(find.text(_l10n.attachCaptionNoPlace), findsOneWidget);
+      await _enter(tester);
+      expect(core.take(), isEmpty);
+      // Набране й вибране лишились: досить прибрати зайве.
+      await _tap(tester, tile(2));
+      await _type(tester, '');
+      expect(find.text(_l10n.attachCaptionNoPlace), findsNothing);
+      await _enter(tester);
+      expect(core.take(), <String>['file 0 ']);
+    });
+
     testWidgets('several can all go as files', (WidgetTester tester) async {
       final _Core core = await several(tester);
       await _emit(tester, core, PickedPicture(_pixels(30, 20)));
