@@ -7,6 +7,8 @@
 //! Посилання на файл старіє за кілька годин, а стікер надсилають саме ним. Свіже дає те місце,
 //! звідки він узявся ([`Origin`]): набір, збережені GIF або повідомлення.
 
+use std::collections::BTreeSet;
+
 use grammers_mtsender::RpcError;
 use grammers_tl_types::{Deserializable, Serializable, enums, functions, types};
 use kg_ipc::{ChatRefusal, Content, DOCS_MAX, EMOJI_LEN, Keep, MediaKind, SETS_MAX, Tab};
@@ -71,6 +73,8 @@ pub(crate) enum Then {
     /// Надіслати повідомлення з цим числом.
     Send(i64),
     Keep(Keep, bool),
+    /// Сказати, з якого він набору.
+    Meet,
 }
 
 /// Пошук.
@@ -98,6 +102,8 @@ pub(crate) enum StockTold {
     },
     /// Знайдені набори.
     Sets { number: u32, sets: Vec<i64> },
+    /// Набір, із якого стікер повідомлення; `None` — ні з якого.
+    Met(Option<Kit>),
     /// Не вийшло.
     Failed {
         work: Box<StockWork>,
@@ -203,7 +209,9 @@ pub(crate) fn doc(remote: &Remote, raw: &types::Document) -> Option<Doc> {
     })
 }
 
+/// Кожен — раз: UI чекає, доки в базі буде стільки ж, скільки номерів.
 fn docs(raw: &[enums::Document]) -> Vec<Doc> {
+    let mut seen = BTreeSet::new();
     let one = |document: &enums::Document| {
         let remote = Remote::document(document)?;
         match document {
@@ -211,7 +219,11 @@ fn docs(raw: &[enums::Document]) -> Vec<Doc> {
             enums::Document::Empty(_) => None,
         }
     };
-    raw.iter().filter_map(one).take(DOCS_MAX).collect()
+    raw.iter()
+        .filter_map(one)
+        .filter(|doc| seen.insert(doc.id))
+        .take(DOCS_MAX)
+        .collect()
 }
 
 fn ids(docs: &[Doc]) -> Vec<i64> {
@@ -603,7 +615,9 @@ impl Sync {
         };
         let found = all.iter().take(SETS_MAX).map(covered);
         let (packs, covers): (Vec<Pack>, Vec<Option<Doc>>) = found.unzip();
-        let sets = packs.iter().map(|pack| pack.id).collect();
+        let mut seen = BTreeSet::new();
+        let sets = packs.iter().map(|pack| pack.id);
+        let sets = sets.filter(|id| seen.insert(*id)).collect();
         self.learnt(Stock {
             docs: covers.into_iter().flatten().collect(),
             packs,
@@ -683,6 +697,7 @@ impl Sync {
                 on,
                 last: true,
             })),
+            Then::Meet => self.tell_stock(StockTold::Met(fresh.kit)),
         }
         Some(())
     }

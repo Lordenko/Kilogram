@@ -21,6 +21,8 @@ use crate::ui::Lost;
 
 /// Скільки чекати, доки чужа програма допише. Картинку вона ще мусить стиснути.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// Скільки на все: програма, яка шле по байту, інакше тримала б нас вічно.
+const LONGEST: Duration = Duration::from_secs(60);
 /// Найдовший перелік файлів: десять шляхів, кожен байт — трьома.
 const LIST_MAX: usize = 128 * 1024;
 /// Байтів за один оберт головного циклу.
@@ -49,6 +51,7 @@ pub(crate) struct Parcel {
     socket: UnixStream,
     bytes: Vec<u8>,
     by: Option<Instant>,
+    last: Option<Instant>,
 }
 
 impl Parcel {
@@ -63,6 +66,7 @@ impl Parcel {
             socket,
             bytes: Vec::new(),
             by: Instant::now().checked_add(PATIENCE),
+            last: Instant::now().checked_add(LONGEST),
         };
         Ok((parcel, theirs))
     }
@@ -100,12 +104,13 @@ impl Parcel {
                 if self.bytes.len() > most {
                     return Some(Err(FileTrouble::TooLarge));
                 }
-                let late = self.by.is_none_or(|by| Instant::now() >= by);
-                // Дописує — хай і поволі: строк рахується від останнього байта.
+                let now = Instant::now();
+                // Дописує — хай і поволі: строк рахується від останнього байта, але не довше за
+                // спільний.
                 if self.bytes.len() > before {
-                    self.by = Instant::now().checked_add(PATIENCE);
-                    return None;
+                    self.by = now.checked_add(PATIENCE).min(self.last);
                 }
+                let late = self.by.is_none_or(|by| now >= by);
                 late.then_some(Err(FileTrouble::Failed))
             }
             Err(_) => Some(Err(FileTrouble::Failed)),
@@ -171,5 +176,12 @@ mod tests {
         let (mut parcel, theirs) = pair(What::Picture);
         drop(theirs);
         assert!(matches!(parcel.read(), Some(Err(FileTrouble::Gone))));
+        // Пише по байту: свіжий байт відсуває строк, але не за спільний.
+        let (mut parcel, mut theirs) = pair(What::Picture);
+        theirs.write_all(&[7]).unwrap();
+        assert!(parcel.read().is_none() && parcel.by < parcel.last);
+        parcel.last = Some(Instant::now());
+        theirs.write_all(&[7]).unwrap();
+        assert!(matches!(parcel.read(), Some(Err(FileTrouble::Failed))));
     }
 }

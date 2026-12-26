@@ -59,12 +59,12 @@ impl Daemon {
         if !dropped {
             return Ok(());
         }
-        let taken = self.parcel.is_none()
-            && self.takes_parcels()
-            && self.me.files.expect()
-            && self.order_parcel(What::Files);
-        if taken {
-            return self.tell(&ToUi::Panel(PanelNews::Drag(DragStep::Dropped)));
+        if self.parcel.is_none() && self.takes_parcels() && self.me.files.expect() {
+            if self.order_parcel(What::Files) {
+                return self.tell(&ToUi::Panel(PanelNews::Drag(DragStep::Dropped)));
+            }
+            // Інакше кожен наступний вибір чекав би на цей.
+            self.me.files.given(Err(FileTrouble::Failed));
         }
         // Інакше програма, з якої тягли, чекала б на нас вічно.
         self.let_go();
@@ -113,22 +113,26 @@ impl Daemon {
         }
     }
 
+    /// Людина передумала: канал, у який чужа програма ще пише, інакше не пустив би наступного.
+    pub(super) fn forget_parcel(&mut self) {
+        if self.parcel.take().is_some_and(|parcel| parcel.is_drop()) {
+            self.let_go();
+        }
+    }
+
     /// Читає те, що пише чужа програма.
     pub(super) fn serve_parcel(&mut self) {
         let Some(parcel) = &mut self.parcel else {
             return;
         };
-        let (seat, drop) = (parcel.seat, parcel.is_drop());
+        let seat = parcel.seat;
         let given = parcel.read();
         // Акаунт на екрані вже інший: файли людина тягла не в нього.
         let foreign = seat != self.shown;
         if given.is_none() && !foreign {
             return;
         }
-        self.parcel = None;
-        if drop {
-            self.let_go();
-        }
+        self.forget_parcel();
         if let Some(given) = given.filter(|_| !foreign) {
             self.me.files.given(given);
         }

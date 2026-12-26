@@ -22,7 +22,7 @@ use grammers_mtsender::RpcError;
 use grammers_session::types::{PeerId, PeerKind};
 use grammers_tl_types::{RemoteCall, enums, functions, types};
 use kg_crypto::wipe_call_stack;
-use kg_ipc::{FileTrouble, PART_MAX};
+use kg_ipc::{FileTrouble, MediaKind, PART_MAX};
 use kg_store::chats::Face;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::Instant;
@@ -427,12 +427,30 @@ impl Runner {
                     enums::messages::StickerSet::NotModified => Vec::new(),
                 }
             }
-            None => {
+            None if doc.kind == MediaKind::Gif => {
                 let request = messages::GetSavedGifs { hash: 0 };
                 match self.call(home, dc, &quietly(request)).await? {
                     enums::messages::SavedGifs::Gifs(gifs) => gifs.gifs,
                     enums::messages::SavedGifs::NotModified => Vec::new(),
                 }
+            }
+            None => {
+                let request = messages::GetFavedStickers { hash: 0 };
+                let mut all = match self.call(home, dc, &quietly(request)).await? {
+                    enums::messages::FavedStickers::Stickers(faved) => faved.stickers,
+                    enums::messages::FavedStickers::NotModified => Vec::new(),
+                };
+                if !all.iter().any(|document| document.id() == id) {
+                    let request = messages::GetRecentStickers {
+                        attached: false,
+                        hash: 0,
+                    };
+                    let recent = self.call(home, dc, &quietly(request)).await?;
+                    if let enums::messages::RecentStickers::Stickers(recent) = recent {
+                        all.extend(recent.stickers);
+                    }
+                }
+                all
             }
         };
         let mut fresh = self.fresh.borrow_mut();

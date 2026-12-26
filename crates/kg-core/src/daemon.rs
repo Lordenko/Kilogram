@@ -1606,6 +1606,9 @@ impl Daemon {
                     self.player.close_once(self.me.files.once());
                     self.act()?;
                 }
+                if matches!(ask, FileAsk::Unpick) {
+                    self.forget_parcel();
+                }
                 let chat = match ask {
                     FileAsk::SendPicked { chat, .. } => chat,
                     _ => 0,

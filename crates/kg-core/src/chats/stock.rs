@@ -1,14 +1,14 @@
 //! Панель стікерів, GIF і емодзі очима UI. Частина [`Book`].
 //!
 //! Спершу — те, що вже є в базі, а новіше покаже зміна, коли сервер відповість. Документи UI
-//! називає номером: де вони на сервері, знає лише база (інваріант 17). Пошук живе в пам'яті: що
-//! людина шукала, на диск не йде.
+//! називає номером: де вони на сервері, знає лише база (інваріант 17). Самих слів пошуку на диску
+//! немає; знайдене лягає в базу під ключ, як і будь-який побачений стікер.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use kg_ipc::{
     ChatRefusal, Content, DOCS_MAX, DocInfo, Glyph, Glyphs, Keep, LIBRARY, MediaKind, PanelAsk,
-    PanelNews, Place, SETS_MAX, SetInfo, Tab, ToUi,
+    PanelNews, Place, SETS_MAX, SetInfo, Tab, ToUi, USED_MAX,
 };
 use kg_store::StoreError;
 use kg_store::chats::{
@@ -102,8 +102,9 @@ impl StockAsk {
         match (self, old) {
             (Self::Show(..), Self::Show(..))
             | (Self::Kit(_), Self::Kit(_))
-            | (Self::KitOf { .. }, Self::KitOf { .. })
-            | (Self::Used(_), Self::Used(_)) => true,
+            | (Self::KitOf { .. }, Self::KitOf { .. }) => true,
+            // Узяте минулого разу ще не записано: воно не повторюється.
+            (Self::Used(_), Self::Used(old)) => glyphs(old).is_empty(),
             // Панель закрито: усе, що вона просила, вже ні до чого.
             (Self::Used(_), old) => {
                 matches!(old, Self::Show(..) | Self::Kit(_) | Self::Find { .. })
@@ -134,6 +135,8 @@ struct Seek {
     /// Знайдене, яке ще не лягло в базу.
     docs: Vec<i64>,
     sets: Option<Vec<i64>>,
+    /// Остання сторінка не прийшла, і про це сказано: «нічого не знайдено» було б неправдою.
+    failed: bool,
 }
 
 /// Що з панелі показано і чого вона чекає.
@@ -144,7 +147,9 @@ pub(super) struct Stall {
     asked: BTreeMap<List, i32>,
     /// Показаний набір.
     kit: Option<i64>,
-    /// Набір, про який спитали з повідомлення.
+    /// Повідомлення, про набір якого спитали: чат і номер. Екран чекає, доки не скажемо, який він.
+    meets: Option<(i64, i64)>,
+    /// Той набір, коли його вже знаємо.
     met: Option<i64>,
     seek: Option<Seek>,
     /// Пошуків від початку: відповідь на старий уже ні до чого.
@@ -175,6 +180,10 @@ const fn place(list: List) -> Place {
         List::Emoji => Place::Emoji,
         List::Set(id) => Place::Set(id),
     }
+}
+
+fn glyphs(bytes: &[u8]) -> Vec<Glyph> {
+    Glyphs::new(bytes).map(Glyphs::all).unwrap_or_default()
 }
 
 fn stock(work: StockWork) -> Work {
@@ -237,6 +246,20 @@ fn tell_docs(place: Place, (start, end): (bool, bool), docs: Vec<DocInfo>) -> Ve
 }
 
 impl Book {
+    /// Переліки, від яких залежить показане. Набір із повідомлення показують і без панелі, а додано
+    /// його чи ні, каже перелік своїх.
+    fn shown_lists(&self) -> Vec<List> {
+        let mut all = self.stall.tab.map_or(&[][..], lists).to_vec();
+        if self.stall.kit.is_some() {
+            let own = [List::Stickers, List::Emoji];
+            all.extend(
+                own.into_iter()
+                    .filter(|list| self.stall.tab.is_none_or(|tab| !lists(tab).contains(list))),
+            );
+        }
+        all
+    }
+
     pub(super) fn stock(
         &mut self,
         db: &mut Chats<'_>,
@@ -246,7 +269,7 @@ impl Book {
         match ask {
             StockAsk::Show(tab, premium) => self.show_tab(db, tab, premium, stamp.now),
             StockAsk::Kit(id) => self.show_kit(db, id),
-            StockAsk::KitOf { chat, id } => self.meet_kit(db, chat, id),
+            StockAsk::KitOf { chat, id } => self.meet_kit(db, (chat, id), stamp.now),
             StockAsk::Find { tab, more, text } => Ok(self.seek_stock(tab, more, text)),
             StockAsk::Keep { what, chat, id, on } => keep(db, what, (chat, id), on),
             StockAsk::Post {
@@ -256,12 +279,20 @@ impl Book {
                 quiet,
             } => self.post_doc(db, room, (reply, doc, quiet), stamp),
             StockAsk::Emoji(ids) => self.name_emoji(db, &ids),
-            StockAsk::Used(glyphs) => {
+            StockAsk::Used(taken) => {
                 self.stall.tab = None;
                 self.stall.kit = None;
                 self.stall.seek = None;
                 self.stall.covering = None;
-                db.set_used(&glyphs)?;
+                // Дописуємо, а не замінюємо: UI міг закрити панель, ще не знаючи, що було раніше.
+                let mut all = glyphs(&taken);
+                if !all.is_empty() {
+                    let was = glyphs(&db.used()?);
+                    let was: Vec<_> = was.into_iter().filter(|old| !all.contains(old)).collect();
+                    all.extend(was);
+                    all.truncate(USED_MAX);
+                    db.set_used(&Glyphs::pack(&all).unwrap_or(taken))?;
+                }
                 Ok(Answer::default())
             }
         }
@@ -280,8 +311,7 @@ impl Book {
         self.stall.covered.clear();
         let mut answer = Answer::default();
         if tab == Tab::Emoji {
-            let used = db.used()?;
-            let glyphs = Glyphs::new(&used).map(Glyphs::all).unwrap_or_default();
+            let glyphs = glyphs(&db.used()?);
             // Власні серед них картинкою стають лише тоді, коли про них знаємо.
             let custom = glyphs.iter().filter_map(|glyph| match glyph {
                 Glyph::Custom(id) => Some(*id),
@@ -397,16 +427,48 @@ impl Book {
     }
 
     /// Набір, із якого стікер повідомлення.
-    fn meet_kit(&mut self, db: &Chats<'_>, chat: i64, id: i64) -> Result<Answer, StoreError> {
-        let Some(kit) = attached(db, chat, id)?.and_then(|remote| remote.kit) else {
-            return Ok(Answer::refuse(chat, ChatRefusal::Gone));
-        };
+    fn meet_kit(
+        &mut self,
+        db: &Chats<'_>,
+        (chat, id): (i64, i64),
+        now: i32,
+    ) -> Result<Answer, StoreError> {
+        let mut answer = Answer::default();
+        self.stall.meets = Some((chat, id));
+        self.stall.met = None;
+        match attached(db, chat, id)? {
+            Some(Remote { kit: Some(kit), .. }) => return self.show_met(db, kit, now),
+            // Записане давніше набору не називає: його знає саме повідомлення.
+            Some(remote) => answer.works.push(stock(StockWork::Fresh {
+                doc: Box::new(remote),
+                origin: Origin::Message(chat, i32::try_from(id).unwrap_or(0)),
+                then: Then::Meet,
+            })),
+            None => answer.tell.push(self.unmet(ChatRefusal::Gone, 0)),
+        }
+        Ok(answer)
+    }
+
+    /// Набору не показати.
+    fn unmet(&mut self, why: ChatRefusal, wait: u32) -> ToUi {
+        (self.stall.meets, self.stall.met) = (None, None);
+        failed(Place::Set(0), why, wait)
+    }
+
+    fn show_met(&mut self, db: &Chats<'_>, kit: Kit, now: i32) -> Result<Answer, StoreError> {
         self.stall.met = Some(kit.id);
         let mut answer = Answer::default();
         answer.tell.extend(self.tell_met(db)?);
         if self.stall.met.is_some() {
             answer.works.push(stock(StockWork::Kit(kit, 0)));
         }
+        // Чи є він у людини, каже перелік, а його могли ще й не питати.
+        let own = if kit.emoji {
+            List::Emoji
+        } else {
+            List::Stickers
+        };
+        answer.works.extend(self.ask_list(db, own, now)?);
         Ok(answer)
     }
 
@@ -417,7 +479,7 @@ impl Book {
         let Some(pack) = db.packs(&[id])?.pop() else {
             return Ok(None);
         };
-        self.stall.met = None;
+        (self.stall.meets, self.stall.met) = (None, None);
         let info = set_info(&pack, is_own(db, &pack)?);
         Ok(Some(ToUi::Panel(PanelNews::SetIs(info))))
     }
@@ -430,7 +492,7 @@ impl Book {
             // Відповіді ще чекаємо, або далі нічого немає.
             let next = seek.as_ref().and_then(|seek| seek.next.clone());
             if let (Some(seek), Some(next)) = (seek, next.filter(|next| !next.is_empty())) {
-                seek.next = None;
+                (seek.next, seek.failed) = (None, false);
                 seek.query.from = next;
                 let work = StockWork::Find(Box::new(seek.query.clone()));
                 answer.works.push(stock(work));
@@ -457,6 +519,7 @@ impl Book {
             shown: false,
             docs: Vec::new(),
             sets: None,
+            failed: false,
         });
         answer
     }
@@ -480,7 +543,7 @@ impl Book {
         let Some(seek) = &mut self.stall.seek else {
             return Ok(tell);
         };
-        let whole = seek.docs.len() == docs.len();
+        let whole = seek.docs.len() == docs.len() && !seek.failed;
         if let Some(next) = &seek.next
             && whole
             && (!seek.docs.is_empty() || !seek.shown)
@@ -592,7 +655,7 @@ impl Book {
         }
         let mut tell = Vec::new();
         let faved = touched.lists.contains(&List::Faved);
-        for list in self.stall.tab.map_or(&[][..], lists) {
+        for list in &self.shown_lists() {
             let own = matches!(list, List::Stickers | List::Emoji);
             let named = own && {
                 let known = db.listed(*list)?.map(|known| known.ids).unwrap_or_default();
@@ -643,7 +706,7 @@ impl Book {
         match told {
             StockTold::Stale(list) => {
                 self.stall.asked.remove(&list);
-                if self.stall.tab.is_some_and(|tab| lists(tab).contains(&list)) {
+                if self.shown_lists().contains(&list) {
                     answer.works.extend(self.ask_list(db, list, now)?);
                 }
             }
@@ -661,6 +724,10 @@ impl Book {
                     answer.tell.extend(self.tell_found(db)?);
                 }
             }
+            StockTold::Met(kit) => match kit {
+                Some(kit) => answer = self.show_met(db, kit, now)?,
+                None => answer.tell.push(self.unmet(ChatRefusal::Gone, 0)),
+            },
             StockTold::Failed { work, why, wait } => {
                 answer.tell.extend(self.stock_failed(db, *work, why, wait)?);
             }
@@ -691,13 +758,14 @@ impl Book {
                 failed(place(list), why, wait)
             }
             StockWork::Kit(kit, _) => {
-                if self.stall.met == Some(kit.id) {
-                    self.stall.met = None;
+                let met = self.stall.met == Some(kit.id);
+                if met {
+                    (self.stall.meets, self.stall.met) = (None, None);
                 }
                 if self.stall.covering == Some(kit.id) {
                     self.stall.covering = None;
                     // Людина про цей набір не питала. Не дали одного — не просимо й решти.
-                    if self.stall.kit != Some(kit.id) {
+                    if !met && self.stall.kit != Some(kit.id) {
                         return Ok(None);
                     }
                 }
@@ -715,7 +783,7 @@ impl Book {
                     return Ok(None);
                 };
                 // Гортнуть ще раз — спитаємо звідти ж.
-                seek.next = Some(query.from);
+                (seek.next, seek.failed) = (Some(query.from), true);
                 failed(Place::Found(query.tab), why, wait)
             }
             // Документи знайдено й показано: без наборів пошук теж пошук.
@@ -731,6 +799,9 @@ impl Book {
                 (Origin::Own, _) => failed(Place::Faved, why, wait),
             },
             StockWork::KeepKit(kit, _) => failed(Place::Set(kit.id), why, wait),
+            StockWork::Fresh {
+                then: Then::Meet, ..
+            } => self.unmet(why, wait),
             StockWork::Fresh { .. } => return Ok(None),
         }))
     }
@@ -750,6 +821,9 @@ impl Book {
         }
         if let Some(id) = self.stall.kit {
             works.extend(self.show_kit(db, id)?.works);
+        }
+        if let Some(of) = self.stall.meets {
+            works.extend(self.meet_kit(db, of, now)?.works);
         }
         if let Some(seek) = &self.stall.seek
             && seek.next.is_none()
@@ -822,7 +896,7 @@ fn keep(
         (remote, Origin::Own)
     } else {
         let number = i32::try_from(id).unwrap_or(0);
-        if on && what == Keep::Gif && is_guarded(db, chat, id)? {
+        if on && is_guarded(db, chat, id)? {
             return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
         }
         (attached(db, chat, id)?, Origin::Message(chat, number))
@@ -851,7 +925,8 @@ fn keep(
     Ok(answer)
 }
 
-/// Чи заборонено це зберігати: анімація в «збережених GIF» — та сама копія (інваріант 15).
+/// Чи заборонено це зберігати: анімація в «збережених GIF» — та сама копія (інваріант 15), і стікер
+/// теж: без набору він — будь-яка картинка.
 fn is_guarded(db: &Chats<'_>, chat: i64, id: i64) -> Result<bool, StoreError> {
     let header = db.header(chat)?;
     let shown = db.message(chat, id)?;

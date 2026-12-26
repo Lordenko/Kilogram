@@ -4,7 +4,7 @@ use kg_ipc::{DocInfo, Glyph, Glyphs, Keep, LIBRARY, PanelNews, Place, SetInfo, T
 use kg_store::chats::{Doc, File, List, Listed, Pack, Stock, set_flags};
 
 use super::*;
-use crate::net::{Kit, Origin, Query, StockTold, StockWork};
+use crate::net::{Kit, Origin, Query, StockTold, StockWork, Then};
 
 fn remote(id: i64, kind: MediaKind) -> Remote {
     let mut remote = Remote::sample(id, 100);
@@ -160,7 +160,7 @@ fn a_set_is_taken_again_only_when_it_changed() {
     let whole = |version| vec![listed(List::Set(7), version, &[1, 2])];
     let answer = base.apply(stock(&[1, 2], vec![pack(7, 3)], whole(3)));
     let shown = ["docs Set(7) true true [\"1\", \"2\"]"];
-    assert_eq!(said(&answer), shown);
+    assert_eq!(said(&answer)[1..], shown);
     let answer = base.ask(panel(StockAsk::Kit(7)));
     assert!(said(&answer) == shown && asked(&answer).is_empty());
     base.apply(stock(&[], vec![pack(7, 4)], Vec::new()));
@@ -221,7 +221,17 @@ fn found_stickers_are_shown_when_they_are_in_the_base() {
     // Шукають уже інше: відповідь на старе ні до чого.
     base.ask(find(false));
     assert!(said(&heard(&mut base, found(1, &[1], ""))).is_empty());
-    let answer = heard(&mut base, found(2, &[], ""));
+    // «Не вийшло» — не «нічого не знайдено», хоч би що тим часом лягло в базу.
+    let failed = StockTold::Failed {
+        work: Box::new(StockWork::Find(Box::new(query(2, "")))),
+        why: ChatRefusal::Offline,
+        wait: 0,
+    };
+    let answer = heard(&mut base, failed);
+    assert_eq!(said(&answer), ["failed Found(Stickers) Offline"]);
+    assert!(said(&base.apply(stock(&[4], Vec::new(), Vec::new()))).is_empty());
+    base.ask(find(false));
+    let answer = heard(&mut base, found(3, &[], ""));
     assert_eq!(said(&answer), ["docs Found(Stickers) true true []"]);
 }
 
@@ -247,6 +257,23 @@ fn used_emoji_are_kept_when_the_panel_closes() {
     let answer = base.ask(panel(StockAsk::Show(Tab::Emoji, true)));
     assert_eq!(said(&answer)[0], "used true 2");
     assert!(asked(&answer).contains(&StockWork::Emoji(vec![5])));
+
+    // UI каже лише взяте цього разу: попередніх він міг ще й не знати.
+    let more = [Glyph::Custom(5), Glyph::Text("🐝".into())];
+    for taken in [&more[..], &[]] {
+        let ask = StockAsk::Used(Glyphs::pack(taken).unwrap());
+        // Не записане ще не можна замінити тим, що взяли згодом.
+        assert!(ask.replaces(&StockAsk::Used(Glyphs::pack(&[]).unwrap())));
+        assert!(!ask.replaces(&StockAsk::Used(Glyphs::pack(&more).unwrap())));
+        base.ask(panel(ask));
+    }
+    let answer = base.ask(panel(StockAsk::Show(Tab::Emoji, true)));
+    let used = answer.tell.iter().find_map(|told| match told {
+        ToUi::Panel(PanelNews::Used { glyphs, .. }) => Some(glyphs.clone()),
+        _ => None,
+    });
+    let [five, bee] = more;
+    assert!(used == Some(vec![five, bee, Glyph::Text("👍".into())]));
 }
 
 /// Стікер надсилають посиланням: вивантажувати нема чого, а в чаті його видно одразу.
@@ -313,6 +340,7 @@ fn a_message_gives_its_sticker_and_not_what_is_protected() {
         sent_by(11, MediaKind::Vector, 0),
         sent_by(12, MediaKind::Gif, 0),
         sent_by(13, MediaKind::Gif, message_flags::PROTECTED),
+        sent_by(14, MediaKind::Sticker, message_flags::PROTECTED),
     ]);
     let keep = |what, chat, id| {
         panel(StockAsk::Keep {
@@ -329,8 +357,10 @@ fn a_message_gives_its_sticker_and_not_what_is_protected() {
         };
         assert!(doc.file == 500 + i64::from(id) && *origin == Origin::Message(PERSON, id));
     }
-    let forbidden = base.ask(keep(Keep::Gif, PERSON, 13));
-    assert_eq!(refusal(&forbidden), Some(ChatRefusal::Forbidden));
+    for (what, id) in [(Keep::Gif, 13), (Keep::Sticker, 14)] {
+        let forbidden = base.ask(keep(what, PERSON, id));
+        assert_eq!(refusal(&forbidden), Some(ChatRefusal::Forbidden));
+    }
     // Не той вид і не той номер.
     for id in [11, 1, 99] {
         let answer = base.ask(keep(Keep::Gif, PERSON, id));
@@ -348,14 +378,83 @@ fn a_message_gives_its_sticker_and_not_what_is_protected() {
         hash: 70,
         emoji: false,
     };
-    assert!(said(&answer).is_empty() && asked(&answer) == [StockWork::Kit(met, 0)]);
+    // Чи він уже в людини, каже перелік своїх, а його ще не питали.
+    let own = StockWork::List(List::Stickers, 0);
+    assert!(said(&answer).is_empty() && asked(&answer) == [StockWork::Kit(met, 0), own]);
     let answer = base.apply(stock(&[1], vec![pack(7, 1)], Vec::new()));
     assert_eq!(said(&answer), ["met [\"7\"]"]);
     let strange = base.ask(panel(StockAsk::KitOf {
         chat: PERSON,
         id: 1,
     }));
-    assert_eq!(refusal(&strange), Some(ChatRefusal::Gone));
+    // Екран чекає на набір: відмова без нього лишила б його чекати вічно.
+    assert_eq!(said(&strange), ["failed Set(0) Gone"]);
+}
+
+/// Записаний до цієї версії стікер набору не називає: про нього питають саме повідомлення.
+#[test]
+fn a_sticker_without_a_known_set_is_asked_about() {
+    let mut base = base();
+    base.filled(PERSON, 1..11, 10);
+    let mut sent = sent_by(11, MediaKind::Vector, 0);
+    let Change::New(row) = &mut sent else {
+        panic!("not a message");
+    };
+    let file = row.file.as_mut().unwrap();
+    let mut old = Remote::decode(file.id, &file.place).unwrap();
+    old.kit = None;
+    file.place = old.encode().unwrap();
+    base.apply(vec![sent]);
+    let ask = || {
+        panel(StockAsk::KitOf {
+            chat: PERSON,
+            id: 11,
+        })
+    };
+    let answer = base.ask(ask());
+    let [StockWork::Fresh { origin, then, .. }] = &asked(&answer)[..] else {
+        panic!("not asked");
+    };
+    assert!(*origin == Origin::Message(PERSON, 11) && *then == Then::Meet);
+    // Зв'язок обірвався: екран досі чекає, тож питаємо ще раз.
+    assert!(matches!(
+        &base.unanswered()[..],
+        [Work::Stock(StockWork::Fresh { .. })]
+    ));
+    let answer = heard(&mut base, StockTold::Met(Some(kit(7))));
+    assert!(asked(&answer).contains(&StockWork::Kit(kit(7), 0)));
+    let answer = base.apply(stock(&[1], vec![pack(7, 1)], Vec::new()));
+    assert_eq!(said(&answer), ["met [\"7\"]"]);
+    assert!(base.unanswered().is_empty());
+
+    base.ask(ask());
+    let answer = heard(&mut base, StockTold::Met(None));
+    assert_eq!(said(&answer), ["failed Set(0) Gone"]);
+    base.ask(ask());
+    let work = asked(&base.ask(ask())).remove(0);
+    let failed = StockTold::Failed {
+        work: Box::new(work),
+        why: ChatRefusal::Offline,
+        wait: 0,
+    };
+    assert_eq!(said(&heard(&mut base, failed)), ["failed Set(0) Offline"]);
+}
+
+/// Набір додають і без панелі, з аркуша над повідомленням: кнопка мусить змінитись.
+#[test]
+fn a_set_added_without_the_panel_is_told_about() {
+    let mut base = base();
+    base.apply(stock(&[1], vec![pack(7, 1)], Vec::new()));
+    base.ask(panel(StockAsk::Kit(7)));
+    let answer = heard(&mut base, StockTold::Stale(List::Stickers));
+    assert!(asked(&answer) == [StockWork::List(List::Stickers, 0)]);
+    let own = vec![listed(List::Stickers, 1, &[7])];
+    let answer = base.apply(stock(&[], Vec::new(), own));
+    assert_eq!(said(&answer), ["sets Stickers false [\"7+\"]"]);
+    // Уже нічого не показано: далі не питаємо.
+    base.ask(panel(StockAsk::Used(Glyphs::pack(&[]).unwrap())));
+    let answer = heard(&mut base, StockTold::Stale(List::Stickers));
+    assert!(answer.works.is_empty());
 }
 
 /// Чим позначити набір, перелік не каже: беруть по одному й лише для відкритої сторінки.
