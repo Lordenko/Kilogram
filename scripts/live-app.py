@@ -99,58 +99,6 @@ def dispatch(call, instance=None):
     assert said == "ok", f"{call}: {said}"
 
 
-class Mouse:
-    """Вказівник вкладеного композитора: найменший клієнт Wayland для `zwlr_virtual_pointer_v1`.
-
-    Диспетчери Hyprland тиснуть кнопку, але руху з натиснутою кнопкою вікно від них не бачить.
-    """
-
-    MANAGER = "zwlr_virtual_pointer_manager_v1"
-
-    def __init__(self, display):
-        self.wire = socket.socket(socket.AF_UNIX)
-        self.wire.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], display))
-        # Номери об'єктів — свої: 1 — екран, 2 — перелік, 3 — кінець переліку, 4 — видавець, 5 — вказівник.
-        self.send(1, 1, struct.pack("<I", 2))
-        self.send(1, 0, struct.pack("<I", 3))
-        name, seen = self.named(), self.MANAGER.encode() + b"\0"
-        seen = struct.pack("<I", len(seen)) + seen + bytes(-len(seen) % 4)
-        self.send(2, 0, struct.pack("<I", name) + seen + struct.pack("<II", 1, 4))
-        self.send(4, 0, struct.pack("<II", 0, 5))
-
-    def named(self):
-        """Під яким номером композитор дає видавця вказівників."""
-        name, data = None, b""
-        while True:
-            while len(data) >= 8:
-                who, what = struct.unpack("<II", data[:8])
-                body, rest = data[8:what >> 16], data[what >> 16:]
-                if len(data) < what >> 16:
-                    break
-                data = rest
-                if who == 3:
-                    assert name is not None, f"композитор не дає {self.MANAGER}"
-                    return name
-                if who == 2 and body[8:].startswith(self.MANAGER.encode()):
-                    name = struct.unpack("<I", body[:4])[0]
-            data += self.wire.recv(65536)
-
-    def send(self, who, what, body=b""):
-        self.wire.sendall(struct.pack("<II", who, (8 + len(body)) << 16 | what) + body)
-
-    def told(self, what, *args):
-        now = int(time.monotonic() * 1000) & 0xFFFFFFFF
-        self.send(5, what, struct.pack("<I" + "i" * len(args), now, *args))
-        self.send(5, 4)
-        time.sleep(0.05)
-
-    def move(self, dx, dy):
-        self.told(0, round(dx * 256), round(dy * 256))
-
-    def press(self, code, down):
-        self.told(2, code, int(down))
-
-
 class Desktop:
     """Вкладений композитор. Змінні HYPRLAND_NO_* — щоб він не перезаписав середовища сесії."""
 
@@ -192,7 +140,7 @@ class Desktop:
 
     @property
     def mouse(self):
-        self.pointer = self.pointer or Mouse(self.display)
+        self.pointer = self.pointer or Mouse(self)
         return self.pointer
 
     def lock_screen(self):
@@ -423,15 +371,13 @@ class App:
 
     def point(self, x, y):
         """Веде вказівник: від лівого верхнього кута вікна, у логічних пікселях."""
-        (left, top) = self.window["at"]
-        self.desktop.dispatch(f"cursor.move({{ x = {left + x}, y = {top + y} }})")
-        # Вікно дізнається про нове місце лише з руху.
-        self.desktop.mouse.move(0, 0)
+        mouse, (left, top) = self.desktop.mouse, self.window["at"]
+        mouse.to((left + x - mouse.left) * mouse.scale, (top + y - mouse.top) * mouse.scale)
 
     def click(self, x, y, code=272):
         self.point(x, y)
-        self.desktop.mouse.press(code, True)
-        self.desktop.mouse.press(code, False)
+        self.desktop.mouse.button(True, code)
+        self.desktop.mouse.button(False, code)
         pause(0.4)
 
     def choose(self, x, y, item):
@@ -440,13 +386,11 @@ class App:
         self.click(x + 60, y + 18 + 24 * item)
 
     def drag(self, start, end):
-        """Веде з натиснутою кнопкою, кроками: одним стрибком це було б не перетягування."""
+        """Веде з натиснутою кнопкою."""
         self.point(*start)
-        mouse, steps = self.desktop.mouse, 20
-        mouse.press(272, True)
-        for _ in range(steps):
-            mouse.move(*((b - a) / steps for a, b in zip(start, end)))
-        mouse.press(272, False)
+        self.desktop.mouse.button(True)
+        self.point(*end)
+        self.desktop.mouse.button(False)
         pause(0.4)
 
     def unlock(self):
@@ -1174,6 +1118,8 @@ def acts(app, desktop, server, report):
     app.next_screen()
     app.shot("b4-locked")
     report("ядро після блокування", app.leaks())
+    # Паніка блокує суворо, і з закритим вікном вийшло б і ядро: далі перевіряємо те, що лишається.
+    app.unlock()
 
 
 def design(app, desktop, server, report):
@@ -1832,7 +1778,7 @@ def panel(app, desktop, server, sound, report):
                                   "-pix_fmt yuv420p")
     server.say(f"kept saved {doc(0, 'video/mp4', 'gif:320x180:2', gif)}")
     enter(app, server)
-    mouse = Mouse(desktop)
+    mouse = desktop.mouse
 
     # Смайлик — праворуч у полі, над ним — вкладки, а під ними набори.
     mouse.click(1746, 993)
