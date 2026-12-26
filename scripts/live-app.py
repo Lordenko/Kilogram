@@ -1017,6 +1017,8 @@ def acts(app, desktop, server, report):
     for n in range(1, 11):
         server.say(f"say 5 {n}. {NOTE} о шостій біля парку")
     enter(app, server)
+    # Чат відкрився на рисці «непрочитані», і десяте не влізло: кругла кнопка веде в кінець.
+    app.click(886, 420)
     while int(server.expect("read 5 ")) < 709:
         pass
     pause(1)
@@ -1029,8 +1031,8 @@ def acts(app, desktop, server, report):
     app.click(779, 28)
     app.click(160, 118)
     # Дві групи: над списком стоїть смуга пересилання.
-    app.click(180, 376)
-    app.click(180, 438)
+    app.click(180, 339)
+    app.click(180, 401)
     app.shot("a2-where")
     server.said("")
     app.click(160, 118)
@@ -1058,18 +1060,18 @@ def acts(app, desktop, server, report):
     app.shot("a6-quoted")
     print("виділене скопійовано й процитовано")
     # Після відповіді Оля — другий рядок, під закріпленим.
-    app.choose(180, 256, 1)
+    app.choose(180, 192, 1)
     app.shot("a7-mute")
     app.click(320, 398)
     assert server.expect("muted ") == f"5 {2**31 - 1}", "вимкнено не те"
-    app.choose(180, 256, 5)
+    app.choose(180, 192, 5)
     app.shot("a8-clear")
     app.click(496, 309)
     assert server.expect("cleared ") == "5 false", "очищено не те"
     server.expect("asked peek [5]")
     pause(1)
     app.shot("a9-cleared")
-    app.choose(180, 256, 6)
+    app.choose(180, 192, 6)
     app.shot("b1-delete")
     app.click(496, 309)
     assert server.expect("dropped ") == "5 false", "видалено не те"
@@ -1079,7 +1081,7 @@ def acts(app, desktop, server, report):
     for _ in range(8):
         server.say(f"say -6 {' '.join([NOTE] * 250)}")
     pause(1)
-    app.click(180, 256)
+    app.click(180, 192)
     pause(1)
     app.drag((461.5, 248), (700, 300))
     app.shot("b3-long")
