@@ -127,13 +127,11 @@ fn stickers(world: &mut World, session: &mut Stub, cats: &[i64; 2]) {
     // Набір без обкладинки взято сам: смузі наборів треба картинка. Улюблені сервер каже іншою
     // відповіддю, і котра прийде першою, невідомо.
     let cover = format!("set {CATS} 2 true false {} Котики", cats[0]);
-    let faved = format!("doc {} ", cats[1]);
-    let mut wanted = vec![cover.as_str(), &faved];
+    let mut wanted = vec![cover.as_str(), "docs Faved true true 1"];
     while !wanted.is_empty() {
         let line = session.wait_for(&wanted, LIMIT);
         wanted.retain(|start| !line.starts_with(start));
     }
-    until(session, "docs Faved ");
     session.say(&format!("kit {CATS}"));
     assert_eq!(docs(session, &format!("Set({CATS})")), cats);
 
