@@ -240,6 +240,10 @@ impl Reel {
             }
         }
         let (first, start) = first?;
+        // Перше, що можна показати, — вже за межею.
+        if start >= to {
+            return None;
+        }
         let mut kept = Vec::new();
         let mut end = start;
         for sample in self.samples.get(first..)? {
@@ -249,8 +253,14 @@ impl Reel {
             }
             // Показаний раніше за ключовий тримається на кадрах, яких уже немає.
             if shown >= start {
-                end = end.max(shown.checked_add(sample.long.into())?);
-                kept.push(*sample);
+                // Запис екрана тримає один кадр і хвилину, а звук іде до кінця останнього: без межі
+                // з ним пішло б і сказане далі.
+                let long = i64::from(sample.long).min(to.checked_sub(shown)?.max(1));
+                end = end.max(shown.checked_add(long)?);
+                kept.push(Sample {
+                    long: u32::try_from(long).ok()?,
+                    ..*sample
+                });
             }
         }
         self.samples = kept;

@@ -59,6 +59,8 @@ pub(super) enum Word {
     Bytes(Option<Vec<u8>>),
     /// Обкладинка кружечка.
     Cover(Vec<u8>),
+    /// Камера ввімкнулась, а кадрів, з яких щось вийде, не дає.
+    Blind,
 }
 
 /// Чим скінчився запис.
@@ -190,6 +192,11 @@ impl Recording {
                 Word::Heard { at, level } => heard = Some((at, level)),
                 Word::Wave { ms, wave } => self.wave = Some((ms, wave)),
                 Word::Bytes(bytes) => self.bytes = Some(bytes),
+                Word::Blind => {
+                    if let Some(lens) = &mut self.lens {
+                        lens.blind = true;
+                    }
+                }
                 Word::Cover(cover) => {
                     if let Some(lens) = &mut self.lens {
                         lens.cover = Some(cover);

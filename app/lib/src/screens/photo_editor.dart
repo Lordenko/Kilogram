@@ -148,6 +148,14 @@ class _EditorState extends State<_Editor> {
     _edit = edit;
   });
 
+  /// Повертає чи віддзеркалює все фото. Напис, який правлять, стає іншим, а правлять його далі.
+  void _swing(PhotoEdit edit) {
+    final Caption? caption = _caption;
+    final int place = caption == null ? -1 : _edit.inks.indexOf(caption);
+    _become(edit);
+    _caption = place < 0 ? null : edit.inks[place] as Caption;
+  }
+
   void _undo() => setState(() {
     _edit = _past.removeLast();
     _forgetCaption();
@@ -520,12 +528,12 @@ class _EditorState extends State<_Editor> {
               onSelected: (_) => _pick(tool),
             ),
           IconButton(
-            onPressed: () => _become(_edit.turned()),
+            onPressed: () => _swing(_edit.turned()),
             tooltip: l10n.photoTurn,
             icon: const AppIconView(AppIcon.viewerRotate),
           ),
           IconButton(
-            onPressed: () => _become(_edit.flipped()),
+            onPressed: () => _swing(_edit.flipped()),
             tooltip: l10n.photoFlip,
             icon: const AppIconView(AppIcon.photoFlip),
           ),

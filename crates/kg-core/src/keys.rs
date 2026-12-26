@@ -133,15 +133,13 @@ impl Listener {
         }
     }
 
+    /// Не більше одного натиску за раз: хто натискає без кінця, не мусить затримати «прибрати».
     fn listen(&mut self) {
-        while let Some(keys) = &mut self.keys {
-            match keys.poll() {
-                Ok(Some(key)) if self.pace.allows(Instant::now()) => self.pressed.send(key),
-                Ok(Some(_)) => {}
-                Ok(None) => return,
-                // Шина зникла: з'явимось знову, коли музика зміниться.
-                Err(_) => self.keys = None,
-            }
+        match self.keys.as_mut().map(MediaKeys::poll) {
+            Some(Ok(Some(key))) if self.pace.allows(Instant::now()) => self.pressed.send(key),
+            Some(Ok(_)) | None => {}
+            // Шина зникла: з'явимось знову, коли музика зміниться.
+            Some(Err(_)) => self.keys = None,
         }
     }
 }

@@ -100,7 +100,9 @@ fn forward(core: UnixStream, sink: &StreamSink<FromCore>) {
                 continue;
             }
             // Останнього кадру ніхто вже не побачить.
-            ToUi::Play(PlayNews::NotRecording(_)) => screens::lens_off(),
+            ToUi::Play(PlayNews::NotRecording(_) | PlayNews::Recorded { .. }) => {
+                screens::lens_off();
+            }
             ToUi::Play(PlayNews::Clip {
                 chat,
                 id,

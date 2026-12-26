@@ -27,6 +27,8 @@ const MOST: Duration = Duration::from_secs(60);
 const BYTES_MAX: u64 = 12 * 1024 * 1024;
 /// Котрий кадр — обкладинка: на перших камера ще звикає до світла.
 const COVER_AT: u32 = TAPE_RATE / 2;
+/// Скільки чекати на перший кадр: без нього запис не почався б і не скінчився ніколи.
+const WARMING: u32 = TAPE_RATE * 10;
 /// Як часто казати, скільки записано: у кадрах.
 const TELL: u32 = 3;
 
@@ -157,7 +159,7 @@ fn follow(
     let (mut wave, mut frame) = (Wave::default(), Frame::default());
     let (mut cell, mut part) = (vec![0; RingKind::Video.slot()], vec![0; TAPE_SOUND]);
     let mut still = Some(still);
-    let mut done = 0_u32;
+    let (mut done, mut waited) = (0_u32, 0_u32);
     while Duration::from_millis(wave.ms().into()) < MOST && filled(&mut sound, &mut part) {
         if let Some(head) = frame.take(&mut ring, &mut cell) {
             let both = still.iter_mut().chain([&mut encoder]);
@@ -166,7 +168,12 @@ fn follow(
         }
         if frame.sides.is_none() {
             // Мікрофон озивається раніше за камеру: сказане до першого кадру не наше.
-            continue;
+            waited = waited.saturating_add(1);
+            if waited < WARMING {
+                continue;
+            }
+            words.send(Word::Blind);
+            break;
         }
         done = done.saturating_add(1);
         if done >= COVER_AT
@@ -194,4 +201,29 @@ fn follow(
         ms: wave.ms(),
         wave: pack_wave(&wave.columns()),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Камера ввімкнулась і мовчить: запис мусить скінчитись сам, інакше вона й мікрофон лишились би
+    /// ввімкненими.
+    #[test]
+    fn a_camera_without_frames_ends_the_round() {
+        let ring = new_ring(RingKind::Video).unwrap();
+        let ring = RingReader::attach(&ring, RingKind::Video).unwrap();
+        let (sound, microphone) = channel().unwrap();
+        let heard = std::thread::spawn(move || {
+            let mut microphone = File::from(microphone);
+            // Довше за строк; слухати перестали — і добре.
+            (0..WARMING * 2).try_for_each(|_| microphone.write_all(&[0; TAPE_SOUND]))
+        });
+        let tape = [channel().unwrap(), channel().unwrap()].map(|(_, to)| File::from(to));
+        let (out, words) = mailbox().unwrap();
+        follow(File::from(sound), tape, ring, &out);
+        assert!(heard.join().unwrap().is_err());
+        assert!(matches!(words.next(), Ok(Some(Word::Blind))));
+        assert!(matches!(words.next(), Ok(Some(Word::Wave { ms: 0, .. }))));
+    }
 }

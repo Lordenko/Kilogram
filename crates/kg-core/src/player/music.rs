@@ -27,8 +27,10 @@ pub(super) struct Concert {
 
 #[derive(Clone, Copy)]
 enum Step {
+    /// Пісня дограла сама.
+    On,
     Next(Need),
-    Previous,
+    Previous(Need),
 }
 
 impl Concert {
@@ -38,8 +40,8 @@ impl Concert {
         let id = self.now.id;
         let mut ids = self.songs.iter().map(|song| song.id);
         match step {
-            Step::Next(_) => ids.find(|other| *other > id),
-            Step::Previous => ids.rfind(|other| *other < id),
+            Step::On | Step::Next(_) => ids.find(|other| *other > id),
+            Step::Previous(_) => ids.rfind(|other| *other < id),
         }
     }
 }
@@ -47,6 +49,11 @@ impl Concert {
 impl Player {
     /// Чого UI хоче від музики.
     pub(crate) fn music(&mut self, ask: MusicAsk) {
+        self.steer(ask, Need::Tapped);
+    }
+
+    /// `need` — чи можна заради цього йти в мережу всупереч автозавантаженню.
+    fn steer(&mut self, ask: MusicAsk, need: Need) {
         match ask {
             MusicAsk::Play { chat, id, from } => {
                 let songs = self.music.take().filter(|music| music.now.chat == chat);
@@ -62,23 +69,23 @@ impl Player {
                     step: None,
                 });
                 self.todo.push_back(Act::Songs { chat, id });
-                self.play_song(Need::Tapped);
+                self.play_song(need);
             }
             MusicAsk::Pause => self.pause_music(),
             MusicAsk::Resume => {
                 if self.is_paused() {
-                    self.play_song(Need::Tapped);
+                    self.play_song(need);
                 }
             }
-            MusicAsk::Next => self.step(Step::Next(Need::Tapped)),
+            MusicAsk::Next => self.step(Step::Next(need)),
             MusicAsk::Previous => {
                 if self.song_at() > REPLAY {
-                    self.seek(0);
+                    self.seek(0, need);
                 } else {
-                    self.step(Step::Previous);
+                    self.step(Step::Previous(need));
                 }
             }
-            MusicAsk::Seek(at) => self.seek(at),
+            MusicAsk::Seek(at) => self.seek(at, need),
             MusicAsk::Close => {
                 self.hush_song();
                 if self.music.take().is_some() {
@@ -88,19 +95,20 @@ impl Player {
         }
     }
 
-    /// Натиснуто медіаклавішу. Її міг натиснути й не людина, тож тут — лише те, що є на клавіатурі.
+    /// Натиснуто медіаклавішу. Натиснути могла й чужа програма, тож тут — лише те, що є на
+    /// клавіатурі, а з мережі — лише дозволене автозавантаженням ([`Need::Seen`]).
     pub(crate) fn press(&mut self, key: MediaKey) {
         match key {
-            MediaKey::Play => self.music(MusicAsk::Resume),
+            MediaKey::Play => self.steer(MusicAsk::Resume, Need::Seen),
             MediaKey::Pause => self.pause_music(),
-            MediaKey::Toggle if self.is_paused() => self.music(MusicAsk::Resume),
+            MediaKey::Toggle if self.is_paused() => self.steer(MusicAsk::Resume, Need::Seen),
             MediaKey::Toggle => self.pause_music(),
             MediaKey::Stop => {
                 self.pause_music();
-                self.seek(0);
+                self.seek(0, Need::Seen);
             }
-            MediaKey::Next => self.music(MusicAsk::Next),
-            MediaKey::Previous => self.music(MusicAsk::Previous),
+            MediaKey::Next => self.steer(MusicAsk::Next, Need::Seen),
+            MediaKey::Previous => self.steer(MusicAsk::Previous, Need::Seen),
         }
     }
 
@@ -108,7 +116,7 @@ impl Player {
     pub(crate) fn keys(&self) -> Option<MediaState> {
         self.music.as_ref().map(|music| MediaState {
             playing: music.now.stage != MusicStage::Paused,
-            next: music.beside(Step::Next(Need::Tapped)).is_some(),
+            next: music.beside(Step::On).is_some(),
         })
     }
 
@@ -141,16 +149,16 @@ impl Player {
         if let Some(id) = music.beside(step) {
             (music.now.id, music.now.at) = (id, 0);
             let need = match step {
-                Step::Next(need) => need,
-                Step::Previous => Need::Tapped,
+                Step::On => Need::Seen,
+                Step::Next(need) | Step::Previous(need) => need,
             };
             return self.play_song(need);
         }
         match step {
             // Черга скінчилась разом із піснею.
-            Step::Next(Need::Seen) => self.song_stopped(0, None),
+            Step::On => self.song_stopped(0, None),
             Step::Next(_) => {}
-            Step::Previous => self.seek(0),
+            Step::Previous(need) => self.seek(0, need),
         }
     }
 
@@ -162,7 +170,7 @@ impl Player {
         }
     }
 
-    fn seek(&mut self, at: u32) {
+    fn seek(&mut self, at: u32, need: Need) {
         let paused = self.is_paused();
         let Some(music) = &mut self.music else {
             return;
@@ -171,7 +179,7 @@ impl Player {
         if paused {
             self.tell_music();
         } else {
-            self.play_song(Need::Tapped);
+            self.play_song(need);
         }
     }
 
@@ -252,7 +260,7 @@ impl Player {
         if let Some(music) = &mut self.music {
             (music.now.stage, music.now.at) = (MusicStage::Loading, 0);
         }
-        self.step(Step::Next(Need::Seen));
+        self.step(Step::On);
     }
 
     fn tell_music(&mut self) {
@@ -352,7 +360,8 @@ mod tests {
         assert!(player.keys().unwrap().next);
         player.press(MediaKey::Next);
         player.songs(CHAT, 7, queue(&[3, 7, 9]));
-        assert_eq!(said(&mut player).fetched, Some((9, Need::Tapped)));
+        // Клавішу міг натиснути й не власник: у мережу — лише з дозволу автозавантаження.
+        assert_eq!(said(&mut player).fetched, Some((9, Need::Seen)));
         assert!(!player.keys().unwrap().next);
         // Далі нікуди: те, що грає, грає й далі.
         player.press(MediaKey::Next);
@@ -369,6 +378,12 @@ mod tests {
         player.press(MediaKey::Previous);
         assert_eq!(said(&mut player).now, Some((9, MusicStage::Paused, 0)));
         player.press(MediaKey::Previous);
+        player.songs(CHAT, 9, queue(&[3, 7, 9]));
+        assert_eq!(said(&mut player).fetched, Some((7, Need::Seen)));
+        player.music(MusicAsk::Next);
+        player.songs(CHAT, 7, queue(&[3, 7, 9]));
+        assert_eq!(said(&mut player).fetched, Some((9, Need::Tapped)));
+        player.music(MusicAsk::Previous);
         player.songs(CHAT, 9, queue(&[3, 7, 9]));
         assert_eq!(said(&mut player).fetched, Some((7, Need::Tapped)));
         player.press(MediaKey::Stop);

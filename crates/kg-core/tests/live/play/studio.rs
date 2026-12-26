@@ -41,10 +41,10 @@ pub fn trimming(world: &mut World, core: &Core, session: &mut Stub) {
     picture(session);
     // Відрізок нижче за один кадр — не відео: лишається попереднє.
     assert_eq!(trim(session, 2000, 2000), "not-trimmed 0");
-    // Переглянути можна те саме, що піде: дві секунди, а не чотири.
+    // Показ і далі дає все відео: межу, яку вже посунули, людина мусить мати чим повернути.
     session.say(&format!("film {} 0 0 70 0 64", kg_ipc::PICKED));
-    begins(session, 70, "64x36", 2, false);
-    assert_eq!(played(session, 70), 60);
+    begins(session, 70, "64x36", 4, false);
+    assert_eq!(played(session, 70), 120);
     session.say(&format!("as-photo 0 {cover}"));
     session.say(&format!("send-picked {PERSON} 0"));
     let sent = world.server.expect("media video ");

@@ -8,6 +8,8 @@ struct Reel {
     /// Індекс — після даних.
     late: bool,
     wide: bool,
+    /// Кадр, який стоїть п'ять секунд, як у записі екрана.
+    held: Option<u32>,
 }
 
 const CHUNK: usize = 100;
@@ -98,13 +100,17 @@ impl Reel {
         let sizes = sizes.iter().flat_map(|row| row.to_be_bytes());
         let sizes = [0; 4].into_iter().chain(sizes);
         let sizes = sizes.chain(SECRET.iter().copied()).collect::<Vec<u8>>();
+        let times = match self.held.filter(|_| video) {
+            Some(held) => vec![held, long, 1, 5000, count - held - 1, long],
+            None => vec![count, long],
+        };
         let mut samples = vec![
             put(
                 b"stsd",
                 &[&[0, 0, 0, 0, 0, 0, 0, 1], entry.as_slice()].concat(),
             ),
             put(b"stsz", &sizes),
-            table(b"stts", 1, &[count, long]),
+            table(b"stts", times.len() as u32 / 2, &times),
             table(b"stsc", 1, &[1, 5, 1]),
             offsets,
         ];
@@ -228,6 +234,7 @@ fn every_place_plays_from_its_own_key_frame() {
             chunks: 6000,
             late,
             wide,
+            held: None,
         };
         let file = reel.file();
         let movie = find(&file).unwrap();
@@ -270,6 +277,7 @@ fn a_short_one_goes_whole() {
         chunks: 20,
         late: true,
         wide: false,
+        held: None,
     };
     let file = reel.file();
     let feed = find(&file).unwrap().from(9000).unwrap();
@@ -287,6 +295,7 @@ fn what_is_sent_has_only_what_is_shown() {
             chunks: 40,
             late,
             wide,
+            held: None,
         };
         let mut file = reel.file();
         let has = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
@@ -379,6 +388,7 @@ fn what_cannot_be_kept_whole_is_not_a_video() {
         chunks: 20,
         late: false,
         wide: false,
+        held: None,
     };
     for (word, new) in [
         (b"avc1", b"av01"),
@@ -406,6 +416,7 @@ fn the_beginning_ends_after_a_whole_sample() {
         chunks: 6000,
         late: false,
         wide: false,
+        held: None,
     };
     let mut file = reel.file();
     let first = find(&file).unwrap().from(2_000_700).unwrap();
@@ -431,6 +442,7 @@ fn nothing_after_the_last_sample_is_asked_for() {
         chunks: 400,
         late: false,
         wide: false,
+        held: None,
     };
     let mut file = reel.file();
     let end = file.len() as u64;
@@ -449,6 +461,7 @@ fn other_tracks_are_hidden() {
         chunks: 20,
         late: true,
         wide: false,
+        held: None,
     };
     let mut file = reel.file();
     let sound = file.windows(4).position(|word| word == b"soun").unwrap();
@@ -473,6 +486,7 @@ fn a_spoiled_file_is_refused_and_never_leads_outside() {
         chunks: 40,
         late: false,
         wide: false,
+        held: None,
     };
     let file = reel.file();
     let index = 16..16 + narrow(&file, 16).unwrap() as usize;
@@ -530,6 +544,7 @@ fn a_trimmed_video_has_nothing_of_the_rest() {
             chunks: 40,
             late,
             wide,
+            held: None,
         };
         let file = reel.file();
         let movie = find(&file).unwrap();
@@ -562,7 +577,7 @@ fn a_trimmed_video_has_nothing_of_the_rest() {
         let again = find(&sent).unwrap();
         let (_, whole) = again.outgoing_part(&(0..u32::MAX)).unwrap();
         assert_eq!(whole, 0..4200);
-        let (out, part) = again.outgoing_part(&(1000..1001)).unwrap();
+        let (out, part) = again.outgoing_part(&(1000..1100)).unwrap();
         assert_eq!((part, out.sound), (1000..1100, true));
         assert_eq!(shown(&fed(&sent, &out.feed), true), [(0, true)]);
         // Далі кінця — останній ключовий, а навпаки чи нічого — відмова.
@@ -570,6 +585,27 @@ fn a_trimmed_video_has_nothing_of_the_rest() {
         assert_eq!(end, 4000..4200);
         assert_eq!(again.outgoing_part(&(5..5)), None);
     }
+}
+
+/// Останній кадр може стояти й довше, ніж просили лишити, а сказане за цей час — уже відрізане.
+#[test]
+fn a_long_last_frame_keeps_no_later_sound() {
+    let reel = Reel {
+        chunks: 40,
+        late: false,
+        wide: false,
+        held: Some(14),
+    };
+    let file = reel.file();
+    let movie = find(&file).unwrap();
+    let (out, part) = movie.outgoing_part(&(1000..2500)).unwrap();
+    assert_eq!((part, out.sound), (1000..2500, true));
+    let sent = fed(&file, &out.feed);
+    let words = |word: &str| sent.windows(word.len()).any(|part| part == word.as_bytes());
+    // Кадр стоїть до 6400, а звук п'ятого шматка — з 2525.
+    assert!(words("v0002") && words("s0004") && !words("s0005"));
+    let sound = shown(&sent, false);
+    assert!(sound.last().unwrap().0 < 1500, "{sound:?}");
 }
 
 /// Індекс відео з кадрами по 100 мс у порядку розкодування `order`. Щоб жоден зсув не був
@@ -761,6 +797,7 @@ fn a_song_in_mp4_is_fed_from_its_place() {
         chunks: 40,
         late: true,
         wide: false,
+        held: None,
     };
     let file = reel.file();
     let movie = find(&file).unwrap();
