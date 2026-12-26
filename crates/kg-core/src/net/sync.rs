@@ -2109,7 +2109,7 @@ fn read<T: Deserializable>(answer: Result<Vec<u8>, RpcError>) -> Answer<T> {
 
 /// На що відповідає повідомлення з черги.
 fn answering(out: &Outgoing) -> Option<enums::InputReplyTo> {
-    reply_to(out.topic, out.reply, out.quote.as_ref())
+    reply_to(out.topic, out.reply, out.quote.as_deref())
 }
 
 fn holds_all(count: i32, messages: &[enums::Message]) -> bool {

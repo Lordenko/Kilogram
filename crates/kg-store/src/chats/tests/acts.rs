@@ -50,12 +50,12 @@ fn a_fragment_waits_with_its_message() {
             at: 12,
         };
         let mine = Outgoing {
-            quote: Some(quote.clone()),
+            quote: Some(Box::new(quote.clone())),
             excerpt: "▒▒▒▒▒▒▒ слово".into(),
             ..out(1)
         };
         chats.enqueue(vec![mine], 5000).unwrap().unwrap();
-        assert!(chats.snapshot().unwrap().outbox[0].quote == Some(quote.clone()));
+        assert!(chats.snapshot().unwrap().outbox[0].quote.as_deref() == Some(&quote));
         let queued = chats.outbox(PERSON.into()).unwrap();
         assert_eq!(queued[0].reply.as_ref().unwrap().text, "▒▒▒▒▒▒▒ слово");
         apply(chats, &[Change::Sent { random: 1, id: 101 }]);
@@ -107,7 +107,7 @@ fn a_fragment_goes_with_its_message() {
         with(name, |chats| {
             fresh(chats, PERSON, 100, 100, 0);
             let mine = Outgoing {
-                quote: quote(),
+                quote: quote().map(Box::new),
                 excerpt: "фрагмент".into(),
                 ..out(1)
             };

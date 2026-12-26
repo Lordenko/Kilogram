@@ -985,7 +985,7 @@ impl Book {
         // Фрагмента вже немає чи цитувати його не можна — лишається відповідь на все повідомлення.
         let to = answering(db, chat, reply)?.unwrap_or_default();
         if to.reply != 0 {
-            draft.quote = to.quote;
+            draft.quote = to.quote.map(|quote| *quote);
         }
         draft.room = room_of(&header, draft.room);
         draft.marks = own_marks(&draft.text, &draft.marks, &draft.text);

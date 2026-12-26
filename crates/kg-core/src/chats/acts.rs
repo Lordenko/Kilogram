@@ -300,7 +300,7 @@ pub(super) fn acts(header: &Header) -> u16 {
 #[derive(Default)]
 pub(super) struct Answering {
     pub(super) reply: i32,
-    pub(super) quote: Option<Quote>,
+    pub(super) quote: Option<Box<Quote>>,
     pub(super) excerpt: String,
 }
 
@@ -335,7 +335,7 @@ pub(super) fn answering(
     Ok(Ok(Answering {
         reply,
         excerpt: line(&cover(&quote.text, &quote.marks)),
-        quote: Some(quote),
+        quote: Some(Box::new(quote)),
     }))
 }
 

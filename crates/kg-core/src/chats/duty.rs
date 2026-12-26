@@ -1656,7 +1656,7 @@ fn send_later(
         Err(why) => return refuse(why),
     }
     match answering(db, chat, reply)? {
-        Ok(to) => (new.reply, new.quote) = (to.reply, to.quote),
+        Ok(to) => (new.reply, new.quote) = (to.reply, to.quote.map(|quote| *quote)),
         Err(why) => return refuse(why),
     }
     new.topic = room.topic;

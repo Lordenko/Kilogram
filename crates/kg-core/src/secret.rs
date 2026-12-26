@@ -65,6 +65,9 @@ mod stage {
 /// Текст і його оформлення, як воно лежить у базі.
 pub(crate) type Words = (String, Vec<u8>);
 
+/// Чого не зроблено: чат і чому.
+pub(crate) type Refused = Vec<(i64, ChatRefusal)>;
+
 /// Чого хоче людина.
 pub(crate) enum Wish {
     /// Почати чат із людиною.
@@ -308,7 +311,7 @@ impl Whisper {
         db: &mut Chats<'_>,
         wishes: Vec<Wish>,
         now: i32,
-    ) -> Result<(Touched, Outcome, Vec<(i64, ChatRefusal)>), StoreError> {
+    ) -> Result<(Touched, Outcome, Refused), StoreError> {
         let mut out = Outcome::default();
         let (touched, refused) = db.with_secrets(&mut OsEntropy, |s| {
             let mut turn = Turn {

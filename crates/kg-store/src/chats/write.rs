@@ -340,7 +340,7 @@ fn outgoing(r: &super::SqlRow<'_>) -> rusqlite::Result<Outgoing> {
         text: r.get(2)?,
         marks: r.get(16)?,
         reply: r.get(3)?,
-        quote: quote(r, 25)?,
+        quote: quote(r, 25)?.map(Box::new),
         excerpt: r.get(28)?,
         edit: r.get(29)?,
         load: (content != 0 && forward.is_none()).then_some(load),
@@ -1221,7 +1221,7 @@ impl Writer<'_> {
         })?;
         out.topic = room.topic;
         let (load, forward) = (out.load.as_ref(), out.forward);
-        let quote = out.quote.clone().unwrap_or_default();
+        let quote = out.quote.as_deref().cloned().unwrap_or_default();
         let (width, height) = load.map_or((0, 0), |load| load.sides);
         let content = forward.map_or(load.map_or(0, |load| load.content), |f| f.content);
         self.tx
