@@ -40,7 +40,15 @@ class PickedFile {
 
   /// Відрізок, про який ядро ще не відповіло, і той, який просять за ним.
   bool _trimming = false;
-  ({int from, int to})? _wanted;
+  TrimBounds? _asked;
+  TrimBounds? _wanted;
+
+  /// Межі, які вибрала людина: ще не вирізані теж, інакше наступна правка їх загубила б.
+  TrimBounds get bounds =>
+      _wanted ??
+      _asked ??
+      (from: _part?.from ?? 0, to: _keepsEnd ? null : _part?.to);
+  bool _keepsEnd = true;
 
   /// Скільки триває те, що піде, мілісекунд, і скільки важить.
   int get length => switch (_part) {
@@ -62,6 +70,10 @@ class PickedFile {
   bool get _mayTellPlace =>
       file.picture || file.raw || _shot.hasMatch(file.name);
 }
+
+/// Що лишити від відео, мілісекунди; без `to` — до самого кінця. Точну довжину каже лише показ, а
+/// доти відома округлена: назвати її межею означало б відрізати останні частки секунди.
+typedef TrimBounds = ({int from, int? to});
 
 /// Файли, вибрані для надсилання в цей чат: від кнопки до миті, коли вони стали повідомленнями.
 class Attachment extends ChangeNotifier {
@@ -224,9 +236,9 @@ class Attachment extends ChangeNotifier {
     }
   }
 
-  /// Лишити від відео [file] мілісекунди від [from] до [to]. Ядро ріже по одному разу: доки воно
+  /// Лишити від відео [file] мілісекунди від [from] до [to], а без нього — до самого кінця. Ядро ріже по одному разу: доки воно
   /// робить попереднє, чекає лише останнє бажане.
-  void trim(PickedFile file, {required int from, required int to}) {
+  void trim(PickedFile file, {required int from, int? to}) {
     if (!_files.contains(file) || !file.isVideo || _sending) {
       return;
     }
@@ -236,7 +248,8 @@ class Attachment extends ChangeNotifier {
     }
     file
       .._checking = true
-      .._trimming = true;
+      .._trimming = true
+      .._asked = (from: from, to: to);
     _failed = null;
     _core.studio.trimPicked(file.file.place, from: from, to: to);
     notifyListeners();
@@ -249,7 +262,10 @@ class Attachment extends ChangeNotifier {
       return;
     }
     if (news.part case final FilmPart part) {
-      file._part = part.whole ? null : part;
+      file
+        .._part = part.whole ? null : part
+        .._keepsEnd = file._asked?.to == null
+        .._asked = null;
       _asPhoto = _asPhoto || hasEdits;
     } else {
       _failed = file;
@@ -262,8 +278,9 @@ class Attachment extends ChangeNotifier {
   void _settle(PickedFile file) {
     file
       .._checking = false
-      .._trimming = false;
-    if (file._wanted case (:final int from, :final int to)) {
+      .._trimming = false
+      .._asked = null;
+    if (file._wanted case (:final int from, :final int? to)) {
       file._wanted = null;
       trim(file, from: from, to: to);
     }
@@ -288,6 +305,9 @@ class Attachment extends ChangeNotifier {
       return;
     }
     final PhotoEdit? now = edit.isNone ? null : edit;
+    if (now == null && file._edit == null && !file._checking) {
+      return closeEditor();
+    }
     file
       .._making = (now,)
       .._checking = true;

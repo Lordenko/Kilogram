@@ -162,10 +162,10 @@ Future<void> _pull(WidgetTester tester, double from, double to) async {
   await tester.pump(const Duration(milliseconds: 250));
 }
 
-/// Останнє прохання обрізати: від і до.
-(int, int) _asked(_Core core) {
+/// Останнє прохання обрізати: від і до; `null` — до самого кінця.
+(int, int?) _asked(_Core core) {
   final Map<Symbol, Object?> last = core.studio.calls.last.namedArguments;
-  return (last[#from]! as int, last[#to]! as int);
+  return (last[#from]! as int, last[#to] as int?);
 }
 
 void main() {
@@ -180,8 +180,8 @@ void main() {
     // Кінець: доки тягнуть, показ іде слідом, а просимо лише те, де відпустили.
     await _pull(tester, 1, 0.5);
     expect(core.studio.calls, hasLength(1));
-    final (int from, int to) = _asked(core);
-    expect(from, 0);
+    final int to = _asked(core).$2!;
+    expect(_asked(core).$1, 0);
     expect(to, closeTo(6000, 200));
     expect(attachment.isReady, isFalse, reason: 'the old cover is a cut frame');
     // Видно, чим воно тепер скінчиться.
@@ -199,6 +199,8 @@ void main() {
     await _settle(tester);
     expect(core.studio.calls, hasLength(2));
     expect(_asked(core).$1, closeTo(3000, 200));
+    // Кінець, про який ядро тоді ще не відповіло, не загубився.
+    expect(_asked(core).$2, to);
     // Початок стає на опорний кадр, і людина бачить, на який.
     attachment
       ..trimmed(
@@ -264,6 +266,61 @@ void main() {
     expect(_asked(core), (1500, 6000));
   });
 
+  testWidgets('an end nobody touched stays the end', (
+    WidgetTester tester,
+  ) async {
+    final (_Core core, Attachment attachment, Films films) = await _opened(
+      tester,
+    );
+    await tester.tap(find.byTooltip(_l10n.actionCancel));
+    await tester.pump();
+    // Показ іще не сказав, скільки воно триває насправді, а відомо лише «12 секунд».
+    await tester.tap(find.byTooltip(_l10n.attachTrim));
+    await tester.pump();
+    await _pull(tester, 0, 0.5);
+    expect(_asked(core).$2, isNull);
+    attachment
+      ..trimmed(
+        const PickedTrimmed(0, (
+          from: 5000,
+          to: 12400,
+          size: 3000,
+          whole: false,
+        )),
+      )
+      ..apply(PickedPicture(_cover(20)));
+    await _settle(tester);
+    films.apply(
+      FilmShown(core.take, width: 16, height: 9, length: 12421, loud: true),
+    );
+    await tester.pump();
+    await _pull(tester, 5000 / 12421, 0.1);
+    expect(_asked(core).$2, isNull);
+    // А посунутий — той, де відпустили, хоч би потім рухали початок.
+    attachment
+      ..trimmed(
+        const PickedTrimmed(0, (
+          from: 1000,
+          to: 12400,
+          size: 8000,
+          whole: false,
+        )),
+      )
+      ..apply(PickedPicture(_cover(30)));
+    await _settle(tester);
+    await _pull(tester, 1, 0.5);
+    final int to = _asked(core).$2!;
+    expect(to, closeTo(6200, 200));
+    attachment
+      ..trimmed(
+        PickedTrimmed(0, (from: 1000, to: to, size: 4000, whole: false)),
+      )
+      ..apply(PickedPicture(_cover(40)));
+    await _settle(tester);
+    await _pull(tester, 1000 / 12421, 0.25);
+    expect(_asked(core).$2, to);
+  });
+
   testWidgets('cancel brings back what was before and says what failed', (
     WidgetTester tester,
   ) async {
@@ -295,7 +352,7 @@ void main() {
     await _settle(tester);
     await tester.tap(find.byTooltip(_l10n.actionCancel));
     await tester.pump();
-    expect(_asked(core), (0, 12000));
+    expect(_asked(core), (0, null));
     attachment
       ..trimmed(
         const PickedTrimmed(0, (from: 0, to: 12000, size: 8900, whole: true)),

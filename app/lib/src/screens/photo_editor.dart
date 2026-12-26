@@ -167,6 +167,7 @@ class _EditorState extends State<_Editor> {
   }
 
   void _pick(_Tool tool) => setState(() {
+    _dropEmpty();
     _forgetCaption();
     _tool = tool;
   });
@@ -177,8 +178,7 @@ class _EditorState extends State<_Editor> {
   }
 
   void _done() {
-    _dropEmpty();
-    widget.onDone(_edit);
+    widget.onDone(_edit.written);
   }
 
   // Рамка.
@@ -354,6 +354,9 @@ class _EditorState extends State<_Editor> {
     if (_caption case final Caption caption when caption.text.isEmpty) {
       _edit = _edit.replaced(caption, null);
       _caption = null;
+      if (_past.isNotEmpty && _past.last.isSame(_edit)) {
+        _past.removeLast();
+      }
     }
   }
 

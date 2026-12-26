@@ -695,6 +695,7 @@ impl Player {
             self.kill_voice(voice);
             self.silent(wish, at, None);
         }
+        self.stay();
     }
 
     /// Файл тут.

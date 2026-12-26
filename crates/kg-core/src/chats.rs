@@ -1458,16 +1458,19 @@ impl Book {
         if all.iter().any(once) && kind(&header) != ChatKind::Person || all.iter().any(kept) {
             return Ok(Answer::refuse(chat, ChatRefusal::Forbidden));
         }
-        // Підпис до одноразового і хвиля голосового — теж його вміст: у базі порожньо, а справжні їдуть
-        // далі пам'яттю (інваріант 15, `AUDIT.md` S73, S149).
+        // Підпис до одноразового, хвиля голосового й кадр кружечка — теж його вміст: у базі порожньо,
+        // а справжні їдуть далі пам'яттю (інваріант 15, `AUDIT.md` S73, S149, S242).
         let hidden: Vec<_> = all
             .iter_mut()
             .map(|out| {
-                let wave = |load: &mut Load| std::mem::take(&mut load.wave);
+                let seen = |load: &mut Load| {
+                    let wave = std::mem::take(&mut load.wave);
+                    (wave, std::mem::take(&mut load.cover))
+                };
                 once(out).then(|| {
-                    let wave = out.load.as_mut().map(wave).unwrap_or_default();
+                    let seen = out.load.as_mut().map(seen).unwrap_or_default();
                     let text = std::mem::take(&mut out.text);
-                    (text, std::mem::take(&mut out.marks), wave)
+                    (text, std::mem::take(&mut out.marks), seen)
                 })
             })
             .collect();
@@ -1477,10 +1480,10 @@ impl Book {
         self.spoke(chat);
         let mut answer = self.show(db, queued.touched, now)?;
         for (mut out, hidden) in queued.all.into_iter().zip(hidden) {
-            if let Some((text, marks, wave)) = hidden {
+            if let Some((text, marks, seen)) = hidden {
                 (out.text, out.marks) = (text, marks);
                 if let Some(load) = &mut out.load {
-                    load.wave = wave;
+                    (load.wave, load.cover) = seen;
                 }
             }
             answer.works.push(Work::Send(out));

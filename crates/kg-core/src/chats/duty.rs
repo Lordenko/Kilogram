@@ -691,7 +691,8 @@ impl Book {
             risk: full.is_some_and(|full| full.risk),
             guard,
             can_guard,
-            later: full.is_some_and(|full| full.later),
+            // Файл, який ще не дійшов, сервер відкладеним не назве, а побачити його більше ніде.
+            later: full.is_some_and(|full| full.later) || !db.outbox_later(chat)?.is_empty(),
             bot,
         }))
     }

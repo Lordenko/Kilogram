@@ -683,6 +683,28 @@ fn frames_out_of_order_stay_whole() {
     }
 }
 
+/// Час ключового кадру рідко припадає на цілу мілісекунду. Повернуті назад межі дають той самий
+/// відрізок: інакше кожна правка кінця вертала б із початку вже відрізане.
+#[test]
+fn the_same_bounds_keep_the_same_frames() {
+    let order = [0_i32, 3, 1, 2, 6, 4, 5, 9, 7, 8, 12, 10, 11];
+    let mut index = ordered(&order, &[1, 8], false);
+    let clock = index.windows(4).position(|part| part == b"mdhd").unwrap() + 16;
+    // Сім кадрів за десять мілісекунд: ключовий — о 128,57.
+    index[clock..clock + 4].copy_from_slice(&7000_u32.to_be_bytes());
+    let movie = Movie::read(index, 1 << 20).unwrap();
+    let (out, part) = movie.outgoing_part(&(130..u32::MAX)).unwrap();
+    assert_eq!(part, 128..186);
+    let (again, same) = movie.outgoing_part(&part).unwrap();
+    assert!(again == out && same == part);
+    let (_, shorter) = movie.outgoing_part(&(part.start..150)).unwrap();
+    // Десятий і одинадцятий без дванадцятого, який уже за межею, не розібрати.
+    assert_eq!(shorter, 128..143);
+    assert_eq!(movie.outgoing_part(&shorter).unwrap().1, shorter);
+    // Нічого показати до межі.
+    assert_eq!(movie.outgoing_part(&(0..0)), None);
+}
+
 /// Шматок FLV: вид, вміст і довжина ще раз.
 fn tag(kind: u8, content: &[u8]) -> Vec<u8> {
     let len = (content.len() as u32).to_be_bytes();

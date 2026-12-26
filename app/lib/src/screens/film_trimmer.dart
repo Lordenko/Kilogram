@@ -45,11 +45,14 @@ class _FilmTrimmerState extends State<FilmTrimmer> {
   static const int _near = 150;
 
   /// Те, що було, коли редактор відкрили: сюди вертає «Скасувати».
-  FilmPart? _before;
+  late final TrimBounds _before;
   Film? _film;
 
   /// Куди тягнуть; `null` — межі такі, які сказало ядро.
   RangeValues? _drag;
+
+  /// Тягнуть саме кінець.
+  bool _ends = false;
 
   Films get _films => widget.films;
   PickedFile get _file => widget.file;
@@ -59,14 +62,14 @@ class _FilmTrimmerState extends State<FilmTrimmer> {
     final int length when length > 0 => length,
     _ => _file.file.length * Duration.millisecondsPerSecond,
   };
-  int get _from => _drag?.start.round() ?? _file.part?.from ?? 0;
+  int get _from => _drag?.start.round() ?? _file.bounds.from;
   int get _to =>
-      math.min(_drag?.end.round() ?? _file.part?.to ?? _whole, _whole);
+      math.min(_drag?.end.round() ?? _file.bounds.to ?? _whole, _whole);
 
   @override
   void initState() {
     super.initState();
-    _before = _file.part;
+    _before = _file.bounds;
     _films.clock.addListener(_watch);
     _play(_from);
   }
@@ -126,21 +129,31 @@ class _FilmTrimmerState extends State<FilmTrimmer> {
     if (now.end - now.start < math.min(_least, _whole)) {
       return;
     }
-    setState(() => _drag = now);
+    setState(() {
+      _drag = now;
+      _ends |= now.end != was.end;
+    });
     final double moved = now.start != was.start ? now.start : now.end;
     _play(moved.round());
   }
 
   void _drop() {
     if (_drag case final RangeValues drag) {
-      final bool ends = drag.start.round() == (_file.part?.from ?? 0);
-      _cut(drag.start.round(), drag.end.round());
-      setState(() => _drag = null);
+      final bool ends = _ends;
+      final int to = drag.end.round();
+      _cut(
+        drag.start.round(),
+        ends ? (to < _whole ? to : null) : _file.bounds.to,
+      );
+      setState(() {
+        _drag = null;
+        _ends = false;
+      });
       _play(ends ? math.max(_from, drag.end.round() - _ending) : _from);
     }
   }
 
-  void _cut(int from, int to) =>
+  void _cut(int from, int? to) =>
       widget.attachment.trim(_file, from: from, to: to);
 
   /// Межа — там, де відео зараз: точніше, ніж тягнути, і з клавіатури теж.
@@ -151,16 +164,14 @@ class _FilmTrimmerState extends State<FilmTrimmer> {
     }
     final int at = _films.positionOf(film);
     final int from = start ? at : _from;
-    final int to = start ? _to : at;
-    if (to - from >= _least) {
-      _cut(from, to);
+    if ((start ? _to : at) - from >= _least) {
+      _cut(from, start ? _file.bounds.to : at);
     }
   }
 
   void _cancel() {
-    final FilmPart? before = _before;
-    if (_file.part != before || widget.attachment.isChecking) {
-      _cut(before?.from ?? 0, before?.to ?? _whole);
+    if (_file.bounds != _before) {
+      _cut(_before.from, _before.to);
     }
     widget.attachment.closeEditor();
   }
@@ -279,7 +290,7 @@ class _FilmTrimmerState extends State<FilmTrimmer> {
               child: Text(l10n.trimToHere),
             ),
             TextButton(
-              onPressed: _file.part == null ? null : () => _cut(0, _whole),
+              onPressed: _file.part == null ? null : () => _cut(0, null),
               child: Text(l10n.photoReset),
             ),
             FilledButton(

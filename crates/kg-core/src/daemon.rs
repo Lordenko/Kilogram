@@ -1562,6 +1562,9 @@ impl Daemon {
         if let Some(number) = ask.posting() {
             self.refuse_post(number)?;
         }
+        if let Ask::Songs { chat, id } = ask {
+            self.player.no_songs(chat, id);
+        }
         let edit = ask.edit();
         ask.chat()
             .map_or(Ok(()), |chat| self.refuse_chat(chat, edit))

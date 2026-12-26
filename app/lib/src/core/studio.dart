@@ -21,7 +21,7 @@ abstract interface class StudioClient {
 
   /// Лишити від вибраного відео [place] мілісекунди від [from] до [to]. Відповідь —
   /// [PickedTrimmed], а за нею `PickedPicture` з новою обкладинкою.
-  void trimPicked(int place, {required int from, required int to});
+  void trimPicked(int place, {required int from, int? to});
 
   /// Писати кружечок: камера й мікрофон. Далі — ті самі команди й події, що й про голосове, а
   /// кадри камери — [LensReady].

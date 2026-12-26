@@ -90,16 +90,17 @@ class FakeStudio implements StudioClient {
   }
 
   @override
-  void trimPicked(int place, {required int from, required int to}) {
+  void trimPicked(int place, {required int from, int? to}) {
+    final int end = to ?? 65000;
     // Як справжнє: початок — з опорного кадру, а він щосекунди.
     final int start = from - from % 1000;
     _tell(
       StudioChanged(
         PickedTrimmed(place, (
           from: start,
-          to: to,
-          size: (to - start) * 500,
-          whole: from == 0 && to >= 65000,
+          to: end,
+          size: (end - start) * 500,
+          whole: from == 0 && end >= 65000,
         )),
       ),
     );

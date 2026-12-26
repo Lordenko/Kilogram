@@ -223,10 +223,16 @@ impl Reel {
             .checked_sub(self.zero)
     }
 
+    /// Мілісекунда, на яку припадає час доріжки: те саме число, що чує людина. Порівнювати початок
+    /// треба саме в них: повернуте назад, воно вказало б трохи раніше за свій же кадр і забрало б
+    /// ще один проміжок із того, що вже відрізали.
+    fn millis(&self, time: i64) -> Option<i64> {
+        rescale(time, self.scale, 1000)
+    }
+
     /// Лишає кадри від ключового не пізніше за `from` до `to`, мілісекунд; каже, від якого й до
     /// якого часу вийшло, — одиницями доріжки.
     fn keep_frames(&mut self, part: &Range<u32>) -> Option<Range<i64>> {
-        let from = rescale(part.start.into(), 1000, self.scale)?;
         let to = rescale(part.end.into(), 1000, self.scale)?;
         let mut first = None;
         for (number, sample) in self.samples.iter().enumerate() {
@@ -234,7 +240,7 @@ impl Reel {
                 let shown = self.shown(sample)?;
                 // Сховане ще до нас не показуємо (`AUDIT.md` D147); перший видимий беремо, навіть
                 // якщо він пізніше: показувати доведеться з нього.
-                if shown >= 0 && (first.is_none() || shown <= from) {
+                if shown >= 0 && (first.is_none() || self.millis(shown)? <= part.start.into()) {
                     first = Some((number, shown));
                 }
             }
@@ -481,8 +487,11 @@ fn trimmed(index: &[u8], part: &Range<u32>) -> Option<(Vec<u8>, Range<u32>)> {
         out.extend(tracks);
         Some(())
     })?;
-    let millis = |time| u32::try_from(rescale(time, own, 1000)?.max(0)).ok();
-    Some((out, millis(shown.start)?..millis(shown.end)?))
+    let start = rescale(shown.start, own, 1000)?;
+    // Кінець — угору, щоб повторене назад число лишало ті самі кадри.
+    let end = rescale(shown.end.checked_neg()?, own, 1000)?.checked_neg()?;
+    let millis = |time: i64| u32::try_from(time.max(0)).ok();
+    Some((out, millis(start)?..millis(end)?))
 }
 
 impl Movie {

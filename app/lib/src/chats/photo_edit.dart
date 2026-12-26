@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
 /// Намальоване поверх фото. Місця й розміри — в пікселях фото, вже віддзеркаленого й повернутого:
@@ -153,6 +154,20 @@ final class PhotoEdit {
   );
 
   PhotoEdit drawn(PhotoInk ink) => _with(inks: <PhotoInk>[...inks, ink]);
+
+  /// Без написів, у яких нічого не написали: їх не видно, а фото через них вважалось би правленим.
+  PhotoEdit get written => _with(
+    inks: inks
+        .where((PhotoInk ink) => ink is! Caption || ink.text.trim().isNotEmpty)
+        .toList(),
+  );
+
+  /// На вигляд те саме.
+  bool isSame(PhotoEdit other) =>
+      flip == other.flip &&
+      quarters == other.quarters &&
+      frame == other.frame &&
+      listEquals(inks, other.inks);
 
   /// Замість [old] — [now]; `null` — нічого.
   PhotoEdit replaced(PhotoInk old, PhotoInk? now) => _with(

@@ -162,6 +162,26 @@ impl Player {
         }
     }
 
+    /// Черги не буде: база не встигає. Без відповіді музика «вантажилась» би вічно.
+    pub(crate) fn no_songs(&mut self, chat: i64, id: i64) {
+        let ours = |music: &&mut Concert| (music.now.chat, music.now.id) == (chat, id);
+        let music = self.music.as_mut().filter(ours);
+        let step = music.and_then(|music| music.step.take());
+        // Доки грає попередня, хай грає.
+        if step.is_some() && self.voice.is_none() && self.wish.is_none() {
+            let at = self.song_at();
+            self.song_stopped(at, Some(PlayTrouble::File(FileTrouble::Busy)));
+        }
+    }
+
+    /// Звучатиме інше: наступної пісні вже не треба, хай навіть база ще відповість.
+    pub(super) fn stay(&mut self) {
+        let step = self.music.as_mut().and_then(|music| music.step.take());
+        if step.is_some() && !self.is_paused() {
+            self.song_stopped(self.song_at(), None);
+        }
+    }
+
     fn step(&mut self, step: Step) {
         if let Some(music) = &mut self.music {
             music.step = Some(step);
@@ -187,9 +207,6 @@ impl Player {
     pub(crate) fn pause_music(&mut self) {
         let at = self.song_at();
         self.hush_song();
-        if let Some(music) = &mut self.music {
-            music.step = None;
-        }
         if !self.is_paused() {
             self.song_stopped(at, None);
         }
@@ -221,8 +238,11 @@ impl Player {
         self.todo.push_back(Act::Fetch { chat, id, need });
     }
 
-    /// Вбиває звук пісні мовчки.
+    /// Вбиває звук пісні мовчки й забуває, куди збирались далі.
     fn hush_song(&mut self) {
+        if let Some(music) = &mut self.music {
+            music.step = None;
+        }
         if let Some(wish) = self.wish.take_if(|wish| wish.song) {
             let Wish { chat, id, .. } = wish;
             self.todo.push_back(Act::Leave { chat, id });
@@ -416,6 +436,42 @@ mod tests {
         let mut player = playing(&[7], 7);
         player.hush();
         assert!(player.keys().is_none() && player.next().is_none());
+    }
+
+    /// Пісня дограла, і поки база каже, що за нею, людина ввімкнула голосове: відповідь запізнилась.
+    #[test]
+    fn a_late_queue_does_not_silence_a_voice() {
+        let seat = Seats::default().next();
+        let mut player = playing(&[7, 9], 7);
+        (player.wish, player.voice) = (None, None);
+        player.song_over();
+        let voice = PlayAsk::Voice {
+            chat: CHAT,
+            id: 20,
+            from: 0,
+            speed: Speed::Usual,
+        };
+        player.ask(seat, voice, 0);
+        let told = said(&mut player);
+        assert_eq!(told.now, Some((7, MusicStage::Paused, 0)));
+        assert_eq!(told.fetched, Some((20, Need::Tapped)));
+        player.songs(CHAT, 7, queue(&[7, 9]));
+        let told = said(&mut player);
+        assert!(told.fetched.is_none() && told.now.is_none());
+    }
+
+    /// База не взяла прохання про чергу: музика стоїть і каже чому, а не вантажиться без кінця.
+    #[test]
+    fn a_queue_that_never_comes_stops_the_music() {
+        let mut player = playing(&[7, 9], 7);
+        player.wish = None;
+        player.song_over();
+        said(&mut player);
+        player.no_songs(CHAT, 3);
+        assert!(said(&mut player).now.is_none());
+        player.no_songs(CHAT, 7);
+        assert_eq!(said(&mut player).now, Some((7, MusicStage::Paused, 0)));
+        assert!(!player.keys().unwrap().playing);
     }
 
     /// Музика грає фоном, і профілю відкритим не тримає.

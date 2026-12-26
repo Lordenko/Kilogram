@@ -38,8 +38,8 @@ class BridgeStudio implements StudioClient {
   );
 
   @override
-  void trimPicked(int place, {required int from, required int to}) =>
-      rust.trimPicked(place: place, from: from, to: to);
+  void trimPicked(int place, {required int from, int? to}) =>
+      rust.trimPicked(place: place, from: from, to: to ?? 0xffffffff);
 
   @override
   void recordRound() => rust.recordRound();

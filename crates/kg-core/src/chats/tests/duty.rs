@@ -544,6 +544,10 @@ fn a_file_for_later_is_listed_and_not_in_the_chat() {
     };
     assert_eq!(out.later, NOW + 60);
     let random = out.random;
+    // Сервер про нього ще не чув і каже, що відкладеного немає: дорога до переліку лишається.
+    let answer = know(&mut base, PERSON, full());
+    assert!(!answer.tell.iter().any(|told| matches!(told,
+        ToUi::Duty(DutyNews::Card(card)) if !card.later)));
     let answer = duty(&mut base, DutyAsk::Later(LaterAsk::Watch(PERSON)));
     let waiting = shown(&answer).unwrap();
     assert!(waiting.len() == 1 && waiting[0].0 < 0 && waiting[0].1 == NOW + 60);

@@ -403,6 +403,33 @@ void main() {
     expect((change.flip, change.quarters, change.ink), (true, 3, null));
   });
 
+  testWidgets('a caption nobody wrote changes nothing', (
+    WidgetTester tester,
+  ) async {
+    final (_Core core, Attachment attachment) = await _picked(tester);
+    await _show(tester, core, attachment);
+    attachment.openEditor(attachment.files.single);
+    await _feed(tester, attachment, OriginShown(0, _quarters(600, 400)));
+    core.studio.take();
+    await tester.tap(find.text(_l10n.photoText));
+    await tester.pump();
+    await tester.tap(find.text(_l10n.photoTextAdd));
+    await tester.pump();
+    await tester.tap(find.text(_l10n.photoCrop));
+    await tester.pump();
+    final IconButton undo = tester.widget(
+      find.ancestor(
+        of: find.byTooltip(_l10n.photoUndo),
+        matching: find.byType(IconButton),
+      ),
+    );
+    expect(undo.onPressed, isNull);
+    await tester.tap(find.text(_l10n.photoDone));
+    await _later(tester);
+    expect(core.studio.calls, isEmpty);
+    expect(attachment.hasEdits, isFalse);
+  });
+
   testWidgets('a failed edit leaves the photo and says so', (
     WidgetTester tester,
   ) async {
