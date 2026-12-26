@@ -94,6 +94,8 @@ pub enum Decode {
         height: u16,
         /// Кадрів за секунду.
         rate: u32,
+        /// Як швидко, у відсотках: 50–200.
+        tempo: u16,
         /// `Some` — анімація: стільки кадрів декодер тримає в пам'яті й повторює без кінця. Відео,
         /// довше за них, обірветься.
         again: Option<u32>,
@@ -108,6 +110,10 @@ pub enum Decode {
         jump: bool,
         /// Скільки триває все відео.
         length: Duration,
+        /// Як швидко, у відсотках: 50–200.
+        tempo: u16,
+        /// Гучність, у відсотках: 0–100.
+        volume: u8,
     },
     /// Перший кадр того самого відео → PNG саме такого розміру.
     Cover {
@@ -140,8 +146,7 @@ impl Decode {
                 let from = from.as_millis();
                 let mut filter = format!("atrim=start={from}ms,asetpts=PTS-STARTPTS");
                 if tempo != 100 {
-                    let (whole, rest) = (tempo / 100, tempo % 100);
-                    filter = format!("{filter},atempo={whole}.{rest:02}");
+                    filter = format!("{filter},atempo={}", share(tempo));
                 }
                 all.extend(["-af".to_owned(), filter]);
                 all.extend(words("-ac 1 -c:a pcm_s16le -f s16le pipe:1"));
@@ -181,6 +186,7 @@ impl Decode {
                 width,
                 height,
                 rate,
+                tempo,
                 again,
                 alone,
                 ..
@@ -197,6 +203,9 @@ impl Decode {
                 all.extend(seek(from, jump));
                 all.extend(words("-i pipe:0 -map 0:v:0 -an -sn -dn"));
                 let mut shape = format!("fps={rate},scale={width}:{height}");
+                if tempo != 100 {
+                    shape = format!("setpts=PTS/{},{shape}", share(tempo));
+                }
                 if !jump {
                     // Час — знову від нуля: інакше порожнє місце на початку заповнили б копії кадру.
                     let from = seconds(from);
@@ -209,15 +218,30 @@ impl Decode {
                 all.extend(["-vf".to_owned(), format!("{shape},format=rgba")]);
                 all.extend(words("-pix_fmt rgba -f rawvideo pipe:1"));
             }
-            Self::Track { from, jump, .. } => {
+            Self::Track {
+                from,
+                jump,
+                tempo,
+                volume,
+                ..
+            } => {
                 all.extend(words(FILM));
                 all.extend(words("-threads 1 -f mov"));
                 all.extend(seek(from, jump));
                 all.extend(words("-i pipe:0 -map 0:a:0 -vn -sn -dn"));
+                let mut filters = Vec::new();
                 if !jump {
                     let from = seconds(from);
-                    let cut = format!("atrim=start={from},asetpts=PTS-STARTPTS");
-                    all.extend(["-af".to_owned(), cut]);
+                    filters.push(format!("atrim=start={from},asetpts=PTS-STARTPTS"));
+                }
+                if volume != 100 {
+                    filters.push(format!("volume={}", share(volume.into())));
+                }
+                if tempo != 100 {
+                    filters.push(format!("atempo={}", share(tempo)));
+                }
+                if !filters.is_empty() {
+                    all.extend(["-af".to_owned(), filters.join(",")]);
                 }
                 all.extend(words("-ac 1"));
                 all.extend(["-ar".to_owned(), RATE.to_owned()]);
@@ -269,6 +293,11 @@ impl Decode {
 fn seek(from: Duration, jump: bool) -> Vec<String> {
     let seek = jump.then(|| ["-ss".to_owned(), seconds(from)]);
     seek.into_iter().flatten().collect()
+}
+
+/// Відсотки часткою: 150 — `1.50`.
+fn share(percent: u16) -> String {
+    format!("{}.{:02}", percent / 100, percent % 100)
 }
 
 fn seconds(from: Duration) -> String {
@@ -438,6 +467,8 @@ mod tests {
                 from: Duration::from_millis(41_500),
                 jump: false,
                 length: Duration::from_secs(600),
+                tempo: 200,
+                volume: 40,
             },
             Decode::Cover {
                 width: 320,
@@ -467,6 +498,7 @@ mod tests {
         width: 640,
         height: 360,
         rate: 30,
+        tempo: 100,
         again: None,
         alone: false,
     };
@@ -488,6 +520,32 @@ mod tests {
         assert!(gif.contains(" trim=start=41.050,setpts=PTS-STARTPTS,fps=30,"));
         assert!(!gif.contains(" -ss "));
         assert!(gif.contains("scale=640:360,format=yuv420p,loop=loop=-1:size=90,format=rgba "));
+    }
+
+    /// Пришвидшене лічить час від місця, з якого грають, і звук не розходиться з кадрами.
+    #[test]
+    fn speed_and_volume_reach_both_decoders() {
+        let mut film = FILM_AT_41;
+        if let Decode::Film { tempo, jump, .. } = &mut film {
+            (*tempo, *jump) = (150, false);
+        }
+        let film = film.arguments().join(" ");
+        assert!(film.contains("setpts=PTS-STARTPTS,setpts=PTS/1.50,fps=30,scale="));
+        let track = |jump, tempo, volume| {
+            let track = Decode::Track {
+                from: Duration::from_secs(1),
+                jump,
+                length: Duration::from_secs(9),
+                tempo,
+                volume,
+            };
+            track.arguments().join(" ")
+        };
+        let whole = track(false, 200, 5);
+        let filters = "asetpts=PTS-STARTPTS,volume=0.05,atempo=2.00 -ac 1 ";
+        assert!(whole.contains(filters), "{whole}");
+        assert!(track(true, 100, 0).contains(" -af volume=0.00 -ac 1 "));
+        assert!(!track(true, 100, 100).contains("-af"));
     }
 
     #[test]

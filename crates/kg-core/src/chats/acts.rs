@@ -1040,6 +1040,7 @@ impl Book {
             load: Some(super::load(parcel.letter, Some(stash.media))),
             album: None,
             forward: None,
+            quiet: false,
         };
         let Some(queued) = db.enqueue(vec![out], now)? else {
             return refuse(ChatRefusal::TooMany);

@@ -22,6 +22,9 @@ class PickedFile {
 
   bool get isVideo => file.length > 0;
 
+  /// Свій підпис; порожній — спільний, із поля чату.
+  Marked caption = Marked.empty;
+
   /// Фото й відео, у яких камера пише місце зйомки. Де ядро впізнало їх саме, воно каже про це, а
   /// тут — решта: назва — лише здогад, але вмісту інших видів ядро не розбирає.
   static final RegExp _shot = RegExp(
@@ -44,6 +47,13 @@ class Attachment extends ChangeNotifier {
   bool _asking = false;
   List<PickedFile> _files = <PickedFile>[];
   bool _asPhoto = true;
+  bool _hd = false;
+
+  /// Місця тих, що підуть під спойлером.
+  final Set<int> _spoilers = <int>{};
+
+  /// Файли тримають над вікном.
+  bool _held = false;
   OnceLimit? _once;
   bool _sending = false;
   FileMoving? _moving;
@@ -62,6 +72,9 @@ class Attachment extends ChangeNotifier {
       _files.isNotEmpty &&
       (!_complete || _files.any((PickedFile file) => file._checking));
   bool get isAsking => _asking;
+
+  /// Кинути сюди файли можна просто зараз.
+  bool get isAimed => _held && !_asking && _files.isEmpty;
   bool get isSending => _sending;
   FileMoving? get moving => _moving;
 
@@ -98,6 +111,40 @@ class Attachment extends ChangeNotifier {
       )
       .length;
 
+  /// Фото довшою стороною до 2560 пікселів, а не 1280; відео й так іде своїми.
+  bool get hd => _hd;
+  bool get canHd => asPhoto && !onlyVideos;
+
+  /// Чи ховати файл [place] під спойлером; без нього — усі.
+  bool isSpoiler([int? place]) => place == null
+      ? _shown.every((PickedFile file) => _spoilers.contains(file.file.place))
+      : _spoilers.contains(place);
+
+  void setSpoiler({required bool on, int? place}) {
+    for (final PickedFile file in _shown) {
+      if (place == null || file.file.place == place) {
+        on ? _spoilers.add(file.file.place) : _spoilers.remove(file.file.place);
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Чи задовгий котрийсь зі своїх підписів.
+  bool get isTooLong =>
+      _files.any((PickedFile file) => file.caption.text.length > captionMax);
+
+  /// Свій підпис файла: від нього залежить, чи можна надсилати.
+  void describe(PickedFile file, Marked caption) {
+    file.caption = caption;
+    notifyListeners();
+  }
+
+  /// Чи нікуди поставити [text] із поля: свій підпис уже має кожен.
+  bool hasNoPlace(String text) =>
+      text.trim().isNotEmpty &&
+      _files.isNotEmpty &&
+      _files.every((PickedFile file) => file.caption.text.trim().isNotEmpty);
+
   /// Одноразовим буває лише одне фото чи відео.
   bool get canOnce => asPhoto && _files.length == 1;
 
@@ -106,6 +153,11 @@ class Attachment extends ChangeNotifier {
 
   set asPhoto(bool value) {
     _asPhoto = value;
+    notifyListeners();
+  }
+
+  set hd(bool value) {
+    _hd = value;
     notifyListeners();
   }
 
@@ -120,6 +172,23 @@ class Attachment extends ChangeNotifier {
       _core.pickFiles();
       notifyListeners();
     }
+  }
+
+  /// Узяти картинку з буфера обміну.
+  void paste() {
+    if (!_asking && _files.isEmpty) {
+      _asking = true;
+      _core.panel.pastePicture();
+      notifyListeners();
+    }
+  }
+
+  /// Файли тримають над вікном чи вже кинули: кинуте ядро бере саме й далі каже про нього так само,
+  /// як про вибране в діалозі.
+  void drag(DragStep step) {
+    _held = step == DragStep.over;
+    _asking = _asking || step == DragStep.dropped && _files.isEmpty;
+    notifyListeners();
   }
 
   void cancel() {
@@ -157,7 +226,8 @@ class Attachment extends ChangeNotifier {
             _clear();
             return;
           }
-          _clear();
+          // Мовчки: між старим і новим вибором ніхто не мусить побачити, що не вибрано нічого.
+          _reset();
         }
         _files = <PickedFile>[..._files, PickedFile(event)];
       case PickedPicture(:final int place, :final Pixels? pixels):
@@ -191,23 +261,36 @@ class Attachment extends ChangeNotifier {
     notifyListeners();
   }
 
+  PickedLook _lookOf(PickedFile file) => PickedLook(
+    file.file.place,
+    photo: asPhoto && file._preview != null,
+    // Одноразове й так закрите, доки його не відкриють.
+    spoiler:
+        asPhoto &&
+        once == null &&
+        file._preview != null &&
+        _spoilers.contains(file.file.place),
+    text: file.caption.text,
+    marks: file.caption.marks,
+  );
+
   /// `false` — підпис задовгий: ядро нічого не отримало, і файли досі вибрано.
   bool send(
     int chat,
     String text, {
     required ReplySpot reply,
     List<Mark> marks = const <Mark>[],
+    bool quiet = false,
   }) {
     final bool taken = _core.sendPicked(
       chat,
       text,
       reply: reply,
-      photos: <int>[
-        if (asPhoto)
-          for (final PickedFile file in _shown) file.file.place,
-      ],
+      looks: <PickedLook>[for (final PickedFile file in _files) _lookOf(file)],
+      hd: _hd,
       once: once,
       marks: marks,
+      quiet: quiet,
     );
     _sending = taken;
     notifyListeners();
@@ -221,7 +304,8 @@ class Attachment extends ChangeNotifier {
       id,
       text.text,
       marks: text.marks,
-      photo: asPhoto && _shown.isNotEmpty,
+      look: _lookOf(_files.first),
+      hd: _hd,
     );
     _sending = taken;
     notifyListeners();
@@ -246,18 +330,24 @@ class Attachment extends ChangeNotifier {
   }
 
   void _clear() {
+    _reset();
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  void _reset() {
     _asking = false;
     for (final PickedFile file in _files) {
       file._preview?.dispose();
     }
     _files = <PickedFile>[];
     _asPhoto = true;
+    _hd = false;
+    _spoilers.clear();
     _once = null;
     _sending = false;
     _moving = null;
-    if (!_disposed) {
-      notifyListeners();
-    }
   }
 
   @override

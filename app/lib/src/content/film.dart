@@ -14,6 +14,7 @@ import '../screens/chat_texts.dart';
 import '../widgets/countdown.dart' show durationText;
 import 'photo.dart';
 import 'scene.dart';
+import 'veil.dart';
 
 /// Відео — обкладинка з кнопкою, анімація — одразу в русі; на все вікно обоє розгортає натиск.
 BubbleContent filmContent(BuildContext context, MessageScene scene) {
@@ -79,20 +80,38 @@ class FilmPicture extends StatelessWidget {
           pictures[(id, PictureSize.tiny)] != null)
         MessagePicture(pictures: pictures, id: id, fit: fit),
       if (frame case final FilmFrame frame)
-        RepaintBoundary(
-          child: ClipRect(
-            child: FittedBox(
-              fit: fit,
-              child: SizedBox(
-                width: frame.width.toDouble(),
-                height: frame.height.toDouble(),
-                child: Texture(textureId: frame.texture),
-              ),
-            ),
-          ),
-        ),
+        FilmFrameView(frame: frame, fit: fit),
     ],
   );
+}
+
+/// Сам кадр; `null` — його ще немає.
+class FilmFrameView extends StatelessWidget {
+  const FilmFrameView({
+    required this.frame,
+    this.fit = BoxFit.contain,
+    super.key,
+  });
+
+  final FilmFrame? frame;
+  final BoxFit fit;
+
+  @override
+  Widget build(BuildContext context) => switch (frame) {
+    null => const SizedBox.shrink(),
+    final FilmFrame frame => RepaintBoundary(
+      child: ClipRect(
+        child: FittedBox(
+          fit: fit,
+          child: SizedBox(
+            width: frame.width.toDouble(),
+            height: frame.height.toDouble(),
+            child: Texture(textureId: frame.texture),
+          ),
+        ),
+      ),
+    ),
+  };
 }
 
 /// Відео в бульбашці: місце під нього — як під фото.
@@ -157,7 +176,10 @@ class FilmFace extends StatelessWidget {
   final MediaCommands commands;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) =>
+      SpoilerVeil(message: message, pictures: pictures, child: _film());
+
+  Widget _film() => ListenableBuilder(
     listenable: Listenable.merge(<Listenable>[pictures, films]),
     builder: (BuildContext context, _) {
       final AppLocalizations l10n = AppLocalizations.of(context);

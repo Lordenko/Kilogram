@@ -79,12 +79,13 @@ pub fn command(command: &str, rest: &str) -> io::Result<Option<Vec<u8>>> {
                 .map_err(io::Error::other);
         }
         // Перше слово тексту — жирне.
-        "say-in" => {
+        "say-in" | "say-quietly" => {
             let (chat, topic, reply) = (w.number(), w.number(), w.reply());
             let send = ToCore::Send {
                 chat,
                 topic,
                 reply,
+                quiet: command == "say-quietly",
                 marks: &bold(w.0),
                 text: w.0,
             };

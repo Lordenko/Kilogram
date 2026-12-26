@@ -208,6 +208,15 @@ impl Bench {
                             size: self.source.len() as u64,
                         }
                     }
+                    Errand::Hold { place, bytes } => {
+                        self.places.insert(place);
+                        let size = bytes.len() as u64;
+                        self.source = bytes;
+                        Outcome::Opened {
+                            name: "скопійоване".into(),
+                            size,
+                        }
+                    }
                     Errand::Read { place, from, len } => {
                         assert!(self.places.contains(&place));
                         Outcome::Read(slice(&self.source, from, len))
@@ -525,8 +534,11 @@ fn out(random: i64, num: i64, media: Option<i64>, size: usize) -> Outgoing {
             length: 0,
             wave: Vec::new(),
             cover: Vec::new(),
+            doc: None,
+            spoiler: false,
         }),
         album: None,
+        quiet: false,
     }
 }
 
@@ -547,6 +559,7 @@ fn send(once: Option<OnceFor>) -> FileAsk<'static> {
         chat: CHAT,
         reply: 4_i64.into(),
         once,
+        quiet: false,
         marks: &[],
         text: "підпис",
     }
@@ -819,6 +832,7 @@ fn a_recorded_voice_is_queued() {
         edit: 0,
         text: String::new(),
         once: None,
+        quiet: false,
         marks: Vec::new(),
     };
     let mut bench = Bench {
@@ -884,6 +898,7 @@ fn picked_files_wait_for_a_voice() {
             edit: 0,
             text: String::new(),
             once: None,
+            quiet: false,
             marks: Vec::new(),
         };
         let post = |bench: &mut Bench| bench.files.send_voice(envelope.clone(), voice.clone());
@@ -1432,6 +1447,57 @@ fn pick(bench: &mut Bench, count: usize) -> Vec<String> {
     bench.choose(picked(count))
 }
 
+/// Скопійована картинка — такий самий вибраний файл, лише її немає на диску.
+#[test]
+fn a_copied_picture_is_picked_like_a_file() {
+    let mut bench = Bench::default();
+    assert!(bench.files.expect());
+    // Поки вона в дорозі, діалогу поруч не буде, і другої теж.
+    assert!(!bench.files.expect() && bench.ask(PICK) == ["not picked Busy"]);
+    bench.files.given(Ok(Given::Picture(bytes(30))));
+    assert_eq!(
+        bench.run(),
+        ["picked 0/1 скопійоване true", "picture Picked"]
+    );
+    assert!(bench.picture == bytes(30));
+    // Вибраного перетягнуте не заміняє: людина його бачить.
+    assert!(!bench.files.expect());
+    let label = Label {
+        spoiler: true,
+        text: "свій".into(),
+        marks: Vec::new(),
+    };
+    bench.files.label(0, label.clone());
+    bench.files.label(9, Label::default());
+    assert_eq!(bench.ask(send(None)), ["moved 0 None", "close"]);
+    let letter = bench.letters.pop().unwrap();
+    assert!(letter.name == "скопійоване" && letter.label == label);
+    assert!(bench.media[&900] == bytes(30));
+}
+
+#[test]
+fn dropped_files_come_only_when_expected() {
+    let mut bench = Bench {
+        source: bytes(20),
+        ..Bench::default()
+    };
+    let two = || Ok(Given::Files(vec!["/a".into(), "/b".into()]));
+    bench.files.given(two());
+    assert!(bench.run().is_empty());
+    assert!(bench.files.expect());
+    bench.files.given(Err(FileTrouble::Unreadable));
+    assert_eq!(bench.run(), ["not picked Unreadable"]);
+    // Людина відмовилась, поки вони їхали.
+    assert!(bench.files.expect());
+    bench.ask(FileAsk::Unpick);
+    bench.files.given(two());
+    assert!(bench.run().is_empty());
+    assert!(bench.files.expect());
+    bench.files.given(two());
+    let log = bench.run();
+    assert!(log.contains(&"picked 1/2 вибране true".into()), "{log:?}");
+}
+
 #[test]
 fn several_files_are_sent_together_or_not_at_all() {
     let mut bench = Bench {
@@ -1534,6 +1600,22 @@ fn a_photo_comes_in_parts_and_a_one_time_one_skips_the_store() {
     give(&mut bench, 0, &photo);
     give(&mut bench, 1, &photo);
     assert_eq!(bench.ask(once), ["close", "moved 0 Some(Forbidden)"]);
+}
+
+/// Документ із панелі сервер уже має: вивантажувати нема чого, а «не вийшло» прибрало б його з
+/// черги ще до відправки. Знайшла жива перевірка `stock`.
+#[test]
+fn a_sticker_from_the_panel_is_not_uploaded() {
+    let mut bench = Bench::default();
+    let mut sticker = out(4, 1, None, 100);
+    if let Some(load) = &mut sticker.load {
+        let place = Vec::new();
+        load.doc = Some(kg_store::chats::File { id: 9, place });
+    }
+    bench.files.send(&sticker, None);
+    assert!(bench.run().is_empty());
+    bench.files.follow(&mut [sticker], Vec::new());
+    assert!(bench.run().is_empty());
 }
 
 /// Файл вибрано, а чи відео він — ще робиться.

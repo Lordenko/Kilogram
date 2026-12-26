@@ -11,7 +11,7 @@ use super::{Chats, OptionalExtension, Room, StoreError, Touched, message_flags, 
 /// показу: одним рядком і зі схованим. `edit` — повідомлення, у якому це замінить файл: такий рядок
 /// черги — ще не повідомлення, і в історії його не видно. `lives` — скільки живуть нові
 /// повідомлення чату. Збережені списки цього не мають, тож сервер мусить назвати чати ще раз.
-pub(crate) const MIGRATION_16: &str = "\
+pub(crate) const MIGRATION_17: &str = "\
 ALTER TABLE tg_outbox ADD COLUMN quote TEXT NOT NULL DEFAULT '';
 ALTER TABLE tg_outbox ADD COLUMN quote_marks BLOB NOT NULL DEFAULT x'';
 ALTER TABLE tg_outbox ADD COLUMN quote_at INTEGER NOT NULL DEFAULT 0;

@@ -196,6 +196,12 @@ const fn tempo(speed: Speed) -> u16 {
     }
 }
 
+/// Скільки грає `length` із такою швидкістю.
+fn lasts(length: Duration, tempo: u16) -> Duration {
+    let length = length.saturating_mul(100);
+    length.checked_div(tempo.into()).unwrap_or_default()
+}
+
 /// Чи може ще грати те, що почалось `passed` тому й мало лишок `left`.
 fn goes(passed: Duration, left: Duration) -> bool {
     passed < left.saturating_add(LATE).min(LONGEST)
@@ -236,9 +242,8 @@ impl Voice {
         };
         let left = u64::from(self.length).saturating_mul(1000);
         let left = left.saturating_sub(self.wish.from.into());
-        let left = left.saturating_mul(100);
-        let left = left.checked_div(tempo(self.wish.speed).into()).unwrap_or(0);
-        self.length > 0 && goes(since.elapsed(), Duration::from_millis(left))
+        let left = lasts(Duration::from_millis(left), tempo(self.wish.speed));
+        self.length > 0 && goes(since.elapsed(), left)
     }
 
     /// На якому ми місці: декодер прискорює звук сам, тож рахуємо за годинником.
@@ -426,6 +431,7 @@ impl Player {
                     edit: 0,
                     text: String::new(),
                     once: once.then_some(OnceFor::View),
+                    quiet: false,
                     marks: Vec::new(),
                 };
                 // Немає — мікрофон зник раніше, ніж людина натиснула: про це вже сказано.
@@ -446,6 +452,8 @@ impl Player {
                 loud,
                 side,
                 tapped,
+                speed,
+                volume,
             } => {
                 let asked = Asked {
                     take,
@@ -454,6 +462,8 @@ impl Player {
                     from,
                     loud,
                     side,
+                    tempo: tempo(speed),
+                    volume,
                 };
                 // Зі звуком саме не починається нічого.
                 self.show_film(asked, need(loud || tapped));
@@ -933,6 +943,7 @@ mod tests {
             edit: 0,
             text: String::new(),
             once: None,
+            quiet: false,
             marks: Vec::new(),
         };
         let voice = Recorded {

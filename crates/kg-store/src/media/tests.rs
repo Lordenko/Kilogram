@@ -4,7 +4,8 @@ use kg_crypto::{KEYRING_BODY_LEN, MIN_GROUPS, OsEntropy};
 
 use super::*;
 use crate::chats::{
-    Attached, Change, File, Kept, Load, Message, Outgoing, Peer, Photo, SMALL_MAX, Stored,
+    Attached, Change, Doc, File, Kept, Load, Message, Outgoing, Peer, Photo, SMALL_MAX, Stock,
+    Stored,
 };
 use crate::container::tests::disk::{Crashes, Disk, Fate, Image, Rng, Step};
 use crate::container::tests::{lane, readable, readable_mk};
@@ -432,8 +433,11 @@ fn outgoing(random: i64, media: MediaId, size: u64) -> Outgoing {
             length: 7,
             wave: vec![1, 2, 3],
             cover: vec![4, 5],
+            doc: None,
+            spoiler: false,
         }),
         album: Some(-2),
+        quiet: false,
     }
 }
 
@@ -701,6 +705,35 @@ fn small_files_live_in_the_database() {
     assert_eq!(db.chat_spaces().unwrap(), [1]);
     db.erase_chats(1).unwrap();
     assert_eq!(small(&db), 0);
+}
+
+/// Стікер із панелі не належить жодному повідомленню, але файл його — не сирота.
+#[test]
+fn a_document_keeps_its_file() {
+    let arena = arena();
+    let disk = Disk::new(MIN_GROUPS);
+    let (_s, _, mut db) = create(&disk, &arena);
+    let docs = vec![Doc {
+        id: 50,
+        content: 3,
+        place: vec![1],
+        emoji: String::new(),
+        flags: 0,
+    }];
+    let stock = Stock {
+        docs,
+        ..Stock::default()
+    };
+    let new = [Change::Stock(Box::new(stock))];
+    db.chats(1, None).apply(1, &new).unwrap();
+    assert!(db.keep_small(1, 50, b"sticker", DAY).unwrap());
+    // Те саме під `~`: менша картинка того ж документа.
+    assert!(db.keep_small(1, !50, b"cover", DAY).unwrap());
+    assert!(!db.keep_small(1, 60, b"nobody", DAY).unwrap());
+    assert!(!db.keep_small(2, 50, b"stranger", DAY).unwrap());
+    sweep(&db);
+    assert!(db.stored_file(1, 50, DAY).unwrap().is_some());
+    assert_eq!(db.files_by_content().unwrap(), [(3, 12)]);
 }
 
 /// Повне сховище забуває давнє, а не те, що щойно забрали й показали (`AUDIT.md` C260).

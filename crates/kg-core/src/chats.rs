@@ -26,12 +26,13 @@ use self::duty::Duties;
 use self::held::{Held, forget, forgot, origins};
 use self::scene::Scenes;
 use self::search::Seeking;
+use self::stock::Stall;
 use self::talk::{Watching, place, room_of};
 use crate::files::{Envelope, Letter, Stash, Unloaded};
 use crate::net::{
     LAYER, Page, Remote, SecretWork, Side, TalkWork, Told, Uploaded, Work, channel_number, line,
 };
-use crate::secret::{self, Outcome, Post, Whisper, Wish, Words, is_secret};
+use crate::secret::{self, Outcome, Post, Whisper, Wish, is_secret};
 
 mod acts;
 mod duty;
@@ -40,11 +41,13 @@ mod held;
 mod links;
 mod scene;
 mod search;
+mod stock;
 mod talk;
 
 pub(crate) use self::acts::Acting;
 pub(crate) use self::duty::Errand;
 pub(crate) use self::scene::Dressing;
+pub(crate) use self::stock::StockAsk;
 pub(crate) use self::talk::Talking;
 
 /// Скільки тексту везе один кадр: менше за найбільший кадр IPC, і UI встигає показати.
@@ -85,6 +88,8 @@ pub(crate) enum Ask {
     Send {
         room: Room,
         reply: ReplyTo,
+        /// Без звуку в тих, хто одержить.
+        quiet: bool,
         text: String,
         marks: Vec<u8>,
     },
@@ -146,6 +151,8 @@ pub(crate) enum Ask {
     Duty(Box<Errand>),
     /// Кілька чатів одразу, переходи, хто прочитав, скарга, запрошення й теги папок.
     Act(Box<Acting>),
+    /// Панель стікерів, GIF і емодзі.
+    Stock(Box<StockAsk>),
     /// Вигляд чату, порядок закріплених і побачені згадки.
     Scene(Dressing),
 }
@@ -178,6 +185,7 @@ impl Ask {
             Self::Talk(talking) => Some(talking.chat()),
             Self::Duty(errand) => Some(errand.chat()),
             Self::Act(acting) => Some(acting.chat()),
+            Self::Stock(ask) => ask.chat(),
             Self::Scene(dressing) => dressing.chat(),
             Self::Page { chat, .. }
             | Self::Edit { chat, .. }
@@ -388,6 +396,7 @@ pub(crate) struct Book {
     seeking: Seeking,
     duties: Duties,
     deeds: Deeds,
+    stall: Stall,
     scenes: Scenes,
     /// Кому відмовити, коли базі знову вдасться записати.
     stumbled: Vec<ToUi>,
@@ -405,6 +414,7 @@ impl Book {
             seeking: Seeking::default(),
             duties: Duties::default(),
             deeds: Deeds::default(),
+            stall: Stall::default(),
             scenes: Scenes::default(),
             stumbled: Vec::new(),
         }
@@ -468,6 +478,7 @@ impl Book {
             Ask::Send {
                 room,
                 reply,
+                quiet,
                 text,
                 marks,
             } => match clean(&text, &marks, TEXT_MAX) {
@@ -497,6 +508,7 @@ impl Book {
                         load: None,
                         album: None,
                         forward: None,
+                        quiet,
                     };
                     self.send(db, room, vec![out], stamp.now)
                 }
@@ -568,6 +580,7 @@ impl Book {
             Ask::Talk(talking) => self.talk(db, talking, stamp),
             Ask::Duty(errand) => self.errand(db, *errand, stamp),
             Ask::Act(acting) => self.act(db, *acting, stamp),
+            Ask::Stock(ask) => self.stock(db, *ask, stamp),
             Ask::Scene(dressing) => self.dress(db, dressing, stamp),
             // Ці виконує `grant`.
             Ask::Loaded { .. }
@@ -608,11 +621,17 @@ impl Book {
             // Дії самі знають, що для секретного чату інакше.
             Ask::Act(_) => return Ok(Ok(ask)),
             ask if !ask.chat().is_some_and(is_secret) => return Ok(Ok(ask)),
+            // «Без звуку» й спойлера секретні чати поки не несуть (`AUDIT.md` D241): краще відмова, ніж
+            // не те, що просили.
+            Ask::Send {
+                room, quiet: true, ..
+            } => return Ok(Err(Asked::Refused(room.chat, ChatRefusal::Forbidden))),
             Ask::Send {
                 room,
                 reply,
                 text,
                 marks,
+                quiet: false,
             } => match clean(&text, &marks, TEXT_MAX) {
                 Ok((text, _)) if text.is_empty() => {
                     return Ok(Err(Asked::Refused(room.chat, ChatRefusal::Failed)));
@@ -669,35 +688,33 @@ impl Book {
                 let Envelope {
                     chat,
                     reply,
-                    text,
-                    marks,
+                    quiet,
                     edit,
                     ..
                 } = envelope;
-                if edit != 0 {
-                    // Надісланого тут не міняють: замість заміни пішов би ще один файл.
-                    return Ok(Err(Asked::Refused(chat, ChatRefusal::Forbidden)));
+                let refuse = |why| Ok(Err(Asked::Refused(chat, why)));
+                let hidden = |parcel: &Parcel| parcel.letter.label.spoiler;
+                // Надісланого тут не міняють: замість заміни пішов би ще один файл.
+                if edit != 0 || quiet || parcels.iter().any(hidden) {
+                    return refuse(ChatRefusal::Forbidden);
                 }
-                let mut text = match clean(&text, &marks, CAPTION_MAX) {
-                    Ok(text) => text,
-                    Err(why) => return Ok(Err(Asked::Refused(chat, why))),
-                };
                 let (groups, captioned) = arrange(parcels);
-                let typed = !text.0.is_empty();
+                let shared = (envelope.text.as_str(), envelope.marks.as_slice());
+                let captions = match captions(&groups, captioned, shared) {
+                    Ok(captions) => captions,
+                    Err(why) => return refuse(why),
+                };
+                let typed = captions.iter().any(|(text, _)| !text.is_empty());
                 let mut posts = Vec::new();
-                for parcel in groups.into_iter().flatten() {
+                for (parcel, text) in groups.into_iter().flatten().zip(captions) {
                     // Одноразове в секретному чаті — це таймер самого чату.
                     let Cargo::Stored(stash) = parcel.cargo else {
-                        return Ok(Err(Asked::Refused(chat, ChatRefusal::Forbidden)));
+                        return refuse(ChatRefusal::Forbidden);
                     };
                     posts.push(Post {
                         letter: parcel.letter,
                         stash,
-                        text: if posts.len() == captioned {
-                            std::mem::take(&mut text)
-                        } else {
-                            Words::default()
-                        },
+                        text,
                         random: parcel.random,
                     });
                 }
@@ -864,6 +881,11 @@ impl Book {
                     join(&mut answer, more);
                     continue;
                 }
+                Told::Stock(news) => {
+                    let more = self.heard_stock(db, *news, now)?;
+                    join(&mut answer, more);
+                    continue;
+                }
                 Told::Scene(news) => {
                     let more = self.heard_scene(db, *news)?;
                     join(&mut answer, more);
@@ -931,6 +953,7 @@ impl Book {
         works.extend(more);
         works.extend(self.unanswered_talk(db).unwrap_or_default());
         works.extend(self.unanswered_duty());
+        works.extend(self.unanswered_stock(db, now).unwrap_or_default());
         works.extend(self.unanswered_scene());
         (works, loads)
     }
@@ -1253,6 +1276,8 @@ impl Book {
         let more = self.show_talk(db, &touched, now)?;
         join(&mut answer, more);
         answer.tell.extend(self.show_duty(db, &touched)?);
+        let stock = self.show_stock(db, &touched)?;
+        join(&mut answer, stock);
         let rung = touched.rings.keys().map(|room| &room.chat);
         for chat in touched.headers.iter().chain(rung) {
             if db.header(*chat)?.is_none_or(|header| header.unread == 0) {
@@ -1458,19 +1483,20 @@ impl Book {
             chat,
             topic,
             reply,
+            quiet,
             text,
             marks,
             ..
         } = envelope;
-        let mut caption = match clean(&text, &marks, CAPTION_MAX) {
-            Ok(caption) => caption,
+        let (groups, captioned) = arrange(parcels);
+        let mut captions = match captions(&groups, captioned, (&text, &marks)) {
+            Ok(captions) => captions.into_iter(),
             Err(why) => return Ok(Answer::refuse(chat, why)),
         };
         let mut to = match answering(db, chat, reply)? {
             Ok(to) => to,
             Err(why) => return Ok(Answer::refuse(chat, why)),
         };
-        let (groups, captioned) = arrange(parcels);
         let mut once = None;
         let mut all = Vec::new();
         for group in groups.into_iter().filter(|group| !group.is_empty()) {
@@ -1486,11 +1512,7 @@ impl Book {
                         None
                     }
                 };
-                let (text, marks) = if all.len() == captioned {
-                    std::mem::take(&mut caption)
-                } else {
-                    Default::default()
-                };
+                let (text, marks) = captions.next().unwrap_or_default();
                 all.push(Outgoing {
                     num: 0,
                     random,
@@ -1505,6 +1527,7 @@ impl Book {
                     load: Some(load(letter, media)),
                     album,
                     forward: None,
+                    quiet,
                 });
             }
             // Відповідь — одна, хай навіть груп дві.
@@ -1812,6 +1835,9 @@ fn load(letter: Letter, media: Option<MediaId>) -> Load {
         length: letter.length,
         wave: letter.wave,
         cover: letter.cover,
+        doc: None,
+        // Одноразове й так сховане, доки його не відкриють.
+        spoiler: letter.label.spoiler && letter.content != Content::OneTime,
     }
 }
 
@@ -2067,6 +2093,30 @@ fn arrange(parcels: Vec<Parcel>) -> ([Vec<Parcel>; 2], usize) {
     ([photos, files], captioned)
 }
 
+/// Підписи за порядком. Свій — у кожного, а спільний — там, де його видно під усіма; там уже свій —
+/// у першого, хто без нього.
+fn captions(
+    groups: &[Vec<Parcel>],
+    captioned: usize,
+    (text, marks): (&str, &[u8]),
+) -> Result<Vec<(String, Vec<u8>)>, ChatRefusal> {
+    let own = groups.iter().flatten().map(|parcel| {
+        let label = &parcel.letter.label;
+        clean(&label.text, &label.marks, CAPTION_MAX)
+    });
+    let mut all = own.collect::<Result<Vec<_>, _>>()?;
+    let shared = clean(text, marks, CAPTION_MAX)?;
+    if shared.0.is_empty() {
+        return Ok(all);
+    }
+    let free = |place: &usize| all.get(*place).is_some_and(|(text, _)| text.is_empty());
+    let place = std::iter::once(captioned).chain(0..all.len()).find(free);
+    // Місця немає: мовчки загубити набране не можна.
+    let place = place.and_then(|place| all.get_mut(place));
+    *place.ok_or(ChatRefusal::Failed)? = shared;
+    Ok(all)
+}
+
 /// На яке повідомлення відповідь; 0 — ні на яке.
 fn reply_to(id: i64) -> i32 {
     i32::try_from(id).unwrap_or(0).max(0)
@@ -2115,6 +2165,23 @@ fn media(file: &Attached, protected: bool, flags: u32) -> Option<Media> {
                 unheard: flags & message_flags::UNHEARD != 0,
                 save: !protected,
                 tiny: remote.tiny,
+                spoiler: flags & message_flags::SPOILER != 0,
+            })
+        }
+        // Стікер із панелі: сервер його вже має, а файл просять так само, як і в надісланого.
+        Attached::Queued(Load { doc: Some(doc), .. }) => {
+            let remote = Remote::decode(doc.id, &doc.place)?;
+            Some(Media {
+                width: remote.sides.0,
+                height: remote.sides.1,
+                size: remote.size,
+                kind: remote.kind,
+                seconds: remote.seconds,
+                wave: Vec::new(),
+                unheard: false,
+                save: false,
+                tiny: remote.tiny,
+                spoiler: false,
             })
         }
         // Одноразового немає й тут: своє людина вже бачила.
@@ -2128,6 +2195,7 @@ fn media(file: &Attached, protected: bool, flags: u32) -> Option<Media> {
             unheard: false,
             save: false,
             tiny: Vec::new(),
+            spoiler: load.spoiler,
         }),
     }
 }

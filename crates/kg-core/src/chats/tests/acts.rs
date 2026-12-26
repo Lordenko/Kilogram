@@ -70,6 +70,7 @@ fn replied(base: &mut Base, id: i64, start: u16, len: u16) -> Result<Outgoing, C
         reply: ReplyTo { id, start, len },
         text: "так".into(),
         marks: Vec::new(),
+        quiet: false,
     });
     match (answer.works.as_slice(), refusal(&answer)) {
         ([Work::Send(out)], None) => Ok(out.clone()),

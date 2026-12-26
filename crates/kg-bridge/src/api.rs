@@ -15,6 +15,7 @@ use crate::frb_generated::StreamSink;
 
 pub mod act;
 pub mod duty;
+pub mod panel;
 pub mod scene;
 pub mod talk;
 pub mod warm;
@@ -144,6 +145,8 @@ pub struct FromCore {
     pub design_not_picked: Option<FileTroubleWhy>,
     /// Кольори екрана блокування.
     pub lock_look: Option<LockLook>,
+    /// Панель стікерів, GIF і емодзі, перетягнуте.
+    pub panel: Option<panel::PanelInfo>,
     /// Нотатка живої перевірки: лише збірка розробника.
     pub note: Option<String>,
 }
@@ -608,6 +611,8 @@ pub struct MediaInfo {
     pub film: Option<FilmPreview>,
     /// Файл можна зберегти ([`save_file`]).
     pub save: bool,
+    /// Відправник сховав: показати — лише з натиску.
+    pub spoiler: bool,
     /// Мініатюра: ширина; 0 — її немає.
     pub tiny_width: u32,
     /// Мініатюра: висота.
@@ -734,7 +739,7 @@ pub struct VoicePlay {
     pub trouble: Option<PlayTroubleWhy>,
 }
 
-/// Швидкість голосового.
+/// Швидкість голосового чи відео.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoiceSpeed {
     /// Як записано.
@@ -1644,7 +1649,8 @@ pub fn load_history(chat: i64, from: i64, newer: bool) {
     send(&kg_ipc::ToCore::Page { chat, from, newer });
 }
 
-/// Надіслати текст; `topic` — 0 чи тема. `false` — задовгий: ядру нічого не надіслано.
+/// Надіслати текст; `topic` — 0 чи тема, `quiet` — без звуку в тих, хто одержить. `false` —
+/// задовгий: ядру нічого не надіслано.
 #[frb(sync)]
 pub fn send_text(
     chat: i64,
@@ -1652,11 +1658,13 @@ pub fn send_text(
     reply: ReplySpot,
     text: String,
     marks: Vec<MarkInfo>,
+    quiet: bool,
 ) -> bool {
     send(&kg_ipc::ToCore::Send {
         chat,
         topic,
         reply: reply.into(),
+        quiet,
         marks: &crate::marks::pack(&text, marks),
         text: &text,
     })
@@ -1798,18 +1806,45 @@ pub fn unpick_files() {
     crate::pictures::unpick();
 }
 
-/// Надіслати все вибране. `photos` — котрі йдуть як фото чи відео: без координат і решти того, що
-/// камера дописала поруч із кадрами (`AUDIT.md` S148, D146); для них уже мусила прийти `picture`. Решта — файлами, якими вони є. `once` —
-/// одноразове: лише для одного фото чи відео. `false` — підпис задовгий: ядру нічого не надіслано.
+/// Як надіслати один із вибраних файлів.
+#[derive(Clone)]
+pub struct PickedLook {
+    /// Котрий, від 0.
+    pub place: u8,
+    /// Як фото чи відео: без координат і решти того, що камера дописала поруч із кадрами
+    /// (`AUDIT.md` S148, D146); для нього вже мусила прийти `picture`. Ні — файлом, яким він є.
+    pub photo: bool,
+    /// Сховати під спойлером: лише для фото й відео.
+    pub spoiler: bool,
+    /// Свій підпис; порожній — спільний.
+    pub text: String,
+    /// Оформлення цього підпису.
+    pub marks: Vec<MarkInfo>,
+}
+
+/// Як надіслати все вибране разом.
+#[derive(Clone, Copy)]
+pub struct PickedHow {
+    /// Фото — з довшою стороною до 2560, а не 1280.
+    pub hd: bool,
+    /// Без звуку в тих, хто одержить.
+    pub quiet: bool,
+    /// Одноразове: лише для одного фото чи відео.
+    pub once: Option<OnceLimit>,
+}
+
+/// Надіслати все вибране: по [`PickedLook`] на кожне. `text` — спільний підпис. `false` — котрийсь
+/// підпис задовгий: ядру нічого не надіслано.
 #[frb(sync)]
 pub fn send_picked(
     chat: i64,
     reply: ReplySpot,
     text: String,
     marks: Vec<MarkInfo>,
-    photos: Vec<u8>,
-    once: Option<OnceLimit>,
+    looks: Vec<PickedLook>,
+    how: PickedHow,
 ) -> bool {
+    let PickedHow { hd, quiet, once } = how;
     let once = once.map(|once| match once {
         OnceLimit::View => kg_ipc::OnceFor::View,
         OnceLimit::Three => kg_ipc::OnceFor::Three,
@@ -1818,12 +1853,20 @@ pub fn send_picked(
     });
     #[cfg(target_os = "linux")]
     {
-        let caption = (crate::marks::pack(&text, marks), text);
-        crate::pictures::send_picked(chat, reply.into(), caption, photos, once)
+        let sending = crate::pictures::Asked {
+            chat,
+            to: crate::pictures::SendTo::New(reply.into()),
+            caption: (crate::marks::pack(&text, marks), text),
+            looks,
+            hd,
+            quiet,
+            once,
+        };
+        crate::pictures::send_picked(sending)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (chat, reply, text, marks, photos, once);
+        let _ = (chat, reply, text, marks, looks, hd, quiet, once);
         false
     }
 }
@@ -1885,29 +1928,39 @@ pub fn stop_sticker(chat: i64, id: i64, keep: bool) {
     let _ = (chat, id, keep);
 }
 
-/// Показувати відео від місця `from`, мілісекунд; `loud` — зі звуком, і тоді інше замовкає; `side` —
-/// довша сторона кадру в пікселях. `instead` — замість показу, який уже на екрані: місце й останній
-/// кадр лишаються, доки не прийде новий. `tapped` — як у [`play_sticker`]; зі звуком — завжди так.
+/// Як показувати відео.
+#[derive(Clone, Copy)]
+pub struct FilmHow {
+    /// Від якого місця, мілісекунд.
+    pub from: u32,
+    /// Зі звуком: інше тоді замовкає.
+    pub loud: bool,
+    /// Довша сторона кадру в пікселях.
+    pub side: u16,
+    /// Як у [`play_sticker`]; зі звуком — завжди так.
+    pub tapped: bool,
+    /// На анімацію не діє.
+    pub speed: VoiceSpeed,
+    /// У відсотках.
+    pub volume: u8,
+}
+
+/// Показувати відео. `instead` — замість показу, який уже на екрані: місце й останній кадр
+/// лишаються, доки не прийде новий.
 /// Порожнє — показується вже найбільша кількість. Відповідь — `film`.
 #[frb(sync)]
-pub fn play_film(
-    chat: i64,
-    id: i64,
-    from: u32,
-    loud: bool,
-    side: u16,
-    tapped: bool,
-    instead: Option<u32>,
-) -> Option<FilmTake> {
+pub fn play_film(chat: i64, id: i64, how: FilmHow, instead: Option<u32>) -> Option<FilmTake> {
     #[cfg(target_os = "linux")]
     {
         let asked = crate::films::Asked {
             chat,
             id,
-            from,
-            loud,
-            side,
-            tapped,
+            from: how.from,
+            loud: how.loud,
+            side: how.side,
+            tapped: how.tapped,
+            speed: speed_of(how.speed),
+            volume: how.volume,
         };
         let (take, place) = crate::films::play(asked, instead)?;
         let place = place.try_into().ok()?;
@@ -1915,7 +1968,7 @@ pub fn play_film(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (chat, id, from, loud, side, tapped, instead);
+        let _ = (chat, id, how, instead);
         None
     }
 }
@@ -1960,12 +2013,16 @@ pub fn play_voice(chat: i64, id: i64, from: u32, speed: VoiceSpeed) {
         chat,
         id,
         from,
-        speed: match speed {
-            VoiceSpeed::Usual => kg_ipc::Speed::Usual,
-            VoiceSpeed::Fast => kg_ipc::Speed::Fast,
-            VoiceSpeed::Double => kg_ipc::Speed::Double,
-        },
+        speed: speed_of(speed),
     });
+}
+
+const fn speed_of(speed: VoiceSpeed) -> kg_ipc::Speed {
+    match speed {
+        VoiceSpeed::Usual => kg_ipc::Speed::Usual,
+        VoiceSpeed::Fast => kg_ipc::Speed::Fast,
+        VoiceSpeed::Double => kg_ipc::Speed::Double,
+    }
 }
 
 /// Замовкнути; далі — [`play_voice`] від місця, яке назве `voice`.

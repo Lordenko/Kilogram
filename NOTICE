@@ -18,3 +18,7 @@ Sans, Copyright 2020 The Open Sans Project Authors; Roboto, Copyright 2011 The R
 Authors; Inter, Copyright 2016 The Inter Project Authors; Vazirmatn, Copyright 2015 The Vazirmatn
 Project Authors; Noto Sans Mono, Copyright 2022 The Noto Project Authors; Noto Color Emoji,
 Copyright Google LLC. See the .OFL.txt files next to them.
+
+The list of emoji with their names, app/lib/src/content/emoji_list.dart, comes from the Unicode
+Character Database and the Unicode Common Locale Data Repository, Copyright (c) 1991-2024 Unicode,
+Inc., distributed under the Unicode License v3: see https://www.unicode.org/license.txt.

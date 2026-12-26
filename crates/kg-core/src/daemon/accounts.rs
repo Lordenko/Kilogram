@@ -48,6 +48,11 @@ pub(super) struct Tenant {
 }
 
 impl Tenant {
+    /// Чи має акаунт Premium: чужих власних емодзі сервер без нього не бере.
+    pub(super) const fn is_premium(&self) -> bool {
+        self.premium
+    }
+
     /// Нічий: профіль закрито або акаунта саме міняють.
     pub(super) fn nobody() -> Self {
         Self::new(Seat::NOBODY, 0, false)

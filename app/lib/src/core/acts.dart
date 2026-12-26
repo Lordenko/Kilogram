@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import 'chats.dart';
 import 'duty.dart' show ReactionMark;
+import 'media.dart' show PickedLook;
 import 'talk.dart';
 
 /// Скільки чатів чи місць бере одне прохання.
@@ -211,13 +212,14 @@ abstract interface class ActClient {
   /// `null` — без кольору.
   void colorTag(int folder, int? color);
 
-  /// Замінити вибраним файлом той, що в повідомленні [id].
+  /// Замінити вибраним файлом той, що в повідомленні [id]; [hd] — як у `CoreClient.sendPicked`.
   bool replaceFile(
     int chat,
     int id,
     String text, {
     List<Mark> marks = const <Mark>[],
-    required bool photo,
+    required PickedLook look,
+    bool hd = false,
   });
 }
 

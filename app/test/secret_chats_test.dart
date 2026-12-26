@@ -58,6 +58,7 @@ class _Core extends FakeCoreClient {
     int topic = 0,
     ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
+    bool quiet = false,
   }) {
     commands.add(
       <String>[

@@ -272,6 +272,7 @@ impl World {
             text,
             marks,
             once: None,
+            quiet: false,
         };
         self.ask(who, Ask::Post { envelope, parcels });
     }
@@ -1249,6 +1250,7 @@ fn a_file_the_other_app_cannot_describe_fails() {
         text,
         marks: Vec::new(),
         once: None,
+        quiet: false,
     };
     world.ask(A, Ask::Post { envelope, parcels });
     world.load(A, true);
@@ -1280,6 +1282,7 @@ fn files_go_all_or_none() {
         text,
         marks: Vec::new(),
         once: None,
+        quiet: false,
     };
     world.ask(A, Ask::Post { envelope, parcels });
     assert_eq!(world.sides[A].refusals(), [ChatRefusal::Failed]);
@@ -1702,6 +1705,7 @@ fn formatting_reaches_the_other_side() {
             reply: ReplyTo::default(),
             text: text.into(),
             marks: bytes.clone(),
+            quiet: false,
         },
     );
     world.settle();
@@ -1742,6 +1746,7 @@ fn formatting_reaches_the_other_side() {
             reply: ReplyTo::default(),
             text: text.into(),
             marks: bytes,
+            quiet: false,
         },
     );
     let Some(SecretWork::Send(parcel)) = world.sides[A].works.pop_front() else {
@@ -1776,6 +1781,7 @@ fn hidden_words_wait_for_an_app_that_hides_them() {
         reply: ReplyTo::default(),
         text: "слово".into(),
         marks: marks.clone(),
+        quiet: false,
     };
     world.ask(A, ask());
     assert_eq!(world.sides[A].refusals(), [ChatRefusal::Forbidden]);

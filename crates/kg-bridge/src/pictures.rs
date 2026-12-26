@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 
 use kg_ipc::{
     ActAsk, FileAsk, FileNews, FileTrouble, MediaKind, Need, OnceFor, PART_MAX, PHOTO_MAX,
-    PictureOf, PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, SceneAsk, ToCore,
+    PanelAsk, PictureOf, PlayTrouble, SHOWN_PIXELS_MAX, SHOWN_SIDE_MAX, SceneAsk, ToCore,
 };
 use kg_media::{Limits, MediaError, Picture, Vector, is_vector, is_webp, sticker};
 
 use crate::api::scene::{SceneInfo, WallPhotoInfo};
 use crate::api::{
     CacheInfo, CacheKind, CacheLimit, CacheShare, FaceInfo, FileTroubleWhy, FromCore, MovedInfo,
-    MovingInfo, OnceInfo, PickedInfo, PictureInfo, PictureKind,
+    MovingInfo, OnceInfo, PickedInfo, PickedLook, PictureInfo, PictureKind,
 };
 use crate::client::{EMPTY, send};
 use crate::frb_generated::StreamSink;
@@ -29,6 +29,8 @@ use crate::{films, moving, once, play, scene};
 /// Найдовша сторона картинки в чаті, доки Dart не сказав, у якій її видно, і найдовша взагалі.
 const SMALL: u32 = 960;
 const FULL: u32 = 2560;
+/// Найдовша сторона фото, яке надсилаємо звичайним, а не «HD» (тоді — [`FULL`]).
+const USUAL: u32 = 1280;
 /// Більшого фото профілю ядро не просить.
 const FACE: u32 = 160;
 /// Сторона нерухомого векторного стікера.
@@ -94,27 +96,83 @@ enum Job {
 
 /// Чим стане вибране.
 #[derive(Clone, Copy)]
-enum SendTo {
+pub(crate) enum SendTo {
     /// Новими повідомленнями.
     New(kg_ipc::ReplyTo),
     /// Файлом цього надісланого повідомлення.
     Instead(i64),
 }
 
-/// Вибране, де хоч щось іде як фото.
+/// Що й як надіслати з вибраного.
+pub(crate) struct Asked {
+    pub(crate) chat: i64,
+    pub(crate) to: SendTo,
+    /// Оформлення спільного підпису й сам він.
+    pub(crate) caption: (Vec<u8>, String),
+    /// Про кожне з вибраних. Те, що йде не як фото, йде файлом, і людина це бачить.
+    pub(crate) looks: Vec<PickedLook>,
+    pub(crate) hd: bool,
+    pub(crate) quiet: bool,
+    pub(crate) once: Option<OnceFor>,
+}
+
+struct Label {
+    place: u8,
+    spoiler: bool,
+    marks: Vec<u8>,
+    text: String,
+}
+
+impl Label {
+    fn ask(&self) -> ToCore<'_> {
+        ToCore::Panel(PanelAsk::Label {
+            place: self.place,
+            spoiler: self.spoiler,
+            marks: &self.marks,
+            text: &self.text,
+        })
+    }
+}
+
+/// Те саме, розкладене на повідомлення ядру.
 struct Sending {
     chat: i64,
     to: SendTo,
-    /// Оформлення підпису й сам підпис.
     caption: (Vec<u8>, String),
-    /// Котрі з вибраних — фото: решта йде файлами, і людина це бачить.
     photos: Vec<u8>,
+    /// Лише ті, де є що сказати.
+    labels: Vec<Label>,
+    hd: bool,
+    quiet: bool,
     once: Option<OnceFor>,
     /// [`UNPICKED`] на мить, коли людина натиснула «надіслати».
     unpicked: u64,
 }
 
 impl Sending {
+    fn of(asked: Asked, unpicked: u64) -> Self {
+        let looks = asked.looks.iter();
+        let photos = looks.filter(|look| look.photo).map(|look| look.place);
+        let photos = photos.collect();
+        let labels = asked.looks.into_iter().map(|look| Label {
+            place: look.place,
+            spoiler: look.spoiler && look.photo,
+            marks: crate::marks::pack(&look.text, look.marks),
+            text: look.text,
+        });
+        Self {
+            chat: asked.chat,
+            to: asked.to,
+            caption: asked.caption,
+            photos,
+            labels: labels.filter(|l| l.spoiler || !l.text.is_empty()).collect(),
+            hd: asked.hd,
+            quiet: asked.quiet,
+            once: asked.once,
+            unpicked,
+        }
+    }
+
     fn ask(&self) -> ToCore<'_> {
         let (chat, marks, text) = (self.chat, &self.caption.0, &self.caption.1);
         match self.to {
@@ -122,6 +180,7 @@ impl Sending {
                 chat,
                 reply,
                 once: self.once,
+                quiet: self.quiet,
                 marks,
                 text,
             }),
@@ -133,12 +192,32 @@ impl Sending {
             }),
         }
     }
+
+    /// Чи вміщаються всі підписи.
+    fn fits(&self) -> bool {
+        let labels = self.labels.iter();
+        self.ask().frame().is_ok() && { labels }.all(|l| l.ask().frame().is_ok())
+    }
 }
 
-/// Фото з вибраного файла, готове до надсилання: зменшене, стиснуте, без метаданих.
-struct Ready {
+/// Фото, готове до надсилання: зменшене, стиснуте, без метаданих.
+struct Shot {
     jpeg: Vec<u8>,
     sides: (u32, u32),
+}
+
+/// Фото з вибраного файла. Обидва розміри — одразу: зменшувати вже стиснуте означало б стискати
+/// вдруге.
+struct Ready {
+    usual: Shot,
+    /// Лише коли воно справді більше.
+    hd: Option<Shot>,
+}
+
+impl Ready {
+    fn shot(&self, hd: bool) -> &Shot {
+        self.hd.as_ref().filter(|_| hd).unwrap_or(&self.usual)
+    }
 }
 
 /// Стиснута картинка, ціла чи поки ні.
@@ -226,38 +305,10 @@ pub(crate) fn unpick() {
     job(Job::Unpick);
 }
 
-/// `false` — підпис задовгий.
-pub(crate) fn send_picked(
-    chat: i64,
-    reply: kg_ipc::ReplyTo,
-    caption: (Vec<u8>, String),
-    photos: Vec<u8>,
-    once: Option<OnceFor>,
-) -> bool {
-    start(Sending {
-        chat,
-        to: SendTo::New(reply),
-        caption,
-        photos,
-        once,
-        unpicked: *lock(&UNPICKED),
-    })
-}
-
-/// Так само, але перше з вибраного стає файлом уже надісланого повідомлення.
-pub(crate) fn replace_file(chat: i64, id: i64, caption: (Vec<u8>, String), photo: bool) -> bool {
-    start(Sending {
-        chat,
-        to: SendTo::Instead(id),
-        caption,
-        photos: if photo { vec![0] } else { Vec::new() },
-        once: None,
-        unpicked: *lock(&UNPICKED),
-    })
-}
-
-fn start(sending: Sending) -> bool {
-    if sending.ask().frame().is_err() {
+/// `false` — котрийсь підпис задовгий.
+pub(crate) fn send_picked(asked: Asked) -> bool {
+    let sending = Sending::of(asked, *lock(&UNPICKED));
+    if !sending.fits() {
         return false;
     }
     job(Job::Send(sending));
@@ -314,7 +365,7 @@ impl Pictures {
                 } else {
                     let full = of == PictureOf::Full;
                     let still = lock(&WANTED).remove(&(chat, id, full));
-                    let moves = of == PictureOf::Message && moving::leave((chat, id)).is_some();
+                    let moves = of == moving::comes_as(chat) && moving::leave((chat, id)).is_some();
                     if moves {
                         play::sticker(((chat, id), Err(PlayTrouble::File(why))), &mut event);
                     }
@@ -573,9 +624,9 @@ impl Worker {
 
     fn picture(&mut self, mut raw: Raw) {
         let (of, chat, id) = (raw.of, raw.chat, raw.id);
-        if of == PictureOf::Message && moving::side((chat, id)).is_some() {
+        if of == moving::comes_as(chat) && moving::side((chat, id)).is_some() {
             // Нерухомого не просили — вистачить і рухомого.
-            let still = lock(&WANTED).contains_key(&(chat, id, false));
+            let still = lock(&WANTED).contains_key(&(chat, id, of == PictureOf::Full));
             if !still {
                 return moving::vector((chat, id), std::mem::take(&mut raw.bytes));
             }
@@ -643,7 +694,7 @@ impl Worker {
                     let none = no_picture(of, (chat, id), false, why);
                     return self.tell(|event| event.picture = Some(none));
                 }
-                let place = u8::try_from(id).ok().zip(compress(&picture));
+                let place = u8::try_from(id).ok().zip(ready(&picture));
                 let Some((place, ready)) = place else {
                     let none = no_picture(of, (chat, id), false, FileTrouble::Unreadable);
                     return self.tell(|event| event.picture = Some(none));
@@ -710,13 +761,25 @@ const fn no_face(chat: i64, why: FileTrouble) -> FaceInfo {
     }
 }
 
+/// `None` — не стиснулось.
+fn ready(picture: &Picture) -> Option<Ready> {
+    if picture.width().max(picture.height()) <= USUAL {
+        let (usual, hd) = (compress(picture)?, None);
+        return Some(Ready { usual, hd });
+    }
+    Some(Ready {
+        usual: compress(&picture.clone().fit(USUAL))?,
+        hd: compress(picture),
+    })
+}
+
 /// `None` — не стиснулось чи завелике.
-fn compress(picture: &Picture) -> Option<Ready> {
+fn compress(picture: &Picture) -> Option<Shot> {
     let jpeg = catch_unwind(AssertUnwindSafe(|| picture.to_jpeg(QUALITY)));
     let jpeg = jpeg.ok()?.ok()?;
     let fits = u32::try_from(jpeg.len()).is_ok_and(|len| len <= PHOTO_MAX);
     let sides = (picture.width(), picture.height());
-    fits.then_some(Ready { jpeg, sides })
+    fits.then_some(Shot { jpeg, sides })
 }
 
 /// Віддає ядру фото й просить надіслати все разом. Відмовились, поки черга дійшла сюди, — не
@@ -727,7 +790,8 @@ fn give_photos(sending: &Sending, photos: &[(u8, Ready)]) {
     if *now != sending.unpicked {
         return;
     }
-    for (place, Ready { jpeg, sides }) in photos {
+    for (place, ready) in photos {
+        let Shot { jpeg, sides } = ready.shot(sending.hd);
         for part in jpeg.chunks(PART_MAX) {
             send(&ToCore::File(FileAsk::PhotoPart(part)));
         }
@@ -736,6 +800,9 @@ fn give_photos(sending: &Sending, photos: &[(u8, Ready)]) {
             width: sides.0,
             height: sides.1,
         }));
+    }
+    for label in &sending.labels {
+        send(&label.ask());
     }
     send(&sending.ask());
 }
@@ -842,6 +909,58 @@ pub(crate) const fn trouble(from: FileTrouble) -> FileTroubleWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Звичайне фото — удвічі менше за HD, а маленьке не росте ні там, ні там.
+    #[test]
+    fn a_photo_has_two_sizes() {
+        let flat = |width: u16, height: u16| {
+            let pixels = vec![200; usize::from(width) * usize::from(height) * 4];
+            ready(&Picture::from_frame(width, height, pixels).unwrap()).unwrap()
+        };
+        let big = flat(2000, 1000);
+        assert_eq!(big.shot(false).sides, (1280, 640));
+        assert_eq!(big.shot(true).sides, (2000, 1000));
+        let small = flat(1280, 200);
+        assert!(small.hd.is_none() && small.shot(true).sides == (1280, 200));
+    }
+
+    /// Файл зі спойлером не ховають, а порожніх слів про нього ядру не кажуть.
+    #[test]
+    fn only_what_matters_is_said_about_a_file() {
+        let look = |place, photo, spoiler, text: &str| PickedLook {
+            place,
+            photo,
+            spoiler,
+            text: text.into(),
+            marks: Vec::new(),
+        };
+        let asked = |looks| Asked {
+            chat: 5,
+            to: SendTo::New(kg_ipc::ReplyTo::default()),
+            caption: (Vec::new(), String::new()),
+            looks,
+            hd: false,
+            quiet: true,
+            once: None,
+        };
+        let looks = vec![
+            look(0, true, false, ""),
+            look(1, true, true, ""),
+            look(2, false, true, ""),
+            look(3, false, false, "свій"),
+        ];
+        let sending = Sending::of(asked(looks), 0);
+        assert_eq!(sending.photos, [0, 1]);
+        let labels: Vec<_> = sending
+            .labels
+            .iter()
+            .map(|l| (l.place, l.spoiler))
+            .collect();
+        assert_eq!(labels, [(1, true), (3, false)]);
+        assert!(sending.fits());
+        let long = "я".repeat(100_000);
+        assert!(!Sending::of(asked(vec![look(0, true, false, &long)]), 0).fits());
+    }
 
     /// Аватар — лише звичайна маленька картинка: стікер чи роздуте фото — це літери.
     #[test]

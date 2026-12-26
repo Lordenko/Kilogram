@@ -10,6 +10,7 @@ import 'designs.dart';
 import 'duty.dart';
 import 'guard.dart';
 import 'media.dart';
+import 'panel.dart';
 import 'scene.dart';
 import 'system.dart';
 import 'talk.dart';
@@ -22,6 +23,7 @@ export 'designs.dart';
 export 'duty.dart';
 export 'guard.dart';
 export 'media.dart';
+export 'panel.dart';
 export 'scene.dart';
 export 'system.dart';
 export 'talk.dart';
@@ -113,6 +115,9 @@ abstract interface class CoreClient {
   /// [ActChanged].
   ActClient get acts;
 
+  /// Емодзі, стікери, GIF, перетягнуте й вставлене. Відповідь — [PanelChanged].
+  PanelClient get panel;
+
   /// Вигляд чатів, хто в мережі й що може рухатись.
   SceneClient get scene;
 
@@ -139,14 +144,15 @@ abstract interface class CoreClient {
   /// Старіші чи новіші за [from]. Відповідь — [HistoryLoaded].
   void loadHistory(int chat, {required int from, required bool newer});
 
-  /// Надіслати текст; [topic] — 0 чи тема, [reply] — на що відповідь. `false` — задовгий:
-  /// ядро його не отримало, тож текст мусить лишитись у полі.
+  /// Надіслати текст; [topic] — 0 чи тема, [reply] — на що відповідь, [quiet] — без звуку в тих, хто
+  /// одержить. `false` — задовгий: ядро його не отримало, тож текст мусить лишитись у полі.
   bool sendText(
     int chat,
     String text, {
     int topic = 0,
     ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
+    bool quiet = false,
   });
 
   /// Замінити текст свого повідомлення разом з оформленням. `false` — як у [sendText].
@@ -219,16 +225,18 @@ abstract interface class CoreClient {
   /// Вибраного не треба, або його надсилання — спинити, доки воно не стало повідомленням.
   void unpickFiles();
 
-  /// Надіслати все вибране. Ті, чиї місця в [photos], ідуть як фото: зменшені, без координат і
-  /// решти метаданих; решта — якими вони є. [once] — одноразове, лише для одного фото. Відповідь —
-  /// [FileMoving] і [FileMoved] з номером 0; `false` — як у [sendText].
+  /// Надіслати все вибране, кожне — як каже його [PickedLook]; [text] — спільний підпис. [hd] — фото
+  /// удвічі більші за звичайні, [once] — одноразове, лише для одного фото. Відповідь — [FileMoving]
+  /// і [FileMoved] з номером 0; `false` — як у [sendText].
   bool sendPicked(
     int chat,
     String text, {
     ReplySpot reply = ReplySpot.none,
-    List<int> photos = const <int>[],
+    List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
+    bool hd = false,
+    bool quiet = false,
   });
 
   /// Скільки місця можна забраним фото й файлам. Відповідь на це й на два наступні —
@@ -259,7 +267,8 @@ abstract interface class CoreClient {
   /// Показувати відео від місця [from], мілісекунд, із довшою стороною кадру [side] пікселів;
   /// [loud] — зі звуком, і тоді інше замовкає. [instead] — замість показу, який уже на екрані: місце
   /// й останній кадр лишаються, доки не прийде новий. [tapped] — як у [playSticker]; зі звуком — завжди
-  /// так. `null` — показується вже найбільша кількість. Відповідь — [FilmEvent].
+  /// так. [speed] діє лише на відео зі звуком, [volume] — у відсотках. `null` — показується вже
+  /// найбільша кількість. Відповідь — [FilmEvent].
   FilmTake? playFilm(
     int chat,
     int id, {
@@ -267,6 +276,8 @@ abstract interface class CoreClient {
     required bool loud,
     required int side,
     bool tapped = false,
+    VoiceSpeed speed = VoiceSpeed.usual,
+    int volume = 100,
     int? instead,
   });
 
@@ -746,6 +757,13 @@ final class ActChanged extends ChatEvent {
   const ActChanged(this.news);
 
   final ActNews news;
+}
+
+/// Новина панелі: набори, стікери, GIF, власні емодзі, перетягнуте.
+final class PanelChanged extends ChatEvent {
+  const PanelChanged(this.news);
+
+  final PanelNews news;
 }
 
 /// Хто в мережі, вигляд чату, власне фото.

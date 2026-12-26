@@ -2,6 +2,8 @@
 /// `kg_ipc::files`; лише показуване (інваріант 17).
 library;
 
+import 'talk.dart' show Mark;
+
 /// Чим медіа є для екрана.
 enum MediaKind {
   /// Лише файл.
@@ -96,6 +98,30 @@ enum PlayTrouble {
 
   /// Повтор цього не змінить. Решту — мережу чи чергу, що підвели на мить, — варто просити знову.
   bool get isFinal => this == noDecoder || this == gone || this == unreadable;
+}
+
+/// Як надіслати один із вибраних файлів.
+final class PickedLook {
+  const PickedLook(
+    this.place, {
+    this.photo = false,
+    this.spoiler = false,
+    this.text = '',
+    this.marks = const <Mark>[],
+  });
+
+  /// Котрий, від 0.
+  final int place;
+
+  /// Як фото чи відео: зменшене, без координат і решти метаданих. Ні — файлом, яким він є.
+  final bool photo;
+
+  /// Сховати під спойлером: лише фото й відео.
+  final bool spoiler;
+
+  /// Свій підпис; порожній — спільний.
+  final String text;
+  final List<Mark> marks;
 }
 
 /// Скільки показувати одноразове фото.

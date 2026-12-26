@@ -26,6 +26,9 @@ use crate::seat::Seat;
 /// Найбільший файл, який приймає Telegram: 4000 частин по 512 КіБ.
 const SIZE_MAX: u64 = 4000 * 512 * 1024;
 
+/// Ім'я скопійованої картинки: справжнього в неї немає.
+const COPIED: &str = "image.png";
+
 /// Доручення. На кожне, крім [`Errand::Close`] й [`Errand::Abandon`], — рівно одна [`Outcome`].
 /// Відкритих у кожного акаунта: на читання — по одному на кожне місце у вибраному, на запис — один,
 /// і новий кидає попередній. Чужих він не чіпає: надсилання й збереження тривають і тоді, коли на
@@ -33,6 +36,8 @@ const SIZE_MAX: u64 = 4000 * 512 * 1024;
 pub(crate) enum Errand {
     /// Відкрити, щоб читати: це файл номер `place` серед вибраних.
     Open { place: u8, path: PathBuf },
+    /// Те саме, але файла немає: це скопійована картинка, і на диск вона не лягає (інваріант 1).
+    Hold { place: u8, bytes: Vec<u8> },
     /// Прочитати `len` байтів відкритого, починаючи з `from`; за кінцем файла — менше.
     Read { place: u8, from: u64, len: usize },
     /// Прочитати ці місця відкритого й дописати їх до `bytes`: відео збирається з частин
@@ -175,6 +180,14 @@ impl Worker {
                 self.sources.remove(&place);
                 self.open(place, &path)
             }
+            Errand::Hold { place, bytes } => {
+                let size = bytes.len() as u64;
+                self.sources.insert(place, Source::Held(bytes));
+                Ok(Outcome::Opened {
+                    name: COPIED.into(),
+                    size,
+                })
+            }
             Errand::Read { place, from, len } => self.read(place, |source| source.read(from, len)),
             Errand::Gather {
                 place,
@@ -182,7 +195,7 @@ impl Worker {
                 ranges,
             } => self.read(place, |source| source.gather(bytes, &ranges)),
             Errand::Take { path, most } => {
-                Source::open(&path).and_then(|source| match usize::try_from(source.stamp.size) {
+                Source::open(&path).and_then(|source| match usize::try_from(source.size()) {
                     Ok(size) if size <= most => source.read(0, size).map(Outcome::Read),
                     _ => Err(Trouble::TooLarge),
                 })
@@ -216,7 +229,7 @@ impl Worker {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let outcome = Outcome::Opened {
             name: crate::net::line(&name),
-            size: source.stamp.size,
+            size: source.size(),
         };
         self.sources.insert(place, source);
         Ok(outcome)
@@ -262,10 +275,11 @@ impl Stamp {
     }
 }
 
-/// Файл, який надсилають.
-struct Source {
-    file: File,
-    stamp: Stamp,
+/// Те, що надсилають.
+enum Source {
+    File(File, Stamp),
+    /// Скопійована картинка.
+    Held(Vec<u8>),
 }
 
 impl Source {
@@ -277,13 +291,20 @@ impl Source {
         let stamp = Stamp::of(&file)?;
         match stamp.size {
             0 => Err(Trouble::Empty),
-            1..=SIZE_MAX => Ok(Self { file, stamp }),
+            1..=SIZE_MAX => Ok(Self::File(file, stamp)),
             _ => Err(Trouble::TooLarge),
         }
     }
 
+    const fn size(&self) -> u64 {
+        match self {
+            Self::File(_, stamp) => stamp.size,
+            Self::Held(bytes) => bytes.len() as u64,
+        }
+    }
+
     fn read(&self, from: u64, len: usize) -> Result<Vec<u8>, Trouble> {
-        let left = usize::try_from(self.stamp.size.saturating_sub(from)).unwrap_or(usize::MAX);
+        let left = usize::try_from(self.size().saturating_sub(from)).unwrap_or(usize::MAX);
         let mut bytes = vec![0; len.min(left)];
         self.fill(&mut bytes, from)?;
         self.check()?;
@@ -305,7 +326,16 @@ impl Source {
     }
 
     fn fill(&self, bytes: &mut [u8], from: u64) -> Result<(), Trouble> {
-        match self.file.read_exact_at(bytes, from) {
+        let file = match self {
+            Self::File(file, _) => file,
+            Self::Held(held) => {
+                let from = usize::try_from(from).map_err(|_| Trouble::Failed)?;
+                let part = held.get(from..).and_then(|rest| rest.get(..bytes.len()));
+                bytes.copy_from_slice(part.ok_or(Trouble::Failed)?);
+                return Ok(());
+            }
+        };
+        match file.read_exact_at(bytes, from) {
             Err(e) if e.kind() == ErrorKind::UnexpectedEof => Err(Trouble::Changed),
             done => Ok(done?),
         }
@@ -313,10 +343,9 @@ impl Source {
 
     /// Після читання, а не до: зміна посеред нього теж рахується.
     fn check(&self) -> Result<(), Trouble> {
-        if Stamp::of(&self.file)? == self.stamp {
-            Ok(())
-        } else {
-            Err(Trouble::Changed)
+        match self {
+            Self::File(file, stamp) if Stamp::of(file)? != *stamp => Err(Trouble::Changed),
+            Self::File(..) | Self::Held(_) => Ok(()),
         }
     }
 }

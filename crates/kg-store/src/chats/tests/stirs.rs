@@ -275,6 +275,7 @@ fn a_scene_goes_with_its_chat() {
             quote: None,
             excerpt: String::new(),
             edit: 0,
+            quiet: false,
         };
         chats.enqueue(vec![queued], 5000).unwrap().unwrap();
         apply(chats, &[told(PERSON, 0, 0, 0)]);

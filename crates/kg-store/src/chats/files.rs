@@ -147,11 +147,13 @@ impl Which {
     }
 }
 
-/// Вміст повідомлення, чий це файл; 0 — секретного чату або нічий. Файл буває й під `~`: це менша
+/// Вміст повідомлення чи документа, чий це файл; 0 — секретного чату або нічий. Файл буває й під `~`: це менша
 /// картинка того самого.
 const CONTENT: &str = "coalesce((SELECT m.content FROM tg_message m INDEXED BY tg_message_file
     WHERE m.file IS NOT NULL AND m.space = tg_file.space
-        AND m.file IN (tg_file.file, ~tg_file.file) LIMIT 1), 0)";
+        AND m.file IN (tg_file.file, ~tg_file.file) LIMIT 1),
+    (SELECT d.content FROM tg_doc d WHERE d.space = tg_file.space
+        AND d.id IN (tg_file.file, ~tg_file.file) LIMIT 1), 0)";
 
 /// Початок дня.
 pub(super) const fn day(now: i32) -> i32 {
@@ -291,11 +293,12 @@ impl Database {
         Ok(self.erase_step()? > 0 || self.forget_oldest(u64::MAX, Which::All)?)
     }
 
-    /// Чи є повідомлення, якому файл `file` належить. Поки копія писалась, його могли видалити, і
+    /// Чи є повідомлення або документ, якому файл `file` належить. Поки копія писалась, його могли видалити, і
     /// прибирання вже пройшло.
     fn is_wanted(&self, space: u32, file: i64) -> Result<bool, StoreError> {
         let sql = "SELECT EXISTS (SELECT 1 FROM tg_message INDEXED BY tg_message_file
-                   WHERE file IS NOT NULL AND space = ?1 AND file IN (?2, ~?2))";
+                   WHERE file IS NOT NULL AND space = ?1 AND file IN (?2, ~?2))
+               OR EXISTS (SELECT 1 FROM tg_doc WHERE space = ?1 AND id IN (?2, ~?2))";
         Ok(self
             .conn
             .query_row(sql, params![space, file], |r| r.get(0))?)
@@ -587,7 +590,9 @@ impl Database {
             .prepare_cached(
                 "DELETE FROM tg_file WHERE NOT EXISTS (SELECT 1 FROM tg_message m
                  INDEXED BY tg_message_file WHERE m.file IS NOT NULL
-                     AND m.space = tg_file.space AND m.file IN (tg_file.file, ~tg_file.file))",
+                     AND m.space = tg_file.space AND m.file IN (tg_file.file, ~tg_file.file))
+                 AND NOT EXISTS (SELECT 1 FROM tg_doc d WHERE d.space = tg_file.space
+                     AND d.id IN (tg_file.file, ~tg_file.file))",
             )?
             .execute([])?;
         self.conn

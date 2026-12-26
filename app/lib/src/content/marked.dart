@@ -7,6 +7,7 @@ import '../chats/marks.dart';
 import '../core/talk.dart';
 import '../design/generated.dart';
 import '../design/look.dart';
+import 'emoji.dart';
 import 'pickable_text.dart';
 
 /// Кольори, яких оформлення не бере зі стилю тексту: у бульбашці й у полі вони різні.
@@ -39,13 +40,15 @@ List<int> markedEdges(
 }
 
 /// Текст із позначками, порізаний на шматки однакового вигляду. [tap] каже, що робить натиск на
-/// шматок; [composing] — слово, яке ще складає метод вводу.
+/// шматок; [composing] — слово, яке ще складає метод вводу. [pictures] — власні емодзі картинками: у
+/// полі вводу їх немає, бо там картинка замість кількох символів збила б місце курсора.
 List<InlineSpan> markedSpans(
   Marked text, {
   required TextStyle style,
   required MarkColors colors,
   required String monospace,
   bool hides = false,
+  bool pictures = false,
   ui.TextRange composing = ui.TextRange.empty,
   GestureRecognizer? Function(Mark mark)? tap,
 }) {
@@ -64,6 +67,7 @@ List<InlineSpan> markedSpans(
         colors: colors,
         monospace: monospace,
         hides: hides,
+        pictures: pictures,
         underlined:
             composes && composing.start <= edges[i] && edges[i] < composing.end,
         tap: tap,
@@ -71,7 +75,7 @@ List<InlineSpan> markedSpans(
   ];
 }
 
-TextSpan _piece(
+InlineSpan _piece(
   Marked text,
   int from,
   int to, {
@@ -79,6 +83,7 @@ TextSpan _piece(
   required MarkColors colors,
   required String monospace,
   required bool hides,
+  required bool pictures,
   required bool underlined,
   required GestureRecognizer? Function(Mark mark)? tap,
 }) {
@@ -90,6 +95,7 @@ TextSpan _piece(
   GestureRecognizer? touch;
   GestureRecognizer? cover;
   bool hidden = false;
+  int emoji = 0;
   for (final Mark mark in text.marks) {
     if (mark.start > from || mark.end < to) {
       continue;
@@ -111,8 +117,10 @@ TextSpan _piece(
         hidden = hides;
         look = look.copyWith(backgroundColor: plain.withAlpha(38));
       case MarkKind.emoji:
-        // Картинку ще не завантажуємо: лишається звичайний емодзі, який за нею стоїть.
-        break;
+        // Порізане іншою позначкою лишається звичайним: пів картинки не буває.
+        if (pictures && mark.start == from && mark.end == to) {
+          emoji = mark.number;
+        }
       case MarkKind.link ||
           MarkKind.person ||
           MarkKind.mention ||
@@ -146,6 +154,12 @@ TextSpan _piece(
     );
   }
   touch = cover ?? touch;
+  if (emoji != 0 && !hidden) {
+    return WidgetSpan(
+      alignment: PlaceholderAlignment.middle,
+      child: EmojiFace(emoji, text: text.text.substring(from, to), style: look),
+    );
+  }
   return TextSpan(
     text: text.text.substring(from, to),
     style: look,
@@ -242,6 +256,7 @@ class _MarkedTextState extends State<MarkedText> {
       colors: bubbleMarks(look, widget.tone),
       monospace: look.text(TextRole.mono).fontFamily!,
       hides: !_open,
+      pictures: true,
       tap: _tap,
     );
     final Widget text = Text.rich(

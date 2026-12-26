@@ -55,6 +55,8 @@ const List<_Rule> _rules = <_Rule>[
     r'\b(BasicMessageChannel|(Optional)?MethodChannel|EventChannel)\b',
     'свого каналу до системи не заводимо: буфер — лише через GuardedMessenger (AUDIT.md S66)',
     except: <String>{
+      // Повний екран: вікном керує runner.
+      'lib/src/core/full_screen.dart',
       'lib/src/chats/films.dart',
       'lib/src/chats/once_show.dart',
       'lib/src/chats/stickers.dart',
@@ -72,6 +74,8 @@ const List<_Rule> _rules = <_Rule>[
   _Rule(
     r'\b(print|debugPrint\w*|debugDumpApp|stdout|stderr)\b|dart:developer',
     'вміст не йде в журнал (інваріант 8)',
+    // «print» там — слово, за яким шукають емодзі.
+    except: <String>{'lib/src/content/emoji_list.dart'},
   ),
   _Rule(
     'intl_standalone.dart|file_data_reader.dart',

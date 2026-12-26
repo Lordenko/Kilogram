@@ -162,6 +162,9 @@ class _PhotoZoomState extends State<PhotoZoom>
         unawaited(_place.reverse(from: 1));
         _limit = Timer(Times.zoom * 1.5, () => setState(_drop));
       }
+    } else if (now != null) {
+      // Погортали: згортатиметься вже інше.
+      _ratio = widget.ratio;
     }
   }
 

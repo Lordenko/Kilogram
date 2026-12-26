@@ -1,6 +1,6 @@
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-import '../rust/api.dart' as rust show ChatRefusedWhy;
+import '../rust/api.dart' as rust show ChatRefusedWhy, PickedLook;
 import '../rust/api/act.dart' as rust;
 import '../rust/api/duty.dart' as rust show ReactionMarkInfo;
 import '../rust/api/talk.dart' as rust show ForwardLook;
@@ -8,6 +8,7 @@ import 'acts.dart';
 import 'bridge_core_client.dart';
 import 'bridge_duty.dart';
 import 'bridge_talk.dart';
+import 'media.dart';
 import 'talk.dart';
 
 /// Команди дій справжньому ядру.
@@ -132,15 +133,25 @@ class BridgeAct implements ActClient {
     int id,
     String text, {
     List<Mark> marks = const <Mark>[],
-    required bool photo,
+    required PickedLook look,
+    bool hd = false,
   }) => rust.replaceFile(
     chat: chat,
     id: id,
     text: text,
     marks: marksTo(marks),
-    photo: photo,
+    look: pickedLook(look),
+    hd: hd,
   );
 }
+
+rust.PickedLook pickedLook(PickedLook look) => rust.PickedLook(
+  place: look.place,
+  photo: look.photo,
+  spoiler: look.spoiler,
+  text: look.text,
+  marks: marksTo(look.marks),
+);
 
 rust.ReplySpot replyTo(ReplySpot reply) =>
     rust.ReplySpot(id: reply.id, start: reply.start, len: reply.len);

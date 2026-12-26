@@ -53,6 +53,8 @@ mod outside;
 #[cfg(target_os = "linux")]
 mod pace;
 #[cfg(target_os = "linux")]
+mod parcel;
+#[cfg(target_os = "linux")]
 mod phone;
 #[cfg(target_os = "linux")]
 mod player;

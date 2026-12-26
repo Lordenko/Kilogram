@@ -53,6 +53,11 @@ final class PollCloseSheet extends ChatSheet {
   final int id;
 }
 
+/// Набір, із якого стікер повідомлення: який саме, знає `Library.met`.
+final class KitSheet extends ChatSheet {
+  const KitSheet();
+}
+
 /// Прибрати бізнес-бота з чату: назад сам він не вернеться.
 final class BotRemoveSheet extends ChatSheet {
   const BotRemoveSheet();
@@ -140,7 +145,8 @@ class Duties extends ChangeNotifier {
           PollSheet() ||
           OutfitSheet() ||
           PollCloseSheet() ||
-          BotRemoveSheet():
+          BotRemoveSheet() ||
+          KitSheet():
         break;
     }
     notifyListeners();

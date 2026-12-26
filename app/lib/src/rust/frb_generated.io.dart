@@ -6,6 +6,7 @@
 import 'api.dart';
 import 'api/act.dart';
 import 'api/duty.dart';
+import 'api/panel.dart';
 import 'api/scene.dart';
 import 'api/talk.dart';
 import 'api/warm.dart';
@@ -177,7 +178,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeviceRefusedInfo dco_decode_box_autoadd_device_refused_info(dynamic raw);
 
   @protected
+  DocListInfo dco_decode_box_autoadd_doc_list_info(dynamic raw);
+
+  @protected
   DraftInfo dco_decode_box_autoadd_draft_info(dynamic raw);
+
+  @protected
+  DragStep dco_decode_box_autoadd_drag_step(dynamic raw);
 
   @protected
   DressInfo dco_decode_box_autoadd_dress_info(dynamic raw);
@@ -190,6 +197,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FileTroubleWhy dco_decode_box_autoadd_file_trouble_why(dynamic raw);
+
+  @protected
+  FilmHow dco_decode_box_autoadd_film_how(dynamic raw);
 
   @protected
   FilmInfo dco_decode_box_autoadd_film_info(dynamic raw);
@@ -300,7 +310,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OutfitsInfo dco_decode_box_autoadd_outfits_info(dynamic raw);
 
   @protected
+  PanelFailedInfo dco_decode_box_autoadd_panel_failed_info(dynamic raw);
+
+  @protected
+  PanelInfo dco_decode_box_autoadd_panel_info(dynamic raw);
+
+  @protected
+  PickedHow dco_decode_box_autoadd_picked_how(dynamic raw);
+
+  @protected
   PickedInfo dco_decode_box_autoadd_picked_info(dynamic raw);
+
+  @protected
+  PickedLook dco_decode_box_autoadd_picked_look(dynamic raw);
 
   @protected
   PictureInfo dco_decode_box_autoadd_picture_info(dynamic raw);
@@ -381,6 +403,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SessionInfo dco_decode_box_autoadd_session_info(dynamic raw);
 
   @protected
+  SetInfo dco_decode_box_autoadd_set_info(dynamic raw);
+
+  @protected
+  SetListInfo dco_decode_box_autoadd_set_list_info(dynamic raw);
+
+  @protected
   SetupInfo dco_decode_box_autoadd_setup_info(dynamic raw);
 
   @protected
@@ -415,6 +443,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_box_autoadd_u_8(dynamic raw);
+
+  @protected
+  UsedEmojiInfo dco_decode_box_autoadd_used_emoji_info(dynamic raw);
 
   @protected
   VoiceInfo dco_decode_box_autoadd_voice_info(dynamic raw);
@@ -555,7 +586,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeviceRefusedWhy dco_decode_device_refused_why(dynamic raw);
 
   @protected
+  DocInfo dco_decode_doc_info(dynamic raw);
+
+  @protected
+  DocListInfo dco_decode_doc_list_info(dynamic raw);
+
+  @protected
   DraftInfo dco_decode_draft_info(dynamic raw);
+
+  @protected
+  DragStep dco_decode_drag_step(dynamic raw);
 
   @protected
   DressInfo dco_decode_dress_info(dynamic raw);
@@ -571,6 +611,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FileTroubleWhy dco_decode_file_trouble_why(dynamic raw);
+
+  @protected
+  FilmHow dco_decode_film_how(dynamic raw);
 
   @protected
   FilmInfo dco_decode_film_info(dynamic raw);
@@ -621,6 +664,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GearState dco_decode_gear_state(dynamic raw);
 
   @protected
+  GlyphInfo dco_decode_glyph_info(dynamic raw);
+
+  @protected
   GoneInfo dco_decode_gone_info(dynamic raw);
 
   @protected
@@ -661,6 +707,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   InvitedInfo dco_decode_invited_info(dynamic raw);
+
+  @protected
+  KeepWhat dco_decode_keep_what(dynamic raw);
 
   @protected
   LastSeenBy dco_decode_last_seen_by(dynamic raw);
@@ -714,6 +763,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<DeviceInfo> dco_decode_list_device_info(dynamic raw);
 
   @protected
+  List<DocInfo> dco_decode_list_doc_info(dynamic raw);
+
+  @protected
   List<FolderChatInfo> dco_decode_list_folder_chat_info(dynamic raw);
 
   @protected
@@ -724,6 +776,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FoundMessageInfo> dco_decode_list_found_message_info(dynamic raw);
+
+  @protected
+  List<GlyphInfo> dco_decode_list_glyph_info(dynamic raw);
 
   @protected
   List<InviteChatInfo> dco_decode_list_invite_chat_info(dynamic raw);
@@ -739,6 +794,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<NamedChatInfo> dco_decode_list_named_chat_info(dynamic raw);
+
+  @protected
+  List<PickedLook> dco_decode_list_picked_look(dynamic raw);
 
   @protected
   List<PlaceInfo> dco_decode_list_place_info(dynamic raw);
@@ -772,6 +830,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReactionMarkInfo> dco_decode_list_reaction_mark_info(dynamic raw);
+
+  @protected
+  List<SetInfo> dco_decode_list_set_info(dynamic raw);
 
   @protected
   List<SomeoneInfo> dco_decode_list_someone_info(dynamic raw);
@@ -955,7 +1016,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DocListInfo? dco_decode_opt_box_autoadd_doc_list_info(dynamic raw);
+
+  @protected
   DraftInfo? dco_decode_opt_box_autoadd_draft_info(dynamic raw);
+
+  @protected
+  DragStep? dco_decode_opt_box_autoadd_drag_step(dynamic raw);
 
   @protected
   DressInfo? dco_decode_opt_box_autoadd_dress_info(dynamic raw);
@@ -1075,6 +1142,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OutfitsInfo? dco_decode_opt_box_autoadd_outfits_info(dynamic raw);
 
   @protected
+  PanelFailedInfo? dco_decode_opt_box_autoadd_panel_failed_info(dynamic raw);
+
+  @protected
+  PanelInfo? dco_decode_opt_box_autoadd_panel_info(dynamic raw);
+
+  @protected
   PickedInfo? dco_decode_opt_box_autoadd_picked_info(dynamic raw);
 
   @protected
@@ -1157,6 +1230,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SessionInfo? dco_decode_opt_box_autoadd_session_info(dynamic raw);
 
   @protected
+  SetInfo? dco_decode_opt_box_autoadd_set_info(dynamic raw);
+
+  @protected
+  SetListInfo? dco_decode_opt_box_autoadd_set_list_info(dynamic raw);
+
+  @protected
   SetupInfo? dco_decode_opt_box_autoadd_setup_info(dynamic raw);
 
   @protected
@@ -1191,6 +1270,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_u_8(dynamic raw);
+
+  @protected
+  UsedEmojiInfo? dco_decode_opt_box_autoadd_used_emoji_info(dynamic raw);
 
   @protected
   VoiceInfo? dco_decode_opt_box_autoadd_voice_info(dynamic raw);
@@ -1232,7 +1314,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PaintInfo dco_decode_paint_info(dynamic raw);
 
   @protected
+  PanelFailedInfo dco_decode_panel_failed_info(dynamic raw);
+
+  @protected
+  PanelInfo dco_decode_panel_info(dynamic raw);
+
+  @protected
+  PanelPlace dco_decode_panel_place(dynamic raw);
+
+  @protected
+  PanelPlaceKind dco_decode_panel_place_kind(dynamic raw);
+
+  @protected
+  PanelTab dco_decode_panel_tab(dynamic raw);
+
+  @protected
+  PickedHow dco_decode_picked_how(dynamic raw);
+
+  @protected
   PickedInfo dco_decode_picked_info(dynamic raw);
+
+  @protected
+  PickedLook dco_decode_picked_look(dynamic raw);
 
   @protected
   PictureInfo dco_decode_picture_info(dynamic raw);
@@ -1346,6 +1449,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SessionInfo dco_decode_session_info(dynamic raw);
 
   @protected
+  SetInfo dco_decode_set_info(dynamic raw);
+
+  @protected
+  SetListInfo dco_decode_set_list_info(dynamic raw);
+
+  @protected
   SetupInfo dco_decode_setup_info(dynamic raw);
 
   @protected
@@ -1401,6 +1510,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  UsedEmojiInfo dco_decode_used_emoji_info(dynamic raw);
 
   @protected
   VoiceInfo dco_decode_voice_info(dynamic raw);
@@ -1607,7 +1719,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DocListInfo sse_decode_box_autoadd_doc_list_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DraftInfo sse_decode_box_autoadd_draft_info(SseDeserializer deserializer);
+
+  @protected
+  DragStep sse_decode_box_autoadd_drag_step(SseDeserializer deserializer);
 
   @protected
   DressInfo sse_decode_box_autoadd_dress_info(SseDeserializer deserializer);
@@ -1622,6 +1742,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FileTroubleWhy sse_decode_box_autoadd_file_trouble_why(
     SseDeserializer deserializer,
   );
+
+  @protected
+  FilmHow sse_decode_box_autoadd_film_how(SseDeserializer deserializer);
 
   @protected
   FilmInfo sse_decode_box_autoadd_film_info(SseDeserializer deserializer);
@@ -1758,7 +1881,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OutfitsInfo sse_decode_box_autoadd_outfits_info(SseDeserializer deserializer);
 
   @protected
+  PanelFailedInfo sse_decode_box_autoadd_panel_failed_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PanelInfo sse_decode_box_autoadd_panel_info(SseDeserializer deserializer);
+
+  @protected
+  PickedHow sse_decode_box_autoadd_picked_how(SseDeserializer deserializer);
+
+  @protected
   PickedInfo sse_decode_box_autoadd_picked_info(SseDeserializer deserializer);
+
+  @protected
+  PickedLook sse_decode_box_autoadd_picked_look(SseDeserializer deserializer);
 
   @protected
   PictureInfo sse_decode_box_autoadd_picture_info(SseDeserializer deserializer);
@@ -1855,6 +1992,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SessionInfo sse_decode_box_autoadd_session_info(SseDeserializer deserializer);
 
   @protected
+  SetInfo sse_decode_box_autoadd_set_info(SseDeserializer deserializer);
+
+  @protected
+  SetListInfo sse_decode_box_autoadd_set_list_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SetupInfo sse_decode_box_autoadd_setup_info(SseDeserializer deserializer);
 
   @protected
@@ -1895,6 +2040,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
+  UsedEmojiInfo sse_decode_box_autoadd_used_emoji_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   VoiceInfo sse_decode_box_autoadd_voice_info(SseDeserializer deserializer);
@@ -2041,7 +2191,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeviceRefusedWhy sse_decode_device_refused_why(SseDeserializer deserializer);
 
   @protected
+  DocInfo sse_decode_doc_info(SseDeserializer deserializer);
+
+  @protected
+  DocListInfo sse_decode_doc_list_info(SseDeserializer deserializer);
+
+  @protected
   DraftInfo sse_decode_draft_info(SseDeserializer deserializer);
+
+  @protected
+  DragStep sse_decode_drag_step(SseDeserializer deserializer);
 
   @protected
   DressInfo sse_decode_dress_info(SseDeserializer deserializer);
@@ -2057,6 +2216,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FileTroubleWhy sse_decode_file_trouble_why(SseDeserializer deserializer);
+
+  @protected
+  FilmHow sse_decode_film_how(SseDeserializer deserializer);
 
   @protected
   FilmInfo sse_decode_film_info(SseDeserializer deserializer);
@@ -2107,6 +2269,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GearState sse_decode_gear_state(SseDeserializer deserializer);
 
   @protected
+  GlyphInfo sse_decode_glyph_info(SseDeserializer deserializer);
+
+  @protected
   GoneInfo sse_decode_gone_info(SseDeserializer deserializer);
 
   @protected
@@ -2147,6 +2312,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   InvitedInfo sse_decode_invited_info(SseDeserializer deserializer);
+
+  @protected
+  KeepWhat sse_decode_keep_what(SseDeserializer deserializer);
 
   @protected
   LastSeenBy sse_decode_last_seen_by(SseDeserializer deserializer);
@@ -2208,6 +2376,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<DeviceInfo> sse_decode_list_device_info(SseDeserializer deserializer);
 
   @protected
+  List<DocInfo> sse_decode_list_doc_info(SseDeserializer deserializer);
+
+  @protected
   List<FolderChatInfo> sse_decode_list_folder_chat_info(
     SseDeserializer deserializer,
   );
@@ -2224,6 +2395,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FoundMessageInfo> sse_decode_list_found_message_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<GlyphInfo> sse_decode_list_glyph_info(SseDeserializer deserializer);
 
   @protected
   List<InviteChatInfo> sse_decode_list_invite_chat_info(
@@ -2243,6 +2417,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<NamedChatInfo> sse_decode_list_named_chat_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<PickedLook> sse_decode_list_picked_look(SseDeserializer deserializer);
 
   @protected
   List<PlaceInfo> sse_decode_list_place_info(SseDeserializer deserializer);
@@ -2282,6 +2459,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ReactionMarkInfo> sse_decode_list_reaction_mark_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<SetInfo> sse_decode_list_set_info(SseDeserializer deserializer);
 
   @protected
   List<SomeoneInfo> sse_decode_list_someone_info(SseDeserializer deserializer);
@@ -2507,9 +2687,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DocListInfo? sse_decode_opt_box_autoadd_doc_list_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DraftInfo? sse_decode_opt_box_autoadd_draft_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  DragStep? sse_decode_opt_box_autoadd_drag_step(SseDeserializer deserializer);
 
   @protected
   DressInfo? sse_decode_opt_box_autoadd_dress_info(
@@ -2685,6 +2873,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PanelFailedInfo? sse_decode_opt_box_autoadd_panel_failed_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PanelInfo? sse_decode_opt_box_autoadd_panel_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PickedInfo? sse_decode_opt_box_autoadd_picked_info(
     SseDeserializer deserializer,
   );
@@ -2811,6 +3009,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SetInfo? sse_decode_opt_box_autoadd_set_info(SseDeserializer deserializer);
+
+  @protected
+  SetListInfo? sse_decode_opt_box_autoadd_set_list_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SetupInfo? sse_decode_opt_box_autoadd_setup_info(
     SseDeserializer deserializer,
   );
@@ -2861,6 +3067,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
+  UsedEmojiInfo? sse_decode_opt_box_autoadd_used_emoji_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   VoiceInfo? sse_decode_opt_box_autoadd_voice_info(
@@ -2916,7 +3127,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PaintInfo sse_decode_paint_info(SseDeserializer deserializer);
 
   @protected
+  PanelFailedInfo sse_decode_panel_failed_info(SseDeserializer deserializer);
+
+  @protected
+  PanelInfo sse_decode_panel_info(SseDeserializer deserializer);
+
+  @protected
+  PanelPlace sse_decode_panel_place(SseDeserializer deserializer);
+
+  @protected
+  PanelPlaceKind sse_decode_panel_place_kind(SseDeserializer deserializer);
+
+  @protected
+  PanelTab sse_decode_panel_tab(SseDeserializer deserializer);
+
+  @protected
+  PickedHow sse_decode_picked_how(SseDeserializer deserializer);
+
+  @protected
   PickedInfo sse_decode_picked_info(SseDeserializer deserializer);
+
+  @protected
+  PickedLook sse_decode_picked_look(SseDeserializer deserializer);
 
   @protected
   PictureInfo sse_decode_picture_info(SseDeserializer deserializer);
@@ -3034,6 +3266,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SessionInfo sse_decode_session_info(SseDeserializer deserializer);
 
   @protected
+  SetInfo sse_decode_set_info(SseDeserializer deserializer);
+
+  @protected
+  SetListInfo sse_decode_set_list_info(SseDeserializer deserializer);
+
+  @protected
   SetupInfo sse_decode_setup_info(SseDeserializer deserializer);
 
   @protected
@@ -3089,6 +3327,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  UsedEmojiInfo sse_decode_used_emoji_info(SseDeserializer deserializer);
 
   @protected
   VoiceInfo sse_decode_voice_info(SseDeserializer deserializer);
@@ -3361,8 +3602,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_doc_list_info(
+    DocListInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_draft_info(
     DraftInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_drag_step(
+    DragStep self,
     SseSerializer serializer,
   );
 
@@ -3389,6 +3642,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     FileTroubleWhy self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_box_autoadd_film_how(FilmHow self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_film_info(
@@ -3604,8 +3860,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_panel_failed_info(
+    PanelFailedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_panel_info(
+    PanelInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_picked_how(
+    PickedHow self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_picked_info(
     PickedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_picked_look(
+    PickedLook self,
     SseSerializer serializer,
   );
 
@@ -3766,6 +4046,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_set_info(SetInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_set_list_info(
+    SetListInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_setup_info(
     SetupInfo self,
     SseSerializer serializer,
@@ -3830,6 +4119,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_used_emoji_info(
+    UsedEmojiInfo self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_voice_info(
@@ -4006,7 +4301,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_doc_info(DocInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_doc_list_info(DocListInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_draft_info(DraftInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_drag_step(DragStep self, SseSerializer serializer);
 
   @protected
   void sse_encode_dress_info(DressInfo self, SseSerializer serializer);
@@ -4025,6 +4329,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     FileTroubleWhy self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_film_how(FilmHow self, SseSerializer serializer);
 
   @protected
   void sse_encode_film_info(FilmInfo self, SseSerializer serializer);
@@ -4087,6 +4394,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_gear_state(GearState self, SseSerializer serializer);
 
   @protected
+  void sse_encode_glyph_info(GlyphInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_gone_info(GoneInfo self, SseSerializer serializer);
 
   @protected
@@ -4139,6 +4449,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_invited_info(InvitedInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_keep_what(KeepWhat self, SseSerializer serializer);
 
   @protected
   void sse_encode_last_seen_by(LastSeenBy self, SseSerializer serializer);
@@ -4219,6 +4532,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_doc_info(List<DocInfo> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_folder_chat_info(
     List<FolderChatInfo> self,
     SseSerializer serializer,
@@ -4239,6 +4555,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_found_message_info(
     List<FoundMessageInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_glyph_info(
+    List<GlyphInfo> self,
     SseSerializer serializer,
   );
 
@@ -4266,6 +4588,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_named_chat_info(
     List<NamedChatInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_picked_look(
+    List<PickedLook> self,
     SseSerializer serializer,
   );
 
@@ -4331,6 +4659,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<ReactionMarkInfo> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_set_info(List<SetInfo> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_someone_info(
@@ -4612,8 +4943,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_doc_list_info(
+    DocListInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_draft_info(
     DraftInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_drag_step(
+    DragStep? self,
     SseSerializer serializer,
   );
 
@@ -4852,6 +5195,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_panel_failed_info(
+    PanelFailedInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_panel_info(
+    PanelInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_picked_info(
     PickedInfo? self,
     SseSerializer serializer,
@@ -5008,6 +5363,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_set_info(
+    SetInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_set_list_info(
+    SetListInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_setup_info(
     SetupInfo? self,
     SseSerializer serializer,
@@ -5072,6 +5439,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_used_emoji_info(
+    UsedEmojiInfo? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_voice_info(
@@ -5143,7 +5516,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_paint_info(PaintInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_panel_failed_info(
+    PanelFailedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_panel_info(PanelInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_panel_place(PanelPlace self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_panel_place_kind(
+    PanelPlaceKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_panel_tab(PanelTab self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_picked_how(PickedHow self, SseSerializer serializer);
+
+  @protected
   void sse_encode_picked_info(PickedInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_picked_look(PickedLook self, SseSerializer serializer);
 
   @protected
   void sse_encode_picture_info(PictureInfo self, SseSerializer serializer);
@@ -5275,6 +5675,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_session_info(SessionInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_set_info(SetInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_set_list_info(SetListInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_setup_info(SetupInfo self, SseSerializer serializer);
 
   @protected
@@ -5330,6 +5736,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_used_emoji_info(UsedEmojiInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_voice_info(VoiceInfo self, SseSerializer serializer);

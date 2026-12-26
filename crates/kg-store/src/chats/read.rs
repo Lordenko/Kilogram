@@ -9,6 +9,7 @@ use std::ops::RangeInclusive;
 
 use super::folders::MUTED;
 use super::secret::{Body, SealedBody, open_body};
+use super::write::document;
 use super::{
     Chats, Draft, Extra, File, Load, MediaId, OptionalExtension, Origin, Room, Shelf, SqlRow,
     Stirs, StoreError, message_flags, params, peer_flags, secret_id,
@@ -708,12 +709,14 @@ impl Chats<'_> {
     fn queue(&self, room: Room, order: &str) -> Result<Vec<Shown>, StoreError> {
         let mut s = self.conn.prepare_cached(&format!(
             "SELECT num, date, text, reply, failed, content, detail, media, size, width, height,
-                 seconds, album, length, wave, topic, marks, source, bare, cover, excerpt
+                 seconds, album, length, wave, topic, marks, source, bare, cover, spoiler, doc,
+                 (SELECT d.place FROM tg_doc d WHERE d.space = tg_outbox.space AND d.id = doc),
+                 excerpt
              FROM tg_outbox WHERE space = ?1 AND chat = ?2 AND edit = 0{} ORDER BY num {order}",
             room.only(3)
         ))?;
         let rows = s.query_map(params![self.space, room.chat, room.topic], |r| {
-            let (reply, excerpt): (i32, String) = (r.get(3)?, r.get(20)?);
+            let (reply, excerpt): (i32, String) = (r.get(3)?, r.get(23)?);
             let (content, detail): (u8, String) = (r.get(5)?, r.get(6)?);
             let forwarded = r.get::<_, i64>(17)? != 0;
             let load = Load {
@@ -726,6 +729,8 @@ impl Chats<'_> {
                 length: r.get(13)?,
                 wave: r.get(14)?,
                 cover: r.get(19)?,
+                spoiler: r.get(20)?,
+                doc: document(r.get(21)?, r.get(22)?),
             };
             Ok(Shown {
                 id: r.get::<_, i64>(0)?.saturating_neg(),

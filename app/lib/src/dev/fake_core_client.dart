@@ -262,6 +262,9 @@ class FakeCoreClient implements CoreClient {
   ActClient get acts => const _SilentAct();
 
   @override
+  PanelClient get panel => const _SilentPanel();
+
+  @override
   SceneClient get scene => const _SilentScene();
 
   @override
@@ -296,6 +299,7 @@ class FakeCoreClient implements CoreClient {
     int topic = 0,
     ReplySpot reply = ReplySpot.none,
     List<Mark> marks = const <Mark>[],
+    bool quiet = false,
   }) {
     _chats.send(chat, text, reply.id);
     return true;
@@ -380,14 +384,19 @@ class FakeCoreClient implements CoreClient {
     int chat,
     String text, {
     ReplySpot reply = ReplySpot.none,
-    List<int> photos = const <int>[],
+    List<PickedLook> looks = const <PickedLook>[],
     OnceLimit? once,
     List<Mark> marks = const <Mark>[],
+    bool hd = false,
+    bool quiet = false,
   }) => _chats.sendPicked(
     chat,
     text,
     reply.id,
-    photos: photos,
+    photos: <int>[
+      for (final PickedLook look in looks)
+        if (look.photo) look.place,
+    ],
     once: once != null,
   );
 
@@ -426,6 +435,8 @@ class FakeCoreClient implements CoreClient {
     required bool loud,
     required int side,
     bool tapped = false,
+    VoiceSpeed speed = VoiceSpeed.usual,
+    int volume = 100,
     int? instead,
   }) => null;
 
@@ -766,6 +777,14 @@ class _SilentDuty implements DutyClient {
 
 class _SilentAct implements ActClient {
   const _SilentAct();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => true;
+}
+
+/// Наборів тут немає: панель показує лише звичайні емодзі.
+class _SilentPanel implements PanelClient {
+  const _SilentPanel();
 
   @override
   Object? noSuchMethod(Invocation invocation) => true;

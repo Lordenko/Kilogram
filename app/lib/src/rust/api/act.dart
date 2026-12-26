@@ -142,20 +142,23 @@ void showTags({required bool on_}) =>
 void colorTag({required int folder, int? color}) =>
     RustLib.instance.api.crateApiActColorTag(folder: folder, color: color);
 
-/// Замінити файл надісланого повідомлення першим із вибраних; `photo` — він іде як фото чи відео, і
-/// для нього вже мусила прийти `picture`. `false` — підпис задовгий.
+/// Замінити файл надісланого повідомлення першим із вибраних: `look` — чим його показати, `hd` — як
+/// у [`crate::api::PickedHow`]. Щоб він пішов як фото чи відео, для нього вже мусила прийти
+/// `picture`. `false` — підпис задовгий.
 bool replaceFile({
   required PlatformInt64 chat,
   required PlatformInt64 id,
   required String text,
   required List<MarkInfo> marks,
-  required bool photo,
+  required PickedLook look,
+  required bool hd,
 }) => RustLib.instance.api.crateApiActReplaceFile(
   chat: chat,
   id: id,
   text: text,
   marks: marks,
-  photo: photo,
+  look: look,
+  hd: hd,
 );
 
 /// Новина про дії: заповнено рівно одне поле.

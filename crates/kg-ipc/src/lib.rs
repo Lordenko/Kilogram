@@ -27,6 +27,7 @@ mod frame;
 mod guard;
 mod look;
 mod marks;
+mod panel;
 mod play;
 mod scene;
 mod schema;
@@ -71,6 +72,10 @@ pub use look::{
     DESIGN_MAX, DesignState, LOCK_LOOK_LEN, LookAsk, LookNews, ThemeChoice, lock_ground,
 };
 pub use marks::{MARKS_BYTES_MAX, MARKS_MAX, Mark, MarkKind, URL_MAX, cover, pack, unpack};
+pub use panel::{
+    DOCS_MAX, DocInfo, DragStep, EMOJI_LEN, Glyph, Glyphs, Keep, LIBRARY, PanelAsk, PanelNews,
+    Place, SETS_MAX, SetInfo, Tab, USED_MAX,
+};
 pub use play::{
     CLIP_FRAMES_MAX, CLIP_RATE, CLIP_SIDE_MAX, FILM_RATE, FILM_SIDE_MAX, FILMS, LEVEL_MAX,
     MediaKind, PlayAsk, PlayNews, PlayTrouble, Speed, WAVE_COLUMNS, WAVE_MAX, pack_wave,
@@ -138,6 +143,7 @@ pub const BUILD: u64 = {
     hash = fnv(hash, include_bytes!("guard.rs"));
     hash = fnv(hash, include_bytes!("system.rs"));
     hash = fnv(hash, include_bytes!("play.rs"));
+    hash = fnv(hash, include_bytes!("panel.rs"));
     hash = fnv(hash, include_bytes!("look.rs"));
     hash = fnv(hash, include_bytes!("warm.rs"));
     hash = fnv(hash, include_bytes!("actions.rs"));

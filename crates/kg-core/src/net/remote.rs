@@ -51,7 +51,9 @@ pub(crate) const fn played_max(kind: MediaKind) -> u64 {
     }
 }
 
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
+/// До наборів.
+const NO_KIT: u8 = 4;
 /// До файлів секретних чатів.
 const NO_KEYS: u8 = 3;
 /// До відео: обкладинки немає.
@@ -90,6 +92,57 @@ pub(crate) struct Remote {
     server: i64,
     /// Чим відкрити файл секретного чату.
     pub(crate) keys: Option<Box<Keys>>,
+    /// Набір, із якого він: у ньому свіже посилання на файл, і його можна показати цілим.
+    pub(crate) kit: Option<Kit>,
+}
+
+/// Набір стікерів чи емодзі.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Kit {
+    pub(crate) id: i64,
+    /// Право звертатись.
+    pub(crate) hash: i64,
+    /// Це власні емодзі, а не стікери.
+    pub(crate) emoji: bool,
+}
+
+const KIT_LEN: usize = 8 + 8 + 1;
+
+impl Kit {
+    fn of(set: &enums::InputStickerSet, emoji: bool) -> Option<Self> {
+        match set {
+            enums::InputStickerSet::Id(set) => Some(Self {
+                id: set.id,
+                hash: set.access_hash,
+                emoji,
+            }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn input(self) -> enums::InputStickerSet {
+        types::InputStickerSetId {
+            id: self.id,
+            access_hash: self.hash,
+        }
+        .into()
+    }
+
+    fn encode(self) -> Vec<u8> {
+        let numbers = [self.id.to_le_bytes(), self.hash.to_le_bytes()];
+        [&numbers.concat()[..], &[self.emoji.into()]].concat()
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; KIT_LEN] = bytes.try_into().ok()?;
+        let (id, rest) = bytes.split_first_chunk()?;
+        let (hash, rest) = rest.split_first_chunk()?;
+        Some(Self {
+            id: i64::from_le_bytes(*id),
+            hash: i64::from_le_bytes(*hash),
+            emoji: rest == [1],
+        })
+    }
 }
 
 /// Котрий це з файлів, які сервер тримає під одним номером.
@@ -237,9 +290,19 @@ impl Remote {
     pub(super) fn of(media: &enums::MessageMedia) -> Option<Self> {
         let remote = match media {
             enums::MessageMedia::Photo(m) => Self::photo(m.photo.as_ref()?)?,
-            enums::MessageMedia::Document(m) => Self::document(m.document.as_ref()?)?,
+            enums::MessageMedia::Document(m) => return Self::document(m.document.as_ref()?),
             _ => return None,
         };
+        remote.checked()
+    }
+
+    /// Те саме для документа, який прийшов без повідомлення: зі стікерів набору чи збережених GIF.
+    pub(super) fn document(document: &enums::Document) -> Option<Self> {
+        Self::file(document)?.checked()
+    }
+
+    fn checked(self) -> Option<Self> {
+        let remote = self;
         let fits = (1..=SIZE_MAX).contains(&remote.size)
             && (1..=REFERENCE_MAX).contains(&remote.reference.len())
             && u8::try_from(remote.dc).is_ok();
@@ -274,6 +337,7 @@ impl Remote {
             part: Part::Whole,
             server: 0,
             keys: None,
+            kit: None,
         })
     }
 
@@ -323,6 +387,7 @@ impl Remote {
                 file: note.key,
                 lock,
             })),
+            kit: None,
         })
     }
 
@@ -357,20 +422,24 @@ impl Remote {
         self.keys.is_none() || self.server != 0
     }
 
-    fn document(document: &enums::Document) -> Option<Self> {
+    fn file(document: &enums::Document) -> Option<Self> {
         let enums::Document::Document(document) = document else {
             return None;
         };
         let size = u64::try_from(document.size).ok()?;
         let (mut sides, mut name) = ((0, 0), String::new());
         let (mut sticker, mut voice) = (false, false);
+        let mut kit = None;
         let mut film = None;
         let mut animated = false;
         let (mut seconds, mut wave) = (0, Vec::new());
         for attribute in &document.attributes {
             match attribute {
-                enums::DocumentAttribute::Sticker(_) | enums::DocumentAttribute::CustomEmoji(_) => {
-                    sticker = true;
+                enums::DocumentAttribute::Sticker(a) => {
+                    (sticker, kit) = (true, Kit::of(&a.stickerset, false));
+                }
+                enums::DocumentAttribute::CustomEmoji(a) => {
+                    (sticker, kit) = (true, Kit::of(&a.stickerset, true));
                 }
                 enums::DocumentAttribute::Audio(a) if a.voice => {
                     (voice, seconds) = (true, side(a.duration));
@@ -418,10 +487,13 @@ impl Remote {
             hash: document.access_hash,
             reference: document.file_reference.clone(),
             thumb: String::new(),
-            cover: Cover::of(thumbs).filter(|_| kind.is_film()),
+            // Мініатюра рухомого стікера — той самий WebP: у панелі їх сотня, і грати всім разом
+            // нічим.
+            cover: Cover::of(thumbs).filter(|_| kind.is_film() || moves(kind)),
             part: Part::Whole,
             server: 0,
             keys: None,
+            kit,
         })
     }
 
@@ -435,7 +507,11 @@ impl Remote {
             dc: self.dc,
             size: cover.size.into(),
             sides: cover.sides,
-            kind: MediaKind::Picture,
+            kind: if moves(self.kind) {
+                MediaKind::Sticker
+            } else {
+                MediaKind::Picture
+            },
             seconds: 0,
             wave: Vec::new(),
             name: String::new(),
@@ -451,6 +527,7 @@ impl Remote {
             },
             server: 0,
             keys: None,
+            kit: self.kit,
         })
     }
 
@@ -502,6 +579,16 @@ impl Remote {
         }
     }
 
+    /// Чим назвати документ серверу, коли надсилають саме його.
+    pub(super) fn input(&self) -> enums::InputDocument {
+        types::InputDocument {
+            id: self.file,
+            access_hash: self.hash,
+            file_reference: self.reference.clone(),
+        }
+        .into()
+    }
+
     /// Запис для бази. `None` — не вміщається: такого [`of`](Self::of) не повертає.
     pub(crate) fn encode(&self) -> Option<Vec<u8>> {
         let mut out = vec![VERSION, u8::try_from(self.dc).ok()?, self.kind.code()];
@@ -528,6 +615,7 @@ impl Remote {
             &self.wave,
             cover.thumb.as_bytes(),
             &keys.unwrap_or_default(),
+            &self.kit.map(Kit::encode).unwrap_or_default(),
         ];
         for part in parts {
             out.extend(u16::try_from(part.len()).ok()?.to_le_bytes());
@@ -575,10 +663,19 @@ impl Remote {
         } else {
             part()?
         };
-        let keys = if version == VERSION {
+        let keys = if version >= NO_KIT {
             Some(part()?).filter(|keys| !keys.is_empty())
         } else {
             None
+        };
+        let kit = if version == VERSION {
+            Some(part()?).filter(|kit| !kit.is_empty())
+        } else {
+            None
+        };
+        let kit = match kit {
+            Some(kit) => Some(Kit::decode(&kit)?),
+            None => None,
         };
         let (server, keys) = match keys {
             Some(keys) => Keys::decode(&keys).map(|(at, keys)| (at, Some(Box::new(keys))))?,
@@ -610,6 +707,7 @@ impl Remote {
             part: Part::Whole,
             server,
             keys,
+            kit,
         })
     }
 }
@@ -635,6 +733,7 @@ impl Remote {
             part: Part::Whole,
             server: 0,
             keys: None,
+            kit: None,
         }
     }
 
@@ -653,6 +752,11 @@ impl Remote {
             ..Self::sample(file, size)
         }
     }
+}
+
+/// Рухомий стікер.
+const fn moves(kind: MediaKind) -> bool {
+    matches!(kind, MediaKind::Vector | MediaKind::Clip)
 }
 
 /// Секунди з чужого числа: воно дробове, а буває й не числом зовсім.
@@ -913,7 +1017,10 @@ pub(super) mod tests {
     fn an_older_record_is_still_read() {
         let remote = Remote::of(&media(photo(sizes())).into()).unwrap();
         let mut bytes = remote.encode().unwrap();
-        // Останньою частиною — ключі: у хмарного файла їх немає.
+        // Останньою частиною — набір, а перед ним ключі: ні того, ні того тут немає.
+        bytes.truncate(bytes.len() - 2);
+        bytes[0] = NO_KIT;
+        assert!(Remote::decode(remote.file, &bytes).unwrap() == remote);
         bytes.truncate(bytes.len() - 2);
         bytes[0] = NO_KEYS;
         assert!(Remote::decode(remote.file, &bytes).unwrap() == remote);

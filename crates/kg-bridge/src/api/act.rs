@@ -5,7 +5,7 @@ use flutter_rust_bridge::frb;
 
 use super::duty::ReactionMarkInfo;
 use super::talk::{ChatPlace, ForwardLook, MarkInfo, bare, view};
-use super::{ChatRefusedWhy, send};
+use super::{ChatRefusedWhy, PickedLook, send};
 use crate::marks::pack;
 
 /// Новина про дії: заповнено рівно одне поле.
@@ -440,18 +440,34 @@ pub fn color_tag(folder: i32, color: Option<u8>) {
     }));
 }
 
-/// Замінити файл надісланого повідомлення першим із вибраних; `photo` — він іде як фото чи відео, і
-/// для нього вже мусила прийти `picture`. `false` — підпис задовгий.
+/// Замінити файл надісланого повідомлення першим із вибраних: `look` — чим його показати, `hd` — як
+/// у [`crate::api::PickedHow`]. Щоб він пішов як фото чи відео, для нього вже мусила прийти
+/// `picture`. `false` — підпис задовгий.
 #[frb(sync)]
-pub fn replace_file(chat: i64, id: i64, text: String, marks: Vec<MarkInfo>, photo: bool) -> bool {
+pub fn replace_file(
+    chat: i64,
+    id: i64,
+    text: String,
+    marks: Vec<MarkInfo>,
+    look: PickedLook,
+    hd: bool,
+) -> bool {
     #[cfg(target_os = "linux")]
     {
-        let caption = (pack(&text, marks), text);
-        crate::pictures::replace_file(chat, id, caption, photo)
+        let sending = crate::pictures::Asked {
+            chat,
+            to: crate::pictures::SendTo::Instead(id),
+            caption: (pack(&text, marks), text),
+            looks: vec![look],
+            hd,
+            quiet: false,
+            once: None,
+        };
+        crate::pictures::send_picked(sending)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (chat, id, pack(&text, marks), photo);
+        let _ = (chat, id, pack(&text, marks), look, hd);
         false
     }
 }

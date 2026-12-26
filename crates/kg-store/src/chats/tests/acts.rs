@@ -22,6 +22,7 @@ fn out(random: i64) -> Outgoing {
         load: None,
         album: None,
         forward: None,
+        quiet: false,
     }
 }
 
@@ -150,6 +151,8 @@ fn a_replaced_file_is_not_a_message() {
             length: 0,
             wave: Vec::new(),
             cover: Vec::new(),
+            doc: None,
+            spoiler: false,
         };
         let edit = |random| Outgoing {
             edit: 100,

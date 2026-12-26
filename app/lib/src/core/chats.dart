@@ -358,6 +358,7 @@ final class Media {
     this.kind = MediaKind.file,
     this.voice,
     this.film,
+    this.spoiler = false,
   });
 
   /// Сторони зі слів відправника: сама картинка може бути й іншою; 0 — невідомо.
@@ -382,6 +383,9 @@ final class Media {
 
   /// Лише у відео, кружечка й анімації.
   final FilmPreview? film;
+
+  /// Відправник сховав: показати — лише з натиску.
+  final bool spoiler;
 
   /// Чи рухається.
   bool get moves => kind == MediaKind.vector || kind == MediaKind.clip;

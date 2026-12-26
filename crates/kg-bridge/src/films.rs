@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use kg_ipc::{FILM_RATE, FILM_SIDE_MAX, FILMS, PlayAsk, ToCore};
+use kg_ipc::{FILM_RATE, FILM_SIDE_MAX, FILMS, PlayAsk, Speed, ToCore};
 
 use crate::client::send;
 use crate::moving::Screen;
@@ -33,6 +33,7 @@ struct Wanted {
     /// Звідки просили і на якому місці зараз, мілісекунд.
     from: u32,
     at: u32,
+    speed: Speed,
     /// Людина спинила: останній кадр лишається.
     paused: bool,
     /// Кадри йдуть по колу такої довжини.
@@ -88,6 +89,8 @@ pub(crate) struct Asked {
     pub(crate) loud: bool,
     pub(crate) side: u16,
     pub(crate) tapped: bool,
+    pub(crate) speed: Speed,
+    pub(crate) volume: u8,
 }
 
 /// Починає відео. `instead` — замість того, що вже на екрані: місце його, і кадр лишається, доки не
@@ -100,6 +103,8 @@ pub(crate) fn play(asked: Asked, instead: Option<u32>) -> Option<(u32, usize)> {
         loud,
         side,
         tapped,
+        speed,
+        volume,
     } = asked;
     let mut stage = stage();
     let old = stage.wanted.iter().position(|w| Some(w.take) == instead);
@@ -120,6 +125,7 @@ pub(crate) fn play(asked: Asked, instead: Option<u32>) -> Option<(u32, usize)> {
         place,
         from,
         at: from,
+        speed,
         paused: false,
         lap: None,
         shows: false,
@@ -137,6 +143,8 @@ pub(crate) fn play(asked: Asked, instead: Option<u32>) -> Option<(u32, usize)> {
         loud,
         side: side.clamp(1, FILM_SIDE_MAX),
         tapped,
+        speed,
+        volume: volume.min(100),
     }));
     Some((take, place))
 }
@@ -218,7 +226,13 @@ fn put(take: u32, number: u32, size: (u32, u32), frame: Vec<u8>) -> bool {
     let Some(wanted) = wanted.into_iter().find(|w| w.take == take && !w.paused) else {
         return false;
     };
-    let passed = u32::try_from(time_of(number).as_millis()).unwrap_or(u32::MAX);
+    // Кадри йдуть своїм кроком, а в самому відео минає більше.
+    let passed = match wanted.speed {
+        Speed::Usual => time_of(number),
+        Speed::Fast => time_of(number.saturating_mul(3)).div_f32(2.0),
+        Speed::Double => time_of(number.saturating_mul(2)),
+    };
+    let passed = u32::try_from(passed.as_millis()).unwrap_or(u32::MAX);
     let lap = wanted.lap.and_then(|lap| passed.checked_rem(lap));
     let passed = lap.unwrap_or(passed);
     wanted.at = wanted.from.saturating_add(passed);
@@ -341,6 +355,8 @@ mod tests {
         loud: false,
         side: 640,
         tapped: false,
+        speed: Speed::Usual,
+        volume: 100,
     };
 
     fn shade(place: usize) -> Option<u8> {
@@ -407,6 +423,23 @@ mod tests {
         assert_eq!((shade(place), plays(take)), (Some(41), false));
         stop(take);
         assert_eq!(shade(place), None);
+    }
+
+    /// Кадри йдуть так само, а місце у відео — швидше.
+    #[test]
+    fn a_fast_film_counts_its_own_time() {
+        let _alone = alone();
+        for (speed, expected) in [(Speed::Fast, 1050), (Speed::Double, 1066)] {
+            let (take, place) = play(Asked { speed, ..FILM }, None).unwrap();
+            let (from, to) = channel().unwrap();
+            start(take, (1, 1), false, None, from, |_| {});
+            File::from(to.try_clone().unwrap())
+                .write_all(&[7, 0, 0, 0, 8, 0, 0, 0])
+                .unwrap();
+            within("nothing is shown", || shade(place) == Some(8));
+            assert_eq!(at(take), Some(expected));
+            stop(take);
+        }
     }
 
     #[test]

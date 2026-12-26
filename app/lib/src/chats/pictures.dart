@@ -83,7 +83,12 @@ class PictureRoom {
 /// Картинки одного чату: просить у ядра ті, що на екрані, а за ними — ті, до яких недалеко, і
 /// тримає, доки є місце в [_room]. Екран бере картинку щоразу звідси й не зберігає: витіснену вже звільнено.
 class Pictures extends ChangeNotifier {
-  Pictures(this._ask, {required this._room, this._decode = imageOf}) {
+  Pictures(
+    this._ask, {
+    required this._room,
+    this._decode = imageOf,
+    this._place,
+  }) {
     _room._enter(this);
   }
 
@@ -100,6 +105,9 @@ class Pictures extends ChangeNotifier {
   final AskPicture _ask;
   final PictureDecoder _decode;
   final PictureRoom _room;
+
+  /// Довша сторона місця під картинку; `null` — яка заведена в чаті.
+  final double? _place;
 
   /// Від тих, що найдовше не потрібні: порядок у `Map` — порядок вставляння.
   final Map<(int, PictureSize), ui.Image> _images =
@@ -130,6 +138,12 @@ class Pictures extends ChangeNotifier {
   /// Пікселів екрана на один логічний.
   double _scale = 1;
 
+  /// Спойлери, які людина вже відкрила.
+  final Set<int> _bare = <int>{};
+
+  /// Спойлер відкрито: анімація під ним може рушати.
+  VoidCallback? onBare;
+
   /// Повідомлення, розгорнуте на все вікно.
   int? _open;
 
@@ -145,10 +159,12 @@ class Pictures extends ChangeNotifier {
   /// Чому картинки немає; `null` — є або ще прийде.
   FileTrouble? troubleOf(int id) => _troubles[id];
 
-  /// Чат закрито, а картинки лишаються. На які чекали, тих уже ніхто не прийме.
+  /// Чат закрито, а картинки лишаються. На які чекали, тих уже ніхто не прийме, а сховане під
+  /// спойлером — знову сховане.
   void leave() {
     close();
     _taking = null;
+    _bare.clear();
     _isLeft = true;
     _again?.cancel();
     _again = null;
@@ -229,7 +245,7 @@ class Pictures extends ChangeNotifier {
     }
     final int side = message == null
         ? fullSide
-        : (_placeOf(message) * _scale).ceil().clamp(1, fullSide);
+        : ((_place ?? _placeOf(message)) * _scale).ceil().clamp(1, fullSide);
     if (_has(key) && !_isSmallFor(id, side)) {
       return;
     }
@@ -281,6 +297,17 @@ class Pictures extends ChangeNotifier {
     } else {
       then?.call(image);
     }
+  }
+
+  /// Чи сховано [message] під спойлером досі.
+  bool isVeiled(Message message) =>
+      (message.file?.spoiler ?? false) && !_bare.contains(message.id);
+
+  /// Людина відкрила спойлер.
+  void bare(int id) {
+    _bare.add(id);
+    notifyListeners();
+    onBare?.call();
   }
 
   /// Повідомлення [id] розгорнуто на все вікно.
@@ -438,6 +465,9 @@ class Pictures extends ChangeNotifier {
     if (_tapped.remove(was)) {
       _tapped.add(id);
     }
+    if (_bare.remove(was)) {
+      _bare.add(id);
+    }
     if (_troubles.remove(was) case final FileTrouble trouble) {
       _troubles[id] = trouble;
     }
@@ -466,6 +496,7 @@ class Pictures extends ChangeNotifier {
       _troubles.remove(id);
       _sides.remove(id);
       _tapped.remove(id);
+      _bare.remove(id);
     }
     bool isGone(int id, _) => gone.contains(id);
     _visible = <int, Message>{..._visible}..removeWhere(isGone);
